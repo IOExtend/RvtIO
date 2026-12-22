@@ -681,6 +681,40 @@ public class R22TranscoderTests
         Assert.True(scratch.Length < 256);
     }
 
+    /// <summary>A read in memory of a stream whose tail does not fit in one array, or fits only without the overlap that the
+    /// stream walkers put before it. The segments are one shared array, so the test holds few of the bytes it describes.</summary>
+    [Theory]
+    [InlineData((1L << 31) + 1)] // more than a MemoryStream holds
+    [InlineData(0x7FFFFFC7L)] // Array.MaxLength
+    [InlineData(0x7FFFFFC7L - 1_000_000)]
+    public void Stream_KeepsOversizedTailInItsSourceSegmentsInMemory(long tailLength)
+    {
+        var recordPayload = Bytes(w => { w.Write((ushort)6); w.Write(1); w.Write(2); w.Write(77L); });
+        var record = Bytes(w =>
+        {
+            w.Write(10L);
+            w.Write(recordPayload.Length);
+            w.Write(recordPayload);
+            w.Write(recordPayload.Length);
+        });
+        const int segmentLength = 8 * 1024 * 1024;
+        var segment = new byte[segmentLength];
+        // The tail starts inside the first segment.
+        var suffix = new byte[(int)(tailLength % segmentLength)];
+        suffix[0] = 0xBC;
+        var input = new List<byte[]> { (byte[])[.. record, .. suffix] };
+        input.AddRange(Enumerable.Repeat(segment, (int)(tailLength / segmentLength)));
+
+        var result = new R22Transcoder(Source(), Target(), 8).Stream(input, out var stats);
+
+        Assert.Equal(1, stats.RecordsRewritten);
+        Assert.Equal(record.Length, stats.StoppedAt);
+        Assert.Equal(tailLength, stats.UnparsedBytes);
+        Assert.Equal(input.Count + 1, result.Count);
+        Assert.Equal(suffix, result[1]);
+        for (int i = 1; i < input.Count; i++) Assert.Same(segment, result[i + 1]);
+    }
+
     [Theory]
     [InlineData(4096, true)]
     [InlineData(8 * 1024 * 1024 + 1, false)]

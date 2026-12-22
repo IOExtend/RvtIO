@@ -8,6 +8,15 @@ API between minor releases.
 
 ### Added
 
+- The types of a family are now computed when an extrusion or a blend is stored cut by instances of a loaded family that holds
+  only voids and the form standing for the face it is placed on, as a grille is cut by its slots: the form is built whole and cut
+  by the voids of the instances a type shows. The cut of the saved type must be the one the file stores (the same flat planes, with
+  as many faces in each, and each instance must cut something), so a void too many or too few refuses every type. An instance that
+  a parameter shows and hides, a void further than any model reaches, an array of more than 100 members and voids that leave nothing
+  of the form are refused. Two rules come from the output of Revit for this kind of file and not from the file: a member of an array
+  beyond the count a type gives it cuts nothing, and the members of an array beyond those the file stores stand along the line of
+  its first two. Any other array is still refused for a count beyond the stored members. The page computes these types as the
+  library does. Before, every type of such a family kept the shape stored for it or was refused for the cut.
 - The types of a family are now computed when a locked angle holds a line of a sketch that no form uses, such as a guide
   triangle under a grille. Such a line may place no form: the sketch is looked at once, on the shape the other relations give, and
   a type that does not meet it is refused, as is one in which it would move an arc or a group that stays. Only a family that was
@@ -66,6 +75,9 @@ API between minor releases.
 
 ### Fixed
 
+- IFC export, current profile: a flat face made of several separate regions is now one `IfcFace` per region, each with its own
+  outer bound and only its own holes as inner bounds. Before, all regions were bounds of a single `IfcFace`, so the outlines of
+  the other regions stood for holes outside its outer bound and a reader that subtracts inner bounds lost them.
 - Element classes come from the element's own framed project record even if another partition cannot be framed. Blocks found
   only by the byte scan no longer confer an own class or make a known class ambiguous. Wall location lines, railing hosts and
   lengths, and stair inputs likewise come only from framed project records, so where a partition cannot be framed these values
@@ -77,6 +89,9 @@ API between minor releases.
   below and above inside its box, is as high as the box, in `OverallHeight` and in the `Height` quantity (its `Area`
   follows). A door or window without a parameter and without a solid in its frame has the `OverallWidth` of its `Width`
   quantity.
+- IFC export, current profile: a straight rectangular wall whose solid is trimmed at the bottom, by a join or a cut, now
+  starts at the bottom of that solid. Before, only its height came from the solid and its base from the location line plus the
+  base offset, so it kept its height but sat too low, by exactly the base offset where the solid starts at the level.
 - IFC export, current profile: an elevator or escalator now says what it is (`ELEVATOR` or `ESCALATOR` in the
   `OperationType` of an IFC2X3 `IfcTransportElement`, the `PredefinedType` of an IFC4 one and of the type), and one
   modelled in Specialty Equipment or Generic Models is an `IfcTransportElement` instead of an
@@ -97,6 +112,10 @@ API between minor releases.
 - A hole of a face that runs along the outline stays open. Before, the mesher asked whether most of the points of a hole lie
   inside the outline, which is chance for points on it, so such a hole could be filled in GLB and Scene output, and a family
   type with such a face could be refused.
+- A file of another release than Revit 2022 whose partition stream leaves the known section layout more than 2 GiB before its
+  end is no longer refused with "Stream was too long": the rest of the stream stays in its own segments instead of being
+  copied into one array. The same holds for a rest just short of that size, which was copied and then failed the walk over its
+  blocks with an arithmetic overflow (#436).
 
 ## [0.10.0] - 2026-12-19
 

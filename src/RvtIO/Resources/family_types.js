@@ -1,6 +1,6 @@
 // Computes the types of a Revit family in a page from the data RvtIO describes the family with. It is the twin of the C# of
 // RvtIO: ElementMeshes.ComputeShape and AppendFace, FamilySolver, FamilyContourChecks, FamilyExtrusionBuilder,
-// FamilyRevolutionBuilder, FamilySweepBuilder, FamilyNested and GeTess. A change there is made here too:
+// FamilyRevolutionBuilder, FamilySweepBuilder, FamilyNested, FamilyCutForms and GeTess. A change there is made here too:
 // FamilyTypeProgramTests runs both on the same families and compares the refusals, the materials, the triangles and the
 // corners.
 (() => {
@@ -12,6 +12,8 @@
   const FACETS = 18; // the facets the file cuts a turn of a revolution into
   const PROFILE_FACETS = 60; // at most, for a turn of an arc of a profile of a revolution when shown: 6 degrees
   const MESHER_TOLERANCE = -1e-10;
+  const MAX_CUTTER_MEMBERS = 100; // the most members of an array of cutters a type may give (FamilyArrayPlace.MaxCutterMembers)
+  const MAX_VOID_EXTENT = 1e6; // the furthest a corner of a placed void may be from the origin, in feet (FamilyCutForms.MaxVoidExtent)
   const START_CAP = 0;
   const END_CAP = 1;
   const SIDE = 2;
@@ -444,7 +446,9 @@
       ...model.revolutions.filter((revolution) => !usedByRevolution(revolution).every(determined)),
       ...model.sweeps.filter((sweep) => !usedBySweep(sweep).every(determined)),
       ...model.placements.filter((placement) => !placement.origin.every(determined)),
-    ].map((item) => item.id);
+    ].map((item) => item.id)
+      // The variables a loaded family that cuts what it stands on has to determine for its voids.
+      .concat((model.asked ?? []).filter((variable) => !determined(variable)));
     if (undetermined.length > 0) return refusalOfIds('underdetermined', undetermined);
 
     const positions = model.stored.slice();
@@ -1504,7 +1508,7 @@
 
   // ---- A loaded family placed in the family (FamilyNested): the point p of it stands at origin + sum of p[c] basis[c].
 
-  const placedFaces = (shape, positions, origin, placement, facetsPerTurn) => {
+  const placedFaces = (shape, positions, origin, placement, facetsPerTurn, allOut = false) => {
     const { basis } = placement;
     const mirrored = basis[0][0] * (basis[1][1] * basis[2][2] - basis[1][2] * basis[2][1])
       - basis[0][1] * (basis[1][0] * basis[2][2] - basis[1][2] * basis[2][0])
@@ -1525,7 +1529,7 @@
         });
       }
     };
-    for (const extrusion of shape.extrusions) place(extrusion.id, extrusionFaces(extrusion, positions, facetsPerTurn));
+    for (const extrusion of shape.extrusions) place(extrusion.id, extrusionFaces(extrusion, positions, facetsPerTurn, allOut));
     for (const revolution of shape.revolutions) place(revolution.id, revolutionFaces(revolution, positions, facetsPerTurn));
     for (const sweep of shape.sweeps) place(sweep.id, sweepFaces(sweep, positions, facetsPerTurn));
     return faces;
@@ -3159,12 +3163,82 @@
     const extrusions = new Map(model.extrusions.map((extrusion) => [extrusion.id, extrusion]));
     const sweeps = new Map(model.sweeps.map((sweep) => [sweep.id, sweep]));
     const placements = new Map(model.placements.map((placement) => [placement.id, placement]));
+    // The forms that instances of loaded families cut, by the elements of those instances.
+    const cutForms = model.cutForms ?? {};
     // Data written before there were cuts names no voids.
     const withVoids = new Set((model.combinations ?? []).filter((combination) => combination.voids?.length > 0).map((combination) => combination.id));
     // Unpacked once, before the first type.
     const carried = new Map(await Promise.all(Object.entries(data.nested)
       .filter(([, instance]) => instance.meshes)
       .map(async ([id, instance]) => [Number(id), await Promise.all(instance.meshes.map(readMesh))])));
+
+    // The voids that cut a form in a type, placed, one list of faces for each; or why they are not known (FamilyCutForms.VoidsOf).
+    // A member of an array beyond the count the type gives cuts nothing; one beyond the members the file stores stands along the
+    // line of the first two.
+    const voidsOf = (form, ids, type, values, positions) => {
+      const no = (detail) => refusal('unsupported-construct', detail);
+      const cutters = [];
+      for (const id of ids) {
+        const placement = placements.get(id);
+        const shape = data.nested[id]?.shape;
+        if (placement === undefined || shape === undefined || shapes[shape].voids === undefined) return no(`cutter ${id} of element ${form}`);
+        cutters.push({ id, placement, shape });
+      }
+      const solved = new Map();
+      const voids = [];
+      const placeVoids = (cutter, positionsOf, origin) => {
+        for (const own of shapes[cutter.shape].voids) {
+          voids.push(placedFaces({ extrusions: [own], revolutions: [], sweeps: [] }, positionsOf, origin, cutter.placement, facets, true));
+        }
+      };
+      for (const cutter of cutters) {
+        if (!placementShown(cutter.placement, values)) continue;
+        const given = type.nested[cutter.id];
+        if (given.refusal) return { refusal: given.refusal };
+        const own = mapOf(given.values);
+        const shape = shownOf(shapes[cutter.shape], own);
+        const found = solve(shape, own);
+        if (found.refusal) return found;
+        // The voids are no shown forms of the loaded family, so the check of its forms does not see them.
+        const wrong = check(shape, found.positions, own) ?? check({ ...shape, extrusions: shapes[cutter.shape].voids }, found.positions, own);
+        if (wrong !== null) return wrong;
+        const origin = cutter.placement.origin.map((variable) => positions[variable]);
+        solved.set(cutter.id, { positions: found.positions, origin, values: given.values });
+        placeVoids(cutter, found.positions, origin);
+      }
+      const seen = new Set();
+      for (const { placement } of cutters) {
+        const array = placement.array;
+        if (array?.id === undefined || seen.has(array.id)) continue;
+        seen.add(array.id);
+        // Checked before any member is placed: a count is a resource a type gives.
+        const count = values.get(array.count);
+        if (!Number.isInteger(count) || count < 0 || count > 2147483647 || count <= array.stored) continue;
+        if (array.held || array.stored < 2 || count > MAX_CUTTER_MEMBERS) return no(`count of array ${array.id}`);
+        const members = cutters.filter((cutter) => cutter.placement.array?.id === array.id)
+          .sort((a, b) => a.placement.array.index - b.placement.array.index);
+        if (members.length !== array.stored || !members.every((member, at) => member.placement.array.index === at))
+          return no(`members of array ${array.id}`);
+        // The members stand alike: the same loaded family, the same stand, and the same numbers given to it.
+        const [first, second] = members;
+        const alike = members.every((member) => {
+          const one = solved.get(member.id);
+          const other = solved.get(first.id);
+          return one !== undefined && member.shape === first.shape
+            && member.placement.basis.every((vector, i) => vector.every((component, j) => component === first.placement.basis[i][j]))
+            && Object.keys(one.values).length === Object.keys(other.values).length
+            && Object.entries(one.values).every(([key, value]) => Object.hasOwn(other.values, key) && other.values[key] === value);
+        });
+        if (!alike) return no(`members of array ${array.id} differ`);
+        const [start, next] = [solved.get(first.id).origin, solved.get(second.id).origin];
+        for (let index = array.stored; index < count; index++)
+          placeVoids(second, solved.get(second.id).positions, start.map((origin, axis) => origin + index * (next[axis] - origin)));
+      }
+      // Checked before the voids are joined: a size the join cannot be waited for is a resource a type gives, as a count is.
+      if (!voids.every((placed) => placed.every((face) => face.outer.every((corner) => corner.every((coordinate) => Math.abs(coordinate) <= MAX_VOID_EXTENT)))))
+        return no(`size of the voids that cut element ${form}`);
+      return { voids };
+    };
 
     const compute = (index) => {
       const type = data.types[index];
@@ -3236,6 +3310,26 @@
             return material > 0 && materials.has(material) ? material : entry[1];
           };
           const meshes = meshesOf(faces, finished, scale);
+          if (meshes === null) return refusal('degenerate-geometry', id);
+          elements.push({ id, meshes });
+          continue;
+        }
+        // A form cut by instances of loaded families: whole, less the voids of the instances this type shows.
+        if (cutForms[id] !== undefined && shownIds.has(id)) {
+          const plate = extrusions.get(id);
+          const whole = extrusionFaces(plate, positions, facets, true);
+          for (const face of whole) {
+            const stored = data.faces[id]?.[face.key];
+            if (stored === undefined) return refusal('degenerate-geometry', id);
+            const own = plate.material === null || stored[2] ? stored[0] : Math.trunc(values.get(plate.material) ?? 0);
+            face.material = own > 0 && materials.has(own) ? own : stored[1];
+          }
+          const cut = voidsOf(id, cutForms[id], type, values, positions);
+          if (cut.refusal) return cut;
+          const faces = joinForms([whole], cut.voids);
+          // Voids that leave nothing of the form are no shape Revit is known to give a type.
+          if (faces === null || faces.length === 0) return refusal('degenerate-geometry', id);
+          const meshes = meshesOf(faces, (face) => face.material, scale);
           if (meshes === null) return refusal('degenerate-geometry', id);
           elements.push({ id, meshes });
           continue;

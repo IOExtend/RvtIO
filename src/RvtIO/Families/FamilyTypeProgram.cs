@@ -111,7 +111,7 @@ internal static class FamilyTypeProgram
             }
             json.WriteEndObject();
             json.WriteStartArray("shapes");
-            foreach (var shape in shapes) WriteModel(shape.Model);
+            foreach (var shape in shapes) WriteModel(shape.Model, shape);
             json.WriteEndArray();
             json.WriteStartObject("nested");
             foreach (var (id, state) in nested)
@@ -277,7 +277,32 @@ internal static class FamilyTypeProgram
                 }
                 json.WriteEndArray();
             }
-            void WriteModel(FamilyModel written)
+            void Extrusion(FamilyExtrusion extrusion)
+            {
+                json.WriteStartObject();
+                json.WriteNumber("id", extrusion.ElementId);
+                Loops(extrusion.Loops);
+                json.WriteNumber("axis", extrusion.Axis);
+                json.WriteNumber("start", extrusion.Start);
+                json.WriteNumber("end", extrusion.End);
+                Arcs(extrusion.Arcs);
+                // The profile at the end of a blend, as the loops of an extrusion are written; an extrusion has none.
+                if (extrusion.Blend is { } blend)
+                {
+                    json.WriteStartObject("blend");
+                    Loops([blend.Loop]);
+                    Arcs(blend.Arcs == null ? null : [blend.Arcs]);
+                    json.WriteBoolean("startInward", blend.StartInward);
+                    json.WriteBoolean("endInward", blend.EndInward);
+                    json.WriteEndObject();
+                }
+                Optional("material", extrusion.MaterialParameterId);
+                Optional("visibility", extrusion.VisibilityParameterId);
+                json.WriteEndObject();
+            }
+            // A loaded family that cuts what it is placed on draws nothing: its voids are written apart from its forms, with the
+            // variables C# asks the relations to determine for them besides those of its forms (FamilyCutForms).
+            void WriteModel(FamilyModel written, NestedShape? cutter = null)
             {
                 json.WriteStartObject();
                 json.WriteStartArray("stored");
@@ -373,30 +398,15 @@ internal static class FamilyTypeProgram
                 }
                 json.WriteEndArray();
                 json.WriteStartArray("extrusions");
-                foreach (var extrusion in written.Extrusions)
-                {
-                    json.WriteStartObject();
-                    json.WriteNumber("id", extrusion.ElementId);
-                    Loops(extrusion.Loops);
-                    json.WriteNumber("axis", extrusion.Axis);
-                    json.WriteNumber("start", extrusion.Start);
-                    json.WriteNumber("end", extrusion.End);
-                    Arcs(extrusion.Arcs);
-                    // The profile at the end of a blend, as the loops of an extrusion are written; an extrusion has none.
-                    if (extrusion.Blend is { } blend)
-                    {
-                        json.WriteStartObject("blend");
-                        Loops([blend.Loop]);
-                        Arcs(blend.Arcs == null ? null : [blend.Arcs]);
-                        json.WriteBoolean("startInward", blend.StartInward);
-                        json.WriteBoolean("endInward", blend.EndInward);
-                        json.WriteEndObject();
-                    }
-                    Optional("material", extrusion.MaterialParameterId);
-                    Optional("visibility", extrusion.VisibilityParameterId);
-                    json.WriteEndObject();
-                }
+                foreach (var extrusion in written.Extrusions) Extrusion(extrusion);
                 json.WriteEndArray();
+                if (cutter is { IsCutter: true })
+                {
+                    json.WriteStartArray("voids");
+                    foreach (var form in cutter.Voids) Extrusion(form);
+                    json.WriteEndArray();
+                    Integers("asked", AskedOf(cutter).Select(variable => (long)variable));
+                }
                 json.WriteStartArray("revolutions");
                 foreach (var revolution in written.Revolutions)
                 {
@@ -487,6 +497,13 @@ internal static class FamilyTypeProgram
                     foreach (var (id, parameter) in written.VoidCutParameters.OrderBy(pair => pair.Key)) json.WriteNumber(Id(id), parameter);
                     json.WriteEndObject();
                 }
+                // The forms that instances of loaded families cut, by the elements of those instances.
+                if (written.CutForms.Count > 0)
+                {
+                    json.WriteStartObject("cutForms");
+                    foreach (var (form, cutters) in written.CutForms.OrderBy(pair => pair.Key)) Integers(Id(form), cutters.Select(id => (long)id));
+                    json.WriteEndObject();
+                }
                 json.WriteStartArray("placements");
                 foreach (var placement in written.Placements)
                 {
@@ -509,6 +526,13 @@ internal static class FamilyTypeProgram
                         json.WriteStartObject("array");
                         json.WriteNumber("count", count);
                         json.WriteNumber("index", member.Index);
+                        // An array of cutters goes on past the members the file stores (FamilyCutForms.VoidsOf).
+                        if (member.Cutter)
+                        {
+                            json.WriteNumber("id", member.ArrayId);
+                            json.WriteNumber("stored", member.Stored);
+                            json.WriteBoolean("held", member.LastHeld);
+                        }
                         json.WriteEndObject();
                     }
                     json.WriteEndObject();
@@ -519,19 +543,23 @@ internal static class FamilyTypeProgram
         }
         return (Encoding.UTF8.GetString(stream.ToArray()), used);
 
-        // The parameters of a loaded family that a page reads to compute it.
-        static IEnumerable<long> ReadBy(FamilyModel loaded) => loaded.Equations
-            .SelectMany(equation => new[] { equation.ParameterId, equation.SlopeParameterId })
-            .Concat(loaded.Extrusions.SelectMany(form => new[] { form.MaterialParameterId, form.VisibilityParameterId }))
-            .Concat(loaded.Revolutions.SelectMany(form => new[]
-            {
-                form.MaterialParameterId, form.VisibilityParameterId, form.StartAngleParameterId, form.EndAngleParameterId,
-            }))
-            .Concat(loaded.Sweeps.SelectMany(form => new[] { form.MaterialParameterId, form.VisibilityParameterId }))
-            .OfType<long>().Distinct();
         static string Id(int id) => id.ToString(CultureInfo.InvariantCulture);
         static string Key(FamilyFaceKey key) => string.Create(CultureInfo.InvariantCulture, $"{(int)key.Kind} {key.Loop} {key.Segment}");
     }
+
+    /// <summary>The parameters of a loaded family that a page reads to compute it.</summary>
+    internal static IEnumerable<long> ReadBy(FamilyModel loaded) => loaded.Equations
+        .SelectMany(equation => new[] { equation.ParameterId, equation.SlopeParameterId })
+        .Concat(loaded.Extrusions.SelectMany(form => new[] { form.MaterialParameterId, form.VisibilityParameterId }))
+        .Concat(loaded.Revolutions.SelectMany(form => new[]
+        {
+            form.MaterialParameterId, form.VisibilityParameterId, form.StartAngleParameterId, form.EndAngleParameterId,
+        }))
+        .Concat(loaded.Sweeps.SelectMany(form => new[] { form.MaterialParameterId, form.VisibilityParameterId }))
+        .OfType<long>().Distinct();
+
+    // The variables the relations of a cutter have to determine: those its voids stand on.
+    internal static IReadOnlyList<int> AskedOf(NestedShape cutter) => [.. cutter.Voids.SelectMany(FamilySolver.UsedBy).Distinct()];
 
     private static string ReadScript()
     {

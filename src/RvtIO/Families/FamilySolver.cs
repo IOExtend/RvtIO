@@ -574,7 +574,7 @@ internal static class FamilySolver
             : Math.Abs(Math.Sqrt(du * du + dv * dv) - radius) <= Tolerance;
     }
 
-    private static IEnumerable<int> UsedBy(FamilyExtrusion extrusion)
+    internal static IEnumerable<int> UsedBy(FamilyExtrusion extrusion)
     {
         foreach (var loop in extrusion.Blend is { } blend ? extrusion.Loops.Append(blend.Loop) : extrusion.Loops)
             foreach (var vertex in loop)

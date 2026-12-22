@@ -311,6 +311,13 @@ internal sealed record FamilyRecords(IReadOnlyList<FamilyDimensionRecord> Dimens
     /// <summary>Source IDs of elements whose local keys do not preserve their identity.</summary>
     public IReadOnlyDictionary<int, long> SourceIds { get; init; } = new Dictionary<int, long>();
 
+    /// <summary>The forms that are cut by instances of loaded families, with the elements of those instances: the file stores each
+    /// of them cut, and the model builds it whole and cuts it by the voids of those instances.</summary>
+    public IReadOnlyDictionary<int, IReadOnlyList<int>> CutForms { get; init; } = new Dictionary<int, IReadOnlyList<int>>();
+
+    /// <summary>The forms that stand for the face a loaded family is placed on, cut by voids of its own: never drawn, and stored cut.</summary>
+    public IReadOnlySet<int> StandIns { get; init; } = new HashSet<int>();
+
     /// <summary>The elements of the family by the numbers its table gives them, which the symbols of a family it is loaded into
     /// name them by (<see cref="FamilySymbolRecord.PlaneNumbers"/>).</summary>
     public IReadOnlyDictionary<long, int> Numbered { get; init; } = new Dictionary<long, int>();

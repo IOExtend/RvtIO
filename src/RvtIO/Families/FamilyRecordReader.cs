@@ -14,7 +14,7 @@ internal static class FamilyRecordReader
 {
     internal sealed record ElementRecord(string ClassName, bool IsForm, bool IsCombination, bool Exact, long? FamilyId,
         bool Cutting, long? VisibilityFlags, bool VisibilityDriven, long? GroupId, bool IsMember, bool MemberShownAlways,
-        bool CutByOwnStep, long[] Members, long? VisibilityParameter = null);
+        bool CutByOwnStep, long[] Members, long? VisibilityParameter = null, long[]? Cutters = null, int CutSteps = 0);
 
     /// <summary>The facts of the elements of the family <paramref name="ownerId"/> (its id in the file).
     /// <paramref name="currentCopies"/> names the partition of the current record of every element that several partitions hold.
@@ -59,12 +59,13 @@ internal static class FamilyRecordReader
                 if (record.IsMember && !member) shown = null;
                 // A combination that lists a member this file has no element for joins more than its members say.
                 if (record.IsCombination && record.Members.Any(id => Key(ids, id) is null)) shown = null;
+                var (cutBy, standsIn) = CutOutBy(record, element.Id, own, ids, member, standIn, block);
                 facts.Add(new(element.Id, record.ClassName, record.IsForm, hasGeometry, record.Cutting, shown, hidden,
-                    member, member && record.MemberShownAlways, record.CutByOwnStep,
+                    member, member && record.MemberShownAlways, record.CutByOwnStep && cutBy == null && !standsIn,
                     FamilyRules.IsDrawnInViewsOnly(record.ClassName, element.Category, element.OwnerViewId),
                     FamilyRules.PlacesOnlyForms(element.Id, Body(element),
                         id => own.TryGetValue(id, out var placed) && placed.IsForm),
-                    record.IsCombination ? membersOf[element.Id].ToArray() : null));
+                    record.IsCombination ? membersOf[element.Id].ToArray() : null, standsIn, cutBy));
                 continue;
             }
             // The content of a nested family names that family: it is not content of this one.
@@ -98,6 +99,18 @@ internal static class FamilyRecordReader
         }
         var (nested, nestedError) = block == 0 && relations?.Instances?.Any(instance => instance.Shown) == true
             ? ReadNested(root, info, ids, ownerId, currentCopies, relations) : (null, null);
+        // An instance of a family that holds voids and the stand-in of its face and nothing else draws nothing: it cuts.
+        if (nested != null && relations?.Symbols != null)
+        {
+            var cutting = nested.Where(item => IsCutterFamily(item.Data)).Select(item => item.Link.HostFamilyId).ToHashSet();
+            var symbolFamilies = relations.Symbols.ToDictionary(symbol => symbol.Id, symbol => symbol.FamilyId);
+            var onlyCut = relations.Instances!.Where(instance => instance.Shown
+                    && symbolFamilies.TryGetValue(instance.SymbolId, out long family) && cutting.Contains(family)
+                    && symbolFamilies.TryGetValue(instance.MasterSymbolId, out long master) && cutting.Contains(master))
+                .Select(instance => instance.Id).ToHashSet();
+            if (onlyCut.Count > 0)
+                facts = facts.Select(fact => onlyCut.Contains(fact.ElementId) ? fact with { OnlyCuts = true } : fact).ToList();
+        }
         var unshown = block == 0 && relations?.Instances != null
             ? ReadUnshown(root, info, ids, ownerId, currentCopies, relations, nested) : null;
         if (types != null && (nested != null || unshown != null))
@@ -143,6 +156,34 @@ internal static class FamilyRecordReader
         }
         return documents;
     }
+
+    /// <summary>The instances that cut a form out, by element key, when every cut-out step of the form names one that is an element of
+    /// the document; and whether the form is the stand-in of the face a loaded family is placed on, cut by voids of its own.
+    /// Only an extrusion or a blend that is a solid and belongs to no combination takes its cut from instances: its faces are
+    /// stored cut and the model builds it whole and cuts it. The stand-in is read only in the document of a loaded family: the root
+    /// document draws the form that stands for its face, and it holds the voids that cut it.</summary>
+    internal static (int[]? CutBy, bool StandsIn) CutOutBy(ElementRecord record, int element, Dictionary<int, ElementRecord> own,
+        ElementIdMap? ids, bool member, int? standIn, int block)
+    {
+        var cutters = (record.Cutters ?? []).Select(id => Key(ids, id) is int key && own.TryGetValue(key, out var cutter)
+            ? ((int Key, ElementRecord Record)?)(key, cutter) : null).ToList();
+        if (!record.CutByOwnStep || cutters.Count == 0 || cutters.Count != record.CutSteps || cutters.Any(cutter => cutter == null))
+            return (null, false);
+        // Any other element, a loaded family's instance among them, keeps the cut gap it has: its cut is not computed.
+        if (record.ClassName is not ("ExtrusionElem" or "BlendElem") || record.IsMember || member) return (null, false);
+        var keys = cutters.Select(cutter => cutter!.Value.Key).Distinct().ToArray();
+        // The stand-in names the voids that cut it, so that they are read.
+        if (block != 0 && standIn == element && cutters.All(cutter => cutter!.Value.Record.Cutting)) return (keys, true);
+        return !record.Cutting && cutters.All(cutter => TfClassNames.IsSubclassOf(cutter!.Value.Record.ClassName, "FamilyInstance"))
+            ? (keys, false) : (null, false);
+    }
+
+    /// <summary>Whether a document holds voids, the stand-in of the face it is placed on (cut by them) and nothing that draws.</summary>
+    internal static bool IsCutterFamily(FamilyData data) =>
+        data is { ElementRecordsRead: true, HostStandIn: int standIn, Records.Instances: null or { Count: 0 } }
+        && data.Elements.Any(fact => fact.ElementId == standIn && fact.DrawsNothing)
+        && data.Elements.Any(fact => fact is { IsForm: true, Cutting: true })
+        && data.Elements.All(fact => fact.Cutting || FamilyContent.Classify(fact).Kind == FamilyContentKind.Excluded);
 
     /// <summary>The shown instances without geometry whose loaded families draw nothing in any type.</summary>
     private static HashSet<int> EmptyInstances(FamilyDocumentTree host)
@@ -512,7 +553,11 @@ internal static class FamilyRecordReader
                 walk.Captures.Any(c => c.Key is "GeomStepList.m_bRepCutOutGList#" or "GeomStepList.m_bRepPostCutOutGList#"
                     && c.Integer > 0),
                 walk.Captures.Where(c => c.Key == "AddGeomToCombinationGStep.m_memberId").Select(c => c.Integer).ToArray(),
-                VisibilityParameter(walk.Captures)));
+                VisibilityParameter(walk.Captures),
+                walk.Captures.Where(c => c.Key is "WallCutoutGStepBase.m_instId" or "AddGeomToHostInFamEnvGStep.m_memberId")
+                    .Select(c => c.Integer).ToArray(),
+                walk.Captures.Where(c => c.Key is "GeomStepList.m_bRepCutOutGList#" or "GeomStepList.m_bRepPostCutOutGList#")
+                    .Sum(c => (int)c.Integer)));
         }, new ParameterWriter.Pending());
 
         int? standIn = null;
@@ -563,6 +608,8 @@ internal static class FamilyRecordReader
         ("ParamIdPair", "m_famParamId") or ("ParamIdPair", "m_elemPropId") or ("GroupMembership", "m_groupId") or
         ("GeomCombinationMembership", "m_alwaysVisible") or ("AddGeomToCombinationGStep", "m_memberId") or
         ("GeomStepList", "m_bRepCutOutGList" or "m_bRepPostCutOutGList") => declaring.Name + "." + field.Name,
+        // The cutter of each cut-out step of a form, and the voids a face-hosted family cuts its stand-in with.
+        ("WallCutoutGStepBase", "m_instId") or ("AddGeomToHostInFamEnvGStep", "m_memberId") => declaring.Name + "." + field.Name,
         _ => null,
     };
 }

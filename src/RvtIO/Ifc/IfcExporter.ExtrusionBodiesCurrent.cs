@@ -506,12 +506,16 @@ public partial class IfcExporter
             }
         }
 
+        // The rectangle is extruded by the height of the stored solid, so it has to start at the bottom of the same solid: the
+        // location line plus the base offset is only the untrimmed base.
+        var ownZRange = extrusion == null && element != null ? OwnSimpleWallZRangeCurrent(element) : null;
         double length = end[0] - start[0];
         double[] newOrigin =
         [
             origin[0] + start[0] * u[0] - start[1] * u[1],
             origin[1] + start[0] * u[1] + start[1] * u[0],
-            origin[2],
+            // Within the written precision the base stays as it is, free of the rounding of the solid.
+            ownZRange is { } own && Math.Abs(own.Bottom - origin[2]) > IfcDeclaredPrecisionMetres ? own.Bottom : origin[2],
         ];
         detached.AddRange(ReferencedIdsCurrent(w.EntityAt(frameIndex).Args));
         int newFrame = globals.Axis3D(newOrigin, [0, 0, 1], [u[0], u[1], 0]);
@@ -551,8 +555,7 @@ public partial class IfcExporter
                 $".AREA.,'',{StepWriter.Ref(profilePlacement)},{StepWriter.Real(rectangle[1] - rectangle[0])},{StepWriter.Real(rectangle[3] - rectangle[2])}");
             detached.AddRange(ReferencedIdsCurrent(w.EntityAt(positionIndex).Args));
             w.ReplaceArgs(positionIndex, $"{StepWriter.Ref(globals.Origin3D())},$,$");
-            string depthText = element != null && OwnSimpleWallHeightCurrent(element) is { } ownHeight
-                ? StepWriter.Real(ownHeight) : solid[3];
+            string depthText = ownZRange is { } range ? StepWriter.Real(range.Height) : solid[3];
             w.ReplaceArgs(solidIndex, $"{StepWriter.Ref(profileId)},{StepWriter.Ref(positionId)},{StepWriter.Ref(globals.Direction3D(0, 0, 1))},{depthText}");
             detached.Add(solidDirectionId);
         }

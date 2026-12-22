@@ -27,6 +27,10 @@ internal static partial class TfStreamWalker
     // Freeform family symbols can exceed the anchored walk's MaxBlock.
     private const int MaxTargetBlock = 8_000_000;
 
+    /// <summary>The longest chunk a walk in memory can take: it copies the chunk into one array behind the overlap carried
+    /// from the previous segment, which is at most <see cref="MaxTargetBlock"/> bytes.</summary>
+    internal static int MaxResidentChunk => Array.MaxLength - MaxTargetBlock;
+
     internal sealed class SegmentSources
     {
         private readonly List<(int Start, int End, byte[] Chunk)> _ranges = [];

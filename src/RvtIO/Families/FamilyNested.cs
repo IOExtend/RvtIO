@@ -26,6 +26,13 @@ internal sealed class NestedShape
     /// any other loaded family.</summary>
     internal long? TurnedBy { get; init; }
 
+    /// <summary>The loaded family draws nothing: it holds the form that stands for the face it is placed on and voids that cut it,
+    /// and cuts what it is placed on by those voids. <see cref="Voids"/> are the voids, without that form.</summary>
+    internal bool IsCutter { get; init; }
+
+    /// <summary>The voids of a cutter, to be cut out of what it is placed on.</summary>
+    internal IReadOnlyList<FamilyExtrusion> Voids { get; init; } = [];
+
     /// <summary>The model is the relations of the document alone (<see cref="FamilyNested.PrepareRelations"/>): nothing says it
     /// reproduces what the document stores, and no face or solution is taken from it.</summary>
     internal bool RelationsOnly { get; init; }
@@ -125,6 +132,25 @@ internal static class FamilyNested
             || forms.Any(form => ElementMeshes.IsShown(form.VisibilityParameterId, saved) == hidden.Contains(form.ElementId)))
             return No("saved-state-mismatch", "the forms of its type");
 
+        // A loaded family that holds the form standing for its face, cut by voids of its own, and nothing that is drawn, cuts what it
+        // is placed on. The stored form is that face already cut and is never drawn: only the voids are compared with their faces.
+        // What they do to the host is proven there (FamilyCutForms).
+        IReadOnlyList<FamilyExtrusion> voids = [];
+        bool cutter = data.HostStandIn is int standIn && data.Elements.Any(fact => fact.ElementId == standIn && fact.DrawsNothing);
+        if (cutter)
+        {
+            int standing = data.HostStandIn!.Value;
+            var named = data.Elements.First(fact => fact.ElementId == standing).CutBy ?? [];
+            voids = [.. model.UnseenExtrusions.Where(form => form.ElementId != standing)];
+            if (model.Extrusions.Count + model.Revolutions.Count + model.Sweeps.Count > 0) return No("unsupported-construct", "a cutter that draws");
+            if (model.UnseenExtrusions.All(form => form.ElementId != standing)) return No("unsupported-construct", "the form that stands for its face is not read");
+            if (model.UnseenRevolutions.Count + model.UnseenSweeps.Count > 0 || model.VoidCutParameters.Count > 0
+                || voids.Count == 0 || voids.Any(form => form.VisibilityParameterId != null || form.MaterialParameterId != null)
+                || !voids.Select(form => form.ElementId).Order().SequenceEqual(named.Order()))
+                return No("unsupported-construct", "its voids");
+            model = model with { UnseenExtrusions = voids };
+        }
+
         var stored = ElementMeshes.StoredFaces(info, listed, model);
         var matched = new List<(int, FamilyFaceKey, GeoFace)>();
         var (read, _, mismatch) = FamilySavedState.Reproduce(model, saved, ElementMeshes.MaterialIn(saved), stored, patches: matched);
@@ -134,7 +160,7 @@ internal static class FamilyNested
         {
             Link = nested.Link, Model = read, Formulas = nested.Formulas, TypeValues = saved, Stored = stored, Matched = matched,
             Types = [.. types.Types.Select(ElementMeshes.ValuesOf)],
-            TurnedBy = TurnedProfile(read, records),
+            TurnedBy = TurnedProfile(read, records), IsCutter = cutter, Voids = voids,
         }, null);
     }
 
@@ -613,7 +639,7 @@ internal static class FamilyNested
     }
 
     /// <summary>A face of a loaded family in the frame of the host, where the instance stands at <paramref name="origin"/>.</summary>
-    private static GeoFace Place(double[][] basis, double[] origin, double[] normal, List<double[]> outer, List<List<double[]>>? inner)
+    internal static GeoFace Place(double[][] basis, double[] origin, double[] normal, List<double[]> outer, List<List<double[]>>? inner)
     {
         bool mirrored = Determinant(basis) < 0;
         double[] Direction(double[] local) => [.. Enumerable.Range(0, 3).Select(axis => Enumerable.Range(0, 3).Sum(c => local[c] * basis[c][axis]))];
