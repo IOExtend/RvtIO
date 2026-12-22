@@ -831,8 +831,8 @@ internal static class GeTess
         return true;
     }
 
-    // Align the subdivisions of a shared boundary and cancel its opposite edges. The remaining walk is the notched outline.
-    private static int[]? SpliceNotch((double X, double Y)[] pts, int[] outline, int[] hole)
+    // Align the subdivisions of a shared boundary and cancel its opposite edges. A through-cut leaves multiple outlines.
+    private static List<int[]>? SpliceNotch((double X, double Y)[] pts, int[] outline, int[] hole)
     {
         const double tolerance = -RendererTolerance;
         bool Near(int a, int b) => a == b || Hypot(pts[a].X - pts[b].X, pts[a].Y - pts[b].Y) <= tolerance;
@@ -886,18 +886,26 @@ internal static class GeTess
         }
         if (remaining == total || remaining < 3) return null;
 
-        int start = Array.IndexOf(opposite, -1), current = start;
-        var merged = new int[remaining];
+        var outlines = new List<int[]>();
+        var visited = new bool[total];
         int Next(int i) => i == outerSplit.Count - 1 ? 0 : i == total - 1 ? outerSplit.Count : i + 1;
-        for (int i = 0; i < remaining; i++)
+        for (int start = 0; start < total; start++)
         {
-            merged[i] = current < outerSplit.Count ? outerSplit[current] : holeSplit[current - outerSplit.Count];
-            current = Next(current);
-            // On a cancelled edge, continue from its opposite edge on the other ring.
-            while (opposite[current] >= 0) current = Next(opposite[current]);
-            if (current == start) return i == remaining - 1 ? merged : null;
+            if (opposite[start] >= 0 || visited[start]) continue;
+            var cycle = new List<int>();
+            int current = start;
+            do
+            {
+                visited[current] = true;
+                cycle.Add(current < outerSplit.Count ? outerSplit[current] : holeSplit[current - outerSplit.Count]);
+                current = Next(current);
+                // On a cancelled edge, continue from its opposite edge on the other ring.
+                while (opposite[current] >= 0) current = Next(opposite[current]);
+            } while (current != start);
+            if (cycle.Count < 3) return null;
+            outlines.Add([.. cycle]);
         }
-        return null;
+        return outlines;
     }
 
     internal static List<(int A, int B, int C)> TriangulateFace((double X, double Y)[] pts, IReadOnlyList<int[]> loops) =>
@@ -908,24 +916,74 @@ internal static class GeTess
         out bool[]? rejected)
     {
         rejected = null;
-        IReadOnlyList<int[]> region = loops;
-        if (loops.Count > 1)
+        var tris = new List<(int A, int B, int C)>(pts.Length);
+        if (loops.Count <= 1) AddRegion(loops);
+        else
         {
             var outline = Array.ConvertAll(loops[0], i => pts[i]);
             var accepted = new List<int[]>(loops.Count) { loops[0] };
+            var outlines = new List<int[]> { loops[0] };
+            var unspliced = new List<int[]>();
             for (int i = 1; i < loops.Count; i++)
             {
-                if (!RingInsideOutline(pts, loops[i], outline, out bool touches)) (rejected ??= new bool[loops.Count])[i] = true;
-                else if (touches && SpliceNotch(pts, accepted[0], loops[i]) is { } notched) accepted[0] = notched;
-                else accepted.Add(loops[i]);
+                var hole = loops[i];
+                if (!RingInsideOutline(pts, hole, outline, out bool touches))
+                {
+                    (rejected ??= new bool[loops.Count])[i] = true;
+                    continue;
+                }
+                accepted.Add(hole);
+                if (touches && TrySplice(hole)) continue;
+                unspliced.Add(hole);
             }
-            region = accepted;
+
+            if (outlines.Count == 1)
+            {
+                unspliced.Insert(0, outlines[0]);
+                AddRegion(unspliced);
+            }
+            else
+            {
+                // Assign holes after all the splices, including holes listed before the cut split their region.
+                var polygons = outlines.ConvertAll(ring => Array.ConvertAll(ring, i => pts[i]));
+                var regions = outlines.ConvertAll(ring => new List<int[]> { ring });
+                foreach (var hole in unspliced)
+                {
+                    int owner = polygons.FindIndex(polygon => RingInsideOutline(pts, hole, polygon, out _));
+                    if (owner < 0)
+                    {
+                        // A trim spanning multiple regions cannot be handled separately. Bridge the original rings.
+                        AddRegion(accepted);
+                        return tris;
+                    }
+                    regions[owner].Add(hole);
+                }
+                foreach (var region in regions) AddRegion(region);
+            }
+
+            bool TrySplice(int[] hole)
+            {
+                for (int i = 0; i < outlines.Count; i++)
+                {
+                    var ring = outlines[i];
+                    if (ring != loops[0] && (!RingInsideOutline(pts, hole, Array.ConvertAll(ring, j => pts[j]), out bool touchesRing)
+                        || !touchesRing)) continue;
+                    if (SpliceNotch(pts, ring, hole) is not { } cycles) continue;
+                    outlines[i] = cycles[0];
+                    for (int j = 1; j < cycles.Count; j++) outlines.Insert(i + j, cycles[j]);
+                    return true;
+                }
+                return false;
+            }
         }
-        var tris = new List<(int A, int B, int C)>(pts.Length);
-        foreach (var piece in ConvexPieces(pts, region))
-            for (int j = 1; j < piece.Length - 1; j++)
-                tris.Add((piece[0], piece[j], piece[j + 1]));
         return tris;
+
+        void AddRegion(IReadOnlyList<int[]> region)
+        {
+            foreach (var piece in ConvexPieces(pts, region))
+                for (int j = 1; j < piece.Length - 1; j++)
+                    tris.Add((piece[0], piece[j], piece[j + 1]));
+        }
     }
 
     internal static List<(int A, int B, int C)> TriangulateProfile(IReadOnlyList<(double X, double Y)> pts,

@@ -433,6 +433,32 @@ public class ElementMeshesTests
         Assert.All(meshes[0].Normals.Chunk(3), normal => Assert.Equal([0, 0, 1], normal));
     }
 
+    [Theory]
+    [InlineData(true, false, false, 64)]
+    [InlineData(true, true, false, 64)]
+    [InlineData(false, false, false, 68)]
+    [InlineData(true, false, true, 62)]
+    public void StripAcrossNotchedFace_PreservesBothRegions(bool through, bool stripFirst, bool interiorHoles, double expected)
+    {
+        var face = Face([[0, 0, 0], [10, 0, 0], [10, 10, 0], [0, 10, 0]], [0, 0, 1]);
+        static List<double[]> Rect(double left, double bottom, double right, double top) =>
+            [[left, bottom, 0], [left, top, 0], [right, top, 0], [right, bottom, 0]];
+        var notch = Rect(6, 4, 10, 8);
+        var strip = Rect(2, through ? 0 : 1, 4, through ? 10 : 9);
+        face.InnerVertices = stripFirst ? [strip, notch] : [notch, strip];
+        if (interiorHoles)
+            face.InnerVertices.InsertRange(0, [Rect(.5, 2, 1.5, 3), Rect(7, 1, 8, 2)]);
+
+        var (meshes, failed) = ElementMeshes.Triangulate([face], _ => 0);
+
+        double area = Area(meshes);
+        Assert.True(failed == 0 && Math.Abs(area - expected) < 1e-9, $"{failed} failed, area {area}, expected {expected}");
+        if (through)
+            Assert.All(meshes.SelectMany(Triangles), t =>
+                Assert.True(Math.Max(t.A[0], Math.Max(t.B[0], t.C[0])) <= 2 || Math.Min(t.A[0], Math.Min(t.B[0], t.C[0])) >= 4));
+        AssertWindingFollowsNormals(meshes);
+    }
+
     [Fact]
     public void FaceWithoutAPolygon_IsCountedAsUntriangulated()
     {

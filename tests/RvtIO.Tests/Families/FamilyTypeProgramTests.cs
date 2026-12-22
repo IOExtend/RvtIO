@@ -2477,6 +2477,34 @@ public class FamilyTypeProgramTests
         Assert.Equal((bottom == 0 ? 9.96 : 10) * width, answer["area"]!.GetValue<double>(), 4);
     }
 
+    [SkippableTheory]
+    [InlineData(true, false, false, 64)]
+    [InlineData(true, true, false, 64)]
+    [InlineData(false, false, false, 68)]
+    [InlineData(true, false, true, 62)]
+    public void Script_PreservesBothRegionsOfANotchedFace(bool through, bool stripFirst, bool interiorHoles, double expected)
+    {
+        var answer = RunFaceScript($$"""
+            const outer = [[0,0,0],[10,0,0],[10,10,0],[0,10,0]];
+            const rect = (l,b,r,t) => [[l,b,0],[l,t,0],[r,t,0],[r,b,0]];
+            const notch = rect(6,4,10,8), strip = rect(2,{{(through ? 0 : 1)}},4,{{(through ? 10 : 9)}});
+            const inner = {{(stripFirst ? "[strip, notch]" : "[notch, strip]")}};
+            if ({{(interiorHoles ? "true" : "false")}}) inner.unshift(rect(.5,2,1.5,3),rect(7,1,8,2));
+            const target = {positions: [], normals: [], indices: []};
+            const ok = appendFace({outer, inner, normal: [0,0,1]}, target);
+            let area = 0, crossesStrip = false;
+            for (let i = 0; i < target.indices.length; i += 3) {
+              const [a,b,c] = target.indices.slice(i,i+3).map(j => target.positions.slice(3*j,3*j+3));
+              area += Math.abs((b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0])) / 2;
+              if (Math.max(a[0], b[0], c[0]) > 2 && Math.min(a[0], b[0], c[0]) < 4) crossesStrip = true;
+            }
+            console.log(JSON.stringify({ok, area, crossesStrip}));
+            """);
+        Assert.True(answer["ok"]!.GetValue<bool>(), $"{answer}");
+        Assert.Equal(expected, answer["area"]!.GetValue<double>(), 9);
+        if (through) Assert.False(answer["crossesStrip"]!.GetValue<bool>());
+    }
+
     private static JsonNode RunFaceScript(string probe)
     {
         const string after = "  // ---- A type of the family (ElementMeshes.ComputeShape).";

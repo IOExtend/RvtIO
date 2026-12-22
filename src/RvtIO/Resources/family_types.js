@@ -2150,39 +2150,75 @@
     }
     if (remaining === total || remaining < 3) return null;
 
-    const start = opposite.indexOf(-1);
-    const merged = [];
+    const outlines = [];
+    const visited = new Uint8Array(total);
     const next = (i) => i === outerSplit.length - 1 ? 0 : i === total - 1 ? outerSplit.length : i + 1;
-    let current = start;
-    for (let i = 0; i < remaining; i++) {
-      merged.push(current < outerSplit.length ? outerSplit[current] : holeSplit[current - outerSplit.length]);
-      current = next(current);
-      // On a cancelled edge, continue from its opposite edge on the other ring.
-      while (opposite[current] >= 0) current = next(opposite[current]);
-      if (current === start) return i === remaining - 1 ? merged : null;
+    for (let start = 0; start < total; start++) {
+      if (opposite[start] >= 0 || visited[start]) continue;
+      const cycle = [];
+      let current = start;
+      do {
+        visited[current] = 1;
+        cycle.push(current < outerSplit.length ? outerSplit[current] : holeSplit[current - outerSplit.length]);
+        current = next(current);
+        // On a cancelled edge, continue from its opposite edge on the other ring.
+        while (opposite[current] >= 0) current = next(opposite[current]);
+      } while (current !== start);
+      if (cycle.length < 3) return null;
+      outlines.push(cycle);
     }
-    return null;
+    return outlines;
   };
 
   // Reject holes that reach outside the outline, but allow boundary contact.
   const triangulateFace = (points, loops, rejected = new Set()) => {
-    let region = loops;
-    if (loops.length > 1) {
-      const outline = loops[0].map((index) => points[index]);
-      region = [loops[0]];
-      for (let i = 1; i < loops.length; i++) {
-        const location = ringLocation(points, loops[i], outline);
-        if (location < 0) rejected.add(i);
-        else {
-          const notched = location === 1 ? spliceNotch(points, region[0], loops[i]) : null;
-          if (notched !== null) region[0] = notched;
-          else region.push(loops[i]);
-        }
-      }
-    }
     const triangles = [];
-    for (const piece of convexPieces(points, region)) {
-      for (let j = 1; j < piece.length - 1; j++) triangles.push(piece[0], piece[j], piece[j + 1]);
+    const addRegion = (region) => {
+      for (const piece of convexPieces(points, region)) {
+        for (let j = 1; j < piece.length - 1; j++) triangles.push(piece[0], piece[j], piece[j + 1]);
+      }
+    };
+    if (loops.length <= 1) addRegion(loops);
+    else {
+      const outline = loops[0].map((index) => points[index]);
+      const accepted = [loops[0]], outlines = [loops[0]], unspliced = [];
+      const trySplice = (hole) => {
+        for (let i = 0; i < outlines.length; i++) {
+          const ring = outlines[i];
+          if (ring !== loops[0] && ringLocation(points, hole, ring.map((index) => points[index])) !== 1) continue;
+          const cycles = spliceNotch(points, ring, hole);
+          if (cycles === null) continue;
+          outlines[i] = cycles[0];
+          for (let j = 1; j < cycles.length; j++) outlines.splice(i + j, 0, cycles[j]);
+          return true;
+        }
+        return false;
+      };
+      for (let i = 1; i < loops.length; i++) {
+        const hole = loops[i], location = ringLocation(points, hole, outline);
+        if (location < 0) {
+          rejected.add(i);
+          continue;
+        }
+        accepted.push(hole);
+        if (location === 1 && trySplice(hole)) continue;
+        unspliced.push(hole);
+      }
+      if (outlines.length === 1) addRegion([outlines[0], ...unspliced]);
+      else {
+        // Assign remaining holes only after all of the boundary cuts have been applied.
+        const polygons = outlines.map((ring) => ring.map((index) => points[index]));
+        const regions = outlines.map((ring) => [ring]);
+        for (const hole of unspliced) {
+          const owner = polygons.findIndex((polygon) => ringLocation(points, hole, polygon) >= 0);
+          if (owner < 0) {
+            addRegion(accepted);
+            return triangles;
+          }
+          regions[owner].push(hole);
+        }
+        for (const region of regions) addRegion(region);
+      }
     }
     return triangles;
   };
