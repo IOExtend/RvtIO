@@ -257,17 +257,23 @@ public class BlockParserResynchronizationTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void RecoveryStopsAtASplitListedBlockAfterRegainingAlignment(bool scratch)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void RecoveryStopsAtASplitListedBlock(bool scratch, bool leadingFrame)
     {
         const uint listed = 724, split = 735, wall = 746, size = 8;
-        const int first = 23, length = 16 + (int)size, splitStart = first + length;
-        const int decoy = splitStart + 16 + 5;
+        const int first = 23, length = 16 + (int)size;
+        int splitStart = leadingFrame ? first + length : first;
+        int decoy = splitStart + 16 + 5;
         var chunk = new byte[decoy + length];
         WriteHeader(chunk, 0, 713, 400, 0x089A);
-        WriteHeader(chunk, first, listed, size, 0x089A);
-        WriteWord(chunk, first + length - 4, size);
+        if (leadingFrame)
+        {
+            WriteHeader(chunk, first, listed, size, 0x089A);
+            WriteWord(chunk, first + length - 4, size);
+        }
         WriteHeader(chunk, splitStart, split, length + 5 + 4, 0x089A);
         WriteHeader(chunk, decoy, wall, size, 0x077B);
         WriteWord(chunk, decoy + length - 4, size);
@@ -293,7 +299,7 @@ public class BlockParserResynchronizationTests
 
         var row = ElementBuilder.CreateElemTableElement(wall, state.ElemTable[wall], state, []);
         Assert.Equal("OST_Walls", row.Category);
-        Assert.True(state.BlockClassInventory.ContainsKey(0x089A));
+        Assert.Equal(leadingFrame, state.BlockClassInventory.ContainsKey(0x089A));
         Assert.False(state.BlockClassInventory.ContainsKey(0x077B));
     }
 

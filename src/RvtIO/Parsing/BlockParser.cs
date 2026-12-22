@@ -360,10 +360,15 @@ internal static class BlockParser
             }
             uint size = LittleEndianBytes.U32(chunk, pos + 8);
             int remaining = chunk.Length - pos - 16;
-            // Like the ordinary walk, stop at a listed block that continues in the next chunk.
-            if (atBoundary && limit - pos >= 16 && size <= MaxBlockSize && size > remaining
+            // Without a boundary, require a known class as well as a listed owner
+            // before treating the rest of the chunk as a split block's payload.
+            if (limit - pos >= 16 && size <= MaxBlockSize && size > remaining
                 && state.AllKnownIds.Contains(owner))
-                break;
+            {
+                ushort cls = LittleEndianBytes.U16(chunk, pos + 12);
+                if (atBoundary || cls != 0 && TfBlockDeserializer.HasClass(cls))
+                    break;
+            }
             if (size is >= 4 and <= MaxBlockSize && size <= remaining
                 && LittleEndianBytes.U32(chunk, pos + 12 + (int)size) == size)
             {
