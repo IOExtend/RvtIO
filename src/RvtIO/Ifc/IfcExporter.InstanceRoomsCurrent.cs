@@ -34,7 +34,7 @@ public partial class IfcExporter
         ifcType.StartsWith("IFCFLOW", StringComparison.Ordinal) || ifcType.StartsWith("IFCDISTRIBUTION", StringComparison.Ordinal)
         || ifcType is "IFCENERGYCONVERSIONDEVICE" or "IFCELECTRICDISTRIBUTIONPOINT" or "IFCELECTRICDISTRIBUTIONBOARD"
             or "IFCOUTLET" or "IFCSWITCHINGDEVICE" or "IFCFURNISHINGELEMENT" or "IFCFURNITURE"
-            or "IFCSYSTEMFURNITUREELEMENT" or "IFCBUILDINGELEMENTPROXY";
+            or "IFCSYSTEMFURNITUREELEMENT" or "IFCBUILDINGELEMENTPROXY" or "IFCTRANSPORTELEMENT";
 
     /// <summary>Whether the instance is asked for a room at all: a plain family instance that is exported as a room-related
     /// class and whose family is of a listed category. The category of the instance stands in where its family is not

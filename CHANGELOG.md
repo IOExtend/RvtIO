@@ -66,6 +66,11 @@ API between minor releases.
 
 ### Fixed
 
+- IFC export, current profile: an elevator or escalator now says what it is (`ELEVATOR` or `ESCALATOR` in the
+  `OperationType` of an IFC2X3 `IfcTransportElement`, the `PredefinedType` of an IFC4 one and of the type), and one
+  modelled in Specialty Equipment or Generic Models is an `IfcTransportElement` instead of an
+  `IfcBuildingElementProxy` when its family name or `IfcExportAs` says so (see
+  [Ramps and Transport Elements](docs/ifc-export.md#ramps-and-transport-elements-current-profile)).
 - A flat face whose loop is one closed edge or two edges meeting at both ends, such as the end of a round extrusion, takes the
   way the file walks the loop, as other loops do. Before, it followed the order of the stored points, so such ends faced into
   the solid and the read and computed meshes were left open. A computed type now faces the ends of every circle out of the solid,
