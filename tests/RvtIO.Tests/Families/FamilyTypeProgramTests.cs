@@ -2533,6 +2533,18 @@ public class FamilyTypeProgramTests
         if (through) Assert.False(answer["crossesStrip"]!.GetValue<bool>());
     }
 
+    [SkippableFact]
+    public void Script_RejectsAnEdgeCrossingAConcavityWithInteriorVertices()
+    {
+        var answer = RunFaceScript("""
+            const outer = [[0,0,0],[10,0,0],[10,10,0],[3,10,0],[3,4,0],[2,4,0],[2,10,0],[0,10,0]];
+            const hole = [[1,5,0],[1,6,0],[8,6,0],[8,5,0]];
+            const target = {positions: [], normals: [], indices: []};
+            console.log(JSON.stringify(appendFace({outer, inner: [hole], normal: [0,0,1]}, target)));
+            """);
+        Assert.False(answer.GetValue<bool>());
+    }
+
     private static JsonNode RunFaceScript(string probe)
     {
         const string after = "  // ---- A type of the family (ElementMeshes.ComputeShape).";

@@ -2058,7 +2058,30 @@
   // -1: exterior, 0: interior, 1: touches the boundary.
   const ringLocation = (points, ring, outline) => {
     const tolerance = -MESHER_TOLERANCE;
-    const onBoundary = (p) => outline.some((a, i) => !Number.isNaN(faceSegmentContact(a, outline[(i + 1) % outline.length], p)));
+    if (ring.length === 0) return 0;
+    let left = points[ring[0]][0], right = left, bottom = points[ring[0]][1], top = bottom;
+    for (const i of ring) {
+      const [x,y] = points[i];
+      left = Math.min(left, x); right = Math.max(right, x);
+      bottom = Math.min(bottom, y); top = Math.max(top, y);
+    }
+    let scale = Math.max(Math.abs(left), Math.abs(right), Math.abs(bottom), Math.abs(top));
+    for (const [x,y] of outline) scale = Math.max(scale, Math.abs(x), Math.abs(y));
+    // Box padding only; contact is still decided in the perpendicular direction of each edge.
+    const pad = Math.max(tolerance, 4 * CONTACT_ROUNDOFF * scale);
+    const candidates = [];
+    for (let i = 0; i < outline.length; i++) {
+      const a = outline[i], b = outline[(i + 1) % outline.length];
+      const minX = Math.min(a[0], b[0]) - pad, maxX = Math.max(a[0], b[0]) + pad;
+      const minY = Math.min(a[1], b[1]) - pad, maxY = Math.max(a[1], b[1]) + pad;
+      if (minX <= right && maxX >= left && minY <= top && maxY >= bottom) candidates.push({i, minX, maxX, minY, maxY});
+    }
+    // When the whole ring box misses the boundary, one point classifies the connected ring.
+    if (candidates.length === 0) return insideEvenOdd(points[ring[0]], outline) ? 0 : -1;
+
+    const onBoundary = (p) => candidates.some(({i, minX, maxX, minY, maxY}) =>
+      p[0] >= minX && p[0] <= maxX && p[1] >= minY && p[1] <= maxY &&
+      !Number.isNaN(faceSegmentContact(outline[i], outline[(i + 1) % outline.length], p)));
     let location = 0;
     for (const i of ring) {
       if (onBoundary(points[i])) location = 1;
@@ -2071,12 +2094,17 @@
       const b = points[ring[(i + 1) % ring.length]];
       const dx = b[0] - a[0], dy = b[1] - a[1], length = hypot(dx, dy);
       if (length <= tolerance) continue;
+      const left = Math.min(a[0], b[0]), right = Math.max(a[0], b[0]);
+      const bottom = Math.min(a[1], b[1]), top = Math.max(a[1], b[1]);
       const cuts = [];
       const addCut = (x, y) => {
         const t = ((x - a[0]) * dx + (y - a[1]) * dy) / (length * length);
         if (t > 0 && t < 1) cuts.push(t);
       };
-      for (let j = 0; j < outline.length; j++) {
+      let overlaps = false;
+      for (const {i: j, minX, maxX, minY, maxY} of candidates) {
+        if (minX > right || maxX < left || minY > top || maxY < bottom) continue;
+        overlaps = true;
         const p = outline[j];
         const q = outline[(j + 1) % outline.length];
         const sideP = dx * (p[1] - a[1]) - dy * (p[0] - a[0]);
@@ -2088,6 +2116,7 @@
           addCut(p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1]));
         }
       }
+      if (!overlaps) continue;
       const insideBetween = (from, to) => {
         const t = (from + to) / 2;
         const p = [a[0] + t * dx, a[1] + t * dy];

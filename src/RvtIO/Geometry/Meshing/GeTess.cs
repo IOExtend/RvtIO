@@ -770,15 +770,42 @@ internal static class GeTess
     private static bool RingInsideOutline((double X, double Y)[] pts, int[] ring, (double X, double Y)[] outline, out bool touches)
     {
         const double tolerance = -RendererTolerance;
+        touches = false;
+        if (ring.Length == 0) return true;
         IReadOnlyList<(double X, double Y)>[] polygon = [outline];
+        double left = pts[ring[0]].X, right = left, bottom = pts[ring[0]].Y, top = bottom;
+        foreach (int i in ring)
+        {
+            var p = pts[i];
+            left = Math.Min(left, p.X); right = Math.Max(right, p.X);
+            bottom = Math.Min(bottom, p.Y); top = Math.Max(top, p.Y);
+        }
+        static double Magnitude((double X, double Y) p) => Math.Max(Math.Abs(p.X), Math.Abs(p.Y));
+        double scale = Math.Max(Magnitude((left, bottom)), Magnitude((right, top)));
+        foreach (var p in outline) scale = Math.Max(scale, Magnitude(p));
+        // Conservative box padding only: the predicate still measures error perpendicular to each edge.
+        double pad = Math.Max(tolerance, 4 * ContactRoundoff * scale);
+        var candidates = new List<(int Index, double Left, double Right, double Bottom, double Top)>();
+        for (int i = 0; i < outline.Length; i++)
+        {
+            var a = outline[i];
+            var b = outline[(i + 1) % outline.Length];
+            var bounds = (Index: i, Left: Math.Min(a.X, b.X) - pad, Right: Math.Max(a.X, b.X) + pad,
+                Bottom: Math.Min(a.Y, b.Y) - pad, Top: Math.Max(a.Y, b.Y) + pad);
+            if (bounds.Left <= right && bounds.Right >= left && bounds.Bottom <= top && bounds.Top >= bottom)
+                candidates.Add(bounds);
+        }
+        // A connected ring whose entire box misses the outline cannot cross it or touch it.
+        if (candidates.Count == 0) return InsideEvenOdd(pts[ring[0]], polygon);
+
         bool OnBoundary((double X, double Y) p)
         {
-            for (int i = 0; i < outline.Length; i++)
-                if (OnFaceSegment(outline[i], outline[(i + 1) % outline.Length], p, out _)) return true;
+            foreach (var edge in candidates)
+                if (p.X >= edge.Left && p.X <= edge.Right && p.Y >= edge.Bottom && p.Y <= edge.Top
+                    && OnFaceSegment(outline[edge.Index], outline[(edge.Index + 1) % outline.Length], p, out _)) return true;
             return false;
         }
 
-        touches = false;
         foreach (int i in ring)
         {
             if (OnBoundary(pts[i])) touches = true;
@@ -792,9 +819,15 @@ internal static class GeTess
             var b = pts[ring[(i + 1) % ring.Length]];
             double dx = b.X - a.X, dy = b.Y - a.Y, length = Hypot(dx, dy);
             if (length <= tolerance) continue;
+            double minX = Math.Min(a.X, b.X), maxX = Math.Max(a.X, b.X);
+            double minY = Math.Min(a.Y, b.Y), maxY = Math.Max(a.Y, b.Y);
             List<double>? cuts = null;
-            for (int j = 0; j < outline.Length; j++)
+            bool overlaps = false;
+            foreach (var edge in candidates)
             {
+                if (edge.Left > maxX || edge.Right < minX || edge.Bottom > maxY || edge.Top < minY) continue;
+                overlaps = true;
+                int j = edge.Index;
                 var p = outline[j];
                 var q = outline[(j + 1) % outline.Length];
                 double sideP = dx * (p.Y - a.Y) - dy * (p.X - a.X);
@@ -806,6 +839,7 @@ internal static class GeTess
                     AddCut((p.X + t * (q.X - p.X), p.Y + t * (q.Y - p.Y)));
                 }
             }
+            if (!overlaps) continue;
             double previous = 0;
             if (cuts != null)
             {

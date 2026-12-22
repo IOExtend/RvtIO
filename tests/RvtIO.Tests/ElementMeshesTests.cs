@@ -442,6 +442,20 @@ public class ElementMeshesTests
     }
 
     [Fact]
+    public void InteriorTrimVertices_DoNotHideAnEdgeCrossingAConcavity()
+    {
+        var face = Face([[0, 0, 0], [10, 0, 0], [10, 10, 0], [3, 10, 0], [3, 4, 0],
+            [2, 4, 0], [2, 10, 0], [0, 10, 0]], [0, 0, 1]);
+        // All four corners and edge midpoints lie inside, but both horizontal edges cross the notch.
+        face.InnerVertices = [[[1, 5, 0], [1, 6, 0], [8, 6, 0], [8, 5, 0]]];
+
+        var (meshes, failed) = ElementMeshes.Triangulate([face], _ => 0);
+
+        Assert.Equal(1, failed);
+        Assert.Equal(94, Area(meshes), 9);
+    }
+
+    [Fact]
     public void RingAgainstItsNormal_IsWoundAroundTheNormal()
     {
         // A mirrored placement keeps the order of the corners and maps the normal: the ring runs clockwise around it.
