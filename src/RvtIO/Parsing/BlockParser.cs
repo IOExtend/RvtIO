@@ -359,6 +359,11 @@ internal static class BlockParser
                 continue;
             }
             uint size = LittleEndianBytes.U32(chunk, pos + 8);
+            int remaining = chunk.Length - pos - 16;
+            // Like the ordinary walk, stop at a listed block that continues in the next chunk.
+            if (atBoundary && limit - pos >= 16 && size <= MaxBlockSize && size > remaining
+                && state.AllKnownIds.Contains(owner))
+                break;
             if (size is >= 4 and <= MaxBlockSize && size <= limit - pos - 16
                 && LittleEndianBytes.U32(chunk, pos + 12 + (int)size) == size)
             {

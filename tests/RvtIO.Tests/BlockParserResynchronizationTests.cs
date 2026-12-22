@@ -225,6 +225,47 @@ public class BlockParserResynchronizationTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RecoveryStopsAtASplitListedBlockAfterRegainingAlignment(bool scratch)
+    {
+        const uint listed = 724, split = 735, wall = 746, size = 8;
+        const int first = 23, length = 16 + (int)size, splitStart = first + length;
+        const int decoy = splitStart + 16 + 5;
+        var chunk = new byte[decoy + length];
+        WriteHeader(chunk, 0, 713, 400, 0x089A);
+        WriteHeader(chunk, first, listed, size, 0x089A);
+        WriteWord(chunk, first + length - 4, size);
+        WriteHeader(chunk, splitStart, split, length + 5 + 4, 0x089A);
+        WriteHeader(chunk, decoy, wall, size, 0x077B);
+        WriteWord(chunk, decoy + length - 4, size);
+
+        var next = new byte[4 + length];
+        // Four continuation bytes precede the wall; use a zero wall hash so the
+        // ordinary chunk walk recognizes the continuation bytes as padding.
+        WriteHeader(next, 4, wall, size, 0x0200);
+        WriteWord(next, 8, 0);
+        WriteWord(next, next.Length - 4, size);
+        using var temporary = new MemoryStream();
+        var chunks = new PartitionChunks(scratch ? new PartitionChunks.Backing(temporary) : null);
+        chunks.Add(chunk);
+        chunks.Add(next);
+        var state = new ParsingState
+        {
+            Chunks = chunks, NonRecordChunks = chunks, PartitionChunkCount = 2, StaleCopiesRemoved = true,
+            AllKnownIds = [listed, split, wall], ElemTable = new() { [listed] = 0, [split] = 0, [wall] = 0 },
+            Records = new() { [wall] = new ElementRecord { ElemId = wall } },
+        };
+
+        RvtFileReader.ParseBlocks(state, null);
+
+        var row = ElementBuilder.CreateElemTableElement(wall, state.ElemTable[wall], state, []);
+        Assert.Equal("OST_Walls", row.Category);
+        Assert.True(state.BlockClassInventory.ContainsKey(0x089A));
+        Assert.False(state.BlockClassInventory.ContainsKey(0x077B));
+    }
+
+    [Theory]
     [InlineData(true, true)]
     [InlineData(false, false)]
     public void RecoveryDoesNotScanSplitKnownBlocksOrNonPartitionStreams(bool listed, bool partition)
