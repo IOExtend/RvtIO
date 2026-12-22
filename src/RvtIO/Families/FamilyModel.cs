@@ -265,9 +265,9 @@ internal sealed record FamilyArrayPlace(int ArrayId, long? CountParameterId, int
 /// only distances within it, so a type whose relations the stored places of the group already meet leaves it where it is,
 /// whichever element holds it. The model holds the oldest, <c>ElementId</c>, and a type that moves any of <c>Variables</c> from
 /// its stored value is refused. A group that is <c>Verified</c> is held by its oldest element, an ordinary reference plane or a
-/// straight line of a sketch of its own that holds no form (one the Revit API called a model line), which Revit held in every
-/// type of the families it was compared with: a type may move the rest of it. It is still listed, for a family that lays this one
-/// into its own (the group stays where the host has it there, and a profile is solved with every stay unverified).
+/// straight line of a sketch of its own that holds no form, drawn or not (one the Revit API called a model line), which Revit
+/// held in every type of the families it was compared with: a type may move the rest of it. It is still listed, for a family that
+/// lays this one into its own (the group stays where the host has it there, and a profile is solved with every stay unverified).
 /// </summary>
 internal sealed record FamilyStay(IReadOnlyList<int> Variables, int ElementId, bool Verified = false);
 

@@ -65,6 +65,9 @@ API between minor releases.
 - A void of a family whose types decide with a yes/no parameter ("Cuts Geometry") whether it cuts is part of the cut only in the
   types that let it cut: the others show the solid whole, and the types that were refused as unrecognized are computed. The saved
   type that lets no void cut is no longer taken for the one with the cut.
+- A family type is refused, instead of computed with a shape its relations may not settle, when it moves a group whose oldest
+  element is a line of the sketch of a form no type draws, and when the profile of a revolution has two or more slanted sides
+  and its sketch holds a right angle between two lines.
 - A hole of a face that runs along the outline stays open. Before, the mesher asked whether most of the points of a hole lie
   inside the outline, which is chance for points on it, so such a hole could be filled in GLB and Scene output, and a family
   type with such a face could be refused.

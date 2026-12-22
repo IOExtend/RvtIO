@@ -1287,6 +1287,168 @@ public class FamilyModelBuilderTests
         Assert.Equal(("unverified-anchor", $"{line}"), (refusal?.Code, refusal?.Detail));
     }
 
+    // The line of the model line family is one of the sketch of a sweep no type draws (80, which is not read): Revit was not
+    // seen to hold a group by such a line, so a type that moves the group is refused. The sketch names the sweep as its user,
+    // or names the path 61 of the sweep, which names the sweep.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ALineOfTheSketchOfAFormNoTypeDrawsDoesNotHoldItsGroup(bool throughPath)
+    {
+        var records = SyntheticFamily.HeldByModelLine();
+        records = records with
+        {
+            UndrawnForms = new HashSet<int> { 80 },
+            Referrers =
+            [
+                .. records.Referrers,
+                .. throughPath
+                    ? [new(60, "VarSketch", "SketchBase.m_userId", 61), new FamilyReferrer(61, "Path3d", "SketchBase.m_userId", 80)]
+                    : new[] { new FamilyReferrer(60, "VarSketch", "SketchBase.m_userId", 80) },
+            ],
+        };
+
+        Assert.Null(Solve(records).Refusal);
+        var refusal = Solve(records, 4).Refusal;
+
+        Assert.Equal(("unverified-anchor", "-5"), (refusal?.Code, refusal?.Detail));
+    }
+
+    // The path 61 names its sweep, or the sweep or swept blend names its path: either makes it the path of the form.
+    private static FamilyReferrer PathOfForm(string field) => field == "SketchBase.m_userId"
+        ? new(61, "Path3d", field, 80)
+        : new(80, field[..field.IndexOf('.')], field, 61);
+
+    // The path of the sweep was picked from the line: its member 62 names the line, and no sketch names the sweep.
+    [Theory]
+    [InlineData("SketchBase.m_userId")]
+    [InlineData("SweepElem.m_path3dId")]
+    [InlineData("SweptBlendElem.m_path3dId")]
+    public void ALinePickedForThePathOfASweepNoTypeDrawsDoesNotHoldItsGroup(string link)
+    {
+        var records = SyntheticFamily.HeldByModelLine();
+        records = records with
+        {
+            UndrawnForms = new HashSet<int> { 80 },
+            PathPicks = new Dictionary<int, IReadOnlySet<int>> { [61] = new HashSet<int> { -5 } },
+            Referrers =
+            [
+                .. records.Referrers,
+                PathOfForm(link),
+                new(62, "CurveElem", "Path3dMembership.GroupMembership.m_groupId", 61),
+                new(62, "CurveElem", "EdgeRefCurveData.GeomRef.m_elemId", -5),
+            ],
+        };
+
+        Assert.Null(Solve(records).Refusal);
+        var refusal = Solve(records, 4).Refusal;
+
+        Assert.Equal(("unverified-anchor", "-5"), (refusal?.Code, refusal?.Detail));
+    }
+
+    // The line of the model line family is one of a sketch that no sketch names a form for, but the form no type draws names the
+    // sketch itself: its lines hold no group, so a type that moves the group is refused.
+    [Theory]
+    [InlineData("SweepElem", "ProfileData.m_profileSketchId")]
+    [InlineData("SweepElem", "SweepElem.m_pathSketchId")]
+    [InlineData("RevolutionElem", "RevolutionElem.m_sketchId")]
+    [InlineData("ExtrusionElem", "ExtrusionElemExtrusionHelper.ExtrusionHelper.m_sketchId")]
+    [InlineData("BlendElem", "BlendElem.m_sketchIds")]
+    public void ALineOfASketchNamedOnlyByAFormNoTypeDrawsDoesNotHoldItsGroup(string form, string field)
+    {
+        var records = SyntheticFamily.HeldByModelLine();
+        records = records with
+        {
+            UndrawnForms = new HashSet<int> { 80 },
+            Referrers = [.. records.Referrers, new(80, form, field, 60)],
+        };
+
+        Assert.Null(Solve(records).Refusal);
+        var refusal = Solve(records, 4).Refusal;
+
+        Assert.Equal(("unverified-anchor", "-5"), (refusal?.Code, refusal?.Detail));
+    }
+
+    // The path of the sweep was picked from another line of the sketch: the model line is still a line of a sketch of its own
+    // and holds its group.
+    [Theory]
+    [InlineData("SketchBase.m_userId")]
+    [InlineData("SweepElem.m_path3dId")]
+    [InlineData("SweptBlendElem.m_path3dId")]
+    public void ASiblingOfALinePickedForThePathOfASweepNoTypeDrawsHoldsItsGroup(string link)
+    {
+        var records = SyntheticFamily.HeldByModelLine();
+        records = records with
+        {
+            UndrawnForms = new HashSet<int> { 80 },
+            PathPicks = new Dictionary<int, IReadOnlySet<int>> { [61] = new HashSet<int> { -6 } },
+            Lines = [.. records.Lines, new(-6, 60, true, [0, 1, 0], [1.5, 1, 0])],
+            Referrers =
+            [
+                .. records.Referrers,
+                PathOfForm(link),
+                new(62, "CurveElem", "Path3dMembership.GroupMembership.m_groupId", 61),
+                new(62, "CurveElem", "EdgeRefCurveData.GeomRef.m_elemId", -6),
+            ],
+        };
+
+        Assert.Null(Solve(records).Refusal);
+        var (corners, _, _) = Shape(records, 4);
+
+        Assert.Equal([(-2.5, -0.5), (1.5, -0.5), (1.5, 0.5), (-2.5, 0.5)], corners);
+    }
+
+    // Two ids that no element has are both read as int.MinValue (FamilyCapEdgeReaderTests): the sketch the sweep names by one
+    // is not the user an unrelated path names by the other, so the line picked for that path still holds its group.
+    [Fact]
+    public void UnresolvedReferencesDoNotJoinAPathToASweepNoTypeDraws()
+    {
+        var records = SyntheticFamily.HeldByModelLine();
+        records = records with
+        {
+            UndrawnForms = new HashSet<int> { 80 },
+            PathPicks = new Dictionary<int, IReadOnlySet<int>> { [61] = new HashSet<int> { -5 } },
+            Referrers =
+            [
+                .. records.Referrers,
+                new(80, "SweepElem", "ProfileData.m_profileSketchId", int.MinValue),
+                new(61, "Path3d", "SketchBase.m_userId", int.MinValue),
+                new(62, "CurveElem", "Path3dMembership.GroupMembership.m_groupId", 61),
+                new(62, "CurveElem", "EdgeRefCurveData.GeomRef.m_elemId", -5),
+            ],
+        };
+
+        Assert.Null(Solve(records).Refusal);
+        var (corners, _, _) = Shape(records, 4);
+
+        Assert.Equal([(-2.5, -0.5), (1.5, -0.5), (1.5, 0.5), (-2.5, 0.5)], corners);
+    }
+
+    // Picking the line that holds the group still takes it out of the lines of its own sketch.
+    [Fact]
+    public void APickedLineWithAnUnpickedSiblingInItsSketchDoesNotHoldItsGroup()
+    {
+        var records = SyntheticFamily.HeldByModelLine();
+        records = records with
+        {
+            UndrawnForms = new HashSet<int> { 80 },
+            PathPicks = new Dictionary<int, IReadOnlySet<int>> { [61] = new HashSet<int> { -5 } },
+            Lines = [.. records.Lines, new(-6, 60, true, [0, 1, 0], [1.5, 1, 0])],
+            Referrers =
+            [
+                .. records.Referrers,
+                new(61, "Path3d", "SketchBase.m_userId", 80),
+                new(62, "CurveElem", "Path3dMembership.GroupMembership.m_groupId", 61),
+                new(62, "CurveElem", "EdgeRefCurveData.GeomRef.m_elemId", -5),
+            ],
+        };
+
+        Assert.Null(Solve(records).Refusal);
+        var refusal = Solve(records, 4).Refusal;
+
+        Assert.Equal(("unverified-anchor", "-5"), (refusal?.Code, refusal?.Detail));
+    }
+
     [Fact]
     public void APinnedPlaneAnchorsAGroupWithOlderElements()
     {
