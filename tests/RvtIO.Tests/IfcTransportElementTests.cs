@@ -52,12 +52,13 @@ public class IfcTransportElementTests
         SerializedExportId = exportId,
     };
 
-    private static Element TransportInstance(int id, int typeId, string name, string familyName, Guid? exportId = null) => new()
+    private static Element TransportInstance(int id, int typeId, string name, string familyName, Guid? exportId = null,
+        int categoryId = VerticalCirculationCategoryId) => new()
     {
         Id = id,
         TypeId = typeId,
-        CategoryId = VerticalCirculationCategoryId,
-        Category = "OST_VerticalCirculation",
+        CategoryId = categoryId,
+        Category = ((RvtIO.BuiltIns.BuiltInCategory)categoryId).ToString(),
         Name = name,
         FamilyName = familyName,
         SerializedExportId = exportId,
@@ -107,7 +108,7 @@ public class IfcTransportElementTests
         var elements = Regex.Matches(ifc, @"^#(\d+)=IFCTRANSPORTELEMENT\(([^\r\n]*)\);$", RegexOptions.Multiline);
         Assert.Equal(2, elements.Count);
         foreach (Match match in elements)
-            Assert.Matches(@",'10[12]',\$,\$,\$$", match.Groups[2].Value);
+            Assert.Matches(@",'10[12]',\.ELEVATOR\.,\$,\$$", match.Groups[2].Value);
 
         Assert.Contains($"'{IfcGuid.ToIfcGuid(inst1Guid)}'", elements[0].Groups[2].Value);
         Assert.Contains($"'{IfcGuid.ToIfcGuid(inst2Guid)}'", elements[1].Groups[2].Value);
@@ -117,7 +118,7 @@ public class IfcTransportElementTests
         string[] typeArgs = IfcExporter.SplitStepArguments(typeMatch.Groups[2].Value);
         Assert.Equal("'200'", typeArgs[7]);
         Assert.Equal("$", typeArgs[8]);
-        Assert.Equal(".NOTDEFINED.", typeArgs[9]);
+        Assert.Equal(".ELEVATOR.", typeArgs[9]);
 
         Assert.Single(Regex.Matches(ifc, $@"^#\d+=IFCRELDEFINESBYTYPE\([^\r\n]*,\(#{elements[0].Groups[1].Value},#{elements[1].Groups[1].Value}\),#{typeEntityId}\);$", RegexOptions.Multiline));
 
@@ -224,11 +225,173 @@ public class IfcTransportElementTests
         string[] elemArgs = IfcExporter.SplitStepArguments(elemMatch.Groups[1].Value);
         Assert.Equal(9, elemArgs.Length);
         Assert.Equal("'101'", elemArgs[7]);
-        Assert.Equal(".NOTDEFINED.", elemArgs[8]);
+        Assert.Equal(".ESCALATOR.", elemArgs[8]);
 
         var typeMatch = Assert.Single(Regex.Matches(ifc, @"^#\d+=IFCTRANSPORTELEMENTTYPE\(([^\r\n]*)\);$", RegexOptions.Multiline));
         string[] typeArgs = IfcExporter.SplitStepArguments(typeMatch.Groups[1].Value);
         Assert.Equal(10, typeArgs.Length);
-        Assert.Equal(".NOTDEFINED.", typeArgs[9]);
+        Assert.Equal(".ESCALATOR.", typeArgs[9]);
+    }
+
+    private const int SpecialityEquipmentCategoryId = -2001350;
+    private const int GenericModelCategoryId = -2000151;
+    private const int FurnitureCategoryId = -2000080;
+
+    /// <summary>One placed instance (101) of a type (200) in the category, both of the family.</summary>
+    private static RevitFileInfo OfFamily(string familyName, int categoryId, Action<Element, Element>? change = null)
+    {
+        var type = TypeSymbol(200, "Type A", familyName);
+        type.CategoryId = categoryId;
+        type.Category = ((RvtIO.BuiltIns.BuiltInCategory)categoryId).ToString();
+        var instance = TransportInstance(101, 200, "Type A", familyName, categoryId: categoryId);
+        change?.Invoke(instance, type);
+        return Document(type, instance);
+    }
+
+    /// <summary>The OperationType of the occurrence and the PredefinedType of the type of the one transport element, or null
+    /// when the element is not a transport element.</summary>
+    private static (string Operation, string Type)? Transport(string ifc)
+    {
+        var occurrence = Regex.Match(ifc, @"^#\d+=IFCTRANSPORTELEMENT\(([^\r\n]*)\);$", RegexOptions.Multiline);
+        if (!occurrence.Success) return null;
+        var type = Assert.Single(Regex.Matches(ifc, @"^#\d+=IFCTRANSPORTELEMENTTYPE\(([^\r\n]*)\);$", RegexOptions.Multiline));
+        return (IfcExporter.SplitStepArguments(occurrence.Groups[1].Value)[8],
+            IfcExporter.SplitStepArguments(type.Groups[1].Value)[9]);
+    }
+
+    [Theory]
+    [InlineData("Elevator-Hydraulic", ".ELEVATOR.", ".ELEVATOR.")]
+    [InlineData("M_Escalator", ".ESCALATOR.", ".ESCALATOR.")]
+    [InlineData("Passenger Lift", ".ELEVATOR.", ".ELEVATOR.")]
+    [InlineData("Elevator Door-Center", "$", ".NOTDEFINED.")]
+    [InlineData("Escalator and Elevator", "$", ".NOTDEFINED.")]
+    [InlineData("Conveying System", "$", ".NOTDEFINED.")]
+    public void VerticalCirculation_TypeFollowsTheFamilyName(string family, string operation, string type) =>
+        Assert.Equal((operation, type), Transport(Export(OfFamily(family, VerticalCirculationCategoryId))));
+
+    [Theory]
+    [InlineData("Elevator", "ELEVATOR")]
+    [InlineData("Elevator-Hydraulic", "ELEVATOR")]
+    [InlineData("Passenger Elevator - Traction", "ELEVATOR")]
+    [InlineData("Elevator-Machine Room Less", "ELEVATOR")]
+    [InlineData("Passenger Lift", "ELEVATOR")]
+    [InlineData("M_Escalator", "ESCALATOR")]
+    public void ElevatorOrEscalatorFamilyOfTheProxyCategories_IsATransportElement(string family, string expected)
+    {
+        foreach (int category in new[] { SpecialityEquipmentCategoryId, GenericModelCategoryId })
+        {
+            string ifc = Export(OfFamily(family, category));
+
+            Assert.Equal(($".{expected}.", $".{expected}."), Transport(ifc));
+            Assert.DoesNotContain("=IFCBUILDINGELEMENTPROXY", ifc);
+            Assert.DoesNotContain("Pset_BuildingElementProxyCommon", ifc);
+            Assert.Contains("'Pset_TransportElementCommon'", ifc);
+        }
+    }
+
+    [Theory]
+    [InlineData("Elevator Door-Center")]
+    [InlineData("Elevator - Door")]
+    [InlineData("Elevator-Call Button")]
+    [InlineData("Elevator Pit Ladder")]
+    [InlineData("Ladder for Elevator")]
+    [InlineData("Elevator Machine Room")]
+    [InlineData("Scissor Lift")]
+    [InlineData("Cabinet")]
+    public void OtherFamiliesOfTheProxyCategories_StayProxies(string family)
+    {
+        foreach (int category in new[] { SpecialityEquipmentCategoryId, GenericModelCategoryId })
+        {
+            string ifc = Export(OfFamily(family, category));
+
+            Assert.Null(Transport(ifc));
+            Assert.Contains("=IFCBUILDINGELEMENTPROXY(", ifc);
+        }
+    }
+
+    [Fact]
+    public void ElevatorFamilyOfAnotherCategory_KeepsItsClass()
+    {
+        string ifc = Export(OfFamily("Elevator", FurnitureCategoryId));
+
+        Assert.Null(Transport(ifc));
+        Assert.Contains("=IFCFURNISHINGELEMENT(", ifc);
+    }
+
+    [Theory]
+    [InlineData("IfcExportAs", "IfcTransportElement.ESCALATOR", "ESCALATOR")]
+    [InlineData("IfcExportAs[Type]", "IfcTransportElementType.MOVINGWALKWAY", "MOVINGWALKWAY")]
+    [InlineData("IfcExportAs", "IfcTransportElement", "NOTDEFINED")]
+    public void IfcExportAs_MakesATransportElementOfAnotherFamily(string parameter, string value, string expected)
+    {
+        var info = OfFamily("Cabinet", GenericModelCategoryId, (instance, type) =>
+        {
+            var target = parameter.EndsWith("[Type]", StringComparison.Ordinal) ? type : instance;
+            target.Parameters = [.. target.Parameters ?? [], TextParameter(500, parameter, value)];
+        });
+
+        var transport = Transport(Export(info));
+
+        Assert.Equal((expected == "NOTDEFINED" ? "$" : $".{expected}.", $".{expected}."), transport);
+    }
+
+    [Fact]
+    public void IfcExportAsAnotherClass_KeepsTheElevatorFamilyAProxy()
+    {
+        var info = OfFamily("Elevator", GenericModelCategoryId, (instance, _) =>
+            instance.Parameters = [.. instance.Parameters!, TextParameter(500, "IfcExportAs", "IfcBuildingElementProxy")]);
+
+        string ifc = Export(info);
+
+        Assert.Null(Transport(ifc));
+        Assert.Contains("=IFCBUILDINGELEMENTPROXY(", ifc);
+    }
+
+    [Theory]
+    [InlineData("IfcExportType", false)]
+    [InlineData("IFC_EXPORT_PREDEFINEDTYPE", true)]
+    public void UserPredefinedType_WinsOverTheFamilyName(string parameter, bool builtIn)
+    {
+        var info = OfFamily("Elevator", VerticalCirculationCategoryId, (instance, _) =>
+            instance.Parameters = [.. instance.Parameters!, TextParameter(builtIn ? -1019016 : 500, parameter, "Escalator")]);
+
+        Assert.Equal((".ESCALATOR.", ".ESCALATOR."), Transport(Export(info)));
+    }
+
+    [Fact]
+    public void InstancesOfOneTypeThatDiffer_LeaveTheTypeNotDefined()
+    {
+        var second = TransportInstance(102, 200, "Type A", "Elevator");
+        second.Parameters = [.. second.Parameters!, TextParameter(500, "IfcExportType", "ESCALATOR")];
+
+        string ifc = Export(Document(TypeSymbol(200, "Type A", "Elevator"),
+            TransportInstance(101, 200, "Type A", "Elevator"), second));
+
+        var type = Assert.Single(Regex.Matches(ifc, @"=IFCTRANSPORTELEMENTTYPE\(([^\r\n]*)\);"));
+        Assert.Equal(".NOTDEFINED.", IfcExporter.SplitStepArguments(type.Groups[1].Value)[9]);
+        Assert.Equal([".ELEVATOR.", ".ESCALATOR."], Regex.Matches(ifc, @"=IFCTRANSPORTELEMENT\(([^\r\n]*)\);")
+            .Select(match => IfcExporter.SplitStepArguments(match.Groups[1].Value)[8]));
+    }
+
+    [Fact]
+    public void ElevatorOfAProxyCategory_KeepsTheReferenceAndTheRoomOfTheProxy()
+    {
+        Element instance = null!;
+        var info = OfFamily("Elevator", SpecialityEquipmentCategoryId, (placed, _) =>
+        {
+            placed.ValidatedProxyTypeReferenceName = "Type name of the symbol record";
+            instance = placed;
+        });
+
+        string ifc = Export(info);
+
+        var sets = Regex.Matches(ifc, @"=IFCRELDEFINESBYPROPERTIES\([^\r\n]*,\((#\d+)\),(#\d+)\);");
+        string occurrence = Regex.Match(ifc, @"^(#\d+)=IFCTRANSPORTELEMENT\(", RegexOptions.Multiline).Groups[1].Value;
+        var common = Assert.Single(sets
+            .Where(match => match.Groups[1].Value == occurrence)
+            .Select(match => Regex.Match(ifc, $@"^{match.Groups[2].Value}=IFCPROPERTYSET\([^,]+,[^,]+,'Pset_TransportElementCommon',[^,]*,\((#\d+)\)\);", RegexOptions.Multiline))
+            .ToList(), match => match.Success);
+        Assert.Contains($"\n{common.Groups[1].Value}=IFCPROPERTYSINGLEVALUE('Reference','',IFCIDENTIFIER('Type name of the symbol record'),$);", ifc);
+        Assert.True(IfcExporter.IsRoomInstanceCurrent(instance, "IFCTRANSPORTELEMENT"));
     }
 }

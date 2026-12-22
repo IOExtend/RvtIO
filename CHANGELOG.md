@@ -56,6 +56,11 @@ API between minor releases.
 
 ### Fixed
 
+- IFC export, current profile: an elevator or escalator now says what it is (`ELEVATOR` or `ESCALATOR` in the
+  `OperationType` of an IFC2X3 `IfcTransportElement`, the `PredefinedType` of an IFC4 one and of the type), and one
+  modelled in Specialty Equipment or Generic Models is an `IfcTransportElement` instead of an
+  `IfcBuildingElementProxy` when its family name or `IfcExportAs` says so (see
+  [Ramps and Transport Elements](docs/ifc-export.md#ramps-and-transport-elements-current-profile)).
 - A void of a family whose types decide with a yes/no parameter ("Cuts Geometry") whether it cuts is part of the cut only in the
   types that let it cut: the others show the solid whole, and the types that were refused as unrecognized are computed. The saved
   type that lets no void cut is no longer taken for the one with the cut.

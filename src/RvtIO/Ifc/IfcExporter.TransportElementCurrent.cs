@@ -1,0 +1,111 @@
+using System.Text.RegularExpressions;
+using RvtIO.Model;
+
+namespace RvtIO.Ifc;
+
+public partial class IfcExporter
+{
+    private const int SpecialityEquipmentCategoryId = -2001350;
+    private const int GenericModelCategoryId = -2000151;
+
+    // Revit's own "Export to IFC As" and "IFC Predefined Type" parameters of an instance and of a type.
+    private const int IfcExportAsParamId = -1019014;
+    private const int IfcExportTypeAsParamId = -1019015;
+    private const int IfcPredefinedTypeParamId = -1019016;
+    private const int IfcTypePredefinedTypeParamId = -1019017;
+
+    /// <summary>The values that both IfcTransportElementTypeEnum of IFC2X3 and of IFC4 have, without USERDEFINED, which needs a
+    /// name of its own.</summary>
+    private static readonly string[] TransportElementTypes = ["ELEVATOR", "ESCALATOR", "MOVINGWALKWAY", "NOTDEFINED"];
+
+    /// <summary>A family of Specialty Equipment or Generic Models that is an elevator or escalator itself: the noun ends the name,
+    /// and only a drive or use variant may follow a hyphen. "Elevator Door-Center", "Elevator Pit Ladder" and
+    /// "Elevator-Call Button" are parts of one and do not match; "lift" alone is left out (scissor lift, car lift).</summary>
+    private static readonly Regex TransportFamilyName = new(
+        @"(?:^|[\s_])(?:elevator|escalator|passenger[\s_]+lift)(?:[\s_]*\d+)?"
+        + @"(?:\s*-\s*(?:hydraulic|traction|electric|mrl|machine[\s-]room[\s-]less|passenger|service|freight|goods|glass|panoramic|straight|\d+))*\s*$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    /// <summary>"Ladder for Elevator" ends with the noun but is not an elevator.</summary>
+    private static readonly Regex TransportPartName = new(
+        @"(?<![a-z])(?:door|doors|for|of|to|at)(?![a-z])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    /// <summary>Whether the current profile writes the element as IfcTransportElement: every element of Vertical Circulation, and
+    /// an element of Specialty Equipment or Generic Models that says so in "IfcExportAs" or, without such a parameter, whose family
+    /// is named as an elevator or escalator. Other elements of the two categories stay what they were.</summary>
+    internal static bool IsTransportElementCurrent(Element element, IReadOnlyDictionary<int, Element> elementsById)
+    {
+        if (element.CategoryId == VerticalCirculationCategoryId) return true;
+        if (element.CategoryId is not (SpecialityEquipmentCategoryId or GenericModelCategoryId)) return false;
+        Element? type = TransportElementTypeElement(element, elementsById);
+        if (DeclaredIfcExportAs(element, type) is { } declared) return IsTransportElementClass(declared.Class);
+        string? family = TransportElementFamilyName(element, type);
+        return family != null && TransportFamilyName.IsMatch(family) && !TransportPartName.IsMatch(family);
+    }
+
+    /// <summary>OperationType (IFC2X3) or PredefinedType (IFC4) of a transport element and of its type: the value the user set
+    /// in "IfcExportAs" or "IfcExportType", else what the family name says, else NOTDEFINED.</summary>
+    internal static string ResolveTransportElementTypeCurrent(Element element, IReadOnlyDictionary<int, Element> elementsById)
+    {
+        Element? type = TransportElementTypeElement(element, elementsById);
+        var declaredClass = DeclaredIfcExportAs(element, type);
+        // The user maps the element to another class, so nothing is derived for it.
+        if (declaredClass is { } other && !IsTransportElementClass(other.Class)) return "NOTDEFINED";
+        string? declared = declaredClass?.PredefinedType
+            ?? IfcOverrideText(element, IfcPredefinedTypeParamId, "IfcExportType", "IfcType")
+            ?? IfcOverrideText(type, IfcTypePredefinedTypeParamId, "IfcExportType[Type]", "IfcType[Type]", "IfcExportType", "IfcType");
+        if (declared != null)
+            return TransportElementTypes.FirstOrDefault(value => value.Equals(declared, StringComparison.OrdinalIgnoreCase)) ?? "NOTDEFINED";
+
+        string family = TransportElementFamilyName(element, type) ?? "";
+        var words = Regex.Split(family.ToLowerInvariant(), "[^a-z]+");
+        // An "Elevator Door" is no elevator.
+        if (words.Contains("door") || words.Contains("doors")) return "NOTDEFINED";
+        bool escalator = words.Contains("escalator") || words.Contains("escalators");
+        bool elevator = words.Contains("elevator") || words.Contains("elevators") || words.Contains("lift") || words.Contains("lifts");
+        return escalator == elevator ? "NOTDEFINED" : escalator ? "ESCALATOR" : "ELEVATOR";
+    }
+
+    /// <summary>The optional OperationType of an IFC2X3 occurrence, unset when not defined.</summary>
+    private static string TransportOperationArgument(string transportType) =>
+        transportType == "NOTDEFINED" ? "$" : $".{transportType}.";
+
+    private static Element? TransportElementTypeElement(Element element, IReadOnlyDictionary<int, Element> elementsById) =>
+        elementsById.GetValueOrDefault(ResolveTypeObjectElementId(element, elementsById, currentProfile: true));
+
+    private static string? TransportElementFamilyName(Element element, Element? type)
+    {
+        if (type?.ValidatedIfcTypeObjectName is { } full && full.IndexOf(':') is > 0 and var separator)
+            return full[..separator];
+        return string.IsNullOrEmpty(type?.FamilyName) ? element.FamilyName : type.FamilyName;
+    }
+
+    /// <summary>"IfcExportAs" of the instance, else of its type, split at the dot of "IfcClass.PREDEFINEDTYPE"; null when unset.</summary>
+    private static (string Class, string? PredefinedType)? DeclaredIfcExportAs(Element element, Element? type)
+    {
+        string? text = IfcOverrideText(element, IfcExportAsParamId, "IfcExportAs")
+            ?? IfcOverrideText(type, IfcExportTypeAsParamId, "IfcExportAs[Type]", "IfcExportAs");
+        if (text == null) return null;
+        int dot = text.IndexOf('.');
+        return dot < 0 ? (text.Trim(), null) : (text[..dot].Trim(), text[(dot + 1)..].Trim());
+    }
+
+    private static bool IsTransportElementClass(string ifcClass) =>
+        ifcClass.Equals("IfcTransportElement", StringComparison.OrdinalIgnoreCase)
+        || ifcClass.Equals("IfcTransportElementType", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The text of Revit's own parameter, else of the first of the named parameters; empty for a value that is set but
+    /// cannot be read, null when nothing is set.</summary>
+    private static string? IfcOverrideText(Element? element, int builtInId, params string[] names)
+    {
+        if (element == null) return null;
+        if (element.ReadParameters.FirstOrDefault(p => p.Id == builtInId)?.Value is string { Length: > 0 } builtIn)
+            return builtIn;
+        foreach (string name in names)
+        {
+            var result = ExactIfcStringParameterResolver.Resolve(element, name);
+            if (result.State != ExactIfcStringParameterState.Absent) return result.Value ?? "";
+        }
+        return null;
+    }
+}

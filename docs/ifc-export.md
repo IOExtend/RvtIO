@@ -45,6 +45,18 @@ Within IFC4 exports, RvtIO applies the following schema rules automatically and 
 - **Quantities and Properties**: Renames `Current`-profile `"BaseQuantities"` sets to IFC4 `Qto_*BaseQuantities` names, adds optional `Formula` slots on `IfcQuantity*`, deduplicates `HasPropertySets` on `IfcTypeObject`, and preserves per-element `GlobalId` uniqueness across shared segment types.
 - **Coordinates, Units, and 2D Datum Curves**: Scales `IfcCartesianPointList3D` coordinates alongside all lengths/areas/volumes (`mm`, `m`, `ft`), pairs missing `Axis`/`RefDirection` attributes on `IfcAxis2Placement3D`, and keeps `IfcGridAxis` and `'Axis'` `'Curve2D'` curves strictly 2D (or `'Curve3D'` when an axis has non-zero Z elevation).
 
+### Ramps and Transport Elements (`Current` profile)
+
+A ramp is an `IfcRamp`. A ramp made of flights and landings aggregates them as `IfcRampFlight` and `IfcSlab` (`LANDING`); a monolithic one aggregates an `IfcRamp` that holds the body.
+
+These elements are written as `IfcTransportElement`, with an `IfcTransportElementType` and `Pset_TransportElementCommon`:
+
+- every element of the Vertical Circulation category;
+- an element of Specialty Equipment or Generic Models whose family is named as an elevator or escalator: the name ends with `Elevator`, `Escalator` or `Passenger Lift`, optionally followed by a number or by a hyphen and a drive or use variant (`Elevator-Hydraulic`). A name with `door`, `for`, `of`, `to` or `at` in it does not count. `Elevator Door-Center`, `Elevator Pit Ladder` and `Scissor Lift` stay proxies. Family names in other languages are not recognized;
+- an element of those two categories that names `IfcTransportElement` in `IfcExportAs` (or the built-in "Export to IFC As"). Another class named there keeps the element from being reclassified by its family name.
+
+The type is `OperationType` on an IFC2X3 occurrence, `PredefinedType` on an IFC4 occurrence and on the type object: `ELEVATOR`, `ESCALATOR` or `MOVINGWALKWAY` as set in `IfcExportAs` (`IfcTransportElement.ESCALATOR`), `IfcExportType` or "IFC Predefined Type"; otherwise `ELEVATOR` or `ESCALATOR` by the family name; otherwise not defined (unset on an IFC2X3 occurrence). The `Legacy` profile writes ramps and transport elements as `IfcBuildingElementProxy`, as before.
+
 ---
 
 ## Unified Export Configuration (`IfcExportConfiguration`)

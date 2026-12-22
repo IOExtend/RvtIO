@@ -1973,7 +1973,7 @@ public partial class IfcExporter
                     ? "IFCWALL"
                 : CurrentProfile && elem.CategoryId == RampCategoryId
                     ? "IFCRAMP"
-                : CurrentProfile && elem.CategoryId == VerticalCirculationCategoryId
+                : CurrentProfile && IsTransportElementCurrent(elem, elemById)
                     ? "IFCTRANSPORTELEMENT"
                 : MapCategoryToIfcTypeForSchema(elem.CategoryId, _resolvedConfig.Schema)
                     ?? (elem.CategoryId == null && elem.Transform != null && elem.TypeId > 0
@@ -4894,7 +4894,7 @@ public partial class IfcExporter
                 "IFCRAMP" =>
                     $"{S(productGlobalId)},{R(ownerHistId)},{S(elemName)},$,{S(elemTypeName)},{R(elemPlacementId)},{shapeArg},{S(elem.Id.ToString())},.NOTDEFINED.",
                 "IFCTRANSPORTELEMENT" =>
-                    $"{S(productGlobalId)},{R(ownerHistId)},{S(elemName)},$,{S(elemTypeName)},{R(elemPlacementId)},{shapeArg},{S(elem.Id.ToString())},$,$,$",
+                    $"{S(productGlobalId)},{R(ownerHistId)},{S(elemName)},$,{S(elemTypeName)},{R(elemPlacementId)},{shapeArg},{S(elem.Id.ToString())},{TransportOperationArgument(ResolveTransportElementTypeCurrent(elem, elemById))},$,$",
                 "IFCSTAIRFLIGHT" =>
                     $"{S(productGlobalId)},{R(ownerHistId)},{S(elemName)},$,{S(elemTypeName)},{R(elemPlacementId)},{shapeArg},{S(elem.Id.ToString())},{(CurrentProfile ? StairFlightAttributes(elem, elemById, stairRuns) : "$,$,$,$")}",
                 "IFCCOLUMN" or "IFCBEAM" or "IFCMEMBER" or "IFCPLATE"
@@ -7631,8 +7631,8 @@ public partial class IfcExporter
         }
 
         // Reused verbatim by Pset_BuildingElementProxyCommon.Reference
-        // (ExportBuildingElementProxyCommonPropertySet).
-        if (ifcType == "IFCBUILDINGELEMENTPROXY")
+        // (ExportBuildingElementProxyCommonPropertySet). A transport element of a proxy category keeps it.
+        if (ifcType is "IFCBUILDINGELEMENTPROXY" or "IFCTRANSPORTELEMENT")
         {
             if (element.ValidatedProxyTypeReferenceIsBlocked)
                 return null;
@@ -67912,6 +67912,7 @@ public partial class IfcExporter
             // The slot of a door style holds its OperationType; doors that disagree leave it NOTDEFINED below.
             string predefinedType = currentProfile && typeClass == "IFCSTAIRFLIGHTTYPE" ? StairFlightTypePredefinedTypeCurrent(instElem)
                 : currentProfile && typeClass == "IFCDOORSTYLE" ? DoorStyleOperationCurrent(canonicalType, instElem)
+                : typeClass == "IFCTRANSPORTELEMENTTYPE" ? ResolveTransportElementTypeCurrent(instElem, elemById)
                 : ResolveNativeTypePredefinedType(canonicalType, instElem, typeClass, currentProfile);
             if (!typeGroups.TryGetValue(key, out var members))
             {
@@ -68286,7 +68287,7 @@ public partial class IfcExporter
         if (ifcType == "IFCWINDOW" && element.CategoryId == -2000014)
             return Own(element.ValidatedWindowTypeReferenceName, element.ValidatedWindowTypeReferenceIsExplicit,
                 element.ValidatedWindowTypeReferenceIsBlocked);
-        if (ifcType == "IFCBUILDINGELEMENTPROXY")
+        if (ifcType is "IFCBUILDINGELEMENTPROXY" or "IFCTRANSPORTELEMENT")
             return Own(element.ValidatedProxyTypeReferenceName, element.ValidatedProxyTypeReferenceIsExplicit,
                 element.ValidatedProxyTypeReferenceIsBlocked);
         if ((ifcType == "IFCROOF" && element.CategoryId == -2000035)
