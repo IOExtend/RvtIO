@@ -2411,6 +2411,35 @@ public class FamilyTypeProgramTests
     }
 
     [SkippableFact]
+    public void Script_LeavesATiltedNotchOpenForEveryOutlineStart()
+    {
+        var results = RunFaceScript("""
+            const p = (x,y) => [7*x+3*y, 11*x+4*y, 13*x+5*y];
+            const outline = [p(0,0),p(10,0),p(10,10),p(0,10)];
+            const hole = [p(4,0),p(4,2),p(6,2),p(6,0)];
+            const results = outline.map((_, start) => {
+              const outer = [...outline.slice(start), ...outline.slice(0,start)];
+              const target = {positions: [], normals: [], indices: []};
+              const ok = appendFace({outer, inner: [hole], normal: [3,4,-5]}, target);
+              let area = 0;
+              for (let i = 0; i < target.indices.length; i += 3) {
+                const [a,b,c] = target.indices.slice(i,i+3).map(j => target.positions.slice(3*j,3*j+3));
+                // The XY area is five times the area before tilting (the determinant of p's XY map).
+                area += Math.abs((b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0])) / 10;
+              }
+              return {ok, area};
+            });
+            console.log(JSON.stringify(results));
+            """).AsArray();
+        Assert.Equal(4, results.Count);
+        for (int i = 0; i < results.Count; i++)
+        {
+            var result = results[i]!;
+            Assert.True(result["ok"]!.GetValue<bool>() && result["area"]!.GetValue<double>() == 96, $"start {i}: {result}");
+        }
+    }
+
+    [SkippableFact]
     public void Script_RejectsAThinRingCrossingTheOutline()
     {
         var answer = RunFaceScript("""

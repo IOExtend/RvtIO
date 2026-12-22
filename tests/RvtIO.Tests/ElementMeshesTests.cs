@@ -362,6 +362,31 @@ public class ElementMeshesTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TiltedNotch_StaysOpenForEveryOutlineStart(bool splitSharedEdge)
+    {
+        static double[] P(double x, double y) => [7 * x + 3 * y, 11 * x + 4 * y, 13 * x + 5 * y];
+        double[][] outline = splitSharedEdge
+            ? [P(0, 0), P(5, 0), P(10, 0), P(10, 10), P(0, 10)]
+            : [P(0, 0), P(10, 0), P(10, 10), P(0, 10)];
+        double[] normal = [3, 4, -5], inNotch = P(5, 1);
+        for (int start = 0; start < outline.Length; start++)
+        {
+            var face = Face([.. outline.Skip(start), .. outline.Take(start)], normal);
+            face.InnerVertices = [[P(4, 0), P(4, 2), P(6, 2), P(6, 0)]];
+
+            var (meshes, failed) = ElementMeshes.Triangulate([face], _ => 0);
+
+            Assert.True(failed == 0 && Math.Abs(Area(meshes) - 96 * Math.Sqrt(50)) < 1e-9,
+                $"start {start}: {failed} failed, area {Area(meshes)}");
+            Assert.DoesNotContain(meshes.SelectMany(Triangles), t => Dot(Cross(t.A, t.B, inNotch), normal) >= 0
+                && Dot(Cross(t.B, t.C, inNotch), normal) >= 0 && Dot(Cross(t.C, t.A, inNotch), normal) >= 0);
+            AssertWindingFollowsNormals(meshes);
+        }
+    }
+
     [Fact]
     public void ThinRingCrossingTheOutline_DoesNotExportOutsideTheFace()
     {

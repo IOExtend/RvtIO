@@ -2039,11 +2039,15 @@
     return inside;
   };
 
-  const ringInsideOutline = (points, ring, outline) => {
+  // -1: exterior, 0: interior, 1: touches the boundary.
+  const ringLocation = (points, ring, outline) => {
     const tolerance = -MESHER_TOLERANCE;
-    const inOrOn = (p) => insideEvenOdd(p, outline)
-      || outline.some((a, i) => segmentParameter(a, outline[(i + 1) % outline.length], p)[1] <= tolerance);
-    if (!ring.every((i) => inOrOn(points[i]))) return false;
+    const onBoundary = (p) => outline.some((a, i) => segmentParameter(a, outline[(i + 1) % outline.length], p)[1] <= tolerance);
+    let location = 0;
+    for (const i of ring) {
+      if (onBoundary(points[i])) location = 1;
+      else if (!insideEvenOdd(points[i], outline)) return -1;
+    }
 
     // Test each interval between contacts: an edge can leave and reenter a concave outline.
     for (let i = 0; i < ring.length; i++) {
@@ -2069,30 +2073,102 @@
       }
       const insideBetween = (from, to) => {
         const t = (from + to) / 2;
-        return inOrOn([a[0] + t * dx, a[1] + t * dy]);
+        const p = [a[0] + t * dx, a[1] + t * dy];
+        return insideEvenOdd(p, outline) || onBoundary(p);
       };
       let previous = 0;
+      if (cuts.length > 0) location = 1;
       for (const cut of cuts.sort((p, q) => p - q)) {
-        if (!insideBetween(previous, cut)) return false;
+        if (!insideBetween(previous, cut)) return -1;
         previous = cut;
       }
-      if (!insideBetween(previous, 1)) return false;
+      if (!insideBetween(previous, 1)) return -1;
     }
-    return true;
+    return location;
+  };
+
+  // Align the subdivisions of a shared boundary and cancel its opposite edges.
+  const spliceNotch = (points, outline, hole) => {
+    const tolerance = -MESHER_TOLERANCE;
+    const near = (a, b) => a === b || hypot(points[a][0] - points[b][0], points[a][1] - points[b][1]) <= tolerance;
+    const alignedHole = hole.map((i) => outline.find((corner) => near(i, corner)) ?? i);
+    const split = (ring, other) => {
+      const result = [];
+      for (let i = 0; i < ring.length; i++) {
+        const a = ring[i], b = ring[(i + 1) % ring.length];
+        if (near(a, b)) continue;
+        result.push(a);
+        const cuts = [];
+        for (const corner of other) {
+          const [t, distance] = segmentParameter(points[a], points[b], points[corner]);
+          if (t > 0 && t < 1 && distance <= tolerance && !near(a, corner) && !near(b, corner)) cuts.push([t, corner]);
+        }
+        for (const [, corner] of cuts.sort((p, q) => p[0] - q[0] || p[1] - q[1])) {
+          if (!near(result[result.length - 1], corner)) result.push(corner);
+        }
+      }
+      return result;
+    };
+
+    const outerSplit = split(outline, alignedHole);
+    const holeSplit = split(alignedHole, outline);
+    if (outerSplit.length < 3 || holeSplit.length < 3) return null;
+    const areaOf = (ring) => signedArea(ring.map((i) => points[i]));
+    if ((areaOf(outerSplit) > 0) === (areaOf(holeSplit) > 0)) holeSplit.reverse();
+
+    const outerEdges = new Map();
+    for (let i = 0; i < outerSplit.length; i++) {
+      const key = `${outerSplit[i]} ${outerSplit[(i + 1) % outerSplit.length]}`;
+      if (outerEdges.has(key)) return null;
+      outerEdges.set(key, i);
+    }
+    const total = outerSplit.length + holeSplit.length;
+    let remaining = total;
+    const opposite = new Int32Array(total).fill(-1);
+    for (let i = 0; i < holeSplit.length; i++) {
+      const key = `${holeSplit[(i + 1) % holeSplit.length]} ${holeSplit[i]}`;
+      const edge = outerEdges.get(key);
+      if (edge === undefined) continue;
+      outerEdges.delete(key);
+      const innerEdge = outerSplit.length + i;
+      opposite[edge] = innerEdge;
+      opposite[innerEdge] = edge;
+      remaining -= 2;
+    }
+    if (remaining === total || remaining < 3) return null;
+
+    const start = opposite.indexOf(-1);
+    const merged = [];
+    const next = (i) => i === outerSplit.length - 1 ? 0 : i === total - 1 ? outerSplit.length : i + 1;
+    let current = start;
+    for (let i = 0; i < remaining; i++) {
+      merged.push(current < outerSplit.length ? outerSplit[current] : holeSplit[current - outerSplit.length]);
+      current = next(current);
+      // On a cancelled edge, continue from its opposite edge on the other ring.
+      while (opposite[current] >= 0) current = next(opposite[current]);
+      if (current === start) return i === remaining - 1 ? merged : null;
+    }
+    return null;
   };
 
   // Reject holes that reach outside the outline, but allow boundary contact.
   const triangulateFace = (points, loops, rejected = new Set()) => {
+    let region = loops;
     if (loops.length > 1) {
       const outline = loops[0].map((index) => points[index]);
-      loops = loops.filter((loop, i) => {
-        if (i === 0 || ringInsideOutline(points, loop, outline)) return true;
-        rejected.add(i);
-        return false;
-      });
+      region = [loops[0]];
+      for (let i = 1; i < loops.length; i++) {
+        const location = ringLocation(points, loops[i], outline);
+        if (location < 0) rejected.add(i);
+        else {
+          const notched = location === 1 ? spliceNotch(points, region[0], loops[i]) : null;
+          if (notched !== null) region[0] = notched;
+          else region.push(loops[i]);
+        }
+      }
     }
     const triangles = [];
-    for (const piece of convexPieces(points, loops)) {
+    for (const piece of convexPieces(points, region)) {
       for (let j = 1; j < piece.length - 1; j++) triangles.push(piece[0], piece[j], piece[j + 1]);
     }
     return triangles;

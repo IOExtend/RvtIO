@@ -748,20 +748,23 @@ internal static class GeTess
         return result;
     }
 
-    private static bool RingInsideOutline((double X, double Y)[] pts, int[] ring, (double X, double Y)[] outline)
+    private static bool RingInsideOutline((double X, double Y)[] pts, int[] ring, (double X, double Y)[] outline, out bool touches)
     {
         const double tolerance = -RendererTolerance;
         IReadOnlyList<(double X, double Y)>[] polygon = [outline];
-        bool InOrOn((double X, double Y) p)
+        bool OnBoundary((double X, double Y) p)
         {
-            if (InsideEvenOdd(p, polygon)) return true;
             for (int i = 0; i < outline.Length; i++)
                 if (SegParam(outline[i], outline[(i + 1) % outline.Length], p).Dist <= tolerance) return true;
             return false;
         }
 
+        touches = false;
         foreach (int i in ring)
-            if (!InOrOn(pts[i])) return false;
+        {
+            if (OnBoundary(pts[i])) touches = true;
+            else if (!InsideEvenOdd(pts[i], polygon)) return false;
+        }
 
         // Endpoints alone miss an edge that leaves and reenters a concave outline. Test each interval between contacts.
         for (int i = 0; i < ring.Length; i++)
@@ -787,6 +790,7 @@ internal static class GeTess
             double previous = 0;
             if (cuts != null)
             {
+                touches = true;
                 cuts.Sort();
                 foreach (double cut in cuts)
                 {
@@ -805,10 +809,81 @@ internal static class GeTess
             bool InsideBetween(double from, double to)
             {
                 double t = (from + to) / 2;
-                return InOrOn((a.X + t * dx, a.Y + t * dy));
+                var p = (a.X + t * dx, a.Y + t * dy);
+                return InsideEvenOdd(p, polygon) || OnBoundary(p);
             }
         }
         return true;
+    }
+
+    // Align the subdivisions of a shared boundary and cancel its opposite edges. The remaining walk is the notched outline.
+    private static int[]? SpliceNotch((double X, double Y)[] pts, int[] outline, int[] hole)
+    {
+        const double tolerance = -RendererTolerance;
+        bool Near(int a, int b) => a == b || Hypot(pts[a].X - pts[b].X, pts[a].Y - pts[b].Y) <= tolerance;
+
+        var alignedHole = (int[])hole.Clone();
+        for (int i = 0; i < hole.Length; i++)
+            foreach (int corner in outline)
+                if (Near(hole[i], corner)) { alignedHole[i] = corner; break; }
+
+        List<int> Split(int[] ring, int[] other)
+        {
+            var split = new List<int>(ring.Length);
+            for (int i = 0; i < ring.Length; i++)
+            {
+                int a = ring[i], b = ring[(i + 1) % ring.Length];
+                if (Near(a, b)) continue;
+                split.Add(a);
+                List<(double T, int Index)>? cuts = null;
+                foreach (int corner in other)
+                {
+                    var (t, distance) = SegParam(pts[a], pts[b], pts[corner]);
+                    if (t > 0 && t < 1 && distance <= tolerance && !Near(a, corner) && !Near(b, corner))
+                        (cuts ??= []).Add((t, corner));
+                }
+                if (cuts == null) continue;
+                cuts.Sort();
+                foreach (var (_, corner) in cuts)
+                    if (!Near(split[^1], corner)) split.Add(corner);
+            }
+            return split;
+        }
+
+        var outerSplit = Split(outline, alignedHole);
+        var holeSplit = Split(alignedHole, outline);
+        if (outerSplit.Count < 3 || holeSplit.Count < 3) return null;
+        if ((SignedArea(outerSplit.ConvertAll(i => pts[i])) > 0) == (SignedArea(holeSplit.ConvertAll(i => pts[i])) > 0))
+            holeSplit.Reverse();
+
+        var outerEdges = new Dictionary<(int From, int To), int>(outerSplit.Count);
+        for (int i = 0; i < outerSplit.Count; i++)
+            if (!outerEdges.TryAdd((outerSplit[i], outerSplit[(i + 1) % outerSplit.Count]), i)) return null;
+        int total = outerSplit.Count + holeSplit.Count, remaining = total;
+        var opposite = new int[total];
+        Array.Fill(opposite, -1);
+        for (int i = 0; i < holeSplit.Count; i++)
+        {
+            if (!outerEdges.Remove((holeSplit[(i + 1) % holeSplit.Count], holeSplit[i]), out int edge)) continue;
+            int innerEdge = outerSplit.Count + i;
+            opposite[edge] = innerEdge;
+            opposite[innerEdge] = edge;
+            remaining -= 2;
+        }
+        if (remaining == total || remaining < 3) return null;
+
+        int start = Array.IndexOf(opposite, -1), current = start;
+        var merged = new int[remaining];
+        int Next(int i) => i == outerSplit.Count - 1 ? 0 : i == total - 1 ? outerSplit.Count : i + 1;
+        for (int i = 0; i < remaining; i++)
+        {
+            merged[i] = current < outerSplit.Count ? outerSplit[current] : holeSplit[current - outerSplit.Count];
+            current = Next(current);
+            // On a cancelled edge, continue from its opposite edge on the other ring.
+            while (opposite[current] >= 0) current = Next(opposite[current]);
+            if (current == start) return i == remaining - 1 ? merged : null;
+        }
+        return null;
     }
 
     internal static List<(int A, int B, int C)> TriangulateFace((double X, double Y)[] pts, IReadOnlyList<int[]> loops) =>
@@ -819,22 +894,21 @@ internal static class GeTess
         out bool[]? rejected)
     {
         rejected = null;
-        List<int[]>? accepted = null;
+        IReadOnlyList<int[]> region = loops;
         if (loops.Count > 1)
         {
             var outline = Array.ConvertAll(loops[0], i => pts[i]);
+            var accepted = new List<int[]>(loops.Count) { loops[0] };
             for (int i = 1; i < loops.Count; i++)
             {
-                if (RingInsideOutline(pts, loops[i], outline)) accepted?.Add(loops[i]);
-                else
-                {
-                    (rejected ??= new bool[loops.Count])[i] = true;
-                    accepted ??= loops.Take(i).ToList();
-                }
+                if (!RingInsideOutline(pts, loops[i], outline, out bool touches)) (rejected ??= new bool[loops.Count])[i] = true;
+                else if (touches && SpliceNotch(pts, accepted[0], loops[i]) is { } notched) accepted[0] = notched;
+                else accepted.Add(loops[i]);
             }
+            region = accepted;
         }
         var tris = new List<(int A, int B, int C)>(pts.Length);
-        foreach (var piece in ConvexPieces(pts, accepted ?? loops))
+        foreach (var piece in ConvexPieces(pts, region))
             for (int j = 1; j < piece.Length - 1; j++)
                 tris.Add((piece[0], piece[j], piece[j + 1]));
         return tris;
