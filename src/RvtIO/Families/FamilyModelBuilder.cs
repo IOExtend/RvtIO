@@ -616,11 +616,17 @@ internal static class FamilyModelBuilder
             .Concat(_sweeps.Values.SelectMany(s => new[] { s.PathSketchId, s.ProfileSketchId })).Where(id => id > 0).ToHashSet();
 
         // The sketches of the forms no type draws, whose records are not read (FamilyRelationReader.FormsToRead) or are left out
-        // (FamilyEmptyContent.Prune): a sketch names the form it is of, or a sketch that does, as its user.
+        // (FamilyEmptyContent.Prune): a sketch names the form it is of, a sketch that does, or the form itself names the sketch
+        // it draws in.
         private HashSet<int> UndrawnFormSketches()
         {
             var sketches = new HashSet<int>();
             if (records.UndrawnForms is not { Count: > 0 } forms) return sketches;
+            foreach (var link in records.Referrers)
+                if (forms.Contains(link.RecordId) && (link.Field is "ProfileData.m_profileSketchId" or "SweepElem.m_pathSketchId"
+                        or "RevolutionElem.m_sketchId" or "BlendElem.m_sketchIds"
+                    || link.Field.EndsWith("ExtrusionHelper.m_sketchId", StringComparison.Ordinal)))
+                    sketches.Add(link.TargetId);
             var users = records.Referrers.Where(r => r.Field == "SketchBase.m_userId").ToList();
             for (bool changed = true; changed;)
             {

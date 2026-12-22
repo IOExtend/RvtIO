@@ -1337,6 +1337,29 @@ public class FamilyModelBuilderTests
         Assert.Equal(("unverified-anchor", "-5"), (refusal?.Code, refusal?.Detail));
     }
 
+    // The line of the model line family is one of a sketch that no sketch names a form for, but the form no type draws names the
+    // sketch itself: its lines hold no group, so a type that moves the group is refused.
+    [Theory]
+    [InlineData("SweepElem", "ProfileData.m_profileSketchId")]
+    [InlineData("SweepElem", "SweepElem.m_pathSketchId")]
+    [InlineData("RevolutionElem", "RevolutionElem.m_sketchId")]
+    [InlineData("ExtrusionElem", "ExtrusionElemExtrusionHelper.ExtrusionHelper.m_sketchId")]
+    [InlineData("BlendElem", "BlendElem.m_sketchIds")]
+    public void ALineOfASketchNamedOnlyByAFormNoTypeDrawsDoesNotHoldItsGroup(string form, string field)
+    {
+        var records = SyntheticFamily.HeldByModelLine();
+        records = records with
+        {
+            UndrawnForms = new HashSet<int> { 80 },
+            Referrers = [.. records.Referrers, new(80, form, field, 60)],
+        };
+
+        Assert.Null(Solve(records).Refusal);
+        var refusal = Solve(records, 4).Refusal;
+
+        Assert.Equal(("unverified-anchor", "-5"), (refusal?.Code, refusal?.Detail));
+    }
+
     [Fact]
     public void APinnedPlaneAnchorsAGroupWithOlderElements()
     {
