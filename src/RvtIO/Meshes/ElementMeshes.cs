@@ -1474,10 +1474,15 @@ public static class ElementMeshes
             }
         }
 
-        double AddTriangle(ReadOnlySpan<(double X, double Y)> vertices, int first, int a, int b, int c)
+        static double TriangleCross(ReadOnlySpan<(double X, double Y)> vertices, int a, int b, int c)
         {
             var (pa, pb, pc) = (vertices[a], vertices[b], vertices[c]);
-            double cross = (pb.X - pa.X) * (pc.Y - pa.Y) - (pb.Y - pa.Y) * (pc.X - pa.X);
+            return (pb.X - pa.X) * (pc.Y - pa.Y) - (pb.Y - pa.Y) * (pc.X - pa.X);
+        }
+
+        double AddTriangle(ReadOnlySpan<(double X, double Y)> vertices, int first, int a, int b, int c)
+        {
+            double cross = TriangleCross(vertices, a, b, c);
             // Counter-clockwise in (u, v) is counter-clockwise around n.
             if (cross < 0) target.AddTriangle(first + a, first + c, first + b);
             else target.AddTriangle(first + a, first + b, first + c);
@@ -1530,6 +1535,7 @@ public static class ElementMeshes
             if (ringIndex == 0) outerArea = ringArea;
         }
 
+        double tolerance = 1e-6 * outerArea + 1e-12;
         List<(int A, int B, int C)> triangles;
         if (rings.Length == 1)
         {
@@ -1545,6 +1551,28 @@ public static class ElementMeshes
             var outerFlags = new bool[rings.Length];
             outerFlags[0] = true;
             triangles = GeTess.TriangulateProfile(points, loops, outerFlags);
+            // The profile's inside vote can drop a hole along the outline when the face normal flips.
+            // Retry with the face's explicit hole rings, but keep the old triangles if the retry does not cover the face.
+            if (Area(triangles) > expectedArea + tolerance)
+            {
+                var pieces = GeTess.ConvexPieces(points, loops, out bool ok);
+                if (ok)
+                {
+                    var retry = new List<(int A, int B, int C)>();
+                    foreach (var piece in pieces)
+                        for (int j = 1; j < piece.Length - 1; j++)
+                            retry.Add((piece[0], piece[j], piece[j + 1]));
+                    if (Math.Abs(Area(retry) - expectedArea) <= tolerance) triangles = retry;
+                }
+            }
+
+            double Area(List<(int A, int B, int C)> source)
+            {
+                double area = 0;
+                foreach (var (a, b, c) in CollectionsMarshal.AsSpan(source))
+                    area += Math.Abs(TriangleCross(points, a, b, c)) / 2;
+                return area;
+            }
         }
         double coveredArea = 0;
         if (triangles.Count > 0)
@@ -1556,7 +1584,6 @@ public static class ElementMeshes
         }
         // Without holes, more area than the outline is a fold of a polygon that is not quite planar (the dense polygons of a curved
         // surface), which still covers the face.
-        double tolerance = 1e-6 * outerArea + 1e-12;
         return coveredArea >= expectedArea - tolerance && (rings.Length == 1 || coveredArea <= expectedArea + tolerance);
     }
 

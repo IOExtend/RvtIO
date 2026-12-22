@@ -2080,6 +2080,38 @@ public class GRepParserV2Tests
         Assert.Equal(circleReversed ? -1 : 1, face.XVector[2]);
     }
 
+    [Theory]
+    [InlineData(false, 10)]
+    [InlineData(true, 10)]
+    [InlineData(false, 9)]
+    [InlineData(true, 9)]
+    public void ReversingTwoCoedgesKeepsTheHoleOpenInTheMesh(bool reversed, double holeTop)
+    {
+        double bottom = holeTop - 2;
+        var parsed = ParsePlanarCoedgeLoops(
+            [(reversed, [(0, 0), (10, 0), (10, 10)]), (reversed, [(10, 10), (0, 10), (0, 0)])],
+            [(!reversed, [(4, bottom), (6, bottom), (6, holeTop)]), (!reversed, [(6, holeTop), (4, holeTop), (4, bottom)])]);
+        var face = Assert.Single(ElementBuilder.BuildGeometryData(parsed)!.Faces);
+        Assert.Single(face.InnerVertices!);
+        int sign = reversed ? -1 : 1;
+        Assert.Equal(sign, face.Normal[2]);
+
+        var (meshes, failed) = RvtIO.Meshes.ElementMeshes.Triangulate([face], _ => 0);
+
+        var mesh = Assert.Single(meshes);
+        double area = 0;
+        foreach (var triangle in mesh.Indices.Chunk(3))
+        {
+            int a = triangle[0] * 3, b = triangle[1] * 3, c = triangle[2] * 3;
+            var p = mesh.Positions;
+            double cross = (p[b] - p[a]) * (p[c + 1] - p[a + 1]) - (p[b + 1] - p[a + 1]) * (p[c] - p[a]);
+            Assert.True(sign * cross > 0);
+            area += Math.Abs(cross) / 2;
+        }
+        Assert.Equal(96, area, 9);
+        Assert.Equal(0, failed);
+    }
+
     private static GRepData ParsePlanarCoedgeLoops(params (bool Reversed, (double U, double V)[] Points)[][] loops)
     {
         const uint face = 10;
