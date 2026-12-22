@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.RegularExpressions;
 using RvtIO.Geometry;
 using RvtIO.Ifc;
@@ -6,8 +7,8 @@ using Xunit;
 
 namespace RvtIO.Tests;
 
-/// <summary>The current profile writes the faces of a planar solid one IfcFace per serialized Face:
-/// a bound for every loop in the order of the file, the last loop that does not lie inside an earlier one is the outer bound.</summary>
+/// <summary>The current profile writes the faces of a planar solid one IfcFace per connected region of a serialized Face:
+/// the outer loop of the region is the outer bound, its holes are the other bounds, in the order of the file.</summary>
 public class IfcExporterCurrentFaceBoundsTests
 {
     private static List<double[]> Square(double min, double max, bool counterClockwise = true)
@@ -34,9 +35,10 @@ public class IfcExporterCurrentFaceBoundsTests
     {
         var outer = Square(0, 4);
         var hole = Square(1, 3, counterClockwise: false);
-        var bounds = IfcExporter.FaceBoundsCurrent([new GeoFace { OuterVertices = outer, InnerVertices = [hole] }], [outer, hole]);
+        var faces = IfcExporter.FaceBoundsCurrent([new GeoFace { OuterVertices = outer, InnerVertices = [hole] }], [outer, hole]);
 
-        Assert.NotNull(bounds);
+        Assert.NotNull(faces);
+        var bounds = Assert.Single(faces);
         Assert.Equal([true, false], bounds.Select(bound => bound.IsOuter));
         Assert.Equal(16.0, SignedArea(bounds[0].Ring));
         Assert.Equal(-4.0, SignedArea(bounds[1].Ring));
@@ -47,25 +49,82 @@ public class IfcExporterCurrentFaceBoundsTests
     {
         var outer = Square(0, 4);
         var hole = Square(1, 3, counterClockwise: false);
-        var bounds = IfcExporter.FaceBoundsCurrent([new GeoFace { OuterVertices = outer, InnerVertices = [hole] }], [hole, outer]);
+        var faces = IfcExporter.FaceBoundsCurrent([new GeoFace { OuterVertices = outer, InnerVertices = [hole] }], [hole, outer]);
 
-        Assert.NotNull(bounds);
+        Assert.NotNull(faces);
+        var bounds = Assert.Single(faces);
         Assert.Equal([false, true], bounds.Select(bound => bound.IsOuter));   // the file order is kept, not the outer loop first
         Assert.Equal(-4.0, SignedArea(bounds[0].Ring));
         Assert.Equal(16.0, SignedArea(bounds[1].Ring));
     }
 
     [Fact]
-    public void DisjointCoplanarRegionsOfOneFace_BecomeLoopsOfOneFaceWithTheSameWinding()
+    public void DisjointCoplanarRegionsOfOneFace_AreFacesOfTheirOwnWithTheWindingOfTheShell()
     {
         var first = Square(0, 1);
-        var second = Square(3, 4, counterClockwise: false);   // the other region was oriented the other way by the shell
-        var bounds = IfcExporter.FaceBoundsCurrent(
-            [new GeoFace { OuterVertices = first }, new GeoFace { OuterVertices = second }], [first, second]);
+        var second = Square(3, 4, counterClockwise: false);
+        var faces = IfcExporter.FaceBoundsCurrent(
+            [new GeoFace { OuterVertices = first }, new GeoFace { OuterVertices = second }], [second, first]);
 
-        Assert.NotNull(bounds);
-        Assert.Equal([false, true], bounds.Select(bound => bound.IsOuter));   // neither loop is inside the other: the last one is the outer
-        Assert.All(bounds, bound => Assert.True(SignedArea(bound.Ring) > 0));
+        Assert.NotNull(faces);
+        Assert.Equal(2, faces.Count);
+        Assert.All(faces, bounds => Assert.True(Assert.Single(bounds).IsOuter));
+        Assert.Equal([1.0, -1.0], faces.Select(bounds => SignedArea(bounds[0].Ring)));
+    }
+
+    [Fact]
+    public void RegionsWithHolesAndAnIsland_KeepTheirOwnHolesWhateverTheOrderOfTheLoops()
+    {
+        var outer = Square(0, 10);
+        var hole = Square(1, 9, counterClockwise: false);
+        var island = Square(2, 8);
+        var islandHole = Square(3, 7, counterClockwise: false);
+        var other = Square(20, 24);
+        var otherHole = Square(21, 23, counterClockwise: false);
+        List<List<double[]>> loops = [otherHole, island, hole, other, islandHole, outer];
+        var faces = IfcExporter.FaceBoundsCurrent(
+            [new GeoFace { OuterVertices = outer, InnerVertices = [hole] }, new GeoFace { OuterVertices = other, InnerVertices = [otherHole] },
+             new GeoFace { OuterVertices = island, InnerVertices = [islandHole] }], loops);
+
+        Assert.NotNull(faces);
+        Assert.Equal([[-64.0, 100.0], [-4.0, 16.0], [36.0, -16.0]], faces.Select(bounds => bounds.Select(bound => SignedArea(bound.Ring)).ToArray()));
+        Assert.Equal([[false, true], [false, true], [true, false]], faces.Select(bounds => bounds.Select(bound => bound.IsOuter).ToArray()));
+
+        // the same loops grouped by geometry alone, as the literal room body does
+        var regions = GeometryValidation.CoplanarRegions(loops);
+        Assert.Equal([1, 3, 5], regions.Select(region => region.Outer));
+        Assert.Equal([[4], [0], [2]], regions.Select(region => region.Holes.ToArray()));
+    }
+
+    [Fact]
+    public void CoplanarRegions_LoopsThatTouchAreHolesOnlyWhenTheyLieInside()
+    {
+        var outer = Square(0, 4);
+        var holeAtTheCorner = Square(0, 2, counterClockwise: false);
+        var besideTheCorner = Square(4, 6);
+        List<double[]> notched = [[10, 0, 0], [16, 0, 0], [16, 6, 0], [14, 6, 0], [14, 2, 0], [12, 2, 0], [12, 6, 0], [10, 6, 0]];
+        List<double[]> inTheNotch = [[12, 2, 0], [14, 2, 0], [14, 6, 0], [12, 6, 0]];
+        var regions = GeometryValidation.CoplanarRegions([holeAtTheCorner, outer, besideTheCorner, notched, inTheNotch]);
+        Assert.Equal([1, 2, 3, 4], regions.Select(region => region.Outer));
+        Assert.Equal([[0], [], [], []], regions.Select(region => region.Holes.ToArray()));
+        Assert.Empty(GeometryValidation.CoplanarRegions([]));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void CoplanarRegions_WorkInEveryPlane(int axis)
+    {
+        List<double[]> Turned(List<double[]> ring) => ring.Select(point => axis switch
+        {
+            0 => new[] { 5.0, point[0], point[1] },
+            1 => new[] { point[0], 5.0, point[1] },
+            _ => new[] { point[0], point[1], 5.0 },
+        }).ToList();
+        var regions = GeometryValidation.CoplanarRegions([Turned(Square(1, 3)), Turned(Square(0, 4)), Turned(Square(6, 7))]);
+        Assert.Equal([1, 2], regions.Select(region => region.Outer));
+        Assert.Equal([[0], []], regions.Select(region => region.Holes.ToArray()));
     }
 
     [Fact]
@@ -156,14 +215,81 @@ public class IfcExporterCurrentFaceBoundsTests
     }
 
     [Fact]
-    public void ExportCurrent_TwoRegionsOfOneSerializedFace_AreOneIfcFaceWithTwoBounds()
+    public void ExportCurrent_TwoRegionsOfOneSerializedFace_AreTwoIfcFaces()
     {
         string ifc = Export(IfcProfile.Current, BoxWithASplitBottom());
 
-        Assert.Equal([6], FacesPerClosedShell(ifc, out var bounds));
-        Assert.Equal([1, 1, 1, 1, 1, 2], bounds.Order());
-        Assert.Equal(6, Regex.Matches(ifc, @"=IFCFACEOUTERBOUND\(").Count);   // one outer bound per face
-        Assert.Single(Regex.Matches(ifc, @"=IFCFACEBOUND\("));        // the second loop of the merged face
+        Assert.Equal([7], FacesPerClosedShell(ifc, out var bounds));
+        Assert.All(bounds, count => Assert.Equal(1, count));
+        Assert.Equal(7, Regex.Matches(ifc, @"=IFCFACEOUTERBOUND\(").Count);   // one outer bound per face
+        Assert.DoesNotContain("=IFCFACEBOUND(", ifc);
+    }
+
+    // Three bodies of one solid that stand on one serialized Face (handle 11): a ring, a pillar inside the hole of the ring and
+    // a second ring beside them. The tops slope, so the solid stays a Brep.
+    private static GeometryData RingsAndAPillarOnOneFace()
+    {
+        var faces = new List<GeoFace>();
+        uint handle = 20;
+        static double[] Up(double[] point) => [point[0], point[1], 5 + point[1] / 4];
+        static List<double[]> Reversed(IEnumerable<double[]> ring) => ring.Reverse().ToList();
+        // the loops of the bottom as the file lists them: no region is contiguous and holes come before their outer loops
+        List<double[]> hole = Square(1, 9), pillar = Reversed(Square(3, 7)), outer = Reversed(Square(0, 10)),
+            otherHole = Square(21, 23), other = Reversed(Square(20, 24));
+        List<List<double[]>> bottomLoops = [otherHole, hole, pillar, outer, other];
+        foreach (var (outside, inside) in new[] { (outer, hole), (pillar, null), (other, otherHole) })
+        {
+            var bottom = Face(outside, 1, 11, bottomLoops);
+            var top = Face(Reversed(outside).Select(Up), 1, ++handle);
+            if (inside != null)
+            {
+                bottom.InnerVertices = [inside];
+                top.InnerVertices = [Reversed(inside).Select(Up).ToList()];
+                top.SourceLoops = [top.OuterVertices!, top.InnerVertices[0]];
+            }
+            faces.Add(bottom);
+            faces.Add(top);
+            foreach (var ring in new[] { outside, inside })
+                for (int index = 0; index < (ring?.Count ?? 0); index++)
+                {
+                    double[] a = ring![index], b = ring[(index + 1) % ring.Count];
+                    faces.Add(Face([b, a, Up(a), Up(b)], 1, ++handle));
+                }
+        }
+        return new GeometryData
+        {
+            BoundingBox = [0, 0, 0, 24, 24, 11], Faces = faces,
+            BrepSolids = [new GeoBrepSolid { IsClosed = true, FaceIndices = Enumerable.Range(0, faces.Count).ToList() }],
+        };
+    }
+
+    [Fact]
+    public void ExportCurrent_EveryBoundLiesInsideTheOuterBoundOfItsFace()
+    {
+        string ifc = Export(IfcProfile.Current, RingsAndAPillarOnOneFace());
+
+        var points = Regex.Matches(ifc, @"#(\d+)=IFCCARTESIANPOINT\(\(([^,)]*),([^,)]*),([^)]*)\)\);").ToDictionary(match => match.Groups[1].Value,
+            match => Enumerable.Range(2, 3).Select(group => double.Parse(match.Groups[group].Value, CultureInfo.InvariantCulture)).ToArray());
+        var loops = Regex.Matches(ifc, @"#(\d+)=IFCPOLYLOOP\(\(([^)]*)\)\);").ToDictionary(match => match.Groups[1].Value,
+            match => match.Groups[2].Value.Split(',').Select(token => points[token[1..]]).ToList());
+        var bounds = Regex.Matches(ifc, @"#(\d+)=(IFCFACEOUTERBOUND|IFCFACEBOUND)\(#(\d+),\.T\.\);").ToDictionary(match => match.Groups[1].Value,
+            match => (IsOuter: match.Groups[2].Value == "IFCFACEOUTERBOUND", Ring: loops[match.Groups[3].Value]));
+        var faces = Regex.Matches(ifc, @"=IFCFACE\(\(([^)]*)\)\);")
+            .Select(match => match.Groups[1].Value.Split(',').Select(token => bounds[token[1..]]).ToList()).ToList();
+
+        foreach (var face in faces)
+        {
+            var outer = Assert.Single(face, bound => bound.IsOuter).Ring;
+            Assert.All(face.Where(bound => !bound.IsOuter), bound => Assert.True(GeometryValidation.AllVerticesStrictlyInside(bound.Ring, outer)));
+        }
+
+        // the bottom: every region once, each hole with its own region and turned the other way, the regions wound alike
+        double foot = faces.Max(face => face.Max(bound => bound.Ring.Max(point => point[0]))) / 24;   // the bodies are 24 feet wide
+        var bottom = faces.Where(face => face.All(bound => bound.Ring.All(point => point[2] == bound.Ring[0][2])))
+            .Select(face => face.OrderByDescending(bound => bound.IsOuter)
+                .Select(bound => Math.Round(SignedArea(bound.Ring) / (foot * foot), 6)).ToArray())
+            .OrderBy(areas => areas[0]).ThenBy(areas => areas.Length);
+        Assert.Equal([[-100.0, 64.0], [-16.0], [-16.0, 4.0]], bottom);
     }
 
     [Fact]

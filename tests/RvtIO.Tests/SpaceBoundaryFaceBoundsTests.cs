@@ -7,10 +7,10 @@ using Xunit;
 namespace RvtIO.Tests;
 
 /// <summary>
-/// The current profile writes the body of a space with one IfcFace per serialized Face and a
-/// bound for every loop of the Face. A Face of a room boundary that owns disjoint coplanar regions (the ceiling of a room with a
-/// stepped ceiling height) is therefore one IfcFace whose loops are all bounds, the last of the loops that lie inside no earlier one being
-/// the IfcFaceOuterBound. sample project A room 6957647: 17 faces, one of them [FaceBound, FaceBound, FaceOuterBound].
+/// The current profile writes the body of a space with one IfcFace per connected region of a serialized Face. A Face of a room
+/// boundary that owns disjoint coplanar regions (the ceiling of a room with a stepped ceiling height) is therefore several IfcFaces,
+/// each with an outer bound of its own: an IfcFaceBound would be a hole of the outer one. sample project A room 6957647: 17 serialized
+/// Faces, one of them with three regions.
 /// </summary>
 public class SpaceBoundaryFaceBoundsTests
 {
@@ -61,7 +61,7 @@ public class SpaceBoundaryFaceBoundsTests
     }
 
     [Fact]
-    public void DisjointCoplanarLoopsOfOneFace_AreTheBoundsOfOneIfcFace()
+    public void DisjointCoplanarLoopsOfOneFace_AreIfcFacesOfTheirOwn()
     {
         string ifc = ExportRoom(GRepParserV2SpaceBoundaryWeldTests.Room6957647, 6957647, out var geometry);
         // 19 polygons come from the 17 serialized Faces of the cache.
@@ -70,9 +70,7 @@ public class SpaceBoundaryFaceBoundsTests
         Assert.All(geometry.Faces, face => Assert.NotNull(face.SourceLoops));
 
         var faces = FaceBoundTypes(ifc);
-        Assert.Equal(17, faces.Count);
-        var bounded = Assert.Single(faces, bounds => bounds.Length > 1);
-        Assert.Equal(["IFCFACEBOUND", "IFCFACEBOUND", "IFCFACEOUTERBOUND"], bounded);
-        Assert.All(faces.Where(bounds => bounds.Length == 1), bounds => Assert.Equal("IFCFACEOUTERBOUND", bounds[0]));
+        Assert.Equal(19, faces.Count);
+        Assert.All(faces, bounds => Assert.Equal("IFCFACEOUTERBOUND", Assert.Single(bounds)));
     }
 }

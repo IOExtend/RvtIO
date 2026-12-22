@@ -9279,8 +9279,8 @@ public partial class IfcExporter
                     : new PreparedFaceCurrent(face, 0, null)).ToList();
         }
 
-        // One IfcFace per serialized Face of a planar solid (the current profile), the other faces
-        // as they are.
+        // The regions of one serialized Face of a planar solid one after another, each an IfcFace of
+        // its own (the current profile), the other faces as they are.
         List<int> WriteFaces(IReadOnlyList<PreparedFaceCurrent> prepared)
         {
             var ids = new List<int>();
@@ -9297,11 +9297,15 @@ public partial class IfcExporter
                         if (!done[other] && prepared[other].SourceFace == first.SourceFace
                             && ReferenceEquals(prepared[other].SourceLoops, first.SourceLoops))
                             group.Add(other);
-                    if (FaceBoundsCurrent(group.Select(member => prepared[member].Face).ToList(), first.SourceLoops) is { } bounds
-                        && CreateBoundedFaceEntity(bounds) is > 0 and int boundedId)
+                    if (FaceBoundsCurrent(group.Select(member => prepared[member].Face).ToList(), first.SourceLoops) is { } regionBounds)
                     {
-                        foreach (int member in group) done[member] = true;
-                        ids.Add(boundedId);
+                        for (int region = 0; region < group.Count; region++)
+                        {
+                            done[group[region]] = true;
+                            int regionId = CreateBoundedFaceEntity(regionBounds[region]);
+                            if (regionId <= 0) regionId = CreateFaceEntity(prepared[group[region]].Face);
+                            if (regionId > 0) ids.Add(regionId);
+                        }
                         continue;
                     }
                 }

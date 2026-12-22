@@ -15,40 +15,35 @@ public partial class IfcExporter
     private sealed record PreparedFaceCurrent(GeoFace Face, uint SourceFace, IReadOnlyList<List<double[]>>? SourceLoops);
 
     /// <summary>
-    /// The bounds of one IfcFace the way the current profile writes the face of a planar solid: one IfcFace per serialized
-    /// Face, a bound for every loop of the Face in the order the file lists them, and the one IfcFaceOuterBound is the last
-    /// loop that does not lie inside an earlier one.
+    /// The bounds of the IfcFaces the current profile writes for one serialized Face of a planar solid: one IfcFace per
+    /// connected region, in the order of <paramref name="regions"/>. IFC takes every inner bound for a hole of the outer one, so
+    /// the outer loop of another region cannot be a bound of the same IfcFace. The bounds of a region keep the order the file
+    /// lists its loops in and the winding the shell gave the region. Null when the rings are not the loops of the Face.
     /// </summary>
-    internal static List<(List<double[]> Ring, bool IsOuter)>? FaceBoundsCurrent(
+    internal static List<List<(List<double[]> Ring, bool IsOuter)>>? FaceBoundsCurrent(
         IReadOnlyList<GeoFace> regions, IReadOnlyList<IReadOnlyList<double[]>> sourceLoops)
     {
         if (regions.Count == 0 || sourceLoops.Count == 0 || regions.Any(region => region.OuterVertices is not { Count: >= 3 }))
             return null;
-        double[]? reference = Newell(regions[0].OuterVertices!);
-        if (reference == null) return null;
 
-        var rings = new List<List<double[]>>();
-        foreach (var region in regions)
+        var rings = new List<(int Region, List<double[]> Ring, bool IsOuter)>();
+        for (int region = 0; region < regions.Count; region++)
         {
-            double[]? normal = Newell(region.OuterVertices!);
-            if (normal == null) return null;
-            bool reverse = Dot(normal, reference) < 0;
-            foreach (var ring in new[] { region.OuterVertices! }.Concat(region.InnerVertices ?? []))
+            rings.Add((region, regions[region].OuterVertices!, true));
+            foreach (var hole in regions[region].InnerVertices ?? [])
             {
-                if (ring.Count < 3) return null;
-                var copy = ring.Select(point => (double[])point.Clone()).ToList();
-                if (reverse) copy.Reverse();
-                rings.Add(copy);
+                if (hole.Count < 3) return null;
+                rings.Add((region, hole, false));
             }
         }
         if (rings.Count != sourceLoops.Count) return null;
 
         // each ring is a cleaned copy of exactly one serialized loop: the loop that shares most of its vertices
         var loopKeys = sourceLoops.Select(loop => loop.Select(point => IfcPrecisionKeyFeet(point)).ToHashSet()).ToList();
-        var ordered = new List<double[]>?[sourceLoops.Count];
+        var ordered = new (int Region, List<double[]> Ring, bool IsOuter)?[sourceLoops.Count];
         foreach (var ring in rings)
         {
-            var keys = ring.Select(point => IfcPrecisionKeyFeet(point)).ToList();
+            var keys = ring.Ring.Select(point => IfcPrecisionKeyFeet(point)).ToList();
             int best = -1, bestShared = 0;
             for (int index = 0; index < loopKeys.Count; index++)
             {
@@ -58,32 +53,9 @@ public partial class IfcExporter
             if (best < 0 || bestShared * 2 < keys.Count || ordered[best] != null) return null;
             ordered[best] = ring;
         }
-        if (ordered.Any(ring => ring == null)) return null;
 
-        int outer = 0;
-        for (int index = 0; index < ordered.Length; index++)
-        {
-            bool inner = false;
-            for (int earlier = 0; earlier < index && !inner; earlier++)
-                inner = GeometryValidation.AllVerticesStrictlyInside(ordered[index]!, ordered[earlier]!);
-            if (!inner) outer = index;
-        }
-        return ordered.Select((ring, index) => (ring!, index == outer)).ToList();
-
-        static double[]? Newell(IReadOnlyList<double[]> ring)
-        {
-            double x = 0, y = 0, z = 0;
-            for (int index = 0; index < ring.Count; index++)
-            {
-                var a = ring[index];
-                var b = ring[(index + 1) % ring.Count];
-                x += (a[1] - b[1]) * (a[2] + b[2]);
-                y += (a[2] - b[2]) * (a[0] + b[0]);
-                z += (a[0] - b[0]) * (a[1] + b[1]);
-            }
-            return double.IsFinite(x + y + z) && x * x + y * y + z * z > 0 ? [x, y, z] : null;
-        }
-
-        static double Dot(double[] a, double[] b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        var faces = regions.Select(_ => new List<(List<double[]> Ring, bool IsOuter)>()).ToList();
+        foreach (var ring in ordered) faces[ring!.Value.Region].Add((ring.Value.Ring, ring.Value.IsOuter));
+        return faces;
     }
 }
