@@ -36,13 +36,16 @@ public partial class IfcExporter
         @"(?<![a-z])(?:call[\s_-]*button|buttons?|control[\s_-]*panels?|hall[\s_-]*lanterns?|hand[\s_-]*rails?|indicators?|displays?|ladders?)(?![a-z])",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
+    private static bool IsTransportMappingCategory(int? categoryId) =>
+        categoryId is VerticalCirculationCategoryId or SpecialityEquipmentCategoryId or GenericModelCategoryId;
+
     /// <summary>Whether the current profile writes the element as IfcTransportElement: every element of Vertical Circulation, and
     /// an element of Specialty Equipment or Generic Models that says so in "IfcExportAs" or, without such a parameter, whose family
     /// is named as an elevator or escalator. Other elements of the two categories stay what they were.</summary>
     internal static bool IsTransportElementCurrent(Element element, IReadOnlyDictionary<int, Element> elementsById)
     {
+        if (!IsTransportMappingCategory(element.CategoryId)) return false;
         if (element.CategoryId == VerticalCirculationCategoryId) return true;
-        if (element.CategoryId is not (SpecialityEquipmentCategoryId or GenericModelCategoryId)) return false;
         Element? type = TransportElementTypeElement(element, elementsById);
         if (DeclaredIfcExportAs(element, type) is { } declared) return IsTransportElementClass(declared.Class);
         string? family = TransportElementFamilyName(element, type);
