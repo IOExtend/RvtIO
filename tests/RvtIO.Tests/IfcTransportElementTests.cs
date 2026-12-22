@@ -458,6 +458,40 @@ public class IfcTransportElementTests
         }
     }
 
+    [Theory]
+    [InlineData(null, 2, false)] // the type says No
+    [InlineData(0, 2, false)]    // By Type
+    [InlineData(1, 2, true)]     // Yes on the instance beats the No of the type
+    [InlineData(2, 1, false)]    // No on the instance
+    [InlineData(0, 1, true)]
+    public void TypeLinkedByTheMasterSymbolOnly_DecidesTheExportOfATransportElement(int? instanceFlag, int typeFlag, bool written)
+    {
+        foreach (int category in new[] { SpecialityEquipmentCategoryId, GenericModelCategoryId, VerticalCirculationCategoryId })
+        {
+            var info = OfFamily("Elevator", category, (instance, type) =>
+            {
+                instance.Parameters = [.. instance.Parameters!.Where(parameter => parameter.Id != -1002050)];
+                if (instanceFlag is int own)
+                    instance.Parameters = [.. instance.Parameters, IntegerParameter(-1019012, "IFC_EXPORT_ELEMENT", own)];
+                instance.TypeId = -1;
+                instance.NativeMasterSymbolId = 200;
+                type.Parameters = [IntegerParameter(-1019013, "IFC_EXPORT_ELEMENT_TYPE", typeFlag)];
+            });
+
+            foreach (string ifc in BothSchemas(info))
+            {
+                if (written)
+                    Assert.Equal((".ELEVATOR.", ".ELEVATOR."), Transport(ifc));
+                else
+                {
+                    Assert.Null(Transport(ifc));
+                    Assert.DoesNotContain("=IFCTRANSPORTELEMENTTYPE(", ifc);
+                    Assert.DoesNotContain("=IFCBUILDINGELEMENTPROXY(", ifc);
+                }
+            }
+        }
+    }
+
     [Fact]
     public void IfcExportAsAnotherClass_KeepsTheElevatorFamilyAProxy()
     {

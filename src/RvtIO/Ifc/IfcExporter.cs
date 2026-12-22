@@ -916,7 +916,7 @@ public partial class IfcExporter
         _axisExtrusionBodyCurrent.Clear();
         // The elements that the writers outside the product loop may write: the product loop leaves out the ones whose export flags say No
         // (ExportFlagIsNo), and so must they. The whole list stays the source of lookups (hosts, types, levels).
-        var exportableElements = info.Elements.Where(element => !ExportFlagIsNo(element, elemById)).ToList();
+        var exportableElements = info.Elements.Where(element => !ExportFlagIsNo(element, elemById, CurrentProfile)).ToList();
         var writtenGridElementIds = CurrentProfile
             ? CreateCurrentGrids(w, ownerHistId, footPrintSubCtxId, axisId, exportableElements, info.ElemTableIsExact,
                 storeyIfcIds, storeyPlacements, storeyContents)
@@ -1881,7 +1881,7 @@ public partial class IfcExporter
                     _diag?.WriteLine($"Timing: product loop visited {processedProducts} records and wrote {exportedCount} products at {exportClock.Elapsed.TotalSeconds:F1}s");
                 }
             }
-            if (ExportFlagIsNo(elem, elemById)) { Skip(elem, "export-to-ifc-flag-no"); continue; }
+            if (ExportFlagIsNo(elem, elemById, CurrentProfile)) { Skip(elem, "export-to-ifc-flag-no"); continue; }
             if (spatialTerrainElementIds.Contains(elem.Id)
                 || groupDefinitionTopographyIds.Contains(elem.Id))
             { Skip(elem, "terrain-or-group-topography"); continue; }
@@ -63586,13 +63586,17 @@ public partial class IfcExporter
         && hasMaterializedHostedOpeningOperand;
 
     /// <summary>Whether the "Export to IFC" flags keep an element out of the file: the instance flag (-1019012) is read first, 2 is No and 1 is Yes, which beats a No on
-    /// the type; any other value defers to the "Export Type to IFC" flag (-1019013) of the type of the element.</summary>
-    internal static bool ExportFlagIsNo(Element element, IReadOnlyDictionary<int, Element> elementsById)
+    /// the type; any other value defers to the "Export Type to IFC" flag (-1019013) of the type of the element. A transport element
+    /// of the current profile takes the type that maps it, which its type link can miss.</summary>
+    internal static bool ExportFlagIsNo(Element element, IReadOnlyDictionary<int, Element> elementsById, bool currentProfile = false)
     {
         int? own = element.FirstProductParameterInteger(Element.ProductParameter.ExportToIfc);
         if (own is 1 or 2) return own == 2;
-        return element.TypeId > 0 && elementsById.TryGetValue(element.TypeId, out var flagType)
-            && flagType.FirstProductParameterInteger(Element.ProductParameter.ExportTypeToIfc) == 2;
+        Element? flagType = currentProfile && IsTransportElementCurrent(element, elementsById)
+            ? TransportElementTypeElement(element, elementsById)
+            : null;
+        if (flagType == null && element.TypeId > 0) elementsById.TryGetValue(element.TypeId, out flagType);
+        return flagType?.FirstProductParameterInteger(Element.ProductParameter.ExportTypeToIfc) == 2;
     }
 
     /// <summary>Exact product-role authority recovered from Element.m_unplacedOwnerId.</summary>
