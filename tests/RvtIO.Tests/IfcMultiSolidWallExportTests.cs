@@ -1,8 +1,10 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
 using RvtIO.Geometry;
+using RvtIO.Geometry.Meshing;
 using RvtIO.Ifc;
 using RvtIO.Model;
+using RvtIO.Parsing;
 using Xunit;
 
 namespace RvtIO.Tests;
@@ -243,6 +245,36 @@ public class IfcMultiSolidWallExportTests
                 .Select(point => Args(entities[point])[0].Trim('(', ')').Split(',').Select(Number).ToArray()).ToArray();
             return (points.Min(p => p[0]), points.Max(p => p[0]), points.Min(p => p[2]), points.Max(p => p[2]));
         }
+    }
+
+    [Fact]
+    public void SplitProfile_WritesNetVolumeOfTheStoredSolid()
+    {
+        var faces = Box(0, 0.2, 14).Concat(Box(8, 20, 14)).ToList();
+        int marker = 0;
+        foreach (var face in faces)
+        {
+            face.GeometryNode = 1;
+            face.SourceFace = (uint)++marker;
+        }
+        var wall = Wall(faces);
+        wall.Location!.EndPoint = [20, 0.25, 0];
+        wall.Location.Length = 20;
+        wall.BoundingBox = wall.Geometry!.BoundingBox = [0, 0, 0, 20, 0.5, 14];
+        wall.Geometry.NodeMeasures = [new MeshNodeMeasure(1, 200, 85.4)];
+        wall.Geometry.MeshNodes = [new GeometryNode(1, 0,
+            Enumerable.Range(1, faces.Count).Select(i => new BrFace { Marker = i, SurfaceKind = SurfaceKind.Plane, Loops = [] }).ToList(), 1)
+            { SourceMeasures = (200, 85.4) }];
+        wall.OwnWallHelper = new(3524, true, true, [4, 4], OutlineCount: 2);
+
+        string ifc = Export(wall);
+
+        Assert.Single(Entities(ifc, "IFCWALL"));
+        var quantity = Args(Assert.Single(Entities(ifc, "IFCQUANTITYVOLUME")));
+        Assert.Equal("'NetVolume'", quantity[0]);
+        Assert.Equal(85.4 * Math.Pow(0.3048, 3), Number(quantity[3]), 6);
+        Assert.Empty(Entities(ifc, "IFCQUANTITYAREA"));
+        Assert.Empty(Entities(ifc, "IFCQUANTITYLENGTH"));
     }
 
     [Fact]

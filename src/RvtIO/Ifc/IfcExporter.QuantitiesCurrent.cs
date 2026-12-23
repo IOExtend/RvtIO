@@ -1066,6 +1066,13 @@ public partial class IfcExporter
     private static List<QuantityValue> FacetedWallQuantitiesCurrent(Element wall, IReadOnlyDictionary<int, Element> elements)
     {
         var result = new List<QuantityValue>();
+        // The pieces of a split profile are disjoint shells of one solid, so no single pair of caps bounds a prism; the
+        // volume of the stored solid still describes all of them.
+        if (HasSplitProfile(wall))
+        {
+            AddIfPositive(result, QuantityKind.Volume, "NetVolume", SolidTotalsCurrent(ShellsOfCurrent(wall.Geometry))?.Volume);
+            return result;
+        }
         if (wall is not { CategoryId: -2000011, RootClassName: "SWall", SerializedSystemTypeId: > 0 and int typeId }
             || !elements.TryGetValue(typeId, out var type) || type.SerializedSystemTypeClassId != 512) return result;
         if (wall.CuttingElementIds is { Count: > 0 } cutters)
