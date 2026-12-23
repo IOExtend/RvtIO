@@ -69195,7 +69195,7 @@ public partial class IfcExporter
     {
         if (Environment.GetEnvironmentVariable("RVTIO_WALL_DIAG") is { Length: > 0 } diagPath) AppendWallDiag(diagPath, elem);
         if (elem.Location is not { CurveType: "Line" or "Arc" }) return true;
-        if (currentProfile && HasSeparatedFullHeightWallPieces(elem)) return true;
+        if (currentProfile && WritesWallPiecesCurrent(elem)) return true;
         // The current profile writes IfcWallStandardCase only for a body it can reproduce as a
         // vertical extrusion; a body it cannot judge (no decoded BRep) keeps the earlier rule
         // below.

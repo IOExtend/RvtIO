@@ -30,6 +30,41 @@ public class WallExtrusionHelperTests
         Assert.Equal(curves, input.LoopCurveCounts);
     }
 
+    // Rectangles x0, z0, x1, z1 in the elevation of a wall that runs along (0.6, 0.8).
+    [Theory]
+    [InlineData(1, new[] { 0.0, 0, 10, 9 })]
+    [InlineData(1, new[] { 0.0, 0, 10, 9 }, new[] { 2.0, 1, 4, 5 })]                                     // a hole
+    [InlineData(2, new[] { 0.0, 0, 0.2, 9 }, new[] { 5.0, 0, 10, 9 })]                                   // two pieces side by side
+    [InlineData(2, new[] { 0.0, 0, 10, 3 }, new[] { 0.0, 5, 10, 9 })]                                    // one above the other
+    [InlineData(2, new[] { 0.0, 0, 4, 9 }, new[] { 1.0, 1, 2, 5 }, new[] { 6.0, 0, 10, 9 })]             // a piece with a hole and another one
+    [InlineData(2, new[] { 0.0, 0, 10, 9 }, new[] { 2.0, 1, 8, 8 }, new[] { 3.0, 2, 4, 5 })]             // an island in a hole
+    [InlineData(3, new[] { 7.0, 0, 10, 9 }, new[] { 0.0, 0, 2, 9 }, new[] { 3.0, 0, 5, 7 })]
+    public void HelperOutlinesAreTheLoopsThatAreNoHoles(int outlines, params double[][] rectangles)
+    {
+        // The second loop runs the other way round and stores every other line against its direction.
+        var loops = rectangles.Select((r, index) =>
+        {
+            double[][] ring = [At(r[0], r[1]), At(r[2], r[1]), At(r[2], r[3]), At(r[0], r[3])];
+            if (index == 1) Array.Reverse(ring);
+            return ring.Select((point, i) => index == 1 && i % 2 == 1
+                ? (A: ring[(i + 1) % 4], B: point) : (A: point, B: ring[(i + 1) % 4])).ToArray();
+        }).ToArray();
+
+        var input = Read(Frame(3524, 4041, HelperPayload(loops)))!;
+
+        Assert.Equal(outlines, input.OutlineCount);
+        Assert.Equal(rectangles.Select(_ => 4), input.LoopCurveCounts);
+
+        static double[] At(double along, double z) => [0.6 * along, 0.8 * along, z];
+    }
+
+    [Fact]
+    public void HelperOutlinesOfAnOpenLoopAreUnknown()
+    {
+        (double[] A, double[] B)[] open = [([0, 0, 0], [4, 0, 0]), ([4, 0, 0], [4, 0, 3]), ([4, 0, 3], [0, 0, 2])];
+        Assert.Null(Read(Frame(3524, 4041, HelperPayload([open])))!.OutlineCount);
+    }
+
     [Fact]
     public void UnreadableFrameIsNotReportedAsAWallWithoutAHelper()
     {
@@ -55,7 +90,22 @@ public class WallExtrusionHelperTests
 
     /// <summary>ExtrusionHelper.m_sketchId, m_complete, ElementExtrusionHelper.m_pCurveLoops, then (queue order) the
     /// CurveLoop objects (m_open, m_curves) and the GLine objects of all loops.</summary>
-    private static byte[] HelperPayload(bool complete, int[] curvesPerLoop) => Bytes(w =>
+    private static byte[] HelperPayload(bool complete, int[] curvesPerLoop) =>
+        HelperPayload(complete, curvesPerLoop, w => { foreach (int count in curvesPerLoop) w.Write(new byte[80 * count]); });
+
+    /// <summary>The same with the lines of the loops: GInfo (16 bytes), the end parameters, the origin and the direction.</summary>
+    private static byte[] HelperPayload((double[] A, double[] B)[][] loops) => HelperPayload(true, loops.Select(loop => loop.Length).ToArray(), w =>
+    {
+        foreach (var (a, b) in loops.SelectMany(loop => loop))
+        {
+            double[] delta = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            double length = Math.Sqrt(delta.Sum(value => value * value));
+            w.Write(new byte[16]);
+            foreach (double value in new[] { 0, length }.Concat(a).Concat(delta.Select(value => value / length))) w.Write(value);
+        }
+    });
+
+    private static byte[] HelperPayload(bool complete, int[] curvesPerLoop, Action<BinaryWriter> writeCurves) => Bytes(w =>
     {
         uint handle = 100;
         w.Write(-1);
@@ -68,7 +118,7 @@ public class WallExtrusionHelperTests
             w.Write((uint)count);
             for (int i = 0; i < count; i++) { w.Write(handle++); w.Write((ushort)1736); }
         }
-        foreach (int count in curvesPerLoop) w.Write(new byte[80 * count]);
+        writeCurves(w);
     });
 
     /// <summary>A wall root whose complete owned FIFO holds one object of class <paramref name="firstClass"/> with the payload.</summary>

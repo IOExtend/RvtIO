@@ -376,7 +376,7 @@ public partial class IfcExporter
                 }
             }
         if (element?.OwnWallTrimmedAxis is { Length: 2 } trimmedAxis
-            && !HasSeparatedFullHeightWallPieces(element))
+            && !WritesWallPiecesCurrent(element))
         {
             double[] along = trimmedAxis.Select(point => (point[0] * FeetToMetres - startX) * u[0]
                 + (point[1] * FeetToMetres - startY) * u[1]).ToArray();
