@@ -141,16 +141,52 @@ public partial class IfcExporter
         return first.Count > 0 ? WallExtrusion.IsSimpleRectangularWall(first, wall.OwnWallHelper, wall.Geometry.InactiveFaces) : null;
     }
 
+    /// <summary>Whether the cutter reaches the host: the box of its body reaches the body of the host, or, where both are walls, the
+    /// outline the host's own record states. The body of the host is already cut, so a wall that cuts off its end only touches that body.
+    /// A wall joined at its end with the cutter has its axis drawn to the middle of the cutter, which is no cut: there the outline
+    /// has to reach further than half the width of the cutter.</summary>
     internal static bool CutterBoxIntersectsHostCurrent(Element host, Element cutter)
     {
-        var a = host.DecodedBox ?? host.Geometry?.BoundingBox;
-        var b = cutter.DecodedBox ?? cutter.Geometry?.BoundingBox;
-        if (a is not { Length: >= 6 } || b is not { Length: >= 6 }
-            || a.Take(6).Any(value => !double.IsFinite(value)) || b.Take(6).Any(value => !double.IsFinite(value)))
+        var body = host.DecodedBox ?? host.Geometry?.BoundingBox;
+        var cutterBox = cutter.DecodedBox ?? cutter.Geometry?.BoundingBox;
+        if (Reaches(body, cutterBox, CutPairOverlapToleranceFt, CutPairOverlapToleranceFt)) return true;
+        if (host is not { CategoryId: WallsCategoryId, BoundingBoxIsHeaderOutline: true, SerializedWallEndJoins: { } joins }
+            || cutter.CategoryId != WallsCategoryId || !TryGetSerializedWallWidthFeet(cutter, out double width))
             return false;
-        for (int axis = 0; axis < 3; axis++)
-            if (!(Math.Min(a[axis + 3], b[axis + 3]) - Math.Max(a[axis], b[axis]) > CutPairOverlapToleranceFt))
+        if (!joins.Any(join => join.ElementId == cutter.Id))
+            return Reaches(host.BoundingBox, cutterBox, CutPairOverlapToleranceFt, CutPairOverlapToleranceFt);
+
+        // The half-width threshold applies along the host's axis only: across it the overlap never exceeds the host's
+        // own thickness, which may be thinner than half the cutter.
+        double along = width / 2 + CutPairOverlapToleranceFt;
+        return TryGetDominantHorizontalAxis(host.Location, out int axis)
+            ? Reaches(host.BoundingBox, cutterBox, axis == 0 ? along : CutPairOverlapToleranceFt,
+                axis == 1 ? along : CutPairOverlapToleranceFt)
+            : Reaches(host.BoundingBox, cutterBox, along, along);
+
+        static bool Reaches(double[]? a, double[]? b, double xThreshold, double yThreshold)
+        {
+            if (a is not { Length: >= 6 } || b is not { Length: >= 6 }
+                || a.Take(6).Any(value => !double.IsFinite(value)) || b.Take(6).Any(value => !double.IsFinite(value)))
                 return false;
+            for (int axis = 0; axis < 3; axis++)
+            {
+                double threshold = axis == 0 ? xThreshold : axis == 1 ? yThreshold : CutPairOverlapToleranceFt;
+                if (!(Math.Min(a[axis + 3], b[axis + 3]) - Math.Max(a[axis], b[axis]) > threshold))
+                    return false;
+            }
+            return true;
+        }
+    }
+
+    private static bool TryGetDominantHorizontalAxis(LocationCurve? location, out int axis)
+    {
+        axis = 0;
+        if (location is not { CurveType: "Line", StartPoint: { Length: >= 2 } start, EndPoint: { Length: >= 2 } end })
+            return false;
+        double dx = end[0] - start[0], dy = end[1] - start[1];
+        if (!double.IsFinite(dx) || !double.IsFinite(dy) || dx == 0 && dy == 0) return false;
+        axis = Math.Abs(dx) >= Math.Abs(dy) ? 0 : 1;
         return true;
     }
 
@@ -168,7 +204,8 @@ public partial class IfcExporter
         double length = Math.Sqrt(dx * dx + dy * dy);
         if (!(length > 0) || !double.IsFinite(length)) return false;
         double axisX = dx / length, axisY = dy / length;
-        if (!TryGetFrameExtent(cutter, axisX, axisY, out var cutterBox))
+        if (!TryGetFrameExtent(cutter, axisX, axisY, out var cutterBox)
+            && !TryGetBodylessWallExtent(cutter, host, axisX, axisY, out cutterBox))
             return false;
 
         // The frame's across axis is the left normal (-axisY, axisX).
@@ -179,6 +216,32 @@ public partial class IfcExporter
             cutterBox[5] - cutterBox[4], ExactDepth: true);
         return true;
     }
+
+    /// <summary>Extent of a vertical wall without a body of its own (a curtain wall whose current record stores no solid) that stands
+    /// along the host, in the frame of the axis: its own axis line, its base offset and unconnected height, and the width of the host
+    /// that it opens.</summary>
+    internal static bool TryGetBodylessWallExtent(Element cutter, Element host, double axisX, double axisY, out double[] extent)
+    {
+        extent = [];
+        if (cutter.CategoryId != WallsCategoryId || cutter.OwnWallCrossSection != 1
+            || cutter.OwnWallAxisLine is not { Length: 2 } line || line.Any(point => point.Length != 3 || point.Any(value => !double.IsFinite(value)))
+            || Math.Abs(line[0][2] - line[1][2]) > CutPairOverlapToleranceFt
+            || Length(WallBaseOffsetParameterId) is not { } baseOffset || Length(WallUserHeightParameterId) is not { } height || !(height > 0)
+            || host.Location is not { CurveType: "Line", ArcRadius: null } location || !TryGetSerializedWallWidthFeet(host, out double width))
+            return false;
+        double[] along = [.. line.Select(point => point[0] * axisX + point[1] * axisY)];
+        double[] across = [.. line.Select(point => -point[0] * axisY + point[1] * axisX)];
+        double hostAcross = -location.StartPoint[0] * axisY + location.StartPoint[1] * axisX;
+        if (Math.Abs(across[0] - across[1]) > CutPairOverlapToleranceFt || Math.Abs(across[0] - hostAcross) > width) return false;
+        double baseZ = line[0][2] + baseOffset;
+        extent = [along.Min(), along.Max(), hostAcross - width / 2, hostAcross + width / 2, baseZ, baseZ + height];
+        return extent[1] > extent[0];
+
+        double? Length(int parameterId) => cutter.ReadParameters.FirstOrDefault(parameter => parameter.Id == parameterId)
+            is { HasNoRevitValue: false, Value: double value } && double.IsFinite(value) ? value : null;
+    }
+
+    private const int WallBaseOffsetParameterId = -1001108, WallUserHeightParameterId = -1001105;
 
     /// <summary>Extent [minAlong, maxAlong, minAcross, maxAcross, minZ, maxZ] of an element's decoded body, or
     /// else of its bounding box, in the frame of the axis (<paramref name="axisX"/>, <paramref name="axisY"/>),

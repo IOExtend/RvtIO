@@ -152,6 +152,23 @@ A configured manifest must be readable and contain at least one file.
 The test verifies the source hash, every partition boundary, paged stream inflation, exact walks,
 record checksums, and the number of rows used by the production element table reader.
 
+## Current copies of shared-work files
+
+`CurrentCopiesCorpusTests` compares chosen values of files saved in several increments with their reference IFC2X3 exports. Set
+`RVTIO_CURRENT_COPIES_CORPUS` to a local JSON manifest; without it the test skips.
+
+```json
+[{ "path": "model.rvt", "reference": "model.ifc",
+   "restored": [{ "id": "<GlobalId>", "fact": "host" }],
+   "gained": [{ "id": "<GlobalId>", "fact": "type" }] }]
+```
+
+Paths are absolute or relative to the manifest. `fact` is `class` (the IFC entity, for a product that was missing), `name`, `type`,
+`container`, `host` (the element an opening voids), `fills`, or `q:` and the name of a base quantity (`q:Height`). `restored` lists
+values that the default reading once lost and every copy held; `gained` lists values that only the default reading gets right, which the
+test checks by reading the file a second time with `ResolveCurrentCopies = false`. The manifest must pin at least one IfcSpace, one
+opening host, one other restored value and one gain. The test also fails on any opening without an IfcRelVoidsElement.
+
 ## What runs without the private files
 
 With no private file at all, 10529 of the 10976 test cases run and pass on net8.0 and 447 are skipped (net10.0: 10533 of

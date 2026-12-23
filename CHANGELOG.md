@@ -81,6 +81,20 @@ API between minor releases.
 
 ### Fixed
 
+- A file saved in several increments: an element that neither the increment of its last modification nor the increment
+  `Global/DocumentIncrementTable` names for it still holds is now read from the latest partition that holds it, when that partition is
+  of a later save and its increment still counts elements. Before, the move also had to be recorded in the version histories, and in a
+  table with many increments the search for it stopped at a work limit, so some of these elements were read from every copy
+  (Refs #192). The types, names, storeys and quantities of such elements can differ; `--keep-all-copies` still decodes every copy.
+- The openings that the default reading of such a file lost or named differently from `--keep-all-copies` are written again (Refs #192):
+  those of a wall whose record holds its own profile sketch, those a joined wall cuts at the end of another wall, and those of a
+  curtain wall that has no solid of its own. The rules apply to every file, so single-save files can gain such openings too.
+- IFC export, current profile: a placed room whose number is empty keeps the space between its name and the missing number in the names
+  of its IfcSpace and IfcSpaceType (`Name :id`) and in `Reference`, as Revit writes them (Refs #192).
+- A family instance without a stored level that is placed on the work plane of a level is contained in the storey of that level, not
+  in the storey at its lowest point (Refs #192).
+- A family instance whose record the block scan cannot reach in a file read from its current copies takes the type its own record
+  names, for every category but detail items; before, only generic annotations did (Refs #192).
 - IFC export, current profile: a flat face made of several separate regions is now one `IfcFace` per region, each with its own
   outer bound and only its own holes as inner bounds. Before, all regions were bounds of a single `IfcFace`, so the outlines of
   the other regions stood for holes outside its outer bound and a reader that subtracts inner bounds lost them.
