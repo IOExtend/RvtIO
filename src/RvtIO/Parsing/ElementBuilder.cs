@@ -313,7 +313,7 @@ internal static partial class ElementBuilder
     /// geometry, with the state of the symbol's GRep block (absent, or its face and nested-instance
     /// counts).
     /// </summary>
-    private static readonly string? SymbolDiagPath =
+    internal static readonly string? SymbolDiagPath =
         Environment.GetEnvironmentVariable("RVTIO_SYMBOL_DIAG") is { Length: > 0 } symbolDiag ? symbolDiag : null;
 
     private static void LogUnresolvedSymbol(Element elem, int symbolId, string reason, ParsingState state)
@@ -7689,17 +7689,46 @@ internal static partial class ElementBuilder
     /// Repairs only the invalid integer -1 inherited from the legacy body-entry fallback when the
     /// unique own BasicWallType root confirms the actual function.
     /// </summary>
+    private const int BasicWallFunctionParamId = -1001006;
+
+    private static bool HasWallFunctionBodyFallback(ElementRecord record)
+    {
+        int count = 0;
+        bool fallback = false;
+        foreach (var entry in record.BipParams)
+            if (entry.BipId == BasicWallFunctionParamId)
+            {
+                count++;
+                fallback = entry is { FieldType: 4, Value: -1 };
+            }
+        return count == 1 && fallback;
+    }
+
+    private static bool HasWallFunctionBodyFallback(ParsingState state, uint id) =>
+        state.WallFunctionBodyFallbacks?.Contains(id)
+            ?? (state.Records.TryGetValue(id, out var record) && HasWallFunctionBodyFallback(record));
+
+    /// <summary>The records whose body holds the function of a basic wall type once, as the fallback -1: what
+    /// <see cref="RepairBasicWallTypeFunctionBodyFallbacks"/> reads from the records.</summary>
+    internal static HashSet<uint> WallFunctionBodyFallbacks(ParsingState state)
+    {
+        var ids = new HashSet<uint>();
+        foreach (var (id, record) in state.Records)
+            if (HasWallFunctionBodyFallback(record)) ids.Add(id);
+        return ids;
+    }
+
     internal static void RepairBasicWallTypeFunctionBodyFallbacks(
         IEnumerable<Element> elements, ParsingState state)
     {
-        const int functionParamId = -1001006;
+        const int functionParamId = BasicWallFunctionParamId;
         foreach (var element in elements)
         {
             if (element.Id <= 0 || element.CategoryId != -2000011
                 || element.SerializedBasicWallTypeFunction is not (>= 0 and <= 5)
                 || !state.BasicWallTypeFunctions.TryGetValue((uint)element.Id, out var validation)
                 || validation.BlockCount != 1 || validation.Function != element.SerializedBasicWallTypeFunction
-                || !state.Records.TryGetValue((uint)element.Id, out var record)
+                || !HasWallFunctionBodyFallback(state, (uint)element.Id)
                 || !state.NativeParams.TryGetValue((uint)element.Id, out var native)
                 || !native.RootParameterStoresComplete
                 || !native.Fields.TryGetValue("m_id", out int owner) || owner != element.Id
@@ -7709,10 +7738,8 @@ internal static partial class ElementBuilder
                 || native.Strings.Any(p => p.ParamId == functionParamId)
                 || native.ElementIds.Any(p => p.ParamId == functionParamId))
                 continue;
-            var bodyEntries = record.BipParams.Where(p => p.BipId == functionParamId).ToList();
             var parameters = element.Parameters.Where(p => p.Id == functionParamId).ToList();
-            if (bodyEntries.Count != 1 || bodyEntries[0] is not { FieldType: 4, Value: -1 }
-                || parameters.Count != 1 || parameters[0].IsApproximate
+            if (parameters.Count != 1 || parameters[0].IsApproximate
                 || parameters[0].StorageType != StorageType.Integer
                 || parameters[0].Value is not int value || value != -1)
                 continue;
