@@ -174,7 +174,7 @@ internal static partial class TfBlockDeserializer
 
         /// <summary>The record holds something of a view, an annotation, a part or a site element. The layouts of the scratch
         /// store and of a browser worker's answer have no place for these; a member added to this class must be written
-        /// by both, or named here.</summary>
+        /// by both, or named here and in <see cref="ViewMembers"/>.</summary>
         internal bool HasViewData => DetailBreak != null || SitePropertyCurve != null || SitePropertyArcCenter != null
             || RoomColors != null || DimensionReferences != null || PartDividedElementIds != null || DimensionValues != null
             || SpotPoint != null || SpotValues != null || DimensionLabels != null || DimensionWitnessGaps != null
@@ -183,6 +183,79 @@ internal static partial class TfBlockDeserializer
             || ViewFilters != null || ParameterFilter != null || ViewDesignOptions != null || ModelClipBox != null
             || ModelClipBoxEnabled != null || SunStudyOutline != null || SiteContours != null || SiteContourLabels != null
             || PlanViewRangeOffsets != null || PlanViewRangeLevelIds != null;
+
+        // The members HasViewData names, in a fixed order. A member added there must be added here too.
+        private static readonly (Func<NativeParams, object?> Get, Action<NativeParams, object?> Set)[] ViewMembers =
+        [
+            (p => p.DetailBreak, (p, v) => p.DetailBreak = (BreakLineProfile?)v),
+            (p => p.SitePropertyCurve, (p, v) => p.SitePropertyCurve = (IReadOnlyList<(double X, double Y)>?)v),
+            (p => p.SitePropertyArcCenter, (p, v) => p.SitePropertyArcCenter = ((double X, double Y)?)v),
+            (p => p.RoomColors, (p, v) => p.RoomColors = (List<RoomColorEntry>?)v),
+            (p => p.DimensionReferences, (p, v) => p.DimensionReferences = (List<double[]>?)v),
+            (p => p.PartDividedElementIds, (p, v) => p.PartDividedElementIds = (List<int>?)v),
+            (p => p.DimensionValues, (p, v) => p.DimensionValues = (List<double>?)v),
+            (p => p.SpotPoint, (p, v) => p.SpotPoint = (double[]?)v),
+            (p => p.SpotValues, (p, v) => p.SpotValues = (List<double>?)v),
+            (p => p.DimensionLabels, (p, v) => p.DimensionLabels = (Dictionary<int, RevitFileInfo.PlanDimensionLabel>?)v),
+            (p => p.DimensionWitnessGaps, (p, v) => p.DimensionWitnessGaps = (Dictionary<int, double>?)v),
+            (p => p.DimensionLine, (p, v) => p.DimensionLine = ((double[] Origin, double[] Direction)?)v),
+            (p => p.DimensionAlternateFormat, (p, v) => p.DimensionAlternateFormat = (UnitFormatOption?)v),
+            (p => p.PlanNoteText, (p, v) => p.PlanNoteText = ((string Text, double? FontSizePoints)?)v),
+            (p => p.PlanNoteUnderlined ? true : null, (p, v) => p.PlanNoteUnderlined = v != null),
+            (p => p.PlanNoteLeaders, (p, v) => p.PlanNoteLeaders = (List<PlanNoteLeader>?)v),
+            (p => p.ViewHiddenElements, (p, v) => p.ViewHiddenElements = (HashSet<int>?)v),
+            (p => p.ViewHiddenCategories, (p, v) => p.ViewHiddenCategories = (HashSet<int>?)v),
+            (p => p.ViewDrawOrder, (p, v) => p.ViewDrawOrder = (List<int>?)v),
+            (p => p.ViewFilters, (p, v) => p.ViewFilters = (List<ViewFilterSetting>?)v),
+            (p => p.ParameterFilter, (p, v) => p.ParameterFilter = (ParameterFilter?)v),
+            (p => p.ViewDesignOptions, (p, v) => p.ViewDesignOptions = (List<(int, int)>?)v),
+            (p => p.ModelClipBox, (p, v) => p.ModelClipBox = (ViewModelBounds?)v),
+            (p => p.ModelClipBoxEnabled, (p, v) => p.ModelClipBoxEnabled = (bool?)v),
+            (p => p.SunStudyOutline, (p, v) => p.SunStudyOutline = (double[]?)v),
+            (p => p.SiteContours, (p, v) => p.SiteContours = (List<SiteContour>?)v),
+            (p => p.SiteContourLabels, (p, v) => p.SiteContourLabels = (SiteContourLabelData?)v),
+            (p => p.PlanViewRangeOffsets, (p, v) => p.PlanViewRangeOffsets = (double[]?)v),
+            (p => p.PlanViewRangeLevelIds, (p, v) => p.PlanViewRangeLevelIds = (int[]?)v),
+        ];
+
+        /// <summary>The view data of a record, without the rest of it: a store that writes the rest of the record elsewhere keeps
+        /// this beside it, holding only the members that are set.</summary>
+        internal sealed class ViewData
+        {
+            private readonly uint _present;
+            private readonly object[] _values;
+
+            private ViewData(uint present, object[] values)
+            {
+                _present = present;
+                _values = values;
+            }
+
+            /// <summary>The view data of <paramref name="record"/>, or null when it has none. The members are shared with the
+            /// record, not copied.</summary>
+            internal static ViewData? Of(NativeParams record)
+            {
+                uint present = 0;
+                int count = 0;
+                for (int i = 0; i < ViewMembers.Length; i++)
+                    if (ViewMembers[i].Get(record) != null)
+                    {
+                        present |= 1u << i;
+                        count++;
+                    }
+                if (count == 0) return null;
+                var values = new object[count];
+                for (int i = 0, next = 0; i < ViewMembers.Length; i++)
+                    if ((present & (1u << i)) != 0) values[next++] = ViewMembers[i].Get(record)!;
+                return new(present, values);
+            }
+
+            internal void CopyTo(NativeParams record)
+            {
+                for (int i = 0, next = 0; i < ViewMembers.Length; i++)
+                    if ((_present & (1u << i)) != 0) ViewMembers[i].Set(record, _values[next++]);
+            }
+        }
 
         public int Count => Doubles.Count + Ints.Count + Strings.Count + ElementIds.Count
             + Fields.Count + (_doubleFields?.Count ?? 0) + (_stringFields?.Count ?? 0) + (SitePropertyCurve == null ? 0 : 1);
