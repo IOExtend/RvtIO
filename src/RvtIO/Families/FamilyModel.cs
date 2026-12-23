@@ -225,8 +225,9 @@ internal enum FamilyEnds
 
 /// <summary>
 /// A combination of forms: the shape of the family is that of the extrusions, revolutions and sweeps <c>Members</c> names, which
-/// are always shown with it, and which no other combination holds. If the file stores no voids, its faces are those of its
-/// members, whole. Otherwise its shape is the union of the solids less the active voids (see <see cref="FamilyCombine"/>).
+/// are always shown with it, and which no other combination holds. Its shape is the union of the solids less the active voids (see
+/// <see cref="FamilyCombine"/>). If the file stores no voids and the union gives no closed shape, or its members differ in
+/// material, its faces are those of its members, whole.
 /// </summary>
 internal sealed record FamilyCombination(int ElementId, IReadOnlyList<int> Members)
 {
@@ -335,6 +336,10 @@ internal sealed record FamilyProfileFormulas(int SweepId, FamilyLoadedFormulas F
     public const long FirstSyntheticId = 1L << 40;
 
     public IReadOnlyList<long> Associated { get; init; } = [];
+
+    /// <summary>Whether the one parameter the host drives has a formula, and the one length of the profile is what that formula is
+    /// of: the length is then the number that makes the formula give what the host drives.</summary>
+    public bool Inverse { get; init; }
 }
 
 /// <summary>The forms of a family and the relations that place them.</summary>

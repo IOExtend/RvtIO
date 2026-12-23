@@ -118,6 +118,35 @@ public class FamilyTypeProgramTests
         Assert.Equal(["", "", "degenerate-geometry"], codes);
     }
 
+    // A pivot of two relations that nearly repeat is rounding noise with double right sides; the page, like C#, eliminates the right
+    // sides as exact fractions where the doubles find the relations contradicting each other.
+    [SkippableTheory]
+    [InlineData(38, 0.375)]
+    [InlineData(40, 0.375)]
+    [InlineData(42, 0.375)]
+    [InlineData(44, 0.375)]
+    [InlineData(38, 0.625)]
+    [InlineData(40, 0.625)]
+    [InlineData(42, 0.625)]
+    [InlineData(44, 0.625)]
+    public void RelationsThatHoldExactlyAreComputedAsInCSharp(int bits, double wanted)
+    {
+        double nearly = 1 + Math.ScaleB(1, -bits);
+        FamilyVariable[] variables = [new(0.1, false), new(0.3, false), new(0.2, true), new(0, true), new(1, true), new(0, true), new(0.1, true)];
+        FamilyEquation[] equations =
+        [
+            new([new(0, 1), new(1, 1), new(2, 1)], null, 1, 0.7, 10),
+            new([new(0, 1), new(1, nearly), new(2, 1)], null, 1, 0.7 + Math.ScaleB(wanted, -bits), 11),
+            new([new(1, 1)], null, 1, wanted, 12),
+        ];
+        var box = new FamilyExtrusion(20, [[new(0, 3, -1), new(1, 3, -1), new(1, 4, -1), new(0, 4, -1)]], 2, 5, 6,
+            new Dictionary<FamilyFaceKey, int>(), null, null);
+
+        var codes = AssertSame(Prepared(new FamilyModel(variables, equations, [box])), [(Width, 3)]);
+
+        Assert.Equal([""], codes);
+    }
+
     // Each circle of a blend has facets of its own, more than the page cuts a circle into, so the sides meet the facets of both.
     [SkippableFact]
     public void ABlendOfCirclesIsComputedAsInCSharp()
@@ -1378,6 +1407,68 @@ public class FamilyTypeProgramTests
             [new FamilyArcSegment(centreU, centreV, radius, 1, 0, 2, 12), new FamilyArcSegment(centreU, centreV, radius, 1, 2, 2, 12)];
     }
 
+    // Two boxes 3 by 1 by 2 side by side along their length, the second moved and risen by what is given: where they share a part or
+    // touch, the combination is without the faces that lie inside it, and where they stand apart it has all of both. A step too
+    // small for the join to tell its sides apart gives no closed shape, and both boxes are drawn whole.
+    [SkippableTheory]
+    [InlineData(2, 0, 2 * (5 * 1 + 5 * 2 + 1 * 2))]
+    [InlineData(3, 0, 2 * (6 * 1 + 6 * 2 + 1 * 2))]
+    [InlineData(4, 0, 2 * 2 * (3 * 1 + 3 * 2 + 1 * 2))]
+    [InlineData(2, 5e-7, 2 * 2 * (3 * 1 + 3 * 2 + 1 * 2))]
+    public void TheFormsOfACombinationWithoutVoidsAreJoinedAsInCSharp(double shift, double rise, double area)
+    {
+        FamilyVariable[] variables = [new(0, true), new(3, true), new(shift, true), new(shift + 3, true), new(0, true), new(1, true),
+            new(0, true), new(2, true), new(2 + rise, true)];
+        FamilyExtrusion Box(int id, int left, int right, int top) => new(id,
+            [[new(left, 4, -1), new(right, 4, -1), new(right, 5, -1), new(left, 5, -1)]], 2, 6, top, new Dictionary<FamilyFaceKey, int>(), null, null);
+        var prepared = Cut(new FamilyModel(variables, [], [Box(50, 0, 1, 7), Box(51, 2, 3, 8)]) { Combinations = [new(60, [50, 51])] }, _ => 7);
+
+        Assert.Equal([""], AssertSame(prepared, [(Width, 3)]));
+        var mesh = Assert.Single(Assert.Single(ElementMeshes.ComputeShape(prepared, null, new Dictionary<long, double>(), MaterialOf, 0).Elements!).Meshes);
+        Assert.Equal(area, Area(mesh), 1e-4);
+    }
+
+    // Which form gives a face that two of them share its material is not known, so forms of more than one material are not joined: each
+    // is drawn whole, in the materials it has.
+    [SkippableFact]
+    public void TheFormsOfACombinationThatDifferInMaterialAreDrawnWholeAsInCSharp()
+    {
+        FamilyVariable[] variables = [new(0, true), new(3, true), new(2, true), new(5, true), new(0, true), new(1, true), new(0, true), new(2, true)];
+        FamilyExtrusion Box(int id, int left, int right) => new(id,
+            [[new(left, 4, -1), new(right, 4, -1), new(right, 5, -1), new(left, 5, -1)]], 2, 6, 7, new Dictionary<FamilyFaceKey, int>(), null, null);
+        var prepared = Cut(new FamilyModel(variables, [], [Box(50, 0, 1), Box(51, 2, 3)]) { Combinations = [new(60, [50, 51])] },
+            part => part == 50 ? 7 : 8);
+
+        Assert.Equal([""], AssertSame(prepared, [(Width, 3)]));
+        var meshes = Assert.Single(ElementMeshes.ComputeShape(prepared, null, new Dictionary<long, double>(), MaterialOf, 0).Elements!).Meshes;
+        Assert.Equal([22, 22], meshes.Select(mesh => Math.Round(Area(mesh), 9)));
+    }
+
+    // A form that lies wholly inside another adds nothing to the shape: no face of it, and no cavity.
+    [SkippableFact]
+    public void AFormInsideAnotherOfItsCombinationIsNotDrawnAsInCSharp()
+    {
+        FamilyVariable[] variables = [new(0, true), new(3, true), new(1, true), new(2, true)];
+        FamilyExtrusion Box(int id, int low, int high) => new(id,
+            [[new(low, low, -1), new(high, low, -1), new(high, high, -1), new(low, high, -1)]], 2, low, high, new Dictionary<FamilyFaceKey, int>(), null, null);
+        var prepared = Cut(new FamilyModel(variables, [], [Box(50, 0, 1), Box(51, 2, 3)]) { Combinations = [new(60, [50, 51])] }, _ => 7);
+
+        Assert.Equal([""], AssertSame(prepared, [(Width, 3)]));
+        var mesh = Assert.Single(Assert.Single(ElementMeshes.ComputeShape(prepared, null, new Dictionary<long, double>(), MaterialOf, 0).Elements!).Meshes);
+        Assert.Equal(6 * 9, Area(mesh), 1e-9);
+    }
+
+    private static double Area(TriangleMesh mesh)
+    {
+        double[] At(int corner) => [.. mesh.Positions.Skip(3 * mesh.Indices[corner]).Take(3)];
+        return Enumerable.Range(0, mesh.Indices.Length / 3).Sum(i =>
+        {
+            double[] a = At(3 * i), b = At(3 * i + 1), c = At(3 * i + 2);
+            double[] p = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], q = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+            return 0.5 * Math.Sqrt(Math.Pow(p[1] * q[2] - p[2] * q[1], 2) + Math.Pow(p[2] * q[0] - p[0] * q[2], 2) + Math.Pow(p[0] * q[1] - p[1] * q[0], 2));
+        });
+    }
+
     // A parameter that shows both forms of a combination shows or hides the combination in the page as in C#.
     [SkippableFact]
     public void ACombinationThatAParameterHidesIsComputedAsInCSharp()
@@ -1566,7 +1657,7 @@ public class FamilyTypeProgramTests
         {
             Combinations = cut
                 ? [new(60, [50, 52]) { Voids = [52] }, new(61, [51, 52]) { Voids = [52] }]
-                : [new(60, [50, 52]), new(61, [51, 52])],
+                : [new(60, [50]), new(61, [51])],
         };
         FamilyPreparation Whole(bool cut) => Cut(Plates(cut), _ => 7) with { Elements = [60, 61] };
         int Triangles(bool cut) => ElementMeshes.ComputeShape(Whole(cut), null, new Dictionary<long, double>(), MaterialOf, 0).Elements!

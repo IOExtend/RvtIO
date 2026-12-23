@@ -215,6 +215,33 @@ public class CarriedInstanceTests
         Assert.Equal([-1], alike);
     }
 
+    // A number of a built-in parameter is read where Revit is known to give the parameter a number; any other kind that is not
+    // established, a text or a switch among them, is still not read.
+    [Theory]
+    [InlineData(BuiltInParameter.FAMILY_WIDTH_PARAM, StorageType.Double)]
+    [InlineData(BuiltInParameter.STRUCTURAL_MATERIAL_PARAM, StorageType.ElementId)]
+    [InlineData(BuiltInParameter.RBS_CABLETRAY_THICKNESS, StorageType.Double)]
+    [InlineData(BuiltInParameter.RBS_FAMILY_CONTENT_TAKEOFF_LENGTH, StorageType.Double)]
+    [InlineData(BuiltInParameter.TRUSS_LENGTH, StorageType.Double)]
+    [InlineData(BuiltInParameter.RBS_ELEC_PANEL_SUPPLY_FROM_PARAM, StorageType.None)]
+    [InlineData((BuiltInParameter)(-1), StorageType.None)]
+    public void ABuiltInParameterOfATypeIsReadAsTheKindItIsKnownToHave(BuiltInParameter parameter, StorageType kind) =>
+        Assert.Equal(kind, FamilyRecordReader.BuiltInKind((int)parameter));
+
+    // The unit of a number is that of the quantity Revit is known to measure with it, not of the words of its name: an arrow width that
+    // is an angle, a perimeter that is an area to a length.
+    [Theory]
+    [InlineData(BuiltInParameter.FAMILY_WIDTH_PARAM, null, "mm")]
+    [InlineData(BuiltInParameter.RBS_CABLETRAY_THICKNESS, "autodesk.spec.aec.electrical:cableTraySize", "mm")]
+    [InlineData(BuiltInParameter.LEADER_ARROW_WIDTH, "autodesk.spec.aec:angle", "\u00B0")]
+    [InlineData(BuiltInParameter.STRUCTURAL_SECTION_COMMON_PERIMETER, "autodesk.spec.aec.structural:surfaceAreaPerUnitLength", "m\u00B2")]
+    public void ABuiltInNumberHasTheUnitOfItsQuantity(BuiltInParameter parameter, string? spec, string symbol)
+    {
+        var units = FamilyRecordReader.BuiltInUnits((int)parameter);
+
+        Assert.Equal((spec, symbol), (units?.SpecType, units?.Symbol));
+    }
+
     [Fact]
     public void ANumberThatDiffersOnlyByRoundingIsStoredAlike()
     {

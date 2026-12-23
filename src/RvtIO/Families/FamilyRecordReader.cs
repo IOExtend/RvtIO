@@ -351,18 +351,9 @@ internal static class FamilyRecordReader
         {
             if (id < int.MinValue) throw ParameterWriter.Unverified($"A family type refers to the unknown parameter {id}.");
             string? builtIn = BipNames.Lookup.GetValueOrDefault((int)id);
-            var storage = (BuiltInParameter)(int)id switch
-            {
-                BuiltInParameter.FAMILY_WIDTH_PARAM or BuiltInParameter.FAMILY_HEIGHT_PARAM or BuiltInParameter.FAMILY_THICKNESS_PARAM
-                    or BuiltInParameter.FAMILY_ROUGH_WIDTH_PARAM or BuiltInParameter.FAMILY_ROUGH_HEIGHT_PARAM
-                    // The length of the instance of a beam or of a line-based family: each type stores one in m_value.
-                    or BuiltInParameter.INSTANCE_LENGTH_PARAM or BuiltInParameter.FAMILY_LINE_LENGTH_PARAM => StorageType.Double,
-                // The material forms may take from the type.
-                BuiltInParameter.STRUCTURAL_MATERIAL_PARAM => StorageType.ElementId,
-                _ => StandaloneFamilyParameterWriter.VerifiedStorage(id) ?? StorageType.None,
-            };
+            var storage = BuiltInKind((int)id);
             return new((int)id, new Definition { Id = (int)id, Name = builtIn, BuiltInParameter = builtIn }, storage,
-                storage == StorageType.Double ? RvtFileReader.DisplayUnits(null, builtIn) : null);
+                storage == StorageType.Double ? BuiltInUnits((int)id) : null);
         }
 
         int key = Key(ids, id) ?? throw ParameterWriter.Unverified($"A family type refers to parameter {id}, which has no element key.");
@@ -394,6 +385,29 @@ internal static class FamilyRecordReader
         return new(key, new Definition { Id = key, Name = caption }, kind,
             kind == StorageType.Double && spec != null ? RvtFileReader.DisplayUnits(spec, null) : null);
     }
+
+    /// <summary>The kind of value a type holds for a built-in parameter, none where it is not established.</summary>
+    internal static StorageType BuiltInKind(int id) => EstablishedKind(id) is var kind and not StorageType.None ? kind
+        // A number a dimension of the family may be labelled with, such as the thickness of a cable tray.
+        : ApiParameterDefinitions.TryGetStorage(id, out var known) && known == StorageType.Double ? known : StorageType.None;
+
+    /// <summary>The display unit of a built-in number: of the quantity Revit is known to measure with it where that is what tells its
+    /// kind, else by the words of its name.</summary>
+    internal static Parameter.Metadata? BuiltInUnits(int id) => EstablishedKind(id) != StorageType.None
+        ? RvtFileReader.DisplayUnits(null, BipNames.Lookup.GetValueOrDefault(id))
+        : ApiParameterDefinitions.TryGet(id, out _, out _, out string quantity) && quantity.Length > 0
+            ? RvtFileReader.DisplayUnits(quantity, null) : null;
+
+    private static StorageType EstablishedKind(int id) => (BuiltInParameter)id switch
+    {
+        BuiltInParameter.FAMILY_WIDTH_PARAM or BuiltInParameter.FAMILY_HEIGHT_PARAM or BuiltInParameter.FAMILY_THICKNESS_PARAM
+            or BuiltInParameter.FAMILY_ROUGH_WIDTH_PARAM or BuiltInParameter.FAMILY_ROUGH_HEIGHT_PARAM
+            // The length of the instance of a beam or of a line-based family: each type stores one in m_value.
+            or BuiltInParameter.INSTANCE_LENGTH_PARAM or BuiltInParameter.FAMILY_LINE_LENGTH_PARAM => StorageType.Double,
+        // The material forms may take from the type.
+        BuiltInParameter.STRUCTURAL_MATERIAL_PARAM => StorageType.ElementId,
+        _ => StandaloneFamilyParameterWriter.VerifiedStorage(id) ?? StorageType.None,
+    };
 
     private static bool LegacyQuantity(WideBlockWalker.Walk walk, int slot) =>
         walk.Captures.Any(c => c.QueueIndex == slot && c.Key == "ParamDefValue.m_unitType");

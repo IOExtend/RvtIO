@@ -6,8 +6,9 @@ using Xunit;
 
 namespace RvtIO.Tests.Families;
 
-/// <summary>A combination of forms joins solid forms into one shape. The family draws it as the faces of its members, whole;
-/// the faces Revit stores for the joined shape are trimmed where the members overlap, and are not compared one by one.</summary>
+/// <summary>A combination of forms joins solid forms into one shape. The family draws it as that shape, or as the faces of its
+/// members, whole, where the join gives none; the faces Revit stores for the joined shape are trimmed where the members overlap, and are not
+/// compared one by one.</summary>
 public class FamilyCombinationTests
 {
     private const int Combination = 60, Extrusion = SyntheticFamily.Extrusion, Material = 40;

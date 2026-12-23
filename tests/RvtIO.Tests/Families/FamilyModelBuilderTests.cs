@@ -77,6 +77,51 @@ public class FamilyModelBuilderTests
         Assert.Equal(("unrecognized-reference", "reference of 74 to tag 3 of element 50"), (refusal!.Code, refusal.Detail));
     }
 
+    // The right plane of the profile at a cap of the blend (the bottom is 3 wide, the top 2 wide), aligned to the edge of the right side
+    // on that cap: the history numbers the top profile 0 and the bottom one 1, whichever offset is the larger.
+    private static FamilyRecords BlendEdge(double planeX, int[] edge, int axis = 0, int sub = -1, int start = 0, int end = 2, int held = 10)
+    {
+        var blend = SyntheticFamily.Blend().WithExtrusion(e => e with
+        {
+            Start = start, End = end, EdgeHistory = new Dictionary<int, int[]> { [7] = edge },
+        });
+        // The top plane of the leaf is held to the end cap, which a swapped pair of offsets would move.
+        if (start > end) blend = blend.Without(34);
+        double[] origin = [axis == 0 ? planeX : 0, 0, axis == 2 ? planeX : 0], normal = [axis == 0 ? 1 : 0, 0, axis == 2 ? 1 : 0];
+        return (blend with { Planes = [.. blend.Planes, new(11, "RefPlane", 12, origin, normal)] })
+            .Add(SyntheticFamily.Alignment(75, axis, (11, 0, -1), (SyntheticFamily.Extrusion, 7, sub)))
+            // And to the plane that holds the right side of the cap the edge is meant to be on: the top one is 10, the bottom one 3.
+            .Add(SyntheticFamily.Alignment(76, axis, (11, 0, -1), (held, 0, -1)));
+    }
+
+    [Theory]
+    [InlineData(0, 1, 0, 2)]
+    [InlineData(1, 1.5, 0, 2)]
+    [InlineData(0, 1, 3, 1)]
+    [InlineData(1, 1.5, 3, 1)]
+    public void TheEdgeOfASideOfABlendOnACapIsTheEdgeOfTheProfileCurveThere(int cap, double planeX, int start, int end)
+    {
+        var records = BlendEdge(planeX, [13, 1, cap], start: start, end: end, held: cap == 0 ? 10 : 3);
+
+        // The plane follows the right side of its profile: the bottom one moves with the width, the top one is held by planes.
+        Assert.Null(Solve(records).Refusal);
+        Assert.Null(Solve(records, 4).Refusal);
+
+        // On the other cap the side is elsewhere, and what holds the plane there does not hold the edge.
+        var other = BlendEdge(planeX, [13, 1, 1 - cap], start: start, end: end, held: cap == 0 ? 10 : 3);
+        Assert.NotNull(Solve(other, 4).Refusal);
+    }
+
+    // What of a blend edge is not read is refused: the end of an edge, an edge along the blend, along its axis, and the edges between sides.
+    [Theory]
+    [InlineData(new[] { 13, 1, 0 }, 0, 0)] // an end of the edge
+    [InlineData(new[] { 13, 1, 0 }, 2, -1)] // along the blend
+    [InlineData(new[] { 13, 9, 0 }, 0, -1)] // a curve the blend has no side for
+    [InlineData(new[] { 13, 1, 2 }, 0, -1)] // no cap
+    [InlineData(new[] { 14, 1, 1 }, 0, -1)] // an edge where two sides meet
+    public void ABlendEdgeThatIsNotAnEdgeOfASideOnACapAcrossTheAxisIsRefused(int[] edge, int axis, int sub) =>
+        AssertRefused(BlendEdge(1, edge, axis, sub), "unrecognized-reference", "tag 7");
+
     [Fact]
     public void TheStoredValuesGiveTheStoredShape()
     {
@@ -1034,6 +1079,27 @@ public class FamilyModelBuilderTests
         };
         var drawn = (records with { Planes = [.. records.Planes, new(19, "RefPlane", 14, [0.5, 0.2, 1], [x, y, z])] })
             .Add(new FamilyReferrer(19, "RefPlane", "SketchMembership.GroupMembership.m_groupId", sketch));
+
+        if (read) Model(drawn);
+        else AssertRefused(drawn, "unrecognized-reference", "RefPlane 19");
+    }
+
+    // The profile of a sweep slides along its path and across it, both in the plane of the path: a plane drawn in its sketch as the
+    // normal of that plane moves only with it, so it moves nothing where that is a pinned plane or a level.
+    [Theory]
+    [InlineData(true, 0, 1, 0, true)]
+    [InlineData(true, 0, -1, 0, true)]
+    [InlineData(true, 1, 0, 0, false)]
+    [InlineData(true, 0, 0, 1, false)]
+    [InlineData(false, 0, 1, 0, false)]
+    public void AReferencePlaneInTheProfileOfASweepMovesNothingAlongAPathPlaneThatStays(bool pinned, double x, double y, double z, bool read)
+    {
+        var sweep = SyntheticSweep.Pi();
+        var drawn = (sweep with
+        {
+            Planes = [.. sweep.Planes.Select(plane => plane.ElementId == 4 ? plane with { Pinned = pinned } : plane),
+                new(19, "RefPlane", 14, [0.5, 0.2, 1], [x, y, z])],
+        }).Add(new FamilyReferrer(19, "RefPlane", "SketchMembership.GroupMembership.m_groupId", 70));
 
         if (read) Model(drawn);
         else AssertRefused(drawn, "unrecognized-reference", "RefPlane 19");
@@ -2059,6 +2125,66 @@ public class FamilyModelBuilderTests
         var refusal = Solve(records.Add(SyntheticFamily.Alignment(37, 0, (2, 0, -1), (older, 1, -1))), 4).Refusal;
 
         Assert.Equal(("unverified-anchor", $"{older}"), (refusal?.Code, refusal?.Detail));
+    }
+
+    // An equality keeps a connector on a face of a form no type draws (80) midway between the sides of the box, which the width
+    // and the centre plane place: the connector gives way, and the box is as without it.
+    private static FamilyRecords Centred(FamilyRecords records, long flags = 136, long parameter = -1, bool pinned = false, bool onLoop = true,
+        bool drawn = false, int middleTag = 1, int connector = LoopConnector) => (records with
+        {
+            UndrawnForms = drawn ? new HashSet<int>() : new HashSet<int> { 80 },
+            Connectors = new Dictionary<int, FamilyConnectorRecord>
+            {
+                [connector] = new(80, new Dictionary<int, double[]> { [1] = [1, 0, 0], [2] = [0, 1, 0] }, pinned, onLoop),
+            },
+        }).Add(SyntheticFamily.Linear(37, 0, flags, [(2, 0, -1), (connector, middleTag, -1), (3, 0, -1)], [2, 2], [parameter, -1], [1.5, 1.5]));
+
+    [Theory]
+    [InlineData(3)]
+    [InlineData(4)]
+    public void AnEqualityThatCentresAConnectorOfAnUndrawnFormHoldsNothing(double width)
+    {
+        var (corners, start, end) = Shape(Centred(SyntheticFamily.Leaf()), width, 3);
+
+        Assert.Equal([(-width / 2, -0.5), (width / 2, -0.5), (width / 2, 0.5), (-width / 2, 0.5)], corners);
+        Assert.Equal((0, 3), (Math.Round(start, 12), Math.Round(end, 12)));
+    }
+
+    [Theory]
+    [InlineData("labelled")]
+    [InlineData("pinned")]
+    [InlineData("on a plane")]
+    // The form is drawn, so where its face is matters.
+    [InlineData("of a drawn form")]
+    [InlineData("by a plane it does not face")]
+    // The older element stays, which would be the connector.
+    [InlineData("older than the planes")]
+    [InlineData("measured twice")]
+    // The sides stand where the file has them for want of anything that holds them, so the dimension may be what does.
+    [InlineData("planes that only stay")]
+    // Nothing else holds one of the planes.
+    [InlineData("plane held by nothing else")]
+    public void AnEqualityThatDoesMoreThanCentreAConnectorIsUnrecognized(string change)
+    {
+        var leaf = SyntheticFamily.Leaf();
+        const int older = -62;
+        AssertRefused(change switch
+        {
+            "labelled" => Centred(leaf, parameter: 500),
+            "pinned" => Centred(leaf, pinned: true),
+            "on a plane" => Centred(leaf, onLoop: false),
+            "of a drawn form" => Centred(leaf, drawn: true),
+            "by a plane it does not face" => Centred(leaf, middleTag: 2),
+            "older than the planes" => Centred(leaf, connector: older),
+            "measured twice" => Centred(leaf).Add(SyntheticFamily.Alignment(39, 1, (4, 0, -1), (LoopConnector, 2, -1))),
+            "planes that only stay" => Centred(SyntheticFamily.HeldByModelLine()),
+            "plane held by nothing else" => Centred(leaf.Without(20).Without(21).Without(31)
+                .Add(SyntheticFamily.Linear(21, 0, 12, [(2, 0, -1), (1, 0, -1)], [1], [-1], [1.5]))),
+            _ => throw new ArgumentOutOfRangeException(nameof(change)),
+        }, "unrecognized-reference", change switch
+        {
+            "labelled" => "dimension 37", "older than the planes" => $"element {older}", _ => $"element {LoopConnector}",
+        });
     }
 
     // A connector bound to the loop of edges of the face it stands on (the end of the box, here) is placed by that face. Line 70

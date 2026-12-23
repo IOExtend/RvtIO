@@ -92,6 +92,50 @@ internal static class FamilyRelationReader
             ? places.Where(place => place != null).Skip((int)index).FirstOrDefault() : null;
     }
 
+    /// <summary>The joins of the ends of the open chains <paramref name="loops"/> that lie at one place, each of them with
+    /// exactly one other end of another line; null where an end of a chain meets none or more than one.</summary>
+    internal static List<FamilySketchJoint>? JoinByEnds(IReadOnlyList<FamilySketchLine> lines,
+        IEnumerable<(IReadOnlyList<FamilyProfileCurve> Curves, bool Closed)> loops)
+    {
+        var byId = lines.ToDictionary(line => line.Id);
+        var free = new List<(int Line, int End, double[] At)>();
+        foreach (var (curves, _) in loops.Where(loop => !loop.Closed))
+            foreach (var (curve, end) in new[] { (curves[0], curves[0].Reversed ? 1 : 0), (curves[^1], curves[^1].Reversed ? 0 : 1) })
+                free.Add((curve.LineId, end, end == 0 ? byId[curve.LineId].Start : byId[curve.LineId].End));
+        List<(int Line, int End, double[] At)> Meeting((int Line, int End, double[] At) one) => [.. free.Where(other => other.Line != one.Line
+            && Enumerable.Range(0, 3).All(i => Math.Abs(one.At[i] - other.At[i]) <= 1e-6))];
+        var made = new List<FamilySketchJoint>();
+        foreach (var one in free)
+        {
+            if (Meeting(one) is not [var other] || Meeting(other) is not [_]) return null;
+            if (one.Line < other.Line) made.Add(new(one.Line, one.End, other.Line, other.End));
+        }
+        return made;
+    }
+
+    /// <summary>The face of a member that each face of a combination is, by its tag there. Each step that adds a member lists the
+    /// faces it makes with the keys 5, the tag the face has in the member, and the number of the member: the one it has in the group
+    /// of the combination (<paramref name="numbers"/>), which counts on when members come and go, or, without such a group, its place
+    /// in the order the members were added in. A step that does not read so, or a tag given twice, names no face at all.</summary>
+    internal static IReadOnlyDictionary<int, FamilyFaceOrigin>? MemberFaces(
+        IEnumerable<(int? Member, List<(int Tag, List<long> Keys)> Entries)> steps, IReadOnlyList<int> members,
+        IReadOnlyDictionary<int, long>? numbers)
+    {
+        var faces = new Dictionary<int, FamilyFaceOrigin>();
+        var added = new HashSet<int>();
+        foreach (var (member, entries) in steps)
+        {
+            if (member is not int owner || !members.Contains(owner) || !added.Add(owner)) return null;
+            long number = added.Count - 1;
+            if (numbers != null && !numbers.TryGetValue(owner, out number)) return null;
+            foreach (var (tag, keys) in entries)
+                if (keys is not [5, >= 0 and < int.MaxValue and var memberTag, var place] || place != number
+                    || !faces.TryAdd(tag, new(owner, (int)memberTag)))
+                    return null;
+        }
+        return faces.Count == 0 ? null : faces;
+    }
+
     /// <summary>A field the reader needs that a class of the schema lacks: another version of Revit may name it otherwise,
     /// and then nothing would be read without a sign of it, so no association would refuse a form. Null when there is
     /// none; a class the schema lacks has no records.</summary>
@@ -246,7 +290,7 @@ internal static class FamilyRelationReader
         private IReadOnlyList<LoadedFamily>? _links;
         private readonly Dictionary<(int Block, long OwnerId), (FamilyLoadedFormulas? Formulas, string? NotRead)> _profileFormulas = [];
         private readonly Dictionary<(int Block, long OwnerId),
-            (FamilyRecords Records, int SketchId, IReadOnlyList<IReadOnlyList<FamilyProfileCurve>> Loops)> _profiles = [];
+            (FamilyRecords Records, int SketchId, IReadOnlyList<IReadOnlyList<FamilyProfileCurve>> Loops, Func<long, int?> OfTag, int Unjoined)> _profiles = [];
         private readonly Dictionary<int, Record> _own = [];
         private readonly Dictionary<int, Record> _symbols = [];
         // The extrusions read, which the path of a sweep may be picked from, and the lines of the paths read that are their edges.
@@ -1581,20 +1625,19 @@ internal static class FamilyRelationReader
             foreach (var (id, value) in symbol.Values)
                 if (link.HostToNested.TryGetValue(id, out long own)) values[own] = value;
 
-            // shortcut: the faces of such a sweep are not named by the curves of the profile, so a dimension to a side face is
-            // refused; name them when a family is met that measures to one.
-            var ends = SideFaces(sweep, _ => null, path.ByTag).Ends;
+            // The history of a face names the curve of the profile family by its tag there.
+            var (sides, ends) = SideFaces(sweep, family.OfTag, path.ByTag);
             double[] normal = [x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]];
             return new(key, path.Sketch.Key, path.Origin, path.Normal, path.Copies == null ? Host(path.Sketch) : null, path.Curves,
                 path.Closed, 0, at, normal, [], on, [Plane(plane)], new Dictionary<int, FamilySideFace>(), ends, Facets(elements[key]))
             {
-                Loaded = new(family.Records, family.SketchId, family.Loops, at, x, y, flipped, angle, parameters, values) { Formulas = formulas, FormulasNotRead = notRead },
+                Loaded = new(family.Records, family.SketchId, family.Loops, at, x, y, flipped, angle, parameters, values) { Formulas = formulas, FormulasNotRead = notRead, Sides = sides, UnjoinedCorners = family.Unjoined },
             };
         }
 
         /// <summary>The document of the one loaded family <paramref name="hostFamily"/> stands for, read as a profile.</summary>
-        private ((FamilyRecords Records, int SketchId, IReadOnlyList<IReadOnlyList<FamilyProfileCurve>> Loops) Family, LoadedFamily Link)
-            ProfileFamily(long hostFamily, int sweep)
+        private ((FamilyRecords Records, int SketchId, IReadOnlyList<IReadOnlyList<FamilyProfileCurve>> Loops, Func<long, int?> OfTag, int Unjoined) Family,
+            LoadedFamily Link) ProfileFamily(long hostFamily, int sweep)
         {
             _links ??= NestedFamilies.Read(root, currentCopies, ownerId, block).Families;
             if (_links.Where(link => link.HostFamilyId == hostFamily).ToList() is not [var link])
@@ -1626,7 +1669,7 @@ internal static class FamilyRelationReader
             {
                 var (formulas, error) = FamilyFormulas.Read(root, link.OwnerId, ids, currentCopies, link.Block);
                 result = formulas == null ? (null, error ?? "no formulas") : (new FamilyLoadedFormulas(
-                    (given, text) => formulas.Evaluate(given, text: text, givenOnly: true), formulas.Reporting), null);
+                    (given, text) => formulas.Evaluate(given, text: text, givenOnly: true), formulas.Reporting) { Bends = formulas.Bends }, null);
             }
             catch (Exception ex) when (ex is RvtWriteRefusedException or Unread || MalformedInput.Is(ex))
             {
@@ -1637,7 +1680,7 @@ internal static class FamilyRelationReader
         }
 
         /// <summary>The records of the document of a profile family and the closed loops of the one sketch it draws.</summary>
-        private (FamilyRecords Records, int SketchId, IReadOnlyList<IReadOnlyList<FamilyProfileCurve>> Loops) ReadProfile()
+        private (FamilyRecords Records, int SketchId, IReadOnlyList<IReadOnlyList<FamilyProfileCurve>> Loops, Func<long, int?> OfTag, int Unjoined) ReadProfile()
         {
             var records = Read([]) ?? throw new Unread("the document is not read");
             var drawn = records.Lines.Where(line => line.SketchId > 0).OrderBy(line => line.Id).ToList();
@@ -1647,9 +1690,19 @@ internal static class FamilyRelationReader
             var circles = SplitProfileCircles(Own(sketch, "sketch"), drawn);
             List<FamilySketchJoint> joints = [.. records.Joints, .. circles.Joints];
             var loops = Chains(circles.Lines, joints, "loops");
+            int unjoined = 0;
+            if (loops.Any(loop => !loop.Closed))
+            {
+                // Lines that end together and no join says so (the sketch holds none for them) close a loop all the same, where each
+                // such end meets one other and nothing else.
+                var made = JoinByEnds(circles.Lines, loops) ?? throw new Unread("a loop is open");
+                joints.AddRange(made);
+                unjoined = made.Count;
+                loops = Chains(circles.Lines, joints, "loops");
+            }
             if (loops.Any(loop => !loop.Closed)) throw new Unread("a loop is open");
             return (records with { Lines = [.. records.Lines, .. circles.Halves], Joints = joints }, sketch,
-                [.. loops.Select(loop => loop.Curves)]);
+                [.. loops.Select(loop => loop.Curves)], Tagged(Own(sketch, "sketch"), circles.Tags), unjoined);
         }
 
         /// <summary>The lines of the profile of a sweep with each circle the sketch holds as one closed arc taken for its two half
@@ -1876,13 +1929,23 @@ internal static class FamilyRelationReader
             TaggedFaces(FamilyRecordReader.Body(element)?.Faces ?? [])
                 .GroupBy(face => face.GInfoTag).ToDictionary(group => group.Key, group => group.Count());
 
-        /// <summary>The face of a member that each face of a combination is, by the tag of the face of the combination. Each
-        /// step that adds a member lists the faces it makes with the keys 5, the tag the face has in the member, and the place of
-        /// the step among those that add members; a step that does not read so, or a tag it gives twice, names no face at all.</summary>
+        /// <summary>The face of a member that each face of a combination is, by the tag of the face of the combination (see
+        /// <see cref="MemberFaces"/>).</summary>
         private IReadOnlyDictionary<int, FamilyFaceOrigin>? CombinationFaces(Record record, IReadOnlyList<int> members)
         {
-            var faces = new Dictionary<int, FamilyFaceOrigin>();
-            var added = new HashSet<int>();
+            Dictionary<int, long>? numbers = null;
+            if (record.Values.Where(item => item.Name == "GroupHelper.m_pElemIdsPairSet").ToList() is [var helper])
+            {
+                numbers = [];
+                try
+                {
+                    foreach (var (number, element) in Elements(record, record.Pointer(helper.Name, helper.Slot)))
+                        if (!numbers.TryAdd(element, number)) return null;
+                }
+                // A group that does not read so names no face; the combination is read all the same.
+                catch (Unread) { return null; }
+            }
+            var steps = new List<(int? Member, List<(int Tag, List<long> Keys)> Entries)>();
             foreach (int step in record.Slots.Where(slot => record.SlotClass(slot) == "AddGeomToCombinationGStep"))
             {
                 var entries = new List<(int Tag, List<long> Keys)>();
@@ -1894,13 +1957,9 @@ internal static class FamilyRelationReader
                         entries[^1].Keys.Add(value.Integer);
                     else if (name == "AddGeomToCombinationGStep.m_memberId") member = Referenced(value.Integer);
                 }
-                if (member is not int owner || !members.Contains(owner) || !added.Add(owner)) return null;
-                foreach (var (tag, keys) in entries)
-                    if (keys is not [5, >= 0 and < int.MaxValue and var memberTag, var place] || place != added.Count - 1
-                        || !faces.TryAdd(tag, new(owner, (int)memberTag)))
-                        return null;
+                steps.Add((member, entries));
             }
-            return faces.Count == 0 ? null : faces;
+            return MemberFaces(steps, members, numbers);
         }
 
         private static (Dictionary<int, int[]> Faces, Dictionary<int, int[]> Edges) History(Record record,

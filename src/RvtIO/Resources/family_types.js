@@ -94,9 +94,16 @@
     if (value.n === 0n) row.coefficients.delete(variable);
     else row.coefficients.set(variable, value);
   };
+  // A row may carry its right side as the exact fraction it is (`exact`), then `right` is the double nearest it.
   const subtract = (row, other, factor) => {
     for (const [variable, value] of other.coefficients) addTo(row, variable, negate(multiply(factor, value)));
-    row.right -= numberOf(factor) * other.right;
+    if (row.exact != null && other.exact != null) {
+      row.exact = add(row.exact, negate(multiply(factor, other.exact)));
+      row.right = numberOf(row.exact);
+    } else {
+      row.right -= numberOf(factor) * other.right;
+      row.exact = null;
+    }
   };
 
   const usedByExtrusion = (extrusion) => {
@@ -201,21 +208,34 @@
   // A line that holds an end of an arc is the last resort (FamilySolver): it is used only for the values that are not solved
   // without it.
   const solve = (model, values) => {
+    const solution = attempt(model, values, false);
+    // The right sides are doubles, and the sines and cosines of the sides of a polygon are no exact numbers: a row whose pivot
+    // they leave nearly 0 turns its right side into noise. Only what is refused as inconsistent is eliminated again, with the
+    // right sides as exact as the coefficients, so that no other result changes in its last bit.
+    if (solution.refusal?.code !== 'inconsistent') return solution;
+    const again = attempt(model, values, true);
+    return again.refusal?.code === 'inconsistent' ? solution : again;
+  };
+
+  const attempt = (model, values, exact) => {
     // The guides take no part in choosing: the solution is found without them, retries included, and they are looked at once, on
     // the one chosen. A guide that is not met refuses the type; another solution is never looked for to meet it.
     const chosen = (found, alongLines, centres) =>
-      found.refusal || !(model.guides ?? []).length ? found : solveOnce(model, values, alongLines, centres, true);
-    const first = solveOnce(model, values, false, false);
+      found.refusal || !(model.guides ?? []).length ? found : solveOnce(model, values, alongLines, centres, true, exact);
+    const first = solveOnce(model, values, false, false, false, exact);
     if (!first.refusal || !(model.arcEnds ?? []).some((end) => end[5] === null)) return chosen(first, false, false);
-    const solution = solveOnce(model, values, true, false);
+    const solution = solveOnce(model, values, true, false, false, exact);
     // The centre of a circle that the relations leave one coordinate of is looked for only in a model that is refused for
     // lacking it, so that nothing a type is computed with now changes.
     if (solution.refusal?.code !== 'underdetermined') return chosen(solution, true, false);
-    const through = solveOnce(model, values, true, true);
+    const through = solveOnce(model, values, true, true, false, exact);
     return through.refusal ? solution : chosen(through, true, true);
   };
 
-  const solveOnce = (model, values, alongLines, centres, guides = false) => {
+  // A number that is not finite has no exact value.
+  const exactly = (value) => (Number.isFinite(value) ? fractionOf(value) : null);
+
+  const solveOnce = (model, values, alongLines, centres, guides = false, exact = false) => {
     const targets = [];
     // The tangent a slope takes in this type, where a label gives it; null where the coefficients stand.
     const tangents = [];
@@ -246,12 +266,17 @@
       return row;
     };
     const reduced = (e) => {
-      const row = { coefficients: new Map(), right: targets[e] };
+      const row = { coefficients: new Map(), right: targets[e], exact: exact ? exactly(targets[e]) : null };
       for (const [index, [variable, saved]] of model.equations[e].terms.entries()) {
         const coefficient = weighed(e, index, saved);
-        if (model.anchored[variable]) row.right -= coefficient * model.stored[variable];
-        else addTo(row, variable, fractionOf(coefficient));
+        if (model.anchored[variable]) {
+          row.right -= coefficient * model.stored[variable];
+          const c = exactly(coefficient);
+          const stored = exactly(model.stored[variable]);
+          row.exact = row.exact != null && c !== null && stored !== null ? add(row.exact, negate(multiply(c, stored))) : null;
+        } else addTo(row, variable, fractionOf(coefficient));
       }
+      if (row.exact != null) row.right = numberOf(row.exact);
       return reduce(row);
     };
     const hold = (row) => {
@@ -261,7 +286,10 @@
       for (const variable of row.coefficients.keys()) pivot = Math.min(pivot, variable);
       const divisor = row.coefficients.get(pivot);
       for (const [variable, value] of row.coefficients) row.coefficients.set(variable, divide(value, divisor));
-      row.right /= numberOf(divisor);
+      if (row.exact != null) {
+        row.exact = divide(row.exact, divisor);
+        row.right = numberOf(row.exact);
+      } else row.right /= numberOf(divisor);
       for (const other of pivots.values()) {
         const factor = other.coefficients.get(pivot);
         if (factor !== undefined) subtract(other, row, factor);
@@ -271,7 +299,8 @@
 
     const determined = (variable) => model.anchored[variable] || pivots.get(variable)?.coefficients.size === 1;
     const valueOf = (variable) => (model.anchored[variable] ? model.stored[variable] : pivots.get(variable).right);
-    const place = (variable, value) => hold(reduce({ coefficients: new Map([[variable, fraction(1n, 1n)]]), right: value }));
+    const place = (variable, value) =>
+      hold(reduce({ coefficients: new Map([[variable, fraction(1n, 1n)]]), right: value, exact: exact ? exactly(value) : null }));
     const arcEnds = model.arcEnds ?? [];
     // Whether a label gives a side its slope: the side turns in the types, and with it every line the relations hold an end of an
     // arc on through it, whether the end is on that side or tied to it by other relations.
@@ -3502,30 +3531,48 @@
         // Disabling the last void removes subtraction, not the union. Joining requires outward-facing member faces.
         const voids = combination?.voids ?? [];
         const join = combination !== undefined && withVoids.has(id);
-        const shapeOf = (part) => {
+        const shapeOf = (part, outward) => {
           const extrusion = extrusions.get(part);
-          if (extrusion !== undefined) return [extrusion, extrusionFaces(extrusion, positions, facets, join)];
+          if (extrusion !== undefined) return [extrusion, extrusionFaces(extrusion, positions, facets, outward)];
           const sweep = sweeps.get(part);
-          if (sweep !== undefined) return [sweep, sweepFaces(join ? { ...sweep, capsTurned: 0 } : sweep, positions, facets)];
+          if (sweep !== undefined) return [sweep, sweepFaces(outward ? { ...sweep, capsTurned: 0 } : sweep, positions, facets)];
           const revolution = revolutions.get(part);
           return [revolution, revolutionFaces(revolution, positions, facets)];
         };
-        const solids = [];
-        for (const part of combination === undefined ? [id] : combination.members) {
-          if (voids.includes(part)) continue;
-          const [form, built] = shapeOf(part);
-          for (const face of built) {
-            const stored = data.faces[part]?.[face.key];
-            if (stored === undefined) return refusal('degenerate-geometry', part);
-            // The material of the parameter that gives it unless the face is painted, else the stored one; else what gives a face
-            // without one its own.
-            const own = form.material === null || stored[2] ? stored[0] : Math.trunc(values.get(form.material) ?? 0);
-            face.material = own > 0 && materials.has(own) ? own : stored[1];
+        // The faces of the solids with their materials, or the first solid with a face the file stores none for.
+        const solidsOf = (outward) => {
+          const solids = [];
+          for (const part of combination === undefined ? [id] : combination.members) {
+            if (voids.includes(part)) continue;
+            const [form, built] = shapeOf(part, outward);
+            for (const face of built) {
+              const stored = data.faces[part]?.[face.key];
+              if (stored === undefined) return { without: part };
+              // The material of the parameter that gives it unless the face is painted, else the stored one; else what gives a face
+              // without one its own.
+              const own = form.material === null || stored[2] ? stored[0] : Math.trunc(values.get(form.material) ?? 0);
+              face.material = own > 0 && materials.has(own) ? own : stored[1];
+            }
+            solids.push(built);
           }
-          solids.push(built);
+          return { solids };
+        };
+        // Forms joined without voids are one solid, without the faces that lie inside it. Where the join gives no closed shape they
+        // are drawn below, each whole: that shows the same outside. So are forms of more than one material: which of them gives a face
+        // that two forms share its material is not known.
+        if (!join && combination !== undefined && combination.members.length > 1) {
+          const { solids } = solidsOf(true);
+          const one = solids !== undefined && new Set(solids.flat().map((face) => face.material)).size === 1;
+          const union = one ? joinForms(solids, []) : null;
+          const unionMeshes = union === null || union.length === 0 ? null : meshesOf(union, (face) => face.material, scale);
+          if (unionMeshes !== null) {
+            elements.push({ id, meshes: unionMeshes });
+            continue;
+          }
         }
-        // A combination that stores no voids is drawn as the faces of its members, whole.
-        const faces = join ? joinForms(solids, voids.map((part) => shapeOf(part)[1])) : solids.flat();
+        const { solids, without } = solidsOf(join);
+        if (solids === undefined) return refusal('degenerate-geometry', without);
+        const faces = join ? joinForms(solids, voids.map((part) => shapeOf(part, true)[1])) : solids.flat();
         if (faces === null) return refusal('degenerate-geometry', id);
         const meshes = meshesOf(faces, (face) => face.material, scale);
         if (meshes === null) return refusal('degenerate-geometry', id);

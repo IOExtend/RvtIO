@@ -8,6 +8,22 @@ API between minor releases.
 
 ### Added
 
+- The types of a family are now computed, in C# and in the page, in these further cases; before, such a family kept the shape
+  stored for every type:
+  - A sweep whose profile is a loaded family with lines that end together and no join between them: the profile is closed where each
+    such end meets exactly one other, if no parameter gives the profile anything.
+  - A dimension or alignment to a side face of a sweep with a loaded profile that keeps its saved shape, to the edge of a side of a
+    blend on one of its caps, or, along no axis, an alignment of straight sides of extrusions, also as faces of a combination.
+  - A loaded profile whose one driven parameter has a formula of the one length it is drawn with: the length is the one that makes
+    the formula give what the host gives, for a formula of sums, differences, products and quotients that is a straight line of it.
+  - A reference plane in the sketch of a profile of a sweep that is the normal of the plane of the path, when that plane is a level or
+    is pinned.
+  - An unlabelled equality that keeps a connector, bound to a form no type draws, midway between two planes that other dimensions hold.
+  - A regular polygon whose sides are all measured and kept at their slopes: nothing of it is held in place besides, and relations
+    that come out as contradictory are solved once more with exact right sides.
+- The types of a family now have the values of the built-in parameters that Revit is known to give a number, such as the thickness of
+  a cable tray or the takeoff length of a duct fitting. A dimension labelled with one places the shape by it; before, such a family
+  was refused (`saved-state-mismatch`).
 - The types of a family are now computed when an extrusion or a blend is stored cut by instances of a loaded family that holds
   only voids and the form standing for the face it is placed on, as a grille is cut by its slots: the form is built whole and cut
   by the voids of the instances a type shows. The cut of the saved type must be the one the file stores (the same flat planes, with
@@ -92,6 +108,9 @@ API between minor releases.
 
 ### Fixed
 
+- A computed type of a family now draws a combination of forms without voids as the one solid its forms make, as Revit does, in C# and
+  in the page. Before, each form was drawn whole, so the faces inside the solid were drawn too and counted in its area. Where the join
+  gives no closed shape, or the forms differ in material, they are still drawn whole.
 - A solid keeps the face it shares with a hidden solid of the same record. Of two faces with one outline the reader kept one;
   when that was the face of the solid Revit does not take, the meshes and the IFC of the current profile left it out with that
   solid, so the visible one had a hole there, as an anchor bolt without the top of its shank. The face of the visible solid is

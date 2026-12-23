@@ -142,6 +142,30 @@ public class FamilyFormulaTests
         Assert.Equal((double)(columns + 2), table.Rows[1][2]);
     }
 
+    // Sums, differences, products and quotients (1 to 4) of a parameter do not break off anywhere they are tried; a power, a
+    // comparison or a function of it, an absolute value (14) among them, may bend. A function of a number (the sine, 1) is a number.
+    [Theory]
+    [InlineData("BinaryOperatorExpression.m_binaryOperator", 1, true, false)]
+    [InlineData("BinaryOperatorExpression.m_binaryOperator", 4, true, false)]
+    [InlineData("BinaryOperatorExpression.m_binaryOperator", 5, true, true)]
+    [InlineData("BinaryOperatorExpression.m_binaryOperator", 8, true, true)]
+    [InlineData("FunctionExpression.m_function", 14, true, true)]
+    [InlineData("FunctionExpression.m_function", 10, true, true)]
+    [InlineData("FunctionExpression.m_function", 1, false, false)]
+    public void AFormulaWithAFunctionOrAComparisonOfAParameterMayBend(string key, long value, bool ofParameter, bool bends)
+    {
+        // The expression 1 is of the expression 2 in parentheses, which is the expression 3: a parameter or a number.
+        var walk = new WideBlockWalker.Walk();
+        void Capture(string name, long integer, int slot, int child = -1) =>
+            walk.Captures.Add(new(name, WideBlockWalker.CaptureKind.Integer, integer, 0, null, false, slot, "x", name, QueuePosition: child));
+        Capture(key, value, 1);
+        Capture("child", 0, 1, 2);
+        Capture("ParenExpression.m_pSubexpression", 0, 2, 3);
+        Capture(ofParameter ? "formula-reference" : "NumberConstantExpression.m_value", 5, 3);
+
+        Assert.Equal(bends, new FamilyFormulas(null!, walk, [], []).Bends);
+    }
+
     // The columns of a size table are counted by the file: a count the record cannot hold, or a negative one, is not read, and no
     // array is made from it.
     [Theory]

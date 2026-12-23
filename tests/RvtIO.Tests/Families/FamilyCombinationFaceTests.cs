@@ -58,6 +58,33 @@ public class FamilyCombinationFaceTests
         AssertRefused(Aligned(7, new Dictionary<int, FamilyFaceOrigin> { [7] = new(Extrusion, 77) }), "unrecognized-reference",
             "tag 77 of element 50");
 
+    // A combination that lost a member keeps the numbers of the others in its group, and the steps name those; without a group a step
+    // names its place among the steps.
+    [Theory]
+    [InlineData(2, 5, true, true)]
+    [InlineData(0, 1, true, false)]
+    [InlineData(0, 1, false, true)]
+    [InlineData(2, 5, false, false)]
+    public void AStepNamesItsMemberByTheNumberItHasInTheGroup(long first, long second, bool grouped, bool read)
+    {
+        var steps = new List<(int?, List<(int, List<long>)>)>
+        {
+            (Extrusion, [(7, [5, 0, first])]), (99, [(8, [5, 3, second])]),
+        };
+
+        var faces = FamilyRelationReader.MemberFaces(steps, [99, Extrusion],
+            grouped ? new Dictionary<int, long> { [Extrusion] = 2, [99] = 5 } : null);
+
+        Assert.Equal(read ? new Dictionary<int, FamilyFaceOrigin> { [7] = new(Extrusion, 0), [8] = new(99, 3) } : null, faces);
+    }
+
+    // A member the group has no number for is named by no step, whatever number the step gives.
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(0)]
+    public void AStepOfAMemberThatIsNotInTheGroupNamesNoFace(long number) =>
+        Assert.Null(FamilyRelationReader.MemberFaces([(99, [(8, [5, 3, number])])], [99], new Dictionary<int, long> { [Extrusion] = 2 }));
+
     // The valve joins a revolution and an extrusion; each step lists the faces of its member by the tag they have in it.
     [SkippableFact]
     public void TheFacesOfTheCombinationOfTheValveAreReadFromTheStepsThatAddItsMembers()

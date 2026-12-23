@@ -65,6 +65,24 @@ internal sealed class FamilyFormulas
     /// <summary>Whether a formula names <paramref name="id"/>, in whichever branch of it.</summary>
     internal bool Reads(long id) => _walk.Captures.Any(c => c.Key == "formula-reference" && c.Integer == id);
 
+    /// <summary>Whether a formula takes a parameter into more than sums, differences, products and quotients (see
+    /// <see cref="FamilyLoadedFormulas.Bends"/>). The sine of a number is a number.</summary>
+    internal bool Bends
+    {
+        get
+        {
+            // The expressions a parameter is in, from the ones that name it up.
+            var holders = _walk.Captures.Where(c => c.QueuePosition > 0).ToLookup(c => c.QueuePosition, c => c.QueueIndex);
+            var varying = new HashSet<int>();
+            var open = new Stack<int>(_walk.Captures.Where(c => c.Key == "formula-reference").Select(c => c.QueueIndex));
+            while (open.TryPop(out int slot))
+                if (varying.Add(slot))
+                    foreach (int holder in holders[slot]) open.Push(holder);
+            return _walk.Captures.Any(c => varying.Contains(c.QueueIndex) && (c.Key == "FunctionExpression.m_function"
+                || c.Key == "BinaryOperatorExpression.m_binaryOperator" && c.Integer is not (>= 1 and <= 4)));
+        }
+    }
+
     /// <summary>The parameters a formula gives the value of.</summary>
     internal IReadOnlySet<long> Driven => _rows.Values.Where(row => row.Formula != null).Select(row => row.Id).ToHashSet();
 

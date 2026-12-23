@@ -626,6 +626,100 @@ public class FamilyLoadedProfileTests
         Assert.Equal(code == null, model != null);
     }
 
+    // A profile no dimension drives or holds keeps the shape it was saved with: its relations check it, nothing moves it.
+    [Fact]
+    public void AProfileNothingGivesAnythingKeepsItsSavedShape()
+    {
+        var rectangle = Rectangle();
+        var bare = rectangle with { Records = rectangle.Records with { Dimensions = [] } };
+
+        var faces = Faces(Swept(bare), (Width, 2), (Height, 2), (Depth, 0.2));
+
+        // The cap where the path starts has the drawing as it was saved: 0.25 wide and 0.3 high.
+        AssertCorners(Assert.Single(faces, face => face.Normal[2] < -0.5 && face.OuterVertices!.All(p => Math.Abs(p[2]) < 1e-9 && p[0] < 0)), 0, 1,
+            [(-1.1, 0), (-0.85, 0), (-0.85, 0.3), (-1.1, 0.3)]);
+    }
+
+    // The side faces 1 to 4 of the bare rectangle on the left, upper and right segment of the path, by its inner side (42), and on the
+    // left one by its top (43), which is level with the plane of the path.
+    private static FamilyLoadedProfile WithSides(FamilyLoadedProfile profile) => profile with
+    {
+        Sides = new Dictionary<int, FamilySideFace> { [1] = new(42, 61), [2] = new(42, 62), [3] = new(42, 63), [4] = new(43, 61) },
+    };
+
+    private static FamilyLoadedProfile Bare() => WithSides(Rectangle() with { Records = Rectangle().Records with { Dimensions = [] } });
+
+    // The inner side is 0.15 inside the path in every type: a segment held by that face where its own line was held to a plane
+    // stands where it did.
+    [Theory]
+    [InlineData(30, 1, 2, 0, false)]
+    [InlineData(32, 2, 8, 2, true)]
+    [InlineData(31, 3, 3, 0, true)]
+    public void ASideFaceOfALoadedProfileStandsAtItsDistanceFromThePath(int alignment, int tag, int plane, int axis, bool faceFirst)
+    {
+        (int, int, int) face = (Sweep, tag, -1), datum = (plane, 0, -1);
+        var held = Swept(Bare()).Without(alignment).Add(SyntheticFamily.Linear(alignment, axis, 12,
+            faceFirst ? [face, datum] : [datum, face], [1], [-1], [0.15]));
+
+        AssertSameFaces(Faces(Swept(Bare()), (Width, 3), (Height, 4), (Depth, 0.2)), Faces(held, (Width, 3), (Height, 4), (Depth, 0.2)));
+    }
+
+    // The top is 0.3 from the plane of the path, which stays: a type that moves a plane held to it is refused.
+    [Theory]
+    [InlineData(0.3, null)]
+    [InlineData(0.5, "inconsistent")]
+    public void AFaceLevelWithThePathStandsAtItsDistanceFromItsPlane(double offset, string? code)
+    {
+        var records = Swept(Bare());
+        records = (records with { Planes = [.. records.Planes, new(9, "RefPlane", 12, [0, 0.3, 0], [0, 1, 0])] })
+            .Add(SyntheticFamily.Linear(40, 1, 8, [(4, 0, -1), (9, 0, -1)], [0], [Offset], [0.3]))
+            .Add(SyntheticFamily.Alignment(41, 1, (9, 0, -1), (Sweep, 4, -1)));
+
+        Assert.Equal(code, Compute(records, (Width, 2), (Height, 2), (Depth, 0.2), (Offset, offset)).Refusal?.Code);
+    }
+
+    // Where the host drives the profile its faces are no fixed distance from the path; nor is a face the history does not name read.
+    [Theory]
+    [InlineData(true, 1)]
+    [InlineData(false, 9)]
+    public void AFaceOfALoadedProfileThatIsDrivenOrNotNamedIsUnrecognized(bool driven, int tag) =>
+        AssertRefused(Swept(driven ? WithSides(Rectangle()) : Bare()).Add(SyntheticFamily.Linear(40, 0, 12, [(2, 0, -1), (Sweep, tag, -1)],
+            [1], [-1], [0.15])), "unrecognized-reference", $"tag {tag} of element 50");
+
+    // Corners that no join of the sketch makes are closed by where the lines end; where a parameter could move one line and not
+    // the other, the type is refused.
+    [Fact]
+    public void ACornerNoJoinMakesIsRefusedWhereAParameterDrivesTheProfile()
+    {
+        var rectangle = Rectangle();
+
+        AssertRefused(Swept(rectangle with { UnjoinedCorners = 1 }), "unsupported-construct", "corners of the profile of 50 no join makes");
+    }
+
+    [Fact]
+    public void LinesThatEndTogetherAreJoinedWhereEachEndMeetsOneOther()
+    {
+        FamilySketchLine Line(int id, double x1, double y1, double x2, double y2) => new(id, 40, true, [x1, y1, 0], [x2, y2, 0]);
+        FamilyProfileCurve Curve(int id) => new(id, false);
+        var lines = new[] { Line(1, 0, 0, 1, 0), Line(2, 1, 0, 1, 1), Line(3, 1, 1, 0, 1), Line(4, 0, 1, 0, 0) };
+        (IReadOnlyList<FamilyProfileCurve>, bool)[] open = [.. lines.Select(line => ((IReadOnlyList<FamilyProfileCurve>)[Curve(line.Id)], false))];
+
+        var joined = FamilyRelationReader.JoinByEnds(lines, open)!;
+
+        Assert.Equal([new FamilySketchJoint(1, 0, 4, 1), new(1, 1, 2, 0), new(2, 1, 3, 0), new(3, 1, 4, 0)],
+            joined.OrderBy(join => join.LineId).ThenBy(join => join.End));
+    }
+
+    [Fact]
+    public void AnEndThatMeetsTwoOthersIsNotJoined()
+    {
+        FamilySketchLine Line(int id, double x1, double y1, double x2, double y2) => new(id, 40, true, [x1, y1, 0], [x2, y2, 0]);
+        var lines = new[] { Line(1, 0, 0, 1, 0), Line(2, 1, 0, 1, 1), Line(3, 1, 0, 2, 0) };
+        (IReadOnlyList<FamilyProfileCurve>, bool)[] open = [.. lines.Select(line => ((IReadOnlyList<FamilyProfileCurve>)[new FamilyProfileCurve(line.Id, false)], false))];
+
+        Assert.Null(FamilyRelationReader.JoinByEnds(lines, open));
+    }
+
     private static void AssertSameFaces(IReadOnlyList<GeoFace> expected, IReadOnlyList<GeoFace> actual)
     {
         Assert.Equal(expected.Count, actual.Count);
