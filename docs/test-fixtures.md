@@ -160,14 +160,17 @@ record checksums, and the number of rows used by the production element table re
 ```json
 [{ "path": "model.rvt", "reference": "model.ifc",
    "restored": [{ "id": "<GlobalId>", "fact": "host" }],
-   "gained": [{ "id": "<GlobalId>", "fact": "type" }] }]
+   "gained": [{ "id": "<GlobalId>", "fact": "type" }],
+   "json": [{ "object": "<element id>", "property": "<group>/<name>", "value": "<text>" }] }]
 ```
 
 Paths are absolute or relative to the manifest. `fact` is `class` (the IFC entity, for a product that was missing), `name`, `type`,
 `container`, `host` (the element an opening voids), `fills`, or `q:` and the name of a base quantity (`q:Height`). `restored` lists
 values that the default reading once lost and every copy held; `gained` lists values that only the default reading gets right, which the
-test checks by reading the file a second time with `ResolveCurrentCopies = false`. The manifest must pin at least one IfcSpace, one
-opening host, one other restored value and one gain. The test also fails on any opening without an IfcRelVoidsElement.
+test checks by reading the file a second time with `ResolveCurrentCopies = false`. `json` (optional per file) lists values of the compact
+JSON that the default reading once lost; `property` is the group and the name of the property. The manifest must pin at least one value
+and the `type` of an IfcSpace, one opening host, one other restored value, one gain and one JSON value. The test also fails on any
+opening without an IfcRelVoidsElement.
 
 ## What runs without the private files
 

@@ -4201,7 +4201,8 @@ public partial class RvtFileReader
     /// <summary>Hands <see cref="BlockParser.ParseBlock"/> the channel-102 and 103 records of the project's own block (the root objects and the
     /// geometry of the elements, in their current copy) instead of the blocks a scan of the partition chunks finds: the scan also takes the blocks
     /// of the documents of loaded families, whose ids repeat project ids, and it stops or jumps at a header-like byte run and at a block that runs
-    /// into the next chunk.</summary>
+    /// into the next chunk. The first pass also reads the element headers (channel 101, <see cref="ElementHeaderCategory"/>), in the same pass over
+    /// the segments.</summary>
     internal static void ParseFramedBlocks(ParsingState state, bool collectBlockOnlyIds, List<BlockParser.PendingGRep> pending,
         bool repeatOfFirstPass = false)
     {
@@ -4225,7 +4226,12 @@ public partial class RvtFileReader
         foreach (var frame in state.FramedPartitions!)
             foreach (var record in frame!.Items)
             {
-                if (record.Channel == 101 || record.Length < 18 || record.Owner > uint.MaxValue || record.Owner == 0 && !state.AllKnownIds.Contains(0)) continue;
+                if (record.Channel == 101)
+                {
+                    if (!repeatOfFirstPass) RecordFramedHeader(frame, record);
+                    continue;
+                }
+                if (record.Length < 18 || record.Owner > uint.MaxValue || record.Owner == 0 && !state.AllKnownIds.Contains(0)) continue;
                 uint eid = (uint)record.Owner;
                 // The same byte ranges have already supplied text, defaults and placements
                 // for the original owners. Only the block-only owners have just become known.
@@ -4258,6 +4264,18 @@ public partial class RvtFileReader
                         pending[i] = job with { Chunk = [], Stored = stored };
                     }
             }
+
+        // The stream walk can miss a header at the start of a chunk: the end of the chunk before it and the header together also have the
+        // shape of a block. Removing superseded copies moves other records to that place.
+        void RecordFramedHeader(PartitionFraming.Framed frame, PartitionFraming.ProjectItem record)
+        {
+            // Another id is left to the walk, as is a header the rewrite into the 2022 layout did not produce.
+            if (record.Length < 14 || record.Owner is 0 or > uint.MaxValue || !state.AllKnownIds.Contains((uint)record.Owner)
+                || frame.ReadBodyClass(record) is not (0x053C or 0x04F8)) return;
+            var (data, start, _) = frame.Bytes(record, out _, boundUncachedRead: true, buffer: buffer);
+            ElementHeaderCategory.Record(state, data, start, (uint)record.Owner);
+            state.FramedHeaderOwners.Add((uint)record.Owner);
+        }
     }
     private static void RecoverFramedScheduleTypes(ParsingState state,
         List<(PartitionFraming.Framed Frame, PartitionFraming.ProjectItem Item, ushort Class, uint Owner)> roots)
@@ -4354,7 +4372,11 @@ public partial class RvtFileReader
             Console.WriteLine($"IOExtend parameter stream: framing {walkStart - framedStart} ms, "
                 + $"walk {drainStart - walkStart} ms, drain {Environment.TickCount64 - drainStart} ms, {nativeBlocks.Timing}");
 
-        void VisitRecord(byte[] segment, int start, uint id) => ElementHeaderCategory.Record(state, segment, start, id);
+        // A header read by the framing is the project's own; the walk also meets those of loaded families, whose ids repeat project ids.
+        void VisitRecord(byte[] segment, int start, uint id)
+        {
+            if (!state.FramedHeaderOwners.Contains(id)) ElementHeaderCategory.Record(state, segment, start, id);
+        }
 
         void VisitBlock(byte[] seg, int bs, uint ds, ushort cls, uint eid, PartitionChunks.Block? location)
         {
