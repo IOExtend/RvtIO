@@ -12546,9 +12546,9 @@ public class ElevationPrinterTests
 
         Assert.Equal(opaque ? 2 : 0, CountOccurrences(page.Content, " 13.5 re f\n"));
         Assert.Equal(2, CountOccurrences(page.Content, "BT /F2 "));
-        if (opaque && OperatingSystem.IsWindows() && font.Name.Equals("Arial", StringComparison.OrdinalIgnoreCase))
+        if (opaque && font.HasArialMetrics)
         {
-            Assert.Contains(" 39.1875 13.5 re f\n", page.Content);
+            Assert.Contains(" 39 13.5 re f\n", page.Content);
             Assert.Contains(" 6.75 13.5 re f\n", page.Content);
         }
     }

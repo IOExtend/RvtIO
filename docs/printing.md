@@ -139,11 +139,11 @@ view origin, scale and crop. Line styles supply the model pen weight, color and 
 the supported text notes and circular family annotations at their saved locations. Horizontal notes with
 bottom-left, middle-left or middle-right anchors retain their saved frames, wrapping, opaque backgrounds,
 uniform underlining and decoded leaders. A leader of a text note, here or in a model view, ends with the filled
-or open arrow that its text type names. On Windows, regular Arial notes use the 384 dpi layout metrics
+or open arrow that its text type names. Regular Arial notes use the 384 dpi layout metrics
 for their baselines, line widths and wrapping. An embedded CAD import
 prints the supported lines, circular arcs, polylines and labels from its saved symbol, with the
 import instance's transform and layer styles. Plain multiline labels keep their saved lines and pitch.
-Labels use their saved alignment and embed Arial Narrow or Arial Black when the named font is available.
+Labels use their saved alignment; Arial Narrow and Arial Black keep their widths (see [Fonts](#fonts)).
 Filled polylines and planar fills use their saved colors. Continuous CAD hatches follow the
 saved grid spacing and origin and are clipped to the face boundaries, including holes.
 Nested CAD blocks keep their saved transforms when placed in the viewport.
@@ -422,13 +422,9 @@ The schedule's category overrides and then its individual column overrides repla
 properties. A saved solid pattern also replaces an inherited dashed pattern.
 An analytic round body owned by the column also prints its two vertical tangents with model pen 2 and grey ink.
 The tangents use individual column overrides independently of the category outline.
-The title, levels, and location labels use their saved font family and emphasis when the face is available.
-Where Arial, Arial Narrow or Courier New is missing (most Linux machines), a named face falls back to the free font
-that keeps its advance widths and vertical metrics, in the same style: Liberation Sans or Arimo for Arial, Liberation
-Sans Narrow for Arial Narrow, Liberation Mono or Cousine for Courier New. Liberation Mono and Cousine take the cap
-height of Courier New (1170 of 2048 units against their own 1349), so the 2.4 mm titles still print at 12 pt. With
-Liberation Mono this raised line-ink recall of the seven rst_advanced schedules against Revit's PDFs by 0.006 to 0.017
-on Linux. Arial Black has no such substitute.
+The title, levels, and location labels use their saved font family and emphasis when a bundled font stands in for the
+face (see [Fonts](#fonts)). Liberation Mono takes the cap height of Courier New (1170 of 2048 units against its own
+1349), so the 2.4 mm titles still print at 12 pt.
 A named font is sized from the cap height of the regular face of its family and rounded to half a point: the
 saved 2.4 mm caps of a Courier New Bold Italic title print at 12 pt, as the reference does, where the caps of
 the bold italic face alone would give 11.5 pt. The reference also sets the title 1.9 mm to the right of the
@@ -444,7 +440,7 @@ That lowers the gray error of the seven rst_advanced schedules by 0.08 to 0.20 e
 label in a font that is not available keeps the cap-height fractions. The reference hangs the title from the top
 rule of its band by the ascent of its font in the Windows layout at 384 dpi (55 px for Courier New Bold Italic at
 12 pt, which is 10.31 pt below the rule; every measured band is 13.0 pt high, so the reference does not show whether
-the title is centred or hung in a band of another height); where the system has no such font the title keeps its caps
+the title is centred or hung in a band of another height); in a font that is not bundled the title keeps its caps
 centred in the band. That puts the title baseline within 0.01 pt of the reference.
 Supported local type tags use their saved head and family label. A centred tag label of regular Arial is laid out
 along its text by its width in the Windows Arial layout, with the half-pixel inset of a title block label, so that
@@ -1052,7 +1048,7 @@ precast stair at the saved jog.
 Elevations and sections can identify supported round datum heads from the saved family graphics,
 including renamed families. The head symbol supplies the radius.
 Level names and elevations use the label style and position saved in the head family, including opaque backgrounds.
-On Windows, regular 12 pt Arial labels use device text metrics for the text box. Other supported layouts use
+Regular 12 pt Arial labels use the Arial layout at 384 dpi for the text box. Other supported layouts use
 the embedded font's metrics.
 Levels use the view's stored datum ends and leader points where supported. A right-only level override keeps
 the model extent at the left. Cropped elevations limit that model end and default grid ends using the
@@ -2066,7 +2062,7 @@ scale and extension line use the saved label origin and length (`m_labelOrigin`,
 the annotation pen. The sheet's supported horizontal notes use their saved note frame. The top of the
 frame and the font ascent give the
 first baseline. The stored frame height determines the spacing of multiple lines. Left-aligned sheet notes
-in regular Arial use the font ascent and line height measured at 384 dpi when Windows Arial metrics are available.
+in regular Arial use the font ascent and line height of the Arial layout at 384 dpi.
 When a plan stores an empty datum extent map, its straight grids use the shared model endpoints and the
 grid type's bubble visibility.
 A rectangular model crop limits those endpoints with a fixed paper-space margin independent of the
@@ -2334,11 +2330,8 @@ the boundary shared by the furniture's upper and lower surfaces when placed vert
 A plan viewport whose view decoded an axis-aligned crop frame draws only that rectangle at generation time, the way elevations do (the scorer counts vectors, not the page clip): walls, furniture and opening frames outside it are dropped, their crossing edges cut without inking the crop boundary, like the reference cuts linework at the viewport frame. Grids keep running past the crop to their bubbles, as the reference draws them to the bubble row.
 
 The page is white with a frame at the margin, and the drawing is centred. Lines print with the weights of the document's Object Styles at the view scale (walls and columns cut with the Walls cut pen, section faces with the cut pen, elevation faces with the projection pen, grids and furniture with their own pens); without a decoded table the previous fixed widths stay. The title (the level name and the scale) is
-written with an embedded TrueType font found on the machine (Arial or its metric-compatible substitutes
-Liberation Sans and Arimo on Linux, Arial on macOS, Arial, Segoe UI or Tahoma on Windows; `RVTIO_FONTS` names extra
-folders searched first, `:` on Linux/macOS and `;` on Windows, as in rvt-prt's `RVT_PRT_FONTS`); without such a font the page is drawn without a title, because the standard PDF font
-holds no Cyrillic. Revit stores text heights as cap heights of Arial; Liberation Sans and Arimo keep the widths of
-Arial but draw shorter capitals (1409 against 1467 of 2048 units), so they take the cap height of Arial when a stored
+written with the bundled Liberation Sans (see [Fonts](#fonts)).
+Revit stores text heights as cap heights of Arial; Liberation Sans and Arimo keep the widths of Arial but draw shorter capitals (1409 against 1467 of 2048 units), so they take the cap height of Arial when a stored
 cap height is turned into a font size. A text then lands at the half-point size and width Revit writes with Arial (the
 rst_basic sheet names print at 31.5 pt, not 33 pt), and only its capitals stay about 4% shorter. On the eight rst_basic
 sheets this raised line-ink recall by 0.002 to 0.008 and precision by 0.003 to 0.012 against Revit's PDFs on Linux.
@@ -2349,9 +2342,39 @@ selection nor drawing.
 Circular generic annotations with one solid filled region, a solid circular border and one horizontal text run
 print on their owning sheet or viewport. Geometry, colours, pen weight, text placement and instance transforms
 come from the RVT family and view. Filled circles at the tested paper radii up to 16 points use the native
-15-degree chords. The saved text frame controls caption wrapping and alignment. On Windows, Arial and
-Arial Bold captions use the font ascent and line height measured at 384 dpi. The annotation crop uses the
+15-degree chords. The saved text frame controls caption wrapping and alignment. Arial and
+Arial Bold captions use the font ascent and line height of the Arial layout at 384 dpi. The annotation crop uses the
 saved paper offsets. This covers the sample's 41 help symbols, including the four on the rotated Site view.
+
+## Fonts
+
+A print embeds the Liberation fonts bundled with the library and reads no font installed on the machine, so it is the
+same on Windows, Linux and macOS.
+
+| Font of the file | Drawn with | Width |
+|---|---|---:|
+| Arial, and any text whose font is not listed here | Liberation Sans, in the same style | 100% |
+| Courier New | Liberation Mono, in the same style | 100% |
+| Arial Narrow | Liberation Sans, in the same style | 82% |
+| Arial Black | Liberation Sans Bold (Bold Italic for italic) | 115% |
+
+Liberation Sans and Liberation Mono have the advance widths of Arial and Courier New. No free font with the widths of
+Arial Narrow or Arial Black could be bundled, so these are drawn with scaled glyphs under the line metrics of the
+named font: most characters of Arial Narrow keep their widths, the glyph shapes of both differ.
+
+`RVTIO_FONTS` names folders of font files that are used before the bundled ones, separated by `:` on Linux/macOS and
+`;` on Windows, as in rvt-prt's `RVT_PRT_FONTS`. The document font is the first of `arial.ttf`,
+`LiberationSans-Regular.ttf`, `Arimo-Regular.ttf` and `DejaVuSans.ttf` found there. A font without the metrics of Arial
+is laid out by its own advances.
+
+Liberation Sans covers Latin, Greek, Cyrillic and Hebrew. It has no Arabic, Armenian, Chinese, Japanese or Korean,
+no `₽` or `₸` and few of the Cyrillic letters from U+0514 on. A character the font lacks prints as an empty box; to
+print such a script, name a folder with a font that has it (as `arial.ttf`) in `RVTIO_FONTS`. `rvtio print` writes one
+line to the error output for each missing character of a font, and one for each named font that is not bundled.
+
+Text of regular Arial is measured the way Revit does it on Windows, in whole pixels at 384 dpi, from the advances of
+Liberation Sans and a small table of line metrics. The hinted glyph widths of Windows are not reproduced: a line can
+come out a few pixels (a pixel is 0.19 pt) wider or narrower than there.
 
 ## What is still not drawn
 
@@ -2375,8 +2398,8 @@ saved paper offsets. This covers the sample's 41 help symbols, including the fou
   The title, merged instruction bands and ordinary column headings use supported saved cell styles. An authored title
   cell supplies the printed caption. The style stores cap height in logical pixels at 96 dpi. Regular Arial bands wrap
   using the corresponding unrounded em size. The printed font size is rounded to half points.
-  Regular Arial cells position the entire text block from the saved size and alignment. On Windows, the
-  baseline and successive line spacing use the Arial ascent and line height measured at 384 dpi.
+  Regular Arial cells position the entire text block from the saved size and alignment. The
+  baseline and successive line spacing use the ascent and line height of the Arial layout at 384 dpi.
   Evaluated rows use a column's horizontal alignment when all of its stored data rows agree. The regular Arial
   12-pixel body style retains its print row pitch and baseline when the saved cells share that style, including
   schedules that fill otherwise empty stored cells from evaluated values and planting schedules whose rows
@@ -2393,10 +2416,9 @@ saved paper offsets. This covers the sample's 41 help symbols, including the fou
   than its column breaks between letters) and rows keep the 23-pixel pitch. For supported regular Arial revision styles, the saved header and body text cap heights
   determine the row heights using the measured Revit ratio of 23/12. Left-aligned and centered headings use
   their saved cell style, including when the title section is hidden. A 3 mm body cap height gives a 16.299 pt
-  row pitch, and a 4 mm cap height gives a 21.732 pt pitch. On Windows, centered single-line revision headings
+  row pitch, and a 4 mm cap height gives a 21.732 pt pitch. Centered single-line revision headings
   use the Arial layout width at a 136-pixel em, scaled from a 98-pixel cap to the saved cap height. The saved
-  PDF font size and glyph advances are used to draw the text. Where Windows Arial metrics are unavailable,
-  the PDF font advances also determine the centered position. Multi-line revision headings remain unsupported.
+  PDF font size and glyph advances are used to draw the text. Multi-line revision headings remain unsupported.
   Planting rows group the placed instances by their resolved type (type mark with the T{n} fallback, common
   name from the type), with the stored leading empty rows and a header that wraps into its columns.
   A saved initial spacer interrupts the internal column rules between the headings and the grouped body rows.

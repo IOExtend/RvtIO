@@ -5729,9 +5729,9 @@ public class PlanPrinterTests
         const double centreX = 50, centreY = 40, size = 12 * 25.4 / 72;
         const string text = "101A";
         var font = PdfFonts.TryFind(out _);
-        if (!string.Equals(font?.Name, "Arial", StringComparison.OrdinalIgnoreCase) || font == null
-            || !WindowsArialLayout.TryMeasureAtSize(text, size, out double layoutWidth, out _))
-            throw new SkipException("Windows Arial layout and the embedded Arial font are required.");
+        if (font is not { HasArialMetrics: true }
+            || !ArialLayout.TryMeasureAtSize(text, size, out double layoutWidth, out _))
+            throw new SkipException("A font with the metrics of Arial is required.");
 
         var document = RvtDocument.FromInfo(new RevitFileInfo
             { RegularArialSymbolLabelStyles = regularArial ? new HashSet<int> { attribute } : null });
@@ -5744,7 +5744,7 @@ public class PlanPrinterTests
 
         double glyphWidth = text.Sum(c => font.AdvanceOf(font.GlyphOf(c))) * size / font.UnitsPerEm;
         double left = regularArial
-            ? centreX - layoutWidth / 2 - WindowsArialLayout.HalfPixelMillimetres : centreX - glyphWidth / 2;
+            ? centreX - layoutWidth / 2 - ArialLayout.HalfPixelMillimetres : centreX - glyphWidth / 2;
         var match = System.Text.RegularExpressions.Regex.Match(page.Content,
             @"BT /F\d+ 12 Tf (?<x>-?[\d.]+) (?<y>-?[\d.]+) Td");
         Assert.True(match.Success, page.Content);

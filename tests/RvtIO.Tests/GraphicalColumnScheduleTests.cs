@@ -389,9 +389,9 @@ public class GraphicalColumnScheduleTests
         const string text = "TAG9";
         const int attribute = 77;
         if (PdfFonts.TryFind(out _) is not { } font
-            || !string.Equals(font.Name, "Arial", StringComparison.OrdinalIgnoreCase)
-            || !WindowsArialLayout.TryMeasure(text, points * millimetresPerPoint, out double layoutWidth, out _, true))
-            throw new SkipException("Windows Arial metrics are required.");
+            || !font.HasArialMetrics
+            || !ArialLayout.TryMeasure(text, points * millimetresPerPoint, out double layoutWidth, out _, true))
+            throw new SkipException("A font with the metrics of Arial is required.");
 
         var label = new TfBlockDeserializer.TitleBlockLabel(0, 0, 0, 0, 1, 1, 0, 0.01, 0.1, attribute, 0x80, 0, "", "");
         var data = new RevitFileInfo
@@ -415,7 +415,7 @@ public class GraphicalColumnScheduleTests
         // centred by its glyph advances.
         double size = points * millimetresPerPoint;
         double along = regularArial
-            ? -(layoutWidth / 2 + WindowsArialLayout.HalfPixelMillimetres)
+            ? -(layoutWidth / 2 + ArialLayout.HalfPixelMillimetres)
             : -page.MeasureText(text, size) / 2;
         double baseline = PlanPrinter.AnnotationLabelLayout(font, label, points, 0, 0).Baseline;
         string glyphs = string.Concat(text.Select(c => font.GlyphOf(c).ToString("X4", System.Globalization.CultureInfo.InvariantCulture)));
@@ -444,7 +444,7 @@ public class GraphicalColumnScheduleTests
     {
         const double millimetresPerPoint = 25.4 / 72, feet = 304.8, points = 12;
         var font = PdfFonts.TryFindNamed("Courier New", true, true) ?? throw new SkipException("Courier New Bold Italic is required.");
-        if (!WindowsArialLayout.TryMeasureAscent("Courier New", true, true, points * millimetresPerPoint, out double ascent))
+        if (!ArialLayout.TryMeasureAscent("Courier New", true, true, points * millimetresPerPoint, out double ascent))
             throw new SkipException("The system layout of Courier New is required.");
 
         static Element Level(int id, string name, double elevation) => new()
