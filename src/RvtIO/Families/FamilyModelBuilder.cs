@@ -4211,19 +4211,61 @@ internal static class FamilyModelBuilder
             // sizes it (a regular polygon whose sides are all measured and kept at their slopes). It does not depend on the values.
             var holders = candidates.Select(stay => stay.Nodes.Where(node => _nodes[node].Elements.Contains(stay.Oldest)).ToHashSet()).ToList();
             var placedBy = new HashSet<int>();
+            // Only the relations the places of a candidate are connected to through free places can determine it: another group's
+            // relations do not, and eliminating them again for each candidate would cost the whole family for every group. The
+            // relations are the strong ones, in the places they refer to, as the candidate test takes them.
+            var roots = new int[_nodes.Count];
+            for (int node = 0; node < roots.Length; node++) roots[node] = Root(node);
+            var strong = _equations.Where(e => !e.IsWeak && !e.IsAssumed).Select(e => new FamilyEquation(
+                [.. e.Terms.Select(term => new FamilyTerm(Root(term.Node), term.Coefficient))],
+                e.Parameter, e.Sign, e.Constant, e.Source, SlopeParameterId: e.SlopeParameter, SlopeObtuse: e.SlopeObtuse)).ToList();
+            var equationPlaces = strong.Select(e => e.Terms.Select(term => term.Variable).Distinct().ToArray()).ToList();
+            var incident = new List<int>[_nodes.Count];
+            for (int e = 0; e < strong.Count; e++)
+                foreach (int place in equationPlaces[e])
+                    (incident[place] ??= []).Add(e);
+            var otherHolders = new int[_nodes.Count];
+            int mark = 0;
             for (int i = 0; i < candidates.Count; i++)
                 if (PlacedWithout(i)) placedBy.Add(i);
             bool PlacedWithout(int candidate)
             {
-                var others = holders.Where((_, i) => i != candidate && !placedBy.Contains(i)).SelectMany(nodes => nodes).Select(Root).ToHashSet();
-                var variables = Enumerable.Range(0, _nodes.Count)
-                    .Select(node => new FamilyVariable(_nodes[node].Stored, _nodes[Root(node)].Anchored || others.Contains(Root(node)))).ToList();
-                var model = new FamilyModel(variables,
-                    [.. _equations.Where(e => !e.IsWeak && !e.IsAssumed).Select(e => new FamilyEquation(
-                        [.. e.Terms.Select(term => new FamilyTerm(Root(term.Node), term.Coefficient))],
-                        e.Parameter, e.Sign, e.Constant, e.Source, SlopeParameterId: e.SlopeParameter, SlopeObtuse: e.SlopeObtuse))],
-                    []);
-                return !Undetermined(model, [.. candidates[candidate].Nodes.Select(Root).Distinct()]);
+                mark++;
+                for (int i = 0; i < holders.Count; i++)
+                    if (i != candidate && !placedBy.Contains(i))
+                        foreach (int node in holders[i]) otherHolders[roots[node]] = mark;
+                bool Anchored(int root) => _nodes[root].Anchored || otherHolders[root] == mark;
+                var asked = candidates[candidate].Nodes.Select(node => roots[node]).Distinct().ToList();
+                var reachable = new HashSet<int>();
+                var pending = new Queue<int>();
+                foreach (int root in asked)
+                    if (reachable.Add(root) && !Anchored(root)) pending.Enqueue(root);
+                var connected = new List<int>();
+                var seen = new HashSet<int>();
+                while (pending.Count > 0)
+                {
+                    if (incident[pending.Dequeue()] is not { } touching) continue;
+                    foreach (int e in touching)
+                    {
+                        if (!seen.Add(e)) continue;
+                        connected.Add(e);
+                        foreach (int next in equationPlaces[e])
+                            if (reachable.Add(next) && !Anchored(next)) pending.Enqueue(next);
+                    }
+                }
+                connected.Sort();
+                // The component alone, with its places in the order they have, so that the test does not carry the places and
+                // relations of every other group.
+                var componentPlaces = connected.SelectMany(e => equationPlaces[e]).Concat(asked).Distinct().OrderBy(place => place).ToList();
+                var index = new Dictionary<int, int>(componentPlaces.Count);
+                for (int i = 0; i < componentPlaces.Count; i++) index[componentPlaces[i]] = i;
+                var variables = componentPlaces.Select(place => new FamilyVariable(_nodes[place].Stored, Anchored(place))).ToList();
+                var equations = connected.Select(e => strong[e] with
+                {
+                    Terms = [.. strong[e].Terms.Select(term => new FamilyTerm(index[term.Variable], term.Coefficient))],
+                }).ToList();
+                var model = new FamilyModel(variables, equations, []);
+                return !Undetermined(model, [.. asked.Select(root => index[root])]);
             }
             for (int i = 0; i < candidates.Count; i++)
             {
