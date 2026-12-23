@@ -53,15 +53,15 @@ public static partial class PlanPrinter
             page.DrawRectangle(left, y - height, width, height, 0, 1);
 
         double size = note.FontPoints * 25.4 / 72;
-        if (note.Bold) page.Owner.BoldFont ??= PdfFonts.TryFindBold();
+        if (note.Bold) page.Owner.BoldFont ??= PdfFonts.TryFindNamed("Arial", bold: true);
         var lines = WrapPlanNoteText(page, note.Text, size, width, note.Wrap, note.Bold);
         var textFont = (note.Bold ? page.Owner.BoldFont : null) ?? font;
         double ascent = size * textFont.Ascent / textFont.UnitsPerEm;
         var alignment = note.Centered ? PdfTextAlignment.Center : PdfTextAlignment.Left;
         double linePitch = height / lines.Count;
-        if (useSheetFontMetrics && note.RegularArial && !note.Centered
-            && string.Equals(textFont.Name, "Arial", StringComparison.OrdinalIgnoreCase)
-            && WindowsArialLayout.TryMeasureAtSize(" ", size, out _, out double sheetAscent, out double sheetPitch))
+        if (useSheetFontMetrics && note.RegularArial && !note.Centered && !note.Bold
+            && textFont.HasArialMetrics
+            && ArialLayout.TryMeasureAtSize(textFont, " ", size, out _, out double sheetAscent, out double sheetPitch))
             (ascent, linePitch) = (sheetAscent, sheetPitch);
         double baseline = y - ascent;
         if (note.Centered)
@@ -93,7 +93,7 @@ public static partial class PlanPrinter
     {
         double size = note.FontPoints * 25.4 / 72;
         double width = note.WidthFeet * FeetToMillimetres, height = note.HeightFeet * FeetToMillimetres;
-        if (note.Bold) page.Owner.BoldFont ??= PdfFonts.TryFindBold();
+        if (note.Bold) page.Owner.BoldFont ??= PdfFonts.TryFindNamed("Arial", bold: true);
         var textFont = (note.Bold ? page.Owner.BoldFont : null) ?? font;
         double ascent = size * textFont.Ascent / textFont.UnitsPerEm;
         var lines = WrapPlanNoteText(page, note.Text, size, width, note.Wrap, note.Bold);
@@ -134,11 +134,12 @@ public static partial class PlanPrinter
         double height = note.HeightFeet * FeetToMillimetres;
         double ascent = size * font.Ascent / font.UnitsPerEm;
         bool arial = false;
-        if (anchor.RegularArial && WindowsArialLayout.TryMeasureAtSize(" ", size, out _, out double arialAscent))
+        if (anchor.RegularArial && font.HasArialMetrics
+            && ArialLayout.TryMeasureAtSize(font, " ", size, out _, out double arialAscent))
         {
             arial = true;
             ascent = arialAscent;
-            width = WindowsArialLayout.SnapWidth(width);
+            width = ArialLayout.SnapWidth(width);
         }
 
         double pen = PenWidths.TryAnnotationWidth(document, anchor.PenNumber, out double savedPen)
@@ -164,7 +165,7 @@ public static partial class PlanPrinter
         }
 
         (double X, double Y) Point(double[] feet) => (toX(feet[0]), toY(feet[1]));
-        double Measure(string text) => arial && WindowsArialLayout.TryMeasureAtSize(text, size, out double measured, out _)
+        double Measure(string text) => arial && ArialLayout.TryMeasureAtSize(font, text, size, out double measured, out _)
             ? measured : page.MeasureText(text, size);
     }
 

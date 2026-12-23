@@ -191,11 +191,32 @@ public sealed class PdfDocument
         if (!_namedFonts.TryGetValue(key, out var font))
         {
             font = PdfFonts.TryFindNamed(name, bold, italic);
-            if (font != null && Font != null && font.File_.AsSpan().SequenceEqual(Font.File_))
+            if (font == null)
+                ReportOnce($"PDF font '{name}' is not bundled; its text is drawn with the document font.");
+            // A scaled copy has the bytes of the document font but not its width.
+            else if (!font.IsScaled && Font != null && font.File_.AsSpan().SequenceEqual(Font.File_))
                 font = Font;
             _namedFonts.Add(key, font);
         }
         return font;
+    }
+
+    private readonly HashSet<string> _reported = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Writes a diagnostic line the first time this document needs it.</summary>
+    private void ReportOnce(string message)
+    {
+        if (DiagnosticSink.IsActive && _reported.Add(message)) DiagnosticSink.WriteLine(message);
+    }
+
+    /// <summary>The glyph of a character. A character the font lacks is drawn as its empty box and reported.</summary>
+    internal int GlyphToDraw(PdfTrueTypeFont font, char character)
+    {
+        int glyph = font.GlyphOf(character);
+        if (glyph == 0)
+            ReportOnce(FormattableString.Invariant(
+                $"PDF font '{font.Name}' has no glyph for U+{(int)character:X4}; an empty box is drawn."));
+        return glyph;
     }
 
     internal (int Number, HashSet<char> Characters) RegisterAdditionalFont(PdfTrueTypeFont font)
@@ -825,7 +846,7 @@ public sealed class PdfPage
             double width = 0;
             foreach (char character in text)
             {
-                int glyph = font.GlyphOf(character);
+                int glyph = _document.GlyphToDraw(font, character);
                 used.Add(character);
                 width += font.AdvanceOf(glyph) / (double)font.UnitsPerEm * heightMillimetres;
                 encoded.Append(glyph.ToString("X4", CultureInfo.InvariantCulture));
@@ -928,9 +949,9 @@ public sealed class PdfPage
             var builder = new StringBuilder(text.Length * 4);
             foreach (char character in text)
             {
-                int glyph = font.GlyphOf(character);
+                int glyph = _document.GlyphToDraw(font, character);
                 used.Add(character);
-                width += font.AdvanceOf(glyph) / (double)font.UnitsPerEm * heightMillimetres;
+                width += font.AdvanceOf(glyph) * font.WidthScale / font.UnitsPerEm * heightMillimetres;
                 builder.Append(glyph.ToString("X4", CultureInfo.InvariantCulture));
             }
             encoded = builder.ToString();
@@ -959,7 +980,10 @@ public sealed class PdfPage
             .Append(Number(cos)).Append(' ').Append(Number(sin)).Append(' ')
             .Append(Number(-sin)).Append(' ').Append(Number(cos)).Append(' ')
             .Append(Number(Points(tx))).Append(' ').Append(Number(Points(ty))).Append(" Tm ");
-        if (font != null) _content.Append('<').Append(encoded).Append("> Tj ET\n");
+        if (font is { IsScaled: true })
+            // The scale is text state that outlives ET, so it is set back for the texts after this one.
+            _content.Append(Number(font.WidthScale * 100)).Append(" Tz <").Append(encoded).Append("> Tj 100 Tz ET\n");
+        else if (font != null) _content.Append('<').Append(encoded).Append("> Tj ET\n");
         else _content.Append('(').Append(text.Replace("\\", "\\\\").Replace("(", "\\(").Replace(")", "\\)"))
             .Append(") Tj ET\n");
     }

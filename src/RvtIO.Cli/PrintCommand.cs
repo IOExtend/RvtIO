@@ -250,6 +250,8 @@ internal static class PrintCommand
                 return RvtExitCodes.Success;
             }
 
+            // Says which characters or fonts of the file the print has no glyphs for.
+            using var diagnostics = DiagnosticSink.Use(error);
             PdfDocument pdf;
             if (allSheets)
             {

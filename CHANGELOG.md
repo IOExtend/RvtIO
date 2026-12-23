@@ -79,6 +79,17 @@ API between minor releases.
   holds across the plane of the path stands where the file draws it, and a type that moves that plane or the rest of the profile
   across it is refused. Before, such a family kept the shape of the saved type for every type.
 
+### Changed
+
+- PDF printing no longer reads the fonts installed on the machine or measures text with Windows, so a print has the same text
+  layout on Windows, Linux and macOS. It embeds the bundled Liberation Sans and Liberation Mono for Arial and Courier New.
+  Arial Narrow is drawn with Liberation Sans at 82% of its width and Arial Black with its bold face at 115%, which keeps their
+  texts in place. On Windows the letters now have the Liberation shapes, with capitals about 4% lower, and a text can move by
+  a fraction of a point. `RVTIO_FONTS` still names folders of fonts to use first; a script the bundled fonts lack, such as
+  Arabic, now needs it. `PdfFonts.TryFind` always returns a font, and its `path` is null for the bundled one. `rvtio print`
+  names the characters it has no glyph for and the named fonts it replaces. A font file is embedded once however many
+  faces are drawn with it. `RvtIO` and `RvtIO.Cli` packages grow by about 3.1 MB (#469).
+
 ### Fixed
 
 - A file saved in several increments: an element that neither the increment of its last modification nor the increment

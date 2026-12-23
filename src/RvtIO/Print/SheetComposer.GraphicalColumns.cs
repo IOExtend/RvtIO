@@ -286,12 +286,11 @@ public static partial class SheetComposer
             var alignment = position.Alignment;
             // Revit centres a text of regular Arial by its width in the system layout, with a half-pixel inset, as it
             // does a title block label.
-            if (alignment == PdfTextAlignment.Center && OperatingSystem.IsWindows()
-                && string.Equals(font.Name, "Arial", StringComparison.OrdinalIgnoreCase)
+            if (alignment == PdfTextAlignment.Center && font.HasArialMetrics
                 && document.RawData.RegularArialSymbolLabelStyles?.Contains(label.AttrId) == true
-                && WindowsArialLayout.TryMeasure(text, position.Size, out double layoutWidth, out _, true))
+                && ArialLayout.TryMeasure(font, text, position.Size, out double layoutWidth, out _, true))
             {
-                along -= layoutWidth / 2 + WindowsArialLayout.HalfPixelMillimetres;
+                along -= layoutWidth / 2 + ArialLayout.HalfPixelMillimetres;
                 alignment = PdfTextAlignment.Left;
             }
             if (tag.Vertical)
@@ -321,7 +320,7 @@ public static partial class SheetComposer
 
         double? TitleAscent((double Size, bool Bold, PdfTrueTypeFont? Named) font) =>
             font.Named != null && document.GetElement(schedule.TitleText.FontId)?.Name is { Length: > 0 } face
-            && WindowsArialLayout.TryMeasureAscent(face, schedule.TitleText.Bold, schedule.TitleText.Italic, font.Size,
+            && ArialLayout.TryMeasureAscent(face, schedule.TitleText.Bold, schedule.TitleText.Italic, font.Size,
                 out double ascent) ? ascent : null;
 
         // The reference sets a label in a box one inset off its rule: a label under the rule hangs from it by
