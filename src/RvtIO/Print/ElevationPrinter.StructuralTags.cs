@@ -42,7 +42,7 @@ public static partial class ElevationPrinter
             double width = label.Width * FeetToMillimetres;
             bool arial = false;
             if (style.RegularArial && font.HasArialMetrics
-                && ArialLayout.TryMeasureAtSize(" ", size, out _, out double nativeAscent, out double nativePitch))
+                && ArialLayout.TryMeasureAtSize(font, " ", size, out _, out double nativeAscent, out double nativePitch))
             {
                 arial = true;
                 ascent = nativeAscent;
@@ -81,7 +81,7 @@ public static partial class ElevationPrinter
 
             Point InSymbol(double x, double y, Point origin) =>
                 tag.Vertical ? (origin.X - y, origin.Y + x) : (origin.X + x, origin.Y + y);
-            double Measure(string line) => arial && ArialLayout.TryMeasureAtSize(line, size, out double measured, out _)
+            double Measure(string line) => arial && ArialLayout.TryMeasureAtSize(font, line, size, out double measured, out _)
                 ? measured : page.MeasureText(line, size);
             void DrawLeader(Point end, Point? bend, double textWidth)
             {

@@ -2365,7 +2365,8 @@ named font: most characters of Arial Narrow keep their widths, the glyph shapes 
 `RVTIO_FONTS` names folders of font files that are used before the bundled ones, separated by `:` on Linux/macOS and
 `;` on Windows, as in rvt-prt's `RVT_PRT_FONTS`. The document font is the first of `arial.ttf`,
 `LiberationSans-Regular.ttf`, `Arimo-Regular.ttf` and `DejaVuSans.ttf` found there. A font without the metrics of Arial
-is laid out by its own advances.
+is laid out by its own advances. Bold and italic text takes its own file, so replacing those styles also needs
+`arialbd.ttf` and `ariali.ttf` (`arialbi.ttf` for both); without them the bundled face is used.
 
 Liberation Sans covers Latin, Greek, Cyrillic and Hebrew. It has no Arabic, Armenian, Chinese, Japanese or Korean,
 no `₽` or `₸` and few of the Cyrillic letters from U+0514 on. A character the font lacks prints as an empty box; to
@@ -2373,8 +2374,8 @@ print such a script, name a folder with a font that has it (as `arial.ttf`) in `
 line to the error output for each missing character of a font, and one for each named font that is not bundled.
 
 Text of regular Arial is measured the way Revit does it on Windows, in whole pixels at 384 dpi, from the advances of
-Liberation Sans and a small table of line metrics. The hinted glyph widths of Windows are not reproduced: a line can
-come out a few pixels (a pixel is 0.19 pt) wider or narrower than there.
+the font it is drawn with and a small table of Arial line metrics. The hinted glyph widths of Windows are not
+reproduced: a line can come out a few pixels (a pixel is 0.19 pt) wider or narrower than there.
 
 ## What is still not drawn
 

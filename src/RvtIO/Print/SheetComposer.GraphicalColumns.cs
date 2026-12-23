@@ -288,7 +288,7 @@ public static partial class SheetComposer
             // does a title block label.
             if (alignment == PdfTextAlignment.Center && font.HasArialMetrics
                 && document.RawData.RegularArialSymbolLabelStyles?.Contains(label.AttrId) == true
-                && ArialLayout.TryMeasure(text, position.Size, out double layoutWidth, out _, true))
+                && ArialLayout.TryMeasure(font, text, position.Size, out double layoutWidth, out _, true))
             {
                 along -= layoutWidth / 2 + ArialLayout.HalfPixelMillimetres;
                 alignment = PdfTextAlignment.Left;

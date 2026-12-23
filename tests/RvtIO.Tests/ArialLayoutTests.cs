@@ -7,6 +7,7 @@ namespace RvtIO.Tests;
 public class ArialLayoutTests
 {
     private const double Pixel = 25.4 / 384;
+    private static PdfTrueTypeFont Sans => PdfFonts.LoadBundled("LiberationSans-Regular");
 
     // Up to 254 px the line metrics are the fitted ones of Windows, above it they are linear in the size.
     [Theory]
@@ -20,7 +21,7 @@ public class ArialLayoutTests
     [InlineData("W", 255, true, 241, 231, 285)]
     public void TryMeasureAtSize_GivesWholePixels(string text, int em, bool bold, int width, int ascent, int height)
     {
-        Assert.True(ArialLayout.TryMeasureAtSize(text, em * Pixel, out double w, out double a, out double h, bold));
+        Assert.True(ArialLayout.TryMeasureAtSize(PdfFonts.FindBundled("Arial", bold)!, text, em * Pixel, out double w, out double a, out double h, bold));
 
         Assert.Equal((width, ascent, height), (Pixels(w), Pixels(a), Pixels(h)));
     }
@@ -29,9 +30,9 @@ public class ArialLayoutTests
     public void TryMeasureAtSize_RoundsEveryCharacterAndAppliesNoKerning()
     {
         // 1366 and 1139 of 2048 units: "AV" is a kerning pair, and each advance is rounded by itself.
-        Assert.True(ArialLayout.TryMeasureAtSize("AV", 50 * Pixel, out double pair, out _));
-        Assert.True(ArialLayout.TryMeasureAtSize("A", 50 * Pixel, out double a, out _));
-        Assert.True(ArialLayout.TryMeasureAtSize("V", 50 * Pixel, out double v, out _));
+        Assert.True(ArialLayout.TryMeasureAtSize(Sans, "AV", 50 * Pixel, out double pair, out _));
+        Assert.True(ArialLayout.TryMeasureAtSize(Sans, "A", 50 * Pixel, out double a, out _));
+        Assert.True(ArialLayout.TryMeasureAtSize(Sans, "V", 50 * Pixel, out double v, out _));
 
         Assert.Equal(33, Pixels(a));
         Assert.Equal(33, Pixels(v));
@@ -78,14 +79,14 @@ public class ArialLayoutTests
     [InlineData("A", double.NaN)]
     [InlineData("A", double.PositiveInfinity)]
     public void TryMeasureAtSize_FailsWithoutTextOrSize(string text, double sizeMm) =>
-        Assert.False(ArialLayout.TryMeasureAtSize(text, sizeMm, out _, out _));
+        Assert.False(ArialLayout.TryMeasureAtSize(Sans, text, sizeMm, out _, out _));
 
     [Fact]
     public void TryMeasure_TakesOtherSizesThan12PointsOnlyWhenAllowed()
     {
-        Assert.True(ArialLayout.TryMeasure("A", 64 * Pixel, out _, out _));
-        Assert.False(ArialLayout.TryMeasure("A", 65 * Pixel, out _, out _));
-        Assert.True(ArialLayout.TryMeasure("A", 65 * Pixel, out _, out _, allowOtherSizes: true));
+        Assert.True(ArialLayout.TryMeasure(Sans, "A", 64 * Pixel, out _, out _));
+        Assert.False(ArialLayout.TryMeasure(Sans, "A", 65 * Pixel, out _, out _));
+        Assert.True(ArialLayout.TryMeasure(Sans, "A", 65 * Pixel, out _, out _, allowOtherSizes: true));
     }
 
     private static int Pixels(double millimetres)

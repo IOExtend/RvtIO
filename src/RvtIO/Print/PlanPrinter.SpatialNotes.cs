@@ -71,14 +71,14 @@ public static partial class PlanPrinter
             // the glyphs keep their unhinted advances, so the line ends short of the anchor by the difference.
             double systemAscent = 0;
             bool systemLayout = layout.RegularArial && font.HasArialMetrics
-                && ArialLayout.TryMeasureAtSize(" ", size, out _, out systemAscent);
+                && ArialLayout.TryMeasureAtSize(font, " ", size, out _, out systemAscent);
             if (systemLayout) baseline = systemAscent;
             double pitch = height / lines.Count;
             for (int i = 0; i < lines.Count; i++)
             {
                 var pos = Shift(anchor, 0, -baseline - pitch * i);
                 if (systemLayout && layout.RightAligned
-                    && ArialLayout.TryMeasureAtSize(lines[i], size, out double lineWidth, out _))
+                    && ArialLayout.TryMeasureAtSize(font, lines[i], size, out double lineWidth, out _))
                 {
                     pos = Shift(anchor, -lineWidth, -baseline - pitch * i);
                     page.DrawTextRotated(lines[i], pos.X, pos.Y, size, angle, PdfTextAlignment.Left);

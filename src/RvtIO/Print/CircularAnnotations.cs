@@ -86,7 +86,7 @@ internal static class CircularAnnotations
             double ascent = size * font.Ascent / font.UnitsPerEm;
             double pitch = size * (font.Ascent - font.Descent) / font.UnitsPerEm;
             if (style.UsesArialLayout && font.HasArialMetrics
-                && ArialLayout.TryMeasureAtSize(style.Value, size, out _, out double nativeAscent,
+                && ArialLayout.TryMeasureAtSize(font, style.Value, size, out _, out double nativeAscent,
                     out double nativePitch, style.Bold))
                 (ascent, pitch) = (nativeAscent, nativePitch);
 

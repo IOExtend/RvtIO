@@ -390,7 +390,7 @@ public class GraphicalColumnScheduleTests
         const int attribute = 77;
         if (PdfFonts.TryFind(out _) is not { } font
             || !font.HasArialMetrics
-            || !ArialLayout.TryMeasure(text, points * millimetresPerPoint, out double layoutWidth, out _, true))
+            || !ArialLayout.TryMeasure(font, text, points * millimetresPerPoint, out double layoutWidth, out _, true))
             throw new SkipException("A font with the metrics of Arial is required.");
 
         var label = new TfBlockDeserializer.TitleBlockLabel(0, 0, 0, 0, 1, 1, 0, 0.01, 0.1, attribute, 0x80, 0, "", "");

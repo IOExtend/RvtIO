@@ -778,7 +778,7 @@ public class SheetComposerTests
         double size = fontPoints * millimetresPerPoint;
         if (PdfFonts.TryFind(out _) is not { } font
             || !font.HasArialMetrics
-            || !ArialLayout.TryMeasureAtSize(" ", size, out _, out double arialAscent))
+            || !ArialLayout.TryMeasureAtSize(font, " ", size, out _, out double arialAscent))
             throw new SkipException("A font with the metrics of Arial is required.");
 
         var view = View(30, "Section", 0);
@@ -807,13 +807,13 @@ public class SheetComposerTests
         {
             // Revit sets a right-aligned line by its width in the system layout, not by the glyph advances.
             double width = !rightAligned ? 0
-                : regularArial && ArialLayout.TryMeasureAtSize(lines[i], size, out double systemWidth, out _)
+                : regularArial && ArialLayout.TryMeasureAtSize(font, lines[i], size, out double systemWidth, out _)
                     ? systemWidth : page.MeasureText(lines[i], size);
             Assert.Equal((5 - width) / millimetresPerPoint, placed[i].X, 3);
             Assert.Equal((5 - ascent - pitch * i) / millimetresPerPoint, placed[i].Y, 3);
         }
         if (rightAligned && regularArial)
-            Assert.True(ArialLayout.TryMeasureAtSize(lines[0], size, out double layoutWidth, out _)
+            Assert.True(ArialLayout.TryMeasureAtSize(font, lines[0], size, out double layoutWidth, out _)
                 && Math.Abs(layoutWidth - page.MeasureText(lines[0], size)) > 0.01,
                 "The system layout is expected to differ from the glyph advances.");
     }
@@ -830,7 +830,7 @@ public class SheetComposerTests
         const string text = "www.autodesk.com/revit";
         if (PdfFonts.TryFind(out _) is not { } font
             || !font.HasArialMetrics
-            || !ArialLayout.TryMeasureAtSize(text, size, out double layoutWidth, out _))
+            || !ArialLayout.TryMeasureAtSize(font, text, size, out double layoutWidth, out _))
             throw new SkipException("A font with the metrics of Arial is required.");
 
         var sheet = Sheet(100, "A101", "Plans");
@@ -1092,7 +1092,7 @@ public class SheetComposerTests
         double size = fontPoints * millimetresPerPoint;
         if (PdfFonts.TryFind(out _) is not { } font
             || !font.HasArialMetrics
-            || !ArialLayout.TryMeasureAtSize(" ", size, out _, out double arialAscent, out double arialPitch))
+            || !ArialLayout.TryMeasureAtSize(font, " ", size, out _, out double arialAscent, out double arialPitch))
             throw new SkipException("A font with the metrics of Arial is required.");
 
         const int sheetId = 100;
@@ -1432,7 +1432,7 @@ public class SheetComposerTests
         var font = PdfFonts.TryFind(out _) ?? throw new SkipException("A PDF font is required.");
         if (font.CapHeight <= 0 || !font.HasArialMetrics)
             throw new SkipException("A font with the metrics of Arial is required.");
-        if (alignment == 1 && !ArialLayout.TryMeasureAtSize("A", 136 * 25.4 / 384, out _, out _))
+        if (alignment == 1 && !ArialLayout.TryMeasureAtSize(font, "A", 136 * 25.4 / 384, out _, out _))
             throw new SkipException("A font with the metrics of Arial is required.");
 
         const int sheet = 100, instance = 401, schedule = 402;
@@ -1464,7 +1464,7 @@ public class SheetComposerTests
     public void CircularAnnotation_DrawsTheBorderAndWrapsTheSavedBoldCaption()
     {
         var font = PdfFonts.TryFind(out _) ?? throw new SkipException("A PDF font is required.");
-        if (!ArialLayout.TryMeasureAtSize("W", 17.5 * 25.4 / 72, out _, out _, out _, bold: true)
+        if (!ArialLayout.TryMeasureAtSize(font, "W", 17.5 * 25.4 / 72, out _, out _, out _, bold: true)
             || PdfFonts.TryFindNamed("Arial", bold: true) is not { HasArialMetrics: true })
             throw new SkipException("A font with the metrics of Arial is required.");
 
@@ -1492,7 +1492,7 @@ public class SheetComposerTests
     {
         var font = PdfFonts.TryFind(out _) ?? throw new SkipException("A PDF font is required.");
         if (!font.HasArialMetrics
-            || !ArialLayout.TryMeasureAtSize(" ", 12.5 * 25.4 / 72, out _, out _, out _))
+            || !ArialLayout.TryMeasureAtSize(font, " ", 12.5 * 25.4 / 72, out _, out _, out _))
             throw new SkipException("A font with the metrics of Arial is required.");
 
         const int sheet = 100, instance = 401, schedule = 402;
@@ -2333,7 +2333,7 @@ public class SheetComposerTests
         double size = 24 * millimetresPerPoint;
         if (PdfFonts.TryFind(out _) is not { } font
             || !font.HasArialMetrics
-            || !ArialLayout.TryMeasureAtSize(name, size, out double layoutWidth, out _))
+            || !ArialLayout.TryMeasureAtSize(font, name, size, out double layoutWidth, out _))
             throw new SkipException("A font with the metrics of Arial is required.");
         double glyphWidth = name.Sum(c => font.AdvanceOf(font.GlyphOf(c))) / (double)font.UnitsPerEm * size;
         Assert.True(Math.Abs(layoutWidth - glyphWidth) > 0.05, "The system layout is expected to differ from the glyph advances.");
@@ -2365,7 +2365,7 @@ public class SheetComposerTests
         double size = 24 * 25.4 / 72;
         if (PdfFonts.TryFind(out _) is not { } font
             || !font.HasArialMetrics
-            || !ArialLayout.TryMeasureAtSize(name, size, out double layoutWidth, out _))
+            || !ArialLayout.TryMeasureAtSize(font, name, size, out double layoutWidth, out _))
             throw new SkipException("A font with the metrics of Arial is required.");
         double glyphWidth = name.Sum(c => font.AdvanceOf(font.GlyphOf(c))) / (double)font.UnitsPerEm * size;
         Assert.True(Math.Abs(layoutWidth - glyphWidth) > 0.05, "The system layout is expected to differ from the glyph advances.");
@@ -2525,8 +2525,8 @@ public class SheetComposerTests
         string firstLine = closeToWrapLimit && regularArial ? "WWWW" : text;
         var font = PdfFonts.TryFind(out _);
         if (font is not { HasArialMetrics: true }
-            || !ArialLayout.TryMeasureAtSize(text, size, out double fullLayoutWidth, out _)
-            || !ArialLayout.TryMeasureAtSize(firstLine, size, out double layoutWidth, out double layoutAscent))
+            || !ArialLayout.TryMeasureAtSize(font, text, size, out double fullLayoutWidth, out _)
+            || !ArialLayout.TryMeasureAtSize(font, firstLine, size, out double layoutWidth, out double layoutAscent))
             throw new SkipException("A font with the metrics of Arial is required.");
 
         var sheet = Sheet(100, text, "Test");

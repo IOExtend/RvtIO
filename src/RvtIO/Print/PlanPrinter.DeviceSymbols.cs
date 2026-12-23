@@ -83,7 +83,7 @@ public static partial class PlanPrinter
                 if (page.Owner.Font is not { } font) return;
                 double size = label.FontPoints * 25.4 / 72;
                 double ascent = font.HasArialMetrics
-                    && ArialLayout.TryMeasureAtSize(" ", size, out _, out double arial)
+                    && ArialLayout.TryMeasureAtSize(font, " ", size, out _, out double arial)
                     ? arial : size * font.Ascent / font.UnitsPerEm;
                 // The stored point is the top left corner; the baseline lies one ascent under it in the symbol's plane.
                 double drop = ascent / FeetToMillimetres;

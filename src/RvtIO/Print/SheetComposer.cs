@@ -1237,7 +1237,7 @@ public static partial class SheetComposer
             double baseline;
             if (IsRegularArial(style))
             {
-                if (ArialLayout.TryMeasureAtSize(" ", size, out _, out double nativeAscent, out double nativePitch))
+                if (ArialLayout.TryMeasureAtSize(font, " ", size, out _, out double nativeAscent, out double nativePitch))
                     (ascent, linePitch) = (nativeAscent, nativePitch);
 
                 // The cell positions the text block using its saved size, then each PDF line uses the Arial layout pitch.
@@ -1378,7 +1378,7 @@ public static partial class SheetComposer
                                 page.DrawText(lines[0], edges[i] + revisionHeaderCapMm * 0.3, baseline, nativeSize);
                             else
                             {
-                                double width = ArialLayout.MeasureRevisionHeading(lines[0], revisionHeaderCapMm)
+                                double width = ArialLayout.MeasureRevisionHeading(page.Owner.Font!, lines[0], revisionHeaderCapMm)
                                     ?? page.MeasureText(lines[0], nativeSize);
                                 page.DrawText(lines[0], (edges[i] + edges[i + 1] - width) / 2, baseline, nativeSize);
                             }
@@ -1541,7 +1541,7 @@ public static partial class SheetComposer
                     useArialLayout: useArialLayout, allowOtherArialSizes: true);
 
                 double Measure(string text) => useArialLayout
-                    && ArialLayout.TryMeasureAtSize(text, sizeMm, out double measured, out _)
+                    && ArialLayout.TryMeasureAtSize(page.Owner.Font!, text, sizeMm, out double measured, out _)
                     ? measured : page.MeasureText(text, sizeMm);
             }
         }
@@ -1602,7 +1602,7 @@ public static partial class SheetComposer
             if (face != null) page.DrawTextRotated(parts[i], lineX, lineY, sizeMm, angle, alignment, 0, null, face);
             else if (Math.Abs(angle) < 1e-6)
             {
-                if (useArialLayout && font.HasArialMetrics && ArialLayout.TryMeasure(parts[i], sizeMm, out double layoutWidth,
+                if (useArialLayout && font.HasArialMetrics && ArialLayout.TryMeasure(font, parts[i], sizeMm, out double layoutWidth,
                     out double layoutAscent, allowOtherArialSizes))
                 {
                     // The system layout sets a centred text half a pixel to the left of its centre.

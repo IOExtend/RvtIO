@@ -34,6 +34,26 @@ public class ArialLayoutCallerTests
         Assert.Equal(Draw(caller, font, regularArial: false), Draw(caller, font, regularArial: true));
     }
 
+    [Theory]
+    [MemberData(nameof(Callers))]
+    public void RegularArial_MeasuresTheFontItIsDrawnWith(string caller)
+    {
+        // RVTIO_FONTS can name any font arial.ttf, so the name says nothing about its advances.
+        var font = new PdfTrueTypeFont(PdfFonts.LoadBundled("LiberationMono-Regular").File_, "arial");
+
+        double[] own = Lefts(Draw(caller, font, regularArial: false));
+        double[] arial = Lefts(Draw(caller, font, regularArial: true));
+
+        // The layout of Arial rounds each of the nine advances to a whole pixel and insets a centred line by half.
+        Assert.Equal(own.Length, arial.Length);
+        Assert.All(own.Zip(arial), pair => Assert.InRange(pair.Second - pair.First, -1.5, 1.5));
+
+        static double[] Lefts(string content) => System.Text.RegularExpressions.Regex
+            .Matches(content, @"(-?[\d.]+) -?[\d.]+ T[dm] ")
+            .Select(match => double.Parse(match.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture))
+            .ToArray();
+    }
+
     private static string Draw(string caller, PdfTrueTypeFont font, bool regularArial)
     {
         const int viewId = 10, symbolId = 30, styleId = 31;

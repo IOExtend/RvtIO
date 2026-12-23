@@ -61,7 +61,7 @@ public static partial class PlanPrinter
         double linePitch = height / lines.Count;
         if (useSheetFontMetrics && note.RegularArial && !note.Centered && !note.Bold
             && textFont.HasArialMetrics
-            && ArialLayout.TryMeasureAtSize(" ", size, out _, out double sheetAscent, out double sheetPitch))
+            && ArialLayout.TryMeasureAtSize(textFont, " ", size, out _, out double sheetAscent, out double sheetPitch))
             (ascent, linePitch) = (sheetAscent, sheetPitch);
         double baseline = y - ascent;
         if (note.Centered)
@@ -135,7 +135,7 @@ public static partial class PlanPrinter
         double ascent = size * font.Ascent / font.UnitsPerEm;
         bool arial = false;
         if (anchor.RegularArial && font.HasArialMetrics
-            && ArialLayout.TryMeasureAtSize(" ", size, out _, out double arialAscent))
+            && ArialLayout.TryMeasureAtSize(font, " ", size, out _, out double arialAscent))
         {
             arial = true;
             ascent = arialAscent;
@@ -165,7 +165,7 @@ public static partial class PlanPrinter
         }
 
         (double X, double Y) Point(double[] feet) => (toX(feet[0]), toY(feet[1]));
-        double Measure(string text) => arial && ArialLayout.TryMeasureAtSize(text, size, out double measured, out _)
+        double Measure(string text) => arial && ArialLayout.TryMeasureAtSize(font, text, size, out double measured, out _)
             ? measured : page.MeasureText(text, size);
     }
 

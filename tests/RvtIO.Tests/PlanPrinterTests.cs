@@ -5730,7 +5730,7 @@ public class PlanPrinterTests
         const string text = "101A";
         var font = PdfFonts.TryFind(out _);
         if (font is not { HasArialMetrics: true }
-            || !ArialLayout.TryMeasureAtSize(text, size, out double layoutWidth, out _))
+            || !ArialLayout.TryMeasureAtSize(font, text, size, out double layoutWidth, out _))
             throw new SkipException("A font with the metrics of Arial is required.");
 
         var document = RvtDocument.FromInfo(new RevitFileInfo

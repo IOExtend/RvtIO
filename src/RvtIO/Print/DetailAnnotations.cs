@@ -293,7 +293,7 @@ internal static class DetailAnnotations
                 if (opaque && Math.Abs(dy) < 1e-6 && (label.Flags & 0xe00) == 0x400)
                 {
                     // The label can be wider than the box. Its opaque background also cuts the horizontal leg.
-                    double width = arial && ArialLayout.TryMeasure(text, size, out double measured, out _, true)
+                    double width = arial && ArialLayout.TryMeasure(page.Owner.Font!, text, size, out double measured, out _, true)
                         ? measured : page.MeasureText(text, size);
                     double textLeft = labelX - ((label.Flags & 0x80) != 0 ? width / 2
                         : (label.Flags & 0x100) != 0 ? width : 0);

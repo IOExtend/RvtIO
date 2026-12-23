@@ -62,7 +62,7 @@ public static partial class SheetComposer
             for (int i = 0; i < lines.Count; i++)
             {
                 double baseline = first - i * lineHeight;
-                if (arial && ArialLayout.TryMeasureAtSize(lines[i], position.Size, out double layoutWidth, out _))
+                if (arial && ArialLayout.TryMeasureAtSize(font, lines[i], position.Size, out double layoutWidth, out _))
                 {
                     double left = position.Alignment switch
                     {
@@ -75,7 +75,7 @@ public static partial class SheetComposer
                 else page.DrawText(lines[i], position.X, baseline, position.Size, position.Alignment);
             }
 
-            double Measure(string line) => arial && ArialLayout.TryMeasureAtSize(line, position.Size, out double measured, out _)
+            double Measure(string line) => arial && ArialLayout.TryMeasureAtSize(font, line, position.Size, out double measured, out _)
                 ? measured : page.MeasureText(line, position.Size);
         }
         return true;

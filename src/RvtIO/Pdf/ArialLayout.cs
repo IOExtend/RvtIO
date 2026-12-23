@@ -1,7 +1,7 @@
 namespace RvtIO.Pdf;
 
-/// <summary>The text layout Revit uses for Arial, at 384 dpi in whole pixels, computed from the advances of the
-/// bundled fonts. The numbers are the same on every system.</summary>
+/// <summary>The text layout Revit uses for Arial, at 384 dpi in whole pixels. Widths come from the advances of the
+/// font the text is drawn with, which RVTIO_FONTS can replace; line metrics are those of Arial.</summary>
 internal static class ArialLayout
 {
     private const double MillimetresPerPixel = 25.4 / 384;
@@ -11,37 +11,38 @@ internal static class ArialLayout
     /// it they are linear in the size.</summary>
     private const long LargestHintedEm = 254;
 
-    internal static bool TryMeasure(string text, double sizeMm, out double width, out double ascent,
+    internal static bool TryMeasure(PdfTrueTypeFont drawn, string text, double sizeMm, out double width, out double ascent,
         bool allowOtherSizes = false)
     {
         width = ascent = 0;
         // Shared symbol annotations use the verified 12 pt layout. Title block labels use their saved size.
         return (allowOtherSizes || Math.Abs(sizeMm - 64 * MillimetresPerPixel) <= 1e-6)
-            && TryMeasureAtSize(text, sizeMm, out width, out ascent);
+            && TryMeasureAtSize(drawn, text, sizeMm, out width, out ascent);
     }
 
     internal static double SnapWidth(double width) => Math.Round(width / MillimetresPerPixel) * MillimetresPerPixel;
 
-    internal static double? MeasureRevisionHeading(string text, double capHeightMm)
+    internal static double? MeasureRevisionHeading(PdfTrueTypeFont drawn, string text, double capHeightMm)
     {
         // Revit measures regular Arial at a 136-pixel em and scales the 98-pixel cap to the saved height.
         const double emSize = 136 * MillimetresPerPixel;
         const double capHeight = 98 * MillimetresPerPixel;
-        return text.Length > 0 && TryMeasureAtSize(text, emSize, out double width, out _)
+        return text.Length > 0 && TryMeasureAtSize(drawn, text, emSize, out double width, out _)
             ? width * capHeightMm / capHeight : null;
     }
 
-    internal static bool TryMeasureAtSize(string text, double sizeMm, out double width, out double ascent)
-        => TryMeasureAtSize(text, sizeMm, out width, out ascent, out _);
+    internal static bool TryMeasureAtSize(PdfTrueTypeFont drawn, string text, double sizeMm, out double width, out double ascent)
+        => TryMeasureAtSize(drawn, text, sizeMm, out width, out ascent, out _);
 
-    internal static bool TryMeasureAtSize(string text, double sizeMm, out double width, out double ascent,
+    internal static bool TryMeasureAtSize(PdfTrueTypeFont drawn, string text, double sizeMm, out double width, out double ascent,
         out double height, bool bold = false)
     {
         width = ascent = height = 0;
         if (!TryPixels(sizeMm, out long em)) return false;
         var font = PdfFonts.FindBundled("Arial", bold)!;
         long pixels = 0;
-        foreach (char character in text) pixels += Scale(font.AdvanceOf(font.GlyphOf(character)), em);
+        foreach (char character in text)
+            pixels += Scale(drawn.AdvanceOf(drawn.GlyphOf(character)), em, drawn.UnitsPerEm);
         var line = LineMetrics("Arial", bold, italic: false, font, em);
         width = pixels * MillimetresPerPixel;
         ascent = line.Ascent * MillimetresPerPixel;
@@ -68,8 +69,8 @@ internal static class ArialLayout
         return valid;
     }
 
-    /// <summary>Font units of a 2048-unit em as pixels, rounded to the nearest pixel.</summary>
-    private static long Scale(long units, long em) => (units * em + 1024) / 2048;
+    /// <summary>Font units as pixels, rounded to the nearest pixel.</summary>
+    private static long Scale(long units, long em, int unitsPerEm = 2048) => (units * em + unitsPerEm / 2) / unitsPerEm;
 
     private static (long Ascent, long Height) LineMetrics(string face, bool bold, bool italic, PdfTrueTypeFont font, long em)
     {
