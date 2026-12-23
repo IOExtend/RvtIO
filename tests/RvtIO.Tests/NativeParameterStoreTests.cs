@@ -256,12 +256,12 @@ public class NativeParameterStoreTests
         store[6] = new TfBlockDeserializer.NativeParams();
         Assert.Null(store[6].ExtensibleStorage);
 
-        // A record kept in memory keeps its own entities.
-        var resident = new TfBlockDeserializer.NativeParams { ExtensibleStorage = entities, PlanNoteText = ("note", null) };
-        store[7] = resident;
-        Assert.Same(resident, store[7]);
+        // A record with view data keeps its entities beside it too.
+        store[7] = new TfBlockDeserializer.NativeParams { ExtensibleStorage = entities, PlanNoteText = ("note", null) };
+        Assert.Same(entities, store[7].ExtensibleStorage);
+        Assert.Equal(("note", (double?)null), store[7].PlanNoteText);
         store.TrimExcess();
-        Assert.Same(resident, store[7]);
+        Assert.Same(entities, store[7].ExtensibleStorage);
         Assert.Equal(new uint[] { 5, 6, 7 }, store.Select(entry => entry.Key));
     }
 
@@ -287,32 +287,32 @@ public class NativeParameterStoreTests
         return store;
     }
 
-    // The scratch layout has no place for view data: a record with it stays in memory and every pass is given it.
-    private static readonly uint[] RecordsWithViewData = [14, 16];
-
+    // A record with view data keeps it in memory and the rest in scratch: a pass is given it only when it can have the features.
     [Theory]
-    [InlineData((ulong)(NativeParameterStore.Features.FamilyMember), new uint[] { 10 })]
+    [InlineData((ulong)(NativeParameterStore.Features.FamilyMember), new uint[] { 10, 16 })]
     [InlineData((ulong)(NativeParameterStore.Features.DisplayStyle), new uint[] { 10, 12 })]
     [InlineData((ulong)(NativeParameterStore.Features.SectionViewType), new uint[] { 11, 12 })]
     [InlineData((ulong)(NativeParameterStore.Features.DisplayStyle | NativeParameterStore.Features.SectionViewType), new uint[] { 12 })]
-    [InlineData((ulong)(NativeParameterStore.Features.SiteContours | NativeParameterStore.Features.ViewHiddenElements), new uint[0])]
-    [InlineData((ulong)(NativeParameterStore.Features.ViewDesignOptions), new uint[0])]
+    [InlineData((ulong)(NativeParameterStore.Features.SiteContours | NativeParameterStore.Features.ViewHiddenElements), new uint[] { 16 })]
+    [InlineData((ulong)(NativeParameterStore.Features.ViewDesignOptions), new uint[] { 16 })]
     [InlineData((ulong)(NativeParameterStore.Features.ViewFilters), new uint[0])]
     [InlineData((ulong)(NativeParameterStore.Features.PlanTag), new uint[] { 12, 13 })]
     [InlineData((ulong)(NativeParameterStore.Features.ElevationMarker), new uint[] { 13 })]
-    [InlineData((ulong)(NativeParameterStore.Features.PlanNote), new uint[0])]
+    [InlineData((ulong)(NativeParameterStore.Features.PlanNote), new uint[] { 14 })]
     [InlineData((ulong)(NativeParameterStore.Features.StairPath | NativeParameterStore.Features.RoomColorScheme | NativeParameterStore.Features.Halftone), new uint[] { 15 })]
-    [InlineData((ulong)(NativeParameterStore.Features.PlanDimension), new uint[0])]
+    [InlineData((ulong)(NativeParameterStore.Features.PlanDimension), new uint[] { 16 })]
     [InlineData((ulong)(NativeParameterStore.Features.LegacyStairType), new uint[] { 12 })]
     [InlineData((ulong)(NativeParameterStore.Features.MepHiddenLine), new uint[] { 12 })]
-    [InlineData((ulong)(NativeParameterStore.Features.ViewDrawOrder | NativeParameterStore.Features.SpotCoordinate), new uint[0])]
+    [InlineData((ulong)(NativeParameterStore.Features.ViewDrawOrder | NativeParameterStore.Features.SpotCoordinate), new uint[] { 16 })]
     public void ARecordInScratchIsDecodedOnlyWhenItCanHaveTheFeaturesAPassLooksFor(ulong features, uint[] expected)
     {
         var required = (NativeParameterStore.Features)features;
         using var scratch = new MemoryStream();
         var store = StoreWithFeatures(archived: true, scratch);
-        Assert.Equal(expected.Concat(RecordsWithViewData).Order(), store.Having(required).Select(entry => entry.Key));
+        Assert.Equal(expected, store.Having(required).Select(entry => entry.Key));
         Assert.All(store.Having(required), entry => Assert.Equal(store[entry.Key].Fields.Count, entry.Value.Fields.Count));
+        Assert.Equal([3], store[16].ViewDrawOrder!);
+        Assert.Equal(("note", (double?)12), store[14].PlanNoteText);
     }
 
     [Fact]

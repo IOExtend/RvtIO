@@ -100,6 +100,9 @@ API between minor releases.
   file saved in several increments, dropping the superseded copies moves other records to that place, so the compact JSON of some
   elements had no category, type, level or identity. The own data block of an element is taken from its framing too where the scan
   did not reach it, which adds missing type, family and energy analysis values.
+- The wall of a pipe that a pipe of the same radius crosses is now drawn. Its curved face is two pieces that meet at two points,
+  and the points of their edges do not tell the pieces from the opening between them, so the opening was drawn in place of the
+  wall. The loops the file stores for the face are now used where its edges alone are ambiguous.
 - IFC export, current profile: a flat face made of several separate regions is now one `IfcFace` per region, each with its own
   outer bound and only its own holes as inner bounds. Before, all regions were bounds of a single `IfcFace`, so the outlines of
   the other regions stood for holes outside its outer bound and a reader that subtracts inner bounds lost them.
