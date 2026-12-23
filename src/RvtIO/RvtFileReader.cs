@@ -2063,7 +2063,14 @@ public partial class RvtFileReader
             // A read that keeps the wide layout as well comes here twice.
             if (diagnostics != null && !diagnostics.LimitHits.Contains(hit)) diagnostics.LimitHits.Add(hit);
         }
-        foreach (var (id, category) in index.HeaderCategories) state.HeaderCategories[Key(id)] = category;
+        // The rewritten frames list no headers: these, read from the streams of the file, are the project's own.
+        bool ownHeaders = state.R22View && state.ReadsFramedRecords;
+        foreach (var (id, category) in index.HeaderCategories)
+        {
+            uint key = Key(id);
+            state.HeaderCategories[key] = category;
+            if (ownHeaders) state.FramedHeaderOwners.Add(key);
+        }
         foreach (var (id, option) in index.HeaderDesignOptions)
             state.HeaderDesignOptions[Key(id)] = option is long value && ids != null ? ids.Key(value)
                 : option is >= int.MinValue and <= int.MaxValue ? (int)option : null;
@@ -4356,6 +4363,7 @@ public partial class RvtFileReader
         bool traceParameters = OperatingSystem.IsBrowser() && (parameterQueue != null || BrowserDecodeParameterBatches != null);
         long framedStart = traceParameters ? Environment.TickCount64 : 0;
         // The project elements whose root block (channel 102) the walk has not met yet. Several copies leave the element ambiguous.
+        // A block of a loaded family with the id and class of the element counts as met: the walk does not tell the two apart.
         var rootsNotWalked = framedRoots ? new Dictionary<uint, ushort>() : null;
         if (framedRoots)
         {
@@ -4401,6 +4409,11 @@ public partial class RvtFileReader
                     var (data, start) = frame.ReadItem(item);
                     VisitBlock(data, start, (uint)(item.Length - 16), classId, owner, null);
                 }
+        // Neither is read again, and geometry recovery, the peak of the read, comes next.
+        rootsNotWalked?.Clear();
+        rootsNotWalked?.TrimExcess();
+        state.FramedHeaderOwners.Clear();
+        state.FramedHeaderOwners.TrimExcess();
         long drainStart = traceParameters ? Environment.TickCount64 : 0;
         nativeBlocks.Flush();
         if (traceParameters)

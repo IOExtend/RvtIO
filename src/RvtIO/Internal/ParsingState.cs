@@ -209,7 +209,8 @@ internal class ParsingState : JsonReadFacts
         return null;
     }
 
-    /// <summary>The ids whose element header was read by the framing of the partition streams; the continuous walk leaves them alone.</summary>
+    /// <summary>The ids whose element header was read by the framing of the partition streams; the continuous walk leaves them alone.
+    /// Empty once the walk is done.</summary>
     internal HashSet<uint> FramedHeaderOwners { get; } = [];
 
     /// <summary>ElementHeader.m_categroryId of the element records read by the framing or accepted by the continuous walk (see <see cref="ElementHeaderCategory"/>);
