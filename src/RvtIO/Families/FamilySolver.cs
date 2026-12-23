@@ -38,19 +38,32 @@ internal static class FamilySolver
     public static FamilySolution Solve(FamilyModel model, IReadOnlyDictionary<long, double> values, bool structureOnly = false,
         IReadOnlyList<int>? asked = null)
     {
+        var solution = Attempt(model, values, structureOnly, asked, exact: false);
+        // The coefficients are eliminated as exact fractions, but the right sides are doubles, and the sines and cosines of the
+        // sides of a polygon are no exact numbers: a row whose pivot they leave nearly 0 turns its right side into noise, and a
+        // system that has a solution is found to have none. Only what is refused as inconsistent is eliminated again, with the
+        // right sides as exact as the coefficients, so that no other result changes in its last bit.
+        if (structureOnly || solution.Refusal?.Code != "inconsistent") return solution;
+        var again = Attempt(model, values, structureOnly, asked, exact: true);
+        return again.Refusal?.Code == "inconsistent" ? solution : again;
+    }
+
+    private static FamilySolution Attempt(FamilyModel model, IReadOnlyDictionary<long, double> values, bool structureOnly,
+        IReadOnlyList<int>? asked, bool exact)
+    {
         // The guides take no part in choosing: the solution is found without them, retries included, and they are looked at once,
         // on the one chosen. A guide that is not met refuses the type; another solution is never looked for to meet it.
         FamilySolution Chosen(FamilySolution found, bool alongLines, bool centres) =>
             found.Refusal != null || structureOnly || model.Guides.Count == 0 ? found
-            : SolveOnce(model, values, structureOnly, asked, alongLines, centres, guides: true);
+            : SolveOnce(model, values, structureOnly, asked, alongLines, centres, guides: true, exact: exact);
 
-        var solution = SolveOnce(model, values, structureOnly, asked, alongLines: false, centres: false);
+        var solution = SolveOnce(model, values, structureOnly, asked, alongLines: false, centres: false, exact: exact);
         if (solution.Refusal == null || !model.ArcEnds.Any(end => end.Angle == null)) return Chosen(solution, false, false);
-        solution = SolveOnce(model, values, structureOnly, asked, alongLines: true, centres: false);
+        solution = SolveOnce(model, values, structureOnly, asked, alongLines: true, centres: false, exact: exact);
         // The centre of a circle that the relations leave one coordinate of is looked for only in a model that is refused for
         // lacking it, so that nothing a type is computed with now changes; and not in what only asks about the structure.
         if (structureOnly || solution.Refusal?.Code != "underdetermined") return Chosen(solution, true, false);
-        var through = SolveOnce(model, values, structureOnly, asked, alongLines: true, centres: true);
+        var through = SolveOnce(model, values, structureOnly, asked, alongLines: true, centres: true, exact: exact);
         return through.Refusal == null ? Chosen(through, true, true) : solution;
     }
 
@@ -201,7 +214,7 @@ internal static class FamilySolver
 
     private static FamilySolution SolveOnce(FamilyModel model, IReadOnlyDictionary<long, double> values, bool structureOnly,
         IReadOnlyList<int>? asked, bool alongLines, bool centres, IReadOnlySet<int>? tested = null, List<int>? notImplied = null,
-        DeterminationProbe? probe = null, List<int>? yielded = null, bool guides = false)
+        DeterminationProbe? probe = null, List<int>? yielded = null, bool guides = false, bool exact = false)
     {
         var targets = new double[model.Equations.Count];
         // The tangent a slope takes in this type, where a label gives it; null where the saved coefficients stand.
@@ -223,23 +236,32 @@ internal static class FamilySolver
 
         Row Reduced(int e)
         {
-            var row = new Row { Right = targets[e] };
+            var row = new Row { Right = targets[e], ExactRight = exact ? Exactly(targets[e]) : null };
             var terms = model.Equations[e].Terms;
             for (int t = 0; t < terms.Count; t++)
             {
                 var (variable, coefficient) = (terms[t].Variable, Coefficient(terms[t], t, tangents[e]));
-                if (model.Variables[variable].Anchored) row.Right -= coefficient * model.Variables[variable].Stored;
+                if (model.Variables[variable].Anchored)
+                {
+                    row.Right -= coefficient * model.Variables[variable].Stored;
+                    if (row.ExactRight is { } sum && Exactly(coefficient) is { } c && Exactly(model.Variables[variable].Stored) is { } stored)
+                        row.ExactRight = sum - c * stored;
+                    else row.ExactRight = null;
+                }
                 else row.Add(variable, Fraction.Of(coefficient));
             }
+            if (row.ExactRight is { } whole) row.Right = whole.Value;
             return Reduce(row, pivots);
         }
+        // A number that is not finite has no exact value: a row that has one goes on with its double.
+        static Fraction? Exactly(double value) => double.IsFinite(value) ? Fraction.Of(value) : null;
 
         bool Determined(int variable) =>
             model.Variables[variable].Anchored || pivots.TryGetValue(variable, out var row) && row.Coefficients.Count == 1;
         double Value(int variable) => model.Variables[variable].Anchored ? model.Variables[variable].Stored : pivots[variable].Right;
         void Place(int variable, double value)
         {
-            var row = new Row { Right = value };
+            var row = new Row { Right = value, ExactRight = exact ? Exactly(value) : null };
             row.Add(variable, new Fraction(1));
             Hold(Reduce(row, pivots), pivots);
         }
@@ -672,6 +694,8 @@ internal static class FamilySolver
     {
         public Dictionary<int, Fraction> Coefficients { get; } = [];
         public double Right { get; set; }
+        /// <summary>The right side as the exact fraction it is, when the elimination is exact; Right is then the double nearest it.</summary>
+        public Fraction? ExactRight { get; set; }
 
         public void Add(int variable, Fraction value)
         {
@@ -683,13 +707,27 @@ internal static class FamilySolver
         public void Subtract(Row other, Fraction factor)
         {
             foreach (var (variable, value) in other.Coefficients) Add(variable, -(factor * value));
-            Right -= factor.Value * other.Right;
+            if (ExactRight is { } mine && other.ExactRight is { } theirs)
+            {
+                ExactRight = mine - factor * theirs;
+                Right = ExactRight.Value.Value;
+            }
+            else
+            {
+                Right -= factor.Value * other.Right;
+                ExactRight = null;
+            }
         }
 
         public void Divide(Fraction divisor)
         {
             foreach (int variable in Coefficients.Keys.ToList()) Coefficients[variable] /= divisor;
-            Right /= divisor.Value;
+            if (ExactRight is { } mine)
+            {
+                ExactRight = mine / divisor;
+                Right = ExactRight.Value.Value;
+            }
+            else Right /= divisor.Value;
         }
     }
 
@@ -723,6 +761,7 @@ internal static class FamilySolver
         public static Fraction operator +(Fraction a, Fraction b) =>
             new(a._numerator * b._denominator + b._numerator * a._denominator, a._denominator * b._denominator);
         public static Fraction operator -(Fraction a) => new(-a._numerator, a._denominator);
+        public static Fraction operator -(Fraction a, Fraction b) => a + -b;
         public static Fraction operator *(Fraction a, Fraction b) =>
             new(a._numerator * b._numerator, a._denominator * b._denominator);
         public static Fraction operator /(Fraction a, Fraction b) =>

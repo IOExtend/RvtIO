@@ -172,6 +172,83 @@ public class FamilyProfileValuesTests
         Assert.Equal([301L], Assert.Single(both.ProfileFormulas).Associated);
     }
 
+    /// <summary>The rectangle whose thickness the host drives with its depth, a formula of the one length the profile is drawn with
+    /// (<see cref="SyntheticLoadedProfile.Inside"/>); the thickness itself is measured by no dimension.</summary>
+    private static FamilyLoadedProfile DrivenByTheFormula(FamilyLoadedFormulas? formulas = null)
+    {
+        var rectangle = Formulated(formulas);
+        return rectangle with
+        {
+            Parameters = new Dictionary<long, long> { [Thickness] = Depth },
+            Records = rectangle.Records with
+            {
+                Dimensions = [.. rectangle.Records.Dimensions.Select(dimension => dimension.Id == 34
+                    ? SyntheticFamily.Linear(34, 1, 8, [(41, 0, -1), (43, 0, -1)], [1], [-1], [0.3]) : dimension)],
+            },
+        };
+    }
+
+    // The host drives a parameter that is a formula of the length the profile is drawn with: Revit drew the profile at the size
+    // the host gives that parameter, so the length is the one the formula gives that size.
+    [Fact]
+    public void ALengthIsTheOneItsFormulaGivesWhatTheHostDrives()
+    {
+        var model = Built(Swept(DrivenByTheFormula()));
+        var formula = Assert.Single(model.ProfileFormulas);
+        Assert.True(formula.Inverse);
+
+        var profile = FamilyProfileValues.Of(model, new(0, [Deep(0.25), Deep(0.5), Deep(1.0)]));
+
+        Assert.Equal([0.2, 0.4, 0.8], profile.Values.Select(values => values[Own(model)]).Select(length => Math.Round(length, 12)));
+        Assert.All(profile.Refusals, Assert.Null);
+        Assert.Single(profile.Lifted);
+    }
+
+    // A formula that is no straight line of the length gives no size for what the host gives it: the profile stays as saved.
+    [Fact]
+    public void AFormulaThatIsNoStraightLineOfTheLengthIsNotFollowed()
+    {
+        var model = Built(Swept(DrivenByTheFormula(new((given, _) =>
+        {
+            double inside = given(Inside)!.Value;
+            return (new Dictionary<long, double> { [Inside] = inside, [Thickness] = inside * inside * 6.25 }, null);
+        }, new HashSet<long>()))));
+
+        var profile = FamilyProfileValues.Of(model, new(0, [Deep(0.25), Deep(0.5)]));
+
+        Assert.All(profile.Values, values => Assert.Equal(0.2, values[Own(model)]));
+        Assert.Empty(profile.Lifted);
+    }
+
+    // A formula with a function or a comparison can give one size by two lengths, and the file does not say which of them Revit drew.
+    [Fact]
+    public void AFormulaThatMayBendIsNotFollowedHoweverStraightItLooks()
+    {
+        var model = Built(Swept(DrivenByTheFormula(Fourths() with { Bends = true })));
+
+        var profile = FamilyProfileValues.Of(model, new(0, [Deep(0.25), Deep(0.5)]));
+
+        Assert.All(profile.Values, values => Assert.Equal(0.2, values[Own(model)]));
+        Assert.Empty(profile.Lifted);
+    }
+
+    // Straight at the first sizes it is tried at and bent between them: a type whose size falls on the bend is refused, not drawn
+    // with a length that does not give that size.
+    [Fact]
+    public void ATypeWhoseSizeTheFormulaDoesNotGiveBackIsRefused()
+    {
+        var model = Built(Swept(DrivenByTheFormula(new((given, _) =>
+        {
+            double inside = given(Inside)!.Value;
+            return (new Dictionary<long, double> { [Inside] = inside, [Thickness] = inside is > 0.3 and < 0.6 ? 0.5 : inside * 1.25 }, null);
+        }, new HashSet<long>()))));
+
+        var profile = FamilyProfileValues.Of(model, new(0, [Deep(0.25), Deep(0.7), Deep(1.0)]));
+
+        Assert.Equal([null, "unsupported-construct", null], profile.Refusals.Select(refusal => refusal?.Code));
+        Assert.Equal(0.8, profile.Values[2][Own(model)], 1e-12);
+    }
+
     // The whole way from the document: the type the file was saved with and the others, computed each with the length its formulas
     // give, the same as the profile of the saved type with that length computed from the values (the page gets those).
     [Fact]

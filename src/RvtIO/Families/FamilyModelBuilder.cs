@@ -203,6 +203,8 @@ internal static class FamilyModelBuilder
         private sealed record LaidProfile(FamilyModel Model, double[] Positions, int[] X, int[] Y);
 
         private readonly Dictionary<int, LaidProfile> _laid = [];
+        // The side faces of loaded profiles that are tied to the path already (see OnLoadedSweep).
+        private readonly HashSet<(int Sweep, int ProfileLine, int PathLine)> _loadedFaces = [];
         // The sketches of paths whose arcs have an end held by a tangent constraint.
         private readonly HashSet<int> _tangentSketches = [];
         // The planes the profiles of the sweeps are drawn from, with the sweep each is of, and the coordinate of the sketch plane
@@ -286,6 +288,8 @@ internal static class FamilyModelBuilder
         private readonly HashSet<int> _turnArcs = [];
         // The loose elements the left-out dimensions place on a plane, and the plane each is placed on.
         private readonly List<(int Element, int Plane)> _placedLoose = [];
+        // The left-out dimensions that keep a connector midway between two planes, with the connector and each of the planes.
+        private readonly List<(int Dimension, int Connector, int Plane)> _centred = [];
         // The segments of each angular dimension, each an angle between two things.
         private readonly ILookup<int, FamilyAngularDimension> _angles =
             (records.AngularDimensions ?? []).ToLookup(angle => angle.Id);
@@ -1063,6 +1067,9 @@ internal static class FamilyModelBuilder
                     new Dictionary<int, int[]>(), new Dictionary<int, int[]>(), new Dictionary<int, int>())],
             }, loaded: true);
             if (model == null) throw Failed(refusal!);
+            // Where the sketch does not join the lines that end together, what moves one end is not known to move the other.
+            if (loaded.UnjoinedCorners > 0 && !model.Equations.All(e => e.ParameterId == null && e.SlopeParameterId == null))
+                throw Unsupported($"corners of the profile of {sweep.Id} no join makes");
             // The host does not tell the instances of the family what its types give them.
             if (model.HeldPlanes is [var held, ..]) throw Unsupported(held.Detail);
             // What the host drives is what the host gives, whatever formula the family has for it (its other parameters follow); a
@@ -1089,10 +1096,30 @@ internal static class FamilyModelBuilder
                     }
                     _profileFormulas.Add(new(sweep.Id, calculated, loaded.Parameters, loaded.Values, given, detail));
                 }
+                // The one parameter the host drives has a formula, and the one length the profile is drawn with, which no formula
+                // gives, is what that formula is of: Revit drew the profile at the size the host gives the parameter (every type of
+                // a family compared), so the length is what makes the formula give that (see FamilyProfileValues).
+                else if (loaded.Formulas is { } followed && loaded.Parameters.Count == 1 && formulas.Contains(loaded.Parameters.Keys.Single())
+                    && lengths.Distinct().ToList() is [var own] && !loaded.Parameters.ContainsKey(own) && !formulas.Contains(own))
+                {
+                    long given = FamilyProfileFormulas.FirstSyntheticId + _calculated.Count;
+                    _calculated[(sweep.Id, own)] = given;
+                    _profileFormulas.Add(new(sweep.Id, followed, loaded.Parameters, loaded.Values, new Dictionary<long, long> { [own] = given }, detail)
+                    {
+                        Inverse = true,
+                    });
+                }
             }
             // The numbers of the host move the profile where nothing was compared with Revit, so every stay of it refuses, as
             // the stays laid into the host below do.
             var solved = FamilySolver.Solve(model with { Stays = [.. model.Stays.Select(stay => stay with { Verified = false })] }, loaded.Values);
+            // A profile no parameter and no label slope gives anything has the one shape it was saved in, which its relations must
+            // already meet: re-solved it stays, so what they leave free stands where it is stored, and only the relations check it.
+            if (solved.Refusal is { Code: "underdetermined" } && model.Equations.All(e => e.ParameterId == null && e.SlopeParameterId == null))
+            {
+                model = model with { Variables = [.. model.Variables.Select(variable => variable with { Anchored = true })] };
+                solved = FamilySolver.Solve(model with { Stays = [.. model.Stays.Select(stay => stay with { Verified = false })] }, loaded.Values);
+            }
             if (solved.Positions is not { } positions) throw Failed(solved.Refusal!);
             if (FamilyContourChecks.Check(model, positions, loaded.Values) is { } broken) throw Failed(broken);
             // Only the arcs of a profile are carried round an arc.
@@ -1388,6 +1415,7 @@ internal static class FamilyModelBuilder
                 return shape.Steps[atEnd ? shape.Steps.Count - 1 : 0].Axis == axis
                     ? Slot(_lines[edge.LineId], atEnd == edge.Reversed ? 0 : 1, axis) : throw unknown;
             }
+            if (sweep.Loaded is { } loaded) return OnLoadedSweep(sweep, loaded, shape, reference, axis, unknown);
             if (reference.SubTag != -1 || !sweep.SideFaces.TryGetValue(reference.GeometryTag, out var face)
                 || !Curves(sweep).Any(line => line.Id == face.ProfileLine)) throw unknown;
             var profile = _lines[face.ProfileLine];
@@ -1416,6 +1444,66 @@ internal static class FamilyModelBuilder
             int node = Keyed(("sweepface", sweep.Id, profile.Id, face.PathLine), _nodes[path].Stored + way * _nodes[distance].Stored, sweep.Id);
             if (added) _equations.Add(new([(node, 1), (path, -1), (distance, -way)], null, 1, 0, sweep.Id, false));
             return node;
+        }
+
+        /// <summary>The coordinate of a side face of a sweep whose profile a loaded family draws, as <see cref="OnSweep"/> places that
+        /// of a profile of the host: the line of the profile family is at the same distance from the point of the path the profile
+        /// stands at in every type, so that is a number. Only a profile that stands as it was saved has one; a profile that a
+        /// parameter or the slope of a label gives anything is refused.</summary>
+        private int OnLoadedSweep(FamilySweepRecord sweep, FamilyLoadedProfile loaded, SweepShape shape, FamilyReference reference,
+            int axis, Refused unknown)
+        {
+            var (model, positions, x, y) = _laid[sweep.Id];
+            if (reference.SubTag != -1 || !loaded.Sides.TryGetValue(reference.GeometryTag, out var face)
+                || !model.Equations.All(e => e.ParameterId == null && e.SlopeParameterId == null)
+                || !model.Variables.Select((variable, i) => Math.Abs(variable.Stored - positions[i]) <= Tolerance).All(same => same)
+                || loaded.Records.Lines.FirstOrDefault(line => line.Id == face.ProfileLine) is not { IsStraight: true, Arc: null } line)
+                throw unknown;
+            // Which axis of the host each axis of the family goes to, and the way.
+            int[] hostAxis = [Array.FindIndex(x, c => c != 0), Array.FindIndex(y, c => c != 0)];
+            if (hostAxis.Any(a => a < 0 || a == shape.Along) || hostAxis[0] == hostAxis[1]) throw unknown;
+            int[] way = [x[hostAxis[0]], y[hostAxis[1]]];
+            int ownAlong = Math.Abs(line.Start[1] - line.End[1]) <= Tolerance ? 0 : Math.Abs(line.Start[0] - line.End[0]) <= Tolerance ? 1 : -1;
+            if (ownAlong < 0) throw unknown;
+            int ownAcross = 1 - ownAlong, across = hostAxis[ownAcross];
+            // How far the line is from the point of the path the profile stands at, along the axis it is across.
+            double offset = way[ownAcross] * line.Start[ownAcross];
+            int onCurve = sweep.Path.ToList().FindIndex(curve => curve.LineId == face.PathLine);
+            int segment = onCurve < 0 ? -1 : shape.Legs.ToList().IndexOf(onCurve);
+            if (segment < 0 || shape.Slants[segment]) throw unknown;
+            string key = "loadedface";
+            // A line across the plane of the path makes faces level with that plane.
+            if (hostAxis[ownAlong] != shape.Normal)
+            {
+                if (axis != shape.Normal || across != shape.Normal) throw unknown;
+                int level = SweepPlane(sweep);
+                int levelNode = Keyed((key, sweep.Id, face.ProfileLine, face.PathLine), _nodes[Root(level)].Stored + offset, sweep.Id);
+                AddOnce(levelNode, [(levelNode, 1), (level, -1)], offset);
+                return levelNode;
+            }
+            var (sideAxis, sideWay) = FamilySweepBuilder.Side(shape.Normal, shape.Steps[segment]);
+            int acrossOn = 3 - shape.Normal - shape.Along;
+            if (axis != sideAxis || across != acrossOn) throw unknown;
+            if (segment == shape.On)
+            {
+                int onPath = OnPath(sweep, axis);
+                int node = Keyed((key, sweep.Id, face.ProfileLine, face.PathLine), _nodes[Root(onPath)].Stored + offset, sweep.Id);
+                AddOnce(node, [(node, 1), (onPath, -1)], offset);
+                return node;
+            }
+            var (_, onWay) = FamilySweepBuilder.Side(shape.Normal, shape.Steps[shape.On]);
+            double distance = onWay * offset;
+            int path = Slot(_lines[face.PathLine], -1, axis);
+            int faceNode = Keyed((key, sweep.Id, face.ProfileLine, face.PathLine), _nodes[Root(path)].Stored + sideWay * distance, sweep.Id);
+            AddOnce(faceNode, [(faceNode, 1), (path, -1)], sideWay * distance);
+            return faceNode;
+
+            // The node is tied to the node it hangs from once, however many dimensions measure to the face.
+            void AddOnce(int node, List<(int, double)> terms, double constant)
+            {
+                if (!_loadedFaces.Add((sweep.Id, face.ProfileLine, face.PathLine))) return;
+                _equations.Add(new(terms, null, 1, constant, sweep.Id, false));
+            }
         }
 
         /// <summary>The corners of the path of a sweep, their coordinate along its normal that of its sketch plane, the corners
@@ -1908,6 +1996,7 @@ internal static class FamilyModelBuilder
         /// to it is refused where it is measured.</summary>
         private bool OnlyPlacesLooseElement(FamilyDimensionRecord dimension)
         {
+            if (CentresConnectorOfUndrawnForm(dimension)) return true;
             if (dimension.References is not [var first, var second] || IsLoose(first.ElementId) == IsLoose(second.ElementId)
                 || !dimension.HasKnownFlags || dimension.IsEquality || dimension.ParameterIds.Any(parameter => parameter != -1)
                 || AxisOf(dimension.Axis) is not int axis) return false;
@@ -1919,6 +2008,34 @@ internal static class FamilyModelBuilder
                     measuring.References.Any(reference => reference.ElementId == loose.ElementId) && AxisOf(measuring.Axis) == axis) != 1)
                 return false;
             if (_planes.ContainsKey(other.ElementId)) _placedLoose.Add((loose.ElementId, other.ElementId));
+            return true;
+        }
+
+        /// <summary>Whether the dimension only keeps a connector midway between two planes: an equality of a plane, a connector and a
+        /// plane, unlabelled, along an axis the connector's own plane faces, whose connector is bound to a face of a form no type
+        /// draws, and which no other dimension names. That face places the connector, so the dimension can only ask the planes to
+        /// be symmetric about the face, which the form no type draws is in every type the file stores. The planes stay where the
+        /// rest of the family puts them: each is older than the connector and held by another dimension that holds, so the
+        /// connector is what gives way. A plane that stands only because its group stays where the file has it is not held so, and
+        /// refuses the dimension (<see cref="Anchor"/>).</summary>
+        private bool CentresConnectorOfUndrawnForm(FamilyDimensionRecord dimension)
+        {
+            if (dimension is not { IsAlignment: false, IsEquality: true, SpacesArray: false, References: [var low, var middle, var high] }
+                || !dimension.HasKnownFlags || AxisOf(dimension.Axis) is not int axis
+                || dimension.SegmentFlags.Count != 2 || dimension.SegmentFlags.Any(flags => flags != FamilyRules.EqualSegmentFlag)
+                || dimension.ParameterIds.Any(parameter => parameter != -1) || dimension.DrivenSegments.Count > 0
+                || records.Connectors?.GetValueOrDefault(middle.ElementId) is not { OnLoop: true, Pinned: false } connector
+                || records.UndrawnForms?.Contains(connector.Host) != true || middle.SubTag != -1
+                || !connector.CentrePlanes.TryGetValue(middle.GeometryTag, out var normal) || !(Math.Abs(Math.Abs(normal[axis]) - 1) <= Tolerance)
+                || low.ElementId == high.ElementId
+                || records.Dimensions.Any(other => other.Id != dimension.Id && other.References.Any(reference => reference.ElementId == middle.ElementId)))
+                return false;
+            bool Stays(FamilyReference place) => place is { GeometryTag: 0, SubTag: -1 }
+                && _planes.TryGetValue(place.ElementId, out var plane) && AxisOf(plane.Normal) == axis && IsYounger(middle.ElementId, place.ElementId)
+                && records.Dimensions.Any(other => other.Id != dimension.Id && !other.OnlyShows && AxisOf(other.Axis) == axis
+                    && other.References.Any(reference => reference.ElementId == place.ElementId));
+            if (!Stays(low) || !Stays(high)) return false;
+            foreach (var plane in new[] { low, high }) _centred.Add((dimension.Id, middle.ElementId, plane.ElementId));
             return true;
         }
 
@@ -2032,23 +2149,48 @@ internal static class FamilyModelBuilder
         {
             string id = Text(dimension.Id);
             double length = Math.Sqrt(dimension.Axis.Sum(component => component * component));
-            if (dimension.IsAlignment || dimension.Axis.Length != 3 || !(length > Tolerance)) throw Unsupported($"slanted dimension {id}");
+            // An alignment along no axis is read where it aligns slanted sides of profiles, each by its line or by the side face it
+            // makes: what it holds is then that the two stand on one plane, which is what a locked alignment holds along an axis.
+            if (dimension.IsAlignment && !dimension.References.All(reference => SideLine(reference) != null || IsWholeLine(reference))
+                || dimension.Axis.Length != 3 || !(length > Tolerance))
+                throw Unsupported($"slanted dimension {id}");
             double[] snapped = [.. dimension.Axis.Select(component => Math.Round(component / length * DirectionGrid) / DirectionGrid)];
             double size = Math.Sqrt(snapped.Sum(component => component * component));
             double[] direction = [.. snapped.Select(component => component / size)];
             var nodes = new int[dimension.References.Count];
             for (int i = 0; i < nodes.Length; i++)
                 nodes[i] = PlaceAlong(dimension, i, direction);
-            // The way of a segment saved without a length is not told by its places.
-            for (int i = 0; i + 1 < nodes.Length; i++)
+            // The way of a segment saved without a length is not told by its places; an alignment has none to tell.
+            for (int i = 0; i + 1 < nodes.Length && !dimension.IsAlignment; i++)
                 if (Math.Abs(_nodes[nodes[i + 1]].Stored - _nodes[nodes[i]].Stored) <= Tolerance)
                     throw Unsupported($"slanted dimension {id} without a length");
             return nodes;
         }
 
+        private bool IsWholeLine(FamilyReference reference) =>
+            _lines.TryGetValue(reference.ElementId, out var line) && line.IsStraight && reference is { GeometryTag: 0, SubTag: -1 };
+
+        /// <summary>The line of a profile whose side a reference names as a face: of a plain extrusion, itself or as a member of a
+        /// combination (a face of a combination is one of its member's, as the steps that added the members say); null otherwise.
+        /// A side of a blend leans, and has no one line.</summary>
+        private FamilySketchLine? SideLine(FamilyReference reference)
+        {
+            int id = reference.ElementId, tag = reference.GeometryTag;
+            if (_combinations.TryGetValue(id, out var combination))
+            {
+                if (combination.Faces?.GetValueOrDefault(tag) is not { } origin || !combination.Members.Contains(origin.Member)) return null;
+                (id, tag) = (origin.Member, origin.Tag);
+            }
+            return reference.SubTag == -1 && _extrusions.TryGetValue(id, out var extrusion) && extrusion.Blend == null
+                && extrusion.FaceHistory.TryGetValue(tag, out var face) && face is [3, var key]
+                && extrusion.ProfileCurves.TryGetValue(key, out var curve) && _lines.TryGetValue(curve.LineId, out var line)
+                && line.IsStraight ? line : null;
+        }
+
         private int PlaceAlong(FamilyDimensionRecord dimension, int index, double[] direction)
         {
             var reference = dimension.References[index];
+            if (dimension.IsAlignment && SideLine(reference) is { } side) reference = new(side.Id, 0, -1);
             string what = $"slanted dimension {Text(dimension.Id)} measured to element {reference.ElementId}";
             if (_planes.TryGetValue(reference.ElementId, out var plane))
             {
@@ -2298,8 +2440,19 @@ internal static class FamilyModelBuilder
                     _ => throw unknown,
                 };
             }
-            // An edge of a blend is not read.
-            if (extrusion.Blend != null || !extrusion.EdgeHistory.TryGetValue(reference.GeometryTag, out var edge)) throw unknown;
+            if (!extrusion.EdgeHistory.TryGetValue(reference.GeometryTag, out var edge)) throw unknown;
+            // The edge of a side of a blend on one of its caps is the edge of the profile curve the side runs to there, which lies
+            // across the axis where that curve does. A blend numbers its caps by profile, whichever offset is the larger: 0 for the
+            // top profile (at the end), 1 for the bottom one. Other edges are not read.
+            if (extrusion.Blend != null)
+            {
+                if (edge is not [13, var side, var capNumber and (0 or 1)] || reference.SubTag != -1 || axis == ext
+                    || extrusion.Loops[0].ToList().IndexOf(side) is not (>= 0 and var at))
+                    throw unknown;
+                var curve = extrusion.ProfileCurves[extrusion.Loops[capNumber == 0 ? 1 : 0][at]];
+                return _lines.TryGetValue(curve.LineId, out var edgeLine) && Direction(edgeLine) is int edgeAlong && edgeAlong != axis
+                    ? Slot(edgeLine, -1, axis) : throw unknown;
+            }
             switch (edge)
             {
                 // The edge of a profile curve on a cap. The history numbers the caps by their offsets, 0 for the larger (see
@@ -3775,8 +3928,9 @@ internal static class FamilyModelBuilder
                         // of the profile of a sweep also slides along the path, so a plane drawn there is not read.
                         "RefPlane" => referrer.Field == "SketchMembership.GroupMembership.m_groupId"
                             && records.Planes.FirstOrDefault(plane => plane.ElementId == referrer.RecordId) is { Normal.Length: 3 } member
-                            && SketchNormal(referrer.TargetId) is { } across
-                            && Math.Abs(Enumerable.Range(0, 3).Sum(i => member.Normal[i] * across[i])) <= Tolerance,
+                            && (SketchNormal(referrer.TargetId) is { } across
+                                && Math.Abs(Enumerable.Range(0, 3).Sum(i => member.Normal[i] * across[i])) <= Tolerance
+                                || StandsAcrossProfile(referrer.TargetId, member)),
                         // A group of an array that is read names its one instance, and the type of the group the group that defines it;
                         // the array names its groups and its dimensions (CheckArrays).
                         "ElementGroup" => _arrayGroups.TryGetValue(referrer.RecordId, out var grouped)
@@ -3813,6 +3967,16 @@ internal static class FamilyModelBuilder
             _extrusions.Values.FirstOrDefault(extrusion => extrusion.SketchId == sketch || extrusion.Blend?.TopSketchId == sketch)?.PlaneNormal
             ?? _revolutions.Values.FirstOrDefault(revolution => revolution.SketchId == sketch)?.PlaneNormal
             ?? _sweeps.Values.FirstOrDefault(sweep => sweep.PathSketchId == sketch)?.PathNormal;
+
+        // Whether a plane drawn in the sketch of the profile of a sweep is the normal of the plane of its path: the frame of the
+        // profile slides along the path and across it, in that plane, which leaves such a plane where it is; it moves only with the
+        // plane of the path, so that has to be a level or a pinned plane, which no type moves.
+        private bool StandsAcrossProfile(int sketch, FamilyPlaneRecord plane) =>
+            _sweeps.Values.FirstOrDefault(sweep => sweep.ProfileSketchId == sketch && sweep.Loaded == null) is { PathHost: { } host } sweep
+            && sweep.PathNormal.Length == 3
+            && Math.Abs(Math.Abs(Enumerable.Range(0, 3).Sum(i => plane.Normal[i] * sweep.PathNormal[i])) - 1) <= Tolerance
+            && records.Planes.FirstOrDefault(candidate => candidate.ElementId == host.ElementId) is { } path
+            && (path.ClassName == "Level" || path.Pinned);
 
         // Whether a sweep that is not read names the plane as one its profile stands on.
         private bool OfUnreadSweep(int plane) => records.Referrers.Any(referrer => referrer is { ClassName: "SweepElem" } && referrer.TargetId == plane
@@ -4041,8 +4205,30 @@ internal static class FamilyModelBuilder
             bool Verified(int oldest) => _planes.ContainsKey(oldest)
                 || _lines.TryGetValue(oldest, out var line) && line.IsStraight && line.SketchId > 0 && !profiles.Contains(line.SketchId)
                     && !undrawn.Lines.Contains(line.Id) && !_splitters.ContainsValue(line.Id);
-            foreach (var (group, oldest) in held.Where(stay => !settled.Contains(Find(stay.Nodes[0]))))
+            var candidates = held.Where(stay => !settled.Contains(Find(stay.Nodes[0]))).ToList();
+            // A group the other strong relations place, with the other candidates held where they are, is placed by them whichever
+            // element Revit holds: nothing is left for a holder to decide, and holding one would only contradict a type that
+            // sizes it (a regular polygon whose sides are all measured and kept at their slopes). It does not depend on the values.
+            var holders = candidates.Select(stay => stay.Nodes.Where(node => _nodes[node].Elements.Contains(stay.Oldest)).ToHashSet()).ToList();
+            var placedBy = new HashSet<int>();
+            for (int i = 0; i < candidates.Count; i++)
+                if (PlacedWithout(i)) placedBy.Add(i);
+            bool PlacedWithout(int candidate)
             {
+                var others = holders.Where((_, i) => i != candidate && !placedBy.Contains(i)).SelectMany(nodes => nodes).Select(Root).ToHashSet();
+                var variables = Enumerable.Range(0, _nodes.Count)
+                    .Select(node => new FamilyVariable(_nodes[node].Stored, _nodes[Root(node)].Anchored || others.Contains(Root(node)))).ToList();
+                var model = new FamilyModel(variables,
+                    [.. _equations.Where(e => !e.IsWeak && !e.IsAssumed).Select(e => new FamilyEquation(
+                        [.. e.Terms.Select(term => new FamilyTerm(Root(term.Node), term.Coefficient))],
+                        e.Parameter, e.Sign, e.Constant, e.Source, SlopeParameterId: e.SlopeParameter, SlopeObtuse: e.SlopeObtuse))],
+                    []);
+                return !Undetermined(model, [.. candidates[candidate].Nodes.Select(Root).Distinct()]);
+            }
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                if (placedBy.Contains(i)) continue;
+                var (group, oldest) = candidates[i];
                 foreach (int node in group.Where(node => _nodes[node].Elements.Contains(oldest)))
                     _nodes[node].Anchored = true;
                 // A side whose slope a label gives cannot stay where the file has it in a type that turns it: which of its runs,
@@ -4058,6 +4244,11 @@ internal static class FamilyModelBuilder
                 }
                 else _stays.Add(([.. group], oldest, Verified(oldest)));
             }
+            // What stays only for want of a relation that holds it would stay by the left-out dimension too, or move with it.
+            var staying = _stays.SelectMany(stay => stay.Nodes).Select(Root).ToHashSet();
+            foreach (var (dimension, connector, plane) in _centred)
+                if (_keys.TryGetValue(("datum", plane), out int datum) && staying.Contains(Root(datum)))
+                    throw Unrecognized($"reference of {Text(dimension)} to element {connector}");
             // The host stays where it is.
             foreach (int node in hostFaces) _nodes[node].Anchored = true;
         }

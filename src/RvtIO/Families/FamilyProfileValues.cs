@@ -65,11 +65,45 @@ internal sealed record FamilyProfileValues(IReadOnlyList<IReadOnlyDictionary<lon
         double? Number(long own) => formula.Parameters.TryGetValue(own, out long host) ? numbers.TryGetValue(host, out double driven) ? driven : null
             : !formula.Formulas.Reporting.Contains(own) && formula.Values.TryGetValue(own, out double held) ? held : null;
         string? Given(long own) => formula.Parameters.TryGetValue(own, out long host) && Text(host) is { } text ? text.Value as string ?? "" : null;
+        if (formula.Inverse) return Follow(formula, numbers, Number, Given);
         var (values, refusal) = formula.Formulas.Evaluate(Number, Given);
         // A length that the formulas do not give is no length of this type.
         return values != null && formula.Synthetic.Keys.Any(own => !values.ContainsKey(own))
             ? (null, new("underdetermined", string.Join(", ", formula.Synthetic.Keys.Where(own => !values.ContainsKey(own)))))
             : (values, refusal);
+    }
+
+    /// <summary>The numbers of the profile family where the parameter the host drives has a formula of the length the profile is drawn
+    /// with: that length is the one that makes the formula give what the host gives. It is found only for a formula that is a
+    /// straight line of the length, the one shape a formula was compared with Revit in: one of sums, differences, products and
+    /// quotients (<see cref="FamilyLoadedFormulas.Bends"/>) that goes by one step from each whole length to the next. Any other may
+    /// give one size by two lengths, and the file does not say which Revit drew.</summary>
+    private static (IReadOnlyDictionary<long, double>? Numbers, RvtFamilyRefusal? Refusal) Follow(FamilyProfileFormulas formula,
+        IReadOnlyDictionary<long, double> numbers, Func<long, double?> number, Func<long, string?> text)
+    {
+        var (driven, host) = formula.Parameters.Single();
+        long length = formula.Synthetic.Keys.Single();
+        var bent = new RvtFamilyRefusal("unsupported-construct",
+            "formula of the profile is not a straight line of its length " + length.ToString(CultureInfo.InvariantCulture));
+        if (formula.Formulas.Bends) return (null, bent);
+        (IReadOnlyDictionary<long, double>? Values, RvtFamilyRefusal? Refusal) At(double size) =>
+            formula.Formulas.Evaluate(own => own == length ? size : number(own), text);
+        var at = new List<double>();
+        for (int size = 0; size <= 8; size++) // more sizes than a formula multiplies lengths
+        {
+            var (values, refusal) = At(size);
+            if (values == null) return (null, refusal);
+            if (!values.TryGetValue(driven, out double given)) return (null, new("underdetermined", driven.ToString(CultureInfo.InvariantCulture)));
+            at.Add(given);
+        }
+        if (!(Math.Abs(at[1] - at[0]) > 1e-9) || Enumerable.Range(1, at.Count - 2).Any(i =>
+                !(Math.Abs(at[i + 1] - 2 * at[i] + at[i - 1]) <= 1e-9 * (Math.Abs(at[i - 1]) + Math.Abs(at[i]) + Math.Abs(at[i + 1])))))
+            return (null, bent);
+        if (!numbers.TryGetValue(host, out double wanted)) return (null, new("underdetermined", host.ToString(CultureInfo.InvariantCulture)));
+        // The sizes tried do not show a formula that bends elsewhere: the length found has to give back what the host gives.
+        var (found, refused) = At((wanted - at[0]) / (at[1] - at[0]));
+        return found == null || found.TryGetValue(driven, out double back) && Close(back, wanted) ? (found, refused)
+            : (null, new("unsupported-construct", "formula of the profile does not give what the host does by its length " + length.ToString(CultureInfo.InvariantCulture)));
     }
 
     /// <summary>Whether the formulas give the saved type what the host holds for it: each length that stands for one, and each

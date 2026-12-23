@@ -65,6 +65,27 @@ public class FamilySolverTests
     public void AWholeNumberPastTheLargestDoubleIsInfinite() =>
         Assert.Equal(double.NegativeInfinity, FamilySolver.Nearest(-(System.Numerics.BigInteger.One << 1024)));
 
+    // Two relations whose coefficients differ in the last bits leave the pivot of the second nearly 0: with the right sides as
+    // doubles their difference is rounding noise made large, and a third relation that the exact numbers satisfy is found broken.
+    [Fact]
+    public void RelationsThatHoldExactlyAreNotRefusedForTheRoundingOfTheirRightSides()
+    {
+        double nearly = 1 + Math.ScaleB(1, -40);
+        FamilyVariable[] variables = [new(0.1, false), new(0.3, false), new(0.2, true)];
+        FamilyEquation[] equations =
+        [
+            new([new(0, 1), new(1, 1), new(2, 1)], null, 1, 0.7, 10),
+            new([new(0, 1), new(1, nearly), new(2, 1)], null, 1, 0.7 + Math.ScaleB(0.375, -40), 11),
+            new([new(1, 1)], null, 1, 0.375, 12),
+        ];
+
+        var solution = FamilySolver.Solve(new FamilyModel(variables, equations, []), new Dictionary<long, double>());
+
+        Assert.Null(solution.Refusal);
+        Assert.Equal(0.375, solution.Positions![1], 1e-12);
+        Assert.Equal(0.7 - 0.2 - 0.375, solution.Positions[0], 1e-12);
+    }
+
     // A relation is implied when it follows whatever value the parameter has, not only at the stored one.
     [Fact]
     public void ARelationIsImpliedByOthersWhateverTheValuesOfTheirParameters()

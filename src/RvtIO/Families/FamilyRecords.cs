@@ -211,6 +211,14 @@ internal sealed record FamilyLoadedProfile(FamilyRecords Records, int SketchId, 
     /// not read.</summary>
     public FamilyLoadedFormulas? Formulas { get; init; }
 
+    /// <summary>The side faces of the sweep by their geometry tags: the line of the profile family (by its id there) and the line
+    /// of the path of the host that each is swept from.</summary>
+    public IReadOnlyDictionary<int, FamilySideFace> Sides { get; init; } = new Dictionary<int, FamilySideFace>();
+
+    /// <summary>How many corners of the profile no join of the sketch makes, where two lines end together: the profile is closed by
+    /// where it stands, which only a profile no parameter gives anything holds in every type.</summary>
+    public int UnjoinedCorners { get; init; }
+
     /// <summary>Why the formulas of a profile family that has some are not read; null where they are, or it has none.</summary>
     public string? FormulasNotRead { get; init; }
 }
@@ -221,7 +229,12 @@ internal sealed record FamilyLoadedProfile(FamilyRecords Records, int SketchId, 
 /// type gives.</summary>
 internal sealed record FamilyLoadedFormulas(
     Func<Func<long, double?>, Func<long, string?>, (IReadOnlyDictionary<long, double>? Values, RvtFamilyRefusal? Refusal)> Evaluate,
-    IReadOnlySet<long> Reporting);
+    IReadOnlySet<long> Reporting)
+{
+    /// <summary>Whether a formula of the family takes a parameter into more than sums, differences, products and quotients: a
+    /// function or a comparison of it bends or breaks somewhere, whatever it gives at the sizes it is tried at.</summary>
+    public bool Bends { get; init; }
+}
 
 /// <summary>The face of a member of a combination that a face of the combination is: the member, and the tag its face has in it.</summary>
 internal readonly record struct FamilyFaceOrigin(int Member, int Tag);

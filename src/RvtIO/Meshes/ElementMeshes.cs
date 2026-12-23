@@ -469,7 +469,22 @@ public static class ElementMeshes
             // Disabling the last void removes subtraction, not the union. Joining requires outward-facing member faces.
             bool join = combination != null && withVoids.Contains(id);
             // The faces of one form with their styles, or null where the stored face that gives one its style is not held.
-            List<GeoFace>? Styled(int part) => StyledFaces(part, shown, prepared.Faces!, values, positions, facetsPerTurn, join);
+            List<GeoFace>? Styled(int part, bool outward) => StyledFaces(part, shown, prepared.Faces!, values, positions, facetsPerTurn, outward);
+
+            // Forms joined without voids are one solid, without the faces that lie inside it. Where the join gives no closed shape they
+            // are drawn below, each whole: that shows the same outside. So are forms of more than one material: which of them gives a face
+            // that two forms share its material is not known.
+            if (!join && combination?.Members.Count > 1)
+            {
+                var whole = combination.Members.Select(part => Styled(part, outward: true)).ToList();
+                if (whole.All(part => part != null) && whole.SelectMany(part => part!).Select(materialOf).Distinct().Count() == 1
+                    && FamilyCombine.Join([.. whole.Select(part => part!)], [], materialOf) is { Count: > 0 } union
+                    && Triangulate(union, materialOf) is (var unionMeshes, 0))
+                {
+                    elements.Add(new ElementMesh { ElementId = id, Meshes = unionMeshes, Coverage = MeshCoverage.Complete });
+                    continue;
+                }
+            }
 
             var faces = new List<GeoFace>();
             if (join)
@@ -477,7 +492,7 @@ public static class ElementMeshes
                 var solids = new List<IReadOnlyList<GeoFace>>();
                 foreach (int part in combination!.Members.Except(combination.Voids))
                 {
-                    if (Styled(part) is not { } solid) return Refused("degenerate-geometry", part);
+                    if (Styled(part, outward: true) is not { } solid) return Refused("degenerate-geometry", part);
                     solids.Add(solid);
                 }
                 var voids = combination.Voids.Select(part => FamilyCombine.Shape(shown, part, positions, facetsPerTurn)).ToList();
@@ -486,10 +501,9 @@ public static class ElementMeshes
             }
             else
             {
-                // A combination that stores no voids is drawn as the faces of its members, whole.
                 foreach (int part in combination?.Members ?? [id])
                 {
-                    if (Styled(part) is not { } own) return Refused("degenerate-geometry", part);
+                    if (Styled(part, outward: false) is not { } own) return Refused("degenerate-geometry", part);
                     faces.AddRange(own);
                 }
             }
