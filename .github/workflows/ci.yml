@@ -34,7 +34,7 @@ jobs:
           if-no-files-found: error
 
   # Instrumented tests run several times slower, so coverage stays off the build matrix.
-  # Windows, so that the code that only runs there (PDF text measurement) is measured.
+  # Windows, so that the code that only runs there (file identity) is measured.
   coverage:
     runs-on: windows-latest
     steps:
