@@ -98,7 +98,8 @@ API between minor releases.
 - The category, design option and bounding box of an element come from its own header record wherever the partition streams are read by
   their framing (Refs #192). Before, a scan of the streams looked for the headers and could miss one at the start of a chunk. In a
   file saved in several increments, dropping the superseded copies moves other records to that place, so the compact JSON of some
-  elements had no category, type, level or identity.
+  elements had no category, type, level or identity. The own data block of an element is taken from its framing too where the scan
+  did not reach it, which adds missing type, family and energy analysis values.
 - IFC export, current profile: a flat face made of several separate regions is now one `IfcFace` per region, each with its own
   outer bound and only its own holes as inner bounds. Before, all regions were bounds of a single `IfcFace`, so the outlines of
   the other regions stood for holes outside its outer bound and a reader that subtracts inner bounds lost them.

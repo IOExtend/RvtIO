@@ -110,8 +110,8 @@ public class CurrentCopiesCorpusTests
             var values = new Dictionary<(string, string), string>();
             foreach (var node in document.RootElement.GetProperty("data").GetProperty("collection").EnumerateArray())
             {
-                string id = node.GetProperty("object").ToString();
-                if (!objects.Contains(id) || !node.TryGetProperty("properties", out var properties)) continue;
+                if (!node.TryGetProperty("object", out var element) || element.ToString() is not { } id || !objects.Contains(id)
+                    || !node.TryGetProperty("properties", out var properties)) continue;
                 string group = "";
                 // a string opens a group; the objects behind it hold its values
                 foreach (var part in properties.EnumerateArray())
