@@ -673,10 +673,21 @@ internal static partial class ElementBuilder
         geometry.BoundingBox = found ? [minX, minY, minZ, maxX, maxY, maxZ] : null;
     }
 
+    /// <summary>The index of the face that stands for a repeated one: <paramref name="index"/>, the first with the outline, unless
+    /// that one is of a node Revit does not take (a negative id) and the repeated one is of a node it takes. The first is then left
+    /// out with its node, and the solid would lose the cap it shares with a hidden one, so the first repeat of a taken node is kept
+    /// as well (<paramref name="exists"/> is cleared) and stands for the later ones of taken nodes.</summary>
+    private static ref int StandingFace(ref int index, scoped ref bool exists, int node, List<GeoFace> faces,
+        scoped ref Dictionary<int, int>? takenFaces)
+    {
+        if (!exists || node <= 0 || faces[index].GeometryNode >= 0) return ref index;
+        return ref CollectionsMarshal.GetValueRefOrAddDefault(takenFaces ??= [], index, out exists);
+    }
+
     /// <summary>
     /// Removes only bit-identical polygon faces after nested GInstance expansion. RVT can serialize
     /// the resolved face beside the same face from its symbol; retaining both creates coincident
-    /// IFC shells.
+    /// IFC shells. See <see cref="StandingFace"/> for the exception.
     /// </summary>
     internal static void DeduplicateExactFaces(GeometryData geometry)
     {
@@ -690,11 +701,13 @@ internal static partial class ElementBuilder
         var solids = geometry.BrepSolids;
         int[]? oldToNew = null;
         List<GeoFace>? uniqueFaces = null;
+        Dictionary<int, int>? takenFaces = null;
         for (int oldIndex = 0; oldIndex < sourceFaces.Count; oldIndex++)
         {
             var face = sourceFaces[oldIndex];
             ref int newIndex = ref System.Runtime.InteropServices.CollectionsMarshal.GetValueRefOrAddDefault(
                 faceByKey, face, out bool exists);
+            newIndex = ref StandingFace(ref newIndex, ref exists, face.GeometryNode, uniqueFaces ?? sourceFaces, ref takenFaces);
             if (!exists)
             {
                 newIndex = uniqueFaces?.Count ?? oldIndex;
@@ -1662,6 +1675,7 @@ internal static partial class ElementBuilder
         // Rings stay unchanged during this loop. Only matching hashes need a sorted key.
         Dictionary<List<double[]>, int>? seenFaces = null;
         Dictionary<string, int>? seenFacesWithOpenings = null;
+        Dictionary<int, int>? takenFaces = null;
         ref int FaceIndex(List<double[]> ring, List<List<double[]>>? openings, out bool exists)
         {
             if (openings is not { Count: > 0 })
@@ -1723,6 +1737,7 @@ internal static partial class ElementBuilder
                 if (!preserveSourceFaces || (grepFaceIndex < lastEnvelope && poly.Count == 4 && openings is not { Count: > 0 }))
                 {
                     ref int index = ref FaceIndex(poly, openings, out bool exists);
+                    index = ref StandingFace(ref index, ref exists, fp.GeometryNode, geo.Faces, ref takenFaces);
                     if (!preserveSourceFaces && exists)
                     {
                         RecordDuplicate(grepFaceIndex, index);
@@ -1781,6 +1796,7 @@ internal static partial class ElementBuilder
             {
                 corners = EnvelopeToCorners(envK, fp.Origin, fp.XVector, fp.YVector);
                 ref int index = ref FaceIndex(corners, null, out bool exists);
+                index = ref StandingFace(ref index, ref exists, fp.GeometryNode, geo.Faces, ref takenFaces);
                 if (exists)
                 {
                     RecordDuplicate(grepFaceIndex, index);
