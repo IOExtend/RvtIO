@@ -92,6 +92,10 @@ API between minor releases.
 
 ### Fixed
 
+- A solid keeps the face it shares with a hidden solid of the same record. Of two faces with one outline the reader kept one;
+  when that was the face of the solid Revit does not take, the meshes and the IFC of the current profile left it out with that
+  solid, so the visible one had a hole there, as an anchor bolt without the top of its shank. The face of the visible solid is
+  kept beside it now.
 - A file saved in several increments: an element that neither the increment of its last modification nor the increment
   `Global/DocumentIncrementTable` names for it still holds is now read from the latest partition that holds it, when that partition is
   of a later save and its increment still counts elements. Before, the move also had to be recorded in the version histories, and in a

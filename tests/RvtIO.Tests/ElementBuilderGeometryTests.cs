@@ -498,6 +498,107 @@ public class ElementBuilderGeometryTests
         Assert.False(face.Retired);
     }
 
+    // Two solids of one record can share an end cap. When Revit takes only one of them, the faces of the other are left out,
+    // so a single copy of the cap would leave a hole in the one that is drawn.
+    [Theory]
+    [InlineData(-3, 5, "polygon")]
+    [InlineData(5, -3, "polygon")]
+    [InlineData(-3, 5, "envelope")]
+    [InlineData(5, -3, "envelope")]
+    [InlineData(-3, 5, "holed")]
+    [InlineData(5, -3, "holed")]
+    public void AFaceOfATakenNodeIsNotReplacedByTheOneOfAnUntakenNode(int firstNode, int secondNode, string kind)
+    {
+        List<double[]> outline = [[0, 0, 0], [3, 0, 0], [3, 3, 0], [0, 3, 0]];
+        GRepFace Face(int node) => kind == "envelope"
+            ? new() { XVector = [1, 0, 0], YVector = [0, 1, 0], Envelope = [0, 0, 3, 3], GeometryNode = node }
+            : new()
+            {
+                XVector = [0, 0, 1], Vertices = outline, GeometryNode = node,
+                InnerVertices = kind == "holed" ? [[[1, 1, 0], [1, 2, 0], [2, 2, 0], [2, 1, 0]]] : null,
+            };
+        // The third and fourth face repeat a face of their own kind.
+        var grep = new GRepData
+        {
+            BoundingBox = [0, 0, 0, 3, 3, 0],
+            Faces = [Face(firstNode), Face(secondNode), Face(firstNode * 2), Face(secondNode * 2)],
+        };
+
+        var faces = ElementBuilder.BuildGeometryData(grep, separateFacesWithDistinctOpenings: true)!.Faces;
+
+        // The face of the taken node stands for a later one of an untaken node, but not the other way round.
+        Assert.Equal(firstNode < 0 ? [firstNode, secondNode] : [firstNode], faces.Select(face => face.GeometryNode));
+    }
+
+    [Fact]
+    public void ATakenSolidEqualToAnUntakenOneKeepsItsFacesAndIsNoGhostNode()
+    {
+        static GRepFace Face(int z, int node) => new()
+        {
+            XVector = [0, 0, 1], Vertices = [[0, 0, z], [1, 0, z], [1, 1, z], [0, 1, z]], GeometryNode = node, SourceFace = (uint)(100 * Math.Abs(node) + z),
+        };
+        var grep = new GRepData
+        {
+            BoundingBox = [0, 0, 0, 1, 1, 3],
+            Faces = [Face(0, -3), Face(1, -3), Face(2, -3), Face(3, -3), Face(0, 5), Face(1, 5), Face(2, 5), Face(3, 5)],
+            Solids = [new() { FaceIndices = [0, 1, 2, 3], IsClosed = true }, new() { FaceIndices = [4, 5, 6, 7], IsClosed = true }],
+        };
+
+        var geometry = ElementBuilder.BuildGeometryData(grep)!;
+
+        Assert.Null(geometry.GhostNodes);
+        Assert.Collection(geometry.BrepSolids!,
+            solid => Assert.All(solid.FaceIndices, index => Assert.Equal(-3, geometry.Faces[index].GeometryNode)),
+            solid => Assert.All(solid.FaceIndices, index => Assert.Equal(5, geometry.Faces[index].GeometryNode)));
+    }
+
+    // Hidden, visible, hidden, visible: a hidden solid must not get the face of a visible one, or it would count as visible.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SolidsThatShareACapReferToTheCapOfTheirOwnKind(bool placed)
+    {
+        int[] nodes = [-3, 5, -7, 9];
+        var heights = nodes.SelectMany((_, solid) => new[] { 0, 10 * solid + 1, 10 * solid + 2, 10 * solid + 3 }).ToList();
+        static List<double[]> Outline(int z) => [[0, 0, z], [1, 0, z], [1, 1, z], [0, 1, z]];
+        GeometryData geometry;
+        if (placed)
+        {
+            geometry = new GeometryData
+            {
+                Faces = heights.Select((z, i) => new GeoFace { OuterVertices = Outline(z), GeometryNode = nodes[i / 4] }).ToList(),
+                BrepSolids = nodes.Select((_, solid) => new GeoBrepSolid { IsClosed = true, FaceIndices = Enumerable.Range(4 * solid, 4).ToList() }).ToList(),
+            };
+            ElementBuilder.DeduplicateExactFaces(geometry);
+        }
+        else
+        {
+            geometry = ElementBuilder.BuildGeometryData(new GRepData
+            {
+                BoundingBox = [0, 0, 0, 1, 1, 33],
+                Faces = heights.Select((z, i) => new GRepFace { XVector = [0, 0, 1], Vertices = Outline(z), GeometryNode = nodes[i / 4] }).ToList(),
+                Solids = nodes.Select((_, solid) => new GRepSolid { IsClosed = true, FaceIndices = Enumerable.Range(4 * solid, 4).ToList() }).ToList(),
+            })!;
+        }
+
+        Assert.Equal(14, geometry.Faces.Count);   // 16 less the third and fourth cap
+        Assert.Equal([-1, 1, -1, 1], geometry.BrepSolids!.Select(solid =>
+            Assert.Single(solid.FaceIndices.Select(index => Math.Sign(geometry.Faces[index].GeometryNode)).Distinct())));
+    }
+
+    [Theory]
+    [InlineData(-3, 5)]
+    [InlineData(5, -3)]
+    public void DeduplicateExactFaces_KeepsAFaceOfATakenNodeThatRepeatsOneOfAnUntakenNode(int firstNode, int secondNode)
+    {
+        static GeoFace Face(double z, int node) => new() { OuterVertices = [[0, 0, z], [1, 0, z], [0, 1, z]], GeometryNode = node };
+        var geometry = new GeometryData { Faces = [Face(0, firstNode), Face(0, secondNode), Face(0, firstNode), Face(0, secondNode)] };
+
+        ElementBuilder.DeduplicateExactFaces(geometry);
+
+        Assert.Equal(firstNode < 0 ? [firstNode, secondNode] : [firstNode], geometry.Faces.Select(face => face.GeometryNode));
+    }
+
     // A curtain wall keeps an unfilled box where its body was, which no view draws.
     [Fact]
     public void AnUnfilledCopyDoesNotTakeThePlaceOfAnEarlierFace()
