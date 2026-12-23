@@ -5372,6 +5372,11 @@ public partial class IfcExporter
         }
 
         _diag?.WriteLine($"Timing: product loop took {exportClock.Elapsed.TotalSeconds:F1}s");
+        // The loop has read the faces of nearly every element whole, and a read takes them out of the archive the reader left them
+        // in and holds them. The passes after it read few of them, so they go back to the archive: those passes and the writing of
+        // the file run with that much less memory held, which in the browser keeps them clear of its 4 GB limit.
+        if (info.ExportGeometryArchive is { } archiveGeometry)
+            foreach (var element in info.Elements) archiveGeometry(element);
         HashSet<int> exportedOccurrenceCommonIds = pendingMemberPlatePropertySets
             .Select(item => item.Element.Id)
             .Concat(pendingColumnCommonPropertySets.Select(item => item.Element.Id))

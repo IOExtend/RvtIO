@@ -95,6 +95,11 @@ namespace RvtIO.Model
         [System.Text.Json.Serialization.JsonIgnore]
         internal bool GeometryUndecoded { get; set; }
 
+        /// <summary>Puts the faces of an element back in the archive the reader left them in, once a reader has taken them out of it
+        /// (<see cref="GeometryData.Faces"/> keeps a list it restores); null when the read archived no geometry.</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        internal Action<Element>? ExportGeometryArchive { get; set; }
+
         /// <summary>The file is of the 64-bit-id layout and was read without <see cref="RvtReaderOptions.R22Layout"/>, so no element
         /// geometry was decoded. (<see cref="GeometryUndecoded"/> stays true for such a file read with the rewrite.)</summary>
         [System.Text.Json.Serialization.JsonIgnore]
