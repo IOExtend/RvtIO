@@ -1516,6 +1516,23 @@ public class GRepParserV2Tests
         Assert.Equal(2, Math.Abs(PolygonArea(Assert.Single(rings))), 12);
     }
 
+    // Two loops that meet at two points enclose an opening between them. Only the loops the file stores tell the three apart, and
+    // only when they account for every edge: else the smallest one is kept, as before.
+    [Theory]
+    [InlineData("1111122222", true)]
+    [InlineData(null, false)]
+    [InlineData("111112222", false)]
+    [InlineData("1111111111", false)]
+    [InlineData("1111222222", false)]
+    public void UvRings_TakeTheStoredLoopsWhereTwoLoopsMeetTwice(string? storedLoops, bool told)
+    {
+        (double, double)[] upper = [(0, 0), (2, 1), (4, 0), (4, 3), (0, 3)], lower = [(0, 0), (2, -1), (4, 0), (4, -3), (0, -3)];
+
+        var rings = new GRepParserV2.RingGraph().OrderUvRings([.. UvEdges(upper), .. UvEdges(lower)],
+            storedLoops == null ? null : () => [.. storedLoops.Select(loop => loop - '0')]);
+
+        Assert.Equal(told ? [10, 10] : [4], rings.Select(ring => Math.Round(Math.Abs(PolygonArea(ring)), 9)));
+    }
     // The stored direction of the trim edges and the winding of the loops that triangulate a trim with a hole follow neither the
     // sense of the face nor each other: the patches must come out wound by the sense alone. Counter-clockwise in (u, v) puts the
     // normal on the side of the surface normal, clockwise on the other.

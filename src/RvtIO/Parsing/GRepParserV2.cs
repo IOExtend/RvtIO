@@ -3778,6 +3778,21 @@ internal static partial class GRepParserV2
                 }
             }
         }
+        // For a curved face of several loops, the queue index of the stored loop of each of its segments, in the order
+        // CollectFaceSegments adds them. Few faces need it, so it is read only when asked for.
+        Func<List<int>>? StoredLoopOfSegments(uint face) =>
+            !curvedLoopEdges.ContainsKey(face) || completeLoops[face] is not { Count: > 1 } indices ? null : () =>
+            {
+                var loopOfEdge = new FastMap<uint, int>();
+                foreach (int index in indices)
+                    if (TryGetFaceLoopEdges(c, face, [index], sourceEdgesByHandle) is { } loopEdges)
+                        foreach (var edge in loopEdges) loopOfEdge[edge.Handle] = index;
+                var result = new List<int>();
+                foreach (var edge in c.Edges)
+                    if ((edge.FaceA == face || edge.FaceB == face) && loopOfEdge.TryGetValue(edge.Handle, out int loop))
+                        for (int i = 0; i <= edge.Interior.Count; i++) result.Add(loop);
+                return result;
+            };
         CollectFaceSegments(captureWorld: true);
         var authoredSamplingEdges = byFace;
         // Refinement builds a new byFace map. Keep each periodic face's authored sampling
@@ -3823,7 +3838,7 @@ internal static partial class GRepParserV2
             bool splitV = surface.Kind == SurfKind.Rev;
             if (!splitV)
             {
-                splitV = c.RingGraph.OrderUvRings(normalized).Count == 1;
+                splitV = c.RingGraph.OrderUvRings(normalized, StoredLoopOfSegments(handle)).Count == 1;
             }
             List<double> uSamples;
             List<double> vSamples;
@@ -4287,7 +4302,7 @@ internal static partial class GRepParserV2
                     var trim = ReferenceEquals(kv.Value, authoredSamplingEdges[kv.Key]) ? sampling
                         : CloseRevolutionPoleEdges(NormalizePeriodicEdges(kv.Value, 2 * Math.PI), arc);
                     foreach (var quad in TessellateRevolution(c.RingGraph, surf, arc, trim, sampling, kv.Value.Count >= 3, emitPolygons,
-                                 OutwardClockwiseUv(c, kv.Key, surf)))
+                                 OutwardClockwiseUv(c, kv.Key, surf), StoredLoopOfSegments(kv.Key)))
                     {
                         var (n, _) = NewellNormalArea(quad);
                         AddFace(kv.Key, new GRepFace { Vertices = quad, Origin = quad[0], XVector = n, CurvedSurface = true });
@@ -4298,7 +4313,7 @@ internal static partial class GRepParserV2
             if (surf.Kind == SurfKind.Ruled)
             {
                 foreach (var quad in TessellateRuled(c.RingGraph, surf, c.Curves, kv.Value,
-                             authoredSamplingEdges.GetValueOrDefault(kv.Key), emitPolygons))
+                             authoredSamplingEdges.GetValueOrDefault(kv.Key), emitPolygons, StoredLoopOfSegments(kv.Key)))
                 {
                     var (n, _) = NewellNormalArea(quad);
                     AddFace(kv.Key, new GRepFace { Vertices = quad, Origin = quad[0], XVector = n, CurvedSurface = true });
@@ -4357,7 +4372,7 @@ internal static partial class GRepParserV2
                 IEnumerable<List<double[]>> cylinderPatches = TessellateCylinder(c.RingGraph, surf, normalizedEdges,
                     normalizedSamples, kv.Value.Count >= 3,
                     incompleteWorldEdges.Contains(kv.Key) ? null : authoredWorldEdges.GetValueOrDefault(kv.Key), emitPolygons,
-                    OutwardClockwiseUv(c, kv.Key, surf));
+                    OutwardClockwiseUv(c, kv.Key, surf), StoredLoopOfSegments(kv.Key));
                 if (c.Debug)
                 {
                     var materializedPatches = cylinderPatches.ToList();
@@ -4600,7 +4615,7 @@ internal static partial class GRepParserV2
                     if (surface.Kind == SurfKind.Rev
                         && c.Curves.TryGetValue(surface.ProfileHandle, out var profile))
                         diagnosticEdges = CloseRevolutionPoleEdges(diagnosticEdges, profile);
-                    var rings = c.RingGraph.OrderUvRings(diagnosticEdges);
+                    var rings = c.RingGraph.OrderUvRings(diagnosticEdges, StoredLoopOfSegments(kv.Key));
                     return (Kind: handleToSurf[kv.Key].Kind,
                         Segments: kv.Value.Count, Rings: rings.Count);
                 })
@@ -5736,7 +5751,8 @@ internal static partial class GRepParserV2
     internal static IEnumerable<List<double[]>> TessellateCylinder(RingGraph ringGraph, SurfaceRec s,
         List<(double U1, double V1, double U2, double V2)> edges,
         List<(double U1, double V1, double U2, double V2)> samplingEdges, bool hasAuthoredTrim,
-        IReadOnlyList<(double[] First, double[] Second)>? worldBoundary = null, bool emitPolygons = true, bool? clockwise = null)
+        IReadOnlyList<(double[] First, double[] Second)>? worldBoundary = null, bool emitPolygons = true, bool? clockwise = null,
+        Func<List<int>>? storedLoopOfEdges = null)
     {
         if (worldBoundary?.Count != samplingEdges.Count) worldBoundary = null;
         double uMin, uMax, vMin, vMax;
@@ -5772,7 +5788,7 @@ internal static partial class GRepParserV2
         }
         var trimPoint = emitPolygons ? TrimBoundaryEvaluator(samplingEdges, P, worldBoundary) : null;
         var trimmed = TessellateTrimmedGrid(
-            ringGraph, edges, uSamples, vSamples, trimPoint, refineV: false, clockwise);
+            ringGraph, edges, uSamples, vSamples, trimPoint, refineV: false, clockwise, storedLoopOfEdges);
         if (trimPoint == null) yield break;
         if (trimmed != null)
         {
@@ -5803,7 +5819,7 @@ internal static partial class GRepParserV2
     internal static IEnumerable<List<double[]>> TessellateRevolution(RingGraph ringGraph, SurfaceRec s, ArcRec arc,
         List<(double U1, double V1, double U2, double V2)> edges,
         List<(double U1, double V1, double U2, double V2)> samplingEdges, bool hasAuthoredTrim, bool emitPolygons = true,
-        bool? clockwise = null)
+        bool? clockwise = null, Func<List<int>>? storedLoopOfEdges = null)
     {
         double uMin, uMax, vMin, vMax;
         if (!TryEdgeParameterBounds(edges, out uMin, out vMin, out uMax, out vMax))
@@ -5875,7 +5891,7 @@ internal static partial class GRepParserV2
         }
         var trimPoint = emitPolygons ? TrimBoundaryEvaluator(samplingEdges, Point) : null;
         var trimmed = TessellateTrimmedGrid(
-            ringGraph, edges, uSamples, vSamples, trimPoint, refineV: true, clockwise);
+            ringGraph, edges, uSamples, vSamples, trimPoint, refineV: true, clockwise, storedLoopOfEdges);
         if (trimPoint == null) yield break;
         if (trimmed != null)
         {
@@ -6845,13 +6861,13 @@ internal static partial class GRepParserV2
     private static List<List<double[]>>? TessellateTrimmedGrid(RingGraph ringGraph,
         List<(double U1, double V1, double U2, double V2)> edges,
         List<double> uSamples, List<double> vSamples,
-        Func<double, double, double[]>? evaluate, bool refineV, bool? clockwise = null)
+        Func<double, double, double[]>? evaluate, bool refineV, bool? clockwise = null, Func<List<int>>? storedLoopOfEdges = null)
     {
         if (edges.Count < 3 || uSamples.Count < 2 || vSamples.Count < 2) return null;
         // A densely trimmed cylinder of an equipment model reaches hundreds of thousands of cells and tens of gigabytes
         // for one section.
         (uSamples, vSamples) = LimitGridCells(uSamples, vSamples);
-        var rings = ringGraph.OrderUvRings(edges);
+        var rings = ringGraph.OrderUvRings(edges, storedLoopOfEdges);
         if (rings.Count == 0 || rings.Any(ring => ring.Count < 3)) return null;
 
         List<List<double[]>>? sourcePolygons;
@@ -7273,7 +7289,8 @@ internal static partial class GRepParserV2
     private static IEnumerable<List<double[]>> TessellateRuled(RingGraph ringGraph, SurfaceRec s,
         FastMap<uint, ArcRec> curves,
         List<(double U1, double V1, double U2, double V2)> edges,
-        List<(double U1, double V1, double U2, double V2)>? samplingEdges = null, bool emitPolygons = true)
+        List<(double U1, double V1, double U2, double V2)>? samplingEdges = null, bool emitPolygons = true,
+        Func<List<int>>? storedLoopOfEdges = null)
     {
         ArcRec? a1 = curves.TryGetValue(s.ProfileHandle, out var t1) ? t1 : null;
         ArcRec? a2 = curves.TryGetValue(s.ProfileHandle2, out var t2) ? t2 : null;
@@ -7307,7 +7324,7 @@ internal static partial class GRepParserV2
 
         // Clip the frozen interior grid by the refined trim loop.
         var trimmed = TessellateTrimmedGrid(ringGraph, edges, uSamples,
-            [vMin, vMax], trimPoint, refineV: false);
+            [vMin, vMax], trimPoint, refineV: false, storedLoopOfEdges: storedLoopOfEdges);
         if (trimPoint == null) yield break;
         if (trimmed != null)
         {
@@ -7379,12 +7396,54 @@ internal static partial class GRepParserV2
             return FindRings(this, includeContainingCycles, preferLargestCyclePerComponent);
         }
 
-        public List<List<double[]>> OrderUvRings(List<(double U1, double V1, double U2, double V2)> edges)
+        /// <summary>The rings of the trim edges of a face. <paramref name="storedLoopOfEdges"/> gives the loop the file stores each
+        /// edge in; it is asked only when the edges alone do not tell the loops apart.</summary>
+        public List<List<double[]>> OrderUvRings(List<(double U1, double V1, double U2, double V2)> edges,
+            Func<List<int>>? storedLoopOfEdges = null)
         {
             Clear();
             foreach (var e in edges)
                 Add(Node(e.U1, e.V1, 0, null), Node(e.U2, e.V2, 0, null));
-            return TouchingRings(this) ?? FindRings(this, false, false);
+            return TouchingRings(this, () => StoredLoops(edges, storedLoopOfEdges?.Invoke())) ?? FindRings(this, false, false);
+        }
+
+        /// <summary>The nodes of each stored loop in turn. Null unless every side of the graph is on exactly one loop and every loop
+        /// is one closed line that does not meet itself.</summary>
+        private List<List<int>>? StoredLoops(List<(double U1, double V1, double U2, double V2)> edges, List<int>? loopOfEdges)
+        {
+            // The poles of a revolved face and the edges with no finite end change the number of edges.
+            if (loopOfEdges?.Count != edges.Count) return null;
+            var neighbours = new Dictionary<int, Dictionary<int, List<int>>>();
+            int sides = 0;
+            for (int i = 0; i < edges.Count; i++)
+            {
+                int a = Node(edges[i].U1, edges[i].V1, 0, null), b = Node(edges[i].U2, edges[i].V2, 0, null);
+                if (a == b) continue;
+                sides++;
+                if (!neighbours.TryGetValue(loopOfEdges[i], out var ofLoop)) neighbours[loopOfEdges[i]] = ofLoop = new();
+                foreach (var (node, other) in ((int, int)[])[(a, b), (b, a)])
+                {
+                    if (!ofLoop.TryGetValue(node, out var ends)) ofLoop[node] = ends = new(2);
+                    ends.Add(other);
+                }
+            }
+            if (sides != Edges.Count) return null;
+            var loops = new List<List<int>>(neighbours.Count);
+            foreach (var ofLoop in neighbours.Values)
+            {
+                if (ofLoop.Values.Any(ends => ends.Count != 2)) return null;
+                int first = ofLoop.Keys.First();
+                var loop = new List<int> { first };
+                for (int previous = first, node = ofLoop[first][0]; node != first;)
+                {
+                    loop.Add(node);
+                    var ends = ofLoop[node];
+                    (previous, node) = (node, ends[0] == previous ? ends[1] : ends[0]);
+                }
+                if (loop.Count != ofLoop.Count) return null;
+                loops.Add(loop);
+            }
+            return loops;
         }
 
         private int Node(double x, double y, double z, double[]? point)
@@ -7421,10 +7480,11 @@ internal static partial class GRepParserV2
         new RingGraph().OrderRings(edges, includeContainingCycles, preferLargestCyclePerComponent);
 
     /// <summary>Every loop of a graph in which loops meet at points and share no side, as the loops of the cone of a chamfer do
-    /// where it meets the cap it cuts. Null for any other graph, which <see cref="FindRings"/> reads: one with no point on two
-    /// loops, with loops that share a side, with a loop that has no point of its own, or with a loop that meets another and
-    /// lies inside one.</summary>
-    private static List<List<double[]>>? TouchingRings(RingGraph graph)
+    /// where it meets the cap it cuts. Two loops that meet at more than one point enclose further ones between them, so there the
+    /// loops are those of <paramref name="storedLoops"/>. Null for any other graph, which <see cref="FindRings"/> reads: one with
+    /// no point on two loops, with loops that share a side, with a loop that has no point of its own, or with a loop that meets
+    /// another and lies inside one.</summary>
+    private static List<List<double[]>>? TouchingRings(RingGraph graph, Func<List<List<int>>?> storedLoops)
     {
         var points = graph.Points;
         // Most graphs are plain loops: they are told apart before anything is allocated, in a buffer FindRings clears itself.
@@ -7447,41 +7507,46 @@ internal static partial class GRepParserV2
 
         // Each edge outside a depth-first tree closes one loop with the path of the tree between its ends. No two loops share a
         // side exactly where no two of these paths share an edge.
-        var depth = new int[points.Count];
-        var up = new (int Node, int Edge)[points.Count];
-        var onLoop = new bool[graph.Edges.Count];
-        var loops = new List<List<int>>();
-        var stack = new Stack<(int Node, int Slot)>();
-        for (int root = 0; root < points.Count; root++)
+        List<List<int>>? OnlyLoops()
         {
-            if (depth[root] != 0) continue;
-            (depth[root], up[root]) = (1, (-1, -1));
-            stack.Push((root, 0));
-            while (stack.TryPop(out var at))
+            var depth = new int[points.Count];
+            var up = new (int Node, int Edge)[points.Count];
+            var onLoop = new bool[graph.Edges.Count];
+            var found = new List<List<int>>();
+            var stack = new Stack<(int Node, int Slot)>();
+            for (int root = 0; root < points.Count; root++)
             {
-                var (node, slot) = at;
-                if (slot == adjacent[node].Count) continue;
-                stack.Push((node, slot + 1));
-                var (other, edge) = adjacent[node][slot];
-                if (depth[other] == 0)
+                if (depth[root] != 0) continue;
+                (depth[root], up[root]) = (1, (-1, -1));
+                stack.Push((root, 0));
+                while (stack.TryPop(out var at))
                 {
-                    (depth[other], up[other]) = (depth[node] + 1, (node, edge));
-                    stack.Push((other, 0));
-                }
-                else if (edge != up[node].Edge && depth[other] < depth[node])
-                {
-                    var loop = new List<int> { node };
-                    for (int step = node; step != other; step = up[step].Node)
+                    var (node, slot) = at;
+                    if (slot == adjacent[node].Count) continue;
+                    stack.Push((node, slot + 1));
+                    var (other, edge) = adjacent[node][slot];
+                    if (depth[other] == 0)
                     {
-                        if (onLoop[up[step].Edge]) return null;
-                        onLoop[up[step].Edge] = true;
-                        loop.Add(up[step].Node);
+                        (depth[other], up[other]) = (depth[node] + 1, (node, edge));
+                        stack.Push((other, 0));
                     }
-                    loops.Add(loop);
+                    else if (edge != up[node].Edge && depth[other] < depth[node])
+                    {
+                        var loop = new List<int> { node };
+                        for (int step = node; step != other; step = up[step].Node)
+                        {
+                            if (onLoop[up[step].Edge]) return null;
+                            onLoop[up[step].Edge] = true;
+                            loop.Add(up[step].Node);
+                        }
+                        found.Add(loop);
+                    }
                 }
             }
+            return found;
         }
 
+        if ((OnlyLoops() ?? storedLoops()) is not { } loops) return null;
         var uses = new int[points.Count];
         foreach (var loop in loops)
             foreach (int node in loop) uses[node]++;
