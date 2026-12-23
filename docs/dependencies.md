@@ -42,6 +42,23 @@ prerelease bound raises NU5104 when packing, which `RvtIO.Scene.csproj` suppress
 release whose IOScene lower bound is missing or a preview, or whose `RvtIO.Scene` dependency bounds nuget.org would
 refuse (a bound with metadata, or a prerelease label of one part that does not start with a letter).
 
+## Bundled fonts
+
+| Fonts | Version | Styles | License |
+|---|---|---|---|
+| Liberation Sans, Liberation Mono | 2.1.5 | Regular, Bold, Italic, BoldItalic | SIL OFL 1.1 |
+
+They are embedded resources of `RvtIO.dll` (`RvtIO.Fonts.<file name>`) for PDF printing; they have the advance widths
+of Arial and Courier New. The files in `src/RvtIO/Resources/Fonts` are the unmodified upstream ones: the OFL reserves
+the names, so do not subset, rename or edit them. Source, archive hash and license text are in
+`THIRD-PARTY-NOTICES.md`; `BundledFontResourceTests` pins the file hashes.
+
+- **Main package, not an optional one.** With an optional package the output would again depend on what is
+  installed. The fonts add about 3.14 MB to `RvtIO.nupkg` and to `RvtIO.Cli.nupkg`.
+- **Native-core builds** (`BuildNativeCoreOnly=true`) leave the fonts out, as they have no printing.
+- **Liberation Sans Narrow is excluded.** Its 1.07.6 release is under GPLv2 with exceptions, not the OFL. The
+  exceptions cover a font embedded in a document, not one shipped inside an MIT library.
+
 ## Test packages
 
 Pinned to exact versions: Microsoft.NET.Test.Sdk 18.11.1, xunit 2.9.3 and xunit.runner.visualstudio 4.0.1.
