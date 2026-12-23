@@ -319,6 +319,25 @@ internal class ParsingState : JsonReadFacts
     internal bool TryReadParamStrings(uint owner, [NotNullWhen(true)] out Dictionary<uint, string>? values) =>
         storedParamStrings != null ? storedParamStrings.TryGetValue(owner, out values) : ElemParamStrings.TryGetValue(owner, out values);
 
+    /// <summary>The ids of the records whose body holds the function of a basic wall type once, as the integer fallback -1,
+    /// noted when <see cref="ReleaseRecordWalkTables"/> drops the records. Null while the records are kept.</summary>
+    internal HashSet<uint>? WallFunctionBodyFallbacks { get; private set; }
+
+    /// <summary>Drops the tables of the record walk that the finalization does not read: the strings of the records, the
+    /// records themselves, and the ids and routes the walk used to choose what to read. The names of the parameter definitions
+    /// and the one fact the finalization reads from the records are kept. Only for a read that keeps no state after it returns,
+    /// once every element is built and when no second finalization follows.</summary>
+    internal void ReleaseRecordWalkTables()
+    {
+        SceneParameterNames ??= Parsing.ElementBuilder.CollectParameterDefinitionNames(this);
+        WallFunctionBodyFallbacks = Parsing.ElementBuilder.WallFunctionBodyFallbacks(this);
+        ElemStrings = new();
+        ElemScanStrings = new();
+        Records = new();
+        if (RecordsNotReferredTo != null) RecordsNotReferredTo = new();
+        TableRoutedPartitions = null;
+    }
+
     internal void ReleaseElementBuildInputs()
     {
         SceneFallbackNames = null;

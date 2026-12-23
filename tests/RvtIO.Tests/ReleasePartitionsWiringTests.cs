@@ -31,6 +31,7 @@ public class ReleasePartitionsWiringTests
             using var archive = new MemoryStream();
             int? wallFunction = null;
             int? chunkCount = null;
+            bool scannedNames = false;
             var reader = new RvtFileReader(new RvtReaderOptions
             {
                 ReleasePartitions = releasePartitions,
@@ -39,11 +40,8 @@ public class ReleasePartitionsWiringTests
                 ArchiveExportGeometry = archiveExport ? new GeometryFaceStore(new PartitionChunks.Backing(archive)).ArchiveForExport : null,
             })
             {
-                CaptureScratchExportFacts = state =>
+                CaptureRecordWalk = state =>
                 {
-                    Assert.Equal(!archiveExport, state.CollectPrintGraphics);
-                    Assert.True(state.KeepExportProvenance);
-                    Assert.False(state.GrepBlocks.SceneMeshFactsOnly);
                     if (releasePartitions) Assert.Empty(state.ElemScanStrings);
                     else
                     {
@@ -54,6 +52,19 @@ public class ReleasePartitionsWiringTests
                         if (useScratch && archiveExport) Assert.DoesNotContain("Later Name", names);
                         else Assert.Contains("Later Name", names);
                     }
+                    scannedNames = true;
+                },
+                CaptureScratchExportFacts = state =>
+                {
+                    Assert.Equal(!archiveExport, state.CollectPrintGraphics);
+                    Assert.True(state.KeepExportProvenance);
+                    Assert.False(state.GrepBlocks.SceneMeshFactsOnly);
+                    // A read in scratch keeps no state after it returns: the tables of the record walk go before the finalization.
+                    if (useScratch)
+                    {
+                        Assert.Empty(state.ElemScanStrings);
+                        Assert.Empty(state.Records);
+                    }
                     if (state.WallTypeFunctions.TryGetValue(WallTypeId, out int function)) wallFunction = function;
                     chunkCount = state.Chunks.Count;
                 },
@@ -61,6 +72,7 @@ public class ReleasePartitionsWiringTests
             var info = reader.Read(path);
 
             Assert.NotNull(chunkCount);
+            Assert.True(scannedNames);
             Assert.Equal(releasePartitions, chunkCount == 0);
             Assert.True(info.SharedTransformIsActiveLocation);
             Assert.Equal(0.9730210579868378, info.SiteLatitudeRadians);

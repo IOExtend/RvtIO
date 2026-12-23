@@ -43,6 +43,8 @@ public partial class RvtFileReader
 
     // Extract the export facts while scratch is still open, without retaining the parsing state.
     internal Action<ParsingState>? CaptureScratchExportFacts { get; init; }
+    /// <summary>Called once every element is built, before the finalization, while the tables of the record walk are kept.</summary>
+    internal Action<ParsingState>? CaptureRecordWalk { get; init; }
 
     // Tests lower it: a partition that reaches the real limit holds gigabytes.
     internal long MaxPartitionScanBytes { get; init; } = WideElementRecords.MaxScanBytes;
@@ -1355,6 +1357,18 @@ public partial class RvtFileReader
             state.ReleaseElementBuildInputs();
             releaseBuildInputs = false;
         }
+        // Every element is built. A read in scratch keeps no state after it returns, so the tables of the record walk go now,
+        // instead of living through the finalization: the project location, the one later reader of the records, is read first.
+        bool releaseRecordWalkTables = state.PartitionScratch != null && rvtInfo.LoadedFamilyElements == null
+            && ElementBuilder.SymbolDiagPath == null;
+        using var recordLocationLog = releaseRecordWalkTables && !releasePartitions && diag != null
+            ? new StringWriter(diag.FormatProvider) : null;
+        CaptureRecordWalk?.Invoke(state);
+        if (releaseRecordWalkTables)
+        {
+            if (!releasePartitions) earlyLocation = ReadLocation(recordLocationLog);
+            state.ReleaseRecordWalkTables();
+        }
         const int finalizationPasses = 7;
         int completedFinalizationPasses = 0;
         progress?.Report(new("finalize-model", completedFinalizationPasses, finalizationPasses));
@@ -1502,12 +1516,13 @@ public partial class RvtFileReader
         // axis-aligned but exported (by Revit) rotated+offset into shared coords. The exact
         // source is the active project location; the survey-point / rotation-vote search
         // stays only as the fallback for files whose active location cannot be read.
-        if (locationLog != null)
+        foreach (var log in new[] { locationLog, recordLocationLog })
         {
-            using var lines = new StringReader(locationLog.ToString());
+            if (log == null) continue;
+            using var lines = new StringReader(log.ToString());
             while (lines.ReadLine() is { } line) diag!.WriteLine(line);
         }
-        var (projectLocation, sharedTransform) = releasePartitions ? earlyLocation : ReadLocation(diag);
+        var (projectLocation, sharedTransform) = releasePartitions || releaseRecordWalkTables ? earlyLocation : ReadLocation(diag);
         rvtInfo.SharedTransform = sharedTransform;
         if (projectLocation != null)
         {
