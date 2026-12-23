@@ -1,8 +1,10 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
 using RvtIO.Geometry;
+using RvtIO.Geometry.Meshing;
 using RvtIO.Ifc;
 using RvtIO.Model;
+using RvtIO.Parsing;
 using Xunit;
 
 namespace RvtIO.Tests;
@@ -181,6 +183,98 @@ public class IfcMultiSolidWallExportTests
                 .Select(point => Number(Args(entities[point])[0].Trim('(', ')').Split(',')[0])).ToArray();
             return (originX + xCoordinates.Min(), originX + xCoordinates.Max());
         }
+    }
+
+    // Revit stores the pieces of an edited profile as disjoint shells of one solid. The profile helper of the wall tells them from a
+    // wall that a full-height opening cuts in two: that one has no such helper and stays the whole IfcWallStandardCase.
+    [Theory]
+    [InlineData(0.0, 14.0, 0.0, 14.0)]
+    [InlineData(0.0, 14.0, 0.0, 11.0)]      // pieces of different height
+    [InlineData(0.0, 4.0, 8.0, 14.0)]       // pieces at different levels
+    public void SplitProfile_ExportsEveryPieceOfTheSolid(double bottomA, double topA, double bottomB, double topB)
+    {
+        var faces = Box(0, 0.2, topA - bottomA, bottomA).Concat(Box(8, 20, topB - bottomB, bottomB)).ToList();
+        Element SplitWall()
+        {
+            var split = Wall(faces);
+            split.Location!.EndPoint = [20, 0.25, 0];
+            split.Location.Length = 20;
+            split.BoundingBox = split.Geometry!.BoundingBox = [0, 0, 0, 20, 0.5, Math.Max(topA, topB)];
+            // the end faces of the first piece alone, which is how the wall became a 6 cm sliver
+            split.OwnWallTrimmedAxis = [[0, 0.25, 0], [0.2, 0.25, 0]];
+            return split;
+        }
+        var wall = SplitWall();
+        wall.OwnWallHelper = new(3524, true, true, [4, 4], OutlineCount: 2);
+
+        string ifc = Export(wall);
+
+        Assert.Single(Entities(ifc, "IFCWALL"));
+        Assert.Empty(Entities(ifc, "IFCWALLSTANDARDCASE"));
+        Assert.Empty(Entities(ifc, "IFCEXTRUDEDAREASOLID"));
+        var entities = ByReference(ifc);
+        var pieces = Entities(ifc, "IFCFACETEDBREP").Select(Bounds).OrderBy(box => box.X0).ToArray();
+        Assert.Equal(2, pieces.Length);
+        AssertBox(pieces[0], 0, 0.2, bottomA, topA);
+        AssertBox(pieces[1], 8, 20, bottomB, topB);
+        var trim = Args(Assert.Single(Entities(ifc, "IFCTRIMMEDCURVE")));
+        Assert.Equal(20 * 304.8, Number(Args(entities[trim[2].Trim('(', ')')])[0].Trim('(', ')').Split(',')[0]), 6);
+
+        // the same body without the helper, or with a hole as the second loop, is not a split profile
+        foreach (var helper in new RvtIO.Parsing.TfBlockDeserializer.OwnWallHelperInput[] { new(3524, false, false, []), new(3524, true, true, [4, 4], 1) })
+        {
+            wall = SplitWall();
+            wall.OwnWallHelper = helper;
+            Assert.Single(Entities(Export(wall), "IFCWALLSTANDARDCASE"));
+        }
+
+        void AssertBox((double X0, double X1, double Z0, double Z1) box, double x0, double x1, double z0, double z1)
+        {
+            const double toleranceMm = FacetedShell.IfcGeometryPrecisionMetres * 1000;
+            Assert.Equal(x0 * 304.8, box.X0, tolerance: toleranceMm);
+            Assert.Equal(x1 * 304.8, box.X1, tolerance: toleranceMm);
+            Assert.Equal(z0 * 304.8, box.Z0, tolerance: toleranceMm);
+            Assert.Equal(z1 * 304.8, box.Z1, tolerance: toleranceMm);
+        }
+
+        (double X0, double X1, double Z0, double Z1) Bounds(string brep)
+        {
+            var points = Args(entities[Args(brep)[0]])[0].Trim('(', ')').Split(',')
+                .Select(face => Args(entities[Args(entities[face])[0].Trim('(', ')')])[0])
+                .SelectMany(loop => Args(entities[loop])[0].Trim('(', ')').Split(','))
+                .Select(point => Args(entities[point])[0].Trim('(', ')').Split(',').Select(Number).ToArray()).ToArray();
+            return (points.Min(p => p[0]), points.Max(p => p[0]), points.Min(p => p[2]), points.Max(p => p[2]));
+        }
+    }
+
+    [Fact]
+    public void SplitProfile_WritesNetVolumeOfTheStoredSolid()
+    {
+        var faces = Box(0, 0.2, 14).Concat(Box(8, 20, 14)).ToList();
+        int marker = 0;
+        foreach (var face in faces)
+        {
+            face.GeometryNode = 1;
+            face.SourceFace = (uint)++marker;
+        }
+        var wall = Wall(faces);
+        wall.Location!.EndPoint = [20, 0.25, 0];
+        wall.Location.Length = 20;
+        wall.BoundingBox = wall.Geometry!.BoundingBox = [0, 0, 0, 20, 0.5, 14];
+        wall.Geometry.NodeMeasures = [new MeshNodeMeasure(1, 200, 85.4)];
+        wall.Geometry.MeshNodes = [new GeometryNode(1, 0,
+            Enumerable.Range(1, faces.Count).Select(i => new BrFace { Marker = i, SurfaceKind = SurfaceKind.Plane, Loops = [] }).ToList(), 1)
+            { SourceMeasures = (200, 85.4) }];
+        wall.OwnWallHelper = new(3524, true, true, [4, 4], OutlineCount: 2);
+
+        string ifc = Export(wall);
+
+        Assert.Single(Entities(ifc, "IFCWALL"));
+        var quantity = Args(Assert.Single(Entities(ifc, "IFCQUANTITYVOLUME")));
+        Assert.Equal("'NetVolume'", quantity[0]);
+        Assert.Equal(85.4 * Math.Pow(0.3048, 3), Number(quantity[3]), 6);
+        Assert.Empty(Entities(ifc, "IFCQUANTITYAREA"));
+        Assert.Empty(Entities(ifc, "IFCQUANTITYLENGTH"));
     }
 
     [Fact]

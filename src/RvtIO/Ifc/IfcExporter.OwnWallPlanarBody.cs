@@ -40,7 +40,8 @@ public partial class IfcExporter
             if (args.Length != 8) throw new InvalidOperationException("Invalid written IfcWall attributes.");
             var checkpoint = w.CreateCheckpoint();
             var written = CreateFacetedShapeRepresentations(w, body, subContext,
-                preserveValidatedPlanarFaces: true, preserveValidatedCoordinates: true);
+                preserveValidatedPlanarFaces: true, preserveValidatedCoordinates: true,
+                keepClosedComponentsSeparate: CurrentProfile && WritesWallPiecesCurrent(element));
             if (written.RepresentationIds.Count == 0 || written.Outcome.HasSurfaceModel
                 || !written.Outcome.HasClosedBrepOrSweptSolidBody)
             { w.Rollback(checkpoint); continue; }

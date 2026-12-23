@@ -154,6 +154,9 @@ API between minor releases.
 - IFC export, current profile: a straight rectangular wall whose solid is trimmed at the bottom, by a join or a cut, now
   starts at the bottom of that solid. Before, only its height came from the solid and its base from the location line plus the
   base offset, so it kept its height but sat too low, by exactly the base offset where the solid starts at the level.
+- IFC export, current profile: a straight wall whose edited profile has several separate outlines is now an `IfcWall` with one
+  body item per piece. Before, it was an `IfcWallStandardCase` that filled the gaps, or that showed only the first piece.
+  Profiles with arcs are not covered yet. A wall that a full-height opening cuts in two stays the whole wall with its opening.
 - IFC export, current profile: an elevator or escalator now says what it is (`ELEVATOR` or `ESCALATOR` in the
   `OperationType` of an IFC2X3 `IfcTransportElement`, the `PredefinedType` of an IFC4 one and of the type), and one
   modelled in Specialty Equipment or Generic Models is an `IfcTransportElement` instead of an
