@@ -257,6 +257,26 @@ public class OwnElementClassTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ARootTheWalkCannotAnchorOnIsHandedOverByTheFraming(bool framed)
+    {
+        // The only block of a chunk, with the end of the chunk behind it: no item follows that would confirm it. Removing the superseded
+        // copies in front of a block leaves it like this.
+        byte[] root = Frame(37);
+        byte[] stream = [.. root, .. Enumerable.Repeat((byte)0xAB, 12)];
+        var state = new ParsingState
+        {
+            AllKnownIds = [123], Chunks = [stream],
+            FramedPartitions = framed ? [new PartitionFraming.Framed([stream], [new(102, 123, 0, root.Length)], 4)] : null,
+        };
+
+        RvtFileReader.RunTfStreamWalk(state);
+
+        Assert.Equal(framed, state.NativeParams.TryGetValue(123, out var native) && native.Fields["m_id"] == 123);
+    }
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]
     [InlineData(false, true)]

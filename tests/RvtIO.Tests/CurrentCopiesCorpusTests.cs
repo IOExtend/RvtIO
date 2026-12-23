@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using RvtIO.Compact;
 using RvtIO.Ifc;
 using Xunit;
 
@@ -15,8 +16,12 @@ public class CurrentCopiesCorpusTests
     /// "fills" or "q:" and the name of a base quantity).</summary>
     private sealed record Pin(string Id, string Fact);
 
-    /// <summary>Restored: values the default read lost while --keep-all-copies held them. Gained: values only the default read gets right.</summary>
-    private sealed record Entry(string Path, string Reference, Pin[] Restored, Pin[] Gained);
+    /// <summary>One value of the compact JSON: the "object" of the element, the property as "group/name" and the value.</summary>
+    private sealed record JsonPin(string Object, string Property, string Value);
+
+    /// <summary>Restored: values the default read lost while --keep-all-copies held them. Gained: values only the default read gets right.
+    /// Json: values of the compact JSON the default read lost.</summary>
+    private sealed record Entry(string Path, string Reference, Pin[] Restored, Pin[] Gained, JsonPin[]? Json = null);
 
     [SkippableFact]
     public void TheDefaultReadAgreesWithTheReferenceOnThePinnedValues()
@@ -25,7 +30,7 @@ public class CurrentCopiesCorpusTests
         string folder = Path.GetDirectoryName(Path.GetFullPath(manifest))!;
         var entries = JsonSerializer.Deserialize<Entry[]>(File.ReadAllText(manifest), new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
         var failures = new List<string>();
-        int spaces = 0, hosts = 0, values = 0, gains = 0;
+        int spaces = 0, spaceTypes = 0, hosts = 0, values = 0, gains = 0, json = 0;
         for (int index = 0; index < entries.Length; index++)
         {
             var entry = entries[index];
@@ -40,9 +45,23 @@ public class CurrentCopiesCorpusTests
                 else if (!Same(expected, Value(byDefault, pin))) failures.Add($"file {index}: {pin} is {Value(byDefault, pin) ?? "missing"}, not {expected}");
             }
             foreach (var pin in entry.Restored)
-                if (reference.GetValueOrDefault(pin.Id)?["class"] == "IFCSPACE") spaces++;
+                if (reference.GetValueOrDefault(pin.Id)?["class"] == "IFCSPACE")
+                {
+                    if (pin.Fact == "type") spaceTypes++;
+                    else spaces++;
+                }
                 else if (pin.Fact == "host") hosts++;
                 else values++;
+            if (entry.Json is { Length: > 0 } pins)
+            {
+                var written = ExportJson(Path.Combine(folder, entry.Path), pins.Select(pin => pin.Object).ToHashSet());
+                foreach (var pin in pins)
+                {
+                    string? value = written.GetValueOrDefault((pin.Object, pin.Property));
+                    if (value != pin.Value) failures.Add($"file {index}: {pin} is {value ?? "missing"} in the compact JSON");
+                    json++;
+                }
+            }
             if (entry.Gained.Length == 0) continue;
             var keepAll = Export(Path.Combine(folder, entry.Path), resolve: false);
             foreach (var pin in entry.Gained)
@@ -51,8 +70,9 @@ public class CurrentCopiesCorpusTests
                 else gains++;
         }
         Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
-        Assert.True(spaces > 0 && hosts > 0 && values > 0 && gains > 0,
-            $"the manifest must pin a space, the host of an opening, another value and a gain; it has {spaces}, {hosts}, {values} and {gains}");
+        Assert.True(spaces > 0 && spaceTypes > 0 && hosts > 0 && values > 0 && gains > 0 && json > 0,
+            "the manifest must pin a value and the type of a space, the host of an opening, another value, a gain and a compact JSON value; "
+            + $"it has {spaces}, {spaceTypes}, {hosts}, {values}, {gains} and {json}");
     }
 
     private static string? Value(Dictionary<string, Dictionary<string, string>> facts, Pin pin) =>
@@ -74,6 +94,33 @@ public class CurrentCopiesCorpusTests
             }).Read(path);
             new IfcExporter(TextWriter.Null).Export(info, output);
             return Facts(output);
+        }
+        finally { File.Delete(output); }
+    }
+
+    /// <summary>The non-empty values the compact JSON of the default read holds for the given objects, by object and "group/name".</summary>
+    private static Dictionary<(string Object, string Property), string> ExportJson(string path, HashSet<string> objects)
+    {
+        string output = TestFiles.Scratch($"current-copies-{Guid.NewGuid():N}.json");
+        try
+        {
+            CompactJsonExporter.Export(path, output);
+            using var stream = File.OpenRead(output);
+            using var document = JsonDocument.Parse(stream);
+            var values = new Dictionary<(string, string), string>();
+            foreach (var node in document.RootElement.GetProperty("data").GetProperty("collection").EnumerateArray())
+            {
+                if (!node.TryGetProperty("object", out var element) || element.ToString() is not { } id || !objects.Contains(id)
+                    || !node.TryGetProperty("properties", out var properties)) continue;
+                string group = "";
+                // a string opens a group; the objects behind it hold its values
+                foreach (var part in properties.EnumerateArray())
+                    if (part.ValueKind == JsonValueKind.String) group = part.GetString()!;
+                    else
+                        foreach (var property in part.EnumerateObject())
+                            if (property.Value.ToString() is { Length: > 0 } value) values.TryAdd((id, $"{group}/{property.Name}"), value);
+            }
+            return values;
         }
         finally { File.Delete(output); }
     }

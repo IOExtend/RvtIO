@@ -2078,7 +2078,14 @@ public partial class RvtFileReader
             // A read that keeps the wide layout as well comes here twice.
             if (diagnostics != null && !diagnostics.LimitHits.Contains(hit)) diagnostics.LimitHits.Add(hit);
         }
-        foreach (var (id, category) in index.HeaderCategories) state.HeaderCategories[Key(id)] = category;
+        // The rewritten frames list no headers: these, read from the streams of the file, are the project's own.
+        bool ownHeaders = state.R22View && state.ReadsFramedRecords;
+        foreach (var (id, category) in index.HeaderCategories)
+        {
+            uint key = Key(id);
+            state.HeaderCategories[key] = category;
+            if (ownHeaders) state.FramedHeaderOwners.Add(key);
+        }
         foreach (var (id, option) in index.HeaderDesignOptions)
             state.HeaderDesignOptions[Key(id)] = option is long value && ids != null ? ids.Key(value)
                 : option is >= int.MinValue and <= int.MaxValue ? (int)option : null;
@@ -4216,7 +4223,8 @@ public partial class RvtFileReader
     /// <summary>Hands <see cref="BlockParser.ParseBlock"/> the channel-102 and 103 records of the project's own block (the root objects and the
     /// geometry of the elements, in their current copy) instead of the blocks a scan of the partition chunks finds: the scan also takes the blocks
     /// of the documents of loaded families, whose ids repeat project ids, and it stops or jumps at a header-like byte run and at a block that runs
-    /// into the next chunk.</summary>
+    /// into the next chunk. The first pass also reads the element headers (channel 101, <see cref="ElementHeaderCategory"/>), in the same pass over
+    /// the segments.</summary>
     internal static void ParseFramedBlocks(ParsingState state, bool collectBlockOnlyIds, List<BlockParser.PendingGRep> pending,
         bool repeatOfFirstPass = false)
     {
@@ -4240,7 +4248,12 @@ public partial class RvtFileReader
         foreach (var frame in state.FramedPartitions!)
             foreach (var record in frame!.Items)
             {
-                if (record.Channel == 101 || record.Length < 18 || record.Owner > uint.MaxValue || record.Owner == 0 && !state.AllKnownIds.Contains(0)) continue;
+                if (record.Channel == 101)
+                {
+                    if (!repeatOfFirstPass) RecordFramedHeader(frame, record);
+                    continue;
+                }
+                if (record.Length < 18 || record.Owner > uint.MaxValue || record.Owner == 0 && !state.AllKnownIds.Contains(0)) continue;
                 uint eid = (uint)record.Owner;
                 // The same byte ranges have already supplied text, defaults and placements
                 // for the original owners. Only the block-only owners have just become known.
@@ -4273,6 +4286,18 @@ public partial class RvtFileReader
                         pending[i] = job with { Chunk = [], Stored = stored };
                     }
             }
+
+        // The stream walk can miss a header at the start of a chunk: the end of the chunk before it and the header together also have the
+        // shape of a block. Removing superseded copies moves other records to that place.
+        void RecordFramedHeader(PartitionFraming.Framed frame, PartitionFraming.ProjectItem record)
+        {
+            // Another id is left to the walk, as is a header the rewrite into the 2022 layout did not produce.
+            if (record.Length < 14 || record.Owner is 0 or > uint.MaxValue || !state.AllKnownIds.Contains((uint)record.Owner)
+                || frame.ReadBodyClass(record) is not (0x053C or 0x04F8)) return;
+            var (data, start, _) = frame.Bytes(record, out _, boundUncachedRead: true, buffer: buffer);
+            ElementHeaderCategory.Record(state, data, start, (uint)record.Owner);
+            state.FramedHeaderOwners.Add((uint)record.Owner);
+        }
     }
     private static void RecoverFramedScheduleTypes(ParsingState state,
         List<(PartitionFraming.Framed Frame, PartitionFraming.ProjectItem Item, ushort Class, uint Owner)> roots)
@@ -4314,6 +4339,16 @@ public partial class RvtFileReader
         }
     }
 
+    /// <summary>The root blocks (channel 102) of the known project elements in a file read by its framing.</summary>
+    private static IEnumerable<(PartitionFraming.Framed Frame, PartitionFraming.ProjectItem Item, ushort Class, uint Owner)> FramedRootsOf(ParsingState state)
+    {
+        foreach (var frame in state.FramedPartitions!)
+            foreach (var item in frame!.Items)
+                if (item.Channel == 102 && item.Length >= 18 && item.Owner is not 0 and <= uint.MaxValue && state.AllKnownIds.Contains((uint)item.Owner)
+                    && frame.ReadBodyClass(item) is var classId && TfBlockDeserializer.HasClass(classId))
+                    yield return (frame, item, classId, (uint)item.Owner);
+    }
+
     /// <summary>Continuous-stream anchored block walk (see TfStreamWalker): native param
     /// stores + full-coverage re-run of block-driven signals (curve owners, node owners,
     /// registry categories, sketch/detail curves).</summary>
@@ -4342,18 +4377,31 @@ public partial class RvtFileReader
             framedRoots ? [] : null;
         bool traceParameters = OperatingSystem.IsBrowser() && (parameterQueue != null || BrowserDecodeParameterBatches != null);
         long framedStart = traceParameters ? Environment.TickCount64 : 0;
-        if (framedRoots) RecordFramedRoots(state, unanchoredTypeRoots);
+        // The project elements whose root block (channel 102) the walk has not met yet. Several copies leave the element ambiguous.
+        // A block of a loaded family with the id and class of the element counts as met: the walk does not tell the two apart.
+        var rootsNotWalked = framedRoots ? new Dictionary<uint, ushort>() : null;
+        if (framedRoots)
+        {
+            RecordFramedRoots(state, unanchoredTypeRoots);
+            foreach (var (_, _, classId, owner) in FramedRootsOf(state))
+                if (!rootsNotWalked!.TryAdd(owner, classId)) rootsNotWalked[owner] = R22Transcoder.UnknownTag;
+        }
         else if (state.FramedPartitions != null) RecordFramedRoots(state, classAndOwnPayloadsOnly: true);
         long walkStart = traceParameters ? Environment.TickCount64 : 0;
         Action<long, long>? reportPosition = progress is null ? null
             : (completed, total) => progress.Report(new("parameter-stream", completed, total));
-        void VisitResident(byte[] seg, int bs, uint ds, ushort cls, uint id) => VisitBlock(seg, bs, ds, cls, id, null);
+        void VisitResident(byte[] seg, int bs, uint ds, ushort cls, uint id) => VisitWalked(seg, bs, ds, cls, id, null);
+        void VisitWalked(byte[] seg, int bs, uint ds, ushort cls, uint id, PartitionChunks.Block? location)
+        {
+            if (rootsNotWalked != null && rootsNotWalked.TryGetValue(id, out ushort root) && root == cls) rootsNotWalked.Remove(id);
+            VisitBlock(seg, bs, ds, cls, id, location);
+        }
         bool indexDuringWalk = OperatingSystem.IsBrowser() && paged && state.RecordsNotReferredTo is { Count: > 0 }
             && dumpGrepEids.Count == 0 && !GRepParserV2.IsDecodeTracingEnabled();
         TfStreamWalker.TargetLocationIndex? targetLocations = null;
         if (paged)
             targetLocations = TfStreamWalker.WalkLocated(state.Chunks, state.AllKnownIds,
-                (seg, bs, ds, cls, id, block) => VisitBlock(seg, bs, ds, cls, id, block), VisitRecord, reportPosition,
+                (seg, bs, ds, cls, id, block) => VisitWalked(seg, bs, ds, cls, id, block), VisitRecord, reportPosition,
                 maxIndexedHits: indexDuringWalk ? TfStreamWalker.MaxScratchTargetLocations : 0);
         else if (dumpGrepEids.Count == 0 && !TfBlockDeserializer.CaptureAllFields)
             TfStreamWalker.WalkBounded(state.Chunks, state.AllKnownIds,
@@ -4363,13 +4411,35 @@ public partial class RvtFileReader
             TfStreamWalker.Walk(state.Chunks, state.AllKnownIds, VisitResident, VisitRecord, reportPosition, sources: segmentSources);
         if (indexDuringWalk && progress != null)
             Console.WriteLine($"IOExtend geometry target index: {targetLocations?.Count ?? 0} cached locations during walk");
+        // The walk cannot anchor on a block at the start of a chunk when nothing it can read follows, nor reach one behind a misread item.
+        // Removing superseded copies leaves current blocks there, so the framing hands over those the walk did not meet. The classes left
+        // out are recovered below, where their type has to be proved first.
+        segmentSources.Clear();
+        if (rootsNotWalked is { Count: > 0 })
+            foreach (var (frame, item, classId, owner) in FramedRootsOf(state))
+                if (classId is not (1005 or 1012 or 1794 or 2335 or 3524 or 3971)
+                    && rootsNotWalked.TryGetValue(owner, out ushort missed) && missed == classId
+                    && (state.IncrementRoutedPartitions?.TryGetValue(owner, out int routed) != true || frame.Partition == routed))
+                {
+                    var (data, start) = frame.ReadItem(item);
+                    VisitBlock(data, start, (uint)(item.Length - 16), classId, owner, null);
+                }
+        // Neither is read again, and geometry recovery, the peak of the read, comes next.
+        rootsNotWalked?.Clear();
+        rootsNotWalked?.TrimExcess();
+        state.FramedHeaderOwners.Clear();
+        state.FramedHeaderOwners.TrimExcess();
         long drainStart = traceParameters ? Environment.TickCount64 : 0;
         nativeBlocks.Flush();
         if (traceParameters)
             Console.WriteLine($"IOExtend parameter stream: framing {walkStart - framedStart} ms, "
                 + $"walk {drainStart - walkStart} ms, drain {Environment.TickCount64 - drainStart} ms, {nativeBlocks.Timing}");
 
-        void VisitRecord(byte[] segment, int start, uint id) => ElementHeaderCategory.Record(state, segment, start, id);
+        // A header read by the framing is the project's own; the walk also meets those of loaded families, whose ids repeat project ids.
+        void VisitRecord(byte[] segment, int start, uint id)
+        {
+            if (!state.FramedHeaderOwners.Contains(id)) ElementHeaderCategory.Record(state, segment, start, id);
+        }
 
         void VisitBlock(byte[] seg, int bs, uint ds, ushort cls, uint eid, PartitionChunks.Block? location)
         {

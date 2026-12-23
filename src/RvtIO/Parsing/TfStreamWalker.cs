@@ -48,6 +48,9 @@ internal static partial class TfStreamWalker
             }
         }
 
+        /// <summary>Forgets the last segment: a block from elsewhere is then copied.</summary>
+        internal void Clear() => _ranges.Clear();
+
         // Deferred consumers only need the block. Holding the walk's contiguous buffer
         // would retain up to 1.4 GB for a single candidate.
         internal (byte[] Data, int Start) Retain(byte[] segment, int start, int length)

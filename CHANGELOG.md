@@ -106,6 +106,11 @@ API between minor releases.
   in the storey at its lowest point (Refs #192).
 - A family instance whose record the block scan cannot reach in a file read from its current copies takes the type its own record
   names, for every category but detail items; before, only generic annotations did (Refs #192).
+- The category, design option and bounding box of an element come from its own header record wherever the partition streams are read by
+  their framing (Refs #192). Before, a scan of the streams looked for the headers and could miss one at the start of a chunk. In a
+  file saved in several increments, dropping the superseded copies moves other records to that place, so the compact JSON of some
+  elements had no category, type, level or identity. The own data block of an element is taken from its framing too where the scan
+  did not reach it, which adds missing type, family and energy analysis values.
 - The wall of a pipe that a pipe of the same radius crosses is now drawn. Its curved face is two pieces that meet at two points,
   and the points of their edges do not tell the pieces from the opening between them, so the opening was drawn in place of the
   wall. The loops the file stores for the face are now used where its edges alone are ambiguous.
