@@ -234,6 +234,24 @@ public class FamilyEmptyContentTests
         };
     }
 
+    // A form no type draws, 80, whose face holds the plane of the path of the drawn sweep: the plane follows the form, so the form
+    // is computed with it, and without that host it is dropped as any other.
+    [Fact]
+    public void AFormNoTypeDrawsThatHoldsThePlaneOfADrawnFormStays()
+    {
+        var pi = SyntheticSweep.Pi();
+        var host = SyntheticFamily.Leaf().Extrusions[0] with { Id = 80 };
+        var records = pi with
+        {
+            Extrusions = [.. pi.Extrusions, host],
+            UndrawnForms = new HashSet<int> { 80 },
+            Sweeps = [pi.Sweeps![0] with { PathHost = new FamilyReference(80, 0, -1) }],
+        };
+
+        Assert.Contains(FamilyEmptyContent.Prune(records).Extrusions, form => form.Id == 80);
+        Assert.DoesNotContain(FamilyEmptyContent.Prune(records with { Sweeps = pi.Sweeps }).Extrusions, form => form.Id == 80);
+    }
+
     [Fact]
     public void ASketchOfAFormNoTypeDrawsMovesNothing() => AssertBuilt(Undrawn(
         // A lock of what is in it to a plane that stays moves nothing either.

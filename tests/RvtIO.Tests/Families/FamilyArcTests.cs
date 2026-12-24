@@ -1988,6 +1988,107 @@ public class FamilyArcTests
         AssertRefused(SyntheticArcs.Ellipsed(SyntheticFamily.Blend()), "unsupported-construct", "curve 42");
     }
 
+    // The file stores a whole ellipse as the closed curve of the sketch and two half curves in the profile: its semi-axes and
+    // centre are those of the closed curve, and the extrusion is the ellipse at each size.
+    [Fact]
+    public void AWholeEllipseOfTwoHalvesFollowsItsSemiAxis()
+    {
+        var (model, small) = Solve(SyntheticArcs.ClosedEllipse(), (Radius, 1.5));
+        var (_, large) = Solve(SyntheticArcs.ClosedEllipse(), (Radius, 3));
+
+        // The area of the cut ellipse grows with the semi-axis along X alone: twice as long, twice the area.
+        Assert.Equal(2, Area(model, large) / Area(model, small), 1e-9);
+        var arcs = model.Extrusions[0].Arcs![0].OfType<FamilyArcSegment>().ToList();
+        Assert.Equal(2, arcs.Count);
+        Assert.All(arcs, arc => Assert.Equal(1, large[arc.RadiusV!.Value], 1e-9));
+    }
+
+    // Without the turn of the ellipse the solver of Revit may turn it once something moves: a type that moves it is refused.
+    [Fact]
+    public void AWholeEllipseTheSketchDoesNotHoldRefusesATypeThatMovesIt()
+    {
+        var model = Model(SyntheticArcs.ClosedEllipse(0));
+
+        var codes = new[] { 1.5, 3 }.Select(across => FamilySolver.Solve(model,
+            new Dictionary<long, double> { [Width] = 3, [Height] = 2, [Radius] = across }).Refusal?.Code);
+
+        Assert.Equal([null, "inconsistent"], codes);
+    }
+
+    // What else the sketch holds of the closed curve is not known of its halves either.
+    [Fact]
+    public void AWholeEllipseThatTheSketchHoldsAtAnAngleItDoesNotStoreIsRefused() =>
+        AssertRefused(SyntheticArcs.ClosedEllipse(2, 7), "unrecognized-reference", "angle 7");
+
+    // An end of a curve that is read as its halves is tied to nothing of it: a label on a dimension to it would change nothing.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ADimensionToAnEndOfACurveReadAsItsHalvesIsRefused(bool ellipse)
+    {
+        var records = ellipse ? SyntheticArcs.ClosedEllipse() : SyntheticArcs.ClosedDisc();
+        int whole = records.Lines.Select(line => line.CircleId).OfType<int>().First();
+        var end = records.Lines.Single(line => line.Id == whole).Start;
+
+        AssertRefused(records.Add(SyntheticFamily.Linear(98, 0, 12, [(1, 0, -1), (whole, 0, 0)], [1], [-1], [end[0]])),
+            "unsupported-construct", $"curve {whole} measured by 98");
+    }
+
+    private static FamilyEllipse Whole(double start, double end, double across = 1.5, double along = 1, double[]? second = null) =>
+        new([0, 0, 0], [1, 0, 0], second ?? [0, 1, 0], across, along, start, end);
+
+    private static List<(int Tag, FamilySketchLine Half)>? Halves(FamilyEllipse first, FamilyEllipse second, bool closed = true,
+        bool twoLines = false)
+    {
+        var line = new FamilySketchLine(41, 40, false, [1.5, 0, 0], [1.5, 0, 0], Ellipse: closed ? Whole(0, 2 * Math.PI) : null);
+        return FamilyRelationReader.HalvesOfEllipse([(1, first, line), (2, second, twoLines ? line : null)]);
+    }
+
+    [Fact]
+    public void TheHalvesOfAWholeEllipseAreFound()
+    {
+        var halves = Halves(Whole(0, Math.PI), Whole(Math.PI, 2 * Math.PI));
+        Assert.NotNull(halves);
+        Assert.Equal([FamilySketchLine.HalfId(41, 0), FamilySketchLine.HalfId(41, 1)], halves.Select(half => half.Half.Id));
+        Assert.All(halves, half => Assert.Equal(41, half.Half.CircleId));
+        // A hole: the second axis of its halves runs the other way round and the angles go with it.
+        Assert.NotNull(Halves(Whole(0, Math.PI, second: [0, -1, 0]), Whole(Math.PI, 2 * Math.PI, second: [0, -1, 0])));
+    }
+
+    [Theory]
+    // The halves do not meet end to start.
+    [InlineData("gap")]
+    // They are not of the ellipse of the closed curve.
+    [InlineData("semi-axis")]
+    [InlineData("first axis")]
+    [InlineData("second axis")]
+    [InlineData("one turned")]
+    [InlineData("centre")]
+    // They do not turn a whole turn between them.
+    [InlineData("short")]
+    // Both are numbered by the closed curve, or the closed curve is no ellipse.
+    [InlineData("two curves")]
+    [InlineData("not closed")]
+    public void HalvesThatAreNotTheTwoHalvesOfTheClosedEllipseAreNotFound(string fault)
+    {
+        var first = Whole(0, Math.PI);
+        var second = Whole(Math.PI, 2 * Math.PI);
+        var halves = fault switch
+        {
+            "gap" => Halves(first, Whole(Math.PI + 0.1, 2 * Math.PI + 0.1)),
+            "semi-axis" => Halves(first, Whole(Math.PI, 2 * Math.PI, along: 1.1)),
+            "first axis" => Halves(first, second with { XAxis = [0, 1, 0], YAxis = [-1, 0, 0] }),
+            "second axis" => Halves(first, second with { YAxis = [0.6, 0.8, 0] }),
+            "one turned" => Halves(first, second with { YAxis = [0, -1, 0], StartAngle = -Math.PI, EndAngle = -2 * Math.PI }),
+            "centre" => Halves(first, second with { Center = [0.1, 0, 0] }),
+            "short" => Halves(first, Whole(Math.PI, 1.5 * Math.PI)),
+            "two curves" => Halves(first, second, twoLines: true),
+            _ => Halves(first, second, closed: false),
+        };
+
+        Assert.Null(halves);
+    }
+
     [Fact]
     public void TheStoredFacetedStateMatches()
     {
@@ -2192,6 +2293,36 @@ internal static class SyntheticArcs
                 ProfileCurves = new Dictionary<int, FamilyProfileCurve> { [0] = new(-1, false), [1] = new(-2, false) },
             }],
             Referrers = disc.Referrers.Where(r => r.ClassName != "CurveElem").ToList(),
+        };
+    }
+
+    /// <summary>An ellipse about the origin with the semi-axis 1.5 along X (the parameter 103 labels it) and 1 along Y, extruded 2
+    /// up from the level as <see cref="ClosedDisc"/> is: the closed curve 41 is all the sketch holds, and the profile has two
+    /// halves, -1 and -2, that copy it. The sketch holds the parameters of the curve in <paramref name="held"/>, its turn (2) when none is given, and none for 0.</summary>
+    public static FamilyRecords ClosedEllipse(params int[] held)
+    {
+        held = held.Length == 0 ? [2] : held;
+        var disc = ClosedDisc();
+        const double across = 1.5, along = 1;
+        FamilyEllipse Of(double start, double end) => new([0, 0, 0], [1, 0, 0], [0, 1, 0], across, along, start, end);
+        FamilySketchLine[] lines =
+        [
+            new(41, 40, false, [across, 0, 0], [across, 0, 0], Ellipse: Of(0, 2 * Math.PI)),
+            new(-1, 40, false, [across, 0, 0], [-across, 0, 0], Ellipse: Of(0, Math.PI), CircleId: 41),
+            new(-2, 40, false, [-across, 0, 0], [across, 0, 0], Ellipse: Of(Math.PI, 2 * Math.PI), CircleId: 41),
+        ];
+        return disc with
+        {
+            Lines = lines,
+            Constraints = [.. disc.Constraints, .. held.Where(parameter => parameter > 0).Select(_ => new FamilySketchConstraint(40, "VarSketchAngleConstrObj"))],
+            EllipseAngles = [.. held.Where(parameter => parameter > 0).Select(parameter => new FamilyEllipseAngle(40, 41, parameter, 0))],
+            RadialDimensions = [],
+            Dimensions =
+            [
+                .. disc.Dimensions,
+                SyntheticFamily.Linear(36, 0, 8, [(41, 6, -1), (41, 5, -1)], [0], [Radius], [across]),
+                SyntheticFamily.Linear(38, 1, 12, [(41, 7, -1), (41, 1, -1)], [1], [-1], [along]),
+            ],
         };
     }
 

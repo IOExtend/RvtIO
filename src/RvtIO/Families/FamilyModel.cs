@@ -165,9 +165,10 @@ internal readonly record struct FamilyGap(FamilyVertex First, FamilyVertex Secon
 /// has the coordinate along the axis <c>HeldStart</c> from its own variable, at the end the one along <c>HeldEnd</c>, and the other
 /// coordinate of each is where the line is at that one, which is no variable: the vertex of the path repeats the variable of
 /// the held coordinate there, and the line replaces it. What holds the coordinate is the plane an end of the leg is aligned to,
-/// or the axis leg an arc joins it to.
+/// or the axis leg an arc joins it to. An <c>Own</c> leg has no arc at either end and no line but its own: <c>From</c> and <c>To</c>
+/// are its two corners, and the legs next to it meet it at mitres.
 /// </summary>
-internal sealed record FamilySlant(FamilyVertex From, FamilyVertex To, int HeldStart, int HeldEnd);
+internal sealed record FamilySlant(FamilyVertex From, FamilyVertex To, int HeldStart, int HeldEnd, bool Own = false);
 
 /// <summary>
 /// The one arc of a path of a sweep that is the whole path and turns through an angle the type gives: <c>Radius</c> and

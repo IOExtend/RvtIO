@@ -149,6 +149,8 @@ internal static class FamilyModelBuilder
         private readonly List<(FamilySketchLine Line, int Axis)> _looseArcs = [];
         // Those of a sweep profile that the sketch holds at one end.
         private readonly List<(FamilySketchLine Line, int Axis)> _halfHeldArcs = [];
+        // Those of the profile of a revolution.
+        private readonly List<(FamilySketchLine Line, int Axis)> _halfHeldTurned = [];
 
         // The groups that stay where they are stored, by their nodes, and the oldest element of each, which holds it. A group whose
         // oldest is of a kind Revit was seen to hold it (Verified) stays where it is stored all the same but refuses no type.
@@ -177,6 +179,9 @@ internal static class FamilyModelBuilder
 
             /// <summary>Per curve of the path: the arcs of any turn that round a corner next to a slanted leg.</summary>
             public IReadOnlySet<int> Tangent { get; init; } = new HashSet<int>();
+
+            /// <summary>The slanted legs that no arc rounds: they have no line but their own corners (see <see cref="FamilySlant.Own"/>).</summary>
+            public IReadOnlySet<int> Own { get; init; } = new HashSet<int>();
         }
 
         /// <summary>An arc that is the whole path of a sweep and turns through the angle of a dimension of its own: the curve of the
@@ -194,7 +199,7 @@ internal static class FamilyModelBuilder
         {
             /// <summary>Per leg of the path: the nodes of the two ends of the line a leg along no axis lies on, and the axis whose
             /// coordinate holds each of its corners (see <see cref="FamilySlant"/>); null for a leg along an axis.</summary>
-            public (int[] From, int[] To, int HeldStart, int HeldEnd)?[] Slants { get; init; } = [];
+            public (int[] From, int[] To, int HeldStart, int HeldEnd, bool Own)?[] Slants { get; init; } = [];
         }
 
         private readonly Dictionary<int, FamilySweepRecord> _sweeps = (records.Sweeps ?? []).ToDictionary(sweep => sweep.Id);
@@ -213,6 +218,11 @@ internal static class FamilyModelBuilder
         private readonly Dictionary<int, LaidProfile> _laid = [];
         // The side faces of loaded profiles that are tied to the path already (see OnLoadedSweep).
         private readonly HashSet<(int Sweep, int ProfileLine, int PathLine)> _loadedFaces = [];
+        // The faces of loaded profiles that a parameter of the profile moves: each is tied to the place the family gives its corner,
+        // when the profile is laid into the host (see Lay). The node is the face, the path node (or -1) and the sign are what a face
+        // beside another leg of the path hangs from.
+        private sealed record LaidFace(int Sweep, int Loop, int Corner, int Axis, int Node, int Path, int Sign);
+        private readonly List<LaidFace> _laidFaces = [];
         // The sketches of paths whose arcs have an end held by a tangent constraint.
         private readonly HashSet<int> _tangentSketches = [];
         // The planes the profiles of the sweeps are drawn from, with the sweep each is of, and the coordinate of the sketch plane
@@ -221,6 +231,8 @@ internal static class FamilyModelBuilder
         private readonly Dictionary<int, int> _sweepPlanes = [];
 
         private readonly Dictionary<int, FamilySketchLine> _lines = records.Lines.ToDictionary(line => line.Id);
+        // The closed curves (circles and ellipses) that are read as two halves.
+        private readonly HashSet<int> _halved = [.. records.Lines.Select(line => line.CircleId).OfType<int>()];
         private readonly Dictionary<int, FamilyPlaneRecord> _planes = records.Planes.ToDictionary(plane => plane.ElementId);
         private readonly Dictionary<int, FamilyExtrusionRecord> _extrusions =
             records.Extrusions.ToDictionary(extrusion => extrusion.Id);
@@ -246,6 +258,8 @@ internal static class FamilyModelBuilder
         private readonly Dictionary<int, long> _voidCuts = [];
         // Lines of the profiles that run along no axis: their ends are places the joins of the profile fix.
         private HashSet<int> _slanted = [];
+        // The lines of the legs of sweep paths that run along no axis and that no arc rounds (see SweepShape.Own).
+        private readonly HashSet<int> _ownLegs = [];
         // The lines of those that are reference lines in a sketch no form uses (FindLeaningReferenceLines).
         private readonly HashSet<int> _leaning = [];
         // The arcs of a path that turn through any angle between a slanted leg and the next leg (see FindTangentBends), the reference
@@ -367,7 +381,11 @@ internal static class FamilyModelBuilder
             var axes =_extrusions.Values.ToDictionary(extrusion => extrusion.Id, CheckProfile);
             SplitRings();
             var turns = _revolutions.Values.ToDictionary(revolution => revolution.Id, CheckRevolution);
-            foreach (var sweep in _sweeps.Values) _shapes.Add(sweep.Id, CheckSweep(sweep));
+            foreach (var sweep in _sweeps.Values)
+            {
+                _shapes.Add(sweep.Id, CheckSweep(sweep));
+                foreach (int leg in _shapes[sweep.Id].Own) _ownLegs.Add(sweep.Path[_shapes[sweep.Id].Legs[leg]].LineId);
+            }
             // Where a path stands cannot come from a plane that the path itself places.
             foreach (var sweep in _sweeps.Values)
                 if (sweep.PathHost is { } host && _profilePlanes.ContainsKey(host.ElementId)) throw Unsupported($"sketch plane of {sweep.Id}");
@@ -514,23 +532,7 @@ internal static class FamilyModelBuilder
             // The two ends of an arc of a sweep profile and its angle at one of them give a circle of another radius when they move
             // apart. Revit was not seen to do that to such an arc: unless something else gives the radius, a type that changes it is
             // refused.
-            // Only a relation between radii gives one: a radius or a diameter does, and an alignment passes it on, but the arc it
-            // names may itself have its radius from this one.
-            if (_halfHeldArcs.Count > 0)
-            {
-                var ungiven = _keys.Where(key => key.Key is ("radius", int)).Select(key => Root(key.Value)).ToHashSet();
-                var giving = _equations.Where(equation => !equation.IsWeak)
-                    .Select(equation => equation.Terms.Select(term => Root(term.Node)).Distinct().ToList())
-                    .Where(nodes => nodes.All(ungiven.Contains)).ToList();
-                for (bool given = true; given;)
-                {
-                    given = false;
-                    foreach (var radii in giving)
-                        if (radii.Where(ungiven.Contains).ToList() is [int only]) given |= ungiven.Remove(only);
-                }
-                foreach (var circle in _halfHeldArcs.GroupBy(arc => Root(Radius(arc.Line))).Where(circle => ungiven.Contains(circle.Key)))
-                    _stays.Add(([circle.Key], circle.First().Line.Id, false));
-            }
+            KeepRadii(_halfHeldArcs);
             KeepUnheldEllipses();
             KeepUnplacedCentres();
             CheckTangentBends();
@@ -551,11 +553,13 @@ internal static class FamilyModelBuilder
                 KeepShapes(_looseArcs);
                 model = Assemble(axes, caps, vertices, turns, placed, swept, origins);
             }
-            // So does an arc of a sweep profile that the sketch holds at one end only, where nothing else gives it a shape: Revit
-            // 2022 moved such an arc with both its ends in the types it was seen in.
-            if (_halfHeldArcs.Count > 0 && Undetermined(KeepLooseEllipses(model)))
+            // So does an arc of a sweep profile or of a revolution that the sketch holds at one end only, where nothing else gives it a
+            // shape: Revit 2022 moved such an arc with both its ends in the types it was seen in.
+            // One of a revolution keeps its radius for that only: where the relations place both its ends, they give it as before.
+            if (_halfHeldArcs.Count + _halfHeldTurned.Count > 0 && Undetermined(KeepLooseEllipses(model)))
             {
-                KeepShapes(_halfHeldArcs);
+                KeepRadii(_halfHeldTurned);
+                KeepShapes([.. _halfHeldArcs, .. _halfHeldTurned]);
                 model = Assemble(axes, caps, vertices, turns, placed, swept, origins);
             }
             CheckGuides(model);
@@ -950,20 +954,24 @@ internal static class FamilyModelBuilder
                 tangents += held;
             }
             if (tangentPending) throw Unsupported($"path of {sweep.Id}");
-            // A leg along no axis meets what is next to it at an arc tangent to both, never at a mitre, and the line it lies on is
-            // read from the arc beside it (see FindTangentBends).
-            if (slants.Any(slanted => slanted) && sweep.Closed) throw Unsupported($"path of {sweep.Id}");
+            // A leg along no axis meets what is next to it at an arc tangent to both, and the line it lies on is read from the arc
+            // beside it (see FindTangentBends). One that no arc rounds at either end is between corners the relations place and
+            // meets its neighbours at mitres (an own leg); one with an arc at one end and a mitre at the other is not read.
+            var own = new HashSet<int>();
             for (int leg = 0; leg < slants.Count; leg++)
             {
                 if (!slants[leg]) continue;
-                int rounded = 0;
+                int rounded = 0, inner = 0;
                 foreach (int corner in new[] { leg, leg + 1 })
                 {
-                    if (corner == 0 || corner >= steps.Count) continue;
-                    if (bends[corner] < 0 || !tangentBends.Contains(bends[corner])) throw Unsupported($"corner of curve {path[legs[leg]].LineId}");
+                    if (!sweep.Closed && (corner == 0 || corner >= steps.Count)) continue;
+                    inner++;
+                    if (bends[corner] < 0) continue;
+                    if (!tangentBends.Contains(bends[corner])) throw Unsupported($"corner of curve {path[legs[leg]].LineId}");
                     rounded++;
                 }
-                if (rounded == 0) throw Unsupported($"curve {path[legs[leg]].LineId}");
+                if (rounded == 0) own.Add(leg);
+                else if (rounded != inner) throw Unsupported($"corner of curve {path[legs[leg]].LineId}");
             }
             if (pending is { } last)
             {
@@ -1001,7 +1009,7 @@ internal static class FamilyModelBuilder
                 else throw Unsupported($"profile plane of {sweep.Id}");
             }
             if (slants[on]) throw Unsupported($"profile of {sweep.Id} on a slanted leg");
-            var shape = new SweepShape(normal, on, steps, legs, bends, onEnd) { Turn = turn, Slants = slants, Tangent = tangentBends };
+            var shape = new SweepShape(normal, on, steps, legs, bends, onEnd) { Turn = turn, Slants = slants, Tangent = tangentBends, Own = own };
             int across = shape.Along, side = 3 - normal - across;
             if (AxisOf(sweep.ProfileNormal) != across) throw Unsupported($"profile plane of {sweep.Id}");
             var onLine = _lines[sweep.ProfileLine];
@@ -1386,6 +1394,15 @@ internal static class FamilyModelBuilder
                 int Component(int axis) => axis == along ? -1 : Place(axis, corner.X, corner.Y);
                 return new FamilyVertex(Component(0), Component(1), Component(2));
             }).ToList()).ToList();
+            // A face of the profile that a dimension measures to is the place its corner has: on the leg the profile stands at, or on
+            // the other legs the same distance from the path as that is from the one it stands at.
+            foreach (var face in _laidFaces.Where(face => face.Sweep == sweep.Id))
+            {
+                var corner = drawn.Loops[face.Loop][face.Corner];
+                int place = Place(face.Axis, corner.X, corner.Y), node = variable(face.Node);
+                if (face.Path < 0) equations.Add(new([new(node, 1), new(place, -1)], null, 1, 0, sweep.Id));
+                else equations.Add(new([new(node, 1), new(variable(face.Path), -1), new(place, -face.Sign), new(run, face.Sign)], null, 1, 0, sweep.Id));
+            }
             FamilyArcSegment? Turned(FamilyArcSegment? segment)
             {
                 if (segment is not { } arc) return null;
@@ -1648,9 +1665,11 @@ internal static class FamilyModelBuilder
             int axis, Refused unknown)
         {
             var (model, positions, x, y) = _laid[sweep.Id];
+            // Where a parameter moves the profile, the face is tied to the corner of the profile as it is laid (LaidFace), which the
+            // family places by its own relations in each type; else the profile is the one it was saved as, so a face is a number.
+            bool moves = !model.Equations.All(e => e.ParameterId == null && e.SlopeParameterId == null);
             if (reference.SubTag != -1 || !loaded.Sides.TryGetValue(reference.GeometryTag, out var face)
-                || !model.Equations.All(e => e.ParameterId == null && e.SlopeParameterId == null)
-                || !model.Variables.Select((variable, i) => Math.Abs(variable.Stored - positions[i]) <= Tolerance).All(same => same)
+                || !moves && !model.Variables.Select((variable, i) => Math.Abs(variable.Stored - positions[i]) <= Tolerance).All(same => same)
                 || loaded.Records.Lines.FirstOrDefault(line => line.Id == face.ProfileLine) is not { IsStraight: true, Arc: null } line)
                 throw unknown;
             // Which axis of the host each axis of the family goes to, and the way.
@@ -1660,8 +1679,17 @@ internal static class FamilyModelBuilder
             int ownAlong = Math.Abs(line.Start[1] - line.End[1]) <= Tolerance ? 0 : Math.Abs(line.Start[0] - line.End[0]) <= Tolerance ? 1 : -1;
             if (ownAlong < 0) throw unknown;
             int ownAcross = 1 - ownAlong, across = hostAxis[ownAcross];
-            // How far the line is from the point of the path the profile stands at, along the axis it is across.
-            double offset = way[ownAcross] * line.Start[ownAcross];
+            int[]? corner = null;
+            if (moves)
+                for (int at = 0; at < loaded.Loops.Count && corner == null; at++)
+                    for (int i = 0; i < loaded.Loops[at].Count; i++)
+                        if (loaded.Loops[at][i].LineId == face.ProfileLine) { corner = [at, i]; break; }
+            if (moves && corner == null) throw unknown;
+            // How far the line is from the point of the path the profile stands at, along the axis it is across: where the family
+            // draws it at the type the file was saved at.
+            double offset = way[ownAcross] * (corner is [var loop, var at2]
+                ? positions[ownAcross == 0 ? model.Extrusions[0].Loops[loop][at2].X : model.Extrusions[0].Loops[loop][at2].Y]
+                : line.Start[ownAcross]);
             int onCurve = sweep.Path.ToList().FindIndex(curve => curve.LineId == face.PathLine);
             int segment = onCurve < 0 ? -1 : shape.Legs.ToList().IndexOf(onCurve);
             if (segment < 0 || shape.Slants[segment]) throw unknown;
@@ -1672,7 +1700,7 @@ internal static class FamilyModelBuilder
                 if (axis != shape.Normal || across != shape.Normal) throw unknown;
                 int level = SweepPlane(sweep);
                 int levelNode = Keyed((key, sweep.Id, face.ProfileLine, face.PathLine), _nodes[Root(level)].Stored + offset, sweep.Id);
-                AddOnce(levelNode, [(levelNode, 1), (level, -1)], offset);
+                AddOnce(levelNode, [(levelNode, 1), (level, -1)], offset, -1, 0);
                 return levelNode;
             }
             var (sideAxis, sideWay) = FamilySweepBuilder.Side(shape.Normal, shape.Steps[segment]);
@@ -1682,21 +1710,22 @@ internal static class FamilyModelBuilder
             {
                 int onPath = OnPath(sweep, axis);
                 int node = Keyed((key, sweep.Id, face.ProfileLine, face.PathLine), _nodes[Root(onPath)].Stored + offset, sweep.Id);
-                AddOnce(node, [(node, 1), (onPath, -1)], offset);
+                AddOnce(node, [(node, 1), (onPath, -1)], offset, -1, 0);
                 return node;
             }
             var (_, onWay) = FamilySweepBuilder.Side(shape.Normal, shape.Steps[shape.On]);
             double distance = onWay * offset;
             int path = Slot(_lines[face.PathLine], -1, axis);
             int faceNode = Keyed((key, sweep.Id, face.ProfileLine, face.PathLine), _nodes[Root(path)].Stored + sideWay * distance, sweep.Id);
-            AddOnce(faceNode, [(faceNode, 1), (path, -1)], sideWay * distance);
+            AddOnce(faceNode, [(faceNode, 1), (path, -1)], sideWay * distance, path, sideWay * onWay);
             return faceNode;
 
             // The node is tied to the node it hangs from once, however many dimensions measure to the face.
-            void AddOnce(int node, List<(int, double)> terms, double constant)
+            void AddOnce(int node, List<(int, double)> terms, double constant, int hangsFrom, int sign)
             {
                 if (!_loadedFaces.Add((sweep.Id, face.ProfileLine, face.PathLine))) return;
-                _equations.Add(new(terms, null, 1, constant, sweep.Id, false));
+                if (corner != null) _laidFaces.Add(new(sweep.Id, corner[0], corner[1], across, node, hangsFrom, sign));
+                else _equations.Add(new(terms, null, 1, constant, sweep.Id, false));
             }
         }
 
@@ -1751,7 +1780,7 @@ internal static class FamilyModelBuilder
                     at = Corner(curve, end, shape.Normal);
                     // An end of the path that a leg along no axis has is where the line of the leg is at the coordinate that
                     // something holds of the end (see FreeEnd); a mitre in the middle of the path has no free end.
-                    if ((first || corner == legs) && shape.Slants[first ? 0 : legs - 1])
+                    if ((first || corner == legs) && shape.Slants[first ? 0 : legs - 1] && !shape.Own.Contains(first ? 0 : legs - 1))
                     {
                         held[corner] = FreeEnd(sweep, curve, end, shape.Normal);
                         at[3 - shape.Normal - held[corner]] = at[held[corner]] = Slot(_lines[curve.LineId], end, held[corner]);
@@ -1760,13 +1789,16 @@ internal static class FamilyModelBuilder
                 at[shape.Normal] = plane;
                 return at;
             }).ToArray();
-            var slants = new (int[] From, int[] To, int HeldStart, int HeldEnd)?[shape.Slants.Count];
+            var slants = new (int[] From, int[] To, int HeldStart, int HeldEnd, bool Own)?[shape.Slants.Count];
             for (int leg = 0; leg < slants.Length; leg++)
             {
                 if (!shape.Slants[leg]) continue;
-                var reference = _lines[_collinear[sweep.Path[shape.Legs[leg]].LineId]];
+                bool own = shape.Own.Contains(leg);
+                // An own leg lies on the line through its own ends, held along the axis it runs most along.
+                var reference = _lines[own ? sweep.Path[shape.Legs[leg]].LineId : _collinear[sweep.Path[shape.Legs[leg]].LineId]];
                 int[] End(int e) => [.. Enumerable.Range(0, 3).Select(c => c == shape.Normal ? plane : Slot(reference, e, c))];
-                slants[leg] = (End(0), End(1), held[leg], held[leg + 1]);
+                int along = shape.Steps[leg].Axis;
+                slants[leg] = own ? (End(0), End(1), along, along, true) : (End(0), End(1), held[leg], held[leg + 1], false);
                 CheckOnlyRelations(sweep, _lines[sweep.Path[shape.Legs[leg]].LineId], shape, leg);
             }
             int[] bends = [.. shape.Bends.Select(arc => arc >= 0 ? Radius(_lines[sweep.Path[arc].LineId]) : -1)];
@@ -1823,8 +1855,12 @@ internal static class FamilyModelBuilder
             // The ends of the leg that the path starts or stops at.
             var curve = sweep.Path[shape.Legs[index]];
             var free = new List<int>();
-            if (index == 0) free.Add(curve.Reversed ? 1 : 0);
-            if (index == shape.Steps.Count - 1) free.Add(curve.Reversed ? 0 : 1);
+            if (shape.Own.Contains(index)) free.AddRange([0, 1]);
+            else
+            {
+                if (index == 0) free.Add(curve.Reversed ? 1 : 0);
+                if (index == shape.Steps.Count - 1) free.Add(curve.Reversed ? 0 : 1);
+            }
             foreach (var dimension in records.Dimensions.Where(d => d.References.Any(r => r.ElementId == leg.Id)))
                 if (!_tangentRead.Contains(dimension.Id)
                     && !dimension.References.Where(r => r.ElementId == leg.Id).All(r => r.GeometryTag == 0 && free.Contains(r.SubTag)))
@@ -1903,10 +1939,12 @@ internal static class FamilyModelBuilder
         /// <see cref="EllipseShape"/>), and that the sketch holds at no angle but those it stores.</summary>
         private void CheckEllipse(FamilySketchLine line, int normal)
         {
-            var ellipse = line.Ellipse!;
             if (EllipseShape(line, normal) == null) throw Unsupported($"curve {line.Id}");
-            // The angles the sketch holds the ends at are those the curve stores; what else it holds is not known.
-            foreach (var held in EllipseAngles(line))
+            // The angles the sketch holds the ends at are those the curve stores; what else it holds is not known. A half of a
+            // whole ellipse has the angles of the closed curve it is a half of.
+            var owner = line.CircleId is int closed ? _lines[closed] : line;
+            var ellipse = owner.Ellipse!;
+            foreach (var held in EllipseAngles(owner))
                 if (held.Parameter switch
                 {
                     2 => false,
@@ -1916,6 +1954,8 @@ internal static class FamilyModelBuilder
                 })
                     throw Unrecognized($"angle {held.Parameter} of curve {line.Id}");
             _ellipses.Add(line.Id);
+            // What the file names of the whole ellipse is named of its halves.
+            if (line.CircleId is int whole) _ellipses.Add(whole);
         }
 
         /// <summary>The arc and its end that the sketch holds at no angle, in a profile that is one arc of half a circle and the
@@ -1945,8 +1985,10 @@ internal static class FamilyModelBuilder
 
         /// <summary>Whether the sketch holds the turn of an ellipse and the angles of both its ends: else its solver may turn the
         /// ellipse or slide an end along it once something moves.</summary>
-        private bool HoldsEllipse(FamilySketchLine line) =>
-            new[] { 2, 5, 6 }.All(parameter => EllipseAngles(line).Any(held => held.Parameter == parameter));
+        private bool HoldsEllipse(FamilySketchLine line) => line.CircleId is int closed
+            // The halves of a whole ellipse end on its first axis, which only its turn moves.
+            ? EllipseAngles(_lines[closed]).Any(held => held.Parameter == 2)
+            : new[] { 2, 5, 6 }.All(parameter => EllipseAngles(line).Any(held => held.Parameter == parameter));
 
         /// <summary>The coordinate of the plane of a sketch along its normal, and of the axis along the third axis, and the
         /// corners of the loops (the plane for the coordinate along the normal).</summary>
@@ -2345,7 +2387,15 @@ internal static class FamilyModelBuilder
             records.SourceIds.GetValueOrDefault(element, (long)element) > records.SourceIds.GetValueOrDefault(than, (long)than);
 
         private bool IsLoose(int element) =>
-            records.HiddenTexts?.ContainsKey(element) == true || records.Connectors?.ContainsKey(element) == true;
+            records.HiddenTexts?.ContainsKey(element) == true || records.Connectors?.ContainsKey(element) == true || IsFreeInstance(element);
+
+        /// <summary>An instance of a loaded family that has no geometry in any type and stands on nothing, unpinned: it draws
+        /// nothing and moves freely, so a dimension that only places it holds nothing of the shape. Nothing may follow it either: only
+        /// dimensions refer to it, no plane or instance that stands on a plane of it.</summary>
+        private bool IsFreeInstance(int element) =>
+            _instances.TryGetValue(element, out var instance) && instance is { Shown: false, DrawsNothing: true, Pinned: false, HostId: <= 0 }
+            && !_instances.Values.Any(other => other.Host?.ElementId == element || other.HostId == element)
+            && records.Referrers.All(r => r.TargetId != element || r.RecordId == element || r.ClassName is "LinearDimString" or "Alignment");
 
         /// <summary>Whether what the reference names moves freely along the axis: an unpinned text along an axis of its work plane,
         /// an unpinned connector by one of its own planes that faces along the axis, in the plane it stands on.</summary>
@@ -2353,6 +2403,8 @@ internal static class FamilyModelBuilder
         {
             if (records.HiddenTexts?.GetValueOrDefault(reference.ElementId) is { } text)
                 return !text.Pinned && Math.Abs(text.Normal[axis]) <= Tolerance;
+            // A free instance moves as a whole along any axis, whatever of it the reference names.
+            if (IsFreeInstance(reference.ElementId)) return true;
             var connector = records.Connectors![reference.ElementId];
             if (connector.Pinned || reference.SubTag != -1 || !connector.CentrePlanes.TryGetValue(reference.GeometryTag, out var normal)
                 || !(Math.Abs(Math.Abs(normal[axis]) - 1) <= Tolerance))
@@ -2503,7 +2555,8 @@ internal static class FamilyModelBuilder
                 // An end of an arc, or of a line along no axis, outside the profile is a place of its own that no form stands
                 // on: it takes part as it is.
                 if (reference.SubTag is 0 or 1)
-                    return line.IsStraight || line.Arc != null || _ellipses.Contains(id) ? Slot(line, reference.SubTag, axis)
+                    // The ends of a closed curve that is read as its halves are tied to nothing of it.
+                    return (line.IsStraight || line.Arc != null || _ellipses.Contains(id)) && !_halved.Contains(id) ? Slot(line, reference.SubTag, axis)
                         : throw Unsupported($"curve {id} measured by {source}");
             }
             if (_ellipses.Contains(id)) return OnEllipse(_lines[id], reference, axis, source);
@@ -2906,7 +2959,7 @@ internal static class FamilyModelBuilder
         {
             var ellipse = line.Ellipse!;
             bool first = Math.Abs(ellipse.XAxis[component]) > 0.5;
-            int node = Keyed(("semiaxis", line.Id, first), first ? ellipse.XRadius : ellipse.YRadius, line.Id);
+            int node = Keyed(("semiaxis", line.CircleId ?? line.Id, first), first ? ellipse.XRadius : ellipse.YRadius, line.CircleId ?? line.Id);
             _nodes[node].Length = true;
             return node;
         }
@@ -3074,6 +3127,25 @@ internal static class FamilyModelBuilder
         // An arc no held angle holds keeps its radius, and its centre keeps its place from both ends: Revit 2022 moved such
         // an arc with its ends in every type it was seen in. These yield to what does hold the circle; where the ends move
         // apart they contradict each other and the type is refused.
+        // Only a relation between radii gives one: a radius or a diameter does, and an alignment passes it on, but the arc it
+        // names may itself have its radius from this one. A type that changes any other radius is refused.
+        private void KeepRadii(List<(FamilySketchLine Line, int Axis)> arcs)
+        {
+            if (arcs.Count == 0) return;
+            var ungiven = _keys.Where(key => key.Key is ("radius", int)).Select(key => Root(key.Value)).ToHashSet();
+            var giving = _equations.Where(equation => !equation.IsWeak)
+                .Select(equation => equation.Terms.Select(term => Root(term.Node)).Distinct().ToList())
+                .Where(nodes => nodes.All(ungiven.Contains)).ToList();
+            for (bool given = true; given;)
+            {
+                given = false;
+                foreach (var radii in giving)
+                    if (radii.Where(ungiven.Contains).ToList() is [int only]) given |= ungiven.Remove(only);
+            }
+            foreach (var circle in arcs.GroupBy(arc => Root(Radius(arc.Line))).Where(circle => ungiven.Contains(circle.Key)))
+                _stays.Add(([circle.Key], circle.First().Line.Id, false));
+        }
+
         private void KeepShapes(List<(FamilySketchLine Line, int Axis)> arcs)
         {
             foreach (var (line, axis) in arcs)
@@ -3185,6 +3257,7 @@ internal static class FamilyModelBuilder
                         // The angle between its ends turns an arc about its centre: it keeps no shape of its own.
                         var spanned = _spanArcs.GetValueOrDefault(line.Id);
                         if (!held[0] && !held[1] && spanned == null) _looseArcs.Add((line, axis));
+                        else if (held[0] != held[1] && turned) _halfHeldTurned.Add((line, axis));
                         else if (held[0] != held[1] && sweepArcs.Contains(line.Id)) _halfHeldArcs.Add((line, axis));
                         int span = spanned == null ? -1 : SpanNode(spanned.Angle, line.Id);
                         foreach (var (end, angle) in new[] { (0, start), (1, finish) })
@@ -3712,6 +3785,14 @@ internal static class FamilyModelBuilder
                         Merge(Slot(line, joint.End, axis), Slot(other, joint.OtherEnd, axis), line.Id);
                     continue;
                 }
+                if (_ownLegs.Contains(line.Id) || _ownLegs.Contains(other.Id))
+                {
+                    // The ends of a leg along no axis that no arc rounds are where the legs it joins end.
+                    if (joint.End is not (0 or 1) || joint.OtherEnd is not (0 or 1)) throw Unsupported($"join of curve {line.Id}");
+                    for (int axis = 0; axis < 3; axis++)
+                        Merge(Slot(line, joint.End, axis), Slot(other, joint.OtherEnd, axis), line.Id);
+                    continue;
+                }
                 if (_collinear.ContainsValue(line.Id) || _collinear.ContainsValue(other.Id))
                 {
                     // The ends of the line a slanted leg lies on are where the lines it joins end.
@@ -3971,7 +4052,14 @@ internal static class FamilyModelBuilder
                     _lines.TryGetValue(reference.ElementId, out var line) && !_apartLines.Contains(line.Id) && Reads(line.SketchId))))
                 return;
             var freeLines = _freeEnds.Select(end => end.Line).ToHashSet();
-            foreach (var line in _lines.Values.Where(line => Reads(line.SketchId) && !_apartLines.Contains(line.Id)
+            // A sketch that nothing outside it refers to but its sketch plane and a group of drawings that copies it (an array of
+            // model lines) places no form and holds no relation: its lines are no part of the model.
+            var sketchIds = _lines.Values.Where(line => line.SketchId > 0).Select(line => line.SketchId).ToHashSet();
+            int SketchOf(int id) => _lines.TryGetValue(id, out var of) ? of.SketchId : sketchIds.Contains(id) ? id : 0;
+            var touched = records.Referrers.Where(r => r.ClassName is not ("SketchPlane" or "ElementGroup")
+                    && SketchOf(r.TargetId) is > 0 and var inside && SketchOf(r.RecordId) != inside)
+                .Select(r => SketchOf(r.TargetId)).ToHashSet();
+            foreach (var line in _lines.Values.Where(line => Reads(line.SketchId) && touched.Contains(line.SketchId) && !_apartLines.Contains(line.Id)
                          && !freeLines.Contains(line.Id) && !line.IsRevolutionAxis && line.Arc == null && line.Ellipse == null
                          && Slants(line, AxisOf(ReferenceSketchNormal(line.SketchId)!)!.Value)))
                 if (_slanted.Add(line.Id)) _leaning.Add(line.Id);
@@ -4625,6 +4713,7 @@ internal static class FamilyModelBuilder
             Dictionary<int, (int Plane, int AxisPosition, int[][][] Corners)> placed, Dictionary<int, PlacedSweep> swept,
             Dictionary<int, int[]> origins)
         {
+            _laidStays.Clear();
             var variables = new List<FamilyVariable>();
             var index = new Dictionary<int, int>();
             int Variable(int node)
@@ -4803,7 +4892,7 @@ internal static class FamilyModelBuilder
                     Gaps = [.. gaps.Select(gap => new FamilyGap(Corner(gap.First), Corner(gap.Second)))],
                     Bends = bends.Any(arc => arc >= 0) ? [.. bends.Select(arc => arc >= 0 ? Variable(arc) : -1)] : [],
                     Slants = [.. swept[sweep.Id].Slants.Select(slant => slant is { } s
-                        ? new FamilySlant(Corner(s.From), Corner(s.To), s.HeldStart, s.HeldEnd) : null)],
+                        ? new FamilySlant(Corner(s.From), Corner(s.To), s.HeldStart, s.HeldEnd, s.Own) : null)],
                     Turn = turnNodes is { } nodes ? new FamilyTurn(Variable(nodes.Radius), Variable(nodes.Angle), shape.Turn!.Centre) : null,
                     CapEdgeCaps = sweep.Path.Count > 0 && records.EdgeCopies.TryGetValue(sweep.Path[0].LineId, out var copy)
                         ? (Variable(Cap(_extrusions[copy.ExtrusionId], false)), Variable(Cap(_extrusions[copy.ExtrusionId], true))) : null,

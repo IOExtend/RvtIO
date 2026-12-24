@@ -12,6 +12,18 @@ API between minor releases.
   stored for every type:
   - A sweep whose profile is a loaded family with lines that end together and no join between them: the profile is closed where each
     such end meets exactly one other, if no parameter gives the profile anything.
+  - A dimension or alignment to a side face of a sweep with a loaded profile that a parameter of the host drives: the face is tied to
+    the corner of the profile where the loaded family puts it in each type.
+  - A leg of a sweep path along no axis that no arc rounds, in an open path or a closed one, whose two corners the other relations
+    place: it meets the legs next to it at mitres. A type that turns such a corner the other way or runs a leg backwards is refused.
+  - A form whose sketch plane is a face of an extrusion that no type draws.
+  - An arc of a revolution that the sketch holds at one end only, where nothing else gives it a shape: it keeps its radius and goes with
+    both its ends, and a type that moves them apart is refused.
+  - A profile that is a whole ellipse, when the sketch holds its turn: it follows its two semi-axes.
+  - A sketch of slanted lines that only an array of drawings copies: it places nothing, so it is not read.
+  - An unlabelled dimension that only places an instance that draws nothing, stands on nothing, is not pinned and that nothing else
+    stands on: it holds nothing of the shape.
+  - A chain of lengths with the flags 140, none of them locked or marked equal: they are ordinary lengths, as one such length was.
   - A dimension or alignment to a side face of a sweep with a loaded profile that keeps its saved shape, to the edge of a side of a
     blend on one of its caps, or, along no axis, an alignment of straight sides of extrusions, also as faces of a combination.
   - A loaded profile whose one driven parameter has a formula of the one length it is drawn with: the length is the one that makes
@@ -45,8 +57,8 @@ API between minor releases.
 - The types of a family are now computed when a sweep runs once round a circle, drawn or picked from the edges of a cap of an
   extrusion, as a ring does: it is the revolution of its profile about the axis of the circle. The profile must stand in a plane
   through that axis, at the circle, and lie on one side of the axis. It goes with the ring where an alignment or a length of zero keeps
-  it on the planes through its point; where nothing does, a type that moves that point is refused. Its facets round the axis are as many as the file stores for the
-  saved type, whatever radius another type gives it.
+  it on the planes through its point; where nothing does, a type that moves that point is refused. It has the facets round the axis
+  that any revolution has, whatever number the file stores for the saved type.
 - The types of a family are now computed when a sketch holds the end of an arc by a tangent join to a straight side that the sketch
   keeps along its axis, whose end meets the arc where the radius is square to it: the end is held at that angle. Before, such a
   family was refused for the tangent join.
@@ -69,8 +81,8 @@ API between minor releases.
 - The types of a family are now computed when the path of a sweep has a leg along no axis of its plane, next to a leg along an
   axis and rounded to it by a tangent arc of any turn below half a turn, in C# and in the page. The end of such a leg that the path
   starts or stops at must be held by a locked alignment or a dimension, and a type is refused where a leg runs the other way
-  than saved, a corner turns the other way, or a leg is no longer than its arc takes. A corner without an arc, a bend between two
-  such legs and a profile on one are still refused.
+  than saved, a corner turns the other way, or a leg is no longer than its arc takes. A leg with an arc at one end and a mitre at the
+  other, a bend between two such legs and a profile on one are still refused.
   The saved type of such a family, drawn from the faces the file stores until now, is computed too and has the facets of the others.
 - The types of a family are now computed when a locked angle holds a line of a sketch that no form uses, such as a guide
   triangle under a grille. Such a line may place no form: the sketch is looked at once, on the shape the other relations give, and
@@ -141,6 +153,8 @@ API between minor releases.
 
 ### Fixed
 
+- A type of a family whose dimension measures to an end of a whole circle of a profile is now refused. The dimension moved nothing of
+  the circle, so a type with another value showed the shape of the saved one.
 - A computed type of a family now draws a combination of forms without voids as the one solid its forms make, as Revit does, in C# and
   in the page. Before, each form was drawn whole, so the faces inside the solid were drawn too and counted in its area. Where the join
   gives no closed shape, or the forms differ in material, they are still drawn whole.

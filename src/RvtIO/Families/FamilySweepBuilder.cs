@@ -147,8 +147,12 @@ internal static class FamilySweepBuilder
         (3 - normal - step.Axis, step.Axis == (normal + 1) % 3 ? step.Way : -step.Way);
 
     // The line a leg lies on when it runs along no axis of the plane of the path (see FamilySweep.Slants), else null.
-    private static FamilySlant? SlantOf(FamilySweep sweep, int segment) =>
-        sweep.Slants.Count > 0 && segment >= 0 && segment < sweep.Slants.Count ? sweep.Slants[segment] : null;
+    private static FamilySlant? SlantOf(FamilySweep sweep, int segment)
+    {
+        if (sweep.Slants.Count == 0) return null;
+        if (sweep.Closed) segment = (segment % sweep.Slants.Count + sweep.Slants.Count) % sweep.Slants.Count;
+        return segment >= 0 && segment < sweep.Slants.Count ? sweep.Slants[segment] : null;
+    }
 
     // Whether a corner of an open path has a leg next to it that runs along no axis (the arc that rounds it is then tangent to both).
     private static bool LeansAt(FamilySweep sweep, int corner) => SlantOf(sweep, corner - 1) != null || SlantOf(sweep, corner) != null;
@@ -160,7 +164,8 @@ internal static class FamilySweepBuilder
     /// corner and the other is where the line of the leg is at it; the vertex has no variable for that one (-1).</summary>
     private static double[] Corner(FamilySweep sweep, IReadOnlyList<double> positions, int corner)
     {
-        var vertex = sweep.Path[corner];
+        // The last leg of a closed path ends at its first corner.
+        var vertex = sweep.Path[sweep.Closed ? (corner % sweep.Path.Count + sweep.Path.Count) % sweep.Path.Count : corner];
         if (sweep.Slants.Count == 0) return [positions[vertex.X], positions[vertex.Y], positions[vertex.Z]];
         double At(int variable) => variable < 0 ? 0 : positions[variable];
         double[] at = [At(vertex.X), At(vertex.Y), At(vertex.Z)];
@@ -225,9 +230,12 @@ internal static class FamilySweepBuilder
     /// <see cref="Holds"/> see to the lengths). A corner of such a leg and another that no arc rounds is none the model makes.</summary>
     private static bool SlantsHold(FamilySweep sweep, IReadOnlyList<double> positions, double[] stored)
     {
-        if (sweep.Closed || sweep.Turn != null || sweep.Slants.Count != sweep.Steps.Count) return false;
-        for (int corner = 1; corner < sweep.Steps.Count; corner++)
-            if (LeansAt(sweep, corner) && (sweep.Bends.Count == 0 || sweep.Bends[corner] < 0)) return false;
+        if (sweep.Turn != null || sweep.Slants.Count != sweep.Steps.Count) return false;
+        // Where a leg that leans is not rounded by an arc it meets its neighbour at a mitre, which only an own leg may.
+        bool Mitred(int corner) => sweep.Bends.Count == 0 || sweep.Bends[corner] < 0;
+        for (int corner = sweep.Closed ? 0 : 1; corner < sweep.Steps.Count; corner++)
+            if (LeansAt(sweep, corner) && Mitred(corner)
+                && (SlantOf(sweep, corner - 1) is { Own: false } || SlantOf(sweep, corner) is { Own: false })) return false;
         for (int segment = 0; segment < sweep.Steps.Count; segment++)
         {
             if (SlantOf(sweep, segment) is not { } slant) continue;
@@ -240,7 +248,7 @@ internal static class FamilySweepBuilder
             var saved = Run(sweep, stored, segment);
             if (!(Dot(run, saved) > Tolerance)) return false;
         }
-        for (int corner = 1; corner < sweep.Steps.Count; corner++)
+        for (int corner = sweep.Closed ? 0 : 1; corner < sweep.Steps.Count; corner++)
         {
             if (!LeansAt(sweep, corner)) continue;
             var (first, second) = (Run(sweep, positions, corner - 1), Run(sweep, positions, corner));
@@ -985,7 +993,15 @@ internal static class FamilySweepBuilder
         var meeting = new[] { corner - 1, corner }.Where(segment => sweep.Closed || segment >= 0 && segment < count).ToList();
         if (meeting.Any(segment => SlantOf(sweep, segment) != null))
         {
-            // A leg along no axis ends the path here (a corner it shares with another is rounded by an arc, or is refused).
+            // A leg along no axis ends the path here, or meets the next at a mitre: the point is point.A from both, so it is on
+            // the sum of the two sides over one more than the cosine between them (the sides turn as the legs do).
+            if (meeting.Count == 2 && meeting.All(segment => SlantOf(sweep, (segment + count) % count) is not { Own: false }))
+            {
+                var (one, other) = (SideOf(sweep, positions, meeting[0]), SideOf(sweep, positions, meeting[1]));
+                double scale = point.A / (1 + Dot(one, other));
+                for (int axis = 0; axis < 3; axis++) at[axis] += scale * (one[axis] + other[axis]);
+                return at;
+            }
             if (meeting.Count != 1) throw new InvalidOperationException("A mitre of a leg along no axis.");
             var side = SideOf(sweep, positions, meeting[0]);
             for (int axis = 0; axis < 3; axis++) at[axis] += point.A * side[axis];
