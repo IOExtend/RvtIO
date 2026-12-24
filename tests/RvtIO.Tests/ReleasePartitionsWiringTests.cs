@@ -32,12 +32,13 @@ public class ReleasePartitionsWiringTests
             int? wallFunction = null;
             int? chunkCount = null;
             bool scannedNames = false;
+            Action<Model.Element>? archiveGeometry = archiveExport ? new GeometryFaceStore(new PartitionChunks.Backing(archive)).ArchiveForExport : null;
             var reader = new RvtFileReader(new RvtReaderOptions
             {
                 ReleasePartitions = releasePartitions,
                 CreatePartitionScratch = useScratch ? () => new MemoryStream() : null,
                 ReadSourceSceneGeometry = archiveExport,
-                ArchiveExportGeometry = archiveExport ? new GeometryFaceStore(new PartitionChunks.Backing(archive)).ArchiveForExport : null,
+                ArchiveExportGeometry = archiveGeometry,
             })
             {
                 CaptureRecordWalk = state =>
@@ -71,6 +72,8 @@ public class ReleasePartitionsWiringTests
             };
             var info = reader.Read(path);
 
+            // The exporter puts the faces it takes out of the archive back with the same archive.
+            Assert.Same(archiveGeometry, info.ExportGeometryArchive);
             Assert.NotNull(chunkCount);
             Assert.True(scannedNames);
             Assert.Equal(releasePartitions, chunkCount == 0);
