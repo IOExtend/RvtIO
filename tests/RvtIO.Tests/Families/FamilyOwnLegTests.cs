@@ -232,6 +232,16 @@ public class FamilyOwnLegTests
     public void ARelationToTheWholeOfALegThatNoArcRoundsIsRefused() =>
         SyntheticSweep.AssertRefused(Records().Add(SyntheticFamily.Alignment(36, 0, (10, 0, -1), (63, 0, -1))), "unsupported-construct", "line 63 measured by 36");
 
+    // A right angle between the leg that no arc rounds and its neighbour is one the corners of the leg do not keep.
+    [Fact]
+    public void APerpendicularConstraintNamingALegThatNoArcRoundsIsRefused()
+    {
+        var records = Records();
+
+        SyntheticSweep.AssertRefused(records with { Constraints = [.. records.Constraints, new(60, "VarSketchLSegPerpToLSegConstrObj", 62, 63)] },
+            "unrecognized-reference", "VarSketchLSegPerpToLSegConstrObj of sketch 60");
+    }
+
     // The page computes the corners of a leg that no arc rounds, and refuses the types the leg does not hold in, as C# does.
     [SkippableFact]
     public void AnOwnLegIsComputedAsInCSharp()

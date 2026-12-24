@@ -4097,9 +4097,12 @@ internal static class FamilyModelBuilder
         {
             var profiles = FormSketches();
             var sketches = profiles.Concat(modelLines.Select(id => _lines[id].SketchId)).ToHashSet();
-            // The profiles of extrusions and sweeps that have a slanted line.
+            // The profiles of extrusions and sweeps that have a slanted line, and the paths whose legs run along no axis.
             var slanted = _extrusions.Values.SelectMany(Curves).Concat(_sweeps.Values.SelectMany(Curves))
-                .Where(line => _slanted.Contains(line.Id)).Select(line => line.SketchId).Concat(_leaning.Select(id => _lines[id].SketchId)).ToHashSet();
+                .Where(line => _slanted.Contains(line.Id)).Select(line => line.SketchId)
+                .Concat(_sweeps.Values.SelectMany(PathCurves)
+                    .Where(line => line.Arc == null && line.Ellipse == null && Direction(line) == null).Select(line => line.SketchId))
+                .Concat(_leaning.Select(id => _lines[id].SketchId)).ToHashSet();
             // The sketches with a side whose slope a label gives (RelateSlopes): a right angle there would turn another side with
             // the label, which the model does not follow.
             var turning = _turningSlopes.Select(id => _lines[id].SketchId).ToHashSet();
