@@ -489,6 +489,7 @@ internal static class FamilyTypeProgram
                             Corners([slant.From, slant.To]);
                             json.WriteNumberValue(slant.HeldStart);
                             json.WriteNumberValue(slant.HeldEnd);
+                            if (slant.Own) json.WriteBooleanValue(true);
                             json.WriteEndArray();
                         }
                         json.WriteEndArray();

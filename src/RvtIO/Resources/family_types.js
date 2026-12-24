@@ -796,10 +796,15 @@
   // A leg of a path that runs along no axis of its plane (FamilySweep.Slants): [[from, to], heldStart, heldEnd], the two points of
   // the line it lies on and the axis whose coordinate holds each of its corners; null for a leg along an axis, and for every leg
   // of data that has none.
+  // A leg no arc rounds (an own leg) has a fourth entry, true: its line is the one through its own corners.
   const slantOf = (sweep, segment) => {
     const slants = sweep.slants ?? [];
+    if (sweep.closed && slants.length > 0) segment = (segment % slants.length + slants.length) % slants.length;
     return segment >= 0 && segment < slants.length ? slants[segment] ?? null : null;
   };
+
+  // Whether the leg a slant stands for is no leg along no axis (null), or one no arc rounds.
+  const isOwn = (slant) => slant === null || slant[3] === true;
 
   // Whether a corner of an open path has a leg next to it that runs along no axis.
   const leansAt = (sweep, corner) => slantOf(sweep, corner - 1) !== null || slantOf(sweep, corner) !== null;
@@ -809,7 +814,9 @@
   // A corner of the path (FamilySweepBuilder.Corner). Where a leg along no axis starts or stops, one coordinate is the variable of
   // the corner and the other is where the line of the leg is at it.
   const sweepCorner = (sweep, positions, corner) => {
-    const at = sweep.path[corner].map((variable) => positions[variable]);
+    // The last leg of a closed path ends at its first corner.
+    const at = sweep.path[sweep.closed ? (corner % sweep.path.length + sweep.path.length) % sweep.path.length : corner]
+      .map((variable) => positions[variable]);
     if ((sweep.slants ?? []).length === 0) return at;
     const starting = slantOf(sweep, corner);
     const ending = slantOf(sweep, corner - 1);
@@ -870,9 +877,12 @@
   const slantsHold = (sweep, positions, stored) => {
     const count = sweep.steps.length;
     const bends = sweep.bends ?? [];
-    if (sweep.closed || sweep.turn || (sweep.slants ?? []).length !== count) return false;
-    for (let corner = 1; corner < count; corner++) {
-      if (leansAt(sweep, corner) && (bends.length === 0 || bends[corner] < 0)) return false;
+    if (sweep.turn || (sweep.slants ?? []).length !== count) return false;
+    // Where a leg that leans is not rounded by an arc it meets its neighbour at a mitre, which only an own leg may.
+    for (let corner = sweep.closed ? 0 : 1; corner < count; corner++) {
+      const before = slantOf(sweep, corner - 1);
+      const after = slantOf(sweep, corner);
+      if (leansAt(sweep, corner) && (bends.length === 0 || bends[corner] < 0) && !(isOwn(before) && isOwn(after))) return false;
     }
     for (let segment = 0; segment < count; segment++) {
       const slant = slantOf(sweep, segment);
@@ -883,7 +893,7 @@
       if (!run.every(Number.isFinite) || !(sweepLength(sweep, stored, segment) > TOLERANCE)) return false;
       if (!(dotOf(run, sweepRun(sweep, stored, segment)) > TOLERANCE)) return false;
     }
-    for (let corner = 1; corner < count; corner++) {
+    for (let corner = sweep.closed ? 0 : 1; corner < count; corner++) {
       if (!leansAt(sweep, corner)) continue;
       const first = sweepRun(sweep, positions, corner - 1);
       const second = sweepRun(sweep, positions, corner);
@@ -939,7 +949,15 @@
     const count = sweep.steps.length;
     const meeting = [corner - 1, corner].filter((segment) => sweep.closed || (segment >= 0 && segment < count));
     if (meeting.some((segment) => slantOf(sweep, segment) !== null)) {
-      // A leg along no axis ends the path here (a corner it shares with another is rounded by an arc, or is refused).
+      // A leg along no axis ends the path here, or meets the next at a mitre: the point is a from both, so it is on the sum of the
+      // two sides over one more than the cosine between them (the sides turn as the legs do).
+      if (meeting.length === 2 && meeting.every((segment) => isOwn(slantOf(sweep, (segment + count) % count)))) {
+        const one = sweepSide(sweep, positions, meeting[0]);
+        const other = sweepSide(sweep, positions, meeting[1]);
+        const scale = a / (1 + dotOf(one, other));
+        for (let axis = 0; axis < 3; axis++) point[axis] += scale * (one[axis] + other[axis]);
+        return point;
+      }
       if (meeting.length !== 1) throw new Error('A mitre of a leg along no axis.');
       const across = sweepSide(sweep, positions, meeting[0]);
       for (let axis = 0; axis < 3; axis++) point[axis] += a * across[axis];

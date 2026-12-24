@@ -2123,6 +2123,104 @@ public class FamilyModelBuilderTests
             _ => SyntheticFamily.Leaf().Add(SyntheticFamily.Alignment(37, 0, (2, 0, -1), (Text, 92, -1))),
         }, "unrecognized-reference", $"element {Text}");
 
+    // An instance of a loaded family that draws nothing in any type, unshown, unpinned and standing on nothing, moves freely: what
+    // only places it holds nothing of the shape, as for a hidden text.
+    private const int Free = 63;
+
+    private static FamilyRecords WithInstance(FamilyInstanceRecord instance, params FamilyDimensionRecord[] dimensions) =>
+        dimensions.Aggregate(SyntheticFamily.Leaf() with { Instances = [instance], Symbols = [new(70, 999, [], new Dictionary<int, FamilyLocalPlane>())],
+            // A parameter reaches it, so a dimension that places it is not left out as one of an instance no type changes.
+            Associations = [new(Free, 100, Width)] },
+            (records, dimension) => records.Add(dimension));
+
+    private static FamilyInstanceRecord Instance(int host = -1) =>
+        new(Free, 70, 70, [0, 0, 0], [[1, 0, 0], [0, 1, 0], [0, 0, 1]], host, HostNormal: host > 0 ? [0, 0, 1] : null) { DrawsNothing = true };
+
+    [Fact]
+    public void ADimensionThatOnlyPlacesAFreeInstanceChangesNothing()
+    {
+        var (corners, start, end) = Shape(WithInstance(Instance(), SyntheticFamily.Alignment(37, 0, (2, 0, -1), (Free, 9, -1)),
+            SyntheticFamily.Alignment(38, 1, (Free, 9, -1), (5, 0, -1))), 4, 3);
+
+        Assert.Equal([(-2, -0.5), (2, -0.5), (2, 0.5), (-2, 0.5)], corners);
+        Assert.Equal(0, start, 1e-12);
+        Assert.Equal(3, end, 1e-12);
+    }
+
+    // What stands on a plane of the instance goes with it: the dimension that places the instance places that too.
+    [Fact]
+    public void AnInstanceThatStandsOnAFreeInstanceFollowsIt()
+    {
+        var records = WithInstance(Instance() with { Origin = [1.5, 0, 0] }, SyntheticFamily.Alignment(37, 0, (3, 0, -1), (Free, 9, -1)));
+        records = records with
+        {
+            Instances = [.. records.Instances!, new(64, 70, 70, [1.5, 0, 0], [[1, 0, 0], [0, 1, 0], [0, 0, 1]], 77,
+                new FamilyReference(Free, 9, -1), [1, 0, 0]) { Shown = true }],
+            Symbols = [new(70, 999, [], new Dictionary<int, FamilyLocalPlane> { [9] = new([0, 0, 0], [1, 0, 0]) })],
+            Associations = [.. records.Associations, new(64, 100, Width)],
+        };
+        var model = FamilyModelBuilder.Build(records).Model!;
+
+        var positions = FamilySolver.Solve(model, new Dictionary<long, double> { [Width] = 5, [Height] = 2 }).Positions!;
+
+        Assert.Equal(2.5, positions[Assert.Single(model.Placements!).Origin[0]], 1e-9);
+    }
+
+    [Fact]
+    public void ADimensionToAFreeInstanceThatASketchPlaneStandsOnIsNotDropped() =>
+        AssertRefused(WithInstance(Instance(), SyntheticFamily.Alignment(37, 0, (2, 0, -1), (Free, 9, -1)))
+            .Add(new FamilyReferrer(77, "SketchPlane", "SketchPlane.m_hostId", Free)), "unrecognized-reference", $"{Free}");
+
+    [Theory]
+    // The family may draw something, or cut: it is not known to draw nothing.
+    [InlineData("draws")]
+    [InlineData("shown")]
+    [InlineData("pinned")]
+    [InlineData("hosted")]
+    // Two along one axis hold the planes they measure from a distance apart.
+    [InlineData("two along one axis")]
+    // A label sets a parameter.
+    [InlineData("labelled")]
+    public void ADimensionThatDoesMoreThanPlaceAFreeInstanceIsUnrecognized(string placing)
+    {
+        var instance = placing switch
+        {
+            "draws" => Instance() with { DrawsNothing = false },
+            "shown" => Instance() with { Shown = true },
+            "pinned" => Instance() with { Pinned = true },
+            "hosted" => Instance(host: 8),
+            _ => Instance(),
+        };
+        FamilyDimensionRecord[] dimensions = placing switch
+        {
+            "two along one axis" => [SyntheticFamily.Alignment(37, 0, (2, 0, -1), (Free, 9, -1)),
+                SyntheticFamily.Alignment(38, 0, (Free, 9, -1), (3, 0, -1))],
+            "labelled" => [SyntheticFamily.Linear(37, 0, 8, [(2, 0, -1), (Free, 9, -1)], [0], [Width], [3])],
+            _ => [SyntheticFamily.Alignment(37, 0, (2, 0, -1), (Free, 9, -1))],
+        };
+
+        AssertRefused(WithInstance(instance, dimensions), "unrecognized-reference", $"{Free}");
+    }
+
+    // Two unlocked segments none of which is equal to the other are two lengths of the flags 140: the weak ones a plane that
+    // another length holds does not keep. A segment marked equal makes a real equality, which this does not know.
+    private static FamilyRecords WithChain(long[] segments)
+    {
+        var leaf = SyntheticFamily.Leaf();
+        return (leaf with { Planes = [.. leaf.Planes, new(9, "RefPlane", 12, [0, 0, 1], [0, 0, 1])] })
+            .Add(SyntheticFamily.Linear(25, 2, 140, [(7, 0, -1), (9, 0, -1), (8, 0, -1)], segments, [-1, -1], [1, 1]));
+    }
+
+    [Fact]
+    public void ALengthChainOfUnlockedSegmentsWithTheFlags140IsOrdinaryLengths() =>
+        Assert.Null(Solve(WithChain([0, 0]), 3, 2).Refusal);
+
+    [Theory]
+    [InlineData(0L, 2L)]
+    [InlineData(1L, 0L)]
+    public void ALengthChainWithTheFlags140WhoseSegmentsAreNotAllUnlockedRefuses(long first, long second) =>
+        AssertRefused(WithChain([first, second]), "unrecognized-reference", "segments of dimension 25");
+
     // A connector on the top plane (normal along z) with its own planes 1 and 2 through its centre, facing x and y. Free in the
     // plane it stands on, it follows what it is locked to there and moves nothing else.
     private const int Connector = 62;

@@ -97,7 +97,7 @@ internal static class FamilyRecordReader
                 relations = relations with
                 {
                     Instances = relations.Instances.Select(instance => empty.Contains(instance.Id)
-                        ? instance with { Shown = false } : instance).ToList(),
+                        ? instance with { Shown = false, DrawsNothing = true } : instance).ToList(),
                 };
             }
         }
@@ -476,7 +476,7 @@ internal static class FamilyRecordReader
     }
 
     // The voids that cut each solid of a combination, from the pairs of its map as they follow one another in the record.
-    private static Dictionary<long, long[]> VoidsOfSolids(IReadOnlyList<WideBlockWalker.Capture> captures)
+    internal static Dictionary<long, long[]> VoidsOfSolids(IReadOnlyList<WideBlockWalker.Capture> captures)
     {
         var pairs = new List<(long Solid, List<long> Voids)>();
         foreach (var capture in captures)
@@ -485,7 +485,7 @@ internal static class FamilyRecordReader
         return pairs.GroupBy(pair => pair.Solid).ToDictionary(group => group.Key, group => group.SelectMany(pair => pair.Voids).ToArray());
     }
 
-    private const string SolidOfPair = "std::pair< ElementId, ElementIdSetWrapper >.first",
+    internal const string SolidOfPair = "std::pair< ElementId, ElementIdSetWrapper >.first",
         VoidOfPair = WideBlockWalker.AllItemsKeyPrefix + "ElementIdSetWrapper.m_set@";
 
     private const int MaxCombinationDepth = 64;

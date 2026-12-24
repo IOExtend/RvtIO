@@ -678,13 +678,51 @@ public class FamilyLoadedProfileTests
         Assert.Equal(code, Compute(records, (Width, 2), (Height, 2), (Depth, 0.2), (Offset, offset)).Refusal?.Code);
     }
 
-    // Where the host drives the profile its faces are no fixed distance from the path; nor is a face the history does not name read.
+    // A face the history does not name is not read.
+    [Fact]
+    public void AFaceOfALoadedProfileTheHistoryDoesNotNameIsUnrecognized() =>
+        AssertRefused(Swept(Bare()).Add(SyntheticFamily.Linear(40, 0, 12, [(2, 0, -1), (Sweep, 9, -1)], [1], [-1], [0.15])),
+            "unrecognized-reference", "tag 9 of element 50");
+
+    // Where the host drives the profile, its inner side stands at the 0.2 the host gives it, not at the 0.15 it was saved at: a
+    // plane held at the saved distance from that face is refused, one held at the given distance is not.
     [Theory]
-    [InlineData(true, 1)]
-    [InlineData(false, 9)]
-    public void AFaceOfALoadedProfileThatIsDrivenOrNotNamedIsUnrecognized(bool driven, int tag) =>
-        AssertRefused(Swept(driven ? WithSides(Rectangle()) : Bare()).Add(SyntheticFamily.Linear(40, 0, 12, [(2, 0, -1), (Sweep, tag, -1)],
-            [1], [-1], [0.15])), "unrecognized-reference", $"tag {tag} of element 50");
+    [InlineData(0.2, null)]
+    [InlineData(0.15, "inconsistent")]
+    public void AFaceOfAProfileTheHostDrivesStandsWhereTheHostPutsIt(double distance, string? code)
+    {
+        var records = Swept(WithSides(Rectangle())).Add(SyntheticFamily.Linear(40, 0, 12, [(2, 0, -1), (Sweep, 1, -1)], [1], [-1], [distance]));
+
+        Assert.Equal(code, Compute(records, (Width, 2), (Height, 2), (Depth, 0.2)).Refusal?.Code);
+    }
+
+    // So do its sides on the other legs, and its top: a plane aligned to the face and held by a parameter is accepted only where the
+    // drawn faces have it. The type gives the profile another depth than the saved one, so that a wrong way shows.
+    [Theory]
+    [InlineData(1, 0)]
+    [InlineData(2, 2)]
+    [InlineData(3, 0)]
+    [InlineData(4, 1)]
+    public void AFaceOfAProfileTheHostDrivesIsWhereItIsDrawnOnEachLeg(int tag, int axis)
+    {
+        const double saved = 0.2, depth = 0.25;
+        var driven = Swept(WithSides(Rectangle()));
+        double At(double inside) => tag switch { 1 => -1 + inside, 2 => 2 - inside, 3 => 1 - inside, _ => 0.25 };
+        double[] origin = [0, 0, 0], normal = [0, 0, 0];
+        (origin[axis], normal[axis]) = (At(saved), 1);
+        var datum = axis switch { 0 => (3, 0, -1), 1 => (4, 0, -1), _ => (7, 0, -1) };
+        double stands = driven.Planes.Single(plane => plane.ElementId == datum.Item1).Origin[axis];
+        double From(double place) => Math.Abs(place - stands);
+        var records = (driven with { Planes = [.. driven.Planes, new(9, "RefPlane", 12, origin, normal)] })
+            .Add(SyntheticFamily.Linear(40, axis, 8, [datum, (9, 0, -1)], [0], [Offset], [From(At(saved))]))
+            .Add(SyntheticFamily.Alignment(41, axis, (9, 0, -1), (Sweep, tag, -1)));
+        (long, double)[] type = [(Width, 2), (Height, 2), (Depth, depth)];
+
+        var drawn = Faces(records, [.. type, (Offset, From(At(depth)))]);
+
+        Assert.Contains(drawn, face => Math.Abs(Math.Abs(face.Normal[axis]) - 1) < 1e-9 && face.OuterVertices!.All(p => Math.Abs(p[axis] - At(depth)) < 1e-9));
+        if (tag != 4) Assert.Equal("inconsistent", Compute(records, [.. type, (Offset, From(At(saved)))]).Refusal?.Code);
+    }
 
     // Corners that no join of the sketch makes are closed by where the lines end; where a parameter could move one line and not
     // the other, the type is refused.

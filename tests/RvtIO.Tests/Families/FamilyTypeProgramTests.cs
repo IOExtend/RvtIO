@@ -60,7 +60,7 @@ public partial class FamilyTypeProgramTests
     [InlineData(typeof(FamilyStay), "ElementId Variables Verified")]
     // The lines of the legs along no axis (Slants) are written as "slants" and read by the page.
     [InlineData(typeof(FamilySweep), "Arcs Bends CapEdgeCaps CapsTurned Closed ElementId Gaps Loops MaterialParameterId Normal On Path RingsByRule Slants Steps Turn VisibilityParameterId")]
-    [InlineData(typeof(FamilySlant), "From HeldEnd HeldStart To")]
+    [InlineData(typeof(FamilySlant), "From HeldEnd HeldStart Own To")]
     [InlineData(typeof(FamilyTurn), "Angle Centre Radius")]
     [InlineData(typeof(FamilyStep), "Axis Way")]
     [InlineData(typeof(FamilyGap), "First Second")]
@@ -567,6 +567,25 @@ public partial class FamilyTypeProgramTests
         }
     }
 
+    // A face of a loaded profile the host drives stands where the profile puts it (0.2 from the plane it is dimensioned to): a type
+    // that gives the dimension another length is refused, on the page as in C#.
+    [SkippableFact]
+    public void AFaceOfALoadedProfileTheHostDrivesIsComputedAsInCSharp()
+    {
+        var rectangle = SyntheticLoadedProfile.Rectangle() with
+        {
+            Sides = new Dictionary<int, FamilySideFace> { [1] = new(42, 61) },
+        };
+        var records = SyntheticLoadedProfile.Swept(rectangle)
+            .Add(SyntheticFamily.Linear(40, 0, 12, [(2, 0, -1), (SyntheticSweep.Sweep, 1, -1)], [1], [Offset], [0.2]));
+
+        var codes = AssertSame(Prepared(SyntheticSweep.Built(records)),
+            [(SyntheticSweep.Width, 3), (SyntheticSweep.Height, 4), (SyntheticSweep.Depth, 0.2), (Offset, 0.2)],
+            [(SyntheticSweep.Width, 5), (SyntheticSweep.Height, 3), (SyntheticSweep.Depth, 0.2), (Offset, 0.25)]);
+
+        Assert.Equal(["", "inconsistent"], codes);
+    }
+
     // The page needs nothing of a form no type draws but its relations.
     [SkippableFact]
     public void WhatAFormNoTypeDrawsTiesIsComputedAsInCSharp()
@@ -747,6 +766,20 @@ public partial class FamilyTypeProgramTests
         Assert.Equal(["", "inconsistent"], kept);
         Assert.Equal(["", ""], placed);
         Assert.Equal(["underdetermined"], loose);
+    }
+
+    // A whole ellipse the file stores as two halves is computed as the halves of an ellipse are, and a turn the sketch does not
+    // hold moves it in the type that changes a semi-axis: refused.
+    [SkippableFact]
+    public void AWholeEllipseOfTwoHalvesIsComputedAsInCSharp()
+    {
+        var held = AssertSame(Prepared(Model(SyntheticArcs.ClosedEllipse())),
+            [(Width, 3), (Height, 2), (Radius, 1.5)], [(Width, 3), (Height, 2), (Radius, 2.5)], [(Width, 3), (Height, 2), (Radius, 0)]);
+        var free = AssertSame(Prepared(Model(SyntheticArcs.ClosedEllipse(0))),
+            [(Width, 3), (Height, 2), (Radius, 1.5)], [(Width, 3), (Height, 2), (Radius, 2.5)]);
+
+        Assert.Equal(["", "", "degenerate-geometry"], held);
+        Assert.Equal(["", "inconsistent"], free);
     }
 
     // A plate whose corner (3, 4) is the end of an arc about (0, 0) of the radius of the parameter, cut by the line the height
@@ -988,6 +1021,21 @@ public partial class FamilyTypeProgramTests
         Assert.Equal(["", "", "inconsistent", ""], one);
         Assert.Equal(["", "inconsistent"], unlocked);
         Assert.Equal(["underdetermined"], square);
+    }
+
+    // An arc of a revolution that the sketch holds at one end only moves with its ends in the page as in C#, and the type that
+    // moves them apart is refused there too.
+    [SkippableFact]
+    public void AnArcHeldAtOneEndOfARevolutionIsComputedAsInCSharp()
+    {
+        const long TurnRadius = 100;
+        var codes = AssertSame(Prepared(Model(FamilyRevolutionTests.HalfHeld(endOfTop: 2))),
+            [(TurnRadius, 2), (Height, 2)], [(TurnRadius, 3), (Height, 4)]);
+        var apart = AssertSame(Prepared(Model(FamilyRevolutionTests.HalfHeld(endOfTop: 1))),
+            [(TurnRadius, 2), (Height, 2)], [(TurnRadius, 3), (Height, 2)]);
+
+        Assert.Equal(["", ""], codes);
+        Assert.Equal(["", "inconsistent"], apart);
     }
 
     [SkippableFact]

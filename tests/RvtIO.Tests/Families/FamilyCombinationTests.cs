@@ -136,6 +136,25 @@ public class FamilyCombinationTests
         Assert.Equal<(int, int)>([(10, 1), (11, 2), (12, 1)], Memberships(own));
     }
 
+    // The map is captured flat: a solid, then the voids of its set, one after another; other values may lie between.
+    [Fact]
+    public void TheVoidsOfASolidAreThoseTheMapNamesUpToTheNextSolid()
+    {
+        static WideBlockWalker.Capture Value(string key, long id) => new(key, WideBlockWalker.CaptureKind.Integer, id, 0, null, true, 0, "", "");
+        static WideBlockWalker.Capture Solid(long id) => Value(FamilyRecordReader.SolidOfPair, id);
+        static WideBlockWalker.Capture Void(long id, int item) => Value(FamilyRecordReader.VoidOfPair + item, id);
+
+        var voids = FamilyRecordReader.VoidsOfSolids(
+            [Void(9, 0), Solid(10), Void(12, 0), Value("Element.m_id", 99), Void(13, 1), Solid(11), Solid(14), Void(13, 0),
+            Solid(10), Void(15, 0)]);
+
+        Assert.Equal([10, 11, 14], voids.Keys.Order());
+        Assert.Equal([12, 13, 15], voids[10]);
+        Assert.Empty(voids[11]);
+        Assert.Equal([13], voids[14]);
+        Assert.Empty(FamilyRecordReader.VoidsOfSolids([]));
+    }
+
     // The combination names the voids of each solid; those it does not name for a solid do not cut it.
     [Fact]
     public void ASolidIsSparedByTheVoidsItsCombinationDoesNotNameForIt()

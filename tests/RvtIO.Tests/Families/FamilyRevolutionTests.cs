@@ -332,6 +332,51 @@ public class FamilyRevolutionTests
             RadialDimensions = [],
         };
     }
+    // The arc of Loose with its start held at its angle and not held up the side: the angle leaves the centre free along the side,
+    // so the arc keeps its shape and moves with its ends, as one whose ends nothing holds does.
+    [Fact]
+    public void AnArcOfARevolutionWithOneEndHeldAtItsAngleKeepsItsShapeAndGoesWithItsEnds()
+    {
+        var model = Model(HalfHeld(endOfTop: 2));
+        var positions = Solved(model, 3, 4);
+        var arc = Assert.IsType<FamilyArcSegment>(Assert.Single(Assert.Single(model.Revolutions).Arcs!)[2]);
+
+        Assert.Equal(3, positions[arc.CenterU], 1e-9);
+        Assert.Equal(2, positions[arc.CenterV], 1e-9);
+        Assert.Equal(Math.Sqrt(1.25), positions[arc.Radius], 1e-9);
+    }
+
+    // Where the ends move apart the arc keeps no shape that goes with both, and what Revit does then is not known.
+    [Fact]
+    public void AnArcOfARevolutionWithOneEndHeldWhoseEndsMoveApartIsRefused()
+    {
+        var model = Model(HalfHeld(endOfTop: 1));
+
+        Assert.Equal("inconsistent", FamilySolver.Solve(model, new Dictionary<long, double> { [Radius] = 3, [Height] = 2 }).Refusal?.Code);
+    }
+
+    // Where the relations place both ends themselves, they and the angle give the arc, as before: it keeps no shape of its own.
+    [Fact]
+    public void AnArcOfARevolutionWithOneEndHeldWhoseEndsAreBothPlacedFollowsThem()
+    {
+        var model = Model(HalfHeld(endOfTop: 1) with { Dimensions = Loose(1).Dimensions });
+
+        Assert.Equal([null, null, null], new[] { (2.0, 2.0), (2.5, 2.0), (2.0, 3.0) }.Select(type =>
+            FamilySolver.Solve(model, new Dictionary<long, double> { [Radius] = type.Item1, [Height] = type.Item2 }).Refusal?.Code));
+    }
+
+    internal static FamilyRecords HalfHeld(int endOfTop)
+    {
+        var loose = Loose(endOfTop);
+        return loose with
+        {
+            // Nothing holds the start of the arc up the side now, only the angle there.
+            Dimensions = [.. loose.Dimensions.Where(dimension => dimension.Id != 38)],
+            Constraints = [.. loose.Constraints, new(40, "VarSketchArcEndAngleConstrObj")],
+            ArcEndAngles = [new(40, 43, 0)],
+        };
+    }
+
     [Fact]
     public void ARevolutionWithoutItsSketchPlaneInTheWayOfItsAxisIsRefused()
     {

@@ -246,6 +246,33 @@ internal static class FamilyRelationReader
         ["ElementExtrusionHelper.m_pCurveLoops", "CurveLoop.m_curves", "VarSketchConstrObj.m_constrElems", "VarSketchConstrObj.m_constrSubTypes", "VarSketch.m_elemRecs", "VarSketch.m_pointRecs",
             "Sketch.m_absorbedCurves", "FamilySymbol.m_refFaces"];
 
+    /// <summary>A loop that is a whole ellipse the sketch holds as one closed curve: the file splits it as it splits a circle, in
+    /// two halves, one the sketch numbers as the closed curve (its line) and one it numbers by no element. Returns the tag and a
+    /// line of its own (the id of <see cref="FamilySketchLine.HalfId"/>) for each half, of the ellipse of the closed curve, which it
+    /// may only turn the other way round (a hole): same centre and semi-axes, the first axis the same and the second the same or
+    /// reversed for both. Null for any other loop; the halves must turn a whole turn between them, each leaving where the other stops.</summary>
+    internal static List<(int Tag, FamilySketchLine Half)>? HalvesOfEllipse(
+        IReadOnlyList<(int Tag, FamilyEllipse? Ellipse, FamilySketchLine? Line)> found)
+    {
+        if (found.Count != 2 || found.Any(half => half.Ellipse == null) || found.Count(half => half.Line != null) != 1) return null;
+        var circle = found.Single(half => half.Line != null).Line!;
+        if (circle.Ellipse is not { } whole || Enumerable.Range(0, 3).Any(i => Math.Abs(circle.Start[i] - circle.End[i]) > 1e-6))
+            return null;
+        static bool Same(double[] a, double[] b, double sign = 1) => Enumerable.Range(0, 3).All(i => Math.Abs(a[i] - sign * b[i]) <= 1e-6);
+        bool OfEllipse(FamilyEllipse part) => Math.Abs(part.XRadius - whole.XRadius) <= 1e-6 && Math.Abs(part.YRadius - whole.YRadius) <= 1e-6
+            && Same(part.Center, whole.Center) && Same(part.XAxis, whole.XAxis)
+            && (Same(part.YAxis, whole.YAxis) || Same(part.YAxis, whole.YAxis, -1));
+        static double[] At(FamilyEllipse e, double angle) => [.. Enumerable.Range(0, 3).Select(i => e.Center[i]
+            + e.XRadius * Math.Cos(angle) * e.XAxis[i] + e.YRadius * Math.Sin(angle) * e.YAxis[i])];
+        var (first, second) = (found[0].Ellipse!, found[1].Ellipse!);
+        if (!OfEllipse(first) || !OfEllipse(second) || !Same(first.YAxis, second.YAxis)
+            || Math.Abs(Math.Abs(first.EndAngle - first.StartAngle) + Math.Abs(second.EndAngle - second.StartAngle) - 2 * Math.PI) > 1e-6
+            || !Same(At(first, first.EndAngle), At(second, second.StartAngle)) || !Same(At(second, second.EndAngle), At(first, first.StartAngle)))
+            return null;
+        return [.. found.Select((half, index) => (half.Tag, new FamilySketchLine(FamilySketchLine.HalfId(circle.Id, index), circle.SketchId,
+            false, At(half.Ellipse!, half.Ellipse!.StartAngle), At(half.Ellipse, half.Ellipse.EndAngle), CircleId: circle.Id, Ellipse: half.Ellipse)))];
+    }
+
     /// <summary>One walked record, with its captured values by the object (slot) that holds them; -1 is the record
     /// itself.</summary>
     private sealed class Record
@@ -512,6 +539,26 @@ internal static class FamilyRelationReader
                 }
             }
 
+            // A form no type draws that holds the sketch plane of a form that is read is read too, for the plane to follow.
+            for (bool more = true; more;)
+            {
+                more = false;
+                var hosts = extrusions.Select(form => form.PlaneHost).Concat(revolutions.Select(form => form.PlaneHost))
+                    .Concat(sweeps.Select(form => form.PathHost)).Where(host => host != null).Select(host => host!.Value.ElementId).ToHashSet();
+                var read = extrusions.Select(form => form.Id).Concat(revolutions.Select(form => form.Id))
+                    .Concat(sweeps.Select(form => form.Id)).ToHashSet();
+                foreach (var fact in facts.Where(fact => hosts.Contains(fact.ElementId) && IsUnseenForm(fact) && !read.Contains(fact.ElementId)
+                             && fact.ClassName == "ExtrusionElem").ToList())
+                {
+                    try
+                    {
+                        extrusions.Add(Extrusion(fact.ElementId, byId, lines, joints));
+                        _readExtrusions[fact.ElementId] = extrusions[^1];
+                        more = true;
+                    }
+                    catch (Unread) { read.Add(fact.ElementId); }
+                }
+            }
             var undrawn = facts.Where(fact => FamilyContent.IsUndrawnForm(fact, cuts.Contains(fact.ElementId)))
                 .Select(fact => fact.ElementId).ToHashSet();
             return new(dimensions, lines, joints, constraints, planes, extrusions, [.. referrers], associations,
@@ -744,7 +791,7 @@ internal static class FamilyRelationReader
             var (follows, normal) = host > 0 ? WorkPlane(record, host) : (null, null);
             return new(record.Key, Referenced(record.Integer("InstInfoBase.m_symbolId", info)),
                 Referenced(record.Integer("FamilyInstance.m_masterSymbolId")), record.Vector("Trf.m_or", info), basis, host,
-                follows, normal);
+                follows, normal) { Pinned = record.Integer("Element.m_locked") != 0 };
         }
 
         /// <summary>What the work plane <paramref name="host"/> of an instance follows and its normal: the third axis of its
@@ -1237,6 +1284,20 @@ internal static class FamilyRelationReader
                 false, ArcEnds(half.Arc).Start, ArcEnds(half.Arc).End, half.Arc, circle.Id)))];
         }
 
+        // The halves of a whole ellipse, as SplitCircle gives those of a circle (see HalvesOfEllipse).
+        private static List<(int Tag, FamilySketchLine Half)>? SplitEllipse(Record record, int[] curves,
+            Dictionary<int, long> numbers, Dictionary<long, int> elementsByNumber, Dictionary<int, FamilySketchLine> lines)
+        {
+            if (curves.Length != 2 || curves.Any(curve => record.SlotClass(curve) != "GEllipse")) return null;
+            return HalvesOfEllipse([.. curves.Select(curve =>
+            {
+                int tag = (int)record.Integer("GInfo.m_tag", curve);
+                lines.TryGetValue(numbers.TryGetValue(tag, out long number) && elementsByNumber.TryGetValue(number, out int id)
+                    ? id : 0, out var line);
+                return (tag, Ellipse(record, curve), line);
+            })]);
+        }
+
         private FamilyExtrusionRecord Extrusion(int key, Dictionary<int, FamilySketchLine> lines, List<FamilySketchLine> all,
             List<FamilySketchJoint> joints)
         {
@@ -1268,7 +1329,8 @@ internal static class FamilyRelationReader
             {
                 var tags = new List<int>();
                 var curves = record.Pointers("CurveLoop.m_curves", loop);
-                if (SplitCircle(record, curves, numbers, elementsByNumber, lines) is { } split)
+                if ((SplitCircle(record, curves, numbers, elementsByNumber, lines)
+                    ?? SplitEllipse(record, curves, numbers, elementsByNumber, lines)) is { } split)
                 {
                     foreach (var (tag, half) in split)
                     {

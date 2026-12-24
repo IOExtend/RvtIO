@@ -18,10 +18,11 @@ internal sealed record FamilyDimensionRecord(int Id, bool IsAlignment, double[] 
 
     // Revit 2022 writes the equality bit on some lengths of one segment and drives them as any other length: 136 and 137 on
     // locked labelled ones, 140 on unlocked ones that the dimension manager does not compute from others, labelled or not.
-    // One segment has nothing to be equal to.
+    // Segments none of which is marked equal have nothing to be equal to.
     private bool IsLengthWithEqualityBit => !IsAlignment
         && (Flags is 136 or 137 && ParameterIds is [not -1] && SegmentFlags is [FamilyRules.LockedSegmentFlag]
-            || Flags is 140 && SegmentFlags is [FamilyRules.UnlockedSegmentFlag] && DrivenSegments.Count == 0);
+            || Flags is 140 && SegmentFlags.Count > 0 && SegmentFlags.All(flags => flags == FamilyRules.UnlockedSegmentFlag)
+                && DrivenSegments.Count == 0);
 
     /// <summary>An equality of two or more segments that are all locked, unlabelled, at one length. Whether the padlock locks the
     /// chain or each segment, every segment keeps that length in every type, which is how it is held; the equality adds nothing.</summary>
@@ -289,7 +290,14 @@ internal sealed record FamilySketchPlane(double[] Normal, FamilyReference? Host)
 /// stands on (-1 for none); when it is a work plane, <c>Host</c> is what that plane follows (null when nothing) and
 /// <c>HostNormal</c> its normal. <c>Shown</c>: the family shows it in some type.</summary>
 internal sealed record FamilyInstanceRecord(int Id, int SymbolId, int MasterSymbolId, double[] Origin, double[][] Basis, int HostId,
-    FamilyReference? Host = null, double[]? HostNormal = null, bool Shown = false);
+    FamilyReference? Host = null, double[]? HostNormal = null, bool Shown = false)
+{
+    /// <summary>Whether the instance is pinned (<c>Element.m_locked</c>).</summary>
+    public bool Pinned { get; init; }
+
+    /// <summary>Whether the family of the instance has no geometry in any type, so that the instance draws nothing and cuts nothing.</summary>
+    public bool DrawsNothing { get; init; }
+}
 
 /// <summary>A symbol of a loaded family: the id of its family in the file, the host parameters its parameters are associated
 /// with (<c>ElementPropertyId</c> is the id of the parameter in the file, <c>FamilyParameterId</c> the key of the host

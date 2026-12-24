@@ -259,9 +259,10 @@ public class FamilySlantedLegRecordTests
         }, "unrecognized-reference", $"segments of dimension {id}");
     }
 
-    // Without an arc a leg along no axis meets the one before at a mitre, which nothing proves.
+    // Without an arc a leg along no axis meets the one before at a mitre, which only a leg of corners of its own may (see
+    // FamilyOwnLegTests): this one lies on a reference line, which has no place there.
     [Fact]
-    public void ACornerOfTheSlantedLegWithoutAnArcIsRefused()
+    public void ALegOnAReferenceLineWithoutAnArcIsRefused()
     {
         var records = Records();
         double[] corner = [Reach - 2, 0, 2];
@@ -282,7 +283,7 @@ public class FamilySlantedLegRecordTests
                 Path = [.. path.Select(id => new FamilyProfileCurve(id, false))],
                 SideFaces = Enumerable.Range(0, 6).ToDictionary(i => 10 + i, i => new FamilySideFace(-1 - i / 3, path[i % 3])),
             }],
-        }, "unsupported-construct", $"corner of curve {Slant}");
+        }, "unsupported-construct", "slanted dimension 40");
     }
 
     [Fact]
@@ -294,5 +295,23 @@ public class FamilySlantedLegRecordTests
         Assert.Null(sweep.Slants[0]);
         Assert.Null(sweep.Slants[1]);
         Assert.NotNull(sweep.Slants[2]);
+    }
+
+    // An arc rounds the slanted leg of this path, so no leg of it is a leg of its own (FamilyOwnLegTests): what main knew of such
+    // a path stays known, the right angle of the legs along the axes and a horizontal/vertical constraint that names no line.
+    [Fact]
+    public void ARightAngleOfTheLegsAlongTheAxesOfAPathWhoseSlantedLegAnArcRoundsIsKnown()
+    {
+        var records = Records();
+
+        Built(records with { Constraints = [.. records.Constraints, new(60, "VarSketchLSegPerpToLSegConstrObj", 61, 62)] });
+    }
+
+    [Fact]
+    public void AHorizontalOrVerticalConstraintNamingNoLineOfAPathWhoseSlantedLegAnArcRoundsIsKnown()
+    {
+        var records = Records();
+
+        Built(records with { Constraints = [.. records.Constraints, new(60, "VarSketchHorVerConstrObj")] });
     }
 }
