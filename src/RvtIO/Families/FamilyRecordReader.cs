@@ -14,7 +14,8 @@ internal static class FamilyRecordReader
 {
     internal sealed record ElementRecord(string ClassName, bool IsForm, bool IsCombination, bool Exact, long? FamilyId,
         bool Cutting, long? VisibilityFlags, bool VisibilityDriven, long? GroupId, bool IsMember, bool MemberShownAlways,
-        bool CutByOwnStep, long[] Members, long? VisibilityParameter = null, long[]? Cutters = null, int CutSteps = 0);
+        bool CutByOwnStep, long[] Members, long? VisibilityParameter = null, long[]? Cutters = null, int CutSteps = 0,
+        IReadOnlyDictionary<long, long[]>? VoidsOfSolids = null);
 
     /// <summary>The facts of the elements of the family <paramref name="ownerId"/> (its id in the file).
     /// <paramref name="currentCopies"/> names the partition of the current record of every element that several partitions hold.
@@ -59,13 +60,16 @@ internal static class FamilyRecordReader
                 if (record.IsMember && !member) shown = null;
                 // A combination that lists a member this file has no element for joins more than its members say.
                 if (record.IsCombination && record.Members.Any(id => Key(ids, id) is null)) shown = null;
+                // Which void cuts which solid is not known where a combination with voids does not say so for each solid.
+                var spared = record.IsCombination ? Spared(record, membersOf[element.Id].ToList(), own, ids) : [];
+                if (spared == null && shown == true) shown = null;
                 var (cutBy, standsIn) = CutOutBy(record, element.Id, own, ids, member, standIn, block);
                 facts.Add(new(element.Id, record.ClassName, record.IsForm, hasGeometry, record.Cutting, shown, hidden,
                     member, member && record.MemberShownAlways, record.CutByOwnStep && cutBy == null && !standsIn,
                     FamilyRules.IsDrawnInViewsOnly(record.ClassName, element.Category, element.OwnerViewId),
                     FamilyRules.PlacesOnlyForms(element.Id, Body(element),
                         id => own.TryGetValue(id, out var placed) && placed.IsForm),
-                    record.IsCombination ? membersOf[element.Id].ToArray() : null, standsIn, cutBy));
+                    record.IsCombination ? membersOf[element.Id].ToArray() : null, standsIn, cutBy, Spared: spared));
                 continue;
             }
             // The content of a nested family names that family: it is not content of this one.
@@ -452,6 +456,38 @@ internal static class FamilyRecordReader
             .Select(pair => (pair.Member, pair.Combination)).Distinct()];
     }
 
+    /// <summary>The solids of a combination each with a void of it that does not cut them; null where its record does not name the
+    /// voids of each solid.</summary>
+    internal static List<(int Solid, int Void)>? Spared(ElementRecord combination, List<int> members, Dictionary<int, ElementRecord> own,
+        ElementIdMap? ids)
+    {
+        var voids = members.Where(member => own.TryGetValue(member, out var form) && form.Cutting).ToList();
+        if (voids.Count == 0) return [];
+        var cutBy = new Dictionary<int, HashSet<int>>();
+        foreach (var (solid, cutters) in combination.VoidsOfSolids ?? new Dictionary<long, long[]>())
+            if (Key(ids, solid) is int key) cutBy[key] = [.. cutters.Select(id => Key(ids, id)).OfType<int>()];
+        var spared = new List<(int Solid, int Void)>();
+        foreach (int solid in members.Except(voids))
+        {
+            if (!cutBy.TryGetValue(solid, out var cutters)) return null;
+            spared.AddRange(voids.Where(cutter => !cutters.Contains(cutter)).Select(cutter => (solid, cutter)));
+        }
+        return spared;
+    }
+
+    // The voids that cut each solid of a combination, from the pairs of its map as they follow one another in the record.
+    private static Dictionary<long, long[]> VoidsOfSolids(IReadOnlyList<WideBlockWalker.Capture> captures)
+    {
+        var pairs = new List<(long Solid, List<long> Voids)>();
+        foreach (var capture in captures)
+            if (capture.Key == SolidOfPair) pairs.Add((capture.Integer, []));
+            else if (capture.Key.StartsWith(VoidOfPair, StringComparison.Ordinal) && pairs.Count > 0) pairs[^1].Voids.Add(capture.Integer);
+        return pairs.GroupBy(pair => pair.Solid).ToDictionary(group => group.Key, group => group.SelectMany(pair => pair.Voids).ToArray());
+    }
+
+    private const string SolidOfPair = "std::pair< ElementId, ElementIdSetWrapper >.first",
+        VoidOfPair = WideBlockWalker.AllItemsKeyPrefix + "ElementIdSetWrapper.m_set@";
+
     private const int MaxCombinationDepth = 64;
 
     /// <summary>A combination has no settings of its own: it shows the forms it combines. What Revit shows of it is
@@ -571,7 +607,8 @@ internal static class FamilyRecordReader
                 walk.Captures.Where(c => c.Key is "WallCutoutGStepBase.m_instId" or "AddGeomToHostInFamEnvGStep.m_memberId")
                     .Select(c => c.Integer).ToArray(),
                 walk.Captures.Where(c => c.Key is "GeomStepList.m_bRepCutOutGList#" or "GeomStepList.m_bRepPostCutOutGList#")
-                    .Sum(c => (int)c.Integer)));
+                    .Sum(c => (int)c.Integer),
+                walker.IsA(cls, "GeomCombination") ? VoidsOfSolids(walk.Captures) : null));
         }, new ParameterWriter.Pending());
 
         int? standIn = null;
@@ -618,6 +655,9 @@ internal static class FamilyRecordReader
         // Every item of these: a family record with more than one reference names no face.
         ("Family", "m_refTypeIds" or "m_refs") => WideBlockWalker.AllItemsKeyPrefix + declaring.Name + "." + field.Name,
         ("FamilyElemRef", "m_elemId") => declaring.Name + "." + field.Name,
+        // Which voids cut which solid of a combination.
+        ("ElementIdSetWrapper", "m_set") => WideBlockWalker.AllItemsKeyPrefix + declaring.Name + "." + field.Name,
+        ("std::pair< ElementId, ElementIdSetWrapper >", "first") => declaring.Name + "." + field.Name,
         ("Element", "m_famId") or ("GenSweep", "m_cutting") or ("FamElemVisibility", "m_flags") or
         ("ParamIdPair", "m_famParamId") or ("ParamIdPair", "m_elemPropId") or ("GroupMembership", "m_groupId") or
         ("GeomCombinationMembership", "m_alwaysVisible") or ("AddGeomToCombinationGStep", "m_memberId") or

@@ -15,7 +15,7 @@ namespace RvtIO.Tests.Families;
 /// <summary>The script a page computes the types of a family with, run in Node, gives what <see cref="ElementMeshes"/> gives:
 /// the same refusals, elements, materials and triangles, with corners and normals to 1e-9. Without Node on the PATH the
 /// comparisons are skipped.</summary>
-public class FamilyTypeProgramTests
+public partial class FamilyTypeProgramTests
 {
     private const double Scale = 0.3048, Tolerance = 1e-9;
     private const long Width = 100, Height = 101, Diameter = 102, Radius = 103, Depth = 105, Offset = 106, Tilt = 107;
@@ -69,11 +69,12 @@ public class FamilyTypeProgramTests
     [InlineData(typeof(FamilyTerm), "Coefficient Variable")]
     [InlineData(typeof(FamilyVertex), "X Y Z")]
     [InlineData(typeof(FamilyExtrusion), "Arcs Axis Blend ElementId End Loops MaterialParameterId Materials Paint Start VisibilityParameterId")]
-    [InlineData(typeof(FamilyBlend), "Arcs EndInward Loop StartInward")]
+    [InlineData(typeof(FamilyBlend), "Arcs EndInward Loop StartInward Steps")]
+    [InlineData(typeof(FamilyBlendStep), "Apex OnStart Segment")]
     [InlineData(typeof(FamilyArcSegment), "CenterU CenterV Facets Quarters Radius RadiusV StartQuarter Way")]
     // A whole turn is one whose angles the page is not given.
     [InlineData(typeof(FamilyRevolution), "Arcs Axis AxisPosition ElementId EndAngle EndAngleParameterId IsWholeTurn Loops MaterialParameterId Materials Normal PlanePosition Sense StartAngle StartAngleParameterId VisibilityParameterId")]
-    [InlineData(typeof(FamilyCombination), "ElementId Members Voids")]
+    [InlineData(typeof(FamilyCombination), "ElementId Members Spared Voids")]
     // The symbols of a placement are read in C#, which calculates the formulas of the loaded family.
     [InlineData(typeof(FamilyPlacement), "Array Basis ElementId MasterSymbolId Origin SymbolId VisibilityParameterId")]
     // Whether a type refuses an array for its count is decided in C#, which writes that refusal for each type; the page hides
@@ -152,6 +153,21 @@ public class FamilyTypeProgramTests
     public void ABlendOfCirclesIsComputedAsInCSharp()
     {
         var codes = AssertSame(Prepared(Cone()), [(Width, 3)], [(Width, 0.5)]);
+
+        Assert.Equal(["", ""], codes);
+    }
+
+    // The sides of a blend whose corners are joined by pairs are fans from a corner to a segment, in the page as in C#.
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ABlendJoinedByPairsIsComputedAsInCSharp(bool clockwise)
+    {
+        var (model, _) = FamilyExtrusionTests.Funnel(6, clockwise);
+        // Only the first corner follows the width.
+        model = model with { Variables = [.. model.Variables.Select((variable, i) => variable with { Anchored = i != 0 })] };
+
+        var codes = AssertSame(Prepared(model), [(Width, 3)], [(Width, 2.5)]);
 
         Assert.Equal(["", ""], codes);
     }
@@ -617,6 +633,18 @@ public class FamilyTypeProgramTests
         }
     }
 
+    // Two slanted sides at a right angle keep the directions they are drawn at, on the page as in C#, and take no other length.
+    [SkippableFact]
+    public void ARightAngleBetweenSlantedSidesHoldsThemOnThePageAndInCSharp()
+    {
+        var codes = AssertSame(Prepared(Model(FamilyModelBuilderTests.RightAngleRoof())),
+            [(Width, 3), (Height, 2)], [(Width, 4), (Height, 2)], [(Width, 1), (Height, 2)]);
+
+        Assert.Equal(["", "unverified-anchor", "unverified-anchor"], codes);
+        Assert.Equal(["", "", ""], AssertSame(Prepared(Model(FamilyModelBuilderTests.RigidRoof())),
+            [(Width, 3), (Height, 2)], [(Width, 4), (Height, 2)], [(Width, 1), (Height, 2)]));
+    }
+
     [SkippableFact]
     public void ThreeReferenceRadiiShareTheTotalInEitherOrder()
     {
@@ -702,6 +730,9 @@ public class FamilyTypeProgramTests
         var kept = AssertSame(Prepared(Model(SyntheticArcs.EllipsedLeaf([2, 5]))),
             [(Width, 3), (Height, 2), (Radius, 0.6)], [(Width, 3), (Height, 2), (Radius, 0.9)]);
 
+        var placed = AssertSame(Prepared(Model(SyntheticArcs.PlacedEllipse())),
+            [(Width, 3), (Height, 2), (Radius, 0.6)], [(Width, 3), (Height, 2), (Radius, 0.9)]);
+
         // A semi-axis that no relation places is no length the page may guess.
         var model = Model(SyntheticArcs.EllipsedLeaf());
         var extrusion = model.Extrusions[0];
@@ -714,6 +745,7 @@ public class FamilyTypeProgramTests
 
         Assert.Equal(["", "", "degenerate-geometry", "degenerate-geometry"], ellipsed);
         Assert.Equal(["", "inconsistent"], kept);
+        Assert.Equal(["", ""], placed);
         Assert.Equal(["underdetermined"], loose);
     }
 
@@ -912,6 +944,13 @@ public class FamilyTypeProgramTests
             Assert.Equal(["", "inconsistent", "inconsistent", "inconsistent", "inconsistent", "inconsistent",
                 "", "inconsistent", "inconsistent", "degenerate-geometry"], codes);
         }
+
+        // An arc saved past half a turn keeps the side its ends are drawn on for every angle past half a turn.
+        var major = AssertSame(Prepared(Model(SyntheticArcs.SpanLeaf(major: true))), [(Width, 3), (Height, 2), (Radius, 1.6), (span, 6)], [(Width, 3), (Height, 2), (Radius, 1.6), (span, 3)],
+            [(Width, 3), (Height, 2), (Radius, 1.6), (span, Math.PI)], [(Width, 3), (Height, 2), (Radius, 1.6), (span, 2 * Math.PI)],
+            [(Width, 3), (Height, 2), (Radius, 1.6), (span, 7)]);
+
+        Assert.Equal(["", "inconsistent", "inconsistent", "inconsistent", "inconsistent"], major);
     }
 
     // An arc of any turn the sketch holds at one end or both, with no radius and no centre of their own: with both ends held the
@@ -1083,6 +1122,15 @@ public class FamilyTypeProgramTests
         Assert.Empty(model.HeldPlanes);
         Assert.Equal([0.25, 0.5, 1.0], profile.Values.Select(values => values[own]));
         Assert.Equal(["", "", ""], kept);
+    }
+
+    // A sweep once round a circle is the revolution of its profile: the page takes it as that, whatever radius a type gives.
+    [SkippableFact]
+    public void ARingSweepIsComputedAsInCSharp()
+    {
+        var ring = AssertSame(Prepared(SyntheticSweep.Built(FamilyRingSweepTests.Ring())),
+            [(Width, 2), (Depth, 0.2)], [(Width, 3), (Depth, 0.2)], [(Width, 3), (Depth, 0.5)]);
+        Assert.Equal(["", "", ""], ring);
     }
 
     [SkippableFact]
@@ -1408,13 +1456,14 @@ public class FamilyTypeProgramTests
     }
 
     // Two boxes 3 by 1 by 2 side by side along their length, the second moved and risen by what is given: where they share a part or
-    // touch, the combination is without the faces that lie inside it, and where they stand apart it has all of both. A step too
-    // small for the join to tell its sides apart gives no closed shape, and both boxes are drawn whole.
+    // touch, the combination is without the faces that lie inside it, and where they stand apart it has all of both. A small step is
+    // still a step; one too small for the join to tell its sides apart gives no closed shape, and both boxes are drawn whole.
     [SkippableTheory]
     [InlineData(2, 0, 2 * (5 * 1 + 5 * 2 + 1 * 2))]
     [InlineData(3, 0, 2 * (6 * 1 + 6 * 2 + 1 * 2))]
     [InlineData(4, 0, 2 * 2 * (3 * 1 + 3 * 2 + 1 * 2))]
-    [InlineData(2, 5e-7, 2 * 2 * (3 * 1 + 3 * 2 + 1 * 2))]
+    [InlineData(2, 5e-7, 2 * (5 * 1 + 5 * 2 + 1 * 2))]
+    [InlineData(2, 1.5e-7, 2 * 2 * (3 * 1 + 3 * 2 + 1 * 2))]
     public void TheFormsOfACombinationWithoutVoidsAreJoinedAsInCSharp(double shift, double rise, double area)
     {
         FamilyVariable[] variables = [new(0, true), new(3, true), new(shift, true), new(shift + 3, true), new(0, true), new(1, true),
@@ -1426,6 +1475,27 @@ public class FamilyTypeProgramTests
         Assert.Equal([""], AssertSame(prepared, [(Width, 3)]));
         var mesh = Assert.Single(Assert.Single(ElementMeshes.ComputeShape(prepared, null, new Dictionary<long, double>(), MaterialOf, 0).Elements!).Meshes);
         Assert.Equal(area, Area(mesh), 1e-4);
+    }
+
+    // The branch of a tee has the radius of its run: finely cut, their facets all but touch where the two are widest.
+    [SkippableTheory]
+    [InlineData(0.026)]
+    [InlineData(0.05)]
+    public void RoundFormsOfOneRadiusThatMeetAreJoinedAsInCSharp(double radius)
+    {
+        // Variables: 0 the axes, 1 and 2 the ends of the radius, 3 and 4 the ends of the run and of the branch.
+        FamilyVariable[] variables = [new(0, true), new(radius, true), new(-radius, true), new(-1, true), new(1, true)];
+        FamilyArcSegment?[] halves = [new(0, 0, 1, 1, 0, 2, 12), new(0, 0, 1, 1, 2, 2, 12)];
+        FamilyExtrusion Round(int id, int axis, int from) => new(id, [[Corner(axis, 1), Corner(axis, 2)]], axis, from, 4,
+            new Dictionary<FamilyFaceKey, int>(), null, null, [halves]);
+        static FamilyVertex Corner(int axis, int u) => axis switch { 0 => new(-1, u, 0), 1 => new(0, -1, u), _ => new(u, 0, -1) };
+        var prepared = Cut(new FamilyModel(variables, [], [Round(50, 2, 3), Round(51, 0, 0)]) { Combinations = [new(60, [50, 51])] }, _ => 7);
+
+        Assert.Equal([""], AssertSame(prepared, [(Width, 3)]));
+        var mesh = Assert.Single(Assert.Single(ElementMeshes.ComputeShape(prepared, null, new Dictionary<long, double>(), MaterialOf, 720).Elements!).Meshes);
+        // Both rods whole, less the round end of the branch, the lens it leaves in the run and what of its side is inside the run.
+        double whole = 2 * Math.PI * radius * 3 + 3 * Math.PI * radius * radius;
+        Assert.Equal(whole - 8 * radius * radius, Area(mesh), 0.002 * whole);
     }
 
     // Which form gives a face that two of them share its material is not known, so forms of more than one material are not joined: each
@@ -1595,7 +1665,7 @@ public class FamilyTypeProgramTests
         }
     }
 
-    private static double DrawnVolume(double[] p, int[] indices) => Math.Abs(indices.Chunk(3).Sum(triangle =>
+    internal static double DrawnVolume(double[] p, int[] indices) => Math.Abs(indices.Chunk(3).Sum(triangle =>
     {
         int i = triangle[0] * 3, j = triangle[1] * 3, k = triangle[2] * 3;
         return (p[i] * (p[j + 1] * p[k + 2] - p[j + 2] * p[k + 1]) - p[i + 1] * (p[j] * p[k + 2] - p[j + 2] * p[k])
@@ -1623,6 +1693,61 @@ public class FamilyTypeProgramTests
         Assert.Equal(["", "degenerate-geometry"], codes);
         Assert.Equal([7, 8], Assert.Single(ElementMeshes.ComputeShape(prepared, null, new Dictionary<long, double> { [Depth] = 1 },
             MaterialOf, 0).Elements!).Meshes.Select(mesh => mesh.MaterialId).Order());
+    }
+
+    // Two solids that overlap and a void through both that is taken off one of them only.
+    [SkippableTheory]
+    [InlineData(50, 31)]
+    [InlineData(51, 31.5)]
+    public void AVoidThatSparesASolidIsComputedAsInCSharp(int spared, double volume)
+    {
+        var model = new FamilyModel(
+            [new(0, true), new(4, true), new(1, true), new(2, true), new(-1, true), new(3, true), new(0.5, true)],
+            [], [Box(50, 0, 1, 0, 1, 0, 2), Box(51, 0, 1, 0, 1, 6, 3), Box(52, 2, 3, 2, 3, 4, 5)])
+        {
+            Combinations = [new(60, [50, 52, 51]) { Voids = [52], Spared = [(spared, 52)] }],
+        };
+        var prepared = Cut(model, _ => 7);
+
+        Assert.Equal([""], AssertSame(prepared, [(Depth, 1)]));
+        var mesh = Assert.Single(Assert.Single(ElementMeshes.ComputeShape(prepared, null, new Dictionary<long, double>(), MaterialOf, 0).Elements!).Meshes);
+        Assert.Equal(volume, DrawnVolume(mesh.Positions, mesh.Indices), Tolerance);
+    }
+
+    // Two solids of two materials in one place. The narrow void spares the second, the wide one the first: what is left is the first
+    // with a hole, and the wall of the hole and the top are of it alone.
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AMaterialIsNotTakenFromASolidThatIsCutAwayThereAsInCSharp(bool cutFirst)
+    {
+        var model = new FamilyModel(
+            [new(0, true), new(4, true), new(1, true), new(2, true), new(-1, true), new(5, true)],
+            [], [Box(50, 0, 1, 0, 1, 0, 2), Box(51, 0, 1, 0, 1, 0, 2), Box(52, 2, 3, 2, 3, 4, 3), Box(53, 4, 5, 4, 5, 4, 3)])
+        {
+            Combinations = [new(60, cutFirst ? [51, 50, 52, 53] : [50, 51, 52, 53]) { Voids = [52, 53], Spared = [(51, 52), (50, 53)] }],
+        };
+        var prepared = Cut(model, element => element == 51 ? 8 : 7);
+
+        Assert.Equal([""], AssertSame(prepared, [(Depth, 1)]));
+        var mesh = Assert.Single(Assert.Single(ElementMeshes.ComputeShape(prepared, null, new Dictionary<long, double>(), MaterialOf, 0).Elements!).Meshes);
+        Assert.Equal(7, mesh.MaterialId);
+        Assert.Equal(15, DrawnVolume(mesh.Positions, mesh.Indices), Tolerance);
+    }
+
+    // A rod cut by a void next to nothing thinner: what is left of the rod around the void is a skin and no shape.
+    [SkippableTheory]
+    [InlineData(4e-7)]
+    [InlineData(8e-7)]
+    public void ACutThatLeavesASkinIsRefusedAsInCSharp(double thinner)
+    {
+        FamilyVariable[] variables = [new(0, true), new(0.05, true), new(-0.05, true), new(0.05 - thinner, true), new(thinner - 0.05, true), new(-1, true),
+            new(0.5, true), new(1, true)];
+        FamilyExtrusion Round(int id, int radius, int start, int end) => new(id, [[new(radius, 0, -1), new(radius + 1, 0, -1)]], 2, start, end,
+            new Dictionary<FamilyFaceKey, int>(), null, null, [[new(0, 0, radius, 1, 0, 2, 12), new(0, 0, radius, 1, 2, 2, 12)]]);
+        var prepared = Cut(new FamilyModel(variables, [], [Round(50, 1, 5, 6), Round(51, 3, 0, 7)]) { Combinations = [new(60, [50, 51]) { Voids = [51] }] }, _ => 7);
+
+        Assert.Equal(["degenerate-geometry"], AssertSame(prepared, [(Width, 3)]));
     }
 
     // A pocket in the top of one solid under another: its ceiling is a face of the other.
@@ -2464,6 +2589,22 @@ public class FamilyTypeProgramTests
 
             Assert.Equal(computed, Compare(expected, Run(program.Data!), "synthetic", new FamilyPreparation(null, null, [], null)));
         }
+    }
+
+    // A loaded family whose solid a void of its own cuts is joined by the page as in C#, and the void shows nothing of itself.
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ALoadedCutIsComputedAsInCSharp(bool spared)
+    {
+        var document = FamilyNestedCombinationTests.Host(spared, FamilyNestedCombinationTests.Type(3), FamilyNestedCombinationTests.Type(5),
+            FamilyNestedCombinationTests.Type(4));
+        var indexes = Enumerable.Range(0, 3).ToList();
+        var expected = indexes.Select(index => ElementMeshes.ComputeFamilyType(document, index, smooth: true)).ToList();
+        var program = ElementMeshes.BuildFamilyTypeProgram(document, indexes, Scale);
+        Assert.True(program.Data != null, program.Refusal?.Detail);
+
+        Assert.Equal(3, Compare(expected, Run(program.Data!), "synthetic", new FamilyPreparation(null, null, [], null)));
     }
 
     // An imported drawing is hundreds of thousands of triangles: a page holds them compressed.

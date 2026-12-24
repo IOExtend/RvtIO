@@ -326,6 +326,34 @@ public class FamilyArcTests
             new Dictionary<long, double> { [Width] = 4, [Height] = 2, [Radius] = 0.4 }));
     }
 
+    // The end of a corner arc that the sketch holds by a tangent join to a side it keeps along its axis is held at its angle: the
+    // radius still gives the corner, and the shape is the one the angle constraint gives.
+    [Fact]
+    public void ATangentJoinToAStraightSideHoldsTheEndOfAnArc()
+    {
+        var (model, positions) = Solve(TangentCorner(new(45, 1, 42, 0)), (Width, 4), (Radius, 0.4));
+
+        Assert.Equal((2, -0.1), Corner(model, positions, 0, 2));
+        Assert.Equal(0.4, positions[model.Extrusions[0].Arcs![0].OfType<FamilyArcSegment>().First().Radius], 1e-12);
+    }
+
+    // Ends that do not meet, or a radius that is not square to the line, are no tangent join that holds an angle.
+    [Theory]
+    [InlineData(45, 1, 41, 0)]
+    [InlineData(45, 0, 42, 0)]
+    public void ATangentJoinWhereTheCurvesAreNotTangentHoldsNothing(int arc, int arcEnd, int line, int lineEnd) =>
+        AssertRefused(TangentCorner(new(arc, arcEnd, line, lineEnd)), "unrecognized-reference", "VarSketchTangentJoinConstrObj");
+
+    private static FamilyRecords TangentCorner(FamilyTangentJoin join)
+    {
+        var leaf = SyntheticArcs.RoundedLeaf();
+        return leaf with
+        {
+            ArcEndAngles = Without(leaf, (45, 1)),
+            Constraints = [.. leaf.Constraints, new(40, "VarSketchTangentJoinConstrObj", Tangent: join)],
+        };
+    }
+
     // Two corners of 0.6 leave the right line of 1 high with a length of -0.2.
     [Fact]
     public void ARadiusThatTurnsALineBackIsDegenerate()
@@ -1432,8 +1460,60 @@ public class FamilyArcTests
             Corner(model, positions, 0, 2));
     }
 
-    // A whole turn or none has no ends to put. Half a turn or more is refused as well: nothing shows the side Revit keeps
-    // the arc on there.
+    // An arc saved past half a turn keeps its ends on the side they are drawn on for any angle past half a turn: the ends are half
+    // of it either side of the way the arc is drawn, on the far side of the centre.
+    [Theory]
+    [InlineData(4.0)]
+    [InlineData(5.0)]
+    [InlineData(6.0)]
+    public void TheEndsOfAnArcSavedPastHalfATurnStayOnTheSideItIsDrawnOn(double angle)
+    {
+        var (model, positions) = Solve(SyntheticArcs.SpanLeaf(major: true), (Radius, 1.6), (Span, angle));
+
+        Assert.Equal((Math.Round(1.6 * Math.Cos(angle / 2), 9), Math.Round(-1.6 * Math.Sin(angle / 2), 9)), Corner(model, positions, 0, 1));
+        Assert.Equal((Math.Round(1.6 * Math.Cos(angle / 2), 9), Math.Round(1.6 * Math.Sin(angle / 2), 9)), Corner(model, positions, 0, 2));
+    }
+
+    // The side is only known where the angle is on the saved side of half a turn: at it, short of it and past a whole turn
+    // nothing says where the ends go.
+    [Theory]
+    [InlineData(0.0)]
+    [InlineData(3.0)]
+    [InlineData(Math.PI)]
+    [InlineData(2 * Math.PI)]
+    [InlineData(7.0)]
+    public void AnArcSavedPastHalfATurnRefusesAnAngleThatIsNotPastHalfAndShortOfAWholeTurn(double angle)
+    {
+        var values = new Dictionary<long, double> { [Width] = 3, [Height] = 2, [Radius] = 1.6, [Span] = angle };
+
+        Assert.Equal("inconsistent", FamilySolver.Solve(Model(SyntheticArcs.SpanLeaf(major: true)), values).Refusal?.Code);
+    }
+
+    // The sketch counts the ends of an arc in its own turning sense, so an arc written against the normal of the sketch plane has its
+    // end 0 where the file's curve ends: the end held is the same place either way round.
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    // The extrusion goes against the normal of its sketch: it is the sketch that counts the ends.
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void TheEndOfAnArcAnAngleHoldsIsTheSameEndWhicheverWayTheArcIsWritten(bool flipped, bool opposite)
+    {
+        const double front = -0.5;
+        var held = SyntheticArcs.HeldBulgedLeaf();
+        var one = (flipped ? SyntheticArcs.Flipped(held) : held) with { ArcEndAngles = [new(40, 42, 0)] };
+        if (opposite)
+            one = one.WithExtrusion(e => e with
+                { PlaneNormal = [.. e.PlaneNormal.Select(value => -value)], SketchNormal = e.PlaneNormal, Start = -e.End, End = -e.Start });
+
+        var model = Model(one);
+
+        var ends = model.ArcEnds.Where(end => end.Angle != null).ToList();
+        Assert.Equal(front, model.Variables[Assert.Single(ends).V].Stored, 9);
+    }
+
+    // A whole turn or none has no ends to put. Half a turn or more is refused as well where the saved angle is short of it:
+    // nothing shows the side Revit keeps the arc on there.
     [Theory]
     [InlineData(0.0)]
     [InlineData(Math.PI)]
@@ -1845,6 +1925,19 @@ public class FamilyArcTests
         Assert.Equal([null, "inconsistent"], codes);
     }
 
+    // What the sketch does not hold of an ellipse the other relations may place: its centre on the middle plane, its end on the
+    // right plane, the lengths of its semi-axes and the corners where it ends. The ellipse then follows them.
+    [Fact]
+    public void AnEllipseOfAnExtrusionThatTheOtherRelationsPlaceFollowsThemWhereTheSketchDoesNotHoldIt()
+    {
+        var (model, positions) = Solve(SyntheticArcs.PlacedEllipse(), (Radius, 0.9));
+
+        Assert.Equal(3 - 0.9 + 0.9 * Math.Sin(Math.PI / 4), Area(model, positions), 1e-9);
+        var arc = model.Extrusions[0].Arcs![0][1]!.Value;
+        Assert.Equal(0.9, positions[arc.Radius], 1e-9);
+        Assert.Equal(0.5, positions[arc.RadiusV!.Value], 1e-9);
+    }
+
     // A type whose semi-axis is no length has no ellipse: the contour checks refuse it as they refuse a circle of no radius.
     [Fact]
     public void AnEllipseOfAnExtrusionWithASemiAxisOfNoLengthIsRefused()
@@ -2207,12 +2300,14 @@ internal static class SyntheticArcs
     /// and held by an equality of its ends about the centre plane 4 (the front and the back no longer hold them): the ends are
     /// 0.5 either side of that plane as saved, and at the angle 106 gives, however it changes, either side of the way the arc
     /// is drawn, along the first axis. With <paramref name="flipped"/> the arc is written the other way round (its second axis
-    /// reversed): it starts at the back, and the profile runs along it from its end.</summary>
-    public static FamilyRecords SpanLeaf(bool flipped = false)
+    /// reversed): it starts at the back, and the profile runs along it from its end. With <paramref name="major"/> the arc is the
+    /// rest of the circle (more than half of it, drawn about the way the first axis runs), the ends 0.5 either side of the plane
+    /// still, and the profile only a frame for it.</summary>
+    public static FamilyRecords SpanLeaf(bool flipped = false, bool major = false)
     {
         var bulged = BulgedLeaf();
         double half = Math.Asin(0.5 / 1.6);
-        var span = new FamilyAngularDimension(62, [new(42, 0, 0), new(42, 0, 1)], 106, 2 * half, 12,
+        var span = new FamilyAngularDimension(62, [new(42, 0, 0), new(42, 0, 1)], 106, major ? 2 * Math.PI - 2 * half : 2 * half, 12,
             FamilyRules.UnlockedSegmentFlag, false);
         var leaf = bulged with
         {
@@ -2229,7 +2324,26 @@ internal static class SyntheticArcs
             ],
             AngularDimensions = [span],
         };
-        if (!flipped) return leaf;
+        if (major)
+        {
+            double reach = 1.6 * Math.Cos(Math.PI - half);
+            return leaf with
+            {
+                Lines =
+                [
+                    Line(41, [-1.5, -0.5, 0], [reach, -0.5, 0]), Arc(42, 40, [0, 0, 0], 1.6, -(Math.PI - half), Math.PI - half),
+                    Line(43, [reach, 0.5, 0], [-1.5, 0.5, 0]), Line(44, [-1.5, 0.5, 0], [-1.5, -0.5, 0]),
+                ],
+            };
+        }
+        return flipped ? Flipped(leaf) : leaf;
+    }
+
+    /// <summary>A leaf whose arc 42 is written the other way round (its second axis reversed): it starts at the back, and the
+    /// profile runs along it from its end.</summary>
+    public static FamilyRecords Flipped(FamilyRecords leaf)
+    {
+        double half = Math.Asin(0.5 / 1.6);
         return leaf.WithLine(42, _ => Arc(42, 40, [0, 0, 0], 1.6, -half, half, flipped: true)) with
         {
             Joints = [new(41, 1, 42, 1), new(43, 0, 42, 0), new(43, 1, 44, 0), new(44, 1, 41, 0)],
@@ -2356,6 +2470,23 @@ internal static class SyntheticArcs
     /// along Y. The sketch holds the ellipse at the parameters of its curve in <paramref name="held"/>: its turn (2) and the angles
     /// of its ends (5 and 6). The file stores its side as 4 facets.</summary>
     public static FamilyRecords EllipsedLeaf(int[]? held = null) => Ellipsed(SyntheticFamily.Leaf(), held);
+
+    /// <summary><see cref="EllipsedLeaf"/> whose sketch holds only the turn and one end angle of the ellipse, with everything else of
+    /// it placed by other relations: its centre on the middle plane, the lengths of its semi-axes, and the corners where it ends.</summary>
+    public static FamilyRecords PlacedEllipse()
+    {
+        var records = EllipsedLeaf([2, 5]);
+        return records with
+        {
+            Dimensions =
+            [
+                .. records.Dimensions, SyntheticFamily.Alignment(37, 1, (4, 0, -1), (42, 1, -1)),
+                SyntheticFamily.Linear(38, 1, 12, [(42, 7, -1), (42, 1, -1)], [1], [-1], [0.5]),
+                // The corners where the ellipse meets the front and the back are on the line through its centre.
+                SyntheticFamily.Alignment(39, 0, (41, 0, 1), (42, 1, -1)), SyntheticFamily.Alignment(40, 0, (43, 0, 0), (42, 1, -1)),
+            ],
+        };
+    }
 
     /// <summary><see cref="EllipsedLeaf"/> whose loop runs the other way round, so that every curve of it, the ellipse too, is run
     /// from its end.</summary>

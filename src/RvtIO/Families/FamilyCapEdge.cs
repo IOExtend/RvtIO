@@ -12,7 +12,7 @@ internal static class FamilyCapEdge
     /// the cap where the curve of the path lies, and what it is a copy of. <paramref name="start"/> and <paramref name="end"/> are
     /// the ends of that curve. The cap is the one the curve lies on: the plane of the start or of the end of the extrusion, and
     /// one of them only. The number the history gives the edge (0 for the cap with the larger offset, 1 for the other, whichever of
-    /// them is the start) must agree. Null with <paramref name="why"/> when the edge is no edge of a straight profile curve on a
+    /// them is the start) must agree. Null with <paramref name="why"/> when the edge is no edge of a straight or arc profile curve on a
     /// cap, the extrusion is a blend or not along an axis, the curve lies on neither cap or on both, or the number disagrees.</summary>
     internal static (FamilySketchLine Line, FamilyEdgeCopy Copy)? Pick(FamilyExtrusionRecord extrusion, int edgeTag,
         IReadOnlyList<FamilySketchLine> lines, int lineId, int sketchId, int member, double[] start, double[] end, out string? why)
@@ -25,9 +25,9 @@ internal static class FamilyCapEdge
             return null;
         }
         var source = lines.FirstOrDefault(line => line.Id == curve.LineId);
-        if (source is not { IsStraight: true, Arc: null, Ellipse: null })
+        if (source is not { Ellipse: null } || source.IsStraight != (source.Arc == null))
         {
-            why = $"the curve of edge {edgeTag} of {extrusion.Id} is no straight line";
+            why = $"the curve of edge {edgeTag} of {extrusion.Id} is no line or arc";
             return null;
         }
         if (Axis(extrusion.PlaneNormal) is not int axis)
@@ -51,7 +51,8 @@ internal static class FamilyCapEdge
             return null;
         }
         double[] Moved(double[] point) => [.. point.Select((c, i) => i == axis ? caps[atEnd ? 1 : 0] : c)];
-        return (new FamilySketchLine(lineId, sketchId, true, Moved(source.Start), Moved(source.End)) { Member = member },
+        var moved = source.Arc is { } own ? own with { Center = Moved(own.Center) } : null;
+        return (new FamilySketchLine(lineId, sketchId, source.IsStraight, Moved(source.Start), Moved(source.End), moved) { Member = member },
             new FamilyEdgeCopy(extrusion.Id, atEnd, source.Id));
     }
 

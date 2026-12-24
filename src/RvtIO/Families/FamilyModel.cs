@@ -90,7 +90,16 @@ internal sealed record FamilyExtrusion(int ElementId, IReadOnlyList<IReadOnlyLis
 /// of as many quarters, each with facets of its own. Each end face looks into the solid or out of it as the file stores it.
 /// </summary>
 internal sealed record FamilyBlend(IReadOnlyList<FamilyVertex> Loop, IReadOnlyList<FamilyArcSegment?>? Arcs, bool StartInward,
-    bool EndInward);
+    bool EndInward)
+{
+    /// <summary>Set where the file joins corners of the two profiles one to another (a circle blended into corners), in the
+    /// order the faces follow round the solid; null where segment i is joined to segment i.</summary>
+    public IReadOnlyList<FamilyBlendStep>? Steps { get; init; }
+}
+
+/// <summary>A side face of a blend whose corners are joined by pairs: it runs from segment <c>Segment</c> of one profile (the one
+/// at the start where <c>OnStart</c>) to corner <c>Apex</c>, the start of that segment, of the other.</summary>
+internal sealed record FamilyBlendStep(bool OnStart, int Segment, int Apex);
 
 /// <summary>
 /// A turn of closed loops of straight lines and arcs about a line along <c>Axis</c> (0, 1 or 2 for X, Y or Z) that
@@ -232,6 +241,13 @@ internal enum FamilyEnds
 internal sealed record FamilyCombination(int ElementId, IReadOnlyList<int> Members)
 {
     public IReadOnlyList<int> Voids { get; init; } = [];
+
+    /// <summary>The solids a void is not taken off, though it reaches into them: a void cuts every other solid.</summary>
+    public IReadOnlyList<(int Solid, int Void)> Spared { get; init; } = [];
+
+    /// <summary><see cref="Spared"/> by the numbers of the forms in lists of the solids and of the voids that cut.</summary>
+    internal List<(int Solid, int Void)> SparedIn(List<int> solids, List<int> voids) =>
+        [.. Spared.Select(pair => (solids.IndexOf(pair.Solid), voids.IndexOf(pair.Void))).Where(pair => pair is (>= 0, >= 0))];
 }
 
 /// <summary>

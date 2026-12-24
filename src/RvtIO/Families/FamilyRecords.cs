@@ -41,7 +41,12 @@ internal sealed record FamilyDimensionRecord(int Id, bool IsAlignment, double[] 
 
     /// <summary>Whether the flags are those of a dimension whose relations were checked against Revit.</summary>
     public bool HasKnownFlags => SpacesArray || IsLengthWithEqualityBit || IsInstanceLength || IsLockedLengthWithTheBit0x40
-        || IsShownLengthWithTheBit0x1 || FamilyRules.IsKnownDimensionFlags(IsAlignment, Flags);
+        || IsShownLengthWithTheBit0x1 || IsLockedWithoutTheBit0x8 || FamilyRules.IsKnownDimensionFlags(IsAlignment, Flags);
+
+    // Flags 4 of a length and 6 of an alignment (12 and 14 less the bit 0x8): seen, and checked against Revit, only on locked ones of
+    // two references, labelled or not, that nothing computes. What the bit means for any other is not known.
+    private bool IsLockedWithoutTheBit0x8 => Flags == (IsAlignment ? 6 : 4) && SegmentFlags is [FamilyRules.LockedSegmentFlag]
+        && References.Count == 2 && DrivenSegments.Count == 0;
 
     // Flags 13 (12 and the bit 0x1): Revit 2022 shows such a length unlocked and unlabelled, with one value in every type, as it does
     // one of flags 12. What the bit means for a locked or a labelled one was not seen, so those stay unknown.
@@ -123,8 +128,14 @@ internal sealed record FamilySketchLine(int Id, int SketchId, bool IsStraight, d
 internal sealed record FamilySketchJoint(int LineId, int End, int OtherLineId, int OtherEnd);
 
 /// <summary>The class of a constraint object of the solver of a sketch. <c>CurveId</c> is the curve a horizontal or vertical
-/// one holds, where it is read (null for any other, and for a sketch with points).</summary>
-internal sealed record FamilySketchConstraint(int SketchId, string ClassName, int? CurveId = null);
+/// one holds, where it is read (null for any other, and for a sketch with points); of a right angle between two lines it is the
+/// first line and <c>OtherCurveId</c> the second; of a tangent join <c>Tangent</c> is the two curve ends it holds, where it is
+/// read.</summary>
+internal sealed record FamilySketchConstraint(int SketchId, string ClassName, int? CurveId = null, int? OtherCurveId = null,
+    FamilyTangentJoin? Tangent = null);
+
+/// <summary>The ends (0 or 1) of two curves that a tangent join of a sketch holds together at one point.</summary>
+internal sealed record FamilyTangentJoin(int FirstLineId, int FirstEnd, int SecondLineId, int SecondEnd);
 
 /// <summary>A reference plane, a level or a host element. A host has no plane of its own: <c>Origin</c> and <c>Normal</c>
 /// are empty, and <c>Faces</c> are the planar faces of its stored geometry.</summary>
@@ -160,13 +171,21 @@ internal sealed record FamilyExtrusionRecord(int Id, int SketchId, double Start,
     /// curve the side of the first bottom curve goes to, the way the sides go. A side face is in <c>FaceHistory</c> as
     /// <c>[3, bottom curve]</c>.</summary>
     public FamilyBlendRecord? Blend { get; init; }
+
+    /// <summary>The normal of the sketch itself, where <c>PlaneNormal</c> may be the opposite of it; null when they are one.</summary>
+    public double[]? SketchNormal { get; init; }
 }
 
 /// <summary>What a blend has besides an extrusion (<see cref="FamilyExtrusionRecord.Blend"/>): the sketch of its top profile,
 /// whether the file stores its bottom and its top face looking into the solid, and how many facets the file cuts each arc of
 /// either profile into, by its key in <c>ProfileCurves</c> (null, or an arc left out: not stored).</summary>
 internal sealed record FamilyBlendRecord(int TopSketchId, bool BottomInward, bool TopInward,
-    IReadOnlyDictionary<int, int>? ArcFacets = null);
+    IReadOnlyDictionary<int, int>? ArcFacets = null)
+{
+    /// <summary>The faces of a blend whose corners the file joins by pairs, in the order round the solid, as
+    /// <see cref="FamilyBlend.Steps"/>; null where curve k of the bottom goes to curve k of the top.</summary>
+    public IReadOnlyList<FamilyBlendStep>? Steps { get; init; }
+}
 
 /// <summary>A revolution: its start and end angles (from the sketch plane, about the axis), what the sketch plane follows
 /// (null when nothing), the closed loops of lines and arcs that are its profile (each curve a sketch line, with the way it is
@@ -242,9 +261,10 @@ internal readonly record struct FamilyFaceOrigin(int Member, int Tag);
 /// <summary>A combination of forms ("Joined Solid Geometry"): the forms it joins into one shape, <c>Voids</c> naming those of
 /// them that are cut out of the others. <c>Faces</c> says which face of which member each face of the combination is, by the tag
 /// of the face of the combination; null when the steps that add the members do not read the way the files seen so far
-/// do.</summary>
+/// do. <c>Spared</c> pairs a solid with a void that does not cut it.</summary>
 internal sealed record FamilyCombinationRecord(int Id, IReadOnlyList<int> Members,
-    IReadOnlyDictionary<int, FamilyFaceOrigin>? Faces = null, IReadOnlyList<int>? Voids = null);
+    IReadOnlyDictionary<int, FamilyFaceOrigin>? Faces = null, IReadOnlyList<int>? Voids = null,
+    IReadOnlyList<(int Solid, int Void)>? Spared = null);
 
 /// <summary>A field of a record of the family that refers to another element.</summary>
 internal sealed record FamilyReferrer(int RecordId, string ClassName, string Field, int TargetId);

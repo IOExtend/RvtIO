@@ -158,7 +158,9 @@ internal sealed record FamilyPreparation(FamilyModel? Model,
 /// Null for any other element.</param>
 /// <param name="OnlyCuts">An instance of a loaded family that has voids and the stand-in of the face it is placed on, and nothing
 /// else: it draws nothing, it only cuts what it is placed on.</param>
+/// <param name="Spared">The solids of a combination with a void of it that does not cut them, by element key.</param>
 internal readonly record struct FamilyElementFacts(int ElementId, string ClassName, bool IsForm, bool HasGeometry,
     bool Cutting, bool? ShownInFine, bool? HiddenBySavedType, bool CombinationMember = false, bool MemberShownAlways = false,
     bool CutByOwnStep = false, bool DrawnInViewsOnly = false, bool PlacesOwnFormsOnly = false,
-    IReadOnlyList<int>? Members = null, bool DrawsNothing = false, IReadOnlyList<int>? CutBy = null, bool OnlyCuts = false);
+    IReadOnlyList<int>? Members = null, bool DrawsNothing = false, IReadOnlyList<int>? CutBy = null, bool OnlyCuts = false,
+    IReadOnlyList<(int Solid, int Void)>? Spared = null);

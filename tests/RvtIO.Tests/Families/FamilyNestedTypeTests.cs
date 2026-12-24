@@ -38,6 +38,31 @@ public sealed class FamilyNestedTypeTests
         Assert.Contains("2 types", refusal.Detail);
     }
 
+    // Types that differ only in a number a formula gives agree on everything that is not calculated: the formula gives it again.
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public void TypesThatDifferOnlyInANumberAFormulaGivesAreTold(bool formula, bool told)
+    {
+        const long Version = 6;
+        var one = new Dictionary<long, double> { [Width] = 0.5, [Version] = 1 };
+        var other = new Dictionary<long, double> { [Width] = 0.5, [Version] = 2 };
+        var shape = new NestedShape
+        {
+            Link = new(Loaded, 1, 5, Pairs), Model = new FamilyModel([], [], []),
+            Formulas = new FamilyFormulas(null!, new WideBlockWalker.Walk(), new Dictionary<long, FamilyFormulas.Row>
+            {
+                [Width] = new(Width, StorageType.Double, null, false, new(0.5)),
+                [Version] = new(Version, StorageType.Integer, formula ? 0 : null, false, new(1)),
+            }, []),
+            TypeValues = one, Types = [one, other],
+        };
+
+        var untyped = FamilyNested.Untyped(shape, new Dictionary<long, double> { [Width] = 0.5 }, new Dictionary<long, double>(), false);
+
+        Assert.Equal(told, untyped != null);
+    }
+
     // The saved state shows what the symbol the instance is saved with is; it shows nothing of another one.
     [Fact]
     public void OnlyTheSavedSymbolMayHoldNumbersOfNoType()

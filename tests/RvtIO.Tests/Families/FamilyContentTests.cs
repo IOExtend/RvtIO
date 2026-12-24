@@ -150,6 +150,42 @@ public sealed class FamilyContentTests
         Assert.Equal(incomplete ? ["void"] : [], gaps);
     }
 
+    // A combination the file stores no faces for is shown as nothing where its voids cut its solid away whole, and a gap otherwise, as
+    // where the void around the solid does not cut it.
+    [Theory]
+    [InlineData(-1, 3, false, true)]
+    [InlineData(-1, 3, true, false)]
+    [InlineData(1, 3, false, false)]
+    [InlineData(5, 8, false, false)]
+    public void ACombinationCutAwayWholeIsShownAsNothing(double voidFrom, double voidTo, bool spared, bool shownAsNothing)
+    {
+        var info = new RevitFileInfo
+        {
+            Elements =
+            [
+                new Element { Id = 10 },
+                new Element { Id = 11, Geometry = new GeometryData { Faces = CutterWorld.Box(0, 0, 0, 2, 2, 2) } },
+                new Element { Id = 12, Geometry = new GeometryData { Faces = CutterWorld.Box(voidFrom, -1, -1, voidTo, 3, 3) } },
+            ],
+        };
+        var family = new FamilyData
+        {
+            Elements =
+            [
+                new FamilyElementFacts(10, "FamilyGeomCombination", true, false, false, true, false, Members: [11, 12],
+                    Spared: spared ? [(11, 12)] : []),
+                new FamilyElementFacts(11, "ExtrusionElem", true, true, false, true, false, CombinationMember: true),
+                new FamilyElementFacts(12, "ExtrusionElem", true, true, true, true, false, CombinationMember: true),
+            ],
+        };
+
+        var (listed, _, gaps) = ElementMeshes.FamilyElements(info, family);
+
+        Assert.Equal(shownAsNothing ? [] : ["missing-geometry"], gaps);
+        Assert.Equal(shownAsNothing ? [10] : [], listed.Select(item => item.Element.Id));
+        if (shownAsNothing) Assert.Empty(ElementMeshes.WholeFaces(listed[0].Body)!);
+    }
+
     [SkippableFact]
     public void NoOwnElementWithGeometryIsDroppedSilently()
     {

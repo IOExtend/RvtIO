@@ -9,6 +9,9 @@
   const TOLERANCE = 1e-6; // feet
   const SLOPE_LIMIT = 1e-9; // the cosine below which an angle is a right angle, where a slope has no tangent
   const HALF_TURN = 1e-9; // the distance from half a turn (radians) within which an angle is one
+  // Whether a span (the angle between the ends of an arc) is one the arc keeps its ends on the saved side with.
+  const spanKept = (saved, span) => (saved > Math.PI + HALF_TURN
+    ? span >= Math.PI + HALF_TURN && span < 2 * Math.PI - HALF_TURN : span > 0 && span <= Math.PI - HALF_TURN);
   const FACETS = 18; // the facets the file cuts a turn of a revolution into
   const PROFILE_FACETS = 60; // at most, for a turn of an arc of a profile of a revolution when shown: 6 degrees
   const MESHER_TOLERANCE = -1e-10;
@@ -58,6 +61,14 @@
       revolutions: model.revolutions.filter(shown).map((revolution) => turnedBy(revolution, values)),
       sweeps: model.sweeps.filter(shown),
     };
+  };
+  // The solids of a combination each with a void that is not taken off them, by their numbers among its solids and its voids; the
+  // data names them only where there are any.
+  const sparedOf = ({ members, voids, spared = [] }) => {
+    const solids = members.filter((member) => !voids.includes(member));
+    const pairs = [];
+    for (let i = 0; i < spared.length; i += 2) pairs.push([solids.indexOf(spared[i]), voids.indexOf(spared[i + 1])]);
+    return pairs.filter(([solid, hole]) => solid >= 0 && hole >= 0);
   };
   const placementShown = (placement, values) => isShown(placement.visibility, values)
     && (placement.array === undefined || values.get(placement.array.count) > placement.array.index);
@@ -508,9 +519,9 @@
     for (const [u, v, centreU, centreV, radiusOf, ownAngle, source, span] of arcEnds) {
       // At an angle the radius is above zero: below it the end is on the other side of the centre, placed or not.
       if ((ownAngle !== null || span !== undefined) && !(positions[radiusOf] > TOLERANCE)) broken.push(source);
-      // A span must be positive; the profile checks whether its ends are too close. From half a turn on nothing shows the side
-      // of the circle Revit keeps the arc on.
-      if (span !== undefined && !(positions[span[0]] > 0 && positions[span[0]] <= Math.PI - HALF_TURN)) broken.push(source);
+      // A span must be positive; the profile checks whether its ends are too close. It stays on the side of half a turn that the
+      // saved one is on, as the arc keeps the side its ends are drawn on; at half a turn nothing shows that side.
+      if (span !== undefined && !spanKept(model.stored[span[0]], positions[span[0]])) broken.push(source);
       if (![u, v, centreU, centreV, radiusOf].every(determined)) continue;
       const angle = span !== undefined ? span[1] + span[2] * positions[span[0]] : ownAngle;
       const du = positions[u] - positions[centreU];
@@ -1280,6 +1291,21 @@
       // The right side of a segment is outside a counter-clockwise loop; the solid of a hole lies outside it.
       const outward = depth[loop] % 2 === 0 ? turn[loop] : -turn[loop];
       if (ends !== null) {
+        // Where corners are joined by pairs, a side is a fan from a corner of one profile over a segment of the other.
+        for (const [onStart, segment, apex] of blend.steps ?? []) {
+          const [row, corner] = onStart
+            ? [rowOf(loops[loop], shapes[loop].segments, segment), rowOf(ends.points, ends.segments, apex)[0]]
+            : [rowOf(ends.points, ends.segments, segment), rowOf(loops[loop], shapes[loop].segments, apex)[0]];
+          for (let i = 0; i + 1 < row.length; i++) {
+            const fan = onStart ? [pointAt(row[i], start), pointAt(row[i + 1], start), pointAt(corner, end)]
+              : [pointAt(corner, start), pointAt(row[i + 1], end), pointAt(row[i], end)];
+            if (outward < 0) fan.reverse();
+            const [x, y, z] = newell(fan);
+            const size = Math.sqrt(x * x + y * y + z * z);
+            faces.push({ key: keyOf(SIDE, onStart ? loop : loop + 1, segment), outer: fan, inner: null, normal: [x / size, y / size, z / size] });
+          }
+        }
+        if (blend.steps) continue;
         // The side of a blend leans from a segment at the start to the one at the end it is joined to.
         for (let segment = 0; segment < extrusion.loops[loop].length; segment++) {
           const below = rowOf(loops[loop], shapes[loop].segments, segment);
@@ -1712,7 +1738,7 @@
     const place = (id, built) => {
       for (const face of built) {
         faces.push({
-          key: `${id} ${face.key}`, outer: ring(face.outer),
+          form: id, key: `${id} ${face.key}`, outer: ring(face.outer),
           inner: face.inner === null ? null : face.inner.map(ring), normal: direction(face.normal),
         });
       }
@@ -2503,6 +2529,8 @@
   const joinForms = (() => {
     const SAME = 1e-7; // feet: points and planes nearer than this are one
     const ASIDE = 1e-6; // feet: how far off a face its two sides are asked about
+    // Feet: no wall of a form is this thin. The facets of one round cut from another start are nearer, up to a radius of ten feet.
+    const SKIN = 1e-4;
     const ON_SIDE = 1e-9; // of a triangle: a ray this near a side of one does not count its crossings
     // Directions no face of a form runs along or looks across, tried in turn.
     const RAYS = [
@@ -2545,9 +2573,9 @@
     // How the corners of a triangle are weighed for a point inside it: its middle, then points off the lines through the middle.
     const WEIGHTS = [[1, 1, 1], [6, 3, 1], [1, 6, 3], [3, 1, 6]];
 
-    // A point well inside a piece that takes accepts, in the largest triangle that has one; the middle of the largest triangle
-    // where it accepts none in the sixteen largest. Null for a piece without area.
-    const inner = (loops, takes = null) => {
+    // A point well inside a piece, in the largest triangle that has one with all the room asked for (1); where none in the sixteen
+    // largest has, the one with the most, the middle of the largest triangle where none has any (0). Null for a piece without area.
+    const inner = (loops, room = () => 1) => {
       const points = loops.flat();
       const numbers = trianglesOf(loops);
       const triangles = [];
@@ -2559,23 +2587,31 @@
         if (area > 0) triangles.push({ p, q, r, area });
       }
       triangles.sort((a, b) => b.area - a.area);
-      let first = null;
+      let best = null;
+      let most = 0;
       for (const { p, q, r } of triangles.slice(0, 16)) {
         for (const [a, b, c] of WEIGHTS) {
           const at = [(a * p[0] + b * q[0] + c * r[0]) / (a + b + c), (a * p[1] + b * q[1] + c * r[1]) / (a + b + c)];
-          first ??= at;
-          if (takes === null || takes(at)) return at;
+          const has = room(at);
+          if (has >= 1) return at;
+          if (best !== null && !(has > most)) continue;
+          [best, most] = [at, has];
         }
       }
-      return first;
+      return best;
     };
 
-    // Whether the point is farther from the face than the sides of a piece are asked about.
-    const clear = (face, point) => {
-      if (Math.abs(dot(vectorMinus(point, face.origin), face.normal)) > 2 * ASIDE) return true;
+    // How far the face is from the point, at least; no more than twice as far as the sides of a piece are asked about.
+    const gapTo = (face, point) => {
+      const gap = Math.abs(dot(vectorMinus(point, face.origin), face.normal));
+      if (gap >= 2 * ASIDE) return 2 * ASIDE;
       const at = project(face, point);
-      return !insideLoops(at, face.flat)
-        && face.flat.every((ring) => ring.every((corner, k) => fromSide(at, corner, ring[(k + 1) % ring.length]) > 2 * ASIDE));
+      if (insideLoops(at, face.flat)) return gap;
+      let beside = Infinity;
+      for (const ring of face.flat) {
+        ring.forEach((corner, k) => { beside = Math.min(beside, fromSide(at, corner, ring[(k + 1) % ring.length])); });
+      }
+      return Math.min(Math.max(gap, beside), 2 * ASIDE);
     };
 
     // Boxes kept in a tree, so that those a test holds for are found without trying each: a form can have tens of thousands
@@ -2727,13 +2763,29 @@
     };
 
     // The material the solids that hold the point are of; null where they are of more than one, or a side cannot be told.
+    // Whether a void that cuts the solid is there; null where that cannot be told.
+    const cutAway = (bodies, solid, there) => {
+      for (let hole = 0; hole < bodies.length; hole++) {
+        if (!bodies[hole].isVoid || solid.sparedBy?.has(hole)) continue;
+        const cut = there(hole);
+        if (cut !== false) return cut;
+      }
+      return false;
+    };
     const materialAt = (bodies, point) => {
       let material = null;
+      const partly = bodies.some((body) => body.sparedBy !== undefined);
       for (const body of bodies) {
         if (body.isVoid) continue;
         const inside = insideBody(body, point);
         if (inside === null) return null;
         if (!inside) continue;
+        // Where some void cuts not every solid, one that holds the point may be cut away there while another is not.
+        if (partly) {
+          const gone = cutAway(bodies, body, (hole) => insideBody(bodies[hole], point));
+          if (gone === null) return null;
+          if (gone) continue;
+        }
         if (body.material === null || (material !== null && material !== body.material)) return null;
         material = body.material;
       }
@@ -2742,26 +2794,23 @@
 
     // 1 where the shape is behind the point of the face and not before it, so the piece looks as the face does; -1 the other
     // way round; 0 where the shape is on both sides or on neither; null where a side cannot be told.
-    const facing = (bodies, own, face, point) => {
-      const behind = [0, 1, 2].map((axis) => point[axis] - ASIDE * face.normal[axis]);
-      const before = [0, 1, 2].map((axis) => point[axis] + ASIDE * face.normal[axis]);
-      let [solidBehind, solidBefore, voidBehind, voidBefore] = [false, false, false, false];
+    const facing = (bodies, own, face, point, aside) => {
+      const behind = [0, 1, 2].map((axis) => point[axis] - aside * face.normal[axis]);
+      const before = [0, 1, 2].map((axis) => point[axis] + aside * face.normal[axis]);
+      const inBehind = [];
+      const inBefore = [];
       for (let other = 0; other < bodies.length; other++) {
-        const body = bodies[other];
         // The form of the face is behind it and not before it.
-        const first = other === own ? true : insideBody(body, behind);
-        const second = other === own ? false : insideBody(body, before);
+        const first = other === own ? true : insideBody(bodies[other], behind);
+        const second = other === own ? false : insideBody(bodies[other], before);
         if (first === null || second === null) return null;
-        if (body.isVoid) {
-          voidBehind ||= first;
-          voidBefore ||= second;
-        } else {
-          solidBehind ||= first;
-          solidBefore ||= second;
-        }
+        inBehind.push(first);
+        inBefore.push(second);
       }
-      const back = solidBehind && !voidBehind;
-      const front = solidBefore && !voidBefore;
+      const holds = (inside) => bodies.some((solid, number) => inside[number] && !solid.isVoid
+        && cutAway(bodies, solid, (hole) => inside[hole]) === false);
+      const back = holds(inBehind);
+      const front = holds(inBefore);
       return back === front ? 0 : back ? 1 : -1;
     };
 
@@ -3013,7 +3062,7 @@
       };
     };
 
-    const addPieces = (bodies, own, face, result) => {
+    const addPieces = (bodies, own, face, finely, result) => {
       const near = [];
       for (let other = 0; other < bodies.length; other++) {
         if (other === own || !overlap(face.low, face.high, bodies[other].low, bodies[other].high)) continue;
@@ -3022,16 +3071,22 @@
         }
       }
       // The material of a piece that looks to a side from a point of the face.
-      const materialOfPiece = (point, side) => !bodies[own].isVoid && side > 0 ? face.source.material
-        : materialAt(bodies, [0, 1, 2].map((axis) => point[axis] - side * ASIDE * face.normal[axis]));
+      // One that a void cuts away there gives none: a solid the void spares bounds the shape in the same plane.
+      const partly = bodies.some((body) => body.sparedBy !== undefined);
+      const materialOfPiece = (point, side, aside) => {
+        const within = [0, 1, 2].map((axis) => point[axis] - side * aside * face.normal[axis]);
+        return !bodies[own].isVoid && side > 0
+          && (!partly || cutAway(bodies, bodies[own], (hole) => insideBody(bodies[hole], within)) === false)
+          ? face.source.material : materialAt(bodies, within);
+      };
       if (near.length === 0) {
         const middle = inner(face.flat);
         if (middle === null) return true;
         const at = inSpace(face, middle);
-        const whole = facing(bodies, own, face, at);
+        const whole = facing(bodies, own, face, at, ASIDE);
         if (whole === null) return false;
         if (whole === 0) return true;
-        const material = materialOfPiece(at, whole);
+        const material = materialOfPiece(at, whole, ASIDE);
         if (material === null) return false;
         result.push(piece(face, face.loops[0], face.loops.slice(1), whole, material));
         return true;
@@ -3053,10 +3108,15 @@
       }
       // A form may touch a face in a point, or along a line that parts no piece off it: asked there, the answer would be
       // that of the touch and not of the piece. So a piece is asked about at a point that no face off its plane comes to,
-      // where one of the points tried is such.
-      const untouched = (at) => {
+      // where one of the points tried is such; finely, else at the one farthest from them.
+      const freeAt = (at) => {
         const point = inSpace(face, at);
-        return offPlane.every((other) => clear(other, point));
+        let free = 2 * ASIDE;
+        for (const other of offPlane) {
+          free = Math.min(free, gapTo(other, point));
+          if (!(free > 0)) break;
+        }
+        return finely || free >= 2 * ASIDE ? free : 0;
       };
 
       const graph = arrange(segments);
@@ -3067,15 +3127,18 @@
         if (graph.region[cycle] !== cycle) continue;
         const loops = graph.loopsOf(cycle);
         // The triangles of a sliver may reach out of it, so a point is also looked up in the loops of the piece.
-        const middle = inner(loops, (at) => insideLoops(at, loops) && untouched(at));
+        const middle = inner(loops, (at) => (insideLoops(at, loops) ? freeAt(at) / (2 * ASIDE) : 0));
         if (middle === null || !insideLoops(middle, face.flat)) continue;
         const point = inSpace(face, middle);
         // Faces that lie in one another give a piece once: the form listed first does.
         if (coplanar.some(([body, held]) => body < own && insideLoops(project(held, point), held.flat))) continue;
-        const side = facing(bodies, own, face, point);
+        // The sides are asked about before the next face, unless that is so near that the two count as one.
+        const free = freeAt(middle);
+        const aside = free > 2 * SAME ? free / 2 : ASIDE;
+        const side = facing(bodies, own, face, point, aside);
         if (side === null) return false;
         if (side === 0) continue;
-        const material = materialOfPiece(point, side);
+        const material = materialOfPiece(point, side, aside);
         if (material === null) return false;
         let number = kinds.findIndex((held) => held.side === side && held.material === material);
         if (number < 0) number = kinds.push({ side, material }) - 1;
@@ -3177,15 +3240,47 @@
       return [...parts.values()].every((side) => side.times === 0);
     };
 
-    return (solids, voids) => {
-      const bodies = [...solids.map((faces) => read(faces, false)), ...voids.map((faces) => read(faces, true))];
-      const result = [];
-      for (let own = 0; own < bodies.length; own++) {
-        for (const face of bodies[own].faces) {
-          if (!addPieces(bodies, own, face, result)) return null;
+    // Whether two faces of a shape look away from one another with next to nothing between them, or at one another with next to
+    // nothing open.
+    const hasSkin = (faces) => {
+      const shape = read(faces, false);
+      return shape.faces.some((face) => {
+        const corners = face.flat.flat();
+        const numbers = trianglesOf(face.flat);
+        for (let i = 0; i < numbers.length; i += 3) {
+          const [a, b, c] = [corners[numbers[i]], corners[numbers[i + 1]], corners[numbers[i + 2]]];
+          const at = inSpace(face, [(a[0] + b[0] + c[0]) / 3, (a[1] + b[1] + c[1]) / 3]);
+          const near = shape.facesNear((low, high) => [0, 1, 2].every((axis) => low[axis] <= at[axis] + SKIN && high[axis] >= at[axis] - SKIN));
+          if (near.some((number) => {
+            const other = shape.faces[number];
+            return dot(face.normal, other.normal) < -0.999 && Math.abs(dot(vectorMinus(at, other.origin), other.normal)) <= SKIN
+              && insideLoops(project(other, at), other.flat);
+          })) return true;
         }
-      }
-      return closed(result) ? result : null;
+        return false;
+      });
+    };
+
+    // A void is not taken off the solids `spared` pairs with it, by their numbers in the two lists.
+    return (solids, voids, spared = []) => {
+      const bodies = [...solids.map((faces) => read(faces, false)), ...voids.map((faces) => read(faces, true))];
+      for (const [solid, hole] of spared) (bodies[solid].sparedBy ??= new Set()).add(solids.length + hole);
+      const pieces = (finely) => {
+        const result = [];
+        for (let own = 0; own < bodies.length; own++) {
+          for (const face of bodies[own].faces) {
+            if (!addPieces(bodies, own, face, finely, result)) return null;
+          }
+        }
+        return closed(result) ? result : null;
+      };
+      // Faces meant to be one lie up to the distance the sides are asked at apart, and the fine facets of rounds of one radius do
+      // so where these meet. So nearer sides are told apart only where the shape is not closed otherwise, and a shape in which two
+      // faces meant to be one were told apart is not taken.
+      const plain = pieces(false);
+      if (plain !== null) return plain;
+      const finer = pieces(true);
+      return finer !== null && !hasSkin(finer) ? finer : null;
     };
   })();
 
@@ -3488,8 +3583,13 @@
           if (solved.refusal) return solved;
           const wrong = check(shape, solved.positions, own);
           if (wrong !== null) return wrong;
-          const faces = placedFaces(shape, solved.positions, placement.origin.map((variable) => positions[variable]), placement, facets);
-          if (faces.some((face) => instance.faces[face.key] === undefined)) return refusal('degenerate-geometry', id);
+          // The forms of a combination are joined, which takes every face looking out; a void has no style, it only cuts.
+          const drawn = new Set([...shape.extrusions, ...shape.revolutions, ...shape.sweeps].map((form) => form.id));
+          const joining = (shape.combinations ?? []).filter((combination) => combination.members.every((member) => drawn.has(member)));
+          const cutters = new Set((shape.combinations ?? []).flatMap((combination) => combination.voids ?? []));
+          const faces = placedFaces(shape, solved.positions, placement.origin.map((variable) => positions[variable]), placement, facets,
+            joining.length > 0);
+          if (faces.some((face) => !cutters.has(face.form) && instance.faces[face.key] === undefined)) return refusal('degenerate-geometry', id);
           // A face whose material a parameter of the loaded family gives names it, with what the face has without one.
           const finished = (face) => {
             const entry = instance.faces[face.key];
@@ -3497,7 +3597,15 @@
             const material = Math.trunc(own.get(entry[0]));
             return material > 0 && materials.has(material) ? material : entry[1];
           };
-          const meshes = meshesOf(faces, finished, scale);
+          for (const face of faces) if (!cutters.has(face.form)) face.material = finished(face);
+          // A combination is its solids less its voids; the forms it does not hold are drawn as they are, and a void only cuts.
+          const held = new Set(joining.flatMap((combination) => combination.members));
+          const cut = [...joining.flatMap((combination) => joinForms(
+            combination.members.filter((member) => !combination.voids.includes(member))
+              .map((member) => faces.filter((face) => face.form === member)),
+            combination.voids.map((member) => faces.filter((face) => face.form === member)), sparedOf(combination))),
+          ...faces.filter((face) => !held.has(face.form) && !cutters.has(face.form))];
+          const meshes = cut.includes(null) ? null : meshesOf(cut, (face) => face.material, scale);
           if (meshes === null) return refusal('degenerate-geometry', id);
           elements.push({ id, meshes });
           continue;
@@ -3572,7 +3680,7 @@
         }
         const { solids, without } = solidsOf(join);
         if (solids === undefined) return refusal('degenerate-geometry', without);
-        const faces = join ? joinForms(solids, voids.map((part) => shapeOf(part, true)[1])) : solids.flat();
+        const faces = join ? joinForms(solids, voids.map((part) => shapeOf(part, true)[1]), sparedOf(combination)) : solids.flat();
         if (faces === null) return refusal('degenerate-geometry', id);
         const meshes = meshesOf(faces, (face) => face.material, scale);
         if (meshes === null) return refusal('degenerate-geometry', id);

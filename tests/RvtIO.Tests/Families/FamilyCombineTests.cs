@@ -412,6 +412,48 @@ public class FamilyCombineTests
         Assert.False(FamilySavedState.SameCut(Join([Box(-2, -2, 0, 2, 2, 1)], Prism(Circle(18, 1), -1, 2)), whole));
     }
 
+    // The corners of the file are on the curve, and a cut finely enough holds them; a hole of another size does not.
+    [Fact]
+    public void TheCornersOfAStoredRoundHoleLieOnTheFinelyCutHoleOnlyWhereItIsTheSameHole()
+    {
+        var stored = StoredPlate(48);
+
+        Assert.InRange(FamilySavedState.Farthest(Join([Box(-2, -2, 0, 2, 2, 1)], Prism(Circle(720, 1), -1, 2)), stored), 0, FamilySavedState.CornerSlack);
+        Assert.True(FamilySavedState.Farthest(Join([Box(-2, -2, 0, 2, 2, 1)], Prism(Circle(720, 1.05), -1, 2)), stored) > FamilySavedState.CornerSlack);
+    }
+
+    // A pipe as the file stores it, its walls of 24 chords.
+    private static List<GeoFace> StoredPipe()
+    {
+        var faces = Join([Prism(Circle(24, 1), 0, 2)], Prism(Circle(24, 0.8), -1, 3));
+        foreach (var face in faces.Where(face => Math.Abs(face.Normal[2]) < 0.5)) face.CurvedSurface = true;
+        return faces;
+    }
+
+    private static List<GeoFace> DrawnPipe() => Join([Prism(Circle(720, 1), 0, 2)], Prism(Circle(720, 0.8), -1, 3));
+
+    [Fact]
+    public void AFinelyCutPipeGoesNowhereBeyondTheChordsOfTheStoredOne() =>
+        Assert.InRange(FamilySavedState.FarthestBeyond(DrawnPipe(), StoredPipe()), 0, FamilySavedState.CornerSlack);
+
+    // A slot of the rim, all its height or half of it, and a hole through the wall, each between two corners of the file: every
+    // corner of the file is on the cut, but the cut has what the file does not.
+    [Theory]
+    [InlineData(-1, 3)]
+    [InlineData(-1, 1)]
+    [InlineData(0.9, 1.1)]
+    public void ACutBetweenTheStoredCornersOfARoundWallShows(double from, double to)
+    {
+        // Half a chord round from the corner of the file on the x axis.
+        double c = Math.Cos(2 * Math.PI / 48), s = Math.Sin(2 * Math.PI / 48);
+        var slot = new[] { (0.7, -0.02), (1.2, -0.02), (1.2, 0.02), (0.7, 0.02) }
+            .Select(p => (p.Item1 * c - p.Item2 * s, p.Item1 * s + p.Item2 * c)).ToList();
+        var cut = Join([Prism(Circle(720, 1), 0, 2)], Prism(Circle(720, 0.8), -1, 3), Prism(slot, from, to));
+
+        Assert.InRange(FamilySavedState.Farthest(cut, StoredPipe()), 0, FamilySavedState.CornerSlack);
+        Assert.True(FamilySavedState.FarthestBeyond(cut, StoredPipe()) > FamilySavedState.CornerSlack);
+    }
+
     [Fact]
     public void ACutShapeOfFlatFacesIsTheStoredOneOnlyWithTheSameFaces()
     {
@@ -458,5 +500,159 @@ public class FamilyCombineTests
 
         Assert.Equal(cut + Volume(level), joined, 6);
         Assert.InRange(joined, Volume(upright), Volume(upright) + Volume(level));
+    }
+
+    // The relations of a model may leave two faces that are one this far apart: no skin is left between them.
+    [Theory]
+    [InlineData(0)]
+    [InlineData(2.5e-7)]
+    [InlineData(9e-7)]
+    public void FacesApartByLessThanRelationsAreSolvedToAreOne(double apart)
+    {
+        var halved = FamilyCombine.Join([Box(0, 0, 0, 2, 2, 4)], [Box(-1, -1, 2, 3, 3, 4 - apart)], Material);
+        var stacked = FamilyCombine.Join([Box(0, 0, 0, 2, 2, 2), Box(0, 0, 2 + apart, 2, 2, 4)], [], Material);
+
+        Assert.NotNull(halved);
+        Assert.NotNull(stacked);
+        Assert.Equal(24, Area(halved), 4);
+        Assert.Equal(40, Area(stacked), 4);
+    }
+
+    // Each corner of a slanted side is solved for alone, so two such sides that are one may also lean this much towards one another.
+    [Theory]
+    [InlineData(0, 5e-7)]
+    [InlineData(4.5e-7, 5.8e-7)]
+    [InlineData(9e-7, 0)]
+    public void FacesThatLeanByLessThanRelationsAreSolvedToAreOne(double first, double second)
+    {
+        var halved = FamilyCombine.Join([Box(0, 0, 0, 2, 2, 2)], [Prism([(1, -1), (2 - first, -1), (2 - second, 3), (1, 3)], -1, 3)], Material);
+        var paired = FamilyCombine.Join([Box(0, 0, 0, 2, 2, 2), Prism([(2 + first, 0), (4, 0), (4, 2), (2 + second, 2)], 0, 2)], [], Material);
+
+        Assert.NotNull(halved);
+        Assert.NotNull(paired);
+        Assert.Equal(16, Area(halved), 4);
+        Assert.Equal(40, Area(paired), 4);
+    }
+
+    // Round rods of one radius that meet at a right angle, as in a tee, a cross or an elbow, touch where their sides are farthest
+    // from both axes. The facets part from one another there by less than their sides are asked about elsewhere.
+    [Theory]
+    [InlineData(0.026, -3, -3)]
+    [InlineData(0.026, -3, 0)]
+    [InlineData(0.026, 0, 0)]
+    [InlineData(0.05, -3, -3)]
+    [InlineData(0.05, 0, 0)]
+    [InlineData(0.5, -3, 0)]
+    public void RoundRodsOfOneRadiusThatMeetAreOneShape(double radius, double from, double levelFrom)
+    {
+        var upright = Prism(Circle(720, radius), from, 3);
+        var level = Prism(Circle(720, radius), levelFrom, 3, axis: 0);
+
+        // Null unless closed. A side of a facet may be run back by two shorter ones here, so AssertClosed is too strict.
+        var joined = FamilyCombine.Join([upright, level], [], Material);
+        var cut = FamilyCombine.Join([upright], [level], Material);
+
+        Assert.NotNull(joined);
+        // What a void of the same radius leaves runs out to nothing where the two touch, which is not told from a skin.
+        if (cut != null) Assert.Equal(Volume(cut) + Volume(level), Volume(joined), 9);
+        // What rods that go through one another share is two thirds of the cube around it.
+        if (levelFrom < 0)
+            Assert.Equal(16 / 3.0 * Math.Pow(radius, 3), Volume(upright) + Volume(level) - Volume(joined), 2e-4 * Math.Pow(radius, 3));
+    }
+
+    // Rounds meant to be one whose facets start elsewhere, or whose radii differ by as much as relations are solved to, cross one
+    // another all along: no wall of no thickness may be left between them. Where the shape cannot be told it is not given.
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(-4e-7, 0)]
+    [InlineData(-4e-7, 0.1)]
+    [InlineData(-4e-7, 0.25)]
+    [InlineData(0, 0.1)]
+    [InlineData(0, 0.2)]
+    [InlineData(0, 0.25)]
+    [InlineData(4e-7, 0.1)]
+    [InlineData(4e-7, 0.25)]
+    public void ARodCutByAVoidOfItsOwnRadiusLeavesNoSkin(double wider, double turned)
+    {
+        const double Radius = 0.05;
+        static List<(double, double)> Turned(double radius, double degrees) => [.. Enumerable.Range(0, 720).Select(k =>
+            (radius * Math.Cos((k * 0.5 + degrees) * Math.PI / 180), radius * Math.Sin((k * 0.5 + degrees) * Math.PI / 180)))];
+        var plate = Box(-0.2, -0.2, 0, 0.2, 0.2, 0.05);
+        var rod = Prism(Turned(Radius, 0), -0.1, 0.3);
+        var bore = Prism(Turned(Radius + wider, turned), 0.02, 0.4);
+
+        // Below the plate the rod stands out by 0.1; above z = 0.02 there is neither rod nor plate.
+        double around = 720 * Math.Sin(Math.PI / 360) / 2 * 2 * Radius;
+        double plateArea = 2 * 0.16 + 4 * 0.4 * 0.05;
+        var both = FamilyCombine.Join([plate, rod], [bore], Material);
+        if (both != null) Assert.InRange(Area(both), 0.999 * (plateArea + around * 0.13), 1.001 * (plateArea + around * 0.13));
+        else Assert.True((wider, turned) != (0, 0));
+
+        double end = 720 / 2 * Math.Sin(Math.PI / 360) * Radius * Radius;
+        var alone = FamilyCombine.Join([rod], [bore], Material);
+        if (alone != null) Assert.InRange(Area(alone), 0.999 * (around * 0.12 + 2 * end), 1.001 * (around * 0.12 + 2 * end));
+        else Assert.True((wider, turned) != (0, 0));
+    }
+
+    // Two boxes 4 by 4 that share half a foot of their heights, 0 to 1 and 0.5 to 2, and a void 1 by 1 through both: a solid the void
+    // is not taken off keeps what it has inside the void, whichever is listed first.
+    [Theory]
+    [InlineData(false, false, 30)]
+    [InlineData(false, true, 31.5)]
+    [InlineData(true, false, 31)]
+    [InlineData(true, true, 32)]
+    public void AVoidIsNotTakenOffASolidItSpares(bool lower, bool upper, double volume)
+    {
+        List<GeoFace> low = Box(0, 0, 0, 4, 4, 1), high = Box(0, 0, 0.5, 4, 4, 2), hole = Box(1, 1, -1, 2, 2, 3);
+        List<(int, int)> Spared(int first, int second) => [.. new[] { (lower, first), (upper, second) }.Where(solid => solid.Item1).Select(solid => (solid.Item2, 0))];
+
+        Assert.Equal(volume, Volume(FamilyCombine.Join([low, high], [hole], Material, Spared(0, 1))!), 1e-9);
+        Assert.Equal(volume, Volume(FamilyCombine.Join([high, low], [hole], Material, Spared(1, 0))!), 1e-9);
+    }
+
+    // The tops of two solids lie in one plane, and the void takes the first away: over the hole the top is of the second, whichever
+    // is listed first.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AFaceOverAHoleIsOfTheSolidTheVoidSpares(bool sparedFirst)
+    {
+        List<GeoFace> cut = Box(0, 0, 0, 4, 4, 2, 1), spared = Box(0, 0, 1, 4, 4, 2, 2), hole = Box(1, 1, -1, 2, 2, 3);
+
+        var faces = sparedFirst ? FamilyCombine.Join([spared, cut], [hole], Material, [(0, 0)])! : FamilyCombine.Join([cut, spared], [hole], Material, [(1, 0)])!;
+
+        Assert.Equal(31, Volume(faces), 1e-9);
+        var tops = faces.Where(face => face.Normal[2] > 0.5).ToList();
+        Assert.Equal(sparedFirst ? [2] : [1, 2], tops.Select(Material).Order());
+        Assert.Equal(sparedFirst ? 16 : 1, Area(tops.Where(face => Material(face) == 2)), 1e-9);
+    }
+
+    // The wall one void makes in the first solid lies where another void takes the second solid away: it is of the first alone.
+    [Fact]
+    public void AWallIsNotOfASolidThatIsCutAwayThere()
+    {
+        List<GeoFace> first = Box(0, 0, 0, 4, 4, 1, 1), second = Box(0, 0, 0, 4, 4, 1, 2);
+        List<GeoFace> narrow = Box(1, 1, -1, 2, 2, 2), wide = Box(-1, -1, -1, 5, 5, 2);
+
+        var faces = FamilyCombine.Join([first, second], [narrow, wide], Material, [(0, 1)])!;
+
+        Assert.Equal(15, Volume(faces), 1e-9);
+        Assert.All(faces, face => Assert.Equal(1, Material(face)));
+    }
+
+    // The same for one corner of an arc that is solved for apart from the others.
+    [Theory]
+    [InlineData(3e-7)]
+    [InlineData(1e-6)]
+    public void ARodWithACornerOfItsOwnLeavesNoSkin(double off)
+    {
+        var round = Circle(720, 0.05).ToList();
+        var bent = round.ToList();
+        bent[7] = (bent[7].Item1 + off, bent[7].Item2 - off);
+
+        var faces = FamilyCombine.Join([Prism(round, -0.1, 0.3)], [Prism(bent, 0.02, 0.4)], Material);
+
+        double expected = 720 * Math.Sin(Math.PI / 720) * 2 * 0.05 * 0.12 + 720 * Math.Sin(Math.PI / 360) * 0.05 * 0.05;
+        if (faces != null) Assert.InRange(Area(faces), 0.999 * expected, 1.001 * expected);
     }
 }
