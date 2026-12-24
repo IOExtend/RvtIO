@@ -697,7 +697,19 @@ internal static partial class ElementBuilder
         // Nested placements can repeat a small set of polygons many times. Bound the
         // initial reservation, then let the dictionary grow with distinct faces only.
         const int MaxInitialFaces = 65_536;
-        var faceByKey = new Dictionary<GeoFace, int>(Math.Min(sourceFaces.Count, MaxInitialFaces), ExactFaceComparer.Instance);
+        var faceByKey = SpareDictionary<GeoFace, int>.Take(Math.Min(sourceFaces.Count, MaxInitialFaces), ExactFaceComparer.Instance);
+        try
+        {
+            DeduplicateExactFaces(geometry, sourceFaces, faceByKey);
+        }
+        finally
+        {
+            SpareDictionary<GeoFace, int>.Give(faceByKey);
+        }
+    }
+
+    private static void DeduplicateExactFaces(GeometryData geometry, List<GeoFace> sourceFaces, Dictionary<GeoFace, int> faceByKey)
+    {
         var solids = geometry.BrepSolids;
         int[]? oldToNew = null;
         List<GeoFace>? uniqueFaces = null;
@@ -1680,7 +1692,7 @@ internal static partial class ElementBuilder
         {
             if (openings is not { Count: > 0 })
                 return ref CollectionsMarshal.GetValueRefOrAddDefault(
-                    seenFaces ??= new(FaceCornerComparer.Instance), ring, out exists);
+                    seenFaces ??= SpareDictionary<List<double[]>, int>.Take(faces.Count, FaceCornerComparer.Instance), ring, out exists);
 
             // A compound key needs separators outside the ring alphabet.
             var key = FaceCornerKey(ring, base64: true) + "#" + string.Join("|",
@@ -1940,6 +1952,7 @@ internal static partial class ElementBuilder
         if (geo.Vertices is { Count: 0 }) geo.Vertices = null;
         if (geo.Edges is { Count: 0 }) geo.Edges = null;
 
+        SpareDictionary<List<double[]>, int>.Give(seenFaces);
         return geo;
     }
 
