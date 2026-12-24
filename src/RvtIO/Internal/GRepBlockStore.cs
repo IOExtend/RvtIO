@@ -154,10 +154,17 @@ internal sealed class GRepBlockStore(GeometryReplayArchive? archive = null, bool
             return geometry;
         }
 
-        private GRepData? ReadDeferredQuantities() =>
-            quantitySource?.TryGetTarget(out var original) == true
-                ? original.CoarseQuantities
-                : ReadSource().CoarseQuantities;
+        private GRepData? ReadDeferredQuantities()
+        {
+            if (quantitySource?.TryGetTarget(out var original) == true) return original.CoarseQuantities;
+            if (source != null) return ReadSource().CoarseQuantities;
+            // The quantity view is decoded from the bytes of the block alone, as the first decode's deferred view would be: the
+            // block is not decoded at its own detail level again only to make that view.
+            var (data, start) = block.Read();
+            int end = (int)Math.Min((long)start + 16 + size, data.Length);
+            using var silenceReplay = DiagnosticSink.Use(TextWriter.Null);
+            return GRepParserV2.CoarseQuantityFactory(data.AsSpan(start, end - start).ToArray(), size, nativeWallBody)();
+        }
 
         private GRepData ReadSource()
         {
