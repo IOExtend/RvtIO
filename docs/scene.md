@@ -144,7 +144,7 @@ the file has it (a circle is two such arcs, or one closed arc),
 and of revolutions whose profile is closed loops of straight lines and such arcs about a line of the sketch along an axis of
 its plane (each surface is cut into 18 facets; a part of a turn turns between the angles the file stores, or those family
 parameters give a type),
-and of combinations of such forms (drawn as the solid members joined less the void members; without voids, the faces the file
+and of combinations of such forms (drawn as the solid members joined, each less the void members the file says cut it; without voids, the faces the file
 stores for the joined shape are compared by their box only, and where the join gives no closed shape or the members differ in material they are drawn whole;
 with voids, their flat faces and openings are compared with the stored ones; if the saved type disables any void, the built and stored
 boundaries must cover the same regions on each facet plane, but coplanar subdivisions are allowed), and of instances of a family

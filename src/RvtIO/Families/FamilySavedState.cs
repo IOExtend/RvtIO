@@ -10,6 +10,11 @@ internal static class FamilySavedState
 {
     private const double Tolerance = 1e-6; // feet
 
+    /// <summary>How far a corner of the file may lie from a cut drawn at the fine facets (<see cref="Farthest"/>), in feet, about
+    /// 0.09 mm: below the 0.1 mm at which a shape is held to differ from Revit's, and above what a correct cut leaves (0.06 mm
+    /// measured, from the facets and the edges Revit rounds), where a chamfer the file does not cut leaves 0.8 mm.</summary>
+    internal const double CornerSlack = 3e-4;
+
     public static RvtFamilyRefusal? Check(FamilyModel model, IReadOnlyDictionary<long, double> values,
         Func<FamilyExtrusion, FamilyFaceKey, int> material, IReadOnlyDictionary<int, IReadOnlyList<GeoFace>> stored) =>
         Match(model, values, material, stored).Refusal;
@@ -167,10 +172,11 @@ internal static class FamilySavedState
             // A void that the saved type does not let cut is no part of the shape.
             var cutting = combination.Voids.Where(form => !model.VoidCutParameters.TryGetValue(form, out long parameter)
                 || values.TryGetValue(parameter, out double cuts) && cuts != 0).ToList();
+            var solids = combination.Members.Except(combination.Voids).ToList();
             if (combination.Voids.Count == 0
                     ? !SameBox(joined, combination.Members.SelectMany(member => stored[member]))
-                    : FamilyCombine.Join([.. combination.Members.Except(combination.Voids).Select(Member)],
-                        [.. cutting.Select(Member)], _ => 0) is not { } cut
+                    : FamilyCombine.Join(solids.ConvertAll(Member), cutting.ConvertAll(Member), _ => 0,
+                        combination.SparedIn(solids, cutting)) is not { } cut
                         || (cutting.Count != combination.Voids.Count ? !SameFacetCoverage(cut, joined) : !SameCut(cut, joined)))
                 return Mismatch($"element {combination.ElementId}");
         }
@@ -269,6 +275,100 @@ internal static class FamilySavedState
             if (!PlanarBoundary.Cancels(outlines, Tolerance)) return false;
         }
         return true;
+    }
+
+    /// <summary>How far the corners of the stored faces of a cut lie from the faces <paramref name="built"/> cut. The file draws
+    /// a curve as chords whose ends are on the curve, so where <paramref name="built"/> is cut finely enough that its chords stay
+    /// within the tolerance of the curve, a corner of the file is on the cut or at its edge. The planes of <see cref="SameCut"/> do
+    /// not see a curved face that the cut shapes otherwise, such as a chamfer one form cuts and the file does not have: its
+    /// corners are off the cut.</summary>
+    internal static double Farthest(IReadOnlyList<GeoFace> built, IReadOnlyList<GeoFace> stored)
+    {
+        var planes = Planes(built);
+        return stored.SelectMany(Rings).SelectMany(ring => ring).Select(corner => Nearest(corner, planes)).DefaultIfEmpty().Max();
+    }
+
+    /// <summary>How far <paramref name="built"/>, cut as finely as <see cref="Farthest"/> asks, goes off the stored faces: by its
+    /// corners, the middles of its edges and a point inside each face, a slot or a hole that lies between the corners of the file
+    /// shows, which no corner of the file is near. A curved face of the file is flat between its corners, which are on the curve: the cut may be as far
+    /// from it as its middle, or that of one of its edges, is from the cut.</summary>
+    internal static double FarthestBeyond(IReadOnlyList<GeoFace> built, IReadOnlyList<GeoFace> stored)
+    {
+        static double[] Middle(double[] a, double[] b) => [.. a.Zip(b, (p, q) => (p + q) / 2)];
+        static IEnumerable<double[]> Middles(GeoFace face) =>
+            Rings(face).SelectMany(ring => ring.Select((corner, i) => Middle(corner, ring[(i + 1) % ring.Count])));
+        var drawn = Planes(built);
+        var planes = Planes(stored, face => face.CurvedSurface || face.Surface != null
+            ? Middles(face).Append([.. Enumerable.Range(0, 3).Select(i => face.OuterVertices!.Average(corner => corner[i]))])
+                .Max(middle => Nearest(middle, drawn)) : 0);
+        return built.SelectMany(face => Rings(face).SelectMany(ring => ring).Concat(Middles(face)))
+            .Concat(drawn.Select(Inside).OfType<double[]>()).Select(point => Nearest(point, planes)).DefaultIfEmpty().Max();
+    }
+
+    /// <summary>A face with its unit normal, the axis it is projected along, its box and how far off it a point may be.</summary>
+    private readonly record struct FacePlane(GeoFace Face, double[] Unit, int Axis, double[] Low, double[] High, double Slack);
+
+    private static List<FacePlane> Planes(IReadOnlyList<GeoFace> faces, Func<GeoFace, double>? slack = null)
+    {
+        var planes = new List<FacePlane>();
+        foreach (var face in faces.Where(face => face.OuterVertices is { Count: >= 3 }))
+        {
+            var across = Across(face.OuterVertices!);
+            double size = Size(across);
+            if (!(size > 0)) continue;
+            double[] Bound(Func<IEnumerable<double>, double> of) => [.. Enumerable.Range(0, 3).Select(i => of(face.OuterVertices!.Select(p => p[i])))];
+            planes.Add(new(face, [.. across.Select(value => value / size)], Projection(across), Bound(Enumerable.Min), Bound(Enumerable.Max),
+                slack?.Invoke(face) ?? 0));
+        }
+        return planes;
+    }
+
+    // A point inside a face, on its plane.
+    private static double[]? Inside(FacePlane plane)
+    {
+        var (face, unit, axis) = (plane.Face, plane.Unit, plane.Axis);
+        var loops = Rings(face).Select(ring => Flat(ring, axis)).ToArray();
+        if (GeTess.SignedArea(loops[0]) < 0) foreach (var loop in loops) loop.Reverse();
+        if (FamilyCombine.Inner(loops) is not { } at) return null;
+        int u = (axis + 1) % 3, v = (axis + 2) % 3;
+        var origin = face.OuterVertices![0];
+        var point = new double[3];
+        (point[u], point[v]) = at;
+        point[axis] = origin[axis] - ((at.X - origin[u]) * unit[u] + (at.Y - origin[v]) * unit[v]) / unit[axis];
+        return point;
+    }
+
+    // How far a point is from the nearest of the faces, less what each may be off.
+    private static double Nearest(double[] point, List<FacePlane> planes)
+    {
+        double best = double.PositiveInfinity;
+        foreach (var (face, unit, axis, low, high, slack) in planes)
+        {
+            // The box of a face is no farther than the face, and is all that is asked of most of them.
+            double limit = best + slack, apart = 0;
+            for (int i = 0; i < 3; i++)
+            {
+                double off = Math.Max(0, Math.Max(low[i] - point[i], point[i] - high[i]));
+                apart += off * off;
+            }
+            if (apart >= limit * limit) continue;
+            var origin = face.OuterVertices![0];
+            double distance = Math.Abs((point[0] - origin[0]) * unit[0] + (point[1] - origin[1]) * unit[1] + (point[2] - origin[2]) * unit[2]);
+            if (distance >= limit) continue;
+            if (!GeTess.InsideEvenOdd((point[(axis + 1) % 3], point[(axis + 2) % 3]), [.. Rings(face).Select(ring => Flat(ring, axis))]))
+                distance = Rings(face).Min(ring => Enumerable.Range(0, ring.Count).Min(i => ToSegment(point, ring[i], ring[(i + 1) % ring.Count])));
+            best = Math.Min(best, Math.Max(0, distance - slack));
+            if (best == 0) break;
+        }
+        return best;
+    }
+
+    private static double ToSegment(double[] point, double[] a, double[] b)
+    {
+        double[] edge = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], from = [point[0] - a[0], point[1] - a[1], point[2] - a[2]];
+        double length = edge[0] * edge[0] + edge[1] * edge[1] + edge[2] * edge[2];
+        double along = length == 0 ? 0 : Math.Clamp((from[0] * edge[0] + from[1] * edge[1] + from[2] * edge[2]) / length, 0, 1);
+        return Size([from[0] - along * edge[0], from[1] - along * edge[1], from[2] - along * edge[2]]);
     }
 
     private static double[] Across(List<double[]> ring)

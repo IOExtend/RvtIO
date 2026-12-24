@@ -294,6 +294,19 @@ internal static class FamilyTypeProgram
                     Arcs(blend.Arcs == null ? null : [blend.Arcs]);
                     json.WriteBoolean("startInward", blend.StartInward);
                     json.WriteBoolean("endInward", blend.EndInward);
+                    if (blend.Steps is { } steps)
+                    {
+                        json.WriteStartArray("steps");
+                        foreach (var step in steps)
+                        {
+                            json.WriteStartArray();
+                            json.WriteBooleanValue(step.OnStart);
+                            json.WriteNumberValue(step.Segment);
+                            json.WriteNumberValue(step.Apex);
+                            json.WriteEndArray();
+                        }
+                        json.WriteEndArray();
+                    }
                     json.WriteEndObject();
                 }
                 Optional("material", extrusion.MaterialParameterId);
@@ -506,6 +519,8 @@ internal static class FamilyTypeProgram
                     json.WriteNumber("id", combination.ElementId);
                     Integers("members", combination.Members.Select(id => (long)id));
                     Integers("voids", combination.Voids.Select(id => (long)id));
+                    if (combination.Spared.Count > 0)
+                        Integers("spared", combination.Spared.SelectMany(pair => new long[] { pair.Solid, pair.Void }));
                     json.WriteEndObject();
                 }
                 json.WriteEndArray();

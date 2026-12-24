@@ -229,7 +229,7 @@ public class FamilyUnseenFormTests
         var (shape, refusal) = FamilyNested.Prepare(nested, info);
 
         Assert.Null(shape);
-        Assert.Equal(("unsupported-construct", "nested family 5: combinations or instances of its own"),
+        Assert.Equal(("unsupported-construct", "nested family 5: instances of its own"),
             (refusal?.Code, refusal?.Detail));
     }
 

@@ -136,6 +136,46 @@ public class FamilyCombinationTests
         Assert.Equal<(int, int)>([(10, 1), (11, 2), (12, 1)], Memberships(own));
     }
 
+    // The combination names the voids of each solid; those it does not name for a solid do not cut it.
+    [Fact]
+    public void ASolidIsSparedByTheVoidsItsCombinationDoesNotNameForIt()
+    {
+        var own = new Dictionary<int, FamilyRecordReader.ElementRecord> { [10] = Piece(false), [11] = Piece(false), [12] = Piece(true), [13] = Piece(true) };
+        List<(int, int)>? Spared(Dictionary<long, long[]>? voids, params int[] members) =>
+            FamilyRecordReader.Spared(Piece(false, 10) with { VoidsOfSolids = voids }, [.. members], own, null);
+
+        Assert.Equal<(int, int)>([(11, 12)], Spared(new() { [10] = [12, 13], [11] = [13] }, 10, 11, 12, 13)!);
+        Assert.Equal<(int, int)>([], Spared(new() { [10] = [12], [11] = [12] }, 10, 11, 12)!);
+        // Without voids there is nothing to say; with some, a solid it says nothing of is not known to be cut.
+        Assert.Equal<(int, int)>([], Spared(null, 10, 11)!);
+        Assert.Null(Spared(null, 10, 12));
+        Assert.Null(Spared(new() { [10] = [12] }, 10, 11, 12));
+    }
+
+    // Two boxes on one another with a void through both, stored cut in the lower one only.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AStoredShapeIsComparedWithTheCutOfTheSolidsTheVoidIsTakenOff(bool named)
+    {
+        const int Low = 50, High = 51, Hole = 52;
+        double[] positions = [0, 4, 1, 2, -1, 3];
+        FamilyExtrusion Box(int id, int from, int to, int start, int end) => new(id,
+            [[new(from, from, -1), new(to, from, -1), new(to, to, -1), new(from, to, -1)]], 2, start, end, new Dictionary<FamilyFaceKey, int>(), null, null);
+        var model = new FamilyModel([.. positions.Select(at => new FamilyVariable(at, true))], [],
+            [Box(Low, 0, 1, 0, 2), Box(High, 0, 1, 2, 3), Box(Hole, 2, 3, 4, 5)])
+        {
+            Combinations = [new(Combination, [Low, High, Hole]) { Voids = [Hole], Spared = named ? [(High, Hole)] : [] }],
+        };
+        var stored = model.Extrusions.ToDictionary(form => form.ElementId,
+            form => (IReadOnlyList<GeoFace>)FamilyCombine.Shape(model, form.ElementId, positions, 0));
+        stored[Combination] = FamilyCombine.Join([stored[Low], stored[High]], [stored[Hole]], _ => 0, [(1, 0)])!;
+
+        var refusal = FamilySavedState.Match(model, new Dictionary<long, double>(), (_, _) => 0, stored).Refusal;
+
+        Assert.Equal(named ? null : "saved-state-mismatch", refusal?.Code);
+    }
+
     // A record that names its combination while the combination lists none of the voids that name it is read as before.
     [Fact]
     public void AVoidThatNoCombinationListsBelongsToTheOneItNames()

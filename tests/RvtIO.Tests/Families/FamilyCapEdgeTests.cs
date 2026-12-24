@@ -347,12 +347,30 @@ public class FamilyCapEdgeTests
         Assert.Contains("no edge of a profile curve on a cap", Refused(extrusion with { EdgeHistory = new Dictionary<int, int[]> { [20] = [1, 0, 2] } }, 20));
         Assert.Contains("no edge of a profile curve on a cap", Refused(extrusion with { EdgeHistory = new Dictionary<int, int[]> { [20] = [1, 9, 0] } }, 20));
         Assert.Contains("no edge of a profile curve on a cap", Refused(extrusion with { Blend = new(160, false, false) }, 20));
-        // A curve that is no straight line is no line to move.
+        // A curve that is no line and no arc is no curve to move, and neither is one that says it is a line and has an arc.
         var arc = new FamilyArc([-1, 0, 1], [0, 0, 1], [1, 0, 0], 1, 0, Math.PI);
-        Assert.Contains("no straight line", Refused(extrusion, 20, [.. SyntheticCapPath.Profile.Select(line => line.Id == 161 ? line with { Arc = arc, IsStraight = false } : line)]));
-        Assert.Contains("no straight line", Refused(extrusion, 20, [.. SyntheticCapPath.Profile.Where(line => line.Id != 161)]));
+        var ellipse = new FamilyEllipse([-1, 0, 1], [0, 0, 1], [1, 0, 0], 1, 2, 0, Math.PI);
+        Assert.Contains("no line or arc", Refused(extrusion, 20, [.. SyntheticCapPath.Profile.Select(line => line.Id == 161 ? line with { Ellipse = ellipse, IsStraight = false } : line)]));
+        Assert.Contains("no line or arc", Refused(extrusion, 20, [.. SyntheticCapPath.Profile.Select(line => line.Id == 161 ? line with { Arc = arc } : line)]));
+        Assert.Contains("no line or arc", Refused(extrusion, 20, [.. SyntheticCapPath.Profile.Where(line => line.Id != 161)]));
         // An extrusion along no axis has no cap that a coordinate tells.
         Assert.Contains("not along an axis", Refused(extrusion with { PlaneNormal = [0, 0.6, 0.8] }, 20));
+    }
+
+    [Fact]
+    public void AnArcOfTheProfileIsPickedAsAnArcMovedToTheCap()
+    {
+        var extrusion = SyntheticCapPath.Extrusion(0, 0.5, 0);
+        var arc = new FamilyArc([-1, 0, 1], [0, 0, 1], [1, 0, 0], 1, 0, Math.PI);
+        var lines = SyntheticCapPath.Profile.Select(line => line.Id == 161 ? line with { Arc = arc, IsStraight = false } : line).ToList();
+
+        var (copy, edge) = FamilyCapEdge.Pick(extrusion, 20, lines, -1, 59, 157, At(Start[0], 0.5), At(End[0], 0.5), out _)!.Value;
+
+        Assert.NotNull(copy.Arc);
+        Assert.False(copy.IsStraight);
+        Assert.Equal(161, edge.SourceLine);
+        // The centre is on the cap with the ends.
+        Assert.Equal(copy.Start[1], copy.Arc!.Center[1], 1e-9);
     }
 
     [Fact]

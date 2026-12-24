@@ -429,8 +429,16 @@ public static class ElementMeshes
                 var (placed, why) =FamilyNested.Solve(instance.Shape, placement, records!, values, positions);
                 if (placed == null) return new(null, why);
                 var nestedFaces = new List<GeoFace>();
+                var drawn = new List<(int ElementId, GeoFace Face)>();
+                var cutters = placed.Shown.Combinations.SelectMany(combination => combination.Voids).ToHashSet();
                 foreach (var (elementId, key, face) in FamilyNested.Faces(placed, placement, facetsPerTurn))
                 {
+                    // A void has no style: it only cuts.
+                    if (cutters.Contains(elementId))
+                    {
+                        drawn.Add((elementId, face));
+                        continue;
+                    }
                     if (!instance.Stored.TryGetValue((elementId, key), out var held)) return Refused("degenerate-geometry", id);
                     // The style of a face of the instance is that of the stored face it is computed for, unless a parameter of
                     // the loaded family gives its material.
@@ -439,6 +447,15 @@ public static class ElementMeshes
                     face.GeometryStyle = held.GeometryStyle;
                     face.NestedRenderStyleId = chosenBy == null ? held.NestedRenderStyleId : null;
                     nestedFaces.Add(face);
+                    drawn.Add((elementId, face));
+                }
+                if (FamilyNested.Joining(placed).ToList() is { Count: > 0 } joining)
+                {
+                    if (FamilyNested.Joined(placed, drawn, materialOf) is not { } cutFaces) return Refused("degenerate-geometry", id);
+                    // What the combinations do not hold is drawn as it is.
+                    var held = joining.SelectMany(combination => combination.Members).ToHashSet();
+                    nestedFaces = [.. cutFaces, .. drawn.Where(face => !held.Contains(face.ElementId) && !cutters.Contains(face.ElementId))
+                        .Select(face => face.Face)];
                 }
                 var (nestedMeshes, nestedFailed) = Triangulate(nestedFaces, materialOf);
                 if (nestedFailed > 0) return Refused("degenerate-geometry", id);
@@ -490,13 +507,14 @@ public static class ElementMeshes
             if (join)
             {
                 var solids = new List<IReadOnlyList<GeoFace>>();
-                foreach (int part in combination!.Members.Except(combination.Voids))
+                var joining = combination!.Members.Except(combination.Voids).ToList();
+                foreach (int part in joining)
                 {
                     if (Styled(part, outward: true) is not { } solid) return Refused("degenerate-geometry", part);
                     solids.Add(solid);
                 }
                 var voids = combination.Voids.Select(part => FamilyCombine.Shape(shown, part, positions, facetsPerTurn)).ToList();
-                if (FamilyCombine.Join(solids, voids, materialOf) is not { } cut) return Refused("degenerate-geometry", id);
+                if (FamilyCombine.Join(solids, voids, materialOf, combination.SparedIn(joining, [.. combination.Voids])) is not { } cut) return Refused("degenerate-geometry", id);
                 faces = cut;
             }
             else
@@ -1004,10 +1022,31 @@ public static class ElementMeshes
         // saved, those its document stores are; else those the host holds lie on the surfaces of a round one.
         var built = FamilyNested.Faces(solution, placement);
         var matchesSurface = FamilyNested.SurfaceCheck(solution, placement, built);
-        if ((BuiltFaces(built, held, SameFinish, matchesSurface)
-                ?? FamilyNested.SavedFaces(solution, placement, held, SameFinish, matchesSurface)
-                ?? FamilyNested.RevolvedFaces(solution, placement, held, SameFinish, matchesSurface)) is not { } stored)
-            return Mismatch();
+        // A void only cuts: it is no face of the instance.
+        var voids = solution.Shown.Combinations.SelectMany(combination => combination.Voids).ToHashSet();
+        Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace> stored;
+        if (FamilyNested.Joining(solution).ToList() is { Count: > 0 } joining)
+        {
+            // A form beside the combinations is stored as it is built, one face for one. What is left is the combinations, stored cut
+            // as one shape and in the one style every solid face of them takes.
+            var members = joining.SelectMany(combination => combination.Members).ToHashSet();
+            var beside = built.Where(face => !members.Contains(face.ElementId)).ToList();
+            var rest = new List<GeoFace>();
+            if (BuiltFaces(beside, held, SameFinish, matchesSurface, rest) is not { } own
+                || FamilyNested.Joined(solution, [.. built.Select(face => (face.ElementId, face.Face))], _ => 0) is not { } cut
+                || rest.Count == 0 || !FamilySavedState.SameCut(cut, rest) || !CornersOnDrawnCut(solution, placement, rest)
+                || rest.Select(face => (materialOf(face), face.GeometryStyle, face.NestedRenderStyleId)).Distinct().Count() != 1)
+                return Mismatch();
+            stored = own;
+            foreach (var group in built.Where(face => members.Contains(face.ElementId) && !voids.Contains(face.ElementId))
+                         .GroupBy(face => (face.ElementId, face.Key)))
+                stored[group.Key] = rest[0];
+        }
+        else if ((BuiltFaces([.. built.Where(face => !voids.Contains(face.ElementId))], held, SameFinish, matchesSurface)
+                ?? (voids.Count > 0 ? null : FamilyNested.SavedFaces(solution, placement, held, SameFinish, matchesSurface))
+                ?? (voids.Count > 0 ? null : FamilyNested.RevolvedFaces(solution, placement, held, SameFinish, matchesSurface))) is { } found)
+            stored = found;
+        else return Mismatch();
         // A face that takes its material from a parameter is drawn in the one the saved type gives it.
         var state = new NestedPlacementState(shape, stored) { Given = given };
         foreach (var ((element, key), face) in stored)
@@ -1017,11 +1056,20 @@ public static class ElementMeshes
         return (state, null);
     }
 
+    // The planes of the cut at the facets of the file do not tell a curved face that another form shapes from one it does not: a
+    // chamfer lost between 24 chords leaves the corners of the file on the cut. The corners of the file are on the curves, so they
+    // are on the cut at the facets it is drawn with; and the cut has nothing that the file does not.
+    private static bool CornersOnDrawnCut(NestedSolution solution, FamilyPlacement placement, IReadOnlyList<GeoFace> stored) =>
+        FamilyNested.Joined(solution, [.. FamilyNested.Faces(solution, placement, SmoothFacets).Select(face => (face.ElementId, face.Face))], _ => 0)
+            is { } cut && FamilySavedState.Farthest(cut, stored) <= FamilySavedState.CornerSlack
+            && FamilySavedState.FarthestBeyond(cut, stored) <= FamilySavedState.CornerSlack;
+
     /// <summary>The face of <paramref name="held"/> that each face the loaded family builds is, placed; null when they are not one
     /// for one.</summary>
     private static Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>? BuiltFaces(
         IReadOnlyList<(int ElementId, FamilyFaceKey Key, GeoFace Face)> built, IReadOnlyList<GeoFace> held,
-        Func<int, FamilyFaceKey, GeoFace, GeoFace, bool> sameFinish, Func<int, FamilyFaceKey, GeoFace, bool> matchesSurface)
+        Func<int, FamilyFaceKey, GeoFace, GeoFace, bool> sameFinish, Func<int, FamilyFaceKey, GeoFace, bool> matchesSurface,
+        List<GeoFace>? rest = null)
     {
         var left = held.ToList();
         var stored = new Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>();
@@ -1034,7 +1082,8 @@ public static class ElementMeshes
                 && !sameFinish(elementId, key, stored[(elementId, key)], left[found])) return null;
             left.RemoveAt(found);
         }
-        return left.Count > 0 ? null : stored;
+        if (rest != null) rest.AddRange(left);
+        return rest == null && left.Count > 0 ? null : stored;
     }
 
     private static (Element Element, GeometryData? Body) Held(Element element) =>
@@ -1166,15 +1215,16 @@ public static class ElementMeshes
     {
         var positions = model.Variables.Select(variable => variable.Stored).ToArray();
         var solids = new List<IReadOnlyList<GeoFace>>();
-        foreach (int id in combination.Members.Except(combination.Voids))
+        var joining = combination.Members.Except(combination.Voids).ToList();
+        foreach (int id in joining)
         {
             if (StyledFaces(id, model, matched, saved, positions, 0, cutting: true) is not { } solid) return false;
             solids.Add(solid);
         }
-        var voids = combination.Voids.Where(part => !model.VoidCutParameters.TryGetValue(part, out long parameter)
-                || saved.TryGetValue(parameter, out double cuts) && cuts != 0)
-            .Select(part => FamilyCombine.Shape(model, part, positions, 0)).ToList();
-        return FamilyCombine.Join(solids, voids, materialOf) is { } cut
+        var cutting = combination.Voids.Where(part => !model.VoidCutParameters.TryGetValue(part, out long parameter)
+                || saved.TryGetValue(parameter, out double cuts) && cuts != 0).ToList();
+        var voids = cutting.Select(part => FamilyCombine.Shape(model, part, positions, 0)).ToList();
+        return FamilyCombine.Join(solids, voids, materialOf, combination.SparedIn(joining, cutting)) is { } cut
             && FamilySavedState.SameCut(cut, storedFaces[combination.ElementId], materialOf);
     }
 
@@ -1183,7 +1233,9 @@ public static class ElementMeshes
     internal static (List<(Element Element, GeometryData? Body)> Listed, HashSet<int> Hidden, string[] Gaps) FamilyElements(
         RevitFileInfo info, FamilyData family)
     {
-        var classified = family.Elements.ToDictionary(facts => facts.ElementId, facts => FamilyContent.Classify(facts));
+        var cutAway = family.Elements.Where(facts => CutAwayWhole(info, facts, family.Elements)).Select(facts => facts.ElementId).ToHashSet();
+        var classified = family.Elements.ToDictionary(facts => facts.ElementId,
+            facts => cutAway.Contains(facts.ElementId) ? (Kind: FamilyContentKind.Shown, Gap: (string?)null) : FamilyContent.Classify(facts));
         var listed = new List<(Element, GeometryData?)>();
         var hidden = new HashSet<int>();
         var cut = family.Elements.Where(facts => facts.CutByOwnStep).Select(facts => facts.ElementId).ToHashSet();
@@ -1194,6 +1246,7 @@ public static class ElementMeshes
             if (content.Kind == FamilyContentKind.Hidden) hidden.Add(element.Id);
             else if (content.Kind != FamilyContentKind.Shown) continue;
             var body = element.SerializedComputedSymbolGeometry ?? element.Geometry;
+            if (cutAway.Contains(element.Id)) body = new GeometryData();
             // The reader draws a large imported drawing it places scaled as its box: here it is placed again, whole.
             if (body is { PlacedSymbolBox: true } && element.RootClassName == FamilyRules.ImportClass) body = PlacedWhole(info, body) ?? body;
             listed.Add((element, body));
@@ -1201,6 +1254,26 @@ public static class ElementMeshes
         }
         return (listed, hidden, classified.Values.Select(content => content.Gap).Append(uncut ? FamilyContent.VoidGap : null)
             .OfType<string>().Distinct().Order(StringComparer.Ordinal).ToArray());
+    }
+
+    // A combination the file stores no faces for is shown as nothing only when the cut of its solids by its voids, computed from
+    // the faces of its members, leaves nothing.
+    private static bool CutAwayWhole(RevitFileInfo info, FamilyElementFacts combination, IReadOnlyList<FamilyElementFacts> facts)
+    {
+        if (combination.HasGeometry || combination.Members is not { Count: > 0 } members
+            || FamilyContent.Classify(combination) is not (FamilyContentKind.Gap, FamilyContent.MissingGeometryGap)) return false;
+        var (solids, voids) = (new List<(int Id, IReadOnlyList<GeoFace> Faces)>(), new List<(int Id, IReadOnlyList<GeoFace> Faces)>());
+        foreach (int id in members)
+        {
+            var element = info.ElementsWithLoadedFamilies.FirstOrDefault(item => item.Id == id && !item.IsBlockOnly);
+            if (element == null || facts.FirstOrDefault(fact => fact.ElementId == id) is not { ElementId: > 0 } member
+                || WholeFaces(element.SerializedComputedSymbolGeometry ?? element.Geometry) is not { Count: > 0 } faces) return false;
+            (member.Cutting ? voids : solids).Add((id, faces));
+        }
+        var spared = new FamilyCombination(combination.ElementId, members) { Spared = combination.Spared ?? [] }
+            .SparedIn(solids.ConvertAll(solid => solid.Id), voids.ConvertAll(cutter => cutter.Id));
+        return solids.Count > 0 && voids.Count > 0
+            && FamilyCombine.Join(solids.ConvertAll(solid => solid.Faces), voids.ConvertAll(cutter => cutter.Faces), _ => 0, spared) is { Count: 0 };
     }
 
     // A body the symbol gives, placed or clipped, does not have a cut of the element's own.

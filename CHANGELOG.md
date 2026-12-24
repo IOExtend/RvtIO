@@ -19,8 +19,41 @@ API between minor releases.
   - A reference plane in the sketch of a profile of a sweep that is the normal of the plane of the path, when that plane is a level or
     is pinned.
   - An unlabelled equality that keeps a connector, bound to a form no type draws, midway between two planes that other dimensions hold.
+  - A line style on the reference line that an unlabelled alignment drags after a connector bound to the edges of a face: it names
+    no place the line is held at, so the line is dragged as any other.
+  - A blend whose corners the file joins by pairs, as a round-to-rectangular transition does: each side is a fan from a corner of one
+    profile over a segment of the other, read when the pairs walk once round both profiles one corner at a time and the corners the
+    file stores for each face are the ones the pairs give. A void blend of that kind, and one with a material or paint on a
+    side over a segment of its top, is not read. Locked linear dimensions of the flags 4 and locked alignments of the flags 6, between
+    two references, are read as the others (checked against Revit on one family).
+  - Two slanted lines of a profile that the sketch holds at a right angle: each keeps the direction the file draws it in, and a type
+    that cannot keep it is refused. So is one that gives such a side another length while nothing else holds the direction of either:
+    the types compared with Revit only move them as they are. Such an angle of a side that a label turns is still refused.
+  - A combination without stored faces whose voids cut its solids away whole: it is shown as nothing, as in Revit.
+  - An arc of a profile whose labelled angle is past half a turn in the saved type: it stays past half a turn in every type, and a type
+    that gives it half a turn or less is refused. An arc of an extrusion drawn against the normal of its sketch plane is now held at the
+    end the sketch means; before, the other end was taken and the types were refused as inconsistent.
   - A regular polygon whose sides are all measured and kept at their slopes: nothing of it is held in place besides, and relations
     that come out as contradictory are solved once more with exact right sides.
+- The types of a family are now computed when a family loaded into it holds a combination of forms, with voids or without: the
+  instance is the forms of the loaded family joined and cut at the values the host gives it, beside the forms no combination holds,
+  in the one material the file stores for the combinations. The file must store the saved type as that shape: the same flat planes
+  with as many faces in each, every stored corner within 0.1 mm of the shape as it is drawn, and no face of the drawn shape further
+  than that from the stored ones beyond what their facets leave, so that a chamfer or a slot only one of them has refuses the type. A "cuts geometry" parameter of those forms, a void that a parameter shows or gives a material, and solids of
+  one combination that no one parameter shows are still refused. The page computes these types as the library does.
+- Types of a loaded family that differ only in a number a formula gives are no longer refused as indistinguishable.
+- The types of a family are now computed when a sweep runs once round a circle, drawn or picked from the edges of a cap of an
+  extrusion, as a ring does: it is the revolution of its profile about the axis of the circle. The profile must stand in a plane
+  through that axis, at the circle, and lie on one side of the axis. It goes with the ring where an alignment or a length of zero keeps
+  it on the planes through its point; where nothing does, a type that moves that point is refused. Its facets round the axis are as many as the file stores for the
+  saved type, whatever radius another type gives it.
+- The types of a family are now computed when a sketch holds the end of an arc by a tangent join to a straight side that the sketch
+  keeps along its axis, whose end meets the arc where the radius is square to it: the end is held at that angle. Before, such a
+  family was refused for the tangent join.
+- The types of a family are now computed when the sketch does not wholly hold an ellipse of a profile (its turn or the angle of
+  an end) but the other relations place its centre, both semi-axes and both its ends: it follows them, and a type in which they
+  disagree with the ellipse is refused. Before, such an ellipse stayed as saved and every type that moved it was refused as
+  inconsistent.
 - The types of a family now have the values of the built-in parameters that Revit is known to give a number, such as the thickness of
   a cable tray or the takeoff length of a duct fitting. A dimension labelled with one places the shape by it; before, such a family
   was refused (`saved-state-mismatch`).
@@ -111,6 +144,15 @@ API between minor releases.
 - A computed type of a family now draws a combination of forms without voids as the one solid its forms make, as Revit does, in C# and
   in the page. Before, each form was drawn whole, so the faces inside the solid were drawn too and counted in its area. Where the join
   gives no closed shape, or the forms differ in material, they are still drawn whole.
+- Forms of a combination whose faces come closer together than 1e-6 feet without being one are joined and cut in a computed type of a
+  family, in C# and in the page. The fine facets of round forms of one radius that meet at a right angle, as the branches of a fitting
+  do, are that close near the points where the surfaces touch. Before, such a shape did not close: the forms were drawn whole, or,
+  where a void cuts them, the type was refused (`degenerate-geometry`). A shape that does not close is now joined once more with the
+  sides of each face asked about at half the distance to the next one, and is not taken if that leaves two faces back to back with
+  next to nothing between them. Faces closer than about 2e-7 feet are still one.
+- A void of a combination of forms is taken only off the solids the file says it cuts, in C# and in the page. Before, it was taken off
+  every solid that reaches into it, so a computed type could lack a part Revit keeps, or its family was refused
+  (`saved-state-mismatch`). A combination with voids that does not say which of them cut each solid is not computed.
 - A solid keeps the face it shares with a hidden solid of the same record. Of two faces with one outline the reader kept one;
   when that was the face of the solid Revit does not take, the meshes and the IFC of the current profile left it out with that
   solid, so the visible one had a hole there, as an anchor bolt without the top of its shank. The face of the visible solid is

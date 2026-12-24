@@ -79,11 +79,16 @@ public class FamilyModelBuilderTests
 
     // The right plane of the profile at a cap of the blend (the bottom is 3 wide, the top 2 wide), aligned to the edge of the right side
     // on that cap: the history numbers the top profile 0 and the bottom one 1, whichever offset is the larger.
-    private static FamilyRecords BlendEdge(double planeX, int[] edge, int axis = 0, int sub = -1, int start = 0, int end = 2, int held = 10)
+    private static readonly FamilyBlendStep[] Pairs =
+        [new(false, 0, 0), new(true, 0, 1), new(false, 1, 1), new(true, 1, 2), new(false, 2, 2), new(true, 2, 3), new(false, 3, 3), new(true, 3, 0)];
+
+    private static FamilyRecords BlendEdge(double planeX, int[] edge, int axis = 0, int sub = -1, int start = 0, int end = 2, int held = 10,
+        FamilyBlendStep[]? pairs = null)
     {
         var blend = SyntheticFamily.Blend().WithExtrusion(e => e with
         {
             Start = start, End = end, EdgeHistory = new Dictionary<int, int[]> { [7] = edge },
+            Blend = e.Blend! with { Steps = pairs },
         });
         // The top plane of the leaf is held to the end cap, which a swapped pair of offsets would move.
         if (start > end) blend = blend.Without(34);
@@ -110,6 +115,39 @@ public class FamilyModelBuilderTests
         // On the other cap the side is elsewhere, and what holds the plane there does not hold the edge.
         var other = BlendEdge(planeX, [13, 1, 1 - cap], start: start, end: end, held: cap == 0 ? 10 : 3);
         Assert.NotNull(Solve(other, 4).Refusal);
+    }
+
+    // The faces of a blend joined by pairs are not each a segment and the segment it is joined to: the edge of a side on a cap is
+    // a corner there, not the edge of a profile curve.
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void TheEdgeOfASideOfABlendJoinedByPairsIsRefused(int cap) =>
+        AssertRefused(BlendEdge(1, [13, 1, cap], pairs: Pairs), "unrecognized-reference", "tag 7");
+
+    // The model has the faces in the order the start of the blend gives them: a blend whose end is below its start runs the other way.
+    [Theory]
+    [InlineData(0, 2, false)]
+    [InlineData(3, 1, true)]
+    public void ABlendJoinedByPairsKeepsItsFacesWhereTheStartIs(int start, int end, bool swapped)
+    {
+        var records = SyntheticFamily.Blend().WithExtrusion(e => e with { Start = start, End = end, Blend = e.Blend! with { Steps = Pairs } });
+        if (swapped) records = records.Without(34);
+
+        // A material of the side on the second segment of the bottom goes with that segment.
+        int side = records.Extrusions[0].FaceHistory.Single(face => face.Value is [3, 1]).Key;
+        records = records.WithExtrusion(e => e with { FaceMaterials = new Dictionary<int, int> { [side] = 7 } });
+
+        var model = Model(records);
+        var extrusion = Assert.Single(model.Extrusions);
+
+        Assert.Equal(Pairs.Select(step => step with { OnStart = step.OnStart != swapped }), extrusion.Blend!.Steps);
+        var positions = model.Variables.Select(variable => variable.Stored).ToArray();
+        var painted = FamilyExtrusionBuilder.Faces(extrusion, positions, key => extrusion.Materials.GetValueOrDefault(key), allOut: true)
+            .Where(face => face.RenderStyleId == 7).ToList();
+        // One triangle, two of whose corners are at the bottom of the blend.
+        var corners = Assert.Single(painted).OuterVertices!;
+        Assert.Equal(2, corners.Count(corner => Math.Abs(corner[2] - start) < 1e-9));
     }
 
     // What of a blend edge is not read is refused: the end of an edge, an edge along the blend, along its axis, and the edges between sides.
@@ -378,6 +416,84 @@ public class FamilyModelBuilderTests
         AssertRefused(records with { Constraints = [.. records.Constraints, new(40, name, curve)] },
             "unrecognized-reference", $"{name} of sketch 40");
     }
+
+    // The leaf as a triangle: its front is the base, held at its ends by the left and right planes, and its two other sides rise to
+    // the apex at a right angle, which is the only thing that places the apex.
+    internal static FamilyRecords RightAngleRoof(bool rightAngle = true)
+    {
+        var leaf = SyntheticFamily.Leaf().Without(31).Without(32).Without(33);
+        var extrusion = leaf.Extrusions[0];
+        return leaf.Add(SyntheticFamily.Alignment(35, 0, (3, 0, -1), (41, 0, 1))).Add(SyntheticFamily.Alignment(36, 0, (2, 0, -1), (41, 0, 0))) with
+        {
+            Lines = [.. leaf.Lines.Where(line => line.Id != 44).Select(line => line.Id == 42 ? line with { End = [0, 1, 0] }
+                : line.Id == 43 ? line with { Start = [0, 1, 0], End = [-1.5, -0.5, 0] } : line)],
+            Joints = [new(41, 1, 42, 0), new(42, 1, 43, 0), new(43, 1, 41, 0)],
+            Extrusions = [extrusion with
+            {
+                Loops = [[0, 1, 2]],
+                ProfileCurves = extrusion.ProfileCurves.Where(pair => pair.Key < 3).ToDictionary(pair => pair.Key, pair => pair.Value),
+                FaceHistory = extrusion.FaceHistory.Where(pair => pair.Key < 5).ToDictionary(pair => pair.Key, pair => pair.Value),
+            }],
+            Constraints =
+            [
+                new(40, "VarSketchPPConstrObj"), new(40, "VarSketchHorVerConstrObj", 41),
+                .. rightAngle ? new FamilySketchConstraint[] { new(40, "VarSketchLSegPerpToLSegConstrObj", 42, 43) } : [],
+            ],
+        };
+    }
+
+    // The roof whose base is a locked length from the right plane: the width moves the whole of it.
+    internal static FamilyRecords RigidRoof() => RightAngleRoof().Without(36)
+        .Add(SyntheticFamily.Linear(36, 0, 12, [(41, 0, 0), (41, 0, 1)], [FamilyRules.LockedSegmentFlag], [-1], [3]));
+
+    // Each side of a right angle between two slanted sides keeps the direction it is drawn at, so they move as they are with the base.
+    [Theory]
+    [InlineData(3, 0)]
+    [InlineData(4, 0.5)]
+    [InlineData(1, -1)]
+    public void ARightAngleBetweenSlantedSidesHoldsTheDirectionOfEach(double width, double moved)
+    {
+        var (corners, _, _) = Shape(RigidRoof(), width, 2);
+
+        Assert.Equal([(-1.5 + moved, -0.5), (1.5 + moved, -0.5), (moved, 1)], corners);
+    }
+
+    // A wider base leaves the two sides more ways to stay at a right angle than one, and none is known to be the one Revit takes.
+    [Theory]
+    [InlineData(3, null)]
+    [InlineData(4, "unverified-anchor")]
+    [InlineData(1, "unverified-anchor")]
+    public void ARightAngleBetweenSlantedSidesOfOtherLengthsIsRefused(double width, string? code) =>
+        Assert.Equal(code, Solve(RightAngleRoof(), width).Refusal?.Code);
+
+    // A side whose slope a label gives turns with it, and the right angle would turn the other side too, which no relation of the model
+    // does: the family is refused, though a locked angle holds the other side as well.
+    [Fact]
+    public void ARightAngleOfASideThatALabelTurnsIsRefused()
+    {
+        var roof = RightAngleRoof();
+        roof = roof with
+        {
+            Lines = [.. roof.Lines.Select(line => line.Id == 42 ? line with { End = [0.9, 0.7, 0] } : line.Id == 43 ? line with { Start = [0.9, 0.7, 0] } : line)],
+            AngularDimensions =
+            [
+                new(37, [new(43, 0, -1), new(5, 0, -1)], AngleParameter, Math.Atan(0.5), 12, FamilyRules.LockedSegmentFlag, false),
+                new(38, [new(42, 0, -1), new(5, 0, -1)], -1, Math.Atan(2), 12, FamilyRules.LockedSegmentFlag, false),
+            ],
+            Referrers =
+            [
+                .. roof.Referrers, new(37, "AngularDim", "GeomSegInPlaneRef.GeomRef.m_elemId", 43), new(38, "AngularDim", "GeomSegInPlaneRef.GeomRef.m_elemId", 42),
+            ],
+        };
+
+        AssertRefused(roof, "unrecognized-reference", "VarSketchLSegPerpToLSegConstrObj of sketch 40");
+        // Without the right angle the two angles place the apex.
+        Assert.Null(FamilyModelBuilder.Build(roof with { Constraints = [.. roof.Constraints.Where(c => c.OtherCurveId == null)] }).Refusal);
+    }
+
+    [Fact]
+    public void ASlantedApexNothingHoldsButARightAngleIsUnderdetermined() =>
+        Assert.Equal("underdetermined", Solve(RightAngleRoof(rightAngle: false)).Refusal?.Code);
 
     [Fact]
     public void ALineThatLeavesThePlaneOfTheSketchIsUnsupported() =>
@@ -920,7 +1036,7 @@ public class FamilyModelBuilderTests
             "unsupported-construct", "FamilyInstance 70");
 
     [Theory]
-    [InlineData(false, 4)]
+    [InlineData(false, 2)]
     [InlineData(false, 14)]
     [InlineData(true, 8)]
     public void UnknownDimensionFlagsRefuse(bool alignment, long flags)
@@ -931,6 +1047,32 @@ public class FamilyModelBuilderTests
         {
             Dimensions = leaf.Dimensions.Select(d => d.Id == id ? d with { Flags = flags } : d).ToList(),
         }, "unrecognized-reference", id.ToString());
+    }
+
+    // The flags 4 of a length and the flags 6 of an alignment are read, and hold what the dimension holds with the flags it has.
+    [Theory]
+    [InlineData(false, 4)]
+    [InlineData(true, 6)]
+    public void TheFlags4OfALengthAndTheFlags6OfAnAlignmentAreRead(bool alignment, long flags)
+    {
+        var leaf = SyntheticFamily.Leaf();
+        int id = alignment ? 30 : 21;
+
+        var (corners, start, end) = Shape(leaf with
+        {
+            Dimensions = leaf.Dimensions.Select(d => d.Id == id ? d with { Flags = flags, SegmentFlags = [FamilyRules.LockedSegmentFlag] } : d).ToList(),
+        });
+
+        var (savedCorners, savedStart, savedEnd) = Shape(leaf);
+        Assert.Equal(savedCorners, corners);
+        Assert.Equal((savedStart, savedEnd), (start, end));
+
+        // Only a locked one was seen, so an unlocked one, or an angle with such flags, stays unknown.
+        AssertRefused(leaf with
+        {
+            Dimensions = leaf.Dimensions.Select(d => d.Id == id ? d with { Flags = flags, SegmentFlags = [FamilyRules.UnlockedSegmentFlag] } : d).ToList(),
+        }, "unrecognized-reference", $"{id}");
+        Assert.False(FamilyRules.IsKnownDimensionFlags(alignment, flags));
     }
 
     // Revit marks an unlocked alignment as not locked, and what it holds is not known: both its sides stay where the file has
@@ -2238,6 +2380,19 @@ public class FamilyModelBuilderTests
     public void ADimensionThatOnlyDragsALineAfterAConnectorOnALoopChangesNothing()
     {
         var (corners, start, end) = Shape(WithLoopConnector(SyntheticFamily.Alignment(37, 1, (LoopConnector, 1, -1), (FreeLine, 0, -1))), 4, 3);
+
+        Assert.Equal([(-2, -0.5), (2, -0.5), (2, 0.5), (-2, 0.5)], corners);
+        Assert.Equal(0, start, 1e-12);
+        Assert.Equal(3, end, 1e-12);
+    }
+
+    // A line style is no place the line is held at: a line that names one is dragged as any other.
+    [Fact]
+    public void ALineThatNamesALineStyleIsStillOnlyDraggedAfterAConnectorOnALoop()
+    {
+        var records = WithLoopConnector(SyntheticFamily.Alignment(37, 1, (LoopConnector, 1, -1), (FreeLine, 0, -1)));
+        var (corners, start, end) = Shape(records.Add(new FamilyReferrer(FreeLine, "CurveElem", "CurveElem.m_categoryId", 834))
+            .Add(new FamilyReferrer(FreeLine, "CurveElem", "GLine.GInfo.m_categoryId", 834)), 4, 3);
 
         Assert.Equal([(-2, -0.5), (2, -0.5), (2, 0.5), (-2, 0.5)], corners);
         Assert.Equal(0, start, 1e-12);

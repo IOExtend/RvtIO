@@ -100,8 +100,8 @@ internal static class FamilyNested
             .Any(passed => passed.FamilyParameterId == text)
         || nested.Formulas.Reads(text);
 
-    /// <summary>The loaded family as a model, or why it is not computed. The loaded family must have no combinations and no
-    /// instances of its own, and what it stores of its forms and its parameters in its current type must be reproduced by the
+    /// <summary>The loaded family as a model, or why it is not computed. The loaded family must have no instances of
+    /// its own and only such combinations as <see cref="JoinedOnly"/> takes, and what it stores of its forms and its parameters in its current type must be reproduced by the
     /// model and by its formulas; a loaded family with more than that is refused until it is read.</summary>
     internal static (NestedShape? Shape, RvtFamilyRefusal? Refusal) Prepare(NestedFamilyData nested, RevitFileInfo info)
     {
@@ -120,16 +120,22 @@ internal static class FamilyNested
         if (gaps.Length > 0) return No("unsupported-construct", "incomplete: " + string.Join(", ", gaps));
         var (model, refusal) = FamilyModelBuilder.Build(records, loaded: true);
         if (model == null) return No(refusal!.Code, refusal.Detail);
-        if (model.Combinations.Count > 0 || model.Placements.Count > 0 || model.HeldPlanes.Any(held => held.Offsets.Count > 0))
-            return No("unsupported-construct", "combinations or instances of its own");
+        if (model.Placements.Count > 0 || model.HeldPlanes.Any(held => held.Offsets.Count > 0))
+            return No("unsupported-construct", "instances of its own");
+        if (JoinedOnly(model, records) is { } joinedWhy) return No("unsupported-construct", joinedWhy);
 
-        // The forms of the model are those the saved type lists, and its values show and hide them as the file does.
+        // The forms of the model are those the saved type lists, and its values show and hide them as the file does. The members of
+        // a combination are not listed: the combination is, and what hides it is what hides its solids (a void shows nothing).
         var saved = ElementMeshes.ValuesOf(types.Types[types.CurrentIndex]);
         var forms = model.Extrusions.Select(form => (form.ElementId, form.VisibilityParameterId))
             .Concat(model.Revolutions.Select(form => (form.ElementId, form.VisibilityParameterId)))
             .Concat(model.Sweeps.Select(form => (form.ElementId, form.VisibilityParameterId))).ToList();
-        if (!listed.Select(item => item.Element.Id).Order().SequenceEqual(forms.Select(form => form.ElementId).Order())
-            || forms.Any(form => ElementMeshes.IsShown(form.VisibilityParameterId, saved) == hidden.Contains(form.ElementId)))
+        var joined = ElementMeshes.CombinationOf(model);
+        var cutters = model.Combinations.SelectMany(combination => combination.Voids).ToHashSet();
+        if (!listed.Select(item => item.Element.Id).Order().SequenceEqual(forms.Select(form => form.ElementId).Where(id => !joined.ContainsKey(id))
+                .Concat(model.Combinations.Select(combination => combination.ElementId)).Order())
+            || forms.Any(form => !cutters.Contains(form.ElementId)
+                && ElementMeshes.IsShown(form.VisibilityParameterId, saved) == hidden.Contains(joined.GetValueOrDefault(form.ElementId, form.ElementId))))
             return No("saved-state-mismatch", "the forms of its type");
 
         // A loaded family that holds the form standing for its face, cut by voids of its own, and nothing that is drawn, cuts what it
@@ -162,6 +168,29 @@ internal static class FamilyNested
             Types = [.. types.Types.Select(ElementMeshes.ValuesOf)],
             TurnedBy = TurnedProfile(read, records), IsCutter = cutter, Voids = voids,
         }, null);
+    }
+
+    /// <summary>Why a loaded family with combinations is not computed, or null: each combination cuts voids out of solids, and
+    /// what the instance draws is the cut of each combination (<see cref="Joined"/>) and the other forms as they are. The voids of
+    /// a combination are shown always and give no material; its solids are shown and given a material by one parameter each, so
+    /// that they are shown together. What decides whether a void cuts is the file's (<see cref="FamilyCombination.Spared"/>);
+    /// which faces of a combination take a material, and what a type paints, is not read.</summary>
+    internal static string? JoinedOnly(FamilyModel model, FamilyRecords records)
+    {
+        if (model.Combinations.Count == 0) return null;
+        var forms = model.Extrusions.Select(form => (form.ElementId, form.VisibilityParameterId, form.MaterialParameterId))
+            .Concat(model.Revolutions.Select(form => (form.ElementId, form.VisibilityParameterId, form.MaterialParameterId)))
+            .Concat(model.Sweeps.Select(form => (form.ElementId, form.VisibilityParameterId, form.MaterialParameterId)))
+            .ToDictionary(form => form.ElementId);
+        bool Alike(IEnumerable<int> solids) => solids.Select(id => (forms[id].VisibilityParameterId, forms[id].MaterialParameterId)).Distinct().Count() == 1;
+        if (model.Combinations.Any(combination => combination.Members.Except(combination.Voids).Count() == 0
+                || combination.Members.Any(id => !forms.ContainsKey(id))
+                || combination.Voids.Any(id => forms[id].VisibilityParameterId != null || forms[id].MaterialParameterId != null)
+                || !Alike(combination.Members.Except(combination.Voids)))
+            || model.UnseenExtrusions.Count + model.UnseenRevolutions.Count + model.UnseenSweeps.Count > 0
+            || model.VoidCutParameters.Count > 0 || model.FaceMaterialParameters.Count > 0 || records.HasPaint)
+            return "its combinations";
+        return null;
     }
 
     /// <summary>The loaded family as its relations alone, for a proof that needs none of its geometry (a plane that no relation
@@ -214,7 +243,7 @@ internal static class FamilyNested
     /// those of the symbol must agree on the rest. When none is, all of them must, and only the symbol the instance is saved
     /// with (<paramref name="saved"/>) is taken so: the saved state shows what it is. Null otherwise. What the host gives
     /// (<paramref name="given"/>) is no number of the symbol and tells no type apart.</summary>
-    private static IReadOnlyDictionary<long, double>? Untyped(NestedShape shape, IReadOnlyDictionary<long, double> typed,
+    internal static IReadOnlyDictionary<long, double>? Untyped(NestedShape shape, IReadOnlyDictionary<long, double> typed,
         IReadOnlyDictionary<long, double> given, bool saved)
     {
         if (shape.Types.Count == 0) return saved ? shape.TypeValues : null;
@@ -223,8 +252,10 @@ internal static class FamilyNested
         var pool = like.Count > 0 ? like : saved ? [.. shape.Types] : [];
         if (pool.Count == 0) return null;
         var first = pool[0];
+        // What a formula gives is calculated from the rest, whatever a type stores for it.
+        var driven = shape.Formulas.Driven;
         return pool.Skip(1).Any(type => type.Keys.Union(first.Keys).Any(id => !typed.ContainsKey(id) && !given.ContainsKey(id)
-            && (!type.TryGetValue(id, out double one) || !first.TryGetValue(id, out double other) || one != other)))
+            && !driven.Contains(id) && (!type.TryGetValue(id, out double one) || !first.TryGetValue(id, out double other) || one != other)))
                 ? null : first;
     }
 
@@ -616,14 +647,42 @@ internal static class FamilyNested
             });
             foreach (var (face, key) in built.Zip(keys)) Add(form, key, face);
         }
+        // The forms of a combination are joined, which takes every face looking out (see JoinedOnly).
+        bool joined = Joining(solution).Any();
         foreach (var extrusion in solution.Shown.Extrusions)
-            Keyed(extrusion.ElementId, material => FamilyExtrusionBuilder.Faces(extrusion, solution.Positions, material, facetsPerTurn));
+            Keyed(extrusion.ElementId, material => FamilyExtrusionBuilder.Faces(extrusion, solution.Positions, material, facetsPerTurn, joined));
         foreach (var revolution in solution.Shown.Revolutions)
             Keyed(revolution.ElementId, material => FamilyRevolutionBuilder.Faces(revolution, solution.Positions, material, facetsPerTurn));
         foreach (var sweep in solution.Shown.Sweeps)
             foreach (var face in FamilySweepBuilder.Faces(sweep, solution.Positions, facetsPerTurn))
                 Add(sweep.ElementId, FamilySweepBuilder.SideKey, face);
         return faces;
+    }
+
+    /// <summary>The combinations of a loaded family that the values of a type show whole: one of whose forms is hidden is hidden.</summary>
+    internal static IEnumerable<FamilyCombination> Joining(NestedSolution solution)
+    {
+        var shown = solution.Shown.Extrusions.Select(form => form.ElementId).Concat(solution.Shown.Revolutions.Select(form => form.ElementId))
+            .Concat(solution.Shown.Sweeps.Select(form => form.ElementId)).ToHashSet();
+        return solution.Shown.Combinations.Where(combination => combination.Members.All(shown.Contains));
+    }
+
+    /// <summary>The faces an instance draws, from those of its forms (<see cref="Faces"/>): the faces of a combination are the solids
+    /// of it less its voids (<see cref="FamilyCombine.Join"/>), each solid face with its style. Null where the join gives no
+    /// closed shape.</summary>
+    internal static List<GeoFace>? Joined(NestedSolution solution, IReadOnlyList<(int ElementId, GeoFace Face)> faces,
+        Func<GeoFace, int> materialOf)
+    {
+        var drawn = new List<GeoFace>();
+        foreach (var combination in Joining(solution))
+        {
+            List<GeoFace> Of(int form) => [.. faces.Where(face => face.ElementId == form).Select(face => face.Face)];
+            List<int> solids = [.. combination.Members.Except(combination.Voids)], voids = [.. combination.Voids];
+            if (FamilyCombine.Join(solids.ConvertAll(Of), voids.ConvertAll(Of), materialOf, combination.SparedIn(solids, voids)) is not { } cut)
+                return null;
+            drawn.AddRange(cut);
+        }
+        return drawn;
     }
 
     /// <summary>The face seen from its other side.</summary>
