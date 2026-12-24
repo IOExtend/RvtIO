@@ -1064,6 +1064,7 @@ public partial class RvtFileReader
         {
             ElemTableIsExact = elemTableIsExact,
             GeometryUndecoded = state.WideSchema != null,
+            ExportGeometryArchive = _options.ArchiveExportGeometry,
             WideLayoutNotRewritten = state.WideSchema != null && !state.R22View,
             SourceSchemaSceneGeometry = state.ReadSourceSceneGeometry && state.GrepBlocks.Count != 0,
             Metadata = new FileMetadata
