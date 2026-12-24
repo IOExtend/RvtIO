@@ -296,4 +296,22 @@ public class FamilySlantedLegRecordTests
         Assert.Null(sweep.Slants[1]);
         Assert.NotNull(sweep.Slants[2]);
     }
+
+    // An arc rounds the slanted leg of this path, so no leg of it is a leg of its own (FamilyOwnLegTests): what main knew of such
+    // a path stays known, the right angle of the legs along the axes and a horizontal/vertical constraint that names no line.
+    [Fact]
+    public void ARightAngleOfTheLegsAlongTheAxesOfAPathWhoseSlantedLegAnArcRoundsIsKnown()
+    {
+        var records = Records();
+
+        Built(records with { Constraints = [.. records.Constraints, new(60, "VarSketchLSegPerpToLSegConstrObj", 61, 62)] });
+    }
+
+    [Fact]
+    public void AHorizontalOrVerticalConstraintNamingNoLineOfAPathWhoseSlantedLegAnArcRoundsIsKnown()
+    {
+        var records = Records();
+
+        Built(records with { Constraints = [.. records.Constraints, new(60, "VarSketchHorVerConstrObj")] });
+    }
 }

@@ -3124,9 +3124,7 @@ internal static class FamilyModelBuilder
             return node;
         }
 
-        // An arc no held angle holds keeps its radius, and its centre keeps its place from both ends: Revit 2022 moved such
-        // an arc with its ends in every type it was seen in. These yield to what does hold the circle; where the ends move
-        // apart they contradict each other and the type is refused.
+        // An arc whose radius no relation gives keeps the radius it has.
         // Only a relation between radii gives one: a radius or a diameter does, and an alignment passes it on, but the arc it
         // names may itself have its radius from this one. A type that changes any other radius is refused.
         private void KeepRadii(List<(FamilySketchLine Line, int Axis)> arcs)
@@ -3146,6 +3144,9 @@ internal static class FamilyModelBuilder
                 _stays.Add(([circle.Key], circle.First().Line.Id, false));
         }
 
+        // An arc no held angle holds keeps its radius, and its centre keeps its place from both ends: Revit 2022 moved such
+        // an arc with its ends in every type it was seen in. These yield to what does hold the circle; where the ends move
+        // apart they contradict each other and the type is refused.
         private void KeepShapes(List<(FamilySketchLine Line, int Axis)> arcs)
         {
             foreach (var (line, axis) in arcs)
@@ -4097,11 +4098,11 @@ internal static class FamilyModelBuilder
         {
             var profiles = FormSketches();
             var sketches = profiles.Concat(modelLines.Select(id => _lines[id].SketchId)).ToHashSet();
-            // The profiles of extrusions and sweeps that have a slanted line, and the paths whose legs run along no axis.
+            // The profiles of extrusions and sweeps that have a slanted line, and the paths with a leg of their own that no arc
+            // rounds. A path whose slanted leg an arc rounds is not meant: its constraints are known as they were before.
             var slanted = _extrusions.Values.SelectMany(Curves).Concat(_sweeps.Values.SelectMany(Curves))
                 .Where(line => _slanted.Contains(line.Id)).Select(line => line.SketchId)
-                .Concat(_sweeps.Values.SelectMany(PathCurves)
-                    .Where(line => line.Arc == null && line.Ellipse == null && Direction(line) == null).Select(line => line.SketchId))
+                .Concat(_ownLegs.Select(id => _lines[id].SketchId))
                 .Concat(_leaning.Select(id => _lines[id].SketchId)).ToHashSet();
             // The sketches with a side whose slope a label gives (RelateSlopes): a right angle there would turn another side with
             // the label, which the model does not follow.

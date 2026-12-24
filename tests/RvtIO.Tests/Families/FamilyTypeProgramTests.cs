@@ -1028,11 +1028,11 @@ public partial class FamilyTypeProgramTests
     [SkippableFact]
     public void AnArcHeldAtOneEndOfARevolutionIsComputedAsInCSharp()
     {
-        const long Radius = 100, Height = 101;
+        const long TurnRadius = 100;
         var codes = AssertSame(Prepared(Model(FamilyRevolutionTests.HalfHeld(endOfTop: 2))),
-            [(Radius, 2), (Height, 2)], [(Radius, 3), (Height, 4)]);
+            [(TurnRadius, 2), (Height, 2)], [(TurnRadius, 3), (Height, 4)]);
         var apart = AssertSame(Prepared(Model(FamilyRevolutionTests.HalfHeld(endOfTop: 1))),
-            [(Radius, 2), (Height, 2)], [(Radius, 3), (Height, 2)]);
+            [(TurnRadius, 2), (Height, 2)], [(TurnRadius, 3), (Height, 2)]);
 
         Assert.Equal(["", ""], codes);
         Assert.Equal(["", "inconsistent"], apart);
