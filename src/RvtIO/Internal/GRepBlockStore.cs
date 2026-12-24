@@ -331,7 +331,13 @@ internal sealed class GRepBlockStore(GeometryReplayArchive? archive = null, bool
 
     internal readonly record struct FinePlacement(GeometryData? Local, PlacementBox? Box, IReadOnlyList<GRepInstance> Instances);
 
-    internal void BeginFinePlacementCache(Func<GRepData, GeometryData?> build, long limit = PartitionChunks.Backing.CacheLimit)
+    // What the faces built for the placements of a symbol may have cost to make, counted in the allocations of the replay and the
+    // build, before older symbols leave the cache. Models place many distinct symbols, so a cache of a few megabytes drops many of
+    // them before their next placement. The cache lives only while the model is built, so it does not add to the memory the export
+    // holds after.
+    internal const long FinePlacementCacheBytes = 256L << 20;
+
+    internal void BeginFinePlacementCache(Func<GRepData, GeometryData?> build, long limit = FinePlacementCacheBytes)
     {
         if (archive != null) finePlacements = new(build, limit);
     }
@@ -356,7 +362,7 @@ internal sealed class GRepBlockStore(GeometryReplayArchive? archive = null, bool
 
     private sealed class FinePlacementCache(Func<GRepData, GeometryData?> build, long limit)
     {
-        private const int MaxEntries = 256;
+        private const int MaxEntries = 4096;
         private readonly record struct Item(Replay Source, GeometryData? Local, int FaceCount, long Bytes);
         private readonly Dictionary<Replay, LinkedListNode<Item>> bySource = [];
         private readonly LinkedList<Item> recent = [];
