@@ -1017,7 +1017,6 @@ public partial class IfcExporter
         }
 
         var detachedRoots = new List<int>();
-        var repsToRewrite = new List<(int RepIndex, List<int> ItemIds)>();
         int convertedCount = 0;
         int originalCount = w.EntityCount;
 
