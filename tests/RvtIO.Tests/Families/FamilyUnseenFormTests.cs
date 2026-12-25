@@ -178,7 +178,7 @@ public class FamilyUnseenFormTests
     {
         // The path is one arc of the radius 1000 about (0, 1000, 0), turned far enough to cut an edge that many times; the
         // profile is a circle of 0.25 about it, in two halves.
-        const double radius = 1000, angle = 3_000_000 * 2 * Math.PI + 1.5;
+        const double radius = 1000, angle = 2 * Math.PI * 3_000_000 + 1.5;
         double[] positions = [0, radius, angle, 0.25, -0.25];
         Assert.Equal(int.MaxValue, FamilySweepBuilder.ArcDivisions(angle, radius));
         FamilyArcSegment Half(int start) => new(0, 0, 3, 1, start, 2, 2);
