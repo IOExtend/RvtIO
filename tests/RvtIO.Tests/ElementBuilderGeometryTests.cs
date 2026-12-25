@@ -1454,6 +1454,41 @@ public class ElementBuilderGeometryTests
     }
 
     [Fact]
+    public void FacePagesOfTwoStoredBodiesReadBackWhenTheirReadsAlternate()
+    {
+        // The store keeps the bytes of the pages read last in buffers it reuses. Two bodies of more pages than it keeps, read in turn,
+        // make every buffer hold one body's page and then the other's.
+        using var scratch = new MemoryStream();
+        var store = new GeometryFaceStore(new PartitionChunks.Backing(scratch));
+        const int count = 12_000;
+        GeometryData Body(double offset)
+        {
+            var body = new GeometryData();
+            for (int i = 0; i < count; i++)
+                body.Faces.Add(new GeoFace { OuterVertices = [[offset + i, 0, 0], [offset + i + 1, 0, 0], [offset + i, 1, 0]] });
+            return body;
+        }
+        var first = Body(0);
+        var second = Body(100_000);
+        store.Archive(new Element { Geometry = first });
+        store.Archive(new Element { Geometry = second });
+        // More than the sixteen pages of 64 KiB that the store keeps, for each body.
+        Assert.True(scratch.Length > 2 * 16 * 64 * 1024 * 2L, $"{scratch.Length}");
+        var firstFaces = first.ReadFaces;
+        var secondFaces = second.ReadFaces;
+        Assert.Equal(count, firstFaces.Count);
+        Assert.Equal(count, secondFaces.Count);
+        for (int i = 0; i < count; i += 97)
+        {
+            Assert.Equal(i, firstFaces[i].OuterVertices![0][0]);
+            Assert.Equal(100_000 + count - 1 - i, secondFaces[count - 1 - i].OuterVertices![0][0]);
+            Assert.Equal(count - 1 - i, firstFaces[count - 1 - i].OuterVertices![0][0]);
+        }
+        Assert.Equal(Enumerable.Range(0, count).Select(i => (double)i), firstFaces.Select(face => face.OuterVertices![0][0]));
+        Assert.Equal(Enumerable.Range(0, count).Select(i => 100_000d + i), secondFaces.Select(face => face.OuterVertices![0][0]));
+    }
+
+    [Fact]
     public void OversizedSymbolPagesUseSeparateStorageForPlacements()
     {
         using var scratch = new MemoryStream();

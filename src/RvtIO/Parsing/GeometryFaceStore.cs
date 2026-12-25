@@ -190,7 +190,7 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage, bool? c
         lock (pageLock)
         {
             if (ReferenceEquals(cachedPage, page) && ReferenceEquals(cachedPlacement, placement)) return cachedFaces!;
-            var reader = new ParameterArchiveReader(storage.Read(page.Block));
+            var reader = new ParameterArchiveReader(ReadPageBytes(page.Block));
             var faces = new GeoFace[page.End - page.First];
             for (int i = 0; i < faces.Length; i++) faces[i] = ReadFace(ref reader);
             if (reader.HasRemaining) throw new InvalidDataException("Trailing bytes in archived face page.");
@@ -212,6 +212,29 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage, bool? c
             }
             return faces;
         }
+    }
+
+    // The bytes of the pages read last, in buffers this store keeps. A page is larger than the runtime's large-object threshold, so
+    // reading each page into an array of its own made the collector run full collections again and again in the browser. The export
+    // reads the same pages again, so the buffers also keep the pages a cache of the storage would have kept.
+    private const int RecentPages = 16;
+    private const int RecentPageBytes = 2 * PageBytes;
+    private readonly PartitionChunks.Chunk?[] recentChunks = new PartitionChunks.Chunk?[RecentPages];
+    private readonly byte[]?[] recentBytes = new byte[RecentPages][];
+    private int nextRecent;
+
+    private ReadOnlySpan<byte> ReadPageBytes(PartitionChunks.Chunk chunk)
+    {
+        if (chunk.Length > RecentPageBytes) return storage.Read(chunk);
+        for (int i = 0; i < RecentPages; i++)
+            if (ReferenceEquals(recentChunks[i], chunk)) return recentBytes[i].AsSpan(0, chunk.Length);
+        int slot = nextRecent;
+        nextRecent = (slot + 1) % RecentPages;
+        var buffer = recentBytes[slot] ??= new byte[RecentPageBytes];
+        recentChunks[slot] = null;
+        storage.ReadSlice(chunk, 0, buffer.AsSpan(0, chunk.Length));
+        recentChunks[slot] = chunk;
+        return buffer.AsSpan(0, chunk.Length);
     }
 
     // IFC groups regions of the same serialized face by shared source loop identity.
