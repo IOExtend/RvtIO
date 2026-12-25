@@ -663,15 +663,22 @@ internal static class FamilySolver
         foreach (var extrusion in model.Extrusions) used.UnionWith(UsedBy(extrusion));
         foreach (var revolution in model.Revolutions) used.UnionWith(UsedBy(revolution));
         foreach (var sweep in model.Sweeps) used.UnionWith(UsedBy(sweep));
-        foreach (var gap in model.Meetings) used.UnionWith([gap.First.X, gap.First.Y, gap.First.Z, gap.Second.X, gap.Second.Y, gap.Second.Z]);
         foreach (var placement in model.Placements) used.UnionWith(placement.Origin.Concat(placement.Turn?.Fixed ?? []));
-        foreach (var offset in model.HeldPlanes.SelectMany(plane => plane.Offsets))
-            used.UnionWith(model.Equations[offset.Equation].Terms.Select(term => term.Variable));
         foreach (var end in model.ArcEnds) used.UnionWith([end.U, end.V, end.CenterU, end.CenterV, end.Radius, end.Span?.Variable ?? end.U]);
-        foreach (var stay in model.Stays) used.UnionWith(stay.Variables);
         foreach (var guide in model.Guides) used.UnionWith(guide.Terms.Select(term => term.Variable));
+        used.UnionWith(UsedUnseen(model));
         return used;
     }
+
+    /// <summary>Those of the variables read outside the relations that a page is given nothing else of: the corners of a loaded profile
+    /// left to close, the places an instance holds and every group that stays, verified or not. The program of a page lists them, so that
+    /// it refuses what <see cref="Solve"/> does.</summary>
+    internal static HashSet<int> UsedUnseen(FamilyModel model) =>
+    [
+        .. model.Meetings.SelectMany(gap => new[] { gap.First.X, gap.First.Y, gap.First.Z, gap.Second.X, gap.Second.Y, gap.Second.Z }),
+        .. model.HeldPlanes.SelectMany(plane => plane.Offsets).SelectMany(offset => model.Equations[offset.Equation].Terms).Select(term => term.Variable),
+        .. model.Stays.SelectMany(stay => stay.Variables),
+    ];
 
     // The place of every variable when the rows held are all there is: a pivot is what its row says of the free ones, which stand
     // where they are stored.
@@ -760,6 +767,7 @@ internal static class FamilySolver
             yield return arc.CenterU;
             yield return arc.CenterV;
             yield return arc.Radius;
+            if (arc.RadiusV is int across) yield return across;
         }
     }
 

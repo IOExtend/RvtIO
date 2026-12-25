@@ -188,6 +188,89 @@ public partial class FamilyTypeProgramTests
         Assert.Equal(["inconsistent", "inconsistent"], tied);
     }
 
+    // What a verified group that stays or a held place reads counts as well, though the page is told of neither for itself.
+    [SkippableFact]
+    public void WeakRelationsThatDisagreeOnWhatOnlyCSharpReadsAreRefusedAsInCSharp()
+    {
+        var model = FamilySolverTests.Disagreeing();
+        int weak = model.Equations.Count - 1;
+        var stays = AssertSame(Prepared(model with { Stays = [new([7], 20, true)] }), [(Width, 3)], [(Width, 4)]);
+        var held = AssertSame(Prepared(model with
+        {
+            HeldPlanes = [new FamilyHeldPlane(60, [], "plane") { Offsets = [new(1, 0, 0, weak)] }],
+        }), [(Width, 3)], [(Width, 4)]);
+
+        Assert.Equal(["inconsistent", "inconsistent"], stays);
+        Assert.Equal(["inconsistent", "inconsistent"], held);
+    }
+
+    // A place of a loaded family that depends on which weak relation is let go is none a host can read: the instance is refused,
+    // whether it draws forms or cuts them, in the page as in C#.
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnUnsettledPlaceOfALoadedFamilyIsRefusedAsInCSharp(bool place)
+    {
+        var loaded = FamilySolverTests.Disagreeing();
+        if (place) loaded = loaded with { Places = new Dictionary<(int, int), int> { [(90, 0)] = 7 } };
+        var shape = new NestedShape
+        {
+            Link = new(999, 1, 5, new Dictionary<long, long>()), Model = loaded,
+            Formulas = new FamilyFormulas(null!, null!, new Dictionary<long, FamilyFormulas.Row>
+            {
+                [Width] = new(Width, StorageType.Double, null, false, new(3)),
+            }, []),
+            TypeValues = new Dictionary<long, double> { [Width] = 3 },
+        };
+        var placement = new FamilyPlacement(80, 61, 61, [0, 0, 0], [[1, 0, 0], [0, 1, 0], [0, 0, 1]], null);
+        var stored = FamilyNested.Faces(new NestedSolution(shape, [.. loaded.Variables.Select(variable => variable.Stored)], [0, 0, 0]), placement)
+            .ToDictionary(face => (face.ElementId, face.Key), face => face.Face);
+        var box = Model(SyntheticFamily.Leaf());
+        var host = Prepared(box);
+        var drawing = host with
+        {
+            Model = box with { Placements = [placement] }, Elements = [.. host.Elements!, 80],
+            Nested = new Dictionary<int, NestedPlacementState> { [80] = new(shape, stored) },
+        };
+        var records = SyntheticFamily.Leaf() with { Symbols = [new FamilySymbolRecord(61, 999, [], new Dictionary<int, FamilyLocalPlane>())] };
+        var world = CutterWorld.Document(new CutterOptions(), CutterWorld.Type(3), CutterWorld.Type(2));
+        Assert.Null(ElementMeshes.ComputeFamilyType(world, 1).Refusal);
+        var family = world.RawData.Family!;
+        var cutting = family.Prepared! with
+        {
+            Nested = family.Prepared.Nested!.ToDictionary(item => item.Key, item => item.Value with { Shape = Unsettled(item.Value.Shape) }),
+        };
+
+        Assert.Equal(place ? "underdetermined" : null, Same(drawing, records, new Dictionary<long, double> { [Width] = 5, [Height] = 4 }));
+        Assert.Equal(place ? "underdetermined" : null, Same(cutting, family.Records!, ElementMeshes.ValuesOf(world.FamilyTypes!.Types[1])));
+
+        // The cutter with a plane of its own that two unlocked dimensions hold at two places.
+        NestedShape Unsettled(NestedShape cutter)
+        {
+            int free = cutter.Model.Variables.Count;
+            var places = cutter.Model.Places.ToDictionary(item => item.Key, item => item.Value);
+            if (place) places[(90, 0)] = free;
+            return new NestedShape
+            {
+                Link = cutter.Link, Formulas = cutter.Formulas, TypeValues = cutter.TypeValues, Types = cutter.Types, IsCutter = cutter.IsCutter,
+                StandIn = cutter.StandIn, Voids = cutter.Voids, Stored = cutter.Stored, Matched = cutter.Matched,
+                Model = cutter.Model with
+                {
+                    Variables = [.. cutter.Model.Variables, new(0, false)], Places = places,
+                    Equations = [.. cutter.Model.Equations, FamilySolverTests.Unlocked(1, 13, (free, 1)), FamilySolverTests.Unlocked(2, 14, (free, 1))],
+                },
+            };
+        }
+
+        static string? Same(FamilyPreparation prepared, FamilyRecords records, IReadOnlyDictionary<long, double> values)
+        {
+            var expected = ElementMeshes.ComputeShape(prepared, records, values, MaterialOf, 0);
+            var (data, _) = FamilyTypeProgram.Describe(prepared, records, [values], MaterialOf, IsMaterial, Scale, 0);
+            Compare([expected], Run(data), "synthetic", prepared);
+            return expected.Refusal?.Code;
+        }
+    }
+
     // The second segment of two unlocked ones yields only where the first reference alone moves, in the page as in C#.
     [SkippableFact]
     public void TheSecondOfTwoUnlockedSegmentsIsDecidedAsInCSharp()

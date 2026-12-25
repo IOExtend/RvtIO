@@ -13,7 +13,7 @@ public class FamilySweepEllipseTests
 
     /// <summary>The circle of <see cref="Round(int?)"/> as an ellipse about the same centre with its first semi-axis along the plane
     /// of the path (the parameter <see cref="Depth"/> labels it) and its second one across it (<see cref="Offset"/>).</summary>
-    private static FamilyRecords Ellipsed(double across = 0.15, double along = 0.1, bool turned = false)
+    private static FamilyRecords Ellipsed(double across = 0.15, double along = 0.1, bool turned = false, bool second = true)
     {
         var records = Round();
         FamilyEllipse Of(double start, double end) => new([Centre, 0, 0], turned ? [0, 1, 0] : [1, 0, 0], turned ? [-1, 0, 0] : [0, 1, 0],
@@ -34,7 +34,8 @@ public class FamilySweepEllipseTests
                 .. records.Dimensions,
                 // The first semi-axis of the curve lies along its own X, which is the Y of the plane when it is turned.
                 SyntheticFamily.Linear(36, turned ? 1 : 0, 8, [(77, 6, -1), (77, 5, -1)], [0], [Depth], [turned ? along : across]),
-                SyntheticFamily.Linear(38, turned ? 0 : 1, 8, [(77, 7, -1), (77, 1, -1)], [0], [Offset], [turned ? across : along]),
+                .. second ? [SyntheticFamily.Linear(38, turned ? 0 : 1, 8, [(77, 7, -1), (77, 1, -1)], [0], [Offset], [turned ? across : along])]
+                    : Array.Empty<FamilyDimensionRecord>(),
             ],
         };
     }
@@ -66,5 +67,25 @@ public class FamilySweepEllipseTests
         Assert.Equal(Expected(0.15, 0.1), Volume(faces), 1e-9);
         var cap = faces.First(face => face.OuterVertices!.All(corner => Math.Abs(corner[2]) < 1e-9));
         Assert.Equal(0.3, cap.OuterVertices!.Max(corner => corner[0]) - cap.OuterVertices.Min(corner => corner[0]), 1e-9);
+    }
+
+    // A semi-axis that nothing holds is not known to stay when the other changes: the ellipse is kept as saved, and a type that
+    // gives it another size is refused, in the page as in C#.
+    [SkippableFact]
+    public void AnEllipseWithASemiAxisNothingHoldsIsKeptAsSaved()
+    {
+        (long, double)[] Type(double across) => [(Width, 2), (Height, 2), (Depth, across), (Offset, 0.1)];
+        var loose = Built(Ellipsed(second: false));
+
+        Assert.Null(FamilySolver.Solve(loose, Type(0.15).ToDictionary(item => item.Item1, item => item.Item2)).Refusal);
+        Assert.Equal("inconsistent", FamilySolver.Solve(loose, Type(0.3).ToDictionary(item => item.Item1, item => item.Item2)).Refusal?.Code);
+        // The size of the ellipse is among what the sweep asks of the relations.
+        var arc = loose.Sweeps[0].Arcs![0][0]!.Value;
+        var free = loose with { Variables = [.. loose.Variables.Select((variable, i) => i == arc.RadiusV ? variable with { Anchored = false } : variable)] };
+        Assert.Equal("underdetermined", FamilySolver.Solve(free, Type(0.15).ToDictionary(item => item.Item1, item => item.Item2)).Refusal?.Code);
+
+        Assert.Equal(["", "inconsistent"], FamilyTypeProgramTests.AssertSame(FamilyTypeProgramTests.Prepared(loose), Type(0.15), Type(0.3)));
+        Assert.Equal(["underdetermined"], FamilyTypeProgramTests.AssertSame(FamilyTypeProgramTests.Prepared(free), Type(0.15)));
+        Assert.Equal(["", ""], FamilyTypeProgramTests.AssertSame(FamilyTypeProgramTests.Prepared(Built(Ellipsed())), Type(0.15), Type(0.3)));
     }
 }

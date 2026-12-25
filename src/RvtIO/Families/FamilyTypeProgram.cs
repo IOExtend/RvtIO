@@ -476,6 +476,10 @@ internal static class FamilyTypeProgram
                     json.WriteEndArray();
                 }
                 json.WriteEndArray();
+                // What the relations place that something not written here reads (FamilySolver.UsedUnseen).
+                if (FamilySolver.UsedUnseen(written) is { Count: > 0 } unseen) Integers("used", unseen.Where(variable => variable >= 0).Order().Select(variable => (long)variable));
+                // The places a host may read of a loaded family: one that depends on a choice nothing shows refuses it (FamilyNested.Solve).
+                if (cutter != null) Integers("places", written.Places.Values.Distinct().Order().Select(variable => (long)variable));
                 // [[variables], element]
                 json.WriteStartArray("stays");
                 foreach (var stay in written.Stays.Where(stay => !stay.Verified))

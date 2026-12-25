@@ -4067,7 +4067,8 @@ internal static class FamilyModelBuilder
         private static FamilyModel KeepLooseEllipses(FamilyModel model)
         {
             var ellipses = model.Revolutions.SelectMany(revolution => revolution.Arcs ?? [])
-                .Concat(model.Extrusions.SelectMany(extrusion => extrusion.Arcs ?? [])).SelectMany(loop => loop)
+                .Concat(model.Extrusions.SelectMany(extrusion => extrusion.Arcs ?? []))
+                .Concat(model.Sweeps.SelectMany(sweep => sweep.Arcs ?? [])).SelectMany(loop => loop)
                 .OfType<FamilyArcSegment>().Where(arc => arc.RadiusV != null)
                 .SelectMany(arc => new[] { arc.CenterU, arc.CenterV, arc.Radius, arc.RadiusV!.Value }).ToHashSet();
             if (ellipses.Count == 0) return model;

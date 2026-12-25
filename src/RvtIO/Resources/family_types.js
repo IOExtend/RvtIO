@@ -226,7 +226,7 @@
       for (let axis = 0; axis < 3; axis++) if (axis !== along) used.push(vertex[axis]);
     }
     for (const loop of sweep.arcs ?? []) {
-      for (const arc of loop) if (arc !== null) used.push(arc[0], arc[1], arc[2]);
+      for (const arc of loop) if (arc !== null) used.push(arc[0], arc[1], arc[2], ...arc.slice(7));
     }
     return used;
   };
@@ -296,6 +296,14 @@
     if (solution.refusal?.code !== 'inconsistent') return solution;
     const again = attempt(model, values, true);
     return again.refusal?.code === 'inconsistent' ? solution : again;
+  };
+
+  // A loaded family. A host may read any place of it: one that depends on a choice nothing shows is no place it can read
+  // (FamilyNested.Solve).
+  const solveLoaded = (shape, values) => {
+    const solution = solve(shape, values);
+    return !solution.refusal && (shape.places ?? []).some((variable) => solution.unsettled.has(variable))
+      ? refusal('underdetermined', 'a place of the loaded family') : solution;
   };
 
   const attempt = (model, values, exact) => {
@@ -577,6 +585,8 @@
         return alone(m) === null && away(a) !== null && away(b) !== null && away(a) > TOLERANCE && away(b) <= TOLERANCE;
     };
     const disagreeing = [];
+    // The variables whose place depends on which weak relation is let go (FamilySolution.Unsettled).
+    const unsettled = new Set();
     for (const workPlane of [true, false]) {
         const group = all.filter((e) => model.equations[e].weak && !!model.equations[e].workPlane === workPlane);
         for (const e of group) if (reduced(e).coefficients.size === 0) yielding.add(e);
@@ -603,7 +613,8 @@
       for (const sweep of model.sweeps) usedBySweep(sweep).forEach((variable) => used.add(variable));
       for (const placement of model.placements) [...placement.origin, ...(placement.turn?.fixed ?? [])].forEach((variable) => used.add(variable));
       for (const end of arcEnds) [...end.slice(0, 5), ...(end[7] ? [end[7][0]] : [])].forEach((variable) => used.add(variable));
-      for (const [variables] of model.stays ?? []) variables.forEach((variable) => used.add(variable));
+      // The groups that stay, verified or not, and what C# alone reads (FamilySolver.UsedUnseen).
+      for (const variable of model.used ?? []) used.add(variable);
       for (const [terms] of model.guides ?? []) for (const [variable] of terms) used.add(variable);
       // The place of every variable when the rows held are all there is: a pivot is what its row says of the free ones.
       const settle = () => {
@@ -624,7 +635,11 @@
         for (const [key, row] of strongPivots) pivots.set(key, cloneRow(row));
         for (const e of [...weak.filter((other) => other !== last), last]) hold(reduced(e));
         const elsewhere = settle();
-        if (elsewhere.some((place, variable) => !(Math.abs(place - base[variable]) <= TOLERANCE) && used.has(variable))) same = false;
+        for (const [variable, place] of elsewhere.entries()) {
+          if (Math.abs(place - base[variable]) <= TOLERANCE) continue;
+          unsettled.add(variable);
+          if (used.has(variable)) same = false;
+        }
       }
       pivots.clear();
       for (const [key, row] of kept) pivots.set(key, row);
@@ -689,7 +704,7 @@
         return refusalOfIds('unverified-anchor', [element]);
       }
     }
-    if (!guides) return { positions };
+    if (!guides) return { positions, unsettled };
     // A guide may move only what the relations leave free and nothing else depends on: what they tie to an arc or to a group that
     // stays stands where it was chosen (FamilySolver.UnmetGuide). The guides must then hold together for some place of the rest.
     const chosen = new Set([...(model.guideHeld ?? []), ...arcEnds.flatMap((end) => [...end.slice(0, 5), ...(end[7] ? [end[7][0]] : [])])]);
@@ -710,7 +725,7 @@
       if (row.coefficients.size === 0 && !(Math.abs(row.right) <= TOLERANCE)) return refusalOfIds('inconsistent', [source]);
       hold(row);
     }
-    return { positions };
+    return { positions, unsettled };
   };
 
   // ---- The profiles (FamilyContourChecks). A point of a profile is [u, v].
@@ -3894,7 +3909,7 @@
         if (given.refusal) return { refusal: given.refusal };
         const own = mapOf(given.values);
         const shape = shownOf(shapes[cutter.shape], own);
-        const found = solve(shape, own);
+        const found = solveLoaded(shape, own);
         if (found.refusal) return found;
         // The voids are no shown forms of the loaded family, so the check of its forms does not see them.
         const wrong = check(shape, found.positions, own) ?? check({ ...shape, extrusions: shapes[cutter.shape].voids }, found.positions, own);
@@ -3943,7 +3958,7 @@
       const own = mapOf(given.values);
       const whole = shapes[instance.shape];
       const shape = shownOf(whole, own);
-      const solved = solve(shape, own);
+      const solved = solveLoaded(shape, own);
       if (solved.refusal) return solved;
       const wrong = check(shape, solved.positions, own);
       if (wrong !== null) return wrong;
