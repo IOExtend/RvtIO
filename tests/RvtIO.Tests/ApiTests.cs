@@ -2033,7 +2033,6 @@ public class FormatsLatestAnalysisTests
         else
         {
             pos = schemaStart;
-            var classNames = new List<(int offset, ushort classIdx, string name, uint ownFields)>();
 
             while (pos + 12 < data.Length && classCount < 400)
             {
@@ -2081,7 +2080,6 @@ public class FormatsLatestAnalysisTests
                     break;
                 }
 
-                classNames.Add((entryStart, cidx, name, ownFields));
                 classCount++;
 
                 if (classCount <= 5 || classCount >= 358)

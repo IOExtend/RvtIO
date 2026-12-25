@@ -194,6 +194,7 @@ public class MeshCylinderTests
             output.WriteLine($"lod {lod}: {s[0]} cases, python exact {s[1]} ({100.0 * s[1] / s[0]:F2}%), port exact {s[2]} ({100.0 * s[2] / s[0]:F2}%), port exact incl. order {s[3]}, port refused {s[4]}");
         output.WriteLine($"mean {totalMs / meshes:F3} ms per face and lod, max {maxMs:F1} ms, {meshes} meshes; vertex or index order differs in {orderFailures.Count} exact cases");
         Assert.True(failures.Count == 0, $"{failures.Count} cases exact in the prototype but not in the port: {string.Join(", ", failures.Take(40))}");
+        Assert.True(refused.Count == 0, $"{refused.Count} cases the prototype is not exact on are refused by the port: {string.Join(", ", refused.Take(40))}");
         foreach (var (lod, s) in perLod) Assert.True(s[2] >= s[1], $"lod {lod}: port {s[2]} < python {s[1]}");
     }
 
