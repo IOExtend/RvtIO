@@ -26,7 +26,6 @@ internal static class FamilyTurnedFrame
         var lines = records.Lines.Where(line => sketches.Contains(line.SketchId)).Select(line => line.Id).ToHashSet();
         var forms = new HashSet<int>();
         var planes = new HashSet<int>();
-        var turnedSweeps = new List<FamilySweepRecord>();
         foreach (var sweep in records.Sweeps ?? [])
             if (sketches.Contains(sweep.PathSketchId))
             {

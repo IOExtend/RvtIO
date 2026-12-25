@@ -681,7 +681,7 @@ internal static class FamilySweepBuilder
                         {
                             double chord = ring.Radius - ring.Q * edge.A;
                             return Math.Abs(point[sweep.Normal] - edge.B) <= Tolerance && radial <= chord + Tolerance
-                                && radial >= chord * Math.Cos(ring.Angle / (2 * Cut(edge))) - Tolerance;
+                                && radial >= chord * Math.Cos(ring.Angle / (2.0 * Cut(edge))) - Tolerance;
                         }
                         return radial > Tolerance && turned >= -slack && turned <= ring.Angle + slack
                             && (OnArc(ring.Q * (ring.Radius - radial), point[sweep.Normal]) || edges.Any(OnChord));
