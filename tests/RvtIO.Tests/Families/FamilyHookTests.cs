@@ -88,7 +88,7 @@ public class FamilyHookTests
             "unsupported-construct", $"curve {Slant} lies on no line");
     }
 
-    // An angle that is not the one the leg is drawn at holds no direction of it: what stands on the guide line is then no place.
+    // An angle that is not the one the leg is drawn at holds no direction of it, and nothing else reads it.
     [Fact]
     public void AnAngleAwayFromTheOneTheLegIsDrawnAtIsRefused()
     {
@@ -97,7 +97,7 @@ public class FamilyHookTests
         AssertRefused(records with
         {
             AngularDimensions = [.. records.AngularDimensions!.Select(angle => angle.Id == Angle ? angle with { Value = 3 * Quarter + 0.2 } : angle)],
-        }, "unsupported-construct", "dimension 54");
+        }, "unrecognized-reference", $"AngularDim {Angle}");
     }
     // Nothing says where the leg stops but its length. The reason is the one of the first pass, which stops at the angle.
     [Fact]

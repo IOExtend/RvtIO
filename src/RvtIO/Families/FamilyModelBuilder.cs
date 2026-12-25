@@ -18,10 +18,21 @@ internal static class FamilyModelBuilder
     /// it follows: a guide sketch could place such a plane, so none is read there.</param>
     public static (FamilyModel? Model, RvtFamilyRefusal? Refusal) Build(FamilyRecords records, bool loaded = false)
     {
+        var pruned = FamilyEmptyContent.Prune(records);
+        var read = BuildPruned(pruned, loaded);
+        if (read.Model != null) return read;
+        // A leaning branch is turned to the axes only for a family refused as the file has it, so no family built without that is
+        // read another way. What is still refused keeps the reason of the records as they are.
+        var turned = FamilyTurnedFrame.Apply(pruned);
+        return !ReferenceEquals(turned, pruned) && BuildPruned(turned, loaded) is { Model: not null } leaning ? leaning : read;
+    }
+
+    private static (FamilyModel? Model, RvtFamilyRefusal? Refusal) BuildPruned(FamilyRecords records, bool loaded)
+    {
         try
         {
             // A profile that stands elsewhere on the arc of its path is the one at the end the sketch holds, turned about the centre.
-            var slid = FamilyProfileSlide.Apply(FamilyTurnedFrame.Apply(FamilyEmptyContent.Prune(records)), out string? unsupported);
+            var slid = FamilyProfileSlide.Apply(records, out string? unsupported);
             if (unsupported != null) throw Unsupported(unsupported);
             try { return (new Builder(slid, false).Build(), null); }
             // An angle that nothing reads stops the family: the guide sketches that carry it are read on a second pass, which

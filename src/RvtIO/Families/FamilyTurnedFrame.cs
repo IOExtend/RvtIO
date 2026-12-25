@@ -14,7 +14,9 @@ internal static class FamilyTurnedFrame
 {
     private const double Tolerance = 1e-6;
 
-    /// <summary>The records with the branch turned, or as they are where no angle holds a line of a sketch at a slant.</summary>
+    /// <summary>The records with the branch turned, or as they are (the same object) where no angle holds a line of a sketch at a
+    /// slant, where no sweep or swept blend is drawn along such a line, or where a form that is not turned back is drawn from the
+    /// lines that would be turned.</summary>
     internal static FamilyRecords Apply(FamilyRecords records)
     {
         if (Branch(records) is not var (angle, sketches)) return records;
@@ -30,7 +32,8 @@ internal static class FamilyTurnedFrame
             {
                 forms.Add(sweep.Id);
                 planes.UnionWith(sweep.ProfilePlanes.Select(plane => plane.ElementId));
-                sketches.Add(sweep.ProfileSketchId);
+                // A profile that a family draws has no sketch here.
+                if (sweep.Loaded == null) sketches.Add(sweep.ProfileSketchId);
             }
         foreach (var extrusion in records.Extrusions)
             if (extrusion.Blend?.Swept is { } swept && lines.Contains(swept.LineId))
@@ -40,8 +43,9 @@ internal static class FamilyTurnedFrame
                 sketches.Add(extrusion.SketchId);
                 sketches.Add(extrusion.Blend.TopSketchId);
             }
-        // A profile the sweeps draw lies in a sketch of its own, which no other form is drawn from.
         lines = [.. records.Lines.Where(line => sketches.Contains(line.SketchId)).Select(line => line.Id)];
+        // Only the faces of the forms of the branch are turned back: any other form drawn from its lines would be built turned.
+        if (forms.Count == 0 || AnotherFormUses(records, forms, sketches, lines)) return records;
         var turned = new HashSet<int>(lines.Concat(sketches).Concat(forms).Concat(planes));
 
         // A length or an alignment between the branch and the rest is read as it is, apart from the ones across Y, which turning
@@ -102,6 +106,18 @@ internal static class FamilyTurnedFrame
             }).ToList(),
             Turned = new(angle, turned, forms, cross, rotated, holding),
         };
+    }
+
+    /// <summary>Whether a form that is not one of <paramref name="forms"/> is drawn from one of the sketches or lines.</summary>
+    private static bool AnotherFormUses(FamilyRecords records, HashSet<int> forms, HashSet<int> sketches, HashSet<int> lines)
+    {
+        bool Uses(IEnumerable<FamilyProfileCurve> curves) => curves.Any(curve => lines.Contains(curve.LineId));
+        return records.Extrusions.Any(extrusion => !forms.Contains(extrusion.Id) && (sketches.Contains(extrusion.SketchId)
+                || extrusion.Blend is { } blend && sketches.Contains(blend.TopSketchId) || Uses(extrusion.ProfileCurves.Values)))
+            || (records.Revolutions ?? []).Any(revolution => sketches.Contains(revolution.SketchId)
+                || lines.Contains(revolution.AxisLineId) || Uses(revolution.Loops.SelectMany(loop => loop)))
+            || (records.Sweeps ?? []).Any(sweep => !forms.Contains(sweep.Id) && (sweep.Loaded == null && sketches.Contains(sweep.ProfileSketchId)
+                || Uses(sweep.Path) || Uses(sweep.Loops.SelectMany(loop => loop))));
     }
 
     /// <summary>The angle the lines of the branch lean by from the X axis, in radians, and the sketches they are in: those of lines
