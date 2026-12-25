@@ -186,6 +186,74 @@ public sealed class FamilyHeldPlacesTests
         Assert.Null(LineSources(nested));
     }
 
+    // The planes that hold the start of the line stay for good only where their places are proved: an anchor of the solver may be
+    // provisional, and a model of the relations alone proves no place that a relation names.
+    [Theory]
+    [InlineData(false, false, false, true)]
+    [InlineData(false, true, false, true)]
+    [InlineData(true, false, false, true)]
+    [InlineData(true, true, false, false)]
+    [InlineData(false, true, true, false)]
+    public void TheStartOfALineIsReleasedOnlyWhereItsPlanesAreProvedToStay(bool relationsOnly, bool named, bool provisional, bool released)
+    {
+        // A centre plane, which nothing but its name keeps.
+        var nested = AtOrigin(records => records with
+        {
+            Planes = [.. records.Planes.Select(plane => plane.ElementId == Across ? plane with { Pinned = false, ReferenceName = 1 } : plane)],
+        });
+        foreach (bool ofSketch in new[] { false, true })
+        {
+            // The plane the sketch is drawn on is one of those that hold the start.
+            var records = ofSketch ? nested with
+            {
+                Planes = [.. nested.Planes.Select(plane => plane.ElementId == Pin ? plane with { Pinned = false, DefinesOrigin = true } : plane)],
+                SketchPlanes = new Dictionary<int, FamilySketchPlane> { [SketchOfStart] = new([0, 0, 1], new(Pin, -1, -1)) },
+            } : nested;
+            var (built, refusal) = FamilyModelBuilder.Build(records);
+            Assert.True(refusal is null, refusal?.Detail);
+            var place = ofSketch ? (Pin, 2) : (Across, 0);
+            var places = built!.Places.Where(item => item.Key != place && item.Key != (Across, 0) && item.Key != (Pin, 2)).ToDictionary(item => item.Key, item => item.Value);
+            int variable = built.Variables.Count;
+            if (named) places[place] = variable;
+            var model = built with
+            {
+                Variables = [.. built.Variables, new(0, true)], Places = places,
+                Stays = provisional ? [.. built.Stays, new([variable], SyntheticFamily.Extrusion)] : built.Stays,
+            };
+            var (host, shape, _) = Setup([[Math.Cos(Turn), Math.Sin(Turn), 0], [-Math.Sin(Turn), Math.Cos(Turn), 0], [0, 0, 1]], Stood);
+            shape = new NestedShape { Link = shape.Link, Model = model, Formulas = shape.Formulas, TypeValues = shape.TypeValues, RelationsOnly = relationsOnly };
+            host = host with
+            {
+                Symbols = [host.Symbols![0] with
+                {
+                    Lines = new Dictionary<int, FamilyLocalLine> { [LineTag] = new([0, 0, 0], [1, 0, 0]) },
+                    LineNumbers = new Dictionary<int, long> { [LineTag] = LineNumber },
+                }],
+            };
+            var document = new NestedFamilyData(shape.Link, new FamilyData { Elements = [], Records = records }, shape.Formulas);
+            var family = new FamilyData { Elements = [], Records = host, Nested = [document] };
+            var holding = new FamilyModel([], [], [])
+            {
+                HeldPlanes = [new FamilyHeldPlane(Instance, [], "line") { Offsets = [new(LineTag, 0, 0, 0)] }],
+            };
+
+            var left = FamilyHeldPlaces.WithoutFixedOrigins(holding, family, new RvtFamilyTypes(0, [new("T", [])]), _ => shape);
+
+            Assert.Equal(released ? 0 : 1, left.HeldPlanes.Count);
+        }
+    }
+
+    // An end of a line away from its origin is no place the loaded family is asked for: it stays held as saved.
+    [Fact]
+    public void AnEndOfALineIsNotTakenForTheWholeLine()
+    {
+        var (host, shape, placement) = Setup(Stood, Stood);
+        var held = Held(axis: 0);
+
+        Assert.NotNull(FamilyHeldPlaces.Sources(host, placement, held, shape, LoadedRecords()));
+        Assert.Null(FamilyHeldPlaces.Sources(host, placement, held with { Offsets = [held.Offsets[0] with { End = 1 }] }, shape, LoadedRecords()));
+    }
+
     private static FamilyRecords LoadedRecords() => SyntheticFamily.Leaf();
 
     private static FamilyHeldPlane Held(int axis) =>

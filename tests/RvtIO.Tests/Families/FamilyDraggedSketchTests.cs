@@ -168,4 +168,55 @@ public class FamilyDraggedSketchTests
 
         Assert.False(IsInert(records));
     }
+
+    private const int Hosted = 80, HostedSymbol = 81, WorkPlane = 82;
+
+    // A line along the right side, locked to it, and a work plane through the line.
+    private static FamilyRecords WithWorkPlane()
+    {
+        var records = Dragged().WithLine(Line, line => line with { Start = [1.5, -1, 0], End = [1.5, 1, 0] });
+        return records with
+        {
+            Dimensions = [.. records.Dimensions.Where(dimension => dimension.Id < 70), SyntheticFamily.Alignment(70, 0, (3, 0, -1), (Line, 0, -1))],
+            Referrers = [.. records.Referrers.Where(referrer => referrer.RecordId is not (71 or 72)), new(WorkPlane, "SketchPlane", "GeomOnPlaneRef.GeomRef.m_elemId", Line)],
+        };
+    }
+
+    // An instance that stands on that plane goes with the line, and the line with the side: the sketch places something.
+    [Fact]
+    public void AnInstanceOnAPlaneThroughTheLineMovesWithIt()
+    {
+        Assert.True(IsInert(WithWorkPlane(), out var refused), refused);
+        var records = WithWorkPlane() with
+        {
+            Symbols = [new(HostedSymbol, 999, [], new Dictionary<int, FamilyLocalPlane>())],
+            Instances = [new(Hosted, HostedSymbol, HostedSymbol, [1.5, 0, 0], [[0, 1, 0], [0, 0, 1], [1, 0, 0]], WorkPlane, new(Line, 0, -1), [1, 0, 0], Shown: true)],
+        };
+
+        var (model, refusal) = FamilyModelBuilder.Build(records);
+
+        Assert.True(model != null, refusal?.Detail);
+        int across = Assert.Single(model.Placements).Origin[0];
+        foreach (var (width, at) in new[] { (3.0, 1.5), (5.0, 2.5) })
+            Assert.Equal(at, FamilySolver.Solve(model, new Dictionary<long, double> { [100] = width, [101] = 2 }).Positions![across], 1e-9);
+    }
+
+    [Theory]
+    [InlineData("a sketch")]
+    [InlineData("a form")]
+    [InlineData("a text")]
+    public void ASketchWithALineSomethingElseStandsOnIsRead(string what)
+    {
+        var records = WithWorkPlane();
+        FamilyReference line = new(Line, 0, -1);
+        records = what switch
+        {
+            "a sketch" => records with { SketchPlanes = new Dictionary<int, FamilySketchPlane>(records.SketchPlanes) { [OtherSketch] = new([1, 0, 0], line) } },
+            "a form" => records.WithExtrusion(form => form with { PlaneHost = line }),
+            _ => records with { Texts = [new(Hosted, -1, -1, [1.5, 0, 0], [[0, 1, 0], [0, 0, 1], [1, 0, 0]], WorkPlane, line, [1, 0, 0], Shown: true)] },
+        };
+
+        // The builder may refuse such a sketch instead: it is not read as one that holds nothing.
+        Assert.False(IsInert(records));
+    }
 }

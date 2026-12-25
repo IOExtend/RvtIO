@@ -137,7 +137,7 @@ internal static class FamilyModelBuilder
         // IsGuide: a slope of a line of a guide sketch, which is no equation of the model but a check of it (see Assemble).
         private sealed record Equation(List<(int Node, double Coefficient)> Terms, long? Parameter, int Sign, double Constant,
             int Source, bool IsWeak, bool IsOffset = false, bool IsAssumed = false, bool IsSlope = false, bool IsMixed = false, bool MustHold = false,
-            (int Tag, int Axis)? Held = null, bool WorkPlane = false, long? SlopeParameter = null, bool SlopeObtuse = false, bool IsGuide = false,
+            (int Tag, int Axis, int? End)? Held = null, bool WorkPlane = false, long? SlopeParameter = null, bool SlopeObtuse = false, bool IsGuide = false,
             long? TrigParameter = null, bool TrigSine = false);
 
         // The slopes of the lines of guide sketches (see FamilyModel.Guides).
@@ -403,6 +403,12 @@ internal static class FamilyModelBuilder
             }
             foreach (var angle in records.AngularDimensions ?? [])
                 foreach (var reference in angle.References) yield return (angle.Id, reference);
+            foreach (var host in HostReferences()) yield return host;
+        }
+
+        // What the planes that the forms and the instances of the records stand on follow, with the element that stands there.
+        private IEnumerable<(int Source, FamilyReference Reference)> HostReferences()
+        {
             foreach (var extrusion in records.Extrusions)
                 if (extrusion.PlaneHost is { } host) yield return (extrusion.Id, host);
             foreach (var revolution in records.Revolutions ?? [])
@@ -412,6 +418,15 @@ internal static class FamilyModelBuilder
             foreach (var instance in records.Instances ?? [])
                 if (instance.Host is { } host) yield return (instance.Id, host);
         }
+
+        private HashSet<int>? _stoodOn;
+
+        // Whether a form, an instance, a text, a connector or a sketch stands on the element: on a work plane that follows it, whose
+        // record refers to it as the plane the sketch of a line is drawn on does.
+        private bool IsStoodOn(int id) => (_stoodOn ??= [.. HostReferences().Select(host => host.Reference.ElementId)
+            .Concat(records.Texts.Select(text => text.Host).Concat(records.SketchPlanes.Values.Select(plane => plane.Host))
+                .OfType<FamilyReference>().Select(host => host.ElementId))
+            .Concat((records.Connectors ?? new Dictionary<int, FamilyConnectorRecord>()).Values.Select(connector => connector.Host))]).Contains(id);
 
         // Whether the dimension is an angle that is read, and every segment of it is as asked.
         private bool EverySegment(int id, Func<FamilyAngularDimension, bool> asked) => _angles[id].Any() && _angles[id].All(asked);
@@ -3314,18 +3329,20 @@ internal static class FamilyModelBuilder
             if (reference.SubTag != -1)
             {
                 // An end of a reference line of the symbol that the stored extent of the line puts on the plane across the axis through
-                // the point the instance stands at: it is that place, whatever the type.
+                // the point the instance stands at: it is that place, as long as the instance is given what the saved type gives it.
                 if (reference.SubTag is not (0 or 1) || symbol.Planes.ContainsKey(tag) || symbol.Faces.ContainsKey(tag)
                         || !symbol.Lines.TryGetValue(tag, out var end) || double.IsNaN(reference.SubTag == 0 ? end.Start : end.End)
                         || Math.Abs(Turned([.. Enumerable.Range(0, 3).Select(i => end.Origin[i]
                             + (reference.SubTag == 0 ? end.Start : end.End) * end.Direction[i])])[axis]) > Tolerance)
                     throw Unrecognized($"reference of {source} to tag {tag} of element {instance.Id}");
+                string what = $"end of line {tag} of instance {instance.Id} measured by {source}";
                 // The end of a line that starts at the point the instance stands at is that point.
                 if (end.Origin.All(c => Math.Abs(c) <= Tolerance) && Math.Abs(reference.SubTag == 0 ? end.Start : end.End) <= Tolerance)
-                    return HeldNode(instance, tag, axis, 0, $"end of line {tag} of instance {instance.Id} measured by {source}");
-                // Any other end moves with the turn of an instance, except along the axis it turns about.
+                    return HeldNode(instance, tag, axis, 0, what);
+                // Any other end moves with the turn of an instance, except along the axis it turns about. It is there in the saved type
+                // only: the loaded family may put it elsewhere when it is given something else.
                 return turnsAbout is int about && axis != about ? throw Unsupported($"measure of {source} to instance {instance.Id} that turns")
-                    : OriginNode(instance, axis);
+                    : HeldNode(instance, tag, axis, 0, what, reference.SubTag);
             }
             if (turnsAbout is int turnedAbout && axis != turnedAbout) throw Unsupported($"measure of {source} to instance {instance.Id} that turns");
             if (symbol.Planes.TryGetValue(tag, out var plane))
@@ -3376,12 +3393,14 @@ internal static class FamilyModelBuilder
         }
 
         /// <summary>The coordinate along <paramref name="axis"/> of what the symbol of an instance has <paramref name="offset"/>
-        /// from the point the instance stands at in the saved type, held there (see <see cref="FamilyHeldPlane"/>).</summary>
-        private int HeldNode(FamilyInstanceRecord instance, int tag, int axis, double offset, string what)
+        /// from the point the instance stands at in the saved type, held there (see <see cref="FamilyHeldPlane"/>). An
+        /// <paramref name="end"/> of a line is a place of its own, not that of the whole line.</summary>
+        private int HeldNode(FamilyInstanceRecord instance, int tag, int axis, double offset, string what, int? end = null)
         {
             int origin = OriginNode(instance, axis);
-            int node = Keyed(("instance plane", instance.Id, tag, axis), instance.Origin[axis] + offset, instance.Id);
-            _equations.Add(new([(node, 1), (origin, -1)], null, 1, offset, instance.Id, false, Held: (tag, axis)));
+            object key = end is int one ? ("instance line end", instance.Id, tag, one, axis) : ("instance plane", instance.Id, tag, axis);
+            int node = Keyed(key, instance.Origin[axis] + offset, instance.Id);
+            _equations.Add(new([(node, 1), (origin, -1)], null, 1, offset, instance.Id, false, Held: (tag, axis, end)));
             HoldSymbol(instance, what);
             return Root(node);
         }
@@ -3425,8 +3444,9 @@ internal static class FamilyModelBuilder
                 var angles = Angles.Where(angle => angle.References.Any(reference => ids.Contains(reference.ElementId))).ToList();
                 var named = dimensions.Select(dimension => dimension.Id).Concat(radii.Select(radial => radial.Id))
                     .Concat(angles.Select(angle => angle.Id)).ToHashSet();
-                // The only other things that name the sketch or one of its lines are these, and the plane it is drawn on.
-                if (records.ArcAlignments.Any(alignment => ids.Contains(alignment.First.ElementId) || ids.Contains(alignment.Second.ElementId))
+                // The only other things that name the sketch or one of its lines are these, and the plane it is drawn on. What stands on
+                // a line follows it: the sketch then places that.
+                if (inside.Any(IsStoodOn) || records.ArcAlignments.Any(alignment => ids.Contains(alignment.First.ElementId) || ids.Contains(alignment.Second.ElementId))
                     || records.Referrers.Any(referrer => inside.Contains(referrer.TargetId) && !inside.Contains(referrer.RecordId)
                         && !named.Contains(referrer.RecordId) && referrer.ClassName != "SketchPlane")
                     || named.Count == 0
@@ -5117,10 +5137,10 @@ internal static class FamilyModelBuilder
             || referrer.ClassName == "AngularDim" && EverySegment(referrer.RecordId, AngleApart)
             || referrer.ClassName == "RadialDim" && (_drawingLines.Contains(referrer.TargetId) || _drawingSketches.Contains(referrer.TargetId) || Alone(referrer.TargetId));
 
-        // What may refer to a line no relation reads: its own sketch and lines, the plane it is drawn on, and what was checked to hold
-        // nothing the model keeps.
+        // What may refer to a line no relation reads: its own sketch and lines, the plane it is drawn on or one that nothing stands on,
+        // and what was checked to hold nothing the model keeps.
         private bool IsInertReferrer(FamilyReferrer referrer) => _inertLines.Contains(referrer.RecordId) || _inertSketches.Contains(referrer.RecordId)
-            || _inertRecords.Contains(referrer.RecordId) || referrer.ClassName == "SketchPlane";
+            || _inertRecords.Contains(referrer.RecordId) || referrer.ClassName == "SketchPlane" && !IsStoodOn(referrer.TargetId);
 
         // A radius changes the size of what it measures, and what stands on that or is held to it would change with it: only
         // a sketch that nothing touches but its own curves, the dimensions among them and the planes that stay, and the sketch
@@ -6568,7 +6588,7 @@ internal static class FamilyModelBuilder
                     Offsets = [.. _equations.Select((equation, index) => (equation, index))
                         .Where(item => item.equation.Held != null && item.equation.Source == plane.ElementId)
                         .Select(item => new FamilyHeldOffset(item.equation.Held!.Value.Tag, item.equation.Held.Value.Axis,
-                            item.equation.Constant, item.index))],
+                            item.equation.Constant, item.index, item.equation.Held.Value.End))],
                 })],
                 ProfileFormulas = [.. _profileFormulas.Select(formula => formula with
                 {

@@ -39,6 +39,17 @@ API between minor releases.
     the keys gives the default of its formula, if its key columns are of the kind the keys are. A void a type's number stops from cutting no longer makes a loaded family unreadable, and a
     size table row of another letter case that gives the same number is no longer a refusal. New tests: `FamilySolverTests`, `FamilyTypeProgramTests` (weak relations),
     `FamilyClosedShapeTests`, `FamilyFormulaTests`, `FamilyNestedCombinationTests`, `FamilyLoadedProfileTests`.
+  - What these cases do not show stays refused or held. A sketch that only follows its planes is still read where a form, an instance, a
+    text, a connector or another sketch stands on one of its lines, so what stands there moves with the line. An end of a line of an
+    instance away from its origin is held as saved: a type that gives the loaded family something else is refused. A sweep of an
+    ellipse with a semi-axis that nothing holds keeps the ellipse as saved. A size table key within rounding of a row (a zero with the
+    noise of a sum) does not get the default; two texts of the host that differ for one parameter of a loaded family, and a text a
+    formula reads that the chosen type does not hold, are refused; an instance is released from its origin only by planes proved to
+    stay. A stored face with a corner a hair out of its plane shows a pocket or a boss as a flat one does, and a shape that is refused
+    is told so without trying every edge for every corner. The page refuses the types that C# refuses for weak relations that disagree
+    on what a group that stays, a held plane or a place of a loaded family reads. New tests: `FamilyDraggedSketchTests`,
+    `FamilyPlacementTests`, `FamilySweepEllipseTests`, `FamilyHeldPlacesTests`, `FamilyGateAttackTests`, `FamilyNestedTypeTests`,
+    `FamilyTypeProgramTests`.
   - A loaded family that stands on the cap of a revolution whose start or end angle a parameter gives: it turns with the angle about the axis of the
     revolution, if it stands on the axis. A type that moves anything the revolution is built from, or turns it a whole turn or more, is refused.
   - A branch that leans by one angle in every type (a swept blend along a straight path, with a loaded profile of arcs of any

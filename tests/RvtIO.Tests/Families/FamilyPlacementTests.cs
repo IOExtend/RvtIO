@@ -511,4 +511,36 @@ public class FamilyPlacementTests
         AssertRefused(records with { Referrers = [.. records.Referrers, new FamilyReferrer(91, "ElementGroup", "Unknown.m_elemId", Groups[2])] },
             "unrecognized-reference", "ElementGroup 91");
     }
+
+    // An end of a reference line of the symbol away from the origin of the symbol, which the saved type has on the plane through
+    // that point, is there only as long as the instance is given what the saved type gives it: another input may move the end.
+    [Fact]
+    public void AnEndOfALineAwayFromTheOriginIsHeldAsSaved()
+    {
+        const int Leaning = 24;
+        var records = Held(tag: 1, stored: 1.5) with
+        {
+            Symbols = [Planes() with
+            {
+                Associations = [new(Symbol, 556, 104)],
+                Lines = new Dictionary<int, FamilyLocalLine> { [Leaning] = new([0.5, 0.2, 0], [-1, 0, 0], 0, 0.5) },
+            }],
+        };
+        records = records with
+        {
+            Dimensions = [.. records.Dimensions.Where(dimension => dimension.Id != 62), SyntheticFamily.Alignment(62, 0, (3, 0, -1), (Instance, Leaning, 1))],
+        };
+
+        var model = Built(records);
+
+        Assert.Equal(2.5, Solved(model, width: 5)[Assert.Single(model.Placements).Origin[0]], 1e-9);
+        var held = Assert.Single(model.HeldPlanes);
+        Assert.Equal([103L, 104L], held.Inputs);
+        Assert.Equal($"end of line {Leaning} of instance 60 measured by 62", held.Detail);
+        // It is the end that is held, which is not taken for the place of the whole line.
+        Assert.Equal((Leaning, 0, 0.0, 1), Assert.Single(held.Offsets) is var offset ? (offset.Tag, offset.Axis, offset.Offset, offset.End) : default);
+        var prepared = new FamilyPreparation(model, null, [], null) { SavedValues = new Dictionary<long, double> { [103] = 1, [104] = 2 } };
+        Assert.Null(prepared.MovedPlane(new Dictionary<long, double> { [103] = 1, [104] = 2 }));
+        Assert.Equal(held.Detail, prepared.MovedPlane(new Dictionary<long, double> { [103] = 1.5, [104] = 2 })?.Detail);
+    }
 }

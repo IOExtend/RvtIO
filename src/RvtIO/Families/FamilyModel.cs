@@ -501,8 +501,9 @@ internal sealed record FamilyHeldPlane(int ElementId, IReadOnlyList<long> Inputs
 }
 
 /// <summary>The coordinate along <c>Axis</c> of what a symbol has at the geometry tag <c>Tag</c>, held <c>Offset</c> from the
-/// point the instance stands at by the relation <c>Equation</c> of the model.</summary>
-internal sealed record FamilyHeldOffset(int Tag, int Axis, double Offset, int Equation);
+/// point the instance stands at by the relation <c>Equation</c> of the model. <c>End</c> is the end (0 or 1) of the line with that
+/// tag, where only that end is held and not the whole line.</summary>
+internal sealed record FamilyHeldOffset(int Tag, int Axis, double Offset, int Equation, int? End = null);
 
 /// <summary>
 /// The formulas of a loaded profile family that give lengths of the profile of the sweep <c>SweepId</c> from what the host

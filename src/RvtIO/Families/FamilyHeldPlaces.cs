@@ -210,8 +210,12 @@ internal static class FamilyHeldPlaces
 
     // What gives an offset: a variable of the loaded family (or its stored coordinate) the way the stand turns it, or the faces
     // on a plane of the host.
+    // Through are the variables of the planes that the place is held by, where no variable of its own says where it is.
     internal sealed record Source(int? Variable, double Stored, double Sign, FamilyLocalPlane? Plane = null, BuiltOn? Faces = null,
-        FamilyPlaneRecord? Datum = null);
+        FamilyPlaneRecord? Datum = null)
+    {
+        internal IReadOnlyList<int> Through { get; init; } = [];
+    }
 
     /// <summary>Release fixed origin planes before checking inputs when an instance is never placed or a type omits an
     /// input. Other placements are checked by <see cref="Calculate"/> with their already prepared shapes.</summary>
@@ -276,11 +280,12 @@ internal static class FamilyHeldPlaces
         // A solver anchor can be provisional. Only a fixed datum can bypass the solve.
         // A model of the relations alone is not checked against what the document stores, so it proves only a plane that no
         // relation names.
+        bool FixedAt(int variable, double place) => !shape.RelationsOnly
+            && (fixedAt ??= FixedCoordinates(shape.Model, nested)).TryGetValue(variable, out double at) && Math.Abs(at - place) <= Tolerance;
         return held.Offsets.Zip(sources).All(pair => pair.Second.Datum is { Stays: true }
             && Math.Abs(pair.First.Offset) <= Tolerance && Math.Abs(pair.Second.Stored) <= Tolerance
-            && (pair.Second.Variable is not int variable
-                || !shape.RelationsOnly && (fixedAt ??= FixedCoordinates(shape.Model, nested)).TryGetValue(variable, out double at)
-                    && Math.Abs(at) <= Tolerance));
+            && (pair.Second.Variable is not int variable || FixedAt(variable, 0))
+            && pair.Second.Through.All(through => FixedAt(through, shape.Model.Variables[through].Stored)));
     }
 
     /// <summary>The coordinates of a loaded family that no type moves, by variable, and where each stands. A pinned plane or a
@@ -312,6 +317,8 @@ internal static class FamilyHeldPlaces
         var sources = new List<Source>();
         foreach (var offset in held.Offsets)
         {
+            // Where the loaded family puts an end of a line away from its origin is not read: it stays held as saved.
+            if (offset.End != null) return null;
             // A face of the stored shape, placed: the faces the loaded family builds on its plane are read in each type.
             if (!symbol.Planes.ContainsKey(offset.Tag) && !symbol.Lines.ContainsKey(offset.Tag))
             {
@@ -337,7 +344,7 @@ internal static class FamilyHeldPlaces
                 && numbers.TryGetValue(offset.Tag, out long originLine) && nested.Numbered.TryGetValue(originLine, out int originElement)
                 && StartAtOrigin(nested, shape.Model, originElement) is { } origin)
             {
-                sources.Add(new(null, 0, 1, Datum: origin));
+                sources.Add(new(null, 0, 1, Datum: origin.Plane) { Through = origin.Through });
                 continue;
             }
             if (columns is not [int along] || numbers == null) return null;
@@ -371,14 +378,17 @@ internal static class FamilyHeldPlaces
 
     /// <summary>The plane that holds the start of a straight line of <paramref name="nested"/> at its origin, when one does: the
     /// line starts there, its sketch is in a plane that nothing moves, and the line and another line that starts
-    /// with it are each locked in a plane through the origin that nothing moves, across the two other axes.</summary>
-    private static FamilyPlaneRecord? StartAtOrigin(FamilyRecords nested, FamilyModel model, int lineId)
+    /// with it are each locked in a plane through the origin that nothing moves, across the two other axes. <c>Through</c> are the
+    /// variables of those planes that relations name: an anchor of the solver may be provisional, which the caller checks.</summary>
+    private static (FamilyPlaneRecord Plane, IReadOnlyList<int> Through)? StartAtOrigin(FamilyRecords nested, FamilyModel model, int lineId)
     {
         if (nested.Lines.FirstOrDefault(item => item.Id == lineId) is not { IsStraight: true } line
             || !line.Start.All(c => Math.Abs(c) <= Tolerance) || !nested.SketchPlanes.TryGetValue(line.SketchId, out var sketch)
             || FamilyModelBuilder.AxisOf(sketch.Normal) is not int sketchAxis || !SketchStays(nested, model, line.SketchId, sketchAxis))
             return null;
         var axes = new HashSet<int> { sketchAxis };
+        var through = new List<int>();
+        if (sketch.Host is { } followed && model.Places.TryGetValue((followed.ElementId, sketchAxis), out int under)) through.Add(under);
         FamilyPlaneRecord? first = null;
         // The line itself is measured: it has to be held in its direction too, or a type may turn it off its stored place.
         bool own = false;
@@ -397,10 +407,11 @@ internal static class FamilyHeldPlaces
                     || !each.IsStraight || Math.Abs(each.End[axis] - each.Start[axis]) > Tolerance)
                     continue;
                 axes.Add(axis);
+                if (model.Places.TryGetValue((plane.ElementId, axis), out int place)) through.Add(place);
                 first ??= plane;
                 own |= each.Id == lineId && axis != sketchAxis;
             }
-        return axes.Count == 3 && own ? first : null;
+        return axes.Count == 3 && own && first != null ? (first, through) : null;
     }
 
     /// <summary>Whether a sketch lies on a plane across <paramref name="axis"/> that nothing moves: one that follows nothing, or
