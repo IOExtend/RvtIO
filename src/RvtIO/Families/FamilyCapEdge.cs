@@ -18,8 +18,16 @@ internal static class FamilyCapEdge
         IReadOnlyList<FamilySketchLine> lines, int lineId, int sketchId, int member, double[] start, double[] end, out string? why)
     {
         why = null;
-        if (extrusion.Blend != null || !extrusion.EdgeHistory.TryGetValue(edgeTag, out var edge)
-            || edge is not [1, var key, 0 or 1] || !extrusion.ProfileCurves.TryGetValue(key, out var curve))
+        // A blend lists the edges of its profiles as 13, the tag of the curve and a number for the profile (1 for the bottom one,
+        // at the start, and 0 for the top one, at the end); the history of an extrusion gives them as 1, the curve and the cap.
+        int[]? edge = null;
+        FamilyProfileCurve curve = default;
+        int key = 0;
+        bool found = extrusion.EdgeHistory.TryGetValue(edgeTag, out edge)
+            && (extrusion.Blend == null
+                ? edge is [1, var curveKey, 0 or 1] && extrusion.ProfileCurves.TryGetValue(key = curveKey, out curve)
+                : extrusion.Blend.Steps == null && edge is [13, var tag, 0 or 1] && extrusion.ProfileCurves.TryGetValue(key = edge[2] == 1 ? tag : ~tag, out curve));
+        if (!found)
         {
             why = $"edge {edgeTag} of {extrusion.Id} is no edge of a profile curve on a cap";
             return null;
@@ -44,8 +52,9 @@ internal static class FamilyCapEdge
         }
         bool atEnd = On(caps[1]);
         // The history numbers the caps by their offset, the larger one 0: a curve whose edge says otherwise is not where the file
-        // says, and is not read.
-        if (edge[2] != ((atEnd ? extrusion.End > extrusion.Start : extrusion.Start > extrusion.End) ? 0 : 1))
+        // says, and is not read. A blend numbers its profiles, not its offsets; the curve is of the profile of the cap it lies on.
+        if (extrusion.Blend != null ? edge![2] != (atEnd ? 0 : 1)
+            : edge![2] != ((atEnd ? extrusion.End > extrusion.Start : extrusion.Start > extrusion.End) ? 0 : 1))
         {
             why = $"the curve of edge {edgeTag} of {extrusion.Id} lies on the {(atEnd ? "end" : "start")} cap, which the history numbers {1 - edge[2]}";
             return null;

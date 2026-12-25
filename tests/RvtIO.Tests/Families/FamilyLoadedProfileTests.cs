@@ -40,7 +40,16 @@ public class FamilyLoadedProfileTests
     {
         var rectangle = Rectangle();
         var width = SyntheticFamily.Linear(38, 0, 8, [(44, 0, -1), (42, 0, -1)], [0], [-1], [0.25]);
-        var profile = rectangle with { Records = rectangle.Records with { Dimensions = [.. rectangle.Records.Dimensions, width] } };
+        // Its sides are kept along their axis: an end that nothing keeps is one Revit may turn to meet such a dimension.
+        var kept = rectangle.Records.Lines.Where(line => line.Id is 42 or 44)
+            .Select(line => new FamilySketchConstraint(line.SketchId, "VarSketchHorVerConstrObj", line.Id));
+        var profile = rectangle with
+        {
+            Records = rectangle.Records with
+            {
+                Dimensions = [.. rectangle.Records.Dimensions, width], Constraints = [.. rectangle.Records.Constraints, .. kept],
+            },
+        };
         var stored = new Dictionary<int, IReadOnlyList<GeoFace>> { [Sweep] = Faces(Pi(), (Width, 2), (Height, 2), (Depth, 0.2)) };
 
         var refusal = FamilySavedState.Check(Built(Swept(profile)),
@@ -170,8 +179,9 @@ public class FamilyLoadedProfileTests
         var moved = FamilyProfileSlide.Apply(slid with { Lines = [.. slid.Lines, loose] }, out _);
         Assert.NotEqual(slid.Sweeps![0].ProfileOrigin, moved.Sweeps![0].ProfileOrigin);
         Assert.Same(loose, moved.Lines[^1]);
-        AssertRefused(held with { Sweeps = [held.Sweeps![0] with { Loaded = Rectangle() with { Origin = sweep.ProfileOrigin } }] },
-            "unsupported-construct", "profile of 50 along an arc");
+        // The lines of a rectangle are carried round the arc too: rings in planes and cylinders.
+        Assert.True(SyntheticSweep.Volume(SyntheticSweep.Faces(
+            held with { Sweeps = [held.Sweeps![0] with { Loaded = Rectangle() with { Origin = sweep.ProfileOrigin } }] }, 48, values)) > 0);
     }
 
     // A group of the profile that nothing of a checked kind holds stays where the host's saved type has it: a host type that
@@ -562,10 +572,10 @@ public class FamilyLoadedProfileTests
             "unsupported-construct", "profile planes of 50");
     }
 
-    // The host takes the places and relations of a loaded profile, not the ends of its arcs on their circles, and sweeps arcs of
-    // quarters only: an arc of any turn in it is refused as before.
+    // The host takes the places and relations of a loaded profile with the ends of its arcs of any turn, which stand on their circles
+    // there as in the family; where a type moves them off the circle, the type is refused.
     [Fact]
-    public void AnArcOfAnyTurnInALoadedProfileIsRefused()
+    public void AnArcOfAnyTurnInALoadedProfileHasItsEndsOnItsCircleInTheHost()
     {
         var rounded = RoundedRectangle();
         // The same corner, from (0.2, 0.15) to (0.1, 0.25), on a circle of radius 0.2 about a centre off both sides.
@@ -582,7 +592,16 @@ public class FamilyLoadedProfileTests
             },
         };
 
-        AssertRefused(Swept(chamfered), "unsupported-construct", "curve 45");
+        var (model, refusal) = FamilyModelBuilder.Build(Swept(chamfered));
+
+        Assert.Null(refusal);
+        var ends = model!.ArcEnds.Where(end => end.SourceElementId == 50).ToList();
+        Assert.Equal(2, ends.Count);
+        // Each end is on the circle of its arc at the positions the file stores: the centre and the radius are the family's own.
+        double[] stored = [.. model.Variables.Select(variable => variable.Stored)];
+        Assert.All(ends, end => Assert.Equal(stored[end.Radius], Math.Sqrt(Math.Pow(stored[end.U] - stored[end.CenterU], 2)
+            + Math.Pow(stored[end.V] - stored[end.CenterV], 2)), 1e-9));
+        Assert.Null(FamilySolver.Solve(model, new Dictionary<long, double> { [Width] = 2, [Height] = 2, [Depth] = 0.2 }).Refusal);
     }
 
     // Laying a profile turns it, which would swap the semi-axes of a part of an ellipse: one in a loaded profile is refused.

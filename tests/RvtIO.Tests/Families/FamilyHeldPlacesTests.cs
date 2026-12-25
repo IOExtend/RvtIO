@@ -51,6 +51,34 @@ public sealed class FamilyHeldPlacesTests
         Assert.Null(FamilyHeldPlaces.Sources(host, placement, Held(axis: 0), shape, LoadedRecords()));
     }
 
+    // A face of the stored shape lies at the origin of the instance and the point the symbol gives it; an instance that no type
+    // shows stands at no point of the host, so its face is measured from its own origin, as the offsets are.
+    [Theory]
+    [InlineData(false, 7)]
+    [InlineData(true, 2)]
+    public void AFaceOfAnInstanceNoTypeShowsIsMeasuredFromItsOwnOrigin(bool standIn, double expected)
+    {
+        const int Face = 17;
+        var (host, shape, placement) = Setup(Stood, Stood);
+        host = host with
+        {
+            Symbols = [host.Symbols![0] with
+            {
+                Faces = new Dictionary<int, FamilyLocalPlane> { [Face] = new([0, 2, 0], [0, 1, 0]) },
+            }],
+            Instances = [host.Instances![0] with { Origin = [5, 0, 0] }],
+        };
+        var held = new FamilyHeldPlane(Instance, [], $"face {Face} of instance {Instance} measured by 1")
+        {
+            Offsets = [new(Face, 0, 0, 0)],
+        };
+
+        var source = Assert.Single(FamilyHeldPlaces.Sources(host, standIn ? placement with { Origin = [] } : placement, held, shape, LoadedRecords()) ?? []);
+
+        // The symbol point (0, 2, 0) is laid along x by the stand: -y of the family goes to x.
+        Assert.Equal(expected, source.Plane!.Origin[0], 1e-9);
+    }
+
     private static FamilyRecords LoadedRecords() => SyntheticFamily.Leaf();
 
     private static FamilyHeldPlane Held(int axis) =>

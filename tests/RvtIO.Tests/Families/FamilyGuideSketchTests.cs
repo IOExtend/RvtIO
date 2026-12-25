@@ -319,6 +319,71 @@ public class FamilyGuideSketchTests
     [Fact]
     public void AGuideSketchOfALoadedFamilyIsNotRead() => AssertNotRead(WithGuide(), loaded: true);
 
+    private const int LeftUpper = 94;
+
+    /// <summary>The guide whose left side is two lines, <see cref="Left"/> to the middle of the side and <see cref="LeftUpper"/> from
+    /// there to the apex, at 60 degrees to the moving plane each, with the sides of the two aligned (they stay on one line).</summary>
+    private static FamilyRecords WithSplitLeftSide()
+    {
+        var records = WithGuide();
+        double apex = 2, base_ = apex - Rise;
+        double[] middle = [-HalfWidth / 2, (apex + base_) / 2, 0];
+        return records with
+        {
+            Lines =
+            [
+                .. records.Lines.Select(line => line.Id == Left ? line with { End = middle } : line),
+                new(LeftUpper, Sketch, true, middle, [0, apex, 0]),
+            ],
+            Joints = [.. records.Joints.Where(joint => joint.LineId != Left || joint.OtherLineId != Right)
+                .Select(joint => joint.LineId == Left && joint.End == 1 ? joint with { OtherLineId = LeftUpper } : joint),
+                new(Left, 1, LeftUpper, 0), new(LeftUpper, 1, Right, 0)],
+            AngularDimensions =
+            [
+                .. records.AngularDimensions!,
+                new(87, [new(Moving, 0, -1), new(LeftUpper, 0, -1)], -1, Math.PI / 3, 12, FamilyRules.LockedSegmentFlag, false),
+            ],
+            Referrers =
+            [
+                .. records.Referrers.Where(referrer => !(referrer.RecordId == Left && referrer.TargetId == Right)),
+                new(87, "AngularDim", "GeomSegInPlaneRef.GeomRef.m_elemId", Moving), new(87, "AngularDim", "GeomSegInPlaneRef.GeomRef.m_elemId", LeftUpper),
+                new(Left, "CurveElem", "CurveElemDriver.EndInfo.m_elemId", LeftUpper),
+                new(LeftUpper, "CurveElem", "CurveElemDriver.EndInfo.m_elemId", Right),
+                new(Left, "CurveElem", "CurveElemDriver.std::pair< ElementId, SideAlignment >.first", LeftUpper),
+                new(Sketch, "VarSketch", "ElementIdIndexPairSet.ElementIdPlusIndex.m_elementId", LeftUpper),
+            ],
+        };
+    }
+
+    // Two guide lines whose sides are aligned stay on one line only while both keep their slopes, which every type has to meet
+    // (a guide is a check of the model): the sketch is read, where it was refused for lines whose slopes nothing held firm.
+    [Fact]
+    public void TheSlopesOfGuideLinesWhoseSidesAreAlignedHaveToHold()
+    {
+        var (model, refusal) = FamilyModelBuilder.Build(WithSplitLeftSide());
+
+        Assert.True(refusal is null, $"{refusal?.Code}: {refusal?.Detail}");
+        // Both slopes are checks of the model, which a type has to meet.
+        Assert.NotEmpty(model!.Guides);
+        Assert.Null(Solve(WithSplitLeftSide(), 2.5, 1.8).Refusal);
+    }
+
+    // Nothing moves the plane of a guide that follows nothing, so the family it is loaded into has nothing to ask of it.
+    [Fact]
+    public void AGuideSketchOfALoadedFamilyOnAPlaneThatFollowsNothingIsRead()
+    {
+        var records = WithGuide();
+        records = records with
+        {
+            SketchPlanes = records.SketchPlanes!.ToDictionary(pair => pair.Key, pair => pair.Value with { Host = null }),
+        };
+
+        var (model, refusal) = FamilyModelBuilder.Build(records, loaded: true);
+
+        Assert.True(refusal is null, $"{refusal?.Code}: {refusal?.Detail}");
+        Assert.NotEmpty(model!.Guides);
+    }
+
     // Only locked angles of guide sketches were compared with Revit.
     [Fact]
     public void AnUnlockedAngleOfAGuideLineIsNotRead()

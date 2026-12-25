@@ -73,6 +73,41 @@
   const placementShown = (placement, values) => isShown(placement.visibility, values)
     && (placement.array === undefined || values.get(placement.array.count) > placement.array.index);
 
+  // The basis of an instance that stands on a cap of a revolution whose angle a parameter gives (FamilyStandTurn.Turned): it turns
+  // about the axis of the revolution by the change of that angle from the one the file stores, or the type has none of it.
+  const turnedBasis = (placement, values, positions, stored) => {
+    const { turn } = placement;
+    for (const parameter of [turn.start, turn.end]) {
+      if (parameter !== null && !values.has(parameter)) return refusal('underdetermined', parameter);
+    }
+    const start = turn.start !== null ? values.get(turn.start) : turn.startStored;
+    const end = turn.end !== null ? values.get(turn.end) : turn.endStored;
+    // The caps are numbered for a turn that runs from the start angle up to the end angle; a type that reverses it is not known.
+    const span = end - start;
+    if (!(span > TOLERANCE && span <= 2 * Math.PI + TOLERANCE)) return refusal('unsupported-construct', `sweep of ${turn.revolution}`);
+    // A whole turn has no cap to stand on.
+    if (span >= 2 * Math.PI - TOLERANCE) {
+      return refusal('unsupported-construct', `whole turn of revolution ${turn.revolution} that holds an instance`);
+    }
+    if (turn.fixed.some((variable) => !(Math.abs(positions[variable] - stored[variable]) <= TOLERANCE))) {
+      return refusal('unsupported-construct', `turn of revolution ${turn.revolution} that holds an instance`);
+    }
+    const angle = turn.factor * (turn.atEnd ? end - turn.endStored : start - turn.startStored);
+    let cos = Math.cos(angle);
+    let sin = Math.sin(angle);
+    // A quarter turn lays the axes on axes exactly.
+    if (Math.abs(sin) <= 1e-9) sin = 0;
+    if (Math.abs(cos) <= 1e-9) cos = 0;
+    return {
+      basis: placement.basis.map((image) => {
+        const turned = [...image];
+        turned[turn.across] = cos * image[turn.across] - sin * image[turn.normal];
+        turned[turn.normal] = sin * image[turn.across] + cos * image[turn.normal];
+        return turned;
+      }),
+    };
+  };
+
   // ---- The relations (FamilySolver): the coefficients are eliminated as fractions of whole numbers; a double is one exactly.
 
   const gcd = (a, b) => {
@@ -565,6 +600,33 @@
 
   // ---- The profiles (FamilyContourChecks). A point of a profile is [u, v].
 
+  // The angle and the cosine and sine as FamilyContourChecks.Atan2 and CosSin compute them: the library functions of the page
+  // and of .NET differ in the last bit, which a polygon cut along an angle triangulates differently.
+  const atan2 = (y, x) => {
+    const ax = Math.abs(x), ay = Math.abs(y);
+    if (ax === 0 && ay === 0) return 0;
+    let t = Math.min(ax, ay) / Math.max(ax, ay);
+    for (let i = 0; i < 3; i++) t /= 1 + Math.sqrt(1 + t * t);
+    const t2 = t * t;
+    let angle = 8 * t * (1 + t2 * (-1.0 / 3 + t2 * (1.0 / 5 + t2 * (-1.0 / 7 + t2 * (1.0 / 9 + t2 * (-1.0 / 11 + t2 * (1.0 / 13 + t2 * (-1.0 / 15))))))));
+    if (ay > ax) angle = Math.PI / 2 - angle;
+    if (x < 0) angle = Math.PI - angle;
+    return y < 0 ? -angle : angle;
+  };
+  const cosSin = (x) => {
+    const k = Math.floor(x * 0.6366197723675814 + 0.5);
+    const r = ((x - k * 1.57079632673412561417e+00) - k * 6.07710050630396597660e-11) - k * 2.02226624871116645580e-21;
+    const r2 = r * r;
+    const sin = r * (1 + r2 * (-1.0 / 6 + r2 * (1.0 / 120 + r2 * (-1.0 / 5040 + r2 * (1.0 / 362880 + r2 * (-1.0 / 39916800 + r2 * (1.0 / 6227020800 + r2 * (-1.0 / 1307674368000 + r2 * (1.0 / 355687428096000)))))))));
+    const cos = 1 + r2 * (-0.5 + r2 * (1.0 / 24 + r2 * (-1.0 / 720 + r2 * (1.0 / 40320 + r2 * (-1.0 / 3628800 + r2 * (1.0 / 479001600 + r2 * (-1.0 / 87178291200 + r2 * (1.0 / 20922789888000))))))));
+    switch (((k % 4) + 4) % 4) {
+      case 0: return [cos, sin];
+      case 1: return [-sin, cos];
+      case 2: return [-cos, -sin];
+      default: return [sin, -cos];
+    }
+  };
+
   // The points between the ends of an arc, in the order it is run, where it is cut into its facets. An arc of no whole quarters
   // (quarters 0) runs from the corner `start` to the corner `end`.
   // A part of an ellipse has an eighth item, its semi-axis along v, the radius being that along u; it is of whole quarters.
@@ -576,13 +638,14 @@
     const rv = arc.length > 7 ? positions[arc[7]] : r;
     const points = [];
     if (quarters === 0) {
-      const first = Math.atan2(start[1] - cv, start[0] - cu);
-      let turn = way * (Math.atan2(end[1] - cv, end[0] - cu) - first);
+      const first = atan2(start[1] - cv, start[0] - cu);
+      let turn = way * (atan2(end[1] - cv, end[0] - cu) - first);
       turn -= 2 * Math.PI * Math.floor(turn / (2 * Math.PI));
       const cut = facetsPerTurn > 0 ? Math.max(stored, Math.ceil(turn / (2 * Math.PI) * facetsPerTurn)) : stored;
       for (let facet = 1; facet < cut; facet++) {
         const angle = first + way * turn * facet / cut;
-        points.push([cu + r * Math.cos(angle), cv + r * Math.sin(angle)]);
+        const [cos, sin] = cosSin(angle);
+        points.push([cu + r * cos, cv + r * sin]);
       }
       return points;
     }
@@ -590,7 +653,8 @@
     for (let facet = 1; facet < facets; facet++) {
       // The ends lie on the axes through the centre, so the direction of the start is a multiple of a quarter turn.
       const angle = Math.PI / 2 * (startQuarter + way * quarters * facet / facets);
-      points.push([cu + r * Math.cos(angle), cv + rv * Math.sin(angle)]);
+      const [cos, sin] = cosSin(angle);
+      points.push([cu + r * cos, cv + rv * sin]);
     }
     return points;
   };
@@ -699,7 +763,11 @@
 
   const extrusionHolds = (extrusion, positions, stored) => {
     const height = positions[extrusion.end] - positions[extrusion.start];
-    if (!(height > TOLERANCE && Number.isFinite(height)) || !radiiHold(extrusion.arcs, positions)) return false;
+    // A blend may be drawn from the higher profile to the lower one.
+    if (!((extrusion.blend ? Math.abs(height) : height) > TOLERANCE && Number.isFinite(height)) || !radiiHold(extrusion.arcs, positions)) return false;
+    // Which cap the file stores looking into the solid is known only for the way the saved type draws it.
+    if (extrusion.blend && (extrusion.blend.startInward || extrusion.blend.endInward)
+      && !(height * (stored[extrusion.end] - stored[extrusion.start]) > 0)) return false;
     // The profile at the end of a blend holds as the one at the start does, and so keeps the way it turns.
     const blend = extrusion.blend ?? null;
     if (blend !== null && !radiiHold(blend.arcs, positions)) return false;
@@ -1016,7 +1084,8 @@
         start: toward.map((component) => -component), stop: first, q: Math.sign(turning), angle: Math.atan2(size, dot),
       };
     }
-    const [before, after] = [sweep.steps[corner - 1], sweep.steps[corner]];
+    // The arc before the first leg of a closed path closes it.
+    const [before, after] = [sweep.steps[(corner + sweep.steps.length - 1) % sweep.steps.length], sweep.steps[corner]];
     const centre = sweep.path[corner].map((position) => positions[position]);
     centre[before[0]] -= before[1] * radius;
     centre[after[0]] += after[1] * radius;
@@ -1041,9 +1110,17 @@
     const stop = [0, 0, 0];
     start[turn.centre[0]] = -turn.centre[1];
     stop[leaves[0]] = leaves[1];
+    const angle = positions[turn.angle];
+    if (turn.mid) {
+      // The corner is the middle of the arc: it starts half the angle back, which turns both directions by that much.
+      const [cos, sin] = [Math.cos(angle / 2), Math.sin(angle / 2)];
+      const first = start.map((m, axis) => cos * m - sin * stop[axis]);
+      const second = start.map((m, axis) => sin * m + cos * stop[axis]);
+      return { normal: sweep.normal, centre, radius, start: first, stop: second, q: sideOfStep(sweep.normal, leaves)[1] * turn.centre[1], angle };
+    }
     return {
       normal: sweep.normal, centre, radius, start, stop, q: sideOfStep(sweep.normal, leaves)[1] * turn.centre[1],
-      angle: positions[turn.angle],
+      angle,
     };
   };
 
@@ -1147,6 +1224,26 @@
     return end;
   };
 
+  // Where each line of the profile that is carried round an arc is: square to the axis of the arc (0, a ring in a plane), parallel to
+  // it (1, a cylinder) or neither (2, a cone). A type that gives a line another kind than the saved one changes the faces.
+  const lineKinds = (sweep, positions) => {
+    const along = sweep.steps[sweep.on][0];
+    const across = 3 - sweep.normal - along;
+    const sideFirst = (along + 1) % 3 === across;
+    const way = sideOfStep(sweep.normal, sweep.steps[sweep.on])[1];
+    const origin = sweepCorner(sweep, positions, sweep.on)[across];
+    const at = (corner) => {
+      const [m, b] = sideFirst ? [positions[corner[(along + 1) % 3]], positions[corner[(along + 2) % 3]]]
+        : [positions[corner[(along + 2) % 3]], positions[corner[(along + 1) % 3]]];
+      return [way * (m - origin), b];
+    };
+    return sweep.loops.flatMap((loop, l) => loop.flatMap((corner, i) => {
+      if (sweep.arcs !== null && sweep.arcs[l][i] !== null) return [];
+      const [first, last] = [at(corner), at(loop[(i + 1) % loop.length])];
+      return [Math.abs(last[1] - first[1]) <= TOLERANCE ? 0 : Math.abs(last[0] - first[0]) <= TOLERANCE ? 1 : 2];
+    }));
+  };
+
   const sweepHolds = (sweep, positions, stored) => {
     if (!radiiHold(sweep.arcs, positions)) return false;
     const along = sweep.steps[sweep.on][0];
@@ -1175,6 +1272,7 @@
         || points.some(([a]) => !(ring.radius - ring.q * a > TOLERANCE)
           || (sweep.ringsByRule && !(arcDivisions(ring.angle, ring.radius - ring.q * a) <= MAX_DIVISIONS)))) return false;
     }
+    if (ringsOf(sweep, positions).length > 0 && lineKinds(sweep, positions).join() !== lineKinds(sweep, stored).join()) return false;
     // The path of an arc that is all of it has no legs.
     if (sweep.turn) return true;
     const boxes = [];
@@ -1255,6 +1353,17 @@
 
   // ---- Faces. A face is { key, outer, inner, normal }; a corner is [x, y, z].
 
+  // The faces of a leaning branch, built in its turned frame, turned back about Y by the lean into that of the family
+  // (FamilyTurnedFrame.Back).
+  const turnedBack = (faces, angle) => {
+    if (!angle) return faces;
+    const [cos, sin] = cosSin(angle);
+    const turn = (p) => [cos * p[0] - sin * p[2], p[1], sin * p[0] + cos * p[2]];
+    return faces.map((face) => ({
+      ...face, outer: face.outer.map(turn), inner: face.inner ? face.inner.map((hole) => hole.map(turn)) : face.inner, normal: turn(face.normal),
+    }));
+  };
+
   const extrusionFaces = (extrusion, positions, facetsPerTurn, allOut = false) => {
     const shapes = outlines(extrusion, extrusion.axis, positions, facetsPerTurn);
     const loops = shapes.map((shape) => shape.points);
@@ -1289,12 +1398,14 @@
 
     const start = positions[extrusion.start];
     const end = positions[extrusion.end];
+    // A blend drawn from the higher profile to the lower one has its faces wound the other way round.
+    const flip = blend !== null && end < start ? -1 : 1;
     const faces = [];
     for (let loop = 0; loop < loops.length; loop++) {
       if (depth[loop] % 2 !== 0) continue;
       const holes = loops.map((_, hole) => hole).filter((hole) => inside[loop][hole] && depth[hole] === depth[loop] + 1);
       // The caps of every loop, a circle as any other, face out of the solid.
-      for (const [kind, along, way] of [[START_CAP, start, -1], [END_CAP, end, 1]]) {
+      for (const [kind, along, way] of [[START_CAP, start, -flip], [END_CAP, end, flip]]) {
         const inward = blend !== null && !allOut && (kind === START_CAP ? blend.startInward : blend.endInward);
         const facing = inward ? -way : way;
         const normal = [0, 0, 0];
@@ -1317,7 +1428,7 @@
           for (let i = 0; i + 1 < row.length; i++) {
             const fan = onStart ? [pointAt(row[i], start), pointAt(row[i + 1], start), pointAt(corner, end)]
               : [pointAt(corner, start), pointAt(row[i + 1], end), pointAt(row[i], end)];
-            if (outward < 0) fan.reverse();
+            if (outward * flip < 0) fan.reverse();
             const [x, y, z] = newell(fan);
             const size = Math.sqrt(x * x + y * y + z * z);
             faces.push({ key: keyOf(SIDE, onStart ? loop : loop + 1, segment), outer: fan, inner: null, normal: [x / size, y / size, z / size] });
@@ -1332,7 +1443,7 @@
           for (let i = 0; i + 1 < cuts.length; i++) {
             const leaning = [pointAt(atCut(below, cuts[i]), start), pointAt(atCut(below, cuts[i + 1]), start),
               pointAt(atCut(above, cuts[i + 1]), end), pointAt(atCut(above, cuts[i]), end)];
-            if (outward < 0) leaning.reverse();
+            if (outward * flip < 0) leaning.reverse();
             const [x, y, z] = newell(leaning);
             const size = Math.sqrt(x * x + y * y + z * z);
             faces.push({ key: keyOf(SIDE, loop, segment), outer: leaning, inner: null, normal: [x / size, y / size, z / size] });
@@ -1354,7 +1465,7 @@
         faces.push({ key, outer: quad, inner: null, normal });
       }
     }
-    return faces;
+    return turnedBack(faces, extrusion.lean ?? 0);
   };
 
   // The points of an outline from the start of a segment to the start of the next one.
@@ -1609,6 +1720,14 @@
     });
   };
 
+  // FamilySweepBuilder.SmoothDivisions: edges cut alike keep the corners of the file, no division turning more than SHOWN_STEP.
+  const smoothDivisions = (angle, edges) => {
+    const needed = Math.ceil(angle / SHOWN_STEP - 1e-9);
+    if (edges.length !== 1) return Math.max(needed, ...edges);
+    const multiple = Math.ceil(needed / edges[0]) * edges[0];
+    return multiple <= MAX_DIVISIONS ? multiple : Math.max(needed, edges[0]);
+  };
+
   const sweepFaces = (sweep, positions, facetsPerTurn) => {
     const shapes = sweepProfile(sweep, positions, facetsPerTurn);
     const inside = nesting(shapes.map((shape) => shape.points));
@@ -1630,10 +1749,12 @@
         let normal = [0, 0, 0];
         if (slantOf(sweep, segment) !== null) normal = sweepRun(sweep, positions, segment).map((component) => way * component);
         else normal[sweep.steps[segment][0]] = way * sweep.steps[segment][1];
-        if (turned !== null && way > 0) normal = ringTangent(turned, turned.angle);
+        // The cap at the stop of the ring; at its start too where the corner is the middle of the arc.
+        const ringed = turned !== null && (way > 0 || sweep.turn.mid === true);
+        if (ringed) normal = way > 0 ? ringTangent(turned, turned.angle) : ringTangent(turned, 0).map((component) => -component);
         const ring = (loop) => {
-          const points = shapes[loop].points.map((point) => turned !== null && way > 0
-            ? ringPoint(turned, turned.angle, point) : sweepPoint(sweep, positions, corner, point));
+          const points = shapes[loop].points.map((point) => ringed
+            ? ringPoint(turned, way > 0 ? turned.angle : 0, point) : sweepPoint(sweep, positions, corner, point));
           if (way < 0) points.reverse();
           return points;
         };
@@ -1696,8 +1817,7 @@
       // The edge swept from a corner of the profile is cut by its radius.
       const edge = (point) => arcDivisions(ring.angle, ring.radius - ring.q * point[0]);
       const divisions = sweep.ringsByRule && !chords
-        ? Math.max(Math.ceil(ring.angle / SHOWN_STEP - 1e-9),
-          ...shapes.flatMap(({ points, segments }) => joints(segments).map((corner) => edge(points[corner]))))
+        ? smoothDivisions(ring.angle, [...new Set(shapes.flatMap(({ points, segments }) => joints(segments).map((corner) => edge(points[corner]))))])
         : ringDivisions(ring.angle, ring.step);
       const even = Array.from({ length: divisions + 1 }, (_, division) => ring.angle * division / divisions);
       shapes.forEach(({ points, segments }, loop) => {
@@ -1714,8 +1834,9 @@
           const a = q[0] - p[0];
           const b = q[1] - p[1];
           const length = Math.sqrt(a * a + b * b);
-          // Only the arcs of a profile are carried round an arc: a plane would have to bend with the path.
-          if (sweep.arcs === null || sweep.arcs[loop][segments[i]] === null) throw new Error('A line of a profile along an arc.');
+          // A line of the profile carried round an arc sweeps a ring in a plane (it is square to the axis of the arc), a cylinder
+          // (parallel to it) or a cone; the ring is a face of the plane its legs sweep, the others are facets.
+          const ringed = (sweep.arcs === null || sweep.arcs[loop][segments[i]] === null) && a !== 0 && Math.abs(b) <= TOLERANCE;
           const lines = chords ? cuts.get(segments[i]) : even;
           for (let division = 0; division + 1 < lines.length; division++) {
             const from = lines[division];
@@ -1727,12 +1848,23 @@
             const outward = ringOutward(ring, (from + to) / 2, b / length, -a / length);
             const sign = Math.sign(across[0] * outward[0] + across[1] * outward[1] + across[2] * outward[2]);
             const size = Math.sqrt(across[0] * across[0] + across[1] * across[1] + across[2] * across[2]);
-            curved.push({ key: SWEEP_KEY, outer: quad, inner: null, normal: across.map((component) => sign * component / size) });
+            const facing = across.map((component) => sign * component / size);
+            if (!ringed) {
+              curved.push({ key: SWEEP_KEY, outer: quad, inner: null, normal: facing });
+              continue;
+            }
+            // Square to the axis, the normal is the axis exactly.
+            const axis = [0, 0, 0];
+            axis[sweep.normal] = Math.sign(across[sweep.normal]) * sign;
+            const at = axis[sweep.normal] * quad[0][sweep.normal];
+            let plane = planes.find((held) => samePoint(held.normal, axis) && Math.abs(held.at - at) <= TOLERANCE);
+            if (plane === undefined) planes.push(plane = { normal: axis, at, pieces: [] });
+            plane.pieces.push(quad);
           }
         }
       });
     }
-    return [...flat, ...planes.flatMap(joinedFaces), ...curved];
+    return turnedBack([...flat, ...planes.flatMap(joinedFaces), ...curved], sweep.lean ?? 0);
   };
 
   const vectorMinus = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -1740,8 +1872,9 @@
 
   // ---- A loaded family placed in the family (FamilyNested): the point p of it stands at origin + sum of p[c] basis[c].
 
-  const placedFaces = (shape, positions, origin, placement, facetsPerTurn, allOut = false) => {
-    const { basis } = placement;
+  // Where a loaded family stands: a local direction or point in the frame of the host, and a ring of corners, which a mirror winds
+  // the other way round (FamilyNested.Place).
+  const placerOf = ({ basis }, origin) => {
     const mirrored = basis[0][0] * (basis[1][1] * basis[2][2] - basis[1][2] * basis[2][1])
       - basis[0][1] * (basis[1][0] * basis[2][2] - basis[1][2] * basis[2][0])
       + basis[0][2] * (basis[1][0] * basis[2][1] - basis[1][1] * basis[2][0]) < 0;
@@ -1752,6 +1885,11 @@
       if (mirrored) placed.reverse();
       return placed;
     };
+    return { direction, ring };
+  };
+
+  const placedFaces = (shape, positions, origin, placement, facetsPerTurn, allOut = false) => {
+    const { direction, ring } = placerOf(placement, origin);
     const faces = [];
     const place = (id, built) => {
       for (const face of built) {
@@ -2549,6 +2687,7 @@
     const ASIDE = 1e-6; // feet: how far off a face its two sides are asked about
     // Feet: no wall of a form is this thin. The facets of one round cut from another start are nearer, up to a radius of ten feet.
     const SKIN = 1e-4;
+    const WELD = SKIN / 10; // feet: corners of the sides a join leaves open are one when nearer than this
     const ON_SIDE = 1e-9; // of a triangle: a ray this near a side of one does not count its crossings
     // Directions no face of a form runs along or looks across, tried in turn.
     const RAYS = [
@@ -3189,9 +3328,9 @@
       return true;
     };
 
-    // Whether every side of a face is run back by another: a shape that is not closed has lost a piece. Facets nearer another
-    // form than its two sides are asked at are lost so, and not drawn.
-    const closed = (faces) => {
+    // The corners of the faces and, of the sides that none run back (cut at the corners that lie along them), how many times each
+    // is run from its first corner, less the times it is run back.
+    const sidesOf = (faces) => {
       const corners = [];
       const cells = new Map();
       const CELL = 4 * ASIDE;
@@ -3232,7 +3371,7 @@
         }
       }
       const left = [...sides.values()].filter((side) => side.times !== 0);
-      if (left.length === 0) return true;
+      if (left.length === 0) return { corners, cornerOf, open: [] };
       // A side may be run back by shorter ones: cut those left at the corners that lie along them.
       const ends = [...new Set(left.flatMap((side) => [side.a, side.b]))];
       const parts = new Map();
@@ -3255,7 +3394,55 @@
         }
         run(parts, previous, b, times);
       }
-      return [...parts.values()].every((side) => side.times === 0);
+      return { corners, cornerOf, open: [...parts.values()].filter((side) => side.times !== 0) };
+    };
+
+    // Whether every side of a face is run back by another: a shape that is not closed has lost a piece. Facets nearer another
+    // form than its two sides are asked at are lost so, and not drawn.
+    const closed = (faces) => sidesOf(faces).open.length === 0;
+
+    // The faces with the corners of the sides left open that lie within WELD of one another made one, when that closes the shape;
+    // null when it does not. A face left with fewer than three corners is gone.
+    const welded = (faces) => {
+      const { corners, cornerOf, open } = sidesOf(faces);
+      if (open.length === 0) return null;
+      const ends = [...new Set(open.flatMap((side) => [side.a, side.b]))].sort((first, second) => first - second);
+      const root = new Map(ends.map((end) => [end, end]));
+      const find = (end) => {
+        while (root.get(end) !== end) {
+          root.set(end, root.get(root.get(end)));
+          end = root.get(end);
+        }
+        return end;
+      };
+      for (let i = 0; i < ends.length; i++) {
+        for (let j = i + 1; j < ends.length; j++) {
+          const apart = vectorMinus(corners[ends[i]], corners[ends[j]]);
+          if (dot(apart, apart) <= WELD * WELD) root.set(find(ends[j]), find(ends[i]));
+        }
+      }
+      if (ends.every((end) => find(end) === end)) return null;
+      // The corner each corner is welded to: the first of those in reach of one another.
+      const ringOf = (ring) => {
+        const kept = [];
+        for (const point of ring) {
+          const corner = cornerOf(point);
+          const welding = root.has(corner) ? find(corner) : corner;
+          if (kept.length === 0 || kept[kept.length - 1].corner !== welding) {
+            kept.push({ corner: welding, point: root.has(corner) ? corners[welding] : point });
+          }
+        }
+        if (kept.length > 1 && kept[0].corner === kept[kept.length - 1].corner) kept.pop();
+        return kept.length < 3 ? null : kept.map((item) => item.point.slice());
+      };
+      const result = [];
+      for (const face of faces) {
+        const outer = ringOf(face.outer);
+        if (outer === null) continue;
+        const holes = (face.inner ?? []).map(ringOf).filter((ring) => ring !== null);
+        result.push({ outer, inner: holes.length > 0 ? holes : null, normal: face.normal, material: face.material });
+      }
+      return closed(result) ? result : null;
     };
 
     // Whether two faces of a shape look away from one another with next to nothing between them, or at one another with next to
@@ -3279,9 +3466,52 @@
       });
     };
 
+    // The side of a blend between outlines that are not alike is a quad whose four corners lie in no plane: `read` would lay it in
+    // one, off the corners the faces next to it share. It is two triangles along its shorter diagonal, each in a plane (Flat).
+    const warped = (face) => {
+      const c = face.outer;
+      if (c.length !== 4 || (face.inner ?? []).length > 0) return false;
+      const normal = vectorCross(vectorMinus(c[1], c[0]), vectorMinus(c[2], c[0]));
+      const length = Math.sqrt(dot(normal, normal));
+      return length > 0 && Math.abs(dot(vectorMinus(c[3], c[0]), normal)) / length > SKIN;
+    };
+    const flat = (faces) => {
+      if (!faces.some(warped)) return faces;
+      const result = [];
+      for (const face of faces) {
+        if (!warped(face)) {
+          result.push(face);
+          continue;
+        }
+        const c = face.outer;
+        const diagonal = (a, b) => dot(vectorMinus(a, b), vectorMinus(a, b));
+        const shorter = diagonal(c[2], c[0]) <= diagonal(c[3], c[1]) ? 0 : 1;
+        // The two triangles along the diagonal from corner `at`; null when one has no area or looks away from the quad.
+        const whole = newell(c.map((point) => vectorMinus(point, c[0])));
+        const halves = (at) => {
+          const pair = [[c[at], c[at + 1], c[at + 2]], [c[at], c[at + 2], c[(at + 3) % 4]]];
+          return pair.every((corners) => {
+            const n = newell(corners.map((point) => vectorMinus(point, corners[0])));
+            return dot(n, n) > 0 && dot(n, whole) > 0;
+          }) ? pair : null;
+        };
+        const pair = halves(shorter) ?? halves(1 - shorter);
+        if (pair === null) {
+          result.push(face);
+          continue;
+        }
+        for (const corners of pair) {
+          let normal = unit(newell(corners.map((point) => vectorMinus(point, corners[0]))));
+          if (dot(normal, face.normal) < 0) normal = normal.map((component) => -component);
+          result.push({ ...face, outer: corners.map((point) => point.slice()), inner: null, normal });
+        }
+      }
+      return result;
+    };
+
     // A void is not taken off the solids `spared` pairs with it, by their numbers in the two lists.
     return (solids, voids, spared = []) => {
-      const bodies = [...solids.map((faces) => read(faces, false)), ...voids.map((faces) => read(faces, true))];
+      const bodies = [...solids.map((faces) => read(flat(faces), false)), ...voids.map((faces) => read(flat(faces), true))];
       for (const [solid, hole] of spared) (bodies[solid].sparedBy ??= new Set()).add(solids.length + hole);
       const pieces = (finely) => {
         const result = [];
@@ -3290,15 +3520,22 @@
             if (!addPieces(bodies, own, face, finely, result)) return null;
           }
         }
-        return closed(result) ? result : null;
+        return result;
       };
       // Faces meant to be one lie up to the distance the sides are asked at apart, and the fine facets of rounds of one radius do
       // so where these meet. So nearer sides are told apart only where the shape is not closed otherwise, and a shape in which two
       // faces meant to be one were told apart is not taken.
       const plain = pieces(false);
-      if (plain !== null) return plain;
+      if (plain !== null && closed(plain)) return plain;
       const finer = pieces(true);
-      return finer !== null && !hasSkin(finer) ? finer : null;
+      if (finer !== null && closed(finer) && !hasSkin(finer)) return finer;
+      // Where a piece thinner than the distance the sides are asked at is lost along a facet of a round, the pieces next to it
+      // run to corners that differ by less than a wall can be thick: those corners are one.
+      for (const open of [plain, finer]) {
+        const sealed = open === null ? null : welded(open);
+        if (sealed !== null && !hasSkin(sealed)) return sealed;
+      }
+      return null;
     };
   })();
 
@@ -3541,6 +3778,69 @@
       return { voids };
     };
 
+    // An instance of a loaded family solved for what a type gives it, and the instances inside it for what that family gives them
+    // (FamilyNested.Solve): all are solved before any is drawn, so the first refusal is the same as in C#.
+    const solveInstance = (instance, given, origin, placement) => {
+      const own = mapOf(given.values);
+      const whole = shapes[instance.shape];
+      const shape = shownOf(whole, own);
+      const solved = solve(shape, own);
+      if (solved.refusal) return solved;
+      const wrong = check(shape, solved.positions, own);
+      if (wrong !== null) return wrong;
+      const inside = [];
+      for (const placed of whole.placements) {
+        if (!placementShown(placed, own)) continue;
+        const within = instance.inner?.[placed.id];
+        const innerGiven = given.inner?.[placed.id];
+        if (within === undefined || innerGiven === undefined)
+          return refusal('unsupported-construct', `instance ${placed.id} of nested family ${whole.owner}`);
+        if (innerGiven.refusal) return { refusal: innerGiven.refusal };
+        const found = solveInstance(within, innerGiven, placed.origin.map((variable) => solved.positions[variable]), placed);
+        if (found.refusal) return found;
+        inside.push(found);
+      }
+      return { instance, own, shape, solved, origin, placement, inside };
+    };
+
+    // The faces an instance draws, each with its material (ElementMeshes.DrawnInstance): its forms, the combinations joined, and the
+    // instances inside it drawn the same way and placed where they stand; null where a face has no stored face or a join is not closed.
+    const drawInstance = ({ instance, own, shape, solved, origin, placement, inside }) => {
+      // The forms of a combination are joined, which takes every face looking out; a void has no style, it only cuts.
+      const drawn = new Set([...shape.extrusions, ...shape.revolutions, ...shape.sweeps].map((form) => form.id));
+      const joining = (shape.combinations ?? []).filter((combination) => combination.members.every((member) => drawn.has(member)));
+      const cutters = new Set((shape.combinations ?? []).flatMap((combination) => combination.voids ?? []));
+      const faces = placedFaces(shape, solved.positions, origin, placement, facets, joining.length > 0);
+      if (faces.some((face) => !cutters.has(face.form) && instance.faces[face.key] === undefined)) return null;
+      // A face whose material a parameter of the loaded family gives names it, with what the face has without one.
+      const finished = (face) => {
+        const entry = instance.faces[face.key];
+        if (!Array.isArray(entry)) return entry;
+        const material = Math.trunc(own.get(entry[0]));
+        return material > 0 && materials.has(material) ? material : entry[1];
+      };
+      for (const face of faces) if (!cutters.has(face.form)) face.material = finished(face);
+      // A combination is its solids less its voids; the forms it does not hold are drawn as they are, and a void only cuts.
+      const held = new Set(joining.flatMap((combination) => combination.members));
+      const cut = [...joining.flatMap((combination) => joinForms(
+        combination.members.filter((member) => !combination.voids.includes(member))
+          .map((member) => faces.filter((face) => face.form === member)),
+        combination.voids.map((member) => faces.filter((face) => face.form === member)), sparedOf(combination))),
+      ...faces.filter((face) => !held.has(face.form) && !cutters.has(face.form))];
+      if (cut.includes(null)) return null;
+      const { direction, ring } = placerOf(placement, origin);
+      for (const one of inside) {
+        const within = drawInstance(one);
+        if (within === null) return null;
+        for (const face of within) {
+          cut.push({
+            ...face, outer: ring(face.outer), inner: face.inner === null ? null : face.inner.map(ring), normal: direction(face.normal),
+          });
+        }
+      }
+      return cut;
+    };
+
     const compute = (index) => {
       const type = data.types[index];
       if (type === undefined) throw new RangeError(`The family has no type ${index}.`);
@@ -3576,6 +3876,13 @@
             elements.push({ id, meshes: [] });
             continue;
           }
+          // An instance on a cap of a revolution whose angle a parameter gives turns with the angle this type gives it.
+          let stood = placement;
+          if (placement.turn !== undefined) {
+            const turned = turnedBasis(placement, values, positions, model.stored);
+            if (turned.refusal) return turned;
+            stood = { ...placement, basis: turned.basis };
+          }
           const given = type.nested[id];
           if (given.refusal) return { refusal: given.refusal };
           if (instance.meshes !== undefined) {
@@ -3595,35 +3902,10 @@
             });
             continue;
           }
-          const own = mapOf(given.values);
-          const shape = shownOf(shapes[instance.shape], own);
-          const solved = solve(shape, own);
+          const solved = solveInstance(instance, given, placement.origin.map((variable) => positions[variable]), stood);
           if (solved.refusal) return solved;
-          const wrong = check(shape, solved.positions, own);
-          if (wrong !== null) return wrong;
-          // The forms of a combination are joined, which takes every face looking out; a void has no style, it only cuts.
-          const drawn = new Set([...shape.extrusions, ...shape.revolutions, ...shape.sweeps].map((form) => form.id));
-          const joining = (shape.combinations ?? []).filter((combination) => combination.members.every((member) => drawn.has(member)));
-          const cutters = new Set((shape.combinations ?? []).flatMap((combination) => combination.voids ?? []));
-          const faces = placedFaces(shape, solved.positions, placement.origin.map((variable) => positions[variable]), placement, facets,
-            joining.length > 0);
-          if (faces.some((face) => !cutters.has(face.form) && instance.faces[face.key] === undefined)) return refusal('degenerate-geometry', id);
-          // A face whose material a parameter of the loaded family gives names it, with what the face has without one.
-          const finished = (face) => {
-            const entry = instance.faces[face.key];
-            if (!Array.isArray(entry)) return entry;
-            const material = Math.trunc(own.get(entry[0]));
-            return material > 0 && materials.has(material) ? material : entry[1];
-          };
-          for (const face of faces) if (!cutters.has(face.form)) face.material = finished(face);
-          // A combination is its solids less its voids; the forms it does not hold are drawn as they are, and a void only cuts.
-          const held = new Set(joining.flatMap((combination) => combination.members));
-          const cut = [...joining.flatMap((combination) => joinForms(
-            combination.members.filter((member) => !combination.voids.includes(member))
-              .map((member) => faces.filter((face) => face.form === member)),
-            combination.voids.map((member) => faces.filter((face) => face.form === member)), sparedOf(combination))),
-          ...faces.filter((face) => !held.has(face.form) && !cutters.has(face.form))];
-          const meshes = cut.includes(null) ? null : meshesOf(cut, (face) => face.material, scale);
+          const cut = drawInstance(solved);
+          const meshes = cut === null ? null : meshesOf(cut, (face) => face.material, scale);
           if (meshes === null) return refusal('degenerate-geometry', id);
           elements.push({ id, meshes });
           continue;

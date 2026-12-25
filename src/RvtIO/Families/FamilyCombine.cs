@@ -17,6 +17,8 @@ internal static class FamilyCombine
     private const double Aside = 1e-6;  // feet: how far off a face its two sides are asked about
     // Feet: no wall of a form is this thin. The facets of one round cut from another start are nearer, up to a radius of ten feet.
     private const double Skin = 1e-4;
+    // Feet: corners of the sides a join leaves open are one when nearer than this, a tenth of the thinnest wall of a form.
+    private const double Weld = Skin / 10;
     private const double OnSide = 1e-9; // of a triangle: a ray this near a side of one does not count its crossings
 
     // Directions no face of a form runs along or looks across, tried in turn.
@@ -128,13 +130,21 @@ internal static class FamilyCombine
     internal static List<GeoFace>? Join(IReadOnlyList<IReadOnlyList<GeoFace>> solids, IReadOnlyList<IReadOnlyList<GeoFace>> voids,
         Func<GeoFace, int> materialOf, IReadOnlyCollection<(int Solid, int Void)>? spared = null)
     {
-        var bodies = solids.Select(faces => Read(faces, false, materialOf)).Concat(voids.Select(faces => Read(faces, true, materialOf)))
+        var bodies = solids.Select(faces => Read(Flat(faces), false, materialOf)).Concat(voids.Select(faces => Read(Flat(faces), true, materialOf)))
             .ToList();
         foreach (var (solid, hole) in spared ?? []) (bodies[solid].SparedBy ??= []).Add(solids.Count + hole);
         // Faces meant to be one lie up to the distance the sides are asked at apart, and the fine facets of rounds of one radius do
         // so where these meet. So nearer sides are told apart only where the shape is not closed otherwise, and a shape in which two
         // faces meant to be one were told apart is not taken.
-        return Pieces(false) ?? (Pieces(true) is { } finer && !HasSkin(finer) ? finer : null);
+        var plain = Pieces(false);
+        if (plain != null && Closed(plain)) return plain;
+        var finer = Pieces(true);
+        if (finer != null && Closed(finer) && !HasSkin(finer)) return finer;
+        // Where a piece thinner than the distance the sides are asked at is lost along a facet of a round, the pieces next to it
+        // run to corners that differ by less than a wall can be thick: those corners are one.
+        foreach (var open in new[] { plain, finer })
+            if (open != null && Welded(open) is { } sealedShape && !HasSkin(sealedShape)) return sealedShape;
+        return null;
 
         List<GeoFace>? Pieces(bool finely)
         {
@@ -142,8 +152,62 @@ internal static class FamilyCombine
             for (int own = 0; own < bodies.Count; own++)
                 foreach (var face in bodies[own].Faces)
                     if (!AddPieces(bodies, own, face, finely, materialOf, result)) return null;
-            return Closed(result) ? result : null;
+            return result;
         }
+    }
+
+    // The side of a blend between outlines that are not alike is a quad whose four corners lie in no plane: Read would lay it in
+    // one, off the corners the faces next to it share. It is two triangles along its shorter diagonal, each in a plane.
+    internal static IReadOnlyList<GeoFace> Flat(IReadOnlyList<GeoFace> faces)
+    {
+        if (!faces.Any(Warped)) return faces;
+        var flat = new List<GeoFace>();
+        foreach (var face in faces)
+        {
+            if (!Warped(face))
+            {
+                flat.Add(face);
+                continue;
+            }
+            var c = face.OuterVertices!;
+            // The diagonal that is shorter, from the corner it starts at; where that one lies outside a quad that is concave in
+            // projection (a triangle of it then runs the wrong way) or leaves a triangle without area, the other one is taken.
+            int shorter = Dot(Minus(c[2], c[0]), Minus(c[2], c[0])) <= Dot(Minus(c[3], c[1]), Minus(c[3], c[1])) ? 0 : 1;
+            if ((Halves(c, shorter) ?? Halves(c, 1 - shorter)) is not { } halves)
+            {
+                flat.Add(face);
+                continue;
+            }
+            foreach (var corners in halves)
+            {
+                var normal = Unit(Newell(corners));
+                if (Dot(normal, face.Normal) < 0) normal = [-normal[0], -normal[1], -normal[2]];
+                flat.Add(new GeoFace(corners[0], normal)
+                {
+                    OuterVertices = [.. corners], RenderStyleId = face.RenderStyleId, GeometryStyle = face.GeometryStyle,
+                    NestedRenderStyleId = face.NestedRenderStyleId,
+                });
+            }
+        }
+        return flat;
+    }
+
+    // The two triangles of a quad along the diagonal that starts at corner <paramref name="at"/>, or null when either has no area or
+    // looks away from the quad.
+    private static double[][][]? Halves(List<double[]> c, int at)
+    {
+        double[][][] halves = [[c[at], c[at + 1], c[at + 2]], [c[at], c[at + 2], c[(at + 3) % 4]]];
+        var whole = Newell(c);
+        return halves.All(corners => Newell(corners) is var n && Dot(n, n) > 0 && Dot(n, whole) > 0) ? halves : null;
+    }
+
+    // A quad with no holes whose fourth corner is off the plane of the other three by more than a wall can be thin.
+    private static bool Warped(GeoFace face)
+    {
+        if (face.OuterVertices is not { Count: 4 } c || face.InnerVertices is { Count: > 0 }) return false;
+        var normal = Cross(Minus(c[1], c[0]), Minus(c[2], c[0]));
+        double length = Math.Sqrt(Dot(normal, normal));
+        return length > 0 && Math.Abs(Dot(Minus(c[3], c[0]), normal)) / length > Skin;
     }
 
     // Whether two faces of a shape look away from one another with next to nothing between them, or at one another with next to
@@ -167,7 +231,11 @@ internal static class FamilyCombine
 
     // Whether every side of a face is run back by another: a shape that is not closed has lost a piece. Facets so near another form
     // that the two count as one are lost so, and not drawn.
-    private static bool Closed(List<GeoFace> faces)
+    private static bool Closed(List<GeoFace> faces) => Sides(faces).Open.Count == 0;
+
+    // The corners of the faces and, of the sides that none run back (cut at the corners that lie along them), how many times each
+    // is run from its first corner, less the times it is run back.
+    private static (List<double[]> Corners, Func<double[], int> CornerOf, Dictionary<(int, int), int> Open) Sides(List<GeoFace> faces)
     {
         var corners = new List<double[]>();
         var cells = new Dictionary<(long, long, long), List<int>>();
@@ -205,7 +273,7 @@ internal static class FamilyCombine
                 for (int i = 0; i < numbers.Count; i++) Run(sides, numbers[i], numbers[(i + 1) % numbers.Count], 1);
             }
         var left = sides.Where(side => side.Value != 0).ToList();
-        if (left.Count == 0) return true;
+        if (left.Count == 0) return (corners, Corner, []);
         // A side may be run back by shorter ones: cut those left at the corners that lie along them.
         var ends = left.SelectMany(side => new[] { side.Key.Item1, side.Key.Item2 }).Distinct().ToList();
         var parts = new Dictionary<(int, int), int>();
@@ -228,9 +296,55 @@ internal static class FamilyCombine
             }
             Run(parts, previous, b, times);
         }
-        return parts.Values.All(times => times == 0);
+        return (corners, Corner, parts.Where(side => side.Value != 0).ToDictionary(side => side.Key, side => side.Value));
     }
 
+    // The faces with the corners of the sides left open that lie within Weld of one another made one, when that closes the shape;
+    // null when it does not. A face left with fewer than three corners is gone.
+    private static List<GeoFace>? Welded(List<GeoFace> faces)
+    {
+        var (corners, cornerOf, open) = Sides(faces);
+        if (open.Count == 0) return null;
+        var ends = open.Keys.SelectMany(side => new[] { side.Item1, side.Item2 }).Distinct().Order().ToList();
+        var root = ends.ToDictionary(end => end, end => end);
+        int Find(int end)
+        {
+            while (root[end] != end) end = root[end] = root[root[end]];
+            return end;
+        }
+        for (int i = 0; i < ends.Count; i++)
+            for (int j = i + 1; j < ends.Count; j++)
+            {
+                var apart = Minus(corners[ends[i]], corners[ends[j]]);
+                if (Dot(apart, apart) <= Weld * Weld) root[Find(ends[j])] = Find(ends[i]);
+            }
+        if (ends.All(end => Find(end) == end)) return null;
+        // The corner each corner is welded to: the first of those in reach of one another.
+        int Welding(double[] point) => cornerOf(point) is var corner && root.ContainsKey(corner) ? Find(corner) : corner;
+        List<double[]>? Ring(List<double[]> ring)
+        {
+            var kept = new List<(int Corner, double[] Point)>();
+            foreach (var point in ring)
+            {
+                int corner = Welding(point);
+                if (kept.Count == 0 || kept[^1].Corner != corner) kept.Add((corner, root.ContainsKey(corner) ? corners[corner] : point));
+            }
+            if (kept.Count > 1 && kept[0].Corner == kept[^1].Corner) kept.RemoveAt(kept.Count - 1);
+            return kept.Count < 3 ? null : [.. kept.Select(item => (double[])item.Point.Clone())];
+        }
+        var welded = new List<GeoFace>();
+        foreach (var face in faces)
+        {
+            if (Ring(face.OuterVertices!) is not { } outer) continue;
+            var holes = (face.InnerVertices ?? []).Select(Ring).OfType<List<double[]>>().ToList();
+            welded.Add(new GeoFace(outer[0], (double[])face.Normal.Clone())
+            {
+                OuterVertices = outer, InnerVertices = holes.Count > 0 ? holes : null, RenderStyleId = face.RenderStyleId,
+                GeometryStyle = face.GeometryStyle, NestedRenderStyleId = face.NestedRenderStyleId,
+            });
+        }
+        return Closed(welded) ? welded : null;
+    }
     private static Body Read(IReadOnlyList<GeoFace> faces, bool isVoid, Func<GeoFace, int> materialOf)
     {
         var body = new Body { Void = isVoid };

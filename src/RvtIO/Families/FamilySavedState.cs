@@ -285,8 +285,59 @@ internal static class FamilySavedState
     internal static double Farthest(IReadOnlyList<GeoFace> built, IReadOnlyList<GeoFace> stored)
     {
         var planes = Planes(built);
-        return stored.SelectMany(Rings).SelectMany(ring => ring).Select(corner => Nearest(corner, planes)).DefaultIfEmpty().Max();
+        // A corner where the file cuts a facet of a curved face is on the facet, not on the curve: it is as far off the cut as the
+        // facet is (see FarthestBeyond). So a corner is as near as its nearest face makes it.
+        var apart = new Dictionary<(long, long, long), (double[] Corner, double Slack)>();
+        foreach (var face in stored.Where(face => face.OuterVertices is { Count: >= 3 }))
+        {
+            foreach (var corner in Rings(face).SelectMany(ring => ring))
+            {
+                // Only a face whose curve the file stores says how far off it a corner may be, and it says so of each corner: as far
+                // as that corner is off the curve (none for a corner on it); one measured against the cut would hide it.
+                double slack = face.Surface is { } curve && curve.TryLocate(corner, out var on, out _, out _, out _)
+                    ? Size([on[0] - corner[0], on[1] - corner[1], on[2] - corner[2]]) : 0;
+                var key = ((long)Math.Round(corner[0] / Tolerance), (long)Math.Round(corner[1] / Tolerance), (long)Math.Round(corner[2] / Tolerance));
+                apart[key] = apart.TryGetValue(key, out var held) && held.Slack >= slack ? held : (corner, slack);
+            }
+        }
+        return apart.Values.Select(item => Math.Max(0, Nearest(item.Corner, planes) - item.Slack)).DefaultIfEmpty().Max();
     }
+
+    // How far a facet of a curved face of the file is off the curve it is cut from: the corners of a facet are on the curve but for
+    // those where it is cut, and the facet is off it most inside. Where the file stores the surface, that is how far the points of
+    // the facet (a grid in each triangle of it) are off it; else how far the middles of its edges and a point inside it are off the
+    // faces <paramref name="drawn"/>.
+    private static double BentSlack(GeoFace face, List<FacePlane> drawn)
+    {
+        if (!(face.CurvedSurface || face.Surface != null)) return 0;
+        if (face.Surface is not { } surface)
+            return Rings(face).SelectMany(ring => ring.Select((corner, i) => Middle(corner, ring[(i + 1) % ring.Count])))
+                .Append([.. Enumerable.Range(0, 3).Select(i => face.OuterVertices!.Average(corner => corner[i]))]).Max(point => Nearest(point, drawn));
+        var corners = Rings(face).SelectMany(ring => ring).ToList();
+        var points = new List<(double X, double Y)>();
+        var numbers = new List<int[]>();
+        foreach (var ring in Rings(face))
+        {
+            numbers.Add([.. Enumerable.Range(points.Count, ring.Count)]);
+            points.AddRange(Flat(ring, Projection(Across(face.OuterVertices!))));
+        }
+        var samples = new List<double[]>(corners);
+        samples.AddRange(Rings(face).SelectMany(ring => ring.Select((corner, i) => Middle(corner, ring[(i + 1) % ring.Count]))));
+        samples.Add([.. Enumerable.Range(0, 3).Select(i => face.OuterVertices!.Average(corner => corner[i]))]);
+        samples.AddRange(Planes([face]).Select(Inside).OfType<double[]>());
+        const int Grid = 24;
+        foreach (var (a, b, c) in GeTess.TriangulateFace([.. points], numbers))
+            for (int i = 0; i <= Grid; i++)
+                for (int j = 0; i + j <= Grid; j++)
+                {
+                    double u = (double)i / Grid, v = (double)j / Grid, w = 1 - u - v;
+                    samples.Add([.. Enumerable.Range(0, 3).Select(k => u * corners[a][k] + v * corners[b][k] + w * corners[c][k])]);
+                }
+        return samples.Max(point => surface.TryLocate(point, out var near, out _, out _, out _)
+            ? Size([near[0] - point[0], near[1] - point[1], near[2] - point[2]]) : 0);
+    }
+
+    private static double[] Middle(double[] a, double[] b) => [.. a.Zip(b, (p, q) => (p + q) / 2)];
 
     /// <summary>How far <paramref name="built"/>, cut as finely as <see cref="Farthest"/> asks, goes off the stored faces: by its
     /// corners, the middles of its edges and a point inside each face, a slot or a hole that lies between the corners of the file
@@ -294,19 +345,17 @@ internal static class FamilySavedState
     /// from it as its middle, or that of one of its edges, is from the cut.</summary>
     internal static double FarthestBeyond(IReadOnlyList<GeoFace> built, IReadOnlyList<GeoFace> stored)
     {
-        static double[] Middle(double[] a, double[] b) => [.. a.Zip(b, (p, q) => (p + q) / 2)];
         static IEnumerable<double[]> Middles(GeoFace face) =>
             Rings(face).SelectMany(ring => ring.Select((corner, i) => Middle(corner, ring[(i + 1) % ring.Count])));
         var drawn = Planes(built);
-        var planes = Planes(stored, face => face.CurvedSurface || face.Surface != null
-            ? Middles(face).Append([.. Enumerable.Range(0, 3).Select(i => face.OuterVertices!.Average(corner => corner[i]))])
-                .Max(middle => Nearest(middle, drawn)) : 0);
+        var planes = Planes(stored, face => BentSlack(face, drawn));
         return built.SelectMany(face => Rings(face).SelectMany(ring => ring).Concat(Middles(face)))
             .Concat(drawn.Select(Inside).OfType<double[]>()).Select(point => Nearest(point, planes)).DefaultIfEmpty().Max();
     }
 
     /// <summary>A face with its unit normal, the axis it is projected along, its box and how far off it a point may be.</summary>
-    private readonly record struct FacePlane(GeoFace Face, double[] Unit, int Axis, double[] Low, double[] High, double Slack);
+    private readonly record struct FacePlane(GeoFace Face, double[] Unit, int Axis, double[] Low, double[] High, double Slack,
+        List<(double[] A, double[] B, double[] C)>? Triangles = null);
 
     private static List<FacePlane> Planes(IReadOnlyList<GeoFace> faces, Func<GeoFace, double>? slack = null)
     {
@@ -317,8 +366,13 @@ internal static class FamilySavedState
             double size = Size(across);
             if (!(size > 0)) continue;
             double[] Bound(Func<IEnumerable<double>, double> of) => [.. Enumerable.Range(0, 3).Select(i => of(face.OuterVertices!.Select(p => p[i])))];
-            planes.Add(new(face, [.. across.Select(value => value / size)], Projection(across), Bound(Enumerable.Min), Bound(Enumerable.Max),
-                slack?.Invoke(face) ?? 0));
+            double[] unit = [.. across.Select(value => value / size)];
+            var origin = face.OuterVertices![0];
+            // A face of the file whose corners do not lie in a plane is a fan of triangles: the plane through them says little of where it is.
+            bool warped = Rings(face).SelectMany(ring => ring).Any(corner =>
+                Math.Abs(Enumerable.Range(0, 3).Sum(i => (corner[i] - origin[i]) * unit[i])) > Tolerance);
+            planes.Add(new(face, unit, Projection(across), Bound(Enumerable.Min), Bound(Enumerable.Max), slack?.Invoke(face) ?? 0,
+                warped ? Triangles(face) : null));
         }
         return planes;
     }
@@ -342,25 +396,75 @@ internal static class FamilySavedState
     private static double Nearest(double[] point, List<FacePlane> planes)
     {
         double best = double.PositiveInfinity;
-        foreach (var (face, unit, axis, low, high, slack) in planes)
+        foreach (var (face, unit, axis, low, high, bend, triangles) in planes)
         {
             // The box of a face is no farther than the face, and is all that is asked of most of them.
-            double limit = best + slack, apart = 0;
+            double limit = best + bend, apart = 0;
             for (int i = 0; i < 3; i++)
             {
                 double off = Math.Max(0, Math.Max(low[i] - point[i], point[i] - high[i]));
                 apart += off * off;
             }
             if (apart >= limit * limit) continue;
+            // A facet of a curved face of the file is off its curve by its slack; a point is let that far from it only where it is on
+            // the curve, which is what lies over the facet: a point that is off the curve is off the shape, however near a facet.
+            double slack = bend > 0 && face.Surface is { } curve
+                && !(curve.TryLocate(point, out var on, out _, out _, out _) && Size([on[0] - point[0], on[1] - point[1], on[2] - point[2]]) <= CornerSlack)
+                ? 0 : bend;
+            limit = best + slack;
+            if (triangles is { Count: > 0 })
+            {
+                best = Math.Min(best, Math.Max(0, triangles.Min(triangle => ToTriangle(point, triangle.A, triangle.B, triangle.C)) - slack));
+                if (best == 0) break;
+                continue;
+            }
             var origin = face.OuterVertices![0];
-            double distance = Math.Abs((point[0] - origin[0]) * unit[0] + (point[1] - origin[1]) * unit[1] + (point[2] - origin[2]) * unit[2]);
+            double height = (point[0] - origin[0]) * unit[0] + (point[1] - origin[1]) * unit[1] + (point[2] - origin[2]) * unit[2];
+            double distance = Math.Abs(height);
             if (distance >= limit) continue;
-            if (!GeTess.InsideEvenOdd((point[(axis + 1) % 3], point[(axis + 2) % 3]), [.. Rings(face).Select(ring => Flat(ring, axis))]))
+            // The foot of the point on the plane: the loops are laid along an axis, which moves a point off a leaning plane aside.
+            double Foot(int i) => point[i] - height * unit[i];
+            if (!GeTess.InsideEvenOdd((Foot((axis + 1) % 3), Foot((axis + 2) % 3)), [.. Rings(face).Select(ring => Flat(ring, axis))]))
                 distance = Rings(face).Min(ring => Enumerable.Range(0, ring.Count).Min(i => ToSegment(point, ring[i], ring[(i + 1) % ring.Count])));
             best = Math.Min(best, Math.Max(0, distance - slack));
             if (best == 0) break;
         }
         return best;
+    }
+
+    // The triangles of a face, with its holes, as the corners.
+    private static List<(double[] A, double[] B, double[] C)> Triangles(GeoFace face)
+    {
+        var corners = Rings(face).SelectMany(ring => ring).ToList();
+        var points = new List<(double X, double Y)>();
+        var numbers = new List<int[]>();
+        int axis = Projection(Across(face.OuterVertices!));
+        foreach (var ring in Rings(face))
+        {
+            numbers.Add([.. Enumerable.Range(points.Count, ring.Count)]);
+            points.AddRange(Flat(ring, axis));
+        }
+        return [.. GeTess.TriangulateFace([.. points], numbers).Select(triangle => (corners[triangle.A], corners[triangle.B], corners[triangle.C]))];
+    }
+
+    // How far a point is from a triangle.
+    private static double ToTriangle(double[] point, double[] a, double[] b, double[] c)
+    {
+        double[] ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+        double[] normal = [ab[1] * ac[2] - ab[2] * ac[1], ab[2] * ac[0] - ab[0] * ac[2], ab[0] * ac[1] - ab[1] * ac[0]];
+        double length = Size(normal);
+        if (!(length > 0)) return Math.Min(ToSegment(point, a, b), Math.Min(ToSegment(point, b, c), ToSegment(point, c, a)));
+        double height = ((point[0] - a[0]) * normal[0] + (point[1] - a[1]) * normal[1] + (point[2] - a[2]) * normal[2]) / length;
+        double[] foot = [point[0] - height * normal[0] / length, point[1] - height * normal[1] / length, point[2] - height * normal[2] / length];
+        // The foot is in the triangle when it is on the inner side of all three sides.
+        bool Inside(double[] from, double[] to)
+        {
+            double[] side = [to[0] - from[0], to[1] - from[1], to[2] - from[2]], at = [foot[0] - from[0], foot[1] - from[1], foot[2] - from[2]];
+            double[] turn = [side[1] * at[2] - side[2] * at[1], side[2] * at[0] - side[0] * at[2], side[0] * at[1] - side[1] * at[0]];
+            return turn[0] * normal[0] + turn[1] * normal[1] + turn[2] * normal[2] >= 0;
+        }
+        return Inside(a, b) && Inside(b, c) && Inside(c, a)
+            ? Math.Abs(height) : Math.Min(ToSegment(point, a, b), Math.Min(ToSegment(point, b, c), ToSegment(point, c, a)));
     }
 
     private static double ToSegment(double[] point, double[] a, double[] b)

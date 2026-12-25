@@ -29,7 +29,15 @@ internal static class FamilyTypeProgram
     {
         var model = prepared.Model!;
         var nested = prepared.Nested ?? new Dictionary<int, NestedPlacementState>();
-        var shapes = nested.Values.Select(state => state.Shape).Distinct().ToList();
+        // The shapes of the instances, and of the instances inside a loaded family that holds some.
+        var shapes = new List<NestedShape>();
+        void Collect(NestedShape shape)
+        {
+            if (shapes.Contains(shape)) return;
+            shapes.Add(shape);
+            foreach (var state in shape.Inner?.Prepared.Nested?.Values ?? []) Collect(state.Shape);
+        }
+        foreach (var state in nested.Values) Collect(state.Shape);
         var forms = model.Extrusions.Select(form => (form.ElementId, form.MaterialParameterId, form.VisibilityParameterId))
             .Concat(model.Revolutions.Select(form => (form.ElementId, form.MaterialParameterId, form.VisibilityParameterId)))
             .Concat(model.Sweeps.Select(form => (form.ElementId, form.MaterialParameterId, form.VisibilityParameterId)))
@@ -39,7 +47,10 @@ internal static class FamilyTypeProgram
         // The parameters of the host a page reads.
         var read = model.Equations.SelectMany(equation => new[] { equation.ParameterId, equation.SlopeParameterId })
             .Concat(forms.SelectMany(form => new[] { form.MaterialParameterId, form.VisibilityParameterId }))
-            .Concat(model.Placements.SelectMany(placement => new[] { placement.VisibilityParameterId, placement.Array?.CountParameterId }))
+            .Concat(model.Placements.SelectMany(placement => new[]
+            {
+                placement.VisibilityParameterId, placement.Array?.CountParameterId, placement.Turn?.StartParameterId, placement.Turn?.EndParameterId,
+            }))
             .Concat(model.Revolutions.SelectMany(revolution => new[] { revolution.StartAngleParameterId, revolution.EndAngleParameterId }))
             .OfType<long>().Concat(model.VoidCutParameters.Values).Concat(finishing).Distinct().Order().ToList();
 
@@ -67,16 +78,33 @@ internal static class FamilyTypeProgram
             .Distinct().Where(id => id > 0 && isMaterial(id)).Order().ToList();
         // A face of a loaded family that takes its material from a parameter of that family has the parameter and what gives the
         // face one without a material of its own; every other one has the material of the stored face it is computed for.
-        var placed = nested.ToDictionary(pair => pair.Key, pair => pair.Value.Stored.Select(face => (face.Key,
-            Parameter: pair.Value.FinishOf(face.Key.ElementId, face.Key.Face), Material: materialOf(face.Value),
-            Fallback: materialOf(ElementMeshes.Given(face.Value, null)))).ToList());
+        static List<((int ElementId, FamilyFaceKey Face) Key, long? Parameter, int Material, int Fallback)> PlacedFaces(
+            NestedPlacementState state, Func<GeoFace, int> materialOf) =>
+            [.. state.Stored.Select(face => (face.Key, Parameter: state.FinishOf(face.Key.ElementId, face.Key.Face),
+                Material: materialOf(face.Value), Fallback: materialOf(ElementMeshes.Given(face.Value, null))))];
+        var placed = nested.ToDictionary(pair => pair.Key, pair => PlacedFaces(pair.Value, materialOf));
         // What the host gives each instance of a loaded family in each type that shows it, or why it gives it nothing.
         var given = types.Select(values => model.Placements
             .Where(placement => nested.ContainsKey(placement.ElementId) && ElementMeshes.IsShown(placement, values))
             .ToDictionary(placement => placement.ElementId,
                 placement => FamilyNested.Values(nested[placement.ElementId].Shape, placement, records!, values))).ToList();
+        // The instances inside a loaded family that holds some: their stored faces, by the instance and the one inside it.
+        IEnumerable<(int Outer, int Inner, NestedPlacementState State)> Insides() => nested.SelectMany(pair =>
+            (pair.Value.Shape.Inner?.Prepared.Nested ?? new Dictionary<int, NestedPlacementState>())
+                .Select(inside => (Outer: pair.Key, Inner: inside.Key, State: inside.Value)));
+        var insidePlaced = Insides().ToDictionary(item => (item.Outer, item.Inner), item => PlacedFaces(item.State, materialOf));
+        // What an instance with instances inside it gives each of them in each type, or why it gives nothing: for those that the
+        // numbers of the instance show.
+        var insideGiven = given.Select(type => Insides().Where(item => type.TryGetValue(item.Outer, out var own) && own.Values != null
+                && nested[item.Outer].Shape.Model.Placements.Any(inner => inner.ElementId == item.Inner && ElementMeshes.IsShown(inner, own.Values)))
+            .ToDictionary(item => (item.Outer, item.Inner), item => FamilyNested.Values(item.State.Shape,
+                nested[item.Outer].Shape.Model.Placements.Single(inner => inner.ElementId == item.Inner),
+                nested[item.Outer].Shape.Inner!.Records, type[item.Outer].Values!))).ToList();
         candidates = candidates.Concat(placed.SelectMany(instance => instance.Value.Where(face => face.Parameter != null)
                 .SelectMany(face => given.Select(type => type.TryGetValue(instance.Key, out var item) && item.Values != null
+                    ? (int)item.Values[face.Parameter!.Value] : 0))))
+            .Concat(insidePlaced.SelectMany(instance => instance.Value.Where(face => face.Parameter != null)
+                .SelectMany(face => insideGiven.Select(type => type.TryGetValue(instance.Key, out var item) && item.Values != null
                     ? (int)item.Values[face.Parameter!.Value] : 0))))
             .Distinct().Where(id => id > 0 && isMaterial(id)).Order().ToList();
         // An instance taken from the file has its triangles already: a page only moves them. One that takes a material has them
@@ -86,6 +114,8 @@ internal static class FamilyTypeProgram
                 : face => materialOf(ElementMeshes.Finished(face, null)), facetsPerTurn > 0));
         var used = candidates.Concat(faces.Select(face => face.Fallback))
             .Concat(placed.Values.SelectMany(instance => instance.SelectMany(face =>
+                face.Parameter == null ? new[] { face.Material } : [face.Fallback])))
+            .Concat(insidePlaced.Values.SelectMany(instance => instance.SelectMany(face =>
                 face.Parameter == null ? new[] { face.Material } : [face.Fallback])))
             .Concat(carried.Values.SelectMany(instance => instance.Meshes.Select(mesh => mesh.MaterialId)))
             .Where(id => id > 0).Distinct().Order().ToList();
@@ -118,14 +148,20 @@ internal static class FamilyTypeProgram
             {
                 json.WriteStartObject(Id(id));
                 json.WriteNumber("shape", shapes.IndexOf(state.Shape));
-                json.WriteStartObject("faces");
-                foreach (var face in placed[id])
+                Faces(placed[id]);
+                // The instances inside it, each as an instance of a loaded family is.
+                if (state.Shape.Inner != null)
                 {
-                    string name = $"{Id(face.Key.ElementId)} {Key(face.Key.Face)}";
-                    if (face.Parameter is long parameter) Integers(name, [parameter, face.Fallback]);
-                    else json.WriteNumber(name, face.Material);
+                    json.WriteStartObject("inner");
+                    foreach (var (within, inside) in state.Shape.Inner.Prepared.Nested ?? new Dictionary<int, NestedPlacementState>())
+                    {
+                        json.WriteStartObject(Id(within));
+                        json.WriteNumber("shape", shapes.IndexOf(inside.Shape));
+                        Faces(insidePlaced[(id, within)]);
+                        json.WriteEndObject();
+                    }
+                    json.WriteEndObject();
                 }
-                json.WriteEndObject();
                 json.WriteEndObject();
             }
             foreach (var (id, (meshes, failed)) in carried)
@@ -155,7 +191,24 @@ internal static class FamilyTypeProgram
                     {
                         var (own, refusal) = given[index][placement.ElementId];
                         if (own == null) Refusal(refusal!);
-                        else Values("values", ReadBy(state.Shape.Model).Where(own.ContainsKey).Select(id => KeyValuePair.Create(id, own[id])));
+                        else
+                        {
+                            Values("values", ReadBy(state.Shape.Model).Where(own.ContainsKey).Select(id => KeyValuePair.Create(id, own[id])));
+                            // What it gives the instances inside it.
+                            if (state.Shape.Inner != null)
+                            {
+                                json.WriteStartObject("inner");
+                                foreach (var ((outer, within), (innerValues, innerRefusal)) in insideGiven[index].Where(item => item.Key.Outer == placement.ElementId))
+                                {
+                                    json.WriteStartObject(Id(within));
+                                    if (innerValues == null) Refusal(innerRefusal!);
+                                    else Values("values", ReadBy(nested[outer].Shape.Inner!.Prepared.Nested![within].Shape.Model)
+                                        .Where(innerValues.ContainsKey).Select(id => KeyValuePair.Create(id, innerValues[id])));
+                                    json.WriteEndObject();
+                                }
+                                json.WriteEndObject();
+                            }
+                        }
                     }
                     else if (!prepared.Carried![placement.ElementId].TakesTheSame(values)) Refusal(prepared.Carried[placement.ElementId].Why);
                     json.WriteEndObject();
@@ -184,6 +237,19 @@ internal static class FamilyTypeProgram
                 json.WriteStartArray(name);
                 foreach (long value in values) json.WriteNumberValue(value);
                 json.WriteEndArray();
+            }
+            // The faces of an instance of a loaded family with the material each has, or the parameter that gives it and what the face has
+            // without one.
+            void Faces(List<((int ElementId, FamilyFaceKey Face) Key, long? Parameter, int Material, int Fallback)> list)
+            {
+                json.WriteStartObject("faces");
+                foreach (var face in list)
+                {
+                    string name = $"{Id(face.Key.ElementId)} {Key(face.Key.Face)}";
+                    if (face.Parameter is long parameter) Integers(name, [parameter, face.Fallback]);
+                    else json.WriteNumber(name, face.Material);
+                }
+                json.WriteEndObject();
             }
             void Optional(string name, long? value)
             {
@@ -309,6 +375,8 @@ internal static class FamilyTypeProgram
                     }
                     json.WriteEndObject();
                 }
+                // The angle a leaning branch is turned back by (FamilyTurnedFrame.Back); only for a form of one.
+                if (extrusion.Lean != 0) Number("lean", extrusion.Lean);
                 Optional("material", extrusion.MaterialParameterId);
                 Optional("visibility", extrusion.VisibilityParameterId);
                 json.WriteEndObject();
@@ -318,6 +386,8 @@ internal static class FamilyTypeProgram
             void WriteModel(FamilyModel written, NestedShape? cutter = null)
             {
                 json.WriteStartObject();
+                // The family a shape is of, which a refusal names.
+                if (cutter != null) json.WriteNumber("owner", cutter.Link.OwnerId);
                 json.WriteStartArray("stored");
                 foreach (var variable in written.Variables) Number(null, variable.Stored);
                 json.WriteEndArray();
@@ -496,6 +566,7 @@ internal static class FamilyTypeProgram
                     }
                     json.WriteBoolean("ringsByRule", sweep.RingsByRule);
                     json.WriteNumber("capsTurned", (int)sweep.CapsTurned);
+                    if (sweep.Lean != 0) Number("lean", sweep.Lean);
                     if (sweep.CapEdgeCaps is { } caps) Integers("capEdgeCaps", [caps.Start, caps.End]);
                     if (sweep.Turn is { } turn)
                     {
@@ -506,6 +577,7 @@ internal static class FamilyTypeProgram
                         json.WriteNumberValue(turn.Centre.Axis);
                         json.WriteNumberValue(turn.Centre.Way);
                         json.WriteEndArray();
+                        if (turn.Mid) json.WriteBoolean("mid", true);
                         json.WriteEndObject();
                     }
                     Optional("material", sweep.MaterialParameterId);
@@ -570,6 +642,22 @@ internal static class FamilyTypeProgram
                         }
                         json.WriteEndObject();
                     }
+                    // An instance on a cap of a revolution whose angle a parameter gives turns with that angle (FamilyStandTurn).
+                    if (placement.Turn is { } turn)
+                    {
+                        json.WriteStartObject("turn");
+                        json.WriteNumber("revolution", turn.RevolutionId);
+                        Optional("start", turn.StartParameterId);
+                        Number("startStored", turn.StartStored);
+                        Optional("end", turn.EndParameterId);
+                        Number("endStored", turn.EndStored);
+                        json.WriteBoolean("atEnd", turn.AtEnd);
+                        json.WriteNumber("across", turn.Across);
+                        json.WriteNumber("normal", turn.Normal);
+                        json.WriteNumber("factor", turn.Factor);
+                        Integers("fixed", turn.Fixed.Select(variable => (long)variable));
+                        json.WriteEndObject();
+                    }
                     json.WriteEndObject();
                 }
                 json.WriteEndArray();
@@ -591,6 +679,7 @@ internal static class FamilyTypeProgram
             form.MaterialParameterId, form.VisibilityParameterId, form.StartAngleParameterId, form.EndAngleParameterId,
         }))
         .Concat(loaded.Sweeps.SelectMany(form => new[] { form.MaterialParameterId, form.VisibilityParameterId }))
+        .Concat(loaded.Placements.Select(placement => placement.VisibilityParameterId))
         .OfType<long>().Distinct();
 
     // The variables the relations of a cutter have to determine: those its voids stand on.

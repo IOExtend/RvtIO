@@ -426,37 +426,17 @@ public static class ElementMeshes
                     elements.Add(new ElementMesh { ElementId = id, Coverage = MeshCoverage.Complete });
                     continue;
                 }
-                var (placed, why) =FamilyNested.Solve(instance.Shape, placement, records!, values, positions);
+                // An instance on the cap of a revolution turns with the angle that this type gives it.
+                if (placement.Turn is { } stand)
+                {
+                    var (basis, unturned) = stand.Turned(placement.Basis, values, positions, model.Variables);
+                    if (basis == null) return new(null, unturned);
+                    placement = placement with { Basis = basis };
+                }
+                var (placed, why) = FamilyNested.Solve(instance.Shape, placement, records!, values, positions);
                 if (placed == null) return new(null, why);
-                var nestedFaces = new List<GeoFace>();
-                var drawn = new List<(int ElementId, GeoFace Face)>();
-                var cutters = placed.Shown.Combinations.SelectMany(combination => combination.Voids).ToHashSet();
-                foreach (var (elementId, key, face) in FamilyNested.Faces(placed, placement, facetsPerTurn))
-                {
-                    // A void has no style: it only cuts.
-                    if (cutters.Contains(elementId))
-                    {
-                        drawn.Add((elementId, face));
-                        continue;
-                    }
-                    if (!instance.Stored.TryGetValue((elementId, key), out var held)) return Refused("degenerate-geometry", id);
-                    // The style of a face of the instance is that of the stored face it is computed for, unless a parameter of
-                    // the loaded family gives its material.
-                    long? chosenBy = instance.FinishOf(elementId, key);
-                    face.RenderStyleId = chosenBy is long parameter ? (int)placed.Values[parameter] : held.RenderStyleId;
-                    face.GeometryStyle = held.GeometryStyle;
-                    face.NestedRenderStyleId = chosenBy == null ? held.NestedRenderStyleId : null;
-                    nestedFaces.Add(face);
-                    drawn.Add((elementId, face));
-                }
-                if (FamilyNested.Joining(placed).ToList() is { Count: > 0 } joining)
-                {
-                    if (FamilyNested.Joined(placed, drawn, materialOf) is not { } cutFaces) return Refused("degenerate-geometry", id);
-                    // What the combinations do not hold is drawn as it is.
-                    var held = joining.SelectMany(combination => combination.Members).ToHashSet();
-                    nestedFaces = [.. cutFaces, .. drawn.Where(face => !held.Contains(face.ElementId) && !cutters.Contains(face.ElementId))
-                        .Select(face => face.Face)];
-                }
+                if (DrawnInstance(instance, placed, placement, materialOf, facetsPerTurn) is not { } nestedFaces)
+                    return Refused("degenerate-geometry", id);
                 var (nestedMeshes, nestedFailed) = Triangulate(nestedFaces, materialOf);
                 if (nestedFailed > 0) return Refused("degenerate-geometry", id);
                 elements.Add(new ElementMesh { ElementId = id, Meshes = nestedMeshes, Coverage = MeshCoverage.Complete });
@@ -634,7 +614,7 @@ public static class ElementMeshes
 
     private static FamilyPreparation PrepareFamily(RvtDocument document, FamilyData family, RvtFamilyTypes types)
     {
-        var modelled = Modelled(document, family, types);
+        var modelled = Modelled(document.RawData, face => MaterialOf(document, face), family, types);
         // Where the model refuses the saved type, the types shaped as saved are the shape the file stores and the others keep the
         // refusal.
         if (modelled.Refusal != null) return AsSaved(document, family, types, modelled.Refusal) ?? modelled;
@@ -851,11 +831,12 @@ public static class ElementMeshes
             ? new RvtFamilyRefusal("unsupported-construct", moved.Detail) : null)];
     }
 
-    /// <summary>The model of a family, once its saved state is reproduced, or why it has none.</summary>
-    private static FamilyPreparation Modelled(RvtDocument document, FamilyData family, RvtFamilyTypes types)
+    /// <summary>The model of a family, once its saved state is reproduced, or why it has none. <paramref name="materialOf"/> is
+    /// the material of a face in the file.</summary>
+    internal static FamilyPreparation Modelled(RevitFileInfo info, Func<GeoFace, int> materialOf, FamilyData family, RvtFamilyTypes types)
     {
         static FamilyPreparation No(string code, string detail) => new(null, null, [], new(code, detail));
-        var (listed, hidden, gaps) = FamilyElements(document.RawData, family);
+        var (listed, hidden, gaps) = FamilyElements(info, family);
         // A shape that is incomplete in the saved type cannot be computed complete in another.
         if (gaps.Length > 0) return No("unsupported-construct", "incomplete: " + string.Join(", ", gaps));
         if (family.Records is not { } records) return No("unrecognized-reference", "the records of the family");
@@ -867,7 +848,7 @@ public static class ElementMeshes
         // A missing input cannot move a plane that stays at the instance origin, which the relations of a loaded family that is
         // not computed (its geometry has gaps, say) can show.
         model = FamilyHeldPlaces.WithoutFixedOrigins(model, family, types,
-            data => FamilyNested.Prepare(data, document.RawData).Shape ?? FamilyNested.PrepareRelations(data));
+            data => FamilyNested.Prepare(data, info, materialOf).Shape ?? FamilyNested.PrepareRelations(data));
         if (UntoldHeldPlane(model, types) is { } untold) return No(untold.Code, untold.Detail);
         // A material a type gives a parameter that takes the faces of a combination is not read: which faces get it is not.
         RvtFamilyRefusal? FaceMaterial(IReadOnlyDictionary<long, double> values) =>
@@ -899,18 +880,18 @@ public static class ElementMeshes
             || model.Placements.Any(placement => !cutting.Contains(placement.ElementId) && Differs(placement.ElementId, placement.VisibilityParameterId)))
             return No("saved-state-mismatch", "the forms of the saved type");
 
-        var storedFaces = StoredFaces(document.RawData, listed, model);
+        var storedFaces = StoredFaces(info, listed, model);
         // The arcs of the path of a sweep are cut as the file cuts them, which its faces say.
         var (cut, matched, mismatch) = FamilySavedState.Reproduce(model, saved, MaterialIn(saved), storedFaces,
-            face => MaterialOf(document, Finished(face, null)));
+            face => materialOf(Finished(face, null)));
         if (cut == null) return No(mismatch!.Code, mismatch.Detail);
         model = cut;
-        if (FamilyCutForms.Styles(model, storedFaces, matched!, saved, face => MaterialOf(document, Finished(face, null))) is { } unstyled) return No(unstyled.Code, unstyled.Detail);
+        if (FamilyCutForms.Styles(model, storedFaces, matched!, saved, face => materialOf(Finished(face, null))) is { } unstyled) return No(unstyled.Code, unstyled.Detail);
         // Join takes every cut face's material from a solid, so the cut is the shape the file stores only where the materials it
         // gives its faces at the saved size are those the file stores: paint on a solid goes to the cut, paint on the cut itself does not.
         if (records.HasPaint)
             foreach (var combination in model.Combinations.Where(item => item.Voids.Count > 0))
-                if (!CutKeepsItsMaterials(model, combination, saved, matched!, storedFaces, face => MaterialOf(document, face)))
+                if (!CutKeepsItsMaterials(model, combination, saved, matched!, storedFaces, materialOf))
                     return No("saved-state-mismatch", $"element {combination.ElementId}");
         IReadOnlyList<RvtFamilyRefusal?> texts = model.HeldPlanes.Count == 0 ? [] : MovedTexts(model, types);
         if (model.FaceMaterialParameters.Count > 0)
@@ -923,12 +904,12 @@ public static class ElementMeshes
                 : [.. profile.Refusals.Select((refusal, index) => texts.ElementAtOrDefault(index) ?? refusal)],
             ComputedValues = model.ProfileFormulas.Count == 0 ? [] : profile.Values,
         };
-        return model.Placements.Count == 0 ? preparation : PrepareInstances(document, family, types, preparation, storedFaces);
+        return model.Placements.Count == 0 && model.HeldPlanes.Count == 0 ? preparation : PrepareInstances(info, materialOf, family, types, preparation, storedFaces);
     }
 
     /// <summary>The family with each instance placed in it: computed from its loaded family, or taken as the file stores it where
     /// that family is not computed; or why one of the instances is neither.</summary>
-    private static FamilyPreparation PrepareInstances(RvtDocument document, FamilyData family, RvtFamilyTypes types,
+    private static FamilyPreparation PrepareInstances(RevitFileInfo info, Func<GeoFace, int> materialOf, FamilyData family, RvtFamilyTypes types,
         FamilyPreparation prepared, IReadOnlyDictionary<int, IReadOnlyList<GeoFace>> storedFaces)
     {
         static FamilyPreparation No(RvtFamilyRefusal refusal) => new(null, null, [], refusal);
@@ -945,10 +926,11 @@ public static class ElementMeshes
         var cutting = model.CutForms.Values.SelectMany(ids => ids).ToHashSet();
         foreach (var placement in model.Placements)
         {
-            // An imported drawing is the same in every type that shows it.
-            if (records.Imports?.Contains(placement.ElementId) == true)
+            // An imported drawing is the same in every type that shows it; so is a model text, whose words no parameter gives.
+            bool text = records.Texts.Any(item => item.Id == placement.ElementId);
+            if (text || records.Imports?.Contains(placement.ElementId) == true)
             {
-                var drawing = new RvtFamilyRefusal("unsupported-construct", $"imported drawing {placement.ElementId}");
+                var drawing = new RvtFamilyRefusal("unsupported-construct", $"{(text ? "model text" : "imported drawing")} {placement.ElementId}");
                 if (!storedFaces.TryGetValue(placement.ElementId, out var drawn)) return No(drawing);
                 carried[placement.ElementId] = new(drawn, new Dictionary<long, double?>(), drawing, Cut: false);
                 continue;
@@ -959,7 +941,7 @@ public static class ElementMeshes
             long familyId = families[0];
             if (family.Nested?.SingleOrDefault(candidate => candidate.Link.HostFamilyId == familyId) is not { } data)
                 return No(new("unrecognized-reference", $"the document of family {familyId}"));
-            if (!shapes.TryGetValue(familyId, out var shape)) shapes[familyId] = shape = FamilyNested.Prepare(data, document.RawData);
+            if (!shapes.TryGetValue(familyId, out var shape)) shapes[familyId] = shape = FamilyNested.Prepare(data, info, materialOf);
             // An instance that cuts a form out stores no faces of its own: what it does is the cut of that form.
             bool cuts = cutting.Contains(placement.ElementId);
             if (cuts || shape.Shape is { IsCutter: true })
@@ -982,10 +964,12 @@ public static class ElementMeshes
                 prepared = prepared with { Model = model };
             }
             var (state, refusal) = shape.Shape == null ? (null, shape.Refusal)
-                : Computed(shape.Shape, standing, records, saved, positions, held, face => MaterialOf(document, face));
+                : Computed(shape.Shape, standing, records, saved, positions, held, materialOf,
+                    model.HeldPlanes.All(plane => plane.ElementId != placement.ElementId));
             if (state == null && shape.Shape != null) unmatched[placement.ElementId] = shape.Shape;
-            if (state != null) computed[placement.ElementId] = state;
-            else if (held != null && FamilyNested.Carry(data, document.RawData, standing, records, types, positions, held, refusal!)
+            if (state != null) computed[placement.ElementId] = FamilyNested.WithStyleOfCategory(state, data.Data.Records!);
+            // What turns with a parameter is not the shape the file stores.
+            else if (held != null && placement.Turn == null && FamilyNested.Carry(data, info, standing, records, types, positions, held, refusal!)
                          is { } kept) carried[placement.ElementId] = kept;
             // A type that hides an instance draws nothing of it, so one the saved type hides refuses only the types that show it:
             // it is kept without faces, for the number that hides it, which they do not give it.
@@ -994,6 +978,11 @@ public static class ElementMeshes
                     new Dictionary<long, double?> { [shows] = saved.TryGetValue(shows, out double hides) ? hides : null }, refusal!);
             else return No(refusal!);
         }
+        // An instance no type shows is neither computed nor carried: its loaded family is read only for the planes of it that are held.
+        foreach (var held in model.HeldPlanes.Where(plane => plane.Offsets.Count > 0 && model.Placements.All(item => item.ElementId != plane.ElementId)))
+            if (FamilyHeldPlaces.UnshownDocument(family, records, held.ElementId) is { } hiddenData
+                && FamilyNested.Prepare(hiddenData, info, materialOf).Shape is { } hiddenShape)
+                unmatched[held.ElementId] = hiddenShape;
         prepared = prepared with { Nested = computed, Carried = carried };
         // A form cut by instances is stored cut: the cut they make must be the stored one.
         if (FamilyCutForms.CheckSaved(prepared, records, saved, storedFaces) is { } wrong) return No(wrong);
@@ -1001,18 +990,81 @@ public static class ElementMeshes
         return FamilyHeldPlaces.Calculate(prepared, family, types, unmatched);
     }
 
+    /// <summary>The faces an instance of a loaded family draws, each with its style: the faces the family builds, cut by the
+    /// combinations it joins, and the instances inside it drawn the same way and placed where they stand. Null where a face has no
+    /// stored face to take its style from, or a join gives no closed shape.</summary>
+    private static List<GeoFace>? DrawnInstance(NestedPlacementState instance, NestedSolution placed, FamilyPlacement placement,
+        Func<GeoFace, int> materialOf, int facetsPerTurn)
+    {
+        var nestedFaces = new List<GeoFace>();
+        var drawn = new List<(int ElementId, GeoFace Face)>();
+        var cutters = placed.Shown.Combinations.SelectMany(combination => combination.Voids).ToHashSet();
+        foreach (var (elementId, key, face) in FamilyNested.Faces(placed, placement, facetsPerTurn))
+        {
+            // The faces of the instances inside are drawn as those instances are, below.
+            if (elementId < 0) continue;
+            // A void has no style: it only cuts.
+            if (cutters.Contains(elementId))
+            {
+                drawn.Add((elementId, face));
+                continue;
+            }
+            if (!instance.Stored.TryGetValue((elementId, key), out var held)) return null;
+            // The style of a face of the instance is that of the stored face it is computed for, unless a parameter of
+            // the loaded family gives its material.
+            long? chosenBy = instance.FinishOf(elementId, key);
+            face.RenderStyleId = chosenBy is long parameter ? (int)placed.Values[parameter] : held.RenderStyleId;
+            face.GeometryStyle = held.GeometryStyle;
+            face.NestedRenderStyleId = chosenBy == null ? held.NestedRenderStyleId : null;
+            nestedFaces.Add(face);
+            drawn.Add((elementId, face));
+        }
+        if (FamilyNested.Joining(placed).ToList() is { Count: > 0 } joining)
+        {
+            if (FamilyNested.Joined(placed, drawn, materialOf) is not { } cutFaces) return null;
+            // What the combinations do not hold is drawn as it is.
+            var held = joining.SelectMany(combination => combination.Members).ToHashSet();
+            nestedFaces = [.. cutFaces, .. drawn.Where(face => !held.Contains(face.ElementId) && !cutters.Contains(face.ElementId))
+                .Select(face => face.Face)];
+        }
+        foreach (var (_, own, within) in placed.Inner)
+        {
+            var state = instance.Shape.Inner!.Prepared.Nested![own.ElementId];
+            if (DrawnInstance(state, within, own, materialOf, facetsPerTurn) is not { } inside) return null;
+            foreach (var face in inside)
+            {
+                var moved = FamilyNested.Place(placement.Basis, placed.Origin, face.Normal, face.OuterVertices!, face.InnerVertices);
+                moved.RenderStyleId = face.RenderStyleId;
+                moved.GeometryStyle = face.GeometryStyle;
+                moved.NestedRenderStyleId = face.NestedRenderStyleId;
+                nestedFaces.Add(moved);
+            }
+        }
+        return nestedFaces;
+    }
+
     /// <summary>An instance computed from its loaded family, once the instance at the saved type is the faces the file stores for
     /// it (<paramref name="held"/>): each face the loaded family gives, placed, is one of those and no stored face is left. The
-    /// stored face that each face of the loaded family is gives the style of that face in every type.</summary>
+    /// stored face that each face of the loaded family is gives the style of that face in every type. <paramref name="holdsNothing"/>:
+    /// no plane of the host is held by the instance.</summary>
     private static (NestedPlacementState? State, RvtFamilyRefusal? Refusal) Computed(NestedShape shape, FamilyPlacement placement,
         FamilyRecords records, IReadOnlyDictionary<long, double> saved, IReadOnlyList<double> positions, IReadOnlyList<GeoFace>? held,
-        Func<GeoFace, int> materialOf)
+        Func<GeoFace, int> materialOf, bool holdsNothing)
     {
-        (NestedPlacementState?, RvtFamilyRefusal?) Mismatch() => (null, new("saved-state-mismatch", $"element {placement.ElementId}"));
         var (solution, refusal) = FamilyNested.Solve(shape, placement, records, saved, positions);
         if (solution == null) return (null, refusal);
-        if (held == null) return Mismatch();
         var given = FamilyNested.GivenByHost(shape, placement, records);
+        // The faces the file stores for an instance the saved type hides are not those it draws: its faces are the document's of
+        // its loaded family, which a face of its symbol (placed by the file) must be one of. A plane of the host held by the
+        // instance is placed by those stored faces, so such an instance is not taken so.
+        (NestedPlacementState?, RvtFamilyRefusal?) Mismatch() =>
+            shape.Inner == null && holdsNothing && !IsShown(placement, saved)
+            && FromDocument(shape, solution, placement, records, given, materialOf) is { } fromDocument
+                ? (new NestedPlacementState(shape, fromDocument) { Given = given }, null)
+                : (null, new("saved-state-mismatch", $"element {placement.ElementId}"));
+        if (shape.Inner != null) return ComputedInner(shape, solution, placement, given, held, materialOf) is { } whole
+            ? (whole, null) : Mismatch();
+        if (held == null) return Mismatch();
         // A shared key has one stored material and, when the host can clear it, one graphics-style fallback.
         bool SameFinish(int element, FamilyFaceKey key, GeoFace first, GeoFace next) =>
             materialOf(first) == materialOf(next)
@@ -1054,6 +1106,63 @@ public static class ElementMeshes
                 && materialOf(face) != materialOf(Given(face, (int)solution.Values[parameter])))
                 return Mismatch();
         return (state, null);
+    }
+
+    /// <summary>A loaded family that holds instances only: what the host stores for it at the saved type is the cut of the
+    /// instances it shows, which it draws as one shape (<see cref="DrawnInstance"/>). The shape drawn is the shape stored,
+    /// plane by plane with the materials, and its corners are on the cut at the fine facets. Null where it is not; the host then
+    /// holds no face to name the style of any face of the loaded family.</summary>
+    private static NestedPlacementState? ComputedInner(NestedShape shape, NestedSolution solution, FamilyPlacement placement,
+        IReadOnlySet<long> given, IReadOnlyList<GeoFace>? held, Func<GeoFace, int> materialOf)
+    {
+        if (held == null || held.Count == 0) return null;
+        var own = new NestedPlacementState(shape, new Dictionary<(int, FamilyFaceKey), GeoFace>()) { Given = given };
+        if (DrawnInstance(own, solution, placement, materialOf, 0) is not { Count: > 0 } drawn
+            || !FamilySavedState.SameCut(drawn, held, materialOf)
+            || DrawnInstance(own, solution, placement, materialOf, SmoothFacets) is not { } smooth
+            || FamilySavedState.Farthest(smooth, held) > FamilySavedState.CornerSlack
+            || FamilySavedState.FarthestBeyond(smooth, held) > FamilySavedState.CornerSlack)
+            return null;
+        return own;
+    }
+
+    /// <summary>The stored face each face of an instance that the saved type hides is, taken from the document of its loaded family:
+    /// the faces it builds must be those the document stores for its forms, once for each patch, and every plane of the shape the
+    /// file stores for its symbol must hold a face it builds. Null where they are not.</summary>
+    private static Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>? FromDocument(NestedShape shape, NestedSolution solution,
+        FamilyPlacement placement, FamilyRecords records, IReadOnlySet<long> given, Func<GeoFace, int> materialOf)
+    {
+        if (shape.Inner != null || shape.IsCutter || shape.Matched.Count == 0
+            || solution.Shown.Revolutions.Any(turn => shape.Model.Revolutions.Single(form => form.ElementId == turn.ElementId) is var kept
+                && (turn.StartAngle != kept.StartAngle || turn.EndAngle != kept.EndAngle))
+            || !solution.Positions.Zip(shape.Model.Variables).All(pair => Math.Abs(pair.First - pair.Second.Stored) <= FamilyNested.SavedTolerance))
+            return null;
+        var stored = new Dictionary<(int, FamilyFaceKey), GeoFace>();
+        foreach (var (element, key, patch) in shape.Matched) stored.TryAdd((element, key), patch);
+        // A void only cuts: it is no face of the instance. The solids of a combination are cut as one shape in the one style every
+        // face of them takes (see Computed), which the document stores for those of them that it holds a face of.
+        var voids = solution.Shown.Combinations.SelectMany(combination => combination.Voids).ToHashSet();
+        var solids = FamilyNested.Joining(solution).SelectMany(combination => combination.Members.Except(combination.Voids)).ToHashSet();
+        var styles = stored.Where(pair => solids.Contains(pair.Key.Item1)).Select(pair => pair.Value)
+            .GroupBy(face => (materialOf(face), face.GeometryStyle, face.NestedRenderStyleId)).ToList();
+        if (solids.Count > 0 && styles.Count != 1) return null;
+        var built = FamilyNested.Faces(solution, placement).Where(face => !voids.Contains(face.ElementId)).ToList();
+        var result = new Dictionary<(int, FamilyFaceKey), GeoFace>();
+        foreach (var (element, key, _) in built)
+        {
+            if (stored.TryGetValue((element, key), out var patch)) result[(element, key)] = patch;
+            else if (solids.Contains(element)) result[(element, key)] = styles[0].First();
+            else return null;
+            if (shape.FinishOf(element, key) is long parameter && given.Contains(parameter)) return null;
+        }
+        // The planes of the symbol are in the frame of the loaded family.
+        var local = FamilyNested.Faces(solution with { Origin = [0, 0, 0] },
+            new FamilyPlacement(placement.ElementId, 0, 0, [], [[1, 0, 0], [0, 1, 0], [0, 0, 1]], null));
+        var symbol = records.Symbols!.Single(item => item.Id == placement.SymbolId);
+        bool Lies(FamilyLocalPlane plane, GeoFace face) => face.OuterVertices!.All(point => Math.Abs(Enumerable.Range(0, 3)
+                .Sum(i => plane.Normal[i] * (point[i] - plane.Origin[i]))) <= FamilyNested.SavedTolerance)
+            && Math.Abs(Math.Abs(Enumerable.Range(0, 3).Sum(i => plane.Normal[i] * face.Normal[i])) - 1) <= FamilyNested.SavedTolerance;
+        return symbol.Faces.Values.All(plane => local.Any(face => Lies(plane, face.Face))) ? result : null;
     }
 
     // The planes of the cut at the facets of the file do not tell a curved face that another form shapes from one it does not: a

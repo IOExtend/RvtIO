@@ -1096,6 +1096,70 @@ public class FamilyModelBuilderTests
         Assert.Equal(("unverified-anchor", "31"), (refusal?.Code, refusal?.Detail));
     }
 
+    private const int RegionSketch = 90, RegionLine = 91, RegionDimension = 95;
+
+    /// <summary>The leaf with a filled region (the sketch 90 of a FilledRegion, a line of it) and a locked alignment of that line to
+    /// <paramref name="other"/> along the first axis; <paramref name="labelled"/> adds a length that names the line too.</summary>
+    private static FamilyRecords WithRegionAlignedTo(int other, bool labelled = false)
+    {
+        var leaf = SyntheticFamily.Leaf();
+        var records = leaf with
+        {
+            Planes = other < 100 ? leaf.Planes : [.. leaf.Planes, new(other, "RefPlane", 12, [1.5, 0, 0], [1, 0, 0])],
+            Lines = [.. leaf.Lines, new(RegionLine, RegionSketch, true, [1.5, -3, 0], [1.5, -2, 0])],
+            Dimensions = [.. leaf.Dimensions, SyntheticFamily.Alignment(RegionDimension, 0, (other, 0, -1), (RegionLine, 0, -1))],
+            Referrers =
+            [
+                .. leaf.Referrers,
+                new(RegionDimension, "Alignment", "GeomSegInPlaneRef.GeomRef.m_elemId", other),
+                new(RegionDimension, "Alignment", "GeomSegInPlaneRef.GeomRef.m_elemId", RegionLine),
+                new(RegionSketch, "VarSketch", "ElementIdIndexPairSet.ElementIdPlusIndex.m_elementId", RegionLine),
+                new(99, "FilledRegion", "SketchedRegion.m_sketchId", RegionSketch),
+            ],
+        };
+        return labelled
+            ? records.Add(SyntheticFamily.Linear(96, 0, 12, [(1, 0, -1), (RegionLine, 0, -1)], [FamilyRules.LockedSegmentFlag], [-1], [1.5]))
+                .Add(new FamilyReferrer(96, "LinearDimString", "GeomSegInPlaneRef.GeomRef.m_elemId", RegionLine))
+            : records;
+    }
+
+    // A filled region is a drawing of one view that no solid depends on: a locked alignment of its line to an older plane drags the
+    // region after the plane and holds nothing of the shape.
+    [Fact]
+    public void ALockedAlignmentThatOnlyDragsAFilledRegionAfterAnOlderPlaneHoldsNothing()
+    {
+        var model = Model(WithRegionAlignedTo(3));
+
+        Assert.DoesNotContain(model.Equations, equation => equation.SourceElementId == RegionDimension);
+    }
+
+    // Where the plane is younger than the region line, the alignment moves the plane (the older stays), which is not read; and a
+    // length that names the line as well holds the region by itself: the alignment is read as any other then, and is not dropped.
+    [Theory]
+    [InlineData(120, false)]
+    [InlineData(3, true)]
+    public void AnAlignmentToAFilledRegionThatIsNotJustDraggedIsNotDropped(int other, bool labelled)
+    {
+        var (model, refusal) = FamilyModelBuilder.Build(WithRegionAlignedTo(other, labelled));
+
+        Assert.True(refusal != null || model!.Equations.Any(equation => equation.SourceElementId == RegionDimension),
+            "the alignment of the region line is neither read nor refused");
+    }
+
+    // A right side that nothing keeps along its axis, whose place a locked length gives and an unlocked length to the right plane
+    // asks to follow that plane: Revit may turn the side to meet it, which the model does not follow, so the width that moves the
+    // plane is refused. With the side kept by a lock to the plane the unlocked length is implied and moves nothing.
+    [Fact]
+    public void AnUnlockedLengthToAnEndOfALineNothingKeepsAlongItsAxisHasToHold()
+    {
+        var records = SyntheticFamily.Leaf().Without(31)
+            .Add(SyntheticFamily.Linear(36, 0, 8, [(1, 0, -1), (42, 0, 1)], [FamilyRules.LockedSegmentFlag], [-1], [1.5]))
+            .Add(SyntheticFamily.Linear(37, 0, 8, [(3, 0, -1), (42, 0, 1)], [FamilyRules.UnlockedSegmentFlag], [-1], [0]));
+
+        Assert.Null(Solve(records).Refusal);
+        Assert.Equal("inconsistent", Solve(records, width: 4).Refusal?.Code);
+    }
+
     private static FamilyRecords Unlocked(int alignment)
     {
         var leaf = SyntheticFamily.Leaf();
@@ -1901,6 +1965,24 @@ public class FamilyModelBuilderTests
         Assert.Equal((lengthStart, lengthEnd), (start, end));
     }
 
+    // The flags 141 (140 with the bit 0x1) of one unlocked unlabelled segment are read as the flags 140 are; no other 141 is known.
+    [Theory]
+    [InlineData(0, -1, false, true)]
+    [InlineData(0, Height, false, false)]
+    [InlineData(1, -1, false, false)]
+    [InlineData(0, -1, true, false)]
+    public void TheFlags141OfOneUnlabelledSegmentAreALengthAndNoOtherIs(long segmentFlags, long parameter, bool driven, bool known)
+    {
+        var leaf = SyntheticFamily.Leaf();
+        var dimension = leaf.Dimensions.Single(d => d.Id == 24) with
+        {
+            Flags = 141, SegmentFlags = [segmentFlags], ParameterIds = [parameter], DrivenSegments = driven ? new HashSet<int> { 0 } : new HashSet<int>(),
+        };
+
+        Assert.Equal(known, dimension.HasKnownFlags);
+        Assert.False(dimension.IsEquality && known);
+    }
+
     [Theory]
     [InlineData(140, 1, Height, false)]
     [InlineData(140, 0, Height, true)]
@@ -2078,6 +2160,23 @@ public class FamilyModelBuilderTests
     // A model text no type shows stands on its work plane (here the level, normal along z) and moves nothing else. What places it
     // along an axis of that plane, alone, holds nothing of the shape.
     private const int Text = 60;
+
+    // A model text is read only on a work plane across an axis, and for the property that shows it: what else a parameter drives of
+    // it (its words, its size) is not known.
+    private static FamilyRecords WithModelText(double[] normal, params FamilyAssociation[] associations) =>
+        SyntheticFamily.Leaf() with
+        {
+            Texts = [new FamilyInstanceRecord(Text, -1, -1, [0, 0, 0], [[1, 0, 0], [0, 1, 0], [0, 0, 1]], -1, null, normal)],
+            Associations = [.. SyntheticFamily.Leaf().Associations, .. associations],
+        };
+
+    [Fact]
+    public void AModelTextOnAWorkPlaneAcrossNoAxisIsUnsupported() =>
+        AssertRefused(WithModelText([1, 1, 0]), "unsupported-construct", $"work plane of model text {Text}");
+
+    [Fact]
+    public void AModelTextWhoseWordsAParameterDrivesIsUnrecognized() =>
+        AssertRefused(WithModelText([0, 0, 1], new FamilyAssociation(Text, 123, 200)), "unrecognized-reference", $"association 123 of element {Text}");
 
     private static FamilyRecords WithHiddenText(params FamilyDimensionRecord[] dimensions) => WithHiddenText(false, dimensions);
 

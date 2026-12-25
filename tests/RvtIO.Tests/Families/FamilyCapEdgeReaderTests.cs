@@ -18,7 +18,7 @@ public class FamilyCapEdgeReaderTests
     private const int OwnerId = 70, SweepId = 51, PathId = 59, MemberId = 57;
     private const int AnchorMemberId = 58, AnchorLineId = 1;
     private const int PathSketchId = 60, ProfileSketchId = 160, ProfileLineId = 161;
-    private const int ExtrusionId = 150, SketchPlaneId = 90;
+    private const int ExtrusionId = 150, SketchPlaneId = 90, ViewId = 91;
     private const int Plane0 = 80, Plane1 = 81, Plane2 = 82;
     private const int ProfileCurveTag = 0, PathCurveTag = 10, EdgeTag = 20;
     private const long Wide = (1L << 32);
@@ -78,6 +78,90 @@ public class FamilyCapEdgeReaderTests
             // The sweep names its path, which the path of an undrawn sweep is known by.
             Assert.Contains(records.Referrers, r => r.Field == "SweepElem.m_path3dId"
                 && r.RecordId == Local(SweepId) && r.TargetId == Local(PathId));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    // The offset a profile is placed with is float noise when it is none; a real offset, or one that is not a number, is not computed.
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(2e-14, true)]
+    [InlineData(-5e-10, true)]
+    [InlineData(1e-6, false)]
+    [InlineData(-0.01, false)]
+    [InlineData(double.NaN, false)]
+    public void OnlyFloatNoiseIsNoProfileOffset(double offset, bool read)
+    {
+        string path = TestFiles.Scratch($"cap-edge-reader-{Guid.NewGuid():N}.rfa");
+        try
+        {
+            SyntheticFamilyFile.Write(path, false, 61, 65, ProfileLineId, profileOffset: offset);
+            using var root = RootStorage.OpenRead(path);
+            long[] owners = [OwnerId, SketchPlaneId, Plane0, Plane1, Plane2, ProfileSketchId, ProfileLineId, SweepId,
+                PathId, MemberId, 65, 61, PathSketchId];
+            var elements = owners.ToDictionary(id => (int)id, _ => new Element());
+
+            var records = FamilyRelationReader.Read(root, elements, new ElementIdMap([]), OwnerId, null, [Form(SweepId, "SweepElem")])!;
+
+            Assert.Equal(read, records.Sweeps!.Count == 1);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    // The plane of a plan view of the family is no plane a dimension moves, so a sketch standing on it follows nothing; the plane of
+    // another element named in its place is not known.
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(1, true)]
+    [InlineData(2, false)]
+    public void AProfileOnThePlaneOfAPlanViewFollowsNothing(int sketchPlaneOn, bool read)
+    {
+        string path = TestFiles.Scratch($"cap-edge-reader-{Guid.NewGuid():N}.rfa");
+        try
+        {
+            SyntheticFamilyFile.Write(path, true, 61, 65, ProfileLineId, sketchPlaneOn: sketchPlaneOn);
+            using var root = RootStorage.OpenRead(path);
+            long[] owners = [OwnerId, SketchPlaneId, Plane0, Plane1, Plane2, ProfileSketchId, ProfileLineId, SweepId,
+                PathId, MemberId, 65, 61, PathSketchId, ViewId, ExtrusionId];
+            var elements = owners.ToDictionary(id => (int)id, _ => new Element());
+
+            var records = FamilyRelationReader.Read(root, elements, new ElementIdMap([]), OwnerId, null,
+                [Form(ExtrusionId, "ExtrusionElem"), Form(SweepId, "SweepElem")])!;
+
+            Assert.True(read == (records.Extrusions.Count == 1), string.Join(" | ", records.UnsupportedContent));
+            if (sketchPlaneOn == 1) Assert.Null(Assert.Single(records.Extrusions).PlaneHost);
+            if (!read) Assert.Contains(records.UnsupportedContent, text => text.Contains("OnDBViewPlaneRef of sketch plane"));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    // A member that refers to nothing but the members of its path was drawn: the path takes the plane its curves lie in, which a
+    // path that runs in one line leaves open.
+    [Fact]
+    public void ADrawnPathInOneLineHasNoPlaneAndIsNotRead()
+    {
+        string path = TestFiles.Scratch($"cap-edge-reader-{Guid.NewGuid():N}.rfa");
+        try
+        {
+            SyntheticFamilyFile.Write(path, false, 61, 65, ProfileLineId, drawn: true);
+            using var root = RootStorage.OpenRead(path);
+            long[] owners = [OwnerId, SketchPlaneId, Plane0, Plane1, Plane2, ProfileSketchId, ProfileLineId, SweepId,
+                PathId, MemberId, 65, 61, PathSketchId];
+            var elements = owners.ToDictionary(id => (int)id, _ => new Element());
+
+            var records = FamilyRelationReader.Read(root, elements, new ElementIdMap([]), OwnerId, null, [Form(SweepId, "SweepElem")])!;
+
+            Assert.Empty(records.Sweeps!);
+            Assert.Contains(records.UnsupportedContent, text => text.Contains("more than one plane"));
         }
         finally
         {
@@ -189,6 +273,7 @@ public class FamilyCapEdgeReaderTests
         internal static int SketchBase, Path3d, CurveLoop, CellList, GroupHelper, Path3dGroupHelper;
         internal static int ElementIdPlusIndex, ElementIdIndexPairSet;
         internal static int Plane, DatumPlane, RefPlaneBase, ProfileRefPlane, Sketch, SketchPlane;
+        internal static int OneElementMovablePlaneRef, OnDBViewPlaneRef, DBViewPlan;
         internal static int GeomRef, GeomOnPlaneRef, DummyPlaneRef, CurveElem, CurveDriver, GInfo, GCurve, GLine;
         internal static int GroupMembership, SketchMembership, Path3dMembership, EdgeRefCurveData;
         internal static int ProfileData, SweepElem, FaceHist, FaceHistEntry, EdgeHist, EdgeHistEntry;
@@ -253,6 +338,9 @@ public class FamilyCapEdgeReaderTests
         Ids.GeomRef = Add("GeomRef", null, Ref("m_elemId", Ids.ElementId), I("m_geomTag"), I("m_subTag"));
         Ids.GeomOnPlaneRef = Add("GeomOnPlaneRef", Ids.GeomRef);
         Ids.DummyPlaneRef = Add("DummyPlaneRef", Ids.GeomRef);
+        Ids.OneElementMovablePlaneRef = Add("OneElementMovablePlaneRef", Ids.GeomRef, Ref("m_datumPlaneId", Ids.ElementId));
+        Ids.OnDBViewPlaneRef = Add("OnDBViewPlaneRef", Ids.OneElementMovablePlaneRef);
+        Ids.DBViewPlan = Add("DBViewPlan", Ids.Element);
         Ids.CurveDriver = Add("CurveDriver", null, Ptr("m_pCrv", 1));
         Ids.GInfo = Add("GInfo", null, I("m_tag"));
         Ids.GCurve = Add("GCurve", Ids.GInfo, Fixed("m_endParams", 7, 2));
@@ -342,7 +430,8 @@ public class FamilyCapEdgeReaderTests
     {
         internal static void Write(string path, bool capEdge, long pathLineSource, long otherLineSource, long profileLineSource,
             long sweepProfileSketch = ProfileSketchId, long pathUser = SweepId, bool anchorMember = false,
-            bool anchorInTable = false, bool picksAnchor = false, PathDefect defect = PathDefect.None)
+            bool anchorInTable = false, bool picksAnchor = false, PathDefect defect = PathDefect.None, double profileOffset = 0, bool drawn = false,
+            int sketchPlaneOn = 0)
         {
             byte[] schema = BuildSchema(defect == PathDefect.NoMemberTable);
             using var root = RootStorage.Create(path, OpenMcdf.Version.V4);
@@ -353,24 +442,25 @@ public class FamilyCapEdgeReaderTests
             var records = new List<(ulong Owner, ushort ClassTag, byte[] Payload)>
             {
                 ((ulong)OwnerId, (ushort)Ids.Family, Family()),
-                ((ulong)SketchPlaneId, (ushort)Ids.SketchPlane, SketchPlane()),
+                ((ulong)SketchPlaneId, (ushort)Ids.SketchPlane, SketchPlane(sketchPlaneOn)),
                 ((ulong)Plane0, (ushort)Ids.ProfileRefPlane, PlaneRecord(Plane0, -1, MemberId)),
                 ((ulong)Plane1, (ushort)Ids.ProfileRefPlane, PlaneRecord(Plane1, Plane0, MemberId)),
                 ((ulong)Plane2, (ushort)Ids.ProfileRefPlane, PlaneRecord(Plane2, Plane0, MemberId)),
                 ((ulong)ProfileSketchId, (ushort)Ids.Sketch,
                     Sketch(ProfileSketchId, capEdge, capEdge ? [ProfileCurveTag] : [], capEdge ? [profileLineSource] : [])),
                 ((ulong)profileLineSource, (ushort)Ids.CurveElem, Line(profileLineSource, ProfileSketchId, ProfileCurveTag, [0, 0, 0], [1, 0, 0])),
-                ((ulong)SweepId, (ushort)Ids.SweepElem, Sweep(sweepProfileSketch)),
+                ((ulong)SweepId, (ushort)Ids.SweepElem, Sweep(sweepProfileSketch, profileOffset)),
                 ((ulong)PathId, (ushort)Ids.Path3d,
                     Path(pathUser, capEdge ? [0, 0, 0.5] : picksAnchor ? [0, 1, 0] : [0, 0, 0],
                         capEdge ? [1, 0, 0.5] : picksAnchor ? [1.5, 1, 0] : [1, 0, 0], anchorInTable, picksAnchor, defect)),
                 ((ulong)MemberId, (ushort)Ids.CurveElem, capEdge
                     ? Member(ExtrusionId, EdgeTag, -1)
-                    : Member(pathLineSource, 0, -1)),
+                    : Member(drawn ? MemberId : pathLineSource, 0, -1)),
                 ((ulong)otherLineSource, (ushort)Ids.CurveElem, anchorMember
                     ? Line(otherLineSource, PathSketchId, 0, [0, 1, 0], [1.5, 1, 0])
                     : Line(otherLineSource, 62, 0, [3, 0, 0], [4, 0, 0])),
             };
+            if (sketchPlaneOn == 1) records.Add(((ulong)ViewId, (ushort)Ids.DBViewPlan, View()));
             if (anchorMember)
                 records.Add(((ulong)AnchorMemberId, (ushort)Ids.CurveElem, Member(otherLineSource, 0, -1)));
             if (!capEdge)
@@ -400,13 +490,24 @@ public class FamilyCapEdgeReaderTests
 
         private static void PlaneBody(Body b) => b.Doubles(0, 0, 0, 1, 0, 0, 0, 1, 0);
 
-        private static byte[] SketchPlane() => Body.Root(b =>
+        // sketchPlaneOn: 0 a reference plane, 1 the plane of a plan view, 2 the plane of something that is no view (a reference plane named
+        // as a view plane).
+        private static byte[] SketchPlane(int on) => Body.Root(b =>
         {
             b.NullPointer();
             b.NullPointer();
             b.Id(OwnerId);
             b.Bool(false);
-            b.Pointer(Ids.GeomOnPlaneRef, p => { p.Id(Plane0); p.Int(0); p.Int(-1); });
+            if (on == 0) b.Pointer(Ids.GeomOnPlaneRef, p => { p.Id(Plane0); p.Int(0); p.Int(-1); });
+            else b.Pointer(Ids.OnDBViewPlaneRef, p => { p.Id(-1); p.Int(0); p.Int(-1); p.Id(on == 1 ? ViewId : Plane0); });
+            b.Bool(false);
+        });
+
+        private static byte[] View() => Body.Root(b =>
+        {
+            b.NullPointer();
+            b.NullPointer();
+            b.Id(OwnerId);
             b.Bool(false);
         });
 
@@ -511,7 +612,7 @@ public class FamilyCapEdgeReaderTests
             }));
         });
 
-        private static byte[] Sweep(long profileSketch) => Body.Root(b =>
+        private static byte[] Sweep(long profileSketch, double profileOffset = 0) => Body.Root(b =>
         {
             b.NullPointer();
             b.Pointer(Ids.CellList, cells => cells.PointerArray((Ids.GenSweepGStep, step =>
@@ -521,7 +622,7 @@ public class FamilyCapEdgeReaderTests
             })));
             b.Id(OwnerId);
             b.Bool(false);
-            b.Double(0); b.Double(0); b.Double(0);
+            b.Double(profileOffset); b.Double(0); b.Double(0);
             b.Id(profileSketch);
             b.Id(-1);
             b.Id(Plane0);

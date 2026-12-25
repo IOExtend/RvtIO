@@ -397,7 +397,9 @@ public class FamilyNestedFormTests
     [InlineData("centre idle text unshown", SymbolId, null)]
     [InlineData("centre pinned passed text", SymbolId, null)]
     [InlineData("centre pinned passed text unshown", SymbolId, null)]
-    [InlineData("named at origin unshown", SymbolId, "plane 2 of instance 80 measured by 62")]
+    // A plane the loaded family moves is held for an instance no type shows only where its family does not reproduce its saved state;
+    // else the family stands in for the instance and gives the place of the plane in each type.
+    [InlineData("named at origin unshown", SymbolId, null)]
     // The centre stays where locked relations that no width gives hold it, or where a pin holds it whatever else is aligned to it.
     [InlineData("centre locked", SymbolId, null)]
     [InlineData("centre locked unshown", SymbolId, null)]

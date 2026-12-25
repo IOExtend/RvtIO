@@ -220,6 +220,46 @@ public class FamilyExtrusionTests
             && face.OuterVertices.Count(corner => corner[2] == 2) == 2));
     }
 
+    // A blend drawn from the upper profile down to the lower one is the same solid as drawn upward, and a plain extrusion
+    // that ends below its start is still refused.
+    [Fact]
+    public void ABlendDrawnDownwardIsTheSameSolid()
+    {
+        var up = Blend(Rectangle(0, 0, 2, 2), Rectangle(0.5, 0.5, 1.5, 1.5));
+        var (model, positions) = (up.Model, up.Positions);
+        var down = positions.ToArray();
+        (down[model.Extrusions[0].Start], down[model.Extrusions[0].End]) = (positions[model.Extrusions[0].End], positions[model.Extrusions[0].Start]);
+
+        Assert.Null(FamilyContourChecks.Check(model, down, new Dictionary<long, double>()));
+        var faces = FamilyExtrusionBuilder.Faces(model.Extrusions[0], down, _ => 0);
+        Assert.Equal(6, faces.Count);
+        var (volume, failed) = Measure(faces);
+        Assert.Equal(0, failed);
+        // The wide square is now the upper profile of a solid that narrows downward: its volume is that of the frustum.
+        Assert.Equal((4 + 1 + 2) / 3.0, volume, 1e-9);
+        var plain = Prism(2, 1, Rectangle(0, 0, 2, 2));
+        var turned = plain.Positions.ToArray();
+        (turned[plain.Model.Extrusions[0].Start], turned[plain.Model.Extrusions[0].End]) = (plain.Positions[plain.Model.Extrusions[0].End], plain.Positions[plain.Model.Extrusions[0].Start]);
+        Assert.Equal("degenerate-geometry", FamilyContourChecks.Check(plain.Model, turned, new Dictionary<long, double>())?.Code);
+    }
+
+    // Which end of a blend the file stores looking into the solid is known only for the way the saved type draws it: a type that
+    // draws the blend the other way round is refused, where the saved type is drawn that way it is computed.
+    [Fact]
+    public void ABlendWithAnInwardEndIsComputedOnlyAsDrawnInTheSavedType()
+    {
+        var up = Blend(Rectangle(0, 0, 2, 2), Rectangle(0.5, 0.5, 1.5, 1.5), startInward: true);
+        var extrusion = up.Model.Extrusions[0];
+        var down = up.Positions.ToArray();
+        (down[extrusion.Start], down[extrusion.End]) = (up.Positions[extrusion.End], up.Positions[extrusion.Start]);
+        var savedDown = up.Model with { Variables = [.. down.Select(value => new FamilyVariable(value, false))] };
+
+        Assert.Null(FamilyContourChecks.Check(up.Model, up.Positions, new Dictionary<long, double>()));
+        Assert.Equal("degenerate-geometry", FamilyContourChecks.Check(up.Model, down, new Dictionary<long, double>())?.Code);
+        Assert.Null(FamilyContourChecks.Check(savedDown, down, new Dictionary<long, double>()));
+        Assert.Equal("degenerate-geometry", FamilyContourChecks.Check(savedDown, up.Positions, new Dictionary<long, double>())?.Code);
+    }
+
     // The file stores the end faces of some blends looking into the solid, which a blend is built with.
     [Fact]
     public void AnEndOfABlendStoredInwardLooksIntoTheSolid()
