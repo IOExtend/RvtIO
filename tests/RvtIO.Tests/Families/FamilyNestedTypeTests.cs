@@ -337,6 +337,55 @@ public sealed class FamilyNestedTypeTests
         Assert.Equal("underdetermined", refusal!.Code);
     }
 
+    // Two parameters of the host that give one text of the loaded family give it one only where they give the same.
+    [Theory]
+    [InlineData(1, true)]
+    [InlineData(0, false)]
+    public void TwoTextsOfTheHostForOneParameterAreRefusedWhereTheyDiffer(int second, bool refused)
+    {
+        const long One = 301, Two = 302;
+        var host = Host((Saved, 0.5)) with
+        {
+            Associations = [new(Instance, HostCaption, One), new(Saved, HostCaption, Two)],
+            HostTexts = new Dictionary<long, IReadOnlyList<string>> { [One] = ["a", "b"], [Two] = ["a", "b"] },
+        };
+        host = host with { Associations = [host.Associations[0]], Symbols = [host.Symbols![0] with { Associations = [new(Saved, HostCaption, Two)] }] };
+
+        var (values, refusal) = Values(Shape([(0.5, 3)]), host, (One, 0), (Two, second));
+
+        Assert.Equal(refused, values == null);
+        if (refused) Assert.Contains($"two parameters of the host give parameter {Caption}", refusal!.Detail);
+    }
+
+    // A text of the saved symbol that a formula reads and the chosen symbol does not hold would be that of the document.
+    [Theory]
+    [InlineData(true, false, false, true)]
+    [InlineData(false, false, false, false)]
+    [InlineData(true, true, false, false)]
+    [InlineData(true, false, true, false)]
+    public void AChosenTypeWithoutATextTheSavedOneHoldsIsRefusedWhereAFormulaReadsIt(bool read, bool held, bool given, bool refused)
+    {
+        const long One = 301;
+        var walk = new WideBlockWalker.Walk();
+        if (read) walk.Captures.Add(new("formula-reference", default, Caption, 0, null, false, 0, "ParameterExpression", "formula-reference"));
+        var shape = Shape([(0.5, 3), (0.7, 3)]);
+        shape = new NestedShape { Link = shape.Link, Model = shape.Model, Formulas = Formulas(walk), TypeValues = shape.TypeValues, Types = shape.Types };
+        var host = Host((Saved, 0.5), (Other, 0.7));
+        var text = new Dictionary<long, string> { [HostCaption] = "b" };
+        host = host with
+        {
+            Associations = given ? [new(Instance, -1, Choice), new(Instance, HostCaption, One)] : [new(Instance, -1, Choice)],
+            HostTexts = new Dictionary<long, IReadOnlyList<string>> { [One] = ["c"] },
+            Symbols = [host.Symbols![0] with { Texts = text }, held ? host.Symbols[1] with { Texts = text } : host.Symbols[1]],
+        };
+
+        var (values, refusal) = Values(shape, host, (Choice, Other), (One, 0));
+
+        Assert.Equal(refused, values == null);
+        if (refused) Assert.Contains("may not change what the instance has", refusal!.Detail);
+        Assert.NotNull(Values(shape, host, (Choice, Saved), (One, 0)).Values);
+    }
+
     private static FamilyRecords WithWholes(FamilyRecords host, params (long Id, long Value)[] wholes) =>
         host with { Symbols = [.. host.Symbols!.Select(symbol => symbol with { Wholes = wholes.ToDictionary(whole => whole.Id, whole => whole.Value) })] };
 

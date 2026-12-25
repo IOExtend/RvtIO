@@ -257,6 +257,21 @@ public class FamilyFormulaTests
         Assert.False(FamilyFormulas.KeysFit(table, [new(Text: "z"), new(Text: "w")]));
     }
 
+    // The tolerance of a lookup is relative, so a key of zero with the noise of a sum is close to no zero: the row is there all the
+    // same, and the default of the formula is not what the size gets.
+    [Fact]
+    public void AKeyOfZeroWithRoundingNoiseIsNotTakenForASizeTheTableLacks()
+    {
+        var table = new FamilyFormulas.SizeTable("sizes", ["", "type", "outer"], [["a", "x", 0.0], ["b", "y", 1.0]]);
+        double noise = 0.1 * 3 - 0.3;
+
+        Assert.NotEqual(0, noise);
+        Assert.Empty(FamilyFormulas.RowsOf(table, [new(Text: "x"), new(noise)])!);
+        Assert.True(FamilyFormulas.HasNear(table, [new(Text: "x"), new(noise)]));
+        Assert.False(FamilyFormulas.HasNear(table, [new(Text: "y"), new(noise)]));
+        Assert.False(FamilyFormulas.HasNear(table, [new(Text: "x"), new(1e-6)]));
+    }
+
     // The unit of a column nobody asks for need not be known: a kilogram per metre is no length, but a table with such a column
     // still gives the sizes. Its numbers are none; a column in a unit that is known is read as ever.
     [Fact]

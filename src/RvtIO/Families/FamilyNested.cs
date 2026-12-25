@@ -408,7 +408,10 @@ internal static class FamilyNested
                 if (!shape.Link.HostToNested.TryGetValue(association.ElementPropertyId, out long textual) || !shape.Formulas.IsText(textual)
                     || (int)value < 0 || (int)value >= hostTexts.Count)
                     return No("unrecognized-reference", $"association {association.ElementPropertyId} of instance {instance}");
-                texts[textual] = hostTexts[(int)value];
+                string given = hostTexts[(int)value];
+                if (texts.TryGetValue(textual, out string? other) && other != given)
+                    return No("unsupported-construct", $"two parameters of the host give parameter {textual} of the loaded family");
+                texts[textual] = given;
                 continue;
             }
             // A parameter of the host that chooses the type of the loaded family gives the element the instance is of.
@@ -445,6 +448,10 @@ internal static class FamilyNested
                 return No("unsupported-construct", $"the type chosen for instance {instance} has other parameters associated");
             // An instance keeps its own numbers when its type changes, and which those are is not read: what the chosen symbol
             // does not hold must be what the saved one gives.
+            // So must a text a formula reads: without it the formula would take the one of the document, which is of another type.
+            if (own.Texts.Keys.Any(id => shape.Link.HostToNested.TryGetValue(id, out long text) && shape.Formulas.IsText(text)
+                    && !texts.ContainsKey(text) && shape.Formulas.Reads(text)))
+                return No("unsupported-construct", $"the type chosen for instance {instance} may not change what the instance has");
             var held = Typed(shape, own);
             var driven = shape.Formulas.Driven;
             if (Untyped(shape, held, input, true) is not { } kept

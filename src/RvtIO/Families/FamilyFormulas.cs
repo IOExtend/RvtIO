@@ -361,6 +361,8 @@ internal sealed class FamilyFormulas
             if (rows is { Count: 0 })
             {
                 if (!KeysFit(table, keys)) throw Unsupported("size_lookup keys of another kind than their columns");
+                // The tolerance is relative, so rounding takes a key of zero off its row: the default is not the answer there.
+                if (HasNear(table, keys)) throw Unsupported("size_lookup keys within rounding of a row");
                 return argument(2);
             }
             if (rows is not [var found]) throw new Refused("underdetermined", $"row of {tableName} for {Keys()}");
@@ -384,6 +386,12 @@ internal sealed class FamilyFormulas
     internal static bool KeysFit(SizeTable table, IReadOnlyList<Val> keys) =>
         table.Rows.All(row => keys.Select((key, index) => key.Text != null ? row[index + 1] is string
             : row[index + 1] is double number && !double.IsNaN(number)).All(fits => fits));
+
+    /// <summary>Whether a row of <paramref name="table"/> has the <paramref name="keys"/> but for a rounding of its numbers that the
+    /// relative tolerance does not cover, as that of a zero.</summary>
+    internal static bool HasNear(SizeTable table, IReadOnlyList<Val> keys) =>
+        table.Rows.Any(row => keys.Select((key, index) => key.Text != null ? row[index + 1] is string cell && cell == key.Text
+            : row[index + 1] is double number && (Close(number, key.Number) || Math.Abs(number - key.Number) <= Tolerance)).All(match => match));
 
     /// <summary>The rows of <paramref name="table"/> whose columns after the first are <paramref name="keys"/>, in order: a text key
     /// is the same text, a number key a number that is close. Null when a text key would pick other rows if the case of a text
