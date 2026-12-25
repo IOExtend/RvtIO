@@ -10,8 +10,8 @@ namespace RvtIO.Tests.Families;
 public sealed class FamilyNestedTypeTests
 {
     // Parameters of the loaded family, those of the host paired with them, and one of the host that chooses a symbol.
-    private const long Width = 1, Depth = 2, Angle = 3, Caption = 4;
-    private const long HostWidth = 101, HostAngle = 103, HostCaption = 104, Choice = 200;
+    private const long Width = 1, Depth = 2, Angle = 3, Caption = 4, Count = 5;
+    private const long HostWidth = 101, HostAngle = 103, HostCaption = 104, HostCount = 105, Choice = 200;
     private const int Saved = 10, Other = 11, Instance = 20, Solid = 50;
     private const long Loaded = 999;
 
@@ -263,9 +263,144 @@ public sealed class FamilyNestedTypeTests
         Assert.Equal(refused, refusal?.Detail.Contains("beside its origin") ?? false);
     }
 
+    // A symbol holds the whole number of a yes/no or a count beside the real one, which is then zero: the instance has the whole.
+    [Fact]
+    public void AWholeNumberTheSymbolHoldsIsTheNumberOfTheInstance()
+    {
+        var host = WithWholes(Host((Saved, 0.5)), (HostCount, 3));
+
+        Assert.Equal(3, Values(Shape([(0.5, 3)]), host).Values![Count]);
+        Assert.Equal(1, Values(Shape([(0.5, 3)]), Host((Saved, 0.5))).Values![Count]);
+    }
+
+    // A real number and a whole one of one id are two numbers: each is taken by the storage of the parameter of the loaded family.
+    [Fact]
+    public void ARealNumberIsNotTakenForAWholeOneNorAWholeOneForARealOne()
+    {
+        var host = WithWholes(Host((Saved, 0.5)), (HostCount, 3), (HostWidth, 9));
+        host = host with { Symbols = [host.Symbols![0] with { Values = new Dictionary<long, double> { [HostWidth] = 0.5, [HostCount] = 7 } }] };
+
+        var values = Values(Shape([(0.5, 3)]), host).Values!;
+
+        Assert.Equal(3, values[Count]);
+        Assert.Equal(0.5, values[Width]);
+        // The real number a symbol holds for a whole parameter is the zero beside its whole, and is not taken for it.
+        host = host with { Symbols = [host.Symbols![0] with { Wholes = new Dictionary<long, long>() }] };
+        Assert.Equal(1, Values(Shape([(0.5, 3)]), host).Values![Count]);
+    }
+
+    // A whole number of the symbol tells the types of the loaded family apart that its real numbers do not.
+    [Fact]
+    public void AWholeNumberTheSymbolHoldsTellsTypesApart()
+    {
+        var shape = TypesByCount();
+        var host = WithWholes(Host((Saved, 0.5)), (HostCount, 2));
+
+        Assert.Equal(4, Values(shape, host).Values![Depth]);
+        Assert.Contains("2 types", Values(shape, Host((Saved, 0.5))).Refusal!.Detail);
+    }
+
+    // A chosen symbol that holds no whole number tells no type apart: only the saved symbol is taken for the type of the saved state.
+    [Fact]
+    public void ASymbolThatHoldsNoWholeNumberTellsNoTypeApart()
+    {
+        var shape = TypesByCount();
+        var host = Host((Saved, 0.5), (Other, 0.5)) with { Associations = [new(Instance, -1, Choice)] };
+        host = host with { Symbols = [host.Symbols![0] with { Wholes = new Dictionary<long, long> { [HostCount] = 2 } }, host.Symbols[1]] };
+
+        Assert.Equal(4, Values(shape, host, (Choice, Saved)).Values![Depth]);
+        Assert.Contains("2 types", Values(shape, host, (Choice, Other)).Refusal!.Detail);
+    }
+
+    // A whole number that is measured is given by no symbol.
+    [Fact]
+    public void AMeasuredWholeNumberIsGivenByNoSymbol()
+    {
+        var shape = Shape([(0.5, 3)]);
+        shape = new NestedShape
+        {
+            Link = shape.Link, Model = shape.Model, TypeValues = shape.TypeValues, Types = shape.Types,
+            Formulas = new FamilyFormulas(null!, new WideBlockWalker.Walk(), new Dictionary<long, FamilyFormulas.Row>
+            {
+                [Width] = new(Width, StorageType.Double, null, false, new(9)),
+                [Depth] = new(Depth, StorageType.Double, null, false, new(9)),
+                [Angle] = new(Angle, StorageType.Double, null, false, new(0)),
+                [Caption] = new(Caption, StorageType.String, null, false, new(Text: "a")),
+                [Count] = new(Count, StorageType.Integer, null, true, new(1)),
+            }, []),
+        };
+
+        var (values, refusal) = Values(shape, WithWholes(Host((Saved, 0.5)), (HostCount, 3)));
+
+        // A measured number is given by no one: it is not the whole of the symbol.
+        Assert.Null(values);
+        Assert.Equal("underdetermined", refusal!.Code);
+    }
+
+    // Two parameters of the host that give one text of the loaded family give it one only where they give the same.
+    [Theory]
+    [InlineData(1, true)]
+    [InlineData(0, false)]
+    public void TwoTextsOfTheHostForOneParameterAreRefusedWhereTheyDiffer(int second, bool refused)
+    {
+        const long One = 301, Two = 302;
+        var host = Host((Saved, 0.5)) with
+        {
+            Associations = [new(Instance, HostCaption, One), new(Saved, HostCaption, Two)],
+            HostTexts = new Dictionary<long, IReadOnlyList<string>> { [One] = ["a", "b"], [Two] = ["a", "b"] },
+        };
+        host = host with { Associations = [host.Associations[0]], Symbols = [host.Symbols![0] with { Associations = [new(Saved, HostCaption, Two)] }] };
+
+        var (values, refusal) = Values(Shape([(0.5, 3)]), host, (One, 0), (Two, second));
+
+        Assert.Equal(refused, values == null);
+        if (refused) Assert.Contains($"two parameters of the host give parameter {Caption}", refusal!.Detail);
+    }
+
+    // A text of the saved symbol that a formula reads and the chosen symbol does not hold would be that of the document.
+    [Theory]
+    [InlineData(true, false, false, true)]
+    [InlineData(false, false, false, false)]
+    [InlineData(true, true, false, false)]
+    [InlineData(true, false, true, false)]
+    public void AChosenTypeWithoutATextTheSavedOneHoldsIsRefusedWhereAFormulaReadsIt(bool read, bool held, bool given, bool refused)
+    {
+        const long One = 301;
+        var walk = new WideBlockWalker.Walk();
+        if (read) walk.Captures.Add(new("formula-reference", default, Caption, 0, null, false, 0, "ParameterExpression", "formula-reference"));
+        var shape = Shape([(0.5, 3), (0.7, 3)]);
+        shape = new NestedShape { Link = shape.Link, Model = shape.Model, Formulas = Formulas(walk), TypeValues = shape.TypeValues, Types = shape.Types };
+        var host = Host((Saved, 0.5), (Other, 0.7));
+        var text = new Dictionary<long, string> { [HostCaption] = "b" };
+        host = host with
+        {
+            Associations = given ? [new(Instance, -1, Choice), new(Instance, HostCaption, One)] : [new(Instance, -1, Choice)],
+            HostTexts = new Dictionary<long, IReadOnlyList<string>> { [One] = ["c"] },
+            Symbols = [host.Symbols![0] with { Texts = text }, held ? host.Symbols[1] with { Texts = text } : host.Symbols[1]],
+        };
+
+        var (values, refusal) = Values(shape, host, (Choice, Other), (One, 0));
+
+        Assert.Equal(refused, values == null);
+        if (refused) Assert.Contains("may not change what the instance has", refusal!.Detail);
+        Assert.NotNull(Values(shape, host, (Choice, Saved), (One, 0)).Values);
+    }
+
+    private static FamilyRecords WithWholes(FamilyRecords host, params (long Id, long Value)[] wholes) =>
+        host with { Symbols = [.. host.Symbols!.Select(symbol => symbol with { Wholes = wholes.ToDictionary(whole => whole.Id, whole => whole.Value) })] };
+
+    // Two types of one width that differ in the depth and in the count.
+    private static NestedShape TypesByCount()
+    {
+        var shape = Shape([(0.5, 3)]);
+        IReadOnlyDictionary<long, double> one = new Dictionary<long, double> { [Width] = 0.5, [Depth] = 3, [Angle] = 0, [Count] = 1 };
+        IReadOnlyDictionary<long, double> two = new Dictionary<long, double> { [Width] = 0.5, [Depth] = 4, [Angle] = 0, [Count] = 2 };
+        return new NestedShape { Link = shape.Link, Model = shape.Model, Formulas = shape.Formulas, TypeValues = two, Types = [one, two] };
+    }
+
     private static readonly Dictionary<long, long> Pairs = new()
     {
-        [HostWidth] = Width, [HostAngle] = Angle, [HostCaption] = Caption,
+        [HostWidth] = Width, [HostAngle] = Angle, [HostCaption] = Caption, [HostCount] = Count,
     };
 
     private static FamilyFormulas Formulas(WideBlockWalker.Walk walk) => new(null!, walk, new Dictionary<long, FamilyFormulas.Row>
@@ -274,6 +409,7 @@ public sealed class FamilyNestedTypeTests
         [Depth] = new(Depth, StorageType.Double, null, false, new(9)),
         [Angle] = new(Angle, StorageType.Double, null, false, new(0)),
         [Caption] = new(Caption, StorageType.String, null, false, new(Text: "a")),
+        [Count] = new(Count, StorageType.Integer, null, false, new(1)),
     }, []);
 
     // A square of 1 about the x axis, swept back along it from 1 to 0; its profile turned by the parameter Angle. A lifted path

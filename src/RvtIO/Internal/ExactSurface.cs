@@ -128,6 +128,23 @@ internal sealed class ExactSurface
         return double.IsFinite(best) && (!onAxis || best < 1e-14);
     }
 
+    /// <summary>Whether the profile is a circle (a torus, a sphere), whose place along it is an angle that goes round.</summary>
+    internal bool ProfileIsCircle => _radius != 0;
+
+    /// <summary>Where a point stands on the surface in its own coordinates: the angle about the axis and the place along the
+    /// profile (the length along a line, the angle on a circle). False where the point has no such place.</summary>
+    internal bool TryParameters(double[] point, out double turn, out double along)
+    {
+        if (!TryLocate(point, out var nearest, out _, out turn, out along) || double.IsNaN(turn)) return false;
+        if (_radius == 0)
+        {
+            double[] d = [nearest[0] - _origin[0], nearest[1] - _origin[1], nearest[2] - _origin[2]];
+            double radial = Dot(d, _x) * Math.Cos(turn) + Dot(d, _y) * Math.Sin(turn);
+            along = (radial - _radial) * _along + (Dot(d, _z) - _height) * _up;
+        }
+        return true;
+    }
+
     /// <summary>The point of the surface halfway between two points of it in its own coordinates, the angle about the axis and the
     /// place on the profile, so that it lies between them however flat the surface is. Null when neither has an angle, or when
     /// they are half a turn apart and there is no one way between.</summary>

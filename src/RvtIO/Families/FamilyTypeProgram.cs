@@ -45,11 +45,11 @@ internal static class FamilyTypeProgram
         // The parameters that give instances taken from the file their material.
         var finishing = (prepared.Carried?.Values.Select(instance => instance.Material) ?? []).OfType<long>().Distinct().ToList();
         // The parameters of the host a page reads.
-        var read = model.Equations.SelectMany(equation => new[] { equation.ParameterId, equation.SlopeParameterId })
+        var read = model.Equations.SelectMany(equation => new[] { equation.ParameterId, equation.SlopeParameterId, equation.TrigParameterId })
             .Concat(forms.SelectMany(form => new[] { form.MaterialParameterId, form.VisibilityParameterId }))
             .Concat(model.Placements.SelectMany(placement => new[]
             {
-                placement.VisibilityParameterId, placement.Array?.CountParameterId, placement.Turn?.StartParameterId, placement.Turn?.EndParameterId,
+                placement.VisibilityParameterId, placement.Array?.CountParameterId, placement.Turn?.StartParameterId, placement.Turn?.EndParameterId, placement.Leg?.ParameterId, placement.Leg?.LengthParameterId, placement.Leg?.RunParameterId, placement.Leg?.OffLegParameterId, placement.Spin?.ParameterId,
             }))
             .Concat(model.Revolutions.SelectMany(revolution => new[] { revolution.StartAngleParameterId, revolution.EndAngleParameterId }))
             .OfType<long>().Concat(model.VoidCutParameters.Values).Concat(finishing).Distinct().Order().ToList();
@@ -369,6 +369,7 @@ internal static class FamilyTypeProgram
                             json.WriteBooleanValue(step.OnStart);
                             json.WriteNumberValue(step.Segment);
                             json.WriteNumberValue(step.Apex);
+                            json.WriteNumberValue(step.Across);
                             json.WriteEndArray();
                         }
                         json.WriteEndArray();
@@ -388,6 +389,8 @@ internal static class FamilyTypeProgram
                 json.WriteStartObject();
                 // The family a shape is of, which a refusal names.
                 if (cutter != null) json.WriteNumber("owner", cutter.Link.OwnerId);
+                // The form that stands for the face the family is placed on is not drawn (NestedShape.StandIn).
+                if (cutter?.StandIn is int standIn) json.WriteNumber("standIn", standIn);
                 json.WriteStartArray("stored");
                 foreach (var variable in written.Variables) Number(null, variable.Stored);
                 json.WriteEndArray();
@@ -417,6 +420,11 @@ internal static class FamilyTypeProgram
                     {
                         json.WriteNumber("slope", slope);
                         json.WriteBoolean("obtuse", equation.SlopeObtuse);
+                    }
+                    if (equation.TrigParameterId is long trig)
+                    {
+                        json.WriteNumber("trig", trig);
+                        json.WriteBoolean("sine", equation.TrigSine);
                     }
                     json.WriteBoolean("offset", equation.IsOffset);
                     json.WriteBoolean("mustHold", equation.MustHold);
@@ -468,6 +476,10 @@ internal static class FamilyTypeProgram
                     json.WriteEndArray();
                 }
                 json.WriteEndArray();
+                // What the relations place that something not written here reads (FamilySolver.UsedUnseen).
+                if (FamilySolver.UsedUnseen(written) is { Count: > 0 } unseen) Integers("used", unseen.Where(variable => variable >= 0).Order().Select(variable => (long)variable));
+                // The places a host may read of a loaded family: one that depends on a choice nothing shows refuses it (FamilyNested.Solve).
+                if (cutter != null) Integers("places", written.Places.Values.Distinct().Order().Select(variable => (long)variable));
                 // [[variables], element]
                 json.WriteStartArray("stays");
                 foreach (var stay in written.Stays.Where(stay => !stay.Verified))
@@ -560,6 +572,20 @@ internal static class FamilyTypeProgram
                             json.WriteNumberValue(slant.HeldStart);
                             json.WriteNumberValue(slant.HeldEnd);
                             if (slant.Own) json.WriteBooleanValue(true);
+                            else if (slant.Tangent is { } tangent)
+                            {
+                                // A leg tangent to a circle: no "own" flag, then the centre, the radius and the side.
+                                json.WriteBooleanValue(false);
+                                json.WriteStartArray();
+                                json.WriteStartArray();
+                                json.WriteNumberValue(tangent.Centre.X);
+                                json.WriteNumberValue(tangent.Centre.Y);
+                                json.WriteNumberValue(tangent.Centre.Z);
+                                json.WriteEndArray();
+                                json.WriteNumberValue(tangent.Radius);
+                                json.WriteNumberValue(tangent.Side);
+                                json.WriteEndArray();
+                            }
                             json.WriteEndArray();
                         }
                         json.WriteEndArray();
@@ -643,6 +669,21 @@ internal static class FamilyTypeProgram
                         json.WriteEndObject();
                     }
                     // An instance on a cap of a revolution whose angle a parameter gives turns with that angle (FamilyStandTurn).
+                    // So does one that stands along a leg whose angle a label gives (FamilyLegTurn).
+                    if (placement.Leg is { } leg)
+                    {
+                        json.WriteStartObject("leg");
+                        json.WriteNumber("parameter", leg.ParameterId);
+                        Number("stored", leg.Stored);
+                        json.WriteNumber("across", leg.Across);
+                        json.WriteNumber("normal", leg.Normal);
+                        json.WriteNumber("factor", leg.Factor);
+                        json.WriteNumber("length", leg.LengthParameterId);
+                        Number("back", leg.Back);
+                        if (leg.RunParameterId is long run) json.WriteNumber("run", run);
+                        if (leg.OffLegParameterId is long offLeg) json.WriteNumber("off", offLeg);
+                        json.WriteEndObject();
+                    }
                     if (placement.Turn is { } turn)
                     {
                         json.WriteStartObject("turn");
@@ -656,6 +697,17 @@ internal static class FamilyTypeProgram
                         json.WriteNumber("normal", turn.Normal);
                         json.WriteNumber("factor", turn.Factor);
                         Integers("fixed", turn.Fixed.Select(variable => (long)variable));
+                        json.WriteEndObject();
+                    }
+                    // An instance turned by a labelled angle to a line (FamilyAngleTurn).
+                    if (placement.Spin is { } spin)
+                    {
+                        json.WriteStartObject("spin");
+                        json.WriteNumber("parameter", spin.ParameterId);
+                        Number("stored", spin.Stored);
+                        json.WriteNumber("across", spin.Across);
+                        json.WriteNumber("normal", spin.Normal);
+                        json.WriteNumber("factor", spin.Factor);
                         json.WriteEndObject();
                     }
                     json.WriteEndObject();
@@ -672,7 +724,7 @@ internal static class FamilyTypeProgram
 
     /// <summary>The parameters of a loaded family that a page reads to compute it.</summary>
     internal static IEnumerable<long> ReadBy(FamilyModel loaded) => loaded.Equations
-        .SelectMany(equation => new[] { equation.ParameterId, equation.SlopeParameterId })
+        .SelectMany(equation => new[] { equation.ParameterId, equation.SlopeParameterId, equation.TrigParameterId })
         .Concat(loaded.Extrusions.SelectMany(form => new[] { form.MaterialParameterId, form.VisibilityParameterId }))
         .Concat(loaded.Revolutions.SelectMany(form => new[]
         {
@@ -680,7 +732,7 @@ internal static class FamilyTypeProgram
         }))
         .Concat(loaded.Sweeps.SelectMany(form => new[] { form.MaterialParameterId, form.VisibilityParameterId }))
         .Concat(loaded.Placements.Select(placement => placement.VisibilityParameterId))
-        .OfType<long>().Distinct();
+        .OfType<long>().Concat(loaded.VoidCutParameters.Values).Distinct();
 
     // The variables the relations of a cutter have to determine: those its voids stand on.
     internal static IReadOnlyList<int> AskedOf(NestedShape cutter) => [.. cutter.Voids.SelectMany(FamilySolver.UsedBy).Distinct()];

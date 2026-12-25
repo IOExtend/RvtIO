@@ -326,4 +326,32 @@ public class FamilyReferenceSketchSlantTests
             Referrers = [.. records.Referrers, new(Spare + 1, "LinearDimString", "GeomSegInPlaneRef.GeomRef.m_elemId", Run2)],
         }, "unrecognized-reference", $"ElementGroup {Copies}");
     }
+
+    // A constraint that holds the length of the tail at the length the file draws (beside the dimension that reads the tail): the
+    // end follows the start along the run the slope gives, as the dimension has it.
+    private static FamilyRecords WithHeldTail(double length) => WithTail() with
+    {
+        Constraints = [.. WithTail().Constraints, new(Sketch, "VarSketchDistConstrObj", Tail, Distance: length)],
+    };
+
+    [Fact]
+    public void ALengthHeldByAConstraintAtTheDrawnLengthIsRead()
+    {
+        var (model, refusal) = FamilyModelBuilder.Build(WithHeldTail(Run * Math.Sqrt(2)));
+
+        Assert.True(refusal is null, $"{refusal?.Code}: {refusal?.Detail}");
+        Assert.Contains(model!.Equations, e => e.SourceElementId == Tail && e.Terms.Count == 2 && Math.Abs(e.Constant - Run) < 1e-9);
+    }
+
+    [Fact]
+    public void ALengthHeldByAConstraintAtAnotherLengthIsRefused() =>
+        AssertRefused(WithHeldTail(1), "unrecognized-reference", "VarSketchDistConstrObj of sketch 90");
+
+    // The slope is the angle's, so an angle that yields leaves the run to turn: the constraint holds no run then.
+    [Fact]
+    public void ALengthOfATailWhoseAngleYieldsIsRefused() =>
+        AssertRefused(WithHeldTail(Run * Math.Sqrt(2)) with
+        {
+            AngularDimensions = [.. WithTail().AngularDimensions.Select(a => a with { SegmentFlags = FamilyRules.UnlockedSegmentFlag })],
+        }, "unrecognized-reference", $"VarSketchDistConstrObj of sketch {Sketch}");
 }

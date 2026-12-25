@@ -280,16 +280,33 @@ public class FamilyLoadedProfileTests
 
         var model = Built(placed);
 
-        AssertSameFaces(Faces(records, (Width, 3), (Height, 4), (Depth, 0.3)), Faces(placed, (Width, 3), (Height, 4), (Depth, 0.3)));
+        // The offsets of the profile of a loaded family are laid as the parameters that give them: a type that gives them none is refused.
+        (long, double)[] offsets = loaded ? [(301, 0), (302, 0)] : [];
+        AssertSameFaces(Faces(records, (Width, 3), (Height, 4), (Depth, 0.3)), Faces(placed, [(Width, 3), (Height, 4), (Depth, 0.3), .. offsets]));
         var held = Assert.Single(model.HeldPlanes);
         Assert.Equal(Sweep, held.ElementId);
-        Assert.Equal([301L, 302L, 303L, 304L], held.Inputs);
+        Assert.Equal(loaded ? [303L, 304L] : [301L, 302L, 303L, 304L], held.Inputs);
         Assert.Equal("profile of sweep 50", held.Detail);
-        Dictionary<long, double> Given(double offset) => new() { [301] = offset, [302] = 0, [303] = 0, [304] = 0, [Width] = 3 };
+        // Of a loaded profile family the offsets move the profile by themselves, so the angle is what a type may not move.
+        Dictionary<long, double> Given(double moved) => new() { [301] = loaded ? 0 : moved, [302] = 0, [303] = loaded ? moved : 0, [304] = 0, [Width] = 3 };
         var prepared = new FamilyPreparation(model, null, [], null) { SavedValues = Given(0) };
         Assert.Null(prepared.MovedPlane(Given(0)));
         Assert.Equal("unsupported-construct profile of sweep 50", prepared.MovedPlane(Given(0.1)) is { } moved
             ? $"{moved.Code} {moved.Detail}" : "");
+    }
+
+    // No file shows which way a parameter moves a mirrored profile, so a mirrored profile that a parameter offsets is refused.
+    [Fact]
+    public void AMirroredProfileThatAParameterOffsetsIsRefused()
+    {
+        var records = Swept(Rectangle(), flipped: true);
+        var placed = records with
+        {
+            Associations = [.. records.Associations, new(Sweep, (long)BuiltIns.BuiltInParameter.PROFILE_OFFSET_X, 301)],
+        };
+
+        Assert.NotEmpty(Faces(records, (Width, 3), (Height, 4), (Depth, 0.3)));
+        AssertRefused(placed, "unsupported-construct", "offset of the mirrored profile of 50");
     }
 
     // What else of a sweep a parameter gives, such as the type of the profile family it draws, is not read.
@@ -453,9 +470,10 @@ public class FamilyLoadedProfileTests
 
         var held = Assert.Single(Built(records).HeldPlanes);
 
-        Assert.Equal([.. new long[] { Depth, 301 }.Order()], held.Inputs);
-        // The offset parameter and the formula are one hold, and its refusal names the sweep.
-        Assert.Equal("profile of sweep 50", held.Detail);
+        // The offset parameter moves the profile of a loaded family by itself; the formula alone is what is held.
+        Assert.Equal([Depth], held.Inputs);
+        // Its refusal names the formula of the profile.
+        Assert.Equal("formula of the profile of 50", held.Detail);
     }
 
     // A sweep whose profile has no formula that matters holds nothing as saved.

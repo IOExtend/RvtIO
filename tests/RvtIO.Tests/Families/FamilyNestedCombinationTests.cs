@@ -173,13 +173,14 @@ public class FamilyNestedCombinationTests
             model with { UnseenRevolutions = [model.Revolutions[0] with { ElementId = 400 }] }, records));
     }
 
-    // What decides whether a void cuts, or which faces take a material or a paint, is not read of a loaded family.
+    // Which faces take a material, or a paint, is not read of a loaded family; whether a void cuts is: the instance is solved for the
+    // values of its type, which leave out a void that does not cut (ElementMeshes.ShownModel).
     [Fact]
-    public void ACombinationWhoseCutOrMaterialsAParameterGivesIsNotJoined()
+    public void ACombinationWhoseMaterialsAParameterGivesIsNotJoined()
     {
         var (model, records) = Forms();
 
-        Assert.Equal("its combinations", FamilyNested.JoinedOnly(
+        Assert.Null(FamilyNested.JoinedOnly(
             model with { VoidCutParameters = new Dictionary<int, long> { [Cutter] = 301 } }, records));
         Assert.Equal("its combinations", FamilyNested.JoinedOnly(model with { FaceMaterialParameters = [301] }, records));
         Assert.Equal("its combinations", FamilyNested.JoinedOnly(model, records with { HasPaint = true }));

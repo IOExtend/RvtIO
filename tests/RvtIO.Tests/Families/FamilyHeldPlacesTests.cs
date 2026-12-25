@@ -79,6 +79,181 @@ public sealed class FamilyHeldPlacesTests
         Assert.Equal(expected, source.Plane!.Origin[0], 1e-9);
     }
 
+    // The start of a line of the loaded family that its own planes hold at its origin is that origin, where a turned stand lays
+    // the line across no axis of the host. Each of the three planes that hold it, and the line that is measured, has to stay.
+    private const int Start = 101, Along = 102, Third = 103, SketchOfStart = 100, Across = 901, Front = 902, Pin = 903, LineTag = 5;
+    private const long LineNumber = 3001;
+    private static readonly double Turn = 40 * Math.PI / 180;
+
+    private static FamilyRecords AtOrigin(Func<FamilyRecords, FamilyRecords>? change = null)
+    {
+        var leaf = SyntheticFamily.Leaf();
+        var nested = leaf with
+        {
+            Planes = [.. leaf.Planes, new(Across, "RefPlane", 12, [0, 0, 0], [1, 0, 0], Pinned: true), new(Front, "RefPlane", 12, [0, 0, 0], [0, 1, 0], Pinned: true),
+                new(Pin, "RefPlane", 12, [0, 0, 0], [0, 0, 1], Pinned: true)],
+            // The measured line runs along x in the plane across y; the other along y in the plane across x, from the same point.
+            Lines = [.. leaf.Lines, new(Start, SketchOfStart, true, [0, 0, 0], [1, 0, 0]), new(Along, SketchOfStart, true, [0, 0, 0], [0, 1, 0])],
+            Joints = [.. leaf.Joints, new(Start, 0, Along, 0)],
+            Dimensions = [.. leaf.Dimensions, SyntheticFamily.Alignment(301, 1, (Start, 0, -1), (Front, 0, -1)), SyntheticFamily.Alignment(302, 0, (Along, 0, -1), (Across, 0, -1))],
+            SketchPlanes = new Dictionary<int, FamilySketchPlane> { [SketchOfStart] = new([0, 0, 1], null) },
+            Numbered = new Dictionary<long, int> { [LineNumber] = Start },
+        };
+        return change == null ? nested : change(nested);
+    }
+
+    private static List<FamilyHeldPlaces.Source>? LineSources(FamilyRecords nested)
+    {
+        var (host, shape, placement) = Setup([[Math.Cos(Turn), Math.Sin(Turn), 0], [-Math.Sin(Turn), Math.Cos(Turn), 0], [0, 0, 1]], Stood);
+        var (model, refusal) = FamilyModelBuilder.Build(nested);
+        Assert.True(refusal is null, refusal?.Detail);
+        shape = new NestedShape { Link = shape.Link, Model = model!, Formulas = shape.Formulas, TypeValues = shape.TypeValues };
+        host = host with
+        {
+            Symbols = [host.Symbols![0] with
+            {
+                Lines = new Dictionary<int, FamilyLocalLine> { [LineTag] = new([0, 0, 0], [1, 0, 0]) },
+                LineNumbers = new Dictionary<int, long> { [LineTag] = LineNumber },
+            }],
+        };
+        var held = new FamilyHeldPlane(Instance, [], $"line {LineTag} of instance {Instance} measured by 1") { Offsets = [new(LineTag, 0, 0, 0)] };
+        return FamilyHeldPlaces.Sources(host, placement, held, shape, nested);
+    }
+
+    [Fact]
+    public void TheStartOfALineHeldAtTheOriginIsTheOriginOfTheInstance()
+    {
+        var source = Assert.Single(LineSources(AtOrigin()) ?? []);
+
+        Assert.True(source.Datum!.Stays);
+        Assert.Null(source.Variable);
+        Assert.Equal(0, source.Stored);
+    }
+
+    public static TheoryData<string> NotHeldAtTheOrigin() => new()
+    {
+        "the sketch plane follows a plane that moves", "a plane that does not stay", "a plane not through the origin",
+        "a line that crosses its plane", "a line not at the origin", "a dimension of unknown flags", "an alignment not locked",
+        "the measured line is not held", "no joint to the other line", "a joint of the other ends", "an alignment to a part of a plane", "a centre plane a dimension moves",
+    };
+
+    [Theory]
+    [MemberData(nameof(NotHeldAtTheOrigin))]
+    public void ALineThatNothingHoldsAtTheOriginIsNotTakenForTheOrigin(string what)
+    {
+        var nested = AtOrigin(records => what switch
+        {
+            "the sketch plane follows a plane that moves" => records with
+            {
+                SketchPlanes = new Dictionary<int, FamilySketchPlane> { [SketchOfStart] = new([0, 0, 1], new(2, -1, -1)) },
+            },
+            "a plane that does not stay" => records with { Planes = [.. records.Planes.Select(plane => plane.ElementId == Front ? plane with { Pinned = false } : plane)] },
+            "a plane not through the origin" => records with
+            {
+                Planes = [.. records.Planes.Select(plane => plane.ElementId == Across ? plane with { Origin = [0.5, 0, 0] } : plane)],
+            },
+            "a line that crosses its plane" => records.WithLine(Along, line => line with { End = [1, 0, 0] }),
+            "a line not at the origin" => records.WithLine(Start, line => line with { Start = [0.2, 0, 0], End = [1, 0, 0] }),
+            "a dimension of unknown flags" => records with
+            {
+                Dimensions = [.. records.Dimensions.Select(dimension => dimension.Id == 301 ? dimension with { Flags = 99 } : dimension)],
+            },
+            "an alignment not locked" => records with
+            {
+                Dimensions = [.. records.Dimensions.Select(dimension => dimension.Id == 302 ? dimension with { SegmentFlags = [FamilyRules.UnlockedSegmentFlag] } : dimension)],
+            },
+            // The line is not held in a plane of its own: only the other two lines are, which leaves it free to turn.
+            "the measured line is not held" => records with
+            {
+                Lines = [.. records.Lines, new(Third, SketchOfStart, true, [0, 0, 0], [1, 0, 0])],
+                Joints = [.. records.Joints, new(Start, 0, Third, 0)],
+                Dimensions = [.. records.Dimensions.Where(dimension => dimension.Id != 301), SyntheticFamily.Alignment(303, 1, (Third, 0, -1), (Front, 0, -1))],
+            },
+            "no joint to the other line" => records with { Joints = [.. records.Joints.Where(joint => joint.LineId != Start)] },
+            "a joint of the other ends" => records with { Joints = [.. records.Joints.Where(joint => joint.LineId != Start), new(Start, 1, Along, 1)] },
+            // A centre plane stays in every type of a family, but the dimension that gives it a distance may be the one that moves it.
+            "a centre plane a dimension moves" => records with
+            {
+                Planes = [.. records.Planes.Select(plane => plane.ElementId == Across ? plane with { Pinned = false, ReferenceName = 1 } : plane)],
+                Dimensions = [.. records.Dimensions, SyntheticFamily.Linear(304, 0, 8, [(Across, 0, -1), (3, 0, -1)], [0], [700], [1.5])],
+            },
+            _ => records with
+            {
+                Dimensions = [.. records.Dimensions.Where(dimension => dimension.Id != 302), SyntheticFamily.Alignment(302, 0, (Along, 0, -1), (Across, 0, 1))],
+            },
+        });
+
+        Assert.Null(LineSources(nested));
+    }
+
+    // The planes that hold the start of the line stay for good only where their places are proved: an anchor of the solver may be
+    // provisional, and a model of the relations alone proves no place that a relation names.
+    [Theory]
+    [InlineData(false, false, false, true)]
+    [InlineData(false, true, false, true)]
+    [InlineData(true, false, false, true)]
+    [InlineData(true, true, false, false)]
+    [InlineData(false, true, true, false)]
+    public void TheStartOfALineIsReleasedOnlyWhereItsPlanesAreProvedToStay(bool relationsOnly, bool named, bool provisional, bool released)
+    {
+        // A centre plane, which nothing but its name keeps.
+        var nested = AtOrigin(records => records with
+        {
+            Planes = [.. records.Planes.Select(plane => plane.ElementId == Across ? plane with { Pinned = false, ReferenceName = 1 } : plane)],
+        });
+        foreach (bool ofSketch in new[] { false, true })
+        {
+            // The plane the sketch is drawn on is one of those that hold the start.
+            var records = ofSketch ? nested with
+            {
+                Planes = [.. nested.Planes.Select(plane => plane.ElementId == Pin ? plane with { Pinned = false, DefinesOrigin = true } : plane)],
+                SketchPlanes = new Dictionary<int, FamilySketchPlane> { [SketchOfStart] = new([0, 0, 1], new(Pin, -1, -1)) },
+            } : nested;
+            var (built, refusal) = FamilyModelBuilder.Build(records);
+            Assert.True(refusal is null, refusal?.Detail);
+            var place = ofSketch ? (Pin, 2) : (Across, 0);
+            var places = built!.Places.Where(item => item.Key != place && item.Key != (Across, 0) && item.Key != (Pin, 2)).ToDictionary(item => item.Key, item => item.Value);
+            int variable = built.Variables.Count;
+            if (named) places[place] = variable;
+            var model = built with
+            {
+                Variables = [.. built.Variables, new(0, true)], Places = places,
+                Stays = provisional ? [.. built.Stays, new([variable], SyntheticFamily.Extrusion)] : built.Stays,
+            };
+            var (host, shape, _) = Setup([[Math.Cos(Turn), Math.Sin(Turn), 0], [-Math.Sin(Turn), Math.Cos(Turn), 0], [0, 0, 1]], Stood);
+            shape = new NestedShape { Link = shape.Link, Model = model, Formulas = shape.Formulas, TypeValues = shape.TypeValues, RelationsOnly = relationsOnly };
+            host = host with
+            {
+                Symbols = [host.Symbols![0] with
+                {
+                    Lines = new Dictionary<int, FamilyLocalLine> { [LineTag] = new([0, 0, 0], [1, 0, 0]) },
+                    LineNumbers = new Dictionary<int, long> { [LineTag] = LineNumber },
+                }],
+            };
+            var document = new NestedFamilyData(shape.Link, new FamilyData { Elements = [], Records = records }, shape.Formulas);
+            var family = new FamilyData { Elements = [], Records = host, Nested = [document] };
+            var holding = new FamilyModel([], [], [])
+            {
+                HeldPlanes = [new FamilyHeldPlane(Instance, [], "line") { Offsets = [new(LineTag, 0, 0, 0)] }],
+            };
+
+            var left = FamilyHeldPlaces.WithoutFixedOrigins(holding, family, new RvtFamilyTypes(0, [new("T", [])]), _ => shape);
+
+            Assert.Equal(released ? 0 : 1, left.HeldPlanes.Count);
+        }
+    }
+
+    // An end of a line away from its origin is no place the loaded family is asked for: it stays held as saved.
+    [Fact]
+    public void AnEndOfALineIsNotTakenForTheWholeLine()
+    {
+        var (host, shape, placement) = Setup(Stood, Stood);
+        var held = Held(axis: 0);
+
+        Assert.NotNull(FamilyHeldPlaces.Sources(host, placement, held, shape, LoadedRecords()));
+        Assert.Null(FamilyHeldPlaces.Sources(host, placement, held with { Offsets = [held.Offsets[0] with { End = 1 }] }, shape, LoadedRecords()));
+    }
+
     private static FamilyRecords LoadedRecords() => SyntheticFamily.Leaf();
 
     private static FamilyHeldPlane Held(int axis) =>

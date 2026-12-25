@@ -65,6 +65,85 @@ internal static class FamilyCapEdge
             new FamilyEdgeCopy(extrusion.Id, atEnd, source.Id));
     }
 
+    /// <summary>The line a member of a 3D path stands for when it was picked from the edge <paramref name="edgeTag"/> of the sweep
+    /// <paramref name="sweep"/>, which sweeps a loaded profile along one straight line along an axis. The history gives the edge as
+    /// the line of a profile curve on the cap at the start (0) or at the end (1) of that line, or as the corner two curves meet at,
+    /// swept along it. The file's curve (<paramref name="start"/> to <paramref name="end"/>) must lie where the history says: on that
+    /// cap, or along the line at the place of one corner (which corner of the profile each end is, and that the corner is where the
+    /// file puts it, is checked when the profile is laid). <c>Normal</c> is the axis the path lies across: that of the cap, or of the
+    /// two axes across an edge along the sweep the next one. Null with <paramref name="why"/> otherwise.</summary>
+    internal static (FamilySketchLine Line, FamilySweepEdge Edge, int Normal)? PickOnSweep(FamilySweepRecord sweep, int edgeTag,
+        IReadOnlyList<FamilySketchLine> lines, int lineId, int sketchId, int member, double[] start, double[] end, out string? why)
+    {
+        why = null;
+        if (sweep.Loaded is not { LineOfTag: { } lineOfTag } loaded || !sweep.EdgeHistory.TryGetValue(edgeTag, out var keys)
+            || sweep.Closed || sweep.Path.Count != 1
+            || lines.FirstOrDefault(line => line.Id == sweep.Path[0].LineId) is not { IsStraight: true, Arc: null } path)
+        {
+            why = $"edge {edgeTag} of {sweep.Id} is no edge of a sweep along one straight line";
+            return null;
+        }
+        var along = Enumerable.Range(0, 3).Where(axis => Math.Abs(path.End[axis] - path.Start[axis]) > Tolerance).ToList();
+        if (along.Count != 1)
+        {
+            why = $"the path of {sweep.Id} is not along an axis";
+            return null;
+        }
+        int axisOf = along[0];
+        double[] first = sweep.Path[0].Reversed ? path.End : path.Start, last = sweep.Path[0].Reversed ? path.Start : path.End;
+        FamilySketchLine Line() => new(lineId, sketchId, true, start, end) { Member = member };
+        int LoopAt(int curveTag, out int at)
+        {
+            at = -1;
+            if (lineOfTag(curveTag) is not int id) return -1;
+            for (int loop = 0; loop < loaded.Loops.Count; loop++)
+                for (int i = 0; i < loaded.Loops[loop].Count; i++)
+                    if (loaded.Loops[loop][i].LineId == id) { at = i; return loop; }
+            return -1;
+        }
+        switch (keys)
+        {
+            // The edge of a profile curve on a cap.
+            case [1, var curveTag, var cap and (0 or 1), _]:
+            {
+                int loop = LoopAt(curveTag, out int at);
+                bool atStart = Math.Abs(start[axisOf] - first[axisOf]) <= Tolerance && Math.Abs(end[axisOf] - first[axisOf]) <= Tolerance;
+                bool atEnd = Math.Abs(start[axisOf] - last[axisOf]) <= Tolerance && Math.Abs(end[axisOf] - last[axisOf]) <= Tolerance;
+                if (loop < 0 || atStart == atEnd || cap != (atEnd ? 1 : 0))
+                {
+                    why = $"edge {edgeTag} of {sweep.Id} is not where its curve is on the cap";
+                    return null;
+                }
+                int count = loaded.Loops[loop].Count;
+                return (Line(), new FamilySweepEdge(sweep.Id, loop, at, (at + 1) % count, true, atEnd), axisOf);
+            }
+            // The edge along the sweep where two curves of its profile meet.
+            case [2, var one, var other, _]:
+            {
+                int loop = LoopAt(one, out int at), otherLoop = LoopAt(other, out int atOther);
+                if (loop < 0 || loop != otherLoop || loaded.Loops[loop].Count < 3)
+                {
+                    why = $"edge {edgeTag} of {sweep.Id} is no corner of one loop";
+                    return null;
+                }
+                int count = loaded.Loops[loop].Count;
+                // The corner is where the curve that follows starts.
+                int corner = atOther == (at + 1) % count ? atOther : at == (atOther + 1) % count ? at : -1;
+                bool forward = Math.Abs(start[axisOf] - first[axisOf]) <= Tolerance && Math.Abs(end[axisOf] - last[axisOf]) <= Tolerance,
+                    backward = Math.Abs(start[axisOf] - last[axisOf]) <= Tolerance && Math.Abs(end[axisOf] - first[axisOf]) <= Tolerance;
+                if (corner < 0 || forward == backward || !Enumerable.Range(0, 3).All(i => i == axisOf || Math.Abs(start[i] - end[i]) <= Tolerance))
+                {
+                    why = $"edge {edgeTag} of {sweep.Id} does not run along the sweep";
+                    return null;
+                }
+                return (Line(), new FamilySweepEdge(sweep.Id, loop, corner, corner, false, false, backward), (axisOf + 1) % 3);
+            }
+            default:
+                why = $"edge {edgeTag} of {sweep.Id} is neither an edge on a cap nor along the sweep";
+                return null;
+        }
+    }
+
     /// <summary>The ids for the <paramref name="count"/> copies of a path: each is unused by the lines of <paramref name="lineIds"/>,
     /// by the halves of the circles of those lines (<see cref="FamilySketchLine.HalfId"/>), made now or when the profile of the sweep
     /// is read, and by the copies already made (<paramref name="copyIds"/>). The first copy takes <paramref name="count"/> below

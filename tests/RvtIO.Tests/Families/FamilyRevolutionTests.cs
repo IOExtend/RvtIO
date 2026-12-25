@@ -1046,6 +1046,34 @@ public class FamilyRevolutionTests
         Assert.Equal("inconsistent", FamilySolver.Solve(model, new Dictionary<long, double> { [Radius] = 4 }).Refusal?.Code);
     }
 
+    // The line a revolution turns about may be named by no relation (only a horizontal or vertical constraint holds it): it stays
+    // where it is drawn in every type, and the ball is turned about it as it is with the line aligned to the centre plane.
+    [Fact]
+    public void AnAxisNoRelationNamesStaysWhereItIsDrawn()
+    {
+        var model = Model(SyntheticRevolution.Ball().Without(31));
+
+        foreach (double diameter in new[] { 2, 1.5, 4 })
+        {
+            var solution = FamilySolver.Solve(model, new Dictionary<long, double> { [Radius] = diameter });
+
+            Assert.Null(solution.Refusal);
+            Assert.Equal(Turned(BallSide(diameter / 2)), Volume(Faces(model, solution.Positions!)), 1e-9);
+        }
+    }
+
+    // The axis stays where it is drawn, so a type that moves the line closing the profile away from it contradicts the line held to
+    // the centre plane: it is refused, and no shape is turned about the moved line.
+    [Fact]
+    public void AProfileThatATypeMovesAwayFromAnAxisNoRelationNamesIsRefused()
+    {
+        var records = SyntheticRevolution.Ball().Without(31);
+        var model = Model(records.Without(30).Add(SyntheticFamily.Linear(30, 0, 8, [(1, 0, -1), (46, 0, -1)], [0], [TopRadius], [0])));
+
+        Assert.Equal("inconsistent", FamilySolver.Solve(model, new Dictionary<long, double> { [Radius] = 2, [TopRadius] = 0.3 }).Refusal?.Code);
+        Assert.Null(FamilySolver.Solve(model, new Dictionary<long, double> { [Radius] = 2, [TopRadius] = 0 }).Refusal);
+    }
+
     // The side of the cylinder of the radius R and the height H whose top edge is a quarter of an ellipse of the semi-axis a
     // across the axis and b along it, cut into equal steps of its angle.
     private static (double R, double Z)[] EllipsedSide(double radius, double height, double across, double along, int pieces) =>

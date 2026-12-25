@@ -79,8 +79,24 @@ internal static class FamilyExtrusionBuilder
             if (ends is { } other)
             {
                 // Where corners are joined by pairs, a side is a fan from a corner of one profile over a segment of the other.
-                foreach (var (onStart, segment, apex) in blend!.Steps ?? [])
+                foreach (var (onStart, segment, apex, across) in blend!.Steps ?? [])
                 {
+                    // A side between a segment of each profile leans from the one to the other as one of a blend joined segment to segment.
+                    if (across >= 0)
+                    {
+                        var (below, above) = (Row(loops[loop], outlines[loop].Segments, segment), Row(other.Points, other.Segments, across));
+                        var cuts = Cuts(below.Count - 1, above.Count - 1);
+                        for (int i = 0; i + 1 < cuts.Count; i++)
+                        {
+                            List<double[]> leaning = [Point(At(below, cuts[i]), start), Point(At(below, cuts[i + 1]), start),
+                                Point(At(above, cuts[i + 1]), end), Point(At(above, cuts[i]), end)];
+                            if (outward * flip < 0) leaning.Reverse();
+                            var (x, y, z) = FamilyRevolutionBuilder.Newell(leaning);
+                            double size = Math.Sqrt(x * x + y * y + z * z);
+                            faces.Add(Face(leaning, [x / size, y / size, z / size], new(FamilyFaceKind.Side, loop, segment)));
+                        }
+                        continue;
+                    }
                     var (row, corner) = onStart
                         ? (Row(loops[loop], outlines[loop].Segments, segment), Row(other.Points, other.Segments, apex)[0])
                         : (Row(other.Points, other.Segments, segment), Row(loops[loop], outlines[loop].Segments, apex)[0]);

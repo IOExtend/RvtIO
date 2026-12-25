@@ -58,6 +58,23 @@ public class FamilyCombinationFaceTests
         AssertRefused(Aligned(7, new Dictionary<int, FamilyFaceOrigin> { [7] = new(Extrusion, 77) }), "unrecognized-reference",
             "tag 77 of element 50");
 
+    // An edge of a combination is an edge of a member, by the tag the member gives it. A member that has a face with the same number
+    // reads the tag as the face, so what the reference names is not known and it is refused; an edge with a number of its own is read.
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(6, false)]
+    public void AnEdgeOfACombinationIsReadWhereTheMemberHasNoFaceWithItsNumber(int memberTag, bool refused)
+    {
+        var records = SyntheticFamily.Leaf().WithExtrusion(e => e with { EdgeHistory = new Dictionary<int, int[]> { [memberTag] = [1, 0, 0] } })
+            .Add(SyntheticFamily.Alignment(35, 0, (3, 0, -1), (Combination, 7, 1))) with
+        {
+            Combinations = [new(Combination, [Extrusion]) { Edges = new Dictionary<int, FamilyFaceOrigin> { [7] = new(Extrusion, memberTag) } }],
+        };
+
+        if (refused) AssertRefused(records, "unrecognized-reference", "tag 7 of element 60");
+        else Assert.Null(FamilyModelBuilder.Build(records).Refusal);
+    }
+
     // A combination that lost a member keeps the numbers of the others in its group, and the steps name those; without a group a step
     // names its place among the steps.
     [Theory]

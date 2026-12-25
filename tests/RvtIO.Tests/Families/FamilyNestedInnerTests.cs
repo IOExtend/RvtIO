@@ -304,7 +304,7 @@ public class FamilyNestedInnerRefusalTests
 
     public static TheoryData<string> Refused() => new()
     {
-        "no way to tell a material", "depth", "stand-in", "combination", "extrusion", "revolution", "sweep", "array", "turn", "cut form",
+        "no way to tell a material", "depth", "stand-in", "combination", "array", "turn", "cut form",
         "profile formula",
     };
 
@@ -315,9 +315,6 @@ public class FamilyNestedInnerRefusalTests
         var model = what switch
         {
             "combination" => WithInstance() with { Combinations = [new(60, [50, 51])] },
-            "extrusion" => WithInstance() with { Extrusions = [Form(null)] },
-            "revolution" => WithInstance() with { Revolutions = [FamilyRevolutionOf()] },
-            "sweep" => WithInstance() with { Sweeps = [new(51, 2, [], [], false, 0, [], null, null)] },
             "array" => WithInstance(placement => placement with { Array = new FamilyArrayPlace(1, 5, 0, 1, false) }),
             "turn" => WithInstance(placement => placement with { Turn = new FamilyStandTurn(50, null, 0, null, 0, false, 0, 1, 1) }),
             "cut form" => WithInstance() with { CutForms = new Dictionary<int, IReadOnlyList<int>> { [50] = [70] } },
@@ -334,6 +331,41 @@ public class FamilyNestedInnerRefusalTests
         Assert.Null(shape);
         Assert.Equal("unsupported-construct", refusal!.Code);
         Assert.Contains("instances of its own", refusal.Detail);
+    }
+
+    // Forms beside the instances are drawn with them: the gate no longer refuses them, and they go on to the records of the loaded family.
+    [Theory]
+    [InlineData("extrusion")]
+    [InlineData("revolution")]
+    public void FormsBesideTheInstancesOfALoadedFamilyAreReadOnToItsRecords(string what)
+    {
+        var model = what switch
+        {
+            "extrusion" => WithInstance() with { Extrusions = [Form(null)] },
+            _ => WithInstance() with { Revolutions = [FamilyRevolutionOf()] },
+        };
+
+        var (shape, refusal) = Prepare(model);
+
+        Assert.Null(shape);
+        Assert.DoesNotContain("instances of its own", refusal!.Detail);
+    }
+
+    // The form a family is placed on a face by is left out of what an instance draws: only a plain extrusion is, as every other
+    // kind of form (and one joined to a solid) would be drawn all the same.
+    [Fact]
+    public void OnlyAPlainExtrusionCanStandForTheFaceOfAnInstance()
+    {
+        var extruded = new FamilyModel([], [], []) { Extrusions = [Form(null)] };
+        var revolved = new FamilyModel([], [], []) { Revolutions = [FamilyRevolutionOf()] };
+        var swept = new FamilyModel([], [], []) { Sweeps = FamilyModelBuilder.Build(SyntheticSweep.Pi()).Model!.Sweeps };
+        var joined = extruded with { Combinations = [new(60, [50, 51])] };
+
+        Assert.True(FamilyNested.CanLeaveOut(extruded, 50));
+        Assert.True(FamilyNested.CanLeaveOut(joined, 49));
+        Assert.False(FamilyNested.CanLeaveOut(joined, 50));
+        Assert.False(FamilyNested.CanLeaveOut(revolved, revolved.Revolutions[0].ElementId));
+        Assert.False(FamilyNested.CanLeaveOut(swept, swept.Sweeps[0].ElementId));
     }
 
     private static FamilyRevolution FamilyRevolutionOf() => Assert.Single(FamilyModelBuilder.Build(SyntheticRevolution.Cylinder()).Item1!.Revolutions);
@@ -366,14 +398,16 @@ public class FamilyNestedInnerRefusalTests
         Assert.False(FamilyNested.DrawsPlainForms(State(shape)));
     }
 
+    // A material the frame gives the instance is no reason to refuse it here: the shape drawn at the saved type is compared with the
+    // stored one with its materials (ElementMeshes.ComputedInner), and the instance is refused there where they differ.
     [Theory]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    public void AnInstanceInsideWhoseMaterialTheFrameGivesItIsRefused(bool given, bool taken)
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AnInstanceInsideWhoseMaterialTheFrameGivesItIsLeftToTheSavedTypeCheck(bool given)
     {
         var state = State(Shape(new FamilyModel([], [], [Form(300)])), given ? new long[] { 300 } : []);
 
-        Assert.Equal(taken, FamilyNested.DrawsPlainForms(state));
+        Assert.True(FamilyNested.DrawsPlainForms(state));
     }
 
     // The offsets of a hold that the loaded family places: as saved for a type that gives the instance what the saved one does, and
