@@ -10,6 +10,16 @@ API between minor releases.
 
 - The types of a family are now computed, in C# and in the page, in these further cases; before, such a family kept the shape
   stored for every type:
+  - A loaded family whose stored faces hold a seam sliver (a face a few micrometres wide, left where a swept tube meets a turned
+    cylinder) no longer fails the saved-state check on a corner of that sliver that lies inside the shape; a wider face still does.
+  - An instance of a loaded family that a labelled angle to one of its reference lines turns about its origin (the angle of the
+    label less the angle the file stores), placed by the reference planes its mirrored image lines stand on, with the form that
+    only stands in for it left out of the faces; the page turns the instance the same way. A normal that differs from the stored
+    one by no more than the corners of the face can tell is taken as the same normal. New tests: `FamilyTurnedInstanceTests`,
+    `FamilyTypeProgramTests` (turned instance).
+    The two lengths that place such an instance only show a distance, so they give way to what holds the origin; the two lines they
+    start from must cross; a measure to an end of an instance line that is not at the origin, or to a straight line that crosses the
+    plane it is aligned to, is refused. New tests: `FamilySpinTests`.
   - A sweep along an arc that is the whole path, drawn the same distance either side of a plane its centre is locked to, with one
     angle between its ends (an equality of the two ends and the plane, no end held at an angle): the profile stands at the middle of the arc and the
     arc turns half of the angle either way. Where the edges of an arc swept by a smooth sweep are all cut alike, the smooth cut keeps the corners of
@@ -20,6 +30,15 @@ API between minor releases.
     and the start of the leg to one line across the leg), and a label gives its length. A detail sketch of arcs beside it is left out
     where the relations place all it is dimensioned from without it. The path is refused where one of these is missing or the saved
     shape does not meet it.
+  - Weak (unlocked) relations that contradict each other once the others are held: where exactly one does, and every place a form,
+    an instance, the end of an arc or a group that stays reads is the same whichever weak relation is let go, the type is
+    computed (the page does the same; not where the family has arcs with ends, which the check of the equations judges as before);
+    it is refused as before otherwise, and an instance whose loaded family a host reads a
+    place of that depends on the choice is refused too. A face of a loaded sweep that a held plane of an instance rests on is
+    found again by what it is swept from, not by its number among the faces of all forms, and a size table that has no row for
+    the keys gives the default of its formula, if its key columns are of the kind the keys are. A void a type's number stops from cutting no longer makes a loaded family unreadable, and a
+    size table row of another letter case that gives the same number is no longer a refusal. New tests: `FamilySolverTests`, `FamilyTypeProgramTests` (weak relations),
+    `FamilyClosedShapeTests`, `FamilyFormulaTests`, `FamilyNestedCombinationTests`, `FamilyLoadedProfileTests`.
   - A loaded family that stands on the cap of a revolution whose start or end angle a parameter gives: it turns with the angle about the axis of the
     revolution, if it stands on the axis. A type that moves anything the revolution is built from, or turns it a whole turn or more, is refused.
   - A branch that leans by one angle in every type (a swept blend along a straight path, with a loaded profile of arcs of any
@@ -28,6 +47,13 @@ API between minor releases.
   - A loaded family that holds instances of other loaded families (down to two levels): each instance is computed from its own
     family, and the whole has to be the shape the file stores for the saved type.
   - A join of forms that leaves open sides at corners a hair apart, along a facet of a round: these corners are welded.
+  - A sweep path whose leg that leans starts at a mitre with a leg along an axis and ends where an arc rounds it: the leg runs from the
+    corner to the point where it touches the circle of the arc (the tangent from the corner, on the side the file draws it), so the
+    arc and the leg move together with the radius and the centre. A leg of such a sweep ending at the mitre is stored as strips of a
+    facet; they are taken for the facet where they lie in its plane and inside it, tile it by area, and meet in edges of two with a strip on each side. A
+    loaded family that holds forms beside its instances, and instances whose material the host gives, is drawn and checked against
+    the faces the file stores for the saved type. The tangent leg is refused where the corner is not outside the circle or the turn
+    changes its way. New tests: `FamilyPointedLegTests`.
   - A sweep whose profile is a loaded family with lines that end together and no join between them: the profile is closed where each
     such end meets exactly one other, if no parameter gives the profile anything.
   - A dimension or alignment to a side face of a sweep with a loaded profile that a parameter of the host drives: the face is tied to
@@ -35,6 +61,16 @@ API between minor releases.
   - A leg of a sweep path along no axis that no arc rounds, in an open path or a closed one, whose two corners the other relations
     place: it meets the legs next to it at mitres. A type that turns such a corner the other way or runs a leg backwards is refused.
   - A form whose sketch plane is a face of an extrusion that no type draws.
+  - A sweep whose profile, a whole ellipse, stands square to a leg of its path that runs along no axis: the profile is read across the
+    leg, as one on a leg along an axis is, and its ellipse is two halves with the two semi-axes as variables. Of the two segments
+    of one unlocked dimension that hangs a plane between two references, the second yields where the other relations place both references,
+    the type moves the first one and the last one stays; any other contradiction of the two is refused as before. A loaded family joined into its host is accepted for a combination without voids that Revit cut coarser than its forms, when its
+    shape equals the join of the forms cut finely at the corners, and for a flat face of the file that no face of the shape lies in the
+    plane of, when the corners of both lie on each other's cut. A revolution whose axis only a horizontal or vertical constraint names keeps
+    it where it is drawn. New tests: `FamilySolverTests`, `FamilyCombineTests`.
+  - The check of a joined shape with curved faces against the stored one lets a corner be off the curve of its face only where a straight
+    run of edges goes through it (a chord); a corner of a curved face pushed in from its curve, off any chord, is a difference. New tests:
+    `FamilyGateAttackTests`.
   - An arc of a revolution that the sketch holds at one end only, where nothing else gives it a shape: it keeps its radius and goes with
     both its ends, and a type that moves them apart is refused.
   - A profile that is a whole ellipse, when the sketch holds its turn: it follows its two semi-axes.
@@ -82,6 +118,28 @@ API between minor releases.
   - A sweep whose path is picked from edges of a combination, from a blend's cap edges, or is drawn with members no relation moves, and a
     path of arcs that closes on itself; and a profile of straight lines carried round an arc of the path: a line square to the axis is a ring
     in the plane of the legs, a line parallel to it a cylinder, any other a cone. A type that turns a line of one kind into another is refused.
+  - The leg of a bend: a reference line from where two planes that stay cross, as long as a label says and leaning by another label
+    from one of them, with a marker line square to it at its far end, and an instance of a loaded family held flush with the line and the
+    marker. The instance stands along the leg at its length less the depth the loaded family gives the far plane, and turns with the leg
+    about the axis square to the sketch; the side the leg leans to is the one the angle was drawn on, which its stored rays show. A type
+    that gives the leg no angle between a plane and a line, or no room for the instance, or a plane of the instance that does not lie on
+    the leg, is refused; where the loaded family is not computed, a type that gives it other numbers is refused as before.
+  - A line of a reference sketch whose length the sketch holds at the length the file draws, with its start placed by planes: a line
+    along an axis, or one that leans at an angle the sketch holds. Its end follows its start by that length, so a type that moves the
+    two apart by another amount is refused. A family refused for such a length is read once more with the guide sketches, as one
+    refused for an angle nothing reads is. New tests: `FamilyReferenceLineTests` and `FamilyReferenceSketchSlantTests` (held length).
+- A loaded family joined into its host is now checked against the saved type by where the seams of curved faces lie: a stored corner
+  off the joined shape is accepted only when it lies on its own curved face, inside the turn and along-profile box (the angle of a
+  torus taken the short way round) of two corners that are on the shape and on a straight run of stored edges, one of which that
+  face shares with a second face (a node of the face's grid beside a chord of the seam). This replaces a fixed slack and lets types with joined cylinders and cones be computed. A sweep whose arc is held
+  at one end by an angle, joined to a slanted leg by a point only, keeps its radius, free end and axis leg, and the length of the
+  slanted leg is held; a type that moves them is refused. An instance hosted on a level keeps its place.
+- A node of a chord of a seam of two joined forms is now let be where the forms explain it: a stored corner off the joined shape on a
+  straight run of stored edges whose nearest corners on the shape are on two sides of the joined forms (cut at the fine facets) is
+  accepted when the point of the seam of those two sides in the plane through the corner square to the chord is as far from the
+  corner as the corner is from the shape (to 0.03 mm), no farther than a quarter of the chord, and is itself on the shape, which no
+  other form covers. This lets the types of a loaded family that joins sweeps of an ellipse with a torus and a cylinder be
+  computed. New tests: `FamilyFormSeamTests`.
 - The types of a family are now computed when a family loaded into it holds a combination of forms, with voids or without: the
   instance is the forms of the loaded family joined and cut at the values the host gives it, beside the forms no combination holds,
   in the one material the file stores for the combinations. The file must store the saved type as that shape: the same flat planes

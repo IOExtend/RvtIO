@@ -114,12 +114,26 @@ internal static class FamilyCombine
 
     /// <summary>The faces of one form of a model, looking out of it, without styles.</summary>
     internal static List<GeoFace> Shape(FamilyModel model, int form, IReadOnlyList<double> positions, int facetsPerTurn) =>
-        model.Extrusions.FirstOrDefault(extrusion => extrusion.ElementId == form) is { } extruded
-            ? FamilyExtrusionBuilder.Faces(extruded, positions, _ => 0, facetsPerTurn, allOut: true)
-            : model.Revolutions.FirstOrDefault(revolution => revolution.ElementId == form) is { } turned
-                ? FamilyRevolutionBuilder.Faces(turned, positions, _ => 0, facetsPerTurn)
-                : FamilySweepBuilder.Faces(model.Sweeps.Single(sweep => sweep.ElementId == form) with { CapsTurned = FamilyEnds.None },
-                    positions, facetsPerTurn);
+        [.. KeyedShape(model, form, positions, facetsPerTurn).Select(item => item.Face)];
+
+    /// <summary>The faces of <see cref="Shape"/> each with the key of the side it is a facet of: the facets of a curved side, and for
+    /// a sweep the faces that come from one place, share one.</summary>
+    internal static List<(FamilyFaceKey Key, GeoFace Face)> KeyedShape(FamilyModel model, int form, IReadOnlyList<double> positions, int facetsPerTurn)
+    {
+        var keys = new List<FamilyFaceKey>();
+        int Ask(FamilyFaceKey key)
+        {
+            keys.Add(key);
+            return 0;
+        }
+        if (model.Extrusions.FirstOrDefault(extrusion => extrusion.ElementId == form) is { } extruded)
+            return [.. keys.Zip(FamilyExtrusionBuilder.Faces(extruded, positions, Ask, facetsPerTurn, allOut: true)).ToList()];
+        if (model.Revolutions.FirstOrDefault(revolution => revolution.ElementId == form) is { } turned)
+            return [.. keys.Zip(FamilyRevolutionBuilder.Faces(turned, positions, Ask, facetsPerTurn)).ToList()];
+        var (made, identities) = FamilySweepBuilder.KeyedFaces(model.Sweeps.Single(sweep => sweep.ElementId == form) with { CapsTurned = FamilyEnds.None },
+            positions, facetsPerTurn);
+        return [.. identities.Zip(made)];
+    }
 
     /// <summary>The faces of the union of <paramref name="solids"/> less the union of <paramref name="voids"/>. A piece of a face of
     /// a solid that bounds that solid has the styles of the face; a wall of a cut that is a face of another form has those of the

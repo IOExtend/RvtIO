@@ -21,17 +21,38 @@ internal readonly record struct FamilyTerm(int Variable, double Coefficient);
 /// of the angle it was saved with on one side of a right angle (<c>SlopeObtuse</c>: beyond it); a type that gives the label a
 /// value on the other side, or none between zero and a half turn, is refused, as nothing shows how Revit leans the line there.
 /// A relation without the parameter takes the coefficients as they are.
+/// With a <c>TrigParameterId</c> the relation is the run of a point along one axis from another, along a line a label turns: its
+/// right side is (<c>Sign</c>·the value of <c>ParameterId</c> + <c>Constant</c>) times the cosine (the sine, with <c>TrigSine</c>)
+/// of the label, so the length along the line may be a label too.
 /// </summary>
 internal sealed record FamilyEquation(IReadOnlyList<FamilyTerm> Terms, long? ParameterId, int Sign, double Constant,
     int SourceElementId, bool IsWeak = false, bool IsOffset = false, bool MustHold = false, bool WorkPlane = false,
-    long? SlopeParameterId = null, bool SlopeObtuse = false);
+    long? SlopeParameterId = null, bool SlopeObtuse = false, long? TrigParameterId = null, bool TrigSine = false)
+{
+    /// <summary>The right side of the relation in a type that gives the labels <paramref name="values"/>, or the parameter that
+    /// is missing from them.</summary>
+    internal (double? Target, long? Missing) TargetIn(IReadOnlyDictionary<long, double> values)
+    {
+        double scale = 1;
+        if (TrigParameterId is long turn)
+        {
+            if (!values.TryGetValue(turn, out double angle)) return (null, turn);
+            scale = TrigSine ? Math.Sin(angle) : Math.Cos(angle);
+        }
+        if (ParameterId is not long parameter) return (Constant * scale, null);
+        if (!values.TryGetValue(parameter, out double value)) return (null, parameter);
+        return ((Sign * value + (TrigParameterId != null ? Constant : 0)) * scale, null);
+    }
+}
 
 /// <summary>The variables of a profile vertex; the component along the axis of its extrusion is not used.</summary>
 internal readonly record struct FamilyVertex(int X, int Y, int Z);
 
 internal enum FamilyFaceKind { StartCap, EndCap, Side }
 
-internal readonly record struct FamilyFaceKey(FamilyFaceKind Kind, int Loop = -1, int Segment = -1);
+/// <summary>Which face of a form. <c>Leg</c> is set only where a sweep names the face a profile line is swept into along one leg of its
+/// path (or round one arc of it, numbered after the legs): -1 for every other face.</summary>
+internal readonly record struct FamilyFaceKey(FamilyFaceKind Kind, int Loop = -1, int Segment = -1, int Leg = -1);
 
 /// <summary>
 /// The segment of a profile loop from its corner to the next one when it is an arc about the point (<c>CenterU</c>,
@@ -102,8 +123,9 @@ internal sealed record FamilyBlend(IReadOnlyList<FamilyVertex> Loop, IReadOnlyLi
 }
 
 /// <summary>A side face of a blend whose corners are joined by pairs: it runs from segment <c>Segment</c> of one profile (the one
-/// at the start where <c>OnStart</c>) to corner <c>Apex</c>, the start of that segment, of the other.</summary>
-internal sealed record FamilyBlendStep(bool OnStart, int Segment, int Apex);
+/// at the start where <c>OnStart</c>) to corner <c>Apex</c>, the start of that segment, of the other. A step with <c>Across</c>
+/// at least 0 is a side from segment <c>Segment</c> of the first profile to segment <c>Across</c> of the other (<c>Apex</c> -1).</summary>
+internal sealed record FamilyBlendStep(bool OnStart, int Segment, int Apex, int Across = -1);
 
 /// <summary>
 /// A turn of closed loops of straight lines and arcs about a line along <c>Axis</c> (0, 1 or 2 for X, Y or Z) that
@@ -172,7 +194,17 @@ internal readonly record struct FamilyGap(FamilyVertex First, FamilyVertex Secon
 /// or the axis leg an arc joins it to. An <c>Own</c> leg has no arc at either end and no line but its own: <c>From</c> and <c>To</c>
 /// are its two corners, and the legs next to it meet it at mitres.
 /// </summary>
-internal sealed record FamilySlant(FamilyVertex From, FamilyVertex To, int HeldStart, int HeldEnd, bool Own = false);
+internal sealed record FamilySlant(FamilyVertex From, FamilyVertex To, int HeldStart, int HeldEnd, bool Own = false)
+{
+    /// <summary>Set for a leg that starts at the corner <c>From</c> (the same as <c>To</c>) and runs along the tangent from there to
+    /// the circle of the arc that rounds its other end; that end is on the line where the coordinate <c>HeldEnd</c> holds it.</summary>
+    public FamilySlantTangent? Tangent { get; init; }
+}
+
+/// <summary>The circle a leg of a path is tangent to: its centre (a point in the plane of the path) and radius (variables), and the
+/// side of the tangent as the file draws it: the tangent point is the centre plus the radius along the direction of the corner
+/// from the centre scaled by its share, plus <c>Side</c> times the rest, turned a quarter the way the plane turns.</summary>
+internal sealed record FamilySlantTangent(FamilyVertex Centre, int Radius, int Side);
 
 /// <summary>
 /// The one arc of a path of a sweep that is the whole path and turns through an angle the type gives: <c>Radius</c> and
@@ -273,6 +305,95 @@ internal sealed record FamilyPlacement(int ElementId, int SymbolId, int MasterSy
 
     /// <summary>How a parameter turns it, for an instance that stands on a cap of a revolution; null for any other.</summary>
     public FamilyStandTurn? Turn { get; init; }
+
+    /// <summary>How a labelled angle to a line turns it in the plane it stands on; null for an instance no angle turns.</summary>
+    public FamilyAngleTurn? Spin { get; init; }
+
+    /// <summary>How a label turns it, for an instance that stands on a leg a label turns (<see cref="FamilyLegTurn"/>); null for any
+    /// other.</summary>
+    public FamilyLegTurn? Leg { get; init; }
+}
+
+/// <summary>The basis of an instance turned by <c>angle</c> in the plane of the axes <c>across</c> and <c>normal</c>, from the first
+/// towards the second: every image of an axis turns, so the instance turns about its own origin.</summary>
+internal static class FamilyBasisTurn
+{
+    internal static double[][] About(double[][] basis, int across, int normal, double angle)
+    {
+        double cos = Math.Cos(angle), sin = Math.Sin(angle);
+        // A quarter turn lays the axes on axes exactly.
+        if (Math.Abs(sin) <= 1e-9) sin = 0;
+        if (Math.Abs(cos) <= 1e-9) cos = 0;
+        return [.. basis.Select(image =>
+        {
+            double[] turned = [.. image];
+            turned[across] = cos * image[across] - sin * image[normal];
+            turned[normal] = sin * image[across] + cos * image[normal];
+            return turned;
+        })];
+    }
+}
+
+/// <summary>
+/// The turn of an instance by a labelled angle between a plane of it and a line that no type turns, in the plane it stands on.
+/// The instance turns about its origin by the change of the label from the angle the file stores (<c>Stored</c>), in the plane of
+/// the axes <c>Across</c> and <c>Normal</c>, from the first towards the second; <c>Factor</c> (1 or -1) makes the change of the
+/// label the way the plane turns, as the saved type draws the two.
+/// </summary>
+internal sealed record FamilyAngleTurn(long ParameterId, double Stored, int Across, int Normal, int Factor)
+{
+    /// <summary>The basis of the instance in the type whose values are given, or why the type has none: an
+    /// angle that is no angle between two lines, or one the nearest turn of which is not the one Revit takes.</summary>
+    internal (double[][]? Basis, RvtFamilyRefusal? Refusal) Turned(double[][] basis, IReadOnlyDictionary<long, double> values)
+    {
+        if (!values.TryGetValue(ParameterId, out double value)) return (null, new("underdetermined", ParameterId.ToString(CultureInfo.InvariantCulture)));
+        double angle = Factor * (value - Stored);
+        // A line has no way: the angle turns the plane by the nearest turn only while it is within a quarter turn of the saved one.
+        if (!(value > 0 && value < Math.PI && Math.Abs(angle) < Math.PI / 2 - 1e-6))
+            return (null, new("unsupported-construct", $"angle {ParameterId.ToString(CultureInfo.InvariantCulture)} that turns an instance"));
+        return (FamilyBasisTurn.About(basis, Across, Normal, angle), null);
+    }
+}
+
+/// <summary>
+/// The turn of an instance that stands along a line a label gives the angle to a plane (the leg of a bend): the instance turns
+/// with the line, about the axis square to the sketch of the line, by the change of the label from the angle the file stores.
+/// <c>Across</c> and <c>Normal</c> are the two axes the turn is in, from the first towards the second, and <c>Factor</c> (1 or -1)
+/// is the side of the stored plane ray the angle is measured on. The origin of the instance is placed by the relations of the
+/// model (<c>Along</c>, the two that run it along the leg by the length <c>LengthParameterId</c> less <c>Back</c>, the depth of
+/// the instance as saved). Where the loaded family calculates the two planes the instance is held by (<c>OnLegEquation</c>, the
+/// plane that lies on the leg, and <c>OnMarkerEquation</c>, the plane at its far end, whose offset along its axis goes along
+/// the leg as <c>MarkerSign</c> says), a type gives <c>RunParameterId</c>, the length of the leg less that depth, and
+/// <c>OffLegParameterId</c>, how far the plane on the leg lies off the leg, which must be none.
+/// </summary>
+internal sealed record FamilyLegTurn(long ParameterId, double Stored, int Across, int Normal, int Factor, long LengthParameterId, double Back,
+    int OnLegEquation, int OnMarkerEquation, int MarkerSign, IReadOnlyList<int> Along)
+{
+    /// <summary>The numbers of a type that a loaded family calculates (<c>FamilyHeldPlaces</c>), once it does.</summary>
+    public long? RunParameterId { get; init; }
+
+    public long? OffLegParameterId { get; init; }
+
+    /// <summary>The basis of the instance in the type that gives the label <paramref name="values"/>, or why the type has none: a
+    /// label it gives no value, or one that is no angle between a plane and a line (nothing but the open range from 0 to a half
+    /// turn leaves the line a leg), a leg with no length for the instance, or a plane that lies off the leg.</summary>
+    internal (double[][]? Basis, RvtFamilyRefusal? Refusal) Turned(double[][] basis, IReadOnlyDictionary<long, double> values)
+    {
+        RvtFamilyRefusal Missing(long id) => new("underdetermined", id.ToString(CultureInfo.InvariantCulture));
+        RvtFamilyRefusal Inconsistent(long id) => new("inconsistent", id.ToString(CultureInfo.InvariantCulture));
+        if (!values.TryGetValue(ParameterId, out double value)) return (null, Missing(ParameterId));
+        if (!(value > 0 && value < Math.PI)) return (null, Inconsistent(ParameterId));
+        // A leg no longer than the instance is deep has no place for it along the leg.
+        long runId = RunParameterId ?? LengthParameterId;
+        if (!values.TryGetValue(runId, out double run)) return (null, Missing(runId));
+        if (!(run > (RunParameterId == null ? Back : 0))) return (null, Inconsistent(runId));
+        if (OffLegParameterId is long off)
+        {
+            if (!values.TryGetValue(off, out double away)) return (null, Missing(off));
+            if (!(Math.Abs(away) <= 1e-6)) return (null, Inconsistent(off));
+        }
+        return (FamilyBasisTurn.About(basis, Across, Normal, Factor * (value - Stored)), null);
+    }
 }
 
 /// <summary>
@@ -307,18 +428,7 @@ internal sealed record FamilyStandTurn(int RevolutionId, long? StartParameterId,
         // Carried as the saved type has it only while the revolution itself stays where the file has it.
         if (Fixed.Any(variable => !(Math.Abs(positions[variable] - variables[variable].Stored) <= Tolerance)))
             return (null, new("unsupported-construct", $"turn of revolution {RevolutionId} that holds an instance"));
-        double angle = Factor * (AtEnd ? end - EndStored : start - StartStored);
-        double cos = Math.Cos(angle), sin = Math.Sin(angle);
-        // A quarter turn lays the axes on axes exactly.
-        if (Math.Abs(sin) <= 1e-9) sin = 0;
-        if (Math.Abs(cos) <= 1e-9) cos = 0;
-        return ([.. basis.Select(image =>
-        {
-            double[] turned = [.. image];
-            turned[Across] = cos * image[Across] - sin * image[Normal];
-            turned[Normal] = sin * image[Across] + cos * image[Normal];
-            return turned;
-        })], null);
+        return (FamilyBasisTurn.About(basis, Across, Normal, Factor * (AtEnd ? end - EndStored : start - StartStored)), null);
     }
 }
 
@@ -426,6 +536,11 @@ internal sealed record FamilyModel(IReadOnlyList<FamilyVariable> Variables, IRea
     /// (<see cref="FamilyStay"/>).</summary>
     public IReadOnlyList<FamilyEquation> Guides { get; init; } = [];
 
+    /// <summary>The corners of a profile that two of its lines end together at, where the sketch joins them by no relation of its
+    /// own (see <see cref="FamilyRecords.MadeJoints"/>): each end is placed by what the sketch holds, and the profile is closed
+    /// only where the two coincide (the first two coordinates of each vertex are those of the plane of the profile).</summary>
+    public IReadOnlyList<FamilyGap> Meetings { get; init; } = [];
+
     public IReadOnlyList<FamilyRevolution> Revolutions { get; init; } = [];
 
     public IReadOnlyList<FamilySweep> Sweeps { get; init; } = [];
@@ -473,4 +588,9 @@ internal sealed record FamilyModel(IReadOnlyList<FamilyVariable> Variables, IRea
 }
 
 /// <summary>The value of every variable for one type, or why there is none.</summary>
-internal sealed record FamilySolution(double[]? Positions, RvtFamilyRefusal? Refusal);
+internal sealed record FamilySolution(double[]? Positions, RvtFamilyRefusal? Refusal)
+{
+    /// <summary>The variables whose place depends on which of the weak relations that contradict each other Revit lets go: nothing
+    /// the family draws or places reads them (<see cref="FamilySolver"/>), and a host that reads a place of it must not.</summary>
+    public IReadOnlySet<int> Unsettled { get; init; } = new HashSet<int>();
+}

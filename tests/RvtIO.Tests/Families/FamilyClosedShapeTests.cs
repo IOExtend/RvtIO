@@ -97,4 +97,23 @@ public class FamilyClosedShapeTests
         double[] positions = [.. model.Variables.Select(variable => variable.Stored)];
         Assert.True(ClosedSolid.Volume(FamilySweepBuilder.Faces(model.Sweeps[0], positions)) > 0);
     }
+
+    // Each face of a sweep has the identity of what it is swept from: the same faces, each with the cap or the loop, line and leg
+    // it comes from, so that a face is found again in a type that has other faces before it.
+    [Fact]
+    public void EachFaceOfASweepNamesTheCapOrTheLegItIsSweptAlong()
+    {
+        var model = SyntheticSweep.Built(SyntheticSweep.Pi());
+        double[] positions = [.. model.Variables.Select(variable => variable.Stored)];
+        var sweep = model.Sweeps[0];
+
+        var (faces, keys) = FamilySweepBuilder.KeyedFaces(sweep, positions);
+
+        var plain = FamilySweepBuilder.Faces(sweep, positions);
+        Assert.Equal(plain.Count, faces.Count);
+        Assert.Equal(faces.Count, keys.Count);
+        Assert.Equal(2, keys.Count(key => key.Kind is FamilyFaceKind.StartCap or FamilyFaceKind.EndCap));
+        Assert.All(keys.Where(key => key.Kind == FamilyFaceKind.Side), key => Assert.True(key.Leg >= 0 && key.Segment >= 0));
+        Assert.Equal(keys.Count, keys.Distinct().Count());
+    }
 }

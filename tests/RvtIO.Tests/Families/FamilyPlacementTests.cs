@@ -223,7 +223,8 @@ public class FamilyPlacementTests
     [Fact]
     public void AnInputOfAHeldPlaneThatEveryTypeGivesATextIsToldApartByIt()
     {
-        var model = Built(Held());
+        var records = Held();
+        var model = Built(records);
         RvtFamilyTypes Texts(int saved, params string?[] texts) => new(saved, [.. texts.Select((text, i) => text == null
             ? Type($"type {i}", (104, StorageType.Double, 1.0))
             : Type($"type {i}", (103, StorageType.String, text), (104, StorageType.Double, 1.0)))]);
@@ -232,10 +233,10 @@ public class FamilyPlacementTests
         Assert.Null(RvtIO.Meshes.ElementMeshes.UntoldHeldPlane(model, Texts(1, "size A", "size A", "size B")));
         Assert.NotNull(RvtIO.Meshes.ElementMeshes.UntoldHeldPlane(model, Texts(0, "size A", null)));
         Assert.Equal(["", "", "unsupported-construct plane 2 of instance 60 measured by 62"],
-            RvtIO.Meshes.ElementMeshes.MovedTexts(model, Texts(1, "size A", "size A", "size B")).Select(Show));
+            RvtIO.Meshes.ElementMeshes.MovedTexts(model, Texts(1, "size A", "size A", "size B"), records, false).Select(Show));
         Assert.Equal(["unsupported-construct plane 2 of instance 60 measured by 62", "", ""],
-            RvtIO.Meshes.ElementMeshes.MovedTexts(model, Texts(2, "size A", "size B", "size B")).Select(Show));
-        Assert.Equal(["", ""], RvtIO.Meshes.ElementMeshes.MovedTexts(model, Texts(0, "size A", "size A")).Select(Show));
+            RvtIO.Meshes.ElementMeshes.MovedTexts(model, Texts(2, "size A", "size B", "size B"), records, false).Select(Show));
+        Assert.Equal(["", ""], RvtIO.Meshes.ElementMeshes.MovedTexts(model, Texts(0, "size A", "size A"), records, false).Select(Show));
     }
 
     // A type that stores no text for the input is the text it was saved with: the same as the empty text of the saved type, where
@@ -243,12 +244,13 @@ public class FamilyPlacementTests
     [Fact]
     public void AMissingTextIsTheEmptyTextForTheTypesThatMoveIt()
     {
-        var model = Built(Held());
+        var records = Held();
+        var model = Built(records);
         var types = new RvtFamilyTypes(0, [Type("saved", (103, StorageType.String, null), (104, StorageType.Double, 1.0)),
             Type("same", (103, StorageType.String, ""), (104, StorageType.Double, 1.0)),
             Type("other", (103, StorageType.String, "x"), (104, StorageType.Double, 1.0))]);
 
-        var moved = RvtIO.Meshes.ElementMeshes.MovedTexts(model, types);
+        var moved = RvtIO.Meshes.ElementMeshes.MovedTexts(model, types, records, false);
 
         Assert.Equal([false, false, true], moved.Select(refusal => refusal != null));
     }

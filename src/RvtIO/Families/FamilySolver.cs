@@ -152,7 +152,7 @@ internal static class FamilySolver
     {
         var pivots = new Dictionary<int, Row>();
         // A slope a label gives is no relation of the family alone: its coefficients are those of a type.
-        foreach (var equation in model.Equations.Where(e => !e.IsWeak && e.ParameterId == null && e.SlopeParameterId == null))
+        foreach (var equation in model.Equations.Where(e => !e.IsWeak && e.ParameterId == null && e.SlopeParameterId == null && e.TrigParameterId == null))
         {
             var row = new Row { Right = equation.Constant };
             foreach (var (variable, coefficient) in equation.Terms)
@@ -188,9 +188,10 @@ internal static class FamilySolver
             return row;
         }
         var pivots = new Dictionary<int, Row>();
-        foreach (int e in given.Where(e => model.Equations[e].SlopeParameterId == null)) Hold(Reduce(Of(e), pivots), pivots);
+        foreach (int e in given.Where(e => model.Equations[e].SlopeParameterId == null && model.Equations[e].TrigParameterId == null))
+            Hold(Reduce(Of(e), pivots), pivots);
         foreach (int e in tested)
-            if (model.Equations[e].SlopeParameterId != null || Reduce(Of(e), pivots).Coefficients.Count > 0) return e;
+            if (model.Equations[e].SlopeParameterId != null || model.Equations[e].TrigParameterId != null || Reduce(Of(e), pivots).Coefficients.Count > 0) return e;
         return null;
     }
 
@@ -222,9 +223,9 @@ internal static class FamilySolver
         for (int e = 0; e < model.Equations.Count; e++)
         {
             var equation = model.Equations[e];
-            if (equation.ParameterId is not long parameter) targets[e] = equation.Constant;
-            else if (values.TryGetValue(parameter, out double value)) targets[e] = equation.Sign * value;
-            else return Refused("underdetermined", [parameter]);
+            var (target, missing) = equation.TargetIn(values);
+            if (target is double known) targets[e] = known;
+            else return Refused("underdetermined", [missing!.Value]);
             // What the relations determine does not depend on the values: the structure is asked with the slope as saved.
             if (equation.SlopeParameterId is not long slope || structureOnly) continue;
             if (!values.TryGetValue(slope, out double angle)) return Refused("underdetermined", [slope]);
@@ -234,7 +235,7 @@ internal static class FamilySolver
 
         var pivots = new Dictionary<int, Row>(); // reduced: each row holds its own pivot, with 1, and free variables
 
-        Row Reduced(int e)
+        Row Reduced(int e, Dictionary<int, Row>? within = null)
         {
             var row = new Row { Right = targets[e], ExactRight = exact ? Exactly(targets[e]) : null };
             var terms = model.Equations[e].Terms;
@@ -251,7 +252,7 @@ internal static class FamilySolver
                 else row.Add(variable, Fraction.Of(coefficient));
             }
             if (row.ExactRight is { } whole) row.Right = whole.Value;
-            return Reduce(row, pivots);
+            return Reduce(row, within ?? pivots);
         }
         // A number that is not finite has no exact value: a row that has one goes on with its double.
         static Fraction? Exactly(double value) => double.IsFinite(value) ? Fraction.Of(value) : null;
@@ -438,13 +439,72 @@ internal static class FamilySolver
             return strongMiss ?? new([], null);
         }
         if (strongMiss != null) return strongMiss;
+        var strongPivots = pivots.ToDictionary(pair => pair.Key, pair => pair.Value.Clone());
         // Work-plane offsets yield to driving constraints, but precede unlocked dimensions. Peers must hold together.
         var yielding = new HashSet<int>();
+        var disagreeing = new List<int>();
+        HashSet<int>? unsettled = null;
+        var heldWeak = new HashSet<int>();
         foreach (bool workPlane in new[] { true, false })
         {
             var group = all.Where(e => model.Equations[e].IsWeak && model.Equations[e].WorkPlane == workPlane);
             yielding.UnionWith(group.Where(e => Reduced(e).Coefficients.Count == 0));
-            foreach (int e in group.Where(e => !yielding.Contains(e))) Hold(Reduced(e), pivots);
+            foreach (int e in group.Where(e => !yielding.Contains(e)))
+            {
+                var row = Reduced(e);
+                if (row.Coefficients.Count == 0 && !workPlane && !model.Equations[e].MustHold && SecondOfTwo(e)) yielding.Add(e);
+                else if (row.Coefficients.Count == 0 && !(Math.Abs(row.Right) <= Tolerance)) disagreeing.Add(e);
+                else
+                {
+                    if (row.Coefficients.Count > 0) heldWeak.Add(e);
+                    Hold(row, pivots);
+                }
+            }
+        }
+        // The two segments of one unlocked dimension, a plane m hung between the references a and b. Revit was seen to let a plane
+        // between two unlocked dimensions follow the side that moved, and to hold the first segment in the one dimension seen,
+        // where that is the side that moves too: so the second yields only where the strong relations place a and b alone, a
+        // moves from where it was saved and b does not, and nothing else places m. Any other case keeps its contradiction.
+        bool SecondOfTwo(int e)
+        {
+            var same = all.Where(x => model.Equations[x].SourceElementId == model.Equations[e].SourceElementId).ToList();
+            if (same.Count != 2 || same[1] != e || !heldWeak.Contains(same[0])
+                || !same.All(x => model.Equations[x].IsWeak && !model.Equations[x].WorkPlane && !model.Equations[x].MustHold
+                    && model.Equations[x].SlopeParameterId == null && model.Equations[x].TrigParameterId == null
+                    && model.Equations[x].Terms.Count == 2)) return false;
+            // a segment is m - a and the next one b - m, as the references run.
+            var (first, second) = (model.Equations[same[0]].Terms, model.Equations[same[1]].Terms);
+            if (first[0].Coefficient != 1 || first[1].Coefficient != -1 || second[0].Coefficient != 1 || second[1].Coefficient != -1
+                || first[0].Variable != second[1].Variable) return false;
+            int a = first[1].Variable, m = first[0].Variable, b = second[0].Variable;
+            if (a == m || b == m || a == b) return false;
+            double? Alone(int variable) => model.Variables[variable].Anchored ? model.Variables[variable].Stored
+                : strongPivots.TryGetValue(variable, out var strong) && strong.Coefficients.Count == 1 ? strong.Right : null;
+            // A place that is not a number is neither where it was saved nor away from it.
+            double? Away(int variable) => Alone(variable) is double at ? Math.Abs(at - model.Variables[variable].Stored) : null;
+            return Alone(m) == null && Away(a) > Tolerance && Away(b) <= Tolerance;
+        }
+        // A weak relation the held ones contradict is no relation the type needs where it does not matter which of the weak ones
+        // is let go: every place a form, an instance, an arc end or a group that stays reads is the same in each choice.
+        // The ends of arcs are placed after the weak relations are held and may satisfy them then: with arcs the check of the
+        // equations below tells.
+        if (disagreeing.Count > 0 && model.ArcEnds.Count == 0)
+        {
+            if (disagreeing.Count > 1) return Refused("inconsistent", [.. disagreeing.Select(e => (long)model.Equations[e].SourceElementId)]);
+            var used = UsedVariables(model, asked);
+            var base_ = Settle(model, pivots);
+            unsettled = [];
+            var weak = all.Where(e => model.Equations[e].IsWeak && !yielding.Contains(e)).ToList();
+            foreach (int last in weak)
+            {
+                var other = strongPivots.ToDictionary(pair => pair.Key, pair => pair.Value.Clone());
+                foreach (int e in weak.Where(e => e != last).Append(last)) Hold(Reduced(e, other), other);
+                var elsewhere = Settle(model, other);
+                var differs = Enumerable.Range(0, base_.Length).Where(variable => !(Math.Abs(elsewhere[variable] - base_[variable]) <= Tolerance)).ToList();
+                if (differs.Any(used.Contains)) return Refused("inconsistent", [model.Equations[disagreeing[0]].SourceElementId]);
+                unsettled.UnionWith(differs);
+            }
+            yielding.UnionWith(disagreeing);
         }
         if (yielded != null) yielded.AddRange(all.Where(yielding.Contains));
         if (PlaceArcEnds(true) is { } weakMiss) return weakMiss;
@@ -503,7 +563,7 @@ internal static class FamilySolver
                 !(Math.Abs(positions[variable] - model.Variables[variable].Stored) <= Tolerance))) is { } moved)
             return Refused("unverified-anchor", [moved.ElementId]);
         return guides && UnmetGuide(model, pivots, positions) is { } unmet
-            ? Refused("inconsistent", [unmet.SourceElementId]) : new(positions, null);
+            ? Refused("inconsistent", [unmet.SourceElementId]) : new(positions, null) { Unsettled = unsettled ?? [] };
     }
 
     // The first guide that the chosen positions do not meet. A guide may move only what the relations leave free and nothing else
@@ -595,6 +655,34 @@ internal static class FamilySolver
             : Math.Abs(Math.Sqrt(du * du + dv * dv) - radius) <= Tolerance;
     }
 
+    /// <summary>The variables something outside the relations reads: the forms, what an instance stands at or holds, the ends of
+    /// arcs, the groups that stay, and those asked for.</summary>
+    private static HashSet<int> UsedVariables(FamilyModel model, IReadOnlyList<int>? asked)
+    {
+        var used = new HashSet<int>(asked ?? []);
+        foreach (var extrusion in model.Extrusions) used.UnionWith(UsedBy(extrusion));
+        foreach (var revolution in model.Revolutions) used.UnionWith(UsedBy(revolution));
+        foreach (var sweep in model.Sweeps) used.UnionWith(UsedBy(sweep));
+        foreach (var gap in model.Meetings) used.UnionWith([gap.First.X, gap.First.Y, gap.First.Z, gap.Second.X, gap.Second.Y, gap.Second.Z]);
+        foreach (var placement in model.Placements) used.UnionWith(placement.Origin.Concat(placement.Turn?.Fixed ?? []));
+        foreach (var offset in model.HeldPlanes.SelectMany(plane => plane.Offsets))
+            used.UnionWith(model.Equations[offset.Equation].Terms.Select(term => term.Variable));
+        foreach (var end in model.ArcEnds) used.UnionWith([end.U, end.V, end.CenterU, end.CenterV, end.Radius, end.Span?.Variable ?? end.U]);
+        foreach (var stay in model.Stays) used.UnionWith(stay.Variables);
+        foreach (var guide in model.Guides) used.UnionWith(guide.Terms.Select(term => term.Variable));
+        return used;
+    }
+
+    // The place of every variable when the rows held are all there is: a pivot is what its row says of the free ones, which stand
+    // where they are stored.
+    private static double[] Settle(FamilyModel model, Dictionary<int, Row> pivots)
+    {
+        var positions = model.Variables.Select(variable => variable.Stored).ToArray();
+        foreach (var (pivot, row) in pivots)
+            positions[pivot] = row.Right - row.Coefficients.Where(term => term.Key != pivot).Sum(term => term.Value.Value * model.Variables[term.Key].Stored);
+        return positions;
+    }
+
     internal static IEnumerable<int> UsedBy(FamilyExtrusion extrusion)
     {
         foreach (var loop in extrusion.Blend is { } blend ? extrusion.Loops.Append(blend.Loop) : extrusion.Loops)
@@ -644,9 +732,12 @@ internal static class FamilySolver
             yield return corner.Y;
             yield return corner.Z;
         }
-        foreach (int radius in sweep.Bends.Where(radius => radius >= 0)) yield return radius;
+        foreach (int radius in sweep.Bends.Where(radius => radius >= 0).Concat(sweep.Slants.OfType<FamilySlant>()
+                     .Where(slant => slant.Tangent != null).Select(slant => slant.Tangent!.Radius)))
+            yield return radius;
         // The line a leg along no axis lies on places the corners of that leg.
-        foreach (var end in sweep.Slants.OfType<FamilySlant>().SelectMany(slant => new[] { slant.From, slant.To }))
+        foreach (var end in sweep.Slants.OfType<FamilySlant>().SelectMany(slant => new[] { slant.From, slant.To }
+            .Concat(slant.Tangent is { } tangent ? [tangent.Centre] : [])))
         {
             yield return end.X;
             yield return end.Y;
@@ -699,6 +790,13 @@ internal static class FamilySolver
         public double Right { get; set; }
         /// <summary>The right side as the exact fraction it is, when the elimination is exact; Right is then the double nearest it.</summary>
         public Fraction? ExactRight { get; set; }
+
+        public Row Clone()
+        {
+            var copy = new Row { Right = Right, ExactRight = ExactRight };
+            foreach (var (variable, value) in Coefficients) copy.Coefficients.Add(variable, value);
+            return copy;
+        }
 
         public void Add(int variable, Fraction value)
         {

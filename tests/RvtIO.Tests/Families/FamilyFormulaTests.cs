@@ -53,15 +53,16 @@ public class FamilyFormulaTests
     }
 
     [SkippableFact]
-    public void ARadiusThatNoRowOfTheTableHasIsRefusedNotApproximated()
+    public void ARadiusThatNoRowOfTheTableHasGetsTheDefaultOfTheFormula()
     {
         var (formulas, root) = Open(Din2633Owner, Din2633Block);
         using (root)
         {
             var (values, refusal) = formulas.Evaluate(id => id == Din2633Radius ? 41 * FeetPerMillimetre : null);
 
-            Assert.Null(values);
-            Assert.Equal("underdetermined", refusal!.Code);
+            // The formula gives the diameter of the flange as its default, which is what a size no row has takes.
+            Assert.Null(refusal);
+            Assert.Equal(82 * FeetPerMillimetre, values![Din2633Outer], 12);
         }
     }
 
@@ -227,6 +228,33 @@ public class FamilyFormulaTests
         Assert.Null(FamilyFormulas.RowsOf(table, [new(Text: "x")]));
         Assert.Null(FamilyFormulas.RowsOf(table, [new(Text: "X")]));
         Assert.Equal("a", Assert.Single(FamilyFormulas.RowsOf(table, [new(Text: "x"), new(1)])!)[0]);
+    }
+
+    // Rows of another case that give the asked column the same number as the exact row cannot change what the formula gives,
+    // whichever way Revit tells the case apart; a different number, or no exact row, leaves the key unread.
+    [Fact]
+    public void ARowOfAnotherCaseThatGivesTheColumnTheSameNumberDoesNotMakeTheKeyUnread()
+    {
+        var table = new FamilyFormulas.SizeTable("sizes", ["", "type", "outer"],
+            [["a", "x", 1.0], ["b", "X", 1.0], ["c", "y", 1.0], ["d", "Y", 2.0], ["e", "Z", 3.0]]);
+
+        Assert.Equal("a", Assert.Single(FamilyFormulas.RowsOf(table, [new(Text: "x")], 2)!)[0]);
+        Assert.Null(FamilyFormulas.RowsOf(table, [new(Text: "y")], 2));
+        Assert.Null(FamilyFormulas.RowsOf(table, [new(Text: "z")], 2));
+    }
+
+    // A key that no row has gets the default of the formula only where the key could have been found: a column in a unit that is not
+    // known has no numbers, and a text where the key is a number (or the other way) is no size to tell the key apart by.
+    [Fact]
+    public void AKeyNoRowHasGetsTheDefaultOnlyWhereTheColumnCouldHaveHadIt()
+    {
+        var table = new FamilyFormulas.SizeTable("sizes", ["", "type", "outer", "cut"],
+            [["a", "x", 1.0, double.NaN], ["b", "y", 2.0, double.NaN]]);
+
+        Assert.True(FamilyFormulas.KeysFit(table, [new(Text: "z"), new(3)]));
+        Assert.False(FamilyFormulas.KeysFit(table, [new(Text: "z"), new(3), new(4)]));
+        Assert.False(FamilyFormulas.KeysFit(table, [new(5)]));
+        Assert.False(FamilyFormulas.KeysFit(table, [new(Text: "z"), new(Text: "w")]));
     }
 
     // The unit of a column nobody asks for need not be known: a kilogram per metre is no length, but a table with such a column

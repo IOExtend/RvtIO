@@ -32,7 +32,7 @@ internal static class FamilyHeldPlaces
     {
         var model = prepared.Model!;
         var records = family.Records!;
-        if (model.HeldPlanes.All(held => held.Offsets.Count == 0)) return prepared;
+        if (model.HeldPlanes.All(held => held.Offsets.Count == 0)) return WithMovedTexts(prepared, types, records);
         var values = Enumerable.Range(0, types.Types.Count).Select(index => ElementMeshes.ValuesIn(prepared, types, index)).ToList();
         var computed = Enumerable.Range(0, types.Types.Count).Select(index => new Dictionary<long, double>(
             prepared.ComputedValues.ElementAtOrDefault(index) ?? new Dictionary<long, double>())).ToList();
@@ -40,6 +40,7 @@ internal static class FamilyHeldPlaces
         var equations = model.Equations.ToList();
         var kept = new List<FamilyHeldPlane>();
         var calculated = new List<HeldCalc>();
+        var placements = model.Placements.ToList();
         var stored = model.Variables.Select(variable => variable.Stored).ToArray();
         long next = model.ProfileFormulas.SelectMany(formula => formula.Synthetic.Values)
             .Append(FamilyProfileFormulas.FirstSyntheticId - 1).Max() + 1;
@@ -65,7 +66,8 @@ internal static class FamilyHeldPlaces
             }
             // A plane that is where the instance stands in every type holds nothing.
             if (StaysAtOrigin(records, placement, held, shape, LoadedRecords(family, shape), sources, values)) continue;
-            if (computedShape == null || held.Inputs.Any(input => FamilyNested.GivesText(types, input)))
+            // A text the loaded families are given is a number of each type (see FamilyRecords.HostTexts), which calculates the offsets.
+            if (computedShape == null || held.Inputs.Any(input => FamilyNested.GivesText(types, input) && !records.HostTexts.ContainsKey(input)))
             {
                 kept.Add(held);
                 continue;
@@ -86,6 +88,21 @@ internal static class FamilyHeldPlaces
                 equations[held.Offsets[i].Equation] = equations[held.Offsets[i].Equation] with { ParameterId = ids[i], Sign = 1, IsOffset = true };
             var calc = new HeldCalc(held, placement, shape, sources, ids, asked);
             calculated.Add(calc);
+            // An instance on a leg takes the length it stands at along the leg from the far plane, and must keep its other plane on
+            // the leg: both are numbers of each type now (FamilyLegTurn).
+            FamilyLegTurn? leg = placement.Leg;
+            int marker = leg == null ? -1 : held.Offsets.ToList().FindIndex(offset => offset.Equation == leg.OnMarkerEquation);
+            int onLeg = leg == null ? -1 : held.Offsets.ToList().FindIndex(offset => offset.Equation == leg.OnLegEquation);
+            long runId = 0, offLegId = 0;
+            if (leg != null && marker >= 0 && onLeg >= 0)
+            {
+                (runId, offLegId) = (next++, next++);
+                foreach (int along in leg.Along)
+                    equations[along] = equations[along] with { ParameterId = runId, Sign = 1, Constant = 0 };
+                placements[placements.FindIndex(item => item.ElementId == held.ElementId)] =
+                    placement with { Leg = leg with { RunParameterId = runId, OffLegParameterId = offLegId } };
+            }
+            else leg = null;
             for (int index = 0; index < types.Types.Count; index++)
             {
                 for (int i = 0; i < ids.Count; i++) computed[index][ids[i]] = held.Offsets[i].Offset;
@@ -95,16 +112,31 @@ internal static class FamilyHeldPlaces
                     continue;
                 }
                 for (int i = 0; i < ids.Count; i++) computed[index][ids[i]] = found[i];
+                if (leg != null && values[index].TryGetValue(leg.LengthParameterId, out double length))
+                {
+                    computed[index][runId] = length - leg.MarkerSign * found[marker];
+                    computed[index][offLegId] = found[onLeg];
+                }
             }
         }
-        if (kept.Count == model.HeldPlanes.Count) return prepared;
-        return prepared with
+        if (kept.Count == model.HeldPlanes.Count) return WithMovedTexts(prepared, types, records);
+        return WithMovedTexts(prepared with
         {
-            Model = model with { Equations = equations, HeldPlanes = kept },
+            Model = model with { Equations = equations, HeldPlanes = kept, Placements = placements },
             ComputedValues = computed,
             MovedTexts = [.. refusals.Select((refusal, index) => prepared.MovedTexts.ElementAtOrDefault(index) ?? refusal)],
             HeldCalcs = calculated,
-        };
+        }, types, records);
+    }
+
+    /// <summary>The refusals of the types that give a text, which a loaded family is given, to a plane still held as saved
+    /// another text than the saved type does: only the planes not calculated are held, and each of those is the same in every type
+    /// that gives it the saved text (see <see cref="ElementMeshes.MovedTexts"/>).</summary>
+    private static FamilyPreparation WithMovedTexts(FamilyPreparation prepared, RvtFamilyTypes types, FamilyRecords records)
+    {
+        var moved = ElementMeshes.MovedTexts(prepared.Model!, types, records, hostTexts: true);
+        return moved.All(refusal => refusal == null) ? prepared
+            : prepared with { MovedTexts = [.. moved.Select((refusal, index) => prepared.MovedTexts.ElementAtOrDefault(index) ?? refusal)] };
     }
 
     /// <summary>A hold whose offsets are calculated: the instance and its loaded family, where each offset comes from, and the
@@ -134,13 +166,15 @@ internal static class FamilyHeldPlaces
     {
         if (source.Plane == null) return source.Sign * (source.Variable is int variable ? solution.Positions[variable] : source.Stored);
         if (source.Faces is not { Faces.Count: > 0 } held) return double.NaN;
-        var built = FamilyNested.Faces(solution, placement);
-        if (built.Count != held.Total) return double.NaN;
+        List<FamilyFaceKey> identities = [];
+        var built = FamilyNested.Faces(solution, placement, 0, identities);
         double? at = null;
-        foreach (var (index, element, key) in held.Faces)
+        foreach (var (element, identity, ordinal, count) in held.Faces)
         {
-            if (built[index].ElementId != element || !built[index].Key.Equals(key)) return double.NaN;
-            foreach (var point in built[index].Face.OuterVertices!)
+            // The same faces of the same form: as many as saved, so that the one held is the one that is meant.
+            var same = Enumerable.Range(0, built.Count).Where(i => built[i].ElementId == element && identities[i].Equals(identity)).ToList();
+            if (same.Count != count) return double.NaN;
+            foreach (var point in built[same[ordinal]].Face.OuterVertices!)
             {
                 double value = point[axis] - solution.Origin[axis];
                 if (at is double first && !(Math.Abs(value - first) <= Tolerance)) return double.NaN;
@@ -153,19 +187,26 @@ internal static class FamilyHeldPlaces
     // The faces the loaded family builds that lie on a plane of the host.
     private static BuiltOn On(NestedSolution solution, FamilyPlacement placement, FamilyLocalPlane plane)
     {
-        var built = FamilyNested.Faces(solution, placement);
-        return new(built.Count, [.. built.Select((face, index) => (face, index))
-            .Where(item => item.face.Face.OuterVertices!.All(point => Math.Abs(Enumerable.Range(0, 3)
+        List<FamilyFaceKey> identities = [];
+        var built = FamilyNested.Faces(solution, placement, 0, identities);
+        return new([.. Enumerable.Range(0, built.Count)
+            .Where(index => built[index].Face.OuterVertices!.All(point => Math.Abs(Enumerable.Range(0, 3)
                 .Sum(i => plane.Normal[i] * (point[i] - plane.Origin[i]))) <= FamilyNested.SavedTolerance))
-            .Select(item => (item.index, item.face.ElementId, item.face.Key))]);
+            .Select(index =>
+            {
+                var same = Enumerable.Range(0, built.Count)
+                    .Where(i => built[i].ElementId == built[index].ElementId && identities[i].Equals(identities[index])).ToList();
+                return (built[index].ElementId, identities[index], same.IndexOf(index), same.Count);
+            })]);
     }
 
     // The document of the loaded family the shape was read from.
     private static FamilyRecords LoadedRecords(FamilyData family, NestedShape shape) =>
         (family.Nested ?? []).Concat(family.Unshown ?? []).First(candidate => candidate.Link.HostFamilyId == shape.Link.HostFamilyId).Data.Records!;
 
-    // The faces that lie on a held plane, by their places among the Total faces the loaded family builds.
-    internal sealed record BuiltOn(int Total, List<(int Index, int ElementId, FamilyFaceKey Key)> Faces);
+    // The faces that lie on a held plane: each is the Ordinal-th of the Count faces of its form that have its identity (see
+    // FamilyNested.Faces), so that it is found again among the faces of another type, whatever else they are.
+    internal sealed record BuiltOn(List<(int ElementId, FamilyFaceKey Identity, int Ordinal, int Count)> Faces);
 
     // What gives an offset: a variable of the loaded family (or its stored coordinate) the way the stand turns it, or the faces
     // on a plane of the host.
@@ -290,6 +331,15 @@ internal static class FamilyHeldPlaces
             // of no element that the symbol numbers.
             bool isPlane = symbol.Planes.ContainsKey(offset.Tag);
             var numbers = isPlane ? symbol.PlaneNumbers : symbol.Lines.ContainsKey(offset.Tag) ? symbol.LineNumbers : null;
+            // The start of a line of the symbol that its loaded family holds at its origin, which a turned stand lays across no axis, is
+            // that origin: where the instance stands, whatever the numbers of the type.
+            if (columns.Length == 0 && !isPlane && numbers != null && Math.Abs(offset.Offset) <= Tolerance
+                && numbers.TryGetValue(offset.Tag, out long originLine) && nested.Numbered.TryGetValue(originLine, out int originElement)
+                && StartAtOrigin(nested, shape.Model, originElement) is { } origin)
+            {
+                sources.Add(new(null, 0, 1, Datum: origin));
+                continue;
+            }
             if (columns is not [int along] || numbers == null) return null;
             // A turn of the profile that flips the axis (a half turn) is not known to flip its planes too: only a quarter turn is.
             if (placement.Basis[along][offset.Axis] * instance.Basis[along][offset.Axis] < 0) return null;
@@ -317,6 +367,40 @@ internal static class FamilyHeldPlaces
             sources.Add(new(variable, saved, Math.Sign(instance.Basis[along][offset.Axis]), Datum: plane));
         }
         return sources;
+    }
+
+    /// <summary>The plane that holds the start of a straight line of <paramref name="nested"/> at its origin, when one does: the
+    /// line starts there, its sketch is in a plane that nothing moves, and the line and another line that starts
+    /// with it are each locked in a plane through the origin that nothing moves, across the two other axes.</summary>
+    private static FamilyPlaneRecord? StartAtOrigin(FamilyRecords nested, FamilyModel model, int lineId)
+    {
+        if (nested.Lines.FirstOrDefault(item => item.Id == lineId) is not { IsStraight: true } line
+            || !line.Start.All(c => Math.Abs(c) <= Tolerance) || !nested.SketchPlanes.TryGetValue(line.SketchId, out var sketch)
+            || FamilyModelBuilder.AxisOf(sketch.Normal) is not int sketchAxis || !SketchStays(nested, model, line.SketchId, sketchAxis))
+            return null;
+        var axes = new HashSet<int> { sketchAxis };
+        FamilyPlaneRecord? first = null;
+        // The line itself is measured: it has to be held in its direction too, or a type may turn it off its stored place.
+        bool own = false;
+        var together = nested.Lines.Where(item => item.SketchId == line.SketchId && (item.Id == lineId || nested.Joints.Any(joint =>
+            joint.End == 0 && joint.OtherEnd == 0 && (joint.LineId == lineId && joint.OtherLineId == item.Id
+                || joint.OtherLineId == lineId && joint.LineId == item.Id))));
+        foreach (var each in together)
+            foreach (var dimension in nested.Dimensions.Where(d => d.IsAlignment && d.HasKnownFlags && d.SegmentFlags is [FamilyRules.LockedSegmentFlag]
+                && d.References is [{ SubTag: -1 }, { SubTag: -1 }] && d.References.Any(r => r.ElementId == each.Id)))
+            {
+                var held = dimension.References.First(r => r.ElementId != each.Id);
+                if (nested.Planes.FirstOrDefault(item => item.ElementId == held.ElementId) is not { Stays: true, Origin.Length: 3 } plane
+                    || FamilyModelBuilder.AxisOf(plane.Normal) is not int axis || Math.Abs(plane.Origin[axis]) > Tolerance
+                    || model.Places.TryGetValue((plane.ElementId, axis), out int moved) && !model.Variables[moved].Anchored
+                    // A straight line is aligned to a plane it runs along: one that crosses it is held at no place of it.
+                    || !each.IsStraight || Math.Abs(each.End[axis] - each.Start[axis]) > Tolerance)
+                    continue;
+                axes.Add(axis);
+                first ??= plane;
+                own |= each.Id == lineId && axis != sketchAxis;
+            }
+        return axes.Count == 3 && own ? first : null;
     }
 
     /// <summary>Whether a sketch lies on a plane across <paramref name="axis"/> that nothing moves: one that follows nothing, or

@@ -47,13 +47,14 @@ public partial class FamilyTypeProgramTests
     [InlineData(typeof(FamilyPreparation), "Carried ComputedValues Elements Faces HeldCalcs Model MovedTexts Nested Refusal SavedValues StoredShape")]
     // The faces of a carried instance, cut or not, are triangulated in C#, which writes the triangles.
     [InlineData(typeof(CarriedInstance), "Cut Faces Inputs Material Why")]
+    // The corners of a loaded profile that its sketch leaves to close (Meetings) are checked in C# only, as the sweeps are built.
     // The forms no type draws are compared with the saved state in C# only; what they tie is among the equations. The planes of
     // instances and the profiles of sweeps held as saved are checked in C#, which writes the refusal of each type that moves one;
     // the formulas of loaded profile families are calculated in C#, which gives each type the lengths they give it (ComputedValues). Where the planes of a model are (Places) is read in C#
     // only, for the model of a loaded family (FamilyHeldPlaces). The parameters that give the faces of a combination a material
     // (FaceMaterialParameters) are checked in C#, which writes the refusal of each type that stores a material for one.
     [InlineData(typeof(FamilyModel),
-        "ArcEnds Combinations CutForms Equations Extrusions FaceMaterialParameters Guides HeldPlanes Placements Places ProfileFormulas Revolutions Stays Sweeps UnseenExtrusions UnseenRevolutions UnseenSweeps Variables VoidCutParameters")]
+        "ArcEnds Combinations CutForms Equations Extrusions FaceMaterialParameters Guides HeldPlanes Meetings Placements Places ProfileFormulas Revolutions Stays Sweeps UnseenExtrusions UnseenRevolutions UnseenSweeps Variables VoidCutParameters")]
     [InlineData(typeof(FamilyArcEnd), "Angle CenterU CenterV Radius SourceElementId Span U V")]
     // The angle that measures an arc is a variable the page is given, which puts the ends from the way the arc is drawn (Base).
     [InlineData(typeof(FamilyArcSpan), "Base Factor Variable")]
@@ -61,35 +62,42 @@ public partial class FamilyTypeProgramTests
     [InlineData(typeof(FamilyStay), "ElementId Variables Verified")]
     // The lines of the legs along no axis (Slants) are written as "slants" and read by the page.
     [InlineData(typeof(FamilySweep), "Arcs Bends CapEdgeCaps CapsTurned Closed ElementId Gaps Lean Loops MaterialParameterId Normal On Path RingsByRule Slants Steps Turn VisibilityParameterId")]
-    [InlineData(typeof(FamilySlant), "From HeldEnd HeldStart Own To")]
+    [InlineData(typeof(FamilySlant), "From HeldEnd HeldStart Own Tangent To")]
+    [InlineData(typeof(FamilySlantTangent), "Centre Radius Side")]
     [InlineData(typeof(FamilyTurn), "Angle Centre Mid Radius")]
     [InlineData(typeof(FamilyStep), "Axis Way")]
     [InlineData(typeof(FamilyGap), "First Second")]
     [InlineData(typeof(FamilyVariable), "Anchored Stored")]
-    [InlineData(typeof(FamilyEquation), "Constant IsOffset IsWeak MustHold ParameterId Sign SlopeObtuse SlopeParameterId SourceElementId Terms WorkPlane")]
+    [InlineData(typeof(FamilyEquation), "Constant IsOffset IsWeak MustHold ParameterId Sign SlopeObtuse SlopeParameterId SourceElementId Terms TrigParameterId TrigSine WorkPlane")]
     [InlineData(typeof(FamilyTerm), "Coefficient Variable")]
     [InlineData(typeof(FamilyVertex), "X Y Z")]
     [InlineData(typeof(FamilyExtrusion), "Arcs Axis Blend ElementId End Lean Loops MaterialParameterId Materials Paint Start VisibilityParameterId")]
     [InlineData(typeof(FamilyBlend), "Arcs EndInward Loop StartInward Steps")]
-    [InlineData(typeof(FamilyBlendStep), "Apex OnStart Segment")]
+    [InlineData(typeof(FamilyBlendStep), "Across Apex OnStart Segment")]
     [InlineData(typeof(FamilyArcSegment), "CenterU CenterV Facets Quarters Radius RadiusV StartQuarter Way")]
     // A whole turn is one whose angles the page is not given.
     [InlineData(typeof(FamilyRevolution), "Arcs Axis AxisPosition ElementId EndAngle EndAngleParameterId IsWholeTurn Loops MaterialParameterId Materials Normal PlanePosition Sense StartAngle StartAngleParameterId VisibilityParameterId")]
     [InlineData(typeof(FamilyCombination), "ElementId Members Spared Voids")]
     // The symbols of a placement are read in C#, which calculates the formulas of the loaded family.
-    [InlineData(typeof(FamilyPlacement), "Array Basis ElementId MasterSymbolId Origin SymbolId Turn VisibilityParameterId")]
+    [InlineData(typeof(FamilyPlacement), "Array Basis ElementId Leg MasterSymbolId Origin Spin SymbolId Turn VisibilityParameterId")]
+    // The turn of an instance by a labelled angle: the page turns the basis as C# does (spunBasis).
+    [InlineData(typeof(FamilyAngleTurn), "Across Factor Normal ParameterId Stored")]
+    // The page turns an instance on a leg by what a type gives it; the equations that place it, the planes it is held by and the sign of its far plane are read in C# only.
+    [InlineData(typeof(FamilyLegTurn), "Across Along Back Factor LengthParameterId MarkerSign Normal OffLegParameterId OnLegEquation OnMarkerEquation ParameterId RunParameterId Stored")]
     [InlineData(typeof(FamilyStandTurn), "Across AtEnd EndParameterId EndStored Factor Fixed Normal RevolutionId StartParameterId StartStored")]
     // Whether a type refuses an array for its count is decided in C#, which writes that refusal for each type; the page hides
     // the members beyond the count.
     [InlineData(typeof(FamilyArrayPlace), "ArrayId CountParameterId Cutter Index LastHeld Stored")]
-    [InlineData(typeof(FamilyFaceKey), "Kind Loop Segment")]
+    // The leg a face of a sweep is swept along only names it among the faces of a loaded family, in C# (FamilyHeldPlaces).
+    [InlineData(typeof(FamilyFaceKey), "Kind Leg Loop Segment")]
     [InlineData(typeof(FamilyFaceKind), "EndCap Side StartCap")]
     // Given says which materials the host gives: the program writes the parameter of only those faces.
     [InlineData(typeof(NestedPlacementState), "Given Shape Stored")]
     // Link, formulas, types and type values of a loaded family are read in C# only; what turns its profile turns the basis of a
     // placement, which the page is given. Whether the model is of the relations alone is used in C# only, for the proof of a plane
-    // that stays (FamilyHeldPlaces). The instances a loaded family holds (Inner) are drawn in C# only: the page is refused them.
-    [InlineData(typeof(NestedShape), "Formulas Inner IsCutter Link Matched Model RelationsOnly Stored TurnedBy TypeValues Types Voids")]
+    // that stays (FamilyHeldPlaces). The instances a loaded family holds (Inner) are drawn in C# only: the page is refused them. The form that stands in
+    // for the face the family is placed on (StandIn) is written as "standIn" and left out of the faces the page draws.
+    [InlineData(typeof(NestedShape), "Formulas Inner IsCutter Link Matched Model RelationsOnly StandIn Stored TurnedBy TypeValues Types Voids")]
     public void TheModelHasNoMemberThePageWasNotToldOf(Type type, string members)
     {
         var found = (type.IsEnum ? Enum.GetNames(type) : type
@@ -100,6 +108,13 @@ public partial class FamilyTypeProgramTests
         Assert.True(string.Join(' ', found) == members, $"{type.Name} has the members '{string.Join(' ', found)}'. Pass a new one "
             + "to the page (FamilyTypeProgram.cs and family_types.js) unless only C# reads it, then list it here.");
     }
+
+    // The page tells a void that a loaded family does not let cut by the parameter's value: it has to be given that value, or the
+    // void cuts there while C# leaves it out.
+    [Fact]
+    public void AParameterThatLetsAVoidOfALoadedFamilyCutIsGivenToThePage() =>
+        Assert.Contains(4242L, FamilyTypeProgram.ReadBy(Model(SyntheticFamily.Leaf())
+            with { VoidCutParameters = new Dictionary<int, long> { [7] = 4242 } }));
 
     [SkippableFact]
     public void ABoxIsComputedAsInCSharp()
@@ -157,6 +172,36 @@ public partial class FamilyTypeProgramTests
         var codes = AssertSame(Prepared(Cone()), [(Width, 3)], [(Width, 0.5)]);
 
         Assert.Equal(["", ""], codes);
+    }
+
+    // Weak relations that disagree are let go in the page as in C# where nothing shown is tied to them, and refuse the type where a
+    // form stands on what they tie.
+    [SkippableFact]
+    public void WeakRelationsThatDisagreeAreAllowedAsInCSharp()
+    {
+        var free = AssertSame(Prepared(FamilySolverTests.Disagreeing()), [(Width, 3)], [(Width, 4)]);
+        var model = FamilySolverTests.Disagreeing();
+        var second = new FamilyExtrusion(21, model.Extrusions[0].Loops, 2, 7, 6, new Dictionary<FamilyFaceKey, int>(), null, null);
+        var tied = AssertSame(Prepared(model with { Extrusions = [model.Extrusions[0], second] }), [(Width, 3)], [(Width, 4)]);
+
+        Assert.Equal(["", ""], free);
+        Assert.Equal(["inconsistent", "inconsistent"], tied);
+    }
+
+    // The second segment of two unlocked ones yields only where the first reference alone moves, in the page as in C#.
+    [SkippableFact]
+    public void TheSecondOfTwoUnlockedSegmentsIsDecidedAsInCSharp()
+    {
+        FamilyModel Tied(FamilyModel model) => model with
+        {
+            Extrusions = [model.Extrusions[0], new(21, model.Extrusions[0].Loops, 2, 7, 6, new Dictionary<FamilyFaceKey, int>(), null, null)],
+        };
+
+        var first = AssertSame(Prepared(Tied(FamilySolverTests.TwoSegments())), [(Width, 3)], [(Width, 4)]);
+        var last = AssertSame(Prepared(Tied(FamilySolverTests.TwoSegments(pinRight: false))), [(Width, 3)], [(Width, 4)]);
+
+        Assert.Equal(["", ""], first);
+        Assert.Equal(["", "inconsistent"], last);
     }
 
     // The sides of a blend whose corners are joined by pairs are fans from a corner to a segment, in the page as in C#.

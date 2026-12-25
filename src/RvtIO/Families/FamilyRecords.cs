@@ -44,6 +44,11 @@ internal sealed record FamilyDimensionRecord(int Id, bool IsAlignment, double[] 
     public bool IsInstanceLength => !IsAlignment && FamilyRules.IsInstanceLengthFlags(Flags)
         && ParameterIds is [var parameter] && FamilyRules.IsInstanceLength(parameter);
 
+    /// <summary>A flag-141 dimension of unlocked segments with no label, one segment fewer than its references: shown only. A sketch
+    /// that nothing reads may hold it (FindDraggedSketches); the relations of one are not read.</summary>
+    public bool IsUnlockedShown141 => Flags is 141 && SegmentFlags.Count > 0 && SegmentFlags.All(flags => flags == FamilyRules.UnlockedSegmentFlag)
+        && ParameterIds.All(parameter => parameter == -1) && References.Count == SegmentFlags.Count + 1 && DrivenSegments.Count == 0;
+
     /// <summary>Whether the flags are those of a dimension whose relations were checked against Revit.</summary>
     public bool HasKnownFlags => SpacesArray || IsLengthWithEqualityBit || IsInstanceLength || IsLockedLengthWithTheBit0x40
         || IsShownLengthWithTheBit0x1 || IsLockedWithoutTheBit0x8 || FamilyRules.IsKnownDimensionFlags(IsAlignment, Flags);
@@ -103,9 +108,14 @@ internal sealed record FamilyArcAlignment(int Id, FamilyReference First, FamilyR
 
 /// <summary>A segment of an angular dimension: the two lines or planes it measures between, its label (-1 for none), the
 /// angle it holds in radians, the flags of the dimension and of the segment, and whether the family's dimension manager
-/// computes it from others. A dimension of several segments is one such record for each, all with its id.</summary>
+/// computes it from others. A dimension of several segments is one such record for each, all with its id. A dimension of one
+/// segment keeps the point of each of its two sides the angle is drawn between (<c>Rays</c>, from the corner of the angle), which
+/// tell the sector the angle is measured in.</summary>
 internal sealed record FamilyAngularDimension(int Id, IReadOnlyList<FamilyReference> References, long ParameterId, double Value,
-    long Flags, long SegmentFlags, bool Driven);
+    long Flags, long SegmentFlags, bool Driven)
+{
+    public IReadOnlyList<double[]>? Rays { get; init; }
+}
 
 /// <summary>A constraint of a sketch that holds the end <c>End</c> (0 or 1) of the arc curve <c>ArcLineId</c> at an
 /// angle of its own.</summary>
@@ -135,9 +145,10 @@ internal sealed record FamilySketchJoint(int LineId, int End, int OtherLineId, i
 /// <summary>The class of a constraint object of the solver of a sketch. <c>CurveId</c> is the curve a horizontal or vertical
 /// one holds, where it is read (null for any other, and for a sketch with points); of a right angle between two lines it is the
 /// first line and <c>OtherCurveId</c> the second; of a tangent join <c>Tangent</c> is the two curve ends it holds, where it is
-/// read.</summary>
+/// read; of a distance that holds the start and the end of one curve apart <c>CurveId</c> is that curve and <c>Distance</c> the
+/// length it holds.</summary>
 internal sealed record FamilySketchConstraint(int SketchId, string ClassName, int? CurveId = null, int? OtherCurveId = null,
-    FamilyTangentJoin? Tangent = null);
+    FamilyTangentJoin? Tangent = null, double? Distance = null);
 
 /// <summary>The ends (0 or 1) of two curves that a tangent join of a sketch holds together at one point.</summary>
 internal sealed record FamilyTangentJoin(int FirstLineId, int FirstEnd, int SecondLineId, int SecondEnd);
@@ -233,6 +244,12 @@ internal sealed record FamilySweepRecord(int Id, int PathSketchId, double[] Path
     IReadOnlyDictionary<int, int>? FaceFacets = null)
 {
     public FamilyLoadedProfile? Loaded { get; init; }
+
+    /// <summary>Whether the profile was turned across the axis its leg runs most along (see <see cref="FamilyProfileLevel"/>).</summary>
+    public bool Leveled { get; init; }
+
+    /// <summary>The keys the history of the sweep gives each edge, by its tag (set for a sweep of a loaded profile).</summary>
+    public IReadOnlyDictionary<int, int[]> EdgeHistory { get; init; } = new Dictionary<int, int[]>();
 }
 
 /// <summary>The profile of a sweep that a loaded profile family draws. <c>Records</c> are what the document of that family says
@@ -253,9 +270,15 @@ internal sealed record FamilyLoadedProfile(FamilyRecords Records, int SketchId, 
     /// of the path of the host that each is swept from.</summary>
     public IReadOnlyDictionary<int, FamilySideFace> Sides { get; init; } = new Dictionary<int, FamilySideFace>();
 
+    /// <summary>The line of the profile family a curve tag of its sketch names.</summary>
+    public Func<long, int?>? LineOfTag { get; init; }
+
     /// <summary>How many corners of the profile no join of the sketch makes, where two lines end together: the profile is closed by
     /// where it stands, which only a profile no parameter gives anything holds in every type.</summary>
     public int UnjoinedCorners { get; init; }
+
+    /// <summary>The offset the sweep keeps the profile at from the point of the path, in feet along x and y of the plane.</summary>
+    public (double X, double Y) Shift { get; init; }
 
     /// <summary>Why the formulas of a profile family that has some are not read; null where they are, or it has none.</summary>
     public string? FormulasNotRead { get; init; }
@@ -283,7 +306,13 @@ internal readonly record struct FamilyFaceOrigin(int Member, int Tag);
 /// do. <c>Spared</c> pairs a solid with a void that does not cut it.</summary>
 internal sealed record FamilyCombinationRecord(int Id, IReadOnlyList<int> Members,
     IReadOnlyDictionary<int, FamilyFaceOrigin>? Faces = null, IReadOnlyList<int>? Voids = null,
-    IReadOnlyList<(int Solid, int Void)>? Spared = null);
+    IReadOnlyList<(int Solid, int Void)>? Spared = null)
+{
+    /// <summary>The edge of a member that each edge of the combination is, by the tag of the edge of the combination, as the steps
+    /// that add the members list them (<c>[3, the tag the edge has in the member, the place of the step, -1]</c>); an edge a step
+    /// lists otherwise is left out, and null when none reads.</summary>
+    public IReadOnlyDictionary<int, FamilyFaceOrigin>? Edges { get; init; }
+}
 
 /// <summary>A field of a record of the family that refers to another element.</summary>
 internal sealed record FamilyReferrer(int RecordId, string ClassName, string Field, int TargetId);
@@ -297,8 +326,9 @@ internal sealed record FamilyHostFace(int Tag, double[] Origin, double[] Normal)
 /// <summary>A plane of a symbol in the frame of the symbol: a point on it and its unit normal.</summary>
 internal sealed record FamilyLocalPlane(double[] Origin, double[] Normal);
 
-/// <summary>A reference line of a symbol in the frame of the symbol: a point on it and its direction.</summary>
-internal sealed record FamilyLocalLine(double[] Origin, double[] Direction);
+/// <summary>A reference line of a symbol in the frame of the symbol: a point on it and its direction, and the distances from that
+/// point (along the direction) at which it starts and ends.</summary>
+internal sealed record FamilyLocalLine(double[] Origin, double[] Direction, double Start = double.NaN, double End = double.NaN);
 
 /// <summary>The plane of a sketch: its normal, and what it follows (null when it follows nothing).</summary>
 internal sealed record FamilySketchPlane(double[] Normal, FamilyReference? Host);
@@ -325,6 +355,13 @@ internal sealed record FamilySymbolRecord(int Id, long FamilyId, IReadOnlyList<F
 {
     /// <summary>The numbers the symbol holds for its parameters, by the id of each parameter in the file.</summary>
     public IReadOnlyDictionary<long, double> Values { get; init; } = new Dictionary<long, double>();
+
+    /// <summary>The whole numbers the symbol holds for its parameters (a yes/no, a count), by the id of each parameter in the file.</summary>
+    public IReadOnlyDictionary<long, long> Wholes { get; init; } = new Dictionary<long, long>();
+
+    /// <summary>The texts the symbol holds for its parameters, by the id of each parameter in the file: a parameter that holds no
+    /// text holds the empty one.</summary>
+    public IReadOnlyDictionary<long, string> Texts { get; init; } = new Dictionary<long, string>();
 
     /// <summary>The planar faces of the shape the file stores for the symbol, by geometry tag, each tag on one plane: where the
     /// saved type of the loaded family has them.</summary>
@@ -387,6 +424,10 @@ internal sealed record FamilyRecords(IReadOnlyList<FamilyDimensionRecord> Dimens
     /// <summary>The lines of the sketch are the shape itself: those of a profile family that a sweep carries.</summary>
     public bool LinesAreShape { get; init; }
 
+    /// <summary>The joins of the lines of a profile family that no join of its sketch makes, where two lines end together and each
+    /// end meets one other and nothing else: they are in <c>Joints</c> too, which close the loops.</summary>
+    public IReadOnlyList<FamilySketchJoint> MadeJoints { get; init; } = [];
+
     /// <summary>The parameters the records of the family read: every one a record of it names, but for what a record keeps of
     /// its own, for the list of its own parameters and of those that families loaded into it count as trivial, for what is
     /// given to an element that has no shape, for what gives an element only materials and for what gives a form only materials
@@ -417,8 +458,16 @@ internal sealed record FamilyRecords(IReadOnlyList<FamilyDimensionRecord> Dimens
     /// <summary>Whether an element of the family has paint on a face: it stays whatever material a parameter gives.</summary>
     public bool HasPaint { get; init; }
 
+    /// <summary>The distinct texts the types of the family give each text parameter that a loaded family uses through an
+    /// association, by the id of the parameter, in the order of the types. A type gives the instance the text it has by its place in
+    /// the list, which the numbers of the type hold for the parameter (<c>ElementMeshes.ValuesIn</c>).</summary>
+    public IReadOnlyDictionary<long, IReadOnlyList<string>> HostTexts { get; init; } = new Dictionary<long, IReadOnlyList<string>>();
+
     /// <summary>The lines of the path of a sweep that are copies of the edges of a cap of an extrusion, by the id of the line.</summary>
     public IReadOnlyDictionary<int, FamilyEdgeCopy> EdgeCopies { get; init; } = new Dictionary<int, FamilyEdgeCopy>();
+
+    /// <summary>The lines of the path of a sweep that are copies of an edge of a sweep of a loaded profile, by the id of the line.</summary>
+    public IReadOnlyDictionary<int, FamilySweepEdge> SweepEdges { get; init; } = new Dictionary<int, FamilySweepEdge>();
 
     /// <summary>The branch whose records are turned into a frame of its own, null for a family without one.</summary>
     public FamilyTurnedSet? Turned { get; init; }
@@ -439,3 +488,9 @@ internal sealed record FamilyTurnedSet(double Angle, IReadOnlySet<int> Ids, IRea
 /// of that curve, <c>SourceLine</c>, moved along the normal of the extrusion to its end cap (<c>EndCap</c>) or to its start cap.
 /// It has the id of no element, and moves with the line and with the cap.</summary>
 internal readonly record struct FamilyEdgeCopy(int ExtrusionId, bool EndCap, int SourceLine);
+
+/// <summary>A line of a path that stands for an edge of a sweep whose profile a loaded family draws, and the sweep is straight along
+/// an axis. A <c>Cap</c> edge is the line of a profile curve on the cap at the start or at the end of the path (<c>AtEnd</c>): it
+/// runs between the corners <c>First</c> and <c>Second</c> of the loop <c>Loop</c> of the profile, in one order or the other. An
+/// edge along the path is where the corner <c>First</c> is swept along it, a <c>Backward</c> one running from the end of the path to its start. The line has the id of no element.</summary>
+internal readonly record struct FamilySweepEdge(int Sweep, int Loop, int First, int Second, bool Cap, bool AtEnd, bool Backward = false);

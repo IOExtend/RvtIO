@@ -440,6 +440,21 @@ public class FamilyCombineTests
         Assert.True(FamilySavedState.Farthest(Join([Box(-2, -2, 0, 2, 2, 1)], Prism(Circle(720, 1.05), -1, 2)), stored) > FamilySavedState.CornerSlack);
     }
 
+    // The file keeps, inside a shape, the remnant of a seam as a face a few micrometres wide: it draws nothing, so a corner of it
+    // off the cut is no difference. A face as long and wider than a seam gap is one, and its corner is off the cut.
+    [Theory]
+    [InlineData(3e-6, true)]
+    [InlineData(2e-4, false)]
+    public void ACornerOfASeamSliverInsideTheShapeIsNoDifferenceButOneOfAWiderFaceIs(double width, bool near)
+    {
+        var plate = Box(-2, -2, 0, 2, 2, 1);
+        plate.Add(Face([[0, 0, 0.2], [0, 0, 0.8], [width, 0, 0.8], [width, 0, 0.2]]));
+
+        double far = FamilySavedState.Farthest(Box(-2, -2, 0, 2, 2, 1), plate);
+
+        Assert.Equal(near, far <= FamilySavedState.CornerSlack);
+    }
+
     // A plane that cuts a chord of a round wall leaves a corner on the chord, inside the curve. Where the file stores the curve
     // the corner is as far off the cut as the chord is off the curve; where it does not, nothing says it may be.
     [Theory]
@@ -632,6 +647,18 @@ public class FamilyCombineTests
         Assert.False(FamilySavedState.SameCut(Join([Box(0, 0, 0, 4, 4, 2)], Box(1, 1, 0.5, 2, 2, 2)), stored));
         Assert.False(FamilySavedState.SameCut(Join([Box(0, 0, 0, 4, 4, 2)], Box(1, 1, 1, 2.5, 2, 2)), stored));
         Assert.False(FamilySavedState.SameCut(Box(0, 0, 0, 4, 4, 2), stored));
+    }
+
+    [Fact]
+    public void AFlatFaceNoBuiltFaceLiesWithIsLeftToTheCornersOnlyWhereTheCallerCheckedThem()
+    {
+        // The file has one more flat face, in a plane of its own, than the built box has.
+        List<GeoFace> stored = [.. Box(0, 0, 0, 4, 4, 2), Box(0, 0, 5, 1, 1, 6)[0]];
+
+        Assert.False(FamilySavedState.SameCut(Box(0, 0, 0, 4, 4, 2), stored));
+        Assert.True(FamilySavedState.SameCut(Box(0, 0, 0, 4, 4, 2), stored, refaceted: true));
+        // The faces that do lie in a plane of the built shape still have to cover the same extent of it.
+        Assert.False(FamilySavedState.SameCut(Box(0, 0, 0, 4, 4, 2), Box(0, 0, 0, 4, 4, 2.5), refaceted: true));
     }
 
     // The builder turns the ends of a round extrusion inward, as the file stores them; the cut needs them looking out.

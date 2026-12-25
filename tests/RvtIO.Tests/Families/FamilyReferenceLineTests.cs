@@ -484,4 +484,55 @@ public class FamilyReferenceLineTests
         };
         AssertRefused(records, "unrecognized-reference", "VarSketchDistConstrObj of sketch 40");
     }
+
+    // The line is held to a plane that moves, so it is a line of the model; a constraint that holds its length at the length it is
+    // drawn at (1) puts its end at that distance from its start, whatever moves the start.
+    private static FamilyRecords WithHeldLength(double? distance, int? curve = Line) => WithLine(Top, Centre) with
+    {
+        Constraints = [.. SyntheticFamily.Leaf().Constraints, new(Sketch, "VarSketchDistConstrObj", curve, Distance: distance)],
+        SketchPlanes = new Dictionary<int, FamilySketchPlane> { [Sketch] = new([0, 0, 1], null) },
+    };
+
+    [Fact]
+    public void ALengthHeldAtTheDrawnLengthKeepsTheEndAtThatDistanceFromTheStart()
+    {
+        var (model, refusal) = FamilyModelBuilder.Build(WithHeldLength(1));
+
+        Assert.Null(refusal);
+        Assert.Contains(model!.Equations, e => e.SourceElementId == Line && e.Terms.Count == 2 && e.Constant == 1);
+    }
+
+    // A length that is not the drawn one is not what the file shows: nothing says which end the sketch moves.
+    [Fact]
+    public void ALengthHeldAtAnotherLengthThanTheDrawnOneIsRefused() =>
+        AssertRefused(WithHeldLength(2), "unrecognized-reference", "VarSketchDistConstrObj of sketch 71");
+
+    // A constraint that names no line holds nothing that is known.
+    [Fact]
+    public void ALengthThatNamesNoLineIsRefused() =>
+        AssertRefused(WithHeldLength(1, null), "unrecognized-reference", "VarSketchDistConstrObj of sketch 71");
+
+    // Two lengths of one line may disagree: only one is read.
+    [Fact]
+    public void TwoLengthsOfOneLineAreRefused()
+    {
+        var records = WithHeldLength(1) with
+        {
+            Constraints = [.. WithHeldLength(1).Constraints, new(Sketch, "VarSketchDistConstrObj", Line, Distance: 1)],
+        };
+        AssertRefused(records, "unrecognized-reference", "VarSketchDistConstrObj of sketch 71");
+    }
+
+    // The turned line again, in a sketch that also holds the length the file draws it at: that constraint is no relation the free end
+    // is known to ignore (it may be what the sketch moves), so the end is no free one and the family is refused.
+    [Fact]
+    public void ALengthTheSketchHoldsBesideAFreeEndIsRefused()
+    {
+        var records = WithTurnedLine();
+
+        AssertRefused(records with
+        {
+            Constraints = [.. SyntheticFamily.Leaf().Constraints, new(Sketch, "VarSketchDistConstrObj", Line, Distance: 1)],
+        }, "unrecognized-reference", "VarSketchDistConstrObj of sketch 71");
+    }
 }

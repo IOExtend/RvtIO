@@ -59,6 +59,9 @@ internal sealed class FamilyFormulas
     /// <summary>Whether the family holds a real number for <paramref name="id"/>: a length, an angle, a plain number.</summary>
     internal bool IsReal(long id) => _rows.TryGetValue(id, out var row) && row.Storage == StorageType.Double;
 
+    /// <summary>Whether the family holds a whole number for <paramref name="id"/>: a yes/no, a count.</summary>
+    internal bool IsWhole(long id) => _rows.TryGetValue(id, out var row) && row.Storage == StorageType.Integer;
+
     /// <summary>Whether the family holds a text for <paramref name="id"/>.</summary>
     internal bool IsText(long id) => _rows.TryGetValue(id, out var row) && row.Storage == StorageType.String;
 
@@ -351,9 +354,15 @@ internal sealed class FamilyFormulas
             int column = IndexOf(table.Columns, columnName);
             Val[] keys = [.. Enumerable.Range(3, count - 3).Select(index => argument(index))];
             if (keys.Length >= table.Columns.Count) throw Unsupported("size_lookup keys");
-            // Only a row that has every key is the row; no row is no value, as the default Revit gives is not a size of the family.
-            var rows = RowsOf(table, keys) ?? throw Unsupported("size_lookup text of another case");
+            // Only a row that has every key is the row.
+            var rows = RowsOf(table, keys, column) ?? throw Unsupported("size_lookup text of another case");
             string Keys() => string.Join(", ", keys.Select(key => key.Text ?? key.Number.ToString("R", CultureInfo.InvariantCulture)));
+            // No row is the default the formula gives for that case (the third argument), as the Revit documentation says.
+            if (rows is { Count: 0 })
+            {
+                if (!KeysFit(table, keys)) throw Unsupported("size_lookup keys of another kind than their columns");
+                return argument(2);
+            }
             if (rows is not [var found]) throw new Refused("underdetermined", $"row of {tableName} for {Keys()}");
             return found[column] is double result
                 ? double.IsNaN(result) ? throw Unsupported("size table column " + columnName + " in a unit that is not known") : new(result)
@@ -369,16 +378,25 @@ internal sealed class FamilyFormulas
                 : throw Unsupported("expression field " + key);
     }
 
+    /// <summary>Whether no row can be missed for a reason other than the keys: every cell of a key's column is of the kind the key is
+    /// (a text, or a number in a unit that is known), so that a key no row has is a size the table has none of and the default is
+    /// the answer.</summary>
+    internal static bool KeysFit(SizeTable table, IReadOnlyList<Val> keys) =>
+        table.Rows.All(row => keys.Select((key, index) => key.Text != null ? row[index + 1] is string
+            : row[index + 1] is double number && !double.IsNaN(number)).All(fits => fits));
+
     /// <summary>The rows of <paramref name="table"/> whose columns after the first are <paramref name="keys"/>, in order: a text key
     /// is the same text, a number key a number that is close. Null when a text key would pick other rows if the case of a text
-    /// did not matter: whether Revit tells it apart is not known.</summary>
-    internal static IReadOnlyList<IReadOnlyList<object>>? RowsOf(SizeTable table, IReadOnlyList<Val> keys)
+    /// did not matter: whether Revit tells it apart is not known, unless the rows that would be added give the <paramref name="column"/>
+    /// the same value as the exact ones do (and there is an exact one): every way of telling them apart then gives that value.</summary>
+    internal static IReadOnlyList<IReadOnlyList<object>>? RowsOf(SizeTable table, IReadOnlyList<Val> keys, int column = -1)
     {
         bool Has(IReadOnlyList<object> row, StringComparison comparison) => keys.Select((key, index) => key.Text != null
             ? row[index + 1] is string cell && string.Equals(cell, key.Text, comparison)
             : row[index + 1] is double number && Close(number, key.Number)).All(match => match);
         var rows = table.Rows.Where(row => Has(row, StringComparison.Ordinal)).ToArray();
-        return table.Rows.Count(row => Has(row, StringComparison.OrdinalIgnoreCase)) == rows.Length ? rows : null;
+        var anyCase = table.Rows.Where(row => Has(row, StringComparison.OrdinalIgnoreCase)).ToArray();
+        return anyCase.Length == rows.Length || column >= 0 && rows.Length > 0 && anyCase.All(row => Equals(row[column], rows[0][column])) ? rows : null;
     }
 
     private static int IndexOf(IReadOnlyList<string> columns, string name)
