@@ -194,4 +194,60 @@ public class FamilyGateAttackTests
 
         Assert.False(Passes(built, stored));
     }
+
+    // A box of 1 ft, its top at z = 1 with a hole in it where a form goes in or stands on it to the level given.
+    private static List<GeoFace> Boxed(double raised, double? level = null)
+    {
+        double[] P(double x, double y, double z) => [x, y, z];
+        double[][] Square(double from, double to, double z) => [P(from, from, z), P(to, from, z), P(to, to, z), P(from, to, z)];
+        List<GeoFace> Walls(double from, double to, double z0, double z1, double corner = 0)
+        {
+            var (low, high) = (Square(from, to, z0), Square(from, to, z1));
+            high[2][2] += corner;
+            return [.. Enumerable.Range(0, 4).Select(i => Face(null, low[i], low[(i + 1) % 4], high[(i + 1) % 4], high[i]))];
+        }
+        var top = Face(null, Square(0, 1, 1));
+        top.OuterVertices![2][2] += raised;
+        List<GeoFace> faces = [Face(null, Square(0, 1, 0)), top, .. Walls(0, 1, 0, 1, raised)];
+        if (level is not double at) return faces;
+        top.InnerVertices = [[.. Square(0.3, 0.7, 1)]];
+        return [.. faces, .. Walls(0.3, 0.7, 1, at), Face(null, Square(0.3, 0.7, at))];
+    }
+
+    // A flat face with a corner a hair out of its plane is no curved face: a pocket or a boss in it shows as in a flat one.
+    [Theory]
+    [InlineData(0)]
+    [InlineData(2e-6)]
+    [InlineData(2e-5)]
+    [InlineData(2e-4)]
+    public void APocketOrABossInAFaceWithACornerOutOfPlaneIsNotLetBe(double raised)
+    {
+        var stored = Boxed(raised);
+
+        Assert.True(Passes(Boxed(0), stored));
+        foreach (double level in new[] { 0.75, 1.25 })
+        {
+            Assert.False(FamilySavedState.SameCut(Boxed(0, level), stored));
+            Assert.False(FamilySavedState.SameCut(Boxed(0, level), stored, refaceted: true));
+            Assert.True(FamilySavedState.FarthestBeyond(Boxed(0, level), stored) > FamilySavedState.CornerSlack);
+        }
+    }
+
+    // A round stored as a grid of facets of which the cut has one half: the farthest corner is the answer, and is found without
+    // trying every run of the shape for every corner.
+    [Fact]
+    public void AGridOfWhichTheCutHasHalfIsRefusedByItsFarthestCorner()
+    {
+        const int Around = 48, Along = 24;
+        double[] Node(int i, int j) => At(Radius, 2 * Math.PI * i / Around, Length * j / Along);
+        var stored = new List<GeoFace>();
+        for (int i = 0; i < Around; i++)
+            for (int j = 0; j < Along; j++) stored.Add(Face(Round(Radius), Node(i, j), Node(i, j + 1), Node(i + 1, j + 1), Node(i + 1, j)));
+        var built = Arc(Radius, 0, Math.PI, 360, null);
+
+        double far = FamilySavedState.Farthest(built, stored, seams: true);
+
+        Assert.Equal(FamilySavedState.Farthest(built, stored), far, 1e-12);
+        Assert.True(far > FamilySavedState.CornerSlack);
+    }
 }

@@ -86,7 +86,8 @@ internal sealed class FamilyFormSeam
             var cuts = new List<double[]>();
             void Edge(double[] p, double dp, double[] q, double dq)
             {
-                if (!(dp < 0 && dq > 0 || dp > 0 && dq < 0)) return;
+                // A corner on the plane counts to one side of it: a facet with one there is cut too, and no gap is left at the corner.
+                if (dp < 0 == dq < 0) return;
                 double t = dp / (dp - dq);
                 cuts.Add([p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1]), p[2] + t * (q[2] - p[2])]);
             }

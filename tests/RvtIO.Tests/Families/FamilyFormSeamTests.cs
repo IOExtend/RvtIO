@@ -54,7 +54,8 @@ public class FamilyFormSeamTests
             double a = tip + (Math.PI - 2 * tip) * i / 460, b = tip + (Math.PI - 2 * tip) * (i + 1) / 460;
             double[] Wall(double angle, double z) => [Radius * Math.Cos(angle), Radius * Math.Sin(angle), z];
             double[] Edge(double angle, int side) =>
-                Wall(angle, Middle + side * High * Math.Sqrt(1 - Math.Pow(Radius * Math.Cos(angle) / Wide, 2)));
+                // At a tip of the ellipse rounding may give a little less than nothing, which has no root.
+                Wall(angle, Middle + side * High * Math.Sqrt(Math.Max(0, 1 - Math.Pow(Radius * Math.Cos(angle) / Wide, 2))));
             post.Add(Face(null, Wall(a, 0), Wall(b, 0), Edge(b, -1), Edge(a, -1)));
             post.Add(Face(null, Edge(a, 1), Edge(b, 1), Wall(b, Height), Wall(a, Height)));
         }
@@ -282,5 +283,26 @@ public class FamilyFormSeamTests
         Assert.False(forms.Explains(middle, from, next, double.NaN, _ => 0));
         Assert.False(forms.Explains([double.NaN, 0, 0], from, next, sag, _ => 0));
         Assert.False(forms.Explains(middle, [double.NaN, 0, 0], next, sag, _ => 0));
+    }
+
+    // A round about Y that stands away from the origin, cut square by a flat. The plane through the middle of a chord that is
+    // symmetric about the top of the round goes exactly through a corner of its facets.
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(-7.25)]
+    public void TheMiddleOfAChordOverACornerOfTheFacetsIsExplained(double centre)
+    {
+        const double Round = 0.25, Half = Math.PI / 12;
+        const int Facets = 72;
+        double[] At(double angle, double y) => [centre + Round * Math.Cos(angle), y, Round * Math.Sin(angle)];
+        var round = Enumerable.Range(0, Facets).Select(i => (2 * Math.PI * i / Facets, 2 * Math.PI * (i + 1) / Facets))
+            .Select(turn => (1, PostKey, Face(null, At(turn.Item1, 0), At(turn.Item1, 1), At(turn.Item2, 1), At(turn.Item2, 0))));
+        var flat = Face(null, [centre - 1, 0.5, -1], [centre + 1, 0.5, -1], [centre + 1, 0.5, 1], [centre - 1, 0.5, 1]);
+        var forms = new FamilyFormSeam(round.Append((2, SlotKey, flat)));
+        double[] from = At(Math.PI / 2 + Half, 0.5), to = At(Math.PI / 2 - Half, 0.5), middle = [centre, 0.5, from[2]];
+
+        Assert.True(forms.Explains(middle, from, to, Round * (1 - Math.Cos(Half)), _ => 0));
+        Assert.True(forms.Explains([centre + 1e-9, 0.5, from[2]], from, to, Round * (1 - Math.Cos(Half)), _ => 0));
     }
 }
