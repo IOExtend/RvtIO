@@ -171,6 +171,17 @@ API between minor releases.
   when that was the face of the solid Revit does not take, the meshes and the IFC of the current profile left it out with that
   solid, so the visible one had a hole there, as an anchor bolt without the top of its shank. The face of the visible solid is
   kept beside it now.
+- `set-parameter` and `edit-parameters` write the Mark of a door to the door number that its instance keeps in an object of its own.
+  Before, the edit was reported as saved, but the value went to a new row of the parameter store, which is not read for such a door, so
+  the Mark did not change. A door that has both, as in a file written by an earlier version, is refused with
+  `unverified-parameter-storage`. Doors without that object, windows and other instances are written as before.
+- Fire Rating of a door type whose value comes from the loaded family is read. Before, it was read as empty, also after an edit that had
+  written it. JSON, IFC (`FireRating` in `Pset_DoorCommon`) and other outputs of such files now have the value. The family itself shows
+  it too where it holds one, as it does its other parameters.
+- `set-parameter` and `edit-parameters` on a project check the written file before it gets its name: it must hold every edited record,
+  and the text, Cost and image values of built-in parameters must be where the reader takes them from. Otherwise the whole edit is
+  refused with `unverified-parameter-storage`, no output is left, and nothing is reported as saved. A refusal names the element and the
+  parameter, so it says which edit of a batch failed.
 - A file saved in several increments: an element that neither the increment of its last modification nor the increment
   `Global/DocumentIncrementTable` names for it still holds is now read from the latest partition that holds it, when that partition is
   of a later save and its increment still counts elements. Before, the move also had to be recorded in the version histories, and in a

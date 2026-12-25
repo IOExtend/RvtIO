@@ -1667,7 +1667,7 @@ public sealed partial class SetParameterTests : IDisposable
         bool OnlyPrimary = false, StoredIdentity? Identity = null, string? InstanceComment = null,
         bool Formula = false, bool FormulaTrivial = true, string? InstanceFormulaCache = null, NumericFamilyFormula? NumericFormula = null,
         double? TypedCost = null, bool SharedBinding = true, NestedReference? Reference = null, OrdinaryTarget? ProjectTarget = null,
-        bool BoundFamilyType = false);
+        bool BoundFamilyType = false, DoorMark? Door = null);
     private sealed record NestedReference(int Value = -1, string TargetFamily = "Nested", BuiltInCategory TargetCategory = BuiltInCategory.OST_GenericModel,
         bool ReadOnly = false);
     private sealed record OrdinaryTarget(int MappedId = TargetMaterialId, int SavedReference = -1,
@@ -2647,6 +2647,8 @@ public sealed partial class SetParameterTests : IDisposable
             symbolFields = [..symbolFields, new("m_active", 1)];
         if (association is not null && family is { Instance: true })
             instanceFields = [..instanceFields, new("m_association", 14, 1)];
+        if (family?.Door is not null)
+            instanceFields = [..instanceFields, new("m_oFamInstSpec", 14, 1)];
         if (association is not null && family is { Instance: false })
             symbolFields = [..symbolFields, new("m_association", 14, 1)];
         schema.Top(new("FamilyInstance", new Back(20), 1, instanceFields, [])); // 45
@@ -2731,7 +2733,9 @@ public sealed partial class SetParameterTests : IDisposable
         const ushort incrementTableClass = 100;
         Add("DocumentIncrementTable", Reference("m_increments", 98, 0x50), Reference("m_localIncrements", 98, 0x50),
             Reference("m_permutation", 99, 0x50)); // 100
-        for (int i = incrementTableClass + 1; i < tags.ContentKey; i++)
+        Add("FamInstSpec", new Fld("m_pInst", 14, 3)); // 101
+        schema.Top(new("FamInstDoor", new Back(101), 1, [new("m_doorNumber", 8, 0x60)], [])); // 102
+        for (int i = DoorSpecClass + 1; i < tags.ContentKey; i++)
             Add("Filler" + i);
         foreach (string marker in new[] { "ContentKey", "ContentMarker", "SegmentMarker", "SegmentCheckback", "SignatureMarker" })
             Add(marker);
@@ -3027,7 +3031,9 @@ public sealed partial class SetParameterTests : IDisposable
                     byte[] oldHeader = block.Chains[0].Records[0].Body.ToArray();
                     BinaryPrimitives.WriteInt32LittleEndian(oldHeader.AsSpan(18), 123);
                     block.Chains[0].Records[0] = new(ProjectId, oldHeader);
-                    byte[] oldBody = InstanceBody("Old", BindStore.Value, "Historical", (int)BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS);
+                    byte[] oldBody = family?.Door is not null ? DoorBody(new("Historical"))
+                        : family?.Identity is { } identity ? SymbolBody(ProjectId, -1, "Old", identity: identity with { Value = "Historical" })
+                        : InstanceBody("Old", BindStore.Value, "Historical", (int)BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS);
                     block.Chains[1].Records[0] = new(ProjectId, oldBody);
                 }
             }
@@ -3050,7 +3056,7 @@ public sealed partial class SetParameterTests : IDisposable
         var records = new List<(ulong, ushort, byte[])>
         {
             (ProjectId, options.Instance ? (ushort)45 : (ushort)46,
-                options.Instance ? (options.InstanceComment is { } comment
+                options.Instance ? (options.Door is { } door ? DoorBody(door) : options.InstanceComment is { } comment
                     ? InstanceBody(options.Inherited ? null : "Old", BindStore.Value, comment, (int)BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)
                     : InstanceBody(options.Inherited ? null : "Old", bound,
                         formulaResult: options.Formula ? options.InstanceFormulaCache ?? "Old" : null, association: association,
@@ -3291,7 +3297,7 @@ public sealed partial class SetParameterTests : IDisposable
 
     private static byte[] InstanceBody(string? value, BindStore bound = BindStore.None, string boundText = "Bound value",
         int parameterId = BoundParameterId, string? formulaResult = null, ProjectAssociation? association = null,
-        int? reference = null, bool primary = false, bool referenceStore = false, int? boundReference = null) => Pack(writer =>
+        int? reference = null, bool primary = false, bool referenceStore = false, int? boundReference = null, DoorMark? door = null) => Pack(writer =>
     {
         writer.Write((ushort)45);
         WriteEmptyElement(writer, ProjectId, material: referenceStore, textStore: bound != BindStore.None,
@@ -3302,12 +3308,19 @@ public sealed partial class SetParameterTests : IDisposable
         writer.Write(-1);
         if (association is not null)
             WritePointer(writer, 68);
+        if (door is not null)
+            WritePointer(writer, door.Number is null ? 0 : DoorSpecClass);
         WriteBoundValue(writer, bound, boundText, parameterId);
         WriteBoundReference(writer, boundReference);
         WriteNamedStore(writer, value, formulaResult: formulaResult, reference: reference);
         writer.Write(primary ? MasterId : DerivedId);
         if (association is not null)
             WriteProjectAssociation(writer, association);
+        if (door?.Number is { } number)
+        {
+            writer.Write(1u); // m_pInst: back to the instance
+            WriteText(writer, number);
+        }
     });
 
     private static void WriteBoundReference(BinaryWriter writer, int? reference)

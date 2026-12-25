@@ -75,6 +75,7 @@ public class NativeNamedParametersTests
     {
         Assert.All(NativeNamedParameters.VerifiedIds, id => Assert.True(id < 0));
         Assert.Contains(-1005500, NativeNamedParameters.VerifiedIds); // Structural Material
+        Assert.Contains(-1001206, NativeNamedParameters.VerifiedIds); // Fire Rating, imported from the family of a door type
         Assert.DoesNotContain(-1001375, NativeNamedParameters.VerifiedIds); // Length is computed, the stored value is the nominal one
     }
 }

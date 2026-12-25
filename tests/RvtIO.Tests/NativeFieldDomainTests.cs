@@ -59,6 +59,7 @@ public class NativeFieldDomainTests
         Assert.Equal(document.ReadParameters.Select(p => (p.Id, p.StorageType, p.Value)),
             scene.ReadParameters.Select(p => (p.Id, p.StorageType, p.Value)));
         Assert.Equal(4.5, Value(scene, height));
+        Assert.Equal("2 h", Value(document, fireRating));
         Assert.Equal([height, fireRating], document.NativeStoredParameterIds);
         Assert.Equal([17], document.ExtraHostIds);
         Assert.NotNull(document.NativeListFields);
