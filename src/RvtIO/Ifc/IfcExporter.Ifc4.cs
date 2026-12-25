@@ -1030,8 +1030,14 @@ public partial class IfcExporter
                 || !repArgs[3].StartsWith('(') || !repArgs[3].EndsWith(')'))
                 continue;
             var itemTokens = SplitStepArguments(repArgs[3][1..^1]);
+            if (itemTokens.Length == 0) continue;
+
+            // A representation is converted only as a whole: build every item first and roll the
+            // writer back if one fails, so no partial tessellation, retargeted style or count leaks out.
+            var checkpoint = w.CreateCheckpoint();
             var newItems = new List<int>(itemTokens.Length);
-            bool allConverted = itemTokens.Length > 0;
+            var convertedItems = new List<(int OldItemId, int NewItemId)>(itemTokens.Length);
+            bool allConverted = true;
 
             foreach (string itemToken in itemTokens)
             {
@@ -1047,6 +1053,17 @@ public partial class IfcExporter
                     break;
                 }
                 newItems.Add(newItemId);
+                convertedItems.Add((oldItemId, newItemId));
+            }
+
+            if (!allConverted)
+            {
+                w.Rollback(checkpoint);
+                continue;
+            }
+
+            foreach (var (oldItemId, newItemId) in convertedItems)
+            {
                 detachedRoots.Add(oldItemId);
                 if (styledItemsByTarget.TryGetValue(oldItemId, out var styleIndices))
                 {
@@ -1057,15 +1074,12 @@ public partial class IfcExporter
                         w.ReplaceArgs(sIdx, string.Join(",", sa));
                     }
                 }
-                convertedCount++;
             }
 
-            if (allConverted && newItems.Count > 0)
-            {
-                repArgs[2] = "'Tessellation'";
-                repArgs[3] = StepWriter.List(newItems.Select(StepWriter.Ref));
-                w.ReplaceArgs(i, string.Join(",", repArgs));
-            }
+            repArgs[2] = "'Tessellation'";
+            repArgs[3] = StepWriter.List(newItems.Select(StepWriter.Ref));
+            w.ReplaceArgs(i, string.Join(",", repArgs));
+            convertedCount += newItems.Count;
         }
 
         if (detachedRoots.Count > 0)
