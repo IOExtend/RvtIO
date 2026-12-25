@@ -49,6 +49,8 @@ internal static class FamilyExtrusionBuilder
             new((double[])outer[0].Clone(), normal) { OuterVertices = outer, RenderStyleId = material(key) };
 
         double start = positions[extrusion.Start], end = positions[extrusion.End];
+        // A blend drawn from the higher profile to the lower one has its faces wound the other way round.
+        int flip = blend != null && end < start ? -1 : 1;
         var faces = new List<GeoFace>();
         for (int loop = 0; loop < loops.Count; loop++)
         {
@@ -58,7 +60,7 @@ internal static class FamilyExtrusionBuilder
             // The caps of every loop, a circle as any other, face out of the solid; a family whose stored caps face otherwise is
             // refused by the saved-state check.
             foreach (var (kind, along, way) in new[]
-                { (FamilyFaceKind.StartCap, start, -1), (FamilyFaceKind.EndCap, end, 1) })
+                { (FamilyFaceKind.StartCap, start, -flip), (FamilyFaceKind.EndCap, end, flip) })
             {
                 bool inward = blend != null && !allOut && (kind == FamilyFaceKind.StartCap ? blend.StartInward : blend.EndInward);
                 int facing = inward ? -way : way;
@@ -86,7 +88,7 @@ internal static class FamilyExtrusionBuilder
                     {
                         List<double[]> fan = onStart ? [Point(row[i], start), Point(row[i + 1], start), Point(corner, end)]
                             : [Point(corner, start), Point(row[i + 1], end), Point(row[i], end)];
-                        if (outward < 0) fan.Reverse();
+                        if (outward * flip < 0) fan.Reverse();
                         var (x, y, z) = FamilyRevolutionBuilder.Newell(fan);
                         double size = Math.Sqrt(x * x + y * y + z * z);
                         faces.Add(Face(fan, [x / size, y / size, z / size], new(FamilyFaceKind.Side, onStart ? loop : loop + 1, segment)));
@@ -102,7 +104,7 @@ internal static class FamilyExtrusionBuilder
                     {
                         List<double[]> leaning = [Point(At(below, cuts[i]), start), Point(At(below, cuts[i + 1]), start),
                             Point(At(above, cuts[i + 1]), end), Point(At(above, cuts[i]), end)];
-                        if (outward < 0) leaning.Reverse();
+                        if (outward * flip < 0) leaning.Reverse();
                         var (x, y, z) = FamilyRevolutionBuilder.Newell(leaning);
                         double size = Math.Sqrt(x * x + y * y + z * z);
                         faces.Add(Face(leaning, [x / size, y / size, z / size], new(FamilyFaceKind.Side, loop, segment)));
@@ -124,7 +126,7 @@ internal static class FamilyExtrusionBuilder
                 faces.Add(Face(quad, normal, key));
             }
         }
-        return faces;
+        return FamilyTurnedFrame.Back(faces, extrusion.Lean);
     }
 
     /// <summary>The points of an outline from the start of a segment to the start of the next one.</summary>

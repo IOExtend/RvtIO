@@ -10,6 +10,24 @@ API between minor releases.
 
 - The types of a family are now computed, in C# and in the page, in these further cases; before, such a family kept the shape
   stored for every type:
+  - A sweep along an arc that is the whole path, drawn the same distance either side of a plane its centre is locked to, with one
+    angle between its ends (an equality of the two ends and the plane, no end held at an angle): the profile stands at the middle of the arc and the
+    arc turns half of the angle either way. Where the edges of an arc swept by a smooth sweep are all cut alike, the smooth cut keeps the corners of
+    the file as corners. A rectangle on an arc takes the cut of the arc from the faces the file stores, and a length of the flags 141 (one unlocked
+    unlabelled segment) is read as one of the flags 140.
+  - A sweep path that ends in a leg running along no axis, tangent to an arc: a locked angle to a plane gives the leg its direction,
+    the arc touches it a radius from its centre across that direction (held by a tangent constraint, or by alignments of the centre
+    and the start of the leg to one line across the leg), and a label gives its length. A detail sketch of arcs beside it is left out
+    where the relations place all it is dimensioned from without it. The path is refused where one of these is missing or the saved
+    shape does not meet it.
+  - A loaded family that stands on the cap of a revolution whose start or end angle a parameter gives: it turns with the angle about the axis of the
+    revolution, if it stands on the axis. A type that moves anything the revolution is built from, or turns it a whole turn or more, is refused.
+  - A branch that leans by one angle in every type (a swept blend along a straight path, with a loaded profile of arcs of any
+    turn): the forms are built in the turned frame and turned back, and a plane slanted by a locked angle, a line parallel to it,
+    and the start of the path of a swept blend are held where the file has them.
+  - A loaded family that holds instances of other loaded families (down to two levels): each instance is computed from its own
+    family, and the whole has to be the shape the file stores for the saved type.
+  - A join of forms that leaves open sides at corners a hair apart, along a facet of a round: these corners are welded.
   - A sweep whose profile is a loaded family with lines that end together and no join between them: the profile is closed where each
     such end meets exactly one other, if no parameter gives the profile anything.
   - A dimension or alignment to a side face of a sweep with a loaded profile that a parameter of the host drives: the face is tied to
@@ -30,6 +48,8 @@ API between minor releases.
     the formula give what the host gives, for a formula of sums, differences, products and quotients that is a straight line of it.
   - A reference plane in the sketch of a profile of a sweep that is the normal of the plane of the path, when that plane is a level or
     is pinned.
+  - A join of forms with a swept blend between outlines that are not alike, whose side quads lie in no plane: each is two triangles
+    along its shorter diagonal, so the join is closed where it left open sides before.
   - An unlabelled equality that keeps a connector, bound to a form no type draws, midway between two planes that other dimensions hold.
   - A line style on the reference line that an unlabelled alignment drags after a connector bound to the edges of a face: it names
     no place the line is held at, so the line is dragged as any other.
@@ -47,6 +67,21 @@ API between minor releases.
     end the sketch means; before, the other end was taken and the types were refused as inconsistent.
   - A regular polygon whose sides are all measured and kept at their slopes: nothing of it is held in place besides, and relations
     that come out as contradictory are solved once more with exact right sides.
+  - A blend drawn from the higher profile to the lower one: the same solid turned inside out, its faces wound the other way round.
+    An extrusion with a negative height is still refused.
+  - A sweep whose profile is offset by float noise (below 1e-9 feet) is read as an unoffset one.
+  - A nested form that the saved type does not draw, which has no stored face to take its look from: it takes the look the host stores
+    for the other forms of the same category and material parameter, when those all agree.
+  - A plane of a loaded family that no type shows an instance of: the family stands in for the instance, and where every stay of its family is verified,
+    the plane is placed in each type; otherwise a type that moves it is refused.
+  - A planar face of such an instance is placed the same way, measured from the origin of its own family; a model text whose work plane
+    lies across an axis and that only a visibility parameter drives; a guide sketch of a loaded family whose plane follows nothing; the
+    plane of a plan view, which nothing moves; a locked alignment that only drags the lines of a filled region to an older element; and
+    a side alignment between two guide lines, which must then keep its slopes. A straight profile line that nothing keeps along its axis
+    and that an unlocked dimension measures to is no longer read as kept: a type that moves what the dimension measures from is refused.
+  - A sweep whose path is picked from edges of a combination, from a blend's cap edges, or is drawn with members no relation moves, and a
+    path of arcs that closes on itself; and a profile of straight lines carried round an arc of the path: a line square to the axis is a ring
+    in the plane of the legs, a line parallel to it a cylinder, any other a cone. A type that turns a line of one kind into another is refused.
 - The types of a family are now computed when a family loaded into it holds a combination of forms, with voids or without: the
   instance is the forms of the loaded family joined and cut at the values the host gives it, beside the forms no combination holds,
   in the one material the file stores for the combinations. The file must store the saved type as that shape: the same flat planes

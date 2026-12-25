@@ -39,6 +39,7 @@ internal static class FamilyHeldPlaces
         var refusals = new RvtFamilyRefusal?[types.Types.Count];
         var equations = model.Equations.ToList();
         var kept = new List<FamilyHeldPlane>();
+        var calculated = new List<HeldCalc>();
         var stored = model.Variables.Select(variable => variable.Stored).ToArray();
         long next = model.ProfileFormulas.SelectMany(formula => formula.Synthetic.Values)
             .Append(FamilyProfileFormulas.FirstSyntheticId - 1).Max() + 1;
@@ -48,6 +49,14 @@ internal static class FamilyHeldPlaces
             var placement = model.Placements.SingleOrDefault(item => item.ElementId == held.ElementId);
             var computedShape = prepared.Nested?.GetValueOrDefault(held.ElementId)?.Shape;
             var shape = computedShape ?? carried.GetValueOrDefault(held.ElementId);
+            // An instance no type shows has no place in the model: it stands in at no point, and only the places of its planes, which
+            // its loaded family gives in each type, are asked of it. Its family is the one whose document reproduces its own saved state.
+            if (placement == null && computedShape == null && shape is { RelationsOnly: false } && shape.Model.Stays.All(stay => stay.Verified)
+                && records.Instances?.FirstOrDefault(item => item.Id == held.ElementId) is { Shown: false } hidden)
+            {
+                placement = FamilyNested.Turned(shape, new(hidden.Id, hidden.SymbolId, hidden.MasterSymbolId, [], hidden.Basis, null), records);
+                computedShape = shape;
+            }
             if (placement == null || shape == null || held.Offsets.Count == 0
                 || Sources(records, placement, held, shape, LoadedRecords(family, shape)) is not { } sources)
             {
@@ -75,15 +84,12 @@ internal static class FamilyHeldPlaces
             var ids = held.Offsets.Select(_ => next++).ToList();
             for (int i = 0; i < ids.Count; i++)
                 equations[held.Offsets[i].Equation] = equations[held.Offsets[i].Equation] with { ParameterId = ids[i], Sign = 1, IsOffset = true };
+            var calc = new HeldCalc(held, placement, shape, sources, ids, asked);
+            calculated.Add(calc);
             for (int index = 0; index < types.Types.Count; index++)
             {
                 for (int i = 0; i < ids.Count; i++) computed[index][ids[i]] = held.Offsets[i].Offset;
-                // A type that gives the instance what the saved one does has it as saved.
-                if (held.Inputs.All(input => Of(values[index], input) == Of(prepared.SavedValues!, input))) continue;
-                var (solution, _) = FamilyNested.Solve(shape, placement, records, values[index], stored, asked);
-                var found = solution == null ? null
-                    : Enumerable.Range(0, ids.Count).Select(i => Placed(solution, placement, held.Offsets[i].Axis, sources[i])).ToList();
-                if (found == null || !found.All(double.IsFinite))
+                if (OffsetsAt(calc, records, values[index], prepared.SavedValues!, stored) is not { } found)
                 {
                     refusals[index] ??= new("unsupported-construct", held.Detail);
                     continue;
@@ -97,44 +103,66 @@ internal static class FamilyHeldPlaces
             Model = model with { Equations = equations, HeldPlanes = kept },
             ComputedValues = computed,
             MovedTexts = [.. refusals.Select((refusal, index) => prepared.MovedTexts.ElementAtOrDefault(index) ?? refusal)],
+            HeldCalcs = calculated,
         };
+    }
 
-        static double? Of(IReadOnlyDictionary<long, double> numbers, long id) => numbers.TryGetValue(id, out double value) ? value : null;
-        // Not a number where the faces are gone, or no longer lie in one plane across the axis.
-        static double Placed(NestedSolution solution, FamilyPlacement placement, int axis, Source source)
+    /// <summary>A hold whose offsets are calculated: the instance and its loaded family, where each offset comes from, and the
+    /// numbers (<c>Ids</c>) that the equations of the model take them as.</summary>
+    internal sealed record HeldCalc(FamilyHeldPlane Held, FamilyPlacement Placement, NestedShape Shape, IReadOnlyList<Source> Sources,
+        IReadOnlyList<long> Ids, IReadOnlyList<int> Asked);
+
+    /// <summary>The offsets of a calculated hold for the numbers of a type (<paramref name="values"/>), in the order of the hold;
+    /// the offsets as saved for one that gives the instance what the saved type does; null where the loaded family does not place
+    /// them. <paramref name="stored"/> are the positions of the model of the host as saved: the offsets do not depend on them.</summary>
+    internal static double[]? OffsetsAt(HeldCalc calc, FamilyRecords records, IReadOnlyDictionary<long, double> values,
+        IReadOnlyDictionary<long, double> saved, IReadOnlyList<double> stored)
+    {
+        var held = calc.Held;
+        // A type that gives the instance what the saved one does has it as saved.
+        if (held.Inputs.All(input => Of(values, input) == Of(saved, input))) return [.. held.Offsets.Select(offset => offset.Offset)];
+        var (solution, _) = FamilyNested.Solve(calc.Shape, calc.Placement, records, values, stored, calc.Asked);
+        if (solution == null) return null;
+        double[] found = [.. Enumerable.Range(0, calc.Ids.Count).Select(i => Placed(solution, calc.Placement, held.Offsets[i].Axis, calc.Sources[i]))];
+        return found.All(double.IsFinite) ? found : null;
+    }
+
+    private static double? Of(IReadOnlyDictionary<long, double> numbers, long id) => numbers.TryGetValue(id, out double value) ? value : null;
+
+    // Not a number where the faces are gone, or no longer lie in one plane across the axis.
+    private static double Placed(NestedSolution solution, FamilyPlacement placement, int axis, Source source)
+    {
+        if (source.Plane == null) return source.Sign * (source.Variable is int variable ? solution.Positions[variable] : source.Stored);
+        if (source.Faces is not { Faces.Count: > 0 } held) return double.NaN;
+        var built = FamilyNested.Faces(solution, placement);
+        if (built.Count != held.Total) return double.NaN;
+        double? at = null;
+        foreach (var (index, element, key) in held.Faces)
         {
-            if (source.Plane == null) return source.Sign * (source.Variable is int variable ? solution.Positions[variable] : source.Stored);
-            if (source.Faces is not { Faces.Count: > 0 } held) return double.NaN;
-            var built = FamilyNested.Faces(solution, placement);
-            if (built.Count != held.Total) return double.NaN;
-            double? at = null;
-            foreach (var (index, element, key) in held.Faces)
+            if (built[index].ElementId != element || !built[index].Key.Equals(key)) return double.NaN;
+            foreach (var point in built[index].Face.OuterVertices!)
             {
-                if (built[index].ElementId != element || !built[index].Key.Equals(key)) return double.NaN;
-                foreach (var point in built[index].Face.OuterVertices!)
-                {
-                    double value = point[axis] - solution.Origin[axis];
-                    if (at is double first && !(Math.Abs(value - first) <= Tolerance)) return double.NaN;
-                    at ??= value;
-                }
+                double value = point[axis] - solution.Origin[axis];
+                if (at is double first && !(Math.Abs(value - first) <= Tolerance)) return double.NaN;
+                at ??= value;
             }
-            return at ?? double.NaN;
         }
+        return at ?? double.NaN;
+    }
 
-        // The faces the loaded family builds that lie on a plane of the host.
-        static BuiltOn On(NestedSolution solution, FamilyPlacement placement, FamilyLocalPlane plane)
-        {
-            var built = FamilyNested.Faces(solution, placement);
-            return new(built.Count, [.. built.Select((face, index) => (face, index))
-                .Where(item => item.face.Face.OuterVertices!.All(point => Math.Abs(Enumerable.Range(0, 3)
-                    .Sum(i => plane.Normal[i] * (point[i] - plane.Origin[i]))) <= FamilyNested.SavedTolerance))
-                .Select(item => (item.index, item.face.ElementId, item.face.Key))]);
-        }
+    // The faces the loaded family builds that lie on a plane of the host.
+    private static BuiltOn On(NestedSolution solution, FamilyPlacement placement, FamilyLocalPlane plane)
+    {
+        var built = FamilyNested.Faces(solution, placement);
+        return new(built.Count, [.. built.Select((face, index) => (face, index))
+            .Where(item => item.face.Face.OuterVertices!.All(point => Math.Abs(Enumerable.Range(0, 3)
+                .Sum(i => plane.Normal[i] * (point[i] - plane.Origin[i]))) <= FamilyNested.SavedTolerance))
+            .Select(item => (item.index, item.face.ElementId, item.face.Key))]);
     }
 
     // The document of the loaded family the shape was read from.
     private static FamilyRecords LoadedRecords(FamilyData family, NestedShape shape) =>
-        family.Nested!.Single(candidate => candidate.Link.HostFamilyId == shape.Link.HostFamilyId).Data.Records!;
+        (family.Nested ?? []).Concat(family.Unshown ?? []).First(candidate => candidate.Link.HostFamilyId == shape.Link.HostFamilyId).Data.Records!;
 
     // The faces that lie on a held plane, by their places among the Total faces the loaded family builds.
     internal sealed record BuiltOn(int Total, List<(int Index, int ElementId, FamilyFaceKey Key)> Faces);
@@ -179,6 +207,11 @@ internal static class FamilyHeldPlaces
                 && StaysAtOrigin(records, placement, held, shape, data.Data.Records!, sources, values);
         }
     }
+
+    /// <summary>The document of the one family a hidden instance is of, among those that no type shows; null for none or for two.</summary>
+    internal static NestedFamilyData? UnshownDocument(FamilyData family, FamilyRecords records, int instanceId) =>
+        records.Instances?.FirstOrDefault(item => item.Id == instanceId) is { Shown: false } instance && FamilyOf(records, instance) is long familyId
+            && (family.Unshown ?? []).Where(document => document.Link.HostFamilyId == familyId).ToList() is [var data] ? data : null;
 
     // The one family that both symbols of an instance are of: the symbol it is of and the master that gives its parameters. Null
     // when one is unknown or they are of two, so that no one document says what the instance is.
@@ -244,7 +277,8 @@ internal static class FamilyHeldPlaces
                 if (!symbol.Faces.TryGetValue(offset.Tag, out var drawn)) return null;
                 double[] Stood(double[] vector) => [.. Enumerable.Range(0, 3)
                     .Select(row => Enumerable.Range(0, 3).Sum(column => vector[column] * instance.Basis[column][row]))];
-                double[] point = [.. Stood(drawn.Origin).Select((value, row) => instance.Origin[row] + value)];
+                // A stand-in has no place in the host: its faces are measured from its own origin, as the offsets are.
+                double[] point = [.. Stood(drawn.Origin).Select((value, row) => (placement.Origin.Count == 0 ? 0 : instance.Origin[row]) + value)];
                 sources.Add(new(null, double.NaN, 1, new(point, Stood(drawn.Normal))));
                 continue;
             }

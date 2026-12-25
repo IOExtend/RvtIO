@@ -82,6 +82,10 @@ internal sealed record FamilyExtrusion(int ElementId, IReadOnlyList<IReadOnlyLis
     /// <summary>The profile at <c>End</c> of a blend, whose one loop is then the profile at <c>Start</c>; null for an
     /// extrusion, which has the same profile at both ends.</summary>
     public FamilyBlend? Blend { get; init; }
+
+    /// <summary>The angle about Y, in radians, that turns the frame the form is solved in into that of the family (see
+    /// <see cref="FamilyTurnedFrame"/>); 0 for a form in the frame of the family.</summary>
+    public double Lean { get; init; }
 }
 
 /// <summary>
@@ -174,9 +178,10 @@ internal sealed record FamilySlant(FamilyVertex From, FamilyVertex To, int HeldS
 /// The one arc of a path of a sweep that is the whole path and turns through an angle the type gives: <c>Radius</c> and
 /// <c>Angle</c> (in radians) are the variables of its radius and of the angle, and <c>Centre</c> is the direction from where
 /// the profile stands to the centre of the arc, along an axis of the plane of the path. The path then holds one corner, where the
-/// profile stands, and one step, the way the path leaves it.
+/// profile stands, and one step, the way the path leaves it. With <c>Mid</c> the profile stands at the middle of the arc, which runs
+/// half of the angle either side of it: the corner is that middle, and the arc starts half the angle before it.
 /// </summary>
-internal readonly record struct FamilyTurn(int Radius, int Angle, FamilyStep Centre);
+internal readonly record struct FamilyTurn(int Radius, int Angle, FamilyStep Centre, bool Mid = false);
 
 /// <summary>
 /// A sweep of closed loops of straight lines and arcs along a path of straight segments in the plane across the axis
@@ -195,6 +200,9 @@ internal sealed record FamilySweep(int ElementId, int Normal, IReadOnlyList<Fami
     IReadOnlyList<IReadOnlyList<FamilyArcSegment?>>? Arcs = null)
 {
     public IReadOnlyList<FamilyGap> Gaps { get; init; } = [];
+
+    /// <summary>As <see cref="FamilyExtrusion.Lean"/>.</summary>
+    public double Lean { get; init; }
 
     public IReadOnlyList<int> Bends { get; init; } = [];
 
@@ -262,6 +270,56 @@ internal sealed record FamilyPlacement(int ElementId, int SymbolId, int MasterSy
 {
     /// <summary>Its place in an array of the family; null for an instance of none.</summary>
     public FamilyArrayPlace? Array { get; init; }
+
+    /// <summary>How a parameter turns it, for an instance that stands on a cap of a revolution; null for any other.</summary>
+    public FamilyStandTurn? Turn { get; init; }
+}
+
+/// <summary>
+/// The turn of an instance that stands on the cap of a revolution whose angle a parameter gives. The cap, and the instance with
+/// it, turn about the axis of the revolution by the change of that angle from the one the file stores; the instance stands on the
+/// axis, so only its basis turns. <c>Across</c> and <c>Normal</c> are the two axes the turn is in, from the first towards the
+/// second, and <c>Factor</c> (1 or -1) makes the change of the angle of the file the angle of that turn (the side of the axis the
+/// profile is on, and the way the sketch plane faces). A start or end angle without a parameter is held as stored. <c>Fixed</c>
+/// are the variables of the revolution: the instance is carried only by a revolution that no type moves.
+/// </summary>
+internal sealed record FamilyStandTurn(int RevolutionId, long? StartParameterId, double StartStored, long? EndParameterId,
+    double EndStored, bool AtEnd, int Across, int Normal, int Factor)
+{
+    public IReadOnlyList<int> Fixed { get; init; } = [];
+
+    /// <summary>The basis of the instance in the type whose values and solved places are given, or why the type has none: a
+    /// parameter it gives no value, a turn through nothing or more than a whole turn, as the revolution is refused, or a revolution
+    /// the type moves.</summary>
+    internal (double[][]? Basis, RvtFamilyRefusal? Refusal) Turned(double[][] basis, IReadOnlyDictionary<long, double> values,
+        IReadOnlyList<double> positions, IReadOnlyList<FamilyVariable> variables)
+    {
+        const double Tolerance = 1e-6;
+        foreach (long parameter in new[] { StartParameterId, EndParameterId }.OfType<long>())
+            if (!values.ContainsKey(parameter)) return (null, new("underdetermined", parameter.ToString(CultureInfo.InvariantCulture)));
+        double start = StartParameterId is long first ? values[first] : StartStored;
+        double end = EndParameterId is long last ? values[last] : EndStored;
+        // The caps are numbered for a turn that runs from the start angle up to the end angle; a type that reverses it is not known.
+        double turn = end - start;
+        if (!(turn > Tolerance && turn <= 2 * Math.PI + Tolerance)) return (null, new("unsupported-construct", $"sweep of {RevolutionId}"));
+        // A whole turn has no cap to stand on.
+        if (turn >= 2 * Math.PI - Tolerance) return (null, new("unsupported-construct", $"whole turn of revolution {RevolutionId} that holds an instance"));
+        // Carried as the saved type has it only while the revolution itself stays where the file has it.
+        if (Fixed.Any(variable => !(Math.Abs(positions[variable] - variables[variable].Stored) <= Tolerance)))
+            return (null, new("unsupported-construct", $"turn of revolution {RevolutionId} that holds an instance"));
+        double angle = Factor * (AtEnd ? end - EndStored : start - StartStored);
+        double cos = Math.Cos(angle), sin = Math.Sin(angle);
+        // A quarter turn lays the axes on axes exactly.
+        if (Math.Abs(sin) <= 1e-9) sin = 0;
+        if (Math.Abs(cos) <= 1e-9) cos = 0;
+        return ([.. basis.Select(image =>
+        {
+            double[] turned = [.. image];
+            turned[Across] = cos * image[Across] - sin * image[Normal];
+            turned[Normal] = sin * image[Across] + cos * image[Normal];
+            return turned;
+        })], null);
+    }
 }
 
 /// <summary>

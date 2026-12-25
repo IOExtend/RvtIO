@@ -113,6 +113,9 @@ internal sealed record FamilyPreparation(FamilyModel? Model,
     /// saved.</summary>
     public Lazy<FamilyPreparation?>? StoredShape { get; init; }
 
+    /// <summary>The holds whose offsets are calculated (<see cref="FamilyHeldPlaces"/>), with what calculates them.</summary>
+    public IReadOnlyList<FamilyHeldPlaces.HeldCalc> HeldCalcs { get; init; } = [];
+
     /// <summary>The plane held as saved (<see cref="FamilyHeldPlane"/>) that the values of a type move, as the refusal of the
     /// type; null when they move none.</summary>
     public RvtFamilyRefusal? MovedPlane(IReadOnlyDictionary<long, double> values)

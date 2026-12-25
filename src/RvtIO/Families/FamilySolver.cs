@@ -616,7 +616,7 @@ internal static class FamilySolver
     }
 
     // The corners of a revolution are in its plane, so their coordinates along its normal are the plane's.
-    private static IEnumerable<int> UsedBy(FamilyRevolution revolution)
+    internal static IEnumerable<int> UsedBy(FamilyRevolution revolution)
     {
         foreach (var vertex in revolution.Loops.SelectMany(loop => loop))
         {

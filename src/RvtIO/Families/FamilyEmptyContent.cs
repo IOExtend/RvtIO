@@ -62,7 +62,8 @@ internal static class FamilyEmptyContent
         var placed = PruneGroups(PruneInstances(records, standing));
         if (records.UndrawnForms is not { Count: > 0 } forms) return placed;
         // A form no type draws that a dimension names carries what that ties: it is computed with its sketches.
-        var named = placed.Dimensions.Where(d => !d.OnlyShows).SelectMany(d => d.References).Select(r => r.ElementId).ToHashSet();
+        var named = placed.Dimensions.Where(d => !d.OnlyShows).SelectMany(d => d.References).Select(r => r.ElementId)
+            .Concat((placed.Instances ?? []).Where(instance => instance.Shown && instance.Host != null).Select(instance => instance.Host!.Value.ElementId)).ToHashSet();
         var computed = placed.Extrusions.Select(form => form.Id).Concat((placed.Revolutions ?? []).Select(form => form.Id))
             .Concat((placed.Sweeps ?? []).Select(form => form.Id)).Where(id => forms.Contains(id) && named.Contains(id)).ToHashSet();
         bool Kept(int id) => !forms.Contains(id) || computed.Contains(id);

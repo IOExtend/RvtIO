@@ -22,6 +22,10 @@ internal sealed record FamilyDimensionRecord(int Id, bool IsAlignment, double[] 
     private bool IsLengthWithEqualityBit => !IsAlignment
         && (Flags is 136 or 137 && ParameterIds is [not -1] && SegmentFlags is [FamilyRules.LockedSegmentFlag]
             || Flags is 140 && SegmentFlags.Count > 0 && SegmentFlags.All(flags => flags == FamilyRules.UnlockedSegmentFlag)
+                && DrivenSegments.Count == 0
+            // 141 (140 and the bit 0x1) was seen only on one unlocked unlabelled segment between two references that nothing computes,
+            // and Revit 2022 drives it as 140 does.
+            || Flags is 141 && SegmentFlags is [FamilyRules.UnlockedSegmentFlag] && ParameterIds is [-1] && References.Count == 2
                 && DrivenSegments.Count == 0);
 
     /// <summary>An equality of two or more segments that are all locked, unlabelled, at one length. Whether the padlock locks the
@@ -183,10 +187,17 @@ internal sealed record FamilyExtrusionRecord(int Id, int SketchId, double Start,
 internal sealed record FamilyBlendRecord(int TopSketchId, bool BottomInward, bool TopInward,
     IReadOnlyDictionary<int, int>? ArcFacets = null)
 {
+    /// <summary>Set for a swept blend along one straight line: its profiles are drawn across that line, at its ends, and the
+    /// bottom one at the end <c>StartEnd</c> (0 or 1) of the line <c>LineId</c>. <c>Planes</c> are the two planes each profile has
+    /// along its own axes, which pass through the line.</summary>
+    public FamilySweptPath? Swept { get; init; }
+
     /// <summary>The faces of a blend whose corners the file joins by pairs, in the order round the solid, as
     /// <see cref="FamilyBlend.Steps"/>; null where curve k of the bottom goes to curve k of the top.</summary>
     public IReadOnlyList<FamilyBlendStep>? Steps { get; init; }
 }
+
+internal sealed record FamilySweptPath(int LineId, int StartEnd, IReadOnlyList<FamilyPlaneRecord> Planes);
 
 /// <summary>A revolution: its start and end angles (from the sketch plane, about the axis), what the sketch plane follows
 /// (null when nothing), the closed loops of lines and arcs that are its profile (each curve a sketch line, with the way it is
@@ -196,6 +207,13 @@ internal sealed record FamilyRevolutionRecord(int Id, int SketchId, double Start
 {
     /// <summary>The edges that are circles about the axis, by their tags: each is turned by an end of the sketch line named.</summary>
     public IReadOnlyDictionary<int, int>? CircleEdges { get; init; }
+
+    /// <summary>The faces a profile curve sweeps, by their tags: each is turned by the sketch line named.</summary>
+    public IReadOnlyDictionary<int, int>? SideFaces { get; init; }
+
+    /// <summary>The faces that are the ends of the turn, by their tags: 1 for the one at the start angle and 2 for the one at the
+    /// end angle, as the history of the faces names them (the caps of an extrusion are 1 and 2 the same way).</summary>
+    public IReadOnlyDictionary<int, int>? CapFaces { get; init; }
 }
 
 /// <summary>The side face of a sweep that a profile curve makes along a curve of the path: the sketch lines of the two.</summary>
@@ -376,6 +394,10 @@ internal sealed record FamilyRecords(IReadOnlyList<FamilyDimensionRecord> Dimens
     /// Null when that is not known, for a record or a symbol that is not read.</summary>
     public IReadOnlySet<long>? UsedParameters { get; init; }
 
+    /// <summary>The model texts a type shows, each as the faces the file stores for it, standing on its work plane: the instance
+    /// record holds the plane it stands on and what that follows (no symbol: both symbol ids are -1).</summary>
+    public IReadOnlyList<FamilyInstanceRecord> Texts { get; init; } = [];
+
     /// <summary>The model texts no type shows that a dimension names. Null when that is not read.</summary>
     public IReadOnlyDictionary<int, FamilyTextRecord>? HiddenTexts { get; init; }
 
@@ -398,9 +420,20 @@ internal sealed record FamilyRecords(IReadOnlyList<FamilyDimensionRecord> Dimens
     /// <summary>The lines of the path of a sweep that are copies of the edges of a cap of an extrusion, by the id of the line.</summary>
     public IReadOnlyDictionary<int, FamilyEdgeCopy> EdgeCopies { get; init; } = new Dictionary<int, FamilyEdgeCopy>();
 
+    /// <summary>The branch whose records are turned into a frame of its own, null for a family without one.</summary>
+    public FamilyTurnedSet? Turned { get; init; }
+
     /// <summary>The source lines picked by the curve tags of each 3D path, including paths of forms not read.</summary>
     public IReadOnlyDictionary<int, IReadOnlySet<int>> PathPicks { get; init; } = new Dictionary<int, IReadOnlySet<int>>();
 }
+
+/// <summary>The records of a branch that <see cref="FamilyTurnedFrame"/> turned about Y by <c>Angle</c> (radians, the way that takes
+/// the X axis to the lines it leans on): every element of it by its id, the forms, and the dimensions that stand between the branch
+/// and the rest and are not across Y: <c>Cross</c> are kept as the file has them, and <c>Rotated</c> are turned with the branch,
+/// but for the points they keep, which are where the planes of the rest are. <c>Holding</c> are the angles that held the
+/// lines of the branch at their slant: with it turned, nothing is left for them to hold.</summary>
+internal sealed record FamilyTurnedSet(double Angle, IReadOnlySet<int> Ids, IReadOnlySet<int> Forms, IReadOnlySet<int> Cross,
+    IReadOnlySet<int> Rotated, IReadOnlySet<int> Holding);
 
 /// <summary>A line of a path that stands for an edge of a profile curve of an extrusion on one of its caps: the line of the sketch
 /// of that curve, <c>SourceLine</c>, moved along the normal of the extrusion to its end cap (<c>EndCap</c>) or to its start cap.

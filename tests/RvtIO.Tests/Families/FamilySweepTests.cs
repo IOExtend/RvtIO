@@ -753,30 +753,127 @@ public class FamilySweepTests
             ? line with { Start = [-0.5, 0, 2], End = [-1.5, 0, 2] } : line)] }, "unsupported-construct", "path of 50");
     }
 
-    // The profile of a sweep along an arc is read as faces of the circle only: how the file cuts a flat side of a profile round a
-    // bend is not known.
+    // A line of a profile carried round an arc of the path is a ring in a plane, a cylinder or a cone: the sweep closes up whatever
+    // the number of facets, and the rings that stand in one plane are one face with the flat faces of the legs there.
     [Fact]
-    public void AProfileOfLinesAlongAnArcIsRefused()
+    public void AProfileOfLinesAlongAnArcIsBuiltFromRingsAndCylinders()
     {
-        var (bent, pi) = (Bent(), Pi());
-        int[] path = [61, 65, 62, 63];
-        var square = bent with
-        {
-            Lines = [.. bent.Lines.Where(line => line.SketchId == 60), .. pi.Lines.Where(line => line.SketchId == 70)],
-            Joints = [.. bent.Joints.Where(joint => joint.LineId is 61 or 65 or 62), .. pi.Joints.Where(joint => joint.LineId >= 71)],
-            Dimensions = [.. bent.Dimensions.Where(dimension => dimension.Id < 80), .. pi.Dimensions.Where(dimension => dimension.Id >= 80)],
-            Constraints = [.. bent.Constraints, new(70, "VarSketchHorVerConstrObj")],
-            RadialDimensions = [.. bent.RadialDimensions!.Where(radial => radial.Id == 92)],
-            Referrers = [.. bent.Referrers.Where(referrer => referrer.RecordId != 91)],
-            Sweeps = [bent.Sweeps![0] with
-            {
-                Loops = pi.Sweeps![0].Loops,
-                SideFaces = Enumerable.Range(0, 16).ToDictionary(i => 10 + i, i => new FamilySideFace(71 + i / 4, path[i % 4])),
-                FaceFacets = null,
-            }],
-        };
+        var square = PiOnABend();
+        (long, double)[] values = [(Width, 2), (Height, 2), (Depth, 0.2), (Bend, 0.5)];
+        var coarse = Faces(square, 48, values);
+        Assert.True(Volume(coarse) > 0);
+        Assert.Equal(Volume(coarse), Volume(Faces(square, 96, values)), 2);
+        // Some lines of the profile are square to the axis of the arc: their rings are flat faces, not facets.
+        Assert.Contains(coarse, face => face.Surface == null && face.OuterVertices!.Count > 4);
+    }
 
-        AssertRefused(square, "unsupported-construct", "profile of 50 along an arc");
+    // A closed path of legs and arcs, which starts at a leg and ends on an arc, is a solid: it closes, and holds what the profile
+    // sweeps along the path through the middle of its area (the chords of the arcs leave it a little short). A path that starts at an
+    // arc is refused.
+    [Fact]
+    public void AClosedPathOfLegsAndArcsIsASolidThatCloses()
+    {
+        var records = RoundedFrame();
+        var model = Built(records);
+        Assert.Single(model.Sweeps);
+        double[] values = [3, 2.5, 0.2, 0.5];
+        var faces = Faces(records, (Width, values[0]), (Height, values[1]), (Depth, values[2]), (Bend, values[3]));
+        // Closed: the volume does not depend on where the origin is.
+        static double[] Moved(double[] point, double by) => [point[0] + by, point[1] + by, point[2] + by];
+        double Shifted(double by) => Volume([.. faces.Select(face => new GeoFace(face.Origin, face.Normal)
+        {
+            OuterVertices = face.OuterVertices!.ConvertAll(point => Moved(point, by)),
+            InnerVertices = face.InnerVertices?.ConvertAll(ring => ring.ConvertAll(point => Moved(point, by))),
+        })]);
+        Assert.Equal(Volume(faces), Shifted(7), 9);
+        // The profile is 0.3 wide and 0.25 high, its middle 0.05 inside the path: 4 legs and 4 arcs of the radius 0.45 round it.
+        double whole = 0.3 * 0.25 * (2 * (values[0] - 1) + 2 * (values[1] - 1) + 2 * Math.PI * 0.45);
+        Assert.InRange(Volume(faces), 0.97 * whole, whole);
+        // Every face is wound as its normal says.
+        Assert.All(faces, face => Assert.True(Normal(face) > 0));
+        // The reader starts such a path at a leg; one that starts at an arc is not built.
+        var path = records.Sweeps![0].Path;
+        AssertRefused(records with { Sweeps = [records.Sweeps[0] with { Path = [.. path.Skip(1), path[0]] }] }, "unsupported-construct", "path of 50");
+
+        static double Normal(GeoFace face)
+        {
+            double x = 0, y = 0, z = 0;
+            var ring = face.OuterVertices!;
+            for (int i = 0; i < ring.Count; i++)
+            {
+                var (a, b) = (ring[i], ring[(i + 1) % ring.Count]);
+                x += (a[1] - b[1]) * (a[2] + b[2]);
+                y += (a[2] - b[2]) * (a[0] + b[0]);
+                z += (a[0] - b[0]) * (a[1] + b[1]);
+            }
+            return x * face.Normal[0] + y * face.Normal[1] + z * face.Normal[2];
+        }
+    }
+
+    // A line of the profile that is square to the axis of the arc is a ring in a plane, one parallel to it a cylinder: a type that
+    // turns one into the other has other faces than the saved type, so it is refused.
+    [Fact]
+    public void ALineOfTheProfileThatChangesKindAlongAnArcIsRefused()
+    {
+        var model = Built(PiOnABend());
+        var sweep = Assert.Single(model.Sweeps);
+        double[] stored = [.. model.Variables.Select(variable => variable.Stored)];
+        var solution = FamilySolver.Solve(model, new Dictionary<long, double> { [Width] = 2, [Height] = 2, [Depth] = 0.2, [Bend] = 0.5 });
+        Assert.Null(solution.Refusal);
+        Assert.True(FamilySweepBuilder.Holds(sweep, solution.Positions!, stored), $"unchanged {stored.Length} {solution.Positions!.Length}");
+        // A line of the profile that a type shortens to nothing along the axis of the arc is a ring where it was a cylinder.
+        var changed = false;
+        int[] used = [.. sweep.Loops[0].SelectMany(corner => new[] { corner.X, corner.Y, corner.Z }).Where(variable => variable >= 0).Distinct()];
+        foreach (int from in used)
+            foreach (int to in used)
+            {
+                double[] moved = [.. solution.Positions!];
+                moved[from] = moved[to];
+                changed |= !FamilySweepBuilder.Holds(sweep, moved, stored);
+            }
+        Assert.True(changed);
+    }
+
+    // A line of the profile that leans where the saved one is parallel to the axis of the arc is a cone where it was a cylinder; one
+    // that leans in the saved type may lean otherwise, and the sweep still closes.
+    [Fact]
+    public void ALineThatLeansWhereTheSavedOneDoesNotIsRefusedAlongAnArc()
+    {
+        var model = Built(PiOnABend());
+        var sweep = Assert.Single(model.Sweeps);
+        var solved = FamilySolver.Solve(model, new Dictionary<long, double> { [Width] = 2, [Height] = 2, [Depth] = 0.2, [Bend] = 0.5 }).Positions!;
+        int along = sweep.Steps[sweep.On].Axis, u = (along + 1) % 3, v = (along + 2) % 3;
+        static int Component(FamilyVertex corner, int axis) => axis == 0 ? corner.X : axis == 1 ? corner.Y : corner.Z;
+        // The profile with a variable of its own at every corner (both results number them alike), the first one moved over.
+        (FamilySweep Sweep, double[] Positions) Leaning(double lean)
+        {
+            var all = solved.ToList();
+            var corners = sweep.Loops[0].Select((corner, i) =>
+            {
+                var variables = new int[3];
+                variables[along] = Component(corner, along);
+                all.Add(solved[Component(corner, u)] + (i == 0 ? lean : 0));
+                variables[u] = all.Count - 1;
+                all.Add(solved[Component(corner, v)]);
+                variables[v] = all.Count - 1;
+                return new FamilyVertex(variables[0], variables[1], variables[2]);
+            }).ToList();
+            return (sweep with { Loops = [corners] }, [.. all]);
+        }
+        var (square, saved) = Leaning(0);
+        var (leaning, drawn) = Leaning(0.02);
+
+        Assert.True(FamilySweepBuilder.Holds(square, saved, saved));
+        Assert.False(FamilySweepBuilder.Holds(leaning, drawn, saved));
+        Assert.False(FamilySweepBuilder.Holds(square, saved, drawn));
+        Assert.True(FamilySweepBuilder.Holds(leaning, drawn, drawn));
+        var faces = FamilySweepBuilder.Faces(leaning, drawn, 48);
+        Assert.True(Volume(faces) > 0);
+        Assert.Equal(Volume(faces), Volume([.. faces.Select(face => new GeoFace(face.Origin, face.Normal)
+        {
+            OuterVertices = face.OuterVertices!.ConvertAll(point => new[] { point[0] + 5, point[1] + 7, point[2] + 3 }),
+            InnerVertices = face.InnerVertices?.ConvertAll(ring => ring.ConvertAll(point => new[] { point[0] + 5, point[1] + 7, point[2] + 3 })),
+        })]), 9);
     }
 
     // The legs that no line of the file draws are as long as the arc takes of them: with the ends of the arc where they were placed, a
@@ -840,6 +937,26 @@ public class FamilySweepTests
             face.Surface = RvtIO.Internal.ExactSurface.RevolvedCircle([-0.5, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 1, 0], 0.55, 0, 0.1);
         Assert.NotNull(Matched(wrong));
         Assert.NotNull(Matched([.. stored.Where(face => !Curved(face) || face.OuterVertices!.All(corner => corner[2] < 0.4))]));
+    }
+
+    // The faces of a leaning branch are built in its turned frame and turned back: the stored ones, in the frame of the family,
+    // are the faces of the sweep once turned back, and no others.
+    [Fact]
+    public void TheStoredFacesOfALeaningSweepAreItsFacesTurnedBack()
+    {
+        var model = Built(Pi());
+        var leaning = Assert.Single(model.Sweeps) with { Lean = 0.6 };
+        var positions = model.Variables.Select(variable => variable.Stored).ToArray();
+        var stored = FamilySweepBuilder.Faces(leaning, positions);
+        foreach (var face in stored) face.RenderStyleId = 7;
+        string? Matched(IReadOnlyList<GeoFace> faces, double lean) => FamilySavedState.Match(model with { Sweeps = [leaning with { Lean = lean }] },
+            new Dictionary<long, double> { [Width] = 2, [Height] = 2, [Depth] = 0.2 }, (_, _) => 0,
+            new Dictionary<int, IReadOnlyList<GeoFace>> { [Sweep] = faces }).Refusal?.Detail;
+
+        Assert.Null(Matched(stored, 0.6));
+        // Faces of the sweep not turned, and turned by another angle, are not the stored ones.
+        Assert.Equal($"element {Sweep}", Matched(stored, 0));
+        Assert.Equal($"element {Sweep}", Matched(stored, 0.5));
     }
 
     // A parameter that holds no material (-1) leaves the faces the one their graphics style gives, which the file may also store
@@ -927,6 +1044,126 @@ public class FamilySweepTests
             double[] line = [-0.5 + 0.5 * (middle[0] + 0.5) / radial, 0, 0.5 * middle[2] / radial];
             Assert.True(Enumerable.Range(0, 3).Sum(axis => face.Normal[axis] * (middle[axis] - line[axis])) > 0, $"facet at {middle[0]:F3}, {middle[2]:F3}");
         });
+    }
+
+    // An arc that is the whole path with no end held, drawn the same distance either side of a plane its centre is locked to: the
+    // profile stands at the middle of the arc, which turns half of its angle each way, so the solid is the one of an arc held at an
+    // end, turned about its centre.
+    [Theory]
+    [InlineData(90)]
+    [InlineData(60)]
+    [InlineData(150)]
+    public void AnArcDrawnEitherSideOfAPlaneIsSweptFromItsMiddle(double degrees)
+    {
+        double angle = degrees * Math.PI / 180, half = angle / 2;
+        var faces = Faces(Middle(angle), 48, TurnedBy(angle));
+        var held = Faces(Turned(angle), 48, TurnedBy(angle));
+
+        Assert.Equal(held.Count, faces.Count);
+        Assert.Equal(Volume(held), Volume(faces), 1e-9);
+        // The ends of the arc are caps square to it, half the angle from the profile either way; the profile has no cap.
+        var caps = faces.Where(face => face.OuterVertices!.Count == 48).ToList();
+        Assert.Equal(2, caps.Count);
+        Assert.DoesNotContain(caps, cap => Distance(Centre(cap), [-1, 0, 0]) < 1e-9);
+        foreach (int side in new[] { 1, -1 })
+        {
+            double[] end = [-0.5 - 0.5 * Math.Cos(half), 0, side * 0.5 * Math.Sin(half)];
+            var cap = Assert.Single(caps, face => Distance(Centre(face), end) < 1e-9);
+            // Each cap looks away from the arc: against the way it runs at the start, along it at the stop.
+            Assert.Equal(0, Distance(cap.Normal, [Math.Sin(half), 0, side * Math.Cos(half)]), 1e-9);
+        }
+    }
+
+    // The same turn at the saved angle in a type that gives the angle another value: the middle stays where the profile is.
+    [Fact]
+    public void TheMiddleOfAnArcStaysWhereTheProfileIsWhateverItsAngle()
+    {
+        var model = Built(Middle());
+        foreach (double degrees in new[] { 40.0, 120.0 })
+        {
+            var solution = FamilySolver.Solve(model, new Dictionary<long, double>
+                { [Width] = 2, [Height] = 2, [Depth] = 0.2, [Bend] = 0.5, [SweepAngle] = degrees * Math.PI / 180 });
+            Assert.Null(solution.Refusal);
+            var faces = FamilySweepBuilder.Faces(Assert.Single(model.Sweeps), solution.Positions!, 48);
+            var ends = faces.Where(face => face.OuterVertices!.Count == 48).Select(Centre).ToList();
+            Assert.Equal(2, ends.Count);
+            // The ends are mirrored by the level and as far from the profile along X as the angle puts them.
+            Assert.Equal(ends[0][2], -ends[1][2], 1e-9);
+            Assert.Equal(-0.5 - 0.5 * Math.Cos(degrees * Math.PI / 360), ends[0][0], 1e-9);
+        }
+    }
+
+    // What puts the ends of such an arc either side of the middle is the equality, the lock of the centre to its plane and the one
+    // angle between the ends: with any of them gone, nothing says where the middle points, and the sweep is not computed.
+    [Theory]
+    [InlineData(94)]
+    [InlineData(95)]
+    public void AnArcWithNoEndHeldNeedsItsEqualityAndItsCentreOnThePlane(int dropped)
+    {
+        var records = Middle();
+        var refused = records with { Dimensions = [.. records.Dimensions.Where(dimension => dimension.Id != dropped)] };
+        var (model, refusal) = FamilyModelBuilder.Build(refused);
+        Assert.Null(model);
+        Assert.Equal("unsupported-construct", refusal!.Code);
+        Assert.Contains("curve 65", refusal.Detail);
+    }
+
+    [Fact]
+    public void AnArcWithNoEndHeldAndNoAngleOfItsOwnIsNotComputed()
+    {
+        var records = Middle();
+        var (model, refusal) = FamilyModelBuilder.Build(records with { AngularDimensions = [] });
+        Assert.Null(model);
+        Assert.Equal("unsupported-construct", refusal!.Code);
+    }
+
+    // The model stands the profile at the middle of the arc: a file whose profile plane is anywhere else along the path is refused.
+    [Theory]
+    [InlineData(0.3)]
+    [InlineData(1e-3)]
+    public void AProfilePlaneThatIsNotAtTheMiddleOfAnArcWithNoEndHeldIsRefused(double lift)
+    {
+        var records = Middle();
+        double[] Lift(double[] point) => [point[0], point[1], point[2] + lift];
+        var sweep = records.Sweeps![0];
+        var moved = records with
+        {
+            Lines = [.. records.Lines.Select(line => line.SketchId == 70
+                ? line with { Start = Lift(line.Start), End = Lift(line.End), Arc = line.Arc == null ? null : line.Arc with { Center = Lift(line.Arc.Center) } } : line)],
+            Sweeps = [sweep with { ProfileOrigin = Lift(sweep.ProfileOrigin),
+                ProfilePlanes = [.. sweep.ProfilePlanes.Select(plane => plane.Normal[2] != 0 ? plane with { Origin = Lift(plane.Origin) } : plane)] }],
+        };
+
+        Assert.NotNull(Built(records));
+        var (model, refusal) = FamilyModelBuilder.Build(moved);
+        Assert.Null(model);
+        Assert.Equal("unsupported-construct", refusal!.Code);
+        Assert.Contains("profile of 50", refusal.Detail);
+    }
+
+    // A rectangle on a bent path has no arcs of its own to cut: the faces the file stores still say how the bend is cut.
+    [Fact]
+    public void AProfileOfStraightLinesOnAnArcIsCutAsTheFileCutsIt()
+    {
+        var model = Built(MiddleRectangle());
+        var sweep = Assert.Single(model.Sweeps);
+        Assert.Null(sweep.Arcs);
+        var solution = FamilySolver.Solve(model, new Dictionary<long, double>
+            { [Width] = 2, [Height] = 2, [Depth] = 0.2, [Bend] = 0.5, [SweepAngle] = Math.PI / 2 });
+        Assert.Null(solution.Refusal);
+        // The sides parallel to the axis of the arc are facets on cylinders about it.
+        var stored = FamilySweepBuilder.Faces(sweep with { RingsByRule = true }, solution.Positions!);
+        foreach (var face in stored.Where(face => face.OuterVertices!.Count == 4))
+        {
+            var radii = face.OuterVertices!.Select(corner => Math.Sqrt(Math.Pow(corner[0] + 0.5, 2) + corner[2] * corner[2])).ToList();
+            if (radii.Max() - radii.Min() < 1e-9)
+                face.Surface = RvtIO.Internal.ExactSurface.Cylinder([-0.5, 0, 0], [1, 0, 0], [0, 0, 1], [0, 1, 0], radii[0]);
+        }
+
+        var (cut, refusal) = FamilySweepBuilder.Cut(model, new Dictionary<int, IReadOnlyList<GeoFace>> { [sweep.ElementId] = stored });
+
+        Assert.Null(refusal);
+        Assert.True(Assert.Single(cut!.Sweeps).RingsByRule);
     }
 
     private static double[] Centre(GeoFace face) => [.. Enumerable.Range(0, 3).Select(axis => face.OuterVertices!.Average(corner => corner[axis]))];
@@ -3201,6 +3438,61 @@ internal static class SyntheticSweep
         };
     }
 
+    /// <summary>The sweep of <see cref="Elbow"/> whose arc has no end held: it is drawn the same distance either side of the level
+    /// (an equality of the two ends with the level between them, its centre locked to the level and to a plane 0.5 from the profile),
+    /// and a dimension of its own labelled <see cref="SweepAngle"/> measures between the ends. The profile stands at the middle of
+    /// the arc, where the file keeps it, and the arc runs half of the angle either side of it.</summary>
+    public static FamilyRecords Middle(double angle = Math.PI / 2)
+    {
+        var records = Elbow();
+        double half = angle / 2, reach = 0.5 * Math.Sin(half);
+        var arc = new FamilyArc([-0.5, 0, 0], [1, 0, 0], [0, 0, 1], 0.5, Math.PI - half, Math.PI + half);
+        return records with
+        {
+            Lines = [.. records.Lines.Select(line => line.Id == 65
+                ? line with { Start = [-0.5 - 0.5 * Math.Cos(half), 0, reach], End = [-0.5 - 0.5 * Math.Cos(half), 0, -reach], Arc = arc } : line)],
+            ArcEndAngles = [],
+            Planes = [.. records.Planes, new(9, "RefPlane", 12, [-0.5, 0, 0], [1, 0, 0])],
+            Dimensions =
+            [
+                .. records.Dimensions.Where(dimension => dimension.Id is not (30 or 33)),
+                SyntheticFamily.Linear(94, 2, 140, [(65, 0, 0), (7, 0, -1), (65, 0, 1)], [2, 2], [-1, -1], [reach, reach]),
+                SyntheticFamily.Alignment(95, 2, (7, 0, -1), (65, 1, -1)), SyntheticFamily.Alignment(96, 0, (9, 0, -1), (65, 1, -1)),
+            ],
+            AngularDimensions = [new(93, [new(65, 0, 0), new(65, 0, 1)], SweepAngle, angle, 12, 0, false)],
+            Referrers =
+            [
+                .. records.Referrers, new(93, "AngularDim", "GeomSegInPlaneRef.GeomRef.m_elemId", 65),
+                new(93, "AngularDim", "SketchMembership.GroupMembership.m_groupId", 60),
+                new(94, "LinearDimString", "GeomSegInPlaneRef.GeomRef.m_elemId", 7),
+            ],
+        };
+    }
+
+    /// <summary><see cref="Middle"/> with a rectangle for its profile, which has no arc of its own.</summary>
+    public static FamilyRecords MiddleRectangle(double angle = Math.PI / 2)
+    {
+        var round = Middle(angle);
+        var rectangle = Pi();
+        static bool Own(int id) => id is >= 71 and <= 74;
+        return round with
+        {
+            Lines = [.. round.Lines.Where(line => line.Id < 70), .. rectangle.Lines.Where(line => Own(line.Id))],
+            Joints = [.. round.Joints.Where(joint => joint.LineId < 70), .. rectangle.Joints.Where(joint => Own(joint.LineId))],
+            Constraints = [.. round.Constraints.Where(constraint => constraint.SketchId != 70),
+                .. rectangle.Constraints.Where(constraint => constraint.SketchId == 70)],
+            Dimensions = [.. round.Dimensions.Where(dimension => dimension.Id is not (84 or 86)),
+                .. rectangle.Dimensions.Where(dimension => dimension.Id is >= 84 and <= 87)],
+            RadialDimensions = [.. round.RadialDimensions!.Where(radial => radial.Id != 91)],
+            Referrers = [.. round.Referrers.Where(referrer => referrer.RecordId != 91)],
+            Sweeps = [round.Sweeps![0] with
+            {
+                Loops = rectangle.Sweeps![0].Loops,
+                SideFaces = Enumerable.Range(0, 4).ToDictionary(i => 10 + i, i => new FamilySideFace(71 + i, 65)),
+            }],
+        };
+    }
+
     /// <summary>The sweep of <see cref="Turned"/> whose bend radius no dimension of its path arc holds: a quarter arc of a
     /// sketch of its own, between two radii of which one is as long as <see cref="Bend"/>, holds its circle, and an alignment
     /// of the two arcs gives it to the path.</summary>
@@ -3483,6 +3775,75 @@ internal static class SyntheticSweep
         Assert.Null(model);
         Assert.Equal(code, refusal!.Code);
         Assert.Contains(detail, refusal.Detail);
+    }
+
+    /// <summary>The profile of a Pi (lines only) carried round the quarter arc of the bent path.</summary>
+    public static FamilyRecords PiOnABend()
+    {
+        var (bent, pi) = (Bent(), Pi());
+        int[] path = [61, 65, 62, 63];
+        var square = bent with
+        {
+            Lines = [.. bent.Lines.Where(line => line.SketchId == 60), .. pi.Lines.Where(line => line.SketchId == 70)],
+            Joints = [.. bent.Joints.Where(joint => joint.LineId is 61 or 65 or 62), .. pi.Joints.Where(joint => joint.LineId >= 71)],
+            Dimensions = [.. bent.Dimensions.Where(dimension => dimension.Id < 80), .. pi.Dimensions.Where(dimension => dimension.Id >= 80)],
+            Constraints = [.. bent.Constraints, new(70, "VarSketchHorVerConstrObj")],
+            RadialDimensions = [.. bent.RadialDimensions!.Where(radial => radial.Id == 92)],
+            Referrers = [.. bent.Referrers.Where(referrer => referrer.RecordId != 91)],
+            Sweeps = [bent.Sweeps![0] with
+            {
+                Loops = pi.Sweeps![0].Loops,
+                SideFaces = Enumerable.Range(0, 16).ToDictionary(i => 10 + i, i => new FamilySideFace(71 + i / 4, path[i % 4])),
+                FaceFacets = null,
+            }],
+        };
+
+        return square;
+    }
+
+    /// <summary>The profile of a Pi (lines only) carried round a closed path of four legs and four quarter arcs of the radius
+    /// <see cref="Bend"/> (0.5), that starts at a leg: the frame of <see cref="Frame"/> with its corners rounded, the profile on the
+    /// left leg lifted to where the leg starts.</summary>
+    public static FamilyRecords RoundedFrame()
+    {
+        var frame = Frame();
+        FamilyArc Arc(double x, double z, double start, double end) => new([x, 0, z], [1, 0, 0], [0, 0, 1], 0.5, start, end);
+        FamilySketchLine[] path =
+        [
+            new(61, 60, true, [-1, 0, 0.5], [-1, 0, 1.5]),
+            new(65, 60, false, [-1, 0, 1.5], [-0.5, 0, 2], Arc(-0.5, 1.5, Math.PI, Math.PI / 2)),
+            new(62, 60, true, [-0.5, 0, 2], [0.5, 0, 2]),
+            new(66, 60, false, [0.5, 0, 2], [1, 0, 1.5], Arc(0.5, 1.5, Math.PI / 2, 0)),
+            new(63, 60, true, [1, 0, 1.5], [1, 0, 0.5]),
+            new(67, 60, false, [1, 0, 0.5], [0.5, 0, 0], Arc(0.5, 0.5, 2 * Math.PI, 1.5 * Math.PI)),
+            new(64, 60, true, [0.5, 0, 0], [-0.5, 0, 0]),
+            new(68, 60, false, [-0.5, 0, 0], [-1, 0, 0.5], Arc(-0.5, 0.5, 1.5 * Math.PI, Math.PI)),
+        ];
+        int[] ids = [.. path.Select(line => line.Id)], arcs = [65, 66, 67, 68];
+        var sweep = frame.Sweeps![0];
+        double[] Lift(double[] point) => [point[0], point[1], point[2] + 0.5];
+        return frame with
+        {
+            Lines = [.. frame.Lines.Where(line => line.SketchId == 70).Select(line => line with { Start = Lift(line.Start), End = Lift(line.End) }),
+                .. frame.Lines.Where(line => line.SketchId is not (60 or 70)), .. path],
+            Joints = [.. frame.Joints.Where(joint => joint.LineId >= 71),
+                .. ids.Select((id, i) => new FamilySketchJoint(id, 1, ids[(i + 1) % ids.Length], 0))],
+            ArcEndAngles = [.. arcs.SelectMany(arc => new[] { new FamilyArcEndAngle(60, arc, 0), new FamilyArcEndAngle(60, arc, 1) })],
+            Constraints = [.. frame.Constraints, .. arcs.Select(_ => new FamilySketchConstraint(60, "VarSketchArcEndAngleConstrObj"))],
+            RadialDimensions = [.. arcs.Select((arc, i) => new FamilyRadialDimension(92 + i, new(arc, 0, -1), Bend, 0.5, 12, 0, false, 0))],
+            Referrers =
+            [
+                .. frame.Referrers,
+                .. arcs.Select((arc, i) => new FamilyReferrer(92 + i, "RadialDim", "ArcRef.GeomRef.m_elemId", arc)),
+                .. ids.Select((id, i) => new FamilyReferrer(id, "CurveElem", "CurveElemDriver.EndInfo.m_elemId", ids[(i + 1) % ids.Length])),
+            ],
+            Sweeps = [sweep with
+            {
+                Path = [.. ids.Select(id => new FamilyProfileCurve(id, false))], ProfileOrigin = Lift(sweep.ProfileOrigin),
+                ProfilePlanes = [.. sweep.ProfilePlanes.Select(plane => plane with { Origin = Lift(plane.Origin) })],
+                SideFaces = new Dictionary<int, FamilySideFace>(),
+            }],
+        };
     }
 
     /// <summary>The faces of the one sweep for the values of a type.</summary>

@@ -37,6 +37,9 @@ internal sealed class NestedShape
     /// reproduces what the document stores, and no face or solution is taken from it.</summary>
     internal bool RelationsOnly { get; init; }
 
+    /// <summary>What a loaded family that has instances of its own holds besides its forms; null for any other.</summary>
+    internal NestedInner? Inner { get; init; }
+
     /// <summary>The faces the document of the loaded family stores for each of its forms.</summary>
     internal IReadOnlyDictionary<int, IReadOnlyList<GeoFace>> Stored { get; init; } = new Dictionary<int, IReadOnlyList<GeoFace>>();
 
@@ -52,6 +55,10 @@ internal sealed class NestedShape
                 ?? Model.Sweeps.FirstOrDefault(sweep => sweep.ElementId == form)?.MaterialParameterId;
 }
 
+/// <summary>The instances of a loaded family, which is prepared as a family document is: <c>Prepared</c> holds the instances computed
+/// from their loaded families and the holds whose offsets are calculated, <c>Records</c> the records they are placed by.</summary>
+internal sealed record NestedInner(FamilyPreparation Prepared, FamilyRecords Records);
+
 /// <summary>A placed instance of a loaded family solved for the values of a type of the host: the variables of the loaded family
 /// and the point of the host the instance stands at.</summary>
 internal sealed record NestedSolution(NestedShape Shape, double[] Positions, double[] Origin)
@@ -61,6 +68,10 @@ internal sealed record NestedSolution(NestedShape Shape, double[] Positions, dou
 
     /// <summary>The values of the parameters of the loaded family that the positions are solved for.</summary>
     internal IReadOnlyDictionary<long, double> Values { get; init; } = new Dictionary<long, double>();
+
+    /// <summary>The instances of the loaded family that the values show, solved (<see cref="NestedShape.Inner"/>), with the place
+    /// of each among the placements of the model.</summary>
+    internal IReadOnlyList<(int Part, FamilyPlacement Placement, NestedSolution Solution)> Inner { get; init; } = [];
 }
 
 /// <summary>Computes the shape of an instance of a family loaded into the family: the loaded family is solved for the parameters
@@ -100,10 +111,35 @@ internal static class FamilyNested
             .Any(passed => passed.FamilyParameterId == text)
         || nested.Formulas.Reads(text);
 
+    /// <summary>The sweeps of the loaded family that its saved type does not draw have no stored face to take a style from. All the faces
+    /// of a sweep are of one style, which the file gives by the category of the form and its material (its own, or a parameter that
+    /// gives it): a sweep of the category, the material and the material parameter of a stored sweep takes its style, if every stored
+    /// sweep that has them has the one.</summary>
+    internal static NestedPlacementState WithStyleOfCategory(NestedPlacementState state, FamilyRecords records)
+    {
+        (int? Category, int? Material) Style(int form) => (
+            records.Referrers.FirstOrDefault(r => r.RecordId == form && r.Field == "GenSweep.m_categoryId")?.TargetId,
+            records.Referrers.FirstOrDefault(r => r.RecordId == form && r.Field == "GenSweep.m_materialId")?.TargetId);
+        var sweeps = state.Shape.Model.Sweeps.Where(sweep => Style(sweep.ElementId).Category != null)
+            .Select(sweep => (Sweep: sweep, Style: Style(sweep.ElementId))).ToList();
+        var added = new Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>(state.Stored);
+        foreach (var (sweep, style) in sweeps.Where(item => !state.Stored.ContainsKey((item.Sweep.ElementId, FamilySweepBuilder.SideKey))))
+        {
+            var like = sweeps.Where(item => item.Style == style && item.Sweep.MaterialParameterId == sweep.MaterialParameterId
+                    && state.Stored.ContainsKey((item.Sweep.ElementId, FamilySweepBuilder.SideKey)))
+                .Select(item => state.Stored[(item.Sweep.ElementId, FamilySweepBuilder.SideKey)]).ToList();
+            if (like.Count > 0 && like.All(face => face.RenderStyleId == like[0].RenderStyleId && face.GeometryStyle == like[0].GeometryStyle
+                    && face.NestedRenderStyleId == like[0].NestedRenderStyleId))
+                added[(sweep.ElementId, FamilySweepBuilder.SideKey)] = like[0];
+        }
+        return state with { Stored = added };
+    }
+
     /// <summary>The loaded family as a model, or why it is not computed. The loaded family must have no instances of
     /// its own and only such combinations as <see cref="JoinedOnly"/> takes, and what it stores of its forms and its parameters in its current type must be reproduced by the
     /// model and by its formulas; a loaded family with more than that is refused until it is read.</summary>
-    internal static (NestedShape? Shape, RvtFamilyRefusal? Refusal) Prepare(NestedFamilyData nested, RevitFileInfo info)
+    internal static (NestedShape? Shape, RvtFamilyRefusal? Refusal) Prepare(NestedFamilyData nested, RevitFileInfo info,
+        Func<GeoFace, int>? materialOf = null)
     {
         string family = nested.Link.OwnerId.ToString(CultureInfo.InvariantCulture);
         (NestedShape?, RvtFamilyRefusal?) No(string code, string detail) => (null, new(code, $"nested family {family}: {detail}"));
@@ -121,7 +157,7 @@ internal static class FamilyNested
         var (model, refusal) = FamilyModelBuilder.Build(records, loaded: true);
         if (model == null) return No(refusal!.Code, refusal.Detail);
         if (model.Placements.Count > 0 || model.HeldPlanes.Any(held => held.Offsets.Count > 0))
-            return No("unsupported-construct", "instances of its own");
+            return PrepareInstances(nested, info, materialOf, model, records, types);
         if (JoinedOnly(model, records) is { } joinedWhy) return No("unsupported-construct", joinedWhy);
 
         // The forms of the model are those the saved type lists, and its values show and hide them as the file does. The members of
@@ -167,6 +203,51 @@ internal static class FamilyNested
             Link = nested.Link, Model = read, Formulas = nested.Formulas, TypeValues = saved, Stored = stored, Matched = matched,
             Types = [.. types.Types.Select(ElementMeshes.ValuesOf)],
             TurnedBy = TurnedProfile(read, records), IsCutter = cutter, Voids = voids,
+        }, null);
+    }
+
+    /// <summary>Whether an instance inside a loaded family draws plain forms: it cuts nothing, holds no instances of its own (the
+    /// instances are read down to one level inside), and no face of it takes its material from a parameter that the family holding
+    /// it gives it, which is not read.</summary>
+    internal static bool DrawsPlainForms(NestedPlacementState state)
+    {
+        var inside = state.Shape;
+        var forms = inside.Model.Extrusions.Select(form => (form.ElementId, form.MaterialParameterId))
+            .Concat(inside.Model.Revolutions.Select(form => (form.ElementId, form.MaterialParameterId)))
+            .Concat(inside.Model.Sweeps.Select(form => (form.ElementId, form.MaterialParameterId))).ToList();
+        return !(inside.IsCutter || inside.Inner != null
+            || forms.Any(form => form.MaterialParameterId is long parameter && state.Given.Contains(parameter)));
+    }
+
+    /// <summary>A loaded family that has instances of its own: it is prepared as a family document is, with the families loaded
+    /// into it (<see cref="FamilyData.Nested"/>). Each shown instance must be computed from its loaded family, which draws plain
+    /// forms and takes nothing of its material from what this family gives it, and every number a hold of the family calculates
+    /// must be one the loaded family places (<see cref="FamilyHeldPlaces"/>). Anything else is refused as it was: the family has
+    /// instances of its own.</summary>
+    internal static (NestedShape? Shape, RvtFamilyRefusal? Refusal) PrepareInstances(NestedFamilyData nested, RevitFileInfo info,
+        Func<GeoFace, int>? materialOf, FamilyModel model, FamilyRecords records, RvtFamilyTypes types)
+    {
+        (NestedShape?, RvtFamilyRefusal?) No(string detail, string code = "unsupported-construct") =>
+            (null, new(code, $"nested family {nested.Link.OwnerId.ToString(CultureInfo.InvariantCulture)}: {detail}"));
+        const string Own = "instances of its own";
+        // The families loaded into it are read down to a depth; a cutter, an array and an instance that turns have no part here.
+        if (materialOf == null || nested.Data.Nested == null || nested.Data.HostStandIn != null
+            || model.Combinations.Count > 0 || model.Extrusions.Count + model.Revolutions.Count + model.Sweeps.Count > 0
+            || model.Placements.Any(placement => placement.Array != null || placement.Turn != null) || model.CutForms.Count > 0 || model.ProfileFormulas.Count > 0
+            || JoinedOnly(model, records) != null)
+            return No(Own);
+        var prepared = ElementMeshes.Modelled(info, materialOf, nested.Data, nested.Data.Types!);
+        if (prepared.Model == null) return No(prepared.Refusal!.Detail, prepared.Refusal.Code);
+        // A text that moves a held plane, or an instance that is not computed, is not known here.
+        if (prepared.Carried is { Count: > 0 } || prepared.MovedTexts.Any(text => text != null)) return No(Own);
+        if ((prepared.Nested?.Values ?? []).Any(state => !DrawsPlainForms(state))) return No(Own);
+        if (nested.Formulas.CheckStored() is { } wrong) return No("formulas: " + wrong);
+        return (new NestedShape
+        {
+            Link = nested.Link, Model = prepared.Model, Formulas = nested.Formulas,
+            TypeValues = ElementMeshes.ValuesOf(types.Types[types.CurrentIndex]),
+            Types = [.. types.Types.Select(ElementMeshes.ValuesOf)],
+            Inner = new(prepared, records),
         }, null);
     }
 
@@ -274,9 +355,23 @@ internal static class FamilyNested
         var solution = FamilySolver.Solve(shown, values, asked: asked);
         if (solution.Positions is not { } positions) return (null, solution.Refusal);
         if (FamilyContourChecks.Check(shown, positions, values) is { } degenerate) return (null, degenerate);
-        return (new NestedSolution(shape, positions, [.. placement.Origin.Select(variable => hostPositions[variable])])
+        // The instances of the loaded family that these values show, each solved for what the loaded family gives it.
+        var inner = new List<(int, FamilyPlacement, NestedSolution)>();
+        if (shape.Inner is { } inside)
+            for (int part = 0; part < shape.Model.Placements.Count; part++)
+            {
+                var own = shape.Model.Placements[part];
+                if (!ElementMeshes.IsShown(own, values)) continue;
+                if (inside.Prepared.Nested?.GetValueOrDefault(own.ElementId) is not { } state)
+                    return (null, new("unsupported-construct", $"instance {own.ElementId} of nested family {shape.Link.OwnerId}"));
+                var (placed, why) = Solve(state.Shape, own, inside.Records, values, positions);
+                if (placed == null) return (null, why);
+                inner.Add((part, own, placed));
+            }
+        // An instance that stands at no point of the host (one no type shows) is solved in its own frame, at its origin.
+        return (new NestedSolution(shape, positions, placement.Origin.Count == 0 ? [0, 0, 0] : [.. placement.Origin.Select(variable => hostPositions[variable])])
         {
-            Shown = shown, Values = values,
+            Shown = shown, Values = values, Inner = inner,
         }, null);
     }
 
@@ -341,6 +436,19 @@ internal static class FamilyNested
             : typed.TryGetValue(id, out double stored) || untyped.TryGetValue(id, out stored) ? stored : null;
         var (values, refusal) = shape.Formulas.Evaluate(Given);
         if (values == null) return (null, refusal);
+        // Where the loaded family places what its instances hold is calculated for these numbers, as a family document does.
+        if (shape.Inner is { } inside && inside.Prepared.HeldCalcs.Count > 0)
+        {
+            var calculated = new Dictionary<long, double>(values);
+            var stored = shape.Model.Variables.Select(variable => variable.Stored).ToArray();
+            foreach (var calc in inside.Prepared.HeldCalcs)
+            {
+                if (FamilyHeldPlaces.OffsetsAt(calc, inside.Records, calculated, shape.TypeValues, stored) is not { } found)
+                    return No("unsupported-construct", calc.Held.Detail);
+                for (int i = 0; i < found.Length; i++) calculated[calc.Ids[i]] = found[i];
+            }
+            values = calculated;
+        }
         // The angle a symbol gives the profile turns the instance (see Turned); the one a host parameter gives does not.
         long? turnedBy = shape.TurnedBy is long turning && !input.ContainsKey(turning) ? turning : null;
         // What the loaded family holds as saved is where it stands only while it is given what its saved type gives.
@@ -473,6 +581,7 @@ internal static class FamilyNested
         Func<int, FamilyFaceKey, GeoFace, bool> matchesSurface)
     {
         var shape = solution.Shape;
+        if (solution.Inner.Count > 0) return null;
         static bool Same(double value, double saved) => Math.Abs(value - saved) <= SavedTolerance;
         if (!solution.Positions.Zip(shape.Model.Variables).All(pair => Same(pair.First, pair.Second.Stored))
             || !solution.Shown.Revolutions.All(turned => shape.Model.Revolutions.Single(form => form.ElementId == turned.ElementId)
@@ -504,7 +613,7 @@ internal static class FamilyNested
         Func<int, FamilyFaceKey, GeoFace, bool> matchesSurface)
     {
         // shortcut: one revolution; several forms need the held faces told apart between them first.
-        if (solution.Shown is not { Revolutions: [var revolution], Extrusions.Count: 0, Sweeps.Count: 0 }
+        if (solution.Inner.Count > 0 || solution.Shown is not { Revolutions: [var revolution], Extrusions.Count: 0, Sweeps.Count: 0 }
             || held.Any(face => face.OuterVertices is not { Count: > 0 } outer
                 || outer.Concat(face.InnerVertices?.SelectMany(hole => hole) ?? []).Any(point => point.Length != 3)))
             return null;
