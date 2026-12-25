@@ -1,4 +1,5 @@
 using RvtIO.Families;
+using RvtIO.Internal;
 using RvtIO.Meshes;
 using RvtIO.Model;
 using Xunit;
@@ -168,6 +169,40 @@ public class FamilyUnseenFormTests
 
         ComparedByShape(built with { Revolutions = [], UnseenRevolutions = built.Revolutions }, revolution.ElementId, faces,
             new() { [Width] = 1, [Height] = 2 });
+    }
+
+    // Only a sweep no type draws is compared with its stored faces without its arcs having been cut first, so only here can an
+    // edge have more divisions than an int counts.
+    [Fact]
+    public void ACornerFarInsideAnArcIsOnNoChordOfAnEdgeOfMoreDivisionsThanCanBeDoubled()
+    {
+        // The path is one arc of the radius 1000 about (0, 1000, 0), turned far enough to cut an edge that many times; the
+        // profile is a circle of 0.25 about it, in two halves.
+        const double radius = 1000, angle = 3_000_000 * 2 * Math.PI + 1.5;
+        double[] positions = [0, radius, angle, 0.25, -0.25];
+        Assert.Equal(int.MaxValue, FamilySweepBuilder.ArcDivisions(angle, radius));
+        FamilyArcSegment Half(int start) => new(0, 0, 3, 1, start, 2, 2);
+        var sweep = new FamilySweep(1, 2, [new(0, 0, 0)], [new(0, 1)], false, 0, [[new(0, 3, 0), new(0, 4, 0)]], null, null,
+            [[Half(0), Half(2)]])
+        {
+            Turn = new FamilyTurn(1, 2, new FamilyStep(1, 1)),
+        };
+        var torus = ExactSurface.RevolvedCircle([0, radius, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], radius, 0, 0.25)!;
+        // The point of the profile at a to the side of the path and b above its plane, where the arc has turned through theta.
+        double[] At(double theta, double a, double b) =>
+            [(radius - a) * Math.Sin(theta), radius - (radius - a) * Math.Cos(theta), b];
+        GeoFace Face(double middle, params double[][] more)
+        {
+            List<double[]> corners =
+                [At(0, 0.25, 0), At(0, -0.25, 0), At(angle, 0.25, 0), At(angle, -0.25, 0), At(0, 0, middle), .. more];
+            return new(corners[0], [0, 0, 1]) { OuterVertices = corners, Surface = torus };
+        }
+        GeoFace? Match(GeoFace upper) =>
+            FamilySweepBuilder.Match(sweep, positions, [upper, Face(-0.25)], null, shapeOnly: true);
+
+        Assert.NotNull(Match(Face(0.25)));
+        // A tenth of the way from the path to the centre of its arc.
+        Assert.Null(Match(Face(0.25, At(0, radius / 10, 0))));
     }
 
     private static void ComparedByShape(FamilyModel model, int form, List<GeoFace> faces, Dictionary<long, double> values)
