@@ -129,8 +129,10 @@ API between minor releases.
     family: the sweep is built whole (its profile lines must be the ones the stored curved faces lie on) and cut by the voids of
     the members of the array the type shows; a centre dimension to a plane that stays where it is, read with a zero value, is
     held like a lock; a whole-number parameter whose formula leaves a whole number within the arithmetic error is that whole
-    number. The page does the same; a loaded family that also joins forms in the cut instance is not drawn. New tests:
-    `FamilyCutFormTests`.
+    number. The page does the same; a loaded family that also joins forms in the cut instance is not drawn, a type that gives
+    the array a count the file stores no members for is refused, and so is a sweep with a bend and a straight-sided profile
+    where a round void leaves a wall the file stores as an exact cylinder. New tests: `FamilyCutFormTests`,
+    `FamilyTypeProgramTests`.
   - A join of forms that leaves open sides at corners a hair apart, along a facet of a round: these corners are welded.
   - A sweep path whose leg that leans starts at a mitre with a leg along an axis and ends where an arc rounds it: the leg runs from the
     corner to the point where it touches the circle of the arc (the tangent from the corner, on the side the file draws it), so the

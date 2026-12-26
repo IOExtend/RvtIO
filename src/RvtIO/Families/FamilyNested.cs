@@ -562,6 +562,8 @@ internal static class FamilyNested
             }
             values = calculated;
         }
+        // An array of the loaded family takes only the counts its document stores the members for, as one of the host does.
+        if (shape.Inner?.Prepared.UnstoredCount(values) is { } uncounted) return (null, uncounted);
         // The angle a symbol gives the profile turns the instance (see Turned); the one a host parameter gives does not.
         long? turnedBy = shape.TurnedBy is long turning && !input.ContainsKey(turning) ? turning : null;
         // What the loaded family holds as saved is where it stands only while it is given what its saved type gives.

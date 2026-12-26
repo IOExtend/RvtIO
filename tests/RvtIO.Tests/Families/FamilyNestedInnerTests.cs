@@ -182,6 +182,61 @@ public partial class FamilyTypeProgramTests
         Assert.All(changed.Inner, item => Assert.Equal(4, item.Solution.Values[SyntheticSweep.Height], 9));
     }
 
+    // A plate that an array of cutters cuts, loaded into the host, which gives the array its count: a count the file stores no
+    // members for is refused as it is for the array of a family document, in C# and on the page.
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ACountOfAnArrayInsideALoadedFamilyIsTakenOrRefusedAsInCSharp(bool lastHeld)
+    {
+        const int sizeOfPlate = 565, countOfPlate = 566;
+        const long hostSize = 300, hostCount = 301;
+        var document = CutterWorld.Document(new CutterOptions { Xs = [-1.2, -0.6, 0], Size = 0.4, LastHeld = lastHeld }, CutterWorld.Type(0.4));
+        Assert.Null(ElementMeshes.ComputeFamilyType(document, 0).Refusal);
+        var family = document.RawData.Family!;
+        var own = ElementMeshes.ValuesOf(family.Types!.Types[0]);
+        var shape = new NestedShape
+        {
+            Link = new(998, 1, 6, new Dictionary<long, long> { [sizeOfPlate] = CutterWorld.Size, [countOfPlate] = CutterWorld.Count }),
+            Model = family.Prepared!.Model!, TypeValues = own, Inner = new(family.Prepared, family.Records!),
+            Formulas = new FamilyFormulas(null!, null!, new[] { CutterWorld.Width, CutterWorld.Height, CutterWorld.Size, CutterWorld.Count }
+                .ToDictionary(id => id, id => new FamilyFormulas.Row(id, StorageType.Double, null, false, new(own[id]))), []),
+        };
+        var host = SyntheticFamily.Leaf() with
+        {
+            Associations = [new(Standing, sizeOfPlate, hostSize), new(Standing, countOfPlate, hostCount)],
+            Symbols = [new FamilySymbolRecord(NestedSymbol, 998, [], new Dictionary<int, FamilyLocalPlane>())],
+        };
+        var placement = new FamilyPlacement(Standing, NestedSymbol, NestedSymbol, [0, 1, 2], Identity, null);
+        var (solution, refusal) = FamilyNested.Solve(shape, placement, host,
+            new Dictionary<long, double> { [hostSize] = 0.4, [hostCount] = 3 }, [1.5, 0.25, 2]);
+        Assert.True(solution != null, refusal?.ToString());
+        var stored = FamilyNested.Faces(solution, placement).DistinctBy(face => (face.ElementId, face.Key))
+            .ToDictionary(face => (face.ElementId, face.Key), _ => new GeoFace([0, 0, 0], [0, 0, 1]) { RenderStyleId = 7 });
+        var prepared = new FamilyPreparation(
+            new FamilyModel([new(1.5, true), new(0.25, true), new(2, true)], [], []) { Placements = [placement] },
+            new Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>(), [Standing], null)
+        {
+            Nested = new Dictionary<int, NestedPlacementState>
+            {
+                [Standing] = new(shape, stored) { Given = FamilyNested.GivenByHost(shape, placement, host) },
+            },
+        };
+        double[] counts = [3, 2, 5, 0, 1, 2.5];
+
+        var codes = AssertSameNested(prepared, host, [.. counts.Select(count => new[] { (hostSize, 0.4), (hostCount, count) })]);
+
+        string beyond = lastHeld ? "unsupported-construct" : "";
+        Assert.Equal(["", beyond, beyond, .. Enumerable.Repeat("unsupported-construct", 3)], codes);
+        for (int i = 0; i < counts.Length; i++)
+        {
+            var computed = ElementMeshes.ComputeShape(prepared, host, new Dictionary<long, double> { [hostSize] = 0.4, [hostCount] = counts[i] },
+                MaterialOf, ElementMeshes.SmoothFacets);
+            if (codes[i] == "") Assert.Equal(6 - counts[i] * 0.45, ClosedSolid.Volume(Assert.Single(computed.Elements!).Meshes), 9);
+            else Assert.Equal($"count of array {CutterWorld.ArrayId}", computed.Refusal?.Detail);
+        }
+    }
+
     private static T Private<T>(string name, params object?[] arguments) => (T)typeof(ElementMeshes).GetMethod(name,
         BindingFlags.NonPublic | BindingFlags.Static)!.Invoke(null, arguments)!;
 
