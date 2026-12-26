@@ -33,14 +33,17 @@ internal static class FamilyTypeProgram
         var shapes = new List<NestedShape>();
         // The state each shape is first met in: the stored faces an imported drawing is drawn from.
         var stateOf = new Dictionary<NestedShape, NestedPlacementState>();
+        var visited = new HashSet<NestedPlacementState>(ReferenceEqualityComparer.Instance);
         void Collect(NestedPlacementState state)
         {
-            if (shapes.Contains(state.Shape)) return;
-            shapes.Add(state.Shape);
-            stateOf[state.Shape] = state;
             // The drawings a parameter that chooses the type of an instance gives it in some type are shapes of the family too.
+            // Two placements sharing the saved shape can have different variants.
+            if (!visited.Add(state)) return;
+            bool firstShape = stateOf.TryAdd(state.Shape, state);
+            if (firstShape) shapes.Add(state.Shape);
             foreach (var variant in state.Variants.Values) Collect(variant);
-            foreach (var inner in state.Shape.Inner?.Prepared.Nested?.Values ?? []) Collect(inner);
+            if (firstShape)
+                foreach (var inner in state.Shape.Inner?.Prepared.Nested?.Values ?? []) Collect(inner);
         }
         foreach (var state in nested.Values) Collect(state);
         var importFaces = shapes.Where(shape => shape.Imports.Count > 0).ToDictionary(shape => shape, shape => ImportFaces(shape, stateOf[shape], materialOf));

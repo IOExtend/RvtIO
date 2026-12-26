@@ -33,9 +33,10 @@ public partial class FamilyTypeProgramTests
         });
     }
 
-    // The host stands a frame; the frame stands one instance of the drawing A, and a parameter of the frame that the host gives
-    // chooses the symbol of the drawing B for it in the types that name it.
-    private static (FamilyPreparation Prepared, FamilyRecords Host) Chosen(bool withVariant = true, double[][]? hostBasis = null)
+    // The host stands a frame; the frame stands one or two instances of drawing A. A parameter of the frame that the host
+    // gives chooses the symbol of drawing B for them in the types that name it.
+    private static (FamilyPreparation Prepared, FamilyRecords Host) Chosen(bool withVariant = true, double[][]? hostBasis = null,
+        int? secondMaterial = null, int secondVariantMaterial = 8)
     {
         var (first, second) = (Drawing(998, 1, 7), Drawing(997, 2, 8));
         var inner = new FamilyPlacement(DrawingElement, DrawingSymbolA, DrawingSymbolA, [0, 1, 2], Identity, null);
@@ -49,12 +50,23 @@ public partial class FamilyTypeProgramTests
                 new FamilySymbolRecord(DrawingSymbolB, 997, [], new Dictionary<int, FamilyLocalPlane>()),
             ],
         };
+        NestedPlacementState WithVariant(NestedPlacementState state, NestedPlacementState variant) => withVariant
+            ? state with { Variants = new Dictionary<int, NestedPlacementState> { [DrawingSymbolB] = variant } } : state;
+        var drawings = new Dictionary<int, NestedPlacementState> { [DrawingElement] = WithVariant(first, second) };
+        if (secondMaterial is int material)
+        {
+            // The saved drawing geometry is shared, but the alternate drawing is prepared separately for each placement.
+            int other = DrawingElement + 1;
+            frame = new FamilyModel([.. frame.Variables, new(4.5, true)], [], [])
+            {
+                Placements = [inner, inner with { ElementId = other, Origin = [3, 1, 2] }],
+            };
+            frameRecords = frameRecords with { Associations = [.. frameRecords.Associations, new(other, -1, DrawingChooser)] };
+            drawings[other] = WithVariant(Drawing(998, 1, material) with { Shape = first.Shape }, Drawing(997, 2, secondVariantMaterial));
+        }
         var preparedFrame = new FamilyPreparation(frame, new Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>(), [], null)
         {
-            Nested = new Dictionary<int, NestedPlacementState>
-            {
-                [DrawingElement] = withVariant ? first with { Variants = new Dictionary<int, NestedPlacementState> { [DrawingSymbolB] = second } } : first,
-            },
+            Nested = drawings,
         };
         var saved = new Dictionary<long, double> { [DrawingChooser] = DrawingSymbolA };
         var frameShape = new NestedShape
@@ -98,6 +110,18 @@ public partial class FamilyTypeProgramTests
         // The drawing stands at (1.5 + 0.5, 0.25, 2 + 1): the saved one is 1 across, the chosen one 2.
         Assert.Equal([2.0, 3.0, 0.25, 1.25, 3.0, 3.0], BoundsOf(DrawingSymbolA).Select(value => Math.Round(value, 9)));
         Assert.Equal([2.0, 4.0, 0.25, 2.25, 3.0, 3.0], BoundsOf(DrawingSymbolB).Select(value => Math.Round(value, 9)));
+    }
+
+    [SkippableFact]
+    public void TwoPlacementsCanChooseSeparatelyPreparedDrawingsInThePage()
+    {
+        var (prepared, host) = Chosen(secondMaterial: 7);
+        var values = new Dictionary<long, double> { [HostChooser] = DrawingSymbolB };
+        var expected = ElementMeshes.ComputeShape(prepared, host, values, MaterialOf, ElementMeshes.SmoothFacets);
+        Assert.Null(expected.Refusal);
+        Assert.Equal(4, expected.Elements!.SelectMany(element => element.Meshes).Sum(mesh => mesh.Indices.Length / 3));
+
+        Assert.Equal(["", ""], AssertSameNested(prepared, host, [(HostChooser, DrawingSymbolA)], [(HostChooser, DrawingSymbolB)]));
     }
 
     // The host is mirrored across x, or turned a quarter about z: the drawing goes with the frame, in C# and in the page. The frame
