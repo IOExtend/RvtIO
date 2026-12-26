@@ -125,16 +125,24 @@ internal static class ExactIfcStringParameterResolver
     /// <summary>Reference precedence: instance Reference, type Reference,
     /// then type Reference[Type]. The caller owns the final type-name fallback.</summary>
     internal static ExactIfcStringParameterResult ResolveReference(
-        Element element, Element? elementType)
+        Element element, Element? elementType) => ResolveReference(element, elementType, ResolveTypeReference);
+
+    /// <summary><see cref="ResolveReference(Element, Element?)"/> with the type part from <paramref name="typeReference"/>, which a
+    /// caller that resolves the Reference of many elements of one type can keep.</summary>
+    internal static ExactIfcStringParameterResult ResolveReference(
+        Element element, Element? elementType, Func<Element, ExactIfcStringParameterResult> typeReference)
     {
         ExactIfcStringParameterResult result = Resolve(element, "Reference");
         if (result.State != ExactIfcStringParameterState.Absent)
             return result;
 
-        if (elementType == null)
-            return ExactIfcStringParameterResult.Absent;
+        return elementType == null ? ExactIfcStringParameterResult.Absent : typeReference(elementType);
+    }
 
-        result = Resolve(elementType, "Reference");
+    /// <summary>The type part of the Reference precedence: type Reference, then type Reference[Type].</summary>
+    internal static ExactIfcStringParameterResult ResolveTypeReference(Element elementType)
+    {
+        ExactIfcStringParameterResult result = Resolve(elementType, "Reference");
         return result.State != ExactIfcStringParameterState.Absent
             ? result
             : Resolve(elementType, "Reference[Type]");
