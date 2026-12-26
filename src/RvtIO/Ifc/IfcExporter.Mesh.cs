@@ -112,7 +112,20 @@ public partial class IfcExporter
     private Func<double[], int> CreatePointCache(StepWriter w, Func<double[], double[]>? localFrame, double offX, double offY, double offZ)
     {
         var cache = new Dictionary<(long, long, long), List<(double[] Point, int Id)>>();
+        // The point ids of the raw points asked for before: the meshes of a node share the points of the edges they share, and a point
+        // asked for again finds the same point. That holds while every point added to the cache has a larger id than those in it, so the
+        // shared origin, whose id can be smaller, clears it.
+        var answered = new Dictionary<(double, double, double), int>();
         return raw =>
+        {
+            var exact = (raw[0], raw[1], raw[2]);
+            if (answered.TryGetValue(exact, out int answer)) return answer;
+            int id = Find(raw);
+            answered[exact] = id;
+            return id;
+        };
+
+        int Find(double[] raw)
         {
             long cx = (long)Math.Floor(raw[0] / MeshVertexTolerance), cy = (long)Math.Floor(raw[1] / MeshVertexTolerance), cz = (long)Math.Floor(raw[2] / MeshVertexTolerance);
             int found = -1;
@@ -138,6 +151,7 @@ public partial class IfcExporter
                 if (_meshGlobalOrigin is not { } origin || !ReferenceEquals(origin.Writer, w))
                     _meshGlobalOrigin = (w, w.Add("IFCCARTESIANPOINT", StepWriter.List(D(0), D(0), D(0))));
                 pointId = _meshGlobalOrigin.Value.Id;
+                answered.Clear();
             }
             else
                 pointId = w.Add("IFCCARTESIANPOINT", StepWriter.List(
@@ -146,6 +160,6 @@ public partial class IfcExporter
             if (!cache.TryGetValue(key, out var list)) cache[key] = list = new();
             list.Add((raw, pointId));
             return pointId;
-        };
+        }
     }
 }
