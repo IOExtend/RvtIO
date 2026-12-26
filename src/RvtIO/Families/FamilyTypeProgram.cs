@@ -126,7 +126,9 @@ internal static class FamilyTypeProgram
                 .SelectMany(face => given.Select(type => type.TryGetValue(instance.Key, out var item) && item.Values != null
                     ? (int)item.Values[face.Parameter!.Value] : 0))))
             .Concat(insidePlaced.SelectMany(instance => instance.Value.Where(face => face.Parameter != null)
-                .SelectMany(face => insideGiven.Select(type => type.TryGetValue(instance.Key, out var item) && item.Given.Values != null
+                // A drawing variant supplies its own face materials through variantFaces, not the saved state's parameters.
+                .SelectMany(face => insideGiven.Select(type => type.TryGetValue(instance.Key, out var item)
+                    && item.Variant == null && item.Given.Values != null
                     ? (int)item.Given.Values[face.Parameter!.Value] : 0))))
             .Distinct().Where(id => id > 0 && isMaterial(id)).Order().ToList();
         // An instance taken from the file has its triangles already: a page only moves them. One that takes a material has them

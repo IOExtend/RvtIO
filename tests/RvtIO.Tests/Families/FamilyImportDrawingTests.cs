@@ -37,7 +37,7 @@ public partial class FamilyTypeProgramTests
     // The host stands a frame; the frame stands one or two instances of drawing A. A parameter of the frame that the host
     // gives chooses the symbol of drawing B for them in the types that name it.
     private static (FamilyPreparation Prepared, FamilyRecords Host) Chosen(bool withVariant = true, double[][]? hostBasis = null,
-        int? secondMaterial = null, int? sharedVariantMaterial = null)
+        int? secondMaterial = null, int? sharedVariantMaterial = null, bool savedSolid = false)
     {
         var (first, second) = (Drawing(998, 1, 7), Drawing(997, 2, 8));
         var inner = new FamilyPlacement(DrawingElement, DrawingSymbolA, DrawingSymbolA, [0, 1, 2], Identity, null);
@@ -47,10 +47,24 @@ public partial class FamilyTypeProgramTests
             Associations = [new(DrawingElement, -1, DrawingChooser)],
             Symbols =
             [
-                new FamilySymbolRecord(DrawingSymbolA, 998, [], new Dictionary<int, FamilyLocalPlane>()),
+                new FamilySymbolRecord(DrawingSymbolA, 998, [], new Dictionary<int, FamilyLocalPlane>())
+                {
+                    Associations = savedSolid ? [new(DrawingSymbolA, OfInnerFinish, LoadedFinish)] : [],
+                },
                 new FamilySymbolRecord(DrawingSymbolB, 997, [], new Dictionary<int, FamilyLocalPlane>()),
             ],
         };
+        var saved = new Dictionary<long, double> { [DrawingChooser] = DrawingSymbolA };
+        var frameRows = new Dictionary<long, FamilyFormulas.Row>
+        {
+            [DrawingChooser] = new(DrawingChooser, StorageType.Integer, null, false, new(DrawingSymbolA)),
+        };
+        if (savedSolid)
+        {
+            saved[LoadedFinish] = 9;
+            frameRows[LoadedFinish] = new(LoadedFinish, StorageType.ElementId, null, false, new(9));
+            first = FinishedCylinder(inner, frameRecords, saved);
+        }
         NestedPlacementState WithVariant(NestedPlacementState state, NestedPlacementState variant) => withVariant
             ? state with { Variants = new Dictionary<int, NestedPlacementState> { [DrawingSymbolB] = variant } } : state;
         var drawings = new Dictionary<int, NestedPlacementState> { [DrawingElement] = WithVariant(first, second) };
@@ -71,15 +85,11 @@ public partial class FamilyTypeProgramTests
         {
             Nested = drawings,
         };
-        var saved = new Dictionary<long, double> { [DrawingChooser] = DrawingSymbolA };
         var frameShape = new NestedShape
         {
             Link = new(999, 1, 5, new Dictionary<long, long> { [OfTheInstanceChooser] = DrawingChooser }),
             Model = frame, TypeValues = saved, Inner = new NestedInner(preparedFrame, frameRecords),
-            Formulas = new FamilyFormulas(null!, null!, new Dictionary<long, FamilyFormulas.Row>
-            {
-                [DrawingChooser] = new(DrawingChooser, StorageType.Integer, null, false, new(DrawingSymbolA)),
-            }, []),
+            Formulas = new FamilyFormulas(null!, null!, frameRows, []),
         };
         var host = SyntheticFamily.Leaf() with
         {
@@ -96,6 +106,28 @@ public partial class FamilyTypeProgramTests
         {
             Nested = new Dictionary<int, NestedPlacementState> { [Standing] = state },
         }, host);
+    }
+
+    private static NestedPlacementState FinishedCylinder(FamilyPlacement placement, FamilyRecords frame, Dictionary<long, double> saved)
+    {
+        var model = Model(SyntheticRevolution.Cylinder());
+        var shape = new NestedShape
+        {
+            Link = new(998, 1, 6, new Dictionary<long, long> { [OfInnerFinish] = InnerFinish }),
+            Model = model with { Revolutions = [model.Revolutions.Single() with { MaterialParameterId = InnerFinish }] },
+            Formulas = new FamilyFormulas(null!, null!, new Dictionary<long, FamilyFormulas.Row>
+            {
+                [SyntheticSweep.Width] = new(SyntheticSweep.Width, StorageType.Double, null, false, new(1)),
+                [SyntheticSweep.Height] = new(SyntheticSweep.Height, StorageType.Double, null, false, new(2)),
+                [InnerFinish] = new(InnerFinish, StorageType.ElementId, null, false, new(7)),
+            }, []),
+            TypeValues = new Dictionary<long, double> { [SyntheticSweep.Width] = 1, [SyntheticSweep.Height] = 2, [InnerFinish] = 7 },
+        };
+        var (solution, refusal) = FamilyNested.Solve(shape, placement, frame, saved, [0.5, 0, 1]);
+        Assert.True(solution != null, refusal?.ToString());
+        var stored = FamilyNested.Faces(solution, placement).DistinctBy(face => (face.ElementId, face.Key))
+            .ToDictionary(face => (face.ElementId, face.Key), face => new GeoFace([0, 0, 0], [0, 0, 1]) { RenderStyleId = 7 });
+        return new(shape, stored) { Given = FamilyNested.GivenByHost(shape, placement, frame) };
     }
 
     // The frame is computed with the drawing its parameter chooses, and the page draws the same faces as C#: the square of the
@@ -125,6 +157,27 @@ public partial class FamilyTypeProgramTests
         Assert.Equal(4, expected.Elements!.SelectMany(element => element.Meshes).Sum(mesh => mesh.Indices.Length / 3));
 
         Assert.Equal(["", ""], AssertSameNested(prepared, host, [(HostChooser, DrawingSymbolA)], [(HostChooser, DrawingSymbolB)]));
+    }
+
+    [SkippableFact]
+    public void ATypeCanReplaceAMaterialBoundSolidWithADrawingInThePage()
+    {
+        var (prepared, host) = Chosen(savedSolid: true);
+        IReadOnlyDictionary<long, double>[] values =
+        [
+            new Dictionary<long, double> { [HostChooser] = DrawingSymbolA },
+            new Dictionary<long, double> { [HostChooser] = DrawingSymbolB },
+        ];
+        var expected = values.Select(type => ElementMeshes.ComputeShape(prepared, host, type, MaterialOf, ElementMeshes.SmoothFacets)).ToArray();
+        Assert.All(expected, shape => Assert.Null(shape.Refusal));
+        Assert.Equal([9], MaterialsOf(expected[0]));
+        Assert.Equal([8], MaterialsOf(expected[1]));
+        Assert.Equal(2, Assert.Single(Assert.Single(expected[1].Elements!).Meshes).Indices.Length / 3);
+
+        var (data, materials) = FamilyTypeProgram.Describe(prepared, host, values, MaterialOf, IsMaterial, Scale, ElementMeshes.SmoothFacets);
+        Assert.Contains(9, materials);
+        Assert.Contains(8, materials);
+        Compare(expected, Run(data), "solid and drawing", prepared);
     }
 
     [SkippableTheory]
