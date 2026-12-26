@@ -362,8 +362,15 @@ public static class ElementMeshes
     /// type that gives another text than the saved type to an input of a held plane (<see cref="FamilyPreparation.MovedTexts"/>);
     /// it is given after that of the numbers, as the data written for a page gives it.</summary>
     internal static RvtFamilyTypeMeshes ComputeShape(FamilyPreparation prepared, FamilyRecords? records,
-        IReadOnlyDictionary<long, double> values, Func<GeoFace, int> materialOf, int facetsPerTurn, RvtFamilyRefusal? movedText = null)
+        IReadOnlyDictionary<long, double> values, Func<GeoFace, int> materialOf, int facetsPerTurn, RvtFamilyRefusal? movedText = null) =>
+        ComputeShapeWithPositions(prepared, records, values, materialOf, facetsPerTurn, movedText, out _);
+
+    /// <summary>Compute the shape and expose the solved positions for comparing family preparations.</summary>
+    internal static RvtFamilyTypeMeshes ComputeShapeWithPositions(FamilyPreparation prepared, FamilyRecords? records,
+        IReadOnlyDictionary<long, double> values, Func<GeoFace, int> materialOf, int facetsPerTurn, RvtFamilyRefusal? movedText,
+        out double[]? solvedPositions)
     {
+        solvedPositions = null;
         var model = prepared.Model!;
         RvtFamilyTypeMeshes Refused(string code, long id) => new(null, new(code, id.ToString(CultureInfo.InvariantCulture)));
         if ((prepared.MovedPlane(values) ?? movedText ?? prepared.UnstoredCount(values) ?? prepared.UnmadeTurn(values)) is { } untaken)
@@ -372,6 +379,7 @@ public static class ElementMeshes
         if (shown == null) return new(null, unshown);
         var solution = FamilySolver.Solve(shown, values);
         if (solution.Positions is not { } positions) return new(null, solution.Refusal);
+        solvedPositions = positions;
         if (FamilyContourChecks.Check(shown, positions, values) is { } degenerate) return new(null, degenerate);
 
         var material = MaterialIn(values);
@@ -1010,7 +1018,7 @@ public static class ElementMeshes
         // A form cut by instances is stored cut: the cut they make must be the stored one.
         if (FamilyCutForms.CheckSaved(prepared, records, saved, storedFaces) is { } wrong) return No(wrong);
         // What the loaded families place of the planes held as saved is calculated for each type.
-        return FamilyHeldPlaces.Calculate(prepared, family, types, unmatched);
+        return FamilyHeldPlaces.Calculate(prepared, family, types, unmatched, materialOf);
     }
 
     /// <summary>The imported drawings that a parameter choosing the type of an instance gives it in some type, instead of what its

@@ -1,4 +1,5 @@
 using RvtIO.Meshes;
+using RvtIO.Model;
 
 namespace RvtIO.Families;
 
@@ -27,43 +28,42 @@ internal static class FamilyHeldPlaces
     /// <param name="types">Its types.</param>
     /// <param name="carried">The loaded families of the instances taken as the file stores them, where they are read, by element
     /// of the instance. Only a plane that stays at the origin is taken from them (<see cref="StaysAtOrigin"/>).</param>
+    /// <param name="materialOf">Resolves the material of a face when checking the computed types.</param>
     internal static FamilyPreparation Calculate(FamilyPreparation prepared, FamilyData family, RvtFamilyTypes types,
-        IReadOnlyDictionary<int, NestedShape> carried)
+        IReadOnlyDictionary<int, NestedShape> carried, Func<GeoFace, int> materialOf)
     {
-        var result = Compute(prepared, family, types, carried, stretch: true);
-        return result.Model!.Placements.Any(placement => placement.Flex != null) && !StretchOnlyAdds(result, types)
-            ? Compute(prepared, family, types, carried, stretch: false) : result;
+        var stretched = Compute(prepared, family, types, carried, stretch: true);
+        if (!stretched.Model!.Placements.Any(placement => placement.Flex != null)) return stretched;
+        var plain = Compute(prepared, family, types, carried, stretch: false);
+        return StretchOnlyAdds(plain, stretched, types, family.Records!, materialOf) ? stretched : plain;
     }
 
     /// <summary>Whether the stretch of the instances builds a type that is refused without it and changes none that is built
-    /// without it: the numbers of the model for such a type are the same, the stretches none. Where a stretch gives a type
-    /// another shape, or builds none, the planes of the host that it would move are held as saved.</summary>
-    private static bool StretchOnlyAdds(FamilyPreparation stretched, RvtFamilyTypes types)
+    /// without it: the inputs and positions of the model for such a type are the same, the stretches none. Otherwise the model
+    /// with calculated offsets but without stretches is kept.</summary>
+    private static bool StretchOnlyAdds(FamilyPreparation plain, FamilyPreparation stretched, RvtFamilyTypes types,
+        FamilyRecords records, Func<GeoFace, int> materialOf)
     {
-        var model = stretched.Model!;
-        int plain = model.Placements.Where(placement => placement.Flex != null).Min(placement => placement.Flex!.Variable);
-        var without = model with
-        {
-            Variables = [.. model.Variables.Take(plain)],
-            // The stretches are the last numbers of the model and the last equations: a held weak one on a stretch alone.
-            Equations = [.. model.Equations.Where(equation => equation.Terms.Count == 0 || equation.Terms.Any(term => term.Variable < plain))
-                .Select(equation => equation with { Terms = [.. equation.Terms.Where(term => term.Variable < plain)] })],
-            Placements = [.. model.Placements.Select(placement => placement.Flex == null ? placement : placement with { Flex = null })],
-        };
         bool gained = false;
         for (int index = 0; index < types.Types.Count; index++)
         {
-            var values = ElementMeshes.ValuesIn(stretched, types, index);
-            var (shownWithout, _) = ElementMeshes.ShownModel(without, values);
-            var (shownWith, _) = ElementMeshes.ShownModel(model, values);
-            if (shownWithout == null || shownWith == null) continue;
-            var before = FamilySolver.Solve(shownWithout, values).Positions;
-            var after = FamilySolver.Solve(shownWith, values).Positions;
-            if (before == null) gained |= after != null;
-            else if (after == null || Enumerable.Range(0, plain).Any(i => !(Math.Abs(after[i] - before[i]) <= Tolerance))
-                || Enumerable.Range(plain, after.Length - plain).Any(i => !(Math.Abs(after[i]) <= Tolerance))) return false;
+            var plainValues = ElementMeshes.ValuesIn(plain, types, index);
+            var stretchValues = ElementMeshes.ValuesIn(stretched, types, index);
+            // Use each preparation's own inputs and refusals. A refused stretch probe leaves saved offsets in its values.
+            var before = ElementMeshes.ComputeShapeWithPositions(plain, records, plainValues, materialOf, 0,
+                plain.MovedTexts.ElementAtOrDefault(index), out var beforePositions);
+            var after = ElementMeshes.ComputeShapeWithPositions(stretched, records, stretchValues, materialOf, 0,
+                stretched.MovedTexts.ElementAtOrDefault(index), out var afterPositions);
+            if (before.Refusal != null) gained |= after.Refusal == null;
+            else if (after.Refusal != null || plainValues.Count != stretchValues.Count
+                || plainValues.Any(pair => !stretchValues.TryGetValue(pair.Key, out double value) || value != pair.Value)
+                || !SamePositions(beforePositions!, afterPositions!)) return false;
         }
         return gained;
+
+        static bool SamePositions(double[] before, double[] after) =>
+            after.Length >= before.Length && Enumerable.Range(0, before.Length).All(i => Math.Abs(after[i] - before[i]) <= Tolerance)
+            && after.Skip(before.Length).All(change => Math.Abs(change) <= Tolerance);
     }
 
     private static FamilyPreparation Compute(FamilyPreparation prepared, FamilyData family, RvtFamilyTypes types,

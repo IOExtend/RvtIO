@@ -157,6 +157,74 @@ public partial class FamilyTypeProgramTests
         Assert.Null(FamilyHeldPlaces.FlexOf(calc, host, saved, stored));
     }
 
+    [Theory]
+    [InlineData(0.2, false)]
+    [InlineData(0.2, true)]
+    [InlineData(1.0, true)]
+    public void StretchingKeepsTypesThatAlreadyFitTheirChosenSymbol(double alternateHeight, bool includeStretchType)
+    {
+        const int Top = 8, Datum = 100, Alternate = NestedSymbol + 1;
+        var (calc, host, saved, stored) = Stretchable(typed: true);
+        var symbol = host.Symbols!.Single() with
+        {
+            Planes = new Dictionary<int, FamilyLocalPlane> { [Top] = new([0, 0, 2], [0, 0, 1]) },
+        };
+        host = host with
+        {
+            Symbols = [symbol, symbol with { Id = Alternate, Values = new Dictionary<long, double> { [OfTheInstanceHeight] = alternateHeight } }],
+            Instances = [new(Standing, NestedSymbol, NestedSymbol, stored, Identity, -1, Shown: true)],
+            Associations = [.. host.Associations, new(Standing, -1, HostChooser)],
+        };
+        var loaded = SyntheticRevolution.Cylinder() with { Planes = [new(Datum, "RefPlane", Top, [0, 0, 2], [0, 0, 1])] };
+        var shape = new NestedShape
+        {
+            Link = calc.Shape.Link, Formulas = calc.Shape.Formulas, TypeValues = calc.Shape.TypeValues,
+            Types = [calc.Shape.TypeValues, new Dictionary<long, double>(calc.Shape.TypeValues) { [SyntheticSweep.Height] = alternateHeight }],
+            Model = calc.Shape.Model with { Places = new Dictionary<(int, int), int> { [(Datum, 2)] = calc.Sources[0].Variable!.Value } },
+        };
+        var held = new FamilyHeldPlane(Standing, [HostChooser], "top of the cylinder") { Offsets = [new(Top, 2, 2, 0)] };
+        var model = new FamilyModel([.. stored.Select(value => new FamilyVariable(value, true)), new(4, false)],
+            [new([new(3, 1), new(2, -1)], null, 1, 2, Standing), new([new(3, 1), new(2, -1)], HostHeight, 1, 0, Standing)], [])
+        { HeldPlanes = [held], Placements = [calc.Placement] };
+        var solution = FamilyNested.Solve(calc.Shape, calc.Placement, host,
+            new Dictionary<long, double>(saved) { [HostChooser] = NestedSymbol }, stored).Solution!;
+        var faces = FamilyNested.Faces(solution, calc.Placement).DistinctBy(face => (face.ElementId, face.Key))
+            .ToDictionary(face => (face.ElementId, face.Key), face => face.Face);
+        var prepared = new FamilyPreparation(model, null, [Standing], null)
+        {
+            SavedValues = new Dictionary<long, double>(saved) { [HostChooser] = NestedSymbol, [HostHeight] = 2 },
+            Nested = new Dictionary<int, NestedPlacementState> { [Standing] = new(shape, faces) },
+        };
+        var family = new FamilyData
+        {
+            Elements = [], Records = host, Nested = [new(shape.Link, new FamilyData { Elements = [], Records = loaded }, shape.Formulas)],
+        };
+        static RvtFamilyType At(string name, int chosen, double height) => new(name,
+            [new Parameter { Id = (int)HostChooser, StorageType = StorageType.ElementId, Value = chosen },
+                new Parameter { Id = (int)HostHeight, StorageType = StorageType.Double, Value = height },
+                new Parameter { Id = (int)HostRadius, StorageType = StorageType.Double, Value = 1.0 }]);
+        var types = new RvtFamilyTypes(0, [At("saved", NestedSymbol, 2), At("alternate", Alternate, alternateHeight),
+            .. includeStretchType ? new[] { At("tall", NestedSymbol, 3) } : []]);
+
+        var result = FamilyHeldPlaces.Calculate(prepared, family, types, new Dictionary<int, NestedShape>(), MaterialOf);
+        RvtFamilyTypeMeshes Draw(int index) => ElementMeshes.ComputeShape(result, host, ElementMeshes.ValuesIn(result, types, index),
+            MaterialOf, 0, result.MovedTexts.ElementAtOrDefault(index));
+        void CheckHeight(int index, double height)
+        {
+            var computed = Draw(index);
+            Assert.Null(computed.Refusal);
+            var bounds = Bounds(computed);
+            Assert.Equal(height, bounds[5] - bounds[4], 9);
+        }
+
+        CheckHeight(0, 2);
+        CheckHeight(1, alternateHeight);
+        bool keepStretch = alternateHeight > 0.25;
+        Assert.Equal(keepStretch, result.Model!.Placements.Single().Flex != null);
+        if (keepStretch) CheckHeight(2, 3);
+        else if (includeStretchType) Assert.Equal("inconsistent", Draw(2).Refusal?.Code);
+    }
+
     // Two instances in a row between two planes the type places: how far each stretches is not told by the relations, and which of
     // the two the other relations let go is the order of the weak ones. Revit's choice is not known, so the type is refused.
     [Fact]
