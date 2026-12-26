@@ -966,7 +966,7 @@ internal static class FamilyModelBuilder
             return Angles.Where(angle => angle != turn && angle.References.Any(r => r.ElementId == leg.Id)
                 && angle.ParameterId == turn.ParameterId && !angle.Driven && IsReadAngle(angle)
                 && angle.References.Count == 2 && angle.References.Contains(new(leg.Id, 0, -1))
-                && angle.References.Single(r => r.ElementId != leg.Id) is { GeometryTag: 0, SubTag: -1 } plane
+                && angle.References.Where(r => r.ElementId != leg.Id).ToList() is [{ GeometryTag: 0, SubTag: -1 } plane]
                 && _planes.TryGetValue(plane.ElementId, out var datum) && AxisOf(datum.Normal) == across
                 && Math.Abs(angle.Value - turn.Value) <= Tolerance);
         }

@@ -380,6 +380,17 @@ public class FamilyTurnedBendTests
         }, $"curve {Arc}");
     }
 
+    [Fact]
+    public void AnAngleFromTheLeaningLegToItselfIsRefused()
+    {
+        var records = Records();
+        AssertRefused(records with
+        {
+            AngularDimensions = [.. records.AngularDimensions!.Select(a => a.Id == Lean
+                ? a with { References = [new(Slant, 0, -1), new(Slant, 0, -1)] } : a)],
+        }, $"curve {Arc}");
+    }
+
     // The same family in the other two planes (every axis carried to the next): the legs lie along other axes and the arc is counted
     // the other way round against the coordinates, and the leg still turns with the label.
     [Theory]
