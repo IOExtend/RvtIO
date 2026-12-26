@@ -17,6 +17,18 @@ internal static class ParameterWriter
     {
         internal BuiltInParameter Parameter => (BuiltInParameter)ParameterId;
         internal bool UserDefined => ParameterId > 0;
+
+        /// <summary>Runs a step of this edit and names the element and the parameter when it is refused, so that a refused batch says
+        /// which of its edits failed.</summary>
+        internal void NameRefusal(Action step)
+        {
+            try { step(); }
+            catch (RvtWriteRefusedException ex)
+            {
+                string parameter = UserDefined || !Enum.IsDefined(Parameter) ? $"{ParameterId}" : $"{Parameter} ({ParameterId})";
+                throw new RvtWriteRefusedException(ex.Kind, $"Element {ElementId}, parameter {parameter}: {ex.Message}", ex);
+            }
+        }
     }
     internal sealed record PlanResult(IReadOnlyList<RvtPartitionRecordEdit> Records, (string Path, byte[] Bytes)? Metadata);
 
@@ -139,7 +151,8 @@ internal static class ParameterWriter
             ("ParamValueAString", "m_value") => f.Name,
             ("Element", "m_pParamValueSetDouble") or ("ParamValueDouble", "m_value")
                 when edit.ParameterId == (int)BuiltInParameter.ALL_MODEL_COST => f.Name,
-            _ => (edit.UserDefined || image ? UserParameterWriter.CaptureKey(c, f) : null)
+            _ => NativeTextField.CaptureKey(edit.ParameterId, c, f)
+                ?? (edit.UserDefined || image ? UserParameterWriter.CaptureKey(c, f) : null)
                 ?? (image ? ImportedImageReference.CaptureKey(c, f) ?? LinkedImageReference.CaptureKey(c, f) : null)
                 ?? (!projectInfo ? LoadedFamilyParameterWriter.CaptureKey(c, f) : null)
                 ?? (edit.UserDefined ? ParameterFormulaEvaluator.CaptureKey(c, f) : null)
@@ -379,6 +392,20 @@ internal static class ParameterWriter
             LoadedFamilyParameterWriter.VerifyLocalValueEdit(root, tags, idWidth, walker, elementIds, category, edit, walk, storage,
                 target, sharedProjectReference ? null : projectReference, pending, ownerClass == "FamilyInstance");
         var original = FindValue(walker, walk, edit, storage);
+        // The reader takes such a value from the field, also when it is empty, so a row in the parameter store would change nothing.
+        if (NativeTextField.Find(walker, walk, edit.ParameterId, ownerClass, category) is { } field)
+        {
+            if (original is not null)
+                throw Unverified("The element keeps this value in a field of its own and has a competing value in the parameter store.");
+            if (field.Text == edit.Value)
+                return null;
+            byte[] rewritten = ReplaceValue(body, field.ValueOffset, sizeof(uint) + sizeof(char) * field.Text!.Length, replacement);
+            var rewrittenWalk = walker.Run(rewritten, 0, rewritten.Length, classId);
+            if (NativeTextField.Find(walker, rewrittenWalk, edit.ParameterId, ownerClass, category) is not { } saved
+                || saved.ValueOffset != field.ValueOffset || saved.Text != edit.Value)
+                throw Unverified("The updated field could not be read back.");
+            return new PlanResult([new RvtPartitionRecordEdit(partition, 102, (ulong)edit.ElementId, rewritten)], null);
+        }
         if (clearing)
         {
             if (walk.EmptyEntityAt >= 0)

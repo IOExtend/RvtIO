@@ -184,6 +184,7 @@ internal static class NativeNamedParameters
         -1001301,
         -1001300,
         -1001211,
+        -1001206, // Fire Rating of a door type loaded with its family; not from the samples above
         -1001205,
         -1001006,
     ];

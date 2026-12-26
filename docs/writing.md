@@ -44,10 +44,16 @@ increments. RvtIO edits the record in the latest partition that holds the elemen
 `Global/ElemTable` routes there through `Global/DocumentIncrementTable`. Earlier copies remain byte-for-byte intact.
 An unresolved current record is refused with `unverified-parameter-storage`. This also applies to `edit-parameters` batches.
 
+Before the output of a project edit gets its name, RvtIO checks that it holds every edited record. For the text parameters,
+Cost and images below it also reads the value from the place its reader takes it from. When that is not the requested value,
+the whole edit is refused with `unverified-parameter-storage` and no output is left. The refusal names the element and the
+parameter. Heights, offsets and constraints of walls and openings, names and elevations of levels, and project, shared, family
+and global parameters are read back from the planned records only.
+
 | Owner | Supported parameters |
 | --- | --- |
 | Project Information (`ProjectInfo`) | `CLIENT_NAME`, `PROJECT_ADDRESS`, `PROJECT_ISSUE_DATE`, `PROJECT_NAME`, `PROJECT_NUMBER`, `PROJECT_STATUS`. The matching system field in the English `ProjectInformation` XML must agree with the stored value. Both are updated together. |
-| Straight wall or top-level loaded family instance | `ALL_MODEL_MARK` (Mark). The writer verifies the main-model owner and the element's text store. |
+| Straight wall or top-level loaded family instance | `ALL_MODEL_MARK` (Mark). The writer verifies the main-model owner and the element's text store. Most door instances keep the Mark as a door number outside that store; the writer replaces it there and refuses a door that has both values. |
 | Straight wall or top-level loaded Generic Model, Door, Window, or Furniture instance | `ALL_MODEL_INSTANCE_COMMENTS` (Comments). |
 | Straight wall, room, or top-level loaded Generic Model, Door, Window, or Furniture instance | `ALL_MODEL_IMAGE` (Image). |
 | Verified straight basic wall with an unconnected top | `WALL_USER_HEIGHT_PARAM` (Unconnected Height). Pass a length with units, such as `"3200 mm"`. |
@@ -446,7 +452,8 @@ first empty text. They included Text, Integer, Yes/No, Number, Length, and Mater
 
 The Mark and Type Mark checks in the same three Revit releases covered first assignment, replacement, and empty
 text, including a separate Type Mark assignment to a derived symbol. Direct checks for these assignments are pending
-in Revit 2021, 2023, 2024, 2025, and 2026.
+in Revit 2021, 2023, 2024, 2025, and 2026. The door number that most door instances keep instead of a Mark in the
+text store has been checked only with RvtIO's reader, not in Revit.
 
 The Comments and type identity checks compared first assignment, replacement, and empty text against values
 written by the Revit API in Revit 2020–2025 and 2027. Each check opened the edited RVT without Audit and read
