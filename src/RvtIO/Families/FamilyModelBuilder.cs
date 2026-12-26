@@ -154,7 +154,8 @@ internal static class FamilyModelBuilder
         private sealed record Equation(List<(int Node, double Coefficient)> Terms, long? Parameter, int Sign, double Constant,
             int Source, bool IsWeak, bool IsOffset = false, bool IsAssumed = false, bool IsSlope = false, bool IsMixed = false, bool MustHold = false,
             (int Tag, int Axis, int? End)? Held = null, bool WorkPlane = false, long? SlopeParameter = null, bool SlopeObtuse = false, bool IsGuide = false,
-            long? TrigParameter = null, bool TrigSine = false, bool IsLevel = false, bool KeepsShape = false);
+            long? TrigParameter = null, bool TrigSine = false, bool IsLevel = false, bool KeepsShape = false,
+            FamilySlopeFunction SlopeFunction = FamilySlopeFunction.Tangent);
 
         // The slopes of the lines of guide sketches (see FamilyModel.Guides).
         private readonly List<Equation> _guides = [];
@@ -172,6 +173,13 @@ internal static class FamilyModelBuilder
         private readonly HashSet<int> _ellipses = [];
         private readonly List<(int U, int V, int CentreU, int CentreV, int Radius, double? Angle, int Source,
             (int Node, double Base, double Factor)? Span)> _arcEnds = [];
+
+        /// <summary>The bend <see cref="ReadTurned"/> reads: the arc, the leg along an axis and its end it holds, the leg a label
+        /// turns, that label and the way it turns (1 or -1, the sign of the cross product of the held end by the other end).</summary>
+        private sealed record TurnedBend(int Arc, FamilySketchLine Axis, int Held, FamilySketchLine Leg, FamilyAngularDimension Angle, int Sense);
+
+        private readonly Dictionary<int, TurnedBend> _turned = [];
+        private readonly HashSet<int> _turnedLegs = [];
 
         // The arcs of any turn that an angle of their own between their ends turns about their centre, by the arc (SpanOf), and
         // the angles that do it.
@@ -741,6 +749,18 @@ internal static class FamilyModelBuilder
                         _collinear[fixedBend.Leg.Id] = fixedBend.Leg.Id;
                         continue;
                     }
+                    if (ReadTurned(sweep, index, shape.Normal) is { } turned)
+                    {
+                        _turned.Add(arc.Id, turned);
+                        _slanted.Add(turned.Leg.Id);
+                        _collinear[turned.Leg.Id] = turned.Leg.Id;
+                        _turnedLegs.Add(turned.Leg.Id);
+                        _turningSlopes.Add(turned.Leg.Id);
+                        _spanAngles.Add(turned.Angle);
+                        ReadTurnedLength(turned.Leg);
+                        ReadTurnedSlope(turned);
+                        continue;
+                    }
                     bool both = Direction(_lines[sweep.Path[index - 1].LineId]) == null && Direction(_lines[sweep.Path[index + 1].LineId]) == null;
                     if (both) throw Unsupported($"curve {arc.Id} between two slanted legs");
                     foreach (int neighbour in new[] { index - 1, index + 1 })
@@ -807,6 +827,7 @@ internal static class FamilyModelBuilder
                         if (!HasTangentJoin(arc.Id, end) && !_hookEnds.Any(hook => hook.Arc == arc.Id && hook.End == end))
                             throw Unsupported($"curve {arc.Id}");
                 }
+                CheckTurnedLegs(sweep);
             }
         }
 
@@ -868,6 +889,115 @@ internal static class FamilyModelBuilder
                     && !(d.ParameterId == -1 && d.SegmentFlags == FamilyRules.UnlockedSegmentFlag && !d.Driven)))
                 return null;
             return (leg, axisLeg, 0);
+        }
+
+        /// <summary>A bend a label turns: an arc of a path, between a leg along an axis and a leg along no axis, that no tangent
+        /// constraint holds. The sketch holds its end on the axis leg at its drawn angle (so that it is tangent there) and joins its
+        /// other end to the slanted leg by a point only; the one angle between its two ends is a label, below a right angle, and
+        /// the other end is the saved one turned by it about the centre (as drawn, the leg is tangent there). The label then turns
+        /// the slanted leg in every type, which stays tangent to the arc. Null for any other arc, and for an arc whose other end
+        /// or angle is held another way.</summary>
+        private TurnedBend? ReadTurned(FamilySweepRecord sweep, int index, int normal)
+        {
+            if (sweep.Closed || index <= 0 || index + 1 >= sweep.Path.Count) return null;
+            var arc = _lines[sweep.Path[index].LineId];
+            if (arc.Arc is not { } circle || !(circle.Radius > Tolerance) || AxisOf(Normal(circle)) != normal) return null;
+            FamilySketchLine[] around = [_lines[sweep.Path[index - 1].LineId], _lines[sweep.Path[index + 1].LineId]];
+            var axisLeg = around.SingleOrDefault(line => line.Arc == null && line.IsStraight && Direction(line) is int along && along != normal);
+            var leg = around.SingleOrDefault(line => line.Arc == null && Slants(line, normal));
+            var held = HeldEnds(arc);
+            if (axisLeg == null || leg == null || held.Count(end => end) != 1 || HasTangentJoin(arc.Id, 0) || HasTangentJoin(arc.Id, 1))
+                return null;
+            // The constraint counts the ends of an arc in the turning sense of its sketch: one stored against the normal of the sketch
+            // plane has them the other way round.
+            bool against = Enumerable.Range(0, 3).Sum(i => Normal(circle)[i] * sweep.PathNormal[i]) < 0;
+            int fixedEnd = (held[0] ? 0 : 1) ^ (against ? 1 : 0), freeEnd = 1 - fixedEnd;
+            if (MeetsAt(arc, fixedEnd, axisLeg) is not int axisEnd || MeetsAt(arc, freeEnd, leg) is not int legEnd
+                || !IsTangentAt(arc, circle, fixedEnd, axisLeg, axisEnd) || !IsTangentAt(arc, circle, freeEnd, leg, legEnd))
+                return null;
+            // The one angle that names the arc is the one between its ends, with a label and no lock: it turns the arc.
+            if (Angles.Where(angle => angle.References.Any(r => r.ElementId == arc.Id)).ToList() is not [var turn]
+                || !IsSpan(turn, arc) || turn.ParameterId == -1 || turn.SegmentFlags != FamilyRules.UnlockedSegmentFlag
+                || !(turn.Value > Tolerance && turn.Value < Math.PI / 2 - Tolerance))
+                return null;
+            // The free end is the held end turned about the centre by the angle, to one side as drawn.
+            int u = (normal + 1) % 3, v = (normal + 2) % 3;
+            double[] centre = circle.Center, held0 = fixedEnd == 0 ? arc.Start : arc.End, free0 = freeEnd == 0 ? arc.Start : arc.End;
+            double r = circle.Radius;
+            double cross = ((held0[u] - centre[u]) * (free0[v] - centre[v]) - (held0[v] - centre[v]) * (free0[u] - centre[u])) / (r * r);
+            int sense = Math.Sign(cross);
+            if (sense == 0 || !(Math.Abs(Math.Abs(cross) - Math.Sin(turn.Value)) <= Tolerance)) return null;
+            double dot = ((held0[u] - centre[u]) * (free0[u] - centre[u]) + (held0[v] - centre[v]) * (free0[v] - centre[v])) / (r * r);
+            if (!(Math.Abs(dot - Math.Cos(turn.Value)) <= Tolerance)) return null;
+            // The leg leans from the axis leg by the angle as drawn, so that its slope is the tangent of the label in every type.
+            int along2 = Direction(axisLeg)!.Value, across = 3 - normal - along2;
+            double runAlong = leg.End[along2] - leg.Start[along2], runAcross = leg.End[across] - leg.Start[across];
+            if (!(Math.Abs(runAlong) > Tolerance) || !(Math.Abs(Math.Abs(runAcross / runAlong) - Math.Tan(turn.Value)) <= 1e-6)) return null;
+            // Only a second angle of the same label holds the slope of a leg that no tangent constraint joins: without one the leg
+            // would be turned by nothing the file says.
+            if (!TurnedSlopeAngles(leg, axisLeg, turn, normal).Any()) return null;
+            return new(arc.Id, axisLeg, fixedEnd, leg, turn, sense);
+        }
+
+        // The length with a label that measures a leg a label turns, from one end to the other: it is no direction the file keeps,
+        // so it is not read as a dimension along no axis, but as the run of the leg along the cosine and the sine of the angle.
+        private void ReadTurnedLength(FamilySketchLine leg)
+        {
+            if (_turnedLengths.ContainsKey(leg.Id)) return;
+            var length = records.Dimensions.Where(d => !d.IsAlignment && !d.IsEquality && d.References.Count == 2
+                && d.References.Contains(new(leg.Id, 0, 0)) && d.References.Contains(new(leg.Id, 0, 1))).ToList();
+            if (length.Count == 0) return;
+            double size = Math.Sqrt(Enumerable.Range(0, 3).Sum(c => Math.Pow(leg.End[c] - leg.Start[c], 2)));
+            if (length is not [var measuring] || !measuring.HasKnownFlags || !KnownSegments(measuring) || measuring.SegmentFlags.Count != 1
+                || measuring.ParameterIds[0] == -1 || measuring.DrivenSegments.Count != 0
+                || measuring.SegmentFlags[0] != FamilyRules.UnlockedSegmentFlag || !(Math.Abs(Math.Abs(measuring.SegmentValues[0]) - size) <= Tolerance))
+                throw Unsupported($"dimension {Text(length[0].Id)} measured to curve {leg.Id}");
+            _turnedLengths.Add(leg.Id, measuring);
+            _tangentRead.Add(measuring.Id);
+        }
+
+        private readonly Dictionary<int, FamilyDimensionRecord> _turnedLengths = [];
+
+        // The angles of the same label between the whole leg and a plane across the axis of the axis leg and as drawn: the file
+        // tells the slope of the leg a second time, and holds nothing the label does not hold already.
+        private IEnumerable<FamilyAngularDimension> TurnedSlopeAngles(FamilySketchLine leg, FamilySketchLine axisLeg, FamilyAngularDimension turn, int normal)
+        {
+            int across = 3 - normal - Direction(axisLeg)!.Value;
+            return Angles.Where(angle => angle != turn && angle.References.Any(r => r.ElementId == leg.Id)
+                && angle.ParameterId == turn.ParameterId && !angle.Driven && IsReadAngle(angle)
+                && angle.References.Count == 2 && angle.References.Contains(new(leg.Id, 0, -1))
+                && angle.References.Single(r => r.ElementId != leg.Id) is { GeometryTag: 0, SubTag: -1 } plane
+                && _planes.TryGetValue(plane.ElementId, out var datum) && AxisOf(datum.Normal) == across
+                && Math.Abs(angle.Value - turn.Value) <= Tolerance);
+        }
+
+        private void ReadTurnedSlope(TurnedBend turned)
+        {
+            int normal = AxisOf(LineSketchNormal(turned.Leg.SketchId) ?? [])!.Value;
+            foreach (var angle in TurnedSlopeAngles(turned.Leg, turned.Axis, turned.Angle, normal)) _slopeAngles.Add(angle);
+        }
+
+        // The end of the leg that the end of the arc joins, or null where no join of ends does.
+        private int? MeetsAt(FamilySketchLine arc, int end, FamilySketchLine line) =>
+            records.Joints.Select(j => j.LineId == arc.Id && j.End == end && j.OtherLineId == line.Id ? j.OtherEnd
+                : j.OtherLineId == arc.Id && j.OtherEnd == end && j.LineId == line.Id ? j.End : -1).Where(e => e is 0 or 1).Select(e => (int?)e).FirstOrDefault();
+
+        /// <summary>A slanted leg that two arcs turn is turned by one label, from axis legs along one axis, and each arc turns the
+        /// same way, so that the two keep it tangent to both in every type. One that an arc turns and another arc next to it does
+        /// not is not read.</summary>
+        private void CheckTurnedLegs(FamilySweepRecord sweep)
+        {
+            for (int i = 0; i < sweep.Path.Count; i++)
+            {
+                var leg = _lines[sweep.Path[i].LineId];
+                if (!_turnedLegs.Contains(leg.Id)) continue;
+                var arcs = new[] { i - 1, i + 1 }.Where(n => n >= 0 && n < sweep.Path.Count && _lines[sweep.Path[n].LineId].Arc != null)
+                    .Select(n => _lines[sweep.Path[n].LineId]).ToList();
+                var turns = arcs.Select(arc => _turned.GetValueOrDefault(arc.Id)).ToList();
+                if (turns.Any(turn => turn == null) || turns.Count == 2 && (turns[0]!.Angle.ParameterId != turns[1]!.Angle.ParameterId
+                    || turns[0]!.Sense != turns[1]!.Sense || Direction(turns[0]!.Axis) != Direction(turns[1]!.Axis)))
+                    throw Unsupported($"curve {leg.Id}");
+            }
         }
 
         /// <summary>What a bend of <see cref="FixedBend"/> leaves free is one number: the arc keeps what it has where nothing it
@@ -1275,7 +1405,8 @@ internal static class FamilyModelBuilder
                     if (steps.Count == 0 || pending != null || tangentPending || i + 1 >= path.Count || _lines[path[i + 1].LineId].Arc != null
                         || AxisOf(Normal(line.Arc)) != normal
                         || !(Math.Abs(line.Arc.Center[normal] - sweep.PathOrigin[normal]) <= Tolerance)
-                        || !(line.Arc.Radius > Tolerance) || HeldEnds(line).Any(end => end) && FixedBend(sweep, i, normal) == null)
+                        || !(line.Arc.Radius > Tolerance) || HeldEnds(line).Any(end => end) && FixedBend(sweep, i, normal) == null
+                        && ReadTurned(sweep, i, normal) == null)
                         throw Unsupported($"curve {line.Id}");
                     bends[^1] = i;
                     tangentBends.Add(i);
@@ -2485,7 +2616,7 @@ internal static class FamilyModelBuilder
                 int u = (normal + 1) % 3, v = (normal + 2) % 3;
                 return Math.Abs(fixedLeg.End[u] - fixedLeg.Start[u]) >= Math.Abs(fixedLeg.End[v] - fixedLeg.Start[v]) ? u : v;
             }
-            if (_hookLegs.Contains(curve.LineId))
+            if (_hookLegs.Contains(curve.LineId) || _turnedLegs.Contains(curve.LineId))
             {
                 // Its end is a length from the line the leg is square to (read in Slanted), and the leg keeps its slope: the end is
                 // placed in both coordinates, held along the axis the leg runs most along.
@@ -4357,7 +4488,7 @@ internal static class FamilyModelBuilder
             var others = new FamilyModel(variables,
                 [.. _equations.Where((e, index) => !e.IsWeak && !e.IsAssumed && !ends.Contains(index)).Select(e => new FamilyEquation(
                     [.. e.Terms.Select(term => new FamilyTerm(Root(term.Node), term.Coefficient))],
-                    e.Parameter, e.Sign, e.Constant, e.Source, SlopeParameterId: e.SlopeParameter, SlopeObtuse: e.SlopeObtuse, TrigParameterId: e.TrigParameter, TrigSine: e.TrigSine))],
+                    e.Parameter, e.Sign, e.Constant, e.Source, SlopeParameterId: e.SlopeParameter, SlopeObtuse: e.SlopeObtuse, SlopeFunction: e.SlopeFunction, TrigParameterId: e.TrigParameter, TrigSine: e.TrigSine))],
                 []);
             foreach (var (_, shape, tips) in _unheldEllipses)
                 if (shape.Concat(tips).Any(node => Undetermined(others, [Root(node)])))
@@ -4376,7 +4507,7 @@ internal static class FamilyModelBuilder
             var others = new FamilyModel(variables,
                 [.. _equations.Where(e => !e.IsAssumed && !(e.IsSlope && _axisLean.ContainsKey(e.Source))).Select(e => new FamilyEquation(
                     [.. e.Terms.Select(term => new FamilyTerm(Root(term.Node), term.Coefficient))],
-                    e.Parameter, e.Sign, e.Constant, e.Source, e.IsWeak, e.IsOffset, SlopeParameterId: e.SlopeParameter, SlopeObtuse: e.SlopeObtuse, TrigParameterId: e.TrigParameter, TrigSine: e.TrigSine))],
+                    e.Parameter, e.Sign, e.Constant, e.Source, e.IsWeak, e.IsOffset, SlopeParameterId: e.SlopeParameter, SlopeObtuse: e.SlopeObtuse, SlopeFunction: e.SlopeFunction, TrigParameterId: e.TrigParameter, TrigSine: e.TrigSine))],
                 []);
             foreach (int node in _axisNodes.SelectMany(nodes => nodes))
                 if (Undetermined(others, [Root(node)])) _nodes[Root(node)].Anchored = true;
@@ -4394,7 +4525,7 @@ internal static class FamilyModelBuilder
             var others = new FamilyModel(variables,
                 [.. _equations.Where((e, index) => !e.IsWeak && !e.IsAssumed && !ends.Contains(index)).Select(e => new FamilyEquation(
                     [.. e.Terms.Select(term => new FamilyTerm(Root(term.Node), term.Coefficient))],
-                    e.Parameter, e.Sign, e.Constant, e.Source, SlopeParameterId: e.SlopeParameter, SlopeObtuse: e.SlopeObtuse, TrigParameterId: e.TrigParameter, TrigSine: e.TrigSine))],
+                    e.Parameter, e.Sign, e.Constant, e.Source, SlopeParameterId: e.SlopeParameter, SlopeObtuse: e.SlopeObtuse, SlopeFunction: e.SlopeFunction, TrigParameterId: e.TrigParameter, TrigSine: e.TrigSine))],
                 []);
             var carriedByRings = _ringCarried.Select(Root).ToHashSet();
             foreach (var (_, shape) in _unheldArcs)
@@ -4604,7 +4735,7 @@ internal static class FamilyModelBuilder
             FamilyModel Strong(Func<Equation, bool> taken) => new(variables,
                 [.. _equations.Where(e => !e.IsWeak && taken(e)).Select(e => new FamilyEquation(
                     [.. e.Terms.Select(term => new FamilyTerm(Root(term.Node), term.Coefficient))],
-                    e.Parameter, e.Sign, e.Constant, e.Source, SlopeParameterId: e.SlopeParameter, SlopeObtuse: e.SlopeObtuse, TrigParameterId: e.TrigParameter, TrigSine: e.TrigSine))],
+                    e.Parameter, e.Sign, e.Constant, e.Source, SlopeParameterId: e.SlopeParameter, SlopeObtuse: e.SlopeObtuse, SlopeFunction: e.SlopeFunction, TrigParameterId: e.TrigParameter, TrigSine: e.TrigSine))],
                 []);
             var every = Strong(_ => true);
             var others = Strong(e => !e.IsAssumed && !arcs.Contains(e.Source));
@@ -4620,17 +4751,18 @@ internal static class FamilyModelBuilder
         /// holds it, or what hangs from it would stay where it was saved, in a type that turns the leg or changes the radius.</summary>
         private void CheckTangentBends()
         {
-            if (_tangentArcs.Count == 0 || _tangentArcs.All(arc => _hooks.Contains(arc) || _fixedBends.ContainsKey(arc))) return;
+            if (_tangentArcs.Count == 0 || _tangentArcs.All(arc => _hooks.Contains(arc) || _fixedBends.ContainsKey(arc) || _turned.ContainsKey(arc))) return;
             var model = new FamilyModel([.. Enumerable.Range(0, _nodes.Count).Select(node => new FamilyVariable(_nodes[node].Stored, _nodes[Root(node)].Anchored))],
                 [.. _equations.Select(e => new FamilyEquation([.. e.Terms.Select(term => new FamilyTerm(Root(term.Node), term.Coefficient))],
-                    e.Parameter, e.Sign, e.Constant, e.Source, SlopeParameterId: e.SlopeParameter, SlopeObtuse: e.SlopeObtuse, TrigParameterId: e.TrigParameter, TrigSine: e.TrigSine))], []);
+                    e.Parameter, e.Sign, e.Constant, e.Source, SlopeParameterId: e.SlopeParameter, SlopeObtuse: e.SlopeObtuse, SlopeFunction: e.SlopeFunction, TrigParameterId: e.TrigParameter, TrigSine: e.TrigSine))], []);
             var stays = _stays.SelectMany(stay => stay.Nodes).Select(Root).ToHashSet();
             foreach (var sweep in _sweeps.Values)
                 foreach (int index in _shapes[sweep.Id].Tangent)
                 {
                     var arc = _lines[sweep.Path[index].LineId];
                     // The places of a hook are what its reference lines put (see RelateSlopes), which checks them.
-                    if (_hooks.Contains(arc.Id) || _fixedBends.ContainsKey(arc.Id)) continue;
+                    // The places of a turned bend are what its relations put (see RelateTurned).
+                    if (_hooks.Contains(arc.Id) || _fixedBends.ContainsKey(arc.Id) || _turned.ContainsKey(arc.Id)) continue;
                     // The arc of a leg that runs tangent to it is placed by its other end (the axis leg it touches) and its radius:
                     // only the place where it touches the leg is left to the builder of the faces, and nothing may hold or use that.
                     if (_pointed.Values.FirstOrDefault(pointed => pointed.Arc == arc.Id) is { Arc: > 0 } touching)
@@ -4753,6 +4885,11 @@ internal static class FamilyModelBuilder
         {
             int radius = Radius(arc);
             ArcPlane(arc, normal);
+            if (_turned.TryGetValue(arc.Id, out var turned))
+            {
+                RelateTurned(arc, turned, normal);
+                return;
+            }
             if (_fixedBends.TryGetValue(arc.Id, out var fixedBend)) HoldFixedBend(arc, fixedBend, normal);
             else if (_tangentRadius.TryGetValue(arc.Id, out var dimension))
             {
@@ -4781,6 +4918,51 @@ internal static class FamilyModelBuilder
                 _equations.Add(new([(Slot(arc, end, along), 1), (Centre(arc, along), -1)], null, 1, 0, arc.Id, false));
             }
         }
+
+        /// <summary>A bend a label turns (<see cref="ReadTurned"/>): the held end is a radius from the centre across the axis leg,
+        /// level with it; the other end is the centre plus the radius turned by the label from there, which is the cosine and the
+        /// sine of the label times the radius; and the leg it ends on lies at the tangent of the label to the axis leg, or, where a
+        /// length with a label measures the leg, runs that long along the cosine and the sine. The radius is a label's, or what these
+        /// and the places of the legs leave.</summary>
+        private void RelateTurned(FamilySketchLine arc, TurnedBend turned, int normal)
+        {
+            int radius = Radius(arc);
+            var centre = arc.Arc!.Center;
+            var (axisLeg, leg, angle) = (turned.Axis, turned.Leg, turned.Angle);
+            int along = Direction(axisLeg)!.Value, across = 3 - normal - along;
+            double[] at = turned.Held == 0 ? arc.Start : arc.End;
+            int side = Math.Sign(at[across] - centre[across]);
+            if (side == 0 || !(Math.Abs(Math.Abs(at[across] - centre[across]) - arc.Arc.Radius) <= Tolerance && Math.Abs(at[along] - centre[along]) <= Tolerance))
+                throw Unsupported($"curve {arc.Id}");
+            _equations.Add(new([(Slot(arc, turned.Held, across), 1), (Centre(arc, across), -1), (radius, -side)], null, 1, 0, arc.Id, false));
+            _equations.Add(new([(Slot(arc, turned.Held, along), 1), (Centre(arc, along), -1)], null, 1, 0, arc.Id, false));
+            // The other end: the unit direction of the held end from the centre is (0, side) across; turned by the angle one way, the
+            // component along the axis leg is -side*sense*sin and the one across it is side*cos. The pairs (along, across) are
+            // (u, v) or (v, u) as the axes go; a pair that is (v, u) turns the other way round.
+            int turning = along == (normal + 1) % 3 ? turned.Sense : -turned.Sense;
+            int free = 1 - turned.Held;
+            double saved = angle.Value;
+            // across: side*cos; along: -side*turning*sin (the direction rotated by turning*angle in the (along, across) plane).
+            _equations.Add(new([(Slot(arc, free, across), 1), (Centre(arc, across), -1), (radius, -side * Math.Cos(saved))], null, 1, 0, angle.Id, false,
+                SlopeParameter: angle.ParameterId, SlopeFunction: FamilySlopeFunction.Cosine));
+            _equations.Add(new([(Slot(arc, free, along), 1), (Centre(arc, along), -1), (radius, side * turning * Math.Sin(saved))], null, 1, 0, angle.Id, false,
+                SlopeParameter: angle.ParameterId, SlopeFunction: FamilySlopeFunction.Sine));
+            if (!_turnedDone.Add(leg.Id)) return;
+            // The leg: its length with a label turned by the angle, or its slope as the tangent of the angle.
+            double[] run = [.. Enumerable.Range(0, 3).Select(c => leg.End[c] - leg.Start[c])];
+            if (!_turnedLengths.TryGetValue(leg.Id, out var measuring))
+            {
+                _equations.Add(new([(Slot(leg, 1, across), 1), (Slot(leg, 0, across), -1), (Slot(leg, 1, along), -run[across] / run[along]),
+                    (Slot(leg, 0, along), run[across] / run[along])], null, 1, 0, angle.Id, false, IsSlope: true, SlopeParameter: angle.ParameterId));
+                return;
+            }
+            _equations.Add(new([(Slot(leg, 1, along), 1), (Slot(leg, 0, along), -1)], measuring.ParameterIds[0], Math.Sign(run[along]), 0, measuring.Id, false,
+                TrigParameter: angle.ParameterId));
+            _equations.Add(new([(Slot(leg, 1, across), 1), (Slot(leg, 0, across), -1)], measuring.ParameterIds[0], Math.Sign(run[across]), 0, measuring.Id, false,
+                TrigParameter: angle.ParameterId, TrigSine: true));
+        }
+
+        private readonly HashSet<int> _turnedDone = [];
 
         // The node of the angle between the ends of an arc, in radians: what its label gives in a type, or the saved angle where a
         // lock holds it.
@@ -6711,7 +6893,7 @@ internal static class FamilyModelBuilder
             for (int node = 0; node < roots.Length; node++) roots[node] = Root(node);
             var strong = _equations.Where(e => !e.IsWeak && !e.IsAssumed).Select(e => new FamilyEquation(
                 [.. e.Terms.Select(term => new FamilyTerm(Root(term.Node), term.Coefficient))],
-                e.Parameter, e.Sign, e.Constant, e.Source, SlopeParameterId: e.SlopeParameter, SlopeObtuse: e.SlopeObtuse, TrigParameterId: e.TrigParameter, TrigSine: e.TrigSine)).ToList();
+                e.Parameter, e.Sign, e.Constant, e.Source, SlopeParameterId: e.SlopeParameter, SlopeObtuse: e.SlopeObtuse, SlopeFunction: e.SlopeFunction, TrigParameterId: e.TrigParameter, TrigSine: e.TrigSine)).ToList();
             var equationPlaces = strong.Select(e => e.Terms.Select(term => term.Variable).Distinct().ToArray()).ToList();
             var incident = new List<int>[_nodes.Count];
             for (int e = 0; e < strong.Count; e++)
@@ -6811,7 +6993,7 @@ internal static class FamilyModelBuilder
                     _nodes[Root(node)].Anchored && !staying.Contains(Root(node)) && !own.Contains(Root(node))))],
                 [.. _equations.Where(e => (!e.IsWeak || e.IsGuide) && !e.IsAssumed && !e.Terms.Any(term => own.Contains(Root(term.Node))))
                     .Select(e => new FamilyEquation([.. e.Terms.Select(term => new FamilyTerm(Root(term.Node), term.Coefficient))],
-                        e.Parameter, e.Sign, e.Constant, e.Source, SlopeParameterId: e.SlopeParameter, SlopeObtuse: e.SlopeObtuse, TrigParameterId: e.TrigParameter, TrigSine: e.TrigSine))], []);
+                        e.Parameter, e.Sign, e.Constant, e.Source, SlopeParameterId: e.SlopeParameter, SlopeObtuse: e.SlopeObtuse, SlopeFunction: e.SlopeFunction, TrigParameterId: e.TrigParameter, TrigSine: e.TrigSine))], []);
             // A place no relation names is none the model has.
             bool Placed(params int[] nodes) => nodes.All(node => node < without.Variables.Count) && !Undetermined(without, [.. nodes.Select(Root)]);
             bool PlacedLine(FamilySketchLine line, int end)
@@ -6861,7 +7043,7 @@ internal static class FamilyModelBuilder
             var equations = _equations.Select(e => new FamilyEquation(
                 [.. e.Terms.Select(term => new FamilyTerm(Variable(term.Node), term.Coefficient))],
                 e.Parameter, e.Sign, e.Constant, e.Source, e.IsWeak, e.IsOffset, e.MustHold, e.WorkPlane, e.SlopeParameter,
-                e.SlopeObtuse, TrigParameterId: e.TrigParameter, TrigSine: e.TrigSine, Level: e.IsLevel, KeepsShape: e.KeepsShape)).ToList();
+                e.SlopeObtuse, TrigParameterId: e.TrigParameter, TrigSine: e.TrigSine, Level: e.IsLevel, KeepsShape: e.KeepsShape, SlopeFunction: e.SlopeFunction)).ToList();
 
             // An arc of a profile in the plane square to the axis, run from its end when the loop runs it that way. One of any turn
             // runs between the corners of the loop (Quarters 0).

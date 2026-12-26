@@ -26,6 +26,16 @@ internal static class FamilySolver
     internal static bool GivesSlope(double angle, bool obtuse) =>
         angle > 0 && angle < Math.PI && (angle > Math.PI / 2) == obtuse && Math.Abs(Math.Cos(angle)) > SlopeLimit;
 
+    /// <summary>What a label scales the terms after the first two of a relation by in a type (see <see cref="FamilyEquation.SlopeFunction"/>):
+    /// null where the label gives none. The sine and the cosine of an arc's turn are only taken below a right angle, which is the
+    /// way the file draws it.</summary>
+    internal static double? SlopeScale(FamilyEquation equation, double angle) => equation.SlopeFunction switch
+    {
+        FamilySlopeFunction.Tangent => GivesSlope(angle, equation.SlopeObtuse) ? Math.Abs(Math.Tan(angle)) : null,
+        FamilySlopeFunction.Sine => angle > 0 && angle < Math.PI / 2 ? Math.Sin(angle) : null,
+        _ => angle > 0 && angle < Math.PI / 2 ? Math.Cos(angle) : null,
+    };
+
     /// <summary>The coefficient of the term <paramref name="index"/> of a relation in a type. Of a slope that a label gives (see
     /// <see cref="FamilyEquation.SlopeParameterId"/>), the terms after the first two are the tangent the label has, with the
     /// sign the file draws the line leaning.</summary>
@@ -235,8 +245,8 @@ internal static class FamilySolver
             // What the relations determine does not depend on the values: the structure is asked with the slope as saved.
             if (equation.SlopeParameterId is not long slope || structureOnly) continue;
             if (!values.TryGetValue(slope, out double angle)) return Refused("underdetermined", [slope]);
-            if (!GivesSlope(angle, equation.SlopeObtuse)) return Refused("inconsistent", [equation.SourceElementId]);
-            tangents[e] = Math.Abs(Math.Tan(angle));
+            if (SlopeScale(equation, angle) is not double scale) return Refused("inconsistent", [equation.SourceElementId]);
+            tangents[e] = scale;
         }
 
         var pivots = new Dictionary<int, Row>(); // reduced: each row holds its own pivot, with 1, and free variables
@@ -274,7 +284,7 @@ internal static class FamilySolver
         }
         // Whether a label gives a side its slope: the side turns in the types, and with it every line the relations hold an end
         // of an arc on through it, whether the end is on that side or tied to it by other relations.
-        bool turning = model.Equations.Any(equation => equation.SlopeParameterId != null);
+        bool turning = model.Equations.Any(equation => equation.SlopeParameterId != null && equation.SlopeFunction == FamilySlopeFunction.Tangent);
         // The line the relations hold an end of an arc on, when they leave its two coordinates one variable t to move with:
         // u = u0 + u1·t and v = v0 + v1·t. A variable no relation places is its own t.
         (int Free, double U0, double U1, double V0, double V1)? LineOf(FamilyArcEnd end)

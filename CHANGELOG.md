@@ -10,6 +10,15 @@ API between minor releases.
 
 - The types of a family are now computed, in C# and in the page, in these further cases; before, such a family kept the shape
   stored for every type:
+  - A path leg that a labelled angle turns: an arc between a leg along an axis and a leg along no axis, with no tangent
+    constraint, whose end on the axis leg the sketch holds at its angle and whose other end joins the slanted leg by a point only, the
+    one angle between its two ends being a label below a right angle, and a second angle of that label between the whole leg and a plane
+    across the axis telling the slope of the leg. The label turns the slanted leg in every type, which stays
+    tangent to the arc (the end of the arc is the centre plus the radius by the cosine and the sine of the label; a leg with a labelled
+    length runs that long along the cosine and the sine, and one between two such arcs of one label, the same way, lies on the line
+    through both). A label at or beyond a right angle, or an arc whose angle, lock, label or turning does not meet this, is refused
+    (the page does the same). The equation carries a slope function (tangent, sine or cosine). New tests: `FamilyTurnedBendTests`,
+    `FamilyTypeProgramTests`.
   - A radial array of loaded instances is read (its centre, circle, angles and count) and computed: each member stands the
     radius of the type from the centre along the direction the file stores, the stored state must equal the turn of the first
     member by the stored angles (else refused), one dimension must name the array, and a type that gives another count or a

@@ -65,9 +65,9 @@ internal static class FamilySavedState
             double? tangent = null;
             if (equation.SlopeParameterId is long slope)
             {
-                if (!values.TryGetValue(slope, out double angle) || !FamilySolver.GivesSlope(angle, equation.SlopeObtuse))
+                if (!values.TryGetValue(slope, out double angle) || FamilySolver.SlopeScale(equation, angle) is not double scale)
                     return Mismatch($"relation of {equation.SourceElementId}");
-                tangent = Math.Abs(Math.Tan(angle));
+                tangent = scale;
             }
             if (!(Math.Abs(equation.Terms.Select((term, t) => FamilySolver.Coefficient(term, t, tangent) * positions[term.Variable]).Sum()
                     - target) <= Tolerance))

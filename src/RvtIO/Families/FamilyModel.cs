@@ -8,6 +8,15 @@ internal readonly record struct FamilyVariable(double Stored, bool Anchored);
 /// <summary>A variable and how many of it a relation counts: a whole number, or the slope at which an angle holds a slanted line.</summary>
 internal readonly record struct FamilyTerm(int Variable, double Coefficient);
 
+/// <summary>What the label of a <see cref="FamilyEquation.SlopeParameterId"/> relation is taken of: its tangent (the slope of a line),
+/// or its sine or cosine (an end of an arc that it turns).</summary>
+internal enum FamilySlopeFunction
+{
+    Tangent,
+    Sine,
+    Cosine,
+}
+
 /// <summary>
 /// Σ Coefficient·variable = <c>Sign</c>·the value of <c>ParameterId</c> when it is set, otherwise <c>Constant</c>.
 /// <c>SourceElementId</c> is the record of the family the relation comes from. A weak relation, from an unlocked dimension,
@@ -21,13 +30,17 @@ internal readonly record struct FamilyTerm(int Variable, double Coefficient);
 /// of the angle it was saved with on one side of a right angle (<c>SlopeObtuse</c>: beyond it); a type that gives the label a
 /// value on the other side, or none between zero and a half turn, is refused, as nothing shows how Revit leans the line there.
 /// A relation without the parameter takes the coefficients as they are.
+/// With a <c>SlopeFunction</c> of sine or cosine the others of those terms are the sine or the cosine of the label instead: the end of
+/// an arc that the label turns by its angle from an end on an axis is the centre plus the radius times them; such a label is an
+/// angle below a right angle in every type.
 /// With a <c>TrigParameterId</c> the relation is the run of a point along one axis from another, along a line a label turns: its
 /// right side is (<c>Sign</c>·the value of <c>ParameterId</c> + <c>Constant</c>) times the cosine (the sine, with <c>TrigSine</c>)
 /// of the label, so the length along the line may be a label too.
 /// </summary>
 internal sealed record FamilyEquation(IReadOnlyList<FamilyTerm> Terms, long? ParameterId, int Sign, double Constant,
     int SourceElementId, bool IsWeak = false, bool IsOffset = false, bool MustHold = false, bool WorkPlane = false,
-    long? SlopeParameterId = null, bool SlopeObtuse = false, long? TrigParameterId = null, bool TrigSine = false, bool Level = false, bool KeepsShape = false)
+    long? SlopeParameterId = null, bool SlopeObtuse = false, long? TrigParameterId = null, bool TrigSine = false, bool Level = false, bool KeepsShape = false,
+    FamilySlopeFunction SlopeFunction = FamilySlopeFunction.Tangent)
 {
     /// <summary>The right side of the relation in a type that gives the labels <paramref name="values"/>, or the parameter that
     /// is missing from them.</summary>

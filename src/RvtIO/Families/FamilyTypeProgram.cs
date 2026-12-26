@@ -454,6 +454,7 @@ internal static class FamilyTypeProgram
                     {
                         json.WriteNumber("slope", slope);
                         json.WriteBoolean("obtuse", equation.SlopeObtuse);
+                        if (equation.SlopeFunction != FamilySlopeFunction.Tangent) json.WriteNumber("fn", (int)equation.SlopeFunction);
                     }
                     if (equation.TrigParameterId is long trig)
                     {

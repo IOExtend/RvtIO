@@ -352,10 +352,16 @@
       if (!values.has(equation.slope)) return refusalOfIds('underdetermined', [equation.slope]);
       const angle = values.get(equation.slope);
       // Only an angle between zero and a half turn, on the side of a right angle that the file saved it on, and not a right angle
-      // (a line straight up has no tangent), gives a slope; a label that is not a number gives none.
-      if (!(angle > 0 && angle < Math.PI && (angle > Math.PI / 2) === equation.obtuse && Math.abs(Math.cos(angle)) > SLOPE_LIMIT))
-        return refusalOfIds('inconsistent', [equation.source]);
-      tangents.push(Math.abs(Math.tan(angle)));
+      // (a line straight up has no tangent), gives a slope; a label that is not a number gives none. The sine and the cosine of an
+      // arc's turn (fn 1 and 2) are only taken below a right angle.
+      if (equation.fn === undefined) {
+        if (!(angle > 0 && angle < Math.PI && (angle > Math.PI / 2) === equation.obtuse && Math.abs(Math.cos(angle)) > SLOPE_LIMIT))
+          return refusalOfIds('inconsistent', [equation.source]);
+        tangents.push(Math.abs(Math.tan(angle)));
+      } else {
+        if (!(angle > 0 && angle < Math.PI / 2)) return refusalOfIds('inconsistent', [equation.source]);
+        tangents.push(equation.fn === 1 ? Math.sin(angle) : Math.cos(angle));
+      }
     }
     // The coefficient of the term `index` of a relation: of a slope a label gives, those after the first two are the tangent, with
     // the sign the file draws the line leaning.
@@ -406,7 +412,7 @@
     const arcEnds = model.arcEnds ?? [];
     // Whether a label gives a side its slope: the side turns in the types, and with it every line the relations hold an end of an
     // arc on through it, whether the end is on that side or tied to it by other relations.
-    const turning = model.equations.some((equation) => equation.slope !== undefined);
+    const turning = model.equations.some((equation) => equation.slope !== undefined && equation.fn === undefined);
     // The line the relations hold an end of an arc on, when they leave its two coordinates one variable t to move with:
     // u = u0 + u1*t and v = v0 + v1*t. A variable no relation places is its own t.
     const lineOf = (u, v) => {
