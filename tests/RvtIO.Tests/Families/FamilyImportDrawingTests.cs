@@ -1,3 +1,4 @@
+using System.Text.Json;
 using RvtIO.Families;
 using RvtIO.Meshes;
 using RvtIO.Model;
@@ -36,7 +37,7 @@ public partial class FamilyTypeProgramTests
     // The host stands a frame; the frame stands one or two instances of drawing A. A parameter of the frame that the host
     // gives chooses the symbol of drawing B for them in the types that name it.
     private static (FamilyPreparation Prepared, FamilyRecords Host) Chosen(bool withVariant = true, double[][]? hostBasis = null,
-        int? secondMaterial = null, int secondVariantMaterial = 8)
+        int? secondMaterial = null, int? sharedVariantMaterial = null)
     {
         var (first, second) = (Drawing(998, 1, 7), Drawing(997, 2, 8));
         var inner = new FamilyPlacement(DrawingElement, DrawingSymbolA, DrawingSymbolA, [0, 1, 2], Identity, null);
@@ -55,14 +56,16 @@ public partial class FamilyTypeProgramTests
         var drawings = new Dictionary<int, NestedPlacementState> { [DrawingElement] = WithVariant(first, second) };
         if (secondMaterial is int material)
         {
-            // The saved drawing geometry is shared, but the alternate drawing is prepared separately for each placement.
+            // The saved drawing geometry is shared; the alternate can be prepared separately or share its geometry too.
             int other = DrawingElement + 1;
             frame = new FamilyModel([.. frame.Variables, new(4.5, true)], [], [])
             {
                 Placements = [inner, inner with { ElementId = other, Origin = [3, 1, 2] }],
             };
             frameRecords = frameRecords with { Associations = [.. frameRecords.Associations, new(other, -1, DrawingChooser)] };
-            drawings[other] = WithVariant(Drawing(998, 1, material) with { Shape = first.Shape }, Drawing(997, 2, secondVariantMaterial));
+            var otherVariant = Drawing(997, 2, sharedVariantMaterial ?? 8);
+            if (sharedVariantMaterial != null) otherVariant = otherVariant with { Shape = second.Shape };
+            drawings[other] = WithVariant(Drawing(998, 1, material) with { Shape = first.Shape }, otherVariant);
         }
         var preparedFrame = new FamilyPreparation(frame, new Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>(), [], null)
         {
@@ -122,6 +125,29 @@ public partial class FamilyTypeProgramTests
         Assert.Equal(4, expected.Elements!.SelectMany(element => element.Meshes).Sum(mesh => mesh.Indices.Length / 3));
 
         Assert.Equal(["", ""], AssertSameNested(prepared, host, [(HostChooser, DrawingSymbolA)], [(HostChooser, DrawingSymbolB)]));
+    }
+
+    [SkippableTheory]
+    [InlineData(DrawingSymbolA, 7, 8)]
+    [InlineData(DrawingSymbolB, 8, 9)]
+    public void DrawingsUseTheMaterialsOfTheSelectedPlacementInThePage(int symbol, int first, int second)
+    {
+        var (prepared, host) = Chosen(secondMaterial: 8, sharedVariantMaterial: 9);
+        var values = new Dictionary<long, double> { [HostChooser] = symbol };
+        var expected = ElementMeshes.ComputeShape(prepared, host, values, MaterialOf, ElementMeshes.SmoothFacets);
+        Assert.Null(expected.Refusal);
+        (int, int)[] counts = [(first, 2), (second, 2)];
+        Assert.Equal(counts, Assert.Single(expected.Elements!).Meshes.Select(mesh => (mesh.MaterialId, mesh.Indices.Length / 3)));
+
+        var (data, materials) = FamilyTypeProgram.Describe(prepared, host, [values], MaterialOf, IsMaterial, Scale, ElementMeshes.SmoothFacets);
+        using var description = JsonDocument.Parse(data);
+        Assert.Equal(2, description.RootElement.GetProperty("shapes").EnumerateArray().Count(shape => shape.TryGetProperty("imports", out _)));
+        var actual = Assert.Single(Run(data));
+        Assert.Null(actual.Refusal);
+        Assert.Equal(counts, Assert.Single(actual.Elements!).Meshes.Select(mesh => (mesh.Material, mesh.Indices.Length / 3)));
+        Assert.Contains(first, materials);
+        Assert.Contains(second, materials);
+        Compare([expected], [actual], "repeated drawings", prepared);
     }
 
     // The host is mirrored across x, or turned a quarter about z: the drawing goes with the frame, in C# and in the page. The frame

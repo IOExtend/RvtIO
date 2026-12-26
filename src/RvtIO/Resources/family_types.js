@@ -2101,7 +2101,7 @@
     }
     for (const revolution of shape.revolutions) place(revolution.id, revolutionFaces(revolution, positions, facetsPerTurn));
     for (const sweep of shape.sweeps) place(sweep.id, sweepFaces(sweep, positions, facetsPerTurn));
-    // An imported drawing is drawn as its document stores it, with the material of its face.
+    // An imported drawing is drawn as its document stores it; its placement supplies the material.
     for (const face of shape.importFaces ?? []) {
       faces.push({
         form: face.form, key: face.key, material: face.material, outer: ring(face.outer),
@@ -3896,8 +3896,7 @@
     };
   };
 
-  // The faces of an imported drawing as they come in the data: compressed with gzip, little-endian; for each face the form it
-  // belongs to, its number, its material, its normal, and its rings of corners (FamilyTypeProgram.ImportFaces).
+  // The faces of an imported drawing, packed by FamilyTypeProgram.PackedImports. Older data stores a material instead of -1.
   const readImports = async (text) => {
     const packed = Uint8Array.from(atob(text), (character) => character.charCodeAt(0));
     const buffer = await new Response(new Blob([packed]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
@@ -3915,7 +3914,9 @@
         for (let corners = int(); corners > 0; corners--) ring.push([double(), double(), double()]);
         rings.push(ring);
       }
-      faces.push({ form, key: `${form} ${number}`, material, normal, outer: rings[0], inner: rings.length > 1 ? rings.slice(1) : null });
+      // ImportKey uses Side, the face number as the loop, and no segment.
+      faces.push({ form, key: `${form} 2 ${number} -1`, material: material === -1 ? undefined : material,
+        normal, outer: rings[0], inner: rings.length > 1 ? rings.slice(1) : null });
     }
     return faces;
   };
@@ -4043,7 +4044,11 @@
           return refusal('unsupported-construct', `instance ${placed.id} of nested family ${whole.owner}`);
         if (innerGiven.refusal) return { refusal: innerGiven.refusal };
         // A parameter that chooses the type of the instance may give it the drawing of another loaded family in this type.
-        const within = innerGiven.shape === undefined ? stored : { ...stored, shape: innerGiven.shape };
+        const within = innerGiven.shape === undefined && innerGiven.variant === undefined ? stored : {
+          ...stored,
+          shape: innerGiven.shape ?? stored.shape,
+          faces: innerGiven.variant === undefined ? stored.faces : data.variantFaces[innerGiven.variant],
+        };
         const found = solveInstance(within, innerGiven, placed.origin.map((variable) => solved.positions[variable]), placed, solved.positions);
         if (found.refusal) return found;
         inside.push(found);
@@ -4092,7 +4097,7 @@
       const joining = (shape.combinations ?? []).filter((combination) => combination.members.every((member) => drawn.has(member)));
       const cutters = new Set((shape.combinations ?? []).flatMap((combination) => combination.voids ?? []));
       const faces = placedFaces(shape, solved.positions, origin, placement, facets, joining.length > 0);
-      // A face of an imported drawing has its material already.
+      // Only imports from older data already have a material.
       if (faces.some((face) => !cutters.has(face.form) && face.material === undefined && instance.faces[face.key] === undefined)) return null;
       // A face whose material a parameter of the loaded family gives names it, with what the face has without one.
       const finished = (face) => {
