@@ -129,6 +129,59 @@ public partial class FamilyTypeProgramTests
         }
     }
 
+    [Fact]
+    public void TwoStretchedInstancesInsideALoadedFamilyRecalculateTheirHeldOffsets()
+    {
+        var (prepared, host) = Framed(Identity);
+        var frame = prepared.Nested![Standing].Shape;
+        var inside = frame.Inner!;
+        var cylinder = inside.Prepared.Nested![Inside];
+        var first = frame.Model.Placements.Single() with { Flex = new(SyntheticSweep.Height, 3) };
+        var second = first with { ElementId = Inside + 1, Flex = new(SyntheticSweep.Height, 4) };
+        var records = inside.Records with
+        {
+            Associations = [.. inside.Records.Associations, .. inside.Records.Associations.Select(association =>
+                association with { ElementId = second.ElementId })],
+        };
+        var source = Stretchable().Calc.Sources.Single();
+        FamilyHeldPlaces.HeldCalc Hold(FamilyPlacement placement, long id) => new(
+            new FamilyHeldPlane(placement.ElementId, [FrameHeight], "top") { Offsets = [new(0, 2, 2, 0)] },
+            placement, cylinder.Shape, [source], [id], [source.Variable!.Value]);
+        var model = frame.Model with
+        {
+            Variables = [.. frame.Model.Variables, new(0, false), new(0, false)],
+            // The difference from the saved 2-foot top is the stretch of each cylinder.
+            Equations = [new([new(3, 1), new(2, 2)], 800, 1, 0, Inside, IsOffset: true),
+                new([new(4, 1), new(2, 2)], 801, 1, 0, second.ElementId, IsOffset: true)],
+            Placements = [first, second],
+        };
+        var loaded = inside.Prepared with
+        {
+            Model = model,
+            Nested = new Dictionary<int, NestedPlacementState> { [Inside] = cylinder, [second.ElementId] = cylinder },
+            HeldCalcs = [Hold(first, 800), Hold(second, 801)],
+        };
+        frame = new NestedShape
+        {
+            Link = frame.Link, Model = model, Formulas = frame.Formulas, TypeValues = frame.TypeValues, Inner = new(loaded, records),
+        };
+        var placement = prepared.Model!.Placements.Single();
+        var values = new Dictionary<long, double> { [HostRadius] = 1, [HostHeight] = 2, [HostShown] = 1 };
+        var stored = new double[] { 1.5, 0.25, 2 };
+
+        var (saved, savedRefusal) = FamilyNested.Solve(frame, placement, host, values, stored);
+        Assert.Null(savedRefusal);
+        Assert.Equal(2, saved!.Inner.Count);
+        values[HostHeight] = 3;
+        var (changed, refusal) = FamilyNested.Solve(frame, placement, host, values, stored);
+
+        Assert.Null(refusal);
+        Assert.Equal(3, changed!.Values[800], 9);
+        Assert.Equal(3, changed.Values[801], 9);
+        Assert.Equal(2, changed.Inner.Count);
+        Assert.All(changed.Inner, item => Assert.Equal(4, item.Solution.Values[SyntheticSweep.Height], 9));
+    }
+
     private static T Private<T>(string name, params object?[] arguments) => (T)typeof(ElementMeshes).GetMethod(name,
         BindingFlags.NonPublic | BindingFlags.Static)!.Invoke(null, arguments)!;
 

@@ -246,8 +246,10 @@ internal static class FamilyHeldPlaces
             if (!calc.Variants.TryGetValue(chosen, out var variant)) return null;
             calc = variant with { Ids = calc.Ids };
         }
-        var (solution, _) = FamilyNested.Solve(calc.Shape, calc.Placement, records, values,
-            calc.Placement.Flex is { } flex ? [.. stored, .. new double[flex.Variable + 1 - stored.Count]] : stored, calc.Asked);
+        // An already prepared host has the stretch variables in its stored positions.
+        if (calc.Placement.Flex is { } flex && flex.Variable >= stored.Count)
+            stored = [.. stored, .. new double[flex.Variable + 1 - stored.Count]];
+        var (solution, _) = FamilyNested.Solve(calc.Shape, calc.Placement, records, values, stored, calc.Asked);
         if (solution == null) return null;
         double[] found = [.. Enumerable.Range(0, calc.Ids.Count).Select(i => Placed(solution, calc.Placement, held.Offsets[i].Axis, calc.Sources[i]))];
         return found.All(double.IsFinite) ? found : null;
