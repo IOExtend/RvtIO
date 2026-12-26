@@ -507,6 +507,7 @@ public partial class IfcExporter
             foreach (var (element, original) in lightSourceGeometry) element.Geometry = original;
             foreach (var (element, original) in computedSymbolGeometry) element.Geometry = original;
             _facetedPlans.Clear(); // plans nobody asked for must not outlive the export
+            _typeReferences.Clear(); // decoded type references must not outlive the export either
             _userParameters = null;
         }
     }
@@ -581,7 +582,6 @@ public partial class IfcExporter
         _exportedElementQualities.Clear();
         _usedExportIds.Clear();
         _offStoreyLevelElementIds.Clear();
-        _typeReferences.Clear();
         _storeyLevels.Clear();
         _storeyGlobalIds.Clear();
         _recessOpeningEntityIds.Clear();
