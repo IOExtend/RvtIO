@@ -27,7 +27,7 @@ internal readonly record struct FamilyTerm(int Variable, double Coefficient);
 /// </summary>
 internal sealed record FamilyEquation(IReadOnlyList<FamilyTerm> Terms, long? ParameterId, int Sign, double Constant,
     int SourceElementId, bool IsWeak = false, bool IsOffset = false, bool MustHold = false, bool WorkPlane = false,
-    long? SlopeParameterId = null, bool SlopeObtuse = false, long? TrigParameterId = null, bool TrigSine = false)
+    long? SlopeParameterId = null, bool SlopeObtuse = false, long? TrigParameterId = null, bool TrigSine = false, bool Level = false)
 {
     /// <summary>The right side of the relation in a type that gives the labels <paramref name="values"/>, or the parameter that
     /// is missing from them.</summary>
@@ -138,6 +138,10 @@ internal sealed record FamilyRevolution(int ElementId, IReadOnlyList<IReadOnlyLi
     int AxisPosition, int PlanePosition, IReadOnlyDictionary<FamilyFaceKey, int> Materials, long? MaterialParameterId,
     long? VisibilityParameterId, IReadOnlyList<IReadOnlyList<FamilyArcSegment?>>? Arcs = null)
 {
+    /// <summary>The corners of the profile that no join makes: the end of the curve before it and the start of the one after, which
+    /// the profile closes only where a type keeps them together.</summary>
+    public IReadOnlyList<FamilyGap> Gaps { get; init; } = [];
+
     /// <summary>The angle, in radians, the turn starts at, from where the sketch draws the profile, positive towards the
     /// positive end of the axis <c>Normal</c>: 0 for a whole turn no parameter gives an angle of.</summary>
     public double StartAngle { get; init; }
@@ -312,7 +316,16 @@ internal sealed record FamilyPlacement(int ElementId, int SymbolId, int MasterSy
     /// <summary>How a label turns it, for an instance that stands on a leg a label turns (<see cref="FamilyLegTurn"/>); null for any
     /// other.</summary>
     public FamilyLegTurn? Leg { get; init; }
+
+    /// <summary>The parameter of its loaded family that the planes the host holds stretch, for an instance whose length nothing gives
+    /// (<see cref="FamilyFlex"/>); null for any other.</summary>
+    public FamilyFlex? Flex { get; init; }
 }
+
+/// <summary>A number of an instance that nothing gives and the planes the host holds stretch: the parameter <c>ParameterId</c> of
+/// the loaded family is what its type holds plus the change <c>Variable</c> of the model, which is nothing unless the relations of
+/// the host need it.</summary>
+internal sealed record FamilyFlex(long ParameterId, int Variable);
 
 /// <summary>The basis of an instance turned by <c>angle</c> in the plane of the axes <c>across</c> and <c>normal</c>, from the first
 /// towards the second: every image of an axis turns, so the instance turns about its own origin.</summary>

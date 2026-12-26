@@ -55,9 +55,11 @@ internal static class FamilySweepBuilder
                 sweeps.Add(sweep);
                 continue;
             }
-            var (cut, refusal) = Cut(sweep, positions, faces);
+            // A sweep that instances cut is stored cut: it says where the arc is divided, not how its ends are turned.
+            bool cutBy = model.CutForms.ContainsKey(sweep.ElementId);
+            var (cut, refusal) = Cut(sweep, positions, faces, cutBy);
             if (cut == null) return (null, refusal);
-            sweeps.Add(WithCaps(WithFacets(cut, positions, faces), positions, faces));
+            sweeps.Add(cutBy ? cut : WithCaps(WithFacets(cut, positions, faces), positions, faces));
         }
         return (sweeps.Zip(model.Sweeps).All(pair => ReferenceEquals(pair.First, pair.Second)) ? model : model with { Sweeps = sweeps }, null);
     }
@@ -66,13 +68,16 @@ internal static class FamilySweepBuilder
     /// arc of the path on an arc of the profile between the lines of the divisions of both its edges (see
     /// <see cref="ArcDivisions"/>) and the circle of the profile in the same facets round every arc: the faces have corners on each of
     /// those lines, and each arc of the profile has as many faces on it as it has facets for every division. A sweep with no arc on
-    /// its path is as it was.</summary>
+    /// its path is as it was. The faces of a sweep that voids cut (<paramref name="cutBy"/>) are split where the voids cut them, so
+    /// neither their count nor their corners say where the arcs are divided: the sweep is read when its profile has no arc and every
+    /// curved face of the file lies on the surface of a line of it.</summary>
     internal static (FamilySweep? Sweep, RvtFamilyRefusal? Refusal) Cut(FamilySweep sweep, IReadOnlyList<double> positions,
-        IReadOnlyList<GeoFace> stored)
+        IReadOnlyList<GeoFace> stored, bool cutBy = false)
     {
         var rings = Rings(sweep, positions).ToList();
         if (rings.Count == 0) return (sweep, null);
         (FamilySweep?, RvtFamilyRefusal?) Refused() => (null, new("unsupported-construct", $"cut of an arc of sweep {sweep.ElementId}"));
+        if (cutBy && sweep.Arcs != null) return Refused();
         var curved = stored.Where(face => face.Surface != null).ToList();
         var facets = new Dictionary<(int Loop, int Arc), int>();
         var rounds = Pieces(sweep, positions).Where(piece => piece.Ring >= 0).ToList();
@@ -84,6 +89,13 @@ internal static class FamilySweepBuilder
             faces.RemoveAll(face => rounds.Any(other => other.Ring != piece.Ring && other.Lines is { Length: > 1 } && other.Takes(face)
                 && Off(rings, other, face) + 2 * Tolerance / rings[piece.Ring].Radius < Off(rings, piece, face)));
             if (faces.Count == 0) continue;
+            // The voids split the faces of the file, so where it divides the arc is not seen in them: they lie on the surface of the
+            // line, and that is the whole of what is read (checked below for every curved face).
+            if (cutBy)
+            {
+                facets[(piece.Loop, piece.Arc)] = 1;
+                continue;
+            }
             var ring = rings[piece.Ring];
             var corners = faces.SelectMany(face => face.OuterVertices!).Select(ring.Locate).ToList();
             double slack = Tolerance / corners.Min(corner => corner.Radial);
@@ -96,6 +108,7 @@ internal static class FamilySweepBuilder
             if (faces.Count % divisions != 0 || facets.GetValueOrDefault((piece.Loop, piece.Arc), count) != count) return Refused();
             facets[(piece.Loop, piece.Arc)] = count;
         }
+        if (cutBy && curved.Any(face => !rounds.Any(piece => piece.Takes(face)))) return Refused();
         FamilyArcSegment? Faceted(int loop, int arc) => sweep.Arcs![loop][arc] is { } own && facets.TryGetValue((loop, arc), out int count)
             ? own with { Facets = count } : sweep.Arcs[loop][arc];
         return (sweep with
@@ -293,6 +306,19 @@ internal static class FamilySweepBuilder
         var (flat, curved) = Build(sweep, positions, facetsPerTurn);
         return FamilyTurnedFrame.Back([.. flat, .. curved], sweep.Lean);
     }
+
+    /// <summary>The faces of <see cref="Faces"/>, each with whether it is flat: an end face, or a face of a plane that lines of the
+    /// profile sweep, and not a facet of a curved side.</summary>
+    internal static (List<GeoFace> Faces, List<bool> Flat) FlatFaces(FamilySweep sweep, IReadOnlyList<double> positions, int facetsPerTurn = 0)
+    {
+        var (flat, curved) = Build(sweep, positions, facetsPerTurn);
+        return (FamilyTurnedFrame.Back([.. flat, .. curved], sweep.Lean), [.. flat.Select(_ => true), .. curved.Select(_ => false)]);
+    }
+
+    /// <summary>Whether a point lies on a curved side of the sweep, or on the chord of a facet of it that the divisions of an arc
+    /// of the path make: where a cut leaves a corner of a face of the file.</summary>
+    internal static bool OnCurvedSide(FamilySweep sweep, IReadOnlyList<double> positions, double[] point) =>
+        Pieces(sweep, positions).Any(piece => piece.Reaches(point));
 
     /// <summary>The faces of <see cref="Faces"/>, each with what it comes from: the end it caps and the loop of the profile, or the
     /// loop and line of the profile it is swept from, the leg of the path (or, past the legs, the arc of the path) it is swept

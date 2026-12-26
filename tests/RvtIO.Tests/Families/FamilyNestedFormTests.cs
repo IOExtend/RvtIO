@@ -848,13 +848,67 @@ public class FamilyNestedFormTests
         new($"{radius} {shows} {finish} {width}",
             [Number(Width, width), Number(Height, 2), Number(Radius, radius), Whole(Shows, shows), Key(Finish, finish)]);
 
+    // The loaded family's top edge is a quarter of an ellipse: the host holds the instance, which its saved type resizes, as faces
+    // of that ellipse cut into pieces, with no exact surface; a face between the same two rims that is straight is a cone.
+    private static RvtDocument ResizedEllipse(int pieces)
+    {
+        var loaded = SyntheticRevolution.Ellipsed();
+        loaded = loaded with { Revolutions = [loaded.Revolutions![0] with { Id = Form }] };
+        var document = Host(loaded, null, 2, [Number(102, 0.5), Number(103, 0.3)], [Type(radius: 3), Type(radius: 2.5)]);
+        var (model, _) = FamilyModelBuilder.Build(loaded);
+        var revolution = Assert.Single(model!.Revolutions);
+        var cut = revolution with
+        {
+            Arcs = [.. revolution.Arcs!.Select(loop => (IReadOnlyList<FamilyArcSegment?>)[.. loop.Select(arc => arc is { } one
+                ? one with { Facets = pieces } : (FamilyArcSegment?)null)])],
+        };
+        var positions = FamilySolver.Solve(model, new Dictionary<long, double> { [Width] = 3, [Height] = 2, [102] = 0.5, [103] = 0.3 }).Positions!;
+        var geometry = document.GetElement(Instance)!.Geometry!;
+        geometry.Faces.Clear();
+        var keys = new List<FamilyFaceKey>();
+        var faces = FamilyRevolutionBuilder.Faces(cut, positions, key => { keys.Add(key); return 0; });
+        int axis = revolution.Axis, normal = revolution.Normal, across = 3 - axis - normal;
+        double[] centre = new double[3];
+        (centre[across], centre[normal]) = (positions[revolution.AxisPosition], positions[revolution.PlanePosition]);
+        double[] Along(int i) => [.. Enumerable.Range(0, 3).Select(c => c == i ? 1.0 : 0)];
+        var round = ExactSurface.Cylinder([.. centre.Select((c, i) => c + Origin[i])], Along(across), Along(normal), Along(axis), 3);
+        // Side 1 of the profile is the straight side, a cylinder the file stores with its surface; side 2 is the ellipse.
+        geometry.Faces.AddRange(faces.Zip(keys, (face, key) =>
+        {
+            var placed = Placed(face);
+            if (key is { Kind: FamilyFaceKind.Side, Segment: 1 }) placed.Surface = round;
+            return placed;
+        }));
+        return document;
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(4)]
+    public void AnEllipseTheHostCutsInPiecesIsComputed(int pieces)
+    {
+        var computed = ElementMeshes.ComputeFamilyType(ResizedEllipse(pieces), 1);
+
+        Assert.True(computed.Refusal == null, computed.Refusal?.Detail);
+    }
+
+    // One piece has its corners on the two rims only: it is a cone as much as an ellipse, so the stored faces do not tell.
+    [Fact]
+    public void AnEllipseTheHostStoresAsOneStraightPieceIsRefused()
+    {
+        Assert.Equal("saved-state-mismatch", ElementMeshes.ComputeFamilyType(ResizedEllipse(1), 1).Refusal?.Code);
+    }
+
     /// <summary>The door leaf with an instance of the loaded family at <see cref="Origin"/>, whose radius (the width of a sweep),
     /// visibility and material its parameters give; the file stores the first type.</summary>
     internal static RvtDocument Host(FamilyRecords loaded, params RvtFamilyType[] types) => Host(loaded, own: null, types);
 
     /// <summary>As <see cref="Host(FamilyRecords, RvtFamilyType[])"/>, or, with <paramref name="own"/>, with the material the
     /// loaded family's own type gives, which the host does not.</summary>
-    private static RvtDocument Host(FamilyRecords loaded, int? own, params RvtFamilyType[] types)
+    private static RvtDocument Host(FamilyRecords loaded, int? own, params RvtFamilyType[] types) => Host(loaded, own, null, null, types);
+
+    // ownWidth is the width the loaded family's own type gives (the sweep and the cylinder have theirs); extra, its other parameters.
+    private static RvtDocument Host(FamilyRecords loaded, int? own, double? ownWidth, Parameter[]? extra, RvtFamilyType[] types)
     {
         var (nestedModel, refusal) = FamilyModelBuilder.Build(loaded);
         Assert.Null(refusal);
@@ -883,7 +937,7 @@ public class FamilyNestedFormTests
         // The loaded family's own parameters 100, 101 and 105: the radius and the height of the cylinder, or the width, height
         // and depth of the sweep.
         const long Depth = 105;
-        double first = swept ? 2 : 1;
+        double first = ownWidth ?? (swept ? 2 : 1);
 
         var info = new RevitFileInfo { FamilyOwnerId = 1, IsStandaloneFamily = true };
         info.Elements.Add(new Element { Id = Concrete, Name = "Concrete", CategoryId = (int)BuiltInCategory.OST_Materials });
@@ -906,6 +960,7 @@ public class FamilyNestedFormTests
             [Shows] = new(Shows, StorageType.Integer, null, false, new(1)),
             [Finish] = new(Finish, StorageType.ElementId, null, false, new(finish)),
         };
+        foreach (var other in extra ?? []) rows[other.Id] = new(other.Id, StorageType.Double, null, false, new((double)other.Value!));
         var nested = new NestedFamilyData(
             new LoadedFamily(999, 1, 5, new Dictionary<long, long>
             {
@@ -915,7 +970,7 @@ public class FamilyNestedFormTests
             {
                 Elements = [new(Form, swept ? "SweepElem" : "RevolutionElem", true, true, false, true, false)],
                 Types = new(0, [new("loaded",
-                    [Number(Width, first), Number(Height, 2), Number(Depth, 0.2), Whole(Shows, 1), Key(Finish, finish)])]),
+                    [Number(Width, first), Number(Height, 2), Number(Depth, 0.2), Whole(Shows, 1), Key(Finish, finish), .. extra ?? []])]),
                 Records = loaded,
             },
             new FamilyFormulas(null!, null!, rows, []));

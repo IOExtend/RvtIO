@@ -245,6 +245,10 @@ internal sealed record FamilySweepRecord(int Id, int PathSketchId, double[] Path
 {
     public FamilyLoadedProfile? Loaded { get; init; }
 
+    /// <summary>The faces of the sweep that the file stores as flat faces in one plane square to an axis, by face tag: the axis
+    /// and where the plane is.</summary>
+    public IReadOnlyDictionary<int, (int Axis, double At)> Levels { get; init; } = new Dictionary<int, (int, double)>();
+
     /// <summary>Whether the profile was turned across the axis its leg runs most along (see <see cref="FamilyProfileLevel"/>).</summary>
     public bool Leveled { get; init; }
 
@@ -353,6 +357,9 @@ internal sealed record FamilyInstanceRecord(int Id, int SymbolId, int MasterSymb
 internal sealed record FamilySymbolRecord(int Id, long FamilyId, IReadOnlyList<FamilyAssociation> Associations,
     IReadOnlyDictionary<int, FamilyLocalPlane> Planes)
 {
+    /// <summary>The name of the symbol, which is the name of the type of its loaded family it stands for; null when the file gives none.</summary>
+    public string? Name { get; init; }
+
     /// <summary>The numbers the symbol holds for its parameters, by the id of each parameter in the file.</summary>
     public IReadOnlyDictionary<long, double> Values { get; init; } = new Dictionary<long, double>();
 
@@ -413,6 +420,10 @@ internal sealed record FamilyRecords(IReadOnlyList<FamilyDimensionRecord> Dimens
 
     /// <summary>The forms that stand for the face a loaded family is placed on, cut by voids of its own: never drawn, and stored cut.</summary>
     public IReadOnlySet<int> StandIns { get; init; } = new HashSet<int>();
+
+    /// <summary>The voids that cut the stand-in forms: the shape of such a family is made of them, so none is left out for want of
+    /// a dimension that names it.</summary>
+    public IReadOnlySet<int> StandInVoids { get; init; } = new HashSet<int>();
 
     /// <summary>The elements of the family by the numbers its table gives them, which the symbols of a family it is loaded into
     /// name them by (<see cref="FamilySymbolRecord.PlaneNumbers"/>).</summary>

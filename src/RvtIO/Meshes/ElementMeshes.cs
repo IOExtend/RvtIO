@@ -988,7 +988,9 @@ public static class ElementMeshes
                 : Computed(shape.Shape, standing, records, saved, positions, held, materialOf,
                     model.HeldPlanes.All(plane => plane.ElementId != placement.ElementId));
             if (state == null && shape.Shape != null) unmatched[placement.ElementId] = shape.Shape;
-            if (state != null) computed[placement.ElementId] = FamilyNested.WithStyleOfCategory(state, data.Data.Records!);
+            if (state != null)
+                computed[placement.ElementId] = FamilyNested.WithStyleOfCategory(state, data.Data.Records!) with
+                    { Variants = Variants(placement, records, types, family, familyId, info, materialOf) };
             // What turns with a parameter is not the shape the file stores.
             else if (held != null && placement.Turn == null && placement.Spin == null && placement.Leg == null && FamilyNested.Carry(data, info, standing, records, types, positions, held, refusal!)
                          is { } kept) carried[placement.ElementId] = kept;
@@ -1011,6 +1013,26 @@ public static class ElementMeshes
         return FamilyHeldPlaces.Calculate(prepared, family, types, unmatched);
     }
 
+    /// <summary>The imported drawings that a parameter choosing the type of an instance gives it in some type, instead of what its
+    /// loaded family is, by the symbol chosen: a drawing is what its document stores, so it needs no proof against the file. A symbol
+    /// of any other family is left out, and the type that chooses it is refused where the numbers of the instance are taken.</summary>
+    private static Dictionary<int, NestedPlacementState> Variants(FamilyPlacement placement, FamilyRecords records, RvtFamilyTypes types,
+        FamilyData family, long familyId, RevitFileInfo info, Func<GeoFace, int> materialOf)
+    {
+        var variants = new Dictionary<int, NestedPlacementState>();
+        foreach (var association in FamilyNested.AssociationsOf(placement, records).Where(item => item.ElementPropertyId == -1))
+            foreach (var type in types.Types)
+                if (type.Parameters.FirstOrDefault(item => item.Id == association.FamilyParameterId)?.Value is int symbolId
+                    && !variants.ContainsKey(symbolId) && records.Symbols!.FirstOrDefault(item => item.Id == symbolId) is { } symbol
+                    && symbol.FamilyId != familyId
+                    && (family.Nested ?? []).Where(item => item.Link.HostFamilyId == symbol.FamilyId).ToList() is [var data]
+                    && FamilyNested.Prepare(data, info, materialOf).Shape is { Imports.Count: > 0 } shape)
+                    variants[symbolId] = new NestedPlacementState(shape, shape.Imports.SelectMany(import => shape.Stored[import]
+                        .Select((face, index) => (Key: (import, FamilyNested.ImportKey(index)), Face: face)))
+                        .ToDictionary(item => item.Key, item => item.Face));
+        return variants;
+    }
+
     /// <summary>The faces an instance of a loaded family draws, each with its style: the faces the family builds, cut by the
     /// combinations it joins, and the instances inside it drawn the same way and placed where they stand. Null where a face has no
     /// stored face to take its style from, or a join gives no closed shape.</summary>
@@ -1020,6 +1042,9 @@ public static class ElementMeshes
         var nestedFaces = new List<GeoFace>();
         var drawn = new List<(int ElementId, GeoFace Face)>();
         var cutters = placed.Shown.Combinations.SelectMany(combination => combination.Voids).ToHashSet();
+        // The forms the instances inside it cut are drawn whole first, and cut below.
+        var cutForms = instance.Shape.Inner?.Prepared.Model!.CutForms;
+        var plates = new Dictionary<int, List<GeoFace>>();
         foreach (var (elementId, key, face) in FamilyNested.Faces(placed, placement, facetsPerTurn))
         {
             // The faces of the instances inside are drawn as those instances are, below.
@@ -1039,6 +1064,24 @@ public static class ElementMeshes
             face.NestedRenderStyleId = chosenBy == null ? held.NestedRenderStyleId : null;
             nestedFaces.Add(face);
             drawn.Add((elementId, face));
+            if (cutForms?.ContainsKey(elementId) == true)
+            {
+                if (!plates.TryGetValue(elementId, out var plate)) plates[elementId] = plate = [];
+                plate.Add(face);
+            }
+        }
+        foreach (var (form, plate) in plates)
+        {
+            // shortcut: a form cut by instances in a family that also joins forms is not drawn; upgrade when one is met.
+            if (FamilyNested.Joining(placed).Any()) return null;
+            var inside = instance.Shape.Inner!;
+            if (FamilyCutForms.VoidsOf(inside.Prepared, inside.Records, form, placed.Values, placed.Positions, facetsPerTurn).Voids is not { } voids
+                || FamilyCombine.Join([plate], [.. voids.Select(cutter => (IReadOnlyList<GeoFace>)[.. cutter.Faces.Select(face =>
+                    FamilyNested.Place(placement.Basis, placed.Origin, face.Normal, face.OuterVertices!, face.InnerVertices))])],
+                    materialOf) is not { Count: > 0 } cut)
+                return null;
+            nestedFaces.RemoveAll(face => plate.Contains(face));
+            nestedFaces.AddRange(cut);
         }
         if (FamilyNested.Joining(placed).ToList() is { Count: > 0 } joining)
         {
@@ -1050,7 +1093,8 @@ public static class ElementMeshes
         }
         foreach (var (_, own, within) in placed.Inner)
         {
-            var state = instance.Shape.Inner!.Prepared.Nested![own.ElementId];
+            var outer = instance.Shape.Inner!.Prepared.Nested![own.ElementId];
+            var state = outer.Variants.Values.FirstOrDefault(variant => variant.Shape == within.Shape) ?? outer;
             if (DrawnInstance(state, within, own, materialOf, facetsPerTurn) is not { } inside) return null;
             foreach (var face in inside)
             {

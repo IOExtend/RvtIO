@@ -35,6 +35,8 @@ public class FamilyRevolutionTests
     private static List<GeoFace> Faces(FamilyModel model, double[] positions) =>
         FamilyRevolutionBuilder.Faces(Assert.Single(model.Revolutions), positions, _ => 0);
 
+    private static double Area(GeoFace face) => RvtIO.Geometry.BrepMeasures.NetFaceArea(face) ?? 0;
+
     // The area of a regular polygon of Facets sides inscribed in a circle.
     private static double Polygon(double radius) =>
         FamilyRevolutionBuilder.Facets * Math.Sin(2 * Math.PI / FamilyRevolutionBuilder.Facets) / 2 * radius * radius;
@@ -332,6 +334,51 @@ public class FamilyRevolutionTests
             RadialDimensions = [],
         };
     }
+    // The cylinder whose loop has one corner no join makes (side 44 to bottom 41): each of the two ends is placed by its own
+    // alignments, and the loop closes where they coincide.
+    internal static FamilyRecords Unjoined() => SyntheticRevolution.Cylinder() with
+    {
+        Joints = [new(41, 1, 42, 0), new(42, 1, 43, 0), new(43, 1, 44, 0)],
+        Dimensions =
+        [
+            .. SyntheticRevolution.Cylinder().Dimensions,
+            SyntheticFamily.Alignment(35, 0, (1, 0, -1), (41, 0, 0)), SyntheticFamily.Alignment(36, 0, (1, 0, -1), (44, 0, 1)),
+            SyntheticFamily.Alignment(37, 2, (4, 0, -1), (44, 0, 1)),
+        ],
+    };
+
+    [Fact]
+    public void ACornerNoJoinMakesIsClosedWhereTheTwoEndsCoincide()
+    {
+        var model = Model(Unjoined());
+        var joined = Model(SyntheticRevolution.Cylinder());
+        var gap = Assert.Single(Assert.Single(model.Revolutions).Gaps);
+
+        foreach (var (radius, height) in new[] { (1.0, 2.0), (1.5, 3.0), (3.0, 0.5) })
+        {
+            var positions = Solved(model, radius, height);
+            Assert.True(FamilyRevolutionBuilder.Holds(model.Revolutions[0], positions, Stored(model)));
+            Assert.Equal(Faces(joined, Solved(joined, radius, height)).Sum(Area), Faces(model, positions).Sum(Area), 1e-9);
+            // Moving one end off the other opens the loop: the type is no shape.
+            var apart = (double[])positions.Clone();
+            apart[gap.First.X] += 0.1;
+            Assert.False(FamilyRevolutionBuilder.Holds(model.Revolutions[0], apart, Stored(model)));
+        }
+    }
+
+    // Ends that are apart as saved are no closed loop: the file would be read as the shape it does not draw.
+    [Fact]
+    public void ACornerNoJoinMakesIsRefusedWhereTheEndsAreApartAsSaved()
+    {
+        var records = Unjoined().WithLine(41, line => line with { Start = [0.2, 0, 0] });
+
+        var (model, refusal) = FamilyModelBuilder.Build(records);
+
+        Assert.Null(model);
+        Assert.Equal("unsupported-construct", refusal!.Code);
+        Assert.Contains("profile of 50", refusal.Detail);
+    }
+
     // The arc of Loose with its start held at its angle and not held up the side: the angle leaves the centre free along the side,
     // so the arc keeps its shape and moves with its ends, as one whose ends nothing holds does.
     [Fact]
@@ -923,6 +970,28 @@ public class FamilyRevolutionTests
         var codes = new[] { (3.0, 2.0, 0.5), (2, 3, 0.5), (2, 2, 0.75) }.Select(type => FamilySolver.Solve(model,
             new Dictionary<long, double> { [Radius] = type.Item1, [Height] = type.Item2, [TopRadius] = type.Item3 }).Refusal?.Code);
         Assert.Equal(["inconsistent", "inconsistent", "inconsistent"], codes);
+    }
+
+    // Where the other relations place a held end and the radius, the arc follows them and the line its free end is joined to must
+    // meet it there: a type whose numbers put that end elsewhere is refused as inconsistent, not held as drawn.
+    [Fact]
+    public void AnArcWhoseCentreTheOtherRelationsPlaceFollowsThemAndTheFreeEndMustFit()
+    {
+        var records = SyntheticRevolution.Rounded(heldEnds: 1);
+        // The held end stands the length TopHeight above the level.
+        var model = Model(records with
+        {
+            Dimensions = [.. records.Dimensions, SyntheticFamily.Linear(25, 2, 8, [(4, 0, -1), (43, 0, 0)], [0], [TopHeight], [1.5])],
+        });
+        double Solid(double top, double rise) => FamilySolver.Solve(model,
+            new Dictionary<long, double> { [Radius] = 2, [Height] = 2, [TopRadius] = top, [TopHeight] = rise }) is { Refusal: null } found
+                ? Volume(Faces(model, found.Positions!)) : double.NaN;
+
+        Assert.Equal(Turned(RoundedSide(2, 2, 0.5, 5)), Solid(0.5, 1.5), 1e-9);
+        Assert.Equal(Turned(RoundedSide(2, 2, 0.75, 5)), Solid(0.75, 1.25), 1e-9);
+        var refusal = FamilySolver.Solve(model,
+            new Dictionary<long, double> { [Radius] = 2, [Height] = 2, [TopRadius] = 0.75, [TopHeight] = 1.5 }).Refusal;
+        Assert.Equal("inconsistent", refusal?.Code);
     }
 
     // Where locked alignments hold the centre on planes that something else places, the arc goes with them in the shape it is

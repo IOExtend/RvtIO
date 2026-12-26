@@ -111,6 +111,11 @@ internal static class FamilyRevolutionBuilder
         foreach (var arc in (revolution.Arcs ?? []).SelectMany(loop => loop).OfType<FamilyArcSegment>())
             foreach (int radius in arc.RadiusV is int across ? [arc.Radius, across] : new[] { arc.Radius })
                 if (!(positions[radius] > Tolerance && double.IsFinite(positions[radius]))) return false;
+        // The curves of a corner no join makes end together.
+        foreach (var gap in revolution.Gaps)
+            for (int axis = 0; axis < 3; axis++)
+                if (axis != revolution.Normal && !(Math.Abs(positions[Component(gap.First, axis)] - positions[Component(gap.Second, axis)]) <= Tolerance))
+                    return false;
         var loops = Outlines(revolution, positions).Select(outline => outline.Points).ToList();
         var saved = Outlines(revolution, stored).Select(outline => outline.Points).ToList();
         // Every comparison is false for a position that is not a number.

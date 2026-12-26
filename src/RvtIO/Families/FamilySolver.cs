@@ -447,7 +447,7 @@ internal static class FamilySolver
         var heldWeak = new HashSet<int>();
         foreach (bool workPlane in new[] { true, false })
         {
-            var group = all.Where(e => model.Equations[e].IsWeak && model.Equations[e].WorkPlane == workPlane);
+            var group = all.Where(e => model.Equations[e].IsWeak && !model.Equations[e].Level && model.Equations[e].WorkPlane == workPlane);
             yielding.UnionWith(group.Where(e => Reduced(e).Coefficients.Count == 0));
             foreach (int e in group.Where(e => !yielding.Contains(e)))
             {
@@ -459,6 +459,26 @@ internal static class FamilySolver
                     if (row.Coefficients.Count > 0) heldWeak.Add(e);
                     Hold(row, pivots);
                 }
+            }
+        }
+        // The wish of a free line to stay level, which Revit was seen to give up where the other relations turn the line: it comes
+        // after every other weak relation. One that the others contradict or imply alone yields; the rest are held in turn, and one
+        // that only the ones held before it contradict is a disagreement, which the choice below must show to change nothing.
+        // Where an instance may be stretched too, a wish that the others contradict is a disagreement as well: whether the line turns
+        // or the instance is stretched is not known, so the type is refused unless that changes nothing.
+        var levels = all.Where(e => model.Equations[e].IsWeak && model.Equations[e].Level).ToList();
+        bool stretches = model.Placements.Any(placement => placement.Flex != null);
+        foreach (int e in levels.Where(e => Reduced(e).Coefficients.Count == 0).ToList())
+            if (stretches &&!(Math.Abs(Reduced(e).Right) <= Tolerance)) disagreeing.Add(e);
+            else yielding.Add(e);
+        foreach (int e in levels.Where(e => !yielding.Contains(e) && !disagreeing.Contains(e)))
+        {
+            var row = Reduced(e);
+            if (row.Coefficients.Count == 0 && !(Math.Abs(row.Right) <= Tolerance)) disagreeing.Add(e);
+            else
+            {
+                if (row.Coefficients.Count > 0) heldWeak.Add(e);
+                Hold(row, pivots);
             }
         }
         // The two segments of one unlocked dimension, a plane m hung between the references a and b. Revit was seen to let a plane
@@ -520,7 +540,8 @@ internal static class FamilySolver
             .Select(extrusion => (long)extrusion.ElementId)
             .Concat(model.Revolutions.Where(revolution => !UsedBy(revolution).All(Determined)).Select(revolution => (long)revolution.ElementId))
             .Concat(model.Sweeps.Where(sweep => !UsedBy(sweep).All(Determined)).Select(sweep => (long)sweep.ElementId))
-            .Concat(model.Placements.Where(placement => !placement.Origin.All(Determined)).Select(placement => (long)placement.ElementId))
+            .Concat(model.Placements.Where(placement => !placement.Origin.Concat(placement.Flex is { } flex ? [flex.Variable] : []).All(Determined))
+                .Select(placement => (long)placement.ElementId))
             .Concat((asked ?? []).Where(variable => !Determined(variable)).Select(variable => (long)variable))
             .ToList();
         if (undetermined.Count > 0) return Refused("underdetermined", undetermined);
@@ -663,7 +684,8 @@ internal static class FamilySolver
         foreach (var extrusion in model.Extrusions) used.UnionWith(UsedBy(extrusion));
         foreach (var revolution in model.Revolutions) used.UnionWith(UsedBy(revolution));
         foreach (var sweep in model.Sweeps) used.UnionWith(UsedBy(sweep));
-        foreach (var placement in model.Placements) used.UnionWith(placement.Origin.Concat(placement.Turn?.Fixed ?? []));
+        foreach (var placement in model.Placements)
+            used.UnionWith(placement.Origin.Concat(placement.Turn?.Fixed ?? []).Concat(placement.Flex is { } flex ? [flex.Variable] : []));
         foreach (var end in model.ArcEnds) used.UnionWith([end.U, end.V, end.CenterU, end.CenterV, end.Radius, end.Span?.Variable ?? end.U]);
         foreach (var guide in model.Guides) used.UnionWith(guide.Terms.Select(term => term.Variable));
         used.UnionWith(UsedUnseen(model));
@@ -713,7 +735,7 @@ internal static class FamilySolver
     // The corners of a revolution are in its plane, so their coordinates along its normal are the plane's.
     internal static IEnumerable<int> UsedBy(FamilyRevolution revolution)
     {
-        foreach (var vertex in revolution.Loops.SelectMany(loop => loop))
+        foreach (var vertex in revolution.Loops.SelectMany(loop => loop).Concat(revolution.Gaps.SelectMany(gap => new[] { gap.First, gap.Second })))
         {
             if (revolution.Normal != 0) yield return vertex.X;
             if (revolution.Normal != 1) yield return vertex.Y;

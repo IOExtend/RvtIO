@@ -30,6 +30,45 @@ internal static class FamilyHeldPlaces
     internal static FamilyPreparation Calculate(FamilyPreparation prepared, FamilyData family, RvtFamilyTypes types,
         IReadOnlyDictionary<int, NestedShape> carried)
     {
+        var result = Compute(prepared, family, types, carried, stretch: true);
+        return result.Model!.Placements.Any(placement => placement.Flex != null) && !StretchOnlyAdds(result, types)
+            ? Compute(prepared, family, types, carried, stretch: false) : result;
+    }
+
+    /// <summary>Whether the stretch of the instances builds a type that is refused without it and changes none that is built
+    /// without it: the numbers of the model for such a type are the same, the stretches none. Where a stretch gives a type
+    /// another shape, or builds none, the planes of the host that it would move are held as saved.</summary>
+    private static bool StretchOnlyAdds(FamilyPreparation stretched, RvtFamilyTypes types)
+    {
+        var model = stretched.Model!;
+        int plain = model.Placements.Where(placement => placement.Flex != null).Min(placement => placement.Flex!.Variable);
+        var without = model with
+        {
+            Variables = [.. model.Variables.Take(plain)],
+            // The stretches are the last numbers of the model and the last equations: a held weak one on a stretch alone.
+            Equations = [.. model.Equations.Where(equation => equation.Terms.Count == 0 || equation.Terms.Any(term => term.Variable < plain))
+                .Select(equation => equation with { Terms = [.. equation.Terms.Where(term => term.Variable < plain)] })],
+            Placements = [.. model.Placements.Select(placement => placement.Flex == null ? placement : placement with { Flex = null })],
+        };
+        bool gained = false;
+        for (int index = 0; index < types.Types.Count; index++)
+        {
+            var values = ElementMeshes.ValuesIn(stretched, types, index);
+            var (shownWithout, _) = ElementMeshes.ShownModel(without, values);
+            var (shownWith, _) = ElementMeshes.ShownModel(model, values);
+            if (shownWithout == null || shownWith == null) continue;
+            var before = FamilySolver.Solve(shownWithout, values).Positions;
+            var after = FamilySolver.Solve(shownWith, values).Positions;
+            if (before == null) gained |= after != null;
+            else if (after == null || Enumerable.Range(0, plain).Any(i => !(Math.Abs(after[i] - before[i]) <= Tolerance))
+                || Enumerable.Range(plain, after.Length - plain).Any(i => !(Math.Abs(after[i]) <= Tolerance))) return false;
+        }
+        return gained;
+    }
+
+    private static FamilyPreparation Compute(FamilyPreparation prepared, FamilyData family, RvtFamilyTypes types,
+        IReadOnlyDictionary<int, NestedShape> carried, bool stretch)
+    {
         var model = prepared.Model!;
         var records = family.Records!;
         if (model.HeldPlanes.All(held => held.Offsets.Count == 0)) return WithMovedTexts(prepared, types, records);
@@ -41,6 +80,7 @@ internal static class FamilyHeldPlaces
         var kept = new List<FamilyHeldPlane>();
         var calculated = new List<HeldCalc>();
         var placements = model.Placements.ToList();
+        var variables = model.Variables.ToList();
         var stored = model.Variables.Select(variable => variable.Stored).ToArray();
         long next = model.ProfileFormulas.SelectMany(formula => formula.Synthetic.Values)
             .Append(FamilyProfileFormulas.FirstSyntheticId - 1).Max() + 1;
@@ -86,8 +126,28 @@ internal static class FamilyHeldPlaces
             var ids = held.Offsets.Select(_ => next++).ToList();
             for (int i = 0; i < ids.Count; i++)
                 equations[held.Offsets[i].Equation] = equations[held.Offsets[i].Equation] with { ParameterId = ids[i], Sign = 1, IsOffset = true };
-            var calc = new HeldCalc(held, placement, shape, sources, ids, asked);
+            var calc = new HeldCalc(held, placement, shape, sources, ids, asked) { Variants = VariantsOf(prepared, held, placement, records, family) };
             calculated.Add(calc);
+            // A length of the instance that nothing gives is stretched by the planes the host holds, as far as they need it.
+            // An instance no type shows (not among the placements) has no number of the host to take it.
+            int shown = placements.FindIndex(item => item.ElementId == held.ElementId);
+            double[]? flexSlopes = null;
+            if (stretch && shown >= 0 && FlexOf(calc, records, prepared.SavedValues!, stored) is { } flex)
+            {
+                int change = variables.Count;
+                variables.Add(new(0, false));
+                for (int i = 0; i < ids.Count; i++)
+                    if (flex.Slopes[i] != 0)
+                        equations[held.Offsets[i].Equation] = equations[held.Offsets[i].Equation] with
+                            { Terms = [.. equations[held.Offsets[i].Equation].Terms, new(change, -flex.Slopes[i])] };
+                // Weak: where the other relations do not ask for it, the number stays what the type holds.
+                equations.Add(new([new(change, 1)], null, 1, 0, held.ElementId, IsWeak: true));
+                placement = placement with { Flex = new(flex.Parameter, change) };
+                flexSlopes = flex.Slopes;
+                placements[shown] = placement;
+                calc = calc with { Placement = placement };
+                calculated[^1] = calc;
+            }
             // An instance on a leg takes the length it stands at along the leg from the far plane, and must keep its other plane on
             // the leg: both are numbers of each type now (FamilyLegTurn).
             FamilyLegTurn? leg = placement.Leg;
@@ -111,6 +171,13 @@ internal static class FamilyHeldPlaces
                     refusals[index] ??= new("unsupported-construct", held.Detail);
                     continue;
                 }
+                // The equations take the same slopes in every type: a type whose loaded family follows the length otherwise is refused.
+                if (flexSlopes != null && (!SameSlopes(SlopesOf(calc, placement.Flex!.ParameterId, records, values[index], stored), flexSlopes)
+                    || !FollowsAlone(calc, placement.Flex.ParameterId, records, values[index], stored)))
+                {
+                    refusals[index] ??= new("unsupported-construct", held.Detail);
+                    continue;
+                }
                 for (int i = 0; i < ids.Count; i++) computed[index][ids[i]] = found[i];
                 if (leg != null && values[index].TryGetValue(leg.LengthParameterId, out double length))
                 {
@@ -122,7 +189,7 @@ internal static class FamilyHeldPlaces
         if (kept.Count == model.HeldPlanes.Count) return WithMovedTexts(prepared, types, records);
         return WithMovedTexts(prepared with
         {
-            Model = model with { Equations = equations, HeldPlanes = kept, Placements = placements },
+            Model = model with { Variables = variables, Equations = equations, HeldPlanes = kept, Placements = placements },
             ComputedValues = computed,
             MovedTexts = [.. refusals.Select((refusal, index) => prepared.MovedTexts.ElementAtOrDefault(index) ?? refusal)],
             HeldCalcs = calculated,
@@ -142,7 +209,26 @@ internal static class FamilyHeldPlaces
     /// <summary>A hold whose offsets are calculated: the instance and its loaded family, where each offset comes from, and the
     /// numbers (<c>Ids</c>) that the equations of the model take them as.</summary>
     internal sealed record HeldCalc(FamilyHeldPlane Held, FamilyPlacement Placement, NestedShape Shape, IReadOnlyList<Source> Sources,
-        IReadOnlyList<long> Ids, IReadOnlyList<int> Asked);
+        IReadOnlyList<long> Ids, IReadOnlyList<int> Asked)
+    {
+        /// <summary>What calculates the offsets where a parameter gives the instance a symbol of another loaded family
+        /// (<see cref="NestedPlacementState.Variants"/>), by that symbol. A symbol whose family has no source for every offset has none.</summary>
+        internal IReadOnlyDictionary<int, HeldCalc> Variants { get; init; } = new Dictionary<int, HeldCalc>();
+    }
+
+    // The offsets as another loaded family places them, for each symbol of one the instance is given in some type.
+    private static Dictionary<int, HeldCalc> VariantsOf(FamilyPreparation prepared, FamilyHeldPlane held, FamilyPlacement placement,
+        FamilyRecords records, FamilyData family)
+    {
+        var variants = new Dictionary<int, HeldCalc>();
+        foreach (var (symbol, state) in prepared.Nested?.GetValueOrDefault(held.ElementId)?.Variants ?? new Dictionary<int, NestedPlacementState>())
+        {
+            var standing = placement with { SymbolId = symbol, MasterSymbolId = symbol };
+            if (Sources(records, standing, held, state.Shape, LoadedRecords(family, state.Shape)) is { } sources)
+                variants[symbol] = new HeldCalc(held, standing, state.Shape, sources, [], [.. sources.Select(source => source.Variable).OfType<int>()]);
+        }
+        return variants;
+    }
 
     /// <summary>The offsets of a calculated hold for the numbers of a type (<paramref name="values"/>), in the order of the hold;
     /// the offsets as saved for one that gives the instance what the saved type does; null where the loaded family does not place
@@ -153,10 +239,119 @@ internal static class FamilyHeldPlaces
         var held = calc.Held;
         // A type that gives the instance what the saved one does has it as saved.
         if (held.Inputs.All(input => Of(values, input) == Of(saved, input))) return [.. held.Offsets.Select(offset => offset.Offset)];
-        var (solution, _) = FamilyNested.Solve(calc.Shape, calc.Placement, records, values, stored, calc.Asked);
+        // Another loaded family chosen for the instance places them itself.
+        if (FamilyNested.Chosen(calc.Placement, records, values) is var chosen && chosen != calc.Placement.SymbolId
+            && records.Symbols!.Any(symbol => symbol.Id == chosen && symbol.FamilyId != calc.Shape.Link.HostFamilyId))
+        {
+            if (!calc.Variants.TryGetValue(chosen, out var variant)) return null;
+            calc = variant with { Ids = calc.Ids };
+        }
+        var (solution, _) = FamilyNested.Solve(calc.Shape, calc.Placement, records, values,
+            calc.Placement.Flex is { } flex ? [.. stored, .. new double[flex.Variable + 1 - stored.Count]] : stored, calc.Asked);
         if (solution == null) return null;
         double[] found = [.. Enumerable.Range(0, calc.Ids.Count).Select(i => Placed(solution, calc.Placement, held.Offsets[i].Axis, calc.Sources[i]))];
         return found.All(double.IsFinite) ? found : null;
+    }
+
+    /// <summary>The one number of the loaded family of an instance that the planes held in it depend on and that nothing gives: not
+    /// the host (no association), not a formula. How far each offset moves with it must be the same for every change, which the
+    /// loaded family is solved for to show; null when there is none or more than one, or where the offsets do not follow it so.
+    /// A number whose stretch the page cannot add to that number alone is never stretched (<see cref="FollowsAlone"/>).</summary>
+    internal static (long Parameter, double[] Slopes)? FlexOf(HeldCalc calc, FamilyRecords records, IReadOnlyDictionary<long, double> saved,
+        IReadOnlyList<double> stored)
+    {
+        var (values, _) = FamilyNested.Values(calc.Shape, calc.Placement, records, saved);
+        if (values == null) return null;
+        var given = FamilyNested.GivenByHost(calc.Shape, calc.Placement, records);
+        var moving = new List<(long Parameter, double[] Slopes)>();
+        foreach (long parameter in values.Keys.Where(id => !given.Contains(id) && calc.Shape.Formulas.IsReal(id)
+                     && !calc.Shape.Formulas.Driven.Contains(id)).Order())
+        {
+            var (slopes, linear) = SlopesOf(calc, parameter, records, saved, stored);
+            if (!linear) return null;
+            // A number that moves them by no fixed amount, or not at all, is none that they follow.
+            if (slopes != null) moving.Add((parameter, slopes));
+        }
+        return moving is [var only] && FollowsAlone(calc, only.Parameter, records, saved, stored) ? only : null;
+    }
+
+    /// <summary>Whether the stretch of a number may be added to that number alone, as the page does. A number a type of the loaded
+    /// family holds is a number of the type: Revit was seen to leave what follows it (formulas of it) as the type has it, the shape
+    /// the stretch alone gives. Any other number is given again to the loaded family (<see cref="StretchLeavesTheRest"/>).</summary>
+    private static bool FollowsAlone(HeldCalc calc, long parameter, FamilyRecords records, IReadOnlyDictionary<long, double> values,
+        IReadOnlyList<double> stored) =>
+        FamilyNested.HeldBySymbols(calc.Shape, records).Contains(parameter) || StretchLeavesTheRest(calc, parameter, records, values, stored);
+
+    /// <summary>Whether the loaded family drawn for a stretched number is the same as when only that number is changed, which is all
+    /// the page does: what follows the number (a formula that reads it, a plane or an instance the loaded family holds by it, a turn)
+    /// would draw another shape where the loaded family is given the number again. Compared at the stretches probed for the offsets.</summary>
+    private static bool StretchLeavesTheRest(HeldCalc calc, long parameter, FamilyRecords records, IReadOnlyDictionary<long, double> values,
+        IReadOnlyList<double> stored)
+    {
+        var (plain, _) = FamilyNested.Values(calc.Shape, calc.Placement, records, values);
+        if (plain == null) return false;
+        foreach (double change in new[] { 0.25, -0.25 })
+        {
+            var (again, _) = FamilyNested.Values(calc.Shape, calc.Placement, records, values, (parameter, change));
+            if (again == null) return false;
+            var moved = new Dictionary<long, double>(plain) { [parameter] = plain[parameter] + change };
+            var (fresh, _) = FamilyNested.SolveValues(calc.Shape, calc.Placement, again, stored, calc.Asked);
+            var (stale, _) = FamilyNested.SolveValues(calc.Shape, calc.Placement, moved, stored, calc.Asked);
+            if (fresh == null || stale == null || !SameDrawing(fresh, stale, calc.Placement)) return false;
+        }
+        return true;
+    }
+
+    private static bool SameDrawing(NestedSolution one, NestedSolution other, FamilyPlacement placement)
+    {
+        static bool Same(IReadOnlyList<double>? a, IReadOnlyList<double>? b) =>
+            a == null || b == null ? a == b : a.Count == b.Count && a.Zip(b, (x, y) => Math.Abs(x - y) <= Tolerance).All(same => same);
+        static bool SameRing(IReadOnlyList<double[]>? a, IReadOnlyList<double[]>? b) =>
+            a == null || b == null ? a == b : a.Count == b.Count && a.Zip(b, (x, y) => Same(x, y)).All(same => same);
+        if (!Same(one.Positions, other.Positions)) return false;
+        var faces = FamilyNested.Faces(one, placement);
+        var others = FamilyNested.Faces(other, placement);
+        if (faces.Count != others.Count || one.Inner.Count != other.Inner.Count) return false;
+        for (int i = 0; i < faces.Count; i++)
+        {
+            var (a, b) = (faces[i], others[i]);
+            if (a.ElementId != b.ElementId || a.Key != b.Key || !SameRing(a.Face.OuterVertices, b.Face.OuterVertices)
+                || (a.Face.InnerVertices?.Count ?? 0) != (b.Face.InnerVertices?.Count ?? 0)
+                || a.Face.InnerVertices != null && !a.Face.InnerVertices.Zip(b.Face.InnerVertices!, SameRing).All(same => same))
+                return false;
+        }
+        return one.Inner.Zip(other.Inner).All(pair => pair.First.Part == pair.Second.Part
+            && SameDrawing(pair.First.Solution, pair.Second.Solution, pair.First.Placement));
+    }
+
+    private static bool SameSlopes((double[]? Slopes, bool Linear) found, double[] slopes) =>
+        found is ({ } own, true) && own.Zip(slopes, (one, other) => Math.Abs(one - other) <= Tolerance).All(same => same);
+
+    /// <summary>How far each offset of the hold moves per unit of the number <paramref name="parameter"/> of the loaded family, for
+    /// the numbers of a type: null where it moves none or the loaded family does not place them; not linear where the move is not the
+    /// same at the stretches probed, small and large, either way (a kink between them is none the probes can tell from a line).</summary>
+    private static (double[]? Slopes, bool Linear) SlopesOf(HeldCalc calc, long parameter, FamilyRecords records,
+        IReadOnlyDictionary<long, double> values, IReadOnlyList<double> stored)
+    {
+        double[]? Offsets(double change)
+        {
+            var (solution, _) = FamilyNested.Solve(calc.Shape, calc.Placement with { Flex = new(parameter, stored.Count) }, records, values,
+                [.. stored, change], calc.Asked);
+            if (solution == null) return null;
+            double[] found = [.. Enumerable.Range(0, calc.Ids.Count).Select(i => Placed(solution, calc.Placement, calc.Held.Offsets[i].Axis, calc.Sources[i]))];
+            return found.All(double.IsFinite) ? found : null;
+        }
+        const double Step = 1.0 / 1024, Far = 0.25;
+        if (Offsets(0) is not { } start || Offsets(Step) is not { } one) return (null, true);
+        var slopes = one.Zip(start, (after, before) => (after - before) / Step).ToArray();
+        if (slopes.All(slope => Math.Abs(slope) <= Tolerance)) return (null, true);
+        foreach (double change in new[] { 2 * Step, Far, -Far })
+        {
+            if (Offsets(change) is not { } at) return (null, false);
+            if (!at.Zip(start, (after, before) => (after - before) / change).Zip(slopes, (rate, once) => Math.Abs(rate - once) <= Tolerance).All(same => same))
+                return (null, false);
+        }
+        return (slopes, true);
     }
 
     private static double? Of(IReadOnlyDictionary<long, double> numbers, long id) => numbers.TryGetValue(id, out double value) ? value : null;

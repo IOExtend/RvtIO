@@ -203,7 +203,7 @@
   };
   const usedByRevolution = (revolution) => {
     const used = [];
-    for (const loop of revolution.loops) {
+    for (const loop of [...revolution.loops, ...(revolution.gaps ?? [])]) {
       for (const vertex of loop) {
         for (let axis = 0; axis < 3; axis++) if (revolution.normal !== axis) used.push(vertex[axis]);
       }
@@ -588,7 +588,7 @@
     // The variables whose place depends on which weak relation is let go (FamilySolution.Unsettled).
     const unsettled = new Set();
     for (const workPlane of [true, false]) {
-        const group = all.filter((e) => model.equations[e].weak && !!model.equations[e].workPlane === workPlane);
+        const group = all.filter((e) => model.equations[e].weak && !model.equations[e].level && !!model.equations[e].workPlane === workPlane);
         for (const e of group) if (reduced(e).coefficients.size === 0) yielding.add(e);
         for (const e of group) {
           if (yielding.has(e)) continue;
@@ -601,6 +601,24 @@
           }
         }
     }
+    // The wish of a free line to stay level, which Revit was seen to give up where the other relations turn the line: it comes after
+    // every other weak relation (see the C# solver).
+    // Where an instance may be stretched too, a wish that the others contradict is a disagreement as well (see the C# solver).
+    const levels = all.filter((e) => model.equations[e].weak && model.equations[e].level);
+    const stretches = model.placements.some((placement) => placement.flex !== undefined);
+    for (const e of levels) {
+        if (reduced(e).coefficients.size !== 0) continue;
+        if (stretches &&!(Math.abs(reduced(e).right) <= TOLERANCE)) disagreeing.push(e);
+        else yielding.add(e);
+    }
+    for (const e of levels.filter((x) => !yielding.has(x) && !disagreeing.includes(x))) {
+        const row = reduced(e);
+        if (row.coefficients.size === 0 && !(Math.abs(row.right) <= TOLERANCE)) disagreeing.push(e);
+        else {
+            if (row.coefficients.size > 0) heldWeak.add(e);
+            hold(row);
+        }
+    }
     // A weak relation the held ones contradict is no relation the type needs where it does not matter which of the weak ones is
     // let go: every place a form, an instance, an arc end or a group that stays reads is the same in each choice.
     // The ends of arcs are placed after the weak relations are held and may satisfy them then: with arcs the check of the
@@ -611,7 +629,7 @@
       for (const extrusion of model.extrusions) usedByExtrusion(extrusion).forEach((variable) => used.add(variable));
       for (const revolution of model.revolutions) usedByRevolution(revolution).forEach((variable) => used.add(variable));
       for (const sweep of model.sweeps) usedBySweep(sweep).forEach((variable) => used.add(variable));
-      for (const placement of model.placements) [...placement.origin, ...(placement.turn?.fixed ?? [])].forEach((variable) => used.add(variable));
+      for (const placement of model.placements) [...placement.origin, ...(placement.turn?.fixed ?? []), ...(placement.flex ? [placement.flex.variable] : [])].forEach((variable) => used.add(variable));
       for (const end of arcEnds) [...end.slice(0, 5), ...(end[7] ? [end[7][0]] : [])].forEach((variable) => used.add(variable));
       // The groups that stay, verified or not, and what C# alone reads (FamilySolver.UsedUnseen).
       for (const variable of model.used ?? []) used.add(variable);
@@ -652,7 +670,7 @@
       ...model.extrusions.filter((extrusion) => !usedByExtrusion(extrusion).every(determined)),
       ...model.revolutions.filter((revolution) => !usedByRevolution(revolution).every(determined)),
       ...model.sweeps.filter((sweep) => !usedBySweep(sweep).every(determined)),
-      ...model.placements.filter((placement) => !placement.origin.every(determined)),
+      ...model.placements.filter((placement) => !placement.origin.every(determined) || (placement.flex !== undefined && !determined(placement.flex.variable))),
     ].map((item) => item.id)
       // The variables a loaded family that cuts what it stands on has to determine for its voids.
       .concat((model.asked ?? []).filter((variable) => !determined(variable)));
@@ -973,6 +991,12 @@
 
   const revolutionHolds = (revolution, positions, stored) => {
     if (!radiiHold(revolution.arcs, positions)) return false;
+    // The curves of a corner no join makes end together.
+    for (const [first, second] of revolution.gaps ?? []) {
+      for (let axis = 0; axis < 3; axis++) {
+        if (axis !== revolution.normal && !(Math.abs(positions[first[axis]] - positions[second[axis]]) <= TOLERANCE)) return false;
+      }
+    }
     const loops = profileOutlines(revolution, positions, 0).map((outline) => outline.points);
     const saved = profileOutlines(revolution, stored, 0).map((outline) => outline.points);
     if (![...loops, ...saved].every((loop) => loop.every((corner) => Number.isFinite(corner[0]) && Number.isFinite(corner[1])))) {
@@ -1413,9 +1437,10 @@
     if (!outlinesHold(profile, sweepProfile(sweep, stored, 0).map((outline) => outline.points))) return false;
 
     // How far the profile reaches is read at its corners and at the quarter points of its arcs, where an arc goes furthest
-    // along an axis: the facets it is cut into may stop short of that. An arc is [u, v, radius, way, start, quarters, facets].
+    // along an axis: the facets it is cut into may stop short of that. An arc is [u, v, radius, way, start, quarters, facets], an
+    // ellipse has its second semi-axis after them.
     const quartered = sweep.arcs === null ? sweep
-      : { ...sweep, arcs: sweep.arcs.map((loop) => loop.map((arc) => (arc === null ? null : [...arc.slice(0, 6), arc[5]]))) };
+      : { ...sweep, arcs: sweep.arcs.map((loop) => loop.map((arc) => (arc === null ? null : [...arc.slice(0, 6), arc[5], ...arc.slice(7)]))) };
     const points = [...sweepProfile(quartered, positions, 0).flatMap((outline) => outline.points), ...sweepExtremes(sweep, positions)];
 
     // An arc of the path has a radius, and no point of the profile is further from its centre than that. One that turns through
@@ -2076,6 +2101,13 @@
     }
     for (const revolution of shape.revolutions) place(revolution.id, revolutionFaces(revolution, positions, facetsPerTurn));
     for (const sweep of shape.sweeps) place(sweep.id, sweepFaces(sweep, positions, facetsPerTurn));
+    // An imported drawing is drawn as its document stores it, with the material of its face.
+    for (const face of shape.importFaces ?? []) {
+      faces.push({
+        form: face.form, key: face.key, material: face.material, outer: ring(face.outer),
+        inner: face.inner === null ? null : face.inner.map(ring), normal: direction(face.normal),
+      });
+    }
     return faces;
   };
 
@@ -3864,6 +3896,30 @@
     };
   };
 
+  // The faces of an imported drawing as they come in the data: compressed with gzip, little-endian; for each face the form it
+  // belongs to, its number, its material, its normal, and its rings of corners (FamilyTypeProgram.ImportFaces).
+  const readImports = async (text) => {
+    const packed = Uint8Array.from(atob(text), (character) => character.charCodeAt(0));
+    const buffer = await new Response(new Blob([packed]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+    const view = new DataView(buffer);
+    let at = 0;
+    const int = () => { const value = view.getInt32(at, true); at += 4; return value; };
+    const double = () => { const value = view.getFloat64(at, true); at += 8; return value; };
+    const faces = [];
+    for (let count = int(); count > 0; count--) {
+      const [form, number, material] = [int(), int(), int()];
+      const normal = [double(), double(), double()];
+      const rings = [];
+      for (let n = int(); n > 0; n--) {
+        const ring = [];
+        for (let corners = int(); corners > 0; corners--) ring.push([double(), double(), double()]);
+        rings.push(ring);
+      }
+      faces.push({ form, key: `${form} ${number}`, material, normal, outer: rings[0], inner: rings.length > 1 ? rings.slice(1) : null });
+    }
+    return faces;
+  };
+
   // The program of one shape of the family: the model computes each type, or the shape the file stores (data.stored) does.
   const programOf = async (data) => {
     const { facets, scale } = data;
@@ -3871,6 +3927,8 @@
     const withSweeps = (written) => ({ ...written, sweeps: written.sweeps ?? [] });
     const model = withSweeps(data.model);
     const shapes = data.shapes.map(withSweeps);
+    // The faces an imported drawing stores, unpacked once, before the first type.
+    for (const shape of shapes) if (shape.imports !== undefined) shape.importFaces = await readImports(shape.imports);
     const materials = new Set(data.materials);
     const extrusions = new Map(model.extrusions.map((extrusion) => [extrusion.id, extrusion]));
     const sweeps = new Map(model.sweeps.map((sweep) => [sweep.id, sweep]));
@@ -3884,40 +3942,11 @@
       .filter(([, instance]) => instance.meshes)
       .map(async ([id, instance]) => [Number(id), await Promise.all(instance.meshes.map(readMesh))])));
 
-    // The voids that cut a form in a type, placed, one list of faces for each; or why they are not known (FamilyCutForms.VoidsOf).
-    // A member of an array beyond the count the type gives cuts nothing; one beyond the members the file stores stands along the
-    // line of the first two.
-    const voidsOf = (form, ids, type, values, positions) => {
+    // What follows the voids of the cutters a type shows: the members of an array that the type gives beyond those the file stores, and
+    // the size of the voids (FamilyCutForms.VoidsOf). The cutters are those of the form, each solved or not shown; where one is solved,
+    // `solved` has its positions, its origin and the numbers it was given.
+    const finishVoids = (form, cutters, values, solved, voids, placeVoids) => {
       const no = (detail) => refusal('unsupported-construct', detail);
-      const cutters = [];
-      for (const id of ids) {
-        const placement = placements.get(id);
-        const shape = data.nested[id]?.shape;
-        if (placement === undefined || shape === undefined || shapes[shape].voids === undefined) return no(`cutter ${id} of element ${form}`);
-        cutters.push({ id, placement, shape });
-      }
-      const solved = new Map();
-      const voids = [];
-      const placeVoids = (cutter, positionsOf, origin) => {
-        for (const own of shapes[cutter.shape].voids) {
-          voids.push(placedFaces({ extrusions: [own], revolutions: [], sweeps: [] }, positionsOf, origin, cutter.placement, facets, true));
-        }
-      };
-      for (const cutter of cutters) {
-        if (!placementShown(cutter.placement, values)) continue;
-        const given = type.nested[cutter.id];
-        if (given.refusal) return { refusal: given.refusal };
-        const own = mapOf(given.values);
-        const shape = shownOf(shapes[cutter.shape], own);
-        const found = solveLoaded(shape, own);
-        if (found.refusal) return found;
-        // The voids are no shown forms of the loaded family, so the check of its forms does not see them.
-        const wrong = check(shape, found.positions, own) ?? check({ ...shape, extrusions: shapes[cutter.shape].voids }, found.positions, own);
-        if (wrong !== null) return wrong;
-        const origin = cutter.placement.origin.map((variable) => positions[variable]);
-        solved.set(cutter.id, { positions: found.positions, origin, values: given.values });
-        placeVoids(cutter, found.positions, origin);
-      }
       const seen = new Set();
       for (const { placement } of cutters) {
         const array = placement.array;
@@ -3952,10 +3981,52 @@
       return { voids };
     };
 
+    // The voids that cut a form in a type, placed, one list of faces for each; or why they are not known (FamilyCutForms.VoidsOf).
+    // A member of an array beyond the count the type gives cuts nothing; one beyond the members the file stores stands along the
+    // line of the first two.
+    const voidsOf = (form, ids, type, values, positions) => {
+      const no = (detail) => refusal('unsupported-construct', detail);
+      const cutters = [];
+      for (const id of ids) {
+        const placement = placements.get(id);
+        const shape = data.nested[id]?.shape;
+        if (placement === undefined || shape === undefined || shapes[shape].voids === undefined) return no(`cutter ${id} of element ${form}`);
+        cutters.push({ id, placement, shape });
+      }
+      const solved = new Map();
+      const voids = [];
+      const placeVoids = (cutter, positionsOf, origin) => {
+        for (const own of shapes[cutter.shape].voids) {
+          voids.push(placedFaces({ extrusions: [own], revolutions: [], sweeps: [] }, positionsOf, origin, cutter.placement, facets, true));
+        }
+      };
+      for (const cutter of cutters) {
+        if (!placementShown(cutter.placement, values)) continue;
+        const given = type.nested[cutter.id];
+        if (given.refusal) return { refusal: given.refusal };
+        const own = mapOf(given.values);
+        // What the planes of the host hold stretches it, as it does an instance that is drawn (FamilyNested.Solve).
+        if (cutter.placement.flex !== undefined)
+          own.set(cutter.placement.flex.parameter, own.get(cutter.placement.flex.parameter) + positions[cutter.placement.flex.variable]);
+        const shape = shownOf(shapes[cutter.shape], own);
+        const found = solveLoaded(shape, own);
+        if (found.refusal) return found;
+        // The voids are no shown forms of the loaded family, so the check of its forms does not see them.
+        const wrong = check(shape, found.positions, own) ?? check({ ...shape, extrusions: shapes[cutter.shape].voids }, found.positions, own);
+        if (wrong !== null) return wrong;
+        const origin = cutter.placement.origin.map((variable) => positions[variable]);
+        solved.set(cutter.id, { positions: found.positions, origin, values: given.values });
+        placeVoids(cutter, found.positions, origin);
+      }
+      return finishVoids(form, cutters, values, solved, voids, placeVoids);
+    };
+
     // An instance of a loaded family solved for what a type gives it, and the instances inside it for what that family gives them
     // (FamilyNested.Solve): all are solved before any is drawn, so the first refusal is the same as in C#.
-    const solveInstance = (instance, given, origin, placement) => {
+    const solveInstance = (instance, given, origin, placement, hostPositions) => {
       const own = mapOf(given.values);
+      // What the planes of the host hold stretches it: the number it is given changes by what the relations of the host need.
+      if (placement.flex !== undefined) own.set(placement.flex.parameter, own.get(placement.flex.parameter) + hostPositions[placement.flex.variable]);
       const whole = shapes[instance.shape];
       const shape = shownOf(whole, own);
       const solved = solveLoaded(shape, own);
@@ -3963,29 +4034,66 @@
       const wrong = check(shape, solved.positions, own);
       if (wrong !== null) return wrong;
       const inside = [];
-      for (const placed of whole.placements) {
+      // The placements of a family that holds an imported drawing alone are that drawing, not instances.
+      for (const placed of whole.imports === undefined ? whole.placements : []) {
         if (!placementShown(placed, own)) continue;
-        const within = instance.inner?.[placed.id];
+        const stored = instance.inner?.[placed.id];
         const innerGiven = given.inner?.[placed.id];
-        if (within === undefined || innerGiven === undefined)
+        if (stored === undefined || innerGiven === undefined)
           return refusal('unsupported-construct', `instance ${placed.id} of nested family ${whole.owner}`);
         if (innerGiven.refusal) return { refusal: innerGiven.refusal };
-        const found = solveInstance(within, innerGiven, placed.origin.map((variable) => solved.positions[variable]), placed);
+        // A parameter that chooses the type of the instance may give it the drawing of another loaded family in this type.
+        const within = innerGiven.shape === undefined ? stored : { ...stored, shape: innerGiven.shape };
+        const found = solveInstance(within, innerGiven, placed.origin.map((variable) => solved.positions[variable]), placed, solved.positions);
         if (found.refusal) return found;
         inside.push(found);
       }
-      return { instance, own, shape, solved, origin, placement, inside };
+      return { instance, own, shape, solved, origin, placement, inside, given };
+    };
+
+    // The voids of the instances inside a loaded family that cut one of its forms, in the frame of that family (FamilyCutForms.VoidsOf
+    // for an instance of a loaded family): the cutters the numbers of the family show, each solved by solveInstance.
+    const innerVoidsOf = (form, ids, one) => {
+      const whole = shapes[one.instance.shape];
+      const cutters = [];
+      for (const id of ids) {
+        const placement = whole.placements.find((placed) => placed.id === id);
+        const shape = one.instance.inner?.[id]?.shape;
+        if (placement === undefined || shape === undefined || shapes[shape].voids === undefined)
+          return refusal('unsupported-construct', `cutter ${id} of element ${form}`);
+        cutters.push({ id, placement, shape });
+      }
+      const solved = new Map();
+      const voids = [];
+      const placeVoids = (cutter, positionsOf, origin) => {
+        for (const own of shapes[cutter.shape].voids) {
+          voids.push(placedFaces({ extrusions: [own], revolutions: [], sweeps: [] }, positionsOf, origin, cutter.placement, facets, true));
+        }
+      };
+      for (const cutter of cutters) {
+        if (!placementShown(cutter.placement, one.own)) continue;
+        const inside = one.inside.find((item) => item.placement.id === cutter.id);
+        if (inside === undefined) return refusal('unsupported-construct', `cutter ${cutter.id} of element ${form}`);
+        // The voids are no shown forms of the loaded family, so the check of its forms does not see them.
+        const wrong = check({ ...inside.shape, extrusions: shapes[cutter.shape].voids }, inside.solved.positions, inside.own);
+        if (wrong !== null) return wrong;
+        solved.set(cutter.id, { positions: inside.solved.positions, origin: inside.origin, values: inside.given.values });
+        placeVoids(cutter, inside.solved.positions, inside.origin);
+      }
+      return finishVoids(form, cutters, one.own, solved, voids, placeVoids);
     };
 
     // The faces an instance draws, each with its material (ElementMeshes.DrawnInstance): its forms, the combinations joined, and the
     // instances inside it drawn the same way and placed where they stand; null where a face has no stored face or a join is not closed.
-    const drawInstance = ({ instance, own, shape, solved, origin, placement, inside }) => {
+    const drawInstance = (drawing) => {
+      const { instance, own, shape, solved, origin, placement, inside } = drawing;
       // The forms of a combination are joined, which takes every face looking out; a void has no style, it only cuts.
       const drawn = new Set([...shape.extrusions, ...shape.revolutions, ...shape.sweeps].map((form) => form.id));
       const joining = (shape.combinations ?? []).filter((combination) => combination.members.every((member) => drawn.has(member)));
       const cutters = new Set((shape.combinations ?? []).flatMap((combination) => combination.voids ?? []));
       const faces = placedFaces(shape, solved.positions, origin, placement, facets, joining.length > 0);
-      if (faces.some((face) => !cutters.has(face.form) && instance.faces[face.key] === undefined)) return null;
+      // A face of an imported drawing has its material already.
+      if (faces.some((face) => !cutters.has(face.form) && face.material === undefined && instance.faces[face.key] === undefined)) return null;
       // A face whose material a parameter of the loaded family gives names it, with what the face has without one.
       const finished = (face) => {
         const entry = instance.faces[face.key];
@@ -3993,7 +4101,7 @@
         const material = Math.trunc(own.get(entry[0]));
         return material > 0 && materials.has(material) ? material : entry[1];
       };
-      for (const face of faces) if (!cutters.has(face.form)) face.material = finished(face);
+      for (const face of faces) if (!cutters.has(face.form) && face.material === undefined) face.material = finished(face);
       // A combination is its solids less its voids; the forms it does not hold are drawn as they are, and a void only cuts.
       const held = new Set(joining.flatMap((combination) => combination.members));
       const cut = [...joining.flatMap((combination) => joinForms(
@@ -4003,6 +4111,22 @@
       ...faces.filter((face) => !held.has(face.form) && !cutters.has(face.form))];
       if (cut.includes(null)) return null;
       const { direction, ring } = placerOf(placement, origin);
+      // A form the instances inside it cut is drawn whole above, and cut here, less the voids of the instances its numbers show.
+      for (const [form, ids] of Object.entries(shapes[instance.shape].cutForms ?? {})) {
+        if (!drawn.has(Number(form))) continue;
+        // shortcut: a form cut by instances in a family that also joins forms is not drawn; upgrade when one is met.
+        if (joining.length > 0) return null;
+        const voids = innerVoidsOf(Number(form), ids, drawing);
+        if (voids.refusal) return null;
+        const plate = cut.filter((face) => face.form === Number(form));
+        const placedVoids = voids.voids.map((own) => own.map((face) => ({
+          ...face, outer: ring(face.outer), inner: face.inner === null ? null : face.inner.map(ring), normal: direction(face.normal),
+        })));
+        const joined = joinForms([plate], placedVoids);
+        if (joined === null || joined.length === 0) return null;
+        for (let at = cut.length - 1; at >= 0; at--) if (cut[at].form === Number(form)) cut.splice(at, 1);
+        cut.push(...joined);
+      }
       for (const one of inside) {
         const within = drawInstance(one);
         if (within === null) return null;
@@ -4087,7 +4211,7 @@
             });
             continue;
           }
-          const solved = solveInstance(instance, given, placement.origin.map((variable) => positions[variable]), stood);
+          const solved = solveInstance(instance, given, placement.origin.map((variable) => positions[variable]), stood, positions);
           if (solved.refusal) return solved;
           const cut = drawInstance(solved);
           const meshes = cut === null ? null : meshesOf(cut, (face) => face.material, scale);
@@ -4097,8 +4221,9 @@
         }
         // A form cut by instances of loaded families: whole, less the voids of the instances this type shows.
         if (cutForms[id] !== undefined && shownIds.has(id)) {
-          const plate = extrusions.get(id);
-          const whole = extrusionFaces(plate, positions, facets, true);
+          // A sweep is cut with its end faces as they look out of it, as a sweep joined with voids is.
+          const plate = extrusions.get(id) ?? sweeps.get(id);
+          const whole = extrusions.has(id) ? extrusionFaces(plate, positions, facets, true) : sweepFaces({ ...plate, capsTurned: 0 }, positions, facets);
           for (const face of whole) {
             const stored = data.faces[id]?.[face.key];
             if (stored === undefined) return refusal('degenerate-geometry', id);

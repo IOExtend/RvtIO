@@ -547,7 +547,11 @@ internal static class FamilyRelationReader
                 ? dimension with { SpacesArray = true } : dimension)];
 
             // What is read is no longer content the family cannot compute; what the family shows is the instance that places.
-            var shownInstances = instances.Where(instance => _unsupported.Contains($"{_own[instance.Id].ClassName} {instance.Id}"))
+            // An instance that cuts a form out cuts at every detail level: the stored cut is the proof (FamilyCutForms.CheckSaved), so
+            // its own visibility flags, which a void keeps whatever they are, do not hide it.
+            var cuttersOfForms = facts.SelectMany(fact => fact.CutBy ?? []).ToHashSet();
+            var shownInstances = instances.Where(instance => cuttersOfForms.Contains(instance.Id)
+                    || _unsupported.Contains($"{_own[instance.Id].ClassName} {instance.Id}"))
                 .Select(instance => instance.Id).ToHashSet();
             _unsupported.RemoveAll(entry => instances.Any(instance => entry == $"{_own[instance.Id].ClassName} {instance.Id}"));
             _unsupported.RemoveAll(entry => texts.Any(text => entry == $"{FamilyRules.TextClass} {text.Id}"));
@@ -652,6 +656,7 @@ internal static class FamilyRelationReader
                 CutForms = facts.Where(fact => IsRecomputed(fact) && !fact.DrawsNothing && fact.CutBy is { Count: > 0 })
                     .ToDictionary(fact => fact.ElementId, fact => fact.CutBy!),
                 StandIns = StandInFacts(facts).Select(fact => fact.ElementId).ToHashSet(),
+                StandInVoids = standInVoids,
                 UsedParameters = UsedParameters(references),
                 Texts = texts,
                 HiddenTexts = HiddenTexts(facts, dimensions),
@@ -994,7 +999,11 @@ internal static class FamilyRelationReader
                         faces.Add(tagged.Key, new(first.Origin, first.Normal));
                 }
             var (planeNumbers, lineNumbers) = Numbers(record);
-            return SymbolPlanes(record) with { Faces = faces, Lines = lines, PlaneNumbers = planeNumbers, LineNumbers = lineNumbers };
+            return SymbolPlanes(record) with
+            {
+                Faces = faces, Lines = lines, PlaneNumbers = planeNumbers, LineNumbers = lineNumbers,
+                Name = elements.TryGetValue(record.Key, out var named) ? named.Name : null,
+            };
         }
 
         /// <summary>By geometry tag, the number of the element of the loaded family that the history of a symbol names for a
@@ -1869,7 +1878,8 @@ internal static class FamilyRelationReader
                 throw new Unread($"curve of revolution {key}");
 
             var chains = Chains(profile, joints, $"profile of {key}");
-            if (chains.Count == 0 || chains.Any(chain => !chain.Closed)) throw new Unread($"profile of {key}");
+            // A chain no join closes is a loop with one corner that none makes: the builder holds its ends together.
+            if (chains.Count == 0) throw new Unread($"profile of {key}");
             return new(key, sketch.Key, start, end, origin, normal, Host(sketch), [.. chains.Select(chain => chain.Curves)], axis.Id)
             {
                 CircleEdges = CircleEdges(record, sketch),
@@ -2052,7 +2062,7 @@ internal static class FamilyRelationReader
             var (sides, ends) = SideFaces(record, Tagged(profile.Sketch, circles.Tags), path.ByTag);
             var read = new FamilySweepRecord(key, path.Sketch.Key, path.Origin, path.Normal, path.Copies == null ? Host(path.Sketch) : null,
                 path.Curves, path.Closed, profile.Sketch.Key, profile.Origin, profile.Normal, [.. loops.Select(loop => loop.Curves)], on, [.. planes.Select(Plane)],
-                sides, ends, Facets(elements[key]));
+                sides, ends, Facets(elements[key])) { Levels = Levels(elements[key]) };
             // The halves of a circle join the lines only once the sweep is read: one that is not leaves none behind.
             all.AddRange(circles.Halves);
             joints.AddRange(circles.Joints);
@@ -2523,6 +2533,24 @@ internal static class FamilyRelationReader
                     || keys is [1 or 2, _, -1] && !ends.TryAdd(tag, keys[0] == 2))
                     throw new Unread($"history of {sweep.Key}");
             return (sides, ends);
+        }
+
+        /// <summary>The face tags whose stored faces are all flat and lie in one plane square to an axis: the axis and the plane of each.</summary>
+        private static Dictionary<int, (int Axis, double At)> Levels(Element element)
+        {
+            var levels = new Dictionary<int, (int Axis, double At)>();
+            foreach (var group in TaggedFaces(FamilyRecordReader.Body(element)?.Faces ?? []).GroupBy(face => face.GInfoTag))
+            {
+                var faces = group.ToList();
+                if (faces.Any(face => face.CurvedSurface || face.Surface != null || face.OuterVertices is not { Count: >= 3 } || face.Normal.Length != 3
+                        || face.OuterVertices.Any(point => point.Length != 3)))
+                    continue;
+                int axis = Enumerable.Range(0, 3).FirstOrDefault(i => faces.All(face => Math.Abs(Math.Abs(face.Normal[i]) - 1) <= 1e-6), -1);
+                if (axis < 0) continue;
+                double at = faces[0].OuterVertices![0][axis];
+                if (faces.All(face => face.OuterVertices!.All(point => Math.Abs(point[axis] - at) <= 1e-6))) levels[group.Key] = (axis, at);
+            }
+            return levels;
         }
 
         /// <summary>How many faces the file stores for each face tag: a curved side is a row of flat faces. The faces counted

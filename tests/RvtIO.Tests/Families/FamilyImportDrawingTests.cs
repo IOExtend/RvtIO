@@ -1,0 +1,277 @@
+using RvtIO.Families;
+using RvtIO.Meshes;
+using RvtIO.Model;
+using Xunit;
+
+namespace RvtIO.Tests.Families;
+
+// A loaded family that holds an imported drawing and nothing else (NestedShape.Imports), used as the instance inside another loaded
+// family whose type parameter chooses which drawing the instance is: the faces the document of the chosen family stores.
+public partial class FamilyTypeProgramTests
+{
+    private const int DrawingElement = 91, DrawingSymbolA = 72, DrawingSymbolB = 73, ImportElement = 7;
+    private const long DrawingChooser = 720, HostChooser = 721, OfTheInstanceChooser = 557;
+
+    private static GeoFace Square(double side, int style) => new([0, 0, 0], [0, 0, 1])
+    {
+        OuterVertices = [[0, 0, 0], [side, 0, 0], [side, side, 0], [0, side, 0]], RenderStyleId = style,
+    };
+
+    // The drawing of a family of the given id: one square face of the given side.
+    private static NestedPlacementState Drawing(long family, double side, int style)
+    {
+        var shape = new NestedShape
+        {
+            Link = new(family, 1, family + 1000, new Dictionary<long, long>()), Model = new FamilyModel([], [], []),
+            Formulas = new FamilyFormulas(null!, null!, new Dictionary<long, FamilyFormulas.Row>(), []),
+            TypeValues = new Dictionary<long, double>(), Imports = [ImportElement],
+            Stored = new Dictionary<int, IReadOnlyList<GeoFace>> { [ImportElement] = [Square(side, style)] },
+        };
+        return new(shape, new Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>
+        {
+            [(ImportElement, FamilyNested.ImportKey(0))] = Square(side, style),
+        });
+    }
+
+    // The host stands a frame; the frame stands one instance of the drawing A, and a parameter of the frame that the host gives
+    // chooses the symbol of the drawing B for it in the types that name it.
+    private static (FamilyPreparation Prepared, FamilyRecords Host) Chosen(bool withVariant = true, double[][]? hostBasis = null)
+    {
+        var (first, second) = (Drawing(998, 1, 7), Drawing(997, 2, 8));
+        var inner = new FamilyPlacement(DrawingElement, DrawingSymbolA, DrawingSymbolA, [0, 1, 2], Identity, null);
+        var frame = new FamilyModel([new(0.5, true), new(0, true), new(1, true)], [], []) { Placements = [inner] };
+        var frameRecords = SyntheticFamily.Leaf() with
+        {
+            Associations = [new(DrawingElement, -1, DrawingChooser)],
+            Symbols =
+            [
+                new FamilySymbolRecord(DrawingSymbolA, 998, [], new Dictionary<int, FamilyLocalPlane>()),
+                new FamilySymbolRecord(DrawingSymbolB, 997, [], new Dictionary<int, FamilyLocalPlane>()),
+            ],
+        };
+        var preparedFrame = new FamilyPreparation(frame, new Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>(), [], null)
+        {
+            Nested = new Dictionary<int, NestedPlacementState>
+            {
+                [DrawingElement] = withVariant ? first with { Variants = new Dictionary<int, NestedPlacementState> { [DrawingSymbolB] = second } } : first,
+            },
+        };
+        var saved = new Dictionary<long, double> { [DrawingChooser] = DrawingSymbolA };
+        var frameShape = new NestedShape
+        {
+            Link = new(999, 1, 5, new Dictionary<long, long> { [OfTheInstanceChooser] = DrawingChooser }),
+            Model = frame, TypeValues = saved, Inner = new NestedInner(preparedFrame, frameRecords),
+            Formulas = new FamilyFormulas(null!, null!, new Dictionary<long, FamilyFormulas.Row>
+            {
+                [DrawingChooser] = new(DrawingChooser, StorageType.Integer, null, false, new(DrawingSymbolA)),
+            }, []),
+        };
+        var host = SyntheticFamily.Leaf() with
+        {
+            Associations = [new(Standing, OfTheInstanceChooser, HostChooser)],
+            Symbols = [new FamilySymbolRecord(NestedSymbol, 999, [], new Dictionary<int, FamilyLocalPlane>())],
+        };
+        var placement = new FamilyPlacement(Standing, NestedSymbol, NestedSymbol, [0, 1, 2], hostBasis ?? Identity, null);
+        var model = new FamilyModel([new(1.5, true), new(0.25, true), new(2, true)], [], []) { Placements = [placement] };
+        var state = new NestedPlacementState(frameShape, new Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>())
+        {
+            Given = FamilyNested.GivenByHost(frameShape, placement, host),
+        };
+        return (new FamilyPreparation(model, new Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>(), [Standing], null)
+        {
+            Nested = new Dictionary<int, NestedPlacementState> { [Standing] = state },
+        }, host);
+    }
+
+    // The frame is computed with the drawing its parameter chooses, and the page draws the same faces as C#: the square of the
+    // chosen drawing, moved to where the frame and the instance stand.
+    [SkippableFact]
+    public void ADrawingChosenByAParameterIsDrawnInCSharpAndInThePage()
+    {
+        var (prepared, host) = Chosen();
+
+        var codes = AssertSameNested(prepared, host, [(HostChooser, DrawingSymbolA)], [(HostChooser, DrawingSymbolB)]);
+
+        Assert.Equal(["", ""], codes);
+        double[] BoundsOf(int symbol) => Bounds(ElementMeshes.ComputeShape(prepared, host,
+            new Dictionary<long, double> { [HostChooser] = symbol }, MaterialOf, ElementMeshes.SmoothFacets));
+        // The drawing stands at (1.5 + 0.5, 0.25, 2 + 1): the saved one is 1 across, the chosen one 2.
+        Assert.Equal([2.0, 3.0, 0.25, 1.25, 3.0, 3.0], BoundsOf(DrawingSymbolA).Select(value => Math.Round(value, 9)));
+        Assert.Equal([2.0, 4.0, 0.25, 2.25, 3.0, 3.0], BoundsOf(DrawingSymbolB).Select(value => Math.Round(value, 9)));
+    }
+
+    // The host is mirrored across x, or turned a quarter about z: the drawing goes with the frame, in C# and in the page. The frame
+    // stands at (1.5, 0.25, 2) and holds the drawing at (0.5, 0, 1) of its own, 1 across (A) or 2 (B).
+    [SkippableTheory]
+    [InlineData(true, new[] { 0.0, 1.0, 0.25, 1.25, 3, 3 }, new[] { -1.0, 1.0, 0.25, 2.25, 3, 3 })]
+    [InlineData(false, new[] { 0.5, 1.5, 0.75, 1.75, 3, 3 }, new[] { -0.5, 1.5, 0.75, 2.75, 3, 3 })]
+    public void ADrawingChosenByAParameterIsPlacedWithAMirroredOrTurnedHost(bool mirrored, double[] first, double[] second)
+    {
+        double[][] basis = mirrored ? [[-1, 0, 0], [0, 1, 0], [0, 0, 1]] : [[0, 1, 0], [-1, 0, 0], [0, 0, 1]];
+        var (prepared, host) = Chosen(hostBasis: basis);
+
+        var codes = AssertSameNested(prepared, host, [(HostChooser, DrawingSymbolA)], [(HostChooser, DrawingSymbolB)]);
+
+        Assert.Equal(["", ""], codes);
+        double[] BoundsOf(int symbol) => Bounds(ElementMeshes.ComputeShape(prepared, host,
+            new Dictionary<long, double> { [HostChooser] = symbol }, MaterialOf, ElementMeshes.SmoothFacets));
+        Assert.Equal(first, BoundsOf(DrawingSymbolA).Select(value => Math.Round(value, 9)));
+        Assert.Equal(second, BoundsOf(DrawingSymbolB).Select(value => Math.Round(value, 9)));
+    }
+    // A symbol of another loaded family that no drawing is known for cannot be told from the saved one: the type is refused, in the
+    // page as in C#.
+    [SkippableFact]
+    public void ASymbolWithoutADrawingIsRefusedInCSharpAndInThePage()
+    {
+        var (prepared, host) = Chosen(withVariant: false);
+
+        var codes = AssertSameNested(prepared, host, [(HostChooser, DrawingSymbolA)], [(HostChooser, DrawingSymbolB)]);
+
+        Assert.Equal(["", "unsupported-construct"], codes);
+    }
+
+    private static NestedShape TwoTypes(double secondGap, bool typeParameter) => new()
+    {
+        Link = new(999, 1, 5, new Dictionary<long, long>()), Model = new FamilyModel([], [], []),
+        Formulas = new FamilyFormulas(null!, null!, new Dictionary<long, FamilyFormulas.Row>
+        {
+            [1] = new(1, StorageType.Double, null, false, new(1)) { Instance = !typeParameter },
+        }, []),
+        TypeValues = new Dictionary<long, double> { [1] = 1 },
+        Types = [new Dictionary<long, double> { [1] = 1 }, new Dictionary<long, double> { [1] = secondGap }],
+        TypeNames = ["A", "B"],
+    };
+
+    // Two types that differ in a number the symbols do not hold are told apart by the name the symbol has, when exactly one type
+    // has it and the numbers of the symbol allow it.
+    [Theory]
+    [InlineData("B", 1)]
+    [InlineData("A", 0)]
+    [InlineData("C", -1)]
+    [InlineData(null, -1)]
+    public void ASymbolIsTheTypeOfTheLoadedFamilyItIsNamedBy(string? name, int type)
+    {
+        var shape = TwoTypes(2, typeParameter: true);
+
+        var found = FamilyNested.Untyped(shape, new Dictionary<long, double>(), new Dictionary<long, double>(), saved: false, name);
+
+        if (type < 0) Assert.Null(found);
+        else Assert.Same(shape.Types[type], found);
+    }
+
+    // A name only tells types apart that the numbers of the symbol allow: a symbol whose numbers no type has is the one of none, whatever
+    // it is named.
+    [Fact]
+    public void ASymbolNamedAfterATypeWhoseNumbersItDoesNotHoldIsNoSuchType()
+    {
+        var shape = new NestedShape
+        {
+            Link = new(999, 1, 5, new Dictionary<long, long>()), Model = new FamilyModel([], [], []),
+            Formulas = new FamilyFormulas(null!, null!, new Dictionary<long, FamilyFormulas.Row>(), []),
+            TypeValues = new Dictionary<long, double> { [1] = 1, [2] = 1 },
+            Types = [new Dictionary<long, double> { [1] = 1, [2] = 1 }, new Dictionary<long, double> { [1] = 2, [2] = 2 }],
+            TypeNames = ["A", "B"],
+        };
+
+        Assert.Same(shape.Types[1], FamilyNested.Untyped(shape, new Dictionary<long, double> { [2] = 2 }, new Dictionary<long, double>(), true, "B"));
+        Assert.Null(FamilyNested.Untyped(shape, new Dictionary<long, double> { [2] = 5 }, new Dictionary<long, double>(), true, "B"));
+    }
+
+    // A parameter of the type follows the type the host chooses; a parameter of the instance is kept when the type changes, so a
+    // type that gives it another number is refused.
+    [Theory]
+    [InlineData(true, "")]
+    [InlineData(false, "unsupported-construct")]
+    public void AChosenTypeChangesTheParametersOfTheTypeAndNotOfTheInstance(bool typeParameter, string code)
+    {
+        var shape = TwoTypes(2, typeParameter);
+        var host = SyntheticFamily.Leaf() with
+        {
+            Associations = [new(Standing, -1, HostChooser)],
+            Symbols =
+            [
+                new FamilySymbolRecord(NestedSymbol, 999, [], new Dictionary<int, FamilyLocalPlane>()) { Name = "A" },
+                new FamilySymbolRecord(NestedSymbol + 1, 999, [], new Dictionary<int, FamilyLocalPlane>()) { Name = "B" },
+            ],
+        };
+        var placement = new FamilyPlacement(Standing, NestedSymbol, NestedSymbol, [], Identity, null);
+
+        var (values, refusal) = FamilyNested.Values(shape, placement, host, new Dictionary<long, double> { [HostChooser] = NestedSymbol + 1 });
+
+        Assert.Equal(code, refusal?.Code ?? "");
+        if (code == "") Assert.Equal(2, values![1]);
+    }
+
+    // An imported drawing is drawn alone: an instance that is shown or hidden by a parameter, an array, a form or a join in the family
+    // is no such family, and neither is one that is no import.
+    [Theory]
+    [InlineData("imports", true)]
+    [InlineData("none", false)]
+    [InlineData("other", false)]
+    [InlineData("visibility", false)]
+    [InlineData("form", false)]
+    public void OnlyAFamilyOfImportsAloneIsDrawnFromItsDocument(string kind, bool expected)
+    {
+        var placement = new FamilyPlacement(ImportElement, DrawingSymbolA, DrawingSymbolA, [], Identity, kind == "visibility" ? 5 : null);
+        var model = (kind == "form" ? Model(SyntheticRevolution.Cylinder()) : new FamilyModel([], [], []))
+            with { Placements = kind == "none" ? [] : [placement] };
+        var records = SyntheticFamily.Leaf() with { Imports = new HashSet<int>(kind == "other" ? [] : [ImportElement]) };
+
+        Assert.Equal(expected, FamilyNested.ImportsOnly(model, records));
+    }
+
+    // The subcategory of an import is no relation of its geometry: it does not tie the import to anything.
+    [Theory]
+    [InlineData("ImportInstance.m_subcategoryId", true)]
+    [InlineData("ImportInstance.m_otherId", false)]
+    public void TheSubcategoryOfAnImportTiesItToNothing(string field, bool expected) =>
+        Assert.Equal(expected, FamilyRules.TiesNoImport(field));
+}
+
+// Made-up families: drawings locked by an alignment to a plane, or to each other.
+public class FamilyImportAlignmentTests
+{
+    private const int Import = 900, Symbol = 899, Other = 901;
+    private const long Width = 100, Height = 101;
+
+    private static FamilyRecords Aligned((int, int, int) first, (int, int, int) second, params int[] imports)
+    {
+        var leaf = SyntheticFamily.Leaf();
+        return leaf with
+        {
+            Imports = new HashSet<int>(imports),
+            Planes = [.. leaf.Planes.Select(plane => plane.ElementId == 1 ? plane with { Pinned = true } : plane)],
+            Dimensions = [.. leaf.Dimensions, SyntheticFamily.Alignment(36, 0, first, second)],
+            Referrers =
+            [
+                .. leaf.Referrers,
+                .. imports.SelectMany(import => new FamilyReferrer[]
+                {
+                    new(import, "ImportInstance", "Element.m_id", import), new(import, "ImportInstance", "Element.m_assocLevelId", 7),
+                    new(import, "ImportInstance", "Element.m_famId", 700), new(import, "ImportInstance", "InstanceInfo.InstInfoBase.m_symbolId", Symbol),
+                }),
+            ],
+        };
+    }
+
+    // A drawing stands where the file has it, so a type that moves the plane it is locked to cannot be drawn: it is refused.
+    [Fact]
+    public void ATypeThatMovesThePlaneALockedImportFaceFollowsIsRefused()
+    {
+        var (model, refusal) = FamilyModelBuilder.Build(Aligned((3, 0, -1), (Import, 0, -1), Import));
+        Assert.True(model != null, refusal?.Detail);
+        var saved = FamilySolver.Solve(model!, new Dictionary<long, double> { [Width] = 3, [Height] = 2 });
+        var wider = FamilySolver.Solve(model!, new Dictionary<long, double> { [Width] = 4, [Height] = 2 });
+        Assert.NotNull(saved.Positions);
+        Assert.Equal("unverified-anchor", wider.Refusal?.Code);
+    }
+
+    // Two drawings locked to each other name no place of the family.
+    [Fact]
+    public void TwoImportsLockedToEachOtherAreRefused()
+    {
+        var (model, refusal) = FamilyModelBuilder.Build(Aligned((Other, 0, -1), (Import, 0, -1), Import, Other));
+        Assert.Null(model);
+        Assert.NotNull(refusal);
+    }
+}
