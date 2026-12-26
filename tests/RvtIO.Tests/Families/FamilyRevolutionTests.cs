@@ -37,6 +37,41 @@ public class FamilyRevolutionTests
 
     private static double Area(GeoFace face) => RvtIO.Geometry.BrepMeasures.NetFaceArea(face) ?? 0;
 
+    private const int RingSplitter = 71, RingSketch = 70, RingLine = 72;
+
+    // A face splitter of one whole circle on a face of a revolution: a mark of a region of that face, which is not drawn. Its sketch
+    // and the revolution it picks are all it refers to; where the file paints faces, one of the regions may be painted.
+    private static FamilyRecords Ringed(string? unknown = null)
+    {
+        var cylinder = SyntheticRevolution.Cylinder();
+        var circle = new FamilyArc([0, 0, 1], [1, 0, 0], [0, 1, 0], 0.5, 0, 2 * Math.PI);
+        return cylinder with
+        {
+            Lines = [.. cylinder.Lines, new(RingLine, RingSketch, false, [0.5, 0, 1], [0.5, 0, 1], circle)],
+            Referrers =
+            [
+                .. cylinder.Referrers,
+                new(RingSplitter, "FaceSplitter", "FaceSplitter.m_sketchId", RingSketch),
+                new(RingSplitter, "FaceSplitter", "Pick.ElemPick.m_elemId", 50),
+                .. unknown == null ? [] : new[] { new FamilyReferrer(RingSplitter, "FaceSplitter", unknown, 50) },
+            ],
+        };
+    }
+
+    [Fact]
+    public void ARingThatSplitsAFaceOfARevolutionIsNotDrawn()
+    {
+        var (model, refusal) = FamilyModelBuilder.Build(Ringed());
+
+        Assert.Null(refusal?.Detail);
+        Assert.Single(model!.Revolutions);
+        // Nothing else of the splitter is read, and paint may be on one of the regions.
+        var (_, other) = FamilyModelBuilder.Build(Ringed("FaceSplitter.m_other"));
+        Assert.Equal("unrecognized-reference", other?.Code);
+        var (_, painted) = FamilyModelBuilder.Build(Ringed() with { HasPaint = true });
+        Assert.Equal("paint of the faces of a split combination", painted?.Detail);
+    }
+
     // The area of a regular polygon of Facets sides inscribed in a circle.
     private static double Polygon(double radius) =>
         FamilyRevolutionBuilder.Facets * Math.Sin(2 * Math.PI / FamilyRevolutionBuilder.Facets) / 2 * radius * radius;
@@ -435,9 +470,12 @@ public class FamilyRevolutionTests
                 "sketch plane of 50"),
             (SyntheticRevolution.Cylinder() with { Revolutions = [SyntheticRevolution.Turn() with { PlaneOrigin = [0, 3, 0] }] },
                 "axis of 50"),
-            // An axis that runs along no axis of the plane of the sketch.
-            (SyntheticRevolution.Cylinder().WithLine(SyntheticRevolution.AxisLine, line => line with { End = [1, 0, 2] }),
+            // An axis that runs out of the plane of the sketch.
+            (SyntheticRevolution.Cylinder().WithLine(SyntheticRevolution.AxisLine, line => line with { End = [0, 1, 2] }),
                 "axis of 50"),
+            // One that leans in it is read, but nothing holds it at its slope here: its line is measured by a dimension along an axis.
+            (SyntheticRevolution.Cylinder().WithLine(SyntheticRevolution.AxisLine, line => line with { End = [1, 0, 2] }),
+                "line 45 measured by 31"),
         })
         {
             var (model, refusal) = FamilyModelBuilder.Build(records);
@@ -959,6 +997,40 @@ public class FamilyRevolutionTests
         Assert.Equal(0.9, wider[6], 1e-12);
     }
 
+    // The axis of a revolution may lean from the axis of the plane of its sketch: its solid is the upright one turned about the
+    // start of the axis by the lean, and what is stored on its surfaces is matched in the turned frame.
+    [Fact]
+    public void ARevolutionAboutALeaningAxisIsTheUprightOneTurnedAboutTheStartOfTheAxis()
+    {
+        const double lean = 0.6;
+        var upright = SyntheticRevolution.Leaning(0);
+        var leaning = SyntheticRevolution.Leaning(lean);
+        var (flat, tilted) = (Assert.Single(upright.Revolutions), Assert.Single(leaning.Revolutions));
+
+        var straight = FamilyRevolutionBuilder.Faces(flat, Stored(upright), _ => 0);
+        var turned = FamilyRevolutionBuilder.Faces(tilted, Stored(leaning), _ => 0);
+
+        Assert.Equal(straight.Count, turned.Count);
+        double[] Turn(double[] p) => [p[0] * Math.Cos(lean) + p[2] * Math.Sin(lean), p[1], -p[0] * Math.Sin(lean) + p[2] * Math.Cos(lean)];
+        foreach (var (before, after) in straight.Zip(turned))
+        {
+            Assert.Equal(before.OuterVertices!.Select(Turn), after.OuterVertices!, new CornerComparer());
+            Assert.Equal(Turn(before.Normal), after.Normal, new CornerComparer());
+        }
+        Assert.Equal(Volume(straight), Volume(turned), 1e-9);
+        // The turned faces are the surfaces of the leaning revolution, and the upright ones are not.
+        Assert.Equal(3, FamilyRevolutionBuilder.Match(tilted, Stored(leaning), turned)!.Count);
+        Assert.Null(FamilyRevolutionBuilder.Match(tilted, Stored(leaning), straight));
+        Assert.True(FamilyRevolutionBuilder.Holds(tilted, Stored(leaning), Stored(leaning)));
+    }
+
+    private sealed class CornerComparer : IEqualityComparer<double[]>
+    {
+        public bool Equals(double[]? a, double[]? b) => a != null && b != null && a.Zip(b).All(pair => Math.Abs(pair.First - pair.Second) <= 1e-12);
+
+        public int GetHashCode(double[] value) => 0;
+    }
+
     // An end the sketch holds at no angle leaves the arc anywhere the solver of Revit puts it once something moves: it is
     // where the file has it, and a type that would move it is refused.
     [Fact]
@@ -1418,6 +1490,28 @@ internal static class SyntheticRevolution
             Revolutions = [revolution],
             ArcEnds = [new(2, 3, 4, 1, 5, null, 60), new(6, 1, 4, 1, 5, null, 60)],
         };
+    }
+
+    /// <summary>A model of a cylinder of radius 1 and height 2 turned about an axis that starts at the origin and leans from the
+    /// vertical towards X by <paramref name="lean"/>: the corners are those of the upright profile turned about the start of the
+    /// axis. Variable 0 is the plane of the sketch (Y), 1 and 2 the start of the axis along X and Z.</summary>
+    public static FamilyModel Leaning(double lean)
+    {
+        double cos = Math.Cos(lean), sin = Math.Sin(lean);
+        (double D, double S)[] flat = [(0, 0), (1, 0), (1, 2), (0, 2)];
+        var variables = new List<FamilyVariable> { new(0, true), new(0, true), new(0, true) };
+        var corners = new List<FamilyVertex>();
+        foreach (var (d, s) in flat)
+        {
+            variables.Add(new(d * cos + s * sin, true));
+            variables.Add(new(-d * sin + s * cos, true));
+            corners.Add(new(variables.Count - 2, 0, variables.Count - 1));
+        }
+        var revolution = new FamilyRevolution(50, [corners], 2, 1, 1, 0, new Dictionary<FamilyFaceKey, int>(), null, null)
+        {
+            Lean = lean, AxisAlong = lean == 0 ? -1 : 2,
+        };
+        return new FamilyModel(variables, [], []) { Revolutions = [revolution] };
     }
 
     /// <summary>A cylinder of radius 2 and height 2 whose top edge is a quarter circle of radius 0.5, labelled by the radial

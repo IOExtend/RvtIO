@@ -45,7 +45,13 @@ internal static class FamilySolver
         // right sides as exact as the coefficients, so that no other result changes in its last bit.
         if (structureOnly || solution.Refusal?.Code != "inconsistent") return solution;
         var again = Attempt(model, values, structureOnly, asked, exact: true);
-        return again.Refusal?.Code == "inconsistent" ? solution : again;
+        if (again.Refusal?.Code != "inconsistent") return again;
+        // The shapes the model keeps for arcs that nothing else gives one (KeepShapes) are what contradict each other where the
+        // ends of such an arc move apart: Revit was shown to give such an arc the circle through its ends instead, about the
+        // centre the other relations place. Only a type that is refused as inconsistent looks for it, so that no other changes.
+        if (!model.Equations.Any(equation => equation.KeepsShape)) return solution;
+        var relaxed = Attempt(model with { Equations = [.. model.Equations.Where(equation => !equation.KeepsShape)] }, values, false, asked, exact: false);
+        return relaxed.Refusal == null ? relaxed : solution;
     }
 
     private static FamilySolution Attempt(FamilyModel model, IReadOnlyDictionary<long, double> values, bool structureOnly,
@@ -364,6 +370,36 @@ internal static class FamilySolver
                             placed = true;
                             continue;
                         }
+                    }
+                    // A circle whose ends the relations place and whose centre they place in one coordinate only is the one through
+                    // its two ends about that coordinate: the other coordinate is as far from each end, and the radius follows.
+                    if (centres && throughEnds && end.Angle == null && Determined(end.U) && Determined(end.V) && !Determined(end.Radius)
+                        && Determined(end.CenterU) != Determined(end.CenterV)
+                        && model.ArcEnds.FirstOrDefault(other => (other.U != end.U || other.V != end.V) && other.Angle == null && other.Span == null
+                            && other.SourceElementId == end.SourceElementId && other.Radius == end.Radius && other.CenterU == end.CenterU
+                            && other.CenterV == end.CenterV && Determined(other.U) && Determined(other.V)) is { } twin)
+                    {
+                        bool knownU = Determined(end.CenterU);
+                        var (a0, b0, a1, b1, heldCentre, openCentre) = knownU
+                            ? (Value(end.U), Value(end.V), Value(twin.U), Value(twin.V), end.CenterU, end.CenterV)
+                            : (Value(end.V), Value(end.U), Value(twin.V), Value(twin.U), end.CenterV, end.CenterU);
+                        var (alongStart, acrossStart, alongEnd, acrossEnd) = knownU ? (end.U, end.V, twin.U, twin.V) : (end.V, end.U, twin.V, twin.U);
+                        double between = b1 - b0, centreAlong = Value(heldCentre);
+                        // Two ends level across the free coordinate leave the centre anywhere along it.
+                        if (!(Math.Abs(between) > Tolerance)) return Refused("underdetermined", [end.SourceElementId]);
+                        double d0 = a0 - centreAlong, d1 = a1 - centreAlong;
+                        double centreAcross = (d1 * d1 - d0 * d0 + b1 * b1 - b0 * b0) / (2 * between);
+                        // The centre stays on the side of the chord it is saved on: across it the circle runs the other way round, which
+                        // is no motion of the arc that was shown.
+                        var kept = model.Variables;
+                        double savedSide = (kept[alongEnd].Stored - kept[alongStart].Stored) * (kept[openCentre].Stored - kept[acrossStart].Stored)
+                            - (kept[acrossEnd].Stored - kept[acrossStart].Stored) * (kept[heldCentre].Stored - kept[alongStart].Stored);
+                        double newSide = (a1 - a0) * (centreAcross - b0) - between * (centreAlong - a0);
+                        if (!(savedSide * newSide > 0)) return Refused("underdetermined", [end.SourceElementId]);
+                        Place(openCentre, centreAcross);
+                        Place(end.Radius, Math.Sqrt(d0 * d0 + (b0 - centreAcross) * (b0 - centreAcross)));
+                        placed = true;
+                        continue;
                     }
                     // A centre with one coordinate left free, of a circle whose radius is known and whose end that no angle holds is
                     // placed by the relations: the centre is that far from the end across the known coordinate, on the side of the end
@@ -750,6 +786,7 @@ internal static class FamilySolver
         }
         yield return revolution.PlanePosition;
         yield return revolution.AxisPosition;
+        if (revolution.AxisAlong >= 0) yield return revolution.AxisAlong;
     }
 
     // The path of a sweep is used whole, the corners of its profile but for the coordinate along the segment it is drawn on.

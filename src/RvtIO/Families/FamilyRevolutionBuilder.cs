@@ -27,6 +27,80 @@ internal static class FamilyRevolutionBuilder
 
     private static int Component(FamilyVertex vertex, int axis) => axis == 0 ? vertex.X : axis == 1 ? vertex.Y : vertex.Z;
 
+    /// <summary>A revolution about a leaning axis as one about an axis along <see cref="FamilyRevolution.Axis"/>: every corner and
+    /// arc centre is turned about the point of the axis by the lean, into new variables after those of <paramref name="positions"/>,
+    /// with the axis at 0. The revolution is returned as it is where its axis is along an axis.</summary>
+    private static (FamilyRevolution Flat, IReadOnlyList<double> Positions) Flatten(FamilyRevolution revolution,
+        IReadOnlyList<double> positions)
+    {
+        if (revolution.Lean == 0) return (revolution, positions);
+        int axis = revolution.Axis, normal = revolution.Normal, across = 3 - axis - normal;
+        double cos = Math.Cos(revolution.Lean), sin = Math.Sin(revolution.Lean);
+        double u0 = positions[revolution.AxisPosition], v0 = positions[revolution.AxisAlong];
+        var turned = positions.ToList();
+        int Add(double value)
+        {
+            turned.Add(value);
+            return turned.Count - 1;
+        }
+        // The distance from the axis and the place along it, as the two corners of the turned frame.
+        (int D, int S) Turn(double u, double v) =>
+            (Add((u - u0) * cos - (v - v0) * sin), Add((u - u0) * sin + (v - v0) * cos));
+        FamilyVertex Corner(FamilyVertex vertex)
+        {
+            var (d, s) = Turn(positions[Component(vertex, across)], positions[Component(vertex, axis)]);
+            int[] nodes = [Component(vertex, 0), Component(vertex, 1), Component(vertex, 2)];
+            (nodes[across], nodes[axis]) = (d, s);
+            return new(nodes[0], nodes[1], nodes[2]);
+        }
+        int first = (normal + 1) % 3;
+        FamilyArcSegment? Arc(FamilyArcSegment? segment)
+        {
+            if (segment is not { } arc) return null;
+            // The centre is given in the two axes that follow the normal; its place in them is that of the turned frame.
+            double cu = positions[arc.CenterU], cv = positions[arc.CenterV];
+            var (d, s) = first == across ? Turn(cu, cv) : Turn(cv, cu);
+            return arc with { CenterU = first == across ? d : s, CenterV = first == across ? s : d };
+        }
+        var flat = revolution with
+        {
+            Loops = [.. revolution.Loops.Select(loop => (IReadOnlyList<FamilyVertex>)[.. loop.Select(Corner)])],
+            Arcs = revolution.Arcs == null ? null : [.. revolution.Arcs.Select(loop => (IReadOnlyList<FamilyArcSegment?>)[.. loop.Select(Arc)])],
+            AxisPosition = Add(0), Lean = 0, AxisAlong = -1,
+        };
+        return (flat, turned);
+    }
+
+    // A point of the family as a point of the frame of a leaning revolution (see Flatten) or the other way; a direction is turned
+    // alone (<paramref name="point"/> is then no place).
+    private static double[] Carry(FamilyRevolution revolution, IReadOnlyList<double> positions, double[] point, bool toFlat, bool place = true)
+    {
+        int axis = revolution.Axis, across = 3 - axis - revolution.Normal;
+        double cos = Math.Cos(revolution.Lean), sin = Math.Sin(revolution.Lean);
+        double u0 = place ? positions[revolution.AxisPosition] : 0, v0 = place ? positions[revolution.AxisAlong] : 0;
+        var result = (double[])point.Clone();
+        if (toFlat)
+        {
+            double du = point[across] - u0, dv = point[axis] - v0;
+            (result[across], result[axis]) = (du * cos - dv * sin, du * sin + dv * cos);
+        }
+        else
+            (result[across], result[axis]) = (u0 + point[across] * cos + point[axis] * sin, v0 - point[across] * sin + point[axis] * cos);
+        return result;
+    }
+
+    // The faces as they are in the frame of a leaning revolution, or turned back out of it.
+    private static List<GeoFace> CarryFaces(FamilyRevolution revolution, IReadOnlyList<double> positions, IEnumerable<GeoFace> faces,
+        bool toFlat) => [.. faces.Select(face =>
+    {
+        var carried = face.Copy();
+        carried.Origin = Carry(revolution, positions, face.Origin, toFlat);
+        carried.Normal = Carry(revolution, positions, face.Normal, toFlat, place: false);
+        carried.OuterVertices = face.OuterVertices?.Select(corner => Carry(revolution, positions, corner, toFlat)).ToList();
+        carried.InnerVertices = face.InnerVertices?.Select(hole => hole.Select(corner => Carry(revolution, positions, corner, toFlat)).ToList()).ToList();
+        return carried;
+    })];
+
     /// <summary>The corners of each loop as (distance from the axis along the in-plane axis across it, signed; position along
     /// the axis).</summary>
     internal static List<(double D, double V)[]> Profiles(FamilyRevolution revolution, IReadOnlyList<double> positions)
@@ -107,6 +181,11 @@ internal static class FamilyRevolutionBuilder
     /// lies inside what.</summary>
     internal static bool Holds(FamilyRevolution revolution, IReadOnlyList<double> positions, IReadOnlyList<double> stored)
     {
+        if (revolution.Lean != 0)
+        {
+            var (flat, now) = Flatten(revolution, positions);
+            return Holds(flat, now, Flatten(revolution, stored).Positions);
+        }
         // A radius that is not above zero is no arc, nor a semi-axis an ellipse.
         foreach (var arc in (revolution.Arcs ?? []).SelectMany(loop => loop).OfType<FamilyArcSegment>())
             foreach (int radius in arc.RadiusV is int across ? [arc.Radius, across] : new[] { arc.Radius })
@@ -218,6 +297,11 @@ internal static class FamilyRevolutionBuilder
     public static List<GeoFace> Faces(FamilyRevolution revolution, IReadOnlyList<double> positions, Func<FamilyFaceKey, int> material,
         int facetsPerTurn = 0)
     {
+        if (revolution.Lean != 0)
+        {
+            var (flat, now) = Flatten(revolution, positions);
+            return CarryFaces(revolution, positions, Faces(flat, now, material, facetsPerTurn), toFlat: false);
+        }
         int axis = revolution.Axis, normal = revolution.Normal, across = 3 - axis - normal;
         double centre = positions[revolution.AxisPosition], plane = positions[revolution.PlanePosition];
         int facets = Math.Max(Facets, facetsPerTurn);
@@ -354,6 +438,17 @@ internal static class FamilyRevolutionBuilder
         IReadOnlyList<GeoFace> stored, int? material = null, bool shapeOnly = false, Func<GeoFace, int>? styled = null,
         Func<FamilyFaceKey, GeoFace, bool, bool>? patch = null)
     {
+        if (revolution.Lean != 0)
+        {
+            // The stored faces are looked at in the frame of the revolution, and are given back as they were.
+            var (flat, now) = Flatten(revolution, positions);
+            var turned = CarryFaces(revolution, positions, stored, toFlat: true);
+            var original = new Dictionary<GeoFace, GeoFace>(ReferenceEqualityComparer.Instance);
+            for (int i = 0; i < turned.Count; i++) original[turned[i]] = stored[i];
+            var found = Match(flat, now, turned, material, shapeOnly, styled == null ? null : face => styled(original[face]),
+                patch == null ? null : (key, face, flatFace) => patch(key, original[face], flatFace));
+            return found?.ToDictionary(pair => pair.Key, pair => original[pair.Value]);
+        }
         int axis = revolution.Axis, normal = revolution.Normal, across = 3 - axis - normal;
         double centre = positions[revolution.AxisPosition], plane = positions[revolution.PlanePosition];
         var surfaces = Surfaces(revolution, positions);
@@ -432,6 +527,40 @@ internal static class FamilyRevolutionBuilder
         return matched;
     }
 
+    /// <summary>For each stored face, whether every one of its corners lies on a surface of the whole turn of the revolution, as
+    /// <see cref="Match"/> takes it: the faces among those of several revolutions that are the revolution's to match. Null for a part
+    /// turn, which tells its faces apart by the ends of the turn.</summary>
+    internal static bool[]? Belongs(FamilyRevolution revolution, IReadOnlyList<double> positions, IReadOnlyList<GeoFace> stored)
+    {
+        if (revolution.Lean != 0)
+        {
+            var (flat, now) = Flatten(revolution, positions);
+            return Belongs(flat, now, CarryFaces(revolution, positions, stored, toFlat: true));
+        }
+        if (!revolution.IsWholeTurn) return null;
+        int axis = revolution.Axis, normal = revolution.Normal, across = 3 - axis - normal;
+        double centre = positions[revolution.AxisPosition], plane = positions[revolution.PlanePosition];
+        var surfaces = Surfaces(revolution, positions);
+        var polars = new List<List<(double R, double V, double Angle)>>();
+        foreach (var face in stored)
+        {
+            var corners = (face.OuterVertices ?? []).Concat(face.InnerVertices?.SelectMany(hole => hole) ?? []).ToList();
+            if (corners.Count == 0 || corners.Any(corner => corner.Length != 3)) return null;
+            polars.Add([.. corners.Select(corner =>
+            {
+                double x = corner[across] - centre, y = corner[normal] - plane;
+                return (Math.Sqrt(x * x + y * y), corner[axis], Math.Atan2(y, x));
+            })]);
+        }
+        var circles = surfaces.ToDictionary(surface => surface.Key, surface => Circles(polars.SelectMany(polar => polar), surface.Holds));
+        return [.. polars.Select(polar =>
+        {
+            double reach = polar.Max(point => point.V) - polar.Min(point => point.V);
+            return surfaces.Any(surface => polar.All(point => surface.Holds((point.R, point.V)) || OnChord(point, circles[surface.Key]))
+                && (surface.Flat || reach > Tolerance));
+        })];
+    }
+
     /// <summary>The ends of a part turn as the corners of stored faces tell them: <c>From</c> and <c>To</c> are the angles of
     /// <see cref="Turn"/> as those of a corner about the axis from the axis across (the angle of a point of a profile on the
     /// negative side is half a turn on), and <c>Outer</c> the loops that are no hole.</summary>
@@ -496,8 +625,11 @@ internal static class FamilyRevolutionBuilder
     private sealed record Surface(FamilyFaceKey Key, (double R, double V) Start, (double R, double V) End,
         Func<(double R, double V), bool> Holds, bool Flat);
 
-    internal static IEnumerable<FamilyFaceKey> CurvedKeys(FamilyRevolution revolution, IReadOnlyList<double> positions) =>
-        Surfaces(revolution, positions).Where(surface => !surface.Flat).Select(surface => surface.Key);
+    internal static IEnumerable<FamilyFaceKey> CurvedKeys(FamilyRevolution revolution, IReadOnlyList<double> positions)
+    {
+        var (flat, now) = Flatten(revolution, positions);
+        return Surfaces(flat, now).Where(surface => !surface.Flat).Select(surface => surface.Key);
+    }
 
     private static List<Surface> Surfaces(FamilyRevolution revolution, IReadOnlyList<double> positions)
     {

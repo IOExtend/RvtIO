@@ -74,6 +74,8 @@ internal static class FamilySweepBuilder
     internal static (FamilySweep? Sweep, RvtFamilyRefusal? Refusal) Cut(FamilySweep sweep, IReadOnlyList<double> positions,
         IReadOnlyList<GeoFace> stored, bool cutBy = false)
     {
+        // A path cut into segments has no arc: its legs are straight.
+        if (sweep.MaxSegment > 0 && sweep.Turn != null) return (sweep, null);
         var rings = Rings(sweep, positions).ToList();
         if (rings.Count == 0) return (sweep, null);
         (FamilySweep?, RvtFamilyRefusal?) Refused() => (null, new("unsupported-construct", $"cut of an arc of sweep {sweep.ElementId}"));
@@ -130,7 +132,8 @@ internal static class FamilySweepBuilder
             Match(WithCaps(own, positions, stored), positions, stored, null, shapeOnly: true, ownEnds: ownEnds) != null;
         if (sweep.Arcs == null || Matches(sweep, ownEnds: true)) return sweep;
         var curved = stored.Where(face => face.Surface != null).ToList();
-        var facets = Pieces(sweep, positions).Where(piece => piece.Ring < 0)
+        var (legs, legged) = Legs(sweep, positions);
+        var facets = Pieces(legs, legged).Where(piece => piece.Ring < 0)
             .GroupBy(piece => (piece.Loop, piece.Arc), piece => curved.Count(piece.Takes))
             .ToDictionary(arc => arc.Key, arc => arc.Distinct().ToList());
         var read = sweep with
@@ -303,6 +306,7 @@ internal static class FamilySweepBuilder
     /// <see cref="FamilyContourChecks.Between"/>).</summary>
     public static List<GeoFace> Faces(FamilySweep sweep, IReadOnlyList<double> positions, int facetsPerTurn = 0)
     {
+        (sweep, positions) = Legs(sweep, positions);
         var (flat, curved) = Build(sweep, positions, facetsPerTurn);
         return FamilyTurnedFrame.Back([.. flat, .. curved], sweep.Lean);
     }
@@ -311,14 +315,18 @@ internal static class FamilySweepBuilder
     /// profile sweep, and not a facet of a curved side.</summary>
     internal static (List<GeoFace> Faces, List<bool> Flat) FlatFaces(FamilySweep sweep, IReadOnlyList<double> positions, int facetsPerTurn = 0)
     {
+        (sweep, positions) = Legs(sweep, positions);
         var (flat, curved) = Build(sweep, positions, facetsPerTurn);
         return (FamilyTurnedFrame.Back([.. flat, .. curved], sweep.Lean), [.. flat.Select(_ => true), .. curved.Select(_ => false)]);
     }
 
     /// <summary>Whether a point lies on a curved side of the sweep, or on the chord of a facet of it that the divisions of an arc
     /// of the path make: where a cut leaves a corner of a face of the file.</summary>
-    internal static bool OnCurvedSide(FamilySweep sweep, IReadOnlyList<double> positions, double[] point) =>
-        Pieces(sweep, positions).Any(piece => piece.Reaches(point));
+    internal static bool OnCurvedSide(FamilySweep sweep, IReadOnlyList<double> positions, double[] point)
+    {
+        (sweep, positions) = Legs(sweep, positions);
+        return Pieces(sweep, positions).Any(piece => piece.Reaches(point));
+    }
 
     /// <summary>The faces of <see cref="Faces"/>, each with what it comes from: the end it caps and the loop of the profile, or the
     /// loop and line of the profile it is swept from, the leg of the path (or, past the legs, the arc of the path) it is swept
@@ -327,6 +335,7 @@ internal static class FamilySweepBuilder
     internal static (List<GeoFace> Faces, List<FamilyFaceKey> Keys) KeyedFaces(FamilySweep sweep, IReadOnlyList<double> positions,
         int facetsPerTurn = 0)
     {
+        (sweep, positions) = Legs(sweep, positions);
         List<FamilyFaceKey> flatKeys = [], curvedKeys = [];
         var (flat, curved) = Build(sweep, positions, facetsPerTurn, flatKeys, curvedKeys);
         return (FamilyTurnedFrame.Back([.. flat, .. curved], sweep.Lean), [.. flatKeys, .. curvedKeys]);
@@ -337,6 +346,16 @@ internal static class FamilySweepBuilder
     /// not follow each other within reach of one another.</summary>
     internal static bool Holds(FamilySweep sweep, IReadOnlyList<double> positions, double[] stored)
     {
+        if (sweep.MaxSegment > 0 && sweep.Turn is { } turn)
+        {
+            // The arc is cut into the two legs only up to the angle the file gives; where the corner is the middle of the arc, or
+            // the angle is more, how the pieces lie is not known.
+            if (turn.Mid || !(positions[turn.Angle] > Tolerance && positions[turn.Angle] <= sweep.MaxSegment + Tolerance)
+                || !(positions[turn.Radius] > Tolerance && double.IsFinite(positions[turn.Radius]))) return false;
+            var whole = sweep;
+            (sweep, positions) = Legs(whole, positions);
+            stored = [.. Legs(whole, stored).Positions];
+        }
         foreach (var arc in (sweep.Arcs ?? []).SelectMany(loop => loop).OfType<FamilyArcSegment>())
             if (!(positions[arc.Radius] > Tolerance && double.IsFinite(positions[arc.Radius]))
                 || arc.RadiusV is int other && !(positions[other] > Tolerance && double.IsFinite(positions[other]))) return false;
@@ -432,6 +451,7 @@ internal static class FamilySweepBuilder
         bool insideOut = false, bool shapeOnly = false, bool ownEnds = false)
     {
         if (stored.Count == 0) return null;
+        (sweep, positions) = Legs(sweep, positions);
         // The faces are built in the frame of a leaning branch: the stored ones are turned into it to be compared.
         if (sweep.Lean != 0) stored = FamilyTurnedFrame.Back([.. stored], -sweep.Lean);
         // No material is stored as nothing or as an id that is not one.
@@ -828,6 +848,33 @@ internal static class FamilySweepBuilder
                     }, loop, i, index, Lines(ring.Angle, Cut(edges[0]), Cut(edges[1])));
                 }
             }
+    }
+
+    /// <summary>The sweep a path cut into segments makes of an arc that is the whole of it (<see cref="FamilySweep.MaxSegment"/>), as
+    /// its legs and the positions they are at; any other sweep as it is. An arc that turns no more than the largest angle is cut
+    /// once, where the tangents at its ends meet: the profile stands where the arc starts and the leg it stands on runs on to that
+    /// corner, a mitre, from which the leg to the end of the arc runs (as long as the first, for the tangents are). The corner and
+    /// the end are appended to <paramref name="positions"/>, which are then those of the legs. Proven on the two types of a family
+    /// Revit cut so (corners, rings and volume of the dumps); a larger angle is not known and is refused by <see cref="Holds"/>.</summary>
+    private static (FamilySweep Sweep, IReadOnlyList<double> Positions) Legs(FamilySweep sweep, IReadOnlyList<double> positions)
+    {
+        if (!(sweep.MaxSegment > 0) || sweep.Turn is null || TurnRing(sweep, positions) is not { } ring) return (sweep, positions);
+        double[] Radial(double theta) => [.. Enumerable.Range(0, 3).Select(axis => Math.Cos(theta) * ring.Start[axis] + Math.Sin(theta) * ring.Stop[axis])];
+        double[] Place(double theta, double scale) => [.. Radial(theta).Select((component, axis) => ring.Centre[axis] + scale * component)];
+        double half = ring.Angle / 2;
+        double[] corner = Place(half, ring.Radius / Math.Cos(half)), end = Place(ring.Angle, ring.Radius), run = ring.Tangent(ring.Angle);
+        // The first axis the run goes furthest along; a tie (an arc of 45 degrees) is read the same by the page.
+        double furthest = Enumerable.Range(0, 3).Where(axis => axis != sweep.Normal).Max(axis => Math.Abs(run[axis]));
+        int axisOf = Enumerable.Range(0, 3).First(axis => axis != sweep.Normal && Math.Abs(run[axis]) >= furthest - 1e-9);
+        int at = positions.Count;
+        var legs = sweep with
+        {
+            Turn = null,
+            Path = [sweep.Path[0], new(at, at + 1, at + 2), new(at + 3, at + 4, at + 5)],
+            Steps = [sweep.Steps[0], new(axisOf, Math.Sign(run[axisOf]))],
+            Slants = [null, new FamilySlant(new(at, at + 1, at + 2), new(at + 3, at + 4, at + 5), axisOf, axisOf, Own: true)],
+        };
+        return (legs, [.. positions, .. corner, .. end]);
     }
 
     /// <summary>The arc of the path of a sweep, as the circle its centre line is on: a quarter that rounds a corner, where the legs

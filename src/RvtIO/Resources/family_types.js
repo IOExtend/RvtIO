@@ -212,6 +212,7 @@
       for (const arc of loop) if (arc !== null) used.push(arc[0], arc[1], arc[2], ...arc.slice(7));
     }
     used.push(revolution.planePosition, revolution.axisPosition);
+    if (revolution.axisAlong !== undefined) used.push(revolution.axisAlong);
     return used;
   };
   // The path whole, the corners of the profile but for the coordinate along the segment it is drawn on.
@@ -295,7 +296,12 @@
     // right sides as exact as the coefficients, so that no other result changes in its last bit.
     if (solution.refusal?.code !== 'inconsistent') return solution;
     const again = attempt(model, values, true);
-    return again.refusal?.code === 'inconsistent' ? solution : again;
+    if (again.refusal?.code !== 'inconsistent') return again;
+    // The shapes the model keeps for arcs that nothing else gives one contradict each other where the ends of such an arc move
+    // apart: the circle through its ends about the centre the other relations place is looked for in a type refused so only.
+    if (!model.equations.some((equation) => equation.keepsShape)) return solution;
+    const relaxed = attempt({ ...model, equations: model.equations.filter((equation) => !equation.keepsShape) }, values, false);
+    return relaxed.refusal ? solution : relaxed;
   };
 
   // A loaded family. A host may read any place of it: one that depends on a choice nothing shows is no place it can read
@@ -497,6 +503,36 @@
                 placed = true;
                 continue;
               }
+            }
+          }
+          // A circle whose ends the relations place and whose centre they place in one coordinate only is the one through its two ends
+          // about that coordinate: the other coordinate is as far from each end, and the radius follows.
+          if (centres && throughEnds && angle === null && determined(u) && determined(v) && !determined(radiusOf)
+              && determined(centreU) !== determined(centreV)) {
+            const twin = arcEnds.find((other) => (other[0] !== u || other[1] !== v) && other[5] === null && other[7] === undefined
+              && other[6] === source && other[4] === radiusOf && other[2] === centreU && other[3] === centreV
+              && determined(other[0]) && determined(other[1]));
+            if (twin !== undefined) {
+              const knownU = determined(centreU);
+              const [a0, b0, a1, b1, heldCentre, openCentre] = knownU
+                ? [valueOf(u), valueOf(v), valueOf(twin[0]), valueOf(twin[1]), centreU, centreV]
+                : [valueOf(v), valueOf(u), valueOf(twin[1]), valueOf(twin[0]), centreV, centreU];
+              const between = b1 - b0;
+              // Two ends level across the free coordinate leave the centre anywhere along it.
+              if (!(Math.abs(between) > TOLERANCE)) return refusalOfIds('underdetermined', [source]);
+              const d0 = a0 - valueOf(heldCentre);
+              const d1 = a1 - valueOf(heldCentre);
+              const centreAcross = (d1 * d1 - d0 * d0 + b1 * b1 - b0 * b0) / (2 * between);
+              // The centre stays on the side of the chord it is saved on: across it the circle runs the other way round.
+              const [alongStart, acrossStart, alongEnd, acrossEnd] = knownU ? [u, v, twin[0], twin[1]] : [v, u, twin[1], twin[0]];
+              const savedSide = (model.stored[alongEnd] - model.stored[alongStart]) * (model.stored[openCentre] - model.stored[acrossStart])
+                - (model.stored[acrossEnd] - model.stored[acrossStart]) * (model.stored[heldCentre] - model.stored[alongStart]);
+              const newSide = (a1 - a0) * (centreAcross - b0) - between * (valueOf(heldCentre) - a0);
+              if (!(savedSide * newSide > 0)) return refusalOfIds('underdetermined', [source]);
+              place(openCentre, centreAcross);
+              place(radiusOf, Math.sqrt(d0 * d0 + (b0 - centreAcross) * (b0 - centreAcross)));
+              placed = true;
+              continue;
             }
           }
           // A centre with one coordinate left free, of a circle whose radius is known and whose end that no angle holds is placed by
@@ -926,6 +962,67 @@
 
   // ---- Revolutions (FamilyRevolutionBuilder). A corner of a profile is [distance from the axis, position along it].
 
+  // A revolution about a leaning axis as one about an axis along revolution.axis (FamilyRevolutionBuilder.Flatten): every corner and
+  // arc centre is turned about the point of the axis by the lean into new positions after those given, with the axis at 0.
+  const flattenRevolution = (revolution, positions) => {
+    const lean = revolution.lean ?? 0;
+    if (!lean) return [revolution, positions];
+    const { axis, normal } = revolution;
+    const across = 3 - axis - normal;
+    const [cos, sin] = cosSin(lean);
+    const u0 = positions[revolution.axisPosition];
+    const v0 = positions[revolution.axisAlong];
+    const turned = Array.from(positions);
+    const add = (value) => turned.push(value) - 1;
+    const turn = (u, v) => [add((u - u0) * cos - (v - v0) * sin), add((u - u0) * sin + (v - v0) * cos)];
+    const corner = (vertex) => {
+      const [d, s] = turn(positions[vertex[across]], positions[vertex[axis]]);
+      const nodes = vertex.slice();
+      nodes[across] = d;
+      nodes[axis] = s;
+      return nodes;
+    };
+    const first = (normal + 1) % 3;
+    const arc = (segment) => {
+      if (segment === null) return null;
+      const [cu, cv] = [positions[segment[0]], positions[segment[1]]];
+      const [d, s] = first === across ? turn(cu, cv) : turn(cv, cu);
+      const moved = segment.slice();
+      [moved[0], moved[1]] = first === across ? [d, s] : [s, d];
+      return moved;
+    };
+    const flat = {
+      ...revolution,
+      loops: revolution.loops.map((loop) => loop.map(corner)),
+      arcs: revolution.arcs === null ? null : revolution.arcs.map((loop) => loop.map(arc)),
+      axisPosition: add(0),
+      lean: 0,
+      axisAlong: undefined,
+    };
+    return [flat, turned];
+  };
+  // The faces of the flat form of a leaning revolution, turned back into the frame of the family (FamilyRevolutionBuilder.CarryFaces).
+  const carriedBack = (revolution, positions, faces) => {
+    const { axis, normal } = revolution;
+    const across = 3 - axis - normal;
+    const [cos, sin] = cosSin(revolution.lean);
+    const u0 = positions[revolution.axisPosition];
+    const v0 = positions[revolution.axisAlong];
+    const carry = (point, place) => {
+      const result = point.slice();
+      const [du, dv] = place ? [u0, v0] : [0, 0];
+      result[across] = du + point[across] * cos + point[axis] * sin;
+      result[axis] = dv - point[across] * sin + point[axis] * cos;
+      return result;
+    };
+    return faces.map((face) => ({
+      ...face,
+      outer: face.outer.map((point) => carry(point, true)),
+      inner: face.inner ? face.inner.map((hole) => hole.map((point) => carry(point, true))) : face.inner,
+      normal: carry(face.normal, false),
+    }));
+  };
+
   const profiles = (revolution, positions) => {
     const across = 3 - revolution.axis - revolution.normal;
     const axis = positions[revolution.axisPosition];
@@ -990,6 +1087,7 @@
   };
 
   const revolutionHolds = (revolution, positions, stored) => {
+    if (revolution.lean) return revolutionHolds(...flattenRevolution(revolution, positions), flattenRevolution(revolution, stored)[1]);
     if (!radiiHold(revolution.arcs, positions)) return false;
     // The curves of a corner no join makes end together.
     for (const [first, second] of revolution.gaps ?? []) {
@@ -1424,7 +1522,40 @@
     }));
   };
 
+  // A path cut into segments whose one arc turns no more than the largest angle is two legs meeting at a mitre (see
+  // FamilySweepBuilder.Legs): the corner where the tangents at the ends of the arc meet and the end of the arc are appended to the
+  // positions. Any other sweep stays as it is.
+  const legsOf = (sweep, positions) => {
+    const ring = sweep.maxSegment > 0 ? turnOf(sweep, positions) : null;
+    if (ring === null) return [sweep, positions];
+    const radial = (theta) => [0, 1, 2].map((axis) => Math.cos(theta) * ring.start[axis] + Math.sin(theta) * ring.stop[axis]);
+    const place = (theta, scale) => radial(theta).map((component, axis) => ring.centre[axis] + scale * component);
+    const half = ring.angle / 2;
+    const corner = place(half, ring.radius / Math.cos(half));
+    const end = place(ring.angle, ring.radius);
+    const run = ringTangent(ring, ring.angle);
+    const furthest = Math.max(...[0, 1, 2].filter((axis) => axis !== sweep.normal).map((axis) => Math.abs(run[axis])));
+    const axisOf = [0, 1, 2].find((axis) => axis !== sweep.normal && Math.abs(run[axis]) >= furthest - 1e-9);
+    const at = positions.length;
+    const legs = {
+      ...sweep,
+      turn: undefined,
+      path: [sweep.path[0], [at, at + 1, at + 2], [at + 3, at + 4, at + 5]],
+      steps: [sweep.steps[0], [axisOf, Math.sign(run[axisOf])]],
+      slants: [null, [[[at, at + 1, at + 2], [at + 3, at + 4, at + 5]], axisOf, axisOf, true]],
+    };
+    return [legs, [...positions, ...corner, ...end]];
+  };
+
   const sweepHolds = (sweep, positions, stored) => {
+    if (sweep.maxSegment > 0 && sweep.turn) {
+      // Only an arc of up to the largest angle that is not cut in the middle is known (FamilySweepBuilder.Holds).
+      if (sweep.turn.mid === true || !(positions[sweep.turn.angle] > TOLERANCE && positions[sweep.turn.angle] <= sweep.maxSegment + TOLERANCE)
+        || !(positions[sweep.turn.radius] > TOLERANCE && Number.isFinite(positions[sweep.turn.radius]))) return false;
+      const whole = sweep;
+      [sweep, positions] = legsOf(whole, positions);
+      [, stored] = legsOf(whole, stored);
+    }
     if (!radiiHold(sweep.arcs, positions)) return false;
     const along = sweep.steps[sweep.on][0];
     if ((sweep.slants ?? []).length > 0 && !slantsHold(sweep, positions, stored)) return false;
@@ -1764,6 +1895,10 @@
   const turnSteps = (turn, facets) => Math.max(1, Math.ceil(Math.abs(turn) / (2 * Math.PI) * facets - 1e-9));
 
   const revolutionFaces = (revolution, positions, facetsPerTurn) => {
+    if (revolution.lean) {
+      const [flat, now] = flattenRevolution(revolution, positions);
+      return carriedBack(revolution, positions, revolutionFaces(flat, now, facetsPerTurn));
+    }
     const { axis, normal } = revolution;
     const across = 3 - axis - normal;
     const centre = positions[revolution.axisPosition];
@@ -1925,6 +2060,7 @@
   };
 
   const sweepFaces = (sweep, positions, facetsPerTurn) => {
+    [sweep, positions] = legsOf(sweep, positions);
     const shapes = sweepProfile(sweep, positions, facetsPerTurn);
     const inside = nesting(shapes.map((shape) => shape.points));
     const depth = shapes.map((_, loop) => inside.filter((row) => row[loop]).length);

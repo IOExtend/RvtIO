@@ -255,7 +255,7 @@ internal static class FamilyRelationReader
     /// it, so <see cref="MissingField"/> does not ask for them.</summary>
     private static readonly HashSet<string> SweepFields =
     [
-        "ProfileData.m_xOffset", "ProfileData.m_yOffset", "ProfileData.m_angle", "ProfileData.m_flippedX", "SweepElem.m_isTrajSegmented",
+        "ProfileData.m_xOffset", "ProfileData.m_yOffset", "ProfileData.m_angle", "ProfileData.m_flippedX", "SweepElem.m_isTrajSegmented", "SweepElem.m_maxSegmentAngle",
         "CurveLoop.m_open", "GroupHelper.m_pElemIdsPairSet", "ProfileRefPlane.m_attachmentPoint", "NamedParam.m_value", "NamedParam.m_int", "NamedParam.m_str",
         "VtxConnections.m_vtxPairSet", "VertexPair.m_pp", "VertexPair.m_qq",
     ];
@@ -263,6 +263,11 @@ internal static class FamilyRelationReader
     /// <summary>The fields read of a linear array besides its references, which <see cref="MissingField"/> does not ask for: a
     /// schema that lacks one refuses the arrays.</summary>
     private static readonly HashSet<string> ArrayFields = ["Pattern.m_num", "Pattern.m_newElementPosition"];
+
+    /// <summary>The fields read of a radial array besides its references, which <see cref="MissingField"/> does not ask for: one
+    /// of a schema that lacks them is not read, and what it places is refused where it takes part.</summary>
+    private static readonly HashSet<string> RadialArrayFields =
+        ["RadialArray.m_num", "RadialArray.m_rotateItems", "RadialArray.m_offset", "RadialArray.m_pDimArc", "RadialArray.m_rotationAngles"];
 
     /// <summary>The fields read of an ellipse and of what its sketch holds of it, which <see cref="MissingField"/> does not ask
     /// for: an ellipse of a schema that lacks one is read as a curve of no kind, which is refused where it takes part.</summary>
@@ -423,9 +428,10 @@ internal static class FamilyRelationReader
             {
                 string name = c.Name + "." + f.Name;
                 return references.Contains(name) || WholeArrays.Contains(name) || SweepArrays.Contains(name) || DimensionArrays.Contains(name)
+                    || name == "RadialArray.m_rotationAngles"
                     ? WideBlockWalker.AllItemsKeyPrefix + name
                     : Fields.Contains(name) || DistanceFields.Contains(name) || SweepFields.Contains(name) || ArrayFields.Contains(name)
-                        || EllipseFields.Contains(name) || ArcAlignmentFields.Contains(name) ? name : null;
+                        || EllipseFields.Contains(name) || ArcAlignmentFields.Contains(name) || RadialArrayFields.Contains(name) ? name : null;
             }, []);
             var entities = EntitySchemaReader.Read(root, schema);
             walker.UseEntitySchemas(entities);
@@ -497,6 +503,7 @@ internal static class FamilyRelationReader
             var instances = new List<FamilyInstanceRecord>();
             var texts = new List<FamilyInstanceRecord>();
             var arrays = new List<FamilyArrayRecord>();
+            var radialArrays = new List<FamilyRadialArrayRecord>();
             foreach (var record in _own.Values)
             {
                 References(record, references, referrers);
@@ -506,6 +513,7 @@ internal static class FamilyRelationReader
                     if (TfClassNames.IsSubclassOf(record.ClassName, "FamilyInstance")) instances.Add(Instance(record));
                     else if (record.ClassName == FamilyRules.TextClass && _unsupported.Contains($"{record.ClassName} {record.Key}")) texts.Add(Text(record));
                     else if (record.ClassName == "Pattern") arrays.Add(LinearArray(record));
+                    else if (record.ClassName == "RadialArray") { if (RadialArray(record) is { } radial) radialArrays.Add(radial); }
                     else if (record.ClassName == "CurveElem") lines.Add(Line(record, joints));
                     else if (record.ClassName is "LinearDimString" or "Alignment") dimensions.Add(Dimension(record, driven));
                     else if (record.ClassName == "RadialDim") radials.Add(Radial(record, driven));
@@ -578,6 +586,7 @@ internal static class FamilyRelationReader
             var extrusions = new List<FamilyExtrusionRecord>();
             var revolutions = new List<FamilyRevolutionRecord>();
             var sweeps = new List<FamilySweepRecord>();
+            var loadedBlends = new List<FamilyLoadedBlend>();
             // The sweeps are read last, as the path of one may be picked from an edge of an extrusion; the order is otherwise kept.
             var toRead = FormsToRead(facts, dimensions, cuts, instances.Where(instance => instance.Shown).Select(instance => instance.Host?.ElementId ?? 0))
                 .OrderBy(fact => fact.ClassName == "SweepElem").ToList();
@@ -603,6 +612,23 @@ internal static class FamilyRelationReader
                 {
                     if (fact.ClassName == "RevolutionElem") revolutions.Add(Revolution(fact.ElementId, lines, joints));
                     else if (fact.ClassName == "SweepElem") ReadSweep(fact.ElementId);
+                    else if (fact.ClassName == "SweptBlendElem" && LoadedBlend(fact.ElementId, lines, joints, fact.Cutting) is var (loadedBlend, firstProfile, secondProfile))
+                    {
+                        sweeps.AddRange([firstProfile, secondProfile]);
+                        loadedBlends.Add(loadedBlend);
+                        // -1001822 to -1001826 are the offsets, mirror, type and angle of the first profile and -1001827 to -1001831 those
+                        // of the second: they are those of the sweeps that stand for the profiles.
+                        for (int i = 0; i < associations.Count; i++)
+                            if (associations[i].ElementId == fact.ElementId && associations[i].ElementPropertyId is <= -1001822 and >= -1001831)
+                            {
+                                bool second = associations[i].ElementPropertyId <= -1001827;
+                                associations[i] = associations[i] with
+                                {
+                                    ElementId = second ? loadedBlend.Top : loadedBlend.Bottom,
+                                    ElementPropertyId = associations[i].ElementPropertyId + (second ? 14 : 9),
+                                };
+                            }
+                    }
                     else if (fact.ClassName is "BlendElem" or "SweptBlendElem")
                     {
                         extrusions.Add(Blend(fact.ElementId, byId, lines, joints, fact.Cutting));
@@ -662,6 +688,7 @@ internal static class FamilyRelationReader
                 HiddenTexts = HiddenTexts(facts, dimensions),
                 Connectors = Connectors(dimensions),
                 Arrays = arrays,
+                RadialArrays = radialArrays,
                 Numbered = numbered,
                 SketchPlanes = sketchPlanes,
                 EllipseAngles = ellipseAngles,
@@ -670,6 +697,7 @@ internal static class FamilyRelationReader
                 EdgeCopies = _edgeCopies,
                 SweepEdges = _sweepEdges,
                 PathPicks = undrawn.Count == 0 ? new Dictionary<int, IReadOnlySet<int>>() : ReadPathPicks(referrers, byId),
+                LoadedBlends = loadedBlends,
             };
         }
 
@@ -690,6 +718,35 @@ internal static class FamilyRelationReader
             if (originals.Length != 1 || record.Integer("Pattern.m_num") != 1 + copies.Length) throw unread;
             return new(record.Key, label == -1 ? null : ParameterKey(label), [.. originals, .. copies], Ids("Pattern.m_dimIds"),
                 record.Integer("Pattern.m_newElementPosition") switch { 1 => false, 2 => true, _ => throw unread });
+        }
+
+        /// <summary>A radial array whose members are one group each: the original, and the copies of it in the order the array
+        /// stores its angles (<c>RadialArray.m_rotationAngles</c>, one for each member). Null for one that is not stored whole: what
+        /// it places is then refused where it takes part.</summary>
+        private FamilyRadialArrayRecord? RadialArray(Record record)
+        {
+            try
+            {
+                int[] Ids(string field)
+                {
+                    int[] items = [.. record.In(-1).Where(item => item.Name.StartsWith(field + "@", StringComparison.Ordinal))
+                        .Select(item => Referenced(item.Value.Integer))];
+                    return items.Length == record.Integer(field + "#") ? items : throw new Unread($"array {record.Key}");
+                }
+                int[] originals = Ids("RadialArray.m_origIds"), copies = Ids("RadialArray.m_copyIdArrs");
+                int count = checked((int)record.Integer("RadialArray.m_num"));
+                long angleCount = record.Integer("RadialArray.m_rotationAngles#");
+                if (originals.Length != 1 || count != 1 + copies.Length || angleCount != count) return null;
+                double[] angles = [.. Enumerable.Range(0, count).Select(i => record.Real($"RadialArray.m_rotationAngles@{i}", -1))];
+                long label = record.Integer("BaseArray.m_labelId");
+                return new(record.Key, label == -1 ? null : ParameterKey(label), [.. originals, .. copies], angles,
+                    Arc(record, record.Pointer("RadialArray.m_pDimArc")), record.Integer("RadialArray.m_rotateItems") == 1,
+                    record.Vector("RadialArray.m_offset", -1));
+            }
+            catch (Unread)
+            {
+                return null;
+            }
         }
 
         /// <summary>What a record keeps of a parameter for itself: the value it has of it, or its place in a list.</summary>
@@ -1833,6 +1890,149 @@ internal static class FamilyRelationReader
             return new([.. sketchIds.Select(id => Referenced(id.Integer))], new(line.Id, ends[0], along));
         }
 
+        /// <summary>A swept blend between two profiles that loaded families draw (null for any other form), along one straight
+        /// line. Each profile is read as the profile of a sweep along that line (<see cref="LoadedSweep"/>), the first one with the
+        /// id of the blend and the second one with <see cref="FamilyLoadedBlend.TopSweepId"/>. The faces of the blend join the curves of the two
+        /// profiles by the pairs its history names; they must run once round both, one way or the other. Anything else (arcs in a
+        /// profile, corners the file joins by pairs, a profile that is turned or mirrored, a path that is not one line) is not read.</summary>
+        private (FamilyLoadedBlend Blend, FamilySweepRecord Bottom, FamilySweepRecord Top)? LoadedBlend(int key, List<FamilySketchLine> all,
+            List<FamilySketchJoint> joints, bool cutting)
+        {
+            var record = Own(key, "blend");
+            List<WideBlockWalker.Capture> Each(string name) => [.. record.Values.Where(item => item.Name == name).Select(item => item.Value)];
+            var symbols = Each("ProfileData.m_profileFamSymId");
+            if (record.ClassName != "SweptBlendElem" || symbols.Count != 2 || symbols.Any(id => id.Integer <= 0)) return null;
+            var (sketchIds, planeIds, xs, ys) = (Each("ProfileData.m_profileSketchId"), Each("ProfileData.m_profileRefPlaneId"),
+                Each("ProfileData.m_xOffset"), Each("ProfileData.m_yOffset"));
+            if (cutting || sketchIds.Any(id => id.Integer > 0) || planeIds.Count != 2 || xs.Count != 2 || ys.Count != 2
+                || xs.Concat(ys).Any(offset => !double.IsFinite(offset.Real))
+                || Each("ProfileData.m_angle") is not [{ Real: 0 }, { Real: 0 }] || Each("ProfileData.m_flippedX") is not [{ Integer: 0 }, { Integer: 0 }]
+                || record.Values.Any(item => item.Name is "VertexPair.m_pp" or "VertexPair.m_qq"))
+                throw new Unread($"profiles of swept blend {key}");
+
+            // The path is one straight line, drawn in a sketch or picked in 3D.
+            int path3d = Referenced(record.Integer("SweptBlendElem.m_path3dId")), pathSketch = Referenced(record.Integer("SweptBlendElem.m_pathSketchId"));
+            SweepPath path;
+            if (path3d > 0 && pathSketch <= 0) path = PickedPath(key, path3d, all, joints);
+            else if (pathSketch > 0 && path3d <= 0)
+            {
+                var sketch = Own(pathSketch, "path of swept blend " + key);
+                if (!TfClassNames.IsSubclassOf(sketch.ClassName, "Sketch")) throw new Unread($"path of swept blend {key}");
+                var (sketchOrigin, sketchNormal) = Surface(sketch, sketch.Pointer("Sketch.m_pPlane"));
+                if (Chains([.. all.Where(line => line.SketchId == sketch.Key).OrderBy(line => line.Id)], joints, $"path of swept blend {key}") is not [var run])
+                    throw new Unread($"path of swept blend {key}");
+                path = new(sketch, sketchOrigin, sketchNormal, run.Curves, run.Closed, Tagged(sketch), line => line);
+            }
+            else throw new Unread($"path of swept blend {key}");
+            if (path is not { Closed: false, Copies: null, Curves: [var curve] }
+                || all.FirstOrDefault(line => line.Id == curve.LineId) is not { IsStraight: true, Arc: null } line)
+                throw new Unread($"path of swept blend {key}");
+
+            var (faces, edges) = History(record, "GenSweepGStep");
+            // Each profile stands across the line at one of its ends, which the point its plane is attached to says.
+            var ends = new int[2];
+            var sweeps = new FamilySweepRecord[2];
+            for (int profile = 0; profile < 2; profile++)
+            {
+                var plane = Own(Referenced(planeIds[profile].Integer), "profile plane of swept blend " + key);
+                double[] at = plane.Vector("ProfileRefPlane.m_attachmentPoint", -1);
+                bool Meets(double[] end) => Enumerable.Range(0, 3).All(i => Math.Abs(at[i] - end[i]) <= 1e-6);
+                ends[profile] = Meets(line.Start) ? 0 : Meets(line.End) ? 1 : throw new Unread($"profile plane of swept blend {key} off its path");
+                int which = profile;
+                // A side is in the history as 13, the tag of its curve of the bottom profile and that of its curve of the top one.
+                (Dictionary<int, FamilySideFace>, Dictionary<int, bool>) Faces(Func<long, int?> ofTag)
+                {
+                    var sides = new Dictionary<int, FamilySideFace>();
+                    foreach (var (tag, entry) in faces)
+                        if (entry is [13, var lower, var upper] && ofTag(which == 0 ? lower : upper) is int onProfile)
+                            sides.Add(tag, new(onProfile, line.Id));
+                    return (sides, []);
+                }
+                bool offset = !(Math.Abs(xs[profile].Real) <= 1e-9) || !(Math.Abs(ys[profile].Real) <= 1e-9);
+                sweeps[profile] = LoadedSweep(record, path, Referenced(symbols[profile].Integer), false, 0, offset ? (xs[profile].Real, ys[profile].Real) : (0, 0),
+                    new(profile, profile == 0 ? key : FamilyLoadedBlend.TopSweepId(key), Faces));
+            }
+            if (ends[0] == ends[1]) throw new Unread($"profile planes of swept blend {key}");
+            var (bottom, top) = (sweeps[0].Loaded!, sweeps[1].Loaded!);
+            if (bottom.Loops.Count != 1 || top.Loops.Count != 1 || bottom.Loops[0].Count != top.Loops[0].Count || bottom.Loops[0].Count < 3)
+                throw new Unread($"profiles of swept blend {key}");
+            int count = bottom.Loops[0].Count;
+            foreach (var profile in new[] { bottom, top })
+                if (profile.Loops[0].Any(item => profile.Records.Lines.FirstOrDefault(own => own.Id == item.LineId) is not { IsStraight: true, Arc: null, Ellipse: null }))
+                    throw new Unread($"curve of swept blend {key}");
+
+            // Which curve of the top each curve of the bottom is joined to, by the history; each one has a side, and no two share one.
+            var partner = Enumerable.Repeat(-1, count).ToArray();
+            var (bottomTags, topTags, sideTags) = (new int[count], new int[count], new int[count]);
+            var taken = new bool[count];
+            foreach (var (tag, entry) in faces)
+            {
+                if (entry is not [13, var lower, var upper]) continue;
+                int below = bottom.Loops[0].ToList().FindIndex(item => item.LineId == bottom.LineOfTag!(lower)),
+                    above = top.Loops[0].ToList().FindIndex(item => item.LineId == top.LineOfTag!(upper));
+                // The file keeps entries of earlier profiles, whose tags the curves no longer have.
+                if (below < 0 || above < 0) continue;
+                if (partner[below] >= 0 || taken[above]) throw new Unread($"history of swept blend {key}");
+                (partner[below], taken[above]) = (above, true);
+                (bottomTags[below], topTags[above], sideTags[below]) = ((int)lower, (int)upper, tag);
+            }
+            if (partner.Any(index => index < 0)) throw new Unread($"sides of swept blend {key}");
+
+            double[] along = [.. line.End.Select((x, i) => x - line.Start[i])];
+            double[] unit = [.. along.Select(x => x / Math.Sqrt(along.Sum(y => y * y)))];
+            static double Dot(double[] a, double[] b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+            // The way a loop turns about the line, as the profile family draws it and the file places its axes.
+            double Turn(FamilyLoadedProfile profile)
+            {
+                var own = profile.Records.Lines.ToDictionary(item => item.Id);
+                var corners = profile.Loops[0].Select(item => item.Reversed ? own[item.LineId].End : own[item.LineId].Start).ToList();
+                double area = Enumerable.Range(0, count).Sum(i => corners[i][0] * corners[(i + 1) % count][1] - corners[(i + 1) % count][0] * corners[i][1]);
+                double[] x = profile.PlaneX, y = profile.PlaneY;
+                double[] cross = [x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]];
+                return Math.Sign(area) * Math.Sign(Dot(cross, unit));
+            }
+            double turns = Turn(bottom), turnsTop = Turn(top);
+            if (turns == 0 || turnsTop == 0) throw new Unread($"profiles of swept blend {key}");
+            // The top is run the way the bottom turns, so that the sides join the corners of the one to those of the other.
+            bool turned = turns != turnsTop;
+            for (int k = 0; k < count; k++)
+                if (partner[k] != (turned ? (partner[0] - k + count) % count : (partner[0] + k) % count))
+                    throw new Unread($"sides of swept blend {key}");
+            // Curve k of the bottom starts at corner k; a curve of the top run the other way starts at the corner after it.
+            int[] topCorners = [.. partner.Select(index => turned ? (index + 1) % count : index)];
+
+            // Each end face is where its profile stands and looks into the solid or out of it as the file stores it.
+            var stored = TaggedFaces(FamilyRecordReader.Body(elements[key])?.Faces ?? []).ToList();
+            double[] bottomAt = ends[0] == 0 ? line.Start : line.End, topAt = ends[0] == 0 ? line.End : line.Start;
+            double[] toTop = [.. topAt.Select((x, i) => x - bottomAt[i])];
+            bool Inward(int cap, double[] at, double toOther)
+            {
+                var looks = stored.Where(face => faces.TryGetValue(face.GInfoTag, out var keys) && keys is [var only] && only == cap).ToList();
+                if (looks.Any(face => face.OuterVertices is not { Count: >= 3 } || face.Normal.Length != 3
+                        || face.OuterVertices.Any(corner => Math.Abs(Dot([.. corner.Select((x, i) => x - at[i])], unit)) > 1e-6)
+                        || Math.Abs(Dot(face.Normal, toTop)) < 1e-6)
+                    || looks.Select(face => Dot(face.Normal, toTop) * toOther > 0).Distinct().Count() > 1)
+                    throw new Unread($"end faces of blend {key}");
+                return looks.Count > 0 && Dot(looks[0].Normal, toTop) * toOther > 0;
+            }
+            var curves = new Dictionary<int, FamilyProfileCurve>();
+            var sides = new Dictionary<int, int[]>(faces);
+            for (int k = 0; k < count; k++)
+            {
+                curves.Add(bottomTags[k], bottom.Loops[0][k]);
+                var onTop = top.Loops[0][partner[k]];
+                curves.Add(~topTags[partner[k]], turned ? onTop with { Reversed = !onTop.Reversed } : onTop);
+                sides[sideTags[k]] = [3, bottomTags[k]];
+            }
+            var form = new FamilyExtrusionRecord(key, 0, 0, Math.Sqrt(toTop.Sum(x => x * x)), bottomAt, unit, null,
+                [[.. bottomTags], [.. Enumerable.Range(0, count).Select(k => ~topTags[partner[k]])]], curves, sides, edges, Materials(elements[key]), Facets(elements[key]))
+            {
+                PaintedFaces = Paint(record),
+                Blend = new(0, Inward(1, bottomAt, 1), Inward(2, topAt, -1)),
+            };
+            return (new(form, sweeps[0].Id, sweeps[1].Id, topCorners, line.Id, ends[0]), sweeps[0], sweeps[1]);
+        }
+
         /// <summary>The material each paint mark of a form puts over a face, by the tag of the face; null when it has none.
         /// Marks that give one face two materials leave it without a known one.</summary>
         private Dictionary<int, int>? Paint(Record record)
@@ -1993,8 +2193,10 @@ internal static class FamilyRelationReader
             // An offset that is not a number is no offset to ignore.
             double xOffset = record.Real("ProfileData.m_xOffset", -1), yOffset = record.Real("ProfileData.m_yOffset", -1);
             bool offset = !(Math.Abs(xOffset) <= 1e-9) || !(Math.Abs(yOffset) <= 1e-9);
-            if (record.Integer("SweepElem.m_isTrajSegmented") != 0 || offset && symbol <= 0 || symbol <= 0 && (flipped || angle != 0)
-                || !double.IsFinite(xOffset) || !double.IsFinite(yOffset))
+            // A path cut into segments keeps the largest angle a piece of an arc of it may turn; one without that angle is not read.
+            double segment = record.Integer("SweepElem.m_isTrajSegmented") != 0 ? record.Real("SweepElem.m_maxSegmentAngle", -1) : 0;
+            if (record.Integer("SweepElem.m_isTrajSegmented") != 0 && !(segment > 0 && segment < Math.PI) || offset && symbol <= 0
+                || symbol <= 0 && (flipped || angle != 0) || !double.IsFinite(xOffset) || !double.IsFinite(yOffset))
                 throw new Unread($"profile or path of sweep {key}");
             (Record Sketch, double[] Origin, double[] Normal, List<FamilySketchLine> Lines) Drawn(string field)
             {
@@ -2040,7 +2242,7 @@ internal static class FamilyRelationReader
             {
                 var loaded = LoadedSweep(record, path, Referenced(symbol), flipped, angle, offset ? (xOffset, yOffset) : (0, 0));
                 Keep();
-                return loaded;
+                return loaded with { MaxSegment = segment };
             }
             var profile = Drawn("ProfileData.m_profileSketchId");
             var circles = SplitProfileCircles(profile.Sketch, profile.Lines);
@@ -2067,17 +2269,26 @@ internal static class FamilyRelationReader
             all.AddRange(circles.Halves);
             joints.AddRange(circles.Joints);
             Keep();
-            return read;
+            return read with { MaxSegment = segment };
         }
+
+        /// <summary>The profile <c>Profile</c> (0 or 1) of a swept blend that a sweep stands for (see <see cref="LoadedBlend"/>): the id
+        /// of that sweep, and the side faces and end faces its history gives, from the tags of the profile family.</summary>
+        private sealed record LoadedSweepOf(int Profile, int Id,
+            Func<Func<long, int?>, (Dictionary<int, FamilySideFace> Sides, Dictionary<int, bool> Ends)> Faces);
 
         /// <summary>A sweep whose profile a loaded profile family draws: the sweep keeps one plane across its path, standing at a
         /// point of it, and the symbol of the family holds the values of the profile and what drives them.</summary>
-        private FamilySweepRecord LoadedSweep(Record sweep, SweepPath path, int symbolKey, bool flipped, double angle, (double X, double Y) shift)
+        private FamilySweepRecord LoadedSweep(Record sweep, SweepPath path, int symbolKey, bool flipped, double angle, (double X, double Y) shift,
+            LoadedSweepOf? ofBlend = null)
         {
             int key = sweep.Key;
-            var plane = Own(Referenced(sweep.Integer("ProfileData.m_profileRefPlaneId")), "profile plane of sweep " + key);
+            // Of a swept blend the sweep record holds the data of both profiles, one after the other.
+            long Data(string field) => ofBlend == null ? sweep.Integer(field)
+                : sweep.Values.Where(item => item.Name == field).Select(item => item.Value.Integer).ElementAt(ofBlend.Profile);
+            var plane = Own(Referenced(Data("ProfileData.m_profileRefPlaneId")), "profile plane of sweep " + key);
             if (plane.ClassName != "ProfileRefPlane" || plane.Integer("ProfileRefPlane.m_masterPlaneId") > 0
-                || sweep.Integer("ProfileData.m_thirdRefPlaneId") > 0 || sweep.Integer("ProfileData.m_fourthRefPlaneId") > 0)
+                || Data("ProfileData.m_thirdRefPlaneId") > 0 || Data("ProfileData.m_fourthRefPlaneId") > 0)
                 throw new Unread($"profile planes of {key}");
             int on = path.OfPlane(Referenced(plane.Integer("ProfileRefPlane.m_curveElemId")))
                 ?? throw new Unread($"profile plane of sweep {key}");
@@ -2098,13 +2309,13 @@ internal static class FamilyRelationReader
                 if (link.HostToNested.TryGetValue(id, out long own)) values[own] = value;
 
             // The history of a face names the curve of the profile family by its tag there.
-            var (sides, ends) = SideFaces(sweep, family.OfTag, path.ByTag);
+            var (sides, ends) = ofBlend == null ? SideFaces(sweep, family.OfTag, path.ByTag) : ofBlend.Faces(family.OfTag);
             double[] normal = [x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]];
-            return new(key, path.Sketch.Key, path.Origin, path.Normal, path.Copies == null ? Host(path.Sketch) : null, path.Curves,
+            return new(ofBlend?.Id ?? key, path.Sketch.Key, path.Origin, path.Normal, path.Copies == null ? Host(path.Sketch) : null, path.Curves,
                 path.Closed, 0, at, normal, [], on, [Plane(plane)], new Dictionary<int, FamilySideFace>(), ends, Facets(elements[key]))
             {
                 Loaded = new(family.Records, family.SketchId, family.Loops, at, x, y, flipped, angle, parameters, values) { Formulas = formulas, FormulasNotRead = notRead, Sides = sides, UnjoinedCorners = family.Unjoined, Shift = shift, LineOfTag = family.OfTag },
-                EdgeHistory = EdgeHistoryOf(sweep),
+                EdgeHistory = ofBlend == null ? EdgeHistoryOf(sweep) : new Dictionary<int, int[]>(),
             };
         }
 

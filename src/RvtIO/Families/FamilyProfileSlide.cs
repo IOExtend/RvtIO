@@ -37,10 +37,18 @@ internal static class FamilyProfileSlide
         // that is the whole path needs exactly one. A path with legs takes it at either end, else at the one it comes to first.
         var held = records.ArcEndAngles?.Where(held => held.SketchId == line.SketchId && held.ArcLineId == line.Id)
             .Select(held => held.End).Distinct().ToList() ?? [];
-        if (held.Count != 1 && sweep.Path.Count == 1) return null;
-        int end = held is [var only] ? only : curve.Reversed ? 1 : 0;
         double[] axis = Cross(arc.XAxis, arc.YAxis);
         if (!(Math.Abs(Length(axis) - 1) <= Tolerance)) return null;
+        // A path that is one arc of a segmented sweep has no end held by a constraint (see FamilyModelBuilder.RadialTurn): the end
+        // that lies on an axis through the centre is where the profile is read as standing.
+        if (held.Count == 0 && sweep.Path.Count == 1 && sweep.MaxSegment > 0)
+        {
+            var onAxis = Enumerable.Range(0, 2).Where(candidate => OnAxis(arc, candidate == 0 ? arc.StartAngle : arc.EndAngle)).ToList();
+            if (onAxis is not [var lone]) return null;
+            held = [lone];
+        }
+        if (held.Count != 1 && sweep.Path.Count == 1) return null;
+        int end = held is [var only] ? only : curve.Reversed ? 1 : 0;
 
         // The angle of the profile on the arc: where its origin is, which is on the circle of the arc, between its ends.
         var offset = Difference(sweep.ProfileOrigin, arc.Center);
@@ -52,6 +60,9 @@ internal static class FamilyProfileSlide
         if (!(at >= low - slack && at <= high + slack)) return null;
         // Between legs a profile at either end already stands where it is read.
         if (sweep.Path.Count > 1 && (at <= low + slack || at >= high - slack)) return null;
+        // A path cut into segments is cut from the ends of its arc. The solid of a profile at an end, and of one at the middle of the
+        // arc where a duct elbow draws it, was shown to be the same; at any other place it is not known.
+        if (sweep.MaxSegment > 0 && at > low + slack && at < high - slack && Math.Abs(at - middle) > slack) return null;
         double by = (end == 0 ? arc.StartAngle : arc.EndAngle) - at;
         if (Math.Abs(by) * arc.Radius <= Tolerance) return null;
 
@@ -110,6 +121,10 @@ internal static class FamilyProfileSlide
             })],
         };
     }
+
+    /// <summary>Whether the direction from the centre of the arc at <paramref name="angle"/> runs along an axis of the family.</summary>
+    private static bool OnAxis(FamilyArc arc, double angle) =>
+        Enumerable.Range(0, 3).Any(i => Math.Abs(Math.Cos(angle) * arc.XAxis[i] + Math.Sin(angle) * arc.YAxis[i]) is var along && Math.Abs(along - 1) <= Tolerance);
 
     /// <summary>The vector turned about the unit <paramref name="axis"/> through <paramref name="angle"/>, right-handed (Rodrigues).</summary>
     private static double[] Turn(double[] vector, double[] axis, double angle)

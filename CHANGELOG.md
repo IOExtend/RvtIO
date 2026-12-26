@@ -10,17 +10,45 @@ API between minor releases.
 
 - The types of a family are now computed, in C# and in the page, in these further cases; before, such a family kept the shape
   stored for every type:
+  - A radial array of loaded instances is read (its centre, circle, angles and count) and computed: each member stands the
+    radius of the type from the centre along the direction the file stores, the stored state must equal the turn of the first
+    member by the stored angles (else refused), one dimension must name the array, and a type that gives another count or a
+    radius that is not above zero is refused. A face splitter of one whole circle on a face of a revolution is read and not drawn.
+    The circle through both ends of an arc that nothing else gives a shape, about the centre coordinate other relations place,
+    is the arc of a type whose kept shape the ends contradict (checked against Revit for one family), with the centre kept on the
+    side of the chord it is saved on (else refused); the hold of a plane of a
+    hidden instance whose loaded family is not computed is dropped where that plane is pinned at its origin. New tests:
+    `FamilyRadialArrayTests`, `FamilyTypeProgramTests`, `FamilyRevolutionTests`.
+  - A sweep along a path the file cuts into segments (its largest segment angle stored with it): an arc of the path that turns
+    no more than that angle is two straight legs that meet at a mitre where the tangents at the ends of the arc meet, and a type
+    that turns it further, or cuts any other path so, is refused (the page does the same), as is a profile that stands between the
+    ends of such an arc but not at its middle (it is not carried to an end). New tests:
+    `FamilySegmentedPathTests`, `FamilyTypeProgramTests`, `FamilyCapEdgeReaderTests`.
   - A turned profile whose chain of curves has one corner that no sketch join makes (an ellipse arc meeting a line) is held
     closed: its two ends are placed by their own dimensions, the file must store them together (else refused), and a type that
     moves one off the other is refused (the page does the same). The patches of a turned ellipse in a nested family are held to
     the profile alone, as no exact surface is stored for them, and together they must leave the straight line between the rims.
     New tests: `FamilyRevolutionTests`, `FamilyTypeProgramTests`.
+  - A swept blend between two profiles that loaded families draw, along one straight line, is computed: each profile is laid as
+    the profile of a sweep (offsets from host parameters included, a signed offset no longer being refused as a negative
+    length), the sides join the corners of the two by the pairs the stored face history names, which must run once round both
+    profiles the one way or the other; a profile with an arc, a mirror or a turn, a corner joined by pairs, a void blend or a
+    path that is not one line is refused. A dimension to a side of the blend holds both profiles to it, and a type that parts
+    them is refused. A length of one unlocked labelled segment with the equality bit (flags 136) is read as any other length.
+    New tests: `FamilyLoadedBlendTests`.
   - A sweep cut at its corners by the voids of instances of loaded families is computed, and its thickness moves the plate in
     every type: an instance that cuts a form out cuts at every detail level, whatever its own visibility flags are, as the
     stored cut proves; a void that cuts the stand-in of a family is kept without a dimension that names it; and a group that
     holds a face of a loaded profile, whose oldest element is the sweep that owns the face and that no checked element holds,
     follows the profile instead of staying where it is stored. The page cuts a sweep as it cuts an extrusion. New tests:
     `FamilyLoadedProfileTests`, `FamilyEmptyContentTests`.
+  - A revolution about an axis that leans in the plane of its sketch (a loaded family turns its flanges about one) is solved in
+    the frame where its axis is upright and turned back by the lean, which a weak relation holds at its slope (an end of the
+    axis that no relation places stays where it is drawn, so a type that moves the start of the axis is refused); the faces a
+    loaded family stores are matched revolution by revolution, a face on the surfaces of two of them being the face of each; the
+    centre of a quarter ellipse that the other relations place follows them (its semi-axes stay as drawn); a sketch of symbols
+    whose points lie on arcs is read as a drawing; and a profile line aligned to the end of a leaning reference line is read.
+    New tests: `FamilyLeaningAxisTests`, `FamilyRevolutionTests`, `FamilyStandInFacesTests`, `FamilyTypeProgramTests`.
   - A loaded family whose stored mesh cuts the seam of a curved face and a flat one into chords no longer fails the saved-state
     check on a point of the exact shape that lies between a chord and its seam, on the curved face, with the stored flat face
     reaching over it (at the profile place between the seam and the chord, not on the far side of a tube); a point off the

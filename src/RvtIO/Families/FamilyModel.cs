@@ -27,7 +27,7 @@ internal readonly record struct FamilyTerm(int Variable, double Coefficient);
 /// </summary>
 internal sealed record FamilyEquation(IReadOnlyList<FamilyTerm> Terms, long? ParameterId, int Sign, double Constant,
     int SourceElementId, bool IsWeak = false, bool IsOffset = false, bool MustHold = false, bool WorkPlane = false,
-    long? SlopeParameterId = null, bool SlopeObtuse = false, long? TrigParameterId = null, bool TrigSine = false, bool Level = false)
+    long? SlopeParameterId = null, bool SlopeObtuse = false, long? TrigParameterId = null, bool TrigSine = false, bool Level = false, bool KeepsShape = false)
 {
     /// <summary>The right side of the relation in a type that gives the labels <paramref name="values"/>, or the parameter that
     /// is missing from them.</summary>
@@ -138,6 +138,14 @@ internal sealed record FamilyRevolution(int ElementId, IReadOnlyList<IReadOnlyLi
     int AxisPosition, int PlanePosition, IReadOnlyDictionary<FamilyFaceKey, int> Materials, long? MaterialParameterId,
     long? VisibilityParameterId, IReadOnlyList<IReadOnlyList<FamilyArcSegment?>>? Arcs = null)
 {
+    /// <summary>The angle, in radians, the axis line leans from the axis <c>Axis</c> towards the other axis of the plane of the
+    /// sketch, the same in every type; 0 for an axis along <c>Axis</c>. The distance from the axis and the place along it are then
+    /// the turn of the corner by this angle about the start of the axis (<c>AxisPosition</c> and <c>AxisAlong</c>).</summary>
+    public double Lean { get; init; }
+
+    /// <summary>The coordinate along <c>Axis</c> of the start of a leaning axis; -1 for an axis along <c>Axis</c>.</summary>
+    public int AxisAlong { get; init; } = -1;
+
     /// <summary>The corners of the profile that no join makes: the end of the curve before it and the start of the one after, which
     /// the profile closes only where a type keeps them together.</summary>
     public IReadOnlyList<FamilyGap> Gaps { get; init; } = [];
@@ -251,6 +259,11 @@ internal sealed record FamilySweep(int ElementId, int Normal, IReadOnlyList<Fami
 
     /// <summary>Set for a path that is one arc of any angle (<c>Path</c> and <c>Steps</c> then hold its one corner and one step).</summary>
     public FamilyTurn? Turn { get; init; }
+
+    /// <summary>For a path cut into segments, the largest angle a piece of an arc of it may turn (radians); 0 for a path that is not
+    /// cut. A <c>Turn</c> of such a path that turns no more is two legs, the one the profile stands on and one to the end of the arc,
+    /// which meet at a mitre where the tangents of the ends of the arc meet (see <see cref="FamilySweepBuilder"/>).</summary>
+    public double MaxSegment { get; init; }
 
     /// <summary>Whether the arcs of the path are cut as the file cuts them: each arc of the profile in the lines of the divisions of
     /// both its edges, which are as many as keep their chords near enough (see <see cref="FamilySweepBuilder.ArcDivisions"/>). Its
@@ -466,6 +479,10 @@ internal sealed record FamilyArrayPlace(int ArrayId, long? CountParameterId, int
     /// two, which the file does not say; they are then computed from the first two (FamilyCutForms).</summary>
     public bool Cutter { get; init; }
 
+    /// <summary>The parameter that gives the radius of a radial array (a member of one holds its last: it keeps the stored count);
+    /// null for any other array. A type that gives it no size is refused: every member would stand at the centre.</summary>
+    public long? RadiusParameterId { get; init; }
+
     // The count a type gives the array; null when it gives none, or one that is no whole number.
     internal int? Count(IReadOnlyDictionary<long, double> values) =>
         CountParameterId is not long parameter ? Stored
@@ -477,7 +494,8 @@ internal sealed record FamilyArrayPlace(int ArrayId, long? CountParameterId, int
 
     /// <summary>The refusal of a type whose count the file does not store the members for; null for one it does.</summary>
     public RvtFamilyRefusal? Refusal(IReadOnlyDictionary<long, double> values) =>
-        Count(values) is int count && count >= 2 && (count <= Stored || Cutter && !LastHeld && Stored >= 2 && count <= MaxCutterMembers)
+        RadiusParameterId is long radius && !(values.GetValueOrDefault(radius, double.NaN) > 1e-6) ? new("unsupported-construct", $"radius of array {ArrayId}")
+        : Count(values) is int count && count >= 2 && (count <= Stored || Cutter && !LastHeld && Stored >= 2 && count <= MaxCutterMembers)
             && (!LastHeld || count == Stored) ? null
         : new("unsupported-construct", $"count of array {ArrayId}");
 }

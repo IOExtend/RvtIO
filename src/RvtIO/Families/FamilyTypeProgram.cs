@@ -463,6 +463,7 @@ internal static class FamilyTypeProgram
                     json.WriteBoolean("offset", equation.IsOffset);
                     json.WriteBoolean("mustHold", equation.MustHold);
                     if (equation.Level) json.WriteBoolean("level", true);
+                    if (equation.KeepsShape) json.WriteBoolean("keepsShape", true);
                     json.WriteEndObject();
                 }
                 json.WriteEndArray();
@@ -547,6 +548,12 @@ internal static class FamilyTypeProgram
                     json.WriteNumber("normal", revolution.Normal);
                     json.WriteNumber("axisPosition", revolution.AxisPosition);
                     json.WriteNumber("planePosition", revolution.PlanePosition);
+                    // A revolution about an axis that leans: the angle and the place of the axis along it (FamilyRevolution.Lean).
+                    if (revolution.Lean != 0)
+                    {
+                        Number("lean", revolution.Lean);
+                        json.WriteNumber("axisAlong", revolution.AxisAlong);
+                    }
                     if (revolution.Gaps.Count > 0)
                     {
                         json.WriteStartArray("gaps");
@@ -635,6 +642,7 @@ internal static class FamilyTypeProgram
                     json.WriteNumber("capsTurned", (int)sweep.CapsTurned);
                     if (sweep.Lean != 0) Number("lean", sweep.Lean);
                     if (sweep.CapEdgeCaps is { } caps) Integers("capEdgeCaps", [caps.Start, caps.End]);
+                    if (sweep.MaxSegment > 0) Number("maxSegment", sweep.MaxSegment);
                     if (sweep.Turn is { } turn)
                     {
                         json.WriteStartObject("turn");

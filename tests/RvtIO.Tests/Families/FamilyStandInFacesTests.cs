@@ -67,4 +67,27 @@ public class FamilyStandInFacesTests
         var both = Solution(new FamilyModel(variables, [], [Form(StandIn), Form(Plate)]) { Revolutions = [cylinder] }) with { Positions = positions };
         Assert.Null(FamilyNested.RevolvedFaces(both, Placement(), held, (_, _, _, _) => true, (_, _, _) => true));
     }
+
+    // Several revolutions are told apart by the surfaces the held faces are on: a face on the surfaces of two of them is the face of
+    // each, as two forms may share a surface, and a face on those of none is no face of the instance.
+    [Fact]
+    public void SeveralRevolutionsShareTheHeldFacesTheirSurfacesBothHold()
+    {
+        FamilyVariable[] variables = [new(0, true), new(1, true), new(-1, true), new(0, true)];
+        FamilyRevolution Cylinder(int id) => new(id, [[new(0, 0, 2), new(1, 0, 2), new(1, 0, 3), new(0, 0, 3)]], 2, 1, 0, 0,
+            new Dictionary<FamilyFaceKey, int>(), null, null);
+        var (first, second) = (Cylinder(Turn), Cylinder(Turn + 1));
+        double[] positions = [.. variables.Select(variable => variable.Stored)];
+        var held = FamilyRevolutionBuilder.Faces(first, positions, _ => 0);
+        foreach (var face in held.Where(face => Math.Abs(face.Normal[2]) < 0.5))
+            face.Surface = RvtIO.Internal.ExactSurface.Cylinder([0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], 1);
+        var solution = Solution(new FamilyModel(variables, [], [Form(StandIn)]) { Revolutions = [first, second] }) with { Positions = positions };
+
+        var found = FamilyNested.RevolvedFaces(solution, Placement(), held, (_, _, _, _) => true, (_, _, _) => true);
+
+        Assert.Equal([Turn, Turn + 1], found!.Keys.Select(key => key.ElementId).Distinct().Order());
+        // A face of a wider cylinder is on the surface of neither.
+        var wider = new GeoFace([0, 0, 0], [1, 0, 0]) { OuterVertices = [[3, 0, -1], [0, 3, -1], [0, 3, 0], [3, 0, 0]] };
+        Assert.Null(FamilyNested.RevolvedFaces(solution, Placement(), [.. held, wider], (_, _, _, _) => true, (_, _, _) => true));
+    }
 }

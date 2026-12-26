@@ -295,6 +295,21 @@ public class FamilyLoadedProfileTests
             ? $"{moved.Code} {moved.Detail}" : "");
     }
 
+    // An offset is signed: a parameter that moves a profile one way in one type moves it the other way in another, and no length
+    // is below zero for it.
+    [Fact]
+    public void AParameterThatOffsetsAProfileMayBeBelowZero()
+    {
+        var records = Swept(Rectangle());
+        var placed = records with { Associations = [.. records.Associations, new(Sweep, (long)BuiltIns.BuiltInParameter.PROFILE_OFFSET_X, 301)] };
+        double[] Lowest(List<GeoFace> faces) => [.. Enumerable.Range(0, 3).Select(axis => faces.SelectMany(face => face.OuterVertices!).Min(p => p[axis]))];
+
+        var back = Lowest(Faces(placed, (Width, 3), (Height, 4), (Depth, 0.3), (301, -0.1), (302, 0)));
+        var forward = Lowest(Faces(placed, (Width, 3), (Height, 4), (Depth, 0.3), (301, 0.1), (302, 0)));
+
+        Assert.Equal(0.2, back.Zip(forward).Sum(pair => Math.Abs(pair.First - pair.Second)), 9);
+    }
+
     // No file shows which way a parameter moves a mirrored profile, so a mirrored profile that a parameter offsets is refused.
     [Fact]
     public void AMirroredProfileThatAParameterOffsetsIsRefused()

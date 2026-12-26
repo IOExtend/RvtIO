@@ -17,10 +17,14 @@ internal sealed record FamilyDimensionRecord(int Id, bool IsAlignment, double[] 
         && SegmentFlags.All(flags => flags == FamilyRules.UnlockedSegmentFlag);
 
     // Revit 2022 writes the equality bit on some lengths of one segment and drives them as any other length: 136 and 137 on
-    // locked labelled ones, 140 on unlocked ones that the dimension manager does not compute from others, labelled or not.
+    // locked labelled ones, 136 on an unlocked labelled one, 140 on unlocked ones that the dimension manager does not compute from others, labelled or not.
     // Segments none of which is marked equal have nothing to be equal to.
     private bool IsLengthWithEqualityBit => !IsAlignment
         && (Flags is 136 or 137 && ParameterIds is [not -1] && SegmentFlags is [FamilyRules.LockedSegmentFlag]
+            // 136 on one unlocked labelled length of two references that nothing computes: Revit 2022 placed its planes at the
+            // distance the label gives in each type of a family it was seen in, as it does for a length of flags 12.
+            || Flags is 136 && ParameterIds is [not -1] && SegmentFlags is [FamilyRules.UnlockedSegmentFlag] && References.Count == 2
+                && DrivenSegments.Count == 0
             || Flags is 140 && SegmentFlags.Count > 0 && SegmentFlags.All(flags => flags == FamilyRules.UnlockedSegmentFlag)
                 && DrivenSegments.Count == 0
             // 141 (140 and the bit 0x1) was seen only on one unlocked unlabelled segment between two references that nothing computes,
@@ -80,6 +84,12 @@ internal sealed record FamilyDimensionRecord(int Id, bool IsAlignment, double[] 
 /// equally spaced, one along each axis, and whether it holds its last member rather than its second.</summary>
 internal sealed record FamilyArrayRecord(int Id, long? CountParameterId, IReadOnlyList<int> Groups, IReadOnlyList<int> DimensionIds,
     bool LastHeld);
+
+/// <summary>A radial array of the family (a RadialArray) whose members are one group each: the parameter its count is labelled
+/// with (null for none), its groups, the original first, the angle each is turned by from the original, the circle its radius is
+/// measured on, whether the members turn with it, and the offset it adds to a copy.</summary>
+internal sealed record FamilyRadialArrayRecord(int Id, long? CountParameterId, IReadOnlyList<int> Groups, IReadOnlyList<double> Angles,
+    FamilyArc Circle, bool TurnsMembers, double[] Offset);
 
 /// <summary>The circle or arc a curve is: its centre, the unit axes of its plane, its radius, and the angles of its ends
 /// (a point of it is the centre plus the radius times the cosine of the angle along <c>XAxis</c> and the sine along
@@ -244,6 +254,9 @@ internal sealed record FamilySweepRecord(int Id, int PathSketchId, double[] Path
     IReadOnlyDictionary<int, int>? FaceFacets = null)
 {
     public FamilyLoadedProfile? Loaded { get; init; }
+
+    /// <summary>For a path cut into segments, the largest angle a piece of an arc of it may turn (radians); 0 for a path that is not.</summary>
+    public double MaxSegment { get; init; }
 
     /// <summary>The faces of the sweep that the file stores as flat faces in one plane square to an axis, by face tag: the axis
     /// and where the plane is.</summary>
@@ -460,6 +473,9 @@ internal sealed record FamilyRecords(IReadOnlyList<FamilyDimensionRecord> Dimens
     /// <summary>The linear arrays of the family.</summary>
     public IReadOnlyList<FamilyArrayRecord> Arrays { get; init; } = [];
 
+    /// <summary>The radial arrays of the family that are read whole.</summary>
+    public IReadOnlyList<FamilyRadialArrayRecord> RadialArrays { get; init; } = [];
+
     /// <summary>The parameters of ellipses that their sketches hold at an angle, in sketches without points.</summary>
     public IReadOnlyList<FamilyEllipseAngle> EllipseAngles { get; init; } = [];
 
@@ -483,8 +499,24 @@ internal sealed record FamilyRecords(IReadOnlyList<FamilyDimensionRecord> Dimens
     /// <summary>The branch whose records are turned into a frame of its own, null for a family without one.</summary>
     public FamilyTurnedSet? Turned { get; init; }
 
+    /// <summary>The swept blends between two profiles that loaded families draw. Each profile is one of the sweeps of the family
+    /// (<see cref="FamilyLoadedBlend"/>), which no type draws as such.</summary>
+    public IReadOnlyList<FamilyLoadedBlend> LoadedBlends { get; init; } = [];
+
     /// <summary>The source lines picked by the curve tags of each 3D path, including paths of forms not read.</summary>
     public IReadOnlyDictionary<int, IReadOnlySet<int>> PathPicks { get; init; } = new Dictionary<int, IReadOnlySet<int>>();
+}
+
+/// <summary>A swept blend along one straight line between two profiles that loaded families draw. Each profile is the profile of
+/// a sweep of its own along that line, <c>Bottom</c> and <c>Top</c> (the ids of those sweeps), which places it; the blend is the
+/// shape between the two. <c>Form</c> carries what the file stores of it: its face history, its materials and which way its end
+/// faces look (<see cref="FamilyBlendRecord"/>), with the corners of the profiles as keys. <c>TopCorners[k]</c> is the corner of the
+/// top profile (as its family draws the loop) that corner k of the bottom is joined to. <c>BottomEnd</c> is the end (0 or 1) of the
+/// line <c>LineId</c> the bottom profile stands at.</summary>
+internal sealed record FamilyLoadedBlend(FamilyExtrusionRecord Form, int Bottom, int Top, IReadOnlyList<int> TopCorners, int LineId, int BottomEnd)
+{
+    /// <summary>The id of the sweep that stands for the second profile of the blend <paramref name="blend"/>: the id of no element.</summary>
+    internal static int TopSweepId(int blend) => int.MaxValue - blend;
 }
 
 /// <summary>The records of a branch that <see cref="FamilyTurnedFrame"/> turned about Y by <c>Angle</c> (radians, the way that takes

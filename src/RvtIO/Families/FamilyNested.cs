@@ -733,17 +733,17 @@ internal static class FamilyNested
         return result;
     }
 
-    /// <summary>The faces of the host for those of a loaded family that draws one revolution and nothing else, at the values the
+    /// <summary>The faces of the host for those of a loaded family that draws revolutions and nothing else, at the values the
     /// host gives it: the file cuts a round face as it likes, so the faces held for the instance (<paramref name="held"/>), taken
-    /// back into the frame of the loaded family, are compared with the surfaces of the revolution (see
-    /// <see cref="FamilyRevolutionBuilder.Match"/>) and not one for one with the faces built. Null when the loaded family draws
-    /// anything else, or the faces are not those of these surfaces.</summary>
+    /// back into the frame of the loaded family, are compared with the surfaces of each revolution (see
+    /// <see cref="FamilyRevolutionBuilder.Match"/>) and not one for one with the faces built. With several revolutions each held face
+    /// must lie on the surfaces of one of them alone, which then matches it. Null when the loaded family draws anything else, or the
+    /// faces are not those of these surfaces.</summary>
     internal static Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>? RevolvedFaces(NestedSolution solution,
         FamilyPlacement placement, IReadOnlyList<GeoFace> held, Func<int, FamilyFaceKey, GeoFace, GeoFace, bool> sameFinish,
         Func<int, FamilyFaceKey, GeoFace, bool> matchesSurface)
     {
-        // shortcut: one revolution; several forms need the held faces told apart between them first.
-        if (solution.Inner.Count > 0 || solution.Shown is not { Revolutions: [var revolution], Sweeps.Count: 0 }
+        if (solution.Inner.Count > 0 || solution.Shown is not { Revolutions.Count: > 0, Sweeps.Count: 0 }
             || solution.Shown.Extrusions.Any(form => form.ElementId != solution.Shape.StandIn)
             || held.Any(face => face.OuterVertices is not { Count: > 0 } outer
                 || outer.Concat(face.InnerVertices?.SelectMany(hole => hole) ?? []).Any(point => point.Length != 3)))
@@ -757,37 +757,61 @@ internal static class FamilyNested
             InnerVertices = face.InnerVertices?.Select(hole => hole.Select(Local).ToList()).ToList(),
             RenderStyleId = face.RenderStyleId,
         }).ToList();
-        var representatives = new Dictionary<FamilyFaceKey, GeoFace>();
-        bool IsEllipse(FamilyFaceKey key) => key.Kind == FamilyFaceKind.Side && revolution.Arcs?[key.Loop][key.Segment] is { RadiusV: not null };
-        // The distances from the axis and the positions along it of the corners of the patches of each ellipse: where they all lie on
-        // one straight line of the profile (only on the rims) they are as much a cone as the ellipse.
-        var turned = new Dictionary<FamilyFaceKey, List<(double R, double V)>>();
-        void Note(FamilyFaceKey key, GeoFace face)
+        var revolutions = solution.Shown.Revolutions;
+        // The held faces of each revolution: where there are several, the faces on the surfaces of one of them alone.
+        var owned = new List<List<int>>();
+        if (revolutions.Count == 1) owned.Add([.. Enumerable.Range(0, back.Count)]);
+        else
         {
-            int axis = revolution.Axis, normal = revolution.Normal, across = 3 - axis - normal;
-            double centre = solution.Positions[revolution.AxisPosition], plane = solution.Positions[revolution.PlanePosition];
-            if (!turned.TryGetValue(key, out var corners)) turned[key] = corners = [];
-            corners.AddRange(face.OuterVertices!.Select(p => (Math.Sqrt(Math.Pow(p[across] - centre, 2) + Math.Pow(p[normal] - plane, 2)), p[axis])));
+            var belongs = revolutions.Select(revolution => FamilyRevolutionBuilder.Belongs(revolution, solution.Positions, back)).ToList();
+            if (belongs.Any(own => own == null)) return null;
+            owned = [.. revolutions.Select(_ => new List<int>())];
+            for (int face = 0; face < back.Count; face++)
+            {
+                var owners = Enumerable.Range(0, revolutions.Count).Where(i => belongs[i]![face]).ToList();
+                if (owners.Count == 0) return null;
+                foreach (int owner in owners) owned[owner].Add(face);
+            }
         }
-        static bool Bulges(List<(double R, double V)> corners)
+        var result = new Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>();
+        for (int turn = 0; turn < revolutions.Count; turn++)
         {
-            var (a, b) = (corners[0], corners.MaxBy(c => Math.Abs(c.R - corners[0].R) + Math.Abs(c.V - corners[0].V)));
-            double length = Math.Sqrt(Math.Pow(b.R - a.R, 2) + Math.Pow(b.V - a.V, 2));
-            return length > SavedTolerance && corners.Any(c => Math.Abs((b.R - a.R) * (c.V - a.V) - (b.V - a.V) * (c.R - a.R)) / length > SavedTolerance);
+            var revolution = revolutions[turn];
+            var mine = owned[turn];
+            var faces = mine.Select(i => back[i]).ToList();
+            var representatives = new Dictionary<FamilyFaceKey, GeoFace>();
+            bool IsEllipse(FamilyFaceKey key) => key.Kind == FamilyFaceKind.Side && revolution.Arcs?[key.Loop][key.Segment] is { RadiusV: not null };
+            // The distances from the axis and the positions along it of the corners of the patches of each ellipse: where they all lie on
+            // one straight line of the profile (only on the rims) they are as much a cone as the ellipse.
+            var turned = new Dictionary<FamilyFaceKey, List<(double R, double V)>>();
+            void Note(FamilyFaceKey key, GeoFace face)
+            {
+                int axis = revolution.Axis, normal = revolution.Normal, across = 3 - axis - normal;
+                double centre = solution.Positions[revolution.AxisPosition], plane = solution.Positions[revolution.PlanePosition];
+                if (!turned.TryGetValue(key, out var corners)) turned[key] = corners = [];
+                corners.AddRange(face.OuterVertices!.Select(p => (Math.Sqrt(Math.Pow(p[across] - centre, 2) + Math.Pow(p[normal] - plane, 2)), p[axis])));
+            }
+            static bool Bulges(List<(double R, double V)> corners)
+            {
+                var (a, b) = (corners[0], corners.MaxBy(c => Math.Abs(c.R - corners[0].R) + Math.Abs(c.V - corners[0].V)));
+                double length = Math.Sqrt(Math.Pow(b.R - a.R, 2) + Math.Pow(b.V - a.V, 2));
+                return length > SavedTolerance && corners.Any(c => Math.Abs((b.R - a.R) * (c.V - a.V) - (b.V - a.V) * (c.R - a.R)) / length > SavedTolerance);
+            }
+            bool Patch(FamilyFaceKey key, GeoFace face, bool flat)
+            {
+                var original = held[mine[faces.IndexOf(face)]];
+                if (!representatives.TryAdd(key, original)
+                    && !sameFinish(revolution.ElementId, key, representatives[key], original)) return false;
+                // Without matching loops a curved patch needs an exact surface, not just corners on the rims. The file has no exact
+                // surface for a turned ellipse: its patches are held to the profile alone, every corner on the ellipse (Match), and
+                // together they must leave the straight line between the rims.
+                if (IsEllipse(key)) Note(key, face);
+                return (flat || original.Surface != null || IsEllipse(key)) && matchesSurface(revolution.ElementId, key, original);
+            }
+            if (FamilyRevolutionBuilder.Match(revolution, solution.Positions, faces, patch: Patch) == null) return null;
+            if (!turned.Values.All(Bulges)) return null;
+            foreach (var (key, face) in representatives) result.Add((revolution.ElementId, key), face);
         }
-        bool Patch(FamilyFaceKey key, GeoFace face, bool flat)
-        {
-            var original = held[back.IndexOf(face)];
-            if (!representatives.TryAdd(key, original)
-                && !sameFinish(revolution.ElementId, key, representatives[key], original)) return false;
-            // Without matching loops a curved patch needs an exact surface, not just corners on the rims. The file has no exact
-            // surface for a turned ellipse: its patches are held to the profile alone, every corner on the ellipse (Match), and
-            // together they must leave the straight line between the rims.
-            if (IsEllipse(key)) Note(key, face);
-            return (flat || original.Surface != null || IsEllipse(key)) && matchesSurface(revolution.ElementId, key, original);
-        }
-        if (FamilyRevolutionBuilder.Match(revolution, solution.Positions, back, patch: Patch) == null) return null;
-        if (!turned.Values.All(Bulges)) return null;
         // Even one strip can reach both rims. Every edge, including split edges, must have a second incident patch.
         var indexed = Enumerable.Range(0, back.Count).ToDictionary(i => i, i => back[i]);
         try
@@ -798,7 +822,7 @@ internal static class FamilyNested
         {
             return null;
         }
-        return representatives.ToDictionary(surface => (revolution.ElementId, surface.Key), surface => surface.Value);
+        return result;
     }
 
     // Matching loops suffice for faceted copies, but must not override surface evidence on any patch.
@@ -829,7 +853,10 @@ internal static class FamilyNested
             foreach (var point in ring) yield return point;
             // Arcs already have interior samples. On a straight profile sample the generators, not the chords of the rims.
             if (key.Kind != FamilyFaceKind.Side || revolution.Arcs?[key.Loop][key.Segment] != null) yield break;
-            var axis = placement.Basis[revolution.Axis];
+            // A leaning revolution turns about a line that runs off its axis by the lean.
+            int across = 3 - revolution.Axis - revolution.Normal;
+            double[] axis = [.. Enumerable.Range(0, 3).Select(j => placement.Basis[revolution.Axis][j] * Math.Cos(revolution.Lean)
+                + placement.Basis[across][j] * Math.Sin(revolution.Lean))];
             for (int i = 0; i < ring.Count; i++)
             {
                 var (a, b) = (ring[i], ring[(i + 1) % ring.Count]);

@@ -1983,10 +1983,23 @@ public class FamilyModelBuilderTests
         Assert.False(dimension.IsEquality && known);
     }
 
+    // Flags 136 on one unlocked labelled length of two references that nothing computes: a length as any other, as Revit 2022 placed it.
+    [Fact]
+    public void AnUnlockedLabelledLengthWithTheEqualityBitIsALength()
+    {
+        var dimension = SyntheticFamily.Leaf().Dimensions.Single(d => d.Id == 24) with
+        {
+            Flags = 136, SegmentFlags = [0], ParameterIds = [Height], DrivenSegments = new HashSet<int>(),
+        };
+
+        Assert.True(dimension.HasKnownFlags);
+        Assert.False(dimension.IsEquality);
+    }
+
     [Theory]
     [InlineData(140, 1, Height, false)]
     [InlineData(140, 0, Height, true)]
-    [InlineData(136, 0, Height, false)]
+    [InlineData(136, 0, Height, true)]
     public void AnyOtherLengthWithTheEqualityBitRefuses(long flags, long segment, long parameter, bool driven)
     {
         var leaf = SyntheticFamily.Leaf();
