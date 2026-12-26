@@ -4996,7 +4996,8 @@ public partial class IfcExporter
                     elem, ifcType, referenceValue, CurrentProfile);
                 if (CurrentProfile && (quantityTakeOffReferenceValue != null
                         || ifcType == "IFCBEAM" && !elemTypeName.EndsWith($":Element {elem.Id}", StringComparison.Ordinal))
-                    && ResolveTypeNameReferenceCurrent(elem, ifcType, elemTypeName, referenceElementType) is { } typeNameReference)
+                    && ResolveTypeNameReferenceCurrent(elem, ifcType, elemTypeName, referenceElementType,
+                        stairComponentType == null ? explicitReferenceState : null, _keptTypeReference) is { } typeNameReference)
                     quantityTakeOffReferenceValue = typeNameReference;
                 if (!referenceValueIsExplicit
                     && !(ifcType == "IFCCURTAINWALL"
