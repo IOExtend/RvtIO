@@ -203,7 +203,7 @@
   };
   const usedByRevolution = (revolution) => {
     const used = [];
-    for (const loop of revolution.loops) {
+    for (const loop of [...revolution.loops, ...(revolution.gaps ?? [])]) {
       for (const vertex of loop) {
         for (let axis = 0; axis < 3; axis++) if (revolution.normal !== axis) used.push(vertex[axis]);
       }
@@ -212,6 +212,7 @@
       for (const arc of loop) if (arc !== null) used.push(arc[0], arc[1], arc[2], ...arc.slice(7));
     }
     used.push(revolution.planePosition, revolution.axisPosition);
+    if (revolution.axisAlong !== undefined) used.push(revolution.axisAlong);
     return used;
   };
   // The path whole, the corners of the profile but for the coordinate along the segment it is drawn on.
@@ -295,7 +296,12 @@
     // right sides as exact as the coefficients, so that no other result changes in its last bit.
     if (solution.refusal?.code !== 'inconsistent') return solution;
     const again = attempt(model, values, true);
-    return again.refusal?.code === 'inconsistent' ? solution : again;
+    if (again.refusal?.code !== 'inconsistent') return again;
+    // The shapes the model keeps for arcs that nothing else gives one contradict each other where the ends of such an arc move
+    // apart: the circle through its ends about the centre the other relations place is looked for in a type refused so only.
+    if (!model.equations.some((equation) => equation.keepsShape)) return solution;
+    const relaxed = attempt({ ...model, equations: model.equations.filter((equation) => !equation.keepsShape) }, values, false);
+    return relaxed.refusal ? solution : relaxed;
   };
 
   // A loaded family. A host may read any place of it: one that depends on a choice nothing shows is no place it can read
@@ -346,10 +352,16 @@
       if (!values.has(equation.slope)) return refusalOfIds('underdetermined', [equation.slope]);
       const angle = values.get(equation.slope);
       // Only an angle between zero and a half turn, on the side of a right angle that the file saved it on, and not a right angle
-      // (a line straight up has no tangent), gives a slope; a label that is not a number gives none.
-      if (!(angle > 0 && angle < Math.PI && (angle > Math.PI / 2) === equation.obtuse && Math.abs(Math.cos(angle)) > SLOPE_LIMIT))
-        return refusalOfIds('inconsistent', [equation.source]);
-      tangents.push(Math.abs(Math.tan(angle)));
+      // (a line straight up has no tangent), gives a slope; a label that is not a number gives none. The sine and the cosine of an
+      // arc's turn (fn 1 and 2) are only taken below a right angle.
+      if (equation.fn === undefined) {
+        if (!(angle > 0 && angle < Math.PI && (angle > Math.PI / 2) === equation.obtuse && Math.abs(Math.cos(angle)) > SLOPE_LIMIT))
+          return refusalOfIds('inconsistent', [equation.source]);
+        tangents.push(Math.abs(Math.tan(angle)));
+      } else {
+        if (!(angle > 0 && angle < Math.PI / 2)) return refusalOfIds('inconsistent', [equation.source]);
+        tangents.push(equation.fn === 1 ? Math.sin(angle) : Math.cos(angle));
+      }
     }
     // The coefficient of the term `index` of a relation: of a slope a label gives, those after the first two are the tangent, with
     // the sign the file draws the line leaning.
@@ -400,7 +412,7 @@
     const arcEnds = model.arcEnds ?? [];
     // Whether a label gives a side its slope: the side turns in the types, and with it every line the relations hold an end of an
     // arc on through it, whether the end is on that side or tied to it by other relations.
-    const turning = model.equations.some((equation) => equation.slope !== undefined);
+    const turning = model.equations.some((equation) => equation.slope !== undefined && equation.fn === undefined);
     // The line the relations hold an end of an arc on, when they leave its two coordinates one variable t to move with:
     // u = u0 + u1*t and v = v0 + v1*t. A variable no relation places is its own t.
     const lineOf = (u, v) => {
@@ -499,6 +511,36 @@
               }
             }
           }
+          // A circle whose ends the relations place and whose centre they place in one coordinate only is the one through its two ends
+          // about that coordinate: the other coordinate is as far from each end, and the radius follows.
+          if (centres && throughEnds && angle === null && determined(u) && determined(v) && !determined(radiusOf)
+              && determined(centreU) !== determined(centreV)) {
+            const twin = arcEnds.find((other) => (other[0] !== u || other[1] !== v) && other[5] === null && other[7] === undefined
+              && other[6] === source && other[4] === radiusOf && other[2] === centreU && other[3] === centreV
+              && determined(other[0]) && determined(other[1]));
+            if (twin !== undefined) {
+              const knownU = determined(centreU);
+              const [a0, b0, a1, b1, heldCentre, openCentre] = knownU
+                ? [valueOf(u), valueOf(v), valueOf(twin[0]), valueOf(twin[1]), centreU, centreV]
+                : [valueOf(v), valueOf(u), valueOf(twin[1]), valueOf(twin[0]), centreV, centreU];
+              const between = b1 - b0;
+              // Two ends level across the free coordinate leave the centre anywhere along it.
+              if (!(Math.abs(between) > TOLERANCE)) return refusalOfIds('underdetermined', [source]);
+              const d0 = a0 - valueOf(heldCentre);
+              const d1 = a1 - valueOf(heldCentre);
+              const centreAcross = (d1 * d1 - d0 * d0 + b1 * b1 - b0 * b0) / (2 * between);
+              // The centre stays on the side of the chord it is saved on: across it the circle runs the other way round.
+              const [alongStart, acrossStart, alongEnd, acrossEnd] = knownU ? [u, v, twin[0], twin[1]] : [v, u, twin[1], twin[0]];
+              const savedSide = (model.stored[alongEnd] - model.stored[alongStart]) * (model.stored[openCentre] - model.stored[acrossStart])
+                - (model.stored[acrossEnd] - model.stored[acrossStart]) * (model.stored[heldCentre] - model.stored[alongStart]);
+              const newSide = (a1 - a0) * (centreAcross - b0) - between * (valueOf(heldCentre) - a0);
+              if (!(savedSide * newSide > 0)) return refusalOfIds('underdetermined', [source]);
+              place(openCentre, centreAcross);
+              place(radiusOf, Math.sqrt(d0 * d0 + (b0 - centreAcross) * (b0 - centreAcross)));
+              placed = true;
+              continue;
+            }
+          }
           // A centre with one coordinate left free, of a circle whose radius is known and whose end that no angle holds is placed by
           // the relations: the centre is that far from the end across the known coordinate, on the side of the end the centre is
           // saved on. Only once the weak relations have held what they can, as they may place the centre.
@@ -588,7 +630,7 @@
     // The variables whose place depends on which weak relation is let go (FamilySolution.Unsettled).
     const unsettled = new Set();
     for (const workPlane of [true, false]) {
-        const group = all.filter((e) => model.equations[e].weak && !!model.equations[e].workPlane === workPlane);
+        const group = all.filter((e) => model.equations[e].weak && !model.equations[e].level && !!model.equations[e].workPlane === workPlane);
         for (const e of group) if (reduced(e).coefficients.size === 0) yielding.add(e);
         for (const e of group) {
           if (yielding.has(e)) continue;
@@ -601,6 +643,24 @@
           }
         }
     }
+    // The wish of a free line to stay level, which Revit was seen to give up where the other relations turn the line: it comes after
+    // every other weak relation (see the C# solver).
+    // Where an instance may be stretched too, a wish that the others contradict is a disagreement as well (see the C# solver).
+    const levels = all.filter((e) => model.equations[e].weak && model.equations[e].level);
+    const stretches = model.placements.some((placement) => placement.flex !== undefined);
+    for (const e of levels) {
+        if (reduced(e).coefficients.size !== 0) continue;
+        if (stretches &&!(Math.abs(reduced(e).right) <= TOLERANCE)) disagreeing.push(e);
+        else yielding.add(e);
+    }
+    for (const e of levels.filter((x) => !yielding.has(x) && !disagreeing.includes(x))) {
+        const row = reduced(e);
+        if (row.coefficients.size === 0 && !(Math.abs(row.right) <= TOLERANCE)) disagreeing.push(e);
+        else {
+            if (row.coefficients.size > 0) heldWeak.add(e);
+            hold(row);
+        }
+    }
     // A weak relation the held ones contradict is no relation the type needs where it does not matter which of the weak ones is
     // let go: every place a form, an instance, an arc end or a group that stays reads is the same in each choice.
     // The ends of arcs are placed after the weak relations are held and may satisfy them then: with arcs the check of the
@@ -611,7 +671,7 @@
       for (const extrusion of model.extrusions) usedByExtrusion(extrusion).forEach((variable) => used.add(variable));
       for (const revolution of model.revolutions) usedByRevolution(revolution).forEach((variable) => used.add(variable));
       for (const sweep of model.sweeps) usedBySweep(sweep).forEach((variable) => used.add(variable));
-      for (const placement of model.placements) [...placement.origin, ...(placement.turn?.fixed ?? [])].forEach((variable) => used.add(variable));
+      for (const placement of model.placements) [...placement.origin, ...(placement.turn?.fixed ?? []), ...(placement.flex ? [placement.flex.variable] : [])].forEach((variable) => used.add(variable));
       for (const end of arcEnds) [...end.slice(0, 5), ...(end[7] ? [end[7][0]] : [])].forEach((variable) => used.add(variable));
       // The groups that stay, verified or not, and what C# alone reads (FamilySolver.UsedUnseen).
       for (const variable of model.used ?? []) used.add(variable);
@@ -652,7 +712,7 @@
       ...model.extrusions.filter((extrusion) => !usedByExtrusion(extrusion).every(determined)),
       ...model.revolutions.filter((revolution) => !usedByRevolution(revolution).every(determined)),
       ...model.sweeps.filter((sweep) => !usedBySweep(sweep).every(determined)),
-      ...model.placements.filter((placement) => !placement.origin.every(determined)),
+      ...model.placements.filter((placement) => !placement.origin.every(determined) || (placement.flex !== undefined && !determined(placement.flex.variable))),
     ].map((item) => item.id)
       // The variables a loaded family that cuts what it stands on has to determine for its voids.
       .concat((model.asked ?? []).filter((variable) => !determined(variable)));
@@ -908,6 +968,67 @@
 
   // ---- Revolutions (FamilyRevolutionBuilder). A corner of a profile is [distance from the axis, position along it].
 
+  // A revolution about a leaning axis as one about an axis along revolution.axis (FamilyRevolutionBuilder.Flatten): every corner and
+  // arc centre is turned about the point of the axis by the lean into new positions after those given, with the axis at 0.
+  const flattenRevolution = (revolution, positions) => {
+    const lean = revolution.lean ?? 0;
+    if (!lean) return [revolution, positions];
+    const { axis, normal } = revolution;
+    const across = 3 - axis - normal;
+    const [cos, sin] = cosSin(lean);
+    const u0 = positions[revolution.axisPosition];
+    const v0 = positions[revolution.axisAlong];
+    const turned = Array.from(positions);
+    const add = (value) => turned.push(value) - 1;
+    const turn = (u, v) => [add((u - u0) * cos - (v - v0) * sin), add((u - u0) * sin + (v - v0) * cos)];
+    const corner = (vertex) => {
+      const [d, s] = turn(positions[vertex[across]], positions[vertex[axis]]);
+      const nodes = vertex.slice();
+      nodes[across] = d;
+      nodes[axis] = s;
+      return nodes;
+    };
+    const first = (normal + 1) % 3;
+    const arc = (segment) => {
+      if (segment === null) return null;
+      const [cu, cv] = [positions[segment[0]], positions[segment[1]]];
+      const [d, s] = first === across ? turn(cu, cv) : turn(cv, cu);
+      const moved = segment.slice();
+      [moved[0], moved[1]] = first === across ? [d, s] : [s, d];
+      return moved;
+    };
+    const flat = {
+      ...revolution,
+      loops: revolution.loops.map((loop) => loop.map(corner)),
+      arcs: revolution.arcs === null ? null : revolution.arcs.map((loop) => loop.map(arc)),
+      axisPosition: add(0),
+      lean: 0,
+      axisAlong: undefined,
+    };
+    return [flat, turned];
+  };
+  // The faces of the flat form of a leaning revolution, turned back into the frame of the family (FamilyRevolutionBuilder.CarryFaces).
+  const carriedBack = (revolution, positions, faces) => {
+    const { axis, normal } = revolution;
+    const across = 3 - axis - normal;
+    const [cos, sin] = cosSin(revolution.lean);
+    const u0 = positions[revolution.axisPosition];
+    const v0 = positions[revolution.axisAlong];
+    const carry = (point, place) => {
+      const result = point.slice();
+      const [du, dv] = place ? [u0, v0] : [0, 0];
+      result[across] = du + point[across] * cos + point[axis] * sin;
+      result[axis] = dv - point[across] * sin + point[axis] * cos;
+      return result;
+    };
+    return faces.map((face) => ({
+      ...face,
+      outer: face.outer.map((point) => carry(point, true)),
+      inner: face.inner ? face.inner.map((hole) => hole.map((point) => carry(point, true))) : face.inner,
+      normal: carry(face.normal, false),
+    }));
+  };
+
   const profiles = (revolution, positions) => {
     const across = 3 - revolution.axis - revolution.normal;
     const axis = positions[revolution.axisPosition];
@@ -972,7 +1093,14 @@
   };
 
   const revolutionHolds = (revolution, positions, stored) => {
+    if (revolution.lean) return revolutionHolds(...flattenRevolution(revolution, positions), flattenRevolution(revolution, stored)[1]);
     if (!radiiHold(revolution.arcs, positions)) return false;
+    // The curves of a corner no join makes end together.
+    for (const [first, second] of revolution.gaps ?? []) {
+      for (let axis = 0; axis < 3; axis++) {
+        if (axis !== revolution.normal && !(Math.abs(positions[first[axis]] - positions[second[axis]]) <= TOLERANCE)) return false;
+      }
+    }
     const loops = profileOutlines(revolution, positions, 0).map((outline) => outline.points);
     const saved = profileOutlines(revolution, stored, 0).map((outline) => outline.points);
     if (![...loops, ...saved].every((loop) => loop.every((corner) => Number.isFinite(corner[0]) && Number.isFinite(corner[1])))) {
@@ -1400,7 +1528,40 @@
     }));
   };
 
+  // A path cut into segments whose one arc turns no more than the largest angle is two legs meeting at a mitre (see
+  // FamilySweepBuilder.Legs): the corner where the tangents at the ends of the arc meet and the end of the arc are appended to the
+  // positions. Any other sweep stays as it is.
+  const legsOf = (sweep, positions) => {
+    const ring = sweep.maxSegment > 0 ? turnOf(sweep, positions) : null;
+    if (ring === null) return [sweep, positions];
+    const radial = (theta) => [0, 1, 2].map((axis) => Math.cos(theta) * ring.start[axis] + Math.sin(theta) * ring.stop[axis]);
+    const place = (theta, scale) => radial(theta).map((component, axis) => ring.centre[axis] + scale * component);
+    const half = ring.angle / 2;
+    const corner = place(half, ring.radius / Math.cos(half));
+    const end = place(ring.angle, ring.radius);
+    const run = ringTangent(ring, ring.angle);
+    const furthest = Math.max(...[0, 1, 2].filter((axis) => axis !== sweep.normal).map((axis) => Math.abs(run[axis])));
+    const axisOf = [0, 1, 2].find((axis) => axis !== sweep.normal && Math.abs(run[axis]) >= furthest - 1e-9);
+    const at = positions.length;
+    const legs = {
+      ...sweep,
+      turn: undefined,
+      path: [sweep.path[0], [at, at + 1, at + 2], [at + 3, at + 4, at + 5]],
+      steps: [sweep.steps[0], [axisOf, Math.sign(run[axisOf])]],
+      slants: [null, [[[at, at + 1, at + 2], [at + 3, at + 4, at + 5]], axisOf, axisOf, true]],
+    };
+    return [legs, [...positions, ...corner, ...end]];
+  };
+
   const sweepHolds = (sweep, positions, stored) => {
+    if (sweep.maxSegment > 0 && sweep.turn) {
+      // Only an arc of up to the largest angle that is not cut in the middle is known (FamilySweepBuilder.Holds).
+      if (sweep.turn.mid === true || !(positions[sweep.turn.angle] > TOLERANCE && positions[sweep.turn.angle] <= sweep.maxSegment + TOLERANCE)
+        || !(positions[sweep.turn.radius] > TOLERANCE && Number.isFinite(positions[sweep.turn.radius]))) return false;
+      const whole = sweep;
+      [sweep, positions] = legsOf(whole, positions);
+      [, stored] = legsOf(whole, stored);
+    }
     if (!radiiHold(sweep.arcs, positions)) return false;
     const along = sweep.steps[sweep.on][0];
     if ((sweep.slants ?? []).length > 0 && !slantsHold(sweep, positions, stored)) return false;
@@ -1413,9 +1574,10 @@
     if (!outlinesHold(profile, sweepProfile(sweep, stored, 0).map((outline) => outline.points))) return false;
 
     // How far the profile reaches is read at its corners and at the quarter points of its arcs, where an arc goes furthest
-    // along an axis: the facets it is cut into may stop short of that. An arc is [u, v, radius, way, start, quarters, facets].
+    // along an axis: the facets it is cut into may stop short of that. An arc is [u, v, radius, way, start, quarters, facets], an
+    // ellipse has its second semi-axis after them.
     const quartered = sweep.arcs === null ? sweep
-      : { ...sweep, arcs: sweep.arcs.map((loop) => loop.map((arc) => (arc === null ? null : [...arc.slice(0, 6), arc[5]]))) };
+      : { ...sweep, arcs: sweep.arcs.map((loop) => loop.map((arc) => (arc === null ? null : [...arc.slice(0, 6), arc[5], ...arc.slice(7)]))) };
     const points = [...sweepProfile(quartered, positions, 0).flatMap((outline) => outline.points), ...sweepExtremes(sweep, positions)];
 
     // An arc of the path has a radius, and no point of the profile is further from its centre than that. One that turns through
@@ -1739,6 +1901,10 @@
   const turnSteps = (turn, facets) => Math.max(1, Math.ceil(Math.abs(turn) / (2 * Math.PI) * facets - 1e-9));
 
   const revolutionFaces = (revolution, positions, facetsPerTurn) => {
+    if (revolution.lean) {
+      const [flat, now] = flattenRevolution(revolution, positions);
+      return carriedBack(revolution, positions, revolutionFaces(flat, now, facetsPerTurn));
+    }
     const { axis, normal } = revolution;
     const across = 3 - axis - normal;
     const centre = positions[revolution.axisPosition];
@@ -1900,6 +2066,7 @@
   };
 
   const sweepFaces = (sweep, positions, facetsPerTurn) => {
+    [sweep, positions] = legsOf(sweep, positions);
     const shapes = sweepProfile(sweep, positions, facetsPerTurn);
     const inside = nesting(shapes.map((shape) => shape.points));
     const depth = shapes.map((_, loop) => inside.filter((row) => row[loop]).length);
@@ -2076,6 +2243,13 @@
     }
     for (const revolution of shape.revolutions) place(revolution.id, revolutionFaces(revolution, positions, facetsPerTurn));
     for (const sweep of shape.sweeps) place(sweep.id, sweepFaces(sweep, positions, facetsPerTurn));
+    // An imported drawing is drawn as its document stores it; its placement supplies the material.
+    for (const face of shape.importFaces ?? []) {
+      faces.push({
+        form: face.form, key: face.key, material: face.material, outer: ring(face.outer),
+        inner: face.inner === null ? null : face.inner.map(ring), normal: direction(face.normal),
+      });
+    }
     return faces;
   };
 
@@ -3864,6 +4038,31 @@
     };
   };
 
+  // The faces of an imported drawing, packed by FamilyTypeProgram.PackedImports. Older data stores a material instead of -1.
+  const readImports = async (text) => {
+    const packed = Uint8Array.from(atob(text), (character) => character.charCodeAt(0));
+    const buffer = await new Response(new Blob([packed]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+    const view = new DataView(buffer);
+    let at = 0;
+    const int = () => { const value = view.getInt32(at, true); at += 4; return value; };
+    const double = () => { const value = view.getFloat64(at, true); at += 8; return value; };
+    const faces = [];
+    for (let count = int(); count > 0; count--) {
+      const [form, number, material] = [int(), int(), int()];
+      const normal = [double(), double(), double()];
+      const rings = [];
+      for (let n = int(); n > 0; n--) {
+        const ring = [];
+        for (let corners = int(); corners > 0; corners--) ring.push([double(), double(), double()]);
+        rings.push(ring);
+      }
+      // ImportKey uses Side, the face number as the loop, and no segment.
+      faces.push({ form, key: `${form} 2 ${number} -1`, material: material === -1 ? undefined : material,
+        normal, outer: rings[0], inner: rings.length > 1 ? rings.slice(1) : null });
+    }
+    return faces;
+  };
+
   // The program of one shape of the family: the model computes each type, or the shape the file stores (data.stored) does.
   const programOf = async (data) => {
     const { facets, scale } = data;
@@ -3871,6 +4070,8 @@
     const withSweeps = (written) => ({ ...written, sweeps: written.sweeps ?? [] });
     const model = withSweeps(data.model);
     const shapes = data.shapes.map(withSweeps);
+    // The faces an imported drawing stores, unpacked once, before the first type.
+    for (const shape of shapes) if (shape.imports !== undefined) shape.importFaces = await readImports(shape.imports);
     const materials = new Set(data.materials);
     const extrusions = new Map(model.extrusions.map((extrusion) => [extrusion.id, extrusion]));
     const sweeps = new Map(model.sweeps.map((sweep) => [sweep.id, sweep]));
@@ -3884,40 +4085,11 @@
       .filter(([, instance]) => instance.meshes)
       .map(async ([id, instance]) => [Number(id), await Promise.all(instance.meshes.map(readMesh))])));
 
-    // The voids that cut a form in a type, placed, one list of faces for each; or why they are not known (FamilyCutForms.VoidsOf).
-    // A member of an array beyond the count the type gives cuts nothing; one beyond the members the file stores stands along the
-    // line of the first two.
-    const voidsOf = (form, ids, type, values, positions) => {
+    // What follows the voids of the cutters a type shows: the members of an array that the type gives beyond those the file stores, and
+    // the size of the voids (FamilyCutForms.VoidsOf). The cutters are those of the form, each solved or not shown; where one is solved,
+    // `solved` has its positions, its origin and the numbers it was given.
+    const finishVoids = (form, cutters, values, solved, voids, placeVoids) => {
       const no = (detail) => refusal('unsupported-construct', detail);
-      const cutters = [];
-      for (const id of ids) {
-        const placement = placements.get(id);
-        const shape = data.nested[id]?.shape;
-        if (placement === undefined || shape === undefined || shapes[shape].voids === undefined) return no(`cutter ${id} of element ${form}`);
-        cutters.push({ id, placement, shape });
-      }
-      const solved = new Map();
-      const voids = [];
-      const placeVoids = (cutter, positionsOf, origin) => {
-        for (const own of shapes[cutter.shape].voids) {
-          voids.push(placedFaces({ extrusions: [own], revolutions: [], sweeps: [] }, positionsOf, origin, cutter.placement, facets, true));
-        }
-      };
-      for (const cutter of cutters) {
-        if (!placementShown(cutter.placement, values)) continue;
-        const given = type.nested[cutter.id];
-        if (given.refusal) return { refusal: given.refusal };
-        const own = mapOf(given.values);
-        const shape = shownOf(shapes[cutter.shape], own);
-        const found = solveLoaded(shape, own);
-        if (found.refusal) return found;
-        // The voids are no shown forms of the loaded family, so the check of its forms does not see them.
-        const wrong = check(shape, found.positions, own) ?? check({ ...shape, extrusions: shapes[cutter.shape].voids }, found.positions, own);
-        if (wrong !== null) return wrong;
-        const origin = cutter.placement.origin.map((variable) => positions[variable]);
-        solved.set(cutter.id, { positions: found.positions, origin, values: given.values });
-        placeVoids(cutter, found.positions, origin);
-      }
       const seen = new Set();
       for (const { placement } of cutters) {
         const array = placement.array;
@@ -3952,10 +4124,52 @@
       return { voids };
     };
 
+    // The voids that cut a form in a type, placed, one list of faces for each; or why they are not known (FamilyCutForms.VoidsOf).
+    // A member of an array beyond the count the type gives cuts nothing; one beyond the members the file stores stands along the
+    // line of the first two.
+    const voidsOf = (form, ids, type, values, positions) => {
+      const no = (detail) => refusal('unsupported-construct', detail);
+      const cutters = [];
+      for (const id of ids) {
+        const placement = placements.get(id);
+        const shape = data.nested[id]?.shape;
+        if (placement === undefined || shape === undefined || shapes[shape].voids === undefined) return no(`cutter ${id} of element ${form}`);
+        cutters.push({ id, placement, shape });
+      }
+      const solved = new Map();
+      const voids = [];
+      const placeVoids = (cutter, positionsOf, origin) => {
+        for (const own of shapes[cutter.shape].voids) {
+          voids.push(placedFaces({ extrusions: [own], revolutions: [], sweeps: [] }, positionsOf, origin, cutter.placement, facets, true));
+        }
+      };
+      for (const cutter of cutters) {
+        if (!placementShown(cutter.placement, values)) continue;
+        const given = type.nested[cutter.id];
+        if (given.refusal) return { refusal: given.refusal };
+        const own = mapOf(given.values);
+        // What the planes of the host hold stretches it, as it does an instance that is drawn (FamilyNested.Solve).
+        if (cutter.placement.flex !== undefined)
+          own.set(cutter.placement.flex.parameter, own.get(cutter.placement.flex.parameter) + positions[cutter.placement.flex.variable]);
+        const shape = shownOf(shapes[cutter.shape], own);
+        const found = solveLoaded(shape, own);
+        if (found.refusal) return found;
+        // The voids are no shown forms of the loaded family, so the check of its forms does not see them.
+        const wrong = check(shape, found.positions, own) ?? check({ ...shape, extrusions: shapes[cutter.shape].voids }, found.positions, own);
+        if (wrong !== null) return wrong;
+        const origin = cutter.placement.origin.map((variable) => positions[variable]);
+        solved.set(cutter.id, { positions: found.positions, origin, values: given.values });
+        placeVoids(cutter, found.positions, origin);
+      }
+      return finishVoids(form, cutters, values, solved, voids, placeVoids);
+    };
+
     // An instance of a loaded family solved for what a type gives it, and the instances inside it for what that family gives them
     // (FamilyNested.Solve): all are solved before any is drawn, so the first refusal is the same as in C#.
-    const solveInstance = (instance, given, origin, placement) => {
+    const solveInstance = (instance, given, origin, placement, hostPositions) => {
       const own = mapOf(given.values);
+      // What the planes of the host hold stretches it: the number it is given changes by what the relations of the host need.
+      if (placement.flex !== undefined) own.set(placement.flex.parameter, own.get(placement.flex.parameter) + hostPositions[placement.flex.variable]);
       const whole = shapes[instance.shape];
       const shape = shownOf(whole, own);
       const solved = solveLoaded(shape, own);
@@ -3963,29 +4177,70 @@
       const wrong = check(shape, solved.positions, own);
       if (wrong !== null) return wrong;
       const inside = [];
-      for (const placed of whole.placements) {
+      // The placements of a family that holds an imported drawing alone are that drawing, not instances.
+      for (const placed of whole.imports === undefined ? whole.placements : []) {
         if (!placementShown(placed, own)) continue;
-        const within = instance.inner?.[placed.id];
+        const stored = instance.inner?.[placed.id];
         const innerGiven = given.inner?.[placed.id];
-        if (within === undefined || innerGiven === undefined)
+        if (stored === undefined || innerGiven === undefined)
           return refusal('unsupported-construct', `instance ${placed.id} of nested family ${whole.owner}`);
         if (innerGiven.refusal) return { refusal: innerGiven.refusal };
-        const found = solveInstance(within, innerGiven, placed.origin.map((variable) => solved.positions[variable]), placed);
+        // A parameter that chooses the type of the instance may give it the drawing of another loaded family in this type.
+        const within = innerGiven.shape === undefined && innerGiven.variant === undefined ? stored : {
+          ...stored,
+          shape: innerGiven.shape ?? stored.shape,
+          faces: innerGiven.variant === undefined ? stored.faces : data.variantFaces[innerGiven.variant],
+        };
+        const found = solveInstance(within, innerGiven, placed.origin.map((variable) => solved.positions[variable]), placed, solved.positions);
         if (found.refusal) return found;
         inside.push(found);
       }
-      return { instance, own, shape, solved, origin, placement, inside };
+      return { instance, own, shape, solved, origin, placement, inside, given };
+    };
+
+    // The voids of the instances inside a loaded family that cut one of its forms, in the frame of that family (FamilyCutForms.VoidsOf
+    // for an instance of a loaded family): the cutters the numbers of the family show, each solved by solveInstance.
+    const innerVoidsOf = (form, ids, one) => {
+      const whole = shapes[one.instance.shape];
+      const cutters = [];
+      for (const id of ids) {
+        const placement = whole.placements.find((placed) => placed.id === id);
+        const shape = one.instance.inner?.[id]?.shape;
+        if (placement === undefined || shape === undefined || shapes[shape].voids === undefined)
+          return refusal('unsupported-construct', `cutter ${id} of element ${form}`);
+        cutters.push({ id, placement, shape });
+      }
+      const solved = new Map();
+      const voids = [];
+      const placeVoids = (cutter, positionsOf, origin) => {
+        for (const own of shapes[cutter.shape].voids) {
+          voids.push(placedFaces({ extrusions: [own], revolutions: [], sweeps: [] }, positionsOf, origin, cutter.placement, facets, true));
+        }
+      };
+      for (const cutter of cutters) {
+        if (!placementShown(cutter.placement, one.own)) continue;
+        const inside = one.inside.find((item) => item.placement.id === cutter.id);
+        if (inside === undefined) return refusal('unsupported-construct', `cutter ${cutter.id} of element ${form}`);
+        // The voids are no shown forms of the loaded family, so the check of its forms does not see them.
+        const wrong = check({ ...inside.shape, extrusions: shapes[cutter.shape].voids }, inside.solved.positions, inside.own);
+        if (wrong !== null) return wrong;
+        solved.set(cutter.id, { positions: inside.solved.positions, origin: inside.origin, values: inside.given.values });
+        placeVoids(cutter, inside.solved.positions, inside.origin);
+      }
+      return finishVoids(form, cutters, one.own, solved, voids, placeVoids);
     };
 
     // The faces an instance draws, each with its material (ElementMeshes.DrawnInstance): its forms, the combinations joined, and the
     // instances inside it drawn the same way and placed where they stand; null where a face has no stored face or a join is not closed.
-    const drawInstance = ({ instance, own, shape, solved, origin, placement, inside }) => {
+    const drawInstance = (drawing) => {
+      const { instance, own, shape, solved, origin, placement, inside } = drawing;
       // The forms of a combination are joined, which takes every face looking out; a void has no style, it only cuts.
       const drawn = new Set([...shape.extrusions, ...shape.revolutions, ...shape.sweeps].map((form) => form.id));
       const joining = (shape.combinations ?? []).filter((combination) => combination.members.every((member) => drawn.has(member)));
       const cutters = new Set((shape.combinations ?? []).flatMap((combination) => combination.voids ?? []));
       const faces = placedFaces(shape, solved.positions, origin, placement, facets, joining.length > 0);
-      if (faces.some((face) => !cutters.has(face.form) && instance.faces[face.key] === undefined)) return null;
+      // Only imports from older data already have a material.
+      if (faces.some((face) => !cutters.has(face.form) && face.material === undefined && instance.faces[face.key] === undefined)) return null;
       // A face whose material a parameter of the loaded family gives names it, with what the face has without one.
       const finished = (face) => {
         const entry = instance.faces[face.key];
@@ -3993,7 +4248,7 @@
         const material = Math.trunc(own.get(entry[0]));
         return material > 0 && materials.has(material) ? material : entry[1];
       };
-      for (const face of faces) if (!cutters.has(face.form)) face.material = finished(face);
+      for (const face of faces) if (!cutters.has(face.form) && face.material === undefined) face.material = finished(face);
       // A combination is its solids less its voids; the forms it does not hold are drawn as they are, and a void only cuts.
       const held = new Set(joining.flatMap((combination) => combination.members));
       const cut = [...joining.flatMap((combination) => joinForms(
@@ -4003,6 +4258,22 @@
       ...faces.filter((face) => !held.has(face.form) && !cutters.has(face.form))];
       if (cut.includes(null)) return null;
       const { direction, ring } = placerOf(placement, origin);
+      // A form the instances inside it cut is drawn whole above, and cut here, less the voids of the instances its numbers show.
+      for (const [form, ids] of Object.entries(shapes[instance.shape].cutForms ?? {})) {
+        if (!drawn.has(Number(form))) continue;
+        // shortcut: a form cut by instances in a family that also joins forms is not drawn; upgrade when one is met.
+        if (joining.length > 0) return null;
+        const voids = innerVoidsOf(Number(form), ids, drawing);
+        if (voids.refusal) return null;
+        const plate = cut.filter((face) => face.form === Number(form));
+        const placedVoids = voids.voids.map((own) => own.map((face) => ({
+          ...face, outer: ring(face.outer), inner: face.inner === null ? null : face.inner.map(ring), normal: direction(face.normal),
+        })));
+        const joined = joinForms([plate], placedVoids);
+        if (joined === null || joined.length === 0) return null;
+        for (let at = cut.length - 1; at >= 0; at--) if (cut[at].form === Number(form)) cut.splice(at, 1);
+        cut.push(...joined);
+      }
       for (const one of inside) {
         const within = drawInstance(one);
         if (within === null) return null;
@@ -4087,7 +4358,7 @@
             });
             continue;
           }
-          const solved = solveInstance(instance, given, placement.origin.map((variable) => positions[variable]), stood);
+          const solved = solveInstance(instance, given, placement.origin.map((variable) => positions[variable]), stood, positions);
           if (solved.refusal) return solved;
           const cut = drawInstance(solved);
           const meshes = cut === null ? null : meshesOf(cut, (face) => face.material, scale);
@@ -4097,8 +4368,9 @@
         }
         // A form cut by instances of loaded families: whole, less the voids of the instances this type shows.
         if (cutForms[id] !== undefined && shownIds.has(id)) {
-          const plate = extrusions.get(id);
-          const whole = extrusionFaces(plate, positions, facets, true);
+          // A sweep is cut with its end faces as they look out of it, as a sweep joined with voids is.
+          const plate = extrusions.get(id) ?? sweeps.get(id);
+          const whole = extrusions.has(id) ? extrusionFaces(plate, positions, facets, true) : sweepFaces({ ...plate, capsTurned: 0 }, positions, facets);
           for (const face of whole) {
             const stored = data.faces[id]?.[face.key];
             if (stored === undefined) return refusal('degenerate-geometry', id);

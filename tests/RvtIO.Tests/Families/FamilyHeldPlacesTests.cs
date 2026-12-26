@@ -243,6 +243,34 @@ public sealed class FamilyHeldPlacesTests
         }
     }
 
+    // A loaded family that is not computed has no model to say what its relations move, but a plane that is pinned at its origin
+    // is where it is whatever they hold: the hold of it moves nothing. Any other plane, and a family that is not read, keeps it.
+    [Theory]
+    [InlineData(true, true, true)]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, false)]
+    public void APlaneOfALoadedFamilyThatIsNotComputedIsReleasedOnlyWhereItIsPinned(bool pinned, bool read, bool released)
+    {
+        const long PlaneNumber = 3002;
+        var nested = AtOrigin(records => records with
+        {
+            Planes = [.. records.Planes.Select(plane => plane.ElementId == Front ? plane with { Pinned = pinned } : plane)],
+            Numbered = new Dictionary<long, int> { [PlaneNumber] = Front },
+        });
+        var (host, shape, _) = Setup(Stood, Stood);
+        host = host with
+        {
+            Symbols = [host.Symbols![0] with { PlaneNumbers = new Dictionary<int, long> { [CentreFrontBack] = PlaneNumber } }],
+        };
+        var document = new NestedFamilyData(shape.Link, new FamilyData { Elements = [], Records = read ? nested : null }, shape.Formulas);
+        var family = new FamilyData { Elements = [], Records = host, Nested = [document] };
+        var holding = new FamilyModel([], [], []) { HeldPlanes = [Held(axis: 0)] };
+
+        var left = FamilyHeldPlaces.WithoutFixedOrigins(holding, family, new RvtFamilyTypes(0, [new("T", [])]), _ => null);
+
+        Assert.Equal(released ? 0 : 1, left.HeldPlanes.Count);
+    }
+
     // An end of a line away from its origin is no place the loaded family is asked for: it stays held as saved.
     [Fact]
     public void AnEndOfALineIsNotTakenForTheWholeLine()

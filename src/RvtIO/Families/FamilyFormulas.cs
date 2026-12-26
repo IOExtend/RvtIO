@@ -31,7 +31,11 @@ internal sealed class FamilyFormulas
     /// the row; the lookup keys of a formula are matched against the columns after it.</summary>
     internal sealed record SizeTable(string Name, IReadOnlyList<string> Columns, IReadOnlyList<IReadOnlyList<object>> Rows);
 
-    internal sealed record Row(long Id, StorageType Storage, int? Formula, bool Reporting, Val Stored);
+    internal sealed record Row(long Id, StorageType Storage, int? Formula, bool Reporting, Val Stored)
+    {
+        /// <summary>The parameter is one of the instance, whose value an instance keeps when its type changes.</summary>
+        internal bool Instance { get; init; } = true;
+    }
 
     internal readonly record struct Val(double Number = 0, string? Text = null);
 
@@ -55,6 +59,9 @@ internal sealed class FamilyFormulas
 
     /// <summary>Whether the document has the parameter.</summary>
     internal bool Defines(long id) => _rows.ContainsKey(id);
+
+    /// <summary>Whether <paramref name="id"/> is a parameter of the instance: unknown parameters count as such.</summary>
+    internal bool IsInstance(long id) => !_rows.TryGetValue(id, out var row) || row.Instance;
 
     /// <summary>Whether the family holds a real number for <paramref name="id"/>: a length, an angle, a plain number.</summary>
     internal bool IsReal(long id) => _rows.TryGetValue(id, out var row) && row.Storage == StorageType.Double;
@@ -119,7 +126,7 @@ internal sealed class FamilyFormulas
                     StorageType.String => new Val(Text: named.Fields[0].Text ?? ""),
                     _ => default,
                 };
-                if (!rows.TryAdd(named.Id, new(named.Id, storage, formula, named.Fields[7].Integer != 0, stored)))
+                if (!rows.TryAdd(named.Id, new(named.Id, storage, formula, named.Fields[7].Integer != 0, stored) { Instance = named.Instance != 0 }))
                     throw ParameterWriter.Unverified($"The family stores parameter {named.Id} twice.");
             }
             return (new FamilyFormulas(walker, family, rows, ReadTables(family)), null);
@@ -253,9 +260,14 @@ internal sealed class FamilyFormulas
             if (row.Formula is int slot)
             {
                 value = Visit(slot);
-                // A whole-number parameter is rounded by Revit, how is not known here: a fraction is not guessed at.
-                if (row.Storage == StorageType.Integer && value.Text == null && !Close(value.Number, Math.Round(value.Number)))
-                    throw Unsupported($"the whole-number parameter {Text(id)} is given a fraction ({value.Number:R}) by its formula");
+                // A whole-number parameter is rounded by Revit, how is not known here: a fraction is not guessed at. What the arithmetic
+                // leaves of a whole number past its last digits is that number.
+                if (row.Storage == StorageType.Integer && value.Text == null)
+                {
+                    if (!Close(value.Number, Math.Round(value.Number)))
+                        throw Unsupported($"the whole-number parameter {Text(id)} is given a fraction ({value.Number:R}) by its formula");
+                    value = new(Math.Round(value.Number));
+                }
             }
             else if (text?.Invoke(id) is string givenText)
                 value = row.Storage == StorageType.String ? new(Text: givenText) : throw Unsupported("a text where a number is");
@@ -365,7 +377,8 @@ internal sealed class FamilyFormulas
                 if (HasNear(table, keys)) throw Unsupported("size_lookup keys within rounding of a row");
                 return argument(2);
             }
-            if (rows is not [var found]) throw new Refused("underdetermined", $"row of {tableName} for {Keys()}");
+            if (!Agree(rows, column)) throw new Refused("underdetermined", $"row of {tableName} for {Keys()}");
+            var found = rows[0];
             return found[column] is double result
                 ? double.IsNaN(result) ? throw Unsupported("size table column " + columnName + " in a unit that is not known") : new(result)
                 : throw new Refused("underdetermined", $"row of {tableName} for {Keys()}");
@@ -406,6 +419,10 @@ internal sealed class FamilyFormulas
         var anyCase = table.Rows.Where(row => Has(row, StringComparison.OrdinalIgnoreCase)).ToArray();
         return anyCase.Length == rows.Length || column >= 0 && rows.Length > 0 && anyCase.All(row => Equals(row[column], rows[0][column])) ? rows : null;
     }
+
+    /// <summary>Whether the rows that have the keys all give <paramref name="column"/> the same value: a table may repeat a row (a
+    /// size listed twice), and every one of them then gives the value of the formula.</summary>
+    internal static bool Agree(IReadOnlyList<IReadOnlyList<object>> rows, int column) => rows.All(row => Equals(row[column], rows[0][column]));
 
     private static int IndexOf(IReadOnlyList<string> columns, string name)
     {

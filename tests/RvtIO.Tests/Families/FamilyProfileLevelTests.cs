@@ -129,4 +129,27 @@ public class FamilyProfileLevelTests
     public void ADimensionBetweenTheProfileAndSomethingElseIsRefused() =>
         AssertRefused(Records().Add(SyntheticFamily.Linear(37, 0, 12, [(82, 0, -1), (2, 0, -1)], [FamilyRules.LockedSegmentFlag], [-1], [0.4])),
             "unsupported-construct", "profile of 50 measured by 37");
+
+    // A leg whose two runs differ by one step of the last place is turned along the axis that the builder reads it along, though
+    // the unit vector of the leg may have equal components.
+    [Fact]
+    public void ALegOfNearlyEqualRunsIsTurnedAlongTheAxisTheBuilderReadsIt()
+    {
+        double across = Math.BitIncrement(7.0);
+        var records = Records();
+        var run = new[] { across / Math.Sqrt(7 * 7 + across * across), 0, 7 / Math.Sqrt(7 * 7 + across * across) };
+        Assert.Equal(run[0], run[2]);
+        var tilted = records with
+        {
+            Lines = [.. records.Lines.Select(line => line.Id == 62 ? line with { Start = [0, 0, 0], End = [across, 0, 7] } : line)],
+            Sweeps = [records.Sweeps![0] with { ProfileNormal = run }],
+        };
+
+        var leveled = FamilyProfileLevel.Apply(tilted, out var unsupported);
+
+        Assert.Null(unsupported);
+        Assert.True(leveled.Sweeps![0].Leveled);
+        // The leg runs most along x here (the first axis the plane of the path leaves), so the profile is turned square to x.
+        Assert.Equal(1, Math.Abs(leveled.Sweeps[0].ProfileNormal[0]), 6);
+    }
 }

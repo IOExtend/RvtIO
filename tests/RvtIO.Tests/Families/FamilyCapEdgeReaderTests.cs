@@ -114,6 +114,35 @@ public class FamilyCapEdgeReaderTests
         }
     }
 
+    // A path cut into segments is read with the largest angle a piece of an arc of it may turn, and not without one.
+    [Theory]
+    [InlineData(null, true, 0.0)]
+    [InlineData(0.7854, true, 0.7854)]
+    [InlineData(0.0, false, 0.0)]
+    [InlineData(3.2, false, 0.0)]
+    [InlineData(double.NaN, false, 0.0)]
+    public void APathCutIntoSegmentsIsReadWithItsLargestAngle(double? maxSegment, bool read, double expected)
+    {
+        string path = TestFiles.Scratch($"cap-edge-reader-{Guid.NewGuid():N}.rfa");
+        try
+        {
+            SyntheticFamilyFile.Write(path, false, 61, 65, ProfileLineId, maxSegment: maxSegment);
+            using var root = RootStorage.OpenRead(path);
+            long[] owners = [OwnerId, SketchPlaneId, Plane0, Plane1, Plane2, ProfileSketchId, ProfileLineId, SweepId,
+                PathId, MemberId, 65, 61, PathSketchId];
+            var elements = owners.ToDictionary(id => (int)id, _ => new Element());
+
+            var records = FamilyRelationReader.Read(root, elements, new ElementIdMap([]), OwnerId, null, [Form(SweepId, "SweepElem")])!;
+
+            Assert.Equal(read, records.Sweeps!.Count == 1);
+            if (read) Assert.Equal(expected, Assert.Single(records.Sweeps).MaxSegment, 1e-12);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
     // The plane of a plan view of the family is no plane a dimension moves, so a sketch standing on it follows nothing; the plane of
     // another element named in its place is not known.
     [Theory]
@@ -356,7 +385,7 @@ public class FamilyCapEdgeReaderTests
             Ref("m_profileRefPlaneId", Ids.ElementId), Ref("m_thirdRefPlaneId", Ids.ElementId),
             Ref("m_fourthRefPlaneId", Ids.ElementId), B("m_flippedX"));
         Ids.SweepElem = Add("SweepElem", Ids.Element, Inline("m_profileData", Ids.ProfileData),
-            Ref("m_pathSketchId", Ids.ElementId), Ref("m_path3dId", Ids.ElementId), B("m_isTrajSegmented"));
+            Ref("m_pathSketchId", Ids.ElementId), Ref("m_path3dId", Ids.ElementId), B("m_isTrajSegmented"), D("m_maxSegmentAngle"));
 
         Ids.FaceHist = Add("FaceHist", null, Fixed("m_keys", 4, 3));
         Ids.FaceHistEntry = Add("FaceHistEntry", null, I("m_id"), Inline("m_faceHist", Ids.FaceHist));
@@ -431,7 +460,7 @@ public class FamilyCapEdgeReaderTests
         internal static void Write(string path, bool capEdge, long pathLineSource, long otherLineSource, long profileLineSource,
             long sweepProfileSketch = ProfileSketchId, long pathUser = SweepId, bool anchorMember = false,
             bool anchorInTable = false, bool picksAnchor = false, PathDefect defect = PathDefect.None, double profileOffset = 0, bool drawn = false,
-            int sketchPlaneOn = 0)
+            int sketchPlaneOn = 0, double? maxSegment = null)
         {
             byte[] schema = BuildSchema(defect == PathDefect.NoMemberTable);
             using var root = RootStorage.Create(path, OpenMcdf.Version.V4);
@@ -449,7 +478,7 @@ public class FamilyCapEdgeReaderTests
                 ((ulong)ProfileSketchId, (ushort)Ids.Sketch,
                     Sketch(ProfileSketchId, capEdge, capEdge ? [ProfileCurveTag] : [], capEdge ? [profileLineSource] : [])),
                 ((ulong)profileLineSource, (ushort)Ids.CurveElem, Line(profileLineSource, ProfileSketchId, ProfileCurveTag, [0, 0, 0], [1, 0, 0])),
-                ((ulong)SweepId, (ushort)Ids.SweepElem, Sweep(sweepProfileSketch, profileOffset)),
+                ((ulong)SweepId, (ushort)Ids.SweepElem, Sweep(sweepProfileSketch, profileOffset, maxSegment)),
                 ((ulong)PathId, (ushort)Ids.Path3d,
                     Path(pathUser, capEdge ? [0, 0, 0.5] : picksAnchor ? [0, 1, 0] : [0, 0, 0],
                         capEdge ? [1, 0, 0.5] : picksAnchor ? [1.5, 1, 0] : [1, 0, 0], anchorInTable, picksAnchor, defect)),
@@ -612,7 +641,7 @@ public class FamilyCapEdgeReaderTests
             }));
         });
 
-        private static byte[] Sweep(long profileSketch, double profileOffset = 0) => Body.Root(b =>
+        private static byte[] Sweep(long profileSketch, double profileOffset = 0, double? maxSegment = null) => Body.Root(b =>
         {
             b.NullPointer();
             b.Pointer(Ids.CellList, cells => cells.PointerArray((Ids.GenSweepGStep, step =>
@@ -631,7 +660,8 @@ public class FamilyCapEdgeReaderTests
             b.Bool(false);
             b.Id(-1);
             b.Id(PathId);
-            b.Bool(false);
+            b.Bool(maxSegment != null);
+            b.Double(maxSegment ?? 0);
         });
 
         private static byte[] Extrusion() => Body.Root(b =>

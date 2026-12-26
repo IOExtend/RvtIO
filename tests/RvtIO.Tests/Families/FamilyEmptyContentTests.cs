@@ -252,6 +252,18 @@ public class FamilyEmptyContentTests
         Assert.DoesNotContain(FamilyEmptyContent.Prune(records with { Sweeps = pi.Sweeps }).Extrusions, form => form.Id == 80);
     }
 
+    // A void that cuts the stand-in of a family is the shape of that family: no dimension need name it for it to stay.
+    [Fact]
+    public void AVoidThatCutsAStandInStaysWithoutADimensionThatNamesIt()
+    {
+        var pi = SyntheticSweep.Pi();
+        var host = SyntheticFamily.Leaf().Extrusions[0] with { Id = 80 };
+        var records = pi with { Extrusions = [.. pi.Extrusions, host], UndrawnForms = new HashSet<int> { 80 } };
+
+        Assert.DoesNotContain(FamilyEmptyContent.Prune(records).Extrusions, form => form.Id == 80);
+        Assert.Contains(FamilyEmptyContent.Prune(records with { StandInVoids = new HashSet<int> { 80 } }).Extrusions, form => form.Id == 80);
+    }
+
     [Fact]
     public void ASketchOfAFormNoTypeDrawsMovesNothing() => AssertBuilt(Undrawn(
         // A lock of what is in it to a plane that stays moves nothing either.

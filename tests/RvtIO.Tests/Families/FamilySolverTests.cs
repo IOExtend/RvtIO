@@ -581,4 +581,36 @@ public class FamilySolverTests
         // Another unlocked relation places the plane before the first segment can.
         Assert.Equal("inconsistent", FamilySolver.Solve(TwoSegments(otherPlace: true), Values(4), asked: [7]).Refusal!.Code);
     }
+    // The wish of a free side to stay level comes after every other weak relation and is let go where those contradict it.
+    [Fact]
+    public void TheWishToStayLevelYieldsToTheOtherRelationsAndNothingElseDoes()
+    {
+        FamilyEquation[] relations =
+        [
+            Constant(1, 40, (7, 1), (0, -1)),
+            new([new(8, 1), new(0, -1)], null, 1, 2, 41, IsWeak: true),
+        ];
+        FamilyEquation Level(bool level) => new([new(8, 1), new(7, -1)], null, 1, 0, 42, IsWeak: true, Level: level);
+        var moreVariables = new FamilyVariable[] { new(0, false), new(0, false) };
+
+        var solution = FamilySolver.Solve(Model(moreVariables: moreVariables, more: [.. relations, Level(true)]), Values(4), asked: [7, 8]);
+
+        Assert.Null(solution.Refusal);
+        Assert.Equal((1, 2), (solution.Positions![7], solution.Positions[8]));
+        Assert.Equal("inconsistent",
+            FamilySolver.Solve(Model(moreVariables: moreVariables, more: [.. relations, Level(false)]), Values(4), asked: [7, 8]).Refusal!.Code);
+    }
+
+    [Fact]
+    public void TwoWishesToStayLevelThatOnlyOneAnotherContradictsKeepTheTypeRefused()
+    {
+        var moreVariables = new FamilyVariable[] { new(0, false) };
+        FamilyEquation[] levels =
+        [
+            new([new(7, 1), new(0, -1)], null, 1, 0, 43, IsWeak: true, Level: true),
+            new([new(7, 1), new(4, -1)], null, 1, 0, 44, IsWeak: true, Level: true),
+        ];
+
+        Assert.Equal("inconsistent", FamilySolver.Solve(Model(moreVariables: moreVariables, more: levels), Values(4), asked: [7]).Refusal!.Code);
+    }
 }

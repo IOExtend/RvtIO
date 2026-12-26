@@ -10,6 +10,74 @@ API between minor releases.
 
 - The types of a family are now computed, in C# and in the page, in these further cases; before, such a family kept the shape
   stored for every type:
+  - A path leg that a labelled angle turns: an arc between a leg along an axis and a leg along no axis, with no tangent
+    constraint, whose end on the axis leg the sketch holds at its angle and whose other end joins the slanted leg by a point only, the
+    one angle between its two ends being a label below a right angle, and a second angle of that label between the whole leg and a plane
+    across the axis telling the slope of the leg. The label turns the slanted leg in every type, which stays
+    tangent to the arc (the end of the arc is the centre plus the radius by the cosine and the sine of the label; a leg with a labelled
+    length runs that long along the cosine and the sine, and one between two such arcs of one label, the same way, lies on the line
+    through both). A label at or beyond a right angle, or an arc whose angle, lock, label or turning does not meet this, is refused
+    (the page does the same). The equation carries a slope function (tangent, sine or cosine). New tests: `FamilyTurnedBendTests`,
+    `FamilyTypeProgramTests`.
+  - A radial array of loaded instances is read (its centre, circle, angles and count) and computed: each member stands the
+    radius of the type from the centre along the direction the file stores, the stored state must equal the turn of the first
+    member by the stored angles (else refused), one dimension must name the array, and a type that gives another count or a
+    radius that is not above zero is refused. A face splitter of one whole circle on a face of a revolution is read and not drawn.
+    The circle through both ends of an arc that nothing else gives a shape, about the centre coordinate other relations place,
+    is the arc of a type whose kept shape the ends contradict (checked against Revit for one family), with the centre kept on the
+    side of the chord it is saved on (else refused); the hold of a plane of a
+    hidden instance whose loaded family is not computed is dropped where that plane is pinned at its origin. New tests:
+    `FamilyRadialArrayTests`, `FamilyTypeProgramTests`, `FamilyRevolutionTests`.
+  - A sweep along a path the file cuts into segments (its largest segment angle stored with it): an arc of the path that turns
+    no more than that angle is two straight legs that meet at a mitre where the tangents at the ends of the arc meet, and a type
+    that turns it further, or cuts any other path so, is refused (the page does the same), as is a profile that stands between the
+    ends of such an arc but not at its middle (it is not carried to an end). New tests:
+    `FamilySegmentedPathTests`, `FamilyTypeProgramTests`, `FamilyCapEdgeReaderTests`.
+  - A turned profile whose chain of curves has one corner that no sketch join makes (an ellipse arc meeting a line) is held
+    closed: its two ends are placed by their own dimensions, the file must store them together (else refused), and a type that
+    moves one off the other is refused (the page does the same). The patches of a turned ellipse in a nested family are held to
+    the profile alone, as no exact surface is stored for them, and together they must leave the straight line between the rims.
+    New tests: `FamilyRevolutionTests`, `FamilyTypeProgramTests`.
+  - A swept blend between two profiles that loaded families draw, along one straight line, is computed: each profile is laid as
+    the profile of a sweep (offsets from host parameters included, a signed offset no longer being refused as a negative
+    length), the sides join the corners of the two by the pairs the stored face history names, which must run once round both
+    profiles the one way or the other; a profile with an arc, a mirror or a turn, a corner joined by pairs, a void blend or a
+    path that is not one line is refused. A dimension to a side of the blend holds both profiles to it, and a type that parts
+    them is refused. A length of one unlocked labelled segment with the equality bit (flags 136) is read as any other length.
+    New tests: `FamilyLoadedBlendTests`.
+  - A sweep cut at its corners by the voids of instances of loaded families is computed, and its thickness moves the plate in
+    every type: an instance that cuts a form out cuts at every detail level, whatever its own visibility flags are, as the
+    stored cut proves; a void that cuts the stand-in of a family is kept without a dimension that names it; and a group that
+    holds a face of a loaded profile, whose oldest element is the sweep that owns the face and that no checked element holds,
+    follows the profile instead of staying where it is stored. The page cuts a sweep as it cuts an extrusion. New tests:
+    `FamilyLoadedProfileTests`, `FamilyEmptyContentTests`.
+  - A revolution about an axis that leans in the plane of its sketch (a loaded family turns its flanges about one) is solved in
+    the frame where its axis is upright and turned back by the lean, which a weak relation holds at its slope (an end of the
+    axis that no relation places stays where it is drawn, so a type that moves the start of the axis is refused); the faces a
+    loaded family stores are matched revolution by revolution, a face on the surfaces of two of them being the face of each; the
+    centre of a quarter ellipse that the other relations place follows them (its semi-axes stay as drawn); a sketch of symbols
+    whose points lie on arcs is read as a drawing; and a profile line aligned to the end of a leaning reference line is read.
+    New tests: `FamilyLeaningAxisTests`, `FamilyRevolutionTests`, `FamilyStandInFacesTests`, `FamilyTypeProgramTests`.
+  - A loaded family whose stored mesh cuts the seam of a curved face and a flat one into chords no longer fails the saved-state
+    check on a point of the exact shape that lies between a chord and its seam, on the curved face, with the stored flat face
+    reaching over it (at the profile place between the seam and the chord, not on the far side of a tube); a point off the
+    curve, beyond the chord or the seam, or beside a chord whose ends are not on the seam still fails. New tests:
+    `FamilyLuneTests`.
+  - An instance of a loaded family held by planes of the host whose one real length nothing gives (no association, no formula,
+    no host formula) is stretched by them: that length is a number of the host, set by the held planes, and the page adds it as
+    C# does. A length that no type of the loaded family holds is stretched only where giving the loaded family the stretched
+    length again draws the same shape (nothing of it follows the length by a formula, a held plane or an instance of its own).
+    The offsets must follow it linearly (probed at five stretches); none, two such lengths, or a kink is refused. A table of
+    sizes that lists a size twice gives its value where the rows agree on the column asked; an arc held at one end whose other
+    end a line joins, and whose centre and radius the other relations place, follows them (the free end must fit, else
+    inconsistent). New tests: `FamilyTypeProgramTests` (stretched instance, `FamilyFlexTests`), `FamilyRevolutionTests`,
+    `FamilyFormulaTests`.
+  - A side of a profile that nothing keeps along its axis (no horizontal/vertical constraint, no whole-side alignment to a plane
+    across it) whose end an unlocked dimension holds to a plane the other end does not follow turns: its two ends are two
+    places, and the wish of the side to stay level is the last weak relation and gives way to the others (the page does the
+    same). A dimension or alignment to the whole side keeps one place for it, as before, and so does a side that a right angle,
+    a length or a tangent join names. New tests: `FamilyTurningLineTests`, `FamilySolverTests`, `FamilyTypeProgramTests` (a side
+    that turns).
   - A loaded family whose stored faces hold a seam sliver (a face a few micrometres wide, left where a swept tube meets a turned
     cylinder) no longer fails the saved-state check on a corner of that sliver that lies inside the shape; a wider face still does.
   - An instance of a loaded family that a labelled angle to one of its reference lines turns about its origin (the angle of the
@@ -57,6 +125,12 @@ API between minor releases.
     and the start of the path of a swept blend are held where the file has them.
   - A loaded family that holds instances of other loaded families (down to two levels): each instance is computed from its own
     family, and the whole has to be the shape the file stores for the saved type.
+  - A sweep along a whole-path arc that an array of instances of a loaded family (a void-only family) cuts, inside a loaded
+    family: the sweep is built whole (its profile lines must be the ones the stored curved faces lie on) and cut by the voids of
+    the members of the array the type shows; a centre dimension to a plane that stays where it is, read with a zero value, is
+    held like a lock; a whole-number parameter whose formula leaves a whole number within the arithmetic error is that whole
+    number. The page does the same; a loaded family that also joins forms in the cut instance is not drawn. New tests:
+    `FamilyCutFormTests`.
   - A join of forms that leaves open sides at corners a hair apart, along a facet of a round: these corners are welded.
   - A sweep path whose leg that leans starts at a mitre with a leg along an axis and ends where an arc rounds it: the leg runs from the
     corner to the point where it touches the circle of the arc (the tangent from the corner, on the side the file draws it), so the
@@ -67,6 +141,9 @@ API between minor releases.
     changes its way. New tests: `FamilyPointedLegTests`.
   - A sweep whose profile is a loaded family with lines that end together and no join between them: the profile is closed where each
     such end meets exactly one other, if no parameter gives the profile anything.
+  - A loaded family that holds the stand-in of the face it is placed on, voids that cut it, and also an annotation symbol that
+    only a view draws, is a cutter family like one without the symbol: an instance of it that only cuts no longer leaves the
+    shape of the family incomplete. New tests: `FamilyCutFormTests`.
   - A dimension or alignment to a side face of a sweep with a loaded profile that a parameter of the host drives: the face is tied to
     the corner of the profile where the loaded family puts it in each type.
   - A leg of a sweep path along no axis that no arc rounds, in an open path or a closed one, whose two corners the other relations
@@ -139,6 +216,16 @@ API between minor releases.
     along an axis, or one that leans at an angle the sketch holds. Its end follows its start by that length, so a type that moves the
     two apart by another amount is refused. A family refused for such a length is read once more with the guide sketches, as one
     refused for an angle nothing reads is. New tests: `FamilyReferenceLineTests` and `FamilyReferenceSketchSlantTests` (held length).
+  - A loaded family whose only content is an imported drawing, used as the instance inside a loaded family whose parameter of
+    the type chooses which of several such families it is: each chosen family draws the faces its own document stores, where its
+    relations put every place of the drawing where the file has it at the saved type, and the type of the host that names the
+    symbol chooses the drawing. A symbol the host chooses is the type of the loaded family it is named by when the types differ
+    in a number the symbols do not hold and exactly one type that has the numbers of the symbol has that name; a parameter of
+    the type follows the chosen type, a parameter of the instance still must not change with it. A chosen symbol of another
+    family without such a drawing is refused, and so is a type that moves the plane a drawing is locked to; two drawings locked
+    to each other are refused. The page draws the same faces (the drawings are written packed in the data of the shape). The
+    subcategory of an import is no relation of its geometry. The check of a stored face against the exact shape takes the middle
+    of the largest triangle of a face whose corners are not in one plane. New tests: `FamilyImportDrawingTests`.
 - A loaded family joined into its host is now checked against the saved type by where the seams of curved faces lie: a stored corner
   off the joined shape is accepted only when it lies on its own curved face, inside the turn and along-profile box (the angle of a
   torus taken the short way round) of two corners that are on the shape and on a straight run of stored edges, one of which that
@@ -257,6 +344,13 @@ API between minor releases.
 
 ### Fixed
 
+- A computed type of a family is no longer refused when a face of the file with a hair of warp and no stored surface is a facet
+  of a curve of the cut, and no longer let through when a chord node is further off its curve than a chord can put it. An
+  instance of a loaded family that stands on a work plane through a line of a sketch drawn on a plane that follows something a
+  label may move is refused instead of staying where the file has it. A loaded family's instance on a face now finds its stored
+  faces although the host stores none for the stand-in form, two parameters of a symbol that give one text differently are
+  refused, and a seam crossing a hair beyond the end of a section is found. The page reads the reach of an ellipse of a sweep
+  with both its semi-axes, as C# does.
 - A type of a family whose dimension measures to an end of a whole circle of a profile is now refused. The dimension moved nothing of
   the circle, so a type with another value showed the shape of the saved one.
 - A computed type of a family now draws a combination of forms without voids as the one solid its forms make, as Revit does, in C# and

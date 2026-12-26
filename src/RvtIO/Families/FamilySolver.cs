@@ -26,6 +26,16 @@ internal static class FamilySolver
     internal static bool GivesSlope(double angle, bool obtuse) =>
         angle > 0 && angle < Math.PI && (angle > Math.PI / 2) == obtuse && Math.Abs(Math.Cos(angle)) > SlopeLimit;
 
+    /// <summary>What a label scales the terms after the first two of a relation by in a type (see <see cref="FamilyEquation.SlopeFunction"/>):
+    /// null where the label gives none. The sine and the cosine of an arc's turn are only taken below a right angle, which is the
+    /// way the file draws it.</summary>
+    internal static double? SlopeScale(FamilyEquation equation, double angle) => equation.SlopeFunction switch
+    {
+        FamilySlopeFunction.Tangent => GivesSlope(angle, equation.SlopeObtuse) ? Math.Abs(Math.Tan(angle)) : null,
+        FamilySlopeFunction.Sine => angle > 0 && angle < Math.PI / 2 ? Math.Sin(angle) : null,
+        _ => angle > 0 && angle < Math.PI / 2 ? Math.Cos(angle) : null,
+    };
+
     /// <summary>The coefficient of the term <paramref name="index"/> of a relation in a type. Of a slope that a label gives (see
     /// <see cref="FamilyEquation.SlopeParameterId"/>), the terms after the first two are the tangent the label has, with the
     /// sign the file draws the line leaning.</summary>
@@ -45,7 +55,13 @@ internal static class FamilySolver
         // right sides as exact as the coefficients, so that no other result changes in its last bit.
         if (structureOnly || solution.Refusal?.Code != "inconsistent") return solution;
         var again = Attempt(model, values, structureOnly, asked, exact: true);
-        return again.Refusal?.Code == "inconsistent" ? solution : again;
+        if (again.Refusal?.Code != "inconsistent") return again;
+        // The shapes the model keeps for arcs that nothing else gives one (KeepShapes) are what contradict each other where the
+        // ends of such an arc move apart: Revit was shown to give such an arc the circle through its ends instead, about the
+        // centre the other relations place. Only a type that is refused as inconsistent looks for it, so that no other changes.
+        if (!model.Equations.Any(equation => equation.KeepsShape)) return solution;
+        var relaxed = Attempt(model with { Equations = [.. model.Equations.Where(equation => !equation.KeepsShape)] }, values, false, asked, exact: false);
+        return relaxed.Refusal == null ? relaxed : solution;
     }
 
     private static FamilySolution Attempt(FamilyModel model, IReadOnlyDictionary<long, double> values, bool structureOnly,
@@ -229,8 +245,8 @@ internal static class FamilySolver
             // What the relations determine does not depend on the values: the structure is asked with the slope as saved.
             if (equation.SlopeParameterId is not long slope || structureOnly) continue;
             if (!values.TryGetValue(slope, out double angle)) return Refused("underdetermined", [slope]);
-            if (!GivesSlope(angle, equation.SlopeObtuse)) return Refused("inconsistent", [equation.SourceElementId]);
-            tangents[e] = Math.Abs(Math.Tan(angle));
+            if (SlopeScale(equation, angle) is not double scale) return Refused("inconsistent", [equation.SourceElementId]);
+            tangents[e] = scale;
         }
 
         var pivots = new Dictionary<int, Row>(); // reduced: each row holds its own pivot, with 1, and free variables
@@ -268,7 +284,7 @@ internal static class FamilySolver
         }
         // Whether a label gives a side its slope: the side turns in the types, and with it every line the relations hold an end
         // of an arc on through it, whether the end is on that side or tied to it by other relations.
-        bool turning = model.Equations.Any(equation => equation.SlopeParameterId != null);
+        bool turning = model.Equations.Any(equation => equation.SlopeParameterId != null && equation.SlopeFunction == FamilySlopeFunction.Tangent);
         // The line the relations hold an end of an arc on, when they leave its two coordinates one variable t to move with:
         // u = u0 + u1·t and v = v0 + v1·t. A variable no relation places is its own t.
         (int Free, double U0, double U1, double V0, double V1)? LineOf(FamilyArcEnd end)
@@ -365,6 +381,36 @@ internal static class FamilySolver
                             continue;
                         }
                     }
+                    // A circle whose ends the relations place and whose centre they place in one coordinate only is the one through
+                    // its two ends about that coordinate: the other coordinate is as far from each end, and the radius follows.
+                    if (centres && throughEnds && end.Angle == null && Determined(end.U) && Determined(end.V) && !Determined(end.Radius)
+                        && Determined(end.CenterU) != Determined(end.CenterV)
+                        && model.ArcEnds.FirstOrDefault(other => (other.U != end.U || other.V != end.V) && other.Angle == null && other.Span == null
+                            && other.SourceElementId == end.SourceElementId && other.Radius == end.Radius && other.CenterU == end.CenterU
+                            && other.CenterV == end.CenterV && Determined(other.U) && Determined(other.V)) is { } twin)
+                    {
+                        bool knownU = Determined(end.CenterU);
+                        var (a0, b0, a1, b1, heldCentre, openCentre) = knownU
+                            ? (Value(end.U), Value(end.V), Value(twin.U), Value(twin.V), end.CenterU, end.CenterV)
+                            : (Value(end.V), Value(end.U), Value(twin.V), Value(twin.U), end.CenterV, end.CenterU);
+                        var (alongStart, acrossStart, alongEnd, acrossEnd) = knownU ? (end.U, end.V, twin.U, twin.V) : (end.V, end.U, twin.V, twin.U);
+                        double between = b1 - b0, centreAlong = Value(heldCentre);
+                        // Two ends level across the free coordinate leave the centre anywhere along it.
+                        if (!(Math.Abs(between) > Tolerance)) return Refused("underdetermined", [end.SourceElementId]);
+                        double d0 = a0 - centreAlong, d1 = a1 - centreAlong;
+                        double centreAcross = (d1 * d1 - d0 * d0 + b1 * b1 - b0 * b0) / (2 * between);
+                        // The centre stays on the side of the chord it is saved on: across it the circle runs the other way round, which
+                        // is no motion of the arc that was shown.
+                        var kept = model.Variables;
+                        double savedSide = (kept[alongEnd].Stored - kept[alongStart].Stored) * (kept[openCentre].Stored - kept[acrossStart].Stored)
+                            - (kept[acrossEnd].Stored - kept[acrossStart].Stored) * (kept[heldCentre].Stored - kept[alongStart].Stored);
+                        double newSide = (a1 - a0) * (centreAcross - b0) - between * (centreAlong - a0);
+                        if (!(savedSide * newSide > 0)) return Refused("underdetermined", [end.SourceElementId]);
+                        Place(openCentre, centreAcross);
+                        Place(end.Radius, Math.Sqrt(d0 * d0 + (b0 - centreAcross) * (b0 - centreAcross)));
+                        placed = true;
+                        continue;
+                    }
                     // A centre with one coordinate left free, of a circle whose radius is known and whose end that no angle holds is
                     // placed by the relations: the centre is that far from the end across the known coordinate, on the side of the end
                     // the centre is saved on. Only once the weak relations have held what they can, as they may place the centre.
@@ -447,7 +493,7 @@ internal static class FamilySolver
         var heldWeak = new HashSet<int>();
         foreach (bool workPlane in new[] { true, false })
         {
-            var group = all.Where(e => model.Equations[e].IsWeak && model.Equations[e].WorkPlane == workPlane);
+            var group = all.Where(e => model.Equations[e].IsWeak && !model.Equations[e].Level && model.Equations[e].WorkPlane == workPlane);
             yielding.UnionWith(group.Where(e => Reduced(e).Coefficients.Count == 0));
             foreach (int e in group.Where(e => !yielding.Contains(e)))
             {
@@ -459,6 +505,26 @@ internal static class FamilySolver
                     if (row.Coefficients.Count > 0) heldWeak.Add(e);
                     Hold(row, pivots);
                 }
+            }
+        }
+        // The wish of a free line to stay level, which Revit was seen to give up where the other relations turn the line: it comes
+        // after every other weak relation. One that the others contradict or imply alone yields; the rest are held in turn, and one
+        // that only the ones held before it contradict is a disagreement, which the choice below must show to change nothing.
+        // Where an instance may be stretched too, a wish that the others contradict is a disagreement as well: whether the line turns
+        // or the instance is stretched is not known, so the type is refused unless that changes nothing.
+        var levels = all.Where(e => model.Equations[e].IsWeak && model.Equations[e].Level).ToList();
+        bool stretches = model.Placements.Any(placement => placement.Flex != null);
+        foreach (int e in levels.Where(e => Reduced(e).Coefficients.Count == 0).ToList())
+            if (stretches &&!(Math.Abs(Reduced(e).Right) <= Tolerance)) disagreeing.Add(e);
+            else yielding.Add(e);
+        foreach (int e in levels.Where(e => !yielding.Contains(e) && !disagreeing.Contains(e)))
+        {
+            var row = Reduced(e);
+            if (row.Coefficients.Count == 0 && !(Math.Abs(row.Right) <= Tolerance)) disagreeing.Add(e);
+            else
+            {
+                if (row.Coefficients.Count > 0) heldWeak.Add(e);
+                Hold(row, pivots);
             }
         }
         // The two segments of one unlocked dimension, a plane m hung between the references a and b. Revit was seen to let a plane
@@ -520,7 +586,8 @@ internal static class FamilySolver
             .Select(extrusion => (long)extrusion.ElementId)
             .Concat(model.Revolutions.Where(revolution => !UsedBy(revolution).All(Determined)).Select(revolution => (long)revolution.ElementId))
             .Concat(model.Sweeps.Where(sweep => !UsedBy(sweep).All(Determined)).Select(sweep => (long)sweep.ElementId))
-            .Concat(model.Placements.Where(placement => !placement.Origin.All(Determined)).Select(placement => (long)placement.ElementId))
+            .Concat(model.Placements.Where(placement => !placement.Origin.Concat(placement.Flex is { } flex ? [flex.Variable] : []).All(Determined))
+                .Select(placement => (long)placement.ElementId))
             .Concat((asked ?? []).Where(variable => !Determined(variable)).Select(variable => (long)variable))
             .ToList();
         if (undetermined.Count > 0) return Refused("underdetermined", undetermined);
@@ -663,7 +730,8 @@ internal static class FamilySolver
         foreach (var extrusion in model.Extrusions) used.UnionWith(UsedBy(extrusion));
         foreach (var revolution in model.Revolutions) used.UnionWith(UsedBy(revolution));
         foreach (var sweep in model.Sweeps) used.UnionWith(UsedBy(sweep));
-        foreach (var placement in model.Placements) used.UnionWith(placement.Origin.Concat(placement.Turn?.Fixed ?? []));
+        foreach (var placement in model.Placements)
+            used.UnionWith(placement.Origin.Concat(placement.Turn?.Fixed ?? []).Concat(placement.Flex is { } flex ? [flex.Variable] : []));
         foreach (var end in model.ArcEnds) used.UnionWith([end.U, end.V, end.CenterU, end.CenterV, end.Radius, end.Span?.Variable ?? end.U]);
         foreach (var guide in model.Guides) used.UnionWith(guide.Terms.Select(term => term.Variable));
         used.UnionWith(UsedUnseen(model));
@@ -713,7 +781,7 @@ internal static class FamilySolver
     // The corners of a revolution are in its plane, so their coordinates along its normal are the plane's.
     internal static IEnumerable<int> UsedBy(FamilyRevolution revolution)
     {
-        foreach (var vertex in revolution.Loops.SelectMany(loop => loop))
+        foreach (var vertex in revolution.Loops.SelectMany(loop => loop).Concat(revolution.Gaps.SelectMany(gap => new[] { gap.First, gap.Second })))
         {
             if (revolution.Normal != 0) yield return vertex.X;
             if (revolution.Normal != 1) yield return vertex.Y;
@@ -728,6 +796,7 @@ internal static class FamilySolver
         }
         yield return revolution.PlanePosition;
         yield return revolution.AxisPosition;
+        if (revolution.AxisAlong >= 0) yield return revolution.AxisAlong;
     }
 
     // The path of a sweep is used whole, the corners of its profile but for the coordinate along the segment it is drawn on.

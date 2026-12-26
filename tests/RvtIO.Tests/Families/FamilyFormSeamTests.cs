@@ -305,4 +305,109 @@ public class FamilyFormSeamTests
         Assert.True(forms.Explains(middle, from, to, Round * (1 - Math.Cos(Half)), _ => 0));
         Assert.True(forms.Explains([centre + 1e-9, 0.5, from[2]], from, to, Round * (1 - Math.Cos(Half)), _ => 0));
     }
+
+    // The same cut and file moved by a rigid motion, then every number changed in its last bits, as another platform rounds a sine
+    // or a product: the answer must not depend on where the forms are or on which way their last bit falls.
+    private sealed class Rig
+    {
+        private readonly double[][] _m;
+        private readonly double[] _shift;
+        private readonly Random _noise;
+        private readonly int _ulps;
+
+        internal Rig(double[][] m, double[] shift, Random noise, int ulps) => (_m, _shift, _noise, _ulps) = (m, shift, noise, ulps);
+
+        public override string ToString() => string.Join(" | ", _m.Select(r => string.Join(",", r))) + " + " + string.Join(",", _shift);
+
+        internal double[] Vector(double[] v) => [.. _m.Select(row => row[0] * v[0] + row[1] * v[1] + row[2] * v[2])];
+
+        internal double[] Point(double[] p)
+        {
+            var moved = Vector(p);
+            return [.. moved.Select((c, i) =>
+            {
+                c += _shift[i];
+                for (int k = _ulps == 0 ? 0 : _noise.Next(_ulps); k > 0; k--) c = _noise.Next(2) == 0 ? Math.BitIncrement(c) : Math.BitDecrement(c);
+                return c;
+            })];
+        }
+
+        // A corner that several faces of one side share is one number in the file, so it is moved and changed once for them all.
+        internal List<GeoFace> Faces(IEnumerable<GeoFace> faces)
+        {
+            var moved = new Dictionary<(double, double, double), double[]>();
+            double[] Corner(double[] p) => moved.TryGetValue((p[0], p[1], p[2]), out var at) ? at : moved[(p[0], p[1], p[2])] = Point(p);
+            return [.. faces.Select(face =>
+            {
+                var ring = face.OuterVertices!.ConvertAll(Corner);
+                var surface = face.Surface == null ? null : ExactSurface.Cylinder(Point([0, 0, 0]), Vector([1, 0, 0]), Vector([0, 1, 0]), Vector([0, 0, 1]), Radius);
+                return new GeoFace(ring[0], Vector([0, 0, 1])) { OuterVertices = ring, Surface = surface };
+            })];
+        }
+    }
+
+    private static Rig Draw(Random random, int i)
+    {
+        // Every third draw turns by quarter turns only, which keeps the numbers as exact as they were; the shifts are whole feet
+        // on every other draw, so that a plane through a vertex stays through it.
+        double[][] m;
+        if (i % 3 == 0)
+        {
+            int[] order = [.. new[] { 0, 1, 2 }.OrderBy(_ => random.Next())];
+            m = [.. Enumerable.Range(0, 3).Select(row => Enumerable.Range(0, 3).Select(col => col == order[row] ? (random.Next(2) == 0 ? 1.0 : -1.0) : 0.0).ToArray())];
+        }
+        else
+        {
+            double[] axis = [random.NextDouble() - 0.5, random.NextDouble() - 0.5, random.NextDouble() - 0.5];
+            double size = Math.Sqrt(axis.Sum(c => c * c)), angle = random.NextDouble() * 2 * Math.PI, c = Math.Cos(angle), s = Math.Sin(angle);
+            double x = axis[0] / size, y = axis[1] / size, z = axis[2] / size;
+            m = [[c + x * x * (1 - c), x * y * (1 - c) - z * s, x * z * (1 - c) + y * s],
+                 [y * x * (1 - c) + z * s, c + y * y * (1 - c), y * z * (1 - c) - x * s],
+                 [z * x * (1 - c) - y * s, z * y * (1 - c) + x * s, c + z * z * (1 - c)]];
+        }
+        double[] shift = [.. Enumerable.Range(0, 3).Select(_ => i % 2 == 0 ? random.Next(-8, 9) : (random.NextDouble() - 0.5) * 20)];
+        // Every fourth draw keeps the numbers exact, so that a quarter turn and a whole shift leave a vertex on its plane.
+        return new Rig(m, shift, random, i % 4 == 0 ? 0 : 4);
+    }
+
+    // A floor and a wall that meet along a bent seam, the chord of it a quarter of its length off the seam at its middle. Every
+    // number is exact, and the plane square to the chord through the node goes through facet vertices: the seam is where the end of
+    // the section of the floor meets the end of that of the wall.
+    private static (List<GeoFace> Floor, List<GeoFace> Wall, double[] Corner, double[] From, double[] To) Bend()
+    {
+        double[] P(double x, double y, double z) => [x, y, z];
+        var (start, bend, end) = (P(0, 0, 0), P(1, 0.25, 0), P(2, 0, 0));
+        double[] Up(double[] p) => P(p[0], p[1], 1);
+        var floor = new List<GeoFace>
+        {
+            Face(null, start, bend, P(0, 1, 0)), Face(null, bend, P(1, 1, 0), P(0, 1, 0)),
+            Face(null, bend, end, P(1, 1, 0)), Face(null, end, P(2, 1, 0), P(1, 1, 0)),
+        };
+        var wall = new List<GeoFace>
+        {
+            Face(null, start, bend, Up(bend)), Face(null, start, Up(bend), Up(start)),
+            Face(null, bend, end, Up(end)), Face(null, bend, Up(end), Up(bend)),
+        };
+        return (floor, wall, P(1, 0, 0), start, end);
+    }
+
+    [Fact]
+    public void ASeamThatAPlaneThroughAFacetVertexCutsIsFoundWhereverTheNumbersFall()
+    {
+        var (floor, wall, corner, from, to) = Bend();
+        double Sag = 0.25;
+        FamilyFormSeam Forms(IEnumerable<GeoFace> a, IEnumerable<GeoFace> b) =>
+            new(a.Select(face => (1, PostKey, face)).Concat(b.Select(face => (2, SlotKey, face))));
+
+        // Exact: the plane goes through the vertices of both sides.
+        Assert.True(Forms(floor, wall).Explains(corner, from, to, Sag, _ => 0));
+
+        var random = new Random(20261226);
+        for (int i = 0; i < 3000; i++)
+        {
+            var rig = Draw(random, i);
+            Assert.True(Forms(rig.Faces(floor), rig.Faces(wall)).Explains(rig.Point(corner), rig.Point(from), rig.Point(to), Sag, _ => 0),
+                $"draw {i}: {rig}");
+        }
+    }
 }

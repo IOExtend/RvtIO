@@ -8,6 +8,15 @@ internal readonly record struct FamilyVariable(double Stored, bool Anchored);
 /// <summary>A variable and how many of it a relation counts: a whole number, or the slope at which an angle holds a slanted line.</summary>
 internal readonly record struct FamilyTerm(int Variable, double Coefficient);
 
+/// <summary>What the label of a <see cref="FamilyEquation.SlopeParameterId"/> relation is taken of: its tangent (the slope of a line),
+/// or its sine or cosine (an end of an arc that it turns).</summary>
+internal enum FamilySlopeFunction
+{
+    Tangent,
+    Sine,
+    Cosine,
+}
+
 /// <summary>
 /// Σ Coefficient·variable = <c>Sign</c>·the value of <c>ParameterId</c> when it is set, otherwise <c>Constant</c>.
 /// <c>SourceElementId</c> is the record of the family the relation comes from. A weak relation, from an unlocked dimension,
@@ -21,13 +30,17 @@ internal readonly record struct FamilyTerm(int Variable, double Coefficient);
 /// of the angle it was saved with on one side of a right angle (<c>SlopeObtuse</c>: beyond it); a type that gives the label a
 /// value on the other side, or none between zero and a half turn, is refused, as nothing shows how Revit leans the line there.
 /// A relation without the parameter takes the coefficients as they are.
+/// With a <c>SlopeFunction</c> of sine or cosine the others of those terms are the sine or the cosine of the label instead: the end of
+/// an arc that the label turns by its angle from an end on an axis is the centre plus the radius times them; such a label is an
+/// angle below a right angle in every type.
 /// With a <c>TrigParameterId</c> the relation is the run of a point along one axis from another, along a line a label turns: its
 /// right side is (<c>Sign</c>·the value of <c>ParameterId</c> + <c>Constant</c>) times the cosine (the sine, with <c>TrigSine</c>)
 /// of the label, so the length along the line may be a label too.
 /// </summary>
 internal sealed record FamilyEquation(IReadOnlyList<FamilyTerm> Terms, long? ParameterId, int Sign, double Constant,
     int SourceElementId, bool IsWeak = false, bool IsOffset = false, bool MustHold = false, bool WorkPlane = false,
-    long? SlopeParameterId = null, bool SlopeObtuse = false, long? TrigParameterId = null, bool TrigSine = false)
+    long? SlopeParameterId = null, bool SlopeObtuse = false, long? TrigParameterId = null, bool TrigSine = false, bool Level = false, bool KeepsShape = false,
+    FamilySlopeFunction SlopeFunction = FamilySlopeFunction.Tangent)
 {
     /// <summary>The right side of the relation in a type that gives the labels <paramref name="values"/>, or the parameter that
     /// is missing from them.</summary>
@@ -138,6 +151,18 @@ internal sealed record FamilyRevolution(int ElementId, IReadOnlyList<IReadOnlyLi
     int AxisPosition, int PlanePosition, IReadOnlyDictionary<FamilyFaceKey, int> Materials, long? MaterialParameterId,
     long? VisibilityParameterId, IReadOnlyList<IReadOnlyList<FamilyArcSegment?>>? Arcs = null)
 {
+    /// <summary>The angle, in radians, the axis line leans from the axis <c>Axis</c> towards the other axis of the plane of the
+    /// sketch, the same in every type; 0 for an axis along <c>Axis</c>. The distance from the axis and the place along it are then
+    /// the turn of the corner by this angle about the start of the axis (<c>AxisPosition</c> and <c>AxisAlong</c>).</summary>
+    public double Lean { get; init; }
+
+    /// <summary>The coordinate along <c>Axis</c> of the start of a leaning axis; -1 for an axis along <c>Axis</c>.</summary>
+    public int AxisAlong { get; init; } = -1;
+
+    /// <summary>The corners of the profile that no join makes: the end of the curve before it and the start of the one after, which
+    /// the profile closes only where a type keeps them together.</summary>
+    public IReadOnlyList<FamilyGap> Gaps { get; init; } = [];
+
     /// <summary>The angle, in radians, the turn starts at, from where the sketch draws the profile, positive towards the
     /// positive end of the axis <c>Normal</c>: 0 for a whole turn no parameter gives an angle of.</summary>
     public double StartAngle { get; init; }
@@ -248,6 +273,11 @@ internal sealed record FamilySweep(int ElementId, int Normal, IReadOnlyList<Fami
     /// <summary>Set for a path that is one arc of any angle (<c>Path</c> and <c>Steps</c> then hold its one corner and one step).</summary>
     public FamilyTurn? Turn { get; init; }
 
+    /// <summary>For a path cut into segments, the largest angle a piece of an arc of it may turn (radians); 0 for a path that is not
+    /// cut. A <c>Turn</c> of such a path that turns no more is two legs, the one the profile stands on and one to the end of the arc,
+    /// which meet at a mitre where the tangents of the ends of the arc meet (see <see cref="FamilySweepBuilder"/>).</summary>
+    public double MaxSegment { get; init; }
+
     /// <summary>Whether the arcs of the path are cut as the file cuts them: each arc of the profile in the lines of the divisions of
     /// both its edges, which are as many as keep their chords near enough (see <see cref="FamilySweepBuilder.ArcDivisions"/>). Its
     /// faces say so (see <see cref="FamilySweepBuilder"/>); without them an arc of the path is cut in divisions of 22.5 degrees.</summary>
@@ -312,7 +342,16 @@ internal sealed record FamilyPlacement(int ElementId, int SymbolId, int MasterSy
     /// <summary>How a label turns it, for an instance that stands on a leg a label turns (<see cref="FamilyLegTurn"/>); null for any
     /// other.</summary>
     public FamilyLegTurn? Leg { get; init; }
+
+    /// <summary>The parameter of its loaded family that the planes the host holds stretch, for an instance whose length nothing gives
+    /// (<see cref="FamilyFlex"/>); null for any other.</summary>
+    public FamilyFlex? Flex { get; init; }
 }
+
+/// <summary>A number of an instance that nothing gives and the planes the host holds stretch: the parameter <c>ParameterId</c> of
+/// the loaded family is what its type holds plus the change <c>Variable</c> of the model, which is nothing unless the relations of
+/// the host need it.</summary>
+internal sealed record FamilyFlex(long ParameterId, int Variable);
 
 /// <summary>The basis of an instance turned by <c>angle</c> in the plane of the axes <c>across</c> and <c>normal</c>, from the first
 /// towards the second: every image of an axis turns, so the instance turns about its own origin.</summary>
@@ -453,6 +492,10 @@ internal sealed record FamilyArrayPlace(int ArrayId, long? CountParameterId, int
     /// two, which the file does not say; they are then computed from the first two (FamilyCutForms).</summary>
     public bool Cutter { get; init; }
 
+    /// <summary>The parameter that gives the radius of a radial array (a member of one holds its last: it keeps the stored count);
+    /// null for any other array. A type that gives it no size is refused: every member would stand at the centre.</summary>
+    public long? RadiusParameterId { get; init; }
+
     // The count a type gives the array; null when it gives none, or one that is no whole number.
     internal int? Count(IReadOnlyDictionary<long, double> values) =>
         CountParameterId is not long parameter ? Stored
@@ -464,7 +507,8 @@ internal sealed record FamilyArrayPlace(int ArrayId, long? CountParameterId, int
 
     /// <summary>The refusal of a type whose count the file does not store the members for; null for one it does.</summary>
     public RvtFamilyRefusal? Refusal(IReadOnlyDictionary<long, double> values) =>
-        Count(values) is int count && count >= 2 && (count <= Stored || Cutter && !LastHeld && Stored >= 2 && count <= MaxCutterMembers)
+        RadiusParameterId is long radius && !(values.GetValueOrDefault(radius, double.NaN) > 1e-6) ? new("unsupported-construct", $"radius of array {ArrayId}")
+        : Count(values) is int count && count >= 2 && (count <= Stored || Cutter && !LastHeld && Stored >= 2 && count <= MaxCutterMembers)
             && (!LastHeld || count == Stored) ? null
         : new("unsupported-construct", $"count of array {ArrayId}");
 }

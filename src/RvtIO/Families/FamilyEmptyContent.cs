@@ -65,7 +65,7 @@ internal static class FamilyEmptyContent
         var named = placed.Dimensions.Where(d => !d.OnlyShows).SelectMany(d => d.References).Select(r => r.ElementId)
             .Concat((placed.Instances ?? []).Where(instance => instance.Shown && instance.Host != null).Select(instance => instance.Host!.Value.ElementId)).ToHashSet();
         var computed = placed.Extrusions.Select(form => form.Id).Concat((placed.Revolutions ?? []).Select(form => form.Id))
-            .Concat((placed.Sweeps ?? []).Select(form => form.Id)).Where(id => forms.Contains(id) && named.Contains(id)).ToHashSet();
+            .Concat((placed.Sweeps ?? []).Select(form => form.Id)).Where(id => forms.Contains(id) && (named.Contains(id) || placed.StandInVoids.Contains(id))).ToHashSet();
         bool Kept(int id) => !forms.Contains(id) || computed.Contains(id);
         // So is one that holds the sketch plane of a form that is kept (see FamilyRelationReader.Read).
         var hosts = placed.Extrusions.Select(form => (form.Id, Host: form.PlaneHost))
