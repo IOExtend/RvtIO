@@ -17,20 +17,33 @@ public partial class IfcExporter
         private static double[] Sum(double[] a, double[] b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
     }
 
-    private static PlacementCurrent? ModelPlacementCurrent(StepWriter w, Dictionary<int, int> indexById, string reference, int depth = 0)
+    private static double[]? Axis3OriginCurrent(StepWriter w, Dictionary<int, int> indexById, string reference)
+    {
+        if (!TryEntityId(reference, out int id) || !indexById.TryGetValue(id, out int index)
+            || w.EntityAt(index).Type != "IFCAXIS2PLACEMENT3D"
+            || SplitStepArguments(w.EntityAt(index).Args) is not { Length: 3 } axis
+            || !TryReadPointCurrent(w, indexById, axis[0], out var origin) || origin.Length != 3)
+            return null;
+        return origin;
+    }
+
+    // Quantity callers pass the actual site placements to exclude the shared-coordinate transform.
+    // Other callers retain the older convention that the root placement is the site.
+    private static PlacementCurrent? ModelPlacementCurrent(StepWriter w, Dictionary<int, int> indexById,
+        string reference, int depth = 0, IReadOnlySet<int>? stopAt = null)
     {
         if (depth > 12 || !TryEntityId(reference, out int id) || !indexById.TryGetValue(id, out int index)
             || w.EntityAt(index).Type != "IFCLOCALPLACEMENT")
             return null;
         var arguments = SplitStepArguments(w.EntityAt(index).Args);
         if (arguments.Length != 2) return null;
-        if (arguments[0] == "$") return new PlacementCurrent([0, 0, 0], FrameCurrent.Identity);
-        if (!TryEntityId(arguments[1], out int axisId) || !indexById.TryGetValue(axisId, out int axisIndex)
-            || SplitStepArguments(w.EntityAt(axisIndex).Args) is not { Length: 3 } axis
-            || !TryReadPointCurrent(w, indexById, axis[0], out var origin) || origin.Length != 3
-            || Axis3FrameCurrent(w, indexById, arguments[1]) is not { } relative
-            || ModelPlacementCurrent(w, indexById, arguments[0], depth + 1) is not { } parent)
+        if (stopAt?.Contains(id) == true || stopAt == null && arguments[0] == "$")
+            return new PlacementCurrent([0, 0, 0], FrameCurrent.Identity);
+        if (Axis3OriginCurrent(w, indexById, arguments[1]) is not { } origin
+            || Axis3FrameCurrent(w, indexById, arguments[1]) is not { } relative)
             return null;
+        if (arguments[0] == "$") return new PlacementCurrent(origin, relative);
+        if (ModelPlacementCurrent(w, indexById, arguments[0], depth + 1, stopAt) is not { } parent) return null;
         return new PlacementCurrent(parent.ToWorld(origin), relative.In(parent.Axes));
     }
 

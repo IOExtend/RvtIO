@@ -38,7 +38,8 @@ public partial class IfcExporter
     /// door or window as Revit has them, Width along the wall (the Width of the instance, else of its type), Height vertical (its
     /// Height) and Depth across the wall, whatever the direction of the wall in the model; an opening of a door or window that holds
     /// no dimension is measured as the extents of its solid in the frame of the wall. Unfilled straight-wall openings use the same
-    /// geometric frame by default; true keeps their former model-frame quantities too (CLI: --ifc-opening-legacy-axes).</summary>
+    /// geometric frame by default. For supported swept cuts in a horizontal arc wall, the sides are measured tangent to the
+    /// wall at the cut, vertically and radially. True retains the legacy quantity selection (CLI: --ifc-opening-legacy-axes).</summary>
     public bool OpeningQuantitiesSwapped
     {
         get => _openingQuantitiesSwapped ?? !_resolvedConfig.OpeningQuantitiesInHostAxes;
@@ -60,13 +61,15 @@ public partial class IfcExporter
 
     /// <summary>The extrusion a product body was written as: IFCEXTRUDEDAREASOLID over a rectangle, circle or closed
     /// polyline profile. It keeps the depth, profile area, perimeter and the profile extents. <c>Polygon</c> is the polyline
-    /// profile as written, <c>Loop</c> the profile as points in the frame of the product (the loop measured for an opening),
-    /// <c>OuterArcs</c> the arcs its writer turned into chords of <c>Polygon</c> (null when it passed none on).</summary>
+    /// profile as written, <c>Loop</c> its points rotated into the product frame but not translated, and <c>ProfileOrigin</c>
+    /// the profile translation in that frame when requested. <c>OuterArcs</c> holds the arcs the writer turned into chords of
+    /// <c>Polygon</c> (null when it passed none on).</summary>
     internal readonly record struct ProfileExtrusion(
         double Depth, double Area, double OuterPerimeter, double ExtentX, double ExtentY, bool Rectangle,
         double[]? AxisX = null, double[]? AxisY = null, double[]? AxisZ = null,
         IReadOnlyList<(double X, double Y)>? Polygon = null, IReadOnlyList<double[]>? Loop = null,
-        double? NominalArea = null, double InnerPerimeter = 0, IReadOnlyList<ArcChordsCurrent>? OuterArcs = null);
+        double? NominalArea = null, double InnerPerimeter = 0, IReadOnlyList<ArcChordsCurrent>? OuterArcs = null,
+        double[]? ProfileOrigin = null);
 
     /// <summary>An orthonormal frame (X, Y, Z axes) in the coordinates of its parent.</summary>
     private readonly record struct FrameCurrent(double[] X, double[] Y, double[] Z)
@@ -180,11 +183,13 @@ public partial class IfcExporter
 
     /// <summary>The extrusion an item of a Body representation is, a mapped item through its representation map; null for any other item.</summary>
     private static ProfileExtrusion? ReadExtrusionItemCurrent(StepWriter w, Dictionary<int, int> indexById, int itemIndex, bool lastOfSeveral,
-        Func<int, bool>? isCuttingItem = null, bool hollowCircle = false)
+        Func<int, bool>? isCuttingItem = null, bool hollowCircle = false, bool readProfileOrigin = false)
     {
         var item = w.EntityAt(itemIndex);
         if (item.Type == "IFCMAPPEDITEM")
         {
+            // The legacy extrusion reader unwraps the shape but does not resolve the map transform.
+            readProfileOrigin = false;
             var mappedArgs = SplitStepArguments(item.Args);
             if (mappedArgs.Length >= 1 && TryEntityId(mappedArgs[0], out int mapId)
                 && indexById.TryGetValue(mapId, out int mapIndex))
@@ -224,6 +229,7 @@ public partial class IfcExporter
             return profile;
         // The profile X axis is the reference direction of its 2D placement; the extrusion has its axes in the placement of the product.
         double[] profileX = [1, 0, 0];
+        double[]? profileTranslation = null;
         var profileArguments = SplitStepArguments(w.EntityAt(profileIndex).Args);
         if (profileArguments.Length > 2 && TryEntityId(profileArguments[2], out int profilePlacementId)
             && indexById.TryGetValue(profilePlacementId, out int profilePlacementIndex)
@@ -232,10 +238,16 @@ public partial class IfcExporter
             var placement = SplitStepArguments(w.EntityAt(profilePlacementIndex).Args);
             if (placement.Length == 2 && placement[1] != "$" && DirectionOfCurrent(w, indexById, placement[1]) is { } reference)
                 profileX = [reference[0], reference[1], 0];
+            if (readProfileOrigin && placement.Length == 2 && TryReadPointCurrent(w, indexById, placement[0], out var p) && p.Length == 2)
+                profileTranslation = position.Apply([p[0], p[1], 0]);
         }
         double[] profileY = [-profileX[1], profileX[0], 0];
         double[] axisX = position.Apply(profileX), axisY = position.Apply(profileY);
-        return read with { AxisX = axisX, AxisY = axisY, AxisZ = position.Apply(direction), Loop = ProfileLoopCurrent(read, axisX, axisY) };
+        double[]? origin = readProfileOrigin ? Axis3OriginCurrent(w, indexById, solid[1]) : null;
+        if (origin != null && profileTranslation != null)
+            for (int i = 0; i < 3; i++) origin[i] += profileTranslation[i];
+        return read with { AxisX = axisX, AxisY = axisY, AxisZ = position.Apply(direction),
+            Loop = ProfileLoopCurrent(read, axisX, axisY), ProfileOrigin = origin };
     }
 
     /// <summary>The extrusion of the Body of a product, or null when the body is anything else (a Brep, several items) or its profile is not one the
@@ -244,7 +256,7 @@ public partial class IfcExporter
     /// An item for which <paramref name="isCuttingItem"/> (by entity id) holds is the solid of a cutting node: the exporter exports no body for it, so it
     /// is not an item of the body here.</summary>
     internal static ProfileExtrusion? ReadBodyExtrusionCurrent(StepWriter w, Dictionary<int, int> indexById, string representationArgument, bool lastOfSeveral = false,
-        Func<int, bool>? isCuttingItem = null, bool hollowCircle = false)
+        Func<int, bool>? isCuttingItem = null, bool hollowCircle = false, bool readProfileOrigin = false)
     {
         if (!TryEntityId(representationArgument, out int shapeId) || !indexById.TryGetValue(shapeId, out int shapeIndex))
             return null;
@@ -268,7 +280,7 @@ public partial class IfcExporter
             if (items.Length == 0 || items.Length != 1 && !lastOfSeveral
                 || !TryEntityId(items[^1], out int itemId) || !indexById.TryGetValue(itemId, out int itemIndex))
                 return null;
-            return ReadExtrusionItemCurrent(w, indexById, itemIndex, lastOfSeveral, isCuttingItem, hollowCircle);
+            return ReadExtrusionItemCurrent(w, indexById, itemIndex, lastOfSeveral, isCuttingItem, hollowCircle, readProfileOrigin);
         }
         return null;
     }
@@ -546,9 +558,10 @@ public partial class IfcExporter
             double dx = ep[0] - sp[0], dy = ep[1] - sp[1];
             if (Math.Sqrt(dx * dx + dy * dy) > 1e-9)
             {
-                // (the location line is in the model frame, the placement of the wall may stand in a rotated one)
+                // Unlike the IFC Axis, the Revit location line is already in the model frame.
+                // Keep the old transform only for the explicit legacy quantity selection.
                 var u = CleanAxisDirectionCurrent(dx, dy);
-                double[] x = wall.Apply([u[0], u[1], 0]);
+                double[] x = context.OpeningsInHostAxes ? u : wall.Apply(u);
                 wall = new FrameCurrent(x, [-x[1], x[0], 0], [0, 0, 1]);
             }
         }
@@ -673,6 +686,34 @@ public partial class IfcExporter
         return result.Count > 0 ? result : null;
     }
 
+    private static List<QuantityValue>? ArcWallOpeningQuantitiesCurrent(QuantityContextCurrent context,
+        int openingId, string placementReference, ProfileExtrusion body)
+    {
+        if ((!body.Rectangle && body.Polygon is null) || body.OuterArcs is { Count: > 0 }
+            || body.ProfileOrigin is not { } origin || body.Loop is not { Count: > 0 } loop || body.AxisZ is not { } sweepAxis
+            || !context.HostByOpening.TryGetValue(openingId, out int hostId)
+            || !context.ElementIdByEntity.TryGetValue(hostId, out int elementId)
+            || !context.Elements.TryGetValue(elementId, out var host) || host.Location is not { CurveType: "Arc" }
+            || !context.IndexById.TryGetValue(hostId, out int hostIndex)
+            || context.W.EntityAt(hostIndex).Type is not ("IFCWALLSTANDARDCASE" or "IFCWALL")
+            || ModelPlacementCurrent(context.W, context.IndexById, placementReference, stopAt: context.SitePlacementIds) is not { } placement)
+            return null;
+
+        // Find the cutter, not its placement origin (which can be a corner). The midpoint of
+        // the profile bounds plus half the sweep locates it in the same model frame as the arc.
+        double[] centre = new double[3];
+        for (int i = 0; i < 3; i++)
+        {
+            int axis = i;
+            centre[i] = origin[i] + (loop.Min(p => p[axis]) + loop.Max(p => p[axis]) + sweepAxis[i] * body.Depth) / 2;
+        }
+        centre = placement.ToWorld(centre);
+        if (HorizontalArcTangentAtCurrent(host.Location, centre[0] / FeetToMetres, centre[1] / FeetToMetres) is not { } tangent)
+            return null;
+        var frame = new FrameCurrent(tangent, [-tangent[1], tangent[0], 0], [0, 0, 1]);
+        return HostAxisOpeningQuantitiesCurrent(placement.Axes, frame, body);
+    }
+
     /// <summary>Whether the opening is filled by a door or a window.</summary>
     private static bool FilledByDoorOrWindowCurrent(QuantityContextCurrent context, int openingId) =>
         context.FillerByOpening.TryGetValue(openingId, out int fillerEntity)
@@ -713,13 +754,22 @@ public partial class IfcExporter
     /// metres.</summary>
     private const double FormerDepthClearanceM = 2.0e-4;
 
-    /// <summary>The quantities of an opening. Unfilled straight-wall openings and openings filled by a door or window are measured
-    /// along the wall, across it and vertically by default. The door and window pass rewrites its openings from the decoded family
+    private readonly Dictionary<int, HostedOpeningGeometry> _legacyCurvedFallbackBoxes = new();
+
+    /// <summary>The quantities of an opening. Unfilled wall openings and openings filled by a door or window are measured
+    /// along the wall, across it and vertically by default when their host frame and cut can be resolved.
+    /// The door and window pass rewrites straight-wall openings from the decoded family
     /// cut loop afterwards. Other openings keep the loop in the model frame. With <see cref="OpeningQuantitiesSwapped"/> the earlier
     /// selection stays: only a filled opening whose depth was the width of its wall without a clearance is measured in the wall frame.</summary>
-    private static List<QuantityValue> OpeningQuantitiesCurrent(
+    private List<QuantityValue> OpeningQuantitiesCurrent(
         QuantityContextCurrent context, int openingId, string[] openingArguments, ProfileExtrusion body)
     {
+        // Preserve the old model-axis quantities without reverting the cutter geometry.
+        if (!context.OpeningsInHostAxes && _legacyCurvedFallbackBoxes.TryGetValue(openingId, out var legacyBox))
+            return OpeningQuantitiesCurrent(legacyBox.HeightFt * FeetToMetres,
+                [[0, 0, 0],
+                 [(legacyBox.AxisX == 1 ? legacyBox.WidthFt : legacyBox.DepthFt) * FeetToMetres,
+                  (legacyBox.AxisY == 1 ? legacyBox.WidthFt : legacyBox.DepthFt) * FeetToMetres, 0]]);
         var placement = PlacementFrameCurrent(context.W, context.IndexById, openingArguments[5], context: context) ?? FrameCurrent.Identity;
         double depth = body.Depth;
         IReadOnlyList<double[]> loop = body.Loop?.Select(placement.Apply).ToList() ?? [];
@@ -751,6 +801,10 @@ public partial class IfcExporter
                 }
             }
         }
+        else if (context.OpeningsInHostAxes
+            && (!context.FilledOpenings.Contains(openingId) || FilledByDoorOrWindowCurrent(context, openingId))
+            && ArcWallOpeningQuantitiesCurrent(context, openingId, openingArguments[5], body) is { } alongTheArc)
+            return alongTheArc;
         return OpeningQuantitiesCurrent(depth, loop);
     }
 
@@ -861,7 +915,7 @@ public partial class IfcExporter
         {
             case "IFCOPENINGELEMENT":
                 if (_ownCutPairOpeningQuantitiesCurrent.TryGetValue(productId, out var ownQuantities)) return ownQuantities;
-                return ReadBodyExtrusionCurrent(context.W, context.IndexById, arguments[6]) is { } opening
+                return ReadBodyExtrusionCurrent(context.W, context.IndexById, arguments[6], readProfileOrigin: context.OpeningsInHostAxes) is { } opening
                     ? FillerOpeningQuantitiesCurrent(context, productId, OpeningQuantitiesCurrent(context, productId, arguments, opening))
                     : none;
             case "IFCWALL":

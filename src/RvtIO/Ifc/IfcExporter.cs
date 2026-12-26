@@ -574,6 +574,7 @@ public partial class IfcExporter
         _recessOpeningEntityIds.Clear();
         _ownCutPairOpeningQuantitiesCurrent.Clear();
         _openingsWithFormerDepthClearanceCurrent.Clear();
+        _legacyCurvedFallbackBoxes.Clear();
         LengthRuleRunsCurrent.Clear();
         _bodyItemOrigins.Clear();
         _spaceBodyGeometry.Clear();
@@ -5824,9 +5825,15 @@ public partial class IfcExporter
                 continue;
             }
             if (!elemById.TryGetValue(hostWallId, out var wallElem)) continue;
-            if (WallWritesNoBodyOpeningsCurrent(exportedIfcElements, hostWallId)
+            bool suppressOpening = WallWritesNoBodyOpeningsCurrent(exportedIfcElements, hostWallId)
                 && !(exportedIfcElements.TryGetValue(hostWallId, out var cutoutHostProduct) && cutoutHostProduct.ifcType == "IFCWALL"
-                    && IsDoorWindowCutoutExtrusionCurrent(hostedElem, hostedIfcId, hostWallId, elemById)))
+                    && IsDoorWindowCutoutExtrusionCurrent(hostedElem, hostedIfcId, hostWallId, elemById));
+            // The straight-wall box check rejects gross curved bodies too. Only let a
+            // door/window fallback through if its concentric section is verified below.
+            bool allowCurvedFallback = CurrentProfile && hostedIfcId > 0 && hostedElem.CategoryId is -2000023 or -2000014
+                && wallElem.Location is { CurveType: "Arc" }
+                && exportedIfcElements.TryGetValue(hostWallId, out var arcWallProduct) && arcWallProduct.ifcType == "IFCWALLSTANDARDCASE";
+            if (suppressOpening && !allowCurvedFallback)
                 continue;
 
             bool exactForwardHostPartitionPair =
@@ -5947,6 +5954,18 @@ public partial class IfcExporter
             if (CurrentProfile && TryBuildOwnSecondaryFamilyCutout(hostedElem, wallElem, elemById, out var shadowOpening))
                 hostedOpening = shadowOpening;
 
+            if (allowCurvedFallback && hostedOpening == default
+                && TryResolveCurvedFallbackOpeningCurrent(hostedElem, hostedBbox, wallElem, elemById,
+                    out var curvedOpening, out var legacyBox, out double profileOffsetFt))
+            {
+                int openingId = CreateHostedOpeningSweptBox(w, hostedElem, hostedIfcId, wallElem, wallInfo.entityId,
+                    bldgLocalPlacementId, ownerHistId, bodySubCtxId, wallStoreyList, elemById,
+                    TryRegisterHostedOpeningFillRelationship(hostedElem, hostedIfcId, hostWallId, filledHostedElementIds),
+                    propertySingleValueIds, curvedOpening, profileOffsetFt: profileOffsetFt);
+                if (OpeningQuantitiesSwapped) _legacyCurvedFallbackBoxes[openingId] = legacyBox;
+                continue;
+            }
+            if (suppressOpening) continue;
             CreateHostedOpeningAbsolute(w, hostedElem, hostedIfcId, hostedBbox, wallElem,
                 wallInfo.entityId, bldgLocalPlacementId,
                 ownerHistId, bodySubCtxId, wallStoreyList, elemById,
@@ -51863,7 +51882,7 @@ public partial class IfcExporter
     /// </summary>
     internal static bool TryResolveHostedOpeningBox(Element hostedElem, double[] bbox,
         Element wallElem, IReadOnlyDictionary<int, Element> elemById,
-        HostedOpeningGeometry commonOpening, out HostedOpeningGeometry opening)
+        HostedOpeningGeometry commonOpening, out HostedOpeningGeometry opening, double[]? fallbackAxis = null)
     {
         opening = default;
         double[] wallBbox = wallElem.DecodedBox
@@ -51919,6 +51938,8 @@ public partial class IfcExporter
             uy = dx >= dy ? 0 : 1;
             centreXFt = (bbox[0] + bbox[3]) / 2;
             centreYFt = (bbox[1] + bbox[4]) / 2;
+            if (fallbackAxis is not null)
+                (ux, uy) = (fallbackAxis[0], fallbackAxis[1]);
         }
 
         bool hasCommonOpening = commonOpening.WidthFt > 0
@@ -52309,7 +52330,7 @@ public partial class IfcExporter
         List<int> storeyContents, IReadOnlyDictionary<int, Element> elemById,
         bool createFillRelationship,
         Dictionary<(string PropertyName, string ValueExpr), int> propertySingleValueIds,
-        HostedOpeningGeometry opening, int? exactReferenceValueId = null)
+        HostedOpeningGeometry opening, int? exactReferenceValueId = null, double profileOffsetFt = 0)
     {
         double wallThick = opening.DepthFt * FeetToMetres;
         if (Environment.GetEnvironmentVariable("RVTIO_GEOM_DBG_ID") is { } depthDebugIds
@@ -52343,7 +52364,7 @@ public partial class IfcExporter
                 opening, subCtxId, out openShapeId))
         {
             int profOriginId = w.Add("IFCCARTESIANPOINT",
-                StepWriter.List("0.", "0."));
+                StepWriter.List("0.", D(profileOffsetFt * FeetToMetres)));
             int profPlacementId = w.Add("IFCAXIS2PLACEMENT2D",
                 $"{R(profOriginId)},$");
             int profileId = w.Add("IFCRECTANGLEPROFILEDEF",
