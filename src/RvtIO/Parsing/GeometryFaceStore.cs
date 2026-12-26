@@ -101,7 +101,8 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage, bool? c
         var chunk = storage.Add(nodeOutput.GetBuffer().AsSpan(0, checked((int)nodeOutput.Length)));
         return () =>
         {
-            byte[] encoded = storage.Read(chunk);
+            // Decoded before another chunk is read, as the geometry replay archive does, so the bytes need no array of their own.
+            var encoded = storage.ReadTemporaryMemory(chunk);
             var geometry = new BrowserGRepWire(encoded, profiles, surfaces).ReadRecord(0, encoded.Length);
             return geometry.MeshNodes is [var node] ? node.Faces
                 : throw new InvalidDataException("The stored faces of a mesh node did not read back.");
