@@ -636,6 +636,9 @@ internal sealed record FamilyModel(IReadOnlyList<FamilyVariable> Variables, IRea
 /// <summary>The value of every variable for one type, or why there is none.</summary>
 internal sealed record FamilySolution(double[]? Positions, RvtFamilyRefusal? Refusal)
 {
+    /// <summary>The element IDs involved in an inconsistency, for retrying only the affected arc shapes.</summary>
+    internal IReadOnlySet<long>? Conflicts { get; init; }
+
     /// <summary>The variables whose place depends on which of the weak relations that contradict each other Revit lets go: nothing
     /// the family draws or places reads them (<see cref="FamilySolver"/>), and a host that reads a place of it must not.</summary>
     public IReadOnlySet<int> Unsettled { get; init; } = new HashSet<int>();

@@ -63,9 +63,11 @@ internal static class FamilySolver
         if (again.Refusal?.Code != "inconsistent") return again;
         // The shapes the model keeps for arcs that nothing else gives one (KeepShapes) are what contradict each other where the
         // ends of such an arc move apart: Revit was shown to give such an arc the circle through its ends instead, about the
-        // centre the other relations place. Only a type that is refused as inconsistent looks for it, so that no other changes.
-        if (!model.Equations.Any(equation => equation.KeepsShape)) return solution;
-        var relaxed = Attempt(model with { Equations = [.. model.Equations.Where(equation => !equation.KeepsShape)] }, values, false, asked, exact: false);
+        // centre the other relations place. Keep the shapes of arcs not implicated by the exact solve: those relations can
+        // be the only ones placing their ends.
+        bool ConflictingShape(FamilyEquation equation) => equation.KeepsShape && again.Conflicts?.Contains(equation.SourceElementId) == true;
+        if (!model.Equations.Any(ConflictingShape)) return solution;
+        var relaxed = Attempt(model with { Equations = [.. model.Equations.Where(equation => !ConflictingShape(equation))] }, values, false, asked, exact: false);
         return relaxed.Refusal == null ? relaxed : solution;
     }
 
@@ -403,16 +405,17 @@ internal static class FamilySolver
                         // Two ends level across the free coordinate leave the centre anywhere along it.
                         if (!(Math.Abs(between) > Tolerance)) return Refused("underdetermined", [end.SourceElementId]);
                         double d0 = a0 - centreAlong, d1 = a1 - centreAlong;
-                        double centreAcross = (d1 * d1 - d0 * d0 + b1 * b1 - b0 * b0) / (2 * between);
+                        // Solve relative to the first end, so distant coordinates do not cancel the chord in the squared terms.
+                        double fromStart = between / 2 + (a1 - a0) * (d1 + d0) / (2 * between);
                         // The centre stays on the side of the chord it is saved on: across it the circle runs the other way round, which
                         // is no motion of the arc that was shown.
                         var kept = model.Variables;
                         double savedSide = (kept[alongEnd].Stored - kept[alongStart].Stored) * (kept[openCentre].Stored - kept[acrossStart].Stored)
                             - (kept[acrossEnd].Stored - kept[acrossStart].Stored) * (kept[heldCentre].Stored - kept[alongStart].Stored);
-                        double newSide = (a1 - a0) * (centreAcross - b0) - between * (centreAlong - a0);
+                        double newSide = (a1 - a0) * fromStart - between * (centreAlong - a0);
                         if (!(savedSide * newSide > 0)) return Refused("underdetermined", [end.SourceElementId]);
-                        Place(openCentre, centreAcross);
-                        Place(end.Radius, Math.Sqrt(d0 * d0 + (b0 - centreAcross) * (b0 - centreAcross)));
+                        Place(openCentre, b0 + fromStart);
+                        Place(end.Radius, Math.Sqrt(d0 * d0 + fromStart * fromStart));
                         placed = true;
                         continue;
                     }
@@ -849,8 +852,14 @@ internal static class FamilySolver
     private static bool SpanKept(double saved, double span) => saved > Math.PI + HalfTurn
         ? span >= Math.PI + HalfTurn && span < 2 * Math.PI - HalfTurn : span > 0 && span <= Math.PI - HalfTurn;
 
-    private static FamilySolution Refused(string code, IEnumerable<long> ids) => new(null, new(code,
-        string.Join(", ", ids.Distinct().Order().Select(id => id.ToString(CultureInfo.InvariantCulture)))));
+    private static FamilySolution Refused(string code, IEnumerable<long> ids)
+    {
+        var distinct = ids.ToHashSet();
+        return new(null, new(code, string.Join(", ", distinct.Order().Select(id => id.ToString(CultureInfo.InvariantCulture)))))
+        {
+            Conflicts = code == "inconsistent" ? distinct : null,
+        };
+    }
 
     /// <summary>The double nearest a whole number, and of two as near the one whose last bit is 0, as the page's
     /// <c>Number</c> of a BigInt gives it: .NET 10 converts a BigInteger past 2^53 towards zero instead.</summary>

@@ -22,7 +22,14 @@
   const SIDE = 2;
 
   const refusal = (code, detail) => ({ refusal: { code, detail: String(detail) } });
-  const refusalOfIds = (code, ids) => refusal(code, [...new Set(ids)].sort((a, b) => a - b).join(', '));
+  // Keep element IDs for the solver retry without changing the answer the page receives.
+  const conflictsOf = new WeakMap();
+  const refusalOfIds = (code, ids) => {
+    const distinct = new Set(ids);
+    const result = refusal(code, [...distinct].sort((a, b) => a - b).join(', '));
+    if (code === 'inconsistent') conflictsOf.set(result, distinct);
+    return result;
+  };
   const keyOf = (kind, loop, segment) => `${kind} ${loop} ${segment}`;
   const SWEEP_KEY = keyOf(SIDE, -1, -1); // every face of a sweep is of one style
   const isShown = (parameter, values) => parameter === null || (values.has(parameter) && values.get(parameter) !== 0);
@@ -298,9 +305,11 @@
     const again = attempt(model, values, true);
     if (again.refusal?.code !== 'inconsistent') return again;
     // The shapes the model keeps for arcs that nothing else gives one contradict each other where the ends of such an arc move
-    // apart: the circle through its ends about the centre the other relations place is looked for in a type refused so only.
-    if (!model.equations.some((equation) => equation.keepsShape)) return solution;
-    const relaxed = attempt({ ...model, equations: model.equations.filter((equation) => !equation.keepsShape) }, values, false);
+    // apart. Keep the shapes of arcs not implicated by the exact solve: those relations can be the only ones placing their ends.
+    const conflicts = conflictsOf.get(again);
+    const conflictingShape = (equation) => equation.keepsShape && conflicts?.has(equation.source);
+    if (!model.equations.some(conflictingShape)) return solution;
+    const relaxed = attempt({ ...model, equations: model.equations.filter((equation) => !conflictingShape(equation)) }, values, false);
     return relaxed.refusal ? solution : relaxed;
   };
 
@@ -532,15 +541,16 @@
               if (!(Math.abs(between) > TOLERANCE)) return refusalOfIds('underdetermined', [source]);
               const d0 = a0 - valueOf(heldCentre);
               const d1 = a1 - valueOf(heldCentre);
-              const centreAcross = (d1 * d1 - d0 * d0 + b1 * b1 - b0 * b0) / (2 * between);
+              // Solve relative to the first end, so distant coordinates do not cancel the chord in the squared terms.
+              const fromStart = between / 2 + (a1 - a0) * (d1 + d0) / (2 * between);
               // The centre stays on the side of the chord it is saved on: across it the circle runs the other way round.
               const [alongStart, acrossStart, alongEnd, acrossEnd] = knownU ? [u, v, twin[0], twin[1]] : [v, u, twin[1], twin[0]];
               const savedSide = (model.stored[alongEnd] - model.stored[alongStart]) * (model.stored[openCentre] - model.stored[acrossStart])
                 - (model.stored[acrossEnd] - model.stored[acrossStart]) * (model.stored[heldCentre] - model.stored[alongStart]);
-              const newSide = (a1 - a0) * (centreAcross - b0) - between * (valueOf(heldCentre) - a0);
+              const newSide = (a1 - a0) * fromStart - between * (valueOf(heldCentre) - a0);
               if (!(savedSide * newSide > 0)) return refusalOfIds('underdetermined', [source]);
-              place(openCentre, centreAcross);
-              place(radiusOf, Math.sqrt(d0 * d0 + (b0 - centreAcross) * (b0 - centreAcross)));
+              place(openCentre, b0 + fromStart);
+              place(radiusOf, Math.sqrt(d0 * d0 + fromStart * fromStart));
               placed = true;
               continue;
             }
