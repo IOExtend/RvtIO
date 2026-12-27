@@ -801,6 +801,10 @@ namespace RvtIO.Model
             }
         }
 
+        /// <summary>Ids of the parameters here that belong to another family than the element's own: those of the components nested in it.</summary>
+        [JsonIgnore]
+        internal HashSet<int>? NestedComponentParamIds { get; set; }
+
         /// <summary>The total surface (feet squared) of the solids of a door or window at the Coarse detail level; null when the
         /// element has no detail-level alternatives, so its Coarse solids are the Fine ones.</summary>
         [JsonIgnore]
@@ -1792,6 +1796,10 @@ namespace RvtIO.Model
         [JsonIgnore]
         internal bool OwnClassRootSeededOnce { get; set; }
 
+        /// <summary>The type parameters of this stair part were filled from the type its stair stores, not read from the part.</summary>
+        [JsonIgnore]
+        internal bool StairTypeParametersFilled { get; set; }
+
         /// <summary>ElementHeader.m_categroryId stored in the element's record
         /// (<see cref="Parsing.ElementHeaderCategory"/>; -1 is the null id). Unlike <see cref="CategoryId"/> it is never derived from
         /// other data. Null when the walk accepted no record of this id or its records disagree.</summary>
@@ -2623,6 +2631,14 @@ namespace RvtIO.Model
         internal bool IsSystemType => NativeRecordClass is { } recordClass
             && Parsing.TfBlockDeserializer.IsSubclassOf(recordClass, 3190);
 
+        /// <summary>The record of the element was read by the schema the file stores, not by the layout of Revit 2022.</summary>
+        [JsonIgnore]
+        internal bool ReadByOwnSchema { get; set; }
+
+        /// <summary>The references of the element lie behind doubles that read as a list themselves.</summary>
+        [JsonIgnore]
+        internal bool ReferencesBehindDoubles { get; set; }
+
         /// <summary>A graphic style (class 2050), a category element (632) or a system type: none of them has a type, so
         /// none is guessed for it.</summary>
         [JsonIgnore]
@@ -3071,8 +3087,8 @@ namespace RvtIO.Model
         /// ELEM_CATEGORY_PARAM is its header category, not its category.</summary>
         internal sealed record ReplacedCategory(int? Id, string? Name, bool OfFamily);
 
-        /// <summary>The element's record stores a name of its own: a type or a font element. A type link on such a record is a
-        /// guess, so it gives the element no name.</summary>
+        /// <summary>The element's record stores a name of its own: a type, a font element or a view. A type link on such a record is a
+        /// guess, so it gives the element no name. Also set for an element whose type link is that of its owner.</summary>
         internal bool StoresOwnName { get; set; }
 
         /// <summary>Closed-shell quantities of the solids at the Coarse, Medium and Fine detail levels (index 0, 1, 2); null at a level whose

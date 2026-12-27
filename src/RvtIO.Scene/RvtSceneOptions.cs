@@ -27,8 +27,8 @@ public sealed class RvtSceneOptions
     /// <summary>Includes reference geometry for project grids and levels.</summary>
     public bool IncludeDatumGeometry { get; set; }
 
-    /// <summary>Reads scene geometry using the class schema of the file when <see cref="RvtSceneReader"/> opens it.
-    /// This skips conversion to the Revit 2022 layout. Off by default.</summary>
+    /// <summary>Takes the elements and their geometry from the records of the project alone when <see cref="RvtSceneReader"/> opens a
+    /// file that has its own class schema, which reads less than the full read. Off by default.</summary>
     public bool ReadSourceSceneGeometry { get; set; }
 
     /// <summary>Receives at most one partial scene while source project geometry is still being decoded.

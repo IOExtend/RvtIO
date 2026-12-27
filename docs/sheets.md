@@ -133,8 +133,7 @@ the `OST_Sheets` category nor any viewport reference. The command line tool says
 empty catalog. Covering the view and sheet classes of those releases is future work, as are page size and view
 placement (see the issues above).
 
-`--r22-layout` reads the file in the Revit 2022 layout, as the IFC export does, for a file whose own class schema
-the reader would otherwise use.
+`--r22-layout` is accepted and ignored: every file is read by the layout it stores.
 
 ## Limits of the identification
 

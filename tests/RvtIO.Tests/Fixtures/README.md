@@ -45,8 +45,8 @@ It requires no downloaded files.
 `SchemaReleaseExportTests` additionally reads public Autodesk samples and copies
 whose labelled `BasicFileInfo` `Format` year is changed. Only that saving-year
 field is normalized when comparing the full model, IFC and compact JSON with
-properties; all remaining content must match. The 2024 sample is tested both
-with the native wide-schema reader and with `R22Layout` geometry decoding.
+properties; all remaining content must match. The 2024 sample is read by
+its own class schema, geometry included.
 The tests are skipped unless the following variables name downloaded files:
 
 | Variable | Public sample | SHA-256 |

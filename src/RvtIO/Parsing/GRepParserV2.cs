@@ -238,6 +238,17 @@ internal static partial class GRepParserV2
             Pos += n;
             return true;
         }
+
+        /// <summary>An element identifier: four bytes, or the width of the identifier of the file read by its own layout.</summary>
+        public bool TryId(out int value)
+        {
+            value = 0;
+            int width = TfBlockDeserializer.IdWidthOfFile;
+            if (width > End - Pos) return false;
+            value = TfBlockDeserializer.ReadIdAt(D, Pos);
+            Pos += width;
+            return true;
+        }
         public bool CanRead(int n) => Pos + n <= End;
     }
 
@@ -471,20 +482,21 @@ internal static partial class GRepParserV2
     private static GRepData? ParseExactPlanarSpaceBoundary(
         byte[] data, int start, uint size, uint owner, double weldFeet, bool curved = false, bool literal = false)
     {
-        long end = (long)start + 16 + size;
-        if (start < 0 || start > data.Length - 16 || size < 4 || end > data.Length
+        var header = BlockHeader.Narrow;
+        long end = header.End(start, size);
+        if (start < 0 || start > data.Length - header.MinimumLength || size < 4 || end > data.Length
             || owner == 0 || owner > int.MaxValue
             || BitConverter.ToUInt32(data, start) != owner
-            || BitConverter.ToUInt32(data, start + 8) != size
-            || BitConverter.ToUInt16(data, start + 12) != 2007
+            || BitConverter.ToUInt32(data, start + header.SizeOffset) != size
+            || header.ClassTag(data, start) != 2007
             || BitConverter.ToUInt32(data, (int)end - 4) != size)
             return null;
         var fields = TfBlockDeserializer.SerializationFields(2007);
         if (fields == null) return null;
         var c = new Cur
         {
-            D = data, Pos = start + 14, End = (int)end - 4,
-            BlockStart = start + 14, BlockEnd = (int)end,
+            D = data, Pos = start + header.FieldsOffset, End = (int)end - 4,
+            BlockStart = start + header.FieldsOffset, BlockEnd = (int)end,
             RootClass = 2007, ElementId = (int)owner,
             CurrentObjectHandle = (int)owner, CurrentObjectClass = 2007,
             ExactPlanarSpaceBoundary = true, WeldFeet = weldFeet, CurvedSpaceBoundary = curved,
@@ -1016,7 +1028,7 @@ internal static partial class GRepParserV2
     private const int BytesReadBeyondABlock = 256;
 
     /// <summary>The number of bytes a block is decoded from: its header and data, as far as the array goes.</summary>
-    internal static int BlockLength(byte[] d, int blockStart, uint dataSize) => (int)Math.Min((long)blockStart + 16 + dataSize, d.Length) - blockStart;
+    internal static int BlockLength(byte[] d, int blockStart, uint dataSize) => (int)Math.Min(BlockHeader.Narrow.End(blockStart, dataSize), d.Length) - blockStart;
 
     private static GRepData? ParseLevels(byte[] d, int blockStart, uint dataSize, bool nativeWallBody, bool requireCompleteWalk,
         bool measureSourceNodes, bool measureLighting, bool measureFills, BodyMeasure bodyMeasure,
@@ -1076,8 +1088,9 @@ internal static partial class GRepParserV2
     internal static IReadOnlyList<SheetImagePlacement> ReadSheetImages(byte[] block)
     {
         if (block.Length < 20) return [];
-        uint size = BitConverter.ToUInt32(block, 8);
-        if (size != block.Length - 16 || BitConverter.ToUInt32(block, block.Length - 4) != size) return [];
+        var header = BlockHeader.Narrow;
+        uint size = BitConverter.ToUInt32(block, header.SizeOffset);
+        if (size != block.Length - header.MinimumLength || BitConverter.ToUInt32(block, block.Length - 4) != size) return [];
         var images = new List<SheetImagePlacement>();
         ParseCore(block, 0, size, false, sheetImages: images);
         return images;
@@ -1091,16 +1104,22 @@ internal static partial class GRepParserV2
     /// written there shares its closure with the others of that method and would keep the whole parse context of the block,
     /// the decompressed partition included, alive for as long as the block is.
     /// </summary>
-    internal static Func<GRepData?> CoarseQuantityFactory(byte[] source, uint dataSize, bool nativeWallBody) => () =>
+    internal static Func<GRepData?> CoarseQuantityFactory(byte[] source, uint dataSize, bool nativeWallBody)
     {
-        int previousDetailLevel = t_detailLevel;
-        try
+        // The decode runs when the quantities are asked for, after the file's own layout (if it is read by one) has gone out of scope.
+        var reenter = TfBlockDeserializer.CaptureView();
+        return () =>
         {
-            t_detailLevel = CoarseDetailLevel;
-            return ParseCore(source, 0, dataSize, nativeWallBody, includeNonVisible: true);
-        }
-        finally { t_detailLevel = previousDetailLevel; }
-    };
+            int previousDetailLevel = t_detailLevel;
+            using var view = reenter();
+            try
+            {
+                t_detailLevel = CoarseDetailLevel;
+                return ParseCore(source, 0, dataSize, nativeWallBody, includeNonVisible: true);
+            }
+            finally { t_detailLevel = previousDetailLevel; }
+        };
+    }
 
     private static bool TryReadRootFields(Cur c, List<TfBlockDeserializer.TfField> rootFields)
     {
@@ -1142,12 +1161,12 @@ internal static partial class GRepParserV2
         Action<IReadOnlyList<PretaggedSymbol>>? collectPretaggedSymbols = null,
         Action<DetailGraphics>? collectLegendHolder = null)
     {
-        int payloadStart = blockStart + 14;
-        int payloadEnd = (int)Math.Min((long)blockStart + 16 + dataSize, d.Length);
+        var header = BlockHeader.Narrow;
+        int payloadStart = blockStart + header.FieldsOffset;
+        int payloadEnd = (int)Math.Min(header.End(blockStart, dataSize), d.Length);
         if (payloadEnd - payloadStart < 8) return null;
-        ushort classId = BitConverter.ToUInt16(d, blockStart + 12);
+        ushort classId = header.ClassTag(d, blockStart);
         if (TfBlockDeserializer.SerializationFields(classId) is not { } rootFields) return null;
-
         int elementId = blockStart + 4 <= d.Length ? BitConverter.ToInt32(d, blockStart) : 0;
         bool targeted = (Environment.GetEnvironmentVariable("RVTIO_GREPV2_DBG_ID") ?? "")
             .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
@@ -1255,7 +1274,7 @@ internal static partial class GRepParserV2
         // Grammar-first harvest of a large unwalked tail: post-gap objects belong to queue entries
         // whose parents were never walked (never enqueued) - the queue can't reach them, but the
         // object grammar identifies them directly.
-        if (c.BlockEnd - c.Pos > 4096) HarvestTail(c);
+        if (HarvestsTail(c.BlockEnd - c.Pos, c.Queue.Count)) HarvestTail(c);
 
         if (dbg) DiagnosticSink.WriteLine($"  V2 eid={elementId} done pos={c.Pos}/{c.End} faces={c.FaceCount} edges={c.Edges.Count} direct={c.DirectSurfaceByFace.Count} harvested={c.HarvestSurf.Count}");
         if (targeted)
@@ -1528,26 +1547,25 @@ internal static partial class GRepParserV2
             if (MeshDiagSeen.Add(line)) File.AppendAllText(MeshDiagPath!, line);
     }
 
-    private const int GInfoSize = 16;
-
-    // GInfoBlob anchor: [tag][ctrl=0][gstyle][known flags].
+    // GInfoBlob anchor: [tag][ctrl=0][gstyle][known flags]. A later release stores the style first and as a wide id.
     private static int NextGInfoAnchor(byte[] data, int start, int end)
     {
-        for (int off = start; off + GInfoSize <= end; off++)
+        var shape = TfBlockDeserializer.GInfoLayout;
+        for (int off = start; off + shape.Size <= end; off++)
         {
             // Every accepted flag starts with 04 on little-endian machines.
             if (BitConverter.IsLittleEndian)
             {
-                int skip = data.AsSpan(off + 12, end - off - (GInfoSize - 1)).IndexOf((byte)0x04);
+                int skip = data.AsSpan(off + shape.Flags, end - off - (shape.Size - 1)).IndexOf((byte)0x04);
                 if (skip < 0) break;
                 off += skip;
             }
-            if (BitConverter.ToInt32(data, off + 4) != 0) continue;
-            uint flags = BitConverter.ToUInt32(data, off + 12);
+            if (BitConverter.ToInt32(data, off + shape.Control) != 0) continue;
+            uint flags = BitConverter.ToUInt32(data, off + shape.Flags);
             if (flags is not (0x80004 or 0x88004 or 0x88204 or 0x1080004 or 0x1088004)) continue;
-            int style = BitConverter.ToInt32(data, off + 8);
+            if (!TfBlockDeserializer.TryPeekIdAt(data, off + shape.Category, out int style)) continue;
             if (style != -1 && (style <= 0 || style >= 0x1000000)) continue;
-            int tag = BitConverter.ToInt32(data, off);
+            int tag = BitConverter.ToInt32(data, off + shape.Tag);
             if (tag >= -1 && tag < 0x100000) return off;
         }
         return -1;
@@ -1576,7 +1594,7 @@ internal static partial class GRepParserV2
             // Recheck the seam so even an anchor spanning two reads is visible.
             while (until < end)
             {
-                long position = Math.Max(from, until - (GInfoSize - 1));
+                long position = Math.Max(from, until - (TfBlockDeserializer.GInfoLayout.Size - 1));
                 int count = (int)Math.Min(buffer.Length, end - position);
                 range.Source.Read(position, buffer.AsSpan(0, count));
                 if (NextGInfoAnchor(buffer, 0, count) >= 0) return false;
@@ -1585,6 +1603,11 @@ internal static partial class GRepParserV2
             return true;
         }
     }
+
+    /// <summary>Whether the unwalked tail of a block is worth a harvest. In a file read by its own layout, a block whose root gave no
+    /// node is no graphics block: an identifier inside another block only looked like its header.</summary>
+    internal static bool HarvestsTail(int tailLength, int nodes) =>
+        tailLength > 4096 && (nodes > 0 || !TfBlockDeserializer.FileViewActive);
 
     /// <summary>Anchor-to-anchor structural parse of an unwalked region.</summary>
     private static void HarvestTail(Cur c)
@@ -1600,12 +1623,16 @@ internal static partial class GRepParserV2
         // pairing the same surface with several face handles - keep only the first claim per
         // surface position.
         var claimed = new HashSet<(long, long, long, long)>();
+        int g = GInfoExtra; // the file's GInfo is longer by this where its identifiers are wider
         for (int i = 0; i < anchors.Count; i++)
         {
             int a = anchors[i];
             int next = i + 1 < anchors.Count ? anchors[i + 1] : c.BlockEnd;
             int span = next - a;
-            uint fl = BitConverter.ToUInt32(d, a + 12);
+            uint fl = GInfoStyle(d, a).Flags;
+            // The offsets below count from a 16-byte GInfo.
+            a += g;
+            span -= g;
 
             // Edge: [blob][faceA][faceB][nextx2][prevx2][nInterior][32xn][EdgePntx2 = 64][flags]
             if (span >= 109 && a + 44 <= c.BlockEnd)
@@ -1762,7 +1789,9 @@ internal static partial class GRepParserV2
     {
         // ImageInfoScaled starts with the base/up vectors and the inline Trf basis and origin.
         ReadOnlySpan<double> basis = [1, 0, 0, 0, 1, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1];
-        if (!c.CanRead(168)) return;
+        // The symbol id is as wide as an element id of the file; the 4-byte m_cda behind it and the two scales follow it.
+        int widen = TfBlockDeserializer.IdWidthOfFile - 4;
+        if (!c.CanRead(168 + widen)) return;
         int start = c.Pos;
         for (int i = 0; i < basis.Length; i++)
             if (BitConverter.ToDouble(c.D, start + 8 * i) != basis[i]) return;
@@ -1770,20 +1799,65 @@ internal static partial class GRepParserV2
         double y = BitConverter.ToDouble(c.D, start + 128);
         double z = BitConverter.ToDouble(c.D, start + 136);
         int symbol = BitConverter.ToInt32(c.D, start + 144);
-        double sx = BitConverter.ToDouble(c.D, start + 152);
-        double sy = BitConverter.ToDouble(c.D, start + 160);
+        double sx = BitConverter.ToDouble(c.D, start + 152 + widen);
+        double sy = BitConverter.ToDouble(c.D, start + 160 + widen);
         if (symbol > 0 && z == 0 && Math.Abs(x) < 100 && Math.Abs(y) < 100
             && sx is > 0 and < 100 && sy is > 0 and < 100)
             c.SheetImages!.Add(new SheetImagePlacement(symbol, x, y, sx, sy));
+    }
+
+    private static ReadOnlySpan<byte> FillingRecord(Cur c, int start)
+    {
+        // The record is read by its Revit 2022 layout: a file of another release is brought to it first. Its GInfo is rewritten in
+        // the 2022 order and size, its pattern identifier narrowed, and where it stores no m_uvScale on the placer (the scale of the
+        // pattern in u and v, at byte 60) the field is zero, so that the later offsets hold and no scale is invented.
+        ReadOnlySpan<byte> record = c.D.AsSpan(start, c.Pos - start);
+        var shape = TfBlockDeserializer.GInfoLayout;
+        int idWidth = TfBlockDeserializer.IdWidthOfFile;
+        bool noUvScale = TfBlockDeserializer.FieldAbsentFromFile(1855, "m_uvScale");
+        // The class tag of the data pointer is the file's own number even where nothing else differs.
+        if (TfBlockDeserializer.FileViewActive)
+        {
+            // [GInfo][face 4][placer 42 or 58][data pointer 4 or 6][pattern id][color 4][flags 4]
+            int placerSize = noUvScale ? 42 : 58;
+            int dataSize = record.Length - shape.Size - 4 - placerSize - idWidth - 8;
+            if (dataSize is not (4 or 6)) return default;
+            var rebuilt = new byte[16 + 4 + 58 + dataSize + 12];
+            BitConverter.TryWriteBytes(rebuilt.AsSpan(0), BitConverter.ToInt32(record[shape.Tag..]));
+            BitConverter.TryWriteBytes(rebuilt.AsSpan(4), BitConverter.ToInt32(record[shape.Control..]));
+            BitConverter.TryWriteBytes(rebuilt.AsSpan(8), TfBlockDeserializer.ReadIdAt(c.D, start + shape.Category));
+            BitConverter.TryWriteBytes(rebuilt.AsSpan(12), BitConverter.ToUInt32(record[shape.Flags..]));
+            int from = shape.Size, to = 16;
+            record.Slice(from, 4 + 40).CopyTo(rebuilt.AsSpan(to)); // face, scale, origin, direction
+            from += 44; to += 44;
+            if (noUvScale)
+                to += 16; // zero: a scale the file does not store is no unit scale, so the placed pattern below is not taken
+            else
+            {
+                record.Slice(from, 16).CopyTo(rebuilt.AsSpan(to));
+                from += 16; to += 16;
+            }
+            record.Slice(from, 2 + dataSize).CopyTo(rebuilt.AsSpan(to)); // mirrored, placed draft, data pointer
+            // The class of a stored pointer is the file's number for it.
+            if (dataSize == 6)
+                BitConverter.TryWriteBytes(rebuilt.AsSpan(to + 2 + 4), TfBlockDeserializer.CanonicalTag(BitConverter.ToUInt16(record[(from + 2 + 4)..])));
+            from += 2 + dataSize; to += 2 + dataSize;
+            BitConverter.TryWriteBytes(rebuilt.AsSpan(to), TfBlockDeserializer.ReadIdAt(c.D, start + from));
+            from += idWidth; to += 4;
+            record.Slice(from, 8).CopyTo(rebuilt.AsSpan(to));
+            record = rebuilt;
+        }
+        return record;
     }
 
     private static void CaptureFacePattern(Cur c, int qi, int start)
     {
         if (c.QueueLinks[qi] is not (>= 0 and var parent, "m_pGFilling")
             || c.Queue[parent] is not (1589, var face)) return;
-        if (c.RootClass == 2007 && !c.IncludeNonVisible && c.Pos - start == 94)
+        var record = FillingRecord(c, start);
+        if (c.RootClass == 2007 && !c.IncludeNonVisible && record.Length == 94)
         {
-            var fill = c.D.AsSpan(start, 94);
+            var fill = record[..94];
             if (BitConverter.ToInt32(fill[16..]) == face && BitConverter.ToUInt32(fill[78..]) == 0
                 && BitConverter.ToInt32(fill[82..]) is > 0 and int pattern && BitConverter.ToInt32(fill[90..]) == 4)
                 (c.DetailFillCandidates ??= []).Add((parent, pattern, BitConverter.ToUInt32(fill[86..]), false));
@@ -1797,10 +1871,10 @@ internal static partial class GRepParserV2
             }
             return;
         }
-        if (c.Pos - start != 96) return;
+        if (record.Length != 96) return;
 
         // GFilling: GInfo, face back-reference, FillPatternPlacer, FillPatternData pointer, id, color, flags.
-        var data = c.D.AsSpan(start, 96);
+        var data = record;
         uint color = BitConverter.ToUInt32(data[88..]);
         if (BitConverter.ToInt32(data[16..]) != face
             || BitConverter.ToUInt32(data[78..]) != uint.MaxValue || BitConverter.ToUInt16(data[82..]) != 1850)
@@ -1855,9 +1929,9 @@ internal static partial class GRepParserV2
                 if (c.ProbeUndo is null or { TrackTagBase: true })
                 {
                     // Blob-headed items: refresh the class's tag base (tag = base + ordinal).
-                    if (qf.Count > 0 && qf[0].Name == "m_GInfo" && c.CanRead(16))
+                    if (qf.Count > 0 && qf[0].Name == "m_GInfo" && c.CanRead(TfBlockDeserializer.GInfoLayout.Size))
                     {
-                        int tag0 = BitConverter.ToInt32(c.D, c.Pos);
+                        int tag0 = BitConverter.ToInt32(c.D, c.Pos + TfBlockDeserializer.GInfoLayout.Tag);
                         if (tag0 >= 0 && tag0 < 0x100000)
                             c.TagBase[cls] = tag0 - c.ClassWalked.GetValueOrDefault(cls);
                     }
@@ -1874,8 +1948,8 @@ internal static partial class GRepParserV2
                     int qBefore = c.Queue.Count;
                     foreach (var sf in qf)
                     {
-                        if (sf.Name == "m_renderStyleId" && sf.Type == 14 && c.CanRead(4))
-                            c.FaceRenderStyle[(uint)v] = BitConverter.ToInt32(c.D, c.Pos);
+                        if (sf.Name == "m_renderStyleId" && sf.Type == 14 && c.CanRead(TfBlockDeserializer.IdWidthOfFile))
+                            c.FaceRenderStyle[(uint)v] = TfBlockDeserializer.ReadIdAt(c.D, c.Pos);
                         if (sf.Name == "m_faceFlags_v9" && sf.Type == 5 && c.CanRead(4))
                             c.FaceFlagsV9[(uint)v] = BitConverter.ToUInt32(c.D, c.Pos);
                         if (!TryReadField(c, sf, 1)) return false;
@@ -1896,7 +1970,8 @@ internal static partial class GRepParserV2
                 }
                 else if (cls == 1243) // Edge -> capture endpoints via schema walk
                 {
-                    if (EdgeHasFixedLayout.Value && TryReadCompleteEdge(c, (uint)v, qi)) return true;
+                    // The fixed layout is that of Revit 2022: a category identifier of another width moves every offset.
+                    if (EdgeHasFixedLayout() && TfBlockDeserializer.IdWidthOfFile == 4 && TryReadCompleteEdge(c, (uint)v, qi)) return true;
                     c.CapEdge = new EdgeRec { Handle = (uint)v, QueueIndex = qi };
                     foreach (var sf in qf)
                         if (!TryReadField(c, sf, 1)) return false;
@@ -2015,7 +2090,7 @@ internal static partial class GRepParserV2
                         sr.Z[k] = BitConverter.ToDouble(c.D, fp + 72 + 8 * k);
                     }
                     uint pv = BitConverter.ToUInt32(c.D, fp + 96);
-                    ushort pcls = BitConverter.ToUInt16(c.D, fp + 100);
+                    ushort pcls = TfBlockDeserializer.CanonicalTag(BitConverter.ToUInt16(c.D, fp + 100));
                     sr.ProfileHandle = pv;
                     c.Take(135);
                     // Keep the walk in sync: the profile ptr enqueues its object.
@@ -2026,46 +2101,48 @@ internal static partial class GRepParserV2
                 else if (cls == 1974) // GArc -> capture profile geometry
                 {
                     // [GInfo 16][endParams 2xf64][xVec 3][yVec 3][radius][center 3][bFilled] =
-                    // 113b.
-                    if (!c.CanRead(113)) throw Stop;
+                    // 113b. Where a file stores the category in a wider identifier its GInfo is longer by the difference (g).
+                    int g = GInfoExtra;
+                    if (!c.CanRead(113 + g)) throw Stop;
                     var ar = new ArcRec
                     {
-                        T0 = BitConverter.ToDouble(c.D, c.Pos + 16),
-                        T1 = BitConverter.ToDouble(c.D, c.Pos + 24),
-                        R = BitConverter.ToDouble(c.D, c.Pos + 80),
+                        T0 = BitConverter.ToDouble(c.D, c.Pos + 16 + g),
+                        T1 = BitConverter.ToDouble(c.D, c.Pos + 24 + g),
+                        R = BitConverter.ToDouble(c.D, c.Pos + 80 + g),
                     };
                     for (int k = 0; k < 3; k++)
                     {
-                        ar.X[k] = BitConverter.ToDouble(c.D, c.Pos + 32 + 8 * k);
-                        ar.Y[k] = BitConverter.ToDouble(c.D, c.Pos + 56 + 8 * k);
-                        ar.C[k] = BitConverter.ToDouble(c.D, c.Pos + 88 + 8 * k);
+                        ar.X[k] = BitConverter.ToDouble(c.D, c.Pos + 32 + g + 8 * k);
+                        ar.Y[k] = BitConverter.ToDouble(c.D, c.Pos + 56 + g + 8 * k);
+                        ar.C[k] = BitConverter.ToDouble(c.D, c.Pos + 88 + g + 8 * k);
                     }
-                    CapturePlanCutCurve(c, qi, (uint)v, c.D[c.Pos + 112] != 0);
+                    CapturePlanCutCurve(c, qi, (uint)v, c.D[c.Pos + 112 + g] != 0);
                     CaptureDetailLine(c, qi, ar);
-                    c.Take(113);
+                    c.Take(113 + g);
                     if (IsFinite(ar.R) && IsFinite(ar.C[0]) && Math.Abs(ar.R) > 1e-9 && Math.Abs(ar.R) < 1e5)
                         c.Curves[(uint)v] = ar;
                 }
                 else if (cls == 2010) // GEllipse profile geometry
                 {
                     // [GInfo 16][endParams 2*f64][center 3][xVec 3][yVec 3] [xLen f64][yLen f64] =
-                    // 120 bytes.
-                    if (!c.CanRead(120)) throw Stop;
+                    // 120 bytes (longer by g where the file's GInfo is).
+                    int g = GInfoExtra;
+                    if (!c.CanRead(120 + g)) throw Stop;
                     var ellipse = new ArcRec
                     {
-                        T0 = BitConverter.ToDouble(c.D, c.Pos + 16),
-                        T1 = BitConverter.ToDouble(c.D, c.Pos + 24),
-                        R = BitConverter.ToDouble(c.D, c.Pos + 104),
-                        RY = BitConverter.ToDouble(c.D, c.Pos + 112),
+                        T0 = BitConverter.ToDouble(c.D, c.Pos + 16 + g),
+                        T1 = BitConverter.ToDouble(c.D, c.Pos + 24 + g),
+                        R = BitConverter.ToDouble(c.D, c.Pos + 104 + g),
+                        RY = BitConverter.ToDouble(c.D, c.Pos + 112 + g),
                     };
                     for (int k = 0; k < 3; k++)
                     {
-                        ellipse.C[k] = BitConverter.ToDouble(c.D, c.Pos + 32 + 8 * k);
-                        ellipse.X[k] = BitConverter.ToDouble(c.D, c.Pos + 56 + 8 * k);
-                        ellipse.Y[k] = BitConverter.ToDouble(c.D, c.Pos + 80 + 8 * k);
+                        ellipse.C[k] = BitConverter.ToDouble(c.D, c.Pos + 32 + g + 8 * k);
+                        ellipse.X[k] = BitConverter.ToDouble(c.D, c.Pos + 56 + g + 8 * k);
+                        ellipse.Y[k] = BitConverter.ToDouble(c.D, c.Pos + 80 + g + 8 * k);
                     }
                     CapturePlanCutCurve(c, qi, (uint)v, false);
-                    c.Take(120);
+                    c.Take(120 + g);
                     if (IsFinite(ellipse.R) && IsFinite(ellipse.RY)
                         && Math.Abs(ellipse.R) > 1e-9 && Math.Abs(ellipse.R) < 1e5
                         && Math.Abs(ellipse.RY) > 1e-9 && Math.Abs(ellipse.RY) < 1e5)
@@ -2084,31 +2161,33 @@ internal static partial class GRepParserV2
                 }
                 else if (cls == 1736) // GLine -> capture as degenerate curve (R=0)
                 {
-                    // [GInfo 16][endParams 2xf64][origin 3][dirVec 3] = 80b.
-                    if (!c.CanRead(80)) throw Stop;
+                    // [GInfo 16][endParams 2xf64][origin 3][dirVec 3] = 80b (longer by g where the file's GInfo is).
+                    int g = GInfoExtra;
+                    if (!c.CanRead(80 + g)) throw Stop;
                     var ln = new ArcRec
                     {
                         R = 0,
-                        T0 = BitConverter.ToDouble(c.D, c.Pos + 16),
-                        T1 = BitConverter.ToDouble(c.D, c.Pos + 24),
+                        T0 = BitConverter.ToDouble(c.D, c.Pos + 16 + g),
+                        T1 = BitConverter.ToDouble(c.D, c.Pos + 24 + g),
                     };
                     for (int k = 0; k < 3; k++)
                     {
-                        ln.C[k] = BitConverter.ToDouble(c.D, c.Pos + 32 + 8 * k);
-                        ln.X[k] = BitConverter.ToDouble(c.D, c.Pos + 56 + 8 * k);
+                        ln.C[k] = BitConverter.ToDouble(c.D, c.Pos + 32 + g + 8 * k);
+                        ln.X[k] = BitConverter.ToDouble(c.D, c.Pos + 56 + g + 8 * k);
                     }
                     if (c.RootClass == 2007 && !c.IncludeNonVisible
                         && c.QueueLinks[qi] is (>= 0 and int parentIndex, "m_subNodes")
                         && c.Queue[parentIndex].Cls == 2015)
                     {
-                        int style = BitConverter.ToInt32(c.D, c.Pos + 8);
-                        uint flags = BitConverter.ToUInt32(c.D, c.Pos + 12);
+                        var gi = TfBlockDeserializer.GInfoLayout;
+                        int style = TfBlockDeserializer.ReadIdAt(c.D, c.Pos + gi.Category);
+                        uint flags = BitConverter.ToUInt32(c.D, c.Pos + gi.Flags);
                         if (style > 0 && !IsHiddenInstanceVariant(flags) && IsPhysicalBodySurface(flags))
-                            (c.ViewLineCandidates ??= []).Add((qi, BitConverter.ToInt32(c.D, c.Pos), style, ln));
+                            (c.ViewLineCandidates ??= []).Add((qi, BitConverter.ToInt32(c.D, c.Pos + gi.Tag), style, ln));
                     }
                     CapturePlanCutCurve(c, qi, (uint)v, false);
                     CaptureDetailLine(c, qi, ln);
-                    c.Take(80);
+                    c.Take(80 + g);
                     if (IsFinite(ln.C[0]) && IsFinite(ln.X[0]))
                         c.Curves[(uint)v] = ln;
                 }
@@ -2116,32 +2195,34 @@ internal static partial class GRepParserV2
                 {
                     // [GInfo 16][endParams 2*f64][periodic u8][count u32] followed by count * [t,
                     // point xyz, tangent xyz] (7*f64).
-                    if (!c.CanRead(37)) throw Stop;
+                    int g = GInfoExtra; // the file's GInfo is longer by this where its identifiers are wider
+                    if (!c.CanRead(37 + g)) throw Stop;
                     var curve = new ArcRec
                     {
-                        T0 = BitConverter.ToDouble(c.D, c.Pos + 16),
-                        T1 = BitConverter.ToDouble(c.D, c.Pos + 24),
+                        T0 = BitConverter.ToDouble(c.D, c.Pos + 16 + g),
+                        T1 = BitConverter.ToDouble(c.D, c.Pos + 24 + g),
                         HermiteNodes = new List<HermiteNode>(),
                     };
-                    uint count = BitConverter.ToUInt32(c.D, c.Pos + 33);
-                    if (count == 0xFFFFFFFF) { c.Take(37); return true; }
-                    if (count > 1_000_000 || !c.CanRead(37 + 56 * (int)count)) throw Stop;
-                    int nodePos = c.Pos + 37;
+                    uint count = BitConverter.ToUInt32(c.D, c.Pos + 33 + g);
+                    if (count == 0xFFFFFFFF) { c.Take(37 + g); return true; }
+                    if (count > 1_000_000 || !c.CanRead(37 + g + 56 * (int)count)) throw Stop;
+                    int nodePos = c.Pos + 37 + g;
                     bool valid = true;
+                    var (parameterAt, pointAt, tangentAt) = SplineNodeLayout();
                     for (int nodeIndex = 0; nodeIndex < count; nodeIndex++, nodePos += 56)
                     {
-                        var node = new HermiteNode { T = BitConverter.ToDouble(c.D, nodePos) };
+                        var node = new HermiteNode { T = BitConverter.ToDouble(c.D, nodePos + parameterAt) };
                         for (int k = 0; k < 3; k++)
                         {
-                            node.Point[k] = BitConverter.ToDouble(c.D, nodePos + 8 + 8 * k);
-                            node.Tangent[k] = BitConverter.ToDouble(c.D, nodePos + 32 + 8 * k);
+                            node.Point[k] = BitConverter.ToDouble(c.D, nodePos + pointAt + 8 * k);
+                            node.Tangent[k] = BitConverter.ToDouble(c.D, nodePos + tangentAt + 8 * k);
                         }
                         if (!IsFinite(node.T) || node.Point.Any(p => !IsFinite(p))
                             || node.Tangent.Any(p => !IsFinite(p)))
                         { valid = false; break; }
                         curve.HermiteNodes.Add(node);
                     }
-                    c.Take(37 + 56 * (int)count);
+                    c.Take(37 + g + 56 * (int)count);
                     if (valid && curve.HermiteNodes.Count >= 2)
                     {
                         curve.HermiteNodes.Sort((a, b) => a.T.CompareTo(b.T));
@@ -2165,7 +2246,7 @@ internal static partial class GRepParserV2
                         uint value = BitConverter.ToUInt32(c.D, rp); rp += 4;
                         if (value == 0) return (0, 0);
                         if (rp + 2 > c.End) throw Stop;
-                        ushort curveClass = BitConverter.ToUInt16(c.D, rp); rp += 2;
+                        ushort curveClass = TfBlockDeserializer.CanonicalTag(BitConverter.ToUInt16(c.D, rp)); rp += 2;
                         return (value, curveClass);
                     }
                     var curve1 = ReadCurvePointer();
@@ -2213,7 +2294,9 @@ internal static partial class GRepParserV2
                     // Layout: [m_Trf: 12xf64 = basisX/Y/Z + origin]
                     // [m_symbolId: i32] [m_cda: u32]. Preceded in-stream by the GInstance's own
                     // fields which the generic walk already consumed.
-                    if (c.Pos + 104 > c.End) throw Stop;
+                    // A file of another release may store more fields or wider identifiers: its own size and offset then stand.
+                    var (infoSize, symbolOffset) = TfBlockDeserializer.FixedShapeInFile(2238, "m_symbolId") ?? (104, 96);
+                    if (c.Pos + infoSize > c.End) throw Stop;
                     var trf = new double[12];
                     bool ok = true;
                     for (int i = 0; i < 12; i++)
@@ -2221,13 +2304,13 @@ internal static partial class GRepParserV2
                         trf[i] = BitConverter.ToDouble(c.D, c.Pos + 8 * i);
                         if (!IsFinite(trf[i])) { ok = false; break; }
                     }
-                    int symId = BitConverter.ToInt32(c.D, c.Pos + 96);
+                    int symId = TfBlockDeserializer.ReadIdAt(c.D, c.Pos + symbolOffset);
                     if (c.Debug)
                         DiagnosticSink.WriteLine($"  V2 InstanceInfo qi={qi} ok={ok} symbol={symId} owner="
                             + (qi < c.QueueLinks.Count && c.QueueLinks[qi].ParentQueueIndex >= 0
                                 ? c.Queue[c.QueueLinks[qi].ParentQueueIndex].Cls : -1)
                             + $" trf=[{string.Join(',', trf.Select(value => value.ToString("G6", System.Globalization.CultureInfo.InvariantCulture)))}]");
-                    c.Take(104);
+                    c.Take(infoSize);
                     // Element ids are < ~100M in practice; larger values = misparse.
                     if (ok && symId > 0 && symId < 100_000_000)
                     {
@@ -2274,7 +2357,7 @@ internal static partial class GRepParserV2
         return true;
     }
 
-    private static readonly Lazy<bool> EdgeHasFixedLayout = new(() => TfBlockDeserializer.SerializationFields(EdgeClass) is
+    private static bool EdgeHasFixedLayout() => TfBlockDeserializer.OfTable("EdgeHasFixedLayout", () => TfBlockDeserializer.SerializationFields(EdgeClass) is
         [{ Declaring: 1246, Name: "m_GInfo", Type: 14, Mods: 0 },
          { Declaring: 1244, Name: "m_pFace", Type: 14, Mods: 19, Cnt: 2 },
          { Declaring: 1244, Name: "m_next", Type: 14, Mods: 19, Cnt: 2 },
@@ -2499,8 +2582,9 @@ internal static partial class GRepParserV2
             || c.QueueLinks[index] is not (>= 0 and int filter, "m_subNodes")
             || c.Queue[filter].Cls != 2015 || c.QueueLinks[filter] != (-1, "m_subNodes"))
             return;
-        int style = BitConverter.ToInt32(c.D, c.Pos + 4) == 0 ? BitConverter.ToInt32(c.D, c.Pos + 8) : -1;
-        (c.PlanCurveCandidates ??= []).Add((filter, handle, BitConverter.ToUInt32(c.D, c.Pos + 12), filled, style));
+        var gi = TfBlockDeserializer.GInfoLayout;
+        int style = BitConverter.ToInt32(c.D, c.Pos + gi.Control) == 0 ? TfBlockDeserializer.ReadIdAt(c.D, c.Pos + gi.Category) : -1;
+        (c.PlanCurveCandidates ??= []).Add((filter, handle, BitConverter.ToUInt32(c.D, c.Pos + gi.Flags), filled, style));
     }
 
     /// <summary>The curve groups a family symbol shows in a plan seen from above: a door's swing or closed leaf, or,
@@ -3076,7 +3160,7 @@ internal static partial class GRepParserV2
         int anchorCap = Math.Max(160, (c.BlockEnd - c.BlockStart) / 1024);
         for (int off = c.Pos + 1; anchorsTried < anchorCap && (off = NextGInfoAnchor(c.D, off, c.BlockEnd)) >= 0; off++)
         {
-            int tag = BitConverter.ToInt32(c.D, off);
+            int tag = BitConverter.ToInt32(c.D, off + TfBlockDeserializer.GInfoLayout.Tag);
             anchorsTried++;
 
             // Tag-jump first: the anchor's tag maps to a queue ordinal per class.
@@ -3127,9 +3211,14 @@ internal static partial class GRepParserV2
         {
             // GInfo is a declared four-field value object, not opaque padding: tag, control
             // command, category ElementId, flags.
-            if (!c.TryU32(out int tag) || !c.TryU32(out int control) || !c.TryU32(out int categoryId)
-                || !c.TryU32(out int rawFlags) || categoryId < -3_000_000) return false;
-            uint flags = (uint)rawFlags;
+            var shape = TfBlockDeserializer.GInfoLayout;
+            if (!c.CanRead(shape.Size)) return false;
+            int tag = BitConverter.ToInt32(c.D, c.Pos + shape.Tag);
+            int control = BitConverter.ToInt32(c.D, c.Pos + shape.Control);
+            int categoryId = TfBlockDeserializer.ReadIdAt(c.D, c.Pos + shape.Category);
+            uint flags = BitConverter.ToUInt32(c.D, c.Pos + shape.Flags);
+            c.Take(shape.Size);
+            if (categoryId < -3_000_000) return false;
             if (c.CurrentObjectHandle != 0)
                 c.ObjectGInfo[c.CurrentObjectHandle] = (tag, control, categoryId, flags);
             return true;
@@ -3186,7 +3275,7 @@ internal static partial class GRepParserV2
 
         // FamilySymbol's embedded complex-cut BRep reaches the geometry walker through
         // FamSymHandleMgr.
-        if (f.Declaring == 140 && f.Name == "m_foreignElemIdRef") { c.Take(4); return true; }
+        if (f.Declaring == 140 && f.Name == "m_foreignElemIdRef") { c.Take(TfBlockDeserializer.IdWidthOfFile); return true; }
         if (f.Declaring == 1729 && f.Name == "m_handleMap")
         {
             uint count = (uint)c.U32();
@@ -3204,7 +3293,7 @@ internal static partial class GRepParserV2
             return true;
         }
         if (f.Declaring == 1758 && f.Name == "m_flags") { c.Take(3); return true; }
-        if (f.Declaring == 322 && f.Name == "second") { c.Take(4); return true; }
+        if (f.Declaring == 322 && f.Name == "second") { c.Take(TfBlockDeserializer.IdWidthOfFile); return true; }
         if (f.Declaring == 714 && f.Name == "m_params")
         {
             ReadInlineContainer(c, 715, depth);
@@ -3366,6 +3455,25 @@ internal static partial class GRepParserV2
         return TryReadScalar(c, f, depth);
     }
 
+    /// <summary>Where the parameter, the point and the tangent of a spline node lie in its 56 bytes, as the file lays out the class: the
+    /// parameter comes first in the 2022 layout, and some files store it after the point and the tangent.</summary>
+    private static (int Parameter, int Point, int Tangent) SplineNodeLayout()
+    {
+        if (TfBlockDeserializer.SerializationFields(2021) is not { } fields) return (0, 8, 32);
+        int total = 0, parameter = 0, point = 8, tangent = 32;
+        foreach (var f in fields)
+        {
+            switch (f.Name)
+            {
+                case "m_iParametr": parameter = total; total += 8; break;
+                case "m_iPoint": point = total; total += 24; break;
+                case "m_iTangent": tangent = total; total += 24; break;
+                default: return (0, 8, 32);
+            }
+        }
+        return total == 56 ? (parameter, point, tangent) : (0, 8, 32);
+    }
+
     private static void ReadInlineContainer(Cur c, int classId, int depth)
     {
         uint count = (uint)c.U32();
@@ -3403,9 +3511,10 @@ internal static partial class GRepParserV2
                 }
                 return true;
             }
+            case 0x0B: return c.TryTake(8); // a 64-bit integer, which a later release stores where Revit 2022 has none
             case 0x04:
             {
-                if (!c.TryU32(out int value)) return false;
+                if (!(f.Wide ? c.TryId(out int value) : c.TryU32(out value))) return false;
                 bool captureModelCondition = c.CurrentObjectClass is 1999 or 2002
                     || c.RootClass == 2007 && (c.CurrentObjectClass is 1995 or 1996) && f.Name == "m_comp"
                     || c.CollectPretagged && c.CurrentObjectClass == 1996 && f.Name == "m_comp";
@@ -3448,17 +3557,27 @@ internal static partial class GRepParserV2
                 int lo = f.Mods & 0x0F;
                 if (lo == 3) return c.TryTake(4);
                 if (lo is 1 or 2) return TryReadPtr(c, f.Name);
+                // A field the file stores as another class than Revit 2022 does (a handle where 2022 has a record, or the reverse).
+                if (f.FileRef is int fileRef)
+                {
+                    if (fileRef < 0) return TryReadPoly(c, f.Name);
+                    if (TfBlockDeserializer.SerializationFields(fileRef) is not { } stored) return false;
+                    foreach (var sf in CollectionsMarshal.AsSpan(stored))
+                        if (!TryReadField(c, sf, depth + 1)) return false;
+                    return true;
+                }
                 if (f.Ref == 20)
                 {
                     // GPolyMesh.m_materialID: the material of the mesh (the mesh has no faces to
                     // carry a render style).
-                    if (c.CurrentObjectClass == 2038 && f.Name == "m_materialID" && c.CurrentQueueIndex >= 0 && c.CanRead(4))
+                    if (c.CurrentObjectClass == 2038 && f.Name == "m_materialID" && c.CurrentQueueIndex >= 0
+                        && c.CanRead(TfBlockDeserializer.IdWidthOfFile))
                     {
                         if (!c.QueueInts.TryGetValue(c.CurrentQueueIndex, out var meshValues))
                             c.QueueInts[c.CurrentQueueIndex] = meshValues = new();
-                        meshValues[f.Name] = BitConverter.ToInt32(c.D, c.Pos);
+                        meshValues[f.Name] = TfBlockDeserializer.ReadIdAt(c.D, c.Pos);
                     }
-                    return c.TryTake(4);
+                    return c.TryTake(TfBlockDeserializer.IdWidthOfFile);
                 }
                 if (f.Ref.HasValue)
                 {
@@ -3472,6 +3591,17 @@ internal static partial class GRepParserV2
             }
             default: return false;
         }
+    }
+
+    // A GInfo is a tag, a control, a category identifier and flags: 16 bytes with a four-byte identifier. A decoder that reads a
+    // record by its Revit 2022 offsets adds this to every offset behind the GInfo.
+    private static int GInfoExtra => TfBlockDeserializer.GInfoLayout.Size - 16;
+
+    // The category (graphics style) and the flags of the GInfo at a position, wherever the file stores them in it.
+    private static (int Style, uint Flags) GInfoStyle(byte[] data, int start)
+    {
+        var layout = TfBlockDeserializer.GInfoLayout;
+        return (TfBlockDeserializer.ReadIdAt(data, start + layout.Category), BitConverter.ToUInt32(data, start + layout.Flags));
     }
 
     private static bool TryReadString(Cur c)
@@ -3498,7 +3628,7 @@ internal static partial class GRepParserV2
     private static bool TryReadReference(Cur c, int handle, string field)
     {
         if (!c.CanRead(2)) return false;
-        ushort cls = BitConverter.ToUInt16(c.D, c.Pos); c.Pos += 2;
+        ushort cls = TfBlockDeserializer.CanonicalTag(BitConverter.ToUInt16(c.D, c.Pos)); c.Pos += 2;
         if (cls == 4) return TryReadGInfoTail(c);
         if (!TfBlockDeserializer.HasClass(cls)) return false;
         Enqueue(c, cls, handle, field);
@@ -5535,7 +5665,7 @@ internal static partial class GRepParserV2
             if (!(Unit(x) && Unit(y) && Unit(z))) return false;
             if (Math.Abs(x.Dot(y)) > 1e-9 || Math.Abs(x.Dot(z)) > 1e-9 || Math.Abs(y.Dot(z)) > 1e-9) return false;
             uint pv = BitConverter.ToUInt32(d, p + 96);
-            ushort pcls = BitConverter.ToUInt16(d, p + 100);
+            ushort pcls = TfBlockDeserializer.CanonicalTag(BitConverter.ToUInt16(d, p + 100));
             if (pcls != 1974 && pcls != 1736) return false;
             sr = new SurfaceRec { Kind = SurfKind.Rev, O = o.ToArray(), X = x.ToArray(), Y = y.ToArray(), Z = z.ToArray(), Env = ReadEnvelope(p), ProfileHandle = pv, Orient = d[p - 1] };
             return true;

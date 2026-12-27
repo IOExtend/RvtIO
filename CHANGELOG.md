@@ -353,6 +353,9 @@ API between minor releases.
 
 ### Changed
 
+- Every release is read by the class numbers and field lists its own file stores, with the 4-byte (Revit 2020 to 2023) or 8-byte (Revit 2024 and later) element identifiers it uses; nothing is rewritten into the Revit 2022 layout first. The rewrite lost blocks, failed on some files (`Stream was too long`) and held a second copy of the streams. Block headers keep the file's own size and class tag; a file of 8-byte identifiers is presented to the readers with only the owner of each record and block narrowed to its document-local key. Values the rewrite took from misaligned data (a view crop frame with a denormal origin, a wall cross section of 0 in a release that has none, a parameter definition or a family name taken from a neighbouring string) are now absent, and a block the rewrite lost is now read. A file whose own class schema cannot be read is read as before, without the layout, and keeps `GeometryUndecoded`. The compact and full JSON exports read each file once, by its own layout, like the IFC, GLB, CSV and scene exports. Known limits of a file of 8-byte identifiers: the site contour lines of a surface saved in the newest layout (a changed contour wrapper) and the edge history of a roof profile are not read.
+- `RvtReaderOptions.R22Layout` and `PreserveWideLayout`, the `--r22-layout` and `--no-r22-layout` options of the command line tool and the `r22-layout` and `wide-model` progress phases are obsolete: the options are accepted and change nothing, and the phases are no longer reported. The command line tool prints a warning for the two flags. The code that read a file of 8-byte identifiers through the rewrite is removed (the host areas and volumes of Revit 2027 elements are still measured from the solids stored in their own records); `R22Transcoder` stays only for the downgrade writer.
+- Files of other releases than Revit 2022 report what their own records state where a neighbouring string, id or category was reported before: a symbol, a dimension style, a font, a view and a tile pattern type have the name their record stores, an element of a class that declares no name has none, and a parameter defined in the file has its caption (`Caption [id]` where two definitions share it) instead of `Param_<id>`. `--full-json` on its own no longer lists the records of loaded family documents that are not in the element table of a Revit 2020 to 2023 file, as together with the other exports. The output for a Revit 2022 file does not change.
 - PDF printing no longer reads the fonts installed on the machine or measures text with Windows, so a print has the same text
   layout on Windows, Linux and macOS. It embeds the bundled Liberation Sans and Liberation Mono for Arial and Courier New.
   Arial Narrow is drawn with Liberation Sans at 82% of its width and Arial Black with its bold face at 115%, which keeps their
@@ -373,6 +376,14 @@ API between minor releases.
   faces although the host stores none for the stand-in form, two parameters of a symbol that give one text differently are
   refused, and a seam crossing a hair beyond the end of a section is found. The page reads the reach of an ellipse of a sweep
   with both its semi-axes, as C# does.
+- A partition stream without framing that decodes to more than one array holds (about 2 GiB) is read: the element record scan
+  goes through it in windows. Before, the read ended with the limit `partition-record-scan`, which no longer exists.
+- A partition stream of a file of 8-byte identifiers whose structure ends before the stream does is reported: the issue
+  `stopped-early` of the export report and of the scene diagnostics names the decoded byte and what stands there, and
+  `--strict` refuses such a read. Before, only the diagnostic log said so.
+- A floor or ceiling cut by a shaft opening that is older than itself has the area and the perimeter of its solid, without the
+  opening, where the solid is a measured vertical prism; for any other solid they are left out. Its area was reported with the
+  opening, or not at all.
 - A type of a family whose dimension measures to an end of a whole circle of a profile is now refused. The dimension moved nothing of
   the circle, so a type with another value showed the shape of the saved one.
 - A computed type of a family now draws a combination of forms without voids as the one solid its forms make, as Revit does, in C# and

@@ -182,6 +182,12 @@ internal sealed class CompactIfcParameters : ICompactPropertySource
         }
     }
 
+    /// <summary>An Integer -1 that no field of the file stores: the default of a parameter nobody set, read from the record body. None
+    /// of the IFC parameters is an integer holding -1 (the export flag is 0 or 1, the others are strings), so it stores nothing and
+    /// does not hide the listing in a file read by its own schema.</summary>
+    private static bool IsUnsetPlaceholder(Parameter parameter) =>
+        !parameter.FromNativeFields && parameter.StorageType == StorageType.Integer && parameter.Value is -1;
+
     /// <summary>The class name of an element: the name of its own Tf class, except for the classes the
     /// reader's schema names differently.</summary>
     internal static string? ClassName(Element element) => CompactNodeBuilder.ResolveClassName(element, out _);
@@ -276,7 +282,7 @@ internal sealed class CompactIfcParameters : ICompactPropertySource
             {
                 if (operation != null) operation = parameter.Value as string ?? "";
             }
-            else if (OwnedIds.Contains(parameter.Id))
+            else if (OwnedIds.Contains(parameter.Id) && !(element.ReadByOwnSchema && IsUnsetPlaceholder(parameter)))
                 (stored ??= []).Add(parameter.Id);
         }
         Guid? exportId = element.SerializedExportId;

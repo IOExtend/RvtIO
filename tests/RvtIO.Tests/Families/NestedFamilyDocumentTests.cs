@@ -19,7 +19,7 @@ public class NestedFamilyDocumentTests
     public void TheDocumentOfALoadedFamilyIsReadFromItsBlock()
     {
         string path = TestFiles.FindRelative("families/cast-iron-bend.rfa");
-        var document = RvtDocument.Open(path, new RvtReaderOptions { R22Layout = true });
+        var document = RvtDocument.Open(path, new RvtReaderOptions());
         using var root = RootStorage.OpenRead(path);
 
         var nested = FamilyRecordReader.Read(root, document.RawData, null, KombiGripFamily, null, KombiGripBlock);
@@ -48,7 +48,7 @@ public class NestedFamilyDocumentTests
     public void AFamilyOfAnotherReleaseComputesTheTypesOfItsLoadedFamilies()
     {
         var document = RvtDocument.Open(TestFiles.FindRelative("families/loaded-forms-2021.rfa"),
-            new RvtReaderOptions { R22Layout = true });
+            new RvtReaderOptions());
 
         Assert.DoesNotContain(document.RawData.Elements, element => element.IsDiscovered);
         Assert.All(Enumerable.Range(0, document.RawData.Family!.Types!.Types.Count),
@@ -61,7 +61,7 @@ public class NestedFamilyDocumentTests
     public void AnAssemblyOfAnotherReleaseThatDrawsNothingIsNoGap()
     {
         var document = RvtDocument.Open(TestFiles.FindRelative("families/empty-assembly-2021.rfa"),
-            new RvtReaderOptions { R22Layout = true });
+            new RvtReaderOptions());
 
         Assert.Empty(ElementMeshes.Extract(document).FamilyGaps);
     }
@@ -69,12 +69,12 @@ public class NestedFamilyDocumentTests
     // Of the other releases only that is read so: for a project, a family with 64-bit ids (its records outside the table are
     // not known to be loaded families' only) and a family read by its own schema nothing outside the table is built.
     [SkippableTheory]
-    [InlineData("2020/Test_2020.rvt", true)]
-    [InlineData("2025/rac_advanced_sample_family.rfa", true)]
-    [InlineData("families/stray-record-2021.rfa", false)]
-    public void OtherFilesBuildTheElementsOfTheirTableOnly(string file, bool r22Layout)
+    [InlineData("2020/Test_2020.rvt")]
+    [InlineData("2025/rac_advanced_sample_family.rfa")]
+    [InlineData("families/stray-record-2021.rfa")]
+    public void OtherFilesBuildTheElementsOfTheirTableOnly(string file)
     {
-        var info = RvtDocument.Open(TestFiles.FindRelative(file), new RvtReaderOptions { R22Layout = r22Layout }).RawData;
+        var info = RvtDocument.Open(TestFiles.FindRelative(file), new RvtReaderOptions()).RawData;
 
         Assert.Null(info.LoadedFamilyElements);
         Assert.DoesNotContain(info.Elements, element => element.IsDiscovered);
@@ -86,7 +86,7 @@ public class NestedFamilyDocumentTests
     public void DocumentsThatShareABlockNumberAreReadApart()
     {
         string path = TestFiles.FindRelative("families/shared-block-number.rfa");
-        var document = RvtDocument.Open(path, new RvtReaderOptions { R22Layout = true });
+        var document = RvtDocument.Open(path, new RvtReaderOptions());
         using var root = RootStorage.OpenRead(path);
         long owner = document.FamilyOwnerId!.Value;
         var pair = NestedFamilies.Read(root, null, owner).Families.GroupBy(family => family.Block)

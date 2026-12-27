@@ -77,6 +77,32 @@ public class FramedElementTypesTests
         Assert.Equal(expected, fixture.TypeOf(10));
     }
 
+    /// <summary>In a file read by its own layout the type parameters and an empty name of a stair part follow the stored type, also when
+    /// the type id is right already.</summary>
+    [Theory]
+    [InlineData(true, 99, 77, 2)]
+    [InlineData(true, 40, null, 2)]
+    [InlineData(false, 40, 77, 1)]
+    public void AStairPartOfAnOwnLayoutPrintsItsStoredType(bool ownLayout, int typeId, int? guessed, int parameters)
+    {
+        var fixture = new Fixture();
+        fixture.Add("StairsRun", 10, w => fixture.Id(w, 20));
+        fixture.Add("StairsElement", 20, w => fixture.Id(w, 30));
+        fixture.Add("StairsType", 30, w => fixture.StairsType(w, 40, 50));
+        fixture.Add("StairsRunType", 40);
+        var run = new Element { Id = 10, TypeId = typeId };
+        if (guessed is int id)
+            run.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.ELEM_TYPE_PARAM, "ELEM_TYPE_PARAM", StorageType.ElementId, id));
+
+        fixture.ApplyTo([run, new Element { Id = 40, Name = "Run type" }], ownLayout);
+
+        Assert.Equal(40, run.TypeId);
+        Assert.Equal(ownLayout ? "Run type" : null, run.Name);
+        Assert.Equal(ownLayout, run.StairTypeParametersFilled);
+        Assert.Equal(parameters, run.Parameters.Count);
+        Assert.All(run.Parameters, parameter => Assert.Equal(ownLayout ? 40 : 77, parameter.Value));
+    }
+
     [Theory]
     [InlineData("StairsRun", 20, false, false, 40, 40)]
     [InlineData("StairsLanding", 20, false, false, 40, 40)]
@@ -602,6 +628,15 @@ public class FramedElementTypesTests
             Assert.Equal(1, types.Apply(state, [element], unroutedTypePartitions: null, recoverUnanchoredTypes: false));
             Assert.True(scratch.Reads > 0);
             return element.TypeId;
+        }
+
+        internal void ApplyTo(IReadOnlyList<Element> elements, bool ownLayout)
+        {
+            var state = new ParsingState
+            {
+                ElemTable = new(_ids.ToDictionary(id => (uint)id, _ => 0u)), WideSchema = ownLayout ? new FileSchema(_schema) : null, R22View = true,
+            };
+            FramedElementTypes.Apply(_schema, new Dictionary<Guid, SchemaField[]?>(), _frames, state, elements);
         }
 
         internal long Apply(Element element, bool wasRouted = false, int? stairOwner = null,

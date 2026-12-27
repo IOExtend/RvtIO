@@ -23,6 +23,8 @@ internal static partial class TfStreamWalker
     public delegate void RecordVisitor(byte[] segment, int recordStart, uint eid);
 
     private const int MaxBlock = 1_100_000; // > any real block/record size we accept
+    /// <summary>The walk accepts blocks of fewer data bytes than this.</summary>
+    internal const uint MaxWalkedData = 1_000_000;
     private const int SegmentTarget = 1_400_000_000;
     // Freeform family symbols can exceed the anchored walk's MaxBlock.
     private const int MaxTargetBlock = 8_000_000;
@@ -210,6 +212,8 @@ internal static partial class TfStreamWalker
             position += nonzero + 1;
         }
         if (!BitConverter.IsLittleEndian || !Vector128.IsHardwareAccelerated) return position;
+        // the class tag of the ElementHeader in a file read by its own layout; a tag no record carries where the file has none
+        ushort ownMagic = TfBlockDeserializer.SignatureTag(1340);
         int width = Vector128<byte>.Count;
         int vectorLimit = Math.Min(stop, length - 11);
         ref byte first = ref MemoryMarshal.GetArrayDataReference(data);
@@ -227,7 +231,8 @@ internal static partial class TfStreamWalker
                 var r20 = Vector256.Equals(low, Vector256.Create((byte)0xF8)) & Vector256.Equals(high, Vector256.Create((byte)0x04));
                 if (!zeroClass) block &= ~Vector256.Equals(low | high | middleSize, Vector256<byte>.Zero);
                 var ownerHigh = Vector256.LoadUnsafe(ref first, (nuint)(position + 3));
-                uint candidates = ((block | r22 | r20) & ~ownerHigh).ExtractMostSignificantBits();
+                var own = Vector256.Equals(low, Vector256.Create((byte)ownMagic)) & Vector256.Equals(high, Vector256.Create((byte)(ownMagic >> 8)));
+                uint candidates = ((block | r22 | r20 | own) & ~ownerHigh).ExtractMostSignificantBits();
                 if (candidates != 0) return position + BitOperations.TrailingZeroCount(candidates);
             }
         }
@@ -236,6 +241,8 @@ internal static partial class TfStreamWalker
         var r22High = Vector128.Create((byte)0x05);
         var r20Low = Vector128.Create((byte)0xF8);
         var r20High = Vector128.Create((byte)0x04);
+        var ownLow = Vector128.Create((byte)ownMagic);
+        var ownHigh = Vector128.Create((byte)(ownMagic >> 8));
         for (; position <= vectorLimit - width; position += width)
         {
             var low = Vector128.LoadUnsafe(ref first, (nuint)(position + 8));
@@ -249,7 +256,8 @@ internal static partial class TfStreamWalker
             if (!zeroClass) block &= ~Vector128.Equals(low | high | middleSize, Vector128<byte>.Zero);
             // ParseItem rejects owners above int.MaxValue. Only the sign bit of each lane is extracted.
             var ownerHigh = Vector128.LoadUnsafe(ref first, (nuint)(position + 3));
-            uint candidates = ((block | r22 | r20) & ~ownerHigh).ExtractMostSignificantBits();
+            var own = Vector128.Equals(low, ownLow) & Vector128.Equals(high, ownHigh);
+            uint candidates = ((block | r22 | r20 | own) & ~ownerHigh).ExtractMostSignificantBits();
             if (candidates != 0) return position + BitOperations.TrailingZeroCount(candidates);
         }
         return position;
@@ -285,6 +293,7 @@ internal static partial class TfStreamWalker
         var currentGeometry = new List<int>();
         var earlierGeometry = new List<int>();
         var curves = new List<int>();
+        var markers = BlockMarkers.OfFile();
         while (i < chunks.Count)
         {
             long size = carry.Length;
@@ -298,7 +307,7 @@ internal static partial class TfStreamWalker
             bool last = i >= chunks.Count;
             int scanLimit = last ? seg.Length : Math.Max(0, seg.Length - MaxTargetBlock);
             sources?.SetSegment(chunks, start, i, carry.Length);
-            ScanMarkers(seg, 12, Math.Min(scanLimit + 12, seg.Length - 1), Record);
+            ScanMarkers(seg, 12, Math.Min(scanLimit + 12, seg.Length - 1), Record, markers);
 
             // Keep class priority and stream order within each class.
             Emit(currentGeometry);
@@ -316,12 +325,8 @@ internal static partial class TfStreamWalker
                 int blockStart = marker - 12;
                 uint dataSize = LittleEndianBytes.U32(seg, blockStart + 8);
                 if (dataSize < 20 || dataSize >= MaxTargetBlock || blockStart + 16L + dataSize > seg.Length) return;
-                var matches = seg[marker] switch
-                {
-                    0xD7 => currentGeometry,
-                    0xD6 => earlierGeometry,
-                    _ => curves,
-                };
+                ushort markerTag = (ushort)(seg[marker] | seg[marker + 1] << 8);
+                var matches = markerTag == markers.Current ? currentGeometry : markerTag == markers.Earlier ? earlierGeometry : curves;
                 matches.Add(blockStart);
             }
 
@@ -332,17 +337,28 @@ internal static partial class TfStreamWalker
                     uint eid = LittleEndianBytes.U32(seg, blockStart);
                     if (targetIds.Contains(eid))
                         visit(seg, blockStart, LittleEndianBytes.U32(seg, blockStart + 8),
-                            LittleEndianBytes.U16(seg, blockStart + 12), eid);
+                            TfBlockDeserializer.CanonicalTag(LittleEndianBytes.U16(seg, blockStart + 12)), eid);
                 }
                 matches.Clear();
             }
         }
     }
 
-    private static bool IsBlockMarker(byte low, byte high) =>
-        high == 0x07 && low is 0xD7 or 0xD6 || high == 0x03 && low == 0x46;
+    /// <summary>The class tags that mark a geometry block of the current copy, one of an earlier copy and a sketch-line curve: 0x07D7,
+    /// 0x07D6 and 0x0346 in the Revit 2022 layout, the file's own numbers for a file read by its layout.</summary>
+    internal readonly record struct BlockMarkers(ushort Current, ushort Earlier, ushort Curve)
+    {
+        internal static BlockMarkers OfFile() => new(
+            TfBlockDeserializer.SignatureTag(2007), TfBlockDeserializer.SignatureTag(2006), TfBlockDeserializer.SignatureTag(838));
 
-    private static void ScanMarkers(byte[] data, int start, int end, Action<int> record)
+        internal bool IsMarker(byte low, byte high)
+        {
+            ushort tag = (ushort)(low | high << 8);
+            return tag != 0 && (tag == Current || tag == Earlier || tag == Curve);
+        }
+    }
+
+    private static void ScanMarkers(byte[] data, int start, int end, Action<int> record, in BlockMarkers markers)
     {
         int position = start;
         if (BitConverter.IsLittleEndian && Vector256.IsHardwareAccelerated)
@@ -353,10 +369,10 @@ internal static partial class TfStreamWalker
             {
                 var low = Vector256.LoadUnsafe(ref first, (nuint)position);
                 var high = Vector256.LoadUnsafe(ref first, (nuint)(position + 1));
-                var geometry = Vector256.Equals(low & Vector256.Create((byte)0xFE), Vector256.Create((byte)0xD6))
-                    & Vector256.Equals(high, Vector256.Create((byte)0x07));
-                var curve = Vector256.Equals(low, Vector256.Create((byte)0x46))
-                    & Vector256.Equals(high, Vector256.Create((byte)0x03));
+                var geometry = Vector256.Equals(low, Vector256.Create((byte)markers.Current)) & Vector256.Equals(high, Vector256.Create((byte)(markers.Current >> 8)))
+                    | Vector256.Equals(low, Vector256.Create((byte)markers.Earlier)) & Vector256.Equals(high, Vector256.Create((byte)(markers.Earlier >> 8)));
+                var curve = Vector256.Equals(low, Vector256.Create((byte)markers.Curve))
+                    & Vector256.Equals(high, Vector256.Create((byte)(markers.Curve >> 8)));
                 uint candidates = (geometry | curve).ExtractMostSignificantBits();
                 while (candidates != 0)
                 {
@@ -368,17 +384,19 @@ internal static partial class TfStreamWalker
         else if (BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated)
         {
             int width = Vector128<byte>.Count;
-            var geometryMask = Vector128.Create((byte)0xFE);
-            var geometryLow = Vector128.Create((byte)0xD6);
-            var geometryHigh = Vector128.Create((byte)0x07);
-            var curveLow = Vector128.Create((byte)0x46);
-            var curveHigh = Vector128.Create((byte)0x03);
+            var currentLow = Vector128.Create((byte)markers.Current);
+            var currentHigh = Vector128.Create((byte)(markers.Current >> 8));
+            var earlierLow = Vector128.Create((byte)markers.Earlier);
+            var earlierHigh = Vector128.Create((byte)(markers.Earlier >> 8));
+            var curveLow = Vector128.Create((byte)markers.Curve);
+            var curveHigh = Vector128.Create((byte)(markers.Curve >> 8));
             ref byte first = ref MemoryMarshal.GetArrayDataReference(data);
             for (; position <= end - width; position += width)
             {
                 var low = Vector128.LoadUnsafe(ref first, (nuint)position);
                 var high = Vector128.LoadUnsafe(ref first, (nuint)(position + 1));
-                var geometry = Vector128.Equals(low & geometryMask, geometryLow) & Vector128.Equals(high, geometryHigh);
+                var geometry = Vector128.Equals(low, currentLow) & Vector128.Equals(high, currentHigh)
+                    | Vector128.Equals(low, earlierLow) & Vector128.Equals(high, earlierHigh);
                 var curve = Vector128.Equals(low, curveLow) & Vector128.Equals(high, curveHigh);
                 uint candidates = (geometry | curve).ExtractMostSignificantBits();
                 while (candidates != 0)
@@ -389,16 +407,17 @@ internal static partial class TfStreamWalker
             }
         }
         for (; position < end; position++)
-            if (IsBlockMarker(data[position], data[position + 1])) record(position);
+            if (markers.IsMarker(data[position], data[position + 1])) record(position);
     }
 
-    private static void ScanWindow(byte[] bytes, int loadedLength, int availableLength, int start, int stop, byte? marker,
+    private static void ScanWindow(byte[] bytes, int loadedLength, int availableLength, int start, int stop, ushort? marker,
         int maxBlock, HashSet<uint>? targetIds, BlockVisitor visit)
     {
         int end = Math.Min(stop, loadedLength - 13) + 12;
+        var markers = BlockMarkers.OfFile();
         if (marker == null && BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated)
         {
-            ScanMarkers(bytes, start + 12, end, VisitMarker);
+            ScanMarkers(bytes, start + 12, end, VisitMarker, markers);
             return;
         }
 
@@ -406,10 +425,11 @@ internal static partial class TfStreamWalker
         for (int p = start + 12; p < end; p++)
         {
             var search = span[p..end];
-            int rel = marker is byte selected ? search.IndexOf(selected) : search.IndexOfAny((byte)0xD7, (byte)0xD6, (byte)0x46);
+            int rel = marker is ushort selected ? search.IndexOf((byte)selected)
+                : search.IndexOfAny((byte)markers.Current, (byte)markers.Earlier, (byte)markers.Curve);
             if (rel < 0) break;
             p += rel;
-            if (IsBlockMarker(bytes[p], bytes[p + 1])) VisitMarker(p);
+            if (marker is ushort only ? LittleEndianBytes.U16(bytes, p) == only : markers.IsMarker(bytes[p], bytes[p + 1])) VisitMarker(p);
         }
 
         void VisitMarker(int p)
@@ -419,7 +439,7 @@ internal static partial class TfStreamWalker
             if (targetIds != null && !targetIds.Contains(eid)) return;
             uint ds = LittleEndianBytes.U32(bytes, bs + 8);
             if (ds >= 20 && ds < maxBlock && bs + 16L + ds <= availableLength)
-                visit(bytes, bs, ds, LittleEndianBytes.U16(bytes, p), eid);
+                visit(bytes, bs, ds, TfBlockDeserializer.CanonicalTag(LittleEndianBytes.U16(bytes, p)), eid);
         }
     }
 
@@ -430,7 +450,7 @@ internal static partial class TfStreamWalker
         uint eid = LittleEndianBytes.U32(buf, pos);
         if (!ElementIdEncoding.IsSupported(eid) && eid != 0) return null;
         ushort magic = LittleEndianBytes.U16(buf, pos + 8);
-        if (magic is 0x053C or 0x04F8)
+        if (TfBlockDeserializer.IsRecordMagic(magic))
         {
             uint bodySize = LittleEndianBytes.U32(buf, pos + 4);
             if (bodySize < 500_000 && pos + 12 + bodySize <= n && eid != 0 && knownIds.Contains(eid))
@@ -440,11 +460,11 @@ internal static partial class TfStreamWalker
         uint ds = LittleEndianBytes.U32(buf, pos + 8);
         // Every block needs a size echo. An owner outside ElemTable (including loaded
         // family symbols) can anchor with that echo and a payload of at least eight bytes.
-        if (ds >= 1_000_000 || pos + 16 + ds > n
+        if (ds >= MaxWalkedData || pos + 16 + ds > n
             || LittleEndianBytes.U32(buf, pos + 12 + (int)ds) != ds
             || (ds < 8 && (eid == 0 || !knownIds.Contains(eid))))
             return null;
-        ushort ci = LittleEndianBytes.U16(buf, pos + 12);
+        ushort ci = TfBlockDeserializer.CanonicalTag(LittleEndianBytes.U16(buf, pos + 12));
         return TfBlockDeserializer.HasClass(ci) ? (true, 16 + (int)ds, eid, ci, ds) : null;
     }
 }

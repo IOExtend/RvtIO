@@ -17,8 +17,8 @@ namespace RvtIO.Parsing;
 /// to the payload bytes, and the queued objects are written in the order of the target pointer fields (Revit 2024 and later
 /// store many classes in another order). A field renamed between the releases is matched by an explicit map; an
 /// <c>ESEntity</c> blob is read by the schema it names and left empty, since the target release keeps the schemas in another
-/// field. <see cref="Stream"/> and <see cref="Framed"/> keep the block bytes with the root class tag <c>0xFFFE</c> when a block
-/// cannot be rewritten; the downgrade writer leaves such an element out instead.
+/// field. A payload that cannot be rewritten keeps the root class tag <c>0xFFFE</c> (<see cref="UnknownTag"/>); the downgrade writer
+/// leaves such an element out instead. Only the downgrade writer uses this class: a read takes every file by its own layout.
 /// </summary>
 internal sealed class R22Transcoder
 {
@@ -43,8 +43,6 @@ internal sealed class R22Transcoder
     private readonly HashSet<int> _legacyHostedLoads = [];
     private readonly int _sourceWidth;
     private readonly int _sourceIdentifier;
-    private readonly ElementIdMap? _ids;
-    private readonly bool _forReader;
     private readonly int _targetIdentifierWidth;
     private readonly bool _tagMapping;
     private readonly bool _clearAnalyticalMemberGeometry;
@@ -68,10 +66,9 @@ internal sealed class R22Transcoder
         int[] TargetIndex, bool[] TargetPresent, bool Reordered, bool[] Narrow);
 
     internal R22Transcoder(SchemaDocument source, SchemaDocument target, int sourceIdWidth,
-        IReadOnlyDictionary<Guid, SchemaField[]?>? entitySchemas = null, bool tagMapping = false, int? downgradeRelease = null, ElementIdMap? ids = null, bool forReader = false)
+        IReadOnlyDictionary<Guid, SchemaField[]?>? entitySchemas = null, bool tagMapping = false, int? downgradeRelease = null)
     {
         _tagMapping = tagMapping;
-        _forReader = forReader;
         _uniqueElementSlots = downgradeRelease switch { 2020 => 78, 2021 => 81, 2022 => 83, 2023 => 85, _ => null };
         if (downgradeRelease == 2023)
             _legacyPropagationRule = source.Classes.FirstOrDefault(c => c.Name == "OneDependencyPropagationFilterData"
@@ -103,9 +100,9 @@ internal sealed class R22Transcoder
             // The 2022 table declares this preview class, but released Revit 2022 rejects its instances.
             if (downgradeRelease == 2022 && c.Name == ContextualAnalyticalMember) continue;
             if (_targetByName.TryGetValue(c.Name, out int id)
-                || (!_forReader && RenamedClasses.TryGetValue(c.Name, out string? renamedClass) && _targetByName.TryGetValue(renamedClass, out id))
+                || (RenamedClasses.TryGetValue(c.Name, out string? renamedClass) && _targetByName.TryGetValue(renamedClass, out id))
                 || (_tagMapping && TagRenamedClasses.TryGetValue(c.Name, out string? renamed) && _targetByName.TryGetValue(renamed, out id))
-                || (!_forReader && ProjectedClasses.TryGetValue(c.Name, out var projection) && _targetByName.TryGetValue(projection.TargetClass, out id)))
+                || (ProjectedClasses.TryGetValue(c.Name, out var projection) && _targetByName.TryGetValue(projection.TargetClass, out id)))
                 _tagMap[c.Id] = id;
         }
         if (downgradeRelease is <= 2022 && source.Classes.FirstOrDefault(c => c.Name == "LoadBCBase") is { } loadBase)
@@ -118,7 +115,6 @@ internal sealed class R22Transcoder
                 if (!IsKindOf(_target, targetClass, targetElement))
                     _nonElementRecordClasses.Add(sourceClass);
         _sourceWidth = sourceIdWidth;
-        _ids = ids;
         _sourceIdentifier = source.Classes.FirstOrDefault(c => c.Name == "ElementId")?.Id ?? -1;
         // the width of an ElementId value in the target file: 8 bytes when the identifier class stores m_id64, else 4
         _targetIdentifierWidth = target.Classes.FirstOrDefault(c => c.Name == "Identifier") is { } targetIdentifier
@@ -147,8 +143,6 @@ internal sealed class R22Transcoder
     internal bool CanWriteRecord(int sourceClass, bool isElement) =>
         _tagMap.ContainsKey(sourceClass) && (!isElement || !_nonElementRecordClasses.Contains(sourceClass));
 
-    internal int TargetId(int sourceClass) => _tagMap.GetValueOrDefault(sourceClass);
-
     /// <summary>True when the file's own class table declares the class.</summary>
     internal bool HasSourceClass(int sourceClass) => _source.ContainsKey(sourceClass);
 
@@ -170,7 +164,6 @@ internal sealed class R22Transcoder
         return false;
     }
 
-
     /// <summary>
     /// The element ids the written file holds (<paramref name="present"/>) and the highest one, plus
     /// the ids explicitly left out (<paramref name="dropped"/>): only a reference to a dropped id is
@@ -186,552 +179,15 @@ internal sealed class R22Transcoder
 
     internal void SetDroppedElementIds(IReadOnlySet<ulong> dropped) => _droppedElements = [.. dropped];
 
-
-    /// <summary>Where <see cref="Stream"/> wrote a block of its input: <see cref="At"/> in the concatenation of the chunks it
-    /// returned, for <see cref="Length"/> bytes; the block was <see cref="SourceLength"/> bytes in the input.</summary>
-    internal readonly record struct Placed(long At, int Length, int SourceLength, bool Rewritten);
-
-    /// <summary>The chunks of one partition stream in the 2022 layout, cut at item boundaries; the input is the same stream
-    /// concatenated. Bytes outside the section grammar are copied as they are.</summary>
-    internal PartitionChunks Stream(IReadOnlyList<byte[]> chunks, out Stats stats, Dictionary<long, Placed>? placed = null,
-        PartitionChunks.Backing? backing = null)
+    private readonly struct PayloadInput(ReadOnlyMemory<byte> bytes)
     {
-        var source = new ChunkInput(chunks);
-        var result = new PartitionChunks(backing);
-        using var output = new MemoryStream();
-        stats = new Stats();
-        int w = _sourceWidth;
-        long n = source.Length, p = 0;
-        long flushed = 0;
-        var counts = stats;
-        void Flush(bool force)
-        {
-            if (output.Length == 0 || (!force && output.Length < 1 << 20)) return;
-            flushed += output.Length;
-            result.Add(output.ToArray());
-            output.SetLength(0);
-        }
-        void Block(int length, bool root)
-        {
-            long at = flushed + output.Length;
-            var (data, start) = source.Bytes(p, length);
-            bool rewritten = WriteBlock(data, start, output, counts, root);
-            placed?.Add(p, new(at, (int)(flushed + output.Length - at), length, rewritten));
-        }
-        void Separator(int length, bool counted)
-        {
-            // ff*W [u32 k]? 00*8 in the source width, ff*4 ... in the target width
-            Span<byte> sep = stackalloc byte[16];
-            sep.Clear();
-            sep[..4].Fill(0xFF);
-            if (counted) BinaryPrimitives.WriteUInt32LittleEndian(sep[4..], source.UInt32(p + w));
-            output.Write(sep[..(counted ? 16 : 12)]);
-            p += length;
-        }
-        bool IsSeparator(long at) => at + w <= n && source.Span(at, w).IndexOfAnyExcept((byte)0xFF) < 0;
-        bool TryItem(long at, bool block, out int length)
-        {
-            length = 0;
-            int head = w + (block ? 8 : 4);
-            if (at + head + 4 > n) return false;
-            uint size = source.UInt32(at + head - 4);
-            if (size < 2 || size > (block ? 64_000_000u : 8_000_000u) || at + head + 4 + size > n
-                || source.UInt32(at + head + size) != size) return false;
-            length = head + (int)size + 4;
-            return true;
-        }
-        bool HasRecordlessSectionAhead(long at)
-        {
-            if (at + w + 8 > n || !IsSeparator(at) || source.Span(at + w, 8).IndexOfAnyExcept((byte)0) >= 0) return false;
-            long q = at + w + 8;
-            while (!IsSeparator(q) && TryItem(q, true, out int len)) q += len;
-            if (q + w + 12 > n || !IsSeparator(q) || source.Span(q + w + 4, 8).IndexOfAnyExcept((byte)0) >= 0) return false;
-            q += w + 12;
-            while (!IsSeparator(q) && TryItem(q, true, out int len)) q += len;
-            return q + w + 12 <= n && IsSeparator(q) && source.Span(q + w + 4, 8).IndexOfAnyExcept((byte)0) < 0;
-        }
-        while (p < n)
-        {
-            // section: records
-            long recordsAt = p;
-            while (!IsSeparator(p) && TryItem(p, false, out int length))
-            {
-                var (data, start) = source.Bytes(p, length);
-                WriteRecord(data, start, output, stats);
-                p += length;
-                Flush(false);
-            }
-            if (!IsSeparator(p) || p + w + 8 > n || (p == recordsAt && !HasRecordlessSectionAhead(p))) break;
-            Separator(w + 8, false);
-            // root blocks
-            while (!IsSeparator(p) && TryItem(p, true, out int length))
-            {
-                Block(length, root: true);
-                p += length;
-                Flush(false);
-            }
-            if (!IsSeparator(p) || p + w + 12 > n) break;
-            Separator(w + 12, true);
-            // second blocks (one per record: placeholders and geometry)
-            while (!IsSeparator(p) && TryItem(p, true, out int length))
-            {
-                Block(length, root: false);
-                p += length;
-                Flush(false);
-            }
-            if (!IsSeparator(p) || p + w + 12 > n) break;
-            Separator(w + 12, true);
-            Flush(true);
-        }
-        if (p < n)
-        {
-            if (n - p > TfStreamWalker.MaxResidentChunk - output.Length)
-            {
-                // The tail cannot be read as one array. Keep its original segments.
-                Flush(true);
-                source.AppendTail(p, result);
-            }
-            else
-            {
-                // Preserve the original unparsed tail as one chunk for the legacy scanners.
-                source.CopyTail(p, output);
-            }
-            stats.StoppedBytes = Convert.ToHexString(source.Span(p, (int)Math.Min(48, n - p)));
-        }
-        Flush(true);
-        stats.UnparsedBytes = n - p;
-        stats.StoppedAt = p;
-        return result;
-    }
-
-    private sealed class ChunkInput
-    {
-        private readonly IReadOnlyList<byte[]> _chunks;
-        private readonly long[] _starts;
-        private int _current = -1;
-        private byte[] _data = [];
-
-        internal ChunkInput(IReadOnlyList<byte[]> chunks)
-        {
-            _chunks = chunks;
-            _starts = new long[chunks.Count + 1];
-            for (int index = 0; index < chunks.Count; index++)
-                _starts[index + 1] = _starts[index] + PartitionChunks.LengthAt(chunks, index);
-        }
-
-        internal long Length => _starts[^1];
-
-        private int Locate(long at)
-        {
-            if (_current < 0 || at < _starts[_current] || at >= _starts[_current + 1])
-            {
-                int index = Array.BinarySearch(_starts, at);
-                if (index < 0) index = ~index - 1;
-                while (at == _starts[index + 1]) index++;
-                _data = _chunks[index];
-                _current = index;
-            }
-            return (int)(at - _starts[_current]);
-        }
-
-        internal (byte[] Data, int Offset) Bytes(long at, int count)
-        {
-            int offset = Locate(at);
-            if (count <= _data.Length - offset) return (_data, offset);
-            var buffer = new byte[count];
-            for (int copied = 0; copied < count;)
-            {
-                offset = Locate(at + copied);
-                int length = Math.Min(count - copied, _data.Length - offset);
-                _data.AsSpan(offset, length).CopyTo(buffer.AsSpan(copied));
-                copied += length;
-            }
-            return (buffer, 0);
-        }
-
-        internal ReadOnlySpan<byte> Span(long at, int count)
-        {
-            var (data, offset) = Bytes(at, count);
-            return data.AsSpan(offset, count);
-        }
-
-        internal uint UInt32(long at) => BinaryPrimitives.ReadUInt32LittleEndian(Span(at, 4));
-
-        internal void CopyTail(long at, Stream output)
-        {
-            while (at < Length)
-            {
-                int offset = Locate(at);
-                int length = _data.Length - offset;
-                output.Write(_data, offset, length);
-                at += length;
-            }
-        }
-
-        internal void AppendTail(long at, PartitionChunks output)
-        {
-            int offset = Locate(at);
-            var stored = _chunks as PartitionChunks;
-            bool sameStorage = stored != null && ReferenceEquals(stored.Store, output.Store);
-            for (int index = _current; index < _chunks.Count; index++, offset = 0)
-            {
-                int length = PartitionChunks.LengthAt(_chunks, index) - offset;
-                if (length == 0) continue;
-
-                if (sameStorage)
-                {
-                    var chunk = stored!.Reference(index);
-                    if (offset == 0)
-                    {
-                        output.Add(chunk);
-                        continue;
-                    }
-                    if (chunk.Memory == null)
-                    {
-                        output.Add(new PartitionChunks.Chunk(length, null, checked(chunk.Offset + offset)));
-                        continue;
-                    }
-                }
-
-                var data = _chunks[index];
-                output.Add(offset == 0 ? data : data[offset..]);
-            }
-        }
-    }
-
-    /// <summary>The channel-102 and 103 records of the project's own block of one framed stream in the 2022 layout, each rewritten as
-    /// <see cref="Stream"/> rewrites a block and none running into the next segment; channel 101 is left out. Null when the frame's id
-    /// width is not the one of the file's schema.</summary>
-    internal PartitionFraming.Framed? Framed(PartitionFraming.Framed source, out Stats stats, PartitionChunks.Backing? backing = null)
-    {
-        var rewriteStats = new Stats();
-        stats = rewriteStats;
-        if (source.IdWidth != _sourceWidth) return null;
-        var segments = new PartitionChunks(backing);
-        var items = new List<PartitionFraming.ProjectItem>();
-        using var output = new MemoryStream();
-        PartitionChunks.WindowSource? windows = null;
-        byte[]? transferBuffer = null;
-        long flushed = 0;
-        foreach (var item in source.Items)
-        {
-            if (item.Channel == 101 || item.Length < _sourceWidth + 14) continue;
-            ulong owner = _ids == null ? item.Owner : unchecked((uint)_ids.Key(unchecked((long)item.Owner)));
-            if (backing != null && !PartitionChunks.Backing.IsCacheable(item.Length))
-            {
-                Flush();
-                var input = LargePayload(source, item);
-                var buffer = transferBuffer ??= new byte[1024 * 1024];
-                var chunk = backing.Append(target => WriteLargeBlock(input, target, rewriteStats, item.Channel == 102, buffer));
-                items.Add(new(item.Channel, owner, flushed, chunk.Length));
-                segments.Add(chunk);
-                flushed += chunk.Length;
-                continue;
-            }
-
-            var (data, start) = source.ReadItem(item);
-            long at = flushed + output.Length;
-            WriteBlock(data, start, output, stats, root: item.Channel == 102);
-            items.Add(new(item.Channel, owner, at, checked((int)(flushed + output.Length - at))));
-            if (output.Length >= 1 << 20) Flush();
-        }
-        Flush();
-        return new(segments, items, 4, source.Partition);
-
-        PayloadInput LargePayload(PartitionFraming.Framed frame, PartitionFraming.ProjectItem item)
-        {
-            if (frame.Segments is PartitionChunks stored)
-                return new(new PagedPayload(windows ??= new(stored), item.Offset, item.Length));
-            var (data, start) = frame.ReadItem(item);
-            return new(data.AsMemory(start, item.Length));
-        }
-
-        void Flush()
-        {
-            if (output.Length == 0) return;
-            int length = checked((int)output.Length);
-            if (backing == null) segments.Add(output.ToArray());
-            else segments.Add(backing.Add(output.GetBuffer().AsSpan(0, length)));
-            flushed += length;
-            output.SetLength(0);
-        }
-    }
-
-    /// <summary>The frame <see cref="Framed"/> gives, read from the chunks <see cref="Stream"/> wrote for the stream of
-    /// <paramref name="source"/> instead of from a second rewrite of its records: every record of a frame is a block of its
-    /// stream, so the rewritten records are held once, as the records are in a file that needs no rewrite.
-    /// <paramref name="placed"/> is what Stream reported for that stream, whose input chunks must be the segments of
-    /// <paramref name="source"/>. Null when a record of the frame is not among the blocks Stream wrote; the caller then
-    /// rewrites the frame on its own.</summary>
-    internal PartitionFraming.Framed? FramedOver(PartitionFraming.Framed source, IReadOnlyList<byte[]> rewritten,
-        Dictionary<long, Placed> placed, out Stats stats)
-    {
-        stats = new Stats();
-        if (source.IdWidth != _sourceWidth) return null;
-        int count = 0;
-        foreach (var item in source.Items)
-        {
-            if (item.Channel == 101 || item.Length < _sourceWidth + 14) continue;
-            if (!placed.TryGetValue(item.Offset, out var block) || block.SourceLength != item.Length) return null;
-            count++;
-        }
-        var items = new List<PartitionFraming.ProjectItem>(count);
-        foreach (var item in source.Items)
-        {
-            if (item.Channel == 101 || item.Length < _sourceWidth + 14) continue;
-            var block = placed[item.Offset];
-            if (item.Channel == 102) { stats.RootBlocks++; if (block.Rewritten) stats.RootBlocksRewritten++; }
-            else { stats.OtherBlocks++; if (block.Rewritten) stats.OtherBlocksRewritten++; }
-            ulong owner = _ids == null ? item.Owner : unchecked((uint)_ids.Key(unchecked((long)item.Owner)));
-            items.Add(new(item.Channel, owner, block.At, block.Length));
-        }
-        return new(rewritten, items, 4, source.Partition);
-    }
-
-    internal sealed class Stats
-    {
-        public int Records, RecordsRewritten, RootBlocks, RootBlocksRewritten, OtherBlocks, OtherBlocksRewritten;
-        public long UnparsedBytes;
-        public long StoppedAt;
-        public string? StoppedBytes;
-        public readonly Dictionary<string, int> Failures = new();
-    }
-
-    private void WriteId(byte[] b, int p, Stream output)
-    {
-        Span<byte> id = stackalloc byte[4];
-        uint key = _ids != null && _sourceWidth == 8
-            ? unchecked((uint)_ids.Key(BitConverter.ToInt64(b, p))) : BitConverter.ToUInt32(b, p);
-        BinaryPrimitives.WriteUInt32LittleEndian(id, key);
-        output.Write(id);
-    }
-
-    private void WriteRecord(byte[] b, int p, MemoryStream output, Stats stats)
-    {
-        int w = _sourceWidth;
-        int size = (int)BitConverter.ToUInt32(b, p + w);
-        stats.Records++;
-        var payload = Payload(b, p + w + 4, size, out var failure);
-        if (payload != null) stats.RecordsRewritten++;
-        else
-        {
-            string reason = "record " + (failure ?? "unknown");
-            stats.Failures[reason] = stats.Failures.GetValueOrDefault(reason) + 1;
-        }
-        payload ??= Unknown(b, p + w + 4, size);
-        WriteId(b, p, output);
-        WriteFramed(output, payload, adler: false);
-    }
-
-    /// <summary>True when the payload was rewritten, false when it was copied with the tag of an unknown class.</summary>
-    private bool WriteBlock(byte[] b, int p, MemoryStream output, Stats stats, bool root)
-    {
-        int w = _sourceWidth;
-        int size = (int)BitConverter.ToUInt32(b, p + w + 4);
-        var payload = Payload(b, p + w + 8, size, out var failure);
-        bool rewritten = payload != null;
-        CountBlock(stats, root, rewritten, failure);
-        payload ??= Unknown(b, p + w + 8, size);
-        WriteId(b, p, output);
-        WriteFramed(output, payload, adler: true);
-        return rewritten;
-    }
-
-    private void WriteLargeBlock(PayloadInput input, Stream output, Stats stats, bool root, byte[] buffer)
-    {
-        // Source reads can move the cursor on the same scratch stream.
-        long outputStart = output.Position;
-        int payloadStart = _sourceWidth + 8;
-        int size = checked((int)input.UInt32(payloadStart - sizeof(uint)));
-        int end = checked(payloadStart + size);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(end, input.Length);
-        var plan = PreparePayload(input, payloadStart, size, out string? failure);
-        CountBlock(stats, root, plan != null, failure);
-        plan ??= PlanEdits(payloadStart, end,
-            [new(payloadStart, payloadStart + sizeof(ushort), EncodedTag(UnknownTag))]);
-
-        // The source and destination may be views of the same scratch stream.
-        // Preserve the append cursor while reading source ranges.
-        uint checksum = 1;
-        Pump(copy: false);
-        uint key = _ids != null && _sourceWidth == 8
-            ? unchecked((uint)_ids.Key(input.Int64(0))) : input.UInt32(0);
-        output.Position = outputStart;
-        Span<byte> word = stackalloc byte[sizeof(uint)];
-        BinaryPrimitives.WriteUInt32LittleEndian(word, key);
-        output.Write(word);
-        BinaryPrimitives.WriteUInt32LittleEndian(word, checksum);
-        output.Write(word);
-        BinaryPrimitives.WriteUInt32LittleEndian(word, (uint)plan.Length);
-        output.Write(word);
-        Pump(copy: true);
-        output.Write(word);
-
-        void Pump(bool copy)
-        {
-            int source = payloadStart;
-            foreach (var edit in plan.Edits)
-            {
-                PumpRange(source, edit.Start, copy);
-                if (copy) output.Write(edit.Replacement);
-                else checksum = Adler32(edit.Replacement, checksum);
-                source = edit.End;
-            }
-            PumpRange(source, end, copy);
-        }
-
-        void PumpRange(int from, int to, bool copy)
-        {
-            while (from < to)
-            {
-                Span<byte> bytes = buffer.AsSpan(0, Math.Min(to - from, buffer.Length));
-                long destination = output.Position;
-                input.CopyTo(from, bytes);
-                if (copy)
-                {
-                    output.Position = destination;
-                    output.Write(bytes);
-                }
-                else checksum = Adler32(bytes, checksum);
-                from += bytes.Length;
-            }
-        }
-    }
-
-    private static void CountBlock(Stats stats, bool root, bool rewritten, string? failure)
-    {
-        if (!rewritten)
-        {
-            string reason = failure ?? "unknown";
-            stats.Failures[reason] = stats.Failures.GetValueOrDefault(reason) + 1;
-        }
-        if (root) { stats.RootBlocks++; if (rewritten) stats.RootBlocksRewritten++; }
-        else { stats.OtherBlocks++; if (rewritten) stats.OtherBlocksRewritten++; }
-    }
-    private static byte[] Unknown(byte[] b, int offset, int size)
-    {
-        var copy = b.AsSpan(offset, size).ToArray();
-        BinaryPrimitives.WriteUInt16LittleEndian(copy, UnknownTag);
-        return copy;
-    }
-
-    private static void WriteFramed(MemoryStream output, byte[] payload, bool adler)
-    {
-        Span<byte> word = stackalloc byte[4];
-        if (adler)
-        {
-            BinaryPrimitives.WriteUInt32LittleEndian(word, Adler32(payload));
-            output.Write(word);
-        }
-        BinaryPrimitives.WriteUInt32LittleEndian(word, (uint)payload.Length);
-        output.Write(word);
-        output.Write(payload);
-        output.Write(word);
-    }
-
-    private static uint Adler32(ReadOnlySpan<byte> data, uint checksum = 1)
-    {
-        uint a = checksum & 0xffff, b = checksum >> 16;
-        const uint Base = 65521;
-        // 5552 consecutive bytes can be summed before reducing without overflowing uint.
-        while (!data.IsEmpty)
-        {
-            int count = Math.Min(data.Length, 5552);
-            foreach (byte value in data[..count])
-            {
-                a += value;
-                b += a;
-            }
-            a %= Base;
-            b %= Base;
-            data = data[count..];
-        }
-        return (b << 16) | a;
-    }
-
-
-    private readonly struct PayloadInput
-    {
-        private readonly ReadOnlyMemory<byte> resident;
-        private readonly PagedPayload? paged;
-
-        internal PayloadInput(ReadOnlyMemory<byte> bytes) => resident = bytes;
-        internal PayloadInput(PagedPayload bytes) => paged = bytes;
-        internal int Length => paged?.Length ?? resident.Length;
-
-        internal byte this[int at]
-        {
-            get
-            {
-                if (paged == null) return resident.Span[at];
-                Span<byte> value = stackalloc byte[1];
-                paged.ReadScalar(at, value);
-                return value[0];
-            }
-        }
-
-        internal ReadOnlySpan<byte> AsSpan(int at, int length)
-        {
-            if (paged == null) return resident.Span.Slice(at, length);
-            var result = new byte[length];
-            paged.CopyTo(at, result);
-            return result;
-        }
-
-        internal ushort UInt16(int at)
-        {
-            if (paged == null) return BitConverter.ToUInt16(resident.Span[at..]);
-            Span<byte> bytes = stackalloc byte[sizeof(ushort)];
-            paged.ReadScalar(at, bytes);
-            return BitConverter.ToUInt16(bytes);
-        }
-
-        internal uint UInt32(int at)
-        {
-            if (paged == null) return BitConverter.ToUInt32(resident.Span[at..]);
-            Span<byte> bytes = stackalloc byte[sizeof(uint)];
-            paged.ReadScalar(at, bytes);
-            return BitConverter.ToUInt32(bytes);
-        }
-
-        internal long Int64(int at)
-        {
-            if (paged == null) return BitConverter.ToInt64(resident.Span[at..]);
-            Span<byte> bytes = stackalloc byte[sizeof(long)];
-            paged.ReadScalar(at, bytes);
-            return BitConverter.ToInt64(bytes);
-        }
-
-        internal void CopyTo(int at, Span<byte> target)
-        {
-            if (paged == null) resident.Span.Slice(at, target.Length).CopyTo(target);
-            else paged.CopyTo(at, target);
-        }
-    }
-
-    private sealed class PagedPayload(PartitionChunks.WindowSource source, long start, int length)
-    {
-        private readonly byte[] page = new byte[64 * 1024];
-        private int pageStart = -1, pageLength;
-        internal int Length => length;
-
-        internal void CopyTo(int at, Span<byte> destination)
-        {
-            ArgumentOutOfRangeException.ThrowIfNegative(at);
-            ArgumentOutOfRangeException.ThrowIfGreaterThan(destination.Length, length - at);
-            source.Read(start + at, destination);
-        }
-
-        internal void ReadScalar(int at, Span<byte> destination)
-        {
-            if (pageStart < 0 || at < pageStart || at + (long)destination.Length > pageStart + pageLength)
-            {
-                pageStart = at;
-                pageLength = Math.Min(page.Length, length - at);
-                CopyTo(at, page.AsSpan(0, pageLength));
-            }
-            page.AsSpan(at - pageStart, destination.Length).CopyTo(destination);
-        }
+        internal int Length => bytes.Length;
+        internal byte this[int at] => bytes.Span[at];
+        internal ReadOnlySpan<byte> AsSpan(int at, int length) => bytes.Span.Slice(at, length);
+        internal ushort UInt16(int at) => BitConverter.ToUInt16(bytes.Span[at..]);
+        internal uint UInt32(int at) => BitConverter.ToUInt32(bytes.Span[at..]);
+        internal long Int64(int at) => BitConverter.ToInt64(bytes.Span[at..]);
+        internal void CopyTo(int at, Span<byte> target) => bytes.Span.Slice(at, target.Length).CopyTo(target);
     }
 
     /// <summary>Positive IDs read by a conversion against an empty dropped set.</summary>
@@ -950,9 +406,6 @@ internal sealed class R22Transcoder
         int rootClass = c.D.UInt16(offset);
         try
         {
-            // The reader uses the shipped schema, which lacks template arguments needed for archive validation.
-            if (_forReader) return ApplyEdits(c.D, offset, c.Pos, CollectionsMarshal.AsSpan(c.Edits), materialize);
-
             bool inlineContours = _inlineContourSiteSurface != 0 && IsKindOf(_source, rootClass, _inlineContourSiteSurface);
             bool rekey = _rekeyRebarSystems && _source[rootClass].Name == "RebarSystem";
             // Reordering and format-specific rewrites still need real bytes for the target walker.
@@ -992,35 +445,10 @@ internal sealed class R22Transcoder
         }
     }
 
-    private PayloadPlan? PreparePayload(PayloadInput data, int offset, int size, out string? failure)
-    {
-        var c = ReadPayload(data, offset, size, out failure);
-        if (c is null) return null;
-        try
-        {
-            string rootName = _source[data.UInt16(offset)].Name;
-            if (c.Pos != offset + size)
-            {
-                failure = rootName + ": bytes after the end of the object";
-                return null;
-            }
-            try { return PlanEdits(offset, c.Pos, c.Edits); }
-            catch (Fail fail)
-            {
-                failure = rootName + ": " + fail.Message + c.FieldLocation;
-                return null;
-            }
-        }
-        finally
-        {
-            if (ReusePayloadScratch && c.Release()) _scratch = c;
-        }
-    }
-
     /// <summary>Reads the object of the payload and the objects its pointers queue, leaving the edits in the context.
     /// The caller releases the context it gets back; on failure it has been released here.</summary>
-    private Context? ReadPayload(PayloadInput data, int offset, int size, out string? failure, byte[]? resident = null,
-        DropReferenceLog? dropReferences = null, bool describeFailure = true)
+    private Context? ReadPayload(PayloadInput data, int offset, int size, out string? failure, byte[] resident,
+        DropReferenceLog? dropReferences, bool describeFailure)
     {
         failure = null;
         if (size < 2 || offset + (long)size > data.Length) { failure = "short payload"; return null; }
@@ -1036,17 +464,7 @@ internal sealed class R22Transcoder
         _scratch = null;
         c.Begin(data, offset + 2, offset + size, _legacyHostedLoads.Contains(rootClass), dropReferences);
         if (_energyScheduleWalker is not null && _source[rootClass].Name == "EnergyAnalysisDetailModel")
-        {
-            if (resident is not null)
-                c.DailySchedules = LegacyEnergySchedules.Read(_energyScheduleWalker, resident, offset, size, rootClass);
-            else
-            {
-                // The day schedules are read from the object as a whole, so this one class is held in memory.
-                var whole = new byte[size];
-                data.CopyTo(offset, whole);
-                c.DailySchedules = LegacyEnergySchedules.Read(_energyScheduleWalker, whole, 0, size, rootClass);
-            }
-        }
+            c.DailySchedules = LegacyEnergySchedules.Read(_energyScheduleWalker, resident, offset, size, rootClass);
         try
         {
             if ((ushort)targetTag != rootClass)
@@ -1266,25 +684,6 @@ internal sealed class R22Transcoder
         static bool After(Edit a, Edit b) => a.Start > b.Start || a.Start == b.Start && a.End > a.Start && !(b.End > b.Start);
     }
 
-    /// <summary>The edits in the order they apply to <c>[start, end)</c> and the length of the result, without the bytes.</summary>
-    private sealed record PayloadPlan(Edit[] Edits, int Length);
-
-    private static PayloadPlan PlanEdits(int start, int end, List<Edit> edits)
-    {
-        var ordered = edits.ToArray();
-        SortEdits(ordered);
-        int source = start;
-        int length = 0;
-        foreach (var edit in ordered)
-        {
-            int gap = edit.Start - source;
-            if (gap < 0 || edit.End < edit.Start || edit.End > end) throw new Fail("overlapping edits");
-            length = checked(length + gap + edit.Replacement.Length);
-            source = edit.End;
-        }
-        return new(ordered, checked(length + (end - source)));
-    }
-
     private byte[] EncodedTag(int id)
     {
         ref byte[]? encoded = ref CollectionsMarshal.GetValueRefOrAddDefault(_encodedTags, id, out _);
@@ -1306,7 +705,7 @@ internal sealed class R22Transcoder
         var index = new Dictionary<(string, string), int>();
         for (int i = 0; i < target.Length; i++) index[(target[i].Declaring.Name, target[i].Field.Name)] = i;
         string TargetName(string declaring, string field) =>
-            !_forReader && !index.ContainsKey((declaring, field)) && TryRenamed(declaring, field, out var rename) ? rename.Name : field;
+            !index.ContainsKey((declaring, field)) && TryRenamed(declaring, field, out var rename) ? rename.Name : field;
         var sourceKeys = source.Select(s => (s.Declaring.Name, TargetName(s.Declaring.Name, s.Field.Name))).ToHashSet();
         var targetIndex = source.Select(s => index.GetValueOrDefault((s.Declaring.Name, TargetName(s.Declaring.Name, s.Field.Name)), -1)).ToArray();
         // Revit 2024 widened some 32-bit fields to 64 bits under a new name ("m_id" became "m_id64", "m_otherInt" "m_otherInt64"):
@@ -1339,7 +738,6 @@ internal sealed class R22Transcoder
         // A field the target declares in another class of the chain (a base class renamed between
         // the releases): match it by its own name when the type and modifiers agree and it is the
         // only free target field of that name.
-        if (!_forReader)
         {
             var claimed = new HashSet<int>(targetIndex.Where(k => k >= 0));
             var unmatched = Enumerable.Range(0, source.Length).Where(i => targetIndex[i] < 0).ToList();
@@ -1406,16 +804,16 @@ internal sealed class R22Transcoder
     private void ReadFields(Context c, int sourceClass, int depth)
     {
         string sourceName = _source[sourceClass].Name;
-        if (!_forReader && !_targetByName.ContainsKey(sourceName) && ProjectedClasses.TryGetValue(sourceName, out var projected))
+        if (!_targetByName.ContainsKey(sourceName) && ProjectedClasses.TryGetValue(sourceName, out var projected))
         {
             ReadProjectedClass(c, sourceClass, projected.SubField, depth);
             return;
         }
         var plan = PlanOf(sourceClass);
-        bool projectBrowserMap = !_forReader && sourceName == "BrowserOrganizationTracking"
+        bool projectBrowserMap = sourceName == "BrowserOrganizationTracking"
             && plan.Source.Any(f => f.Field.Name == "m_currentBrOrgTypeToBrOrgMap")
             && !plan.Target.Any(f => f.Field.Name == "m_currentBrOrgTypeToBrOrgMap");
-        bool projectEsUnit = !_forReader && sourceName == "ESField"
+        bool projectEsUnit = sourceName == "ESField"
             && plan.Target.Any(f => f.Field.Name == "m_unitType")
             && !plan.Source.Any(f => f.Field.Name == "m_unitType");
         bool composeFields = plan.Reordered || projectBrowserMap || projectEsUnit;
@@ -1529,7 +927,7 @@ internal sealed class R22Transcoder
             {
                 // the objects of the pointers follow in the order of the fields; at the top level
                 // the queue is put into the order of the target fields when the payload is assembled
-                if ((_forReader || depth > 0) && k < lastQueuing) throw new Fail("pointer fields change their order");
+                if (depth > 0 && k < lastQueuing) throw new Fail("pointer fields change their order");
                 if (depth == 0 && k < lastQueuing) c.NeedsValidation = true;
                 if (k >= 0)
                 {
@@ -1604,7 +1002,6 @@ internal sealed class R22Transcoder
         }
         return organizations;
     }
-
 
     /// <summary>Reads one field of an inline structure as the target field: the other fields of the
     /// source structure are read only to keep the grammar and cut (the 2027 reference id key holds
@@ -1841,11 +1238,6 @@ internal sealed class R22Transcoder
                 if (!c.Cutting && (narrow || _droppedElements.Count > 0 || c.DropReferences != null))
                 {
                     long id = _sourceWidth == 8 ? c.D.Int64(p) : c.D.UInt32(p);
-                    if (narrow && _ids != null)
-                    {
-                        c.Edits.Add(new(p, p + _sourceWidth, BitConverter.GetBytes(_ids.Key(id))));
-                        return;
-                    }
                     c.DropReferences?.Add(id);
                     if (!narrow && _droppedElements.Count == 0) return;
                     bool dangling = id > 0 && _droppedElements.Contains((ulong)id);
@@ -1865,7 +1257,7 @@ internal sealed class R22Transcoder
                         id = -1;
                         c.DiagMinusOne++;
                     }
-                    long maximum = _forReader ? int.MaxValue : uint.MaxValue;
+                    const long maximum = uint.MaxValue;
                     if (narrow && (id < int.MinValue || id > maximum)) throw new Fail("id beyond 32 bits: " + id);
                     if (narrow || (dangling && id == -1))
                         c.Edits.Add(new(p, p + _sourceWidth, TargetElementId(id)));

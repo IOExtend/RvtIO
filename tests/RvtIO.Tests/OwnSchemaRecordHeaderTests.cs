@@ -1,0 +1,235 @@
+using RvtIO.Internal;
+using RvtIO.Parsing;
+using Xunit;
+
+namespace RvtIO.Tests;
+
+/// <summary>The records of an element in a file read by its own schema: the class tag of the record header is the file's, the size is
+/// repeated behind the record, and the parent lists and the entries of the header hold identifiers of the file's width.</summary>
+public class OwnSchemaRecordHeaderTests
+{
+    private const ushort OwnHeaderTag = 0x0A40;
+
+    private static byte[] Bytes(params byte[][] parts) => [.. parts.SelectMany(part => part)];
+
+    private static byte[] Filled(int length, byte value) => Enumerable.Repeat(value, length).ToArray();
+
+    private static byte[] U16(ushort value) => BitConverter.GetBytes(value);
+
+    private static byte[] U32(uint value) => BitConverter.GetBytes(value);
+
+    private static byte[] I64(long value) => BitConverter.GetBytes(value);
+
+    /// <summary>[id:4][size:4][tag:2][subclass:2][size - 4 bytes][size echo:4], 12 + size bytes in all.</summary>
+    internal static byte[] Record(ushort tag, uint id, int size, bool echo)
+    {
+        var bytes = new byte[12 + size];
+        BitConverter.TryWriteBytes(bytes.AsSpan(0), id);
+        BitConverter.TryWriteBytes(bytes.AsSpan(4), (uint)size);
+        BitConverter.TryWriteBytes(bytes.AsSpan(8), tag);
+        // a subclass that does not make the four bytes at the tag read as a small block size
+        BitConverter.TryWriteBytes(bytes.AsSpan(10), (ushort)0x5555);
+        if (echo) BitConverter.TryWriteBytes(bytes.AsSpan(8 + size), (uint)size);
+        return bytes;
+    }
+
+    /// <summary>A record whose size is not repeated behind it is no record of a file read by its own layout; the Revit 2022 layout
+    /// never had that check.</summary>
+    [Theory]
+    [InlineData(true, OwnHeaderTag, true, true)]
+    [InlineData(true, OwnHeaderTag, false, false)]
+    [InlineData(false, (ushort)0x053C, false, true)]
+    [InlineData(false, OwnHeaderTag, true, false)]
+    public void AnAnchoredRecordOfAnOwnLayoutNeedsItsSizeEcho(bool ownLayout, ushort tag, bool echo, bool expected)
+    {
+        byte[] chunk = Record(tag, 42, 24, echo);
+        using var scope = ownLayout ? TfBlockDeserializer.UseFile(OwnLayoutScaffold.Layout(8, (OwnLayoutScaffold.ElementHeader, OwnHeaderTag)), null) : null;
+        Assert.Equal(expected, RecordParser.FindAnchoredR22Record(chunk, new HashSet<uint> { 42 }) >= 0);
+    }
+
+    /// <summary>Bytes that look like the header of a record of a tiny id fill a chunk: the walk of a file read by its own layout does
+    /// not take them for an element, because nothing repeats their size.</summary>
+    [Theory]
+    [InlineData(true, false, 0)]
+    [InlineData(true, true, 1)]
+    [InlineData(false, false, 1)]
+    public void AChunkOfRecordLikeBytesGivesAnElementOnlyWithItsSizeEcho(bool ownLayout, bool echo, int records)
+    {
+        ushort tag = ownLayout ? OwnHeaderTag : (ushort)0x053C;
+        var state = new ParsingState();
+        using var scope = ownLayout ? TfBlockDeserializer.UseFile(OwnLayoutScaffold.Layout(8, (OwnLayoutScaffold.ElementHeader, OwnHeaderTag)), null) : null;
+        RecordParser.ParseChunk(Record(tag, 7, 24, echo), state);
+        Assert.Equal(records, state.Records.Count);
+        // the references of a record of the walk come from its parent lists
+        Assert.Empty(state.ScannedReferenceIds);
+    }
+
+    /// <summary>A record of the R25 layout is marked as one whose references were scanned, not walked.</summary>
+    [Fact]
+    public void ARecordOfTheScannedLayoutIsMarkedAsScanned()
+    {
+        // [id:4][0:4][hash:4][size:4][body][size:4]
+        byte[] body = Filled(16, 0);
+        byte[] chunk = Bytes(U32(42), U32(0), U32(0), U32((uint)body.Length), body, U32((uint)body.Length));
+        var state = new ParsingState();
+        RecordParser.ParseChunkR25(chunk, state);
+        Assert.True(state.Records.ContainsKey(42));
+        Assert.Contains(42u, state.ScannedReferenceIds);
+    }
+
+    /// <summary>The three lists of ElementParents hold identifiers of the file's width, found behind the class tag the file gives
+    /// ElementParents; the third holds class references, each of them canonical in a file with its own numbers.</summary>
+    [Fact]
+    public void TheParentListsOfAWideFileHoldEightByteIdentifiersAndCanonicalClasses()
+    {
+        const ushort parents = 0x0582, currentTag = 0x0A01, curveTag = 0x0A02;
+        // [high half of the count][category, family, owner view, design option][tag][list 1][list 2][list 3 and the bytes behind it]
+        byte[] body = Bytes(U16(0), Filled(32, 0xFF), U16(parents),
+            U32(2), I64(0x7_0000_03EB), I64(0x7_0000_03EC),
+            U32(1), I64(0x7_0000_07D5),
+            U32(2), U32(currentTag | (uint)curveTag << 16), U32(currentTag | (uint)curveTag << 16));
+        var record = new ElementRecord { ElemId = 9, Body = body, Subclass = 0 };
+        var layout = OwnLayoutScaffold.Layout(8, (OwnLayoutScaffold.ElementParents, parents),
+            (OwnLayoutScaffold.CurrentGeometry, currentTag), (OwnLayoutScaffold.SketchCurve, curveTag));
+        using (TfBlockDeserializer.UseFile(layout, null))
+            RecordParser.ExtractReferences(record);
+        // the two counted references are class numbers of Revit 2022; what the count leaves over stays as stored
+        Assert.Equal([1003u, 1004u, 2005u, (uint)OwnLayoutScaffold.SketchCurve << 16 | OwnLayoutScaffold.CurrentGeometry,
+            (uint)curveTag << 16 | currentTag], record.References);
+    }
+
+    /// <summary>The Revit 2022 layout: the class tag is 0x0548, the lists hold 32-bit identifiers and the third is not touched.</summary>
+    [Fact]
+    public void TheParentListsOfARecordOfTheRevit2022LayoutAreUnchanged()
+    {
+        byte[] body = Bytes(U16(0), U16(0x0548),
+            U32(2), U32(1003), U32(1004),
+            U32(1), U32(2005),
+            U32(2), U32(0x0346_07D7), U32(0));
+        var record = new ElementRecord { ElemId = 9, Body = body, Subclass = 0 };
+        RecordParser.ExtractReferences(record);
+        Assert.Equal([1003u, 1004u, 2005u, 0x0346_07D7u], record.References);
+    }
+
+    /// <summary>Six doubles stand ahead of the lists. Where the low half of the first reads as a count, the lists of a file of 64-bit
+    /// identifiers are those that fill the record; lists that fill it from the class tag on are read from there.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void TheParentListsStartWhereTheyFillTheRecord(bool doubles)
+    {
+        const ushort parents = 0x0582;
+        byte[] outline = Bytes(U32(11), U32(0xC03A6000), Filled(40, 0x11));
+        byte[] lists = Bytes(U32(2), I64(1003), I64(1004), U32(1), I64(2005), Filled(28, 0));
+        // [high half of the count][category, family, owner view, design option][tag][six doubles][nine lists][flag][repeated size]
+        byte[] body = Bytes(U16(0), Filled(32, 0xFF), U16(parents), doubles ? outline : [], lists, Filled(1, 0), Filled(4, 0x22));
+        var record = new ElementRecord { ElemId = 9, Body = body, Subclass = 0 };
+        using (TfBlockDeserializer.UseFile(OwnLayoutScaffold.Layout(8, (OwnLayoutScaffold.ElementParents, parents)), null))
+            RecordParser.ExtractReferences(record);
+        Assert.Equal([1003u, 1004u, 2005u], record.References);
+    }
+
+    /// <summary>A file that does not have the class ElementParents has no marker to find: the Revit 2022 number is not looked for in it.</summary>
+    [Fact]
+    public void AFileWithoutElementParentsHasNoParentLists()
+    {
+        // [high half of the count][category, family, owner view, design option] and then the tag of Revit 2022 and a list
+        byte[] body = Bytes(U16(0), Filled(16, 0xFF), U16(0x0548), U32(1), U32(1003), Filled(48, 0));
+        var record = new ElementRecord { ElemId = 9, Body = body, Subclass = 0 };
+        using (TfBlockDeserializer.UseFile(OwnLayoutScaffold.Layout(4, (OwnLayoutScaffold.ElementHeader, OwnHeaderTag)), null))
+            RecordParser.ExtractReferences(record);
+        Assert.DoesNotContain(1003u, record.References);
+    }
+
+    private static SchemaField Field(string name, byte type, int? reference = null) => new(name, type, 0, 0, null, reference, null, null);
+
+    /// <summary>A layout whose header has the entries of a file of 64-bit identifiers: 22 bytes, the id first.</summary>
+    private static FileLayout WideHeaderLayout()
+    {
+        var shipped = OwnLayoutScaffold.Shipped();
+        var doc = new SchemaDocument
+        {
+            Classes =
+            [
+                new(20, "Identifier", 0, 2, [Field("m_id64", 11)], []),
+                new(21, "ElementRegenerationInfo", 0, 3, [Field("m_otherElementId", 14, 20), Field("m_otherInt64", 11), Field("m_nAtomType", 3)], []),
+                new(22, "Pair", 0, 1, [Field("first", 14, 21), Field("second", 4)], []),
+                new(23, "Map", 0, 1, [Field("m_pairs", 14, 22)], []),
+                new(24, shipped.Classes.First(c => c.Id == OwnLayoutScaffold.ElementHeader).Name, 0, 1, [Field("m_regenHistory", 14, 23)], []),
+            ],
+        };
+        return new FileLayout(doc, shipped, 8);
+    }
+
+    /// <summary>The entries of the header of a file of 64-bit identifiers hold the id first and the value 64 bits wide; the category
+    /// stands behind the counted entries.</summary>
+    [Fact]
+    public void AnEntryOfAWideHeaderIsReadByTheShapeTheFileStores()
+    {
+        // [high half of the count][key:8][value:8][atom type:2][episode:4][category][family][owner view][design option]
+        byte[] body = Bytes(U16(0), I64(-1001000), I64(0x100_0000_002AL), U16(3), U32(0x123),
+            I64(-2000011), I64(-1), I64(-1), I64(-1));
+        var record = new ElementRecord { ElemId = 9, Body = body, Subclass = 1 };
+        using (TfBlockDeserializer.UseFile(WideHeaderLayout(), null))
+        {
+            Assert.Equal(22, TfBlockDeserializer.FileRegenEntryLength());
+            RecordParser.ExtractBodyParams(record);
+        }
+        var entry = Assert.Single(record.BipParams);
+        Assert.Equal((-1001000, 3, 42), (entry.BipId, entry.FieldType, entry.Value));
+        Assert.Equal(-2000011, record.CategoryId);
+    }
+
+    private static int? CategoryOfWideHeader(long category, long family, long ownerView)
+    {
+        // one counted entry, then [category][family][owner view][design option]
+        byte[] body = Bytes(U16(0), I64(-1001000), I64(42), U16(3), U32(0x123), I64(category), I64(family), I64(ownerView), I64(-1));
+        var record = new ElementRecord { ElemId = 9, Body = body, Subclass = 1 };
+        using (TfBlockDeserializer.UseFile(WideHeaderLayout(), null))
+            RecordParser.ExtractBodyParams(record);
+        return record.CategoryId;
+    }
+
+    /// <summary>The category stands behind the entries only where the owner view behind it is unset; a record that has one has no
+    /// category there.</summary>
+    [Theory]
+    [InlineData(-1L, -2000011)]
+    [InlineData(77L, null)]
+    public void TheCategoryOfAWideHeaderIsTakenOnlyWithAnUnsetOwnerView(long ownerView, int? expected) =>
+        Assert.Equal(expected, CategoryOfWideHeader(-2000011, -1, ownerView));
+
+    /// <summary>A value in the range of categories that lies at another place of the header is not the category.</summary>
+    [Fact]
+    public void AnIdentifierBehindAnInvalidCategoryOfAWideHeaderIsNotTakenForIt() =>
+        Assert.Null(CategoryOfWideHeader(-5_000_000, -1_500_000, -1));
+
+    /// <summary>The tag of the file's own ElementParents can equal two bytes of the identifiers ahead of it; the search starts behind them.</summary>
+    [Fact]
+    public void TheMarkerOfTheParentListsIsNotLookedForInTheHeaderIdentifiers()
+    {
+        const ushort parents = 0x0582;
+        // the category identifier starts with the bytes of the marker
+        byte[] body = Bytes(U16(0), I64(parents), I64(-1), I64(-1), I64(-1), U16(parents),
+            U32(1), I64(0x7_0000_03EB), U32(0), U32(0), Filled(16, 0));
+        var record = new ElementRecord { ElemId = 9, Body = body, Subclass = 0 };
+        using var scope = TfBlockDeserializer.UseFile(OwnLayoutScaffold.Layout(8, (OwnLayoutScaffold.ElementParents, parents)), null);
+        int start = RecordParser.ParentsSearchStart(record);
+        RecordParser.ExtractReferences(record);
+        Assert.Equal(34, start);
+        Assert.Equal([1003u], record.References);
+    }
+
+    /// <summary>The Revit 2022 header: 14-byte entries, and the category in the entry that ends them.</summary>
+    [Fact]
+    public void AnEntryOfARecordOfTheRevit2022LayoutIsFourteenBytes()
+    {
+        // [high half][value:4][key:4][type:2][class:2][flags:2], then the terminator [category:4][-1:4][-1:2][-1:2][-1:2]
+        byte[] body = Bytes(U16(0), U32(42), BitConverter.GetBytes(-1001000), U16(3), U16(0x123), U16(0),
+            BitConverter.GetBytes(-2000011), Filled(10, 0xFF));
+        var record = new ElementRecord { ElemId = 9, Body = body, Subclass = 1 };
+        RecordParser.ExtractBodyParams(record);
+        var entry = Assert.Single(record.BipParams);
+        Assert.Equal((-1001000, 3, 42), (entry.BipId, entry.FieldType, entry.Value));
+        Assert.Equal(-2000011, record.CategoryId);
+    }
+}

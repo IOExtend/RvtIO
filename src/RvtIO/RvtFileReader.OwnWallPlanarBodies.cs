@@ -64,7 +64,7 @@ public partial class RvtFileReader
             if (bodyResult.Body == null)
                 nativeBodies[index] = DecodeOwnNativeWallBody(state, data, start, size, cls, owner, grepCounts[owner]);
         }
-        var workers = allowWorkers && decoded == null ? BrowserWallGeometryQueueFactory?.Invoke() : null;
+        var workers = allowWorkers && decoded == null && !TfBlockDeserializer.FileViewActive ? BrowserWallGeometryQueueFactory?.Invoke() : null;
         using var wallQueue = workers != null && advanceNames != null
             ? new BrowserPendingGeometry.RecoveryQueue(workers, advanceNames) : workers;
         if (OperatingSystem.IsBrowser())
@@ -114,7 +114,7 @@ public partial class RvtFileReader
     {
         if (grepCount != 1 || cls != 2007 || start < 0 || start > data.Length - 16
             || BitConverter.ToUInt32(data, start) != owner
-            || BitConverter.ToUInt16(data, start + 12) != cls
+            || BlockHeader.Narrow.ClassTag(data, start) != cls
             || !state.OwnedElementClassRoots.TryGetValue(owner, out var root)
             || root.BlockCount != 1 || root.ClassId is not (3524 or 361)) return null;
         var body = GRepParserV2.ParseNativeWallBodyCandidate(data, start, size);

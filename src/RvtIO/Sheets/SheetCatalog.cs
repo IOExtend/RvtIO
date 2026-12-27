@@ -78,6 +78,8 @@ public sealed class SheetCatalog
         foreach (var element in info.Elements)
         {
             if (!Compact.CompactUniverse.IsTableRow(element, info.ElemTableIsExact)) continue;
+            // A title block instance also stores a Sheet Number (a placeholder text), but it is not a sheet.
+            if (element.ReadByOwnSchema && element.CategoryId is int category && category != (int)BuiltInCategory.OST_Sheets) continue;
             if (element.LookupParameter(BuiltInParameter.SHEET_NUMBER) == null
                 && element.LookupParameter(BuiltInParameter.SHEET_NAME) == null) continue;
             sheetElements.Add(element);

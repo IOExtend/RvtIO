@@ -79,11 +79,12 @@ internal static partial class TfBlockDeserializer
         byte[] data, int start, uint size, ushort classId, out RoomPlanTopology? plan)
     {
         plan = null;
-        long end = (long)start + 16 + size;
+        var header = BlockHeader.Narrow;
+        long end = (long)start + header.MinimumLength + size;
         if (classId != 2306 || start < 0 || size < 4 || end > data.Length
-            || start > data.Length - 16
-            || BitConverter.ToUInt32(data, start + 8) != size
-            || BitConverter.ToUInt16(data, start + 12) != classId
+            || start > data.Length - header.MinimumLength
+            || BitConverter.ToUInt32(data, start + header.SizeOffset) != size
+            || header.ClassTag(data, start) != classId
             || BitConverter.ToUInt32(data, (int)end - 4) != size
             || !RoomPlanSchemasMatch())
             return false;
@@ -91,7 +92,7 @@ internal static partial class TfBlockDeserializer
         if (fields == null || !HasExactSchemaField(fields, 2306, "m_planId", 14, 0, 20)
             || !HasExactSchemaField(fields, 2306, "m_planTopology", 14, 1, null))
             return false;
-        var cursor = new Cursor { D = data, Pos = start + 14, End = (int)end - 4, RootClassId = classId };
+        var cursor = new Cursor { D = data, Pos = start + header.FieldsOffset, End = (int)end - 4, RootClassId = classId };
         var queue = new List<(ushort Cls, uint Id)>();
         var captured = new NativeParams();
         try
@@ -111,24 +112,33 @@ internal static partial class TfBlockDeserializer
 
     private static RoomPlanTopology? ReadRoomPlanTopology(Cursor c, int owner)
     {
-        for (int i = 0; i < 3; i++) ReadFiniteF64(c);
-        ReadI32(c); // m_whichElev
-        ReadI32(c); // m_levelId
-        if (ReadI32(c) != owner) return null; // m_levelRoomPlanId
-        ReadI32(c); // m_nextCircuitId
-        if (!c.Take(1) || c.D[c.Pos - 1] > 1) throw Fail; // m_topBotOffsetsSet
+        // The scalar fields follow the order of the file's own class.
+        foreach (var field in SerializationFields(2980) ?? throw Fail)
+        {
+            if (field.Name == "m_segments") break;
+            switch (field.Name)
+            {
+                case "m_elevOffset" or "m_topOffset" or "m_botOffset": ReadFiniteF64(c); break;
+                case "m_whichElev" or "m_nextCircuitId": ReadI32(c); break;
+                case "m_levelId": ReadElementId(c); break;
+                case "m_levelRoomPlanId": if (ReadElementId(c) != owner) return null; break;
+                case "m_topBotOffsetsSet": if (!c.Take(1) || c.D[c.Pos - 1] > 1) throw Fail; break;
+                default: throw Fail;
+            }
+        }
 
-        // m_segments: key (16 bytes), two parameters, envelope, area, area on the right, points (XY pairs).
-        int segments = ReadCount(c, 84);
+        // m_segments: key (two ElementIds and two ints), two parameters, envelope, area, area on the right, points (XY pairs).
+        int idBytes = IdBytes, keyBytes = 2 * idBytes + 8, segmentBytes = keyBytes + 64;
+        int segments = ReadCount(c, segmentBytes + 4);
         var segmentList = new List<PlanSegment>(segments);
         for (int i = 0; i < segments; i++)
         {
-            if (!c.Take(80)) throw Fail;
-            int start = c.Pos - 80;
-            var key = new SegmentKey(BitConverter.ToInt32(c.D, start), BitConverter.ToInt32(c.D, start + 4),
-                BitConverter.ToInt32(c.D, start + 8), BitConverter.ToInt32(c.D, start + 12));
-            double param0 = BitConverter.ToDouble(c.D, start + 16), param1 = BitConverter.ToDouble(c.D, start + 24);
-            double area = BitConverter.ToDouble(c.D, start + 64), areaOnRight = BitConverter.ToDouble(c.D, start + 72);
+            if (!c.Take(segmentBytes)) throw Fail;
+            int start = c.Pos - segmentBytes;
+            var key = new SegmentKey(ReadIdAt(c.D, start), ReadIdAt(c.D, start + idBytes),
+                BitConverter.ToInt32(c.D, start + 2 * idBytes), BitConverter.ToInt32(c.D, start + 2 * idBytes + 4));
+            double param0 = BitConverter.ToDouble(c.D, start + keyBytes), param1 = BitConverter.ToDouble(c.D, start + keyBytes + 8);
+            double area = BitConverter.ToDouble(c.D, start + keyBytes + 48), areaOnRight = BitConverter.ToDouble(c.D, start + keyBytes + 56);
             int points = ReadCount(c, 16);
             if (!c.Take(16 * points)) throw Fail;
             var xy = new (double X, double Y)[points];
@@ -146,14 +156,15 @@ internal static partial class TfBlockDeserializer
             if (!c.Take(32)) throw Fail; // m_envelope
             int id = ReadI32(c);
             if (id < 0 || !areas.TryAdd(id, area)) return null;
-            int sides = ReadCount(c, 16);
-            if (!c.Take(16 * sides)) throw Fail;
+            int sides = ReadCount(c, 2 * IdBytes + 8);
+            int sideBytes = 2 * IdBytes + 8;
+            if (!c.Take(sideBytes * sides)) throw Fail;
             var keys = new SegmentKey[sides];
             for (int k = 0; k < sides; k++)
             {
-                int at = c.Pos - 16 * (sides - k);
-                keys[k] = new SegmentKey(BitConverter.ToInt32(c.D, at), BitConverter.ToInt32(c.D, at + 4),
-                    BitConverter.ToInt32(c.D, at + 8), BitConverter.ToInt32(c.D, at + 12));
+                int at = c.Pos - sideBytes * (sides - k);
+                keys[k] = new SegmentKey(ReadIdAt(c.D, at), ReadIdAt(c.D, at + IdBytes),
+                    BitConverter.ToInt32(c.D, at + 2 * IdBytes), BitConverter.ToInt32(c.D, at + 2 * IdBytes + 4));
             }
             circuitSides[id] = keys;
         }
@@ -173,7 +184,7 @@ internal static partial class TfBlockDeserializer
 
         int roomCount = ReadCount(c, 4);
         var rooms = new List<int>(roomCount);
-        for (int i = 0; i < roomCount; i++) rooms.Add(ReadI32(c));
+        for (int i = 0; i < roomCount; i++) rooms.Add(ReadElementId(c));
         if (rooms.Any(room => room <= 0) || rooms.Distinct().Count() != rooms.Count) return null;
         return new RoomPlanTopology(rooms, areas, components, segmentList, circuitSides);
     }

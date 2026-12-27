@@ -19,7 +19,7 @@ internal static partial class TfBlockDeserializer
         {
             foreach (var field in fields)
             {
-                if (field.Declaring == 1829 && field.Name == "m_familyId") familyId = ReadI32(cursor);
+                if (field.Declaring == 1829 && field.Name == "m_familyId") familyId = ReadElementId(cursor);
                 else if (field.Declaring == 1829 && field.Name == "m_active")
                 {
                     if (!cursor.Take(1) || familyId <= 0) return null;

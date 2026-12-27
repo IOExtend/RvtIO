@@ -55,6 +55,27 @@ public class FamilyCategoryTests
         Assert.Equal("Font", font.Name);
     }
 
+    /// <summary>The guessed category kept the element out of the pass that marks the elements without one. Once it is taken back the element
+    /// of a file read by its own schema has the mark as well; one of a Revit 2022 file stays as it was.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void PostProcess_MarksAnElementWhoseGuessWasTakenBackAsOneWithoutACategory(bool ownSchema)
+    {
+        var font = new Element { Id = 100, TypeId = -1, References = [FamilyId], ReadByOwnSchema = ownSchema };
+        var state = State();
+        if (ownSchema) (state.WideSchema, state.R22View) = (new FileSchema(new SchemaDocument()), true);
+
+        ElementBuilder.PostProcess(Info(Family(), Sheet(), font), state);
+
+        Assert.Null(font.CategoryId);
+        foreach (int id in new[] { -1140362, -1140363 })
+        {
+            Assert.Equal(ownSchema ? -1 : null, font.ParameterById(id)?.Value);
+            Assert.Equal(ownSchema, font.ParameterById(id)?.HasNoRevitValue == true);
+        }
+    }
+
     [Fact]
     public void PostProcess_KeepsTheCategoryOfAnElementThatDidNotTakeItFromAFamily()
     {

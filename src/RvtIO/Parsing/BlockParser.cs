@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Globalization;
 using System.Numerics;
 using System.Runtime.InteropServices;
@@ -64,7 +65,7 @@ internal static class BlockParser
         if (pending.Count == 0) return;
         var clock = progress == null ? null : System.Diagnostics.Stopwatch.StartNew();
         progress?.Invoke(0, pending.Count);
-        var dispatch = BrowserPendingGeometry.WorkerDecoder;
+        var dispatch = TfBlockDeserializer.FileViewActive ? null : BrowserPendingGeometry.WorkerDecoder; // a worker knows the shipped layout alone
         if (OperatingSystem.IsBrowser() && state.PartitionScratch != null && !GRepParserV2.IsDecodeTracingEnabled()
             && !state.FineCircularEdges && !state.KeepSurfaces && !state.CollectPrintGraphics
             && (workerQueue != null || dispatch != null))
@@ -186,7 +187,7 @@ internal static class BlockParser
         if (root is "MasterImportSymbol" or "SlaveImportSymbol" && !state.ImportedCadGraphics.ContainsKey((int)owner))
         {
             var (bytes, start) = stored?.Read() ?? (resident!, offset);
-            if (LittleEndianBytes.U16(bytes, start + 12) == 2007
+            if (BlockHeader.Narrow.ClassTag(bytes, start) == 2007
                 && GRepParserV2.ReadImportedCadGraphics(bytes, start, size) is { } graphics)
                 state.ImportedCadGraphics.Add((int)owner, graphics);
         }
@@ -249,17 +250,22 @@ internal static class BlockParser
     /// decoded.</summary>
     internal const uint MaxBlockSize = 1_000_000;
 
+    /// <summary>The largest data of a framed record whose geometry is decoded. A file read by its own layout can store its identifiers in eight
+    /// bytes instead of four, so a block takes at most twice the bytes the limit was set for.</summary>
+    internal static uint MaxFramedGeometrySize => TfBlockDeserializer.FileViewActive ? 2 * MaxBlockSize : MaxBlockSize;
+
     public static bool ParseChunk(byte[] chunk, ParsingState state, bool collectBlockOnlyIds = false,
         List<PendingGRep>? deferred = null, bool recoverPartitionBlocks = true,
         IReadOnlyList<(int Start, int End)>? recordRanges = null)
     {
         // Block format: [elemId:4][hash:4][dataSize:4][classIdx:4][data: dataSize bytes]
+        var header = BlockHeader.Narrow;
         int pos = 0;
         int blockCount = 0;
         // GRep decoding is a pure function of the block bytes: the blocks are collected in stored order, decoded in
         // parallel after the walk and applied in that same order (the merge rules depend on arrival order).
         var pendingAll = deferred ?? new List<PendingGRep>();
-        while (pos + 16 <= chunk.Length)
+        while (pos + header.MinimumLength <= chunk.Length)
         {
             uint eid = LittleEndianBytes.U32(chunk, pos);
 
@@ -268,7 +274,7 @@ internal static class BlockParser
             {
                 uint rBodySize = LittleEndianBytes.U32(chunk, pos + 4);
                 ushort rMagic = LittleEndianBytes.U16(chunk, pos + 8);
-                if ((rMagic == 0x053C || rMagic == 0x04F8)
+                if (TfBlockDeserializer.IsRecordMagic(rMagic)
                     && ElementIdEncoding.IsSupported(eid) && rBodySize > 0 && rBodySize < 500_000
                     && pos + 12 + (int)rBodySize <= chunk.Length)
                 {
@@ -290,7 +296,7 @@ internal static class BlockParser
                 }
             }
 
-            uint dataSize = LittleEndianBytes.U32(chunk, pos + 8);
+            uint dataSize = LittleEndianBytes.U32(chunk, pos + header.SizeOffset);
 
             // Skip blocks with implausible dataSize (check before bounds to avoid int overflow)
             if (dataSize > MaxBlockSize) { pos++; continue; }
@@ -314,12 +320,12 @@ internal static class BlockParser
             // byte-aligned false positives in family-document regions.
             bool knownOwner = state.AllKnownIds.Contains(eid);
             bool hasSizeFooter = dataSize >= 4
-                && LittleEndianBytes.U32(chunk, pos + 16 + (int)dataSize - 4) == dataSize;
+                && LittleEndianBytes.U32(chunk, (int)header.FieldsEnd(pos, dataSize)) == dataSize;
             if (!knownOwner && !hasSizeFooter) { pos++; continue; }
 
             blockCount++;
             if (!ParseBlock(chunk, pos, eid, dataSize, knownOwner, state, collectBlockOnlyIds, pendingAll)) { pos++; continue; }
-            pos += 16 + (int)dataSize;
+            pos = (int)header.End(pos, dataSize);
         }
         if (deferred == null) ApplyPendingGReps(state, pendingAll);
         return blockCount > 0;
@@ -365,7 +371,7 @@ internal static class BlockParser
             if (limit - pos >= 16 && size <= MaxBlockSize && size > remaining
                 && state.AllKnownIds.Contains(owner))
             {
-                ushort cls = LittleEndianBytes.U16(chunk, pos + 12);
+                ushort cls = BlockHeader.Narrow.ClassTag(chunk, pos);
                 if (atBoundary || cls != 0 && TfBlockDeserializer.HasClass(cls))
                     break;
             }
@@ -373,7 +379,7 @@ internal static class BlockParser
                 && LittleEndianBytes.U32(chunk, pos + 12 + (int)size) == size)
             {
                 int end = pos + 16 + (int)size;
-                ushort cls = LittleEndianBytes.U16(chunk, pos + 12);
+                ushort cls = BlockHeader.Narrow.ClassTag(chunk, pos);
                 bool knownOwner = state.AllKnownIds.Contains(owner);
                 bool knownClass = cls != 0 && TfBlockDeserializer.HasClass(cls);
                 if (ElementIdEncoding.IsSupported(owner) && cls != 0 && (atBoundary || knownOwner && knownClass))
@@ -406,7 +412,9 @@ internal static class BlockParser
     {
         int dataStart = pos + 16;
         int dataEnd = dataStart + (int)dataSize;
-        uint classIdx = LittleEndianBytes.U32(chunk, pos + 12);
+        uint classIdx = LittleEndianBytes.U32(chunk, pos + BlockHeader.Narrow.ClassOffset);
+        // A block read by its file's own layout names its class by the file's number.
+        classIdx = (classIdx & 0xFFFF0000u) | TfBlockDeserializer.CanonicalTag((ushort)classIdx);
 
         if (!knownOwner)
         {
@@ -444,7 +452,11 @@ internal static class BlockParser
         // first the id registry, then the R22 def table (id -> class name)
         // joined with the name -> category map.
         ushort tfClassId = (ushort)(classIdx & 0xFFFF);
-        if (tfClassId > 0 && state.Records.TryGetValue(eid, out var recForCat) && !recForCat.CategoryId.HasValue)
+        // Bytes of a table can look like the header of a block. The index of a file read by its own layout knows the class of the
+        // element's own block, and a block of another class says nothing about its category.
+        bool strayBlock = TfBlockDeserializer.FileViewActive
+            && (dataSize == 1 || state.NativeRootClassNames.ContainsKey(eid) && state.ElemClassIdx.TryGetValue(eid, out ushort ownClass) && ownClass != tfClassId);
+        if (tfClassId > 0 && !strayBlock && state.Records.TryGetValue(eid, out var recForCat) && !recForCat.CategoryId.HasValue)
         {
             if (TfClassRegistry.R22TfClassIdToCategory.TryGetValue(tfClassId, out int catId))
                 recForCat.CategoryId = catId;
@@ -482,10 +494,12 @@ internal static class BlockParser
         }
 
         // An image symbol's own block (class 0x089A) holds the pixel size of the image: two u32 at data+0x80.
-        if ((classIdx & 0xFFFF) == 0x089A && dataSize >= 0x88 && !state.ImageSizes.ContainsKey(eid))
+        // The 13 identifiers ahead of the size are wider in a file of 64-bit identifiers.
+        int idShift = 13 * (TfBlockDeserializer.FileIdBytes - 4);
+        if ((classIdx & 0xFFFF) == 0x089A && dataSize >= 0x88 + idShift && !state.ImageSizes.ContainsKey(eid))
         {
-            int width = LittleEndianBytes.I32(chunk, dataStart + 0x80);
-            int height = LittleEndianBytes.I32(chunk, dataStart + 0x84);
+            int width = LittleEndianBytes.I32(chunk, dataStart + 0x80 + idShift);
+            int height = LittleEndianBytes.I32(chunk, dataStart + 0x84 + idShift);
             if (width is > 0 and < 20000 && height is > 0 and < 20000)
                 state.ImageSizes[eid] = (width, height);
         }
@@ -495,8 +509,14 @@ internal static class BlockParser
 
         // A viewport's own block (class 0x07C6) holds the view it displays and the offset of that view on the sheet:
         // m_offset = three doubles at payload+0x47, m_dbViewId = a u32 at payload+0x8F.
-        if ((classIdx & 0xFFFF) == 0x07C6 && dataSize >= 0x93 && !state.ViewportPlacements.ContainsKey(eid))
-            ExtractViewport(chunk, dataStart, eid, state);
+        if ((classIdx & 0xFFFF) == 0x07C6 && !state.ViewportPlacements.ContainsKey(eid))
+        {
+            // A file with its own layout stores the fields where its own schema says; the fixed offsets are the 2022 ones.
+            if (TfBlockDeserializer.FileViewActive)
+                ExtractViewportFields(TfBlockDeserializer.ExtractParams(chunk, pos, dataSize, 0x07C6), eid, state);
+            else if (dataSize >= 0x93)
+                ExtractViewport(chunk, dataStart, eid, state);
+        }
 
         // A text note's own block holds its text and position. The note can be an element the block walk discovered
         // after the element table, so the block is read here and not under the known-id guard below.
@@ -558,7 +578,13 @@ internal static class BlockParser
             // classIdx=0x09B6 blocks: OST_Materials - the material's shading appearance
             // (name + simple-graphics color, shininess, transparency, smoothness).
             if ((classIdx & 0xFFFF) == 0x09B6 && !state.MaterialAppearances.ContainsKey(eid))
-                ExtractMaterialAppearance(chunk, dataStart, dataEnd, eid, state.MaterialAppearances, state.MaterialFinishes);
+            {
+                // A file with its own layout stores the material by its own schema; the signatures below are those of the 2022 layout.
+                if (TfBlockDeserializer.FileViewActive)
+                    ExtractMaterialFields(TfBlockDeserializer.ExtractParams(chunk, pos, dataSize, 0x09B6), eid, state);
+                else
+                    ExtractMaterialAppearance(chunk, dataStart, dataEnd, eid, state.MaterialAppearances, state.MaterialFinishes);
+            }
             if ((classIdx & 0xFFFF) == 0x09B6 && !state.MaterialAssetColors.ContainsKey(eid)
                 && TryReadMaterialAssetColor(chunk, dataStart, dataEnd, out int assetColor))
                 state.MaterialAssetColors[eid] = assetColor;
@@ -568,8 +594,13 @@ internal static class BlockParser
             // (same field layout).
             if (((classIdx & 0xFFFF) == 0x085A || (classIdx & 0xFFFF) == 0x0857)
                 && !state.HvacSpaceTypeParams.ContainsKey(eid))
-                ExtractHvacSpaceType(chunk, dataStart, dataEnd, eid,
-                    state.HvacSpaceTypeParams, state.HvacScheduleRefs);
+            {
+                if (TfBlockDeserializer.FileViewActive)
+                    ExtractHvacFields(TfBlockDeserializer.ExtractParams(chunk, pos, dataSize, (ushort)(classIdx & 0xFFFF)), eid, state);
+                else
+                    ExtractHvacSpaceType(chunk, dataStart, dataEnd, eid,
+                        state.HvacSpaceTypeParams, state.HvacScheduleRefs);
+            }
 
             // classIdx=0x0884 blocks: analytical model Hub nodes - own-block signature
             // used to categorize the (otherwise uncategorized) node as OST_AnalyticalNodes.
@@ -586,8 +617,9 @@ internal static class BlockParser
                 ExtractViewName(chunk, dataStart, dataEnd, eid, state.ViewNames);
 
             // classIdx=0x0E17 blocks (R22): Level class-specific data.
-            // Offset 0xF4 contains the level elevation as a double (in feet).
-            if ((classIdx & 0xFFFF) == 0x0E17 && dataSize >= 0xFC)
+            // Offset 0xF4 contains the level elevation as a double (in feet). A file with its own schema lays the block out
+            // differently there (the offset holds other fields); its field walk reads the origin of the plane instead.
+            if ((classIdx & 0xFFFF) == 0x0E17 && dataSize >= 0xFC && !state.ReadsOwnLayout)
             {
                 double elev = LittleEndianBytes.F64(chunk, dataStart + 0xF4);
                 if (!double.IsNaN(elev) && !double.IsInfinity(elev) && Math.Abs(elev) < 100_000)
@@ -764,6 +796,15 @@ internal static class BlockParser
                 });
     }
 
+    /// <summary>Position of the ElementParents class tag in the body of an element record, or -1 (see <see cref="RecordParser"/>).</summary>
+    private static int FindParentsMarkerInBody(ElementRecord rec)
+    {
+        Span<byte> tag = stackalloc byte[2];
+        BinaryPrimitives.WriteUInt16LittleEndian(tag, TfBlockDeserializer.SignatureTag(0x0548));
+        int start = RecordParser.ParentsSearchStart(rec), at = rec.Body.Span[start..].IndexOf(tag);
+        return at < 0 ? -1 : start + at;
+    }
+
     private const int MaxBlockStrings = 20;
     private const int MaxBlockStringLength = 500;
 
@@ -838,6 +879,17 @@ internal static class BlockParser
         return length >= 2 && length <= MaxBlockStringLength && offset + 4 + length * 2 <= end ? (int)length : 0;
     }
 
+    /// <summary>In a file read by its own layout: whether most characters of the UTF-16 <paramref name="text"/> have a high byte no name
+    /// has. The bytes of a double (1/3 is 55 55 55 ...) line up as such a string after a small count.</summary>
+    private static bool HoldsBytesOfNumbers(ReadOnlySpan<byte> text)
+    {
+        if (!TfBlockDeserializer.FileViewActive) return false;
+        int strange = 0;
+        for (int at = 1; at < text.Length; at += 2)
+            if (text[at] is not (0x00 or 0x04 or 0xF7 or 0x1B)) strange++;
+        return 4 * strange > text.Length;
+    }
+
     private static bool AppendBlockString(ReadOnlySpan<byte> data, int payload, int length, uint eid,
         Dictionary<uint, List<string>> elemStrings, Span<char> chars, ref List<string>? strings)
     {
@@ -854,7 +906,7 @@ internal static class BlockParser
             if (category is <= UnicodeCategory.OtherLetter or UnicodeCategory.DecimalDigitNumber
                 or >= UnicodeCategory.ConnectorPunctuation and <= UnicodeCategory.OtherSymbol) printable++;
         }
-        if (printable < length * 0.6) return false;
+        if (printable < length * 0.6 || HoldsBytesOfNumbers(data.Slice(payload, 2 * length))) return false;
 
         ReadOnlySpan<char> value = chars[..length].Trim();
         if (value.Length < 2) return false;
@@ -875,7 +927,7 @@ internal static class BlockParser
     {
         for (int i = start; (i = FindParamSentinel(d, i, end - 30)) >= 0; i++)
         {
-            if (d[i + 4] != 0xBE || d[i + 5] != 0x08) continue;
+            if (LittleEndianBytes.U16(d, i + 4) != TfBlockDeserializer.SignatureTag(0x08BE)) continue;
             if (d[i + 6] != 0 || d[i + 7] != 0 || d[i + 8] != 0 || d[i + 9] != 0) continue;
             double sill = LittleEndianBytes.F64(d, i + 10);
             if (double.IsNaN(sill) || double.IsInfinity(sill) || Math.Abs(sill) > 100_000) continue;
@@ -890,17 +942,19 @@ internal static class BlockParser
     // Extract base element fields from 0xFFFF blocks using elemId as anchor.
     // Layout after elemId: [AssocLevelId:4][FamId:4][UnplacedOwnerId:4][OwnerDBViewId:4]
     //                      [CreatedPhaseId:4][DemolishedPhaseId:4][BaseDesignOptionId:4]
-    private static void ExtractBaseFieldsFromBlock(byte[] d, int start, int end, uint eid,
+    internal static void ExtractBaseFieldsFromBlock(byte[] d, int start, int end, uint eid,
         Dictionary<uint, BaseElementFields> baseFields)
     {
         if (baseFields.ContainsKey(eid)) return;
-        for (int i = start; i + 32 <= end; i += 2)
+        int width = TfBlockDeserializer.FileIdBytes; // of an identifier in the file
+        int Id(int at) => width == 8 ? TfBlockDeserializer.FileIdKey(BitConverter.ToInt64(d, at)) : LittleEndianBytes.I32(d, at);
+        for (int i = start; i + 8 * width <= end; i += 2)
         {
-            if (LittleEndianBytes.U32(d, i) != eid) continue;
-            int lvl = LittleEndianBytes.I32(d, i + 4);
-            int fam = LittleEndianBytes.I32(d, i + 8);
-            int un = LittleEndianBytes.I32(d, i + 12);
-            int ow = LittleEndianBytes.I32(d, i + 16);
+            if (LittleEndianBytes.U32(d, i) != eid || width == 8 && LittleEndianBytes.U32(d, i + 4) != 0) continue;
+            int lvl = Id(i + width);
+            int fam = Id(i + 2 * width);
+            int un = Id(i + 3 * width);
+            int ow = Id(i + 4 * width);
             // Validate: UnplacedOwnerId and OwnerDBViewId are almost always -1
             if (un != -1 || ow != -1) continue;
             if (lvl != -1 && (lvl <= 0 || lvl >= 1_000_000)) continue;
@@ -908,9 +962,9 @@ internal static class BlockParser
             {
                 AssocLevelId = lvl,
                 FamId = fam,
-                CreatedPhaseId = LittleEndianBytes.I32(d, i + 20),
-                DemolishedPhaseId = LittleEndianBytes.I32(d, i + 24),
-                BaseDesignOptionId = LittleEndianBytes.I32(d, i + 28)
+                CreatedPhaseId = Id(i + 5 * width),
+                DemolishedPhaseId = Id(i + 6 * width),
+                BaseDesignOptionId = Id(i + 7 * width)
             };
             return;
         }
@@ -923,23 +977,31 @@ internal static class BlockParser
     // +24: MullionTdFlags, +28: Version, +32: SubWallGridIdInType,
     // +36: WallStructuralUsage, +40: WallKeyRef, +44: WallCrossSection,
     // +48: IsFlipped(bool), +49: IsStructuralSignificant(bool)
-    private static void ExtractWallIntBipsFromBlock(byte[] d, int start, int end, uint eid,
+    internal static void ExtractWallIntBipsFromBlock(byte[] d, int start, int end, uint eid,
         Dictionary<uint, Dictionary<int, int>> elemBipInts,
         FastMap<uint, ElementRecord> records)
     {
         if (!records.TryGetValue(eid, out var rec) || rec.CategoryId != -2000011) return;
 
+        // The wall of an older release has no cross section: the two flags follow the key reference there.
+        bool hasCrossSection = !TfBlockDeserializer.FileViewActive
+            || TfBlockDeserializer.SerializationFields(362)?.Any(field => field.Name == "m_wallCrossSection") != false;
+
         // Search for the anchor pattern:
         // [positive elemId:4][positive elemId or -1:4][-9:4][-12:4][-12:4][-1:4]
         // This is WallAttrId, UpToLevelId, AnalyticalProjectionSurfaceId(-9), AnalyticalTopPlane(-12), AnalyticalBottomPlane(-12), ContFootingId(-1)
-        for (int i = start; i + 52 <= end; i += 2)
+        // The six identifiers of the anchor are 8 bytes each in a file of 64-bit identifiers; the fields behind them keep their width.
+        int idWidth = TfBlockDeserializer.FileIdBytes;
+        int anchorLength = 6 * idWidth;
+        for (int i = start; i + 28 + anchorLength <= end; i += 2)
         {
-            int wallAttrId = LittleEndianBytes.I32(d, i);
-            int upToLevelId = LittleEndianBytes.I32(d, i + 4);
-            int analSurf = LittleEndianBytes.I32(d, i + 8);
-            int analTop = LittleEndianBytes.I32(d, i + 12);
-            int analBot = LittleEndianBytes.I32(d, i + 16);
-            int contFooting = LittleEndianBytes.I32(d, i + 20);
+            // Every position of the block is tried, so most of these are no identifiers: one the file has no key for is none of the anchor.
+            if (!TfBlockDeserializer.TryPeekIdAt(d, i, out int wallAttrId)
+                || !TfBlockDeserializer.TryPeekIdAt(d, i + idWidth, out int upToLevelId)
+                || !TfBlockDeserializer.TryPeekIdAt(d, i + 2 * idWidth, out int analSurf)
+                || !TfBlockDeserializer.TryPeekIdAt(d, i + 3 * idWidth, out int analTop)
+                || !TfBlockDeserializer.TryPeekIdAt(d, i + 4 * idWidth, out int analBot)
+                || !TfBlockDeserializer.TryPeekIdAt(d, i + 5 * idWidth, out int contFooting)) continue;
 
             // Validate anchor: WallAttrId must be a positive element ID,
             // UpToLevelId positive or -1, analytical fields small negatives or -1, ContFooting = -1
@@ -953,15 +1015,16 @@ internal static class BlockParser
 
             // VWall integer BIP fields are at fixed offsets from the anchor
             int baseOff = i;
-            if (baseOff + 50 > end) continue; // need 50 bytes from anchor start
+            if (baseOff + 26 + anchorLength > end) continue; // need 26 bytes behind the anchor
 
-            int version = LittleEndianBytes.I32(d, baseOff + 28);
-            int subWallGridId = LittleEndianBytes.I32(d, baseOff + 32);
-            int wallStructUsage = LittleEndianBytes.I32(d, baseOff + 36);
-            int wallKeyRef = LittleEndianBytes.I32(d, baseOff + 40);
-            int wallCrossSection = LittleEndianBytes.I32(d, baseOff + 44);
-            bool isFlipped = d[baseOff + 48] != 0;
-            bool isStructSignificant = d[baseOff + 49] != 0;
+            int version = LittleEndianBytes.I32(d, baseOff + anchorLength + 4);
+            int subWallGridId = LittleEndianBytes.I32(d, baseOff + anchorLength + 8);
+            int wallStructUsage = LittleEndianBytes.I32(d, baseOff + anchorLength + 12);
+            int wallKeyRef = LittleEndianBytes.I32(d, baseOff + anchorLength + 16);
+            int wallCrossSection = hasCrossSection ? LittleEndianBytes.I32(d, baseOff + anchorLength + 20) : 0;
+            int flags = baseOff + anchorLength + (hasCrossSection ? 24 : 20);
+            bool isFlipped = d[flags] != 0;
+            bool isStructSignificant = d[flags + 1] != 0;
 
             if (wallStructUsage < 0 || wallStructUsage > 10) continue;
             if (wallKeyRef < -1 || wallKeyRef > 20) continue;
@@ -975,7 +1038,7 @@ internal static class BlockParser
             // WALL_KEY_REF_PARAM = -1001122
             dict[-1001122] = wallKeyRef;
             // WALL_CROSS_SECTION = -1019100
-            dict[-1019100] = wallCrossSection;
+            if (hasCrossSection) dict[-1019100] = wallCrossSection;
             // WALL_STRUCTURAL_SIGNIFICANT = -1001596
             dict[-1001596] = isStructSignificant ? 1 : 0;
 
@@ -1001,10 +1064,10 @@ internal static class BlockParser
         for (int i = start; i + 13 <= end; i++)
         {
             if (LittleEndianBytes.U32(d, i) != 0xFFFFFFFF) continue;
-            if (LittleEndianBytes.U16(d, i + 4) != 0x0826) continue;
+            if (LittleEndianBytes.U16(d, i + 4) != TfBlockDeserializer.SignatureTag(0x0826)) continue;
             if (i + 12 > end) break;
             if (LittleEndianBytes.U32(d, i + 6) != 0xFFFFFFFF) continue;
-            if (LittleEndianBytes.U16(d, i + 10) != 0x0827) continue;
+            if (LittleEndianBytes.U16(d, i + 10) != TfBlockDeserializer.SignatureTag(0x0827)) continue;
 
             // m_roomBounding is the byte right after the two null refs
             byte roomBounding = d[i + 12];
@@ -1117,7 +1180,7 @@ internal static class BlockParser
 
     // Extract CurveDriver (wall location curve) from 0xFFFF blocks.
     // The VWallDriver contains a GLine or GArc curve with:
-    //   GInfoBlob (16 bytes): [Tag:4][ControlCommand:4=0][GStyleElemId:4=-1][Flags:4=0x01080004]
+    //   GInfoBlob (16 bytes in Revit 2022; the file's own GInfo layout is used): [Tag:4][ControlCommand:4=0][GStyleElemId:4=-1][Flags:4=0x01080004]
     //   Tag=0 -> GLine, Tag=1 -> GArc
     //   EndParams: [doublex2] (no count field - always exactly 2 for wall curves)
     //   GLine: OriginPoint(3d) + DirectionVector(3d)
@@ -1128,22 +1191,23 @@ internal static class BlockParser
     {
         if (!records.TryGetValue(eid, out var rec) || rec.CategoryId != -2000011) return;
 
-        // Search for GInfoBlob pattern: Tag=0|1, CtrlCmd=0, GStyleElemId=-1, Flags=0x01080004
-        for (int i = start; i + 80 <= end; i++)
+        // Search for GInfoBlob pattern: Tag=0|1, CtrlCmd=0, GStyleElemId=-1, Flags=0x01080004 (at the offsets the file's GInfo has)
+        var gInfo = TfBlockDeserializer.GInfoLayout;
+        for (int i = start; i + 64 + gInfo.Size <= end; i++)
         {
-            int tag = LittleEndianBytes.I32(d, i);
+            int tag = LittleEndianBytes.I32(d, i + gInfo.Tag);
             if (tag != 0 && tag != 1) continue;
-            if (LittleEndianBytes.I32(d, i + 4) != 0) continue;
-            if (LittleEndianBytes.U32(d, i + 8) != 0xFFFFFFFF) continue;
+            if (LittleEndianBytes.I32(d, i + gInfo.Control) != 0) continue;
+            if (TfBlockDeserializer.ReadIdAt(d, i + gInfo.Category) != -1) continue;
 
-            uint flags = LittleEndianBytes.U32(d, i + 12);
+            uint flags = LittleEndianBytes.U32(d, i + gInfo.Flags);
             if (flags != 0x01080004) continue;
 
             bool isLine = tag == 0;
             bool isArc = tag == 1;
 
             // EndParams: 2 doubles directly after GInfoBlob (no count field)
-            int pos = i + 16;
+            int pos = i + gInfo.Size;
             if (pos + 16 > end) continue;
             double ep0 = LittleEndianBytes.F64(d, pos);
             double ep1 = LittleEndianBytes.F64(d, pos + 8);
@@ -1237,7 +1301,7 @@ internal static class BlockParser
                 if (c < 0x20 && c != '\t') { valid = false; break; }
                 if (char.IsLetterOrDigit(c) || char.IsPunctuation(c) || char.IsSymbol(c)) printable++;
             }
-            if (!valid || printable < sLen * 0.6) continue;
+            if (!valid || printable < sLen * 0.6 || HoldsBytesOfNumbers(d.AsSpan(j + 4, (int)sLen * 2))) continue;
             var sb = new System.Text.StringBuilder();
             for (int k = 0; k < (int)sLen; k++)
                 sb.Append(StringScanner.DecodeUtf16Char(d[j + 4 + k * 2], d[j + 4 + k * 2 + 1]));
@@ -1350,7 +1414,7 @@ internal static class BlockParser
     /// The string is followed by an inner sentinel + type-marker (0x0EB6 for strings) and trailing
     /// zeros before the outer FFFFFFFF + paramKey. We accept the outer sentinel and walk back through
     /// the typeMarker region to find the slen-prefixed string.</summary>
-    private static void ExtractFamilySymbolStrings(byte[] d, int start, int end, uint eid,
+    internal static void ExtractFamilySymbolStrings(byte[] d, int start, int end, uint eid,
         Dictionary<uint, Dictionary<int, string>> resultByEid)
     {
         for (int i = start; (i = FindParamSentinel(d, i, end - 8)) >= 0; i++)
@@ -1363,7 +1427,8 @@ internal static class BlockParser
 
             // Walk back looking for the inner FFFFFFFF that separates the string from the outer
             // sentinel. Search within 30 bytes back (typical type-marker + zeros = 14 bytes).
-            int innerSentinel = FindParamSentinel(d, Math.Max(start, i - 30), i - 4);
+            // The -1 of a 64-bit file has eight bytes, and its first half is not another one.
+            int innerSentinel = FindParamSentinel(d, Math.Max(start, i - 30), TfBlockDeserializer.FileIdBytes == 8 ? i - 12 : i - 4);
             if (innerSentinel < 0) continue;
             int strEnd = innerSentinel;
             // Try slen values; require slen u32 at (strEnd - slen*2 - 4)
@@ -1564,7 +1629,8 @@ internal static class BlockParser
                 || char.IsSymbol(character))
                 printable++;
         }
-        if (!valid || printable < stringLength * 0.6)
+        if (!valid || printable < stringLength * 0.6
+            || HoldsBytesOfNumbers(data.AsSpan(offset + 4, (int)stringLength * 2)))
             return false;
 
         var builder = new System.Text.StringBuilder((int)stringLength);
@@ -1703,8 +1769,7 @@ internal static class BlockParser
     {
         if (!records.TryGetValue(eid, out var rec)) return;
         var body = rec.Body.Span;
-        ReadOnlySpan<byte> bodyMarker = BitConverter.IsLittleEndian ? [0x48, 0x05] : [0x05, 0x48];
-        int mp = body.IndexOf(bodyMarker);
+        int mp = FindParentsMarkerInBody(rec);
         if (mp < 0) return;
 
         // Collect ElementId BIP keys from body entries (ft=4, negative key, ElementId storage type)
@@ -1875,12 +1940,14 @@ internal static class BlockParser
         {
             if (d[i] == 0xFC && d[i + 1] == 0xFF && d[i + 2] == 0xFF && d[i + 3] == 0xFF) { mk = i; break; }
         }
-        if (mk < 0 || mk + 11 > end) return;
+        // The marker is an element id (-1 minus 3), as wide as the file's identifiers; three bytes and the count follow it.
+        int idBytes = TfBlockDeserializer.IdWidthOfFile;
+        if (mk < 0 || mk + 7 + idBytes > end) return;
 
-        uint count = LittleEndianBytes.U32(d, mk + 7);
+        uint count = LittleEndianBytes.U32(d, mk + 3 + idBytes);
         if (count < 2 || count > 64) return;
 
-        int o = mk + 11; // point list begins 11 bytes after the marker
+        int o = mk + 7 + idBytes; // point list begins 11 bytes after the marker (15 for 64-bit identifiers)
         var pts = new List<double[]>();
         for (int i = 0; i < count && o + 24 <= end; i++, o += 24)
         {
@@ -1959,20 +2026,22 @@ internal static class BlockParser
         Dictionary<uint, Model.LocationCurve> sketchCurves,
         Dictionary<uint, int>? detailStyles = null, DirectionVector.Pool? directions = null)
     {
-        for (int i = start; i + 16 <= end; i++)
+        var gInfo = TfBlockDeserializer.GInfoLayout;
+        for (int i = start; i + gInfo.Size <= end; i++)
         {
-            int skip = d.AsSpan(i + 12, end - i - 12).IndexOf(SketchCurveFlags);
+            int skip = d.AsSpan(i + gInfo.Flags, end - i - gInfo.Flags).IndexOf(SketchCurveFlags);
             if (skip < 0) return;
             i += skip;
-            int tag = LittleEndianBytes.I32(d, i);
+            if (i + gInfo.Size > end) return;
+            int tag = LittleEndianBytes.I32(d, i + gInfo.Tag);
             if (tag != 0 && tag != 1) continue;
-            if (LittleEndianBytes.I32(d, i + 4) != 0) continue;             // CtrlCmd
+            if (LittleEndianBytes.I32(d, i + gInfo.Control) != 0) continue;             // CtrlCmd
             // GStyleElemId: -1 for sketch curves; a real line-style element id for
             // detail/model lines (which reuse the same GInfoBlob encoding).
-            int gStyle = LittleEndianBytes.I32(d, i + 8);
+            int gStyle = TfBlockDeserializer.ReadIdAt(d, i + gInfo.Category);
             if (gStyle != -1 && (gStyle <= 0 || gStyle >= 0x01400000)) continue;
 
-            int pos = i + 16;
+            int pos = i + gInfo.Size;
             if (pos + 16 > end) return;
             double ep0 = LittleEndianBytes.F64(d, pos);
             double ep1 = LittleEndianBytes.F64(d, pos + 8);
@@ -2050,10 +2119,10 @@ internal static class BlockParser
     /// name inside its 0x09B6 block (the first string of the large layout is the
     /// appearance-asset name, not the material name).</summary>
     private static readonly byte[] MatNameTagA = [0x0D, 0xB9, 0xF0, 0xFF, 0x00, 0x00, 0x00, 0x00];
-    private static readonly byte[] MatNameTagB = [0xFF, 0xFF, 0xFF, 0xFF, 0xF0, 0x01];
+    private static byte[] MatNameTagB => [0xFF, 0xFF, 0xFF, 0xFF, (byte)TfBlockDeserializer.SignatureTag(0x01F0), (byte)(TfBlockDeserializer.SignatureTag(0x01F0) >> 8)];
     /// <summary>Tag A with the object reference [01 00 00 00][FFFFFFFF][tag 0x05C3] some large layouts (the XS_ and XT_
     /// insulation materials) put between the tag and the length of the name. Used for the position of the finish only.</summary>
-    private static readonly byte[] MatNameTagC = [0x0D, 0xB9, 0xF0, 0xFF, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xC3, 0x05];
+    private static byte[] MatNameTagC => [0x0D, 0xB9, 0xF0, 0xFF, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, (byte)TfBlockDeserializer.SignatureTag(0x05C3), (byte)(TfBlockDeserializer.SignatureTag(0x05C3) >> 8)];
 
     internal static void ExtractMaterialAppearance(byte[] d, int start, int end, uint eid,
         Dictionary<uint, MaterialAppearance> mats, Dictionary<uint, (int Transparency, int Smoothness)> finishes)
@@ -2242,16 +2311,16 @@ internal static class BlockParser
         }
         else if (nameEnd >= 0 && nameEnd + 18 <= end
             && LittleEndianBytes.U32(data, nameEnd) == 0xFFFFFFFF
-            && LittleEndianBytes.U16(data, nameEnd + 4) == 2960
+            && LittleEndianBytes.U16(data, nameEnd + 4) == TfBlockDeserializer.SignatureTag(2960)
             && LittleEndianBytes.U32(data, nameEnd + 6) == 0)
         {
             valueOffset = nameEnd + 10;
         }
         else if (nameEnd >= 0 && nameEnd + 20 <= end
             && LittleEndianBytes.U32(data, nameEnd) == 0xFFFFFFFF
-            && LittleEndianBytes.U16(data, nameEnd + 4) == 2960
+            && LittleEndianBytes.U16(data, nameEnd + 4) == TfBlockDeserializer.SignatureTag(2960)
             && LittleEndianBytes.U32(data, nameEnd + 6) == 0xFFFFFFFF
-            && LittleEndianBytes.U16(data, nameEnd + 10) == 2880)
+            && LittleEndianBytes.U16(data, nameEnd + 10) == TfBlockDeserializer.SignatureTag(2880))
         {
             // PhysicalParamSet owns a serialized ParamSet pointer before the two values.
             valueOffset = nameEnd + 12;
@@ -2259,7 +2328,7 @@ internal static class BlockParser
         else if (nameEnd >= 0 && nameEnd + 18 <= end
             && LittleEndianBytes.U32(data, nameEnd) == 0
             && LittleEndianBytes.U32(data, nameEnd + 4) == 0xFFFFFFFF
-            && LittleEndianBytes.U16(data, nameEnd + 8) == 2880)
+            && LittleEndianBytes.U16(data, nameEnd + 8) == TfBlockDeserializer.SignatureTag(2880))
         {
             // A zero word and the nested ParamSet pointer (class 2880) before the two values (the ADSK_ materials).
             valueOffset = nameEnd + 10;
@@ -2399,21 +2468,23 @@ internal static class BlockParser
     /// </summary>
     internal static void CollectViewPlanes(byte[] chunk, ParsingState state, bool includeImages = false)
     {
+        var header = BlockHeader.Narrow;
         int pos = 0;
-        while (pos + 16 <= chunk.Length)
+        while (pos + header.MinimumLength <= chunk.Length)
         {
             uint eid = LittleEndianBytes.U32(chunk, pos);
-            int size = LittleEndianBytes.I32(chunk, pos + 8);
-            uint classIdx = LittleEndianBytes.U32(chunk, pos + 12);
-            if (eid == 0 || eid > 50_000_000 || size <= 0 || size > MaxBlockSize || pos + 16 + size > chunk.Length)
+            int size = LittleEndianBytes.I32(chunk, pos + header.SizeOffset);
+            uint classIdx = header.ClassWord(chunk, pos);
+            if (eid == 0 || eid > 50_000_000 || size <= 0 || size > MaxBlockSize || header.End(pos, (uint)size) > chunk.Length)
             {
                 pos++;
                 continue;
             }
-            if (includeImages && (classIdx & 0xFFFF) == 0x089A && size >= 0x88 && !state.ImageSizes.ContainsKey(eid))
+            int imageIdShift = 13 * (TfBlockDeserializer.FileIdBytes - 4);
+            if (includeImages && (classIdx & 0xFFFF) == 0x089A && size >= 0x88 + imageIdShift && !state.ImageSizes.ContainsKey(eid))
             {
-                int width = LittleEndianBytes.I32(chunk, pos + 16 + 0x80);
-                int height = LittleEndianBytes.I32(chunk, pos + 16 + 0x84);
+                int width = LittleEndianBytes.I32(chunk, pos + 16 + 0x80 + imageIdShift);
+                int height = LittleEndianBytes.I32(chunk, pos + 16 + 0x84 + imageIdShift);
                 if (width is > 0 and < 20000 && height is > 0 and < 20000)
                     state.ImageSizes[eid] = (width, height);
             }
@@ -2421,10 +2492,10 @@ internal static class BlockParser
             // camera direction; the older signature below is kept for the blocks that store it as thirteen consecutive
             // doubles. The block layout wins: a wrong signature candidate must not hide the view's own plane.
             bool found = (classIdx & 0xFFFF) == 0x03F8
-                && TryFindViewPlaneBlock(chunk, pos + 16, pos + 16 + size, eid, state);
+                && TryFindViewPlaneBlock(chunk, pos + 16, (int)header.End(pos, (uint)size), eid, state);
             if (!found && !state.ViewPlanes.ContainsKey(eid))
-                TryFindViewPlane(chunk, pos + 16, pos + 16 + size, eid, state);
-            pos += 16 + size;
+                TryFindViewPlane(chunk, pos + 16, (int)header.End(pos, (uint)size), eid, state);
+            pos = (int)header.End(pos, (uint)size);
         }
     }
 
@@ -2525,22 +2596,31 @@ internal static class BlockParser
                 state.ViewCropBlocks.TryAdd(id, crop);
     }
 
+    /// <summary>The crop box of one framed viewer record.</summary>
+    internal static void CollectViewCrop(byte[] data, int start, uint size, uint eid,
+        Dictionary<uint, (double[] Origin, double[][] Basis, double[] Offsets, bool[] BoundActive, int RawViewId)> crops)
+    {
+        if (!crops.ContainsKey(eid))
+            TryFindViewCrop(data, start + 16, (int)Math.Min(data.Length, BlockHeader.Narrow.End(start, size)), eid, crops);
+    }
+
     private static void CollectViewCrops(byte[] chunk,
         Dictionary<uint, (double[] Origin, double[][] Basis, double[] Offsets, bool[] BoundActive, int RawViewId)> crops)
     {
+        var header = BlockHeader.Narrow;
         int pos = 0;
-        while (pos + 16 <= chunk.Length)
+        while (pos + header.MinimumLength <= chunk.Length)
         {
             uint eid = LittleEndianBytes.U32(chunk, pos);
-            int size = LittleEndianBytes.I32(chunk, pos + 8);
-            if (eid == 0 || eid > 50_000_000 || size <= 0 || size > MaxBlockSize || pos + 16 + size > chunk.Length)
+            int size = LittleEndianBytes.I32(chunk, pos + header.SizeOffset);
+            if (eid == 0 || eid > 50_000_000 || size <= 0 || size > MaxBlockSize || header.End(pos, (uint)size) > chunk.Length)
             {
                 pos++;
                 continue;
             }
             if (!crops.ContainsKey(eid))
-                TryFindViewCrop(chunk, pos + 16, pos + 16 + size, eid, crops);
-            pos += 16 + size;
+                TryFindViewCrop(chunk, pos + 16, (int)header.End(pos, (uint)size), eid, crops);
+            pos = (int)header.End(pos, (uint)size);
         }
     }
 
@@ -2618,24 +2698,82 @@ internal static class BlockParser
     /// </summary>
     internal static void CollectTextNotes(ReadOnlySpan<byte> chunk, ParsingState state)
     {
-        ReadOnlySpan<byte> marker = [0x83, 0x0F];
+        Span<byte> marker = stackalloc byte[2];
+        BinaryPrimitives.WriteUInt16LittleEndian(marker, TfBlockDeserializer.SignatureTag(0x0F83));
         int at = chunk.IndexOf(marker);
         while (at >= 0)
         {
-            int blockStart = at - 12;
-            if (blockStart >= 0 && blockStart + 16 <= chunk.Length)
+            var header = BlockHeader.Narrow;
+            int blockStart = at - header.ClassOffset;
+            if (blockStart >= 0 && blockStart + header.MinimumLength <= chunk.Length)
             {
                 uint eid = BitConverter.ToUInt32(chunk.Slice(blockStart));
-                int size = BitConverter.ToInt32(chunk.Slice(blockStart + 8));
-                uint classIdx = BitConverter.ToUInt32(chunk.Slice(blockStart + 12));
+                int size = BitConverter.ToInt32(chunk.Slice(blockStart + header.SizeOffset));
+                uint classIdx = header.ClassWord(chunk, blockStart);
                 if (eid is > 0 and < 50_000_000 && size > 0 && size <= MaxBlockSize
-                    && blockStart + 16 + size <= chunk.Length && (classIdx & 0xFFFF) == 0x0F83
+                    && header.End(blockStart, (uint)size) <= chunk.Length && (classIdx & 0xFFFF) == 0x0F83
                     && !state.TextNotes.ContainsKey(eid))
-                    ExtractTextNote(chunk, blockStart + 16, blockStart + 16 + size, eid, state);
+                    ExtractTextNote(chunk, blockStart + 16, (int)header.End(blockStart, (uint)size), eid, state);
             }
             int next = chunk[(at + 2)..].IndexOf(marker);
             at = next < 0 ? -1 : at + 2 + next;
         }
+    }
+
+    /// <summary>The shading appearance of a material read by the fields of its own schema (Material: colour, shininess and the two
+    /// floats of the finish, as <see cref="ExtractMaterialAppearance"/> decodes them from the 2022 layout).</summary>
+    internal static void ExtractMaterialFields(TfBlockDeserializer.NativeParams? p, uint eid, ParsingState state)
+    {
+        if (p == null || !p.Fields.TryGetValue("2479:m_color", out int color) || !p.Fields.TryGetValue("2479:m_shininess", out int shininess)
+            || color < 0 || (color >> 24) != 0 || shininess is < 0 or > 255) return;
+        // CollectShadingEntries finds this run of fields by its bytes where identifiers are 32-bit: a background pattern that is unset,
+        // the colour, the shininess, the appearance asset (the holder) and an unset structural property set.
+        if (TfBlockDeserializer.FileIdBytes == 8 && (color, shininess) != (0, 0)
+            && p.Fields.GetValueOrDefault("m_surfaceBackgroundPatternId") == -1 && p.Fields.GetValueOrDefault("m_surfaceBackgroundPatternColor", -1) == 0
+            && p.Fields.GetValueOrDefault("m_structuralPropertySetId") == -1
+            && p.Fields.TryGetValue("m_appearanceAssetId", out int holder) && ElementIdEncoding.IsSupported(unchecked((uint)holder)))
+        {
+            if (!state.ShadingEntries.TryGetValue((uint)holder, out var votes)) state.ShadingEntries[(uint)holder] = votes = new();
+            votes[(color, shininess)] = votes.GetValueOrDefault((color, shininess)) + 1;
+        }
+        int transparency = -1, smoothness = 0;
+        float fraction = -1f;
+        if (p.DoubleFields.TryGetValue("2479:m_transparency", out double storedTransparency)
+            && p.DoubleFields.TryGetValue("2479:m_smoothness", out double storedSmoothness))
+        {
+            float t = (float)storedTransparency, s = (float)storedSmoothness;
+            if (float.IsFinite(t) && t >= 0 && t <= 1.0f && float.IsFinite(s) && s >= 0 && s <= 1.0f)
+            {
+                transparency = Math.Clamp((int)(t * 100), 0, 100);
+                smoothness = Math.Clamp((int)(s * 100), 0, 100);
+                fraction = t;
+            }
+        }
+        // (0, 0) is the placeholder of an undecoded entry: the colour then comes from elsewhere and only the finish is the material's own.
+        if (color == 0 && shininess == 0)
+        {
+            if (transparency >= 0) state.MaterialFinishes.TryAdd(eid, (transparency, smoothness));
+            return;
+        }
+        p.StringFields.TryGetValue("2479:m_name", out string? name);
+        state.MaterialAppearances[eid] = new MaterialAppearance(name, color, shininess, transparency, smoothness, fraction);
+    }
+
+    private static void ExtractViewportFields(TfBlockDeserializer.NativeParams? p, uint eid, ParsingState state)
+    {
+        if (p == null) return;
+        if (!p.DoubleFields.TryGetValue("1990:m_offset@0", out double x) || !p.DoubleFields.TryGetValue("1990:m_offset@1", out double y)
+            || !p.DoubleFields.TryGetValue("1990:m_offset@2", out double z) || !p.Fields.TryGetValue("1990:m_dbViewId", out int viewId)) return;
+        if (!double.IsFinite(x) || !double.IsFinite(y) || !double.IsFinite(z)) return;
+        if (Math.Abs(x) > 1e5 || Math.Abs(y) > 1e5 || viewId <= 0 || viewId > 50_000_000) return;
+        state.ViewportPlacements[eid] = (viewId, x, y, z);
+        if (p.DoubleFields.TryGetValue("1990:m_scale", out double reciprocal) && double.IsFinite(reciprocal) && reciprocal is > 0.0005 and < 0.6)
+            state.ViewportScales[eid] = (int)Math.Round(1 / reciprocal);
+        if (p.DoubleFields.TryGetValue("1990:m_labelOrigin@0", out double lx) && p.DoubleFields.TryGetValue("1990:m_labelOrigin@1", out double ly)
+            && p.DoubleFields.TryGetValue("1990:m_labelOrigin@2", out double lz) && p.DoubleFields.TryGetValue("1990:m_labelLength", out double ll)
+            && double.IsFinite(lx) && double.IsFinite(ly) && double.IsFinite(lz) && double.IsFinite(ll)
+            && Math.Abs(lx) < 1e4 && Math.Abs(ly) < 1e4 && Math.Abs(lz) < 1e4 && ll > 0 && ll < 100)
+            state.ViewportLabels[eid] = ([lx, ly, lz], ll);
     }
 
     /// <summary>
@@ -2691,7 +2829,7 @@ internal static class BlockParser
         bool positioned = false;
         for (int i = start; i + 18 <= rtf; i++)
         {
-            if (d[i] != 0x71 || d[i + 1] != 0x02) continue;
+            if (BitConverter.ToUInt16(d.Slice(i)) != TfBlockDeserializer.SignatureTag(0x0271)) continue;
             double px = BitConverter.ToDouble(d.Slice(i + 2)), py = BitConverter.ToDouble(d.Slice(i + 10));
             if (!double.IsFinite(px) || !double.IsFinite(py) || Math.Abs(px) > 1e6 || Math.Abs(py) > 1e6) continue;
             x = px; y = py; positioned = true;
@@ -2709,7 +2847,8 @@ internal static class BlockParser
     private static void ExtractViewName(byte[] d, int start, int end, uint eid,
         Dictionary<uint, string> names)
     {
-        ReadOnlySpan<byte> signature = [0xFF, 0xFF, 0xFF, 0xFF, 0xB5, 0x0B, 1, 0, 0, 0];
+        Span<byte> signature = [0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 1, 0, 0, 0];
+        BinaryPrimitives.WriteUInt16LittleEndian(signature[4..], TfBlockDeserializer.SignatureTag(0x0BB5));
         int lastStart = end - 30;
         for (int j = start; j <= lastStart; j++)
         {
@@ -2751,6 +2890,23 @@ internal static class BlockParser
         (0xAF, -1114708), // SPACE_HEATING_SET_POINT
         (0xB7, -1114710), // SPACE_HUMIDIFICATION_SET_POINT
     };
+
+    /// <summary>The same facts as <see cref="ExtractHvacSpaceType"/> for a file that stores the class by its own layout.</summary>
+    private static void ExtractHvacFields(TfBlockDeserializer.NativeParams? p, uint eid, ParsingState state)
+    {
+        if (p == null) return;
+        var vals = new Dictionary<int, double>();
+        foreach (var (name, bip) in TfBlockDeserializer.HvacLoadFieldBips)
+        {
+            if (!p.DoubleFields.TryGetValue("2136:" + name, out double v) || double.IsNaN(v) || double.IsInfinity(v) || Math.Abs(v) > 1e6) continue;
+            vals[bip] = v;
+        }
+        if (vals.Count > 0) state.HvacSpaceTypeParams[eid] = vals;
+        // The decoder of the 2022 layout reads the schedules at these positions, which are those of these three fields.
+        if (p.Fields.TryGetValue("2136:m_idLightingSchedule", out int pw) && p.Fields.TryGetValue("2136:m_idOccupancySchedule", out int oc)
+            && p.Fields.TryGetValue("2136:m_idPowerSchedule", out int lt) && pw > 0 && oc > 0 && lt > 0)
+            state.HvacScheduleRefs[eid] = (pw, oc, lt);
+    }
 
     /// <summary>
     /// Decode an HVACLoadSpaceType (0x085A) block: the self element id is at data offset 0x24,
@@ -2808,7 +2964,7 @@ internal static class BlockParser
         {
             uint eid = BitConverter.ToUInt32(d.Slice(pos));
             uint dataSize = BitConverter.ToUInt32(d.Slice(pos + 8));
-            if ((ushort)dataSize is 0x053C or 0x04F8 && ElementIdEncoding.IsSupported(eid))
+            if (TfBlockDeserializer.IsRecordMagic((ushort)dataSize) && ElementIdEncoding.IsSupported(eid))
             {
                 uint recordSize = BitConverter.ToUInt32(d.Slice(pos + 4));
                 if (recordSize is > 0 and < 500_000 && recordSize <= d.Length - pos - 12)
@@ -2923,7 +3079,7 @@ internal static class BlockParser
         for (int i = start; i + 6 <= end - 29; i += 2)
         {
             ushort marker = LittleEndianBytes.U16(d, i);
-            if (marker != 0x1003) continue;
+            if (marker != TfBlockDeserializer.SignatureTag(0x1003)) continue;
 
             int countPos = i + 2;
             if (countPos + 4 > end) continue;

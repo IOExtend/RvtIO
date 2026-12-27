@@ -92,6 +92,8 @@ internal record ElementRecord
         get => Fields?.BipParams ?? (IReadOnlyList<BipEntry>)Array.Empty<BipEntry>();
         init => EditFields().BipParams = value.ToList();
     }
+    /// <summary>The references lie behind doubles that read as a list themselves.</summary>
+    public bool ReferencesBehindDoubles { get; set; }
     public double[]? Geometry { get; set; }
     public int? CategoryId { get; set; }
     public ushort Subclass { get; set; }

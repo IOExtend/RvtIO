@@ -9,8 +9,8 @@ internal static partial class TfBlockDeserializer
         List<(ushort, uint)> queue)
     {
         if (fields is not
-            [{ Name: "m_oAssocPropData" }, { Name: "m_textPos", Type: 13, Mods: 80 },
-                { Name: "m_textDir", Type: 13, Mods: 80 }, { Name: "m_textDirPerp", Type: 13, Mods: 80 },
+            [{ Name: "m_oAssocPropData" }, { Name: "m_textPos" or "~m_textPosXYZ", Type: 13 or 14, Mods: 80 },
+                { Name: "m_textDir" or "~m_textDirXYZ", Type: 13 or 14, Mods: 80 }, { Name: "m_textDirPerp" or "~m_textDirPerpXYZ", Type: 13 or 14, Mods: 80 },
                 { Name: "m_surfId", Type: 14, Mods: 0, Ref: 20 }, { Name: "m_curveStatus", Type: 4, Mods: 0 },
                 { Name: "m_makePrimaryOnly", Type: 1, Mods: 0 }]) throw Fail;
 
@@ -18,7 +18,7 @@ internal static partial class TfBlockDeserializer
         var positions = Points();
         var directions = Points();
         var perpendiculars = Points();
-        int surface = ReadI32(cursor), status = ReadI32(cursor);
+        int surface = ReadElementId(cursor), status = ReadI32(cursor);
         if (!cursor.Take(1)) throw Fail;
         return status == 0 && surface > 0 && positions.Length == directions.Length
             && positions.Length == perpendiculars.Length ? new(surface, positions, directions) : null;

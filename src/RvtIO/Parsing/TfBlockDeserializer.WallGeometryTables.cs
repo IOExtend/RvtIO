@@ -12,14 +12,16 @@ internal static partial class TfBlockDeserializer
     {
         var fields = SerializationFields(2087);
         var entry = SerializationFields(533);
-        return fields is { Count: 7 }
-            && fields[0] is { Declaring: 2087, Name: "m_maxSafeTag", Type: 4, Mods: 0, Ref: null, Cnt: null }
-            && fields[1] is { Declaring: 2087, Name: "m_lastCheckedKingsUserModificationDate", Type: 4, Mods: 0, Ref: null, Cnt: null }
-            && fields[2] is { Declaring: 2087, Name: "m_refPntMirrored", Type: 1, Mods: 0, Ref: null, Cnt: null }
-            && fields[3] is { Declaring: 2087, Name: "m_table", Type: 14, Mods: 80, Ref: 533, Cnt: null }
-            && fields[4] is { Declaring: 2087, Name: "m_bigTableOwner", Type: 14, Mods: 1, Ref: null, Cnt: null }
-            && fields[5] is { Declaring: 2087, Name: "m_materialMarkers", Type: 14, Mods: 81, Ref: null, Cnt: null }
-            && fields[6] is { Declaring: 2087, Name: "m_faceTypeMarkers", Type: 14, Mods: 81, Ref: null, Cnt: null }
+        // a later release no longer stores the two leading counters
+        int skip = fields is { Count: 5 } ? 2 : 0;
+        return fields is { Count: 7 } or { Count: 5 }
+            && (skip == 2 || fields[0] is { Declaring: 2087, Name: "m_maxSafeTag", Type: 4, Mods: 0, Ref: null, Cnt: null }
+                && fields[1] is { Declaring: 2087, Name: "m_lastCheckedKingsUserModificationDate", Type: 4, Mods: 0, Ref: null, Cnt: null })
+            && fields[2 - skip] is { Declaring: 2087, Name: "m_refPntMirrored", Type: 1, Mods: 0, Ref: null, Cnt: null }
+            && fields[3 - skip] is { Declaring: 2087, Name: "m_table", Type: 14, Mods: 80, Ref: 533, Cnt: null }
+            && fields[4 - skip] is { Declaring: 2087, Name: "m_bigTableOwner", Type: 14, Mods: 1, Ref: null, Cnt: null }
+            && fields[5 - skip] is { Declaring: 2087, Name: "m_materialMarkers", Type: 14, Mods: 81, Ref: null, Cnt: null }
+            && fields[6 - skip] is { Declaring: 2087, Name: "m_faceTypeMarkers", Type: 14, Mods: 81, Ref: null, Cnt: null }
             && entry is { Count: 1 }
             && entry[0] is { Declaring: 533, Name: "m_geomGeneratorId", Type: 4, Mods: 0, Ref: 533, Cnt: null };
     }
@@ -31,7 +33,8 @@ internal static partial class TfBlockDeserializer
         int frameStart, int queueIndex, uint handle)
     {
         int tableStart = c.Pos;
-        int maxSafeTag = ReadI32(c), date = ReadI32(c);
+        bool counters = SerializationFields(2087)!.Count == 7;
+        int maxSafeTag = counters ? ReadI32(c) : 0, date = counters ? ReadI32(c) : 0;
         if (!c.Take(1)) throw Fail;
         byte mirrored = c.D[c.Pos - 1];
         int entriesStart = c.Pos;
@@ -61,7 +64,7 @@ internal static partial class TfBlockDeserializer
             ReadPtr(c, queue);
             if (queue.Count > 100_000) throw Fail;
             uint value = BitConverter.ToUInt32(c.D, pointerStart);
-            ushort? cls = value == 0 ? null : BitConverter.ToUInt16(c.D, pointerStart + 4);
+            ushort? cls = value == 0 ? null : CanonicalTag(BitConverter.ToUInt16(c.D, pointerStart + 4));
             return new(value, cls, queue.Count == before ? null : before,
                 pointerStart - frameStart, c.Pos - frameStart);
         }

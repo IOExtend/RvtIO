@@ -233,7 +233,7 @@ Run with the private files: `RVTIO_TEST_FILES=<folder> dotnet test` (PowerShell:
 | `PageCodecSampleTests` | 15 | 15 | `.rvt` projects, and `.rfa`, `.rte`, or `.rft` for the short-page census |
 | `PartitionFramingFuzzTests` | 1 | 1 | TESTFILE.rvt |
 | `ProjectLengthUnitTests` | 1 | 1 | One Way Sign in Route Analysis.rfa |
-| `R22TranscoderTests` | 2 | 2 | Test_2025.rvt, TESTFILE.rvt |
+| `R22TranscoderTests` | 1 | 1 | Test_2025.rvt |
 | `RailingQuantitySourceTests` | 4 | 18 | TestData blocks |
 | `RecordRoutingTests` | 1 | 1 | TESTFILE.rvt |
 | `ReferenceApiTests` | 18 | 18 | TESTFILE.rvt, bim_dump.txt |

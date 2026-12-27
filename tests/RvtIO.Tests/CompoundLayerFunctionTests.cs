@@ -87,7 +87,7 @@ public class CompoundLayerFunctionTests
     public void SampleTypeWithMembraneLayersGetsItsLayers()
     {
         string path = TestFiles.Find("rac_basic_sample_project.rvt");
-        var info = new RvtFileReader(new RvtReaderOptions { R22Layout = true, SystemFamilyNameLocale = "ENU" }).Read(path);
+        var info = new RvtFileReader(new RvtReaderOptions { SystemFamilyNameLocale = "ENU" }).Read(path);
         // 'Exterior - Brick on Mtl. Stud': stored functions 4,3,100,2,1,100,5
         var layers = Assert.IsAssignableFrom<IReadOnlyList<Model.MaterialLayer>>(info.Elements.First(e => e.Id == 397).Layers);
         Assert.Equal(["Finish1", "Insulation", "Membrane", "Substrate", "Structure", "Membrane", "Finish2"], layers.Select(l => l.Function));

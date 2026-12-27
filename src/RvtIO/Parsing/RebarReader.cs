@@ -84,6 +84,8 @@ internal sealed record ReinforcementData(Dictionary<uint, RebarBars> Bars, Dicti
     internal HashSet<int> ViewsWithoutAnalyticalModels { get; } = [];
     internal Dictionary<uint, ElectricalCircuit> Circuits { get; } = [];
     internal HomeRunArrowSettings? HomeRunArrows { get; set; }
+    /// <summary>The plane of the plan, section and 3D views, by the fields of the view block.</summary>
+    internal Dictionary<uint, (double[] Origin, double[] Horiz, double[] Vert, double[] ViewDir)> ViewPlanes { get; } = [];
 }
 
 /// <summary>
@@ -157,7 +159,7 @@ internal static partial class RebarReader
         if (!wanted || field.Type == 9)
             return ViewTransparencyReader.Key(declaring, field) ?? GraphicalColumnScheduleReader.Key(declaring, field)
                 ?? PlanWireReader.Key(declaring, field) ?? ViewCategoryFilterReader.Key(declaring, field)
-                ?? ViewProjectionStyleReader.Key(declaring, field);
+                ?? ViewProjectionStyleReader.Key(declaring, field) ?? ViewPlaneReader.Key(declaring, field);
         string key = name + "." + field.Name;
         return field.Name is "m_includedBars" or "m_includedUncutBars" or "m_doubles" or "m_absorbedCurves"
             or "m_showSolidViewIds" or "m_detailViewIds"
@@ -246,6 +248,7 @@ internal static partial class RebarReader
         {
             ViewCategoryFilterReader.Read(walker, view, out bool? excluded);
             if (excluded == true) reinforcement.ViewsWithoutAnalyticalModels.Add((int)viewId);
+            if (ViewPlaneReader.Read(view) is { } viewPlane) reinforcement.ViewPlanes.TryAdd(viewId, viewPlane);
         }
         bool ReadClass(int cls) => cls == rebar || cls == system || cls == inSystem || cls == barType || cls == settings
             || cls == shape || cls == joist || cls == joistType || cls == hookType || cls == container || cls == containerType

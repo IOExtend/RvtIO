@@ -18,9 +18,14 @@ internal static class NameTableScanner
         => (d[p] == 0x01 && d[p + 1] == 0x00 && d[p + 2] == 0x00 && d[p + 3] == 0x00)
         || (d[p] == 0x04 && d[p + 1] == 0xFF && d[p + 2] == 0xFF && d[p + 3] == 0xFF);
 
+    /// <summary>Entries of a file of 64-bit identifiers hold every identifier in eight bytes (and the run of -1 before the second marker is
+    /// 48 bytes, not 28); the rest of an entry is as in the 32-bit layout. An identifier is taken as it is stored, which is its key for
+    /// the ranges accepted here (a key map never moves an identifier below 50 million).</summary>
     public static void Scan(ReadOnlySpan<byte> d, ParsingState state)
     {
         int n = d.Length;
+        int width = TfBlockDeserializer.IdWidthOfFile;
+        int minRun = width == 8 ? 48 : 28, maxRun = width == 8 ? 72 : 44;
         // Anchor on the SECOND marker: [marker][targetId:4][nameLen:4][UTF-16 name][catId:4][trailing:4]
         // then validate backwards: a mostly-FF run of 28+ bytes preceded by [marker][holderEid].
         const int maxNameLength = 500;
@@ -33,18 +38,20 @@ internal static class NameTableScanner
             p += next;
             if (!IsMarker(d, p)) continue;
 
-            uint targetId = BitConverter.ToUInt32(d.Slice(p + 4));
+            uint targetId = ReadId(d, p + 4, width);
             if (targetId == 0 || targetId > 50_000_000) continue;
+            int lengthAt = p + 4 + width, nameAt = p + 8 + width;
+            if (nameAt > n) continue;
 
             // nameLen: clean form [len:u16][00 00]; FF-masked form [len:u8][FF FF FF]
             int nameLen;
-            if (d[p + 10] == 0x00 && d[p + 11] == 0x00)
-                nameLen = d[p + 8] | (d[p + 9] << 8);
-            else if (d[p + 9] == 0xFF && d[p + 10] == 0xFF && d[p + 11] == 0xFF)
-                nameLen = d[p + 8];
+            if (d[lengthAt + 2] == 0x00 && d[lengthAt + 3] == 0x00)
+                nameLen = d[lengthAt] | (d[lengthAt + 1] << 8);
+            else if (d[lengthAt + 1] == 0xFF && d[lengthAt + 2] == 0xFF && d[lengthAt + 3] == 0xFF)
+                nameLen = d[lengthAt];
             else
                 continue;
-            if (nameLen < 1 || nameLen > maxNameLength || p + 12 + nameLen * 2 + 8 > n) continue;
+            if (nameLen < 1 || nameLen > maxNameLength || nameAt + nameLen * 2 + 2 * width > n) continue;
 
             // backward validation: an FF run of >=28 bytes (after skipping up to 8 zero
             // bytes; the FF-masked variant has a slightly longer run with isolated
@@ -54,16 +61,17 @@ internal static class NameTableScanner
             while (zskip < 9 && b - 1 >= 0 && d[b - 1] == 0x00) { b--; zskip++; }
             int q = b;
             int run = 0, interlopers = 0;
-            while (q - 1 >= 8 && run < 44)
+            while (q - 1 >= 8 && run < maxRun)
             {
                 if (d[q - 1] == 0xFF) { q--; run++; continue; }
                 if (interlopers < 2 && run > 0 && q - 2 >= 8 && d[q - 2] == 0xFF)
                 { q--; run++; interlopers++; continue; }
                 break;
             }
-            if (run < 28) continue;
-            int holderPos = q - 4;
-            uint holderEid = BitConverter.ToUInt32(d.Slice(holderPos));
+            if (run < minRun) continue;
+            int holderPos = q - width;
+            if (holderPos < 4) continue;
+            uint holderEid = ReadId(d, holderPos, width);
             if (holderEid == 0 || holderEid > 50_000_000) continue;
             if (holderPos - 4 >= 0 && !IsMarker(d, holderPos - 4)) continue;
 
@@ -71,18 +79,19 @@ internal static class NameTableScanner
             bool ok = true;
             for (int k = 0; k < nameLen; k++)
             {
-                char c = (char)BitConverter.ToUInt16(d.Slice(p + 12 + k * 2));
+                char c = (char)BitConverter.ToUInt16(d.Slice(nameAt + k * 2));
                 if ((c & 0xFF00) == 0xFF00) c = (char)(c & 0x00FF);
                 if (c == '\0' || (c < 0x20 && c != '\t')) { ok = false; break; }
                 chars[k] = c;
             }
             if (!ok) continue;
 
-            int end = p + 12 + nameLen * 2;
-            int catId = BitConverter.ToInt32(d.Slice(end));
+            int end = nameAt + nameLen * 2;
+            long storedCategory = width == 8 ? BitConverter.ToInt64(d.Slice(end)) : BitConverter.ToInt32(d.Slice(end));
             // category id sanity: BuiltInCategory range (acts as the entry checksum)
-            if (catId < -2_200_000 || catId > -2_000_000) continue;
-            uint trailing = BitConverter.ToUInt32(d.Slice(end + 4));
+            if (storedCategory < -2_200_000 || storedCategory > -2_000_000) continue;
+            int catId = (int)storedCategory;
+            uint trailing = ReadId(d, end + width, width);
 
             // first entry wins (duplicates across incremental-save regions are identical)
             if (!state.ElementNameTable.ContainsKey(targetId))
@@ -97,5 +106,13 @@ internal static class NameTableScanner
 
             p = end;
         }
+    }
+
+    /// <summary>An identifier of <paramref name="width"/> bytes; one that does not fit an unsigned 32-bit value reads as 0 (never accepted).</summary>
+    private static uint ReadId(ReadOnlySpan<byte> d, int at, int width)
+    {
+        if (width == 4) return BitConverter.ToUInt32(d.Slice(at));
+        long value = BitConverter.ToInt64(d.Slice(at));
+        return value is > 0 and <= uint.MaxValue ? (uint)value : 0;
     }
 }

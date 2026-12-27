@@ -110,7 +110,7 @@ public static class ViewPrinter
         {
             if (element.OwnerViewId != viewId || element.RootClassName != "ImageSymbol") continue;
             if (element.TypeId <= 0) continue;
-            if (RvtRaster.FindJpeg(path, element.TypeId) is { } jpeg)
+            if (RvtRaster.FindJpeg(path, element.TypeId, document.RawData.ImageBlocks) is { } jpeg)
                 return new PdfJpegImage(jpeg.Bytes, jpeg.Header);
         }
         return null;

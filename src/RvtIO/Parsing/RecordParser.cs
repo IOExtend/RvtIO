@@ -15,9 +15,11 @@ internal static class RecordParser
     {
         if (start < 0) return -1;
         int limit = chunk.Length - 11;
+        // the low byte of the class tag of the ElementHeader the file stores (0x3C and 0xF8 are those of the Revit 2022 and 2020 layouts)
+        byte ownLow = (byte)TfBlockDeserializer.FileTagOf(1340);
         for (int position = start; position < limit; position++)
         {
-            int nextMagic = chunk.Slice(position + 8, limit - position).IndexOfAny((byte)0x3C, (byte)0xF8);
+            int nextMagic = chunk.Slice(position + 8, limit - position).IndexOfAny((byte)0x3C, (byte)0xF8, ownLow);
             if (nextMagic < 0) break;
             position += nextMagic;
             if (!TryReadR22Header(chunk, position, out uint elementId, out int recordSize))
@@ -138,6 +140,7 @@ internal static class RecordParser
                     var body = data.Slice(bodyStart, (int)bodySize);
                     var rec = new ElementRecord { ElemId = elemId, Body = body, Subclass = 0 };
                     int elemBasePos = ExtractR25Header(rec);
+                    state.ScannedReferenceIds.Add(elemId);
 
                     BlockParser.ExtractBlockStrings(chunk, bodyStart, bodyEnd, elemId, state.ElemStrings);
                     var stored = source?.StoredBlock(segment, bodyStart, body.Length);
@@ -178,9 +181,12 @@ internal static class RecordParser
         uint bodySize = BitConverter.ToUInt32(chunk[(position + 4)..]);
         ushort magic = BitConverter.ToUInt16(chunk[(position + 8)..]);
         if (!ElementIdEncoding.IsSupported(candidateId)
-            || magic is not (0x053C or 0x04F8)
+            || !TfBlockDeserializer.IsRecordMagic(magic)
             || bodySize is 0 or >= 500_000
-            || position + 12L + bodySize > chunk.Length)
+            || position + 12L + bodySize > chunk.Length
+            // A record repeats its size behind the body. In a file read by its own layout, bytes that do not are no record: an element would
+            // take the references of a table for its own.
+            || TfBlockDeserializer.FileViewActive && BitConverter.ToUInt32(chunk[(position + 8 + (int)bodySize)..]) != bodySize)
             return false;
         elementId = candidateId;
         recordSize = 12 + (int)bodySize;
@@ -281,6 +287,18 @@ internal static class RecordParser
         return elemBasePos;
     }
 
+    /// <summary>Position of the ElementParents class tag (0x0548 in the Revit 2022 layout, the file's own number for a file read by its
+    /// layout; a file without the class has no marker) before <paramref name="end"/>, or -1.</summary>
+    private static int FindParentsMarker(ElementRecord rec, int end)
+    {
+        ushort marker = TfBlockDeserializer.FileTagOf(1352);
+        if (marker == 0) return -1;
+        var body = rec.Body.Span;
+        for (int i = ParentsSearchStart(rec); i < end; i++)
+            if (BitConverter.ToUInt16(body.Slice(i)) == marker) return i;
+        return -1;
+    }
+
     internal static List<uint>? ReadR25References(ReadOnlySpan<byte> body, uint elemId, int elemBasePos)
     {
         List<uint>? references = null;
@@ -308,12 +326,7 @@ internal static class RecordParser
     public static void ExtractReferences(ElementRecord rec, ElementRecord.ParsedFields? buffer = null)
     {
         var body = rec.Body.Span;
-        int markerPos = -1;
-        for (int i = 0; i < body.Length - 2; i++)
-        {
-            if (BitConverter.ToUInt16(body.Slice(i)) == 0x0548)
-            { markerPos = i; break; }
-        }
+        int markerPos = FindParentsMarker(rec, body.Length - 2);
 
         int refStart;
         if (markerPos >= 0)
@@ -329,30 +342,62 @@ internal static class RecordParser
 
         if (refStart + 4 > body.Length) return;
         int count = BitConverter.ToInt32(body.Slice(refStart));
+        // The lists of ElementParents hold element identifiers of the width of the file, except the third (class references).
+        int idBytes = TfBlockDeserializer.FileIdBytes;
 
-        if (count < 0 || count > 10000 || refStart + 4 + count * 4 > body.Length)
+        // The low half of the first double can read as a count. The Revit 2022 walk may pass such doubles by chance and still reach the
+        // lists; with 64-bit identifiers it does not, so there the lists start where they fill the record.
+        bool doublesReadAsCount = idBytes == 8 && count > 0 && !ParentListsFillRecord(body, refStart) && ParentListsFillRecord(body, refStart + 48);
+        if (count < 0 || count > 10000 || refStart + 4 + count * idBytes > body.Length || doublesReadAsCount)
         {
             refStart += 48; // skip geometry doubles
             if (refStart + 4 > body.Length) return;
             count = BitConverter.ToInt32(body.Slice(refStart));
-            if (count < 0 || count > 10000 || refStart + 4 + count * 4 > body.Length) return;
+            if (count < 0 || count > 10000 || refStart + 4 + count * idBytes > body.Length) return;
         }
 
-        while (refStart + 4 <= body.Length)
+        rec.ReferencesBehindDoubles = doublesReadAsCount;
+        for (int group = 0; refStart + 4 <= body.Length; group++)
         {
             count = BitConverter.ToInt32(body.Slice(refStart));
-            if (count < 0 || count > 10000 || refStart + 4 + count * 4 > body.Length) break;
+            int entry = group == 2 ? 4 : idBytes;
+            if (count < 0 || count > 10000 || refStart + 4 + count * entry > body.Length) break;
             refStart += 4;
             for (int i = 0; i < count; i++)
             {
-                uint refId = BitConverter.ToUInt32(body.Slice(refStart + i * 4));
+                uint refId = entry == 8 ? unchecked((uint)TfBlockDeserializer.FileIdKey(BitConverter.ToInt64(body.Slice(refStart + i * 8))))
+                    : BitConverter.ToUInt32(body.Slice(refStart + i * 4));
+                // The third list of ElementParents (m_regenWildcards) holds class references of two bytes, two of which this
+                // four-byte walk has always taken for one id; each is the class number of the Revit 2022 layout in every release.
+                // What lies behind the counted references is no class and stays as it is stored.
+                if (group == 2)
+                {
+                    uint low = refId & 0xFFFFu, high = refId >> 16;
+                    if (2 * i < count) low = TfBlockDeserializer.CanonicalTag((ushort)low);
+                    if (2 * i + 1 < count) high = TfBlockDeserializer.CanonicalTag((ushort)high);
+                    refId = high << 16 | low;
+                }
                 if (refId > 0 && refId < 0xFFFFFF00) rec.EditFields(buffer).References.Add(refId);
             }
-            refStart += count * 4;
+            refStart += count * entry;
             if (refStart + 4 > body.Length) break;
             int nextCount = BitConverter.ToInt32(body.Slice(refStart));
             if (nextCount < 0 || nextCount > 10000) break;
         }
+    }
+
+    /// <summary>Whether the nine lists of ElementParents, read from <paramref name="at"/> in a file of 64-bit identifiers, end right before
+    /// the flag of the class and the repeated size that close the record. The third list holds class references of two bytes.</summary>
+    private static bool ParentListsFillRecord(ReadOnlySpan<byte> body, int at)
+    {
+        for (int list = 0; list < 9; list++)
+        {
+            if (at + 4 > body.Length) return false;
+            int count = BitConverter.ToInt32(body.Slice(at));
+            if (count is < 0 or > 10000) return false;
+            at += 4 + count * (list == 2 ? 2 : 8);
+        }
+        return at + 5 == body.Length;
     }
 
     /// <summary>
@@ -384,24 +429,36 @@ internal static class RecordParser
         var body = rec.Body.Span;
         if (body.Length < 4) return;
 
-        int markerPos = -1;
-        for (int i = 0; i < body.Length - 1; i++)
-            if (BitConverter.ToUInt16(body.Slice(i)) == 0x0548) { markerPos = i; break; }
+        int markerPos = FindParentsMarker(rec, body.Length - 1);
 
         int entryLimit = markerPos >= 2 ? markerPos : body.Length;
+        // A file of 64-bit identifiers stores its own entry: the element id first, the value 64 bits wide.
+        var shape = TfBlockDeserializer.FileRegenEntry();
+        int stride = shape?.Length ?? 14;
 
-        // Entry layout: [value:4][paramKey:4][fieldType:2][classId:2][flags:2]
-        for (int pos = 2; pos + 14 <= entryLimit; pos += 14)
+        // Entry layout of Revit 2022: [value:4][paramKey:4][fieldType:2][classId:2][flags:2]
+        for (int pos = 2; pos + stride <= entryLimit; pos += stride)
         {
-            int rawValue = BitConverter.ToInt32(body.Slice(pos));
-            int paramKey = BitConverter.ToInt32(body.Slice(pos + 4));
-            int fieldType = BitConverter.ToUInt16(body.Slice(pos + 8));
-            int classId = BitConverter.ToUInt16(body.Slice(pos + 10));
+            int rawValue, paramKey, fieldType, classId;
+            if (shape == null)
+            {
+                rawValue = BitConverter.ToInt32(body.Slice(pos));
+                paramKey = BitConverter.ToInt32(body.Slice(pos + 4));
+                fieldType = BitConverter.ToUInt16(body.Slice(pos + 8));
+                classId = BitConverter.ToUInt16(body.Slice(pos + 10));
+            }
+            else
+            {
+                rawValue = unchecked((int)ReadWide(body, pos + shape.ValueAt, shape.ValueWidth));
+                paramKey = TfBlockDeserializer.FileIdKey(ReadWide(body, pos + shape.KeyAt, shape.KeyWidth));
+                fieldType = BitConverter.ToUInt16(body.Slice(pos + shape.TypeAt));
+                classId = BitConverter.ToUInt16(body.Slice(pos + shape.EpisodeAt));
+            }
             if (classId == 0 || classId == 0xFFFF)
             {
                 // CategoryId is stored as int32 right after the last valid 14-byte entry
                 // When classId=0xFFFF, the entry itself contains: [categoryId:4][FF:4][FFFF:2][FFFF:2][FFFF:2]
-                if (classId == 0xFFFF && rawValue < -1 && rawValue > -3_000_000)
+                if (shape == null && classId == 0xFFFF && rawValue < -1 && rawValue > -3_000_000)
                     rec.CategoryId = rawValue;
                 break;
             }
@@ -434,7 +491,34 @@ internal static class RecordParser
             fields.BipParams.Add(new BipEntry(paramKey, bipName, fieldType, intVal));
         }
 
+        // The header of a file of 64-bit identifiers has the category 8 bytes wide right behind the counted entries. The Revit 2022
+        // layout above takes it only where the owner view, the second identifier behind it, is unset (its high half reads as class id 0xFFFF).
+        if (shape != null && body.Length >= 2)
+        {
+            long at = HeaderIdentifiers(rec, stride);
+            if (at + 24 <= body.Length && BitConverter.ToInt64(body.Slice((int)at)) is < -1 and > -3_000_000 and var category
+                && BitConverter.ToInt64(body.Slice((int)at + 16)) < 0)
+                rec.CategoryId = (int)category;
+        }
+
         // Do not infer geometry from bytes following class id 0x0548
         // (ElementParents). That data is a class payload, not a bounding box.
     }
+
+    /// <summary>Where the search for the ElementParents class tag starts. The tag of a file's own schema can equal two bytes of the
+    /// identifiers in front of it, so there it starts behind the counted entries and the category, family, owner view and design option.</summary>
+    internal static int ParentsSearchStart(ElementRecord rec)
+    {
+        if (!TfBlockDeserializer.FileViewActive || rec.Body.Length < 2) return 0;
+        long behind = HeaderIdentifiers(rec, TfBlockDeserializer.FileRegenEntry()?.Length ?? 14) + 4L * TfBlockDeserializer.FileIdBytes;
+        return behind < rec.Body.Length ? (int)behind : 0;
+    }
+
+    /// <summary>Position of the identifiers behind the counted entries of the header. The count is the 32 bits at the record start,
+    /// whose low half is the subclass the record parser has taken.</summary>
+    private static long HeaderIdentifiers(ElementRecord rec, int entryLength) =>
+        2 + ((long)BitConverter.ToUInt16(rec.Body.Span) << 16 | rec.Subclass) * entryLength;
+
+    private static long ReadWide(ReadOnlySpan<byte> body, int at, int width) =>
+        width == 8 ? BitConverter.ToInt64(body.Slice(at)) : BitConverter.ToInt32(body.Slice(at));
 }

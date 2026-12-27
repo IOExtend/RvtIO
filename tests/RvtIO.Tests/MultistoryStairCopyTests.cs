@@ -284,7 +284,7 @@ public class MultistoryStairCopyTests
     public void SampleMultistoryStairsCarryTheirCopyLevel()
     {
         string path = TestFiles.Find("rac_advanced_sample_project.rvt");
-        var info = new RvtFileReader(new RvtReaderOptions { R22Layout = true, SystemFamilyNameLocale = "ENU" }).Read(path);
+        var info = new RvtFileReader(new RvtReaderOptions { SystemFamilyNameLocale = "ENU" }).Read(path);
         var level = Assert.Single(info.Elements, element => element.Id == 694);
         Assert.Equal("02 - Floor", level.Name);
         var repeated = info.Elements.Where(element => element.SerializedStairCopyLevelIds is { Length: > 0 }).OrderBy(element => element.Id).ToList();

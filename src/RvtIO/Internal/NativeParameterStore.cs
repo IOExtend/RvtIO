@@ -359,8 +359,15 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
         WritePairs(writer, value.Strings, WriteString);
         WriteFields(writer, value.CapturedDoubleFields, static (w, v) => w.Write(v));
         WriteFields(writer, value.CapturedStringFields, WriteString);
-        writer.Write(value.NamedParams.Count);
-        foreach (var entry in value.NamedParams)
+        WriteNamed(writer, value.NamedParams);
+        WriteNamed(writer, value.InlineNamedParams);
+        if (value.PhaseStatusPresentation is { } presentation) WriteNullableInts(writer, presentation);
+    }
+
+    private void WriteNamed(ParameterArchiveWriter writer, TfBlockDeserializer.NativeRows<NamedParam> rows)
+    {
+        writer.Write(rows.Count);
+        foreach (var entry in rows)
         {
             writer.Write(entry.ParamId);
             writer.Write(entry.Str != null);
@@ -371,7 +378,6 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
             writer.Write(entry.Instance);
             writer.Write(entry.Reporting);
         }
-        if (value.PhaseStatusPresentation is { } presentation) WriteNullableInts(writer, presentation);
     }
 
     // Scratch is local to this read. Only the integer field values are stored for a shared layout.
@@ -418,14 +424,20 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
         int stringFields = reader.ReadInt32();
         if (stringFields > 0)
             ReadFields(ref reader, stringFields, parameters.StringFields, static (ref ParameterArchiveReader r) => r.ReadString());
-        int count = reader.ReadInt32();
-        parameters.NamedParams.EnsureAdditionalCapacity(count);
-        for (int i = 0; i < count; i++)
-            parameters.NamedParams.Add(new NamedParam(reader.ReadInt32(), reader.ReadBoolean() ? reader.ReadString() : null,
-                reader.ReadDouble(), reader.ReadInt32(), reader.ReadInt32(), reader.ReadBoolean(), reader.ReadBoolean()));
+        ReadNamed(ref reader, ref parameters.NamedParams);
+        ReadNamed(ref reader, ref parameters.InlineNamedParams);
         if (reader.HasRemaining) parameters.PhaseStatusPresentation = ReadNullableInts(ref reader);
         entry.View?.CopyTo(parameters);
         return parameters;
+    }
+
+    private static void ReadNamed(ref ParameterArchiveReader reader, ref TfBlockDeserializer.NativeRows<NamedParam> rows)
+    {
+        int count = reader.ReadInt32();
+        rows.EnsureAdditionalCapacity(count);
+        for (int i = 0; i < count; i++)
+            rows.Add(new NamedParam(reader.ReadInt32(), reader.ReadBoolean() ? reader.ReadString() : null,
+                reader.ReadDouble(), reader.ReadInt32(), reader.ReadInt32(), reader.ReadBoolean(), reader.ReadBoolean()));
     }
 
     private static void WriteNullableInts(ParameterArchiveWriter writer, IReadOnlyCollection<int>? values)

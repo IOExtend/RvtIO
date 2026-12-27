@@ -17,12 +17,16 @@ internal readonly record struct UserParameterBinding(int CategoryId, bool Instan
 /// <param name="TypeId">ParamDef.m_typeId: "...revit.family:ID", "...revit.project:ID", "...revit.external.-1:GUID".</param>
 /// <param name="SpecTypeId">ParamDefValue.m_specTypeId: the measurable spec of a number parameter (null otherwise).</param>
 /// <param name="Instance">ParamElemFamily.m_instanceParam; null for project and shared parameters (see bindings).</param>
+/// <param name="SharedGuid">ParamElemExternal.m_externalParamKey: the GUID of a shared parameter, read only in a file with its own
+/// schema. The type id does not always hold it: a Revit 2023 file puts the UniqueId of the parameter element there.</param>
 internal sealed record UserParameterDefinition(
     int Id, ushort ElementClass, ushort DefinitionClass, string Caption, int GroupId, string? TypeId,
-    string? SpecTypeId, bool ReadOnly, bool UserVisible, bool? Instance, string? GroupTypeId = null)
+    string? SpecTypeId, bool ReadOnly, bool UserVisible, bool? Instance, string? GroupTypeId = null, bool UnitTyped = false,
+    Guid? SharedGuid = null)
 {
-    /// <summary>Storage kind of the values, from the class of the owned ParamDef (None for a class that is not validated).</summary>
-    public StorageType Storage => StorageOf(DefinitionClass, SpecTypeId != null);
+    /// <summary>Storage kind of the values, from the class of the owned ParamDef (None for a class that is not validated).
+    /// A Revit 2020 number parameter stores a unit type where later releases store the spec (UnitTyped).</summary>
+    public StorageType Storage => StorageOf(DefinitionClass, SpecTypeId != null || UnitTyped);
 
     /// <summary>The storage kind of a ParamDef class (2022 numbering); a number class needs its measurable spec.</summary>
     internal static StorageType StorageOf(int definitionClass, bool measured) => definitionClass switch
@@ -310,6 +314,16 @@ internal sealed class UserParameterCatalog
         return result;
     }
 
+    /// <summary>The value an element stores itself for one parameter (its NamedParam, else its element store), whether or not Revit
+    /// lists the parameter on it (a symbol stores the default of an instance parameter as the record of an instance); null when it
+    /// stores none.</summary>
+    public UserParameterValue? StoredValueOf(Element element, int parameterId)
+    {
+        if (_namedValues.TryGetValue(element.Id, out var named) && named.TryGetValue(parameterId, out var n)) return n;
+        if (_storedValues.TryGetValue(element.Id, out var stored) && stored.TryGetValue(parameterId, out var s)) return s;
+        return null;
+    }
+
     /// <summary>Builds the catalog from the native parameter captures of a finished parse.</summary>
     internal static UserParameterCatalog Build(ParsingState state)
     {
@@ -346,7 +360,9 @@ internal sealed class UserParameterCatalog
                     np.StringFields.TryGetValue(TfClassNames.Key("ParamDefValue", "m_specTypeId"), out string? spec);
                     definitions[id] = new UserParameterDefinition(id, cls, (ushort)defClass, caption, group, typeId, spec,
                         np.Fields.GetValueOrDefault(TfClassNames.Key("ParamDef", "m_readOnly")) != 0, np.Fields.GetValueOrDefault(TfClassNames.Key("ParamDef", "m_userVisible")) != 0,
-                        np.Fields.TryGetValue(TfClassNames.Key("ParamElemFamily", "m_instanceParam"), out int instanceParam) ? instanceParam != 0 : null, groupTypeId);
+                        np.Fields.TryGetValue(TfClassNames.Key("ParamElemFamily", "m_instanceParam"), out int instanceParam) ? instanceParam != 0 : null, groupTypeId,
+                        NumbersByUnitType(state),
+                        Guid.TryParse(np.StringFields.GetValueOrDefault(WideNativeParams.SharedParameterKey), out var guid) && guid != Guid.Empty ? guid : null);
                 }
             }
             else if (cls == ParamBindingClass)
@@ -396,6 +412,12 @@ internal sealed class UserParameterCatalog
         return new UserParameterCatalog(definitions, bindings, familyParameters, familyCategory, symbolFamily, instanceSymbol,
             namedValues, storedValues, instanceInfoSymbol, sectionView);
     }
+
+    /// <summary>A Revit 2020 file stores a unit type in the number definition (ParamDefValue.m_unitType) where later releases store
+    /// the spec, so no definition of it carries a spec: every ParamDefValue is a number there.</summary>
+    internal static bool NumbersByUnitType(ParsingState state)
+        => state.ReadsOwnLayout && state.WideSchema?.ByName("ParamDefValue") is { } definition
+            && definition.Fields.Any(f => f.Name == "m_unitType") && definition.Fields.All(f => f.Name != "m_specTypeId");
 
     private static UserParameterValue NamedValue(TfBlockDeserializer.NamedParamRecord r)
         => new(r.Value, r.Int, r.ElemId, r.Str, r.Instance);

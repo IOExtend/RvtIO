@@ -147,26 +147,9 @@ public class ElementMeshesSampleTests
     }
 
     [SkippableFact]
-    public void FileOfALaterRelease_ReadWithoutTheRewrite_IsUndecoded()
+    public void FileOfALaterRelease_IsDecoded()
     {
         var document = RvtDocument.Open(TestFiles.Find("Test_2025.rvt"));
-
-        var set = ElementMeshes.Extract(document);
-
-        Assert.True(set.GeometryUndecoded);
-        Assert.NotEmpty(set.Elements);
-        Assert.All(set.Elements, element =>
-        {
-            Assert.Equal(MeshCoverage.Undecoded, element.Coverage);
-            Assert.Empty(element.Meshes);
-            Assert.Empty(element.Placements);
-        });
-    }
-
-    [SkippableFact]
-    public void FileOfALaterRelease_ReadWithTheRewrite_IsDecoded()
-    {
-        var document = RvtDocument.Open(TestFiles.Find("Test_2025.rvt"), new RvtReaderOptions { R22Layout = true });
 
         var set = ElementMeshes.Extract(document);
 

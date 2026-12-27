@@ -420,7 +420,7 @@ public class FamilyCombinationTests
     public void ACombinationOffAtFineLeavesEveryTypeComputedWithoutIt()
     {
         var document = RvtDocument.Open(TestFiles.FindRelative("families/combination-off-at-fine.rfa"),
-            new RvtReaderOptions { R22Layout = true });
+            new RvtReaderOptions());
         var family = document.RawData.Family!;
         var combination = Assert.Single(family.Elements, fact => fact.Members != null && fact.ShownInFine == false);
 
@@ -660,7 +660,7 @@ public class FamilyCombinationTests
     private static RvtDocument WithACombination(bool storedShapeIsTheFirstMemberOnly = false)
     {
         var document = RvtDocument.Open(TestFiles.FindRelative("families/rme_advanced_sample_family.rfa"),
-            new RvtReaderOptions { R22Layout = true });
+            new RvtReaderOptions());
         var family = document.RawData.Family!;
         var members = document.RawData.Elements.Where(element => element.Id is FirstForm or SecondForm).OrderBy(element => element.Id).ToList();
         var stored = members.Take(storedShapeIsTheFirstMemberOnly ? 1 : 2).SelectMany(member =>
@@ -686,7 +686,7 @@ public class FamilyCombinationTests
     [SkippableFact]
     public void ACombinationOfAFamilyIsDrawnAsTheFacesItsMembersDrawAloneInEveryType()
     {
-        var plain = RvtDocument.Open(TestFiles.FindRelative("families/rme_advanced_sample_family.rfa"), new RvtReaderOptions { R22Layout = true });
+        var plain = RvtDocument.Open(TestFiles.FindRelative("families/rme_advanced_sample_family.rfa"), new RvtReaderOptions());
         var document = WithACombination();
 
         Assert.Equal(7, document.FamilyTypes!.Types.Count);

@@ -166,14 +166,14 @@ public class ReleasePartitionsOptionTests
         Assert.NotEmpty(AssertSameScene(TestFiles.Find("Test_2022.rvt")).Elements);
 
     [Fact]
-    public void OptionReleasesThePartitionsOfAFileRewrittenIntoTheRevit2022Layout()
+    public void OptionReleasesThePartitionsOfAFileReadByItsOwnLayout()
     {
         string path = WideModel();
         try
         {
-            var keeping = new RvtFileReader(new RvtReaderOptions { R22Layout = true });
+            var keeping = new RvtFileReader(new RvtReaderOptions());
             keeping.Read(path);
-            var releasing = new RvtFileReader(new RvtReaderOptions { R22Layout = true, ReleasePartitions = true });
+            var releasing = new RvtFileReader(new RvtReaderOptions { ReleasePartitions = true });
             releasing.Read(path);
 
             Assert.True(releasing.LastParsingState!.R22View);
@@ -181,46 +181,9 @@ public class ReleasePartitionsOptionTests
             Assert.NotNull(keeping.LastParsingState.FramedPartitions);
             Assert.Empty(releasing.LastParsingState.Chunks);
             Assert.Null(releasing.LastParsingState.FramedPartitions);
-            // the streams of the file itself, which lie beside the rewritten ones, go already before the blocks are decoded
+            // the streams of the file itself, which lie beside the narrowed ones, go already before the blocks are decoded
             Assert.True(releasing.LastParsingState.FileStreamsReleasedBeforeBlocks);
             Assert.False(keeping.LastParsingState.FileStreamsReleasedBeforeBlocks);
-        }
-        finally { File.Delete(path); }
-    }
-
-    /// <summary>Without the rewrite the values read from the file's own frames still need them.</summary>
-    [Fact]
-    public void FileReadByItsOwnSchemaWithoutTheRewriteKeepsItsPartitions()
-    {
-        string path = WideModel();
-        try
-        {
-            var reader = new RvtFileReader(new RvtReaderOptions { ReleasePartitions = true });
-            reader.Read(path);
-
-            Assert.NotNull(reader.LastParsingState!.WideSchema);
-            Assert.False(reader.LastParsingState.R22View);
-            Assert.NotEmpty(reader.LastParsingState.Chunks);
-        }
-        finally { File.Delete(path); }
-    }
-
-    /// <summary>The wide model that <see cref="RvtReaderOptions.PreserveWideLayout"/> keeps shares the original streams with the read.</summary>
-    [Fact]
-    public void PreservedWideModelKeepsThePartitions()
-    {
-        string path = WideModel();
-        try
-        {
-            var reader = new RvtFileReader(new RvtReaderOptions { R22Layout = true, PreserveWideLayout = true, ReleasePartitions = true });
-            reader.Read(path);
-
-            Assert.NotNull(reader.WideModel);
-            Assert.True(reader.LastParsingState!.R22View);
-            Assert.NotEmpty(reader.LastParsingState.Chunks);
-            Assert.NotEmpty(reader.WideState!.FramedPartitions!);
-            Assert.False(reader.LastParsingState.FileStreamsReleasedBeforeBlocks);
-            Assert.False(reader.WideState.FileStreamsReleasedBeforeBlocks);
         }
         finally { File.Delete(path); }
     }
@@ -231,8 +194,8 @@ public class ReleasePartitionsOptionTests
         string path = WideModel();
         try
         {
-            var kept = new RvtFileReader(new RvtReaderOptions { R22Layout = true }).Read(path);
-            var released = new RvtFileReader(new RvtReaderOptions { R22Layout = true, ReleasePartitions = true }).Read(path);
+            var kept = new RvtFileReader(new RvtReaderOptions()).Read(path);
+            var released = new RvtFileReader(new RvtReaderOptions { ReleasePartitions = true }).Read(path);
 
             Assert.NotEmpty(kept.Elements);
             Assert.Equal(Describe(kept), Describe(released));
@@ -258,8 +221,8 @@ public class ReleasePartitionsOptionTests
     public void Test2025_ElementsParametersGeometryAndLocationAreTheSameWithTheOption()
     {
         string path = TestFiles.Find("Test_2025.rvt");
-        var kept = new RvtFileReader(new RvtReaderOptions { R22Layout = true }).Read(path);
-        var released = new RvtFileReader(new RvtReaderOptions { R22Layout = true, ReleasePartitions = true }).Read(path);
+        var kept = new RvtFileReader(new RvtReaderOptions()).Read(path);
+        var released = new RvtFileReader(new RvtReaderOptions { ReleasePartitions = true }).Read(path);
 
         Assert.Contains(kept.Elements, element => element.Geometry != null);
         Assert.Contains(kept.Elements, element => element.Parameters.Count > 0);
@@ -273,9 +236,9 @@ public class ReleasePartitionsOptionTests
     public void Test2025_TheStreamsOfTheFileGoBeforeTheBlocksAreDecoded()
     {
         string path = TestFiles.Find("Test_2025.rvt");
-        var releasing = new RvtFileReader(new RvtReaderOptions { R22Layout = true, ReleasePartitions = true });
+        var releasing = new RvtFileReader(new RvtReaderOptions { ReleasePartitions = true });
         releasing.Read(path);
-        var keeping = new RvtFileReader(new RvtReaderOptions { R22Layout = true });
+        var keeping = new RvtFileReader(new RvtReaderOptions());
         keeping.Read(path);
 
         Assert.True(releasing.LastParsingState!.FileStreamsReleasedBeforeBlocks);
@@ -289,9 +252,9 @@ public class ReleasePartitionsOptionTests
     public void Test2025_WithoutCurrentCopiesTheStreamsOfTheFileWaitForTheWalk_AndTheModelIsTheSame()
     {
         string path = TestFiles.Find("Test_2025.rvt");
-        var keeping = new RvtFileReader(new RvtReaderOptions { R22Layout = true, ResolveCurrentCopies = false });
+        var keeping = new RvtFileReader(new RvtReaderOptions { ResolveCurrentCopies = false });
         var kept = keeping.Read(path);
-        var releasing = new RvtFileReader(new RvtReaderOptions { R22Layout = true, ReleasePartitions = true, ResolveCurrentCopies = false });
+        var releasing = new RvtFileReader(new RvtReaderOptions { ReleasePartitions = true, ResolveCurrentCopies = false });
         var released = releasing.Read(path);
 
         Assert.False(releasing.LastParsingState!.FileStreamsReleasedBeforeBlocks);

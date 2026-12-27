@@ -107,7 +107,7 @@ public class FamilyCombinationFaceTests
     public void TheFacesOfTheCombinationOfTheValveAreReadFromTheStepsThatAddItsMembers()
     {
         var combination = Assert.Single(RvtDocument.Open(TestFiles.FindRelative("families/gate-valve.rfa"),
-            new RvtReaderOptions { R22Layout = true }).RawData.Family!.Records!.Combinations!);
+            new RvtReaderOptions()).RawData.Family!.Records!.Combinations!);
 
         var faces = combination.Faces!;
         // The bar (10164350): its top (tag 0) and its bottom (tag 1) are the faces 0 and 15 of the combination.

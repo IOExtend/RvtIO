@@ -540,7 +540,9 @@ public class RecordRoutingTests
         chunks.Add([18, 19]);
         byte[] original = chunks[0]; // Also keep a cached copy alive across the overlapping move.
 
+        chunks.StreamName = "Partitions/7";
         var pruned = RecordRouting.PrunePartition(chunks, [8, 3, 5, 2, 2], [(1, 1), (7, 5), (14, 2), (16, 2)]);
+        Assert.Equal("Partitions/7", pruned!.StreamName);
 
         Assert.NotNull(pruned);
         Assert.Same(chunks.Store, pruned.Store);

@@ -256,10 +256,8 @@ public class R22TranscoderTests
     }
 
     // the fields the 2022 class adds at the end of an object are inserted where the next object starts: cutting that one keeps them
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void Payload_KeepsTheFieldsAddedAtTheEndOfAnObjectBeforeOneItCuts(bool forReader)
+    [Fact]
+    public void Payload_KeepsTheFieldsAddedAtTheEndOfAnObjectBeforeOneItCuts()
     {
         var target = Target();
         target.Classes[target.Classes.FindIndex(c => c.Id == 10)] = new(10, "Store", 0, 1, [Field("m_value", 4), Field("m_later", 4)], []);
@@ -282,7 +280,7 @@ public class R22TranscoderTests
             w.Write(0u);
             w.Write(42); w.Write(0);                       // Store: m_value, m_later
         });
-        var result = new R22Transcoder(Source(), target, 8, forReader: forReader).Payload(block, 0, block.Length);
+        var result = new R22Transcoder(Source(), target, 8).Payload(block, 0, block.Length);
         Assert.Equal(expected, result);
         var walk = new WideBlockWalker(target, (_, _) => null, []).Run(result!, 0, result!.Length, 11);
         Assert.True(walk.Exact, walk.Error);
@@ -377,185 +375,14 @@ public class R22TranscoderTests
         Assert.Null(new R22Transcoder(Source(), Target(), 8).Payload(block, 0, block.Length));
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void Framed_RewritesTheBlocksOfTheProjectBlock_EachWholeInOneSegment_AndLeavesOutTheHeaders(bool storeSegments)
-    {
-        var payload = Bytes(w => { w.Write((ushort)6); w.Write(1); w.Write(2); w.Write(77L); });
-        var unknown = Bytes(w => { w.Write((ushort)4); w.Write(1); });
-        // [owner:8][channel != 101: checksum:4][size:4][payload][size:4]
-        byte[] Item(ulong owner, bool header, byte[] body) => Bytes(w =>
-        {
-            w.Write(owner);
-            if (!header) w.Write(0u);
-            w.Write((uint)body.Length); w.Write(body); w.Write((uint)body.Length);
-        });
-        byte[] header = Item(123, true, payload), root = Item(123, false, payload), geometry = Item(456, false, unknown);
-        byte[] stream = [.. header, .. root, .. geometry];
-        int cut = header.Length + 10; // the root runs into the next segment
-        var source = new PartitionFraming.Framed([stream[..cut], stream[cut..]],
-            [new(101, 123, 0, header.Length), new(102, 123, header.Length, root.Length), new(103, 456, header.Length + root.Length, geometry.Length)], 8);
-        var transcoder = new R22Transcoder(Source(), Target(), 8);
-
-        using var scratch = new MemoryStream();
-        var backing = storeSegments ? new PartitionChunks.Backing(scratch) : null;
-        var framed = transcoder.Framed(source, out var stats, backing: backing)!;
-
-        Assert.Equal(4, framed.IdWidth);
-        Assert.Equal([(102, 123UL), (103, 456UL)], framed.Items.Select(i => (i.Channel, i.Owner)));
-        Assert.Equal((1, 1, 1, 0), (stats.RootBlocks, stats.RootBlocksRewritten, stats.OtherBlocks, stats.OtherBlocksRewritten));
-        byte[] Block(uint owner, byte[] body) => Bytes(w =>
-        {
-            w.Write(owner); w.Write(Adler32(body));
-            w.Write((uint)body.Length); w.Write(body); w.Write((uint)body.Length);
-        });
-        byte[] marked = [.. unknown];
-        marked[0] = 0xFE; marked[1] = 0xFF; // R22Transcoder.UnknownTag
-        byte[][] expected = [Block(123, transcoder.Payload(payload, 0, payload.Length)!), Block(456, marked)];
-        for (int i = 0; i < 2; i++)
-        {
-            var (data, start, copied) = framed.Bytes(framed.Items[i]);
-            Assert.False(copied);
-            Assert.Equal(expected[i], data.AsSpan(start, framed.Items[i].Length).ToArray());
-        }
-        Assert.Equal(storeSegments ? expected.Sum(block => block.Length) : 0, scratch.Length);
-        // a frame of another id width than the file's schema is not rewritten
-        Assert.Null(transcoder.Framed(source with { IdWidth = 4 }, out _));
-    }
-
-    /// <summary>A frame lists records of its stream. Once the stream is rewritten, the rewritten frame is those records where
-    /// the stream wrote them: the same records with the same bytes as a rewrite of the frame on its own, held once.</summary>
-    [Fact]
-    public void FramedOver_ReadsTheRecordsOfTheFrameFromTheChunksOfItsRewrittenStream()
-    {
-        var pair = Bytes(w => { w.Write((ushort)6); w.Write(1); w.Write(2); w.Write(77L); });
-        var unknown = Bytes(w => { w.Write((ushort)4); w.Write(1); });
-        // a record is [owner:8][size:4][payload][size:4], a block has four bytes more before its size
-        byte[] Item(ulong owner, bool record, byte[] body) => Bytes(w =>
-        {
-            w.Write(owner);
-            if (!record) w.Write(0u);
-            w.Write((uint)body.Length); w.Write(body); w.Write((uint)body.Length);
-        });
-        byte[] record = Item(123, true, pair), root = Item(123, false, pair), otherRoot = Item(456, false, pair), second = Item(123, false, unknown);
-        // one section of a stream: records, root blocks, second blocks, each closed by its separator
-        byte[] stream = Bytes(w =>
-        {
-            w.Write(record);
-            w.Write(ulong.MaxValue); w.Write(0L);
-            w.Write(root); w.Write(otherRoot);
-            w.Write(ulong.MaxValue); w.Write(2); w.Write(0L);
-            w.Write(second);
-            w.Write(ulong.MaxValue); w.Write(1); w.Write(0L);
-        });
-        int rootAt = record.Length + 16, otherRootAt = rootAt + root.Length, secondAt = otherRootAt + otherRoot.Length + 20;
-        // the second root block runs from one chunk into the next
-        List<byte[]> chunks = [stream[..(otherRootAt + 10)], stream[(otherRootAt + 10)..]];
-        var source = new PartitionFraming.Framed(chunks,
-            [new(101, 123, 0, record.Length), new(102, 123, rootAt, root.Length), new(102, 456, otherRootAt, otherRoot.Length),
-                new(103, 123, secondAt, second.Length)], 8);
-
-        var alone = new R22Transcoder(Source(), Target(), 8).Framed(source, out var aloneStats)!;
-        var transcoder = new R22Transcoder(Source(), Target(), 8);
-        var placed = new Dictionary<long, R22Transcoder.Placed>();
-        var rewritten = transcoder.Stream(chunks, out var streamStats, placed);
-        var over = transcoder.FramedOver(source, rewritten, placed, out var stats)!;
-
-        Assert.Equal(0, streamStats.UnparsedBytes);
-        Assert.Same(rewritten, over.Segments);
-        Assert.Equal(4, over.IdWidth);
-        Assert.Equal(alone.Items.Select(i => (i.Channel, i.Owner, i.Length)), over.Items.Select(i => (i.Channel, i.Owner, i.Length)));
-        Assert.Equal([(102, 123UL), (102, 456UL), (103, 123UL)], over.Items.Select(i => (i.Channel, i.Owner)));
-        Assert.Equal((aloneStats.RootBlocks, aloneStats.RootBlocksRewritten, aloneStats.OtherBlocks, aloneStats.OtherBlocksRewritten),
-            (stats.RootBlocks, stats.RootBlocksRewritten, stats.OtherBlocks, stats.OtherBlocksRewritten));
-        Assert.Equal((2, 2, 1, 0), (stats.RootBlocks, stats.RootBlocksRewritten, stats.OtherBlocks, stats.OtherBlocksRewritten));
-        for (int i = 0; i < over.Items.Count; i++)
-        {
-            var (expected, expectedStart, _) = alone.Bytes(alone.Items[i]);
-            var (data, start, copied) = over.Bytes(over.Items[i]);
-            Assert.False(copied);
-            Assert.Equal(expected.AsSpan(expectedStart, alone.Items[i].Length).ToArray(), data.AsSpan(start, over.Items[i].Length).ToArray());
-        }
-
-        // a record that is no block of the stream, or not the whole of one: the frame is left to a rewrite of its own
-        Assert.Null(transcoder.FramedOver(source with { Items = [.. source.Items, new(102, 9, rootAt + 3, root.Length)] }, rewritten, placed, out _));
-        Assert.Null(transcoder.FramedOver(source with { Items = [new(102, 123, rootAt, root.Length - 1)] }, rewritten, placed, out _));
-        Assert.Null(transcoder.FramedOver(source with { IdWidth = 4 }, rewritten, placed, out _));
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void Framed_LargeScratchBlockPreservesPayloadAndChecksum(bool known)
-    {
-        List<SchemaField> fields = [Field("first", 1, 0x50), Field("second", 1, 0x50)];
-        var inputSchema = new SchemaDocument { Classes = [new(5, "Images", 0, 1, fields, [])] };
-        var outputSchema = new SchemaDocument { Classes = known ? [new(7, "Images", 0, 1, fields, [])] : [] };
-        var transcoder = new R22Transcoder(inputSchema, outputSchema, 8);
-        byte[] bytes = new byte[4_300_000];
-        new Random(123).NextBytes(bytes);
-        byte[] payload = Bytes(w =>
-        {
-            w.Write((ushort)5);
-            w.Write((uint)bytes.Length); w.Write(bytes);
-            w.Write((uint)bytes.Length); w.Write(bytes);
-        });
-        byte[] block = Bytes(w =>
-        {
-            w.Write(37UL); w.Write(0U); w.Write((uint)payload.Length); w.Write(payload); w.Write((uint)payload.Length);
-        });
-        byte[] small = Bytes(w =>
-        {
-            w.Write(38UL); w.Write(0U); w.Write(2U); w.Write((ushort)999); w.Write(2U);
-        });
-        var frame = new PartitionFraming.Framed(
-            [small, block, small],
-            [new(102, 38, 0, small.Length), new(102, 37, small.Length, block.Length),
-             new(103, 38, small.Length + block.Length, small.Length)], 8);
-        var resident = transcoder.Framed(frame, out var fullStats)!;
-        using var temporary = new CountingReadStream();
-        var storage = new PartitionChunks.Backing(temporary);
-        var original = new PartitionChunks(storage);
-        original.Add(small);
-        // The root class tag crosses a segment boundary.
-        original.Add(block[..17]);
-        original.Add(block[17..]);
-        original.Add(small);
-        var pagedFrame = new PartitionFraming.Framed(original, frame.Items, frame.IdWidth);
-        var scratch = transcoder.Framed(pagedFrame, out var pagedStats, storage)!;
-        Assert.InRange(temporary.LargestRead, 1, 1024 * 1024);
-
-        Assert.Equal(resident.Items, scratch.Items);
-        Assert.Equal(known ? 1 : 0, pagedStats.RootBlocksRewritten);
-        Assert.Equal(fullStats.Failures, pagedStats.Failures);
-        Assert.Equal(3, scratch.Segments.Count);
-        for (int index = 0; index < resident.Items.Count; index++)
-        {
-            var item = scratch.Items[index];
-            var (expected, at) = resident.ReadItem(resident.Items[index]);
-            var (actual, start, copied) = scratch.Bytes(item);
-            Assert.False(copied);
-            Assert.True(expected.AsSpan(at, item.Length).SequenceEqual(actual.AsSpan(start, item.Length)));
-        }
-    }
-
-    private static uint Adler32(byte[] data)
-    {
-        uint a = 1, b = 0;
-        foreach (byte x in data) { a = (a + x) % 65521; b = (b + a) % 65521; }
-        return (b << 16) | a;
-    }
-
     [SkippableFact]
-    public void Test2025_ReadWithTheRewriteSeesBlocksAndGeometryOfTheRevit2022Readers()
+    public void Test2025_ReadByItsOwnLayoutSeesBlocksAndGeometryOfTheRevit2022Readers()
     {
         var diag = new StringWriter();
-        var reader = new RvtFileReader(new RvtReaderOptions { R22Layout = true, DiagnosticOutput = diag });
+        var reader = new RvtFileReader(new RvtReaderOptions { DiagnosticOutput = diag });
         var info = reader.Read(TestFileFixture.FindTestFile("Test_2025.rvt"));
         var state = reader.LastParsingState!;
         Assert.True(state.R22View);
-        Assert.Contains("Revit 2022 layout:", diag.ToString());
         Assert.NotEmpty(state.GrepBlocks);
         Assert.True(state.Records.Count > state.ElemTable.Count / 2);
         Assert.Contains(info.Elements, e => e.Geometry?.Faces.Count > 0);
@@ -583,136 +410,6 @@ public class R22TranscoderTests
         Assert.Equal(0.25, target.DoubleFields["1709:m_rotation"]);
         RvtFileReader.AddDriveCurveFromRewrittenBlock(target, null);
         Assert.Equal(3, target.DoubleFields.Count);
-    }
-
-    [SkippableFact]
-    public void Test2025_WithoutTheRewriteTheSchemaPathAloneApplies()
-    {
-        var reader = new RvtFileReader(new RvtReaderOptions());
-        reader.Read(TestFileFixture.FindTestFile("Test_2025.rvt"));
-        Assert.False(reader.LastParsingState!.R22View);
-    }
-
-    [Fact]
-    public void Stream_SkipsAllPrunedRecordlessSectionAndRewritesFollowingSection()
-    {
-        var recordPayload = Bytes(w => { w.Write((ushort)6); w.Write(1); w.Write(2); w.Write(77L); });
-        var stream = Bytes(w =>
-        {
-            // All-pruned section: zero records, zero root blocks, zero other blocks.
-            w.Write(0xFFFFFFFFFFFFFFFFuL);
-            w.Write(0L);
-            w.Write(0xFFFFFFFFFFFFFFFFuL);
-            w.Write(0);
-            w.Write(0L);
-            w.Write(0xFFFFFFFFFFFFFFFFuL);
-            w.Write(0);
-            w.Write(0L);
-
-            // Second section with a normal 8-byte-id record.
-            w.Write(10L);
-            w.Write(recordPayload.Length);
-            w.Write(recordPayload);
-            w.Write(recordPayload.Length);
-            w.Write(0xFFFFFFFFFFFFFFFFuL);
-            w.Write(0L);
-            w.Write(0xFFFFFFFFFFFFFFFFuL);
-            w.Write(0);
-            w.Write(0L);
-            w.Write(0xFFFFFFFFFFFFFFFFuL);
-            w.Write(0);
-            w.Write(0L);
-        });
-
-        byte[] suffix = [0xBC, 0xAD, 0xDE, 0x0A];
-        byte[] input = [.. stream, .. suffix];
-        var transcoder = new R22Transcoder(Source(), Target(), 8);
-        var expected = transcoder.Stream([input], out var contiguous);
-        using var scratch = new MemoryStream();
-        var backing = new PartitionChunks.Backing(scratch);
-        var split = new PartitionChunks(backing);
-        // Every scalar, payload and separator crosses input segment boundaries.
-        foreach (byte value in input) { split.Add([]); split.Add([value]); }
-        var actual = transcoder.Stream(split, out var stats, backing: backing);
-
-        Assert.Equal(suffix.Length, stats.UnparsedBytes);
-        Assert.Equal(stream.Length, stats.StoppedAt);
-        Assert.Equal("BCADDE0A", stats.StoppedBytes);
-        Assert.Equal(contiguous.StoppedAt, stats.StoppedAt);
-        Assert.Equal(1, stats.Records);
-        Assert.Equal(1, stats.RecordsRewritten);
-        Assert.Empty(stats.Failures);
-        Assert.Equal(expected.Count, actual.Count);
-        for (int i = 0; i < expected.Count; i++) Assert.Equal(expected[i], actual[i]);
-        Assert.Equal(suffix, actual[^1]);
-    }
-
-    [Fact]
-    public void Stream_KeepsOversizedTailInItsSourceSegments()
-    {
-        var recordPayload = Bytes(w => { w.Write((ushort)6); w.Write(1); w.Write(2); w.Write(77L); });
-        var record = Bytes(w =>
-        {
-            w.Write(10L);
-            w.Write(recordPayload.Length);
-            w.Write(recordPayload);
-            w.Write(recordPayload.Length);
-        });
-        byte[] suffix = new byte[64];
-        suffix[0] = 0xBC;
-        using var scratch = new MemoryStream();
-        var backing = new PartitionChunks.Backing(scratch);
-        var input = new PartitionChunks(backing);
-        input.Add([.. record, .. suffix]);
-        const int segmentLength = 8 * 1024 * 1024;
-        for (long offset = 1L << 32; offset < (1L << 32) + (1L << 31); offset += segmentLength)
-            input.Add(new PartitionChunks.Chunk(segmentLength, null, offset));
-
-        var transcoder = new R22Transcoder(Source(), Target(), 8);
-        var result = transcoder.Stream(input, out var stats, backing: backing);
-
-        Assert.Equal(1, stats.RecordsRewritten);
-        Assert.Equal(record.Length, stats.StoppedAt);
-        Assert.Equal((1L << 31) + suffix.Length, stats.UnparsedBytes);
-        Assert.Equal(suffix, result[1]);
-        Assert.Equal(input.Count + 1, result.Count);
-        Assert.Same(input.Reference(1), result.Reference(2));
-        Assert.Same(input.Reference(input.Count - 1), result.Reference(result.Count - 1));
-        Assert.True(scratch.Length < 256);
-    }
-
-    /// <summary>A read in memory of a stream whose tail does not fit in one array, or fits only without the overlap that the
-    /// stream walkers put before it. The segments are one shared array, so the test holds few of the bytes it describes.</summary>
-    [Theory]
-    [InlineData((1L << 31) + 1)] // more than a MemoryStream holds
-    [InlineData(0x7FFFFFC7L)] // Array.MaxLength
-    [InlineData(0x7FFFFFC7L - 1_000_000)]
-    public void Stream_KeepsOversizedTailInItsSourceSegmentsInMemory(long tailLength)
-    {
-        var recordPayload = Bytes(w => { w.Write((ushort)6); w.Write(1); w.Write(2); w.Write(77L); });
-        var record = Bytes(w =>
-        {
-            w.Write(10L);
-            w.Write(recordPayload.Length);
-            w.Write(recordPayload);
-            w.Write(recordPayload.Length);
-        });
-        const int segmentLength = 8 * 1024 * 1024;
-        var segment = new byte[segmentLength];
-        // The tail starts inside the first segment.
-        var suffix = new byte[(int)(tailLength % segmentLength)];
-        suffix[0] = 0xBC;
-        var input = new List<byte[]> { (byte[])[.. record, .. suffix] };
-        input.AddRange(Enumerable.Repeat(segment, (int)(tailLength / segmentLength)));
-
-        var result = new R22Transcoder(Source(), Target(), 8).Stream(input, out var stats);
-
-        Assert.Equal(1, stats.RecordsRewritten);
-        Assert.Equal(record.Length, stats.StoppedAt);
-        Assert.Equal(tailLength, stats.UnparsedBytes);
-        Assert.Equal(input.Count + 1, result.Count);
-        Assert.Equal(suffix, result[1]);
-        for (int i = 1; i < input.Count; i++) Assert.Same(segment, result[i + 1]);
     }
 
     [Theory]
@@ -1046,66 +743,6 @@ public class R22TranscoderTests
             random.NextBytes(bytes);
             return bytes;
         }
-    }
-
-    [Fact]
-    public void Framed_LargeScratchEnergyModelKeepsItsDaySchedules()
-    {
-        // Two byte arrays, to make the block too large to be held in memory with scratch storage.
-        SchemaField first = Field("m_first", 1, 0x50), second = Field("m_second", 1, 0x50);
-        var inputSchema = new SchemaDocument
-        {
-            Classes =
-            [
-                new(3, "ATime", 0, 1, [Field("m_high", 4), Field("m_low", 4)], []),
-                new(4, "EnergyAnalysisYearScheduleInfo", 0, 1,
-                    [Field("m_end", 14, 0, 3), Field("m_start", 14, 0, 3), Field("m_dayScheduleIndex", 4), Field("m_dayScheduleValues", 7, 0x50)], []),
-                new(5, "EnergyAnalysisSchedule", 0, 1, [Field("m_oYearScheduleInfos", 14, 0x51, 4)], []),
-                new(6, "EnergyAnalysisDetailModel", 0, 1, [Field("m_pSchedule", 14, 1, 5), first, second], []),
-            ],
-        };
-        var outputSchema = new SchemaDocument
-        {
-            Classes =
-            [
-                new(3, "ATime", 0, 1, [Field("m_high", 4), Field("m_low", 4)], []),
-                new(5, "EnergyAnalysisSchedule", 0, 1, [Field("m_dayScheduleValues", 7, 0x50)], []),
-                new(6, "EnergyAnalysisDetailModel", 0, 1, [Field("m_pSchedule", 14, 1, 5), first, second], []),
-            ],
-        };
-        byte[] hours = Bytes(w =>
-        {
-            w.Write(24U);
-            for (int hour = 0; hour < 24; hour++) w.Write(hour + 0.5);
-        });
-        byte[] payload = Bytes(w =>
-        {
-            w.Write((ushort)6);
-            w.Write(1U); w.Write((ushort)5);
-            var half = new byte[PartitionChunks.Backing.CacheLimit / 2];
-            w.Write((uint)half.Length); w.Write(half);
-            w.Write((uint)half.Length); w.Write(half);
-            w.Write(1U); w.Write(1U); w.Write((ushort)4); // the schedule: one year
-            w.Write(0); w.Write(1735646400); w.Write(0); w.Write(1704110400); // 31 December and 1 January 2024
-            w.Write(-1); w.Write(hours);
-        });
-        byte[] block = Bytes(w =>
-        {
-            w.Write(37UL); w.Write(0U); w.Write((uint)payload.Length); w.Write(payload); w.Write((uint)payload.Length);
-        });
-        var frame = new PartitionFraming.Framed([block], [new(102, 37, 0, block.Length)], 8);
-        var transcoder = new R22Transcoder(inputSchema, outputSchema, 8, forReader: true);
-
-        var resident = transcoder.Framed(frame, out var residentStats)!;
-        using var temporary = new MemoryStream();
-        var scratch = transcoder.Framed(frame, out var scratchStats, new PartitionChunks.Backing(temporary))!;
-
-        Assert.True(residentStats.Failures.Count == 0, string.Join("; ", residentStats.Failures.Keys));
-        Assert.True(scratchStats.Failures.Count == 0, string.Join("; ", scratchStats.Failures.Keys));
-        var (expected, at) = resident.ReadItem(Assert.Single(resident.Items));
-        var (actual, start, _) = scratch.Bytes(Assert.Single(scratch.Items));
-        Assert.True(expected.AsSpan(at, resident.Items[0].Length).IndexOf(hours) >= 0);
-        Assert.True(expected.AsSpan(at, resident.Items[0].Length).SequenceEqual(actual.AsSpan(start, scratch.Items[0].Length)));
     }
 
     [Fact]

@@ -330,6 +330,27 @@ public class NoTypeElementLinkTests
         Assert.Equal(21, withMaterial.Parameters.Single(parameter => parameter.Id == -1005500).Value);
     }
 
+    /// <summary>A number the scan finds under the cover parameter, which holds an element, does not take the place of the cover type.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AddBipDoubles_LeavesAParameterThatHoldsAnElementToItsReference(bool ownLayout)
+    {
+        var cover = WithCategory(new Element { Id = 30, TypeId = -1 }, -2009014, "OST_CoverType");
+        var column = WithCategory(new Element { Id = 50, TypeId = -1, References = [30] }, -2001330, "OST_StructuralColumns");
+        var state = new ParsingState { WideSchema = ownLayout ? new FileSchema(new SchemaDocument()) : null, R22View = true };
+        state.ElemBipDoubles[50] = new() { [-1013437] = 0, [-1001105] = 10 };
+
+        ElementBuilder.AddBipDoubles(column, 50, state, []);
+        var info = new RevitFileInfo { Elements = [cover, column] };
+        ElementBuilder.EnrichTypeLevelBips(info, state, info.Elements.ToDictionary(element => element.Id));
+
+        var other = column.Parameters.Single(parameter => parameter.Id == -1013437);
+        Assert.Equal(30, other.Value);
+        Assert.Equal(ownLayout ? StorageType.ElementId : StorageType.Double, other.StorageType);
+        Assert.Equal(10.0, column.Parameters.Single(parameter => parameter.Id == -1001105).Value);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

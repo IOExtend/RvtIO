@@ -965,6 +965,21 @@ public class ReaderScanTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void BytesOfNumbersAreNoTextInAFileReadByItsOwnSchema(bool ownSchema)
+    {
+        // A count of 4 before the double 1/3 reads as the text "WXUU"; the text after it is a real one.
+        byte[] chunk = [4, 0, 0, 0, 0x57, 0x08, 0x58, 0x55, 0x55, 0x55, 0x55, 0x55, 0xFF, 0xFF, 0xFF, 0xFF,
+            4, 0, 0, 0, .. System.Text.Encoding.Unicode.GetBytes("Ось1"), 0xFF, 0xFF, 0xFF, 0xFF];
+        var strings = new Dictionary<uint, List<string>>();
+        using (ownSchema ? OwnLayoutTestSupport.UseFile(OwnLayoutTestSupport.Shipped(), 8) : null)
+            BlockParser.ExtractBlockStrings(chunk, 0, chunk.Length, 42, strings);
+        Assert.Contains("Ось1", strings[42]);
+        Assert.Equal(!ownSchema, strings[42].Contains("WXUU"));
+    }
+
+    [Theory]
     [InlineData(31, 2, 0)]
     [InlineData(15, 255, 0)]
     [InlineData(16, 256, 0)]

@@ -233,7 +233,7 @@ public class FamilyArcTests
     public void EveryTypeOfAFamilyWithClosedCirclesComputes()
     {
         var document = RvtDocument.Open(TestFiles.FindRelative("families/rme_advanced_sample_family.rfa"),
-            new RvtReaderOptions { R22Layout = true });
+            new RvtReaderOptions());
 
         var halves = document.RawData.Family!.Records!.Lines.Where(line => line.CircleId != null).ToList();
         Assert.Equal(6, halves.Count);

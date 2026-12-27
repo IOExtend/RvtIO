@@ -63,7 +63,7 @@ public class FamilySweepTests
     // A family with a sweep along a 3D path of two lines picked from a sketch, and a second sweep that no type shows, whose
     // profile is aligned to planes.
     private static RvtDocument PickedPathFamily() =>
-        RvtDocument.Open(TestFiles.FindRelative("families/sweep-3d-path.rfa"), new RvtReaderOptions { R22Layout = true });
+        RvtDocument.Open(TestFiles.FindRelative("families/sweep-3d-path.rfa"), new RvtReaderOptions());
 
     // The path is the lines it was picked from: a length of the family that moves one of them moves the path.
     [SkippableFact]
@@ -91,7 +91,7 @@ public class FamilySweepTests
     public void ASweepOfACircleOfAFileIsReadAndComputedInEveryType()
     {
         var document = RvtDocument.Open(TestFiles.FindRelative("families/sweep-circle-profile.rfa"),
-            new RvtReaderOptions { R22Layout = true });
+            new RvtReaderOptions());
         var family = document.RawData.Family!;
         var records = family.Records!;
 

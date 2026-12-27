@@ -34,7 +34,7 @@ internal static partial class TfBlockDeserializer
             uint handle = ReadU32(cursor);
             if (handle == 0) return;
             if (!cursor.Take(2)) throw Fail;
-            ushort cls = BitConverter.ToUInt16(data, cursor.Pos - 2);
+            ushort cls = CanonicalTag(BitConverter.ToUInt16(data, cursor.Pos - 2));
             if (cls == 0) return; // unresolved external pointer: no deferred payload
             if (cls == 4 || !Schemas.ContainsKey(cls) || queue.Count >= 100_000) throw Fail;
             if (field == "m_pAppInfoManager")
@@ -83,7 +83,11 @@ internal static partial class TfBlockDeserializer
                     for (uint index = 0; index < count; index++) Pointer(field.Name);
                 }
                 else if (field.Type == 14 && field.Mods is 1 or 2) Pointer(field.Name);
-                else if (field.Type == 14 && field.Mods is 0 or 3) ReadU32(cursor);
+                else if (field.Type == 14 && field.Mods is 0 or 3)
+                {
+                    if ((field.FileRef ?? field.Ref) == 20) ReadElementId(cursor);
+                    else ReadU32(cursor);
+                }
                 else if (field.Type == 1)
                 {
                     if (!cursor.Take(1) || data[cursor.Pos - 1] > 1) throw Fail;

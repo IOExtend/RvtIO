@@ -93,7 +93,7 @@ Export multiple formats in a single read:
 rvtio project.rvt --ifc project.ifc --glb project.glb --csv elements.csv --compact-json project.compact.json --scene project.scene.json
 ```
 
-A `.ifc` output path selects IFC and a `.glb` output path selects binary glTF 2.0 (GLB). Any other positional output path selects JSON, which is compact by default. With explicit output options, the requested formats share the primary read and export sequentially. Wide-layout Compact JSON measures quantities in a separate read using the file's schema, so its output is identical in standalone and combined exports. On Revit 2023+ (own-schema) models, JSON formats retain their wide-schema representation by default (use `--r22-layout` to export JSON in Revit 2022 layout too), while IFC, GLB, CSV, and Scene exports use the Revit 2022 layout. If no output path is given, the tool writes `output.json`. Diagnostics go to standard error. See [GLB export and element CSV](docs/glb-export.md).
+A `.ifc` output path selects IFC and a `.glb` output path selects binary glTF 2.0 (GLB). Any other positional output path selects JSON, which is compact by default. With explicit output options, the requested formats share the primary read and export sequentially. Compact JSON of a release other than Revit 2022 measures quantities in a separate read of the original partitions, so its output is identical in standalone and combined exports. Every release is read by the class schema its own file stores, for JSON as for IFC, GLB, CSV and Scene (`--r22-layout` and `--no-r22-layout` are accepted and ignored). If no output path is given, the tool writes `output.json`. Diagnostics go to standard error. See [GLB export and element CSV](docs/glb-export.md).
 
 List the sheets and the viewports placed on them:
 
@@ -201,7 +201,7 @@ A file saved in several increments can hold an element in more than one partitio
 | 3 | A stream exceeded a limit of the reader and the read was cut. Nothing is exported unless `--allow-partial` is given. |
 | 4 | The file is readable but a decoder failed on its content. |
 | 5 | `downgrade` refused the requested conversion, for example because the profile is not older than the source or the file does not match its class table. |
-| 6 | `--strict` was given and the read was partial without hitting a limit (a member failed to decode, was rebuilt by structural recovery, or decoded without a matching checksum, or the element table decoded no row). Nothing is exported; the report lists the streams and the reason. |
+| 6 | `--strict` was given and the read was partial without hitting a limit (a member failed to decode, was rebuilt by structural recovery, or decoded without a matching checksum, the structure of a partition stream ended early, or the element table decoded no row). Nothing is exported; the report lists the streams and the reason. |
 
 `--report project.report.json` writes a machine-readable report: the fraction of each partition stream and of the element table that decoded, the streams cut by a limit, the elements the export left out with their class and reason, and the exported fraction. `--strict` makes partial reads that did not hit a limit fail with exit code 6 instead of exporting with exit code 0. `--raise-limits` raises the limits for a very large model. A complete export without these options behaves as before. The report format and the limits are described in [the export report](docs/export-report.md).
 

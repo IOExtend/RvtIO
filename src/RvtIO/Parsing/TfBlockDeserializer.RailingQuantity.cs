@@ -8,17 +8,18 @@ internal static partial class TfBlockDeserializer
     internal static OwnRailingQuantityInput? ExtractOwnRailingQuantityInput(byte[] data,
         int start, uint size, ushort classId)
     {
-        if (classId is not (485 or 492) || start < 0 || start > data.Length - 16 || size > int.MaxValue
-            || (long)start + 16 + size > data.Length || BitConverter.ToUInt32(data, start + 8) != size
-            || BitConverter.ToUInt16(data, start + 12) != classId
-            || BitConverter.ToUInt32(data, start + 12 + (int)size) != size) return null;
+        var header = BlockHeader.Narrow;
+        if (classId is not (485 or 492) || start < 0 || start > data.Length - header.MinimumLength || size > int.MaxValue
+            || header.End(start, size) > data.Length || BitConverter.ToUInt32(data, start + header.SizeOffset) != size
+            || header.ClassTag(data, start) != classId
+            || BitConverter.ToUInt32(data, (int)header.FieldsEnd(start, size)) != size) return null;
         var fields = SerializationFields(classId);
         if (fields == null || !HasExactSchemaField(fields, 37, "m_id", 14, 0, 20)) return null;
         if (classId == 485 && !HasExactSchemaField(fields, 485, "m_baseRailingSymbolId", 14, 0, 20)
             || classId == 492 && (!HasExactSchemaField(fields, 492, "m_baseRailingId", 14, 0, 20)
                 || !HasExactSchemaField(fields, 492, "m_approxLength", 7, 0, null)
                 || !HasExactSchemaField(fields, 492, "m_paramsAndIds", 14, 80, null))) return null;
-        var cursor = new Cursor { D = data, Pos = start + 14, End = start + 12 + (int)size, RootClassId = classId };
+        var cursor = new Cursor { D = data, Pos = start + header.FieldsOffset, End = (int)header.FieldsEnd(start, size), RootClassId = classId };
         var queue = new List<(ushort Cls, uint Id)>();
         int? owner = null, symbol = null, railing = null; double? length = null;
         int loopStart = 0, loopCount = 0;
@@ -35,9 +36,10 @@ internal static partial class TfBlockDeserializer
                     [ ("m_botAngle", 7, null), ("m_height", 7, null), ("m_slopeAngle", 7, null),
                       ("m_topAngle", 7, null), ("m_famSymId", 14, 20), ("m_instId", 14, 20),
                       ("m_symId", 14, 20), ("m_deleted", 1, 493) ];
+                    // A file with its own layout may store these members in another order; the set must still match.
                     if (count > 100_000 || members?.Count != expected.Length
-                        || members.Where((m, i) => m.Declaring != 493 || m.Mods != 0 || m.Cnt != null
-                            || m.Name != expected[i].Name || m.Type != expected[i].Type || m.Ref != expected[i].Ref).Any()) return null;
+                        || !expected.All(e => members.Any(m => m.Declaring == 493 && m.Mods == 0 && m.Cnt == null
+                            && m.Name == e.Name && m.Type == e.Type && m.Ref == e.Ref))) return null;
                     // The array stores class 493 records inline, without polymorphic pointer tags.
                     for (int row = 0; row < count; row++)
                         foreach (var member in members)

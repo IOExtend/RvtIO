@@ -66844,9 +66844,11 @@ public partial class IfcExporter
             ? null
             : properties.GroupBy(x => (x.Group, x.Name)).Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet();
         var takenNames = new HashSet<(string, string)>();
+        var captionIds = clashes == null && elem.ReadByOwnSchema ? CaptionClashes(properties) : null;
         foreach (var (groupName, paramName, paramDescription, propValue, parameterId) in properties)
         {
             string name = paramName;
+            if (captionIds?.Contains(parameterId) == true) name = $"{paramName} [{parameterId}]";
             if (clashes != null)
             {
                 if (clashes.Contains((groupName, paramName))) name = $"{paramName} [{parameterId}]";
@@ -66888,6 +66890,20 @@ public partial class IfcExporter
         }
     }
 
+
+    // A file read by its own schema names user parameters by their captions, which two parameters can share. A property set
+    // holds one property per name, so a user parameter whose name is taken already is told apart by its id.
+    private static HashSet<int> CaptionClashes(
+        List<(string Group, string Name, string? Description, string Value, int ParameterId)> properties)
+    {
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var property in properties)
+            if (property.ParameterId < 0) names.Add(property.Name);
+        var ids = new HashSet<int>();
+        foreach (var property in properties)
+            if (property.ParameterId > 0 && !names.Add(property.Name)) ids.Add(property.ParameterId);
+        return ids;
+    }
 
     /// <summary>
     /// Final fallback for family instances whose category block was one of the few unrecoverable
@@ -66960,6 +66976,7 @@ public partial class IfcExporter
         {
             foreach (var p in e.ReadParameters.Concat(type?.ReadParameters ?? Enumerable.Empty<Parameter>()))
                 if (p.Value is double d && d > 0.03 && d < 100
+                    && e.NestedComponentParamIds?.Contains(p.Id) != true && type?.NestedComponentParamIds?.Contains(p.Id) != true
                     && p.DefinitionName?.Contains(token, StringComparison.OrdinalIgnoreCase) == true)
                     return d;
             return 0;

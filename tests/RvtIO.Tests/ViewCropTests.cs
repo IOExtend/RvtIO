@@ -255,6 +255,29 @@ public class ViewCropTests
     }
 
     [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, null)]   // the order of a Revit 2022 file stays
+    public void ApplyViewCrops_TakesTheViewerTheFileHasBeforeAFalseBlockOfTheScan(bool ownSchema, bool? annotationCrop)
+    {
+        var state = new ParsingState();
+        if (ownSchema)
+        {
+            state.WideSchema = new FileSchema(new SchemaDocument());
+            state.R22View = true;
+        }
+        state.ViewCropBlocks[0x320020] = (Origin, Basis, Offsets, [true, true, true, true, false, false], 312);
+        state.FramedViewCrops[313] = (Origin, Basis, Offsets, [true, true, true, true, false, false], 312);
+        state.NativeParams[313] = new TfBlockDeserializer.NativeParams();
+        state.NativeParams[313].Fields["621:m_bAnnotationCropActive"] = 0;
+        var view = new Element { Id = 312, NativeRootClassName = "DBViewPlan" };
+
+        ElementBuilder.ApplyViewCrops(new RevitFileInfo { Elements = [view, new Element { Id = 313 }] }, state);
+
+        Assert.True(view.ViewCrop!.Active);
+        Assert.Equal(annotationCrop, view.ViewAnnotationCropActive);
+    }
+
+    [Theory]
     // The stored mode: 1 clips with a line and 2 without; 0 and -1 leave it to the far side of the box.
     [InlineData("DBViewSection", -1, true, true, false)]
     [InlineData("DBViewSection", -1, false, false, false)]
@@ -312,9 +335,12 @@ public class ViewCropTests
     // view layout, whether the annotation crop is on or off.
     [InlineData(true, 0.125, true, 312, true, true, false, true, 777)]
     [InlineData(false, 0.125, false, 312, true, true, false, true, 777)]
+    // A file of a later release stores the label of the reference after the callouts.
+    [InlineData(true, 0.125, true, 312, true, true, false, true, 777, "Sim")]
+    [InlineData(false, 0.125, false, 312, true, true, false, true, 777, "")]
     public void SectionViewer_ReadsAnnotationOffsetsAndParentCallout(
         bool active, double left, bool hasCrop, int calloutView, bool straight, bool matchingAnchor,
-        bool reference = false, bool boundaryActive = true, int drawnIn = 0)
+        bool reference = false, bool boundaryActive = true, int drawnIn = 0, string? referenceLabel = null)
     {
         const uint sectionId = 55;
         const ushort sectionClass = 3545, annotationOffsetsClass = 334;
@@ -360,6 +386,7 @@ public class ViewCropTests
         foreach (double value in new[] { 1.25, 2.5, matchingAnchor ? 3.75 : 4 }) writer.Write(value);
         writer.Write(new byte[32]); // Leader fields through m_extraData.
         writer.Write(straight);
+        if (referenceLabel != null) writer.Write(OwnLayoutTestSupport.Text(referenceLabel));
         foreach (double value in new[] { left, 0.25, 0.375, 0.5 }) writer.Write(value);
         if (drawnIn != 0)
         {
@@ -374,6 +401,9 @@ public class ViewCropTests
         stream.Position = 8;
         writer.Write(size);
 
+        var shipped = referenceLabel == null ? null : OwnLayoutTestSupport.Shipped();
+        using var file = shipped == null ? null : OwnLayoutTestSupport.UseFile(OwnLayoutTestSupport.WithFields(shipped, 2249,
+            fields => [.. fields, OwnLayoutTestSupport.Field("m_referenceLabel", 8, 96)]), 4, shipped);
         Assert.True(TfBlockDeserializer.TryExtractSectionViewdata(stream.ToArray(), 0, size, sectionClass, out var section));
         Assert.Equal(drawnIn == 0 ? (int?)null : drawnIn, section.CreationViewId);
         Assert.Equal(312, section.ParentViewId);
