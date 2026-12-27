@@ -2628,6 +2628,8 @@ internal static partial class TfBlockDeserializer
             if (bit == 0 ? !field.Name.StartsWith("~", StringComparison.Ordinal) : (known & bit) != 0) return 0;
             known |= bit;
             if (FixedFieldSize(field, 0) is not int bytes || !AddFixedSize(ref size, bytes)) return 0;
+            // The file may declare the material or the profile as another class; the reader takes an identifier there.
+            if (bit is 8 or 16 && bytes != IdBytes) return 0;
         }
         return known == 127 ? size : 0;
     }

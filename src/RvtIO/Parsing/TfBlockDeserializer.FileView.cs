@@ -97,15 +97,21 @@ internal static partial class TfBlockDeserializer
 
     /// <summary>The byte size of a class as the file being read stores it and the offset of one of its fields, for a class whose every
     /// field has a fixed width (a pointer, container or string field has none); null then, and without a layout of the file. A
-    /// decoder that reads such a class by fixed offsets takes them from here for a file of another release.</summary>
-    internal static (int Size, int Offset)? FixedShapeInFile(int classId, string field)
+    /// decoder that reads such a class by fixed offsets takes them from here for a file of another release. Null also when the file
+    /// gives the field fewer than the <paramref name="width"/> bytes the decoder reads there.</summary>
+    internal static (int Size, int Offset)? FixedShapeInFile(int classId, string field, int width = 0)
     {
         if (Volatile.Read(ref s_viewsUsed) == 0 || s_view.Value is null || SerializationFields(classId) is not { } fields) return null;
         int offset = -1, total = 0;
         foreach (var f in fields)
         {
-            if (f.Name == field || f.Name == "~" + field) offset = total;
-            if (FixedFieldSize(f, 0) is not int size || !AddFixedSize(ref total, size)) return null;
+            if (FixedFieldSize(f, 0) is not int size) return null;
+            if (f.Name == field || f.Name == "~" + field)
+            {
+                if (size < width) return null;
+                offset = total;
+            }
+            if (!AddFixedSize(ref total, size)) return null;
         }
         return offset < 0 ? null : (total, offset);
     }
@@ -226,15 +232,19 @@ internal static partial class TfBlockDeserializer
         int tag = -1, control = -1, category = -1, flags = -1, total = 0;
         foreach (var f in fields)
         {
+            // A GInfo of a release this reader has no layout for is read as 2022 stores it, and so is one whose field is shorter than
+            // the readers take it to be.
+            if (FixedFieldSize(f, 0) is not int size) return s_gInfo2022;
+            int width = 4;
             switch (f.Name)
             {
                 case "m_tag": tag = total; break;
                 case "m_controlCommand": control = total; break;
-                case "m_categoryId": category = total; break;
+                case "m_categoryId": category = total; width = IdBytes; break;
                 case "m_flags": flags = total; break;
+                default: width = 0; break;
             }
-            // A GInfo of a release this reader has no layout for is read as 2022 stores it.
-            if (FixedFieldSize(f, 0) is not int size || !AddFixedSize(ref total, size)) return s_gInfo2022;
+            if (size < width || !AddFixedSize(ref total, size)) return s_gInfo2022;
         }
         return tag < 0 || control < 0 || category < 0 || flags < 0 ? s_gInfo2022 : new GInfoShape(total, tag, control, category, flags);
     }

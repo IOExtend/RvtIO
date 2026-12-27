@@ -113,6 +113,22 @@ public class OwnSchemaSizeLimitTests
     }
 
     [Fact]
+    public void ProbesOfABlockShareALimitOfItemsWithoutBytes()
+    {
+        var cursor = new GRepParserV2.Cur { EmptyItems = 5 };
+        int total = 0, probes = 0;
+        while (cursor.EmptyItems <= TfBlockDeserializer.MaxEmptyItems && probes++ < 1000)
+        {
+            int before = cursor.EmptyItems;
+            cursor.EmptyItems += 400_000;
+            total += 400_000;
+            cursor.ForgetProbeEmptyItems(before);
+            if (probes <= 20) Assert.Equal(5, cursor.EmptyItems); // ordinary probes leave no trace
+        }
+        Assert.InRange(total, 10 * TfBlockDeserializer.MaxEmptyItems, 13 * TfBlockDeserializer.MaxEmptyItems);
+    }
+
+    [Fact]
     public void TheGeometryGraphStopsAtTheSameLimit()
     {
         int empty = Shipped().Classes.First(c => c.Base == 0 && c.Fields.Count == 0).Id;
@@ -143,6 +159,48 @@ public class OwnSchemaSizeLimitTests
             Call("ReadInlineStruct", cursor, Class, new List<(ushort, uint)>(), 0, null);
             Assert.Equal(size, PositionOf(cursor));
         }
+    }
+
+    // A reference of Revit 2022 to an element identifier that the file declares as a class of one byte.
+    private static SchemaDocument WithShortReference(SchemaDocument shipped, int classId, string field)
+    {
+        var own = WithFields(shipped, classId, fields => fields.OrderBy(f => f.Name == field)
+            .Select(f => f.Name == field ? f with { Ref = First } : f));
+        own.Classes.Add(new SchemaClass(First, "OnlyInFile", 0, 1, [Field("m_byte", 1)], []));
+        return own;
+    }
+
+    [Fact]
+    public void AGInfoWhoseCategoryIsShorterThanAnIdentifierIsNotReadByTheFilesOffsets()
+    {
+        var shipped = Shipped();
+        // the flags of a sketch curve and nothing behind the GInfo, whose one-byte category ends the data
+        byte[] data = Bytes(new byte[8], U32(0x01080004), new byte[1]);
+        using (UseFile(WithShortReference(shipped, 1247, "m_categoryId"), 8, shipped))
+        {
+            var shape = TfBlockDeserializer.GInfoLayout;
+            Assert.True(shape.Category + 8 <= shape.Size);
+            BlockParser.ExtractSketchCurve(data, 0, data.Length, 5, new Dictionary<uint, RvtIO.Model.LocationCurve>());
+        }
+    }
+
+    [Theory]
+    [InlineData("m_materialId")]
+    [InlineData("m_profileId")]
+    public void ALayerWhoseIdentifierIsShorterThanTheReaderTakesIsNoLayer(string field)
+    {
+        var shipped = Shipped();
+        using (UseFile(WithShortReference(shipped, Class, field), 8, shipped))
+            Assert.Equal(0, Call("CompoundLayerSize", TfBlockDeserializer.SerializationFields(Class)));
+    }
+
+    [Fact]
+    public void AUnitFormatWhoseAccuracyIsShorterThanANumberIsNotReadBehindItsEnd()
+    {
+        var shipped = Shipped();
+        var own = WithFields(shipped, 84, _ => [Field("m_roundingMethod", 4), Field("m_accuracy", 1)]);
+        using (UseFile(own, 8, shipped))
+            Assert.Null(Call("ReadFormatOptionOfFile", new byte[5], 0, 5));
     }
 
     private static SchemaDocument Header(SchemaDocument shipped, SchemaField[] info, SchemaField[] pair, params SchemaField[][] added)

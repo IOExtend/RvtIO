@@ -117,9 +117,9 @@ internal static partial class TfBlockDeserializer
     /// and not by ids: the option then has neither, only the fields both layouts share.</summary>
     private static UnitFormatOption? ReadFormatOptionOfFile(byte[] data, ref int position, int end)
     {
-        if (FixedShapeInFile(84, "m_accuracy") is not { } shape) return ReadUnitFormatOption(data, ref position, end, "");
+        if (FixedShapeInFile(84, "m_accuracy", 8) is not { } shape) return ReadUnitFormatOption(data, ref position, end, "");
         int start = position;
-        if (end - start != shape.Size || FixedShapeInFile(84, "m_roundingMethod") is not { } rounding) return null;
+        if (end - start != shape.Size || FixedShapeInFile(84, "m_roundingMethod", 4) is not { } rounding) return null;
         double accuracy = BitConverter.ToDouble(data, start + shape.Offset);
         if (!double.IsFinite(accuracy) || accuracy < 0) return null;
         string[] names = ["m_bSuppressLeadingZeros", "m_bSuppressSpaces", "m_bSuppressTrailingZeros",
@@ -127,7 +127,7 @@ internal static partial class TfBlockDeserializer
         var flags = new byte[names.Length];
         for (int index = 0; index < names.Length; index++)
         {
-            if (FixedShapeInFile(84, names[index]) is not { } flag || data[start + flag.Offset] > 1) return null;
+            if (FixedShapeInFile(84, names[index], 1) is not { } flag || data[start + flag.Offset] > 1) return null;
             flags[index] = data[start + flag.Offset];
         }
         position = end;

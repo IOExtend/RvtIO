@@ -56,6 +56,17 @@ internal static partial class GRepParserV2
         public byte[] D = [];
         public int Pos, End;
         public int EmptyItems; // inline items read that took no bytes: the length of the block does not limit them
+        private int probeEmptyItems;
+
+        /// <summary>Takes back the items without bytes a rolled back probe has counted, until all probes of the block together have
+        /// passed ten times the limit of one read. From then on, or once over the limit, the count stays and further probes stop early.</summary>
+        internal void ForgetProbeEmptyItems(int before)
+        {
+            if (EmptyItems > TfBlockDeserializer.MaxEmptyItems || probeEmptyItems > 10 * TfBlockDeserializer.MaxEmptyItems) return;
+            probeEmptyItems += EmptyItems - before;
+            EmptyItems = before;
+        }
+
         public int ElementId;
         public ushort RootClass;
         public bool Debug;
@@ -2296,7 +2307,7 @@ internal static partial class GRepParserV2
                     // [m_symbolId: i32] [m_cda: u32]. Preceded in-stream by the GInstance's own
                     // fields which the generic walk already consumed.
                     // A file of another release may store more fields or wider identifiers: its own size and offset then stand.
-                    var (infoSize, symbolOffset) = TfBlockDeserializer.FixedShapeInFile(2238, "m_symbolId") ?? (104, 96);
+                    var (infoSize, symbolOffset) = TfBlockDeserializer.FixedShapeInFile(2238, "m_symbolId", TfBlockDeserializer.IdWidthOfFile) ?? (104, 96);
                     if (c.Pos + infoSize > c.End) throw Stop;
                     var trf = new double[12];
                     bool ok = true;
@@ -3139,8 +3150,7 @@ internal static partial class GRepParserV2
             finally { c.ProbeUndo = null; }
             // Roll the dry run back - the caller's loop re-walks for real.
             c.Pos = snap.Pos;
-            // Once over the limit the count stays, so that the next probes stop at their first item without bytes.
-            if (c.EmptyItems <= TfBlockDeserializer.MaxEmptyItems) c.EmptyItems = snap.Empty;
+            c.ForgetProbeEmptyItems(snap.Empty);
             // Only existing queue entries were visited. Their new children are the appended suffix.
             ForgetQueueChildren(c, snap.Q);
             c.Queue.RemoveRange(snap.Q, c.Queue.Count - snap.Q);
