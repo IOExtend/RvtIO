@@ -101,4 +101,41 @@ public class FamilyRelationReaderTests
     [InlineData(2, 5, null)]
     public void AConstraintIndexFollowsTheAbsorbedCurvesHoweverManyTheCurvesAre(long absorbed, long element, int? curve) =>
         Assert.Equal(curve, FamilyRelationReader.ConstrainedCurve(element, absorbed, [13, 14, 15]));
+
+    // A face tag of a revolution that a combination keeps names the profile curve whose turned surface carries its corners: the
+    // curve is the one a corner lies on, a line or an arc, within the span it is drawn over.
+    private static FamilySketchLine Straight() => new(1, 9, true, [1, 0, 0], [3, 0, 0]);
+
+    private static FamilySketchLine Quarter() => new(2, 9, false, [3, 0, 0], [0, 3, 0],
+        new FamilyArc([0, 0, 0], [1, 0, 0], [0, 1, 0], 3, 0, Math.PI / 2));
+
+    [Theory]
+    [InlineData(2, 0, 0, true)]
+    [InlineData(1, 0, 0, true)]
+    [InlineData(3, 0, 0, true)]
+    [InlineData(3.5, 0, 0, false)]
+    [InlineData(2, 0.001, 0, false)]
+    [InlineData(2, 0, 0.001, false)]
+    public void ACornerIsOnAStraightLineWhereItLiesBetweenItsEnds(double x, double y, double z, bool on) =>
+        Assert.Equal(on, FamilyRelationReader.OnCurve(Straight(), [x, y, z]));
+
+    [Theory]
+    [InlineData(3, 0, 0, true)]
+    [InlineData(0, 3, 0, true)]
+    [InlineData(2.1213203435596424, 2.1213203435596424, 0, true)]
+    [InlineData(-2.1213203435596424, 2.1213203435596424, 0, false)]
+    [InlineData(2.1213203435596424, 2.1213203435596424, 0.001, false)]
+    [InlineData(2, 2, 0, false)]
+    public void ACornerIsOnAnArcWhereItLiesOnTheCircleWithinTheAngleItIsDrawnOver(double x, double y, double z, bool on) =>
+        Assert.Equal(on, FamilyRelationReader.OnCurve(Quarter(), [x, y, z]));
+
+    [Fact]
+    public void ACornerIsOnNoEllipseOrPointOfTheReader()
+    {
+        var ellipse = new FamilySketchLine(3, 9, false, [3, 0, 0], [3, 0, 0],
+            Ellipse: new FamilyEllipse([0, 0, 0], [1, 0, 0], [0, 1, 0], 3, 2, 0, 2 * Math.PI));
+
+        Assert.False(FamilyRelationReader.OnCurve(ellipse, [3, 0, 0]));
+        Assert.False(FamilyRelationReader.OnCurve(new FamilySketchLine(4, 9, false, [0, 0, 0], [0, 0, 0]), [0, 0, 0]));
+    }
 }

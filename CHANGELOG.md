@@ -10,6 +10,26 @@ API between minor releases.
 
 - The types of a family are now computed, in C# and in the page, in these further cases; before, such a family kept the shape
   stored for every type:
+  - An instance of a loaded family that is not computed is taken as the file stores it in every type that gives it the numbers the
+    saved type does, without the faces of its loaded family being compared with the stored ones (before, a round face cut at other
+    facets than the loaded document cuts it, or other numbers the host gives the instance than the saved type of its document, left
+    the whole family at the stored shape). Still refused: faces that are no faces, a stand that is neither a rotation nor a mirror, an
+    instance the file stores joined to a combination or with a cut of its own (a void of the host cannot be told from a void of its
+    family), a number of the instance that the types do not tell apart.
+  - An instance taken as the file stores it that a labelled angle or the angle of a cap of a revolution turns: its stored faces move
+    by the rotation between the stand the file stores and the stand of the type, about the point the instance stands at (a stand that
+    is no rotation of the stored one is refused, as is an instance that stands along a leg). A length to a reference line of the
+    instance along the axis it turns about through its origin, and a labelled angle to a reference plane across that axis that no
+    other angle names, no longer refuse the family.
+  - The faces of a revolution that a combination keeps are numbered by the profile curve whose turned surface carries their corners
+    when only one does; the circles of a part turn may have two corners, and a round side of an extrusion that a combination joins
+    can be named by a radial dimension through the combination.
+  - An arc of a revolution that no radial dimension sizes, and whose centre is aligned to no plane where the sketch holds neither end
+    at an angle, follows its ends where the other relations place its centre and radius (before, it stayed as drawn and the type was
+    refused); an unlocked dimension that shows a distance is no such relation.
+  - A slope that an angle to a form no type draws repeats: where a locked angle from a plane that cannot turn to a side of a sketch
+    holds its slope, a second angle with the same plane, value and flags to a face of an undrawn form that only its sketch names holds
+    nothing more, so it no longer stops the family. Still refused: another value, flags or label, and a form another relation names.
   - A path leg that a labelled angle turns: an arc between a leg along an axis and a leg along no axis, with no tangent
     constraint, whose end on the axis leg the sketch holds at its angle and whose other end joins the slanted leg by a point only, the
     one angle between its two ends being a label below a right angle, and a second angle of that label between the whole leg and a plane

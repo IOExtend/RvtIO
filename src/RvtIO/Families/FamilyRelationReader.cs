@@ -31,6 +31,29 @@ internal static class FamilyRelationReader
 
     private sealed class Unread(string detail) : Exception(detail);
 
+    private const double OnCurveFit = 1e-5;
+
+    // Whether a point lies on a straight line or an arc of a sketch.
+    internal static bool OnCurve(FamilySketchLine line, double[] point)
+    {
+        if (line.IsStraight && line.Arc == null && line.Ellipse == null)
+        {
+            double[] run = [.. Enumerable.Range(0, 3).Select(i => line.End[i] - line.Start[i])];
+            double length = run.Sum(x => x * x);
+            double at = length > 0 ? Math.Clamp(Enumerable.Range(0, 3).Sum(i => (point[i] - line.Start[i]) * run[i]) / length, 0, 1) : 0;
+            return Math.Sqrt(Enumerable.Range(0, 3).Sum(i => Math.Pow(point[i] - (line.Start[i] + at * run[i]), 2))) <= OnCurveFit;
+        }
+        if (line.Arc is not { } arc) return false;
+        double[] from = [.. Enumerable.Range(0, 3).Select(i => point[i] - arc.Center[i])];
+        double[] across = [arc.XAxis[1] * arc.YAxis[2] - arc.XAxis[2] * arc.YAxis[1], arc.XAxis[2] * arc.YAxis[0] - arc.XAxis[0] * arc.YAxis[2],
+            arc.XAxis[0] * arc.YAxis[1] - arc.XAxis[1] * arc.YAxis[0]];
+        if (Math.Abs(from.Zip(across, (a, b) => a * b).Sum()) > OnCurveFit || Math.Abs(Math.Sqrt(from.Sum(x => x * x)) - arc.Radius) > OnCurveFit) return false;
+        double angle = Math.Atan2(from.Zip(arc.YAxis, (a, b) => a * b).Sum(), from.Zip(arc.XAxis, (a, b) => a * b).Sum());
+        double sweep = arc.EndAngle - arc.StartAngle;
+        double turned = ((Math.Sign(sweep) * (angle - arc.StartAngle)) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI);
+        return turned <= Math.Abs(sweep) + OnCurveFit / arc.Radius || 2 * Math.PI - turned <= OnCurveFit / arc.Radius;
+    }
+
     // The faces of an element that have a tag: a node the element does not take its shape from holds none of them.
     private static IEnumerable<GeoFace> TaggedFaces(IReadOnlyList<GeoFace> faces)
     {
@@ -411,6 +434,8 @@ internal static class FamilyRelationReader
         private Func<int, FamilySweepRecord?> _readSweepOnDemand = _ => null;
         private readonly Dictionary<int, long> _styleTypes = [];
         private readonly List<string> _unsupported = [];
+        // The combinations of the family, which name the faces of their members (read once the facts say which there are).
+        private IReadOnlyList<FamilyCombinationRecord> _combinations = [];
         /// <summary>A symbol that is not read: a loaded family could follow any parameter through it.</summary>
         private bool _symbolUnread;
 
@@ -581,6 +606,7 @@ internal static class FamilyRelationReader
                 [.. fact.Members!.Where(member => factsById[member].Cutting)], fact.Spared)
                 { Edges = _own.TryGetValue(fact.ElementId, out var edgeHolder) ? CombinationEdges(edgeHolder, fact.Members!) : null })
                 .ToList();
+            _combinations = combinations;
             var cuts = combinations.SelectMany(combination => combination.Voids!).ToHashSet();
             var standInVoids = StandInVoids(facts);
             var extrusions = new List<FamilyExtrusionRecord>();
@@ -2085,7 +2111,7 @@ internal static class FamilyRelationReader
             return new(key, sketch.Key, start, end, origin, normal, Host(sketch), [.. chains.Select(chain => chain.Curves)], axis.Id)
             {
                 CircleEdges = CircleEdges(record, sketch),
-                SideFaces = SideFaces(record, sketch),
+                SideFaces = SideFaces(record, sketch, key, profile, axis, normal),
                 CapFaces = CapFaces(record),
             };
         }
@@ -2099,7 +2125,8 @@ internal static class FamilyRelationReader
 
         // The faces [3, curve] of the history of a revolution are the ones its profile curves sweep; where it does not read there
         // are none, and a dimension to such a face refuses the family.
-        private Dictionary<int, int> SideFaces(Record record, Record sketch)
+        private Dictionary<int, int> SideFaces(Record record, Record sketch, int owner, List<FamilySketchLine> profile, FamilySketchLine axis,
+            double[] normal)
         {
             var faces = new Dictionary<int, int>();
             try
@@ -2112,7 +2139,58 @@ internal static class FamilyRelationReader
             {
                 return [];
             }
+            foreach (var (tag, curve) in RenumberedSides(record, owner, faces, profile, axis, normal)) faces.Add(tag, curve);
             return faces;
+        }
+
+        // The faces the file stores for a tag of a form: its own, and for a member that keeps none, those of the combinations that
+        // name it and its tag.
+        private List<GeoFace> ShownFaces(int owner, int tag)
+        {
+            var shown = (elements.TryGetValue(owner, out var member) ? TaggedFaces(FamilyRecordReader.Body(member)?.Faces ?? []) : [])
+                .Where(face => face.GInfoTag == tag && face.OuterVertices != null).ToList();
+            if (shown.Count == 0)
+                shown = [.. _combinations.Where(combination => combination.Faces != null && combination.Members.Contains(owner))
+                    .SelectMany(combination => elements.TryGetValue(combination.Id, out var holder)
+                        ? TaggedFaces(FamilyRecordReader.Body(holder)?.Faces ?? [])
+                            .Where(face => face.OuterVertices != null && combination.Faces!.GetValueOrDefault(face.GInfoTag) == new FamilyFaceOrigin(owner, tag))
+                        : [])];
+            return shown;
+        }
+
+        // A revolution that a combination keeps has a second history of its faces, whose curves the sketch does not number: [3, curve]
+        // with a curve past its own. Each such face tag is the profile curve whose turned surface carries every corner the file stores
+        // for the tag, when only one does.
+        private Dictionary<int, int> RenumberedSides(Record record, int owner, Dictionary<int, int> known, List<FamilySketchLine> profile,
+            FamilySketchLine axis, double[] normal)
+        {
+            var sides = new Dictionary<int, int>();
+            List<int> tags;
+            try { tags = [.. History(record, "GenSweepGStep").Faces.Where(face => face.Value is [3, _] && !known.ContainsKey(face.Key)).Select(face => face.Key)]; }
+            catch (Unread) { return sides; }
+            double[] along = [.. Enumerable.Range(0, 3).Select(i => axis.End[i] - axis.Start[i])];
+            double reach = Math.Sqrt(along.Sum(x => x * x));
+            if (!(reach > 0)) return sides;
+            along = [.. along.Select(x => x / reach)];
+            double[] across = [normal[1] * along[2] - normal[2] * along[1], normal[2] * along[0] - normal[0] * along[2], normal[0] * along[1] - normal[1] * along[0]];
+            double span = Math.Sqrt(across.Sum(x => x * x));
+            if (!(span > 0)) return sides;
+            across = [.. across.Select(x => x / span)];
+            foreach (int tag in tags)
+            {
+                var corners = ShownFaces(owner, tag).SelectMany(face => face.OuterVertices!).ToList();
+                if (corners.Count == 0) continue;
+                // A corner turns to the plane of the sketch on either side of the axis.
+                var places = corners.Select(corner =>
+                {
+                    double at = Enumerable.Range(0, 3).Sum(i => (corner[i] - axis.Start[i]) * along[i]);
+                    double[] rest = [.. Enumerable.Range(0, 3).Select(i => corner[i] - axis.Start[i] - at * along[i])];
+                    double radius = Math.Sqrt(rest.Sum(x => x * x));
+                    return new[] { 1.0, -1 }.Select(side => Enumerable.Range(0, 3).Select(i => axis.Start[i] + at * along[i] + side * radius * across[i]).ToArray()).ToList();
+                }).ToList();
+                if (profile.Where(line => places.All(options => options.Any(place => OnCurve(line, place)))).ToList() is [var only]) sides.Add(tag, only.Id);
+            }
+            return sides;
         }
 
         // The edges [12, curve, 0] of the history of a revolution are the circles the ends of its profile curves turn. Only a

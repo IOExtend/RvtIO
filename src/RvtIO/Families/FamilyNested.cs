@@ -34,7 +34,7 @@ internal sealed class NestedShape
     internal bool IsCutter { get; init; }
 
     /// <summary>The form that stands for the face the loaded family is placed on: an instance does not draw it (it holds the faces of
-    /// the other forms only, as <see cref="FamilyNested.Carry"/> proves for the shape the file stores); null where there is none.</summary>
+    /// the other forms only, as the file stores them); null where there is none.</summary>
     internal int? StandIn { get; init; }
 
     /// <summary>The voids of a cutter, to be cut out of what it is placed on.</summary>
@@ -635,25 +635,16 @@ internal static class FamilyNested
             .Select(association => shape.Link.HostToNested[association.ElementPropertyId])];
 
     /// <summary>The instance <paramref name="placement"/> as the file stores it, for a loaded family that is not computed
-    /// (<paramref name="why"/>): its stored faces <paramref name="held"/>, once they are the faces the loaded family's document
-    /// stores for what it shows, placed where the instance stands; or null. The types of the host (<paramref name="types"/>)
-    /// that give the instance what the saved one does have that shape, moved with the instance.</summary>
-    internal static CarriedInstance? Carry(NestedFamilyData nested, RevitFileInfo info, FamilyPlacement placement, FamilyRecords host,
-        RvtFamilyTypes types, IReadOnlyList<double> positions, IReadOnlyList<GeoFace> held, RvtFamilyRefusal why)
+    /// (<paramref name="why"/>): its stored faces <paramref name="held"/>, which stay as they are for every type of the host that
+    /// gives the instance the numbers the saved type does, moved with the instance; or null. What the file stores for the saved
+    /// type is the shape of the instance whatever its loaded family says, so the family is not compared with it. What would still
+    /// change the shape is refused: a number no type tells apart (<see cref="TellsApart"/>), a stand that is neither a rotation nor
+    /// a mirror, faces that are no faces, and a cut or a join (<paramref name="cutOrJoined"/>), which may be by forms of the host
+    /// that move relative to the instance.</summary>
+    internal static CarriedInstance? Carry(FamilyPlacement placement, FamilyRecords host, RvtFamilyTypes types,
+        IReadOnlyList<GeoFace> held, RvtFamilyRefusal why, bool cutOrJoined)
     {
-        var (listed, hidden, gaps) = ElementMeshes.FamilyElements(info, nested.Data);
-        if (gaps.Length > 0 || held.Count == 0 || !IsRotation(placement.Basis)) return null;
-        // A loaded family of several types shows in an instance what the type that placed it shows, not what its saved one does.
-        if (nested.Data.Types is { Types.Count: > 1 } own)
-        {
-            if (HiddenInType(nested.Data, own, info, placement.MasterSymbolId) is not { } unseen) return null;
-            hidden = unseen;
-        }
-        double[] origin = [.. placement.Origin.Select(variable => positions[variable])];
-        var shownFaces = listed.Where(item => !hidden.Contains(item.Element.Id) && item.Element.Id != nested.Data.HostStandIn)
-            .Select(item => (IReadOnlyList<GeoFace>?)ElementMeshes.WholeFaces(item.Body));
-        if (Correspond(placement.Basis, origin, shownFaces, held) == null) return null;
-
+        if (cutOrJoined || held.Count == 0 || !IsRotation(placement.Basis) || !held.All(Sound)) return null;
         var saved = ElementMeshes.ValuesOf(types.Types[types.CurrentIndex]);
         var numbers = types.Types.Select(ElementMeshes.ValuesOf).ToList();
         var inputs = new Dictionary<long, double?>();
@@ -665,6 +656,24 @@ internal static class FamilyNested
         }
         return new CarriedInstance(held, inputs, why);
     }
+
+    /// <summary>The rotation that takes a stand <paramref name="saved"/> to the stand <paramref name="stood"/> of the same instance
+    /// (row by row, nine numbers), empty when they are one; null when either is no rotation or the motion between them is a mirror,
+    /// which no rigid motion carries.</summary>
+    internal static double[]? RotationBetween(double[][] saved, double[][] stood)
+    {
+        if (!IsRotation(saved) || !IsRotation(stood)) return null;
+        if (saved.SelectMany(image => image).SequenceEqual(stood.SelectMany(image => image))) return [];
+        double[][] motion = [.. Enumerable.Range(0, 3).Select(row => (double[])[.. Enumerable.Range(0, 3)
+            .Select(column => Enumerable.Range(0, 3).Sum(k => stood[k][row] * saved[k][column]))])];
+        return Determinant(motion) > 0 ? [.. motion.SelectMany(row => row)] : null;
+    }
+
+    // A face with a normal and corners of three finite numbers each, and no empty ring.
+    private static bool Sound(GeoFace face) =>
+        face.Normal.Length == 3 && face.Normal.All(double.IsFinite)
+        && face.OuterVertices is { Count: >= 3 } outer
+        && (face.InnerVertices ?? []).Prepend(outer).All(ring => ring.Count > 0 && ring.All(point => point.Length == 3 && point.All(double.IsFinite)));
 
     /// <summary>The face of <paramref name="held"/> that each face of the forms of a loaded family is, placed where an instance
     /// stands at <paramref name="origin"/>; null when a form has no faces, a face is none of those held, or one of those is left.</summary>
@@ -887,23 +896,6 @@ internal static class FamilyNested
     /// <summary>The text of the type <paramref name="type"/> for <paramref name="parameter"/>; empty when it has none.</summary>
     internal static string TextOf(RvtFamilyType type, long parameter) =>
         type.Parameters.FirstOrDefault(item => item.Id == parameter && item.StorageType == StorageType.String)?.Value as string ?? "";
-
-    /// <summary>The forms hidden in the type of the loaded family that is named as the symbol <paramref name="symbolId"/> of the
-    /// host; null when the loaded family has no one such type, or that type does not say what shows each form.</summary>
-    private static HashSet<int>? HiddenInType(FamilyData data, RvtFamilyTypes types, RevitFileInfo info, int symbolId)
-    {
-        string? name = info.ElementsWithLoadedFamilies.FirstOrDefault(element => element.Id == symbolId && !element.IsBlockOnly)?.Name;
-        if (types.Types.Where(type => type.Name == name).ToList() is not [var type] || data.Records is not { } records) return null;
-        var values = ElementMeshes.ValuesOf(type);
-        var hidden = new HashSet<int>();
-        foreach (var association in records.Associations
-                     .Where(association => association.ElementPropertyId == (long)BuiltInParameter.IS_VISIBLE_PARAM))
-        {
-            if (!values.TryGetValue(association.FamilyParameterId, out double shows)) return null;
-            if (shows == 0) hidden.Add(association.ElementId);
-        }
-        return hidden;
-    }
 
     /// <summary>What gives an instance its parameters: its own associations and those of its symbols. What shows or hides the
     /// instance is not one of them (it is <see cref="FamilyPlacement.VisibilityParameterId"/>).</summary>

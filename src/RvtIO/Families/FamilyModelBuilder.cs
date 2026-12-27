@@ -392,7 +392,7 @@ internal static class FamilyModelBuilder
         private HashSet<int> _apartLines = [];
         private readonly HashSet<(int Line, int End)> _freeEnds = [];
         // The centres and radii of the arcs that stay where the file draws them.
-        private readonly List<int> _keptArcs = [];
+        private readonly List<(int[] Nodes, bool AsDrawn)> _keptArcs = [];
         // The places of a ring's profile that follow the planes through its point: a kept arc does not hold them.
         private readonly List<int> _ringCarried = [];
         // What locked alignments hold on reference planes, the places of the planes that dimensions reach, and the centres of
@@ -683,7 +683,7 @@ internal static class FamilyModelBuilder
             }
             // After what holds each group is found: a kept arc is no place that the rest of its family can hang from.
             var carriedByRings = _ringCarried.Select(Root).ToHashSet();
-            foreach (int node in _keptArcs.Where(node => !carriedByRings.Contains(Root(node)))) _nodes[Root(node)].Anchored = true;
+            KeepArcs(carriedByRings);
             // A coordinate of a corner of a drawn sweep profile across the plane of its path that no equation has, that nothing
             // holds already and that is no end of an arc, which its circle ties, stands where the file left it. Whether Revit carries
             // it with the plane of the path or with the rest of the profile is not known, so a type that moves either across that
@@ -3900,7 +3900,12 @@ internal static class FamilyModelBuilder
                 return turnsAbout is int about && axis != about ? throw Unsupported($"measure of {source} to instance {instance.Id} that turns")
                     : HeldNode(instance, tag, axis, 0, what, reference.SubTag);
             }
-            if (turnsAbout is int turnedAbout && axis != turnedAbout) throw Unsupported($"measure of {source} to instance {instance.Id} that turns");
+            // A reference line of the symbol along the axis the instance turns about, through its origin, is where the origin is across
+            // that axis whatever the turn.
+            bool onTurnAxis = turnsAbout is int spinAxis && !symbol.Planes.ContainsKey(tag) && !symbol.Faces.ContainsKey(tag)
+                && symbol.Lines.TryGetValue(tag, out var spun) && AxisOf(Turned(spun.Direction)) == spinAxis
+                && Enumerable.Range(0, 3).Where(i => i != spinAxis).All(i => Math.Abs(Turned(spun.Origin)[i]) <= Tolerance);
+            if (turnsAbout is int turnedAbout && axis != turnedAbout && !onTurnAxis) throw Unsupported($"measure of {source} to instance {instance.Id} that turns");
             if (symbol.Planes.TryGetValue(tag, out var plane))
             {
                 string what = $"plane {tag} of instance {instance.Id} measured by {source}";
@@ -4127,6 +4132,15 @@ internal static class FamilyModelBuilder
                 double size = Math.Sqrt(run.Sum(c => c * c));
                 return Math.Abs(run[axis]) <= Tolerance && size > Tolerance ? [.. run.Select(c => c / size)] : null;
             }
+            // The direction in the plane across the axis of a reference plane that stands across it, as its line in that plane.
+            double[]? DatumDirection(int id)
+            {
+                if (!_planes.TryGetValue(id, out var datum) || datum.Normal.Length != 3 || Math.Abs(datum.Normal[axis]) > Tolerance) return null;
+                double[] direction = new double[3];
+                (direction[u], direction[v]) = (-datum.Normal[v], datum.Normal[u]);
+                double size = Math.Sqrt(direction.Sum(c => c * c));
+                return size > Tolerance ? [.. direction.Select(c => c / size)] : null;
+            }
             double Turn(double[] from, double[] to) => Math.Atan2(from[u] * to[v] - from[v] * to[u], from[u] * to[u] + from[v] * to[v]);
             // Whether two angles are one modulo a half turn, which is all that a line has of a way.
             static bool Alike(double a, double b)
@@ -4138,13 +4152,18 @@ internal static class FamilyModelBuilder
             var mine = Angles.Where(angle => angle.References.Any(reference => reference.ElementId == instance.Id)).ToList();
             if (mine is not [{ ParameterId: not -1, Driven: false } labelled] || !IsReadAngle(labelled) || labelled.References is not [var first, var second]) return null;
             var (instanceReference, lineReference) = first.ElementId == instance.Id ? (first, second) : (second, first);
+            // The line is one the family draws, or a reference plane that no other angle turns, which the label alone then holds.
+            bool onPlane = !_lines.ContainsKey(lineReference.ElementId) && _planes.ContainsKey(lineReference.ElementId);
             if (lineReference is not { GeometryTag: 0, SubTag: -1 } || DirectionOf(instanceReference) is not { } planeDirection
-                || DrawnDirection(lineReference.ElementId) is not { } lineDirection)
+                || (onPlane ? DatumDirection(lineReference.ElementId) : DrawnDirection(lineReference.ElementId)) is not { } lineDirection)
                 return null;
             // The angle the file draws, from the line to the plane or from the plane to the line.
             double drawn = Turn(lineDirection, planeDirection);
             if (!(labelled.Value > 0 && labelled.Value < Math.PI) || Alike(drawn, labelled.Value) == Alike(-drawn, labelled.Value)) return null;
             int factor = Alike(drawn, labelled.Value) ? 1 : -1;
+            if (onPlane)
+                return Angles.Any(angle => angle != labelled && angle.References.Any(reference => reference.ElementId == lineReference.ElementId))
+                    ? null : (new(labelled.ParameterId, labelled.Value, u, v, factor), [labelled], [], []);
             // The line is held at one slope to a plane across an axis by a locked angle of its own, which no type changes, and is
             // named by no other angle but those of the images of the instance.
             var line = _lines[lineReference.ElementId];
@@ -4662,6 +4681,37 @@ internal static class FamilyModelBuilder
                 if (Undetermined(others, [Root(node)])) _nodes[Root(node)].Anchored = true;
         }
 
+        // An arc of a revolution that the sketch holds at no angle stays as the file draws it. The one exception is an arc that no
+        // radial dimension sizes, and whose centre is aligned to no plane where no end is held at an angle, whose centre and radius
+        // the relations of its ends place (the ends joined to curves that the other relations hold, as a quarter that rounds a corner
+        // of a profile): they are what places it in a type, and a type whose ends do not fit it is refused as inconsistent. Revit was
+        // seen to move such an arc with its ends in every type of one family (one end held, a coordinate of the centre on a plane); an
+        // arc that is sized or aligned with no end held, or whose ends nothing places, stays as drawn, as the types that Revit gave
+        // other families were.
+        private void KeepArcs(HashSet<int> carriedByRings)
+        {
+            if (_keptArcs.Count == 0) return;
+            var variables = Enumerable.Range(0, _nodes.Count)
+                .Select(node => new FamilyVariable(_nodes[node].Stored, _nodes[Root(node)].Anchored)).ToList();
+            var others = new FamilyModel(variables,
+                [.. _equations.Where(e => (!e.IsWeak || IsCoincidence(e)) && !e.IsAssumed && !e.IsLevel).Select(e => new FamilyEquation(
+                    [.. e.Terms.Select(term => new FamilyTerm(Root(term.Node), term.Coefficient))],
+                    e.Parameter, e.Sign, e.Constant, e.Source, false, e.IsOffset, SlopeParameterId: e.SlopeParameter, SlopeObtuse: e.SlopeObtuse, SlopeFunction: e.SlopeFunction, TrigParameterId: e.TrigParameter, TrigSine: e.TrigSine))],
+                []);
+            foreach (var (shape, asDrawn) in _keptArcs)
+            {
+                var nodes = shape.Where(node => !carriedByRings.Contains(Root(node))).ToList();
+                if (asDrawn || nodes.Any(node => Undetermined(others, [Root(node)])))
+                    foreach (int node in nodes) _nodes[Root(node)].Anchored = true;
+            }
+        }
+
+        // An unlocked dimension that shows no distance between two places (the saved state has them as one) is the only weak relation
+        // that is known to place an arc with its ends (seen in every type of one family); one that shows a distance only measures it.
+        private static bool IsCoincidence(Equation equation) =>
+            equation is { Parameter: null, IsSlope: false, IsGuide: false } && equation.Terms.Count == 2 && equation.Terms.Sum(term => term.Coefficient) == 0
+            && Math.Abs(equation.Constant) <= Tolerance;
+
         // An arc held at one end whose centre and radius the other relations place (those of the held end among them, not those of the
         // free end) is placed by them; else it stays as the file draws it, and a type that would move it is refused. Where they place
         // it and the free end does not fit, the solver refuses the type as inconsistent.
@@ -5016,11 +5066,10 @@ internal static class FamilyModelBuilder
                             _unheldArcs.Add(([own + 2 * free, own + 2 * free + 1], [.. centre, Radius(line)]));
                             continue;
                         }
-                        _keptArcs.AddRange(centre.Except(aligned));
                         // The radius of a circle that the strong relations place (a label on its radius) goes with them, as the shape of an
                         // ellipse does: only where nothing places it does it stay as drawn (KeepUnheldEllipses).
                         if (line.CircleId != null) _unheldEllipses.Add(([], [Radius(line)], []));
-                        else _keptArcs.Add(Radius(line));
+                        _keptArcs.Add(([.. centre.Except(aligned), .. line.CircleId != null ? [] : new[] { Radius(line) }], IsSized(line) || aligned.Length > 0));
                     }
                 }
             }
@@ -5226,6 +5275,11 @@ internal static class FamilyModelBuilder
                 && _lines.TryGetValue(profile.LineId, out var line) && line.Arc != null ? line : null;
         }
 
+        // Whether a radial dimension names the arc, directly or as the round side of a joined extrusion.
+        private bool IsSized(FamilySketchLine arc) =>
+            (records.RadialDimensions ?? []).Any(radial => _lines.TryGetValue(radial.Arc.ElementId, out var named) && named.Arc != null
+                ? named.Id == arc.Id : ArcOfMember(radial.Arc)?.Id == arc.Id);
+
         // Whether a label or a lock holds the radius of an arc, or locks hold its centre along both axes of its plane.
         private bool SizedOrCentred(FamilySketchLine line, int axis) =>
             (records.RadialDimensions ?? []).Any(radial => radial.Arc.ElementId == line.Id
@@ -5383,10 +5437,12 @@ internal static class FamilyModelBuilder
                     RelateArrayRadius(radial, ring);
                     continue;
                 }
-                if (!_lines.TryGetValue(radial.Arc.ElementId, out var arc) || arc.Arc == null)
+                // The round side of an extrusion that a combination joins is measured as the arc it is drawn from.
+                bool named = _lines.TryGetValue(radial.Arc.ElementId, out var arc) && arc.Arc != null;
+                if (!named && (arc = ArcOfMember(radial.Arc)) == null)
                     throw Unrecognized($"reference of {id} to element {radial.Arc.ElementId}");
-                if (!IsProfileArc(arc.Id)) continue;
-                if (radial.Arc.GeometryTag != 0 || radial.Arc.SubTag != -1)
+                if (!IsProfileArc(arc!.Id)) continue;
+                if (named && (radial.Arc.GeometryTag != 0 || radial.Arc.SubTag != -1))
                     throw Unrecognized($"reference of {id} to tag {radial.Arc.GeometryTag} of element {arc.Id}");
                 HoldRadial(radial, Radius(arc));
             }
@@ -6741,13 +6797,40 @@ internal static class FamilyModelBuilder
                         "AngularDim" => EverySegment(referrer.RecordId, angle => _freeAngles.Contains(angle) || AngleApart(angle)
                             || records.Turned?.Holding.Contains(angle.Id) == true || _planeAngles.Contains(angle)
                             || _turnAngles.Contains(angle) || _spanAngles.Contains(angle) || _slopeAngles.Contains(angle) || _spinAngles.Contains(angle) || _inertRecords.Contains(angle.Id)
-                            || HoldUnturned(angle, model, unturned)),
+                            || RepeatsSlope(angle) || HoldUnturned(angle, model, unturned)),
                         "ExtentElem" or "DBViewPlan" or "DBViewSection" or "DBView3d" or "SunAndShadowSettings" or "Opening"
                             or "ComplexOpening" or "ConnectorElem" or "PostedWarningElem" or "ImportInstance" or "FilledRegion" => true,
                         var name => TfClassNames.IsSubclassOf(name, "HostObj"),
                     };
                 if (!known) throw Unrecognized($"{referrer.ClassName} {referrer.RecordId}");
             }
+        }
+
+        /// <summary>An angle between a plane across an axis and a face of a form no type draws that nothing but its sketch refers to
+        /// moves that form only: the plane cannot turn. Where another angle says the same of a line of that sketch (the same plane, the
+        /// same value and flags, no label) and RelateSlopes reads it, this one holds nothing more.</summary>
+        private bool RepeatsSlope(FamilyAngularDimension angle)
+        {
+            if (angle.ParameterId != -1 || angle.Driven || !IsReadAngle(angle) || angle.References is not [var first, var second]) return false;
+            foreach (var (face, other) in new[] { (first, second), (second, first) })
+            {
+                if (face.SubTag != -1 || other is not { GeometryTag: 0, SubTag: -1 } || !NeverTurns(other.ElementId) || !_planes.ContainsKey(other.ElementId)
+                    || records.UndrawnForms?.Contains(face.ElementId) != true || _lines.ContainsKey(face.ElementId) || _planes.ContainsKey(face.ElementId)
+                    || _extrusions.ContainsKey(face.ElementId) || _revolutions.ContainsKey(face.ElementId) || _sweeps.ContainsKey(face.ElementId)
+                    || _combinations.ContainsKey(face.ElementId) || _instances.ContainsKey(face.ElementId))
+                    continue;
+                var sketches = records.Referrers.Where(r => r.TargetId == face.ElementId && r.RecordId != face.ElementId && r.Field == "SketchBase.m_userId")
+                    .Select(r => r.RecordId).ToHashSet();
+                if (sketches.Count != 1 || records.Referrers.Any(r => r.TargetId == face.ElementId && r.RecordId != face.ElementId
+                        && r.RecordId != angle.Id && !sketches.Contains(r.RecordId)))
+                    continue;
+                if (Angles.Any(twin => twin != angle && _slopeAngles.Contains(twin) && twin.ParameterId == -1 && !twin.Driven
+                        && twin.SegmentFlags == angle.SegmentFlags && twin.Flags == angle.Flags && Math.Abs(twin.Value - angle.Value) <= Tolerance
+                        && twin.References.Count == 2 && twin.References.Contains(other)
+                        && twin.References.Any(r => r is { GeometryTag: 0, SubTag: -1 } && _lines.TryGetValue(r.ElementId, out var line) && sketches.Contains(line.SketchId))))
+                    return true;
+            }
+            return false;
         }
 
         // Whether two lines stay on one line in every type: along the same axis, or leaning reference lines that keep slopes

@@ -393,6 +393,32 @@ public static class ElementMeshes
         var withVoids = model.Combinations.Where(combination => combination.Voids.Count > 0)
             .Select(combination => combination.ElementId).ToHashSet();
         var elements = new List<ElementMesh>();
+        // The stand of an instance in this type: turned by the angles its parameters give, or why the type has none.
+        (FamilyPlacement? Stood, RvtFamilyRefusal? Refusal) Stand(FamilyPlacement placement)
+        {
+            // An instance on the cap of a revolution turns with the angle that this type gives it.
+            if (placement.Turn is { } stand)
+            {
+                var (basis, unturned) = stand.Turned(placement.Basis, values, positions, model.Variables);
+                if (basis == null) return (null, unturned);
+                placement = placement with { Basis = basis };
+            }
+            // An instance turned by a labelled angle stands at the angle this type gives it.
+            if (placement.Spin is { } spin)
+            {
+                var (spun, unspun) = spin.Turned(placement.Basis, values);
+                if (spun == null) return (null, unspun);
+                placement = placement with { Basis = spun };
+            }
+            // So does one that stands along a leg whose angle a label gives.
+            if (placement.Leg is { } leg)
+            {
+                var (basis, unturned) = leg.Turned(placement.Basis, values);
+                if (basis == null) return (null, unturned);
+                placement = placement with { Basis = basis };
+            }
+            return (placement, null);
+        }
         foreach (int id in prepared.Elements)
         {
             // An instance taken as the file stores it: the same shape, moved to where this type has the instance.
@@ -404,6 +430,8 @@ public static class ElementMeshes
                     elements.Add(new ElementMesh { ElementId = id, Coverage = MeshCoverage.Complete });
                     continue;
                 }
+                var (stoodCarried, unstoodCarried) = Stand(placement);
+                if (stoodCarried == null) return new(null, unstoodCarried);
                 if (!carried.TakesTheSame(values)) return new(null, carried.Why);
                 var finished = materialOf;
                 if (carried.Material is long chosenBy)
@@ -414,14 +442,15 @@ public static class ElementMeshes
                 var (kept, keptFailed) = CarriedMeshes(carried, finished, facetsPerTurn > 0);
                 if (keptFailed > 0) return Refused("degenerate-geometry", id);
                 double[] moved = [.. placement.Origin.Select(variable => positions[variable] - model.Variables[variable].Stored)];
+                // A stand that turned is a rotation about the origin of the instance: the stored shape turns with it, from the stand
+                // the file stores to the stand of this type.
+                var turn = FamilyNested.RotationBetween(placement.Basis, stoodCarried.Basis);
+                if (turn == null) return Refused("unsupported-construct", id);
+                double[] from = [.. placement.Origin.Select(variable => model.Variables[variable].Stored)];
                 elements.Add(new ElementMesh
                 {
                     ElementId = id, Coverage = MeshCoverage.Complete,
-                    Meshes = [.. kept.Select(mesh => new TriangleMesh
-                    {
-                        MaterialId = mesh.MaterialId, Indices = mesh.Indices, Normals = mesh.Normals,
-                        Positions = [.. mesh.Positions.Select((value, index) => value + moved[index % 3])],
-                    })],
+                    Meshes = [.. kept.Select(mesh => Moved(mesh, turn, from, moved))],
                 });
                 continue;
             }
@@ -434,27 +463,9 @@ public static class ElementMeshes
                     elements.Add(new ElementMesh { ElementId = id, Coverage = MeshCoverage.Complete });
                     continue;
                 }
-                // An instance on the cap of a revolution turns with the angle that this type gives it.
-                if (placement.Turn is { } stand)
-                {
-                    var (basis, unturned) = stand.Turned(placement.Basis, values, positions, model.Variables);
-                    if (basis == null) return new(null, unturned);
-                    placement = placement with { Basis = basis };
-                }
-                // An instance turned by a labelled angle stands at the angle this type gives it.
-                if (placement.Spin is { } spin)
-                {
-                    var (spun, unspun) = spin.Turned(placement.Basis, values);
-                    if (spun == null) return new(null, unspun);
-                    placement = placement with { Basis = spun };
-                }
-                // So does one that stands along a leg whose angle a label gives.
-                if (placement.Leg is { } leg)
-                {
-                    var (basis, unturned) = leg.Turned(placement.Basis, values);
-                    if (basis == null) return new(null, unturned);
-                    placement = placement with { Basis = basis };
-                }
+                var (stood, unstood) = Stand(placement);
+                if (stood == null) return new(null, unstood);
+                placement = stood;
                 var (placed, why) = FamilyNested.Solve(instance.Shape, placement, records!, values, positions);
                 if (placed == null) return new(null, why);
                 if (DrawnInstance(instance, placed, placement, materialOf, facetsPerTurn) is not { } nestedFaces)
@@ -587,6 +598,27 @@ public static class ElementMeshes
             face.NestedRenderStyleId = held.NestedRenderStyleId;
         }
         return own;
+    }
+
+    /// <summary>A mesh moved by <paramref name="moved"/>, after the rotation <paramref name="turn"/> (row by row; empty for none)
+    /// about <paramref name="from"/>: where the instance it belongs to stands in a type, from where the file stores it.</summary>
+    internal static TriangleMesh Moved(TriangleMesh mesh, double[] turn, double[] from, double[] moved) => new()
+    {
+        MaterialId = mesh.MaterialId, Indices = mesh.Indices,
+        Normals = turn.Length == 0 ? mesh.Normals : Turned(turn, mesh.Normals, [0, 0, 0], [0, 0, 0]),
+        Positions = turn.Length == 0 ? [.. mesh.Positions.Select((value, index) => value + moved[index % 3])]
+            : Turned(turn, mesh.Positions, from, [.. from.Select((value, index) => value + moved[index])]),
+    };
+
+    // Points (or vectors, with both ends zero) taken through the rotation m (row by row) about from, to stand about to.
+    private static double[] Turned(double[] m, double[] points, double[] from, double[] to)
+    {
+        var result = new double[points.Length];
+        for (int at = 0; at + 2 < points.Length; at += 3)
+            for (int i = 0; i < 3; i++)
+                result[at + i] = to[i] + m[3 * i] * (points[at] - from[0]) + m[3 * i + 1] * (points[at + 1] - from[1])
+                    + m[3 * i + 2] * (points[at + 2] - from[2]);
+        return result;
     }
 
     /// <summary>The triangles of an instance taken from the file, where the file has it; smooth as the saved shape of a family
@@ -999,8 +1031,10 @@ public static class ElementMeshes
             if (state != null)
                 computed[placement.ElementId] = FamilyNested.WithStyleOfCategory(state, data.Data.Records!) with
                     { Variants = Variants(placement, records, types, family, familyId, info, materialOf) };
-            // What turns with a parameter is not the shape the file stores.
-            else if (held != null && placement.Turn == null && placement.Spin == null && placement.Leg == null && FamilyNested.Carry(data, info, standing, records, types, positions, held, refusal!)
+            // What a revolution cap or a labelled angle turns is the shape the file stores, turned (see Stand). What stands along a leg
+            // is placed by planes the loaded family calculates, which are not proven to turn with it: it is not carried.
+            else if (held != null && placement.Leg == null
+                         && FamilyNested.Carry(standing, records, types, held, refusal!, CutOrJoined(family, placement.ElementId))
                          is { } kept) carried[placement.ElementId] = kept;
             // A type that hides an instance draws nothing of it, so one the saved type hides refuses only the types that show it:
             // it is kept without faces, for the number that hides it, which they do not give it.
@@ -1020,6 +1054,13 @@ public static class ElementMeshes
         // What the loaded families place of the planes held as saved is calculated for each type.
         return FamilyHeldPlaces.Calculate(prepared, family, types, unmatched, materialOf);
     }
+
+    /// <summary>Whether the file may store an instance cut or joined by other forms of its host: its element is no one the file lists
+    /// alone, or it records a cut of its own, which the host's own voids cannot be told from (a loaded family's own voids cut it too).
+    /// An element the facts do not name once is taken so.</summary>
+    internal static bool CutOrJoined(FamilyData family, int element) =>
+        family.Elements.Where(facts => facts.ElementId == element).ToList() is not [var only]
+        || only.CombinationMember || only.CutByOwnStep;
 
     /// <summary>The imported drawings that a parameter choosing the type of an instance gives it in some type, instead of what its
     /// loaded family is, by the symbol chosen: a drawing is what its document stores, so it needs no proof against the file. A symbol

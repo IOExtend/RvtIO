@@ -1076,6 +1076,39 @@ public class FamilyRevolutionTests
         Assert.Equal(Turned(RoundedSide(3, 4, 0.5, 5)), Volume(Faces(model, Solved(model, 3, 4))), 1e-9);
     }
 
+    // An arc that no radial dimension sizes and the sketch holds at no angle, whose ends the other relations place (a locked length
+    // puts the end on the top line a fixed way from the axis), follows its ends: its radius is what they leave, as Revit moved such
+    // an arc with its ends in every type of a family exported from it. Sized (the tests above) or with its centre aligned to a plane
+    // (the tests below), it stays as drawn.
+    [Fact]
+    public void AnArcNothingSizesFollowsTheEndsTheOtherRelationsPlace()
+    {
+        var rounded = SyntheticRevolution.Rounded(heldEnds: 0);
+        var model = Model(rounded with
+        {
+            RadialDimensions = [],
+            Dimensions = [.. rounded.Dimensions, SyntheticFamily.Linear(40, 0, 8, [(1, 0, -1), (44, 0, 0)], [FamilyRules.LockedSegmentFlag], [-1], [1.5])],
+        });
+
+        Assert.Equal(Turned(RoundedSide(2, 2, 0.5, 5)), Volume(Faces(model, Solved(model, 2, 2))), 1e-9);
+        Assert.Equal(Turned(RoundedSide(3, 4, 1.5, 5)), Volume(Faces(model, Solved(model, 3, 4))), 1e-9);
+    }
+
+    // An unlocked dimension holds nothing in Revit: it cannot be what makes an arc follow its ends.
+    [Fact]
+    public void AnArcThatOnlyAnUnlockedDimensionPlacesDoesNotFollowIt()
+    {
+        var rounded = SyntheticRevolution.Rounded(heldEnds: 0);
+        var model = Model(rounded with
+        {
+            RadialDimensions = [],
+            Dimensions = [.. rounded.Dimensions, SyntheticFamily.Linear(40, 0, 8, [(1, 0, -1), (44, 0, 0)], [FamilyRules.UnlockedSegmentFlag], [-1], [1.5])],
+        });
+
+        var solved = FamilySolver.Solve(model, new Dictionary<long, double> { [Radius] = 3, [Height] = 4, [TopRadius] = 0.5 });
+        Assert.True(solved.Refusal != null || Math.Abs(Volume(Faces(model, solved.Positions!)) - Turned(RoundedSide(3, 4, 1.5, 5))) > 1e-6, "arc followed an unlocked dimension");
+    }
+
     // Planes that only the arc would place could stay as well, the arc taking another shape: which Revit does is not known.
     [Fact]
     public void AnArcDoesNotMoveThePlanesThatNothingElsePlaces()

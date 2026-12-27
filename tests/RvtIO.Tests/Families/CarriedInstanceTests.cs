@@ -1,5 +1,6 @@
 using RvtIO.BuiltIns;
 using RvtIO.Families;
+using RvtIO.Meshes;
 using RvtIO.Model;
 using RvtIO.Parsing;
 using RvtIO.Writing;
@@ -24,23 +25,17 @@ public class CarriedInstanceTests
     private static GeoFace Placed(double x = 2, double z = 1) => Square([x, 0, z], [x, 1, z], [x - 1, 1, z], [x - 1, 0, z]);
 
     private static CarriedInstance? Carry(IReadOnlyList<GeoFace> held, params RvtFamilyType[] types) =>
-        CarryOf([Square([0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0])], held, types);
+        CarryOf(held, new RvtFamilyTypes(0, types));
 
-    private static CarriedInstance? CarryOf(List<GeoFace> own, IReadOnlyList<GeoFace> held, params RvtFamilyType[] types) =>
-        CarryOf(own, held, new RvtFamilyTypes(0, types));
-
-    private static CarriedInstance? CarryOf(List<GeoFace> own, IReadOnlyList<GeoFace> held, RvtFamilyTypes types)
+    private static CarriedInstance? CarryOf(IReadOnlyList<GeoFace> held, RvtFamilyTypes types, bool cutOrJoined = false, double[][]? basis = null)
     {
-        var info = new RevitFileInfo { Elements = [new Element { Id = Form, Geometry = new GeometryData { Faces = own } }] };
-        var nested = new NestedFamilyData(new LoadedFamily(999, 1, 5, new Dictionary<long, long>()),
-            new FamilyData { Elements = [new FamilyElementFacts(Form, "ExtrusionElem", true, true, false, true, false)] }, null!);
         var host = SyntheticFamily.Leaf() with
         {
             Associations = [new(Instance, OfTheInstance, Length), new(Instance, (long)BuiltInParameter.IS_VISIBLE_PARAM, Visible)],
             Symbols = [new FamilySymbolRecord(Symbol, 999, [new(Symbol, OfTheSymbol, Label)], new Dictionary<int, FamilyLocalPlane>())],
         };
-        var placement = new FamilyPlacement(Instance, Symbol, Symbol, [0, 1, 2], Turn, Visible);
-        return FamilyNested.Carry(nested, info, placement, host, types, [2, 0, 1], held, Why);
+        var placement = new FamilyPlacement(Instance, Symbol, Symbol, [0, 1, 2], basis ?? Turn, Visible);
+        return FamilyNested.Carry(placement, host, types, held, Why, cutOrJoined);
     }
 
     private static RvtFamilyType Type(double length, string label = "a", int visible = 1) => new("T",
@@ -121,56 +116,178 @@ public class CarriedInstanceTests
         Assert.False(carried.TakesTheSame(new Dictionary<long, double> { [Visible] = 1 }));
     }
 
-    // The loaded family's own copy of a combination winds some of its faces the other way round: the instance is drawn as the
-    // host stores it.
+    // A tessellated surface has slivers with all their points on one line: each is still a face.
     [Fact]
-    public void AStoredInstanceWithAFaceWoundTheOtherWayRoundIsTaken()
-    {
-        var turned = new GeoFace([2, 0, 1], [0, 0, -1]) { OuterVertices = [[1, 0, 1], [1, 1, 1], [2, 1, 1], [2, 0, 1]] };
+    public void AStoredInstanceWithSliversIsTaken() =>
+        Assert.NotNull(Carry([new GeoFace([2, 0, 1], [0, 0, 0]) { OuterVertices = [[2, 0, 1], [2, 1, 1], [2, 1, 1]] }], Type(1)));
 
-        var carried = Carry([turned], Type(1));
-
-        Assert.NotNull(carried);
-        Assert.Same(turned, Assert.Single(carried.Faces));
-    }
-
-    // A tessellated surface has slivers with all their points on one line: each is still the face it is.
+    // The file stores the shape of the instance: it is taken whatever the document of its loaded family stores, which is not read.
     [Fact]
-    public void AStoredInstanceWithSliversIsTaken()
+    public void AStoredInstanceIsTakenWhateverItsFamilyStores()
     {
-        var sliver = new GeoFace([0, 0, 0], [0, 0, 0]) { OuterVertices = [[0, 0, 0], [1, 0, 0], [1, 0, 0]] };
-        var placed = new GeoFace([2, 0, 1], [0, 0, 0]) { OuterVertices = [[2, 0, 1], [2, 1, 1], [2, 1, 1]] };
+        var held = new List<GeoFace> { Placed(3), Placed(), new GeoFace([0, 0, 0], [0, 0, 1]) { OuterVertices = [[0, 0, 0], [1, 0, 0], [1, 1, 0]] } };
 
-        Assert.NotNull(CarryOf([sliver], [placed], Type(1)));
-        Assert.Null(CarryOf([sliver], [new GeoFace([2, 0, 1], [0, 0, 0]) { OuterVertices = [[2, 0, 1], [2, 1, 1], [2, 2, 1]] }], Type(1)));
+        Assert.Equal(held, Carry(held, Type(1))!.Faces);
     }
 
     [Fact]
-    public void AStoredInstanceThatIsSomethingElseIsNotTaken()
+    public void AnInstanceWithNoStoredFaceIsNotTaken() => Assert.Null(Carry([], Type(1)));
+
+    // What the host cuts or joins moves relative to the instance in another type, so the stored shape is not that of it there.
+    [Fact]
+    public void AnInstanceCutOrJoinedByTheHostIsNotTaken()
     {
-        Assert.Null(Carry([Placed(3)], Type(1)));
-        Assert.Null(Carry([Placed(), Placed(3)], Type(1)));
-        Assert.Null(Carry([], Type(1)));
+        Assert.NotNull(CarryOf([Placed()], new RvtFamilyTypes(0, [Type(1)])));
+        Assert.Null(CarryOf([Placed()], new RvtFamilyTypes(0, [Type(1)]), cutOrJoined: true));
+    }
+
+    // The file records a cut of the element itself: the voids of its own family cut it, and so may a void of the host, which the
+    // record does not tell apart.
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(false, true, true)]
+    [InlineData(true, false, true)]
+    public void AnInstanceIsCutOrJoinedWhereItIsAMemberOrRecordsACut(bool member, bool cutStep, bool expected)
+    {
+        var facts = new FamilyElementFacts(Instance, "FamilyInstance", true, true, false, true, false, CombinationMember: member, CutByOwnStep: cutStep);
+
+        Assert.Equal(expected, ElementMeshes.CutOrJoined(new FamilyData { Elements = [facts] }, Instance));
+    }
+
+    // An instance the facts do not name exactly once is not known to stand alone.
+    [Fact]
+    public void AnInstanceTheFactsDoNotNameOnceIsCutOrJoined()
+    {
+        var facts = new FamilyElementFacts(Instance, "FamilyInstance", true, true, false, true, false);
+
+        Assert.True(ElementMeshes.CutOrJoined(new FamilyData { Elements = [] }, Instance));
+        Assert.True(ElementMeshes.CutOrJoined(new FamilyData { Elements = [facts, facts] }, Instance));
+    }
+
+    // A plane of the instance that a relation of the host measures to stays where the file has it for the types that give the
+    // instance what the saved one does; another type is refused whether or not it shows the instance.
+    [Fact]
+    public void APlaneOfACarriedInstanceIsHeldOnlyForTheTypesThatGiveItTheSavedNumbers()
+    {
+        var model = new FamilyModel([], [], []) { HeldPlanes = [new FamilyHeldPlane(Instance, [Length], "plane 1 of instance 60")] };
+        var prepared = new FamilyPreparation(model, null, [], null) { SavedValues = new Dictionary<long, double> { [Length] = 1 } };
+
+        Assert.Null(prepared.MovedPlane(new Dictionary<long, double> { [Length] = 1 }));
+        Assert.Equal("plane 1 of instance 60", prepared.MovedPlane(new Dictionary<long, double> { [Length] = 2 })?.Detail);
+        Assert.Equal("plane 1 of instance 60", prepared.MovedPlane(new Dictionary<long, double>())?.Detail);
+    }
+
+    // The stand of an instance is a rotation or a mirror, whatever a type does.
+    [Fact]
+    public void AnInstanceThatStandsInNoRotationIsNotTaken() =>
+        Assert.Null(CarryOf([Placed()], new RvtFamilyTypes(0, [Type(1)]), basis: [[2, 0, 0], [0, 1, 0], [0, 0, 1]]));
+
+    private static readonly double[][] Upright = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+
+    // A stand that is the one the file stores needs no motion; a turn of it is the rotation between the two stands.
+    [Fact]
+    public void TheMotionBetweenTwoStandsIsTheRotationThatTakesTheOneToTheOther()
+    {
+        Assert.Empty(FamilyNested.RotationBetween(Turn, Turn)!);
+        // Upright to a quarter turn about z: x goes to y, y to -x.
+        double[] quarter = [0, -1, 0, 1, 0, 0, 0, 0, 1];
+        Assert.Equal(quarter, FamilyNested.RotationBetween(Upright, [[0, 1, 0], [-1, 0, 0], [0, 0, 1]])!, new Near());
+        // The same turn is the same motion from a stand that is a quarter turn already.
+        Assert.Equal(quarter, FamilyNested.RotationBetween(Turn, [[-1, 0, 0], [0, -1, 0], [0, 0, 1]])!, new Near());
+    }
+
+    // The same mirror in both stands turns like the rotation it is turned by; a mirror in one only is no rigid motion.
+    [Fact]
+    public void TheMotionBetweenTwoStandsIsNoMirrorAndNoStretch()
+    {
+        double[][] mirrored = [[1, 0, 0], [0, 1, 0], [0, 0, -1]], mirroredTurn = [[0, 1, 0], [-1, 0, 0], [0, 0, -1]];
+
+        Assert.NotNull(FamilyNested.RotationBetween(mirrored, mirroredTurn));
+        Assert.Null(FamilyNested.RotationBetween(Upright, mirrored));
+        Assert.Null(FamilyNested.RotationBetween(mirrored, Upright));
+        Assert.Null(FamilyNested.RotationBetween(Upright, [[2, 0, 0], [0, 1, 0], [0, 0, 1]]));
+        Assert.Null(FamilyNested.RotationBetween([[1, 0, 0], [0, 1, 0]], Upright));
+    }
+
+    private sealed class Near : IEqualityComparer<double>
+    {
+        public bool Equals(double a, double b) => Math.Abs(a - b) <= 1e-12;
+
+        public int GetHashCode(double value) => 0;
+    }
+
+    // The shape of a turned instance is the stored one turned about the point the instance stands at, normals with it, and then moved.
+    [Fact]
+    public void ATurnedInstanceIsTheStoredShapeTurnedAboutItsOriginAndMoved()
+    {
+        double[] quarter = [0, -1, 0, 1, 0, 0, 0, 0, 1];
+        var mesh = new TriangleMesh { Positions = [3, 1, 5, 4, 1, 5, 3, 2, 5], Normals = [0, 0, 1, 0, 0, 1, 1, 0, 0], Indices = [0, 1, 2], MaterialId = 7 };
+
+        var moved = ElementMeshes.Moved(mesh, quarter, [2, 1, 0], [0.5, 0, 0]);
+
+        // (3, 1, 5) is (1, 0, 5) from the origin (2, 1, 0): turned (0, 1, 5), at (2.5, 2, 5) once moved.
+        Assert.Equal([2.5, 2, 5, 2.5, 3, 5, 1.5, 2, 5], moved.Positions, new Near());
+        Assert.Equal([0, 0, 1, 0, 0, 1, 0, 1, 0], moved.Normals, new Near());
+        Assert.Equal(7, moved.MaterialId);
+        Assert.Equal([0, 1, 2], moved.Indices);
+        // No turn is the move alone, with the normals as they are.
+        var shifted = ElementMeshes.Moved(mesh, [], [2, 1, 0], [0.5, 0, 0]);
+        Assert.Equal([3.5, 1, 5, 4.5, 1, 5, 3.5, 2, 5], shifted.Positions, new Near());
+        Assert.Same(mesh.Normals, shifted.Normals);
+    }
+
+    // Whatever the stand (a rotation or a mirror), the axis it turns about, the way and how far it turns, the stored shape turned by the
+    // motion between the stands and moved is what the loaded family stands as in the stand of the type, at the point moved to.
+    [Theory]
+    [InlineData(0, false, 0.7)]
+    [InlineData(1, false, -0.4)]
+    [InlineData(2, true, 1.3)]
+    [InlineData(1, true, -1.5)]
+    [InlineData(2, false, 0.0)]
+    [InlineData(0, true, 1e-12)]
+    public void ATurnedStoredShapeIsTheLoadedFamilyStoodInTheNewStand(int axis, bool mirrored, double angle)
+    {
+        double[][] saved = mirrored ? [[0, 1, 0], [-1, 0, 0], [0, 0, -1]] : Turn;
+        double[][] stood = FamilyBasisTurn.About(saved, (axis + 1) % 3, (axis + 2) % 3, angle);
+        double[] origin = [3, -2, 5], shift = [0.5, 1.5, -0.25], newOrigin = [.. origin.Select((value, i) => value + shift[i])];
+        List<double[]> local = [[0, 0, 0], [1, 0, 0], [1, 2, 0], [0, 1, 3]];
+        var was = FamilyNested.Place(saved, origin, [0, 0, 1], local, null).OuterVertices!;
+        var mesh = new TriangleMesh { Positions = [.. was.SelectMany(point => point)], Normals = [.. was.SelectMany(_ => saved[2])], Indices = [0, 1, 2] };
+
+        var turn = FamilyNested.RotationBetween(saved, stood)!;
+        var moved = ElementMeshes.Moved(mesh, turn, origin, shift);
+
+        var expected = FamilyNested.Place(stood, newOrigin, [0, 0, 1], local, null).OuterVertices!;
+        // Mirrored stands list the corners the other way round.
+        var drawn = Enumerable.Range(0, 4).Select(i => moved.Positions[(3 * i)..(3 * i + 3)]).ToList();
+        Assert.All(expected, corner => Assert.Contains(drawn, point => Enumerable.Range(0, 3).All(k => Math.Abs(point[k] - corner[k]) <= 1e-9)));
+        // The normal of the face is the third axis of the new stand.
+        for (int i = 0; i < 4; i++)
+            Assert.Equal(stood[2], moved.Normals[(3 * i)..(3 * i + 3)], new Near());
     }
 
     // The faces come from the file: one that is no face leaves the instance untaken.
     [Theory]
     [InlineData("no corners")]
     [InlineData("a corner of two numbers")]
+    [InlineData("a corner that is no number")]
     [InlineData("a normal of two numbers")]
     [InlineData("a hole with a corner of two numbers")]
-    public void AnInstanceOfAFamilyWithABrokenFaceIsNotTaken(string broken)
+    [InlineData("an empty hole")]
+    public void AnInstanceWithABrokenFaceIsNotTaken(string broken)
     {
         double[][] square = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]];
         var face = broken switch
         {
             "no corners" => new GeoFace([0, 0, 0], [0, 0, 1]) { OuterVertices = [] },
             "a corner of two numbers" => new GeoFace([0, 0, 0], [0, 0, 1]) { OuterVertices = [square[0], square[1], [1, 1]] },
+            "a corner that is no number" => new GeoFace([0, 0, 0], [0, 0, 1]) { OuterVertices = [square[0], square[1], [1, double.NaN, 0]] },
             "a normal of two numbers" => new GeoFace([0, 0, 0], [0, 0]) { OuterVertices = [.. square] },
+            "an empty hole" => new GeoFace([0, 0, 0], [0, 0, 1]) { OuterVertices = [.. square], InnerVertices = [[]] },
             _ => new GeoFace([0, 0, 0], [0, 0, 1]) { OuterVertices = [.. square], InnerVertices = [[[0.5, 0.5]]] },
         };
 
-        Assert.Null(CarryOf([face], [Placed()], Type(1)));
+        Assert.Null(Carry([Placed(), face], Type(1)));
     }
 
     // The types are compared by their numbers: a text that differs between them would go unseen.
@@ -191,7 +308,7 @@ public class CarriedInstanceTests
         Assert.Null(Carry([Placed()], unread));
         Assert.Null(Carry([Placed()], Type(1), unread));
         // Unless every type stores it the same, whatever it holds.
-        Assert.NotNull(CarryOf([Square([0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0])], [Placed()],
+        Assert.NotNull(CarryOf([Placed()],
             new RvtFamilyTypes(0, [unread, unread]) { StoredAlike = new HashSet<long> { Length } }));
     }
 
@@ -264,80 +381,6 @@ public class CarriedInstanceTests
 
         Assert.Equal([1], alike);
     }
-
-    private const int Other = 8;
-    private const long ShowsForm = 5000, ShowsOther = 5001;
-
-    private static RvtFamilyType Showing(string name, params (long Parameter, int Value)[] values) =>
-        new(name, [.. values.Select(value => new Parameter { Id = (int)value.Parameter, StorageType = StorageType.Integer, Value = value.Value })]);
-
-    // A loaded family of two forms, each shown by a parameter of its own, saved with the type "one"; the instance is of the
-    // host's symbol named <paramref name="symbol"/>. The second form is a square two above the first unless given.
-    private static CarriedInstance? CarryOfTypes(string symbol, IReadOnlyList<GeoFace> held, GeoFace? second = null, int? standIn = null)
-    {
-        var info = new RevitFileInfo
-        {
-            Elements =
-            [
-                new Element { Id = Form, Geometry = new GeometryData { Faces = [Square([0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0])] } },
-                new Element { Id = Other, Geometry = new GeometryData { Faces = [second ?? Square([0, 0, 2], [1, 0, 2], [1, 1, 2], [0, 1, 2])] } },
-                new Element { Id = Symbol, Name = symbol },
-            ],
-        };
-        var nested = new NestedFamilyData(new LoadedFamily(999, 1, 5, new Dictionary<long, long>()), new FamilyData
-        {
-            Elements =
-            [
-                new FamilyElementFacts(Form, "ExtrusionElem", true, true, false, true, false),
-                new FamilyElementFacts(Other, "ExtrusionElem", true, true, false, true, true),
-            ],
-            Types = new RvtFamilyTypes(0,
-            [
-                Showing("one", (ShowsForm, 1), (ShowsOther, 0)),
-                Showing("two", (ShowsForm, 0), (ShowsOther, 1)),
-                Showing("both", (ShowsForm, 1), (ShowsOther, 1)),
-                Showing("silent"),
-            ]),
-            Records = SyntheticFamily.Leaf() with
-            {
-                Associations =
-                [
-                    new(Form, (long)BuiltInParameter.IS_VISIBLE_PARAM, ShowsForm),
-                    new(Other, (long)BuiltInParameter.IS_VISIBLE_PARAM, ShowsOther),
-                ],
-            },
-            HostStandIn = standIn,
-        }, null!);
-        var host = SyntheticFamily.Leaf() with { Symbols = [new FamilySymbolRecord(Symbol, 999, [], new Dictionary<int, FamilyLocalPlane>())] };
-        var placement = new FamilyPlacement(Instance, Symbol, Symbol, [0, 1, 2], Turn, null);
-        return FamilyNested.Carry(nested, info, placement, host, new RvtFamilyTypes(0, [new("T", [])]), [2, 0, 1], held, Why);
-    }
-
-    // The loaded family is saved with one of its types; an instance shows what the type it was placed with shows.
-    [Theory]
-    [InlineData("two", true)]
-    [InlineData("one", false)]
-    [InlineData("no such type", false)]
-    public void AnInstanceIsItsFamilyAtTheTypeNamedAsItsSymbol(string symbol, bool taken) =>
-        Assert.Equal(taken, CarryOfTypes(symbol, [Placed(z: 3)]) != null);
-
-    [Fact]
-    public void ATypeThatDoesNotSayWhatShowsAFormTakesNoInstance() =>
-        Assert.Null(CarryOfTypes("silent", [Placed(), Placed(z: 3)]));
-
-    // A family placed on a face has a form that stands for the face.
-    [Fact]
-    public void TheFormStandingForTheFaceIsNoPartOfAnInstance()
-    {
-        Assert.Null(CarryOfTypes("both", [Placed()]));
-        Assert.NotNull(CarryOfTypes("both", [Placed()], standIn: Other));
-    }
-
-    // Two forms that touch have a face in the same place, seen from its two sides, which the instance holds once.
-    [Fact]
-    public void AFaceTwoFormsShareIsHeldOnce() =>
-        Assert.NotNull(CarryOfTypes("both", [Placed()],
-            second: new GeoFace([0, 1, 0], [0, 0, -1]) { OuterVertices = [[0, 1, 0], [1, 1, 0], [1, 0, 0], [0, 0, 0]] }));
 
     // A family record names the element standing for the face when its one reference type is that of a face.
     [Theory]

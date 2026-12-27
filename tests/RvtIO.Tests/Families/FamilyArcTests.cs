@@ -245,6 +245,30 @@ public class FamilyArcTests
         }
     }
 
+    // The round side of an extrusion that a combination joins is named by the face of the combination: it is measured as the arc the side
+    // is drawn from, as the arc itself is. A face that no member gives is no arc, and refuses.
+    [Theory]
+    [InlineData(50, true)]
+    [InlineData(51, false)]
+    public void ADiameterToTheRoundSideOfAJoinedExtrusionIsThatOfItsArc(int tag, bool named)
+    {
+        var disc = SyntheticArcs.Disc();
+        var records = disc with
+        {
+            Combinations = [new FamilyCombinationRecord(60, [SyntheticFamily.Extrusion],
+                new Dictionary<int, FamilyFaceOrigin> { [50] = new(SyntheticFamily.Extrusion, 2) })],
+            RadialDimensions = [disc.RadialDimensions![0] with { Arc = new(60, tag, -1) }],
+            Referrers = [.. disc.Referrers.Where(r => r.ClassName != "RadialDim"), new(25, "RadialDim", "ArcRef.GeomRef.m_elemId", 60)],
+        };
+
+        if (named)
+        {
+            var (_, positions) = Solve(records, (Diameter, 3));
+            Assert.Equal(1.5, positions[Model(records).Extrusions[0].Arcs![0][0]!.Value.Radius], 1e-12);
+        }
+        else AssertRefused(records, "unrecognized-reference", "60");
+    }
+
     // The diameter of the radial dimension is twice the radius of both halves, which meet where the circle ends.
     [Fact]
     public void ADiameterSetsTheRadiusOfBothHalves()

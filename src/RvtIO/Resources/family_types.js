@@ -150,6 +150,22 @@
     return { basis: turnedAbout(placement.basis, leg.across, leg.normal, leg.factor * (value - leg.stored)) };
   };
 
+  // The rotation that takes the stand of an instance as the file stores it to its stand in a type (FamilyNested.RotationBetween), row
+  // by row: empty where they are one, null where either is no rotation or the motion between them is a mirror, which no rigid motion
+  // carries.
+  const rotationBetween = (saved, stood) => {
+    const isRotation = (basis) => basis.length === 3 && basis.every((image) => image.length === 3)
+      && [0, 1, 2].every((i) => [0, 1, 2].every((j) => Math.abs(
+        basis[i][0] * basis[j][0] + basis[i][1] * basis[j][1] + basis[i][2] * basis[j][2] - (i === j ? 1 : 0)) <= 1e-9));
+    if (!isRotation(saved) || !isRotation(stood)) return null;
+    if (saved.every((image, k) => image.every((value, i) => value === stood[k][i]))) return [];
+    const motion = [0, 1, 2].map((row) => [0, 1, 2].map((column) => [0, 1, 2].reduce((sum, k) => sum + stood[k][row] * saved[k][column], 0)));
+    const det = motion[0][0] * (motion[1][1] * motion[2][2] - motion[1][2] * motion[2][1])
+      - motion[0][1] * (motion[1][0] * motion[2][2] - motion[1][2] * motion[2][0])
+      + motion[0][2] * (motion[1][0] * motion[2][1] - motion[1][1] * motion[2][0]);
+    return det > 0 ? motion.flat() : null;
+  };
+
   // ---- The relations (FamilySolver): the coefficients are eliminated as fractions of whole numbers; a double is one exactly.
 
   const gcd = (a, b) => {
@@ -4363,13 +4379,25 @@
             if (finish !== undefined && !values.has(finish)) return refusal('underdetermined', finish);
             if (instance.meshes === null) return refusal('degenerate-geometry', id);
             const moved = placement.origin.map((variable) => (positions[variable] - model.stored[variable]) * scale);
+            // A stand that turned is a rotation about the origin of the instance: the stored shape turns with it, from the stand the
+            // file stores to the stand of this type (ElementMeshes.Moved).
+            const turn = rotationBetween(placement.basis, stood.basis);
+            if (turn === null) return refusal('unsupported-construct', id);
+            const from = placement.origin.map((variable) => model.stored[variable] * scale);
+            const turned = (array, base, target) => Float64Array.from(array, (_, i) => {
+              const at = i - (i % 3), row = 3 * (i % 3);
+              return target[i % 3] + turn[row] * (array[at] - base[0]) + turn[row + 1] * (array[at + 1] - base[1])
+                + turn[row + 2] * (array[at + 2] - base[2]);
+            });
             elements.push({
               id,
               meshes: carried.get(id).map((mesh) => ({
                 ...mesh,
                 // What a mesh has without the material of the type, where that is none.
                 material: finish !== undefined && materials.has(values.get(finish)) ? values.get(finish) : mesh.material,
-                positions: Float64Array.from(mesh.positions, (value, i) => value + moved[i % 3]),
+                positions: turn.length === 0 ? Float64Array.from(mesh.positions, (value, i) => value + moved[i % 3])
+                  : turned(mesh.positions, from, from.map((value, i) => value + moved[i])),
+                normals: turn.length === 0 ? mesh.normals : turned(mesh.normals, [0, 0, 0], [0, 0, 0]),
               })),
             });
             continue;

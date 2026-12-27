@@ -465,8 +465,10 @@ internal static class FamilyRevolutionBuilder
                 return (Math.Sqrt(x * x + y * y), corner[axis], Math.Atan2(y, x));
             })]);
         }
+        // Of a part turn, the angles each surface reaches at the ends of the turn, and the loops that are no hole.
+        var turn = revolution.IsWholeTurn ? null : new PartTurn(revolution, positions);
         var circles = surfaces.ToDictionary(surface => surface.Key,
-            surface => Circles(polars.SelectMany(polar => polar), surface.Holds));
+            surface => Circles(polars.SelectMany(polar => polar), surface.Holds, turn != null));
 
         var reached = surfaces.ToDictionary(surface => surface.Key, _ => new List<(double R, double V)>());
         var matched = new Dictionary<FamilyFaceKey, GeoFace>();
@@ -480,8 +482,6 @@ internal static class FamilyRevolutionBuilder
             return Math.Max(first.RenderStyleId ?? 0, 0) == own
                 && (styled == null || (own > 0 && revolution.MaterialParameterId == null) || styled(first) == styled(face));
         }
-        // Of a part turn, the angles each surface reaches at the ends of the turn, and the loops that are no hole.
-        var turn = revolution.IsWholeTurn ? null : new PartTurn(revolution, positions);
         var ends = surfaces.ToDictionary(surface => surface.Key, _ => (Start: false, End: false));
         for (int f = 0; f < stored.Count; f++)
         {
@@ -552,7 +552,7 @@ internal static class FamilyRevolutionBuilder
                 return (Math.Sqrt(x * x + y * y), corner[axis], Math.Atan2(y, x));
             })]);
         }
-        var circles = surfaces.ToDictionary(surface => surface.Key, surface => Circles(polars.SelectMany(polar => polar), surface.Holds));
+        var circles = surfaces.ToDictionary(surface => surface.Key, surface => Circles(polars.SelectMany(polar => polar), surface.Holds, false));
         return [.. polars.Select(polar =>
         {
             double reach = polar.Max(point => point.V) - polar.Min(point => point.V);
@@ -687,9 +687,11 @@ internal static class FamilyRevolutionBuilder
     /// holds the axis, and says nothing of the surface. The file cuts a circle into the sections of a regular polygon and leaves a
     /// corner of it out where another form trims it away: when every corner of a circle is on the grid of the regular polygon whose
     /// step is the smallest gap between them (a whole number of sections to the turn), that polygon is the circle's
-    /// (<c>Grid</c> is its step, otherwise 0 and the polygon is the corners there are).</summary>
-    private static List<(double R, double V, double[] Angles, double Grid)> Circles(IEnumerable<(double R, double V, double Angle)> points,
-        Func<(double R, double V), bool> on)
+    /// (<c>Grid</c> is its step, otherwise 0 and the polygon is the corners there are). The corners of a circle of a part turn
+    /// (<paramref name="open"/>) lie between the ends of the turn: its polygon is open, with no side across the part that is not
+    /// turned, and two corners are enough.</summary>
+    private static List<(double R, double V, double[] Angles, double Grid, bool Open)> Circles(IEnumerable<(double R, double V, double Angle)> points,
+        Func<(double R, double V), bool> on, bool open)
     {
         var found = new List<(double R, double V, List<double> Angles)>();
         foreach (var (r, v, angle) in points)
@@ -701,7 +703,7 @@ internal static class FamilyRevolutionBuilder
             else found[at].Angles.Add(angle);
         }
 
-        var circles = new List<(double R, double V, double[] Angles, double Grid)>();
+        var circles = new List<(double R, double V, double[] Angles, double Grid, bool Open)>();
         foreach (var (r, v, all) in found)
         {
             IntegerSort.Sort(all);
@@ -710,31 +712,32 @@ internal static class FamilyRevolutionBuilder
             var angles = new List<double>();
             foreach (var angle in all)
                 if (angles.Count == 0 || angle - angles[^1] > same) angles.Add(angle);
-            if (angles.Count > 1 && angles[0] + 2 * Math.PI - angles[^1] <= same) angles.RemoveAt(angles.Count - 1);
+            if (!open && angles.Count > 1 && angles[0] + 2 * Math.PI - angles[^1] <= same) angles.RemoveAt(angles.Count - 1);
             double Gap(int i) => i + 1 < angles.Count ? angles[i + 1] - angles[i] : angles[0] + 2 * Math.PI - angles[i];
-            if (angles.Count < 3 || !Enumerable.Range(0, angles.Count).All(i => Gap(i) < Math.PI - same)) continue;
+            var gaps = Enumerable.Range(0, open ? angles.Count - 1 : angles.Count).ToList();
+            if (angles.Count < (open ? 2 : 3) || !gaps.All(i => Gap(i) < Math.PI - same)) continue;
 
-            int sections = (int)Math.Round(2 * Math.PI / Enumerable.Range(0, angles.Count).Min(Gap));
+            int sections = (int)Math.Round(2 * Math.PI / gaps.Min(Gap));
             double unit = 2 * Math.PI / sections;
             bool regular = sections >= 3 && angles.All(angle =>
             {
                 double steps = (angle - angles[0]) / unit;
                 return Math.Abs(steps - Math.Round(steps)) * unit <= 2 * same;
             });
-            circles.Add((r, v, [.. angles], regular ? unit : 0));
+            circles.Add((r, v, [.. angles], regular ? unit : 0, open));
         }
         return circles;
     }
 
     // The corner lies on a side of the polygon of one of the circles, to the tolerance: a chord between two neighbouring corners of
     // the circle, or between two corners of its regular polygon where the file leaves some of them out.
-    private static bool OnChord((double R, double V, double Angle) point, List<(double R, double V, double[] Angles, double Grid)> circles)
+    private static bool OnChord((double R, double V, double Angle) point, List<(double R, double V, double[] Angles, double Grid, bool Open)> circles)
     {
         double x = point.R * Math.Cos(point.Angle), y = point.R * Math.Sin(point.Angle);
-        foreach (var (radius, v, angles, grid) in circles)
+        foreach (var (radius, v, angles, grid, open) in circles)
         {
             if (Math.Abs(v - point.V) > Tolerance) continue;
-            for (int i = 0; i < angles.Length; i++)
+            for (int i = 0; i < (open ? angles.Length - 1 : angles.Length); i++)
             {
                 double from = angles[i], gap = (i + 1 < angles.Length ? angles[i + 1] : angles[0] + 2 * Math.PI) - from;
                 // The angle of the corner, counted from the first corner of the pair: only the sides between the two are its.
