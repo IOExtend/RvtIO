@@ -1858,6 +1858,7 @@ internal static class FamilyRelationReader
                 Each("ProfileData.m_profileRefPlaneId"));
             int path3d = Referenced(record.Integer("SweptBlendElem.m_path3dId"));
             if (sketchIds.Count != 2 || symbols.Count != 2 || planeIds.Count != 2 || sketchIds.Any(id => id.Integer <= 0) || symbols.Any(id => id.Integer > 0)
+                || Each("ProfileData.m_thirdRefPlaneId").Count != 2 || Each("ProfileData.m_fourthRefPlaneId").Count != 2
                 || new[] { "ProfileData.m_xOffset", "ProfileData.m_yOffset", "ProfileData.m_angle" }.Any(name => Each(name) is not [{ Real: 0 }, { Real: 0 }])
                 || Each("ProfileData.m_flippedX") is not [{ Integer: 0 }, { Integer: 0 }]
                 || Referenced(record.Integer("SweptBlendElem.m_pathSketchId")) > 0 || path3d <= 0)
@@ -1905,6 +1906,7 @@ internal static class FamilyRelationReader
             var (sketchIds, planeIds, xs, ys) = (Each("ProfileData.m_profileSketchId"), Each("ProfileData.m_profileRefPlaneId"),
                 Each("ProfileData.m_xOffset"), Each("ProfileData.m_yOffset"));
             if (cutting || sketchIds.Any(id => id.Integer > 0) || planeIds.Count != 2 || xs.Count != 2 || ys.Count != 2
+                || Each("ProfileData.m_thirdRefPlaneId").Count != 2 || Each("ProfileData.m_fourthRefPlaneId").Count != 2
                 || xs.Concat(ys).Any(offset => !double.IsFinite(offset.Real))
                 || Each("ProfileData.m_angle") is not [{ Real: 0 }, { Real: 0 }] || Each("ProfileData.m_flippedX") is not [{ Integer: 0 }, { Integer: 0 }]
                 || record.Values.Any(item => item.Name is "VertexPair.m_pp" or "VertexPair.m_qq"))
@@ -2284,8 +2286,13 @@ internal static class FamilyRelationReader
         {
             int key = sweep.Key;
             // Of a swept blend the sweep record holds the data of both profiles, one after the other.
-            long Data(string field) => ofBlend == null ? sweep.Integer(field)
-                : sweep.Values.Where(item => item.Name == field).Select(item => item.Value.Integer).ElementAt(ofBlend.Profile);
+            long Data(string field)
+            {
+                if (ofBlend == null) return sweep.Integer(field);
+                long[] values = [.. sweep.Values.Where(item => item.Name == field).Select(item => item.Value.Integer)];
+                if (values.Length != 2 || ofBlend.Profile is not (0 or 1)) throw new Unread($"profile planes of {key}");
+                return values[ofBlend.Profile];
+            }
             var plane = Own(Referenced(Data("ProfileData.m_profileRefPlaneId")), "profile plane of sweep " + key);
             if (plane.ClassName != "ProfileRefPlane" || plane.Integer("ProfileRefPlane.m_masterPlaneId") > 0
                 || Data("ProfileData.m_thirdRefPlaneId") > 0 || Data("ProfileData.m_fourthRefPlaneId") > 0)
