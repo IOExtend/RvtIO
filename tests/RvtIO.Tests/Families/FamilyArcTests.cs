@@ -1543,6 +1543,36 @@ public class FamilyArcTests
         Assert.Contains("AngularDim 62", refusal.Detail);
     }
 
+    // A length with no lock and no label only shows a distance. Between the centre and a plane that stays where it is, at zero as
+    // saved, it is read as a hold of the centre on that plane; a plane a type may move would carry the centre along as a lock does,
+    // where an unlocked length leaves the centre where it is, so no angle is read there.
+    [Theory]
+    [InlineData(4, true)]
+    [InlineData(12, false)]
+    public void AnUnlockedLengthFromTheCentreToAPlaneHoldsItOnlyWhereThePlaneStays(long referenceName, bool read)
+    {
+        var span = SyntheticArcs.SpanLeaf();
+        var shown = span with
+        {
+            Dimensions = [.. span.Dimensions.Where(dimension => dimension.Id != 36),
+                SyntheticFamily.Linear(36, 1, 12, [(42, 1, -1), (4, 0, -1)], [FamilyRules.UnlockedSegmentFlag], [-1], [0])],
+            Planes = [.. span.Planes.Select(plane => plane.ElementId == 4 ? plane with { ReferenceName = referenceName } : plane)],
+        };
+
+        var (model, refusal) = FamilyModelBuilder.Build(shown);
+
+        if (read)
+        {
+            Assert.NotNull(model);
+            Assert.Contains(model.Equations, equation => equation.SourceElementId == 36 && !equation.IsWeak);
+        }
+        else
+        {
+            Assert.Null(model);
+            Assert.Contains("AngularDim 62", refusal!.Detail);
+        }
+    }
+
     // Without the equality nothing puts the ends in step with the angle, so it is no mirror image of one angle.
     [Fact]
     public void AnAngleOfAnArcWithNoEqualityOfItsEndsIsRefused()

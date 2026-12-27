@@ -59,15 +59,17 @@ public partial class FamilyTypeProgramTests
     // The host with one instance of the loaded family. The host's types give the loaded family its numbers through the associations
     // of the instance; what the file stores for the saved type is the built faces of the loaded family, each in material 7.
     private static (FamilyPreparation Prepared, FamilyRecords Host) StandIn(FamilyModel loaded, double[][] basis,
-        (long, double)[] stored, IReadOnlyDictionary<long, double> own)
+        (long, double)[] stored, IReadOnlyDictionary<long, double> own, double? stretch = null)
     {
         var rows = own.ToDictionary(pair => pair.Key, pair => new FamilyFormulas.Row(pair.Key, StorageType.Double, null, false, new(pair.Value)));
         var host = SyntheticFamily.Leaf() with
         {
             Associations =
             [
-                new(Standing, OfTheInstanceRadius, HostRadius), new(Standing, OfTheInstanceHeight, HostHeight),
-                new(Standing, OfTheInstanceShown, HostShown), new(Standing, OfTheInstanceFinish, HostFinish),
+                new(Standing, OfTheInstanceRadius, HostRadius), new(Standing, OfTheInstanceShown, HostShown),
+                new(Standing, OfTheInstanceFinish, HostFinish),
+                // A height the host gives is no stretch: the host's planes stretch only a height nothing gives.
+                .. stretch == null ? [new FamilyAssociation(Standing, OfTheInstanceHeight, HostHeight)] : Array.Empty<FamilyAssociation>(),
             ],
             Symbols = [new FamilySymbolRecord(NestedSymbol, 999, [], new Dictionary<int, FamilyLocalPlane>())],
         };
@@ -80,10 +82,16 @@ public partial class FamilyTypeProgramTests
             }),
             Model = loaded, Formulas = new FamilyFormulas(null!, null!, rows, []), TypeValues = own,
         };
-        var placement = new FamilyPlacement(Standing, NestedSymbol, NestedSymbol, [0, 1, 2], basis, null);
-        var model = new FamilyModel([new(1.5, true), new(0.25, true), new(2, true)], [], []) { Placements = [placement] };
+        var placement = new FamilyPlacement(Standing, NestedSymbol, NestedSymbol, [0, 1, 2], basis, null)
+        {
+            Flex = stretch == null ? null : new(SyntheticSweep.Height, 3),
+        };
+        // The stretch is the fourth number of the host, which its relations set to the length asked.
+        double[] positions = stretch is double length ? [1.5, 0.25, 2, length] : [1.5, 0.25, 2];
+        var model = new FamilyModel([.. positions.Select(position => new FamilyVariable(position, true))],
+            stretch is double asked ? [new([new(3, 1)], null, 1, asked, Standing, false)] : [], []) { Placements = [placement] };
         var (solution, refusal) = FamilyNested.Solve(shape, placement, host, stored.ToDictionary(pair => pair.Item1, pair => pair.Item2),
-            [1.5, 0.25, 2]);
+            positions);
         Assert.True(solution != null, refusal?.ToString());
         var voids = solution.Shown.Combinations.SelectMany(combination => combination.Voids).ToHashSet();
         var held = FamilyNested.Faces(solution, placement).Where(face => !voids.Contains(face.ElementId))
@@ -142,6 +150,23 @@ public partial class FamilyTypeProgramTests
             Type(1, 2).ToDictionary(item => item.Item1, item => item.Item2), MaterialOf, ElementMeshes.SmoothFacets));
         Assert.Equal(mirrored ? 1.5 - 3 : 1.5 - 1, bounds[0], 9);
         Assert.Equal(mirrored ? 1.5 + 1 : 1.5 + 3, bounds[1], 9);
+    }
+
+    // A height that nothing gives is stretched by the host: the number of the loaded family is its own plus the stretch, which the
+    // page adds as C# does. Without it the instance would be drawn at its own height.
+    [SkippableFact]
+    public void AnInstanceWhoseHeightNothingGivesIsStretchedAsInCSharp()
+    {
+        var (prepared, host) = StandIn(Revolved(), Identity, SavedRevolved,
+            new Dictionary<long, double> { [SyntheticSweep.Width] = 1, [SyntheticSweep.Height] = 2 }, stretch: 0.5);
+
+        var codes = AssertSameNested(prepared, host, Type(1, 2), Type(1.4, 2));
+
+        Assert.Equal(["", ""], codes);
+        var bounds = Bounds(ElementMeshes.ComputeShape(prepared, host,
+            Type(1, 2).ToDictionary(item => item.Item1, item => item.Item2), MaterialOf, ElementMeshes.SmoothFacets));
+        // The cylinder stands 2 high on its own and 2.5 with the stretch.
+        Assert.Equal(2.5, bounds[5] - bounds[4], 9);
     }
 
     // A solid joined to a revolution, not cut by it: the combination without voids is one shape.

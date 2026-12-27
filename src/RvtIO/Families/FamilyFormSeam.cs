@@ -12,7 +12,10 @@ internal sealed class FamilyFormSeam
 
     // How far off its seam a chord may be, as a part of its length: a chord of a quarter turn of a circle is off by 0.21 of it. One
     // that is off by more is a line across the shape, which no seam explains.
-    private const double SagOfLength = 0.25;
+    internal const double SagOfLength = 0.25;
+
+    // How far beyond the end of a section a crossing may fall, as a part of the section.
+    private const double End = 1e-9;
 
     // The facets are cut into triangles when a corner asks, which most families never do.
     private readonly Lazy<List<List<(double[] A, double[] B, double[] C)>>> _sides;
@@ -67,7 +70,9 @@ internal sealed class FamilyFormSeam
                 double rx = q.X - p.X, ry = q.Y - p.Y, sx = s.X - r.X, sy = s.Y - r.Y, cross = rx * sy - ry * sx;
                 if (Math.Abs(cross) <= 1e-12) continue;
                 double t = ((r.X - p.X) * sy - (r.Y - p.Y) * sx) / cross, w = ((r.X - p.X) * ry - (r.Y - p.Y) * rx) / cross;
-                if (t < 0 || t > 1 || w < 0 || w > 1) continue;
+                // The seam is where the end of one section meets the end of the other, so rounding may put the crossing a hair beyond.
+                if (t < -End || t > 1 + End || w < -End || w > 1 + End) continue;
+                t = Math.Clamp(t, 0, 1);
                 var at = new[] { a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]), a[2] + t * (b[2] - a[2]) };
                 double apart = Math.Sqrt(Dot(Sub(at, corner), Sub(at, corner)));
                 if (apart < nearest) (nearest, best) = (apart, at);

@@ -61,14 +61,15 @@ public partial class FamilyTypeProgramTests
     // A verified stay refuses no type, so the page is told of the others only.
     [InlineData(typeof(FamilyStay), "ElementId Variables Verified")]
     // The lines of the legs along no axis (Slants) are written as "slants" and read by the page.
-    [InlineData(typeof(FamilySweep), "Arcs Bends CapEdgeCaps CapsTurned Closed ElementId Gaps Lean Loops MaterialParameterId Normal On Path RingsByRule Slants Steps Turn VisibilityParameterId")]
+    [InlineData(typeof(FamilySweep), "Arcs Bends CapEdgeCaps CapsTurned Closed ElementId Gaps Lean Loops MaterialParameterId MaxSegment Normal On Path RingsByRule Slants Steps Turn VisibilityParameterId")]
     [InlineData(typeof(FamilySlant), "From HeldEnd HeldStart Own Tangent To")]
     [InlineData(typeof(FamilySlantTangent), "Centre Radius Side")]
     [InlineData(typeof(FamilyTurn), "Angle Centre Mid Radius")]
     [InlineData(typeof(FamilyStep), "Axis Way")]
     [InlineData(typeof(FamilyGap), "First Second")]
     [InlineData(typeof(FamilyVariable), "Anchored Stored")]
-    [InlineData(typeof(FamilyEquation), "Constant IsOffset IsWeak MustHold ParameterId Sign SlopeObtuse SlopeParameterId SourceElementId Terms TrigParameterId TrigSine WorkPlane")]
+    [InlineData(typeof(FamilyEquation), "Constant IsOffset IsWeak KeepsShape Level MustHold ParameterId Sign SlopeFunction SlopeObtuse SlopeParameterId SourceElementId Terms TrigParameterId TrigSine WorkPlane")]
+    [InlineData(typeof(FamilySlopeFunction), "Cosine Sine Tangent")]
     [InlineData(typeof(FamilyTerm), "Coefficient Variable")]
     [InlineData(typeof(FamilyVertex), "X Y Z")]
     [InlineData(typeof(FamilyExtrusion), "Arcs Axis Blend ElementId End Lean Loops MaterialParameterId Materials Paint Start VisibilityParameterId")]
@@ -76,28 +77,32 @@ public partial class FamilyTypeProgramTests
     [InlineData(typeof(FamilyBlendStep), "Across Apex OnStart Segment")]
     [InlineData(typeof(FamilyArcSegment), "CenterU CenterV Facets Quarters Radius RadiusV StartQuarter Way")]
     // A whole turn is one whose angles the page is not given.
-    [InlineData(typeof(FamilyRevolution), "Arcs Axis AxisPosition ElementId EndAngle EndAngleParameterId IsWholeTurn Loops MaterialParameterId Materials Normal PlanePosition Sense StartAngle StartAngleParameterId VisibilityParameterId")]
+    [InlineData(typeof(FamilyRevolution), "Arcs Axis AxisAlong AxisPosition ElementId EndAngle EndAngleParameterId Gaps IsWholeTurn Lean Loops MaterialParameterId Materials Normal PlanePosition Sense StartAngle StartAngleParameterId VisibilityParameterId")]
     [InlineData(typeof(FamilyCombination), "ElementId Members Spared Voids")]
     // The symbols of a placement are read in C#, which calculates the formulas of the loaded family.
-    [InlineData(typeof(FamilyPlacement), "Array Basis ElementId Leg MasterSymbolId Origin Spin SymbolId Turn VisibilityParameterId")]
+    [InlineData(typeof(FamilyPlacement), "Array Basis ElementId Flex Leg MasterSymbolId Origin Spin SymbolId Turn VisibilityParameterId")]
     // The turn of an instance by a labelled angle: the page turns the basis as C# does (spunBasis).
     [InlineData(typeof(FamilyAngleTurn), "Across Factor Normal ParameterId Stored")]
     // The page turns an instance on a leg by what a type gives it; the equations that place it, the planes it is held by and the sign of its far plane are read in C# only.
     [InlineData(typeof(FamilyLegTurn), "Across Along Back Factor LengthParameterId MarkerSign Normal OffLegParameterId OnLegEquation OnMarkerEquation ParameterId RunParameterId Stored")]
     [InlineData(typeof(FamilyStandTurn), "Across AtEnd EndParameterId EndStored Factor Fixed Normal RevolutionId StartParameterId StartStored")]
     // Whether a type refuses an array for its count is decided in C#, which writes that refusal for each type; the page hides
-    // the members beyond the count.
-    [InlineData(typeof(FamilyArrayPlace), "ArrayId CountParameterId Cutter Index LastHeld Stored")]
+    // the members beyond the count. The radius of a radial array (RadiusParameterId) is refused the same way.
+    [InlineData(typeof(FamilyArrayPlace), "ArrayId CountParameterId Cutter Index LastHeld RadiusParameterId Stored")]
+    // The planes of the host stretch an instance by a change of one number of its loaded family, which the page adds to it.
+    [InlineData(typeof(FamilyFlex), "ParameterId Variable")]
     // The leg a face of a sweep is swept along only names it among the faces of a loaded family, in C# (FamilyHeldPlaces).
     [InlineData(typeof(FamilyFaceKey), "Kind Leg Loop Segment")]
     [InlineData(typeof(FamilyFaceKind), "EndCap Side StartCap")]
     // Given says which materials the host gives: the program writes the parameter of only those faces.
-    [InlineData(typeof(NestedPlacementState), "Given Shape Stored")]
+    // Variants are the drawings a parameter that chooses the type gives an instance: the program writes them as shapes of the family.
+    [InlineData(typeof(NestedPlacementState), "Given Shape Stored Variants")]
     // Link, formulas, types and type values of a loaded family are read in C# only; what turns its profile turns the basis of a
     // placement, which the page is given. Whether the model is of the relations alone is used in C# only, for the proof of a plane
     // that stays (FamilyHeldPlaces). The instances a loaded family holds (Inner) are drawn in C# only: the page is refused them. The form that stands in
-    // for the face the family is placed on (StandIn) is written as "standIn" and left out of the faces the page draws.
-    [InlineData(typeof(NestedShape), "Formulas Inner IsCutter Link Matched Model RelationsOnly StandIn Stored TurnedBy TypeValues Types Voids")]
+    // for the face the family is placed on (StandIn) is written as "standIn" and left out of the faces the page draws. The faces
+    // of an imported drawing are written as "imports"; the names of the types only tell a symbol which type it is, in C#.
+    [InlineData(typeof(NestedShape), "Formulas Imports Inner IsCutter Link Matched Model RelationsOnly StandIn Stored TurnedBy TypeNames TypeValues Types Voids")]
     public void TheModelHasNoMemberThePageWasNotToldOf(Type type, string members)
     {
         var found = (type.IsEnum ? Enum.GetNames(type) : type
@@ -124,6 +129,16 @@ public partial class FamilyTypeProgramTests
             [(Width, double.NaN), (Height, 2)]);
 
         Assert.Equal(["", "", "degenerate-geometry", "underdetermined", "inconsistent"], codes);
+    }
+
+    // A side of the profile that may turn has a place for each end and a wish to stay level that the other relations may overrule.
+    [SkippableFact]
+    public void ASideThatTurnsIsComputedAsInCSharp()
+    {
+        var codes = AssertSame(Prepared(Model(FamilyTurningLineTests.Records())),
+            [(Width, 3), (Height, 2), (Offset, 0)], [(Width, 3), (Height, 2), (Offset, 0.25)]);
+
+        Assert.Equal(["", ""], codes);
     }
 
     // The bottom of the blend follows the width; its top stays, and its end face looks into the solid as stored.
@@ -572,6 +587,20 @@ public partial class FamilyTypeProgramTests
         Assert.Equal(["", "unverified-anchor"], top);
     }
 
+    // An arc of a path cut into segments is two legs in the page as in C#, and a type that turns it past the largest angle is refused there too.
+    [SkippableFact]
+    public void AnArcOfAPathCutIntoSegmentsIsComputedAsInCSharp()
+    {
+        var model = SyntheticSweep.Oriented(2, new FamilyStep(0, 1), 1);
+        model = model with { Sweeps = [model.Sweeps[0] with { MaxSegment = 1.2 }] };
+        var same = AssertSame(Prepared(model),
+            [(SyntheticSweep.Bend, 0.6), (SyntheticSweep.SweepAngle, 1)],
+            [(SyntheticSweep.Bend, 0.8), (SyntheticSweep.SweepAngle, 0.9)],
+            [(SyntheticSweep.Bend, 0.6), (SyntheticSweep.SweepAngle, 1.3)]);
+
+        Assert.Equal(["", "", "degenerate-geometry"], same);
+    }
+
     [SkippableFact]
     public void SlantedSidesOfASweepAreComputedAsInCSharp()
     {
@@ -1001,6 +1030,39 @@ public partial class FamilyTypeProgramTests
         Assert.Equal(["", "underdetermined"], AssertSame(Prepared(Pair()), [(Radius, 1), (Height, 0.6)], [(Radius, 1.3), (Height, 0.6)]));
     }
 
+    // An arc of the plate has both ends placed and a centre U that a relation places; nothing places its V or its radius, so the
+    // model keeps the shape it has as saved. Where the ends leave that circle, the shapes it keeps contradict them, and the circle
+    // through both ends about the centre U is the one. The third type has ends level across V, which leave the centre anywhere
+    // along it, so that it stays refused.
+    [SkippableFact]
+    public void ACircleThroughTwoEndsAboutAPlacedCentreCoordinateIsPlacedAsInCSharp()
+    {
+        FamilyModel Plate() => new(
+            [new(0, true), new(0, false), new(3, false), new(3, true), new(0, true), new(0, false), new(3, false), new(0, true),
+                new(0.1, true)],
+            [new([new(5, 1)], Height, 1, 0, 70), new([new(6, 1)], Radius, 1, 0, 71),
+                new([new(2, 1)], null, 1, 3, 60, IsWeak: true, KeepsShape: true),
+                new([new(0, 1), new(3, -1)], null, 1, -3, 60, IsWeak: true, KeepsShape: true),
+                new([new(0, 1), new(5, -1)], null, 1, 0, 60, IsWeak: true, KeepsShape: true),
+                new([new(1, 1), new(4, -1)], null, 1, 0, 60, IsWeak: true, KeepsShape: true),
+                new([new(1, 1), new(6, -1)], null, 1, -3, 60, IsWeak: true, KeepsShape: true)],
+            [new FamilyExtrusion(50, [[new(0, 1, -1), new(3, 4, -1), new(5, 6, -1)]], 2, 7, 8, new Dictionary<FamilyFaceKey, int>(),
+                null, null)])
+        { ArcEnds = [new(3, 4, 0, 1, 2, null, 60), new(5, 6, 0, 1, 2, null, 60)] };
+
+        var codes = AssertSame(Prepared(Plate()), [(Height, 0), (Radius, 3)], [(Height, 3), (Radius, 3)], [(Height, 2), (Radius, 0)],
+            [(Height, 6), (Radius, -1)]);
+
+        // The last type puts the centre on the other side of the chord than the saved one: the circle would run the other way round.
+        Assert.Equal(["", "", "inconsistent", "inconsistent"], codes);
+
+        // The circle about (0, 0) through (3, 0) and (3, 3): its centre V is 1.5 and its radius the distance to either end.
+        var solved = FamilySolver.Solve(Plate(), new Dictionary<long, double> { [Height] = 3, [Radius] = 3 });
+        Assert.Null(solved.Refusal);
+        Assert.Equal(1.5, solved.Positions![1], 9);
+        Assert.Equal(Math.Sqrt(11.25), solved.Positions![2], 9);
+    }
+
     // Two ends of arcs about (0, 0) share U, the upper one on u + v = 7 and V of the lower one that of a plane the height holds:
     // the circle through the lower end places U, whichever of the two is listed first.
     [SkippableTheory]
@@ -1084,6 +1146,11 @@ public partial class FamilyTypeProgramTests
         Assert.Equal(["", "", "", "", "inconsistent", "degenerate-geometry"], plate);
         Assert.Equal(["", "", "inconsistent", "degenerate-geometry"], turned);
     }
+
+    // A revolution about an axis that leans is turned into the frame where it stands upright, solved there and turned back.
+    [SkippableFact]
+    public void ARevolutionAboutALeaningAxisIsComputedAsInCSharp() =>
+        Assert.Equal([""], AssertSame(Prepared(SyntheticRevolution.Leaning(0.6)), [(Width, 1)]));
 
     // An arc measured by the angle between its ends puts them at half of it either side of the way it is drawn: a quarter turn, a
     // turn of more than half the circle and an angle that is no turn, both refused.
@@ -1183,6 +1250,31 @@ public partial class FamilyTypeProgramTests
         Assert.Equal(["", "", "degenerate-geometry"], cylinder);
         Assert.Equal(["", "", "", "degenerate-geometry"], cone);
         Assert.Equal(["", "", "degenerate-geometry", "degenerate-geometry"], tube);
+    }
+
+    // A swept blend between two loaded profiles in a leaning branch: the page builds the shape between the two profiles, turned back
+    // by the lean, and holds a face a dimension measures to for both profiles as C# does.
+    [SkippableFact]
+    public void ALoadedBlendIsComputedAsInCSharp()
+    {
+        var records = FamilyLoadedBlendTests.Blend(referenced: true) with
+        {
+            Turned = new(0.3, new HashSet<int>(), new HashSet<int> { 50 }, new HashSet<int>(), new HashSet<int>(), new HashSet<int>()),
+        };
+
+        var codes = AssertSame(Prepared(Model(records)), [(Width, 2), (Height, 2), (Depth, 0.2), (Offset, 0.2)],
+            [(Width, 2), (Height, 2), (Depth, 0.2), (Offset, 0.3)], [(Width, 3), (Height, 2.5), (Depth, 0.2), (Offset, 0.2)]);
+
+        Assert.Equal(["", "inconsistent", ""], codes);
+    }
+
+    // A corner no join makes: the page holds the two ends together as C# does, and refuses a type that moves one off the other.
+    [SkippableFact]
+    public void ACornerNoJoinMakesIsHeldAsInCSharp()
+    {
+        var codes = AssertSame(Prepared(Model(FamilyRevolutionTests.Unjoined())), [(Width, 1), (Height, 2)], [(Width, 2.5), (Height, 0.5)]);
+
+        Assert.Equal(["", ""], codes);
     }
 
     // A turn of less than a whole one: the page turns the profile between the same angles, either way, and closes each end with it.

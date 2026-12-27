@@ -243,6 +243,20 @@ public class FamilyFormulaTests
         Assert.Null(FamilyFormulas.RowsOf(table, [new(Text: "z")], 2));
     }
 
+    // A size a table lists twice gives its value, whichever row is meant; rows that differ in the column asked for leave it unread.
+    [Fact]
+    public void RowsThatRepeatTheKeysGiveTheirValueWhereTheyAgreeOnTheColumn()
+    {
+        var table = new FamilyFormulas.SizeTable("sizes", ["", "type", "outer", "wall"],
+            [["a", "x", 1.0, 0.1], ["b", "x", 1.0, 0.2], ["c", "y", 2.0, 0.3]]);
+
+        var rows = FamilyFormulas.RowsOf(table, [new(Text: "x")], 2)!;
+
+        Assert.Equal(2, rows.Count);
+        Assert.True(FamilyFormulas.Agree(rows, 2));
+        Assert.False(FamilyFormulas.Agree(FamilyFormulas.RowsOf(table, [new(Text: "x")], 3)!, 3));
+    }
+
     // A key that no row has gets the default of the formula only where the key could have been found: a column in a unit that is not
     // known has no numbers, and a text where the key is a number (or the other way) is no size to tell the key apart by.
     [Fact]

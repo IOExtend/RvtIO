@@ -145,6 +145,15 @@ internal sealed class ExactSurface
         return true;
     }
 
+    /// <summary>The point of the surface at an angle about the axis and a place on the profile (see <see cref="TryParameters"/>).</summary>
+    internal double[] PointAt(double turn, double along)
+    {
+        var (r, h) = _radius == 0 ? (_radial + along * _along, _height + along * _up)
+            : (_radial + _radius * Math.Cos(along), _height + _radius * Math.Sin(along));
+        double cos = Math.Cos(turn), sin = Math.Sin(turn);
+        return [.. Enumerable.Range(0, 3).Select(k => _origin[k] + r * (cos * _x[k] + sin * _y[k]) + h * _z[k])];
+    }
+
     /// <summary>The point of the surface halfway between two points of it in its own coordinates, the angle about the axis and the
     /// place on the profile, so that it lies between them however flat the surface is. Null when neither has an angle, or when
     /// they are half a turn apart and there is no one way between.</summary>

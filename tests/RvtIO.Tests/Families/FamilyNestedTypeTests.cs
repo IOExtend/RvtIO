@@ -11,7 +11,7 @@ public sealed class FamilyNestedTypeTests
 {
     // Parameters of the loaded family, those of the host paired with them, and one of the host that chooses a symbol.
     private const long Width = 1, Depth = 2, Angle = 3, Caption = 4, Count = 5;
-    private const long HostWidth = 101, HostAngle = 103, HostCaption = 104, HostCount = 105, Choice = 200;
+    private const long HostWidth = 101, HostAngle = 103, HostCaption = 104, HostCount = 105, HostCaptionToo = 106, Choice = 200;
     private const int Saved = 10, Other = 11, Instance = 20, Solid = 50;
     private const long Loaded = 999;
 
@@ -167,6 +167,24 @@ public sealed class FamilyNestedTypeTests
 
         Assert.Null(shape);
         Assert.Contains("a text it uses differs between its types", refusal!.Detail);
+    }
+
+    // Two texts of the symbol that give one text differently are no more the one of the record order.
+    [Theory]
+    [InlineData("x", "x", null)]
+    [InlineData("x", "y", "two parameters of the symbol give parameter")]
+    public void TwoTextsOfTheSymbolThatGiveOneTextAreRefusedWhenTheyDiffer(string first, string second, string? detail)
+    {
+        var host = Host((Saved, 0.5));
+        host = host with
+        {
+            Symbols = [host.Symbols![0] with { Texts = new Dictionary<long, string> { [HostCaption] = first, [HostCaptionToo] = second } }],
+        };
+
+        var (values, refusal) = Values(Shape([(0.5, 3)]), host);
+
+        if (detail == null) Assert.NotNull(values);
+        else Assert.Contains(detail, refusal!.Detail);
     }
 
     // Which way the angle turns a profile is verified with Revit for a path that runs back along x only.
@@ -400,7 +418,7 @@ public sealed class FamilyNestedTypeTests
 
     private static readonly Dictionary<long, long> Pairs = new()
     {
-        [HostWidth] = Width, [HostAngle] = Angle, [HostCaption] = Caption, [HostCount] = Count,
+        [HostWidth] = Width, [HostAngle] = Angle, [HostCaption] = Caption, [HostCount] = Count, [HostCaptionToo] = Caption,
     };
 
     private static FamilyFormulas Formulas(WideBlockWalker.Walk walk) => new(null!, walk, new Dictionary<long, FamilyFormulas.Row>

@@ -52,22 +52,36 @@ internal static class FamilyCutForms
         var material = ElementMeshes.MaterialIn(saved);
         foreach (int form in model.CutForms.Keys.Order())
         {
-            if (model.Extrusions.FirstOrDefault(extrusion => extrusion.ElementId == form) is not { } extrusion)
-                return new("unsupported-construct", $"cut form {form}");
+            var extrusion = model.Extrusions.FirstOrDefault(item => item.ElementId == form);
+            var sweep = model.Sweeps.FirstOrDefault(item => item.ElementId == form);
+            if (extrusion == null && sweep == null) return new("unsupported-construct", $"cut form {form}");
             if (!stored.TryGetValue(form, out var held) || held.Count == 0) return new("saved-state-mismatch", $"element {form}");
             var first = held[0];
             var mismatch = new RvtFamilyRefusal("saved-state-mismatch", $"materials of the cut faces of element {form}");
             if (held.Any(face => face.RenderStyleId != first.RenderStyleId || face.GeometryStyle != first.GeometryStyle
                     || face.NestedRenderStyleId != first.NestedRenderStyleId))
                 return mismatch;
+            int stores = Math.Max(first.RenderStyleId ?? 0, 0);
+            if (sweep != null)
+            {
+                // As the faces of a sweep that is not cut: the material its parameter gives, where that holds none the one the graphics
+                // style of the stored face gives.
+                if (sweep.MaterialParameterId is long chosenBy)
+                {
+                    if (!saved.TryGetValue(chosenBy, out double chosen)) return mismatch;
+                    int finish = (int)chosen > 0 || held.All(face => Math.Max(face.RenderStyleId ?? 0, 0) == 0) ? (int)chosen : styled(first);
+                    if (stores != Math.Max(finish, 0)) return mismatch;
+                }
+                matched.TryAdd((form, FamilySweepBuilder.SideKey), first);
+                continue;
+            }
             var keys = new List<FamilyFaceKey>();
-            var built = FamilyExtrusionBuilder.Faces(extrusion, model.Variables.Select(variable => variable.Stored).ToArray(), key =>
+            var built = FamilyExtrusionBuilder.Faces(extrusion!, model.Variables.Select(variable => variable.Stored).ToArray(), key =>
             {
                 keys.Add(key);
-                return material(extrusion, key);
+                return material(extrusion!, key);
             });
             // As a face of a form that is not cut: the same material, or none where the style of the stored face gives that one.
-            int stores = Math.Max(first.RenderStyleId ?? 0, 0);
             if (built.Any(face => Math.Max(face.RenderStyleId ?? 0, 0) != stores
                     && !(face.RenderStyleId is null or <= 0 && styled(first) == stores)))
                 return mismatch;
@@ -306,22 +320,35 @@ internal static class FamilyCutForms
                 if (model.Placements.FirstOrDefault(placement => placement.ElementId == cutter) is not { } placement
                     || !ElementMeshes.IsShown(placement, saved))
                     return new("unsupported-construct", $"cutter {cutter} of element {form}");
-            if (model.Extrusions.FirstOrDefault(extrusion => extrusion.ElementId == form) is not { } plate
-                || !stored.TryGetValue(form, out var held)) return mismatch;
+            if (!stored.TryGetValue(form, out var held)) return mismatch;
             var (voids, refusal) = VoidsOf(prepared, records, form, saved, positions, 0);
             if (voids == null) return refusal;
-            var keys = new List<FamilyFaceKey>();
-            var own = FamilyExtrusionBuilder.Faces(plate, positions, key =>
+            List<GeoFace> own;
+            List<bool> flatOwn;
+            IEnumerable<CurvedSide> curves;
+            Func<double[], bool>? onOwn = null;
+            if (model.Extrusions.FirstOrDefault(extrusion => extrusion.ElementId == form) is { } plate)
             {
-                keys.Add(key);
-                return 0;
-            }, 0, allOut: true);
+                var keys = new List<FamilyFaceKey>();
+                own = FamilyExtrusionBuilder.Faces(plate, positions, key =>
+                {
+                    keys.Add(key);
+                    return 0;
+                }, 0, allOut: true);
+                flatOwn = [.. keys.Select(key => IsFlat(plate, key))];
+                curves = CurvedSides(plate, positions, IdentityBasis, ZeroOrigin);
+            }
+            else if (model.Sweeps.FirstOrDefault(sweep => sweep.ElementId == form) is { } swept)
+            {
+                (own, flatOwn) = FamilySweepBuilder.FlatFaces(swept with { CapsTurned = FamilyEnds.None }, positions, 0);
+                curves = [];
+                onOwn = point => FamilySweepBuilder.OnCurvedSide(swept, positions, point);
+            }
+            else return mismatch;
             if (FamilyCombine.Join([own], [.. voids.Select(cut => cut.Faces)], _ => 0) is not { } cut
                 || !FamilySavedState.SameCut(cut, held)
-                || !SamePlanes(cut, held, own.Zip(keys, (face, key) => (face, IsFlat(plate, key)))
-                    .Concat(voids.SelectMany(placed => placed.Faces.Zip(placed.Flat))))
-                || !SameCurved(held, CurvedSides(plate, positions, IdentityBasis, ZeroOrigin)
-                    .Concat(voids.SelectMany(placed => placed.Curved))))
+                || !SamePlanes(cut, held, own.Zip(flatOwn).Concat(voids.SelectMany(placed => placed.Faces.Zip(placed.Flat))))
+                || !SameCurved(held, curves.Concat(voids.SelectMany(placed => placed.Curved)), onOwn))
                 return mismatch;
             // A void that cuts nothing leaves no face in the stored cut to be told by: nothing proves it is the size it is.
             for (int blind = 0; blind < voids.Count; blind++)
@@ -336,10 +363,10 @@ internal static class FamilyCutForms
     // whose radius a type changes no longer lies on the arc of the void that cuts it. The file draws a curved face as chords, so
     // where the edge of a cut crosses one, the corner is on the chord and not on the arc: the corner is then taken to the nearest
     // place of the surface the file stores for the face, if it stores one, which has the radius and the axis the arc must have.
-    private static bool SameCurved(IReadOnlyList<GeoFace> stored, IEnumerable<CurvedSide> sides)
+    private static bool SameCurved(IReadOnlyList<GeoFace> stored, IEnumerable<CurvedSide> sides, Func<double[], bool>? onOwn = null)
     {
         var curves = sides.ToList();
-        bool Held(double[] point) => curves.Exists(side => side.Holds(point, Tolerance));
+        bool Held(double[] point) => curves.Exists(side => side.Holds(point, Tolerance)) || onOwn?.Invoke(point) == true;
         foreach (var face in stored.Where(face => face.CurvedSurface || face.Surface != null))
             if (face.OuterVertices is not { } corners || corners.Exists(corner => !Held(corner)
                     && !(face.Surface is { } surface && surface.TryLocate(corner, out var nearest, out _, out _, out _) && Held(nearest))))

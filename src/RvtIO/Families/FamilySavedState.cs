@@ -65,9 +65,9 @@ internal static class FamilySavedState
             double? tangent = null;
             if (equation.SlopeParameterId is long slope)
             {
-                if (!values.TryGetValue(slope, out double angle) || !FamilySolver.GivesSlope(angle, equation.SlopeObtuse))
+                if (!values.TryGetValue(slope, out double angle) || FamilySolver.SlopeScale(equation, angle) is not double scale)
                     return Mismatch($"relation of {equation.SourceElementId}");
-                tangent = Math.Abs(Math.Tan(angle));
+                tangent = scale;
             }
             if (!(Math.Abs(equation.Terms.Select((term, t) => FamilySolver.Coefficient(term, t, tangent) * positions[term.Variable]).Sum()
                     - target) <= Tolerance))
@@ -132,7 +132,7 @@ internal static class FamilySavedState
                 return Mismatch($"element {revolution.ElementId}");
             foreach (var (key, face) in surfaces) matched.Add((revolution.ElementId, key), face);
         }
-        foreach (var sweep in model.Sweeps.Where(form => !cuts.Contains(form.ElementId)))
+        foreach (var sweep in model.Sweeps.Where(form => !cuts.Contains(form.ElementId) && !model.CutForms.ContainsKey(form.ElementId)))
         {
             int? finish = null;
             if (sweep.MaterialParameterId is long parameter)
@@ -342,7 +342,13 @@ internal static class FamilySavedState
         var runs = Runs(stored);
         // A corner is off the curve of its face by more than the file's numbers only where a chord puts it: between the ends of a
         // straight run of edges. One that no run goes through is a dent in the face, which the cut has not.
-        var onChord = runs.SelectMany(run => run.Skip(1).Take(run.Count - 2)).Select(Key).ToHashSet();
+        var inside = new Dictionary<(long, long, long), List<(List<double[]> Run, int At)>>();
+        foreach (var run in runs)
+            for (int i = 1; i < run.Count - 1; i++)
+            {
+                if (!inside.TryGetValue(Key(run[i]), out var held)) inside[Key(run[i])] = held = [];
+                held.Add((run, i));
+            }
         // A sliver the width of a seam gap draws nothing, and where the cut closes the seam over the other form the file keeps its
         // remnant inside the shape: its corners say nothing of where the cut is.
         foreach (var face in stored.Where(face => face.OuterVertices is { Count: >= 3 } && !Sliver(face)))
@@ -351,8 +357,7 @@ internal static class FamilySavedState
             {
                 // Only a face whose curve the file stores says how far off it a corner may be, and it says so of each corner: as far
                 // as that corner is off the curve (none for a corner on it); one measured against the cut would hide it.
-                double slack = face.Surface is { } curve && onChord.Contains(Key(corner)) && curve.TryLocate(corner, out var on, out _, out _, out _)
-                    ? Size([on[0] - corner[0], on[1] - corner[1], on[2] - corner[2]]) : 0;
+                double slack = face.Surface is { } curve ? Sag(curve, corner, Through(inside, corner)) : 0;
                 var key = Key(corner);
                 apart[key] = apart.TryGetValue(key, out var held) && held.Slack >= slack ? held : (corner, slack);
                 if (face.Surface != null)
@@ -367,16 +372,7 @@ internal static class FamilySavedState
         var near = off.Where(item => item.Off <= CornerSlack).Select(item => item.Key).ToHashSet();
         var raw = new Dictionary<(long, long, long), double>();
         double Raw(double[] point) => raw.TryGetValue(Key(point), out double known) ? known : raw[Key(point)] = Nearest(point, planes);
-        var edges = new Dictionary<((long, long, long), (long, long, long)), List<GeoFace>>();
-        foreach (var face in stored.Where(face => face.OuterVertices is { Count: >= 3 }))
-            foreach (var ring in Rings(face))
-                for (int i = 0; i < ring.Count; i++)
-                    if (Key(ring[i]) != Key(ring[(i + 1) % ring.Count]))
-                    {
-                        var edge = Edge(ring[i], ring[(i + 1) % ring.Count]);
-                        if (!edges.TryGetValue(edge, out var sides)) edges[edge] = sides = [];
-                        if (!sides.Contains(face)) sides.Add(face);
-                    }
+        var edges = Edges(stored);
         // The runs that go through each corner, and those that have an edge between two faces, by the face, with the place of the edge:
         // a corner asks for its own only, as a shape that is refused has many that are off.
         var through = runs.SelectMany(run => Enumerable.Range(1, run.Count - 2).Select(at => (Key: Key(run[at]), Run: run, At: at)))
@@ -416,6 +412,40 @@ internal static class FamilySavedState
         foreach (var item in off.Where(item => !(item.Off <= CornerSlack)).OrderByDescending(item => item.Off))
             if (!OnSeam(item.Corner, curved.GetValueOrDefault(item.Key) ?? [], ChordsOf) && !OnChord(item.Key, item.Corner)) return item.Off;
         return off.Where(item => item.Off <= CornerSlack).Select(item => item.Off).DefaultIfEmpty().Max();
+    }
+
+    // The runs that go through a corner: through a node of it, which is the corner to the file's numbers where it lies in the next cell
+    // of the grid of keys.
+    private static IEnumerable<(List<double[]> Run, int At)> Through(Dictionary<(long, long, long), List<(List<double[]> Run, int At)>> inside,
+        double[] corner)
+    {
+        var (x, y, z) = Key(corner);
+        for (long i = -1; i <= 1; i++)
+            for (long j = -1; j <= 1; j++)
+                for (long k = -1; k <= 1; k++)
+                    if (inside.TryGetValue((x + i, y + j, z + k), out var nodes))
+                        foreach (var node in nodes)
+                            if ((i, j, k) == (0, 0, 0) || Size([node.Run[node.At][0] - corner[0], node.Run[node.At][1] - corner[1], node.Run[node.At][2] - corner[2]]) <= Tolerance)
+                                yield return node;
+    }
+
+    // How far a corner is off the curve of its face, where a chord of that curve through the corner puts it there: the runs hold a
+    // corner before it and one after it that are on the curve, at least four times as far apart as the corner is off it (see
+    // FamilyFormSeam). None otherwise: a curve that its own face does not follow says nothing.
+    private static double Sag(ExactSurface curve, double[] corner, IEnumerable<(List<double[]> Run, int At)> through)
+    {
+        double Off(double[] point) => curve.TryLocate(point, out var on, out _, out _, out _)
+            ? Size([on[0] - point[0], on[1] - point[1], on[2] - point[2]]) : double.PositiveInfinity;
+        double off = Off(corner);
+        foreach (var (run, at) in through)
+        {
+            int before = run.FindLastIndex(at - 1, at, point => Off(point) <= FamilyFormSeam.Reach);
+            int after = run.FindIndex(at + 1, point => Off(point) <= FamilyFormSeam.Reach);
+            if (before < 0 || after < 0) continue;
+            var (from, to) = (run[before], run[after]);
+            if (off <= FamilyFormSeam.SagOfLength * Size([to[0] - from[0], to[1] - from[1], to[2] - from[2]])) return off;
+        }
+        return 0;
     }
 
     /// <summary>A face with no hole whose corners all lie within <see cref="SliverWidth"/> of the line through its two farthest
@@ -557,11 +587,27 @@ internal static class FamilySavedState
         return chord;
     }
 
+    // The faces on each edge of the file.
+    private static Dictionary<((long, long, long), (long, long, long)), List<GeoFace>> Edges(IReadOnlyList<GeoFace> stored)
+    {
+        var edges = new Dictionary<((long, long, long), (long, long, long)), List<GeoFace>>();
+        foreach (var face in stored.Where(face => face.OuterVertices is { Count: >= 3 }))
+            foreach (var ring in Rings(face))
+                for (int i = 0; i < ring.Count; i++)
+                    if (Key(ring[i]) != Key(ring[(i + 1) % ring.Count]))
+                    {
+                        var edge = Edge(ring[i], ring[(i + 1) % ring.Count]);
+                        if (!edges.TryGetValue(edge, out var sides)) edges[edge] = sides = [];
+                        if (!sides.Contains(face)) sides.Add(face);
+                    }
+        return edges;
+    }
+
     private static ((long, long, long), (long, long, long)) Edge(double[] a, double[] b) =>
         Key(a).CompareTo(Key(b)) <= 0 ? (Key(a), Key(b)) : (Key(b), Key(a));
 
-    private static bool Lies(ExactSurface curve, double[] point) => curve.TryLocate(point, out var on, out _, out _, out _)
-        && Size([on[0] - point[0], on[1] - point[1], on[2] - point[2]]) <= Tolerance;
+    private static bool Lies(ExactSurface curve, double[] point, double within = Tolerance) => curve.TryLocate(point, out var on, out _, out _, out _)
+        && Size([on[0] - point[0], on[1] - point[1], on[2] - point[2]]) <= within;
 
     // Whether a point of a curve is in the box, in the coordinates of the curve, of two other points of it.
     private static bool InBox(bool circle, (double Turn, double Along) point, (double Turn, double Along) one, (double Turn, double Along) other)
@@ -579,15 +625,16 @@ internal static class FamilySavedState
     // those where it is cut, and the facet is off it most inside. Where the file stores the surface, that is how far the points of
     // the facet (a grid in each triangle of it) are off it; else how far the middles of its edges and a point inside it are off the
     // faces <paramref name="drawn"/>. That measures the difference looked for too, so a face the file does not say is curved is let off by
-    // no more than its own corners are out of a plane, and a corner of the file.
-    private static double BentSlack(GeoFace face, List<FacePlane> drawn)
+    // no more than its own corners are out of a plane, and a corner of the file, unless it is a facet of a curve of the cut.
+    private static double BentSlack(GeoFace face, List<FacePlane> drawn, Lazy<List<FacePlane>> flat, Lazy<HashSet<GeoFace>> facets)
     {
         if (!Bent(face)) return 0;
         if (face.Surface is not { } surface)
         {
             double apart = Rings(face).SelectMany(ring => ring.Select((corner, i) => Middle(corner, ring[(i + 1) % ring.Count])))
                 .Append(Mean(face)).Max(point => Nearest(point, drawn));
-            return face.CurvedSurface ? apart : Math.Min(apart, Warp(face) + CornerSlack);
+            // A face that is flat but for a hair of warp is no curve: what its warp explains is how far off its plane it may be.
+            return face.CurvedSurface || apart <= Warp(face) + CornerSlack || (facets.Value.Contains(face) && OnCurve(face, drawn, flat.Value, apart)) ? apart : Warp(face) + CornerSlack;
         }
         var corners = Rings(face).SelectMany(ring => ring).ToList();
         var points = new List<(double X, double Y)>();
@@ -613,6 +660,46 @@ internal static class FamilySavedState
             ? Size([near[0] - point[0], near[1] - point[1], near[2] - point[2]]) : 0);
     }
 
+    // Whether a face is a facet of a curve of the shape drawn: what lies nearest to it, in its middle and beside each of its corners,
+    // is a curve, and beside some corner the cut is off the face by a share of what it is off at most (a chord is off its curve at nine
+    // tenths of the way by about a fifth of its sag). Beside a pocket, a hole or a dent in a flat face there is a flat rim, which is not
+    // off it at all.
+    // shortcut: a ridge of less than 3 degrees, or a dish that leaves no rim, passes for a curve; compare the turns of the facets of the
+    // cut with one another when a file needs it.
+    private static bool OnCurve(GeoFace face, List<FacePlane> drawn, List<FacePlane> flat, double reach)
+    {
+        double[] centre = Mean(face);
+        var beside = Rings(face).SelectMany(ring => ring).Select(corner => (double[])[.. corner.Zip(centre, (at, middle) => middle + 0.9 * (at - middle))]).ToList();
+        return beside.Append(centre).All(point => Nearest(point, flat) > Nearest(point, drawn))
+            && beside.Exists(point => Nearest(point, drawn) > 0.05 * reach);
+    }
+
+    // The faces that are no facet of a curve: a facet of one meets the next at a corner, turned by a step of the fine cut (half a degree
+    // of a circle, a few times that at the point of an ellipse).
+    private static List<FacePlane> Flats(List<FacePlane> planes)
+    {
+        const double Least = 1e-3, Most = 0.05;
+        var at = planes.SelectMany(plane => plane.Face.OuterVertices!.Select(corner => (Key: Key(corner), plane.Unit)))
+            .ToLookup(pair => pair.Key, pair => pair.Unit);
+        return [.. planes.Where(plane => !plane.Face.OuterVertices!.Exists(corner => at[Key(corner)].Any(other =>
+            plane.Unit[0] * other[0] + plane.Unit[1] * other[1] + plane.Unit[2] * other[2] > 0
+            && Size([plane.Unit[1] * other[2] - plane.Unit[2] * other[1], plane.Unit[2] * other[0] - plane.Unit[0] * other[2],
+                plane.Unit[0] * other[1] - plane.Unit[1] * other[0]]) is > Least and < Most)))];
+    }
+
+    // The faces of the file that are facets of a curve of the file: one meets another at a corner, turned from it by less than about
+    // a quarter turn of a curve cut in a dozen or so. A lone face has no curve to be a facet of, and a pocket wall is turned by a right angle.
+    private static HashSet<GeoFace> Facets(IReadOnlyList<GeoFace> stored)
+    {
+        const double Least = 1e-3, Most = 0.5;
+        var planes = Planes(stored);
+        var at = planes.SelectMany(plane => plane.Face.OuterVertices!.Select(corner => (Key: Key(corner), plane)))
+            .ToLookup(pair => pair.Key, pair => pair.plane);
+        return [.. planes.Where(plane => plane.Face.OuterVertices!.Exists(corner => at[Key(corner)].Any(other => other.Face != plane.Face
+            && Size([plane.Unit[1] * other.Unit[2] - plane.Unit[2] * other.Unit[1], plane.Unit[2] * other.Unit[0] - plane.Unit[0] * other.Unit[2],
+                plane.Unit[0] * other.Unit[1] - plane.Unit[1] * other.Unit[0]]) is > Least and < Most))).Select(plane => plane.Face)];
+    }
+
     private static double[] Middle(double[] a, double[] b) => [.. a.Zip(b, (p, q) => (p + q) / 2)];
 
     /// <summary>How far <paramref name="built"/>, cut as finely as <see cref="Farthest"/> asks, goes off the stored faces: by its
@@ -624,10 +711,93 @@ internal static class FamilySavedState
         static IEnumerable<double[]> Middles(GeoFace face) =>
             Rings(face).SelectMany(ring => ring.Select((corner, i) => Middle(corner, ring[(i + 1) % ring.Count])));
         var drawn = Planes(built);
-        var planes = Planes(stored, face => BentSlack(face, drawn));
-        return built.SelectMany(face => Rings(face).SelectMany(ring => ring).Concat(Middles(face)))
-            .Concat(drawn.Select(Inside).OfType<double[]>()).Select(point => Nearest(point, planes)).DefaultIfEmpty().Max();
+        var flat = new Lazy<List<FacePlane>>(() => Flats(drawn));
+        var facets = new Lazy<HashSet<GeoFace>>(() => Facets(stored));
+        var planes = Planes(stored, face => BentSlack(face, drawn, flat, facets));
+        var points = built.SelectMany(face => Rings(face).SelectMany(ring => ring).Concat(Middles(face)))
+            .Concat(drawn.Select(Inside).OfType<double[]>()).Select(point => (Point: point, Off: Nearest(point, planes))).ToList();
+        if (!points.Exists(item => item.Off > CornerSlack)) return points.Select(item => item.Off).DefaultIfEmpty().Max();
+        var lunes = Lunes(stored);
+        return points.Select(item => item.Off > CornerSlack && InLune(item.Point, lunes, planes) ? 0 : item.Off).Max();
     }
+
+    /// <summary>A chord of the file cutting off a lune of a curved face: the face, the chord's ends and the place along the profile
+    /// of the circle of the face they are both on.</summary>
+    private readonly record struct Lune(ExactSurface Curve, double[] From, double[] To, double Along);
+
+    // Revit cuts the seam of a curved face and its neighbour into chords, and a chord is a straight run of edges of the file between
+    // two corners that are on the seam. Where the curved face rises from the seam, its stored facets end on the chord and the
+    // neighbour reaches over the lune between chord and seam, so the curve the file stores stands above it there. A chord is a lune
+    // of a face when an edge of it is shared by that face and another, and both its ends are on the face at one place along its
+    // profile, a circle about its axis.
+    private static List<Lune> Lunes(IReadOnlyList<GeoFace> stored)
+    {
+        var lunes = new List<Lune>();
+        var edges = Edges(stored);
+        foreach (var run in Runs(stored))
+            foreach (var face in stored.Where(face => face.Surface != null && face.OuterVertices is { Count: >= 3 }))
+            {
+                var curve = face.Surface!;
+                var held = Enumerable.Range(0, run.Count).Where(i => Lies(curve, run[i])).ToList();
+                for (int i = 0; i < held.Count; i++)
+                    for (int j = i + 1; j < held.Count; j++)
+                    {
+                        var (from, to) = (run[held[i]], run[held[j]]);
+                        if (!curve.TryParameters(from, out double turnFrom, out double alongFrom) || !curve.TryParameters(to, out double turnTo, out double alongTo)
+                            || !(Math.Abs(Math.IEEERemainder(turnTo - turnFrom, 2 * Math.PI)) is > Tolerance and < Math.PI - 1e-6)
+                            || Size(Sub(curve.PointAt(turnTo, alongFrom), to)) > FamilyFormSeam.Reach)
+                            continue;
+                        bool shared = Enumerable.Range(held[i], held[j] - held[i]).Any(t => edges.TryGetValue(Edge(run[t], run[t + 1]), out var sides)
+                            && sides.Contains(face) && sides.Count >= 2);
+                        if (shared) lunes.Add(new(curve, from, to, alongFrom));
+                    }
+            }
+        return lunes;
+    }
+
+    // Whether a point stands over a lune: it is on the curve of the face, at a turn between the ends of the chord, and between the
+    // chord and the seam in the half plane through the axis there, where the stored shape closes the way from the seam to the chord.
+    private static bool InLune(double[] point, List<Lune> lunes, List<FacePlane> planes)
+    {
+        foreach (var (curve, from, to, along) in lunes)
+        {
+            if (!Lies(curve, point, FamilyFormSeam.Reach) || !curve.TryParameters(point, out double turn, out _)
+                || !curve.TryParameters(from, out double turnFrom, out _) || !curve.TryParameters(to, out double turnTo, out _))
+                continue;
+            double across = Math.IEEERemainder(turnTo - turnFrom, 2 * Math.PI), at = Math.IEEERemainder(turn - turnFrom, 2 * Math.PI);
+            if (!(at >= Math.Min(0, across) && at <= Math.Max(0, across))) continue;
+            // The chord point in the half plane of the point: the turn of the points of a chord goes one way along it.
+            double low = 0, high = 1;
+            for (int step = 0; step < 60; step++)
+            {
+                double mid = (low + high) / 2;
+                if (!curve.TryParameters(Along(from, to, mid), out double turned, out _)) break;
+                bool before = Math.Abs(Math.IEEERemainder(turned - turnFrom, 2 * Math.PI)) < Math.Abs(at);
+                if (before) low = mid; else high = mid;
+            }
+            var chord = Along(from, to, (low + high) / 2);
+            var seam = curve.PointAt(turn, along);
+            var way = Sub(seam, chord);
+            double wide = Dot(way, way), part = Dot(Sub(point, chord), way) / wide;
+            // A point on the seam itself is at the end of the way, which rounding may put a hair beyond it.
+            if (!(wide > 0) || part < 0 || part > 1 + 1e-9) continue;
+            // The lune is the strip of the surface between the seam and where it passes over the chord: a point of the same surface
+            // at another place along the profile (the far side of a tube, higher up a cylinder) is over no chord of the file.
+            if (!curve.TryLocate(chord, out var under, out _, out _, out _) || !curve.TryParameters(under, out _, out double alongChord)
+                || !curve.TryParameters(point, out _, out double alongPoint))
+                continue;
+            double Relative(double place) => curve.ProfileIsCircle ? Math.IEEERemainder(place - along, 2 * Math.PI) : place - along;
+            double reach = Relative(alongChord), where = Relative(alongPoint);
+            if (!(where >= Math.Min(0, reach) - FamilyFormSeam.Reach && where <= Math.Max(0, reach) + FamilyFormSeam.Reach)) continue;
+            var foot = Along(chord, seam, Math.Min(part, 1));
+            if (Nearest(seam, planes) <= FamilyFormSeam.Reach && Nearest(foot, planes) <= FamilyFormSeam.Reach) return true;
+        }
+        return false;
+    }
+
+    private static double[] Along(double[] from, double[] to, double part) => [.. from.Zip(to, (a, b) => a + part * (b - a))];
+    private static double[] Sub(double[] a, double[] b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    private static double Dot(double[] a, double[] b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 
     /// <summary>A face with its unit normal, the axis it is projected along, its box and how far off it a point may be.</summary>
     private readonly record struct FacePlane(GeoFace Face, double[] Unit, int Axis, double[] Low, double[] High, double Slack,
@@ -653,9 +823,15 @@ internal static class FamilySavedState
         return planes;
     }
 
-    // A point inside a face, on its plane.
+    // A point inside a face, on it: for a face whose corners are not in one plane, which is a fan of triangles, the middle of
+    // the largest of them, as the plane through its corners can stand off the face by as much as the corners are off it.
     private static double[]? Inside(FacePlane plane)
     {
+        if (plane.Triangles is { Count: > 0 } fan)
+        {
+            var (a, b, c) = fan.MaxBy(triangle => Size(Across([triangle.A, triangle.B, triangle.C])));
+            return [.. Enumerable.Range(0, 3).Select(i => (a[i] + b[i] + c[i]) / 3)];
+        }
         var (face, unit, axis) = (plane.Face, plane.Unit, plane.Axis);
         var loops = Rings(face).Select(ring => Flat(ring, axis)).ToArray();
         if (GeTess.SignedArea(loops[0]) < 0) foreach (var loop in loops) loop.Reverse();

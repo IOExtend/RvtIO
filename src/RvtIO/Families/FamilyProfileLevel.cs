@@ -51,7 +51,8 @@ internal static class FamilyProfileLevel
         if (way == 0 || !Enumerable.Range(0, 3).All(i => Math.Abs(sweep.ProfileNormal[i] / length - way * run[i]) <= Tolerance)) return null;
 
         // The axis the leg runs most along, and the turn about the normal of the path that puts the leg along it.
-        int along = Math.Abs(run[u]) >= Math.Abs(run[v]) ? u : v;
+        // The ends are compared as they are, as the builder does: the unit run may have equal components where the ends differ.
+        int along = Math.Abs(line.End[u] - line.Start[u]) >= Math.Abs(line.End[v] - line.Start[v]) ? u : v;
         double[] target = new double[3];
         target[along] = Math.Sign(run[along]);
         double[] axis = new double[3];

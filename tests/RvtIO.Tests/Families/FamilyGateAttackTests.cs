@@ -114,6 +114,47 @@ public class FamilyGateAttackTests
         Assert.False(Passes(Arc(Radius, 0, 2 * Math.PI, 720, null), stored));
     }
 
+    // The cut has a ridge or a groove round its middle and the file a straight round with a node there; the ends of both are equal.
+    // Whatever radius the file gives its curve, the node is off the cut by the ridge.
+    [Theory]
+    [InlineData(1, 1)]
+    [InlineData(1, -1)]
+    [InlineData(1000, 1)]
+    [InlineData(1000, -1)]
+    [InlineData(1000, 0.2)]
+    [InlineData(1000, -0.2)]
+    public void ACurveThatItsOwnFaceDoesNotFollowExplainsNoCorner(double times, double ridgeMm)
+    {
+        List<GeoFace> Two(double middle, int steps, ExactSurface? surface)
+        {
+            var faces = new List<GeoFace>();
+            for (int i = 0; i < steps; i++)
+            {
+                double a = 2 * Math.PI * i / steps, b = 2 * Math.PI * (i + 1) / steps;
+                faces.Add(Face(surface, At(Radius, a, 0), At(middle, a, Length / 2), At(middle, b, Length / 2), At(Radius, b, 0)));
+                faces.Add(Face(surface, At(middle, a, Length / 2), At(Radius, a, Length), At(Radius, b, Length), At(middle, b, Length / 2)));
+            }
+            return faces;
+        }
+        var built = Two(Radius + ridgeMm * Mm, 720, null);
+        var stored = Two(Radius, 48, Round(times * Radius));
+
+        Assert.True(FamilySavedState.Farthest(built, stored) > FamilySavedState.CornerSlack);
+        Assert.False(Passes(built, stored));
+    }
+
+    [Fact]
+    public void ANodeOfALineAcrossTheRoundIsNotExplainedByItsCurve()
+    {
+        // The ends of the line are on the round, more than a quarter turn apart, and its middle is far off it: no chord of a seam.
+        const double turn = 2.4;
+        var stored = Arc(Radius, 0, 2 * Math.PI, 48, Round(Radius));
+        double[] middle = At(Radius * Math.Cos(turn / 2), turn / 2, 0);
+        stored.Add(Face(Round(Radius), At(Radius, 0, 0), middle, At(Radius, turn, 0), At(Radius, turn, Length), At(Radius, 0, Length)));
+
+        Assert.True(FamilySavedState.Farthest(Arc(Radius, 0, 2 * Math.PI, 720, null), stored) > FamilySavedState.CornerSlack);
+    }
+
     // A wall x = 0 and a floor z = 0 meeting in an inner corner; the file rounds the corner with a fillet that the cut does not have.
     [Theory]
     [InlineData(1.0)]
@@ -231,6 +272,92 @@ public class FamilyGateAttackTests
             Assert.False(FamilySavedState.SameCut(Boxed(0, level), stored, refaceted: true));
             Assert.True(FamilySavedState.FarthestBeyond(Boxed(0, level), stored) > FamilySavedState.CornerSlack);
         }
+    }
+
+    // A flat face with a hair of warp, and a round trough the cut has in the middle of it: the trough is a curve, but the rim is flat.
+    [Theory]
+    [InlineData(1)]
+    [InlineData(10)]
+    [InlineData(60)]
+    public void AHairOfWarpInAFlatFaceExplainsNoRoundTrough(double depthMm)
+    {
+        const double half = 0.25;
+        double depth = depthMm * Mm, radius = (half * half + depth * depth) / (2 * depth), turn = Math.Asin(half / radius);
+        double[] P(double x, double y, double z) => [x, y, z];
+        // Across the trough: its edges are on the face, its middle is the depth below.
+        double[] Q(int i, double y) => P(0.5 + radius * Math.Sin(turn * (i / 90.0 - 1)), y, radius - depth - radius * Math.Cos(turn * (i / 90.0 - 1)));
+        var built = new List<GeoFace>
+        {
+            new(P(0, 0, 0), [0, 0, 1]) { OuterVertices = [P(0, 0, 0), P(1, 0, 0), P(1, 1, 0), P(0, 1, 0)], InnerVertices = [[P(0.25, 0.25, 0), P(0.25, 0.75, 0), P(0.75, 0.75, 0), P(0.75, 0.25, 0)]] },
+            Face(null, [.. Enumerable.Range(0, 181).Select(i => Q(i, 0.25))]), Face(null, [.. Enumerable.Range(0, 181).Select(i => Q(180 - i, 0.75))]),
+        };
+        for (int i = 0; i < 180; i++) built.Add(Face(null, Q(i, 0.25), Q(i + 1, 0.25), Q(i + 1, 0.75), Q(i, 0.75)));
+
+        Assert.True(FamilySavedState.FarthestBeyond(built, [Face(null, P(0, 0, 0), P(1, 0, 0), P(1, 1, 1e-5), P(0, 1, 0))]) > FamilySavedState.CornerSlack);
+    }
+
+    // The rim of a trough is a flat face; a strip a hair off its plane at one edge (the start of a tangent round) must not make it a
+    // facet of a curve, or the trough is let be.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AFlatRimNextToAStripATenthOfADegreeOffItsPlaneIsNoCurve(bool trough)
+    {
+        const double half = 0.25, width = 0.05, tilt = 0.0011;
+        double depth = 60 * Mm, radius = (half * half + depth * depth) / (2 * depth), turn = Math.Asin(half / radius);
+        double[] P(double x, double y, double z) => [x, y, z];
+        double[] Q(int i, double y) => P(0.5 + radius * Math.Sin(turn * (i / 90.0 - 1)), y, radius - depth - radius * Math.Cos(turn * (i / 90.0 - 1)));
+        var rim = new GeoFace(P(0, 0, 0), [0, 0, 1]) { OuterVertices = [P(0, 0, 0), P(1 - width, 0, 0), P(1 - width, 1, 0), P(0, 1, 0)] };
+        var strip = Face(null, P(1 - width, 0, 0), P(1, 0, -width * tilt), P(1, 1, -width * tilt), P(1 - width, 1, 0));
+        var built = new List<GeoFace> { rim, strip };
+        if (trough)
+        {
+            rim.InnerVertices = [[P(0.25, 0.25, 0), P(0.25, 0.75, 0), P(0.75, 0.75, 0), P(0.75, 0.25, 0)]];
+            built.Add(Face(null, [.. Enumerable.Range(0, 181).Select(i => Q(i, 0.25))]));
+            built.Add(Face(null, [.. Enumerable.Range(0, 181).Select(i => Q(180 - i, 0.75))]));
+            for (int i = 0; i < 180; i++) built.Add(Face(null, Q(i, 0.25), Q(i + 1, 0.25), Q(i + 1, 0.75), Q(i, 0.75)));
+        }
+        var stored = new List<GeoFace> { Face(null, P(0, 0, 0), P(1, 0, 0), P(1, 1, 1e-5), P(0, 1, 0)) };
+
+        Assert.Equal(!trough, FamilySavedState.FarthestBeyond(built, stored) <= FamilySavedState.CornerSlack);
+    }
+
+    // The facets of a curve the file stores no surface for are off it by their sag, far more than they are warped.
+    [Fact]
+    public void AWarpedFacetOfACurveTheFileStoresNoSurfaceForIsLetBe()
+    {
+        const int steps = 24;
+        double Turn(int i) => 2 * Math.PI * i / steps;
+        var stored = Enumerable.Range(0, steps).Select(i => Face(null, At(Radius, Turn(i), 0), At(Radius, Turn(i) + 1e-3, Length),
+            At(Radius, Turn(i + 1) + 1e-3, Length), At(Radius, Turn(i + 1), 0))).ToList();
+
+        Assert.True(FamilySavedState.FarthestBeyond(Arc(Radius, 0, 2 * Math.PI, 720, null), stored) <= FamilySavedState.CornerSlack);
+    }
+
+    // A corner of a chord that a second corner of the file, a tenth of a micrometre from it, ends an edge at: the two are one point to
+    // the file's numbers, though the grid of keys puts them in cells apart, and the chord that holds the one holds the other.
+    [Fact]
+    public void ACornerIsHeldByTheChordOfACornerThatIsTheSamePointToTheFilesNumbers()
+    {
+        const int steps = 24, at = 3;
+        double a = 2 * Math.PI * at / steps, b = 2 * Math.PI * (at + 1) / steps;
+        double[] from = At(Radius, a, 0), to = At(Radius, b, 0), far = At(Radius, a, Length), farTo = At(Radius, b, Length);
+        double[] along = [(to[0] - from[0]), to[1] - from[1], to[2] - from[2]];
+        double size = Math.Sqrt(along[0] * along[0] + along[1] * along[1] + along[2] * along[2]);
+        along = [along[0] / size, along[1] / size, along[2] / size];
+        // The middle of the chord, put a hair along it so that the cell of its y is left by the other corner.
+        double[] middle = [(from[0] + to[0]) / 2, (from[1] + to[1]) / 2, (from[2] + to[2]) / 2];
+        double cell = 1e-6, wanted = along[1] > 0 ? 0.45 : 0.55;
+        middle[1] = (Math.Floor(middle[1] / cell) + wanted) * cell;
+        double[] other = [middle[0] + along[0] * 3e-7, middle[1] + along[1] * 3e-7, middle[2] + along[2] * 3e-7];
+        Assert.NotEqual(Math.Round(middle[1] / cell), Math.Round(other[1] / cell));
+
+        var stored = Arc(Radius, 0, 2 * Math.PI, steps, Round(Radius));
+        stored.RemoveAt(at);
+        stored.Add(Face(Round(Radius), from, other, to, farTo, far));
+        stored.Add(Face(Round(Radius), from, middle, other, far));
+
+        Assert.True(FamilySavedState.Farthest(Arc(Radius, 0, 2 * Math.PI, 720, null), stored) <= FamilySavedState.CornerSlack);
     }
 
     // A round stored as a grid of facets of which the cut has one half: the farthest corner is the answer, and is found without

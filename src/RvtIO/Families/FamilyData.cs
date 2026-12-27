@@ -53,6 +53,21 @@ internal sealed record NestedPlacementState(NestedShape Shape,
     /// <summary>The parameters of the loaded family that parameters of the host give the instance.</summary>
     public IReadOnlySet<long> Given { get; init; } = new HashSet<long>();
 
+    /// <summary>What an instance is where a parameter that chooses its type gives it a symbol of another loaded family, by that
+    /// symbol: an imported drawing, which its document alone says (<see cref="NestedShape.Imports"/>).</summary>
+    internal IReadOnlyDictionary<int, NestedPlacementState> Variants { get; init; } = new Dictionary<int, NestedPlacementState>();
+
+    /// <summary>The state the instance has for the values of its host: itself, or the variant of the family its chooser gives it a
+    /// symbol of. The placement of that variant stands on the symbol chosen.</summary>
+    internal (NestedPlacementState State, FamilyPlacement Placement) For(FamilyPlacement placement, FamilyRecords host,
+        IReadOnlyDictionary<long, double> values)
+    {
+        if (Variants.Count == 0) return (this, placement);
+        int chosen = FamilyNested.Chosen(placement, host, values);
+        return Variants.TryGetValue(chosen, out var variant) ? (variant, placement with { SymbolId = chosen, MasterSymbolId = chosen })
+            : (this, placement);
+    }
+
     /// <summary>The parameter whose value gives a face of the instance its material in each type: one the host gives. The value
     /// of any other names an element of the loaded family's document, so the face keeps the material the file stores for
     /// it.</summary>
