@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using OpenMcdf;
 using RvtIO.BuiltIns;
 using RvtIO.Lookup;
+using RvtIO.Meshes;
 using RvtIO.Model;
 using RvtIO.Parsing;
 using RvtIO.Writing;
@@ -91,6 +92,18 @@ internal static class FamilyRecordReader
         var relations = types is { Types.Count: > 0 }
             ? FamilyRelationReader.Read(root, elements, ids, ownerId, currentCopies, facts, block) : null;
         bool elementsRead = recordsRead && formsListed;
+        // An instance that no type shows is none of the shape; the relations that only place it are left out where nothing else
+        // stands on it (see FamilyEmptyContent.HideInstances).
+        if (types is { Types.Count: > 0 } && relations?.Instances != null
+            && FamilyEmptyContent.NeverShown(relations, types, facts.SelectMany(fact => fact.CutBy ?? []), depth) is { Count: > 0 } never)
+        {
+            var (hiding, hidden) = FamilyEmptyContent.HideInstances(relations, never);
+            if (hidden.Count > 0)
+            {
+                relations = hiding;
+                facts = facts.Select(fact => hidden.Contains(fact.ElementId) ? fact with { DrawsNothing = true } : fact).ToList();
+            }
+        }
         if (block == 0 && relations?.Instances != null)
         {
             var host = new FamilyData { Elements = facts, ElementRecordsRead = elementsRead, Types = types, Records = relations };

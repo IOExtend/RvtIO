@@ -86,6 +86,20 @@ public class FamilyDraggedSketchTests
     public void ALineOlderThanAPlaneItIsAlignedToIsRead(int plane) =>
         AssertRead(Dragged() with { SourceIds = new Dictionary<int, long> { [Line] = plane - 1 } });
 
+    // A connector that stands on the line follows it, and nothing names it: the line stays read by nothing.
+    [Fact]
+    public void AConnectorOnAnUnreadLineMovesNothing() =>
+        Assert.True(IsInert(Dragged().Add(new FamilyReferrer(80, "ConnectorElem", Ends, Line)), out var refused), refused);
+
+    // A connector that a relation (here a length) or anything else names is no follower of the line.
+    [Fact]
+    public void AConnectorThatSomethingNamesIsNotKnownToMoveNothing()
+    {
+        var records = Dragged().Add(new FamilyReferrer(80, "ConnectorElem", Ends, Line)).Add(new FamilyReferrer(81, "LinearDimString", Ends, 80));
+
+        Assert.False(IsInert(records));
+    }
+
     [Fact]
     public void ALineYoungerThanEveryPlaneItIsAlignedToFollowsThem() =>
         Assert.True(IsInert(Dragged() with { SourceIds = new Dictionary<int, long> { [Line] = 9, [Sketch] = 9 } }));

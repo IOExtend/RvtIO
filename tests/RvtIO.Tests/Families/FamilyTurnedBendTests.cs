@@ -72,12 +72,12 @@ public class FamilyTurnedBendTests
 
     /// <summary>The upright leg, an arc turned by the angle <paramref name="angle"/> to the right, and a leg that leans along it for
     /// <see cref="Run"/>, whose length is a label and whose slope the angle gives.</summary>
-    internal static FamilyRecords Records(double angle = Saved, int side = 1)
+    internal static FamilyRecords Records(double angle = Saved, int side = 1, double radius = Radius)
     {
         // A side of -1 is the same path mirrored across the plane of the upright leg: the arc turns to the left, in the frame whose
         // normal is the opposite one, and the sketch then counts its ends the other way round.
         double sin = Math.Sin(angle) * side, cos = Math.Cos(angle);
-        var (centre, end) = (Point(Radius * side, 1), Point(side * Radius - Radius * side * cos, 1 + Radius * Math.Abs(sin)));
+        var (centre, end) = (Point(radius * side, 1), Point(side * radius - radius * side * cos, 1 + radius * Math.Abs(sin)));
         var stop = Point(end[0] + Run * sin, end[2] + Run * cos);
         FamilyPlaneRecord[] planes =
         [
@@ -85,7 +85,7 @@ public class FamilyTurnedBendTests
             new(PlaneZ1, "RefPlane", 12, [0, 0, 1], [0, 0, 1], Pinned: true),
         ];
         return Along(
-            [new(Upright, 60, true, Point(0, 0), Point(0, 1)), new(Arc, 60, false, Point(0, 1), end, side > 0 ? Round(centre, Radius, -Math.PI / 2, angle - Math.PI / 2) : Round(centre, Radius, 0, angle, along: false)),
+            [new(Upright, 60, true, Point(0, 0), Point(0, 1)), new(Arc, 60, false, Point(0, 1), end, side > 0 ? Round(centre, radius, -Math.PI / 2, angle - Math.PI / 2) : Round(centre, radius, 0, angle, along: false)),
                 new(Slant, 60, true, end, stop)],
             [new(Upright, 1, Arc, 0), new(Arc, 1, Slant, 0)], [new(60, Arc, side > 0 ? 0 : 1)], planes,
             [
@@ -99,7 +99,7 @@ public class FamilyTurnedBendTests
                 // The file tells the slope of the leg a second time, from the plane across the axis of the upright leg.
                 new(Lean, [new(Slant, 0, -1), new(PlaneX, 0, -1)], AngleLabel, angle, 12, FamilyRules.UnlockedSegmentFlag, false),
             ],
-            [new(Radial, new(Arc, 0, -1), Bend, Radius, 12, 0, false, 0)],
+            [new(Radial, new(Arc, 0, -1), Bend, radius, 12, 0, false, 0)],
             [
                 Driver(Upright, Arc), Driver(Arc, Slant), Measured(Radial, "RadialDim", Arc), Aligned(AlignX, Upright), Aligned(AlignZ0, Upright),
                 Aligned(AlignZ1, Upright), Measured(Length, "LinearDimString", Slant), Measured(Turn, "AngularDim", Arc),
@@ -126,6 +126,8 @@ public class FamilyTurnedBendTests
     [InlineData(0.9, 1, 0.4)]
     [InlineData(0.3, 1.5, 0.25)]
     [InlineData(1.2, 0.7, 0.5)]
+    // A right angle: the leg runs along the other axis, and its end has both its coordinates from the relations.
+    [InlineData(Math.PI / 2, 1, 0.4)]
     public void TheLegTurnsWithTheLabelAndKeepsItsLength(double angle, double length, double radius) =>
         Assert.Equal(Expected(angle, length, radius), SyntheticSweep.Volume(Faces(Records(), angle, length, radius)), 1e-9);
 
@@ -146,11 +148,11 @@ public class FamilyTurnedBendTests
 
     private static void AssertRefused(FamilyRecords records, string detail) => SyntheticSweep.AssertRefused(records, "unsupported-construct", detail);
 
-    // A label that is no angle between zero and a right angle gives the leg no slope: the type is refused.
+    // A label that is no angle between zero and a right angle (itself included) gives the leg no slope: the type is refused.
     [Theory]
     [InlineData(0)]
     [InlineData(-0.2)]
-    [InlineData(Math.PI / 2)]
+    [InlineData(Math.PI / 2 + 1e-6)]
     [InlineData(2)]
     public void ALabelBeyondARightAngleIsRefused(double angle)
     {
@@ -414,4 +416,63 @@ public class FamilyTurnedBendTests
     [InlineData(2, 0.7)]
     public void ALegBetweenTwoArcsRunsFromArcToArcInEveryPlane(int shift, double angle) =>
         Assert.Equal(SBendExpected(angle), SyntheticSweep.Volume(SBendFaces(SyntheticSweep.Permuted(SBend(), shift), angle)), 1e-9);
+
+    // ---- A label of a right angle ----
+
+    // The path run from the other end: the leg is the first of the path, and its end is where the path starts.
+    private static FamilyRecords Backwards(FamilyRecords records)
+    {
+        var sweep = records.Sweeps![0];
+        return records with { Sweeps = [sweep with { Path = [.. sweep.Path.Reverse().Select(curve => curve with { Reversed = !curve.Reversed })] }] };
+    }
+
+    // The leg ends where the label puts it, which is along an axis at a right angle: the end is placed in both coordinates and no
+    // axis holds it, so it may run along the one the saved type has it running least along.
+    [Theory]
+    [InlineData(Math.PI / 4)]
+    [InlineData(89.999 * Math.PI / 180)]
+    [InlineData(Math.PI / 2)]
+    [InlineData(Math.PI / 2 + 1e-10)]
+    public void TheLegRunsAlongAnAxisAtARightAngle(double angle)
+    {
+        foreach (int shift in new[] { 0, 1, 2 })
+            foreach (int side in new[] { 1, -1 })
+            {
+                var records = SyntheticSweep.Permuted(Records(Saved, side), shift);
+                Assert.Equal(Expected(angle, 1.3, 0.35), SyntheticSweep.Volume(Faces(records, angle, 1.3, 0.35)), 1e-9);
+            }
+    }
+
+    [Fact]
+    public void TheLegRunsAlongAnAxisAtARightAngleWherePathIsRunFromItsEnd()
+    {
+        double angle = Math.PI / 2;
+        foreach (int shift in new[] { 0, 1, 2 })
+            Assert.Equal(Expected(angle, 1.3, 0.35), SyntheticSweep.Volume(Faces(Backwards(SyntheticSweep.Permuted(Records(), shift)), angle, 1.3, 0.35)), 1e-9);
+    }
+
+    // The leg of a right angle lies along the axis across the upright leg: it ends its length past the end of the arc there, level
+    // with it (the profile stands at the corner of the path, so the end face is at the end of the path).
+    [Fact]
+    public void TheEndOfTheLegAtARightAngleIsAtTheEndOfTheArcPlusItsLength()
+    {
+        var corners = Faces(Records(), Math.PI / 2, 1.3, 0.35).SelectMany(face => face.OuterVertices!).ToList();
+
+        Assert.Equal(0.35 + 1.3, corners.Max(corner => corner[0]), 1e-9);
+        Assert.Equal(1.35 + 0.1, corners.Where(corner => corner[0] > 0.5).Max(corner => corner[2]), 1e-9);
+        Assert.Equal(1.35 - 0.1, corners.Where(corner => corner[0] > 0.5).Min(corner => corner[2]), 1e-9);
+    }
+
+    // A leg between two arcs has no length to run along the cosine and the sine: its slope is the tangent of the label, which a
+    // right angle has none of.
+    [Fact]
+    public void ALegBetweenTwoArcsAtARightAngleIsRefused()
+    {
+        var solution = FamilySolver.Solve(Built(SBend()), new Dictionary<long, double>
+        {
+            [SyntheticSweep.Width] = 2, [SyntheticSweep.Height] = 2, [SyntheticSweep.Depth] = 0.2, [Bend] = Radius, [Bend2] = Second, [AngleLabel] = Math.PI / 2,
+        });
+
+        Assert.Equal("inconsistent", solution.Refusal?.Code);
+    }
 }

@@ -16,9 +16,39 @@ public partial class FamilyTypeProgramTests
     public void ALegThatALabelTurnsIsComputedAsInCSharp()
     {
         var codes = AssertSame(Prepared(Model(FamilyTurnedBendTests.Records())),
-            TurnedBy(0.6), TurnedBy(0.9, 1.4), TurnedBy(0.3, 0.7, 0.25), TurnedBy(Math.PI / 2), TurnedBy(0), TurnedBy(-0.1), TurnedBy(2));
+            TurnedBy(0.6), TurnedBy(0.9, 1.4), TurnedBy(0.3, 0.7, 0.25), TurnedBy(89.999 * Math.PI / 180), TurnedBy(Math.PI / 2),
+            TurnedBy(Math.PI / 2 + 1e-6), TurnedBy(0), TurnedBy(-0.1), TurnedBy(2));
 
-        Assert.Equal(["", "", "", "inconsistent", "inconsistent", "inconsistent", "inconsistent"], codes);
+        Assert.Equal(["", "", "", "", "", "inconsistent", "inconsistent", "inconsistent", "inconsistent"], codes);
+    }
+
+    // The same leg that a reference line holds in line (FamilyPressBendTests): the end of the arc is on the line in the types that
+    // are tangent, up to a right angle, and a type whose radius leaves the line is refused by the page as by C#.
+    [SkippableFact]
+    public void ALegAlignedToALineThatALabelTurnsIsComputedAsInCSharp()
+    {
+        var codes = AssertSame(Prepared(Model(FamilyPressBendTests.Records())),
+            TurnedBy(0.6, 1, FamilyPressBendTests.RadiusOf(0.6)), TurnedBy(0.9, 1.4, FamilyPressBendTests.RadiusOf(0.9)),
+            TurnedBy(Math.PI / 2, 1, FamilyPressBendTests.RadiusOf(Math.PI / 2)), TurnedBy(0.6, 1, FamilyPressBendTests.RadiusOf(0.6) * 1.1),
+            TurnedBy(2, 1, FamilyPressBendTests.RadiusOf(2)));
+
+        Assert.Equal(["", "", "", "inconsistent", "inconsistent"], codes);
+    }
+
+    // At a right angle the end of the leg is placed in both coordinates and no axis holds it: the page puts it as C# does, in every
+    // plane and for the path mirrored.
+    [SkippableTheory]
+    [InlineData(0, 1)]
+    [InlineData(1, 1)]
+    [InlineData(2, 1)]
+    [InlineData(0, -1)]
+    [InlineData(2, -1)]
+    public void ALegAtARightAngleIsComputedAsInCSharp(int shift, int side)
+    {
+        var codes = AssertSame(Prepared(Model(SyntheticSweep.Permuted(FamilyTurnedBendTests.Records(0.6, side), shift))),
+            TurnedBy(Math.PI / 4), TurnedBy(Math.PI / 2, 1.3, 0.35), TurnedBy(Math.PI / 2 + 1e-6));
+
+        Assert.Equal(["", "", "inconsistent"], codes);
     }
 
     [SkippableFact]

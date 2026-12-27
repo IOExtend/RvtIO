@@ -330,6 +330,10 @@
   // A number that is not finite has no exact value.
   const exactly = (value) => (Number.isFinite(value) ? fractionOf(value) : null);
 
+  // The sine or the cosine of the label of a turn (FamilySolver.Turned): a label within SLOPE_LIMIT of a right angle is one, whose
+  // cosine is 0 and not the 6e-17 that the nearest double to half a pi has.
+  const turned = (angle, sine) => (Math.abs(angle - Math.PI / 2) <= SLOPE_LIMIT ? (sine ? 1 : 0) : sine ? Math.sin(angle) : Math.cos(angle));
+
   const solveOnce = (model, values, alongLines, centres, guides = false, exact = false) => {
     const targets = [];
     // The tangent a slope takes in this type, where a label gives it; null where the coefficients stand.
@@ -339,7 +343,7 @@
       let scale = 1;
       if (equation.trig !== undefined) {
         if (!values.has(equation.trig)) return refusalOfIds('underdetermined', [equation.trig]);
-        scale = equation.sine ? Math.sin(values.get(equation.trig)) : Math.cos(values.get(equation.trig));
+        scale = turned(values.get(equation.trig), equation.sine === true);
       }
       if (equation.parameter === null) targets.push(equation.constant * scale);
       else if (values.has(equation.parameter)) {
@@ -353,14 +357,14 @@
       const angle = values.get(equation.slope);
       // Only an angle between zero and a half turn, on the side of a right angle that the file saved it on, and not a right angle
       // (a line straight up has no tangent), gives a slope; a label that is not a number gives none. The sine and the cosine of an
-      // arc's turn (fn 1 and 2) are only taken below a right angle.
+      // arc's turn (fn 1 and 2) are taken up to a right angle (as FamilySolver.SlopeScale).
       if (equation.fn === undefined) {
         if (!(angle > 0 && angle < Math.PI && (angle > Math.PI / 2) === equation.obtuse && Math.abs(Math.cos(angle)) > SLOPE_LIMIT))
           return refusalOfIds('inconsistent', [equation.source]);
         tangents.push(Math.abs(Math.tan(angle)));
       } else {
-        if (!(angle > 0 && angle < Math.PI / 2)) return refusalOfIds('inconsistent', [equation.source]);
-        tangents.push(equation.fn === 1 ? Math.sin(angle) : Math.cos(angle));
+        if (!(angle > 0 && angle <= Math.PI / 2 + SLOPE_LIMIT)) return refusalOfIds('inconsistent', [equation.source]);
+        tangents.push(turned(angle, equation.fn === 1));
       }
     }
     // The coefficient of the term `index` of a relation: of a slope a label gives, those after the first two are the tangent, with
@@ -1175,6 +1179,8 @@
     const slant = starting ?? ending;
     if (slant === null) return at;
     const held = starting !== null ? slant[1] : slant[2];
+    // The end of a leg a label turns has both its coordinates.
+    if (held < 0) return at;
     const free = 3 - sweep.normal - held;
     const [from, to] = slantLine(sweep, positions, slant);
     at[free] = from[free] + (at[held] - from[held]) * (to[free] - from[free]) / (to[held] - from[held]);
@@ -1240,7 +1246,7 @@
       const slant = slantOf(sweep, segment);
       if (slant === null) continue;
       const [from, to] = slantLine(sweep, positions, slant);
-      for (const held of [slant[1], slant[2]]) if (!(Math.abs(to[held] - from[held]) > TOLERANCE)) return false;
+      for (const held of [slant[1], slant[2]]) if (held >= 0 && !(Math.abs(to[held] - from[held]) > TOLERANCE)) return false;
       const run = sweepRun(sweep, positions, segment);
       if (!run.every(Number.isFinite) || !(sweepLength(sweep, stored, segment) > TOLERANCE)) return false;
       if (!(dotOf(run, sweepRun(sweep, stored, segment)) > TOLERANCE)) return false;

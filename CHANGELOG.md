@@ -16,9 +16,27 @@ API between minor releases.
     across the axis telling the slope of the leg. The label turns the slanted leg in every type, which stays
     tangent to the arc (the end of the arc is the centre plus the radius by the cosine and the sine of the label; a leg with a labelled
     length runs that long along the cosine and the sine, and one between two such arcs of one label, the same way, lies on the line
-    through both). A label at or beyond a right angle, or an arc whose angle, lock, label or turning does not meet this, is refused
-    (the page does the same). The equation carries a slope function (tangent, sine or cosine). New tests: `FamilyTurnedBendTests`,
-    `FamilyTypeProgramTests`.
+    through both). A label beyond a right angle, or an arc whose angle, lock, label or turning does not meet this, is refused
+    (the page does the same). A label of a right angle (within 1e-9 of one) is computed for a leg with a labelled length: the end of the
+    leg is a point of the model in both coordinates (no axis holds it), so the leg may run along an axis in a type; a leg between two
+    arcs has no length and keeps the tangent of the label, which a right angle has none of, and is refused there. The equation carries
+    a slope function (tangent, sine or cosine). New tests: `FamilyTurnedBendTests`, `FamilyRightAngleTests`,
+    `FamilyTypeProgramTests`, `FamilyTypeProgramRightAngleTests`.
+  - The same bend with no end of the arc held by any constraint, where the sketch places the start of the arc by two locked
+    alignments to planes and locks the leg, as a whole line, in line with a reference line of another sketch: that line starts at a
+    corner two planes that stay hold and leans from a plane that stays by the label that turns the arc. The end of the arc is then
+    the corner plus a reach along the line (one more unknown, the cosine and the sine of the label on its two coordinates), which
+    makes the arc tangent to the axis leg in every type or refuses the type; the sketch of the line is read by nothing (it names
+    only older planes, and what it names is placed without it). A family saved at a right angle is refused. New tests: `FamilyPressBendTests`,
+    `FamilyPressBendRightAngleTests`, `FamilyTypeProgramTests`.
+  - An instance of a loaded family that no type shows (its visibility parameter is a no in every type of the family that is read
+    itself, not of one loaded into another, whose holder can hand it that parameter; and it cuts no form), that
+    stands on nothing, is unpinned and is named only by lengths along no axis and by labelled or locked angles, is left out of the
+    shape with those relations; what they name besides it must stand without them (a plane that stays or is placed, a line that
+    the other relations place; a line of the sketch of a reference line counts as placed where that sketch places it by itself:
+    planes that stand cross at its corner, a label or a lock gives each line its direction from a plane or a line that has one, and a
+    length is held), else the family is refused. A connector on a line that nothing names follows the line and keeps a sketch no
+    relation reads. New tests: `FamilyHiddenInstanceTests`, `FamilyPressSketchTests`, `FamilyDraggedSketchTests`.
   - A radial array of loaded instances is read (its centre, circle, angles and count) and computed: each member stands the
     radius of the type from the centre along the direction the file stores, the stored state must equal the turn of the first
     member by the stored angles (else refused), one dimension must name the array, and a type that gives another count or a

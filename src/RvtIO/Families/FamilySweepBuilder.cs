@@ -211,7 +211,8 @@ internal static class FamilySweepBuilder
         double[] at = [At(vertex.X), At(vertex.Y), At(vertex.Z)];
         var (slant, held) = SlantOf(sweep, corner) is { } starting ? (starting, starting.HeldStart)
             : SlantOf(sweep, corner - 1) is { } ending ? (ending, ending.HeldEnd) : (null, -1);
-        if (slant == null) return at;
+        // The end of a leg a label turns has both its coordinates.
+        if (slant == null || held < 0) return at;
         int free = 3 - sweep.Normal - held;
         var (from, to) = LineOf(sweep, positions, slant);
         at[free] = from[free] + (at[held] - from[held]) * (to[free] - from[free]) / (to[held] - from[held]);
@@ -281,7 +282,7 @@ internal static class FamilySweepBuilder
             if (SlantOf(sweep, segment) is not { } slant) continue;
             // Each corner is a place on the line from the one coordinate that holds it, so the line must not run along that one.
             var (from, to) = LineOf(sweep, positions, slant);
-            foreach (int held in new[] { slant.HeldStart, slant.HeldEnd })
+            foreach (int held in new[] { slant.HeldStart, slant.HeldEnd }.Where(held => held >= 0))
                 if (!(Math.Abs(to[held] - from[held]) > Tolerance)) return false;
             var run = Run(sweep, positions, segment);
             if (!run.All(double.IsFinite) || !(Length(sweep, stored, segment) > Tolerance)) return false;

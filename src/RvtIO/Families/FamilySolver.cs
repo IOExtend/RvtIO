@@ -27,14 +27,19 @@ internal static class FamilySolver
         angle > 0 && angle < Math.PI && (angle > Math.PI / 2) == obtuse && Math.Abs(Math.Cos(angle)) > SlopeLimit;
 
     /// <summary>What a label scales the terms after the first two of a relation by in a type (see <see cref="FamilyEquation.SlopeFunction"/>):
-    /// null where the label gives none. The sine and the cosine of an arc's turn are only taken below a right angle, which is the
+    /// null where the label gives none. The sine and the cosine of an arc's turn are taken up to a right angle, which is the
     /// way the file draws it.</summary>
     internal static double? SlopeScale(FamilyEquation equation, double angle) => equation.SlopeFunction switch
     {
         FamilySlopeFunction.Tangent => GivesSlope(angle, equation.SlopeObtuse) ? Math.Abs(Math.Tan(angle)) : null,
-        FamilySlopeFunction.Sine => angle > 0 && angle < Math.PI / 2 ? Math.Sin(angle) : null,
-        _ => angle > 0 && angle < Math.PI / 2 ? Math.Cos(angle) : null,
+        FamilySlopeFunction.Sine => angle > 0 && angle <= Math.PI / 2 + SlopeLimit ? Turned(angle, true) : null,
+        _ => angle > 0 && angle <= Math.PI / 2 + SlopeLimit ? Turned(angle, false) : null,
     };
+
+    /// <summary>The sine or the cosine of the label of a turn: a label within <see cref="SlopeLimit"/> of a right angle is one, whose
+    /// cosine is 0 and not the 6e-17 that the nearest double to half a pi has.</summary>
+    internal static double Turned(double angle, bool sine) =>
+        Math.Abs(angle - Math.PI / 2) <= SlopeLimit ? (sine ? 1 : 0) : sine ? Math.Sin(angle) : Math.Cos(angle);
 
     /// <summary>The coefficient of the term <paramref name="index"/> of a relation in a type. Of a slope that a label gives (see
     /// <see cref="FamilyEquation.SlopeParameterId"/>), the terms after the first two are the tangent the label has, with the

@@ -334,6 +334,9 @@ internal sealed record FamilyCombinationRecord(int Id, IReadOnlyList<int> Member
 /// <summary>A field of a record of the family that refers to another element.</summary>
 internal sealed record FamilyReferrer(int RecordId, string ClassName, string Field, int TargetId);
 
+/// <summary>An element that a relation left out of the records names (<c>Relation</c> is the id of that relation).</summary>
+internal sealed record FamilyLeftOut(int Relation, FamilyReference Reference);
+
 /// <summary>A property of an element that a family parameter drives.</summary>
 internal sealed record FamilyAssociation(int ElementId, long ElementPropertyId, long FamilyParameterId);
 
@@ -469,6 +472,11 @@ internal sealed record FamilyRecords(IReadOnlyList<FamilyDimensionRecord> Dimens
     /// <summary>The connectors on reference planes, on sketch lines or on the loop of edges of a face that a dimension names. Null
     /// when that is not read.</summary>
     public IReadOnlyDictionary<int, FamilyConnectorRecord>? Connectors { get; init; }
+
+    /// <summary>What the relations that <see cref="FamilyEmptyContent.HideInstances"/> left out, because they only placed an instance no type
+    /// shows, name besides that instance. Each of those has to stand where it does without them (the model builder checks it): a
+    /// relation that moved one of them would be a place the shape depends on.</summary>
+    public IReadOnlyList<FamilyLeftOut> LeftOut { get; init; } = [];
 
     /// <summary>The linear arrays of the family.</summary>
     public IReadOnlyList<FamilyArrayRecord> Arrays { get; init; } = [];

@@ -32,7 +32,7 @@ internal enum FamilySlopeFunction
 /// A relation without the parameter takes the coefficients as they are.
 /// With a <c>SlopeFunction</c> of sine or cosine the others of those terms are the sine or the cosine of the label instead: the end of
 /// an arc that the label turns by its angle from an end on an axis is the centre plus the radius times them; such a label is an
-/// angle below a right angle in every type.
+/// angle up to a right angle in every type.
 /// With a <c>TrigParameterId</c> the relation is the run of a point along one axis from another, along a line a label turns: its
 /// right side is (<c>Sign</c>·the value of <c>ParameterId</c> + <c>Constant</c>) times the cosine (the sine, with <c>TrigSine</c>)
 /// of the label, so the length along the line may be a label too.
@@ -50,7 +50,7 @@ internal sealed record FamilyEquation(IReadOnlyList<FamilyTerm> Terms, long? Par
         if (TrigParameterId is long turn)
         {
             if (!values.TryGetValue(turn, out double angle)) return (null, turn);
-            scale = TrigSine ? Math.Sin(angle) : Math.Cos(angle);
+            scale = FamilySolver.Turned(angle, TrigSine);
         }
         if (ParameterId is not long parameter) return (Constant * scale, null);
         if (!values.TryGetValue(parameter, out double value)) return (null, parameter);
@@ -217,7 +217,8 @@ internal readonly record struct FamilyGap(FamilyVertex First, FamilyVertex Secon
 /// coordinate of each is where the line is at that one, which is no variable: the vertex of the path repeats the variable of
 /// the held coordinate there, and the line replaces it. What holds the coordinate is the plane an end of the leg is aligned to,
 /// or the axis leg an arc joins it to. An <c>Own</c> leg has no arc at either end and no line but its own: <c>From</c> and <c>To</c>
-/// are its two corners, and the legs next to it meet it at mitres.
+/// are its two corners, and the legs next to it meet it at mitres. A held axis of -1 is a corner that is a point of the model in both
+/// coordinates (the end of a leg a label turns): the vertex is the corner as it is, it is on the line because the line goes through it.
 /// </summary>
 internal sealed record FamilySlant(FamilyVertex From, FamilyVertex To, int HeldStart, int HeldEnd, bool Own = false)
 {

@@ -53,6 +53,26 @@ internal static class FamilyEmptyContent
             && DrawsNothing(loaded, depth + 1));
     }
 
+    /// <summary>The instances whose visibility parameter holds a no in every type of the family: no type shows them. Not one that cuts
+    /// a form (<paramref name="cutters"/>: a void is not hidden by its visibility here), nor one with a type that has no number for
+    /// the parameter. Only for the family that is read itself (<paramref name="depth"/> 0): the family that holds a loaded one can hand
+    /// it a value for the parameter, so that its own types do not say what the instance shows there.</summary>
+    internal static HashSet<int> NeverShown(FamilyRecords records, RvtFamilyTypes types, IEnumerable<int> cutters, int depth = 0)
+    {
+        var shown = new HashSet<int>();
+        if (depth > 0 || types.Types.Count == 0 || records.Instances is not { Count: > 0 } instances) return shown;
+        var values = types.Types.Select(Meshes.ElementMeshes.ValuesOf).ToList();
+        var cutting = cutters.ToHashSet();
+        foreach (var instance in instances.Where(instance => instance.Shown && !cutting.Contains(instance.Id)))
+        {
+            var bound = records.Associations.Where(a => a.ElementId == instance.Id && a.ElementPropertyId == (long)BuiltInParameter.IS_VISIBLE_PARAM)
+                .Select(a => a.FamilyParameterId).Distinct().ToList();
+            if (bound is [var parameter] && values.All(type => type.TryGetValue(parameter, out double value) && value == 0))
+                shown.Add(instance.Id);
+        }
+        return shown;
+    }
+
     /// <summary>The records without the dimensions that only concern content no type shows, and without the forms no type
     /// draws that no relation names.</summary>
     internal static FamilyRecords Prune(FamilyRecords records)
@@ -84,6 +104,57 @@ internal static class FamilyEmptyContent
             Revolutions = placed.Revolutions?.Where(form => Kept(form.Id)).ToList(),
             Sweeps = placed.Sweeps?.Where(form => Kept(form.Id)).ToList(),
         }, forms.Where(id => !computed.Contains(id)), standing);
+    }
+
+    /// <summary>The records with the instances no type shows (<paramref name="never"/>, see <see cref="NeverShown"/>) taken out of
+    /// the shape, and without the relations that place them, for an instance that stands on nothing, is not pinned and is named
+    /// by nothing but those relations, all of them lengths along no axis (no reader places an instance by one) and angles; and
+    /// those instances. Such an instance has only itself to move: what the relations name besides it
+    /// (<see cref="FamilyRecords.LeftOut"/>) has to stand where it does without them, which the model builder checks. An
+    /// instance with any other relation is left as it is.</summary>
+    internal static (FamilyRecords Records, HashSet<int> Hidden) HideInstances(FamilyRecords records, HashSet<int> never)
+    {
+        var hidden = new HashSet<int>();
+        if (never.Count == 0 || records.Instances is not { } instances) return (records, hidden);
+        var dimensions = new HashSet<int>();
+        var angles = new HashSet<int>();
+        var left = new List<FamilyLeftOut>();
+        foreach (var instance in instances.Where(instance => instance.Shown && never.Contains(instance.Id)))
+        {
+            var lengths = records.Dimensions.Where(d => d.References.Any(r => r.ElementId == instance.Id)).ToList();
+            var turns = (records.AngularDimensions ?? []).Where(a => a.References.Any(r => r.ElementId == instance.Id)).ToList();
+            var named = lengths.Select(d => d.Id).Concat(turns.Select(a => a.Id)).ToHashSet();
+            // Nothing stands on it, it is no member of a group or a shared part, and no form is cut by it.
+            if (named.Count == 0 || instance.Pinned || instance.HostId > 0 || instance.Host != null
+                || records.CutForms.Values.Any(cutters => cutters.Contains(instance.Id))
+                || instances.Any(other => other.Id != instance.Id && (other.HostId == instance.Id || other.Host?.ElementId == instance.Id))
+                || records.Referrers.Any(r => r.RecordId == instance.Id && (r.Field == FamilyRules.SuperInstanceField
+                    || r.Field == "ElementGroupMembership.GroupMembership.m_groupId"))
+                || records.Referrers.Any(r => r.TargetId == instance.Id && r.RecordId != instance.Id && !named.Contains(r.RecordId))
+                || records.Extrusions.Any(form => form.PlaneHost?.ElementId == instance.Id)
+                || (records.Revolutions ?? []).Any(form => form.PlaneHost?.ElementId == instance.Id)
+                || (records.Sweeps ?? []).Any(form => form.PathHost?.ElementId == instance.Id)
+                // Only what no reader places an instance by: a length along no axis, and an angle, each of known flags.
+                || lengths.Any(d => FamilyModelBuilder.AxisOf(d.Axis) != null || !d.HasKnownFlags || d.IsEquality
+                    || !FamilyModelBuilder.KnownSegments(d))
+                || turns.Any(a => !FamilyRules.IsKnownDimensionFlags(false, a.Flags)
+                    || a.SegmentFlags is not (FamilyRules.UnlockedSegmentFlag or FamilyRules.LockedSegmentFlag)))
+                continue;
+            hidden.Add(instance.Id);
+            dimensions.UnionWith(lengths.Select(d => d.Id));
+            angles.UnionWith(turns.Select(a => a.Id));
+            left.AddRange(lengths.SelectMany(d => d.References.Where(r => r.ElementId != instance.Id).Select(r => new FamilyLeftOut(d.Id, r))));
+            left.AddRange(turns.SelectMany(a => a.References.Where(r => r.ElementId != instance.Id).Select(r => new FamilyLeftOut(a.Id, r))));
+        }
+        if (hidden.Count == 0) return (records, hidden);
+        return (records with
+        {
+            Instances = [.. instances.Select(instance => hidden.Contains(instance.Id) ? instance with { Shown = false } : instance)],
+            Dimensions = [.. records.Dimensions.Where(d => !dimensions.Contains(d.Id))],
+            AngularDimensions = records.AngularDimensions?.Where(a => !angles.Contains(a.Id)).ToList(),
+            Referrers = [.. records.Referrers.Where(r => !dimensions.Contains(r.RecordId) && !angles.Contains(r.RecordId))],
+            LeftOut = [.. records.LeftOut, .. left],
+        }, hidden);
     }
 
     // A level or a pinned plane stays where it is against anything.
