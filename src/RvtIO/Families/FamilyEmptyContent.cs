@@ -108,8 +108,8 @@ internal static class FamilyEmptyContent
 
     /// <summary>The records with the instances no type shows (<paramref name="never"/>, see <see cref="NeverShown"/>) taken out of
     /// the shape, and without the relations that place them, for an instance that stands on nothing, is not pinned and is named
-    /// by nothing but those relations, all of them lengths along no axis (no reader places an instance by one) and angles; and
-    /// those instances. Such an instance has only itself to move: what the relations name besides it
+    /// by nothing but lengths along no axis (no reader places an instance by one) or angles, each with at most two witnesses,
+    /// and those instances. Such an instance has only itself to move: what the relations name besides it
     /// (<see cref="FamilyRecords.LeftOut"/>) has to stand where it does without them, which the model builder checks. An
     /// instance with any other relation is left as it is.</summary>
     internal static (FamilyRecords Records, HashSet<int> Hidden) HideInstances(FamilyRecords records, HashSet<int> never)
@@ -135,10 +135,13 @@ internal static class FamilyEmptyContent
                 || (records.Revolutions ?? []).Any(form => form.PlaneHost?.ElementId == instance.Id)
                 || (records.Sweeps ?? []).Any(form => form.PathHost?.ElementId == instance.Id)
                 // Only what no reader places an instance by: a length along no axis, and an angle, each of known flags.
+                // A chain with more than two witnesses can hold two visible elements to each other; leaving it out would
+                // lose that relation with the instance.
                 || lengths.Any(d => FamilyModelBuilder.AxisOf(d.Axis) != null || !d.HasKnownFlags || d.IsEquality
-                    || !FamilyModelBuilder.KnownSegments(d))
+                    || !FamilyModelBuilder.KnownSegments(d) || d.References.Count > 2)
                 || turns.Any(a => !FamilyRules.IsKnownDimensionFlags(false, a.Flags)
-                    || a.SegmentFlags is not (FamilyRules.UnlockedSegmentFlag or FamilyRules.LockedSegmentFlag)))
+                    || a.SegmentFlags is not (FamilyRules.UnlockedSegmentFlag or FamilyRules.LockedSegmentFlag)
+                    || a.References.Count > 2))
                 continue;
             hidden.Add(instance.Id);
             dimensions.UnionWith(lengths.Select(d => d.Id));
