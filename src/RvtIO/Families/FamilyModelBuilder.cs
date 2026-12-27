@@ -943,13 +943,14 @@ internal static class FamilyModelBuilder
                 || constraints.Count(c => c is { ClassName: "VarSketchDistConstrObj", CurveId: int curve, Distance: double distance }
                     && curve == leg.Id && Math.Abs(distance - length) <= Tolerance) != 1)
                 return null;
-            // The free end of the slanted leg is placed by two locked alignments to planes across the two axes of the sketch.
+            // The free end of the slanted leg is placed by two locked alignments to planes across the two axes of the sketch. A relation
+            // that names the leg twice has no other reference; the default one is no whole plane, so the bend is not read.
             var onLeg = records.Dimensions.Where(d => d.References.Any(r => r.ElementId == leg.Id)).ToList();
             int[] axes = [(normal + 1) % 3, (normal + 2) % 3];
             if (onLeg.Count != 2 || onLeg.Any(d => !(d.IsAlignment && d.HasKnownFlags && d.References.Count == 2 && d.DrivenSegments.Count == 0
                     && d.SegmentFlags is [FamilyRules.LockedSegmentFlag] && d.ParameterIds is [-1] && d.SegmentValues is [var gap]
                     && Math.Abs(gap) <= Tolerance && d.References.Contains(new(leg.Id, 0, 0))
-                    && d.References.Single(r => r.ElementId != leg.Id) is { GeometryTag: 0, SubTag: -1 } plane
+                    && d.References.SingleOrDefault(r => r.ElementId != leg.Id) is { GeometryTag: 0, SubTag: -1 } plane
                     && _planes.TryGetValue(plane.ElementId, out var datum) && AxisOf(datum.Normal) is int across && axes.Contains(across)))
                 || onLeg.Select(d => AxisOf(_planes[d.References.Single(r => r.ElementId != leg.Id).ElementId].Normal)).Distinct().Count() != 2)
                 return null;
@@ -957,7 +958,7 @@ internal static class FamilyModelBuilder
             if (Angles.Where(angle => angle.References.Any(r => r.ElementId == leg.Id)).ToList() is not [var slope]
                 || !IsReadAngle(slope) || slope is not { ParameterId: -1, Driven: false, SegmentFlags: FamilyRules.LockedSegmentFlag }
                 || slope.References.Count != 2 || !slope.References.Contains(new(leg.Id, 0, -1))
-                || slope.References.Single(r => r.ElementId != leg.Id) is not { GeometryTag: 0, SubTag: -1 } slopePlane
+                || slope.References.SingleOrDefault(r => r.ElementId != leg.Id) is not { GeometryTag: 0, SubTag: -1 } slopePlane
                 || !_planes.TryGetValue(slopePlane.ElementId, out var slopeDatum) || !axes.Contains(AxisOf(slopeDatum.Normal) ?? -1)
                 || Angles.Any(angle => angle.References.Any(r => r.ElementId == arc.Id || r.ElementId == axisLeg.Id)))
                 return null;
@@ -6042,9 +6043,10 @@ internal static class FamilyModelBuilder
             bool Locked(FamilyDimensionRecord dimension) => dimension is { IsAlignment: true, SegmentFlags: [FamilyRules.LockedSegmentFlag], ParameterIds: [-1] }
                 && dimension.SegmentValues is [var gap] && Math.Abs(gap) <= Tolerance && dimension.DrivenSegments.Count == 0;
             // The two planes the start of the leg is aligned to, locked: across the other two axes, so the start is where they cross.
+            // The default reference, of a relation that names the leg twice, is no whole plane.
             var starts = named.Where(dimension => Locked(dimension) && dimension.References.Count == 2
                 && dimension.References.Contains(new(a.Id, 0, 0))).ToList();
-            var planes = starts.Select(dimension => dimension.References.Single(reference => reference.ElementId != a.Id)).ToList();
+            var planes = starts.Select(dimension => dimension.References.SingleOrDefault(reference => reference.ElementId != a.Id)).ToList();
             if (starts.Count != 2 || planes.Any(plane => plane is not { GeometryTag: 0, SubTag: -1 } || !_planes.TryGetValue(plane.ElementId, out var held)
                     || !held.Stays || AxisOf(held.Normal) is not int axis || axis == k
                     || !(Math.Abs(held.Origin[axis] - a.Start[axis]) <= Tolerance))
@@ -6101,7 +6103,7 @@ internal static class FamilyModelBuilder
                 && Math.Abs(angle.Value - Math.PI / 2) <= Tolerance).ToList();
             if (namedAngles.Count != 2 || toLeg.Count != 1 || square.Count != 1) return;
             var drawnAngle = toLeg[0];
-            var planeOf = drawnAngle.References.Single(reference => reference.ElementId != a.Id);
+            var planeOf = drawnAngle.References.SingleOrDefault(reference => reference.ElementId != a.Id);
             if (planeOf is not { GeometryTag: 0, SubTag: -1 } || !_planes.TryGetValue(planeOf.ElementId, out var angled) || !angled.Stays
                 || AxisOf(angled.Normal) is not int angledAxis || angledAxis == k || drawnAngle.Rays is not { Count: 2 } rays) return;
             var turning = Angles.Where(angle => angle != drawnAngle && angle.References.Any(reference => reference.ElementId == instance.Id)).ToList();

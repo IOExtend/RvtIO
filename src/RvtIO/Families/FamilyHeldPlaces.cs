@@ -601,8 +601,9 @@ internal static class FamilyHeldPlaces
             foreach (var dimension in nested.Dimensions.Where(d => d.IsAlignment && d.HasKnownFlags && d.SegmentFlags is [FamilyRules.LockedSegmentFlag]
                 && d.References is [{ SubTag: -1 }, { SubTag: -1 }] && d.References.Any(r => r.ElementId == each.Id)))
             {
-                var held = dimension.References.First(r => r.ElementId != each.Id);
-                if (nested.Planes.FirstOrDefault(item => item.ElementId == held.ElementId) is not { Stays: true, Origin.Length: 3 } plane
+                // An alignment that names the line twice has no other reference; the default one is no whole element.
+                var held = dimension.References.FirstOrDefault(r => r.ElementId != each.Id);
+                if (held.SubTag != -1 || nested.Planes.FirstOrDefault(item => item.ElementId == held.ElementId) is not { Stays: true, Origin.Length: 3 } plane
                     || FamilyModelBuilder.AxisOf(plane.Normal) is not int axis || Math.Abs(plane.Origin[axis]) > Tolerance
                     || model.Places.TryGetValue((plane.ElementId, axis), out int moved) && !model.Variables[moved].Anchored
                     // A straight line is aligned to a plane it runs along: one that crosses it is held at no place of it.

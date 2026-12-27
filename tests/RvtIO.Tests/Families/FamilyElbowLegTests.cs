@@ -123,7 +123,7 @@ public class FamilyElbowLegTests
         "no right angle", "another label on the instance", "a marker that is not square", "a leg whose length no label gives",
         "an angle of the instance with no stored rays", "rays that are not the angle",
         "an angle of the instance drawn on the other side of the leg", "another instance standing on the instance",
-        "a plane of the instance on the leg that lies flat",
+        "a plane of the instance on the leg that lies flat", "a start aligned to itself", "an angle from the leg to itself",
     };
 
     [Theory]
@@ -156,6 +156,17 @@ public class FamilyElbowLegTests
             "another instance standing on the instance" => r with
             {
                 Instances = [.. r.Instances!, new(79, SymbolId, SymbolId, [0, 0.9, 0], Stand, -1, new FamilyReference(Instance, LegTag, -1), null, true)],
+            },
+            // A relation that names one element twice says nothing of another.
+            "a start aligned to itself" => r with
+            {
+                Dimensions = [.. r.Dimensions.Select(dimension => dimension.Id == Reach
+                    ? dimension with { References = [new(Leg, 0, 0), new(Leg, 0, 0)] } : dimension)],
+            },
+            "an angle from the leg to itself" => r with
+            {
+                AngularDimensions = [.. r.AngularDimensions!.Select(angle => angle.Id == Lean
+                    ? angle with { References = [new(Leg, 0, -1), new(Leg, 0, -1)] } : angle)],
             },
             "an angle of the instance drawn on the other side of the leg" => r with
             {

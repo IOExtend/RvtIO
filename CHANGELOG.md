@@ -364,6 +364,8 @@ API between minor releases.
 
 ### Fixed
 
+- A family whose alignment or angle names one line twice no longer fails with an unhandled exception where the reader looks for
+  the plane on its other side: such a relation holds nothing there, and the family is read by its other relations or refused.
 - A computed type of a family is no longer refused when a face of the file with a hair of warp and no stored surface is a facet
   of a curve of the cut, and no longer let through when a chord node is further off its curve than a chord can put it. An
   instance of a loaded family that stands on a work plane through a line of a sketch drawn on a plane that follows something a

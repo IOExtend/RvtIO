@@ -144,6 +144,32 @@ public class FamilyFixedBendTests
     public void ARelationOnTheArcIsRefused() =>
         AssertRefused(Records().Add(SyntheticFamily.Alignment(Moved, 0, (1, 0, -1), (Arc, 0, 1))), $"curve {Arc}");
 
+    // A relation that names one element twice says nothing of another: the family is refused, not failed on.
+    [Theory]
+    [InlineData(AlignX)]
+    [InlineData(AlignZ)]
+    public void AnAlignmentOfTheLegToItselfIsRefused(int id)
+    {
+        var records = Records();
+
+        AssertRefused(records with
+        {
+            Dimensions = [.. records.Dimensions.Select(dimension => dimension.Id == id
+                ? dimension with { References = [new(Slant, 0, 0), new(Slant, 0, 0)] } : dimension)],
+        }, $"curve {Arc}");
+    }
+
+    [Fact]
+    public void AnAngleFromTheLegToItselfIsRefused()
+    {
+        var records = Records();
+
+        AssertRefused(records with
+        {
+            AngularDimensions = [.. records.AngularDimensions!.Select(angle => angle with { References = [new(Slant, 0, -1), new(Slant, 0, -1)] })],
+        }, $"curve {Arc}");
+    }
+
     // A plane a label moves moves the free end of the leg with it: the file's choice of what stays is not known.
     private static Dictionary<long, double> Type(double offset) => new()
     {

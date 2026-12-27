@@ -130,6 +130,30 @@ public sealed class FamilyHeldPlacesTests
         Assert.Equal(0, source.Stored);
     }
 
+    // A relation that names one line twice says nothing of a plane: the others still hold the line.
+    [Theory]
+    [InlineData(Start)]
+    [InlineData(Along)]
+    public void AnAlignmentOfALineToItselfHoldsNothing(int line)
+    {
+        var records = AtOrigin(nested => nested with { Dimensions = [.. nested.Dimensions, SyntheticFamily.Alignment(305, 1, (line, 0, -1), (line, 0, -1))] });
+
+        Assert.Single(LineSources(records) ?? []);
+    }
+
+    // The reference such an alignment lacks is no element of the file, whatever element has the number 0.
+    [Fact]
+    public void AnAlignmentOfALineToItselfIsNotTakenForAPlaneNumberedZero()
+    {
+        var records = AtOrigin(nested => nested with
+        {
+            Planes = [.. nested.Planes, new(0, "RefPlane", 12, [0, 0, 0], [1, 0, 0], Pinned: true)],
+            Dimensions = [.. nested.Dimensions.Where(dimension => dimension.Id != 302), SyntheticFamily.Alignment(302, 0, (Along, 0, -1), (Along, 0, -1))],
+        });
+
+        Assert.Null(LineSources(records));
+    }
+
     public static TheoryData<string> NotHeldAtTheOrigin() => new()
     {
         "the sketch plane follows a plane that moves", "a plane that does not stay", "a plane not through the origin",
