@@ -753,6 +753,10 @@ internal static partial class TfBlockDeserializer
         internal readonly bool Complete = true;
         /// <summary>What a reader derived from the fields of this table, by name: the fields differ between tables, so the answer does too.</summary>
         internal readonly System.Collections.Concurrent.ConcurrentDictionary<string, object?> Derived = new();
+        /// <summary>The fields of the classes only the file has, whose numbers lie beyond <see cref="Chains"/>.</summary>
+        internal readonly System.Collections.Concurrent.ConcurrentDictionary<int, List<TfField>> FileOnlyChains = new();
+        /// <summary>The fixed byte size of a class at a depth of nesting, null for none.</summary>
+        internal readonly System.Collections.Concurrent.ConcurrentDictionary<(int Class, int Depth), int?> FixedSizes = new();
         /// <summary>The file this table stands for; null for the shipped Revit 2022 table.</summary>
         internal FileView? View;
 
@@ -835,13 +839,14 @@ internal static partial class TfBlockDeserializer
         {
             if (Volatile.Read(ref table.Chains[classId]) is { } cached) return cached;
         }
-        else if (table.View == null && _chainCache.TryGetValue(classId, out var cached)) return cached;
+        else if ((table.View == null ? _chainCache : table.FileOnlyChains).TryGetValue(classId, out var cached)) return cached;
         if (!TryGetClass(classId, out _)) return null;
         if (table.View is { } view)
         {
             // The fields of the class as the file stores them, in its order.
             var own = view.Chain(classId);
-            if (own == null || !indexed) return own;
+            if (own == null) return null;
+            if (!indexed) return table.FileOnlyChains.GetOrAdd(classId, own);
             return Interlocked.CompareExchange(ref table.Chains[classId], own, null) ?? own;
         }
         Span<int> chain = stackalloc int[32];
@@ -956,6 +961,9 @@ internal static partial class TfBlockDeserializer
         // that the other readers' scoped contracts do not take.
         public bool TailWalk;
         public bool ExactFamilyCutInputs;
+        /// <summary>The inline items read so far that took no bytes: the bytes of the record do not limit their number, and the
+        /// schema of the file can declare them nested many times over.</summary>
+        public int EmptyItems;
         public bool Take(int n) { if (Pos + n > End) return false; Pos += n; return true; }
 
         /// <summary>m_baseOrTop of the ColumnAttachment cell being read (its m_dormant follows in the same record); -1 outside.</summary>
@@ -2619,8 +2627,7 @@ internal static partial class TfBlockDeserializer
             int bit = CompoundLayerFieldBit(field);
             if (bit == 0 ? !field.Name.StartsWith("~", StringComparison.Ordinal) : (known & bit) != 0) return 0;
             known |= bit;
-            if (FixedFieldSize(field, 0) is not int bytes) return 0;
-            size += bytes;
+            if (FixedFieldSize(field, 0) is not int bytes || !AddFixedSize(ref size, bytes)) return 0;
         }
         return known == 127 ? size : 0;
     }
@@ -8534,6 +8541,7 @@ internal static partial class TfBlockDeserializer
                     {
                         var sub = SerializationFields(fileRef) ?? throw Fail;
                         foreach (var sf in CollectionsMarshal.AsSpan(sub)) ReadField(c, sf, queue, depth + 1, null);
+                        CountEmptyItem(c, start);
                     }
                     if (c.Pos - start >= sizeof(uint))
                     {
@@ -8578,7 +8586,9 @@ internal static partial class TfBlockDeserializer
                     var sink = capture != null && (CaptureAllFields || NativeFieldParameters.DeclaringClasses.Contains(f.Ref.Value)
                             || DerivedInputDeclaringClasses.Contains(f.Ref.Value))
                         ? new NativeParams() : null;
+                    int itemStart = c.Pos;
                     foreach (var sf in CollectionsMarshal.AsSpan(sub)) ReadField(c, sf, queue, depth + 1, sink);
+                    CountEmptyItem(c, itemStart);
                     if (sink != null) MergeKeyed(sink, capture!);
                     return;
                 }
@@ -10033,7 +10043,7 @@ internal static partial class TfBlockDeserializer
                 if (count > c.End - position) return 0;
                 position += (int)count;
             }
-            else if (FixedFieldSize(field, 0) is int size) position += size;
+            else if (FixedFieldSize(field, 0) is int size && size <= c.End - position) position += size;
             else return 0;
         }
         return 0;
@@ -10178,8 +10188,18 @@ internal static partial class TfBlockDeserializer
     {
         var sub = SerializationFields(cls) ?? throw Fail;
         if (depth > 40) throw Fail;
+        int start = c.Pos;
         foreach (var sf in sub) ReadField(c, sf, queue, depth + 1, capture);
+        CountEmptyItem(c, start);
     }
+
+    private static void CountEmptyItem(Cursor c, int start)
+    {
+        if (c.Pos == start && ++c.EmptyItems > MaxEmptyItems) throw Fail;
+    }
+
+    /// <summary>How many items without bytes one read may pass (see <see cref="Cursor.EmptyItems"/>).</summary>
+    internal const int MaxEmptyItems = 1_000_000;
 
     private static bool LooksLikePointerArray(Cursor c, int position)
     {

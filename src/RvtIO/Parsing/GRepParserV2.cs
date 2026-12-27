@@ -55,6 +55,7 @@ internal static partial class GRepParserV2
     {
         public byte[] D = [];
         public int Pos, End;
+        public int EmptyItems; // inline items read that took no bytes: the length of the block does not limit them
         public int ElementId;
         public ushort RootClass;
         public bool Debug;
@@ -3121,7 +3122,7 @@ internal static partial class GRepParserV2
         {
             var snap = (Pos: c.Pos, Q: c.Queue.Count, FO: c.FaceOrder.Count, SC: c.SurfClasses.Count,
                 E: c.Edges.Count, PM: c.PolyMeshes.Count, WS: c.WalkedSurfaces.Count, FC: c.FaceCount,
-                Sym: c.SymbolId, Trf: c.InstTrf, LE: c.LastEdgeEnd, Ins: c.Instances.Count);
+                Sym: c.SymbolId, Trf: c.InstTrf, LE: c.LastEdgeEnd, Ins: c.Instances.Count, Empty: c.EmptyItems);
             // Preserve the active tag-jump enumerator. The remaining probes only validate the payload.
             var savedTagBase = preserveTagJumpMap ? new FastMap<ushort, int>(c.TagBase) : null;
             c.ProbeUndo = undo ??= new ResyncUndo();
@@ -3138,6 +3139,8 @@ internal static partial class GRepParserV2
             finally { c.ProbeUndo = null; }
             // Roll the dry run back - the caller's loop re-walks for real.
             c.Pos = snap.Pos;
+            // Once over the limit the count stays, so that the next probes stop at their first item without bytes.
+            if (c.EmptyItems <= TfBlockDeserializer.MaxEmptyItems) c.EmptyItems = snap.Empty;
             // Only existing queue entries were visited. Their new children are the appended suffix.
             ForgetQueueChildren(c, snap.Q);
             c.Queue.RemoveRange(snap.Q, c.Queue.Count - snap.Q);
@@ -3486,7 +3489,14 @@ internal static partial class GRepParserV2
     private static void ReadInlineStruct(Cur c, int classId, int depth)
     {
         var fields = TfBlockDeserializer.SerializationFields(classId) ?? throw Stop;
+        int start = c.Pos;
         foreach (var field in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(fields)) ReadField(c, field, depth + 1);
+        CountEmptyItem(c, start);
+    }
+
+    private static void CountEmptyItem(Cur c, int start)
+    {
+        if (c.Pos == start && ++c.EmptyItems > TfBlockDeserializer.MaxEmptyItems) throw Stop;
     }
 
     private static bool TryReadScalar(Cur c, TfBlockDeserializer.TfField f, int depth)
@@ -3562,8 +3572,10 @@ internal static partial class GRepParserV2
                 {
                     if (fileRef < 0) return TryReadPoly(c, f.Name);
                     if (TfBlockDeserializer.SerializationFields(fileRef) is not { } stored) return false;
+                    int storedStart = c.Pos;
                     foreach (var sf in CollectionsMarshal.AsSpan(stored))
                         if (!TryReadField(c, sf, depth + 1)) return false;
+                    CountEmptyItem(c, storedStart);
                     return true;
                 }
                 if (f.Ref == 20)
@@ -3583,8 +3595,10 @@ internal static partial class GRepParserV2
                 {
                     var sub = TfBlockDeserializer.SerializationFields(f.Ref.Value);
                     if (sub == null) return false;
+                    int itemStart = c.Pos;
                     foreach (var sf in CollectionsMarshal.AsSpan(sub))
                         if (!TryReadField(c, sf, depth + 1)) return false;
+                    CountEmptyItem(c, itemStart);
                     return true;
                 }
                 return TryReadPoly(c, f.Name);

@@ -29,6 +29,7 @@ internal sealed class FileLayout
     private readonly Dictionary<int, int> _fileOf = new();
     // Decoders run on several threads.
     private readonly System.Collections.Concurrent.ConcurrentDictionary<int, Plan?> _plans = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<(int Class, int Depth), int?> _storedSizes = new();
 
     /// <summary>The width in bytes of an element identifier in the file (4 or 8).</summary>
     internal int IdWidth { get; }
@@ -85,7 +86,9 @@ internal sealed class FileLayout
             else if (f.Name == "m_nAtomType") typeAt = at;
             at += width;
         }
-        return valueAt < 0 || keyAt < 0 || typeAt < 0 ? null : new RegenEntryShape(length, valueAt, valueWidth, keyAt, keyWidth, typeAt, at);
+        // The value and the key are read as whole integers, and the atom type and the episode as two bytes inside the entry.
+        return valueAt < 0 || keyAt < 0 || typeAt < 0 || valueWidth is not (4 or 8) || keyWidth is not (4 or 8)
+            || typeAt + 2 > length || at + 2 > length ? null : new RegenEntryShape(length, valueAt, valueWidth, keyAt, keyWidth, typeAt, at);
     }
 
     /// <summary>The parts of an entry of an element header's regeneration history: its length and the offsets and widths of the
@@ -96,13 +99,17 @@ internal sealed class FileLayout
     // (type 3, a two-byte atom type) is the one scalar the shared table of widths has no entry for.
     private int? StoredSize(int classId, int depth)
     {
-        if (depth > 8 || Chain(_file, classId) is not { } fields) return null;
-        int total = 0;
-        foreach (var (_, f) in fields)
+        if (depth > 8) return null;
+        // Kept per class and depth: classes that name each other many times would otherwise be sized once per path through them.
+        if (_storedSizes.TryGetValue((classId, depth), out var known)) return known;
+        int? total = null;
+        if (Chain(_file, classId) is { } fields)
         {
-            if (FieldWidth(f, depth + 1) is not int width) return null;
-            total += width;
+            total = 0;
+            foreach (var (_, f) in fields)
+                if (FieldWidth(f, depth + 1) is not int width || (total += width) > TfBlockDeserializer.MaxFixedSize) { total = null; break; }
         }
+        _storedSizes[(classId, depth)] = total;
         return total;
     }
 
@@ -119,7 +126,7 @@ internal sealed class FileLayout
             14 when f.Ref is int r && r != 0 => StoredSize(r, depth),
             _ => null,
         };
-        return one * (f.Fixed ?? 1);
+        return one is int bytes ? TfBlockDeserializer.FixedSize(bytes, f.Fixed ?? 1) : null;
     }
 
     /// <summary>True when the file's schema declares the class.</summary>

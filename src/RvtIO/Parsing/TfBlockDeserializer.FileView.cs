@@ -105,11 +105,17 @@ internal static partial class TfBlockDeserializer
         foreach (var f in fields)
         {
             if (f.Name == field || f.Name == "~" + field) offset = total;
-            if (FixedFieldSize(f, 0) is not int size) return null;
-            total += size;
+            if (FixedFieldSize(f, 0) is not int size || !AddFixedSize(ref total, size)) return null;
         }
         return offset < 0 ? null : (total, offset);
     }
+
+    /// <summary>The largest fixed size a class or a field may have. The schema of the file declares the counts, and nested they
+    /// multiply beyond any integer: a size above this is refused, so that a sum of a position and a size cannot overflow.</summary>
+    internal const int MaxFixedSize = 1 << 24;
+
+    // Both numbers are at most MaxFixedSize, so the sum cannot overflow before it is checked.
+    private static bool AddFixedSize(ref int total, int size) => (total += size) <= MaxFixedSize;
 
     private static int? FixedFieldSize(TfField f, int depth)
     {
@@ -118,7 +124,7 @@ internal static partial class TfBlockDeserializer
         if ((f.Mods >> 4) == 1) count = f.Cnt ?? 1;
         else if ((f.Mods >> 4) != 0) return null;
         // A pointer field of the low kind 3 is four bytes; the other kinds are followed by a tag and have no fixed width.
-        if (f.Type == 14 && (f.Mods & 0x0F) == 3) return 4 * count;
+        if (f.Type == 14 && (f.Mods & 0x0F) == 3) return FixedSize(4, count);
         if ((f.Mods & 0x0F) != 0) return null;
         int? one = f.Type switch
         {
@@ -131,23 +137,35 @@ internal static partial class TfBlockDeserializer
             14 => (f.FileRef ?? f.Ref) switch
             {
                 20 => IdBytes,
-                int r when r > 0 && SerializationFields(r) is { } inner => FixedClassSize(inner, depth + 1),
+                int r when r > 0 => FixedClassSize(r, depth + 1),
                 _ => null,
             },
             _ => null,
         };
-        return one * count;
+        return one is int bytes ? FixedSize(bytes, count) : null;
     }
 
-    private static int? FixedClassSize(List<TfField> fields, int depth)
+    internal static int? FixedSize(int one, int count) =>
+        (long)one * count is >= 0 and <= MaxFixedSize and var size ? (int)size : null;
+
+    // Kept per class and depth: classes that name each other many times would otherwise be sized once per path through them.
+    private static int? FixedClassSize(int classId, int depth)
     {
-        int total = 0;
-        foreach (var f in fields)
+        var sizes = Table.FixedSizes;
+        if (sizes.TryGetValue((classId, depth), out var known)) return known;
+        int? result = null;
+        if (SerializationFields(classId) is { } fields)
         {
-            if (FixedFieldSize(f, depth) is not int size) return null;
-            total += size;
+            int total = 0;
+            result = 0;
+            foreach (var f in fields)
+            {
+                if (FixedFieldSize(f, depth) is not int size || !AddFixedSize(ref total, size)) { result = null; break; }
+                result = total;
+            }
         }
-        return total;
+        sizes[(classId, depth)] = result;
+        return result;
     }
 
     /// <summary>The number of bytes an element identifier takes in the file being read: four without a layout of the file.</summary>
@@ -216,8 +234,7 @@ internal static partial class TfBlockDeserializer
                 case "m_flags": flags = total; break;
             }
             // A GInfo of a release this reader has no layout for is read as 2022 stores it.
-            if (FixedFieldSize(f, 0) is not int size) return s_gInfo2022;
-            total += size;
+            if (FixedFieldSize(f, 0) is not int size || !AddFixedSize(ref total, size)) return s_gInfo2022;
         }
         return tag < 0 || control < 0 || category < 0 || flags < 0 ? s_gInfo2022 : new GInfoShape(total, tag, control, category, flags);
     }
@@ -266,20 +283,6 @@ internal static partial class TfBlockDeserializer
         // A class number of a field's reference: the 2022 class of the name, or the number of a class only the file has.
         private int Reference(int fileClass) =>
             _layout.Canonical(fileClass) is int canonical and > 0 ? canonical : OnlyInFile + fileClass;
-
-        private readonly ConcurrentDictionary<int, bool> _holdsIdentifier = new();
-
-        // Whether a class of the file is an element identifier or has fields that are.
-        private bool HoldsIdentifier(int fileClass) => _holdsIdentifier.GetOrAdd(fileClass, c => HoldsIdentifier(c, 0));
-
-        private bool HoldsIdentifier(int fileClass, int depth)
-        {
-            if (depth > 8 || _layout.OwnFields(fileClass) is not { } fields) return false;
-            if (_layout.FileClass(fileClass) is { Name: "ElementId" or "Identifier" }) return true;
-            foreach (var (_, field) in fields)
-                if (field.Type == 14 && field.Ref is int r && r != fileClass && HoldsIdentifier(r, depth + 1)) return true;
-            return false;
-        }
 
         /// <summary>A class only the file has, for the decoders that ask whether a class exists.</summary>
         internal TfClass? FileOnlyClass(int classId)

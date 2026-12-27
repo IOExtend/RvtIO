@@ -156,7 +156,7 @@ internal static partial class TfBlockDeserializer
             // A field of fixed width that Revit 2022 lacks (GElement's own id in a later release) is passed over.
             if (field.Name.StartsWith('~') && FixedFieldSize(field, 0) is int added)
             {
-                if (added > end - position) throw Fail;
+                if (added > end - position || added == 0 && ++itemCount > MaxEmptyItems) throw Fail;
                 position += added;
                 return new(field.Declaring, field.Name, null, first, position - start, []);
             }
