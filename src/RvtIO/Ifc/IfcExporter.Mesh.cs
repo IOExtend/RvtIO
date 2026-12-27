@@ -12,6 +12,9 @@ public partial class IfcExporter
     /// <summary>Axis-wise tolerance of the vertex comparator of the triangle sets, in feet.</summary>
     private const double MeshVertexTolerance = 0.0005233832795;
 
+    /// <summary>Most raw points whose answers one node keeps; beyond it the memo starts over.</summary>
+    private const int MeshPointAnswerLimit = 4096;
+
     private (StepWriter Writer, int Id)? _meshGlobalOrigin;
 
     private static readonly bool MeshLogOn = Environment.GetEnvironmentVariable("RVTIO_MESH_LOG") == "1";
@@ -114,13 +117,15 @@ public partial class IfcExporter
         var cache = new Dictionary<(long, long, long), List<(double[] Point, int Id)>>();
         // The point ids of the raw points asked for before: the meshes of a node share the points of the edges they share, and a point
         // asked for again finds the same point. That holds while every point added to the cache has a larger id than those in it, so the
-        // shared origin, whose id can be smaller, clears it.
+        // shared origin, whose id can be smaller, clears it. The memo is bounded because a raw point welded to one already in the cache
+        // would otherwise keep an entry for every coordinate of the node; starting it over only costs the lookup.
         var answered = new Dictionary<(double, double, double), int>();
         return raw =>
         {
             var exact = (raw[0], raw[1], raw[2]);
             if (answered.TryGetValue(exact, out int answer)) return answer;
             int id = Find(raw);
+            if (answered.Count >= MeshPointAnswerLimit) answered.Clear();
             answered[exact] = id;
             return id;
         };
