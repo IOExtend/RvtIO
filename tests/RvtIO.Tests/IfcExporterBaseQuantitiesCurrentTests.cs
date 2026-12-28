@@ -1299,11 +1299,13 @@ public class IfcExporterBaseQuantitiesCurrentTests
     }
 
     /// <summary>A volume the reader measured itself on the stored solids stands in the parameters only: the quantity is the volume of the
-    /// exported solid, as for any beam without a stored volume.</summary>
+    /// exported solid, as for any beam without a stored volume, also when the parameters went through scratch storage.</summary>
     [Theory]
-    [InlineData(false, 9)]
-    [InlineData(true, 8)]
-    public void BeamNetVolume_LeavesOutAVolumeMeasuredByTheReader(bool measured, double expected)
+    [InlineData(false, false, 9)]
+    [InlineData(true, false, 8)]
+    [InlineData(false, true, 9)]
+    [InlineData(true, true, 8)]
+    public void BeamNetVolume_LeavesOutAVolumeMeasuredByTheReader(bool measured, bool scratch, double expected)
     {
         var (w, owner, placement) = NewWriter();
         int beam = AddProduct(w, "IFCBEAM", "MZGD7y6S5209$mGLi_sPlj", owner, placement);
@@ -1311,8 +1313,17 @@ public class IfcExporterBaseQuantitiesCurrentTests
         geometry.BrepSolids = [new GeoBrepSolid { IsClosed = true, FaceIndices = Enumerable.Range(0, geometry.Faces.Count).ToList() }];
         var volume = Param(-1012806, 9);
         volume.IsMeasuredOnSolids = measured;
+        var element = new Element { Id = 21, Geometry = geometry, Parameters = [volume] };
+        using var store = new MemoryStream();
+        if (scratch)
+        {
+            // Another value takes the template of the parameter, so the row of this one is written out.
+            var archive = new RvtIO.Internal.ElementParameterArchive(new RvtIO.Parsing.PartitionChunks.Backing(store));
+            archive.Archive(new Element { Id = 20, Parameters = [Param(-1012806, 5)] });
+            archive.Archive(element);
+        }
 
-        Apply(w, owner, new() { [21] = new Element { Id = 21, Geometry = geometry, Parameters = [volume] } }, new() { [beam] = 21 });
+        Apply(w, owner, new() { [21] = element }, new() { [beam] = 21 });
 
         Assert.Equal(expected * CubicFeet, Quantities(w, "IFCQUANTITYVOLUME").Single(q => q.Name == "NetVolume").Value, 9);
     }

@@ -200,6 +200,20 @@ public class OwnSchemaRecordHeaderTests
         Assert.Equal([4321u], ReferencesOf(width, WholeBody(width, OwnLayoutScaffold.ElementParents, outline, lists)));
     }
 
+    /// <summary>Bytes behind the lists change nothing where the header gives their start: the class tags stay two bytes wide.</summary>
+    [Theory]
+    [InlineData(4, false)]
+    [InlineData(4, true)]
+    [InlineData(8, false)]
+    [InlineData(8, true)]
+    public void BytesBehindTheListsDoNotChangeTheirFields(int width, bool outlined)
+    {
+        byte[] Id(long id) => width == 8 ? I64(id) : U32((uint)id);
+        byte[] outline = outlined ? Bytes([.. new[] { 1.0, 2, 3, 4, 5, 6 }.Select(BitConverter.GetBytes)]) : [];
+        byte[] lists = Bytes(U32(0), U32(0), U32(1), U16(2007), U32(1), Id(4321), Filled(16, 0));
+        Assert.Equal([4321u], ReferencesOf(width, Bytes(WholeBody(width, -1, outline, lists), Filled(4, 0x33))));
+    }
+
     /// <summary>A list as long as the record allows is read where the lists fill the record.</summary>
     [Theory]
     [InlineData(4)]

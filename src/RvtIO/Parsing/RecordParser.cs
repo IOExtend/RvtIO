@@ -360,9 +360,11 @@ internal static class RecordParser
         // Revit 2022 walk goes by the count alone. The start right at the tag goes first: a record that ends in empty lists can be
         // filled from a later place too.
         bool? outline = HeaderParents(rec)?.Outline;
+        // Where the pointers give the start, bytes behind the lists do not matter.
         int filledFrom = parts == null ? -1
-            : outline != true && ParentsFillRecord(body, refStart, parts) ? refStart
-            : outline != false && ParentsFillRecord(body, refStart + 48, parts) ? refStart + 48 : -1;
+            : outline is bool behindOutline ? ParentsEnd(body, refStart + (behindOutline ? 48 : 0), parts) >= 0 ? refStart + (behindOutline ? 48 : 0) : -1
+            : ParentsEnd(body, refStart, parts) == body.Length - 4 ? refStart
+            : ParentsEnd(body, refStart + 48, parts) == body.Length - 4 ? refStart + 48 : -1;
         rec.ReferencesBehindDoubles = filledFrom > refStart && count >= 0;
         if (filledFrom >= 0) refStart = filledFrom;
         else if (outline == true || count < 0 || count > 10000 || refStart + 4 + count * idBytes > body.Length) refStart += 48;
@@ -390,9 +392,9 @@ internal static class RecordParser
         }
     }
 
-    /// <summary>Whether the fields of ElementParents, read from <paramref name="at"/>, end right before the repeated size that closes the
-    /// record.</summary>
-    private static bool ParentsFillRecord(ReadOnlySpan<byte> body, int at, TfBlockDeserializer.ParentPart[] parts)
+    /// <summary>The end of the fields of ElementParents read from <paramref name="at"/>, or -1 where they do not fit into the record.
+    /// They fill the record when they end right before the repeated size that closes it.</summary>
+    private static int ParentsEnd(ReadOnlySpan<byte> body, int at, TfBlockDeserializer.ParentPart[] parts)
     {
         foreach (var part in parts)
         {
@@ -401,12 +403,12 @@ internal static class RecordParser
                 at += part.Size;
                 continue;
             }
-            if (at + 4 > body.Length) return false;
+            if (at + 4 > body.Length) return -1;
             int count = BitConverter.ToInt32(body.Slice(at));
-            if (count < 0 || at + 4 + (long)count * part.Size > body.Length) return false;
+            if (count < 0 || at + 4 + (long)count * part.Size > body.Length) return -1;
             at += 4 + count * part.Size;
         }
-        return at + 4 == body.Length;
+        return at <= body.Length ? at : -1;
     }
 
     /// <summary>
