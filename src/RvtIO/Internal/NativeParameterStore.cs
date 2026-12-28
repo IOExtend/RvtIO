@@ -67,6 +67,8 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
         ViewDrawOrder = 1 << 25,
         SpotCoordinate = 1 << 26,
         LegacyStairType = 1 << 27,
+        FamilyCategory = 1 << 28,
+        SymbolFamily = 1 << 29,
     }
 
     // One entry per record of the file: the record itself when it stays in memory, or where it is stored in scratch, with the
@@ -140,6 +142,8 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
         if (fields.ContainsKey("2140:m_halftoneBrightness")) features |= Features.Halftone;
         if (fields.TryGetValue("m_famId", out familyId) && familyId > 0) features |= Features.FamilyMember;
         if (IsLoadedFamily(value)) features |= Features.LoadedFamily;
+        if (fields.ContainsKey("1773:m_categoryId")) features |= Features.FamilyCategory;
+        if (fields.ContainsKey("1829:m_familyId")) features |= Features.SymbolFamily;
         return features;
     }
 

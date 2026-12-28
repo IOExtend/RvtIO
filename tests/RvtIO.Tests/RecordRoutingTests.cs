@@ -106,6 +106,17 @@ public class RecordRoutingTests
     }
 
     [Fact]
+    public void AnEpisodeBelongsToTheFirstIncrementThatReachesIt()
+    {
+        long[] greatest = [10, 10, 5, 30, 20, 40];
+        var rows = greatest.Select(g => new DocumentIncrementTable.Increment(g, 0, 1, [])).ToList();
+        var table = new DocumentIncrementTable.Table(rows, rows, []);
+        for (long episode = -1; episode <= 41; episode++)
+            Assert.Equal(Array.FindIndex(greatest, g => g >= episode), DocumentIncrementTable.IncrementOf(table, episode));
+        Assert.Equal(-1, DocumentIncrementTable.IncrementOf(new([], [], []), 0));
+    }
+
+    [Fact]
     public void ARedirectBeyondTheIntRangeEndsTheWalk()
     {
         // 4294967296 wraps to 0 under an int cast and would loop on the first increment forever
