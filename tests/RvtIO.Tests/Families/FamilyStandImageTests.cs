@@ -51,6 +51,25 @@ public class FamilyStandImageTests
         Assert.Equal(Label, turn.LineParameterId);
     }
 
+    [Theory]
+    [InlineData(0, 0, false)]
+    [InlineData(0, 1, true)]
+    [InlineData(99, -1, false)]
+    public void AnAngularWitnessMustNameTheWholeLine(int tag, int subTag, bool reversed)
+    {
+        var records = Imaged();
+        FamilyReference line = new(Line, tag, subTag), plane = new(1, 0, -1);
+        records = records with
+        {
+            AngularDimensions = [records.AngularDimensions![0] with { References = reversed ? [plane, line] : [line, plane] }],
+        };
+
+        var (model, refusal) = FamilyModelBuilder.Build(records);
+
+        Assert.Null(model);
+        Assert.Equal(new RvtFamilyRefusal("unsupported-construct", "measure of 300 to instance 60 that turns"), refusal);
+    }
+
     public static TheoryData<string> Variants => new()
     {
         "unlocked-alignment", "line-off-plane", "label-saved-nonzero", "label-unlabelled", "label-to-wrong-plane", "start-not-held-across",

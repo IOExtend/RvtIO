@@ -4600,6 +4600,7 @@ internal static class FamilyModelBuilder
             // One label turns it, from a plane across the same axis, at zero in the saved type.
             if (Angles.Where(angle => angle.References.Any(reference => reference.ElementId == line.Id)).ToList()
                     is not [{ ParameterId: not -1, Driven: false } label] || !IsReadAngle(label) || label.References is not [var p, var q]
+                || (p.ElementId == line.Id ? p : q) is not { GeometryTag: 0, SubTag: -1 }
                 || !Placed(p.ElementId == line.Id ? q : p, across) || !(Math.Abs(label.Value) <= Tolerance)
                 || label.Sector is not { } sector || AxisOf(sector.Normal) != axis
                 || SectorSides(sector, normal, across, axis, _planes[(p.ElementId == line.Id ? q : p).ElementId].Origin[across],
