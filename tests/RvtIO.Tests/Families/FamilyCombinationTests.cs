@@ -2,6 +2,7 @@ using RvtIO.Families;
 using RvtIO.Meshes;
 using RvtIO.Model;
 using RvtIO.Parsing;
+using RvtIO.Scene;
 using Xunit;
 
 namespace RvtIO.Tests.Families;
@@ -1140,10 +1141,10 @@ public class FamilyCombinationTests
         Assert.Equal(3, Highest(resizedMesh), 9);
     }
 
-    // A family whose saved cut does not solve from its relations is still the shape the file stores where the type is
-    // shaped as saved, and a type that changes its size is not drawn with those faces.
+    // A void that no relation names stays as the file draws it: no relation of it is broken by a type that changes the size of
+    // the solid, so the cut is computed in every type.
     [Fact]
-    public void ASavedCutThatDoesNotSolveIsKeptForTypesShapedAsSaved()
+    public void AVoidNoRelationNamesStaysAsDrawnInEveryType()
     {
         var records = CutRecords(constrainedVoid: false, savedHidden: false);
         var types = CutTypes(otherHeight: 3, savedVisible: 1, otherVisible: 1);
@@ -1156,8 +1157,12 @@ public class FamilyCombinationTests
         var savedMesh = Assert.Single(saved.Elements!);
         Assert.NotEmpty(savedMesh.Meshes);
         Assert.Equal(2, Highest(savedMesh), 9);
-        Assert.Equal("underdetermined", resized.Refusal?.Code);
-        Assert.Contains("52", resized.Refusal!.Detail);
+        Assert.Equal(5.5, ClosedSolid.Volume(savedMesh.Meshes, 1e-8), 8);
+        Assert.True(resized.Refusal == null, resized.Refusal?.Detail);
+        var resizedMesh = Assert.Single(resized.Elements!);
+        Assert.Equal(3, Highest(resizedMesh), 9);
+        // The box grows by one foot; its stored 1 x 0.5 x 1 void is still subtracted.
+        Assert.Equal(8.5, ClosedSolid.Volume(resizedMesh.Meshes, 1e-8), 8);
     }
 
     // The saved type hides a cut whose void the sketch does not hold, so that the model computes it without the void: a type
@@ -1179,10 +1184,10 @@ public class FamilyCombinationTests
         Assert.Equal(2, Highest(mesh), 9);
     }
 
-    // A type that differs in shape from the saved type is computed by the model, though the saved cut is the shape the file
-    // stores: it is empty where it hides the cut and refused where it shows the cut that its void does not solve.
+    // A type that differs in shape from the saved type is computed by the model: it is empty where it hides the cut, and where it
+    // shows the cut its void, which no relation names, stays as drawn.
     [Fact]
-    public void ATypeThatDiffersInShapeIsComputedWhereTheSavedCutIsTheShapeTheFileStores()
+    public void ATypeThatDiffersInShapeIsComputedWhereNoRelationNamesTheVoid()
     {
         var records = CutRecords(constrainedVoid: false, savedHidden: false, voidBound: true);
         var document = CutDocument(records, CutTypes(1, (3, 0), (3, 1)), savedHidden: false);
@@ -1195,8 +1200,10 @@ public class FamilyCombinationTests
         Assert.Equal(2, Highest(Assert.Single(saved.Elements!)), 9);
         Assert.True(hidden.Refusal == null, hidden.Refusal?.Detail);
         Assert.Empty(Assert.Single(hidden.Elements!).Meshes);
-        Assert.Equal("underdetermined", shown.Refusal?.Code);
-        Assert.Contains("52", shown.Refusal!.Detail);
+        Assert.True(shown.Refusal == null, shown.Refusal?.Detail);
+        var shownMesh = Assert.Single(shown.Elements!);
+        Assert.Equal(3, Highest(shownMesh), 9);
+        Assert.Equal(8.5, ClosedSolid.Volume(shownMesh.Meshes, 1e-8), 8);
     }
 
     // What the file stores for the joined shape is held against its members by its box: a joined shape that is not that of the

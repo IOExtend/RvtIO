@@ -34,7 +34,7 @@ internal sealed class NestedShape
     internal bool IsCutter { get; init; }
 
     /// <summary>The form that stands for the face the loaded family is placed on: an instance does not draw it (it holds the faces of
-    /// the other forms only, as <see cref="FamilyNested.Carry"/> proves for the shape the file stores); null where there is none.</summary>
+    /// the other forms only, as the file stores them); null where there is none.</summary>
     internal int? StandIn { get; init; }
 
     /// <summary>The voids of a cutter, to be cut out of what it is placed on.</summary>
@@ -635,35 +635,139 @@ internal static class FamilyNested
             .Select(association => shape.Link.HostToNested[association.ElementPropertyId])];
 
     /// <summary>The instance <paramref name="placement"/> as the file stores it, for a loaded family that is not computed
-    /// (<paramref name="why"/>): its stored faces <paramref name="held"/>, once they are the faces the loaded family's document
-    /// stores for what it shows, placed where the instance stands; or null. The types of the host (<paramref name="types"/>)
-    /// that give the instance what the saved one does have that shape, moved with the instance.</summary>
-    internal static CarriedInstance? Carry(NestedFamilyData nested, RevitFileInfo info, FamilyPlacement placement, FamilyRecords host,
-        RvtFamilyTypes types, IReadOnlyList<double> positions, IReadOnlyList<GeoFace> held, RvtFamilyRefusal why)
+    /// (<paramref name="why"/>): its stored faces <paramref name="held"/>, which stay as they are for every type of the host that
+    /// gives the instance the numbers the saved type does, moved with the instance; or null. What the file stores for the saved
+    /// type is the shape of the instance whatever its loaded family says, so the family is not compared with it. What would still
+    /// change the shape is refused: a number no type tells apart (<see cref="TellsApart"/>), a stand that is neither a rotation nor
+    /// a mirror, faces that are no faces, and a cut or a join (<paramref name="cutOrJoined"/>), which may be by forms of the host
+    /// that move relative to the instance.</summary>
+    internal static CarriedInstance? Carry(FamilyPlacement placement, FamilyRecords host, RvtFamilyTypes types,
+        IReadOnlyList<GeoFace> held, RvtFamilyRefusal why, bool cutOrJoined, CarriedMaterials materials, Func<GeoFace, int> materialOf)
     {
-        var (listed, hidden, gaps) = ElementMeshes.FamilyElements(info, nested.Data);
-        if (gaps.Length > 0 || held.Count == 0 || !IsRotation(placement.Basis)) return null;
-        // A loaded family of several types shows in an instance what the type that placed it shows, not what its saved one does.
-        if (nested.Data.Types is { Types.Count: > 1 } own)
-        {
-            if (HiddenInType(nested.Data, own, info, placement.MasterSymbolId) is not { } unseen) return null;
-            hidden = unseen;
-        }
-        double[] origin = [.. placement.Origin.Select(variable => positions[variable])];
-        var shownFaces = listed.Where(item => !hidden.Contains(item.Element.Id) && item.Element.Id != nested.Data.HostStandIn)
-            .Select(item => (IReadOnlyList<GeoFace>?)ElementMeshes.WholeFaces(item.Body));
-        if (Correspond(placement.Basis, origin, shownFaces, held) == null) return null;
-
+        if (cutOrJoined || held.Count == 0 || !IsRotation(placement.Basis) || !held.All(Sound)) return null;
         var saved = ElementMeshes.ValuesOf(types.Types[types.CurrentIndex]);
         var numbers = types.Types.Select(ElementMeshes.ValuesOf).ToList();
+        // The faces keep what the saved type gives them, and a type that gives the parameter another number gives the faces another
+        // material only: the material of the saved type is what the stored faces show.
+        if (materials.Parameter is long chosen && (!saved.TryGetValue(chosen, out double chosenSaved)
+                || held.Any(face => materialOf(face) != materialOf(ElementMeshes.Finished(face, (int)chosenSaved)))
+                || held.Select(face => materialOf(ElementMeshes.Finished(face, null))).Distinct().Count() > 1))
+            return null;
         var inputs = new Dictionary<long, double?>();
         foreach (var association in AssociationsOf(placement, host))
         {
             long parameter = association.FamilyParameterId;
+            if (materials.OnlyMaterial.Contains(parameter)) continue;
             if (!TellsApart(types, numbers, parameter)) return null;
             inputs[parameter] = saved.TryGetValue(parameter, out double value) ? value : null;
         }
-        return new CarriedInstance(held, inputs, why);
+        return new CarriedInstance(held, inputs, why) { Material = materials.Parameter };
+    }
+
+    /// <summary>The parameters of the host that an instance of a loaded family is given and the loaded family reads for the material of
+    /// its forms and nothing else (<c>OnlyMaterial</c>): no shape depends on them, and what a type gives one changes the material of
+    /// the faces of those forms only. <c>Parameter</c> is the one of them that gives the material of every form the instance draws,
+    /// so that every face of it takes that material; null where no form drawn takes one the host gives.</summary>
+    internal sealed record CarriedMaterials(IReadOnlySet<long> OnlyMaterial, long? Parameter)
+    {
+        internal static readonly CarriedMaterials None = new(new HashSet<long>(), null);
+    }
+
+    /// <summary>The model with the planes it holds as saved for <paramref name="element"/> no longer moved by <paramref name="inputs"/>.</summary>
+    internal static FamilyModel WithoutInputs(FamilyModel model, int element, IReadOnlySet<long> inputs) => inputs.Count == 0 ? model
+        : model with { HeldPlanes = [.. model.HeldPlanes.Select(plane => plane.ElementId != element ? plane
+            : plane with { Inputs = [.. plane.Inputs.Where(input => !inputs.Contains(input))] })] };
+
+    /// <summary>The <see cref="CarriedMaterials"/> of the instance <paramref name="placement"/> of the loaded family
+    /// <paramref name="data"/>: the listed forms, including ones hidden in the document whose visibility may differ in the instance.</summary>
+    internal static CarriedMaterials MaterialsOf(NestedFamilyData data, RevitFileInfo info, FamilyPlacement placement, FamilyRecords host)
+    {
+        var (listed, hidden, gaps) = ElementMeshes.FamilyElements(info, data.Data);
+        if (gaps.Length > 0 || data.Data.Records is not { } inside) return CarriedMaterials.None;
+        var drawn = listed.Select(item => item.Element.Id).Where(id => !hidden.Contains(id) && id != data.Data.HostStandIn).ToHashSet();
+        if (data.Data.HostStandIn is int standIn) hidden.Remove(standIn);
+        var types = data.Data.Types;
+        var saved = types is { Types.Count: > 0 } ? ElementMeshes.ValuesOf(types.Types[types.CurrentIndex]) : null;
+        var driven = data.Formulas.Driven;
+        var reporting = data.Formulas.Reporting;
+        return MaterialsOf(inside, data.Formulas.Reads, data.Link.HostToNested, drawn, placement, host, hidden,
+            types is { Types.Count: 1 }, saved, id => !data.Formulas.IsWhole(id) || data.Formulas.IsInstance(id) || driven.Contains(id) || reporting.Contains(id));
+    }
+
+    /// <summary>A parameter is only a material where every use of it in the loaded family (<paramref name="inside"/>) is the
+    /// material of an element: the family reads it nowhere else (no dimension, formula, label, visibility or lookup names it, no
+    /// loaded family inside it follows it) and holds no paint. Repaint only where every form that could be drawn takes that one
+    /// material parameter. A form hidden in the loaded document is still possible unless the instance keeps it hidden.</summary>
+    internal static CarriedMaterials MaterialsOf(FamilyRecords inside, Func<long, bool> formulaReads, IReadOnlyDictionary<long, long> hostToNested,
+        IReadOnlyCollection<int> drawn, FamilyPlacement placement, FamilyRecords host, IReadOnlySet<int>? hidden = null,
+        bool singleType = false, IReadOnlyDictionary<long, double>? saved = null, Func<long, bool>? variableVisibility = null)
+    {
+        const long material = (long)BuiltInParameter.MATERIAL_ID_PARAM;
+        if (inside.UsedParameters is not { } used || inside.HasPaint || host.HasPaint || ElementMeshes.Followed(inside) is not { } followed
+            || drawn.Count == 0)
+            return CarriedMaterials.None;
+        var associations = AssociationsOf(placement, host).ToList();
+        var symbols = host.Symbols!.Where(symbol => symbol.Id == placement.SymbolId || symbol.Id == placement.MasterSymbolId).ToList();
+        var visibility = inside.Associations.Where(association => association.ElementPropertyId == (long)BuiltInParameter.IS_VISIBLE_PARAM
+                && hidden?.Contains(association.ElementId) == true)
+            .ToLookup(association => association.ElementId, association => association.FamilyParameterId);
+        bool StaysHidden(int element)
+        {
+            if (visibility[element].Distinct().ToList() is not [var parameter] || variableVisibility?.Invoke(parameter) == true)
+                return false;
+            bool GivesVisibility(long property) => hostToNested.TryGetValue(property, out long nested) && nested == parameter;
+            if (associations.Any(association => GivesVisibility(association.ElementPropertyId))) return false;
+            var properties = hostToNested.Keys.Where(GivesVisibility).ToList();
+            if (symbols.Any(symbol => properties.Any(property => symbol.Values.ContainsKey(property) && !symbol.Wholes.ContainsKey(property))))
+                return false;
+            var wholes = symbols.SelectMany(symbol => properties.Where(symbol.Wholes.ContainsKey)
+                .Select(property => (symbol.Id, Value: symbol.Wholes[property]))).ToList();
+            double? stored = saved != null && saved.TryGetValue(parameter, out double number) ? number : null;
+            if (stored is not (null or 0)) return false;
+            // With no symbol value to override the document, an ordinary type parameter of a single type keeps its saved state.
+            if (wholes.Count == 0) return singleType;
+            return stored == 0 && wholes.Any(value => value.Id == placement.SymbolId) && wholes.All(value => value.Value == stored);
+        }
+        bool Only(long parameter) => !used.Contains(parameter) && !followed.Contains(parameter) && !formulaReads(parameter)
+            && inside.Associations.Where(association => association.FamilyParameterId == parameter) is var uses
+            && uses.Any() && uses.All(association => association.ElementPropertyId == material);
+        // What each parameter of the host is given to in the loaded family.
+        var given = associations.GroupBy(association => association.FamilyParameterId).ToDictionary(group => group.Key,
+            group => group.Select(association => association.ElementPropertyId != -1
+                && hostToNested.TryGetValue(association.ElementPropertyId, out long nested) ? nested : (long?)null).ToList());
+        var only = given.Where(pair => pair.Value.All(nested => nested is long own && Only(own))).Select(pair => pair.Key).ToHashSet();
+        // Include any listed form that might be drawn, even if the saved document hides it.
+        var possible = hidden == null ? drawn : drawn.Concat(hidden.Where(id => !StaysHidden(id)));
+        var taken = possible.Select(id => inside.Associations.Where(association => association.ElementId == id && association.ElementPropertyId == material)
+            .Select(association => association.FamilyParameterId).Distinct().ToList()).ToList();
+        // Some drawn elements with a material parameter and some without, or two of them, leave a face of the instance unplaced.
+        if (taken.Any(own => own.Count > 1) || taken.Any(own => own.Count == 0) && taken.Any(own => own.Count == 1)
+            || taken.Where(own => own.Count == 1).Select(own => own[0]).Distinct().Count() > 1)
+            return CarriedMaterials.None;
+        if (taken.All(own => own.Count == 0)) return new(only, null);
+        long one = taken[0][0];
+        // Parameters of the host that give the loaded family that material: one, or the instance stays as it was.
+        var givers = given.Where(pair => pair.Value.Contains(one)).Select(pair => pair.Key).ToList();
+        if (givers.Count == 0) return new(only, null);
+        return givers.Count == 1 && only.Contains(givers[0]) ? new(only, givers[0]) : CarriedMaterials.None;
+    }
+
+    // A face with a normal and corners of three finite numbers each, and no empty ring.
+    private static bool Sound(GeoFace face) =>
+        face.Normal.Length == 3 && face.Normal.All(double.IsFinite)
+        && face.OuterVertices is { Count: >= 3 } outer
+        && (face.InnerVertices ?? []).Prepend(outer).All(ring => ring.Count > 0 && ring.All(point => point.Length == 3 && point.All(double.IsFinite)));
+
+    /// <summary>The rotation that takes a stand <paramref name="saved"/> to the stand <paramref name="stood"/> of the same instance
+    /// (row by row, nine numbers), empty when they are one; null when either is no rotation or the motion between them is a mirror,
+    /// which no rigid motion carries.</summary>
+    internal static double[]? RotationBetween(double[][] saved, double[][] stood)
+    {
+        if (!IsRotation(saved) || !IsRotation(stood)) return null;
+        if (saved.SelectMany(image => image).SequenceEqual(stood.SelectMany(image => image))) return [];
+        double[][] motion = [.. Enumerable.Range(0, 3).Select(row => (double[])[.. Enumerable.Range(0, 3)
+            .Select(column => Enumerable.Range(0, 3).Sum(k => stood[k][row] * saved[k][column]))])];
+        return Determinant(motion) > 0 ? [.. motion.SelectMany(row => row)] : null;
     }
 
     /// <summary>The face of <paramref name="held"/> that each face of the forms of a loaded family is, placed where an instance
@@ -887,23 +991,6 @@ internal static class FamilyNested
     /// <summary>The text of the type <paramref name="type"/> for <paramref name="parameter"/>; empty when it has none.</summary>
     internal static string TextOf(RvtFamilyType type, long parameter) =>
         type.Parameters.FirstOrDefault(item => item.Id == parameter && item.StorageType == StorageType.String)?.Value as string ?? "";
-
-    /// <summary>The forms hidden in the type of the loaded family that is named as the symbol <paramref name="symbolId"/> of the
-    /// host; null when the loaded family has no one such type, or that type does not say what shows each form.</summary>
-    private static HashSet<int>? HiddenInType(FamilyData data, RvtFamilyTypes types, RevitFileInfo info, int symbolId)
-    {
-        string? name = info.ElementsWithLoadedFamilies.FirstOrDefault(element => element.Id == symbolId && !element.IsBlockOnly)?.Name;
-        if (types.Types.Where(type => type.Name == name).ToList() is not [var type] || data.Records is not { } records) return null;
-        var values = ElementMeshes.ValuesOf(type);
-        var hidden = new HashSet<int>();
-        foreach (var association in records.Associations
-                     .Where(association => association.ElementPropertyId == (long)BuiltInParameter.IS_VISIBLE_PARAM))
-        {
-            if (!values.TryGetValue(association.FamilyParameterId, out double shows)) return null;
-            if (shows == 0) hidden.Add(association.ElementId);
-        }
-        return hidden;
-    }
 
     /// <summary>What gives an instance its parameters: its own associations and those of its symbols. What shows or hides the
     /// instance is not one of them (it is <see cref="FamilyPlacement.VisibilityParameterId"/>).</summary>

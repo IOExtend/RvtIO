@@ -322,7 +322,9 @@ public sealed class FamilySceneTests
 
         Assert.Null(types[1].Refusal);
         Assert.Equal(Extrusion, Assert.Single(types[1].Instances!).ElementId);
-        Assert.Equal("underdetermined", types[2].Refusal!.Code);
+        // The form no relation names stays as drawn when the type shows it.
+        Assert.Null(types[2].Refusal);
+        Assert.Equal(2, types[2].Instances!.Count);
     }
 
     // An instance of a loaded family that is not computed and that the file stores no faces for: a type that hides it draws

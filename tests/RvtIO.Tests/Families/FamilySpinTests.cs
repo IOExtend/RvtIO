@@ -320,4 +320,83 @@ public class FamilySpinTests
 
         Assert.NotNull(Assert.Single(model.Placements).Spin);
     }
+
+    // The angle to a reference plane across the axis the instance turns about, as to a line: the plane is a line in the plane of the
+    // turn, which stays where it is as long as no other angle names it.
+    private static FamilyRecords ToPlane(FamilyRecords records, int plane, params FamilyAngularDimension[] others) => records with
+    {
+        AngularDimensions =
+        [
+            new(Label, [new(Instance, PlaneTag, -1), new(plane, 0, -1)], Angle, 30 * Degree, 12, FamilyRules.UnlockedSegmentFlag, false),
+            .. others,
+        ],
+        Referrers = [.. records.Referrers.Where(r => r.RecordId is not (Label or Slope or ImageLabel or Square)), .. Referrers(Label, "AngularDim", Instance, plane),
+            .. others.SelectMany(angle => angle.References.Select(reference => new FamilyReferrer(angle.Id, "AngularDim",
+                "GeomSegInPlaneRef.GeomRef.m_elemId", reference.ElementId)))],
+    };
+
+    // No copy of its lines stands in the sketch of the family: the instance is turned by the label alone.
+    private static FamilyRecords Alone(FamilyRecords records) => records.Without(AlignA).Without(AlignB).Without(OnX).Without(OnY);
+
+    [Fact]
+    public void ALabelledAngleToAReferencePlaneTurnsTheInstanceAboutItsOrigin()
+    {
+        var spin = Assert.Single(Built(ToPlane(Alone(Spinner(alpha: 30)), CentreFrontBack)).Placements).Spin!;
+
+        Assert.Equal((Angle, 30 * Degree, 0, 1, 1), (spin.ParameterId, spin.Stored, spin.Across, spin.Normal, spin.Factor));
+    }
+
+    // An angle has no first and second side: the plane written before the instance turns it the same way.
+    [Fact]
+    public void ALabelledAngleToAReferencePlaneIsTheSameWhicheverReferenceComesFirst()
+    {
+        var records = ToPlane(Alone(Spinner(alpha: 30)), CentreFrontBack);
+        var reversed = records with { AngularDimensions = [records.AngularDimensions![0] with { References = [.. records.AngularDimensions[0].References.Reverse()] }] };
+
+        Assert.Equal(Assert.Single(Built(records).Placements).Spin, Assert.Single(Built(reversed).Placements).Spin);
+    }
+
+    [Fact]
+    public void AnAngleToAReferencePlaneThatAnotherAngleNamesOrThatLiesAlongTheAxisIsNoSpin()
+    {
+        var named = ToPlane(Alone(Spinner(alpha: 30)), CentreFrontBack,
+            new FamilyAngularDimension(Spare, [new(CentreFrontBack, 0, -1), new(Line, 0, -1)], Shift, 30 * Degree, 12, FamilyRules.UnlockedSegmentFlag, false));
+        var along = ToPlane(Alone(Spinner(alpha: 30)), Level);
+
+        foreach (var records in new[] { named, along })
+        {
+            var (model, refusal) = FamilyModelBuilder.Build(records);
+            Assert.True(model == null ? refusal != null : model.Placements.All(placement => placement.Spin == null));
+        }
+    }
+
+    // A reference line of the symbol along the axis the instance turns about, through its origin, stays where the origin is whatever
+    // the turn; a line beside it or across it moves with the turn and is refused.
+    private static FamilyRecords MeasuredLine(double[] origin, double[] direction) => Spinner(r => r with
+    {
+        Symbols = [r.Symbols![0] with
+        {
+            Lines = new Dictionary<int, FamilyLocalLine>(r.Symbols[0].Lines) { [13] = new(origin, direction, 0, 0.5) },
+        }],
+    }).Add(SyntheticFamily.Linear(Spare, 0, 12, [(CentreLeftRight, 0, -1), (Instance, 13, -1)], [FamilyRules.LockedSegmentFlag], [-1], [0]));
+
+    [Fact]
+    public void ALineAlongTheTurnAxisThroughTheOriginCanBeMeasuredAcrossIt()
+    {
+        var model = Built(MeasuredLine([0, 0, 0], [0, 0, 1]));
+
+        Assert.NotNull(Assert.Single(model.Placements).Spin);
+    }
+
+    [Theory]
+    [InlineData(1.0, 0.0, 0.0, 0.0, 0.0, 1.0)]
+    [InlineData(0.0, 0.0, 0.0, 0.0, 1.0, 0.0)]
+    [InlineData(0.0, 0.0, 0.0, 1.0, 0.0, 1.0)]
+    public void ALineBesideTheTurnAxisOrNotAlongItIsRefusedAcrossIt(double ox, double oy, double oz, double dx, double dy, double dz)
+    {
+        var (model, refusal) = FamilyModelBuilder.Build(MeasuredLine([ox, oy, oz], [dx, dy, dz]));
+
+        Assert.Null(model);
+        Assert.Equal("unsupported-construct", refusal!.Code);
+    }
 }

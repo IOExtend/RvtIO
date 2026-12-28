@@ -180,6 +180,8 @@ internal static class FamilyModelBuilder
             long? TrigParameter = null, bool TrigSine = false, bool IsLevel = false, bool KeepsShape = false,
             FamilySlopeFunction SlopeFunction = FamilySlopeFunction.Tangent);
 
+        // Pairs of coordinates that a type may not give one value (see FamilyModel.Apart), with the element that needs them apart.
+        private readonly List<(int First, int Second, int Source)> _apart = [];
         // The slopes of the lines of guide sketches (see FamilyModel.Guides).
         private readonly List<Equation> _guides = [];
         // The ends of arcs of a profile that the sketch holds at no angle.
@@ -319,6 +321,8 @@ internal static class FamilyModelBuilder
         private readonly Dictionary<int, (FamilySweepRecord Sweep, FamilyPlaneRecord Plane)> _profilePlanes = [];
         // The planes of the profiles of a swept blend that run through its path line, across an axis the line does not run along.
         private readonly Dictionary<int, (int Line, int Axis)> _blendPlanes = [];
+        // The planes the profiles of a swept blend are drawn on: each stands on the path line at an end of it.
+        private readonly HashSet<int> _blendStands = [];
         private readonly Dictionary<int, int> _sweepPlanes = [];
 
         private readonly Dictionary<int, FamilySketchLine> _lines = records.Lines.ToDictionary(line => line.Id);
@@ -392,7 +396,7 @@ internal static class FamilyModelBuilder
         private HashSet<int> _apartLines = [];
         private readonly HashSet<(int Line, int End)> _freeEnds = [];
         // The centres and radii of the arcs that stay where the file draws them.
-        private readonly List<int> _keptArcs = [];
+        private readonly List<(int[] Nodes, bool AsDrawn)> _keptArcs = [];
         // The places of a ring's profile that follow the planes through its point: a kept arc does not hold them.
         private readonly List<int> _ringCarried = [];
         // What locked alignments hold on reference planes, the places of the planes that dimensions reach, and the centres of
@@ -526,11 +530,14 @@ internal static class FamilyModelBuilder
             if ((_splitters.Count > 0 || _ringSplitters.Count > 0) && records.HasPaint) throw Unsupported("paint of the faces of a split combination");
             var axes =_extrusions.Values.ToDictionary(extrusion => extrusion.Id, CheckProfile);
             foreach (var blendPath in _extrusions.Values.Select(extrusion => extrusion.Blend?.Swept).OfType<FamilySweptPath>())
+            {
+                _blendStands.UnionWith(blendPath.Stands);
                 foreach (var plane in blendPath.Planes)
                     if (AxisOf(plane.Normal) is not int across || Direction(_lines[blendPath.LineId]) is not int along || across == along
                         || plane.Origin.Length != 3 || !(Math.Abs(plane.Origin[across] - _lines[blendPath.LineId].Start[across]) <= Tolerance)
                         || !_blendPlanes.TryAdd(plane.ElementId, (blendPath.LineId, across)))
                         throw Unsupported($"profile plane {plane.ElementId} of a blendPath blend");
+            }
             SplitRings();
             var turns = _revolutions.Values.ToDictionary(revolution => revolution.Id, CheckRevolution);
             foreach (var instance in _instances.Values.Where(instance => instance.Shown)) FindStand(instance, turns);
@@ -570,10 +577,11 @@ internal static class FamilyModelBuilder
             HoldAngles();
             FindFixedPlanes();
             FindElbowLegs();
+            var blendSides = FindBlendSides(axes);
             var read = records.Dimensions
                 .Where(dimension => !dimension.References.Any(reference => _apartLines.Contains(reference.ElementId) || _inertLines.Contains(reference.ElementId))
                     && !_tangentRead.Contains(dimension.Id) && !OnFreeEnd(dimension) && !OnControlIcon(dimension) && !OnlyPlacesLooseElement(dimension)
-                    && !OnlyDragsRegion(dimension)).ToList();
+                    && !OnlyDragsRegion(dimension) && !blendSides.Any(side => side.Dimension.Id == dimension.Id)).ToList();
             if (records.UndrawnForms is { Count: > 0 })
             {
                 var unreadPlanes = UndrawnProfilePlanes();
@@ -624,6 +632,7 @@ internal static class FamilyModelBuilder
                 .Concat(referencedLines).Concat(_leaning).Concat(_circles).Concat(_heldArcs).ToHashSet();
             CheckConstraints(modelLines);
             CheckAssociations(modelLines);
+            HoldGroups();
             CheckReferrers(modelLines);
 
             PlaceHostFaces(dimensions);
@@ -637,11 +646,13 @@ internal static class FamilyModelBuilder
             var origins = _instances.Values.Where(instance => instance.Shown).Concat(records.Texts).ToDictionary(instance => instance.Id,
                 instance => Enumerable.Range(0, 3).Select(axis => OriginNode(instance, axis)).ToArray());
             var caps = _extrusions.Values.ToDictionary(e => e.Id, e => PlaceCaps(e, axes[e.Id]));
+            foreach (var side in blendSides) HoldOnBlendSide(side);
             var vertices = _extrusions.Values.ToDictionary(e => e.Id, e => Vertices(e, axes[e.Id]));
             var placed = _revolutions.Values.ToDictionary(r => r.Id, r => PlaceRevolution(r, turns[r.Id]));
             var swept = _sweeps.Values.ToDictionary(s => s.Id, PlaceSweep);
             foreach (var (id, sweep) in swept) Carry(_sweeps[id], sweep);
             foreach (var ring in _rings.Values) CarryRing(ring, placed[ring.Sweep.Id].Corners);
+            HoldUnplacedSlidPoints();
             var related = _equations.Where(equation => !_spacings.Contains(equation.Source))
                 .SelectMany(equation => equation.Terms.Select(term => Root(term.Node))).ToHashSet();
             var spaced = _equations.Where(equation => _spacings.Contains(equation.Source))
@@ -683,7 +694,7 @@ internal static class FamilyModelBuilder
             }
             // After what holds each group is found: a kept arc is no place that the rest of its family can hang from.
             var carriedByRings = _ringCarried.Select(Root).ToHashSet();
-            foreach (int node in _keptArcs.Where(node => !carriedByRings.Contains(Root(node)))) _nodes[Root(node)].Anchored = true;
+            KeepArcs(carriedByRings);
             // A coordinate of a corner of a drawn sweep profile across the plane of its path that no equation has, that nothing
             // holds already and that is no end of an arc, which its circle ties, stands where the file left it. Whether Revit carries
             // it with the plane of the path or with the rest of the profile is not known, so a type that moves either across that
@@ -736,7 +747,24 @@ internal static class FamilyModelBuilder
                 else if (turning == null && !NamedByConstraint(line) && _shown.Any(equation => equation.Terms.Any(term => places.Contains(Root(term.Node)))))
                     MeetingLines[line.Id] = across;
             }
+            KeepBareProfiles(vertices);
             var model = Assemble(axes, caps, vertices, turns, placed, swept, origins);
+            // A coordinate of a corner of a drawn path that no relation names stands where the file draws it, as a loose coordinate of
+            // a profile does; only where the model would not be determined without it, and whatever the relations place is left as it was.
+            if (Undetermined(KeepLooseEllipses(model)))
+            {
+                var named = _equations.SelectMany(equation => equation.Terms.Select(term => Root(term.Node))).ToHashSet();
+                var arcPlaces = _arcEnds.SelectMany(end => new[] { Root(end.U), Root(end.V) }).ToHashSet();
+                foreach (var (id, drawn) in swept.Where(pair => IsDrawn(pair.Key)))
+                {
+                    var loosePath = drawn.Path.SelectMany(corner => corner).Where(node => node >= 0).Select(Root).Distinct()
+                        .Where(node => !_nodes[node].Anchored && !named.Contains(node) && !arcPlaces.Contains(node)).ToList();
+                    if (loosePath.Count == 0) continue;
+                    foreach (int node in loosePath) _nodes[node].Anchored = true;
+                    _stays.Add((loosePath, id, false));
+                }
+                model = Assemble(axes, caps, vertices, turns, placed, swept, origins);
+            }
             // Only a model that would not be determined keeps the shapes of its loose arcs: whatever the relations place
             // without that, they place as before. It does not depend on the values.
             if (_looseArcs.Count > 0 && !records.LinesAreShape && Undetermined(KeepLooseEllipses(model)))
@@ -755,6 +783,106 @@ internal static class FamilyModelBuilder
             }
             CheckGuides(model);
             return KeepLooseEllipses(CheckUnheldEnds(model));
+        }
+
+        /// <summary>A locked alignment of a whole straight line of a form's sketch to a side face of a swept blend: the line is held in
+        /// the plane of the face. The face runs between two straight profile lines along the normal of the sketch, so the plane cuts
+        /// the sketch plane in the line through the points where those two lines cross it, the bottom one at the start profile and
+        /// the top one at the end one. Each point is its coordinate along the axis of the blend (the place of its profile) and along
+        /// the third axis (<paramref name="Level"/>, of the line).</summary>
+        private sealed record BlendSide(FamilyDimensionRecord Dimension, FamilySketchLine Line, int Across, int Level,
+            int BottomAcross, int BottomLevel, int TopAcross, int TopLevel);
+
+        /// <summary>The side face of a swept blend a reference names, as the profile curve of its bottom and the extrusion.</summary>
+        private (FamilyExtrusionRecord Blend, int Key)? SweptBlendSide(FamilyReference reference)
+        {
+            int id = reference.ElementId, tag = reference.GeometryTag;
+            if (_combinations.TryGetValue(id, out var combination))
+            {
+                if (combination.Faces?.GetValueOrDefault(tag) is not { } origin || !combination.Members.Contains(origin.Member)) return null;
+                (id, tag) = (origin.Member, origin.Tag);
+            }
+            return reference.SubTag == -1 && _extrusions.TryGetValue(id, out var blend) && blend.Blend?.Swept != null
+                && blend.FaceHistory.TryGetValue(tag, out var face) && face is [3, var key and >= 0] ? (blend, key) : null;
+        }
+
+        private List<BlendSide> FindBlendSides(Dictionary<int, int> axes)
+        {
+            var sides = new List<BlendSide>();
+            foreach (var dimension in records.Dimensions)
+            {
+                if (!dimension.IsAlignment || dimension.References.Count != 2 || dimension.SegmentFlags is not [FamilyRules.LockedSegmentFlag]
+                    || !dimension.HasKnownFlags || dimension.ParameterIds is not [-1])
+                    continue;
+                int named = SweptBlendSide(dimension.References[0]) != null ? 0 : SweptBlendSide(dimension.References[1]) != null ? 1 : -1;
+                if (named < 0) continue;
+                var (blend, key) = SweptBlendSide(dimension.References[named])!.Value;
+                string what = $"alignment {Text(dimension.Id)} to a side of a swept blend";
+                var reference = dimension.References[1 - named];
+                if (!IsWholeLine(reference) || _lines[reference.ElementId] is not { } line || !FormSketches().Contains(line.SketchId)
+                    || LineSketchNormal(line.SketchId) is not { } sketchNormal || AxisOf(sketchNormal) is not int normal)
+                    throw Unsupported(what);
+                int across = axes[blend.Id], level = 3 - across - normal;
+                int at = blend.Loops.Count == 2 ? blend.Loops[0].ToList().IndexOf(key) : -1;
+                // The sides of a blend whose corners are joined by pairs have no curve of the other profile to lean on.
+                if (normal == across || at < 0 || blend.Blend!.Steps != null || blend.Loops[1].Count != blend.Loops[0].Count
+                    || !blend.ProfileCurves.TryGetValue(key, out var bottomCurve) || !blend.ProfileCurves.TryGetValue(blend.Loops[1][at], out var topCurve)
+                    || !_lines.TryGetValue(bottomCurve.LineId, out var bottom) || !_lines.TryGetValue(topCurve.LineId, out var top))
+                    throw Unsupported(what);
+                // The two edges of the face are straight, along the normal of the sketch, which makes the face flat.
+                if (!bottom.IsStraight || !top.IsStraight || Direction(bottom) != normal || Direction(top) != normal) throw Unsupported(what);
+                sides.Add(new BlendSide(dimension, line, across, level, Cap(blend, false), Slot(bottom, -1, level), Cap(blend, true), Slot(top, -1, level)));
+            }
+            return sides;
+        }
+
+        /// <summary>Whether two coordinates are one place: tied by locked alignments (or equal to each other), whatever else they are.</summary>
+        private bool Same(int first, int second)
+        {
+            var seen = new HashSet<int> { Root(first) };
+            var queue = new Queue<int>(seen);
+            while (queue.Count > 0)
+            {
+                int node = queue.Dequeue();
+                if (node == Root(second)) return true;
+                foreach (var equation in _equations)
+                    if (!equation.IsWeak && !equation.IsAssumed && equation.Parameter == null && equation.Sign == 1 && Math.Abs(equation.Constant) <= 1e-9
+                        && equation.Terms is [var one, var other] && Math.Abs(one.Coefficient + other.Coefficient) <= 1e-12 && Math.Abs(Math.Abs(one.Coefficient) - 1) <= 1e-12)
+                    {
+                        int a = Root(one.Node), b = Root(other.Node);
+                        if (a == node && seen.Add(b)) queue.Enqueue(b);
+                        else if (b == node && seen.Add(a)) queue.Enqueue(a);
+                    }
+            }
+            return false;
+        }
+
+        /// <summary>Each end of the line lies in the plane of the face, which cuts the sketch plane in the line through the two points
+        /// (<see cref="BlendSide"/>). An end that is one of the two points is there already. An end that shares a coordinate with
+        /// one point shares the other one with it as long as the two points differ in that coordinate; where they do not, the end is
+        /// free along the line and the type is refused (<c>Apart</c>). An end placed any other way is not read.</summary>
+        private void HoldOnBlendSide(BlendSide side)
+        {
+            string what = $"alignment {Text(side.Dimension.Id)} to a side of a swept blend";
+            double Stored(int node) => _nodes[Root(node)].Stored;
+            double[] first = [Stored(side.BottomAcross), Stored(side.BottomLevel)], second = [Stored(side.TopAcross), Stored(side.TopLevel)];
+            double gap = Math.Sqrt(Math.Pow(second[0] - first[0], 2) + Math.Pow(second[1] - first[1], 2));
+            for (int end = 0; end < 2; end++)
+            {
+                int across = Slot(side.Line, end, side.Across), level = Slot(side.Line, end, side.Level);
+                // The saved end lies in the plane of the face.
+                double off = ((Stored(across) - first[0]) * (second[1] - first[1]) - (Stored(level) - first[1]) * (second[0] - first[0])) / gap;
+                if (!(gap > Tolerance) || !(Math.Abs(off) <= Tolerance)) throw Unsupported(what);
+                bool Is(int a, int b, int c, int d) => Same(across, a) && Same(level, b) || Same(across, c) && Same(level, d);
+                if (Is(side.BottomAcross, side.BottomLevel, side.TopAcross, side.TopLevel)) continue;
+                var (other, mine, apart) = Same(level, side.BottomLevel) ? (side.BottomAcross, across, (side.BottomLevel, side.TopLevel))
+                    : Same(level, side.TopLevel) ? (side.TopAcross, across, (side.BottomLevel, side.TopLevel))
+                    : Same(across, side.BottomAcross) ? (side.BottomLevel, level, (side.BottomAcross, side.TopAcross))
+                    : Same(across, side.TopAcross) ? (side.TopLevel, level, (side.BottomAcross, side.TopAcross))
+                    : throw Unsupported(what);
+                _equations.Add(new([(mine, 1), (other, -1)], null, 1, 0, side.Dimension.Id, false));
+                _apart.Add((apart.Item1, apart.Item2, side.Dimension.Id));
+            }
         }
 
         /// <summary>An arc of a path between a slanted leg and the next leg is tangent to both (one constraint at each end). The slanted
@@ -2424,9 +2552,23 @@ internal static class FamilyModelBuilder
                         || j.OtherLineId == line.Id && j.OtherEnd == end && Across(j.LineId, axis)))
                 || records.Dimensions.Any(d => (d.IsAlignment || d.SegmentFlags.All(f => f == FamilyRules.LockedSegmentFlag))
                     && AxisOf(d.Axis) == axis && d.References.Contains(new(line.Id, 0, end)));
-            if (!held.Any(end => end) || !Enumerable.Range(0, 2).All(end => held[end]
-                    || Placed(end, (across + 1) % 3) && Placed(end, (across + 2) % 3)))
-                throw Unsupported($"curve {line.Id}");
+            if (!held.Any(end => end)) throw Unsupported($"curve {line.Id}");
+            // The end of an arc that no angle holds and the sketch places along one axis only stays on the line it is joined to when
+            // the circle touches that line there, square to the radius, and the sketch keeps the line along an axis: the circle,
+            // whose radius and held end are known, meets the line where the file draws that end, which is what an arc of any turn is.
+            bool Follows(int end) => records.Joints.Where(j => j.End is 0 or 1 && j.OtherEnd is 0 or 1)
+                .Select(j => j.LineId == line.Id && j.End == end ? (Id: j.OtherLineId, End: j.OtherEnd)
+                    : j.OtherLineId == line.Id && j.OtherEnd == end ? (Id: j.LineId, End: j.End) : (Id: -1, End: -1))
+                .Any(other => _lines.TryGetValue(other.Id, out var joined) && joined.IsStraight && joined.SketchId == line.SketchId
+                    && KeepsItsAxis(joined, across) && IsTangentAt(line, line.Arc!, end, joined, other.End));
+            bool follows = false;
+            foreach (int end in Enumerable.Range(0, 2).Where(end => !held[end]
+                         && !(Placed(end, (across + 1) % 3) && Placed(end, (across + 2) % 3))))
+            {
+                if (!Follows(end) || !TurnsAnyWay(line, across)) throw Unsupported($"curve {line.Id}");
+                follows = true;
+            }
+            if (follows) _anyTurn.Add(line.Id);
         }
 
         /// <summary>The coordinate of the sketch plane of the path of a sweep along its normal.</summary>
@@ -3049,13 +3191,13 @@ internal static class FamilyModelBuilder
 
         // The ends of the arcs of extrusions and revolutions that a tangent join holds to a straight line which the sketch keeps
         // along an axis. That line cannot turn, so the join holds the arc at the angle it is drawn at, as a constraint of its own
-        // would. A path or a profile of a sweep has its own reading of tangents (FindTangentBends).
+        // would. A profile of a sweep is a sketch like those; a path has its own reading of tangents (FindTangentBends).
         private readonly HashSet<(int Line, int End)> _tangentHeld = [];
 
         private void FindTangentHeldEnds()
         {
             var sketches = _extrusions.Values.Select(e => e.SketchId).Concat(_revolutions.Values.Select(r => r.SketchId))
-                .Except(_sweeps.Values.SelectMany(s => new[] { s.PathSketchId, s.ProfileSketchId })).ToHashSet();
+                .Concat(_sweeps.Values.Select(s => s.ProfileSketchId)).Except(_sweeps.Values.Select(s => s.PathSketchId)).ToHashSet();
             foreach (var join in records.Constraints.Where(c => c.Tangent != null && sketches.Contains(c.SketchId)))
                 foreach (var ((arcId, arcEnd), (lineId, lineEnd)) in new[]
                 {
@@ -3320,19 +3462,42 @@ internal static class FamilyModelBuilder
         /// no solid depends on; the dimension is a locked alignment of a line of its sketch to another element that is older, which
         /// is the one that stays (<see cref="IsYounger"/>), and every other relation that names a line of that sketch is such an
         /// alignment too, so nothing holds the region by itself and the alignment holds nothing of the shape.</summary>
-        private bool OnlyDragsRegion(FamilyDimensionRecord dimension)
+        private bool OnlyDragsRegion(FamilyDimensionRecord dimension) => RegionDraggedBy(dimension) is int sketch
+            // Nothing else names a line of the region but the sketch, the lines that join it and such alignments.
+            && NamingRegion(sketch).All(id => records.Dimensions.FirstOrDefault(other => other.Id == id) is { } other && RegionDraggedBy(other) != null);
+
+        // The sketch of the filled region that a locked alignment to an older element drags.
+        private int? RegionDraggedBy(FamilyDimensionRecord d) => d is { IsAlignment: true, HasKnownFlags: true,
+            SegmentFlags: [FamilyRules.LockedSegmentFlag], References: [var first, var second] } ? YoungerRegion(first, second) : null;
+
+        // The sketch of the filled region one of the two is a line of, where the other is older and of no filled region.
+        private int? YoungerRegion(FamilyReference first, FamilyReference second)
         {
             bool Region(int element) => _lines.TryGetValue(element, out var line)
                 && records.Referrers.Any(r => r is { ClassName: "FilledRegion", Field: "SketchedRegion.m_sketchId" } && r.TargetId == line.SketchId);
-            bool Drags(FamilyDimensionRecord d) => d is { IsAlignment: true, HasKnownFlags: true, SegmentFlags: [FamilyRules.LockedSegmentFlag],
-                    References: [var first, var second] } && Region(first.ElementId) != Region(second.ElementId)
-                && IsYounger(Region(first.ElementId) ? first.ElementId : second.ElementId, Region(first.ElementId) ? second.ElementId : first.ElementId);
-            if (!Drags(dimension)) return false;
-            int sketch = _lines[Region(dimension.References[0].ElementId) ? dimension.References[0].ElementId : dimension.References[1].ElementId].SketchId;
-            // Nothing else names a line of the region but the sketch, the lines that join it and such alignments.
+            if (Region(first.ElementId) == Region(second.ElementId)) return null;
+            var (drawn, other) = Region(first.ElementId) ? (first.ElementId, second.ElementId) : (second.ElementId, first.ElementId);
+            return IsYounger(drawn, other) ? _lines[drawn].SketchId : null;
+        }
+
+        // What names a line of the sketch, but the sketch itself and its own lines.
+        private IEnumerable<int> NamingRegion(int sketch)
+        {
             var lines = _lines.Values.Where(line => line.SketchId == sketch).Select(line => line.Id).ToHashSet();
             return records.Referrers.Where(r => lines.Contains(r.TargetId) && r.RecordId != sketch && !lines.Contains(r.RecordId))
-                .All(r => records.Dimensions.FirstOrDefault(other => other.Id == r.RecordId) is { } other && Drags(other));
+                .Select(r => r.RecordId).Distinct();
+        }
+
+        /// <summary>Whether the unlocked alignment of two arcs only makes a filled region follow the model: the arc of the region is
+        /// the younger one, and everything else that names a line of the region is such an alignment or a length between the region
+        /// and one older element that no parameter gives. The region follows and no parameter reaches the form through it.</summary>
+        private bool OnlyDragsRegion(FamilyArcAlignment alignment)
+        {
+            bool Follows(int id) => records.UnlockedArcAlignments.FirstOrDefault(a => a.Id == id) is { } arcs
+                ? FamilyRules.IsKnownDimensionFlags(true, arcs.Flags) && YoungerRegion(arcs.First, arcs.Second) != null
+                : records.Dimensions.FirstOrDefault(d => d.Id == id) is { HasKnownFlags: true, ParameterIds: [-1],
+                    DrivenSegments.Count: 0, References: [var first, var second] } && YoungerRegion(first, second) != null;
+            return YoungerRegion(alignment.First, alignment.Second) is int sketch && NamingRegion(sketch).All(Follows);
         }
 
         /// <summary>Whether the dimension only keeps a connector midway between two planes: an equality of a plane, a connector and a
@@ -3564,6 +3729,32 @@ internal static class FamilyModelBuilder
                 && line.IsStraight ? line : null;
         }
 
+        // The points a dimension along no axis keeps on a plane no stay holds, which slide with the plane across it (see PlaceAlong):
+        // the plane's place, the point's, the tie of the two and the plane.
+        private readonly List<(int Datum, int Moving, Equation Tie, int Plane)> _slidPoints = [];
+
+        /// <summary>A point slides with its plane only where the other relations place the plane. Where none does, which of the plane
+        /// and the side that is measured from it Revit moves was not seen, so the plane stays where it is saved and the dimension
+        /// moves the side, as for a plane no type moves; a type that moves it is refused.</summary>
+        private void HoldUnplacedSlidPoints()
+        {
+            if (_slidPoints.Count == 0) return;
+            var sliding = _slidPoints.Select(slid => Root(slid.Moving)).ToHashSet();
+            var staying = _planes.Values.Where(plane => plane.Stays && _keys.TryGetValue(("datum", plane.ElementId), out _))
+                .Select(plane => Root(_keys[("datum", plane.ElementId)])).ToHashSet();
+            var others = new FamilyModel([.. Enumerable.Range(0, _nodes.Count).Select(node => new FamilyVariable(_nodes[node].Stored,
+                    _nodes[Root(node)].Anchored || staying.Contains(Root(node))))],
+                [.. _equations.Where(e => !e.IsWeak && !e.IsAssumed && !e.Terms.Any(term => sliding.Contains(Root(term.Node))))
+                    .Select(e => new FamilyEquation([.. e.Terms.Select(term => new FamilyTerm(Root(term.Node), term.Coefficient))],
+                        e.Parameter, e.Sign, e.Constant, e.Source, SlopeParameterId: e.SlopeParameter, SlopeObtuse: e.SlopeObtuse, SlopeFunction: e.SlopeFunction, TrigParameterId: e.TrigParameter, TrigSine: e.TrigSine))], []);
+            foreach (var (datum, moving, tie, plane) in _slidPoints.Where(slid => Undetermined(others, [Root(slid.Datum)])))
+            {
+                _equations.RemoveAll(equation => ReferenceEquals(equation, tie));
+                _nodes[moving].Anchored = true;
+                _stays.Add(([datum], plane, false));
+            }
+        }
+
         private int PlaceAlong(FamilyDimensionRecord dimension, int index, double[] direction)
         {
             var reference = dimension.References[index];
@@ -3598,6 +3789,16 @@ internal static class FamilyModelBuilder
                 var point = points[index];
                 // Where the plane is, the point is, and it stays there: the plane it is on may not move in a type.
                 int datum = Resolve(reference, across, dimension.Id);
+                if (!plane.Stays && Math.Abs(direction[across]) > Tolerance)
+                {
+                    // The point is where the dimension meets the plane, and it moves with the plane across it (and no other way).
+                    int moving = Add(Enumerable.Range(0, 3).Sum(axis => direction[axis] * point[axis]));
+                    var tie = new Equation([(moving, 1), (datum, -direction[across])], null, 1,
+                        Enumerable.Range(0, 3).Where(axis => axis != across).Sum(axis => direction[axis] * point[axis]), dimension.Id, false);
+                    _equations.Add(tie);
+                    _slidPoints.Add((datum, moving, tie, plane.ElementId));
+                    return moving;
+                }
                 if (!plane.Stays) _stays.Add((new List<int> { datum }, plane.ElementId, false));
                 return Add(Enumerable.Range(0, 3).Sum(axis => direction[axis] * point[axis]), anchored: true);
             }
@@ -3900,7 +4101,12 @@ internal static class FamilyModelBuilder
                 return turnsAbout is int about && axis != about ? throw Unsupported($"measure of {source} to instance {instance.Id} that turns")
                     : HeldNode(instance, tag, axis, 0, what, reference.SubTag);
             }
-            if (turnsAbout is int turnedAbout && axis != turnedAbout) throw Unsupported($"measure of {source} to instance {instance.Id} that turns");
+            // A reference line of the symbol along the axis the instance turns about, through its origin, is where the origin is across
+            // that axis whatever the turn.
+            bool onTurnAxis = turnsAbout is int spinAxis && !symbol.Planes.ContainsKey(tag) && !symbol.Faces.ContainsKey(tag)
+                && symbol.Lines.TryGetValue(tag, out var spun) && AxisOf(Turned(spun.Direction)) == spinAxis
+                && Enumerable.Range(0, 3).Where(i => i != spinAxis).All(i => Math.Abs(Turned(spun.Origin)[i]) <= Tolerance);
+            if (turnsAbout is int turnedAbout && axis != turnedAbout && !onTurnAxis) throw Unsupported($"measure of {source} to instance {instance.Id} that turns");
             if (symbol.Planes.TryGetValue(tag, out var plane))
             {
                 string what = $"plane {tag} of instance {instance.Id} measured by {source}";
@@ -4127,6 +4333,15 @@ internal static class FamilyModelBuilder
                 double size = Math.Sqrt(run.Sum(c => c * c));
                 return Math.Abs(run[axis]) <= Tolerance && size > Tolerance ? [.. run.Select(c => c / size)] : null;
             }
+            // The direction in the plane across the axis of a reference plane that stands across it, as its line in that plane.
+            double[]? DatumDirection(int id)
+            {
+                if (!_planes.TryGetValue(id, out var datum) || datum.Normal.Length != 3 || Math.Abs(datum.Normal[axis]) > Tolerance) return null;
+                double[] direction = new double[3];
+                (direction[u], direction[v]) = (-datum.Normal[v], datum.Normal[u]);
+                double size = Math.Sqrt(direction.Sum(c => c * c));
+                return size > Tolerance ? [.. direction.Select(c => c / size)] : null;
+            }
             double Turn(double[] from, double[] to) => Math.Atan2(from[u] * to[v] - from[v] * to[u], from[u] * to[u] + from[v] * to[v]);
             // Whether two angles are one modulo a half turn, which is all that a line has of a way.
             static bool Alike(double a, double b)
@@ -4138,13 +4353,18 @@ internal static class FamilyModelBuilder
             var mine = Angles.Where(angle => angle.References.Any(reference => reference.ElementId == instance.Id)).ToList();
             if (mine is not [{ ParameterId: not -1, Driven: false } labelled] || !IsReadAngle(labelled) || labelled.References is not [var first, var second]) return null;
             var (instanceReference, lineReference) = first.ElementId == instance.Id ? (first, second) : (second, first);
+            // The line is one the family draws, or a reference plane that no other angle turns, which the label alone then holds.
+            bool onPlane = !_lines.ContainsKey(lineReference.ElementId) && _planes.ContainsKey(lineReference.ElementId);
             if (lineReference is not { GeometryTag: 0, SubTag: -1 } || DirectionOf(instanceReference) is not { } planeDirection
-                || DrawnDirection(lineReference.ElementId) is not { } lineDirection)
+                || (onPlane ? DatumDirection(lineReference.ElementId) : DrawnDirection(lineReference.ElementId)) is not { } lineDirection)
                 return null;
             // The angle the file draws, from the line to the plane or from the plane to the line.
             double drawn = Turn(lineDirection, planeDirection);
             if (!(labelled.Value > 0 && labelled.Value < Math.PI) || Alike(drawn, labelled.Value) == Alike(-drawn, labelled.Value)) return null;
             int factor = Alike(drawn, labelled.Value) ? 1 : -1;
+            if (onPlane)
+                return Angles.Any(angle => angle != labelled && angle.References.Any(reference => reference.ElementId == lineReference.ElementId))
+                    ? null : (new(labelled.ParameterId, labelled.Value, u, v, factor), [labelled], [], []);
             // The line is held at one slope to a plane across an axis by a locked angle of its own, which no type changes, and is
             // named by no other angle but those of the images of the instance.
             var line = _lines[lineReference.ElementId];
@@ -4646,6 +4866,30 @@ internal static class FamilyModelBuilder
                         if (at >= 2 || shape.Length < 4 || Undetermined(others, [Root(node)])) _nodes[Root(node)].Anchored = true;
         }
 
+        // The straight profile of a drawn extrusion that nothing names stays where the file draws it, when a dimension of the
+        // family places the extrusion itself (a cap of it is aligned or measured): no equation holds any of its corners, no
+        // dimension or other element refers to its lines, no label reaches its sketch, and its only constraints join its curves or
+        // keep a line level (an arc's centre and radius, or a label on a line, are left free or refused by the rest of the builder).
+        // Everything it holds then holds for the corners where they are, and no type has a relation to move one by. A form that
+        // nothing places at all is left to the old refusal.
+        private void KeepBareProfiles(Dictionary<int, int[][][]> vertices)
+        {
+            var named = _equations.SelectMany(equation => equation.Terms.Select(term => Root(term.Node))).ToHashSet();
+            foreach (var extrusion in _extrusions.Values.Where(form => form.Blend == null && IsDrawn(form.Id)))
+            {
+                var ids = _lines.Values.Where(line => line.SketchId == extrusion.SketchId).Select(line => line.Id).ToHashSet();
+                var corners = vertices[extrusion.Id].SelectMany(loop => loop.SelectMany(corner => corner)).Where(node => node >= 0)
+                    .Select(Root).Distinct().ToList();
+                if (corners.Count == 0 || corners.Any(named.Contains)
+                    || !records.Dimensions.Any(d => d.References.Any(r => r.ElementId == extrusion.Id))
+                    || records.Constraints.Any(c => c.SketchId == extrusion.SketchId && c.ClassName is not ("VarSketchPPConstrObj" or "VarSketchHorVerConstrObj"))
+                    || records.Referrers.Any(r => ids.Contains(r.TargetId) && r.RecordId != extrusion.SketchId && !ids.Contains(r.RecordId))
+                    || records.Associations.Any(a => a.ElementId == extrusion.SketchId))
+                    continue;
+                foreach (int node in corners) _nodes[node].Anchored = true;
+            }
+        }
+
         // The end of a leaning axis that no relation but its slope places stays where the file draws it, as a free end does: a type
         // that moves the other end then breaks the slope and is refused, where the slope alone would carry it along (Revit turns the line).
         private void KeepFreeAxisEnds()
@@ -4661,6 +4905,37 @@ internal static class FamilyModelBuilder
             foreach (int node in _axisNodes.SelectMany(nodes => nodes))
                 if (Undetermined(others, [Root(node)])) _nodes[Root(node)].Anchored = true;
         }
+
+        // An arc of a revolution that the sketch holds at no angle stays as the file draws it. The one exception is an arc that no
+        // radial dimension sizes, and whose centre is aligned to no plane where no end is held at an angle, whose centre and radius
+        // the relations of its ends place (the ends joined to curves that the other relations hold, as a quarter that rounds a corner
+        // of a profile): they are what places it in a type, and a type whose ends do not fit it is refused as inconsistent. Revit was
+        // seen to move such an arc with its ends in every type of one family (one end held, a coordinate of the centre on a plane); an
+        // arc that is sized or aligned with no end held, or whose ends nothing places, stays as drawn, as the types that Revit gave
+        // other families were.
+        private void KeepArcs(HashSet<int> carriedByRings)
+        {
+            if (_keptArcs.Count == 0) return;
+            var variables = Enumerable.Range(0, _nodes.Count)
+                .Select(node => new FamilyVariable(_nodes[node].Stored, _nodes[Root(node)].Anchored)).ToList();
+            var others = new FamilyModel(variables,
+                [.. _equations.Where(e => (!e.IsWeak || IsCoincidence(e)) && !e.IsAssumed && !e.IsLevel).Select(e => new FamilyEquation(
+                    [.. e.Terms.Select(term => new FamilyTerm(Root(term.Node), term.Coefficient))],
+                    e.Parameter, e.Sign, e.Constant, e.Source, false, e.IsOffset, SlopeParameterId: e.SlopeParameter, SlopeObtuse: e.SlopeObtuse, SlopeFunction: e.SlopeFunction, TrigParameterId: e.TrigParameter, TrigSine: e.TrigSine))],
+                []);
+            foreach (var (shape, asDrawn) in _keptArcs)
+            {
+                var nodes = shape.Where(node => !carriedByRings.Contains(Root(node))).ToList();
+                if (asDrawn || nodes.Any(node => Undetermined(others, [Root(node)])))
+                    foreach (int node in nodes) _nodes[Root(node)].Anchored = true;
+            }
+        }
+
+        // An unlocked dimension that shows no distance between two places (the saved state has them as one) is the only weak relation
+        // that is known to place an arc with its ends (seen in every type of one family); one that shows a distance only measures it.
+        private static bool IsCoincidence(Equation equation) =>
+            equation is { Parameter: null, IsSlope: false, IsGuide: false } && equation.Terms.Count == 2 && equation.Terms.Sum(term => term.Coefficient) == 0
+            && Math.Abs(equation.Constant) <= Tolerance;
 
         // An arc held at one end whose centre and radius the other relations place (those of the held end among them, not those of the
         // free end) is placed by them; else it stays as the file draws it, and a type that would move it is refused. Where they place
@@ -5016,11 +5291,10 @@ internal static class FamilyModelBuilder
                             _unheldArcs.Add(([own + 2 * free, own + 2 * free + 1], [.. centre, Radius(line)]));
                             continue;
                         }
-                        _keptArcs.AddRange(centre.Except(aligned));
                         // The radius of a circle that the strong relations place (a label on its radius) goes with them, as the shape of an
                         // ellipse does: only where nothing places it does it stay as drawn (KeepUnheldEllipses).
                         if (line.CircleId != null) _unheldEllipses.Add(([], [Radius(line)], []));
-                        else _keptArcs.Add(Radius(line));
+                        _keptArcs.Add(([.. centre.Except(aligned), .. line.CircleId != null ? [] : new[] { Radius(line) }], IsSized(line) || aligned.Length > 0));
                     }
                 }
             }
@@ -5226,6 +5500,11 @@ internal static class FamilyModelBuilder
                 && _lines.TryGetValue(profile.LineId, out var line) && line.Arc != null ? line : null;
         }
 
+        // Whether a radial dimension names the arc, directly or as the round side of a joined extrusion.
+        private bool IsSized(FamilySketchLine arc) =>
+            (records.RadialDimensions ?? []).Any(radial => _lines.TryGetValue(radial.Arc.ElementId, out var named) && named.Arc != null
+                ? named.Id == arc.Id : ArcOfMember(radial.Arc)?.Id == arc.Id);
+
         // Whether a label or a lock holds the radius of an arc, or locks hold its centre along both axes of its plane.
         private bool SizedOrCentred(FamilySketchLine line, int axis) =>
             (records.RadialDimensions ?? []).Any(radial => radial.Arc.ElementId == line.Id
@@ -5289,6 +5568,7 @@ internal static class FamilyModelBuilder
                 return host is { } named && _planes.TryGetValue(named.ElementId, out var datum) && datum.Origin.Length > 0
                     ? new(named.ElementId, -1, -1) : host;
             }
+            _relatedAlignments.UnionWith(records.UnlockedArcAlignments.Where(OnlyDragsRegion).Select(alignment => alignment.Id));
             foreach (var alignment in records.ArcAlignments)
             {
                 if (!IsProfileArc(alignment.First.ElementId) && !IsProfileArc(alignment.Second.ElementId)) continue;
@@ -5383,10 +5663,12 @@ internal static class FamilyModelBuilder
                     RelateArrayRadius(radial, ring);
                     continue;
                 }
-                if (!_lines.TryGetValue(radial.Arc.ElementId, out var arc) || arc.Arc == null)
+                // The round side of an extrusion that a combination joins is measured as the arc it is drawn from.
+                bool named = _lines.TryGetValue(radial.Arc.ElementId, out var arc) && arc.Arc != null;
+                if (!named && (arc = ArcOfMember(radial.Arc)) == null)
                     throw Unrecognized($"reference of {id} to element {radial.Arc.ElementId}");
-                if (!IsProfileArc(arc.Id)) continue;
-                if (radial.Arc.GeometryTag != 0 || radial.Arc.SubTag != -1)
+                if (!IsProfileArc(arc!.Id)) continue;
+                if (named && (radial.Arc.GeometryTag != 0 || radial.Arc.SubTag != -1))
                     throw Unrecognized($"reference of {id} to tag {radial.Arc.GeometryTag} of element {arc.Id}");
                 HoldRadial(radial, Radius(arc));
             }
@@ -5852,7 +6134,7 @@ internal static class FamilyModelBuilder
             // A parameter that shows or hides a line of a sketch that only follows the path changes no form (as in CheckAssociations).
             bool OnlyShown(int id) => !records.LinesAreShape && records.Associations.Where(a => a.ElementId == id)
                 .All(a => (BuiltInParameter)a.ElementPropertyId == BuiltInParameter.IS_VISIBLE_PARAM);
-            sketches.ExceptWith(_lines.Values.Where(line => held.Contains(line.Id) && !(OnlyShown(line.Id) && Follows(line.SketchId)))
+            sketches.ExceptWith(_lines.Values.Where(line => held.Contains(line.Id) && !(OnlyShown(line.Id) && Drawing(line.SketchId)))
                 .Select(line => line.SketchId));
             bool Apart(FamilyReference reference) => _lines.TryGetValue(reference.ElementId, out var line) && sketches.Contains(line.SketchId);
             var drawings = sketches.Where(Drawing).ToHashSet();
@@ -6689,21 +6971,31 @@ internal static class FamilyModelBuilder
                         "Path3d" => referrer.Field == "SketchBase.m_userId" ? _sweeps.ContainsKey(referrer.TargetId) || _rings.ContainsKey(referrer.TargetId)
                                 || _extrusions.TryGetValue(referrer.TargetId, out var blended) && blended.Blend?.Swept != null
                             : referrer.Field == "ElementIdIndexPairSet.ElementIdPlusIndex.m_elementId"
-                                && (_profilePlanes.ContainsKey(referrer.TargetId) || _blendPlanes.ContainsKey(referrer.TargetId)),
+                                && (_profilePlanes.ContainsKey(referrer.TargetId) || _blendPlanes.ContainsKey(referrer.TargetId)
+                                    || OnDrawnPath(referrer.TargetId, referrer.RecordId)),
                         // A plane of a profile stands on the path, follows the first of them and belongs to a sketch. One of a sweep that is
                         // not read goes with it. One of a sweep whose path is picked from the edges of a cap belongs to the record of that
                         // path, which is all the sketch of those lines is.
                         "ProfileRefPlane" => (_profilePlanes.ContainsKey(referrer.RecordId) || _blendPlanes.ContainsKey(referrer.RecordId)
+                                || _blendStands.Contains(referrer.RecordId)
                                 || OfUnreadSweep(referrer.RecordId))
                             && referrer.Field is "ProfileRefPlane.m_curveElemId" or "ProfileRefPlane.m_masterPlaneId"
                                 or "SketchMembership.GroupMembership.m_groupId"
                             || referrer.Field == "Path3dMembership.GroupMembership.m_groupId"
                                 && _profilePlanes.TryGetValue(referrer.RecordId, out var onPath) && onPath.Sweep.PathSketchId == referrer.TargetId
                                 && onPath.Sweep.Path.Count > 0
-                                && (records.EdgeCopies.ContainsKey(onPath.Sweep.Path[0].LineId) || records.SweepEdges.ContainsKey(onPath.Sweep.Path[0].LineId)),
+                                && (records.EdgeCopies.ContainsKey(onPath.Sweep.Path[0].LineId) || records.SweepEdges.ContainsKey(onPath.Sweep.Path[0].LineId)
+                                    || onPath.Sweep.Path.All(curve => OnDrawnPath(curve.LineId, onPath.Sweep.PathSketchId))),
                         "CurveElem" => !modelLines.Contains(referrer.RecordId) || referrer.Field is
                             "CurveElemDriver.EndInfo.m_elemId" or "CurveElem.m_sketchPlaneId"
                             or "SketchMembership.GroupMembership.m_groupId"
+                            // A line of the path of a sweep drawn in a sketch of its own names that sketch, and the lines it meets.
+                            || referrer.Field == "Path3dMembership.GroupMembership.m_groupId" && OnDrawnPath(referrer.RecordId, referrer.TargetId)
+                            || referrer.Field == "EdgeRefCurveData.GeomRef.m_elemId" && _lines.TryGetValue(referrer.RecordId, out var drawnFrom)
+                                && OnDrawnPath(referrer.RecordId, drawnFrom.SketchId) && OnDrawnPath(referrer.TargetId, drawnFrom.SketchId)
+                                // Only the line it is joined to: a line picked from one further along would be placed by it.
+                                && records.Joints.Any(j => j.LineId == referrer.RecordId && j.OtherLineId == referrer.TargetId
+                                    || j.OtherLineId == referrer.RecordId && j.LineId == referrer.TargetId)
                             // The ends of the line of a face splitter stick to the faces of the combination it cuts: the dimensions to
                             // those faces hold them, which is read there.
                             || referrer.Field == "SketchStickToEndRefCurveData.GeomRef.m_elemId" && _splitters.ContainsValue(referrer.RecordId)
@@ -6725,6 +7017,8 @@ internal static class FamilyModelBuilder
                             && (SketchNormal(referrer.TargetId) is { } across
                                 && Math.Abs(Enumerable.Range(0, 3).Sum(i => member.Normal[i] * across[i])) <= Tolerance
                                 || StandsAcrossProfile(referrer.TargetId, member)),
+                        // The group of a form and its sketch, which HoldGroups moves as one piece, names its members.
+                        "ElementGroup" when _rigidGroups.Contains(referrer.RecordId) => referrer.Field == FamilyEmptyContent.GroupMemberField,
                         // A group of an array that is read names its one instance, and the type of the group the group that defines it;
                         // the array names its groups and its dimensions (CheckArrays).
                         "ElementGroup" => _arrayGroups.TryGetValue(referrer.RecordId, out var grouped)
@@ -6741,13 +7035,163 @@ internal static class FamilyModelBuilder
                         "AngularDim" => EverySegment(referrer.RecordId, angle => _freeAngles.Contains(angle) || AngleApart(angle)
                             || records.Turned?.Holding.Contains(angle.Id) == true || _planeAngles.Contains(angle)
                             || _turnAngles.Contains(angle) || _spanAngles.Contains(angle) || _slopeAngles.Contains(angle) || _spinAngles.Contains(angle) || _inertRecords.Contains(angle.Id)
-                            || HoldUnturned(angle, model, unturned)),
+                            || RepeatsSlope(angle) || SwingOf(angle) || HoldUnturned(angle, model, unturned)),
                         "ExtentElem" or "DBViewPlan" or "DBViewSection" or "DBView3d" or "SunAndShadowSettings" or "Opening"
                             or "ComplexOpening" or "ConnectorElem" or "PostedWarningElem" or "ImportInstance" or "FilledRegion" => true,
                         var name => TfClassNames.IsSubclassOf(name, "HostObj"),
                     };
                 if (!known) throw Unrecognized($"{referrer.ClassName} {referrer.RecordId}");
             }
+        }
+
+        // A model group of straight-profile extrusions or blends moves as one piece. On each axis, tie the lines that run in
+        // the sketch plane to one translation; along each sketch's normal, use the form's sketch plane and caps instead.
+        private readonly HashSet<int> _rigidGroups = [];
+        private readonly Dictionary<int, (int Group, int[] Translation)> _groupedForms = [];
+
+        private void HoldGroups()
+        {
+            var classes = records.Referrers.DistinctBy(r => r.RecordId).ToDictionary(r => r.RecordId, r => r.ClassName);
+            foreach (var group in records.Referrers.Where(r => r is { ClassName: "ElementGroup", Field: FamilyEmptyContent.GroupMemberField }
+                         && !_arrayGroups.ContainsKey(r.RecordId) && !_radialGroups.ContainsKey(r.RecordId)).ToLookup(r => r.RecordId, r => r.TargetId))
+            {
+                var own = group.ToHashSet();
+                var forms = own.Where(_extrusions.ContainsKey).Select(id => _extrusions[id]).ToList();
+                var lines = own.Where(_lines.ContainsKey).Select(id => _lines[id]).ToList();
+                var normals = lines.Select(line => line.SketchId).Distinct().ToDictionary(sketch => sketch,
+                    sketch => SketchNormal(sketch) is { } normal ? AxisOf(normal) : null);
+                if (forms.Count == 0 || forms.Any(form => form.Blend?.Swept != null || LeanOf(form.Id) != 0 || _groupedForms.ContainsKey(form.Id)
+                        || !own.Contains(form.SketchId) || form.Blend is { } blend && !own.Contains(blend.TopSketchId)
+                        || form.ProfileCurves.Values.Any(curve => !own.Contains(curve.LineId)))
+                    || lines.Count == 0 || lines.Any(line => !line.IsStraight) || normals.Values.Any(normal => normal == null)
+                    || !own.All(id => FamilyEmptyContent.Drawings.Contains(classes.GetValueOrDefault(id, "")) || _extrusions.ContainsKey(id))
+                    || records.Referrers.Any(r => r.TargetId == group.Key && r.RecordId != group.Key && !own.Contains(r.RecordId)
+                        && r.Field != "ElementGroupType.m_definingGroupInstId")
+                    || records.Dimensions.Any(d => own.Contains(d.Id) && (d.ParameterIds.Any(id => id != -1) || d.DrivenSegments.Count > 0)))
+                    continue;
+                // A sketch of a form outside the group cannot be translated here along its normal.
+                var sketches = forms.SelectMany(form => form.Blend is { } blend ? new[] { form.SketchId, blend.TopSketchId } : [form.SketchId]).ToHashSet();
+                if (normals.Keys.Any(sketch => !sketches.Contains(sketch))) continue;
+                _rigidGroups.Add(group.Key);
+                int[] translation = [Add(0), Add(0), Add(0)];
+                foreach (var form in forms) _groupedForms.Add(form.Id, (group.Key, translation));
+                for (int axis = 0; axis < 3; axis++)
+                    foreach (int node in lines.Where(line => normals[line.SketchId] != axis)
+                                 .SelectMany(line => new[] { Slot(line, 0, axis), Slot(line, 1, axis) }).Select(Root).Distinct().Order())
+                        HoldGroupCoordinate(group.Key, node, translation[axis]);
+            }
+        }
+
+        private void HoldGroupCoordinate(int group, int node, int translation) =>
+            _equations.Add(new([(node, 1), (translation, -1)], null, 1, _nodes[Root(node)].Stored, group, IsWeak: false));
+
+        // Whether a line is one of the path of a sweep that is drawn in the sketch <paramref name="sketch"/> of its own.
+        private bool OnDrawnPath(int line, int sketch) => _lines.TryGetValue(line, out var drawn) && drawn.SketchId == sketch
+            && _sweeps.Values.Any(sweep => sweep.PathSketchId == sketch && sweep.Path.Any(curve => curve.LineId == line));
+
+        // The swings read: per sweep, the node of the label of the angle, the angle as saved, the axis the leg turns about and the way.
+        private readonly Dictionary<int, (int Node, double Stored, int Axis, double Factor)> _swings = [];
+
+        /// <summary>A labelled angle of 0 as saved between a plane across an axis and the one straight leg of the path of a sweep,
+        /// which runs along the trace of that plane, swings the leg about its start: the sweep is built as saved, with the length
+        /// its own label gives, and its faces are turned about the start by the angle (<see cref="FamilySwing"/>). The file draws the
+        /// angle in the sector it opens to, and the point of its arc (<c>AngularDim.m_origin</c>) lies in that sector: the leg turns
+        /// from its way along the trace towards the side of the plane the point is on. That is read where the leg starts the way the
+        /// point is along the trace, and the point is clear of both. Only the start of the leg may be held by anything else (a
+        /// relation that names its far end or the sweep would hold the leg unturned) and nothing else may measure the leg or name
+        /// the sweep.</summary>
+        private bool SwingOf(FamilyAngularDimension angle)
+        {
+            if (angle.ParameterId == -1 || angle.Driven || !IsReadAngle(angle) || !(Math.Abs(angle.Value) <= Tolerance)
+                || angle.Sector is not { } sector || angle.References is not [var first, var second])
+                return false;
+            var (plane, other) = _planes.ContainsKey(first.ElementId) ? (first, second) : (second, first);
+            if (plane.SubTag != -1 || other is not { GeometryTag: 0, SubTag: -1 } || !_planes.TryGetValue(plane.ElementId, out var held)
+                || !_lines.TryGetValue(other.ElementId, out var line) || !line.IsStraight || line.Arc != null || line.Ellipse != null
+                || _sweeps.Values.FirstOrDefault(form => form.Path.Any(curve => curve.LineId == line.Id)) is not { } sweep)
+                return false;
+            var shape = _shapes[sweep.Id];
+            if (sweep.Path.Count != 1 || sweep.Closed || sweep.Loaded != null || sweep.MaxSegment > 0 || LeanOf(sweep.Id) != 0
+                || shape.Turn != null || shape.Steps.Count != 1 || shape.Slants.Any(slanted => slanted) || Direction(line) is not int along
+                || AxisOf(held.Normal) is not int across || AxisOf(sector.Normal) is not int normal || normal != shape.Normal
+                || AxisOf(sweep.PathNormal) != normal || shape.Steps[0].Axis != along || new[] { along, across, normal }.Distinct().Count() != 3)
+                return false;
+            // The start of the leg, which stays; the leg runs from it the way the point is along the trace.
+            bool reversed = sweep.Path[0].Reversed;
+            double run = (reversed ? line.Start[along] - line.End[along] : line.End[along] - line.Start[along]);
+            double[] at = [.. Enumerable.Range(0, 3).Select(axis => sector.Origin[axis] - sector.Centre[axis])];
+            double size = Math.Sqrt(at.Sum(v => v * v)), clear = 1e-3 * sector.Radius;
+            // The side of the point says which way the leg turns only where the angle is drawn about a point of the leg, which lies in
+            // the plane; written so that a number that is none fails it.
+            if (!(sector.Radius > Tolerance) || !(Math.Abs(size - sector.Radius) <= clear) || !(Math.Abs(at[normal]) <= clear)
+                || !(Math.Abs(at[along]) > clear && Math.Abs(at[across]) > clear) || !(Math.Abs(run) > Tolerance) || Math.Sign(run) != Math.Sign(at[along])
+                || held.Origin.Length != 3 || !(Math.Abs(sector.Centre[across] - held.Origin[across]) <= clear)
+                || !(Math.Abs(sector.Centre[normal] - line.Start[normal]) <= clear)
+                || !(Math.Abs(line.Start[across] - held.Origin[across]) <= Tolerance && Math.Abs(line.End[across] - held.Origin[across]) <= Tolerance))
+                return false;
+            int start = reversed ? 1 : 0;
+            foreach (var dimension in records.Dimensions.Where(d => d.References.Any(r => r.ElementId == line.Id || r.ElementId == sweep.Id)))
+            {
+                bool length = !dimension.IsAlignment && dimension.References.Count == 2 && dimension.References.All(r => r.ElementId == line.Id)
+                    && dimension.References[0].SubTag != dimension.References[1].SubTag && dimension.DrivenSegments.Count == 0
+                    && AxisOf(dimension.Axis) == along;
+                bool atStart = dimension.IsAlignment && dimension.References.Count == 2
+                    && dimension.References.All(r => r.ElementId != sweep.Id && (r.ElementId != line.Id || r.SubTag == start));
+                if (!length && !atStart) return false;
+            }
+            // The profile turns with the leg, so nothing outside it may place a line or a plane of it, and nothing may keep the leg
+            // along its axis (a sketch that does so cannot swing).
+            var profile = _lines.Values.Where(item => item.SketchId == sweep.ProfileSketchId).Select(item => item.Id)
+                .Concat(sweep.ProfilePlanes.Select(plane => plane.ElementId)).ToHashSet();
+            if (records.Dimensions.Any(d => d.References.Any(r => profile.Contains(r.ElementId)) && d.References.Any(r => !profile.Contains(r.ElementId)))
+                || Angles.Any(twin => twin.Id != angle.Id && twin.References.Any(r => profile.Contains(r.ElementId)))
+                || records.Constraints.Any(c => c.SketchId == line.SketchId && c.ClassName == "VarSketchHorVerConstrObj" && c.CurveId == line.Id))
+                return false;
+            if (Angles.Any(twin => twin.Id != angle.Id && twin.References.Any(r => r.ElementId == line.Id || r.ElementId == sweep.Id))
+                || records.ArcAlignments.Any(alignment => alignment.First.ElementId == line.Id || alignment.Second.ElementId == line.Id
+                    || alignment.First.ElementId == sweep.Id || alignment.Second.ElementId == sweep.Id
+                    || profile.Contains(alignment.First.ElementId) || profile.Contains(alignment.Second.ElementId))
+                || records.EdgeCopies.Values.Any(copy => copy.SourceLine == line.Id) || records.SweepEdges.Values.Any(edge => edge.Sweep == sweep.Id)
+                || _combinations.Values.Any(combination => combination.Members.Contains(sweep.Id))
+                || _sweeps.Values.Any(form => form.PathHost?.ElementId == sweep.Id))
+                return false;
+            if (!_swings.ContainsKey(sweep.Id))
+            {
+                int node = Keyed(("swing", sweep.Id), angle.Value, angle.Id);
+                _nodes[node].Length = true;
+                _equations.Add(new([(node, 1)], angle.ParameterId, 1, 0, angle.Id, false));
+                // A turn about the axis of the normal carries the next axis to the one after it.
+                double way = along == (normal + 1) % 3 ? 1 : -1;
+                _swings.Add(sweep.Id, (node, angle.Value, normal, way * Math.Sign(at[along]) * Math.Sign(at[across])));
+            }
+            return true;
+        }
+
+        /// <summary>An angle between a plane across an axis and a face of a form no type draws that nothing but its sketch refers to
+        /// moves that form only: the plane cannot turn. Where another angle says the same of a line of that sketch (the same plane, the
+        /// same value and flags, no label) and RelateSlopes reads it, this one holds nothing more.</summary>
+        private bool RepeatsSlope(FamilyAngularDimension angle)
+        {
+            if (angle.ParameterId != -1 || angle.Driven || !IsReadAngle(angle) || angle.References is not [var first, var second]) return false;
+            foreach (var (face, other) in new[] { (first, second), (second, first) })
+            {
+                if (face.SubTag != -1 || other is not { GeometryTag: 0, SubTag: -1 } || !NeverTurns(other.ElementId) || !_planes.ContainsKey(other.ElementId)
+                    || records.UndrawnForms?.Contains(face.ElementId) != true || _lines.ContainsKey(face.ElementId) || _planes.ContainsKey(face.ElementId)
+                    || _extrusions.ContainsKey(face.ElementId) || _revolutions.ContainsKey(face.ElementId) || _sweeps.ContainsKey(face.ElementId)
+                    || _combinations.ContainsKey(face.ElementId) || _instances.ContainsKey(face.ElementId))
+                    continue;
+                var sketches = records.Referrers.Where(r => r.TargetId == face.ElementId && r.RecordId != face.ElementId && r.Field == "SketchBase.m_userId")
+                    .Select(r => r.RecordId).ToHashSet();
+                if (sketches.Count != 1 || records.Referrers.Any(r => r.TargetId == face.ElementId && r.RecordId != face.ElementId
+                        && r.RecordId != angle.Id && !sketches.Contains(r.RecordId)))
+                    continue;
+                if (Angles.Any(twin => twin != angle && _slopeAngles.Contains(twin) && twin.ParameterId == -1 && !twin.Driven
+                        && twin.SegmentFlags == angle.SegmentFlags && twin.Flags == angle.Flags && Math.Abs(twin.Value - angle.Value) <= Tolerance
+                        && twin.References.Count == 2 && twin.References.Contains(other)
+                        && twin.References.Any(r => r is { GeometryTag: 0, SubTag: -1 } && _lines.TryGetValue(r.ElementId, out var line) && sketches.Contains(line.SketchId))))
+                    return true;
+            }
+            return false;
         }
 
         // Whether two lines stay on one line in every type: along the same axis, or leaning reference lines that keep slopes
@@ -6953,6 +7397,9 @@ internal static class FamilyModelBuilder
             PlaceArcPlane(extrusion.SketchId, axis, plane, extrusion.Id);
 
             int start = Cap(extrusion, false), end = Cap(extrusion, true);
+            if (_groupedForms.TryGetValue(extrusion.Id, out var group))
+                foreach (int node in new[] { plane, start, end })
+                    HoldGroupCoordinate(group.Group, node, group.Translation[axis]);
             bool blend = extrusion.Blend != null;
             foreach (var (cap, offset, property) in new[]
             {
@@ -6981,8 +7428,15 @@ internal static class FamilyModelBuilder
                 // only the join between those two ends is it.
                 bool joined = Joined(previous, curve);
                 var corner = curve.Reversed ? line.End : line.Start;
-                return Enumerable.Range(0, 3).Select(c => c == axis ? -1
-                    : joined ? Slot(_lines[previous.LineId], previous.Reversed ? 0 : 1, c) : Add(corner[c])).ToArray();
+                return Enumerable.Range(0, 3).Select(c =>
+                {
+                    if (c == axis) return -1;
+                    if (joined) return Slot(_lines[previous.LineId], previous.Reversed ? 0 : 1, c);
+                    int node = Add(corner[c]);
+                    if (_groupedForms.TryGetValue(extrusion.Id, out var group))
+                        HoldGroupCoordinate(group.Group, node, group.Translation[c]);
+                    return node;
+                }).ToArray();
             }).ToArray())];
 
         // A group of related coordinates without a level or a pinned plane is held by its oldest element, when that is a
@@ -7436,6 +7890,7 @@ internal static class FamilyModelBuilder
                 {
                     Gaps = [.. gaps.Select(gap => new FamilyGap(Corner(gap.First), Corner(gap.Second))), .. _laidGaps.GetValueOrDefault(sweep.Id) ?? []],
                     Lean = LeanOf(sweep.Id),
+                    Swing = _swings.TryGetValue(sweep.Id, out var swing) ? new FamilySwing(Variable(swing.Node), swing.Stored, swing.Axis, swing.Factor) : null,
                     Bends = bends.Any(arc => arc >= 0) ? [.. bends.Select(arc => arc >= 0 ? Variable(arc) : -1)] : [],
                     Slants = [.. swept[sweep.Id].Slants.Select(slant => slant is { } s
                         ? new FamilySlant(Corner(s.From), Corner(s.To), s.HeldStart, s.HeldEnd, s.Own)
@@ -7514,6 +7969,7 @@ internal static class FamilyModelBuilder
             {
                 Meetings = [.. _meetings.Select(meeting => new FamilyGap(new(Variable(meeting.First0), Variable(meeting.First1), -1),
                     new(Variable(meeting.Second0), Variable(meeting.Second1), -1)))],
+                Apart = [.. _apart.Select(apart => new FamilyApart(Variable(apart.First), Variable(apart.Second), apart.Source))],
                 Guides = [.. _guides.Select(guide => new FamilyEquation(
                     [.. guide.Terms.Select(term => new FamilyTerm(Variable(term.Node), term.Coefficient))], null, 1, guide.Constant, guide.Source))],
                 Revolutions = [.. revolutions.Where(form => IsDrawn(form.ElementId))],
@@ -7526,6 +7982,11 @@ internal static class FamilyModelBuilder
                 ArcEnds = [.. _arcEnds.Select(end => new FamilyArcEnd(Variable(end.U), Variable(end.V), Variable(end.CentreU),
                     Variable(end.CentreV), Variable(end.Radius), end.Angle, end.Source,
                     end.Span is { } span ? new FamilyArcSpan(Variable(span.Node), span.Base, span.Factor) : null)), .. _laidArcEnds],
+                HoldOrder = [.. index.Where(pair => !_nodes[pair.Key].Anchored && _nodes[pair.Key].Elements.Count > 0)
+                    .Select(pair => (Variable: pair.Value, Oldest: _nodes[pair.Key].Elements.MinBy(key => records.SourceIds.GetValueOrDefault(key, (long)key))))
+                    .OrderBy(hold => records.SourceIds.GetValueOrDefault(hold.Oldest, (long)hold.Oldest)).ThenBy(hold => hold.Variable)
+                    // Only a plane was seen to stay where it is when the relations leave the group free (the lines and path of a group with no anchor at all are not that case).
+                    .Select(hold => new FamilyHold(hold.Variable, _planes.ContainsKey(hold.Oldest)))],
                 Stays = [.. _stays.Select(stay => new FamilyStay(
                     [.. stay.Nodes.Concat(Shaping(stay.Nodes)).Select(Variable).Distinct().Order()], stay.Oldest, stay.Verified)), .. _laidStays],
                 HeldPlanes = [.. _heldPlanes.Values.OrderBy(plane => plane.ElementId).Select(plane => plane with

@@ -7,6 +7,7 @@
   'use strict';
 
   const TOLERANCE = 1e-6; // feet
+  const ROUNDING = 1e-9; // feet: what a number may differ from its stored value by and still be the same
   const SLOPE_LIMIT = 1e-9; // the cosine below which an angle is a right angle, where a slope has no tangent
   const HALF_TURN = 1e-9; // the distance from half a turn (radians) within which an angle is one
   // Whether a span (the angle between the ends of an arc) is one the arc keeps its ends on the saved side with.
@@ -148,6 +149,22 @@
       if (!(Math.abs(values.get(leg.off)) <= 1e-6)) return refusal('inconsistent', leg.off);
     }
     return { basis: turnedAbout(placement.basis, leg.across, leg.normal, leg.factor * (value - leg.stored)) };
+  };
+
+  // The rotation that takes the stand of an instance as the file stores it to its stand in a type (FamilyNested.RotationBetween), row
+  // by row: empty where they are one, null where either is no rotation or the motion between them is a mirror, which no rigid motion
+  // carries.
+  const rotationBetween = (saved, stood) => {
+    const isRotation = (basis) => basis.length === 3 && basis.every((image) => image.length === 3)
+      && [0, 1, 2].every((i) => [0, 1, 2].every((j) => Math.abs(
+        basis[i][0] * basis[j][0] + basis[i][1] * basis[j][1] + basis[i][2] * basis[j][2] - (i === j ? 1 : 0)) <= 1e-9));
+    if (!isRotation(saved) || !isRotation(stood)) return null;
+    if (saved.every((image, k) => image.every((value, i) => value === stood[k][i]))) return [];
+    const motion = [0, 1, 2].map((row) => [0, 1, 2].map((column) => [0, 1, 2].reduce((sum, k) => sum + stood[k][row] * saved[k][column], 0)));
+    const det = motion[0][0] * (motion[1][1] * motion[2][2] - motion[1][2] * motion[2][1])
+      - motion[0][1] * (motion[1][0] * motion[2][2] - motion[1][2] * motion[2][0])
+      + motion[0][2] * (motion[1][0] * motion[2][1] - motion[1][1] * motion[2][0]);
+    return det > 0 ? motion.flat() : null;
   };
 
   // ---- The relations (FamilySolver): the coefficients are eliminated as fractions of whole numbers; a double is one exactly.
@@ -296,7 +313,24 @@
 
   // A line that holds an end of an arc is the last resort (FamilySolver): it is used only for the values that are not solved
   // without it.
-  const solve = (model, values) => {
+  const solve = (model, values, keepStored = false) => {
+    const solution = solved(model, values);
+    // Only what is refused for lacking a place is looked at again, so that no type that is computed now changes.
+    if (keepStored && solution.refusal?.code === 'underdetermined') {
+      const kept = attempt(model, values, false, true);
+      if (!kept.refusal) return kept;
+      // A type that moves what the places it leaves free are tied to keeps the oldest element of each group where it is.
+      if (model.holds?.length) {
+        const anchored = [...model.anchored];
+        for (const variable of model.holds) anchored[variable] = true;
+        const held = attempt({ ...model, anchored }, values, false, true);
+        if (!held.refusal) return held;
+      }
+    }
+    return solution;
+  };
+
+  const solved = (model, values) => {
     const solution = attempt(model, values, false);
     // The right sides are doubles, and the sines and cosines of the sides of a polygon are no exact numbers: a row whose pivot
     // they leave nearly 0 turns its right side into noise. Only what is refused as inconsistent is eliminated again, with the
@@ -321,18 +355,18 @@
       ? refusal('underdetermined', 'a place of the loaded family') : solution;
   };
 
-  const attempt = (model, values, exact) => {
+  const attempt = (model, values, exact, keepStored = false) => {
     // The guides take no part in choosing: the solution is found without them, retries included, and they are looked at once, on
     // the one chosen. A guide that is not met refuses the type; another solution is never looked for to meet it.
     const chosen = (found, alongLines, centres) =>
-      found.refusal || !(model.guides ?? []).length ? found : solveOnce(model, values, alongLines, centres, true, exact);
-    const first = solveOnce(model, values, false, false, false, exact);
+      found.refusal || !(model.guides ?? []).length ? found : solveOnce(model, values, alongLines, centres, true, exact, keepStored);
+    const first = solveOnce(model, values, false, false, false, exact, keepStored);
     if (!first.refusal || !(model.arcEnds ?? []).some((end) => end[5] === null)) return chosen(first, false, false);
-    const solution = solveOnce(model, values, true, false, false, exact);
+    const solution = solveOnce(model, values, true, false, false, exact, keepStored);
     // The centre of a circle that the relations leave one coordinate of is looked for only in a model that is refused for
     // lacking it, so that nothing a type is computed with now changes.
     if (solution.refusal?.code !== 'underdetermined') return chosen(solution, true, false);
-    const through = solveOnce(model, values, true, true, false, exact);
+    const through = solveOnce(model, values, true, true, false, exact, keepStored);
     return through.refusal ? solution : chosen(through, true, true);
   };
 
@@ -343,7 +377,7 @@
   // cosine is 0 and not the 6e-17 that the nearest double to half a pi has.
   const turned = (angle, sine) => (Math.abs(angle - Math.PI / 2) <= SLOPE_LIMIT ? (sine ? 1 : 0) : sine ? Math.sin(angle) : Math.cos(angle));
 
-  const solveOnce = (model, values, alongLines, centres, guides = false, exact = false) => {
+  const solveOnce = (model, values, alongLines, centres, guides = false, exact = false, keepStored = false) => {
     const targets = [];
     // The tangent a slope takes in this type, where a label gives it; null where the coefficients stand.
     const tangents = [];
@@ -730,7 +764,46 @@
     ].map((item) => item.id)
       // The variables a loaded family that cuts what it stands on has to determine for its voids.
       .concat((model.asked ?? []).filter((variable) => !determined(variable)));
-    if (undetermined.length > 0) return refusalOfIds('underdetermined', undetermined);
+    // Revit moves an element only when a relation is broken: a variable the relations do not place stays where it is stored when
+    // every relation holds with it there (FamilySolver.HoldsWhereStored), and the type asks nothing of it.
+    const holdsWhereStored = () => {
+      // What Revit does with a semi-axis the relations leave free was not shown (see KeepLooseEllipses).
+      const ellipses = [
+        ...model.extrusions.flatMap((extrusion) => [...(extrusion.arcs ?? []), ...(extrusion.blend?.arcs ?? [])]),
+        ...model.revolutions.flatMap((revolution) => revolution.arcs ?? []),
+        ...model.sweeps.flatMap((sweep) => sweep.arcs ?? []),
+      ].flat().filter((arc) => arc !== null && arc.length > 7);
+      if (!ellipses.every((arc) => [arc[0], arc[1], arc[2], arc[7]].every(determined))) return false;
+      const at = model.stored.map((stored, variable) => (determined(variable) ? valueOf(variable) : stored));
+      const unmoved = (variable) => Math.abs(at[variable] - model.stored[variable]) <= ROUNDING;
+      // A form with a place no relation gives stays whole as stored or is placed whole by the relations (FamilySolver.HoldsWhereStored).
+      const whole = (used) => used.every(determined) || used.every(unmoved);
+      if (!model.extrusions.every((extrusion) => whole(usedByExtrusion(extrusion)))
+        || !model.revolutions.every((revolution) => whole(usedByRevolution(revolution)))
+        || !model.sweeps.every((sweep) => whole(usedBySweep(sweep)))) return false;
+      // Where an instance of a loaded family stands with a free place, the host that moves it was not shown.
+      if (!model.placements.every((placement) => placement.origin.every(determined)
+        && (placement.flex === undefined || determined(placement.flex.variable)))) return false;
+      return all.every((e) => {
+        // A relation that yielded with a free place in it was not met in the saved state, nor does it say where the place goes.
+        if (yielding.has(e) && !model.equations[e].mustHold && model.equations[e].terms.every(([variable]) => determined(variable))) return true;
+        let sum = 0;
+        for (const [index, [variable, coefficient]] of model.equations[e].terms.entries()) sum += weighed(e, index, coefficient) * at[variable];
+        return Math.abs(sum - targets[e]) <= TOLERANCE;
+      }) && arcEnds.every(([u, v, centreU, centreV, radiusOf, ownAngle, , span]) => {
+        const angle = span !== undefined ? span[1] + span[2] * at[span[0]] : ownAngle;
+        const du = at[u] - at[centreU];
+        const dv = at[v] - at[centreV];
+        const own = [u, v, centreU, centreV, radiusOf];
+        // The circle of an arc is no linear relation: an end the relations leave a coordinate of stays only on a circle that is as
+        // stored, whole.
+        const untouched = () => [...own, span !== undefined ? span[0] : u].every((variable) => Math.abs(at[variable] - model.stored[variable]) <= ROUNDING);
+        return (angle !== null
+          ? Math.abs(du - at[radiusOf] * Math.cos(angle)) <= TOLERANCE && Math.abs(dv - at[radiusOf] * Math.sin(angle)) <= TOLERANCE
+          : Math.abs(Math.sqrt(du * du + dv * dv) - at[radiusOf]) <= TOLERANCE) && (own.every(determined) || untouched());
+      });
+    };
+    if (undetermined.length > 0 && !(keepStored && holdsWhereStored())) return refusalOfIds('underdetermined', undetermined);
 
     const positions = model.stored.slice();
     const radii = [];
@@ -740,7 +813,11 @@
       for (const [key, value] of row.coefficients) row.right -= numberOf(value) * positions[key];
       radii.push(row);
     }
-    if (radii.some((row) => row.right <= TOLERANCE)) fitRadii(radii, positions);
+    if (radii.some((row) => row.right <= TOLERANCE)) {
+      // Fitting a radius moves free places, which are to stay where they are stored.
+      if (undetermined.length > 0) return refusalOfIds('underdetermined', undetermined);
+      fitRadii(radii, positions);
+    }
     for (const [pivot, row] of pivots) {
       let sum = 0;
       for (const [variable, value] of row.coefficients) if (variable !== pivot) sum += numberOf(value) * positions[variable];
@@ -754,6 +831,10 @@
       }
       return !(Math.abs(sum - targets[e]) <= TOLERANCE);
     }).map((e) => model.equations[e].source);
+    // Two places a relation reads one from the other may not be one.
+    for (const [first, second, source] of model.apart ?? []) {
+      if (!(Math.abs(positions[first] - positions[second]) > TOLERANCE)) broken.push(source);
+    }
     // An end the relations place must be on its circle, and at its angle when the sketch holds it there.
     for (const [u, v, centreU, centreV, radiusOf, ownAngle, source, span] of arcEnds) {
       // At an angle the radius is above zero: below it the end is on the other side of the centre, placed or not.
@@ -781,7 +862,13 @@
     if (!guides) return { positions, unsettled };
     // A guide may move only what the relations leave free and nothing else depends on: what they tie to an arc or to a group that
     // stays stands where it was chosen (FamilySolver.UnmetGuide). The guides must then hold together for some place of the rest.
-    const chosen = new Set([...(model.guideHeld ?? []), ...arcEnds.flatMap((end) => [...end.slice(0, 5), ...(end[7] ? [end[7][0]] : [])])]);
+    // A place a form uses that the relations leave free stays where it is stored: no guide may be met by moving it.
+    const kept = undetermined.length === 0 ? [] : [
+      ...model.extrusions.flatMap(usedByExtrusion), ...model.revolutions.flatMap(usedByRevolution), ...model.sweeps.flatMap(usedBySweep),
+      ...model.placements.flatMap((placement) => [...placement.origin, ...(placement.flex !== undefined ? [placement.flex.variable] : [])]),
+      ...(model.asked ?? []),
+    ].filter((variable) => !determined(variable));
+    const chosen = new Set([...(model.guideHeld ?? []), ...kept, ...arcEnds.flatMap((end) => [...end.slice(0, 5), ...(end[7] ? [end[7][0]] : [])])]);
     for (let count = -1; count !== chosen.size;) {
       count = chosen.size;
       for (const row of pivots.values()) {
@@ -1579,6 +1666,13 @@
       [, stored] = legsOf(whole, stored);
     }
     if (!radiiHold(sweep.arcs, positions)) return false;
+    // A swing turns a leg between none and a quarter, about a start that stays where the file has it (FamilySweepBuilder.Holds).
+    if (sweep.swing) {
+      const angle = positions[sweep.swing.angle];
+      const now = sweepCorner(sweep, positions, 0);
+      const was = sweepCorner(sweep, stored, 0);
+      if (!(angle >= -TOLERANCE && angle <= Math.PI / 2 + TOLERANCE) || now.some((component, axis) => !(Math.abs(component - was[axis]) <= TOLERANCE))) return false;
+    }
     const along = sweep.steps[sweep.on][0];
     if ((sweep.slants ?? []).length > 0 && !slantsHold(sweep, positions, stored)) return false;
     for (const [first, second] of sweep.gaps) {
@@ -1609,41 +1703,58 @@
     if (ringsOf(sweep, positions).length > 0 && lineKinds(sweep, positions).join() !== lineKinds(sweep, stored).join()) return false;
     // The path of an arc that is all of it has no legs.
     if (sweep.turn) return true;
-    const boxes = [];
-    for (let segment = 0; segment < sweep.steps.length; segment++) {
-      const [axis, way] = sweep.steps[segment];
-      const [side] = sideOfStep(sweep.normal, sweep.steps[segment]);
-      const leans = slantOf(sweep, segment) !== null;
-      const run = leans ? sweepRun(sweep, positions, segment) : [];
-      const goes = (from, to) => (leans
-        ? (to[0] - from[0]) * run[0] + (to[1] - from[1]) * run[1] + (to[2] - from[2]) * run[2] > TOLERANCE
-        : (to[axis] - from[axis]) * way > TOLERANCE);
-      // A leg that no line of the file is, the rest of the way to the corner of an arc, stays as long as the arc leaves it.
-      const length = sweepLength(sweep, positions, segment);
-      if (bends.length > 0 && Math.abs(sweepLength(sweep, stored, segment)) <= TOLERANCE) {
-        if (!(Math.abs(length) <= TOLERANCE)) return false;
-        continue;
-      }
-      // The path itself too: past its mitres a profile to one side reaches forward along a segment turned round.
-      if (!(length > TOLERANCE)) return false;
-      const box = [Infinity, Infinity, -Infinity, -Infinity];
-      for (const point of points) {
-        const from = sweepEnd(sweep, positions, segment, true, point);
-        const to = sweepEnd(sweep, positions, segment, false, point);
-        if (!goes(from, to)) return false;
-        // A leg that leans has its box in the axes of the plane of the path themselves.
-        const first = leans ? (sweep.normal + 1) % 3 : axis;
-        const second = leans ? (sweep.normal + 2) % 3 : side;
-        for (const end of [from, to]) {
-          box[0] = Math.min(box[0], end[first]);
-          box[1] = Math.min(box[1], end[second]);
-          box[2] = Math.max(box[2], end[first]);
-          box[3] = Math.max(box[3], end[second]);
+    // The box each segment's profile sweeps, in the order of the axes of the plane of the path, the same for every segment; null
+    // where a segment has no length or a point of the profile does not run forward along it (FamilySweepBuilder.Holds).
+    const boxesAt = (at, reach, savedReach) => {
+      const boxes = [];
+      for (let segment = 0; segment < sweep.steps.length; segment++) {
+        const [axis, way] = sweep.steps[segment];
+        const [side] = sideOfStep(sweep.normal, sweep.steps[segment]);
+        const leans = slantOf(sweep, segment) !== null;
+        const run = leans ? sweepRun(sweep, at, segment) : [];
+        const savedRun = leans ? sweepRun(sweep, stored, segment) : [];
+        const advance = (from, to, direction) => (leans
+          ? (to[0] - from[0]) * direction[0] + (to[1] - from[1]) * direction[1] + (to[2] - from[2]) * direction[2]
+          : (to[axis] - from[axis]) * way);
+        // A leg that no line of the file is, the rest of the way to the corner of an arc, stays as long as the arc leaves it.
+        const length = sweepLength(sweep, at, segment);
+        if (bends.length > 0 && Math.abs(sweepLength(sweep, stored, segment)) <= TOLERANCE) {
+          if (!(Math.abs(length) <= TOLERANCE)) return null;
+          continue;
         }
+        // The path itself too: past its mitres a profile to one side reaches forward along a segment turned round.
+        if (!(length > TOLERANCE)) return null;
+        const box = [Infinity, Infinity, -Infinity, -Infinity];
+        for (let index = 0; index < reach.length; index++) {
+          const point = reach[index];
+          const from = sweepEnd(sweep, at, segment, true, point);
+          const to = sweepEnd(sweep, at, segment, false, point);
+          const forward = advance(from, to, run);
+          // A point that leaves the leg no length stays so where the saved type has it so: a profile that runs to the middle of a
+          // ring meets the mitres there, and past that the leg is turned round.
+          if (!(forward > TOLERANCE)
+            && !(Math.abs(forward) <= TOLERANCE && index < savedReach.length
+              && Math.abs(advance(sweepEnd(sweep, stored, segment, true, savedReach[index]), sweepEnd(sweep, stored, segment, false, savedReach[index]), savedRun)) <= TOLERANCE)) return null;
+          // A leg that leans has its box in the axes of the plane of the path themselves.
+          const first = leans ? (sweep.normal + 1) % 3 : axis;
+          const second = leans ? (sweep.normal + 2) % 3 : side;
+          for (const end of [from, to]) {
+            box[0] = Math.min(box[0], end[first]);
+            box[1] = Math.min(box[1], end[second]);
+            box[2] = Math.max(box[2], end[first]);
+            box[3] = Math.max(box[3], end[second]);
+          }
+        }
+        boxes.push({ segment, box: leans || axis === (sweep.normal + 1) % 3 ? box : [box[1], box[0], box[3], box[2]] });
       }
-      // In the order of the axes of the plane of the path, the same for every segment.
-      boxes.push({ segment, box: leans || axis === (sweep.normal + 1) % 3 ? box : [box[1], box[0], box[3], box[2]] });
-    }
+      return boxes;
+    };
+    // Whether two boxes share a point, with slack as much room again round them: a negative one asks for a shared volume.
+    const meet = (a, b, slack) => a[0] <= b[2] + slack && b[0] <= a[2] + slack && a[1] <= b[3] + slack && b[1] <= a[3] + slack;
+    const savedPoints = [...sweepProfile(quartered, stored, 0).flatMap((outline) => outline.points), ...sweepExtremes(sweep, stored)];
+    const boxes = boxesAt(positions, points, savedPoints);
+    if (boxes === null) return false;
+    let saved = null;
     // Two legs are neighbours only when no leg lies between them, the ones of no length that arcs leave out not counting.
     for (let first = 0; first < boxes.length; first++) {
       for (let second = first + 1; second < boxes.length; second++) {
@@ -1651,7 +1762,16 @@
         if (sweep.closed && boxes[first].segment === 0 && boxes[second].segment === sweep.steps.length - 1) continue;
         const a = boxes[first].box;
         const b = boxes[second].box;
-        if (a[0] <= b[2] + TOLERANCE && b[0] <= a[2] + TOLERANCE && a[1] <= b[3] + TOLERANCE && b[1] <= a[3] + TOLERANCE) return false;
+        if (!meet(a, b, TOLERANCE)) continue;
+        // Profiles that only touch share no volume, and may do so where the saved type has them touch the same way: a profile that
+        // runs to the middle of a ring, from every leg.
+        if (!meet(a, b, -TOLERANCE)) {
+          saved ??= boxesAt(stored, savedPoints, savedPoints) ?? [];
+          const was = saved.find((item) => item.segment === boxes[first].segment);
+          const then = saved.find((item) => item.segment === boxes[second].segment);
+          if (was && then && meet(was.box, then.box, TOLERANCE) && !meet(was.box, then.box, -TOLERANCE)) continue;
+        }
+        return false;
       }
     }
     return true;
@@ -1695,6 +1815,31 @@
     const turn = (p) => [cos * p[0] - sin * p[2], p[1], sin * p[0] + cos * p[2]];
     return faces.map((face) => ({
       ...face, outer: face.outer.map(turn), inner: face.inner ? face.inner.map((hole) => hole.map(turn)) : face.inner, normal: turn(face.normal),
+    }));
+  };
+
+  // The faces of a sweep whose leg a labelled angle swings, turned rigidly about the start of its path (FamilySweepBuilder.Swung).
+  const swung = (faces, sweep, positions) => {
+    const swing = sweep.swing;
+    if (!swing) return faces;
+    const angle = swing.factor * (positions[swing.angle] - swing.stored);
+    if (angle === 0) return faces;
+    const [cos, sin] = cosSin(angle);
+    const start = sweepCorner(sweep, positions, 0);
+    const u = (swing.axis + 1) % 3;
+    const v = (swing.axis + 2) % 3;
+    const turn = (about) => (p) => {
+      const q = [...p];
+      const a = p[u] - about[u];
+      const b = p[v] - about[v];
+      q[u] = about[u] + cos * a - sin * b;
+      q[v] = about[v] + sin * a + cos * b;
+      return q;
+    };
+    const around = turn(start);
+    const spin = turn([0, 0, 0]);
+    return faces.map((face) => ({
+      ...face, outer: face.outer.map(around), inner: face.inner ? face.inner.map((hole) => hole.map(around)) : face.inner, normal: spin(face.normal),
     }));
   };
 
@@ -2041,6 +2186,8 @@
       for (let i = 0; i < piece.length; i++) {
         const from = piece[i];
         const to = piece[(i + 1) % piece.length];
+        // A side of no length is no side: a piece squeezed to a line (a profile that runs to where the legs meet) has two.
+        if (samePoint(from, to)) continue;
         const back = sides.findIndex(([start, end]) => samePoint(start, to) && samePoint(end, from));
         if (back >= 0) sides.splice(back, 1);
         else sides.push([from, to]);
@@ -2218,7 +2365,7 @@
         }
       });
     }
-    return turnedBack([...flat, ...planes.flatMap(joinedFaces), ...curved], sweep.lean ?? 0);
+    return swung(turnedBack([...flat, ...planes.flatMap(joinedFaces), ...curved], sweep.lean ?? 0), sweep, positions);
   };
 
   const vectorMinus = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -4037,19 +4184,19 @@
 
   const mapOf = (object) => new Map(Object.entries(object).map(([key, value]) => [Number(key), value]));
 
-  // The triangles of an instance taken from the file, as they come in the data: compressed with gzip, single precision
-  // positions and normals and then the indices, each as its difference from the one before.
+  // The triangles of an instance taken from the file: gzip-compressed double precision positions, single precision normals,
+  // then the indices as differences from the preceding index.
   const readMesh = async ({ material, vertices, triangles }) => {
     const text = atob(triangles);
     const packed = new Uint8Array(text.length);
     for (let i = 0; i < text.length; i++) packed[i] = text.charCodeAt(i);
     const buffer = await new Response(new Blob([packed]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
-    const indices = new Uint32Array(buffer, vertices * 24);
+    const indices = new Uint32Array(buffer, vertices * 36);
     for (let i = 1; i < indices.length; i++) indices[i] += indices[i - 1];
     return {
       material,
-      positions: new Float32Array(buffer, 0, vertices * 3),
-      normals: Float64Array.from(new Float32Array(buffer, vertices * 12, vertices * 3)),
+      positions: new Float64Array(buffer, 0, vertices * 3),
+      normals: Float64Array.from(new Float32Array(buffer, vertices * 24, vertices * 3)),
       indices,
     };
   };
@@ -4320,7 +4467,7 @@
       for (const { material } of [...shown.extrusions, ...shown.revolutions, ...shown.sweeps]) {
         if (material !== null && !values.has(material)) return refusal('underdetermined', material);
       }
-      const solution = solve(shown, values);
+      const solution = solve(shown, values, true);
       if (solution.refusal) return solution;
       const { positions } = solution;
       const degenerate = check(shown, positions, values);
@@ -4363,13 +4510,25 @@
             if (finish !== undefined && !values.has(finish)) return refusal('underdetermined', finish);
             if (instance.meshes === null) return refusal('degenerate-geometry', id);
             const moved = placement.origin.map((variable) => (positions[variable] - model.stored[variable]) * scale);
+            // A stand that turned is a rotation about the origin of the instance: the stored shape turns with it, from the stand the
+            // file stores to the stand of this type (ElementMeshes.Moved).
+            const turn = rotationBetween(placement.basis, stood.basis);
+            if (turn === null) return refusal('unsupported-construct', id);
+            const from = placement.origin.map((variable) => model.stored[variable] * scale);
+            const turned = (array, base, target) => Float64Array.from(array, (_, i) => {
+              const at = i - (i % 3), row = 3 * (i % 3);
+              return target[i % 3] + turn[row] * (array[at] - base[0]) + turn[row + 1] * (array[at + 1] - base[1])
+                + turn[row + 2] * (array[at + 2] - base[2]);
+            });
             elements.push({
               id,
               meshes: carried.get(id).map((mesh) => ({
                 ...mesh,
                 // What a mesh has without the material of the type, where that is none.
                 material: finish !== undefined && materials.has(values.get(finish)) ? values.get(finish) : mesh.material,
-                positions: Float64Array.from(mesh.positions, (value, i) => value + moved[i % 3]),
+                positions: turn.length === 0 ? Float64Array.from(mesh.positions, (value, i) => value + moved[i % 3])
+                  : turned(mesh.positions, from, from.map((value, i) => value + moved[i])),
+                normals: turn.length === 0 ? mesh.normals : turned(mesh.normals, [0, 0, 0], [0, 0, 0]),
               })),
             });
             continue;
