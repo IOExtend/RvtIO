@@ -98,11 +98,11 @@ public class FamilyPressBendTests
 
     // Where no line holds the leg, the arc is read as turned by the label where locks put its end level with its centre across the
     // upright leg, whose plane is the one the leg ends at: the end is then a radius from the centre, as the sketch would hold it.
-    private static FamilyRecords Level(bool locked = true, int plane = 13) => Records() with
+    private static FamilyRecords Level(bool locked = true, int plane = 13, bool withGuide = false) => Records() with
     {
         Dimensions =
         [
-            .. Records().Dimensions.Where(dimension => dimension.Id is not (PressAlign or CornerAlongX or CornerAlongZ)),
+            .. Records().Dimensions.Where(dimension => withGuide || dimension.Id is not (PressAlign or CornerAlongX or CornerAlongZ)),
             SyntheticFamily.Alignment(170, 2, (plane, 0, -1), (Arc, 0, 0)) with { SegmentFlags = [locked ? FamilyRules.LockedSegmentFlag : FamilyRules.UnlockedSegmentFlag] },
             SyntheticFamily.Alignment(171, 2, (plane, 0, -1), (Arc, 1, -1)) with { SegmentFlags = [locked ? FamilyRules.LockedSegmentFlag : FamilyRules.UnlockedSegmentFlag] },
         ],
@@ -120,6 +120,12 @@ public class FamilyPressBendTests
     [Fact]
     public void AnEndLevelWithTheCentreByUnlockedAlignmentsIsRefused() =>
         AssertRefused(Level(locked: false), $"curve {Slant} lies on no line");
+
+    [Theory]
+    [InlineData(0.6)]
+    [InlineData(0.9)]
+    public void AnEndLockedLevelWithTheCentreStillFollowsItsPressGuide(double angle) =>
+        Assert.Equal(Expected(angle, Run, RadiusOf(angle)), SyntheticSweep.Volume(Faces(Level(withGuide: true), angle, Run, RadiusOf(angle))), 1e-9);
 
     private static void AssertRefused(FamilyRecords records, string detail) => SyntheticSweep.AssertRefused(records, "unsupported-construct", detail);
 

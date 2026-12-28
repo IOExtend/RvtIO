@@ -1169,7 +1169,11 @@ internal static class FamilyModelBuilder
             // would be turned by nothing the file says.
             if (!TurnedSlopeAngles(leg, axisLeg, turn, normal).Any()) return null;
             PressLine? press = null;
-            if (!held.Any(end => end) && !EndLockedLevel(arc, fixedEnd, along2) && (press = ReadPressLine(arc, fixedEnd, axisLeg, leg, legEnd, normal, turn)) == null) return null;
+            if (!held.Any(end => end))
+            {
+                press = ReadPressLine(arc, fixedEnd, axisLeg, leg, legEnd, normal, turn);
+                if (press == null && !EndLockedLevel(arc, fixedEnd, along2)) return null;
+            }
             return new(arc.Id, axisLeg, fixedEnd, leg, turn, sense, press);
         }
 
