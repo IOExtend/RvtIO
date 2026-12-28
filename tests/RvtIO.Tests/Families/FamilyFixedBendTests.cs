@@ -180,7 +180,7 @@ public class FamilyFixedBendTests
         {
             Dimensions = [.. records.Dimensions.Select(dimension => dimension.Id == Top
                 ? dimension with { References = [dimension.References[0], new(sweep.Id, 14, sub)] } : dimension)],
-            Sweeps = [sweep with { EdgeRuns = history ? new Dictionary<int, int> { [14] = Upright } : new Dictionary<int, int>() }],
+            Sweeps = [sweep with { EdgeRuns = history ? new Dictionary<int, FamilyProfileCurve> { [14] = new(Upright, false) } : new Dictionary<int, FamilyProfileCurve>() }],
         };
     }
 
@@ -199,7 +199,7 @@ public class FamilyFixedBendTests
             * model.Variables[term.Variable].Stored).Sum() - (equation.TargetIn(saved).Target ?? double.NaN)) <= 1e-6);
     }
 
-    // Sub 1 of the edge is the end the path runs to, where the upright leg ends at the top plane; sub 0 is the end it runs from,
+    // Sub 1 of this edge is the end where the upright leg reaches the top plane; sub 0 is the other end,
     // the corner of its arc, which that plane does not hold in the type the file was saved at.
     [Fact]
     public void TheEndsOfACapEdgeAreTheEndsOfTheLegItRunsAlong()
@@ -212,6 +212,31 @@ public class FamilyFixedBendTests
     [Fact]
     public void AnEdgeOfNoKnownLegIsRefused() =>
         SyntheticSweep.AssertRefused(AtCapEdge(1, history: false), "unrecognized-reference", $"reference of {Top} to tag 14 of element {Records().Sweeps![0].Id}");
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void TheSameCapEdgeEndpointHoldsEitherPathTraversal(bool reversed, bool edgeReversed)
+    {
+        var records = SyntheticSweep.Pi();
+        var sweep = records.Sweeps![0];
+        records = records with
+        {
+            Dimensions = [.. records.Dimensions.Select(dimension => dimension.Id == 34
+                ? dimension with { References = [dimension.References[0], new(sweep.Id, 14, edgeReversed ? 0 : 1)] } : dimension)],
+            Sweeps = [sweep with
+            {
+                Path = reversed ? [.. sweep.Path.Reverse().Select(curve => curve with { Reversed = !curve.Reversed })] : sweep.Path,
+                EdgeRuns = new Dictionary<int, FamilyProfileCurve> { [14] = new(63, edgeReversed) },
+            }],
+        };
+        var (model, refusal) = FamilyModelBuilder.Build(records);
+        Assert.True(refusal is null, $"{refusal?.Code}: {refusal?.Detail}");
+        var solved = FamilySolver.Solve(model!, Type(0));
+        Assert.Null(solved.Refusal);
+    }
 
     // A plane a label moves moves the free end of the leg with it: the file's choice of what stays is not known.
     private static Dictionary<long, double> Type(double offset) => new()
@@ -264,7 +289,7 @@ public class FamilyFixedBendTests
         var (model, refusal) = FamilyModelBuilder.Build(records with
         {
             Dimensions = [.. records.Dimensions, SyntheticFamily.Alignment(35, 0, (sub == 1 ? 3 : 2, 0, -1), (sweep.Id, 14, sub))],
-            Sweeps = [sweep with { EdgeRuns = new Dictionary<int, int> { [14] = 62 } }],
+            Sweeps = [sweep with { EdgeRuns = new Dictionary<int, FamilyProfileCurve> { [14] = new(62, false) } }],
         });
 
         Assert.Null(model);

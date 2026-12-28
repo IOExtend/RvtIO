@@ -2497,7 +2497,7 @@ internal static class FamilyRelationReader
             var read = new FamilySweepRecord(key, path.Sketch.Key, path.Origin, path.Normal, path.Copies == null ? Host(path.Sketch) : null,
                 path.Curves, path.Closed, profile.Sketch.Key, profile.Origin, profile.Normal, [.. loops.Select(loop => loop.Curves)], on, [.. planes.Select(Plane)],
                 sides, ends, Facets(elements[key])) {
-                Levels = Levels(elements[key]), EdgeRuns = EdgeRuns(record, path.ByTag),
+                Levels = Levels(elements[key]), EdgeRuns = EdgeRuns(record, path, path3d > 0),
                 CategoryId = record.Find("GenSweep.m_categoryId", -1)?.Integer, MaterialId = record.Find("GenSweep.m_materialId", -1)?.Integer,
             };
             // The halves of a circle join the lines only once the sweep is read: one that is not leaves none behind.
@@ -2562,13 +2562,16 @@ internal static class FamilyRelationReader
         /// <summary>The edges of a sweep that run along a segment of its path, by tag, with the curve of the path they run along: the
         /// history gives them as 1, the curve of the profile whose end is swept, which end, and the segment (the way it gives the
         /// side faces of that curve, which these edges bound). None where it holds none to read.</summary>
-        private static IReadOnlyDictionary<int, int> EdgeRuns(Record sweep, Func<long, int?> ofPath)
+        private static IReadOnlyDictionary<int, FamilyProfileCurve> EdgeRuns(Record sweep, SweepPath path, bool picked)
         {
-            var runs = new Dictionary<int, int>();
+            var runs = new Dictionary<int, FamilyProfileCurve>();
+            // A picked path stores the direction of each curve itself; a sketched path's chain is reconstructed from its lines.
+            var directions = picked ? path.Curves.ToDictionary(curve => curve.LineId, curve => curve.Reversed) : null;
             try
             {
                 foreach (var (tag, keys) in History(sweep, "GenSweepGStep").Edges)
-                    if (keys is [1, _, 0 or 1, var along] && ofPath(along) is int run) runs.Add(tag, run);
+                    if (keys is [1, _, 0 or 1, var along] && path.ByTag(along) is int run)
+                        runs.Add(tag, new(run, directions?.GetValueOrDefault(run) == true));
             }
             catch (Unread) { runs.Clear(); }
             return runs;

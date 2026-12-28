@@ -2698,8 +2698,8 @@ internal static class FamilyModelBuilder
                 }
                 return bottom;
             }
-            if (reference.SubTag is 0 or 1 && sweep.EdgeRuns.TryGetValue(reference.GeometryTag, out int run))
-                return OnEdgeEnd(sweep, shape, run, reference.SubTag, axis, unknown);
+            if (reference.SubTag is 0 or 1 && sweep.EdgeRuns.TryGetValue(reference.GeometryTag, out var run))
+                return OnEdgeEnd(sweep, run, reference.SubTag, axis, unknown);
             if (reference.SubTag != -1 || !sweep.SideFaces.TryGetValue(reference.GeometryTag, out var face)
                 || !Curves(sweep).Any(line => line.Id == face.ProfileLine)) throw unknown;
             var profile = _lines[face.ProfileLine];
@@ -2731,17 +2731,19 @@ internal static class FamilyModelBuilder
         }
 
         /// <summary>The coordinate along <paramref name="axis"/> of the end of an edge that runs along the leg <paramref name="run"/> of a
-        /// path: sub 1 is the end of the leg the path runs to and sub 0 the end it runs from. The edge is swept from a point of the
+        /// path: sub 0 and 1 name the ends in the edge's stored direction, not the traversal of the chain. The edge is swept from a point of the
         /// profile, which is square to the leg, so across the leg the edge ends where the leg does; that holds at an end the path
         /// stops at and at one that an arc follows on, where the section stays square to the leg, but not at a corner of two legs,
         /// which is a mitre. Which end the file means is checked by the relation that holds the place, against the saved type.</summary>
-        private int OnEdgeEnd(FamilySweepRecord sweep, SweepShape shape, int run, int sub, int axis, Refused unknown)
+        private int OnEdgeEnd(FamilySweepRecord sweep, FamilyProfileCurve run, int sub, int axis, Refused unknown)
         {
-            int index = sweep.Path.ToList().FindIndex(curve => curve.LineId == run);
-            if (sweep.Closed || index < 0 || _lines[run] is not { Arc: null, IsStraight: true } leg || Direction(leg) != axis) throw unknown;
-            int neighbour = sub == 1 ? index + 1 : index - 1;
+            int index = sweep.Path.ToList().FindIndex(curve => curve.LineId == run.LineId);
+            if (sweep.Closed || index < 0 || _lines[run.LineId] is not { Arc: null, IsStraight: true } leg || Direction(leg) != axis) throw unknown;
+            int end = run.Reversed ? 1 - sub : sub;
+            bool atEnd = (end == 1) != sweep.Path[index].Reversed;
+            int neighbour = atEnd ? index + 1 : index - 1;
             if (neighbour >= 0 && neighbour < sweep.Path.Count && _lines[sweep.Path[neighbour].LineId].Arc == null) throw unknown;
-            return Slot(leg, sweep.Path[index].Reversed == (sub == 1) ? 0 : 1, axis);
+            return Slot(leg, end, axis);
         }
 
         /// <summary>The coordinate of a side face of a sweep whose profile a loaded family draws, as <see cref="OnSweep"/> places that
