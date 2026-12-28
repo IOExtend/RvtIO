@@ -2661,11 +2661,15 @@ internal static class FamilyRelationReader
         private ProfileCircles SplitProfileCircles(Record sketch, List<FamilySketchLine> lines)
         {
             var found = new ProfileCircles([.. lines], [], [], []);
+            var closed = lines.Where(line => (line.Arc != null || line.Ellipse != null)
+                && Enumerable.Range(0, 3).All(i => Math.Abs(line.Start[i] - line.End[i]) <= 1e-6)).ToList();
+            // Only curves that need splitting depend on the sketch's history table.
+            if (closed.Count == 0) return found;
             var numbers = CurveNumbers(sketch);
             var elementsByNumber = SketchElements(sketch);
             var byId = lines.ToDictionary(line => line.Id);
             var arcs = sketch.Slots.Where(slot => sketch.SlotClass(slot) == "GArc").ToArray();
-            foreach (var circle in lines.Where(line => line.Arc != null && Enumerable.Range(0, 3).All(i => Math.Abs(line.Start[i] - line.End[i]) <= 1e-6)))
+            foreach (var circle in closed.Where(line => line.Arc != null))
             {
                 // The two arcs of the sketch about the centre of the closed arc and of its radius are its halves.
                 var halves = arcs.Where(slot => Arc(sketch, slot) is var arc && Math.Abs(arc.Radius - circle.Arc!.Radius) <= 1e-6
@@ -2684,7 +2688,7 @@ internal static class FamilyRelationReader
             }
             // A whole ellipse the sketch holds as one closed curve is two halves in the same way.
             var ovals = sketch.Slots.Where(slot => sketch.SlotClass(slot) == "GEllipse").ToArray();
-            foreach (var oval in lines.Where(line => line.Ellipse != null && Enumerable.Range(0, 3).All(i => Math.Abs(line.Start[i] - line.End[i]) <= 1e-6)))
+            foreach (var oval in closed.Where(line => line.Ellipse != null))
             {
                 var halves = ovals.Where(slot => Ellipse(sketch, slot) is { } part && Math.Abs(part.XRadius - oval.Ellipse!.XRadius) <= 1e-6
                     && Math.Abs(part.YRadius - oval.Ellipse.YRadius) <= 1e-6

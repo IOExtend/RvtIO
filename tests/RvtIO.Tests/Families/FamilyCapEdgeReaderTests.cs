@@ -320,6 +320,30 @@ public class FamilyCapEdgeReaderTests
         }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AStraightSidedRevolutionProfileDoesNotNeedSplitCurveHistory(bool withHistory)
+    {
+        string path = TestFiles.Scratch($"revolution-{Guid.NewGuid():N}.rfa");
+        try
+        {
+            SyntheticFamilyFile.WriteRevolution(path, withHistory);
+            using var root = RootStorage.OpenRead(path);
+            int[] owners = [OwnerId, SketchPlaneId, Plane0, ProfileSketchId, SweepId, .. Enumerable.Range(ProfileLineId, 5)];
+            var elements = owners.ToDictionary(id => id, _ => new Element());
+            var records = Assert.IsType<FamilyRecords>(FamilyRelationReader.Read(root, elements, new ElementIdMap([]), OwnerId, null,
+                [Form(SweepId, "RevolutionElem")]));
+            Assert.Empty(records.UnsupportedContent);
+            var revolution = Assert.Single(records.Revolutions!);
+            Assert.Equal(Enumerable.Range(ProfileLineId, 4), Assert.Single(revolution.Loops).Select(curve => curve.LineId));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
     private static FamilyElementFacts Form(int id, string className) =>
         new(id, className, IsForm: true, HasGeometry: true, Cutting: false, ShownInFine: true, HiddenBySavedType: null);
 
@@ -338,6 +362,7 @@ public class FamilyCapEdgeReaderTests
         internal static int GeomGenerator, GeomStep, GenSweepGStep, ExtrusionGStep;
         internal static int ExtrusionHelper, ElementExtrusionHelper, ExtrusionElem, ParamValueDouble, ParamValueSetDouble;
         internal static int CurveHist, CurveHistEntry, RegenSketchCurvesGStep;
+        internal static int RevolutionElem, RevolutionCurveData, IndexJoinPair;
     }
 
     private static byte[] BuildSchema(bool withoutMemberTable = false, int thirdPlaneCopies = 1)
@@ -399,7 +424,9 @@ public class FamilyCapEdgeReaderTests
         Ids.OneElementMovablePlaneRef = Add("OneElementMovablePlaneRef", Ids.GeomRef, Ref("m_datumPlaneId", Ids.ElementId));
         Ids.OnDBViewPlaneRef = Add("OnDBViewPlaneRef", Ids.OneElementMovablePlaneRef);
         Ids.DBViewPlan = Add("DBViewPlan", Ids.Element);
-        Ids.CurveDriver = Add("CurveDriver", null, Ptr("m_pCrv", 1));
+        int endInfo = Add("EndInfo", null, Ref("m_elemId", Ids.ElementId), I("m_joinedEnd"));
+        Ids.IndexJoinPair = Add("IndexJoinPair", null, InlineArray("m_joins", endInfo), I("m_index"));
+        Ids.CurveDriver = Add("CurveDriver", null, Ptr("m_pCrv", 1), InlineArray("m_ends", Ids.IndexJoinPair));
         Ids.GInfo = Add("GInfo", null, I("m_tag"));
         Ids.GCurve = Add("GCurve", Ids.GInfo, Fixed("m_endParams", 7, 2));
         Ids.GLine = Add("GLine", Ids.GCurve, Fixed("m_origin", 7, 3), Fixed("m_dirVec", 7, 3));
@@ -442,6 +469,8 @@ public class FamilyCapEdgeReaderTests
         Ids.CurveHist = Add("CurveHist", null, Fixed("m_keys", 4, 5));
         Ids.CurveHistEntry = Add("CurveHistEntry", null, I("m_id"), Inline("m_curveHist", Ids.CurveHist));
         Ids.RegenSketchCurvesGStep = Add("RegenSketchCurvesGStep", null, InlineArray("m_curves", Ids.CurveHistEntry));
+        Ids.RevolutionElem = Add("RevolutionElem", Ids.Element, Ref("m_sketchId", Ids.ElementId));
+        Ids.RevolutionCurveData = Add("RevolutionCurveData", null, B("m_axis"));
         return schema.Build();
     }
 
@@ -567,6 +596,46 @@ public class FamilyCapEdgeReaderTests
                 part.Write(PartitionStreamEditorTests.BuildPartitionStream(8, tags, block));
         }
 
+        internal static void WriteRevolution(string path, bool withHistory)
+        {
+            byte[] schema = BuildSchema();
+            using var root = RootStorage.Create(path, OpenMcdf.Version.V4);
+            using (var formats = root.CreateStorage("Formats").CreateStream("Latest"))
+                formats.Write(PagedStreamCodec.Encode([], schema));
+            var tags = new PartitionFraming.Tags((ushort)Ids.ContentMarker, (ushort)Ids.ContentKey, (ushort)Ids.SegmentMarker,
+                (ushort)Ids.SegmentCheckback, (ushort)Ids.SignatureMarker);
+            long[] lines = [.. Enumerable.Range(ProfileLineId, 4).Select(id => (long)id)];
+            double[][] corners = [[1, 0, 0], [2, 0, 0], [2, 1, 0], [1, 1, 0]];
+            var records = new List<(ulong Owner, ushort ClassTag, byte[] Payload)>
+            {
+                ((ulong)OwnerId, (ushort)Ids.Family, Family()),
+                ((ulong)SketchPlaneId, (ushort)Ids.SketchPlane, SketchPlane(0)),
+                ((ulong)Plane0, (ushort)Ids.ProfileRefPlane, PlaneRecord(Plane0, -1, -1)),
+                ((ulong)ProfileSketchId, (ushort)Ids.Sketch, Sketch(ProfileSketchId, true, [0, 1, 2, 3], lines, withHistory)),
+                ((ulong)SweepId, (ushort)Ids.RevolutionElem, Body.Root(b =>
+                {
+                    b.Pointer(Ids.ParamValueSetDouble, set => set.Inline(2, (s, i) =>
+                    {
+                        s.Double(i == 0 ? 0 : Math.PI / 2);
+                        s.Id(i == 0 ? (long)BuiltInParameter.REVOLUTION_START_ANGLE : (long)BuiltInParameter.REVOLUTION_END_ANGLE);
+                    }));
+                    b.NullPointer();
+                    b.Id(OwnerId);
+                    b.Bool(false);
+                    b.Id(ProfileSketchId);
+                })),
+            };
+            for (int i = 0; i < lines.Length; i++)
+            {
+                int next = (i + 1) % lines.Length;
+                records.Add(((ulong)lines[i], (ushort)Ids.CurveElem, Line(lines[i], ProfileSketchId, i, corners[i], corners[next], nextLine: lines[next])));
+            }
+            records.Add((ProfileLineId + 4, (ushort)Ids.CurveElem, Line(ProfileLineId + 4, ProfileSketchId, 4, [0, 0, 0], [0, 1, 0], axis: true)));
+            var block = PartitionStreamEditorTests.MakeStandardBlock(8, keyed: false, records.ToArray());
+            using var part = root.CreateStorage("Partitions").CreateStream("0");
+            part.Write(PartitionStreamEditorTests.BuildPartitionStream(8, tags, block));
+        }
+
         private static byte[] SweptBlend(int pathId, int thirdPlaneCopies) => Body.Root(b =>
         {
             b.NullPointer();
@@ -649,7 +718,7 @@ public class FamilyCapEdgeReaderTests
             });
         }
 
-        private static byte[] Sketch(int id, bool withCurveNumbers, int[] tags, long[] lines) => Body.Root(b =>
+        private static byte[] Sketch(int id, bool withCurveNumbers, int[] tags, long[] lines, bool withTable = true) => Body.Root(b =>
         {
             b.NullPointer();
             b.Pointer(Ids.CellList, cells =>
@@ -674,24 +743,37 @@ public class FamilyCapEdgeReaderTests
             b.Bool(false);
             b.Pointer(Ids.Plane, PlaneBody);
             b.Id(SketchPlaneId);
-            b.Pointer(Ids.ElementIdIndexPairSet, set =>
-                set.Inline(lines.Length, (s, i) => { s.Id(lines[i]); s.Int(i); }));
+            if (withTable)
+                b.Pointer(Ids.ElementIdIndexPairSet, set =>
+                    set.Inline(lines.Length, (s, i) => { s.Id(lines[i]); s.Int(i); }));
+            else
+                b.NullPointer();
             b.Count(0);
         });
 
-        private static byte[] Line(long source, long sketch, int tag, double[] start, double[] end) => Body.Root(b =>
+        private static byte[] Line(long source, long sketch, int tag, double[] start, double[] end, bool axis = false, long? nextLine = null) => Body.Root(b =>
         {
             b.NullPointer();
-            b.Pointer(Ids.CellList, cells => cells.PointerArray((Ids.SketchMembership, m => m.Id(sketch))));
+            b.Pointer(Ids.CellList, cells => cells.PointerArray(axis
+                ? [(Ids.SketchMembership, m => m.Id(sketch)), (Ids.RevolutionCurveData, m => m.Bool(true))]
+                : [(Ids.SketchMembership, m => m.Id(sketch))]));
             b.Id(OwnerId);
             b.Bool(false);
-            b.Pointer(Ids.CurveDriver, d => d.Pointer(Ids.GLine, g =>
+            b.Pointer(Ids.CurveDriver, d =>
             {
-                g.Int(tag);
-                g.Doubles(0, 1);
-                g.Doubles(start[0], start[1], start[2]);
-                g.Doubles(end[0] - start[0], end[1] - start[1], end[2] - start[2]);
-            }));
+                d.Pointer(Ids.GLine, g =>
+                {
+                    g.Int(tag);
+                    g.Doubles(0, 1);
+                    g.Doubles(start[0], start[1], start[2]);
+                    g.Doubles(end[0] - start[0], end[1] - start[1], end[2] - start[2]);
+                });
+                d.Inline(nextLine.HasValue ? 1 : 0, (s, _) =>
+                {
+                    s.Inline(1, (e, _) => { e.Id(nextLine!.Value); e.Int(0); });
+                    s.Int(1);
+                });
+            });
         });
 
         private static byte[] Member(long target, int geometryTag, int subTag) => Body.Root(b =>
