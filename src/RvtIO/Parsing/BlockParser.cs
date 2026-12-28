@@ -78,7 +78,7 @@ internal static class BlockParser
                     || rank.FaceCount < rule.MinFaces || rank.Mapped);
             return;
         }
-        int batchSize = OperatingSystem.IsBrowser() ? 1 : PendingGRepBatchSize;
+        int batchSize = OperatingSystem.IsBrowser() || TfBlockDeserializer.RequiresOrderedIdReads ? 1 : PendingGRepBatchSize;
         var decoded = new (GRepData? Geometry, PlanFixtureGraphics? Fixtures, DetailGraphics? Details)[Math.Min(batchSize, pending.Count)];
         for (int offset = 0; offset < pending.Count;)
         {
@@ -201,10 +201,11 @@ internal static class BlockParser
     }
 
     /// <summary>Decodes <paramref name="count"/> blocks and applies each result on the calling thread in index order.
-    /// A browser decodes and applies one block at a time; elsewhere the blocks are decoded in parallel.</summary>
+    /// A browser and reads that can allocate wide keys decode and apply one block at a time; elsewhere decoding is parallel.</summary>
     internal static void DecodeGRepBlocksInOrder(int count, Func<int, GRepData?> decode, Action<int, GRepData?> apply,
         Action<int, int>? progress = null) =>
-        DecodeGRepBlocksInOrder(count, decode, apply, OperatingSystem.IsBrowser(), progress);
+        DecodeGRepBlocksInOrder(count, decode, apply,
+            OperatingSystem.IsBrowser() || TfBlockDeserializer.RequiresOrderedIdReads, progress);
 
     /// <summary>The seam of the overload above: <paramref name="sequential"/> selects the one-block-at-a-time path of a
     /// browser.</summary>
@@ -252,7 +253,7 @@ internal static class BlockParser
 
     /// <summary>The largest data of a framed record whose geometry is decoded. A file read by its own layout can store its identifiers in eight
     /// bytes instead of four, so a block takes at most twice the bytes the limit was set for.</summary>
-    internal static uint MaxFramedGeometrySize => TfBlockDeserializer.FileViewActive ? 2 * MaxBlockSize : MaxBlockSize;
+    internal static uint MaxFramedGeometrySize => TfBlockDeserializer.FileIdBytes == 8 ? 2 * MaxBlockSize : MaxBlockSize;
 
     public static bool ParseChunk(byte[] chunk, ParsingState state, bool collectBlockOnlyIds = false,
         List<PendingGRep>? deferred = null, bool recoverPartitionBlocks = true,
@@ -947,24 +948,29 @@ internal static class BlockParser
     {
         if (baseFields.ContainsKey(eid)) return;
         int width = TfBlockDeserializer.FileIdBytes; // of an identifier in the file
-        int Id(int at) => width == 8 ? TfBlockDeserializer.FileIdKey(BitConverter.ToInt64(d, at)) : LittleEndianBytes.I32(d, at);
+        long ownerId = width == 8 ? TfBlockDeserializer.FileSourceId(unchecked((int)eid)) : eid;
         for (int i = start; i + 8 * width <= end; i += 2)
         {
-            if (LittleEndianBytes.U32(d, i) != eid || width == 8 && LittleEndianBytes.U32(d, i + 4) != 0) continue;
-            int lvl = Id(i + width);
-            int fam = Id(i + 2 * width);
-            int un = Id(i + 3 * width);
-            int ow = Id(i + 4 * width);
-            // Validate: UnplacedOwnerId and OwnerDBViewId are almost always -1
-            if (un != -1 || ow != -1) continue;
-            if (lvl != -1 && (lvl <= 0 || lvl >= 1_000_000)) continue;
+            long storedOwner = width == 8 ? LittleEndianBytes.I64(d, i) : LittleEndianBytes.U32(d, i);
+            if (storedOwner != ownerId) continue;
+            // A candidate must not allocate keys; the two owner fields must be unset.
+            if (!TfBlockDeserializer.TryPeekIdAt(d, i + 3 * width, out int un) || un != -1
+                || !TfBlockDeserializer.TryPeekIdAt(d, i + 4 * width, out int ow) || ow != -1
+                || !TfBlockDeserializer.TryPeekIdAt(d, i + width, out int lvl)) continue;
+            // Mapped wide levels have keys near int.MaxValue, not ordinary level numbers.
+            if (lvl != -1 && (lvl <= 0 || lvl >= 1_000_000
+                && (width != 8 || TfBlockDeserializer.FileSourceId(lvl) <= int.MaxValue))) continue;
+            if (!TfBlockDeserializer.TryPeekIdAt(d, i + 2 * width, out int fam)
+                || !TfBlockDeserializer.TryPeekIdAt(d, i + 5 * width, out int created)
+                || !TfBlockDeserializer.TryPeekIdAt(d, i + 6 * width, out int demolished)
+                || !TfBlockDeserializer.TryPeekIdAt(d, i + 7 * width, out int designOption)) continue;
             baseFields[eid] = new BaseElementFields
             {
                 AssocLevelId = lvl,
                 FamId = fam,
-                CreatedPhaseId = Id(i + 5 * width),
-                DemolishedPhaseId = Id(i + 6 * width),
-                BaseDesignOptionId = Id(i + 7 * width)
+                CreatedPhaseId = created,
+                DemolishedPhaseId = demolished,
+                BaseDesignOptionId = designOption
             };
             return;
         }
@@ -2590,7 +2596,8 @@ internal static class BlockParser
     internal static void CollectViewCrops(IReadOnlyList<byte[]> chunks, ParsingState state)
     {
         var found = new Dictionary<uint, (double[] Origin, double[][] Basis, double[] Offsets, bool[] BoundActive, int RawViewId)>[chunks.Count];
-        Parallel.For(0, chunks.Count, index => CollectViewCrops(chunks[index], found[index] = new()));
+        TfBlockDeserializer.DecodeInOrderWhenMappingIds(chunks.Count,
+            index => CollectViewCrops(chunks[index], found[index] = new()));
         foreach (var crops in found)
             foreach (var (id, crop) in crops)
                 state.ViewCropBlocks.TryAdd(id, crop);

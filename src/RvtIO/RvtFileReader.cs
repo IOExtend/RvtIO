@@ -167,6 +167,19 @@ public partial class RvtFileReader
             (chunks, partitionChunkCount, var narrowFrames) = NarrowWideHeaders(nativeLayout.IdWidth, chunks, partitionStreams, framedStreams, ids);
             readFrames = narrowFrames;
         }
+        else if (_options.ReadSourceSceneGeometry && _options.Diagnostics != null
+            && wideSchema != null && WideElementRecords.IdWidth(wideSchema) == 8)
+        {
+            var narrower = new WideHeaderNarrower(8, null);
+            for (int i = 0; i < partitionStreams.Count; i++)
+            {
+                // The source scene walk already has checked boundaries for framed streams.
+                if (framedStreams[i] is { IdWidth: 8 }) continue;
+                var stream = partitionStreams[i];
+                if (narrower.CheckSections(stream) is { } stop)
+                    RecordStop((stream as PartitionChunks)?.StreamName ?? "Partitions", stop);
+            }
+        }
         using var nativeScope = nativeLayout == null ? null : TfBlockDeserializer.UseFile(nativeLayout, ids);
         // A file read by its own layout is read as one in the 2022 view: the consumers ask for the canonical form of what they find.
         if (nativeLayout != null) r22View = true;
@@ -405,7 +418,8 @@ public partial class RvtFileReader
         var unreadableGReps = GRepParserV2.IsDecodeTracingEnabled() ? null : new HashSet<BlockParser.GRepRange>();
         var blockGeometry = ParseBlocks(state, diag, progress, unreadableGReps,
             overlapGeometry: state.PartitionScratch == null && progress == null && unreadableGReps != null
-                && !OperatingSystem.IsBrowser() && (state.WideSchema == null || state.R22View),
+                && !OperatingSystem.IsBrowser() && !TfBlockDeserializer.RequiresOrderedIdReads
+                && (state.WideSchema == null || state.R22View),
             scannedBlocks: scannedBlocks);
         // ParseBlocks has finished adding record/block-only IDs. The scalar walk and
         // geometry recovery only read that set; neither consumes the scanned strings.
@@ -1616,13 +1630,13 @@ public partial class RvtFileReader
         Func<int, HashSet<int>, Element> build, Action? onElementBuilt = null)
     {
         if (count == 0) return;
-        if (onElementBuilt != null)
+        if (onElementBuilt != null || TfBlockDeserializer.RequiresOrderedIdReads)
         {
             var parameterIds = new HashSet<int>();
             for (int index = 0; index < count; index++)
             {
                 output.Add(build(index, parameterIds));
-                onElementBuilt();
+                onElementBuilt?.Invoke();
             }
             return;
         }
@@ -5046,28 +5060,40 @@ public partial class RvtFileReader
 
         var decoded = new GRepData?[jobs.Count];
         var failed = new bool[jobs.Count];
-        var candidates = Enumerable.Range(0, jobs.Count).ToLookup(index => jobs[index].Eid);
-        Parallel.ForEach(candidates, elementJobs =>
+        if (TfBlockDeserializer.RequiresOrderedIdReads)
         {
-            foreach (int index in elementJobs)
+            var done = new HashSet<uint>();
+            for (int index = 0; index < jobs.Count; index++)
+                if (!done.Contains(jobs[index].Eid) && DecodeCandidate(index)) done.Add(jobs[index].Eid);
+        }
+        else
+        {
+            var candidates = Enumerable.Range(0, jobs.Count).ToLookup(index => jobs[index].Eid);
+            Parallel.ForEach(candidates, elementJobs =>
             {
-                var job = jobs[index];
-                var geometry = DecodeIndexed(index);
-                if (geometry == null)
-                {
-                    failed[index] = true;
-                    continue;
-                }
-                // the first block that decodes is the one its owner keeps
-                if (state.UndrawnFaces is { LeaveBlocks: true })
-                {
-                    var (data, start) = job.Block.Read();
-                    ElementBuilder.LeaveBlockAtDecode(state, job.Eid, geometry, data, start, job.Size, onlyBlock: true);
-                }
-                decoded[index] = geometry;
-                break;
+                foreach (int index in elementJobs)
+                    if (DecodeCandidate(index)) break;
+            });
+        }
+
+        bool DecodeCandidate(int index)
+        {
+            var job = jobs[index];
+            var geometry = DecodeIndexed(index);
+            if (geometry == null)
+            {
+                failed[index] = true;
+                return false;
             }
-        });
+            // The first block that decodes is the one its owner keeps.
+            if (state.UndrawnFaces is { LeaveBlocks: true })
+            {
+                var (data, start) = job.Block.Read();
+                ElementBuilder.LeaveBlockAtDecode(state, job.Eid, geometry, data, start, job.Size, onlyBlock: true);
+            }
+            decoded[index] = geometry;
+            return true;
+        }
         int stored = 0;
         for (int index = 0; index < jobs.Count; index++)
         {
@@ -5269,7 +5295,7 @@ public partial class RvtFileReader
                 ("bip strings", chunk => BlockParser.CollectBipStrings(chunk, state)),
             ];
             var scanTimes = new TimeSpan[scans.Length + 1];
-            Parallel.For(0, scanTimes.Length, index =>
+            TfBlockDeserializer.DecodeInOrderWhenMappingIds(scanTimes.Length, index =>
             {
                 long started = System.Diagnostics.Stopwatch.GetTimestamp();
                 if (index == scans.Length) ScanTextNotesAndPrintViews();

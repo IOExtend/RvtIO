@@ -39,6 +39,18 @@ public class SheetsCommandTests
     [Fact]
     public void WithUnknownOption_IsUsageError() => Assert.Equal(RvtExitCodes.Usage, Run("sheets", "--nope"));
 
+    [Theory]
+    [InlineData("--r22-layout")]
+    [InlineData("--no-r22-layout")]
+    public void WithObsoleteLayoutOption_WritesCatalog(string option)
+    {
+        string rvt = TestFiles.Scratch($"sheets-{Guid.NewGuid():N}.rvt");
+        string output = Path.ChangeExtension(rvt, ".json");
+        CliExitCodeTests.WriteSyntheticRvt(rvt);
+        Assert.Equal(0, Run("sheets", rvt, output, option));
+        Assert.True(File.Exists(output));
+    }
+
     [Fact]
     public void WithSamePathOrHardLink_IsUsageError()
     {

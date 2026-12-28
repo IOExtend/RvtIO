@@ -62,13 +62,33 @@ internal static partial class TfBlockDeserializer
         return view.Canonical(tag);
     }
 
-    // A 64-bit field the 2022 class stores in 32 bits: the identifier map gives its key, a number of the 2022 range otherwise.
-    private static int ReadNarrowed(Cursor c)
+    private static long ReadWideInteger(Cursor c)
     {
         if (c.Pos + 8 > c.End) throw Fail;
         long value = LittleEndianBytes.I64(c.D, c.Pos);
         c.Pos += 8;
-        return NarrowId(value);
+        return value;
+    }
+
+    /// <summary>Leaves a widened scalar unknown when it cannot fit the legacy 32-bit slot.</summary>
+    internal static int? NarrowScalar(long value, bool unsigned = false) =>
+        value >= int.MinValue && value <= (unsigned ? uint.MaxValue : (long)int.MaxValue)
+            ? unchecked((int)value) : null;
+
+    internal static int? NarrowFieldScalar(TfField field, long value)
+    {
+        int? scalar = NarrowScalar(value, unsigned: field.Type == 5);
+        if (scalar == null && DiagnosticSink.IsActive)
+            DiagnosticSink.WriteLine($"Dropped widened field {field.QualifiedKey}: value {value} does not fit its 32-bit type.");
+        return scalar;
+    }
+
+    // In history entries, only resolve identifiers the file can already represent without allocating a key.
+    internal static bool TryGetFileIdKey(long value, out int key)
+    {
+        if (s_view.Value?.Ids is { } ids) return ids.TryGetKey(value, out key);
+        key = unchecked((int)value);
+        return key == value;
     }
 
     private static int NarrowId(long value)
@@ -83,6 +103,19 @@ internal static partial class TfBlockDeserializer
 
     /// <summary>The document-local key of a 64-bit identifier of the file being read (the low 32 bits without a key map).</summary>
     internal static int FileIdKey(long value) => NarrowId(value);
+
+    /// <summary>The original identifier of a document-local key in the current file.</summary>
+    internal static long FileSourceId(int key) => s_view.Value?.Ids?.SourceId(key) ?? key;
+
+    // A reference missing from the element table can get its key during the decode, so these reads must not race.
+    internal static bool RequiresOrderedIdReads => s_view.Value is { IdWidth: 8, Ids: not null };
+
+    internal static void DecodeInOrderWhenMappingIds(int count, Action<int> decode)
+    {
+        if (RequiresOrderedIdReads)
+            for (int i = 0; i < count; i++) decode(i);
+        else Parallel.For(0, count, decode);
+    }
 
     /// <summary>The byte length of an entry of an element header's m_regenHistory in the file being read; null without a layout of the file
     /// or when its schema has no such shape.</summary>
@@ -136,8 +169,8 @@ internal static partial class TfBlockDeserializer
         {
             1 or 2 => 1,
             13 => f.Ref is 524 or 1248 ? 16 : 24,
-            4 => f.Wide ? 8 : 4,
-            5 or 6 => 4,
+            4 or 5 => f.Wide ? 8 : 4,
+            6 => 4,
             7 or 0x0B => 8,
             9 => 16,
             14 => (f.FileRef ?? f.Ref) switch
@@ -252,7 +285,7 @@ internal static partial class TfBlockDeserializer
     // A bare ElementId: four bytes in the 2022 layout, the width of the file's identifier otherwise.
     private static int ReadElementId(Cursor c)
     {
-        if (Volatile.Read(ref s_viewsUsed) != 0 && s_view.Value is { IdWidth: 8 }) return ReadNarrowed(c);
+        if (Volatile.Read(ref s_viewsUsed) != 0 && s_view.Value is { IdWidth: 8 }) return NarrowId(ReadWideInteger(c));
         return ReadI32(c);
     }
 

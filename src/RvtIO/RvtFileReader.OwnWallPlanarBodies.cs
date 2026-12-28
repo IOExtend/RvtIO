@@ -89,7 +89,7 @@ public partial class RvtFileReader
             }
         }
         else
-            Parallel.For(0, jobs.Count, Decode);
+            TfBlockDeserializer.DecodeInOrderWhenMappingIds(jobs.Count, Decode);
         for (int index = 0; index < jobs.Count; index++)
         {
             if (decoded != null)

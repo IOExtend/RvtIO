@@ -12,7 +12,8 @@ public class OwnGraphicsGraphTests
 
     // The root GElement and one InstanceInfo behind it. The category and the symbol id carry a high half where the file's
     // identifiers are eight bytes wide: reading four of them would put the other half into the next field.
-    private static byte[] Block(int width, bool categoryFirst, int shift = 0, bool narrowedType = false, bool extraField = false)
+    private static byte[] Block(int width, bool categoryFirst, int shift = 0, long? wideType = null, bool extraField = false,
+        long? wideFlags = null)
     {
         using var stream = new MemoryStream();
         using var writer = new BinaryWriter(stream);
@@ -23,8 +24,8 @@ public class OwnGraphicsGraphTests
         writer.Write(1u);
         wire.Pointer(uint.MaxValue, 2238);
         wire.Doubles(12);
-        if (narrowedType) writer.Write(high | 5L); else writer.Write(5);
-        writer.Write(0x55u);
+        if (wideType is long type) writer.Write(type); else writer.Write(5);
+        if (wideFlags is long flags) writer.Write(flags); else writer.Write(0x55u);
         if (extraField) writer.Write(0x0123_4567_89AB_CDEFL);
         wire.Doubles(12);
         wire.Id(high | 123);
@@ -84,10 +85,13 @@ public class OwnGraphicsGraphTests
         Assert.True(references.Complete);
     }
 
-    [Fact]
-    public void AFieldRevit2022StoresInFourBytesAndTheFileInEightIsReadWide()
+    [Theory]
+    [InlineData(5L, true)]
+    [InlineData(3_000_000_000L, false)]
+    [InlineData(HighHalf | 5L, false)]
+    public void AWidenedGraphicsTypeKeepsItsValueOnlyIfItFits(long value, bool fits)
     {
-        byte[] bytes = Block(8, false, narrowedType: true);
+        byte[] bytes = Block(8, false, wideType: value);
         var layout = Layout(8, 0, Replaces(2008, "m_gElemType", StoredField("m_gElemType64", 11)));
         using var scope = TfBlockDeserializer.UseFile(layout, null);
 
@@ -95,9 +99,28 @@ public class OwnGraphicsGraphTests
 
         Assert.Null(failure);
         var type = Field(graph.Nodes[0], "m_gElemType").Items.Single();
-        Assert.Equal(new long[] { 5 }, type.Values);
+        Assert.Equal(fits ? [value] : [], type.Values);
         Assert.Equal(8, type.End - type.Start);
         Assert.Equal(new long[] { 0x55 }, Field(graph.Nodes[0], "m_flags").Items.Single().Values);
+    }
+
+    [Theory]
+    [InlineData(3_000_000_000L, true)]
+    [InlineData((long)uint.MaxValue, true)]
+    [InlineData(HighHalf, false)]
+    public void WidenedUnsignedGraphicsFlagsKeepTheFullUInt32Range(long value, bool fits)
+    {
+        byte[] bytes = Block(8, false, wideFlags: value);
+        var layout = Layout(8, 0, Replaces(2008, "m_flags", StoredField("m_flags64", 11)));
+        using var scope = TfBlockDeserializer.UseFile(layout, null);
+
+        var graph = Read(bytes, out var failure)!;
+
+        Assert.Null(failure);
+        var flags = Field(graph.Nodes[0], "m_flags").Items.Single();
+        Assert.Equal(fits ? [value] : [], flags.Values);
+        Assert.Equal(8, flags.End - flags.Start);
+        Assert.Equal(new long[] { 123 }, Field(graph.Nodes[1], "m_symbolId").Items.Single().Fields.Single().Items.Single().Values);
     }
 
     [Fact]

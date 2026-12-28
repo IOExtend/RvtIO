@@ -105,7 +105,7 @@ internal static class WideElementRecords
 
     /// <summary>The decoded bytes the position-by-position scan of a stream without framing holds in one array. A longer stream, which
     /// can exceed the longest array, is scanned in windows of this length.</summary>
-    internal const int ScanWindow = 1 << 28;
+    internal const int ScanWindow = 1 << 25;
     /// <summary>More bytes than any item the scan accepts: a window that is not the last leaves its end to the next one.</summary>
     internal const int MaxScanItem = 8_000_032;
 
@@ -195,6 +195,7 @@ internal static class WideElementRecords
                 conflictClass.Add(id);
         }
 
+        byte[]? windowBuffer = null;
         for (int s = 0; s < streams.Count; s++)
         {
             var frame = framed?[s] is { } f && f.IdWidth == width ? f : null;
@@ -233,9 +234,10 @@ internal static class WideElementRecords
                 var rootBlocks = onRootBlock == null ? null : new List<(long Id, long At, int Size, int Class)>();
                 for (long at = 0; at < input.Length;)
                 {
-                    var (buf, from) = input.Bytes(at, (int)Math.Min(scanWindow, input.Length - at));
+                    int length = (int)Math.Min(scanWindow, input.Length - at);
+                    var (buf, from) = input.Window(at, length, ref windowBuffer);
                     long windowAt = at - from;
-                    int end = from + (int)Math.Min(scanWindow, input.Length - at);
+                    int end = from + length;
                     int stop = windowAt + end == input.Length ? end : end - MaxScanItem;
                     at = windowAt + Walk(buf, from, end, stop, header.Id, width, known, wanted, Header, (_, p, size, id, cls) =>
                     {

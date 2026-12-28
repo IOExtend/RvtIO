@@ -179,8 +179,13 @@ internal static partial class TfBlockDeserializer
             GElementGraphPointer? pointer = null;
             IReadOnlyList<GElementGraphField> children = [];
             if (field.Type is 1 or 2) values = ScalarGraphValue(Raw(1, false));
-            else if (field.Type == 4) values = ScalarGraphValue(field.Wide ? Id() : Raw(4, true));
-            else if (field.Type == 5) values = ScalarGraphValue(Raw(4, false));
+            else if (field.Type is 4 or 5)
+            {
+                if (field.WideIdentifier) values = ScalarGraphValue(Id());
+                else if (!field.Wide) values = ScalarGraphValue(Raw(4, field.Type == 4));
+                else if (NarrowFieldScalar(field, Raw(8, true)) is int scalar)
+                    values = ScalarGraphValue(field.Type == 4 ? scalar : (uint)scalar);
+            }
             else if (field.Type == 7) values = ScalarGraphValue(Raw(8, true));
             else if (field.Type == 13)
             {

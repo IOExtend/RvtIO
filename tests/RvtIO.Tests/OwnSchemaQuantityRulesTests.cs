@@ -177,6 +177,65 @@ public class OwnSchemaQuantityRulesTests
         else Assert.Equal(40 * CubicFeet, Assert.Single(volumes, q => q.Name == "NetVolume").Value, 9);
     }
 
+    [Fact]
+    public void CanonicalShaftOwnerPreventsUsingItsSketchForTheFloorArea()
+    {
+        const ushort sketchBase = 1966;
+        using var bytes = new MemoryStream();
+        using var writer = OwnLayoutTestSupport.BeginElementBlock(bytes, 4, 10);
+        writer.Write(11);
+        byte[] block = OwnLayoutTestSupport.EndElementBlock(bytes, writer, 10, sketchBase);
+        var native = RvtIO.Parsing.TfBlockDeserializer.ExtractParams(block, 0, BitConverter.ToUInt32(block, 8), sketchBase);
+        Assert.NotNull(native);
+        var state = new RvtIO.Internal.ParsingState();
+        state.NativeParams[10] = native;
+        var info = ShaftFloor(out var floor, ownSchema: false);
+
+        RvtIO.Parsing.ElementBuilder.ComputeSketchQuantities(info, state, info.Elements.ToDictionary(e => e.Id));
+
+        Assert.DoesNotContain(floor.Parameters, p => p.Id == HostArea);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void MeasuredShaftFloorFillsEmptyQuantitySlotsWithoutOverwritingStoredValues(bool empty)
+    {
+        const int perimeterId = -1001953;
+        var info = ShaftFloor(out var floor, ownSchema: true);
+        floor.Geometry = Box(4, 3, 1);
+        foreach (var face in floor.Geometry.Faces) face.GeometryNode = 1;
+        floor.Geometry.NodeMeasures = [new(1, 38, 12)];
+        var area = Double(HostArea, empty ? -1 : 11, "HOST_AREA_COMPUTED");
+        var perimeter = Double(perimeterId, empty ? -1 : 13, "HOST_PERIMETER_COMPUTED");
+        area.HasNoRevitValue = perimeter.HasNoRevitValue = empty;
+        floor.Parameters = [area, perimeter];
+        var state = new RvtIO.Internal.ParsingState();
+        var sketch = new RvtIO.Parsing.TfBlockDeserializer.NativeParams();
+        sketch.Fields[RvtIO.Parsing.Revit2027ApiValues.SketchUser] = 11;
+        state.NativeParams[10] = sketch;
+
+        RvtIO.Parsing.ElementBuilder.ComputeSketchQuantities(info, state, info.Elements.ToDictionary(e => e.Id));
+
+        Assert.Equal(2, floor.Parameters.Count);
+        Assert.True(area.HasRevitValue);
+        Assert.True(perimeter.HasRevitValue);
+        Assert.Equal(empty ? 12d : 11d, area.Value);
+        Assert.Equal(empty ? 14d : 13d, perimeter.Value);
+    }
+
+    private static RevitFileInfo ShaftFloor(out Element floor, bool ownSchema)
+    {
+        floor = new Element { Id = 20, CategoryId = -2000032, References = [10, 21] };
+        return new RevitFileInfo { Elements =
+        [
+            new() { Id = 10, SketchLoops = [[[0, 0], [4, 0], [4, 2], [0, 2]]] },
+            new() { Id = 11, SerializedOwnElementClassId = 3568, NativeRootClassName = ownSchema ? "ShaftOpening" : null },
+            floor,
+            new() { Id = 21, SketchLoops = [[[0, 0], [4, 0], [4, 3], [0, 3]]] },
+        ] };
+    }
+
     [Theory]
     [InlineData(false, 2.0)]
     [InlineData(true, 3.0)]

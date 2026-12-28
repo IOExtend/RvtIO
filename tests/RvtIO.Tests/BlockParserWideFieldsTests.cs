@@ -41,6 +41,69 @@ public class BlockParserWideFieldsTests
     }
 
     [Fact]
+    public void WideElementOwnerMatchesItsLocalKeyRatherThanItsLowWord()
+    {
+        const long sourceId = 0x1_0000_0005L;
+        var ids = new ElementIdMap([new(sourceId, sourceId, 0, 0, -1, 0)]);
+        int key = ids.Key(sourceId);
+        var block = Wide(key, 5, -1, -1, -1, 6, 7, 8,
+            sourceId, 15, -1, -1, -1, 16, 17, 18);
+        var fields = new Dictionary<uint, BaseElementFields>();
+
+        using (TfBlockDeserializer.UseFile(WideLayout(), ids))
+            BlockParser.ExtractBaseFieldsFromBlock(block, 0, block.Length, (uint)key, fields);
+
+        var found = Assert.Single(fields).Value;
+        Assert.Equal(15, found.AssocLevelId);
+        Assert.Equal(16, found.CreatedPhaseId);
+        Assert.Equal(17, found.DemolishedPhaseId);
+        Assert.Equal(18, found.BaseDesignOptionId);
+    }
+
+    [Fact]
+    public void MappedWideLevelKeepsTheBaseFields()
+    {
+        const long levelId = 0x1_0000_0012L;
+        var ids = new ElementIdMap([new(levelId, levelId, 0, 0, -1, 0)]);
+        var block = Wide(4711, levelId, -1, -1, -1, 12, 13, 14);
+        var fields = new Dictionary<uint, BaseElementFields>();
+
+        using (TfBlockDeserializer.UseFile(WideLayout(), ids))
+            BlockParser.ExtractBaseFieldsFromBlock(block, 0, block.Length, 4711, fields);
+
+        var found = Assert.Single(fields).Value;
+        Assert.Equal(ids.Key(levelId), found.AssocLevelId);
+        Assert.Equal(12, found.CreatedPhaseId);
+        Assert.Equal(13, found.DemolishedPhaseId);
+        Assert.Equal(14, found.BaseDesignOptionId);
+    }
+
+    [Fact]
+    public void RejectedBaseFieldsDoNotAllocateKeys()
+    {
+        const long notAnId = 0x1_0000_0013L;
+        var ids = new ElementIdMap([]);
+        var block = Wide(4711, 15, notAnId, 34, -1, -1, -1, -1);
+        var fields = new Dictionary<uint, BaseElementFields>();
+
+        using (TfBlockDeserializer.UseFile(WideLayout(), ids))
+            BlockParser.ExtractBaseFieldsFromBlock(block, 0, block.Length, 4711, fields);
+
+        Assert.Empty(fields);
+        Assert.False(ids.TryGetKey(notAnId, out _));
+    }
+
+    [Theory]
+    [InlineData(4, 1_000_000u)]
+    [InlineData(8, 2_000_000u)]
+    public void FramedGeometryBudgetDependsOnIdWidth(int width, uint expected)
+    {
+        var schema = new SchemaDocument();
+        using var scope = TfBlockDeserializer.UseFile(new FileLayout(schema, schema, width), null);
+        Assert.Equal(expected, BlockParser.MaxFramedGeometrySize);
+    }
+
+    [Fact]
     public void WideBaseFieldsNeedTheValidityRuleOfTheNarrowScan()
     {
         // an owner that is set is no element base: the same refusal as for identifiers of four bytes

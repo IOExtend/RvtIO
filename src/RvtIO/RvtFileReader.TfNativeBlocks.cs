@@ -74,7 +74,8 @@ public partial class RvtFileReader
                 return;
 
             var block = new Block(data, start, size, cls, owner, root);
-            if (TfBlockDeserializer.CaptureAllFields || (OperatingSystem.IsBrowser() && !BrowserBatches))
+            if (TfBlockDeserializer.CaptureAllFields || TfBlockDeserializer.RequiresOrderedIdReads
+                || (OperatingSystem.IsBrowser() && !BrowserBatches))
             {
                 bool hasNative = state.NativeParams.ContainsKey(owner);
                 bool hasRoot = state.NativeParamsFromRootClass.Contains(owner);

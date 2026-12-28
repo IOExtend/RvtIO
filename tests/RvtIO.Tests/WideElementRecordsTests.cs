@@ -330,8 +330,40 @@ public class WideElementRecordsTests
         static byte[] Paged(byte[] bytes) => RvtIO.Writing.PageCodec.EncodePadded(RvtIO.Writing.GzipMember.Write(bytes));
     }
 
+    [Fact]
+    public void StrictExportAcceptsFramedWideChainsWithTerminators()
+    {
+        string path = TestFiles.Scratch($"terminated-wide-{Guid.NewGuid():N}.rvt");
+        string output = Path.ChangeExtension(path, ".json");
+        WriteWideProject(path, terminated: true);
+
+        var diagnostics = new RvtReadDiagnostics();
+        var model = new RvtFileReader(new RvtReaderOptions { Diagnostics = diagnostics }).Read(path);
+        Assert.Equal(3, model.Elements.Count);
+        Assert.All(diagnostics.Streams, s => Assert.Null(s.StoppedEarly));
+        Assert.Equal(0, global::Program.Main([path, output, "--strict"]));
+        Assert.True(File.Exists(output));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SceneReportsUnreadTailOfUnframedWideStream(bool sourceGeometry)
+    {
+        string path = TestFiles.Scratch($"unframed-wide-tail-{Guid.NewGuid():N}.rvt");
+        WriteWideProject(path, terminated: true, unreadTail: true);
+
+        var scene = RvtIO.Scene.RvtSceneReader.Read(path, new RvtIO.Scene.RvtSceneOptions
+        {
+            ModelKey = "wide", ReadSourceSceneGeometry = sourceGeometry,
+        });
+        Assert.Contains(scene.Diagnostics, d => d.Code == "stopped-early" && d.Message.Contains("Partitions/0"));
+    }
+
     /// <summary>A wide-layout project of a wall, a family symbol and an instance of it: the reader reads it by its own layout. The file holds no geometry, but its model is not empty.</summary>
-    internal static void WriteWideProject(string path)
+    internal static void WriteWideProject(string path) => WriteWideProject(path, terminated: false);
+
+    private static void WriteWideProject(string path, bool terminated, bool unreadTail = false)
     {
         const long instanceId = 2147483648L, typeId = 0x20_0000_0000_0009L;
         var (schemaBytes, ids) = BuildSchema(model: true);
@@ -341,15 +373,60 @@ public class WideElementRecordsTests
             [.. BitConverter.GetBytes(Tag("ElementHeader")), .. BitConverter.GetBytes(0u), .. BitConverter.GetBytes(category)]);
         ElementCensusTests.Rec Body(long owner, string name, params long[] references) => new((ulong)owner,
             [.. BitConverter.GetBytes(Tag(name)), .. BitConverter.GetBytes(owner), .. references.SelectMany(BitConverter.GetBytes)]);
-        var part = ElementCensusTests.Partition(Tag, 8, (false, [
-            [Header(9, -2000011), Header(instanceId, -2000151), Header(typeId, -2000151)],
-            [Body(9, "Wall"), Body(instanceId, "FamilyInstance", typeId, 9), Body(typeId, "FamilySymbol")], []]));
+        ElementCensusTests.Rec[] headers = [Header(9, -2000011), Header(instanceId, -2000151), Header(typeId, -2000151)];
+        ElementCensusTests.Rec[] bodies = [Body(9, "Wall"), Body(instanceId, "FamilyInstance", typeId, 9), Body(typeId, "FamilySymbol")];
+        ElementCensusTests.Rec[] geometry = [];
+        if (terminated)
+        {
+            var endHeaders = new ElementCensusTests.Rec(ulong.MaxValue, [], 0);
+            var endBlocks = new ElementCensusTests.Rec(ulong.MaxValue, [], 3);
+            geometry = [.. headers.Select(r => WithChecksum(new ElementCensusTests.Rec(r.Owner, [0, 0]))), endBlocks];
+            headers = [.. headers, endHeaders];
+            bodies = [.. bodies.Select(WithChecksum), endBlocks];
+        }
+        static ElementCensusTests.Rec WithChecksum(ElementCensusTests.Rec record)
+        {
+            var checksum = new ICSharpCode.SharpZipLib.Checksum.Adler32();
+            checksum.Update(record.Body);
+            return record with { Extra = (uint)checksum.Value };
+        }
+        byte[] part;
+        if (unreadTail)
+        {
+            using var stream = new MemoryStream();
+            using var writer = new BinaryWriter(stream);
+            foreach (var (records, blocks) in new[] { (headers, false), (bodies, true), (geometry, true) })
+                foreach (var record in records)
+                {
+                    writer.Write(record.Owner);
+                    if (blocks) writer.Write(record.Extra);
+                    writer.Write(record.Body.Length);
+                    writer.Write(record.Body);
+                    writer.Write(record.Body.Length);
+                }
+            writer.Write("Unread synthetic tail"u8);
+            part = RvtIO.Writing.GzipMember.Write(stream.ToArray());
+        }
+        else
+        {
+            part = ElementCensusTests.Partition(Tag, 8, (false, [headers, bodies, geometry]));
+            if (terminated)
+            {
+                using var stored = new MemoryStream(part);
+                var tags = PartitionFraming.TagsOf(FormatsSchema.TryParse(schemaBytes)!)!.Value;
+                Assert.True(PartitionFraming.VerifyStreamRecords(stored, tags, 8, out var failure), failure);
+            }
+        }
         static byte[] Paged(byte[] bytes) => RvtIO.Writing.PageCodec.EncodePadded(RvtIO.Writing.GzipMember.Write(bytes));
-        CoverageCensusTests.WriteFile(path,
+        var streams = new List<(string, byte[])>
+        {
             ("BasicFileInfo", RvtWriterTests.BuildBasicFileInfoBytes(2027)),
             ("Formats/Latest", Paged(schemaBytes)),
             ("Global/ElemTable", Paged(ElemTable(ids, (9, 0, 9, -1), (instanceId, 0, instanceId, 9), (typeId, 0, typeId, -1)))),
-            ("Partitions/0", part));
+            ("Partitions/0", part),
+        };
+        if (terminated) streams.Add(("Global/History", Paged(new byte[64])));
+        CoverageCensusTests.WriteFile(path, streams.ToArray());
     }
 
     [Theory]
@@ -1489,8 +1566,11 @@ public class WideElementRecordsTests
         // the same chunk many times, which takes no memory of its own
         var chunks = Enumerable.Repeat(new byte[1 << 20], 2048).Append(data).ToArray();
 
+        long before = GC.GetAllocatedBytesForCurrentThread();
         var index = WideElementRecords.BuildIndex([chunks], schema, new HashSet<uint> { 10 })!;
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
 
+        Assert.InRange(allocated, 0, 64L << 20);
         Assert.Equal(-2000011, index.HeaderCategories[10]);
         Assert.Equal(ids.Level, index.RootClasses[10]);
     }

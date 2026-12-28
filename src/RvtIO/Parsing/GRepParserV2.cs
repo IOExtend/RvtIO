@@ -1810,7 +1810,7 @@ internal static partial class GRepParserV2
         double x = BitConverter.ToDouble(c.D, start + 120);
         double y = BitConverter.ToDouble(c.D, start + 128);
         double z = BitConverter.ToDouble(c.D, start + 136);
-        int symbol = BitConverter.ToInt32(c.D, start + 144);
+        int symbol = TfBlockDeserializer.ReadIdAt(c.D, start + 144);
         double sx = BitConverter.ToDouble(c.D, start + 152 + widen);
         double sy = BitConverter.ToDouble(c.D, start + 160 + widen);
         if (symbol > 0 && z == 0 && Math.Abs(x) < 100 && Math.Abs(y) < 100
@@ -3534,7 +3534,16 @@ internal static partial class GRepParserV2
             case 0x0B: return c.TryTake(8); // a 64-bit integer, which a later release stores where Revit 2022 has none
             case 0x04:
             {
-                if (!(f.Wide ? c.TryId(out int value) : c.TryU32(out value))) return false;
+                int value;
+                if (f.Wide && !f.WideIdentifier)
+                {
+                    if (!c.CanRead(8)) return false;
+                    int? narrow = TfBlockDeserializer.NarrowFieldScalar(f, LittleEndianBytes.I64(c.D, c.Pos));
+                    c.Pos += 8;
+                    if (narrow is not int scalar) return true;
+                    value = scalar;
+                }
+                else if (!(f.Wide ? c.TryId(out value) : c.TryU32(out value))) return false;
                 bool captureModelCondition = c.CurrentObjectClass is 1999 or 2002
                     || c.RootClass == 2007 && (c.CurrentObjectClass is 1995 or 1996) && f.Name == "m_comp"
                     || c.CollectPretagged && c.CurrentObjectClass == 1996 && f.Name == "m_comp";
@@ -3548,7 +3557,8 @@ internal static partial class GRepParserV2
                 }
                 return true;
             }
-            case 0x05: case 0x06: return c.TryTake(4);
+            case 0x05: return c.TryTake(f.Wide ? 8 : 4);
+            case 0x06: return c.TryTake(4);
             case 0x07:
             {
                 if (!c.TryF64(out double value)) return false;

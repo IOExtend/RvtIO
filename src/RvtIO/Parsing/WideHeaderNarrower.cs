@@ -30,8 +30,6 @@ internal sealed class WideHeaderNarrower(int sourceWidth, ElementIdMap? ids)
         var input = new ChunkedInput(chunks);
         var result = new PartitionChunks(backing);
         using var output = new MemoryStream();
-        int w = _w;
-        long n = input.Length, p = 0;
         long flushed = 0;
         void Flush(bool force)
         {
@@ -42,22 +40,58 @@ internal sealed class WideHeaderNarrower(int sourceWidth, ElementIdMap? ids)
                 output.SetLength(0);
             }
         }
-        void Item(int length, bool block)
+        void Item(long p, int length, bool block)
         {
             long at = flushed + output.Length;
             var (data, from) = input.Bytes(p, length);
             WriteNarrowed(data, from, length, output);
             if (block) placed?.Add(p, new(at, (int)(flushed + output.Length - at), length));
-            p += length;
             Flush(false);
         }
-        void Separator(int length, bool counted)
+        void Separator(long p, bool counted)
         {
             // ff*W [u32 k]? 00*8 in the source width, ff*4 ... in the narrow width
             var sep = new byte[(counted ? 4 : 0) + 4 + 8];
             sep.AsSpan(0, 4).Fill(0xFF);
-            if (counted) BinaryPrimitives.WriteUInt32LittleEndian(sep.AsSpan(4), input.UInt32(p + w));
+            if (counted) BinaryPrimitives.WriteUInt32LittleEndian(sep.AsSpan(4), input.UInt32(p + _w));
             output.Write(sep);
+        }
+        long at = WalkSections(input, Item, Separator, () => Flush(true));
+        StoppedEarly = StopDetail(input, at);
+        if (at < input.Length && input.Length - at > TfStreamWalker.MaxResidentChunk - output.Length)
+        {
+            // The tail cannot be read as one array: it keeps its own chunks.
+            Flush(true);
+            input.AppendTail(at, result);
+        }
+        else if (at < input.Length) input.CopyTail(at, output);
+        Flush(true);
+        return result;
+    }
+
+    /// <summary>Checks an unframed stream without copying it into narrow chunks.</summary>
+    internal string? CheckSections(IReadOnlyList<byte[]> chunks)
+    {
+        var input = new ChunkedInput(chunks);
+        return StopDetail(input, WalkSections(input, null, null, null));
+    }
+
+    private static string? StopDetail(ChunkedInput input, long at) => at == input.Length ? null :
+        string.Create(CultureInfo.InvariantCulture,
+            $"the sections end at {at:N0} of {input.Length:N0} decoded bytes, at bytes {Convert.ToHexString(input.Span(at, (int)Math.Min(16, input.Length - at)))}; what follows was only searched for blocks");
+
+    private long WalkSections(ChunkedInput input, Action<long, int, bool>? item, Action<long, bool>? separator, Action? endSection)
+    {
+        int w = _w;
+        long n = input.Length, p = 0;
+        void Item(int length, bool block)
+        {
+            item?.Invoke(p, length, block);
+            p += length;
+        }
+        void Separator(int length, bool counted)
+        {
+            separator?.Invoke(p, counted);
             p += length;
         }
         bool IsSeparator(long at) => at + w <= n && input.Span(at, w).IndexOfAnyExcept((byte)0xFF) < 0;
@@ -107,19 +141,9 @@ internal sealed class WideHeaderNarrower(int sourceWidth, ElementIdMap? ids)
             while (p + w + 12 <= n && !IsSeparator(p) && TryBlock(p, out int length)) Item(length, block: true);
             if (!IsSeparator(p) || p + w + 12 > n) break;
             Separator(w + 12, true);
-            Flush(true);
+            endSection?.Invoke();
         }
-        StoppedEarly = p == n ? null : string.Create(CultureInfo.InvariantCulture,
-            $"the sections end at {p:N0} of {n:N0} decoded bytes, at bytes {Convert.ToHexString(input.Span(p, (int)Math.Min(16, n - p)))}; what follows was only searched for blocks");
-        if (p < n && n - p > TfStreamWalker.MaxResidentChunk - output.Length)
-        {
-            // The tail cannot be read as one array: it keeps its own chunks.
-            Flush(true);
-            input.AppendTail(p, result);
-        }
-        else if (p < n) input.CopyTail(p, output);
-        Flush(true);
-        return result;
+        return p;
     }
 
     /// <summary>The item at <paramref name="p"/> of <paramref name="length"/> bytes with its owner narrowed: the key of the owner, then

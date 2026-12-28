@@ -57,7 +57,7 @@ internal static class RvtRaster
     /// A 3D rendering stores its image in the block of the image symbol's type.</summary>
     internal static (byte[] Bytes, JpegHeader Header)? FindJpeg(string path, int elementId, ImageBlockLayout? layout = null)
     {
-        var block = FindBlock(path, elementId, layout?.HolderTag ?? 0x0890, layout?.Width ?? 4, layout != null);
+        var block = FindBlock(path, elementId, layout, layout?.HolderTag ?? 0x0890);
         if (block == null) return null;
         var payload = block.AsSpan(16);
         int start = payload.IndexOf(new byte[] { 0xFF, 0xD8, 0xFF });
@@ -70,7 +70,7 @@ internal static class RvtRaster
 
     internal static (int Width, int Height, byte[] Rgb)? FindImagePng(string path, int elementId, ImageBlockLayout? layout = null)
     {
-        var block = FindBlock(path, elementId, layout?.HolderTag ?? 0x0890, layout?.Width ?? 4, layout != null);
+        var block = FindBlock(path, elementId, layout, layout?.HolderTag ?? 0x0890);
         if (block == null) return null;
         var payload = block.AsSpan(16);
         int start = payload.IndexOf(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A });
@@ -80,7 +80,7 @@ internal static class RvtRaster
     internal static IReadOnlyList<GRepParserV2.SheetImagePlacement> FindSheetImagePlacements(string path, int symbolId,
         ImageBlockLayout? layout = null)
     {
-        var block = FindBlock(path, symbolId, layout?.PlacementsTag ?? 0x07D7, layout?.Width ?? 4, layout != null);
+        var block = FindBlock(path, symbolId, layout, layout?.PlacementsTag ?? 0x07D7);
         if (block == null) return [];
         // The decode reads the file's own classes and fields: it runs in the view the file was read in.
         using var view = layout?.EnterView();
@@ -89,8 +89,16 @@ internal static class RvtRaster
 
     /// <summary>Finds the block of an element in the streams of the file, as the file stores it (<paramref name="lowClass"/> is
     /// the class tag of the file); a block with a wider owner comes back with the 4-byte owner of the block the decoders read.</summary>
-    private static byte[]? FindBlock(string path, int elementId, int lowClass, int width = 4, bool checkTrailer = false)
+    private static byte[]? FindBlock(string path, int elementId, ImageBlockLayout? layout, int lowClass)
     {
+        int width = layout?.Width ?? 4;
+        bool checkTrailer = layout != null;
+        long sourceId = elementId;
+        if (width == 8)
+        {
+            using var view = layout!.EnterView();
+            sourceId = TfBlockDeserializer.FileSourceId(elementId);
+        }
         try
         {
             using var root = RootStorage.OpenRead(path);
@@ -108,9 +116,9 @@ internal static class RvtRaster
                     int header = width + 8;
                     for (int pos = 0; pos + header + 4 <= chunk.Length; pos++)
                     {
-                        uint eid = BinaryPrimitives.ReadUInt32LittleEndian(chunk.AsSpan(pos));
-                        if (eid != (uint)elementId) continue;
-                        if (width == 8 && BinaryPrimitives.ReadUInt32LittleEndian(chunk.AsSpan(pos + 4)) != 0) continue;
+                        long owner = width == 8 ? BinaryPrimitives.ReadInt64LittleEndian(chunk.AsSpan(pos))
+                            : BinaryPrimitives.ReadInt32LittleEndian(chunk.AsSpan(pos));
+                        if (owner != sourceId) continue;
                         int size = BinaryPrimitives.ReadInt32LittleEndian(chunk.AsSpan(pos + width + 4));
                         uint classIdx = BinaryPrimitives.ReadUInt32LittleEndian(chunk.AsSpan(pos + width + 8));
                         if (size <= 0 || (long)pos + header + 4 + size > chunk.Length || (classIdx & 0xFFFF) != lowClass) continue;
@@ -119,7 +127,7 @@ internal static class RvtRaster
                         var found = chunk.AsSpan(pos, width + 12 + size).ToArray();
                         if (width == 4) return found;
                         var narrow = new byte[found.Length - 4];
-                        Array.Copy(found, 0, narrow, 0, 4);
+                        BinaryPrimitives.WriteInt32LittleEndian(narrow, elementId);
                         Array.Copy(found, width, narrow, 4, found.Length - width);
                         return narrow;
                     }

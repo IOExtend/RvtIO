@@ -161,13 +161,66 @@ public class OwnSchemaRecordHeaderTests
         return new FileLayout(doc, shipped, 8);
     }
 
+    [Theory]
+    [InlineData(2_147_483_648L)]
+    [InlineData(3_000_000_000L)]
+    [InlineData(4_294_967_295L)]
+    [InlineData(0x1_0000_002AL)]
+    public void AWideHistoryValueOutsideTheLegacySlotIsNotTruncated(long value)
+    {
+        byte[] body = Bytes(U16(0), I64(-1001006), I64(value), U16(3), U32(0x123),
+            I64(-2000011), I64(-1), I64(-1), I64(-1));
+        var record = new ElementRecord { ElemId = 9, Body = body, Subclass = 1 };
+        using var log = new StringWriter();
+        using (DiagnosticSink.Use(log))
+        using (TfBlockDeserializer.UseFile(WideHeaderLayout(), null))
+            RecordParser.ExtractBodyParams(record);
+
+        var entry = Assert.Single(record.BipParams);
+        Assert.Null(entry.Value);
+        Assert.Empty(record.EntryValues);
+        Assert.Equal(-2000011, record.CategoryId);
+        Assert.Contains("regeneration history", log.ToString());
+    }
+
+    [Theory]
+    [InlineData(2_147_483_648L, true)]
+    [InlineData(4_294_967_295L, true)]
+    [InlineData(0x1_0000_002AL, true)]
+    [InlineData(0x1_0000_002AL, false)]
+    public void AnElementIdInWideHistoryUsesOnlyAnExistingKey(long sourceId, bool known)
+    {
+        const int phaseCreated = -1012100;
+        var ids = new ElementIdMap(known ? [new(sourceId, sourceId, 0, 0, -1, 0)] : []);
+        byte[] body = Bytes(U16(0), I64(phaseCreated), I64(sourceId), U16(4), U32(0x123),
+            I64(-2000011), I64(-1), I64(-1), I64(-1));
+        var record = new ElementRecord { ElemId = 9, Body = body, Subclass = 1 };
+        using var log = new StringWriter();
+        using (DiagnosticSink.Use(log))
+        using (TfBlockDeserializer.UseFile(WideHeaderLayout(), ids))
+            RecordParser.ExtractBodyParams(record);
+
+        Assert.Equal(known, ids.TryGetKey(sourceId, out int key));
+        Assert.Equal(known ? key : (int?)null, Assert.Single(record.BipParams).Value);
+        if (known)
+        {
+            Assert.Equal(key, Assert.Single(record.EntryValues));
+            Assert.Empty(log.ToString());
+        }
+        else
+        {
+            Assert.Empty(record.EntryValues);
+            Assert.Contains("regeneration history", log.ToString());
+        }
+    }
+
     /// <summary>The entries of the header of a file of 64-bit identifiers hold the id first and the value 64 bits wide; the category
     /// stands behind the counted entries.</summary>
     [Fact]
     public void AnEntryOfAWideHeaderIsReadByTheShapeTheFileStores()
     {
         // [high half of the count][key:8][value:8][atom type:2][episode:4][category][family][owner view][design option]
-        byte[] body = Bytes(U16(0), I64(-1001000), I64(0x100_0000_002AL), U16(3), U32(0x123),
+        byte[] body = Bytes(U16(0), I64(-1001000), I64(42L), U16(3), U32(0x123),
             I64(-2000011), I64(-1), I64(-1), I64(-1));
         var record = new ElementRecord { ElemId = 9, Body = body, Subclass = 1 };
         using (TfBlockDeserializer.UseFile(WideHeaderLayout(), null))

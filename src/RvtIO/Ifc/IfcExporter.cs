@@ -66845,10 +66845,19 @@ public partial class IfcExporter
             : properties.GroupBy(x => (x.Group, x.Name)).Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet();
         var takenNames = new HashSet<(string, string)>();
         var captionIds = clashes == null && elem.ReadByOwnSchema ? CaptionClashes(properties) : null;
+        // Keep literal captions when a generated name would otherwise take their place.
+        var literalCaptions = captionIds is { Count: > 0 } ? properties.Where(p => !captionIds.Contains(p.ParameterId))
+            .Select(p => p.Name).ToHashSet(StringComparer.Ordinal) : null;
         foreach (var (groupName, paramName, paramDescription, propValue, parameterId) in properties)
         {
             string name = paramName;
-            if (captionIds?.Contains(parameterId) == true) name = $"{paramName} [{parameterId}]";
+            if (captionIds?.Contains(parameterId) == true)
+            {
+                string suffixed = $"{paramName} [{parameterId}]";
+                name = suffixed;
+                for (int n = 2; literalCaptions!.Contains(name) || !takenNames.Add((string.Empty, name)); n++)
+                    name = $"{suffixed} #{n}";
+            }
             if (clashes != null)
             {
                 if (clashes.Contains((groupName, paramName))) name = $"{paramName} [{parameterId}]";

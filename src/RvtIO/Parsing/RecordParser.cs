@@ -4,6 +4,7 @@ using System.Runtime.Intrinsics;
 using System.Text;
 using RvtIO.Internal;
 using RvtIO.Lookup;
+using RvtIO.Model;
 
 namespace RvtIO.Parsing;
 
@@ -439,18 +440,19 @@ internal static class RecordParser
         // Entry layout of Revit 2022: [value:4][paramKey:4][fieldType:2][classId:2][flags:2]
         for (int pos = 2; pos + stride <= entryLimit; pos += stride)
         {
-            int rawValue, paramKey, fieldType, classId;
+            long value, storedKey;
+            int fieldType, classId;
             if (shape == null)
             {
-                rawValue = BitConverter.ToInt32(body.Slice(pos));
-                paramKey = BitConverter.ToInt32(body.Slice(pos + 4));
+                value = BitConverter.ToInt32(body.Slice(pos));
+                storedKey = BitConverter.ToInt32(body.Slice(pos + 4));
                 fieldType = BitConverter.ToUInt16(body.Slice(pos + 8));
                 classId = BitConverter.ToUInt16(body.Slice(pos + 10));
             }
             else
             {
-                rawValue = unchecked((int)ReadWide(body, pos + shape.ValueAt, shape.ValueWidth));
-                paramKey = TfBlockDeserializer.FileIdKey(ReadWide(body, pos + shape.KeyAt, shape.KeyWidth));
+                value = ReadWide(body, pos + shape.ValueAt, shape.ValueWidth);
+                storedKey = ReadWide(body, pos + shape.KeyAt, shape.KeyWidth);
                 fieldType = BitConverter.ToUInt16(body.Slice(pos + shape.TypeAt));
                 classId = BitConverter.ToUInt16(body.Slice(pos + shape.EpisodeAt));
             }
@@ -458,17 +460,35 @@ internal static class RecordParser
             {
                 // CategoryId is stored as int32 right after the last valid 14-byte entry
                 // When classId=0xFFFF, the entry itself contains: [categoryId:4][FF:4][FFFF:2][FFFF:2][FFFF:2]
-                if (shape == null && classId == 0xFFFF && rawValue < -1 && rawValue > -3_000_000)
-                    rec.CategoryId = rawValue;
+                if (shape == null && classId == 0xFFFF && value is < -1 and > -3_000_000)
+                    rec.CategoryId = (int)value;
                 break;
             }
 
+            int paramKey = shape == null ? (int)storedKey : TfBlockDeserializer.FileIdKey(storedKey);
+            int? rawValue;
+            if (shape == null) rawValue = (int)value;
+            else
+            {
+                // Only a parameter known to store an ElementId may use a local key instead of a signed value.
+                bool isElementId = paramKey < -1 && ApiParameterDefinitions.TryGetStorage(paramKey, out var storage)
+                    && storage == StorageType.ElementId;
+                rawValue = isElementId
+                    ? (TfBlockDeserializer.TryGetFileIdKey(value, out int key) ? key : null)
+                    : TfBlockDeserializer.NarrowScalar(value);
+                if (rawValue == null && DiagnosticSink.IsActive)
+                {
+                    string reason = isElementId ? "no local element key" : "outside the signed 32-bit range";
+                    DiagnosticSink.WriteLine($"Dropped regeneration history value {value} for element {rec.ElemId}, parameter {paramKey}: {reason}.");
+                }
+            }
+
             var fields = rec.EditFields(buffer);
-            fields.EntryValues.Add(rawValue);
+            if (rawValue is int stored) fields.EntryValues.Add(stored);
 
             if (paramKey == -1)
             {
-                if (rawValue != -1 && (fieldType == 3 || fieldType == 4))
+                if (rawValue is not (null or -1) && (fieldType == 3 || fieldType == 4))
                 {
                     fields.BipParams.Add(new BipEntry(0, null, fieldType, rawValue));
                 }

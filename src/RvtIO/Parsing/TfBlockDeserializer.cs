@@ -55,8 +55,15 @@ internal static partial class TfBlockDeserializer
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
         internal bool NameIs(string expected) => _name is not null && _name.Length == expected.Length && _name == expected;
 
-        /// <summary>The file stores this 32-bit field of the 2022 class as a 64-bit value (read through the file's identifier map).</summary>
+        /// <summary>The file stores this 32-bit field of the 2022 class as a 64-bit value.</summary>
         public bool Wide { get; init; }
+        // These scalar identifiers are stored directly, not through an ElementId wrapper.
+        internal bool WideIdentifier => Wide && (Declaring switch
+        {
+            21 or 141 or 546 or 656 => NameIs("m_id"),
+            503 => NameIs("m_nOriginalElemIdAsInt"),
+            _ => false,
+        });
 
         /// <summary>The class the file stores this field as when it is not the one the 2022 table gives (-1: no class, a handle).</summary>
         public int? FileRef { get; init; }
@@ -615,6 +622,8 @@ internal static partial class TfBlockDeserializer
         // The energy loads and schedules of a space or building type of a file with its own layout (BlockParser.ExtractHvacSpaceType).
         .. HvacLoadFieldBips.Keys.Select(name => "2136:" + name), "2136:m_idLightingSchedule", "2136:m_idOccupancySchedule", "2136:m_idPowerSchedule",
         "3546:m_sectionHeadFamilyTagId", "3546:m_sectionTailFamilyTagId",
+        // A shaft and its host can both name the shaft sketch; its stored user distinguishes them.
+        "1966:m_userId",
         .. RoomRuleFieldKeys,
         .. ListFactFieldKeys,
     ];
@@ -8423,7 +8432,8 @@ internal static partial class TfBlockDeserializer
                 return;
             case 0x04:
             {
-                int v = f.Wide ? ReadNarrowed(c) : ReadI32(c);
+                int? value = !f.Wide ? ReadI32(c) : f.WideIdentifier ? NarrowId(ReadWideInteger(c)) : NarrowFieldScalar(f, ReadWideInteger(c));
+                if (value is not int v) return;
                 if (f.Declaring == 699 && f.Name == "m_baseOrTop")
                 {
                     // ColumnAttachment cell (one per column end): which end it belongs to, for the parameter-list facts.
@@ -8462,6 +8472,10 @@ internal static partial class TfBlockDeserializer
                 if (capture != null && CaptureFieldKey(f) is { } intKey) capture.Fields[intKey] = v;
                 return;
             }
+            case 0x05 when f.Wide:
+                if (NarrowFieldScalar(f, ReadWideInteger(c)) is int wide && capture != null && CaptureFieldKey(f) is { } wideKey)
+                    capture.Fields[wideKey] = wide;
+                return;
             case 0x05: case 0x06:
                 if (capture != null && c.Pos + 4 <= c.End && CaptureFieldKey(f) is { } scalarKey)
                 {

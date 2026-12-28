@@ -19,6 +19,59 @@ public class OwnFileViewHelperTests
         Field("m_link", 14, 0, 20),
     ]);
 
+    [Theory]
+    [InlineData(2_147_483_648L)]
+    [InlineData(4_294_967_295L)]
+    [InlineData(High + 42)]
+    public void AWidenedNumericFieldDoesNotAllocateAnElementKey(long value)
+    {
+        const int wall = 362;
+        var shipped = Shipped();
+        var own = WithFields(shipped, wall, fields => fields.Select(f => f.Name == "m_wallStructuralUsage"
+            ? f with { Name = "m_wallStructuralUsage64", Type = 11 } : f));
+        var ids = new ElementIdMap([]);
+        using var view = UseFile(own, 8, shipped, ids);
+        var field = Assert.Single(TfBlockDeserializer.SerializationFields(wall)!, f => f.Name == "m_wallStructuralUsage");
+        var queue = new List<(ushort, uint)>();
+        var captured = new TfBlockDeserializer.NativeParams();
+        var overflow = Cursor(BitConverter.GetBytes(value));
+        using var log = new StringWriter();
+        using (DiagnosticSink.Use(log))
+            Call("ReadScalar", overflow, field, queue, 0, captured);
+
+        Assert.Equal(8, PositionOf(overflow));
+        Assert.Contains("m_wallStructuralUsage", log.ToString());
+        Assert.False(captured.Fields.ContainsKey("m_wallStructuralUsage"));
+        Assert.Null(ids.SourceIdsAsText());
+        Call("ReadScalar", Cursor(BitConverter.GetBytes(42L)), field, queue, 0, captured);
+        Assert.Equal(42, captured.Fields["m_wallStructuralUsage"]);
+    }
+
+    [Theory]
+    [InlineData(21, "m_id")]
+    [InlineData(141, "m_id")]
+    [InlineData(503, "m_nOriginalElemIdAsInt")]
+    [InlineData(546, "m_id")]
+    [InlineData(656, "m_id")]
+    public void AWidenedIdentifierFieldIsReadAsAnElementKey(int classId, string fieldName)
+    {
+        var shipped = Shipped();
+        var own = WithFields(shipped, classId, fields => fields.Select(field => field.Name == fieldName
+            ? field with { Name = fieldName + "64", Type = 11 } : field));
+        var ids = new ElementIdMap([]);
+        using var view = UseFile(own, 8, shipped, ids);
+        var field = Assert.Single(TfBlockDeserializer.SerializationFields(classId)!, field => field.Name == fieldName);
+        Assert.True(field.Wide);
+        const long sourceId = High + 42;
+        var cursor = Cursor(BitConverter.GetBytes(sourceId));
+
+        Call("ReadScalar", cursor, field, new List<(ushort, uint)>(), 0, null);
+
+        Assert.Equal(8, PositionOf(cursor));
+        Assert.True(ids.TryGetKey(sourceId, out int key));
+        Assert.Equal(sourceId, ids.SourceId(key));
+    }
+
     [Fact]
     public void WithoutAFileViewTheHelpersAnswerAsRevit2022Does()
     {

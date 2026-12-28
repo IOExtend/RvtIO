@@ -38,14 +38,29 @@ internal sealed class ChunkedInput
         int offset = Locate(at);
         if (count <= _data.Length - offset) return (_data, offset);
         var buffer = new byte[count];
-        for (int copied = 0; copied < count;)
+        Copy(at, buffer);
+        return (buffer, 0);
+    }
+
+    /// <summary>Reads a scan window, borrowing one chunk where possible or reusing a buffer for a window across chunks.</summary>
+    internal (byte[] Data, int Offset) Window(long at, int count, ref byte[]? buffer)
+    {
+        int offset = Locate(at);
+        if (count <= _data.Length - offset) return (_data, offset);
+        if (buffer == null || buffer.Length < count) buffer = GC.AllocateUninitializedArray<byte>(count);
+        Copy(at, buffer.AsSpan(0, count));
+        return (buffer, 0);
+    }
+
+    private void Copy(long at, Span<byte> buffer)
+    {
+        for (int copied = 0; copied < buffer.Length;)
         {
-            offset = Locate(at + copied);
-            int length = Math.Min(count - copied, _data.Length - offset);
-            _data.AsSpan(offset, length).CopyTo(buffer.AsSpan(copied));
+            int offset = Locate(at + copied);
+            int length = Math.Min(buffer.Length - copied, _data.Length - offset);
+            _data.AsSpan(offset, length).CopyTo(buffer[copied..]);
             copied += length;
         }
-        return (buffer, 0);
     }
 
     internal ReadOnlySpan<byte> Span(long at, int count)

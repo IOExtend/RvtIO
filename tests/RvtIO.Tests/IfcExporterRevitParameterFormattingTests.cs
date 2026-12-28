@@ -515,6 +515,24 @@ public class IfcExporterRevitParameterFormattingTests
         Assert.Equal(ownSchema ? ["Size", "Size [900002]", "Size [900003]"] : ["Size", "Size"], names);
     }
 
+    [Fact]
+    public void RevitParameters_GeneratedSuffixDoesNotDuplicateALiteralCaption()
+    {
+        Parameter Named(int id, string name, string value) => new()
+        {
+            Id = id, Definition = new Definition { Id = id, Name = name }, StorageType = StorageType.String, Value = value,
+        };
+        var info = SingleElementModel([Named(900001, "Size", "first"), Named(900002, "Size", "second"),
+            Named(900003, "Size [900002]", "literal")]);
+        info.Elements[1].ReadByOwnSchema = true;
+
+        string ifc = ExportText(info, new IfcExporter(includeRevitPropertySets: true));
+
+        Assert.Contains("IFCPROPERTYSINGLEVALUE('Size','',IFCLABEL('first'),$)", ifc);
+        Assert.Contains("IFCPROPERTYSINGLEVALUE('Size [900002] #2','',IFCLABEL('second'),$)", ifc);
+        Assert.Contains("IFCPROPERTYSINGLEVALUE('Size [900002]','',IFCLABEL('literal'),$)", ifc);
+    }
+
     private static RevitFileInfo SingleElementModel(List<Parameter> parameters)
     {
         double[][] points =

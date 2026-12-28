@@ -34,7 +34,7 @@ internal static class SheetsCommand
         {
             string arg = args[i];
             // Accepted for scripts written for the releases that had the option; it no longer changes the read.
-            if (arg == "--r22-layout") continue;
+            if (arg is "--r22-layout" or "--no-r22-layout") continue;
             if (arg == "--params")
             {
                 showParams = true;

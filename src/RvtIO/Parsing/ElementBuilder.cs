@@ -9318,7 +9318,7 @@ internal static partial class ElementBuilder
             && SymbolDiagPath == null && !GRepParserV2.IsDecodeTracingEnabled()
             && Environment.GetEnvironmentVariable("RVTIO_MESH_LOG") != "1"
             && Environment.GetEnvironmentVariable("RVTIO_TRACE_ID") == null
-            && !TfBlockDeserializer.CaptureAllFields
+            && !TfBlockDeserializer.CaptureAllFields && !TfBlockDeserializer.RequiresOrderedIdReads
             ? Task.Run(() => ApplyCoarseDoorWindowSurfaces(rvtInfo, state)) : null;
         try { ApplyParameterAndSketchPasses(); }
         finally { quantities?.GetAwaiter().GetResult(); }
@@ -9977,7 +9977,7 @@ internal static partial class ElementBuilder
     private static bool IsShaftSketch(int sketchId, ParsingState? state, IReadOnlyDictionary<int, Element> byId) =>
         sketchId > 0 && state != null && state.NativeParams.TryGetValue((uint)sketchId, out var sketch)
         && sketch.Fields.TryGetValue(Revit2027ApiValues.SketchUser, out int user)
-        && byId.GetValueOrDefault(user)?.NativeRootClassName == "ShaftOpening";
+        && byId.GetValueOrDefault(user)?.RootClassName == "ShaftOpening";
 
     /// <summary>The area of the outer loop less the holes, and the perimeter of the outer loop, in feet; null when the sketch gives no
     /// plausible area.</summary>
@@ -10024,11 +10024,21 @@ internal static partial class ElementBuilder
     {
         if (BrepMeasures.MeasuredPlanarPrism(host.Geometry) is not var (prism, _)) return null;
 
-        if (host.ReadParameters.All(p => p.Id != -1012805))
-            host.Parameters.Add(BipHelpers.MakeBipParam(-1012805, "HOST_AREA_COMPUTED", StorageType.Double, prism.ProfileArea));
-        if (host.ReadParameters.All(p => p.Id != -1001953))
-            host.Parameters.Add(BipHelpers.MakeBipParam(-1001953, "HOST_PERIMETER_COMPUTED", StorageType.Double, prism.OuterPerimeter));
+        SetMissingQuantity(-1012805, "HOST_AREA_COMPUTED", prism.ProfileArea);
+        SetMissingQuantity(-1001953, "HOST_PERIMETER_COMPUTED", prism.OuterPerimeter);
         return prism.ProfileArea;
+
+        void SetMissingQuantity(int id, string name, double value)
+        {
+            var existing = host.ParameterByIdForEdit(id);
+            if (existing == null) host.Parameters.Add(BipHelpers.MakeBipParam(id, name, StorageType.Double, value));
+            else if (existing.HasNoRevitValue || existing.Value == null)
+            {
+                existing.StorageType = StorageType.Double;
+                existing.Value = value;
+                existing.HasNoRevitValue = false;
+            }
+        }
     }
 
     internal static void ApplyUnsketchedFloorArea(Element floor)
