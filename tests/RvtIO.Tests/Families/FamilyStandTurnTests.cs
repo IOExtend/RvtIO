@@ -254,6 +254,22 @@ public class FamilyStandTurnTests
         Assert.Contains("stand of instance 60", refusal!.Detail);
     }
 
+    [Fact]
+    public void AnInstanceOffTheAxisOfALeaningRevolutionIsRefused()
+    {
+        var records = OffAxis([2.5, 0, 1]);
+        records = records with
+        {
+            Lines = [.. records.Lines.Select(line => line.IsRevolutionAxis ? line with { End = [1, 0, 2] } : line)],
+            Dimensions = [.. records.Dimensions.Where(dimension => dimension.Id != 31)],
+        };
+
+        var (model, refusal) = Built(records);
+
+        Assert.Null(model);
+        Assert.Equal(new RvtFamilyRefusal("unsupported-construct", "stand of instance 60"), refusal);
+    }
+
     // The file stores a turn that runs down from the start angle: which cap the history numbers 1 is not known there.
     [Fact]
     public void AnInstanceOnARevolutionThatTheFileTurnsDownFromItsStartAngleIsRefused()

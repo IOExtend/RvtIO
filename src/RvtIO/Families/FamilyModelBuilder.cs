@@ -4520,8 +4520,8 @@ internal static class FamilyModelBuilder
         /// axis of the revolution (<see cref="FamilyStandTurn"/>). The cap must be one the history of the faces names. An instance on
         /// the axis, which that turn leaves where it is, is turned in its basis only. One off the axis is turned about it in its
         /// origin too, as the cap carries it; it is read on the end cap of a turn that the file runs down from its start angle to an
-        /// end angle of zero, whose cap is the sketch plane itself, and stands in that plane. Nothing else of the instance is held to
-        /// the revolution.</summary>
+        /// end angle of zero, whose cap is the sketch plane itself, and stands in that plane. Its axis must be along a coordinate
+        /// axis because the stand frame turns in the plane of the other two axes. Nothing else of the instance is held to the revolution.</summary>
         private void FindStand(FamilyInstanceRecord instance, IReadOnlyDictionary<int, (int Axis, int Normal)> turns)
         {
             if (instance.Host is not { } host || !_revolutions.TryGetValue(host.ElementId, out var revolution)) return;
@@ -4540,7 +4540,8 @@ internal static class FamilyModelBuilder
             if (host.SubTag != -1 || !(onAxis ? revolution.EndAngle > revolution.StartAngle : runsDown)
                 || revolution.CapFaces?.TryGetValue(host.GeometryTag, out int cap) != true
                 || (cap == 1 ? start : end) == null || _rings.ContainsKey(revolution.Id)
-                || !onAxis && (cap != 2 || !(Math.Abs(instance.Origin[normal] - axisLine.Start[normal]) <= Tolerance))
+                || !onAxis && (cap != 2 || _axisLean.ContainsKey(revolution.Id)
+                    || !(Math.Abs(instance.Origin[normal] - axisLine.Start[normal]) <= Tolerance))
                 || records.CutForms.Values.Any(cutters => cutters.Contains(instance.Id))
                 || IsArrayMember(instance.Id))
                 throw unsupported;
