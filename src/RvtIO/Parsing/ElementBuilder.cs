@@ -2802,7 +2802,7 @@ internal static partial class ElementBuilder
             {
                 // No category to disambiguate by - only trust a referenced known type.
                 foreach (var r in references)
-                    if (r > 1000 && r != e.Id && seed.Contains(r) && !Excluded(e, r)) { chosen = r; break; }
+                    if (r > 1000 && r != e.Id && seed.Contains(r) && (!byId.TryGetValue(r, out var known) || e.CanTakeTypeFrom(known))) { chosen = r; break; }
             }
             else
             {
@@ -2814,7 +2814,7 @@ internal static partial class ElementBuilder
                     if (r <= 1000 || r == e.Id) continue;
                     // candidate's own category must be compatible (null or same) - excludes
                     // levels/phases.
-                    if (byId.TryGetValue(r, out var re) && (!e.CanInferTypeFrom(re) || re.CategoryId.HasValue && re.CategoryId != C)) continue;
+                    if (byId.TryGetValue(r, out var re) && (!e.CanTakeTypeFrom(re) || re.CategoryId.HasValue && re.CategoryId != C)) continue;
 
                     refCat.TryGetValue(r, out var votes);
                     int n = votes.Category == C ? votes.Count : otherCategories.GetValueOrDefault((r, C));
@@ -8753,7 +8753,7 @@ internal static partial class ElementBuilder
                 {
                     if (refId == e.Id) continue;
                     if (!elemByIdLookup.TryGetValue(refId, out var refElem)) continue;
-                    if (refElem.CategoryId == e.CategoryId && e.CanInferTypeFrom(refElem))
+                    if (refElem.CategoryId == e.CategoryId && e.CanTakeTypeFrom(refElem))
                     {
                         // Prefer the lowest-ID candidate (types are typically created before
                         // instances)
@@ -10935,6 +10935,8 @@ internal static partial class ElementBuilder
         {
             uint typeCandidate = CollectFamilySymbolCandidates(e);
             slots.Clear();
+            // A symbol refers to other symbols too: a zero it stores itself is its value, not a gap for theirs.
+            var ownDoubles = state.ReadsOwnLayout ? state.FamilySymbolBlockDoubles.GetValueOrDefault((uint)e.Id) : null;
             foreach (var symId in doubleSymbols)
             {
                 if (!valuesBySymbol.TryGetValue(symId, out var values))
@@ -10947,6 +10949,7 @@ internal static partial class ElementBuilder
                 }
                 foreach (var (projKey, value) in values)
                 {
+                    if (ownDoubles?.ContainsKey(projKey) == true) continue;
                     int pid = (int)projKey;
                     int index = slots.Find(e, pid);
                     if (index < 0)

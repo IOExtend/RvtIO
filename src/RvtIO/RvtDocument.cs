@@ -184,7 +184,7 @@ public class RvtDocument
                 {
                     if (refId <= 0 || refId == elem.Id) continue;
                     if (!_elemById.TryGetValue(refId, out var refElem)) continue;
-                    if (refElem.GuessCategoryId != elem.GuessCategoryId || !elem.CanInferTypeFrom(refElem)) continue;
+                    if (refElem.GuessCategoryId != elem.GuessCategoryId || !elem.CanTakeTypeFrom(refElem)) continue;
 
                     // Known type element: best match
                     if (_typeElementIds.Contains(refId) || namedAsNoType.Contains(refId))

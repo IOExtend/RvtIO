@@ -87,12 +87,12 @@ public class OwnSchemaRecordHeaderTests
     public void TheParentListsOfAWideFileHoldEightByteIdentifiersAroundTheClassTags(int wildcards)
     {
         const ushort parents = 0x0582, wildcard = 0x0A01;
-        // [high half of the count][category, family, owner view, design option][tag][lists 1 to 9][flag][repeated size]
+        // [high half of the count][category, family, owner view, design option][tag][lists 1 to 8][flag][repeated size]
         byte[] body = Bytes(U16(0), Filled(32, 0xFF), U16(parents),
             U32(2), I64(0x7_0000_03EB), I64(0x7_0000_03EC),
             U32(1), I64(0x7_0000_07D5),
             U32((uint)wildcards), Bytes([.. Enumerable.Repeat(U16(wildcard), wildcards)]),
-            U32(1), I64(4321), Filled(20, 0), Filled(1, 0), Filled(4, 0x22));
+            U32(1), I64(4321), Filled(16, 0), Filled(1, 0), Filled(4, 0x22));
         var record = new ElementRecord { ElemId = 9, Body = body, Subclass = 0 };
         using (TfBlockDeserializer.UseFile(OwnLayoutScaffold.Layout(8, (OwnLayoutScaffold.ElementParents, parents)), null))
             RecordParser.ExtractReferences(record);
@@ -121,8 +121,8 @@ public class OwnSchemaRecordHeaderTests
     {
         const ushort parents = 0x0582;
         byte[] outline = Bytes(U32(11), U32(0xC03A6000), Filled(40, 0x11));
-        byte[] lists = Bytes(U32(2), I64(1003), I64(1004), U32(1), I64(2005), Filled(28, 0));
-        // [high half of the count][category, family, owner view, design option][tag][six doubles][nine lists][flag][repeated size]
+        byte[] lists = Bytes(U32(2), I64(1003), I64(1004), U32(1), I64(2005), Filled(24, 0));
+        // [high half of the count][category, family, owner view, design option][tag][six doubles][eight lists][flag][repeated size]
         byte[] body = Bytes(U16(0), Filled(32, 0xFF), U16(parents), doubles ? outline : [], lists, Filled(1, 0), Filled(4, 0x22));
         var record = new ElementRecord { ElemId = 9, Body = body, Subclass = 0 };
         using (TfBlockDeserializer.UseFile(OwnLayoutScaffold.Layout(8, (OwnLayoutScaffold.ElementParents, parents)), null))
@@ -143,14 +143,63 @@ public class OwnSchemaRecordHeaderTests
         byte[] Id(long id) => width == 8 ? I64(id) : U32((uint)id);
         byte[] outline = Bytes([.. Enumerable.Repeat(BitConverter.GetBytes(-26.5), doubles)]);
         byte[] lists = Bytes(U32(1), Id(1003), U32(0), U32(3), U16(0x0A01), U16(0x0A02), U16(0x0A03), U32(1), Id(2005),
-            Filled(16, 0), U32(1), Id(4321));
-        // [high half of the count][category, family, owner view, design option][tag][doubles][nine lists][flag][repeated size]
+            Filled(12, 0), U32(1), Id(4321));
+        // [high half of the count][category, family, owner view, design option][tag][doubles][eight lists][flag][repeated size]
         byte[] body = Bytes(U16(0), Filled(4 * width, 0xFF), U16(parents), outline, lists, Filled(1, 1), Filled(4, 0));
         var record = new ElementRecord { ElemId = 9, Body = body, Subclass = 0 };
         using (TfBlockDeserializer.UseFile(OwnLayoutScaffold.Layout(width, (OwnLayoutScaffold.ElementParents, parents)), null))
             RecordParser.ExtractReferences(record);
         Assert.Equal([1003u, 2005u, 4321u], record.References);
         Assert.Equal(doubles > 0, record.ReferencesBehindDoubles);
+    }
+
+    /// <summary>A record that its lists do not fill is walked by the counts alone: doubles pass as lists there, and
+    /// the references behind them are still found.</summary>
+    [Theory]
+    [InlineData(4)]
+    [InlineData(8)]
+    public void ARecordTheListsDoNotFillIsWalkedByItsCounts(int width)
+    {
+        const ushort parents = 0x0582;
+        byte[] Id(long id) => width == 8 ? I64(id) : U32((uint)id);
+        // [high half of the count][category, family, owner view, design option][tag][six doubles][lists][more bytes than the class has]
+        byte[] doubles = width == 8 ? Filled(48, 0) : Bytes(U32(0), U32(0), U32(3), U32(0xFFFFFFF1), U32(0xFFFFFFF2), U32(0xFFFFFFF3), Filled(24, 0));
+        byte[] body = Bytes(U16(0), Filled(4 * width, 0xFF), U16(parents), doubles,
+            U32(2), Id(7003), Id(7004), Filled(20, 0), U32(1), Id(8005), Filled(9, 0xFF));
+        var record = new ElementRecord { ElemId = 9, Body = body, Subclass = 0 };
+        using (TfBlockDeserializer.UseFile(OwnLayoutScaffold.Layout(width, (OwnLayoutScaffold.ElementParents, parents)), null))
+            RecordParser.ExtractReferences(record);
+        Assert.Equal([7003u, 7004u, 8005u], record.References);
+    }
+
+    /// <summary>The fields of ElementParents are read in the order and the number the file stores: the class tags can come at another
+    /// place, and a release can have one more list.</summary>
+    [Theory]
+    [InlineData(8, false, false)]
+    [InlineData(8, true, false)]
+    [InlineData(8, false, true)]
+    [InlineData(4, false, false)]
+    [InlineData(4, true, false)]
+    [InlineData(4, false, true)]
+    public void TheParentListsAreThoseOfTheSchemaOfTheFile(int width, bool tagsLater, bool oneMore)
+    {
+        byte[] Id(long id) => width == 8 ? I64(id) : U32((uint)id);
+        var layout = OwnGraphicsLayouts.Layout(width, 0, (OwnLayoutScaffold.ElementParents, fields =>
+        {
+            if (tagsLater) (fields[2], fields[3]) = (fields[3], fields[2]);
+            if (oneMore) fields.Insert(8, fields[7] with { Name = "m_moreParents" });
+            return fields;
+        }));
+        byte[] tags = Bytes(U32(1), U16(0x0A01)), ids = Bytes(U32(1), Id(4321));
+        byte[] outline = Bytes([.. new[] { 1.0, 2, 3, 4, 5, 6 }.Select(BitConverter.GetBytes)]);
+        // [high half of the count][category, family, owner view, design option][tag][outline][lists][flag]
+        byte[] body = Bytes(U16(0), Filled(4 * width, 0xFF), U16(OwnLayoutScaffold.ElementParents), outline,
+            U32(0), U32(0), tagsLater ? ids : tags, tagsLater ? tags : ids, Filled(oneMore ? 16 : 12, 0), U32(1), Id(77), Filled(1, 1));
+        // [id][size][record tag][subclass][body][size]
+        byte[] chunk = Bytes(U32(7), U32((uint)body.Length + 4), U16(OwnLayoutScaffold.ElementHeader), U16(0), body, U32((uint)body.Length + 4));
+        var state = new ParsingState();
+        using (TfBlockDeserializer.UseFile(layout, null)) RecordParser.ParseChunk(chunk, state);
+        Assert.Equal([4321u, 77u], state.Records[7].References);
     }
 
     /// <summary>A file that does not have the class ElementParents has no marker to find: the Revit 2022 number is not looked for in it.</summary>

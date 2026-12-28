@@ -28,6 +28,12 @@ internal sealed class ElementIdMap
         lock (_keys) return _sourceIds.TryGetValue(key, out long id) ? id : key;
     }
 
+    /// <summary>Whether the element table names an element by <paramref name="key"/>, or the key was given to an identifier.</summary>
+    internal bool Names(int key)
+    {
+        lock (_keys) return _occupied.Contains(key);
+    }
+
     // Preview decoding can encounter references before the primary reader reaches them.
     internal ElementIdMap Copy()
     {

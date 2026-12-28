@@ -54,6 +54,27 @@ public class OwnSchemaSymbolBlockDoublesTests
 
     private static object? ValueOf(Element element, int id) => Assert.Single(element.Parameters, p => p.Id == id).Value;
 
+    /// <summary>A symbol that refers to another one keeps the zero it stores, and still takes a number it stores none for.</summary>
+    [Theory]
+    [InlineData(0.0)]
+    [InlineData(1e-13)]
+    public void AZeroASymbolStoresIsNotReplacedByTheNumberOfAnotherSymbol(double zero)
+    {
+        const int other = 2;
+        var state = State(own: true);
+        state.ElemClassIdx[other] = 1829;
+        var native = new TfBlockDeserializer.NativeParams();
+        native.NamedParams.Add(Record(Stored, zero));
+        state.NativeParams[other] = native;
+        var symbol = new Element { Id = other, References = [(int)Symbol] };
+        symbol.Parameters.AddRange([Number(Stored, zero, native: true), Number(Inline, 0.0)]);
+
+        Propagate(state, symbol);
+
+        Assert.Equal(zero, ValueOf(symbol, Stored));
+        Assert.Equal(0.9, ValueOf(symbol, Inline));
+    }
+
     [Fact]
     public void ANumberTheSymbolListsInlineAddsAParameterTheElementLacks()
     {

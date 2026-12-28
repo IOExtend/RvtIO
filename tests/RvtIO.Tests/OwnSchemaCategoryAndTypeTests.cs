@@ -6,8 +6,8 @@ using Xunit;
 namespace RvtIO.Tests;
 
 /// <summary>The type an element gets from its references is the same whether the file is read by its own schema or in the Revit 2022
-/// layout: the vote sees the same references. Only a viewport and the drawing of its view, which refer to each other, are treated
-/// apart in a file with its own schema.</summary>
+/// layout: the vote sees the same references. In a file with its own schema only elements that refer to each other and have no type are
+/// treated apart: a viewport and the drawing of its view, lines, sketches and their planes, and two elements of one class.</summary>
 public class OwnSchemaCategoryAndTypeTests
 {
     private static int? VotedType(bool own, string rootClass, ushort elementClass, ushort typeClass)
@@ -34,14 +34,37 @@ public class OwnSchemaCategoryAndTypeTests
     [InlineData("SWall", 3524, 1829)]
     [InlineData("DBViewType", 1200, 1829)]
     [InlineData("HubsTracker", 1201, 1829)]
-    [InlineData("SketchPlane", 3607, 4065)]
-    [InlineData("VarSketch", 4065, 3607)]
     [InlineData("BoundaryConditions", 1202, 1794)]
     [InlineData("RegenSplitterElem", 3413, 1829)]
     public void Vote_GivesTheTypeOfTheRevit2022Layout(string rootClass, int elementClass, int typeClass)
     {
         Assert.Equal(1004, VotedType(false, rootClass, (ushort)elementClass, (ushort)typeClass));
         Assert.Equal(1004, VotedType(true, rootClass, (ushort)elementClass, (ushort)typeClass));
+    }
+
+    /// <summary>A sketch, its plane and a line store no type; what they refer to is a neighbour.</summary>
+    [Theory]
+    [InlineData("SketchPlane", 3607, 4065)]
+    [InlineData("VarSketch", 4065, 3607)]
+    [InlineData("NonPlanarSketch", 2571, 3607)]
+    [InlineData("CurveElem", 838, 838)]
+    public void Vote_GivesASketchOfAnOwnLayoutNoType(string rootClass, int elementClass, int typeClass)
+    {
+        Assert.Equal(1004, VotedType(false, rootClass, (ushort)elementClass, (ushort)typeClass));
+        Assert.Null(VotedType(true, rootClass, (ushort)elementClass, (ushort)typeClass));
+    }
+
+    /// <summary>Two surfaces that refer to each other are no types of each other; a symbol of the class of the element can be one.</summary>
+    [Theory]
+    [InlineData("SiteSurface", false, false)]
+    [InlineData("SiteSurface", true, true)]
+    [InlineData("SiteSurface", null, true)]
+    [InlineData("SurfaceType", false, true)]
+    public void AnElementOfTheSameClassIsNoTypeUnlessItIsASymbol(string otherClass, bool? symbol, bool expected)
+    {
+        var surface = new Element { Id = 1, NativeRootClassName = "SiteSurface", NativeIsSymbol = false };
+        var other = new Element { Id = 2, NativeRootClassName = otherClass, NativeIsSymbol = symbol };
+        Assert.Equal(expected, surface.CanTakeTypeFrom(other));
     }
 
     /// <summary>An element without a category of its own has that of its type; a sketch stores no type, so the link it got is another's.</summary>

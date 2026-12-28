@@ -22,10 +22,10 @@ public class OwnSchemaNameTableTests
             width == 8 ? BitConverter.GetBytes(category) : BitConverter.GetBytes((int)category), Id(width, trailing), new byte[16]);
     }
 
-    private static ParsingState Scan(int width, byte[] data)
+    private static ParsingState Scan(int width, byte[] data, ElementIdMap? ids = null)
     {
         var state = new ParsingState();
-        using var scope = width == 8 ? TfBlockDeserializer.UseFile(OwnLayoutScaffold.Same(8), null) : null;
+        using var scope = width == 8 ? TfBlockDeserializer.UseFile(OwnLayoutScaffold.Same(8), ids) : null;
         NameTableScanner.Scan(data, state);
         return state;
     }
@@ -50,7 +50,28 @@ public class OwnSchemaNameTableTests
         Assert.Single(Scan(8, Entry(8, 301, 201, "Wall name", -2000011, 302, run: 48)).ElementNameTable);
     }
 
-    /// <summary>An identifier or a category that does not fit 32 bits is never the key of a name.</summary>
+    /// <summary>A name is kept under the local key of its element, its holder and the parent holder where the element table has them, and
+    /// the scan gives no key to an identifier it does not have.</summary>
+    [Theory]
+    [InlineData(4_294_967_497L, 301L, 302L)]
+    [InlineData(201L, 4_294_967_597L, 302L)]
+    [InlineData(201L, 301L, 4_294_967_598L)]
+    [InlineData(2_000_000_000L, 301L, 302L)]
+    public void AnEntryNamesElementsOfAnyIdentifierOfTheFile(long target, long holder, long parent)
+    {
+        var ids = new ElementIdMap([.. new[] { target, holder, parent }.Select(id => new ElemTableLayout.Row(id, id, 0, 0, -1, 0))]);
+        uint Key(long id) => ids.TryGetKey(id, out int key) ? (uint)key : 0;
+
+        var state = Scan(8, Entry(8, holder, target, "Wall name", -2000011, parent), ids);
+
+        Assert.Equal("Wall name", state.ElementNameTable[Key(target)]);
+        Assert.Equal(Key(parent), state.NameEntryParentHolder[Key(target)]);
+        Assert.Equal(Key(target), state.NameHolderTarget[Key(holder)]);
+        Assert.Empty(Scan(8, Entry(8, 301, 4_294_967_999L, "Wall name", -2000011, 302), ids).ElementNameTable);
+        Assert.False(ids.TryGetKey(4_294_967_999L, out _));
+    }
+
+    /// <summary>An identifier or a category that does not fit 32 bits is no key of a name when the file does not name it.</summary>
     [Theory]
     [InlineData(0x1_0000_00C9L, -2000011L, 301L)]
     [InlineData(201L, 0x1_FFE1_7B75L, 301L)]

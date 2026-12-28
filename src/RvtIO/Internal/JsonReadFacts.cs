@@ -18,17 +18,19 @@ internal class JsonReadFacts
     /// <summary>The element is a duct or piping system type (RbsSystemType, class 3190).</summary>
     internal bool IsSystemType(uint eid) => TfBlockDeserializer.IsSubclassOf(ElemClassIdx.GetValueOrDefault(eid), 3190);
     /// <summary>The element has no type: what <see cref="StoresNoType"/> covers, a system type, which is a type
-    /// itself, and a line of a file read by its own schema. A type link guessed for a system type names another one, and its name
+    /// itself, and a line or a sketch of a file read by its own schema. A type link guessed for a system type names another one, and its name
     /// would replace its own.</summary>
     internal bool HasNoType(uint eid) => StoresNoType(eid) || IsSystemType(eid)
-        || ReadsOwnLayout && IsLine(ElemClassIdx.GetValueOrDefault(eid));
+        || ReadsOwnLayout && IsLineOrSketch(ElemClassIdx.GetValueOrDefault(eid));
     /// <summary>The class is that of a model, detail or sketch line (CurveElem, 838, or one that derives from it), which stores no type.
-    /// The lines of one outline refer to each other, so a type guessed from the references of a line is its neighbour.</summary>
-    internal static bool IsLine(int elementClass) => TfBlockDeserializer.IsSubclassOf(elementClass, 838);
+    /// The lines of one outline refer to each other, so a type guessed from the references of a line is its neighbour; a sketch and its
+    /// plane refer to each other the same way.</summary>
+    internal static bool IsLineOrSketch(int elementClass) => IsSketchClass(elementClass) || TfBlockDeserializer.IsSubclassOf(elementClass, 838);
+    private static bool IsSketchClass(int elementClass) => elementClass is 2571 or 3607 or 4065;
     /// <summary>The element is a NonPlanarSketch (class 2571), a SketchPlane (3607) or a VarSketch (4065) of a file read by its own
     /// schema. No class chain down to Element has a type, a symbol or a name field, so a type, a category or a name found for such an
     /// element through a reference is another one's.</summary>
-    internal bool IsSketch(uint eid) => ReadsOwnLayout && ElemClassIdx.GetValueOrDefault(eid) is 2571 or 3607 or 4065;
+    internal bool IsSketch(uint eid) => ReadsOwnLayout && IsSketchClass(ElemClassIdx.GetValueOrDefault(eid));
     /// <summary>The file's own schema, or null for the shipped 2022 layout.</summary>
     public FileSchema? WideSchema { get; set; }
     /// <summary>The partition chunks of this <see cref="WideSchema"/> file are read by the layout the file stores

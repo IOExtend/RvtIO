@@ -977,6 +977,11 @@ namespace RvtIO.Model
         internal bool CanInferTypeFrom(Element other) => !IsFamilyDefinition && !other.IsFamilyDefinition
             && SymbolFamilyId != other.Id && other.SymbolFamilyId != Id;
 
+        /// <summary><see cref="CanInferTypeFrom"/>, and the other element is no neighbour of the same class: one that the schema of the
+        /// file makes no symbol is not the type of another of its class.</summary>
+        internal bool CanTakeTypeFrom(Element other) => CanInferTypeFrom(other)
+            && !(other.NativeIsSymbol == false && other.NativeRootClassName == NativeRootClassName);
+
         /// <summary>Family.m_bIsHostBased as stored (wall/ceiling/floor/roof-hosted family templates).</summary>
         [JsonIgnore]
         internal bool? FamilyIsHostBased
@@ -2639,11 +2644,11 @@ namespace RvtIO.Model
         [JsonIgnore]
         internal bool ReferencesBehindDoubles { get; set; }
 
-        /// <summary>A graphic style (class 2050), a category element (632), a system type, or a line of a file read by its own schema:
+        /// <summary>A graphic style (class 2050), a category element (632), a system type, or a line or a sketch of a file read by its own schema:
         /// none of them has a type, so none is guessed for it.</summary>
         [JsonIgnore]
         internal bool HasNoType => NativeRecordClass is 2050 or 632 || IsSystemType
-            || ReadByOwnSchema && NativeRecordClass is int recordClass && Internal.ParsingState.IsLine(recordClass);
+            || ReadByOwnSchema && NativeRecordClass is int recordClass && Internal.ParsingState.IsLineOrSketch(recordClass);
 
         /// <summary>The vertical extent of a Grid's datum plane in feet, [lowest, highest]: the V interval of
         /// <c>DatumPlane.m_pSurface</c> placed at its origin. The grid is put on the levels inside it.

@@ -39,7 +39,7 @@ internal static class NameTableScanner
             if (!IsMarker(d, p)) continue;
 
             uint targetId = ReadId(d, p + 4, width);
-            if (targetId == 0 || targetId > 50_000_000) continue;
+            if (!IsElement(targetId, width)) continue;
             int lengthAt = p + 4 + width, nameAt = p + 8 + width;
             if (nameAt > n) continue;
 
@@ -72,7 +72,7 @@ internal static class NameTableScanner
             int holderPos = q - width;
             if (holderPos < 4) continue;
             uint holderEid = ReadId(d, holderPos, width);
-            if (holderEid == 0 || holderEid > 50_000_000) continue;
+            if (!IsElement(holderEid, width)) continue;
             if (holderPos - 4 >= 0 && !IsMarker(d, holderPos - 4)) continue;
 
             // decode name; FF-masked variant corrupts high bytes of BMP-Latin chars
@@ -98,21 +98,24 @@ internal static class NameTableScanner
             {
                 state.ElementNameTable[targetId] = new string(chars[..nameLen]);
                 state.NameEntryCategory[targetId] = catId;
-                if (trailing > 0 && trailing < 50_000_000)
+                if (IsElement(trailing, width))
                     state.NameEntryParentHolder[targetId] = trailing;
             }
-            if (holderEid > 0 && holderEid < 50_000_000 && !state.NameHolderTarget.ContainsKey(holderEid))
+            if (!state.NameHolderTarget.ContainsKey(holderEid))
                 state.NameHolderTarget[holderEid] = targetId;
 
             p = end;
         }
     }
 
-    /// <summary>An identifier of <paramref name="width"/> bytes; one that does not fit an unsigned 32-bit value reads as 0 (never accepted).</summary>
+    /// <summary>An identifier of <paramref name="width"/> bytes; one of eight bytes is read as its local key, and as 0 (never accepted)
+    /// when it has none: the scan gives no key to what may be no identifier.</summary>
     private static uint ReadId(ReadOnlySpan<byte> d, int at, int width)
     {
         if (width == 4) return BitConverter.ToUInt32(d.Slice(at));
-        long value = BitConverter.ToInt64(d.Slice(at));
-        return value is > 0 and <= uint.MaxValue ? (uint)value : 0;
+        return TfBlockDeserializer.TryGetFileIdKey(BitConverter.ToInt64(d.Slice(at)), out int key) && key > 0 ? (uint)key : 0;
     }
+
+    // A larger identifier is a misread unless a file of 64-bit identifiers names an element so.
+    private static bool IsElement(uint id, int width) => id is > 0 and <= 50_000_000 || width == 8 && TfBlockDeserializer.IsNamedKey(unchecked((int)id));
 }

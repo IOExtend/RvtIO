@@ -70,13 +70,14 @@ public class OwnGraphicsDetailArrayTests
         Assert.Equal(new[] { 0d, 0.5, 0d }, array.Value.Step);
     }
 
-    private static GRepParserV2.Cur WalkInstanceInfo(int width, long symbol, bool extraDouble, FileLayout? layout, ElementIdMap? ids)
+    private static GRepParserV2.Cur WalkInstanceInfo(int width, long symbol, bool extraDouble, FileLayout? layout, ElementIdMap? ids,
+        double[]? stored = null)
     {
         using var stream = new MemoryStream();
         using var writer = new BinaryWriter(stream);
         var wire = new Wire(writer, width, false);
         if (extraDouble) writer.Write(77.0);
-        foreach (double value in Placement) writer.Write(value);
+        foreach (double value in stored ?? Placement) writer.Write(value);
         wire.Id(symbol);
         writer.Write(0u); // the document pointer: none
         byte[] info = stream.ToArray();
@@ -98,9 +99,10 @@ public class OwnGraphicsDetailArrayTests
     [InlineData(4_294_967_419L, int.MaxValue)]
     [InlineData(4_294_967_420L, null)]
     [InlineData(2_000_000_000L, null)]
+    [InlineData(2_000_000_001L, 2_000_000_001)] // a high number the element table holds
     public void ANestedInstanceNamesASymbolOfAnyIdentifierOfTheFile(long stored, int? key)
     {
-        var ids = new ElementIdMap([new(4_294_967_419L, 4_294_967_419L, 0, 0, -1, 0)]);
+        var ids = new ElementIdMap([new(4_294_967_419L, 4_294_967_419L, 0, 0, -1, 0), new(2_000_000_001L, 2_000_000_001L, 0, 0, -1, 0)]);
 
         var c = WalkInstanceInfo(8, stored, false, Layout(8), ids);
 
@@ -122,6 +124,17 @@ public class OwnGraphicsDetailArrayTests
 
         Assert.Equal(123, instance.SymbolElemId);
         Assert.Equal(Placement, instance.Transform);
+    }
+
+    /// <summary>A file can store the origin of a transform ahead of its basis: the placement still comes basis first.</summary>
+    [Fact]
+    public void ThePlacementOfANestedInstanceComesBasisFirstWhateverTheOrderOfTheFile()
+    {
+        double[] basis = [1, 0, 0, 0, 1, 0, 0, 0, 1], origin = [0, 0, 1];
+
+        var c = WalkInstanceInfo(8, 123, false, Layout(8, 0, (78, fields => [fields[1], fields[0]])), null, [.. origin, .. basis]);
+
+        Assert.Equal([.. basis, .. origin], Assert.Single(c.Instances).Transform);
     }
 
     [Fact]

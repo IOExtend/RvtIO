@@ -2307,13 +2307,13 @@ internal static partial class GRepParserV2
                     // [m_symbolId: i32] [m_cda: u32]. Preceded in-stream by the GInstance's own
                     // fields which the generic walk already consumed.
                     // A file of another release may store more fields or wider identifiers: its own size and offsets then stand.
-                    if (!TryInstanceInfoShape(out int infoSize, out int transformOffset, out int symbolOffset)) throw Stop;
+                    if (!TryInstanceInfoShape(out int infoSize, out int basisOffset, out int originOffset, out int symbolOffset)) throw Stop;
                     if (c.Pos + infoSize > c.End) throw Stop;
                     var trf = new double[12];
                     bool ok = true;
                     for (int i = 0; i < 12; i++)
                     {
-                        trf[i] = BitConverter.ToDouble(c.D, c.Pos + transformOffset + 8 * i);
+                        trf[i] = BitConverter.ToDouble(c.D, c.Pos + (i < 9 ? basisOffset + 8 * i : originOffset + 8 * (i - 9)));
                         if (!IsFinite(trf[i])) { ok = false; break; }
                     }
                     bool isElementId = TfBlockDeserializer.TryReadElementKeyAt(c.D, c.Pos + symbolOffset, out int symId);
@@ -2368,15 +2368,18 @@ internal static partial class GRepParserV2
         return true;
     }
 
-    /// <summary>The size of an InstanceInfo in the file being read and where its transform and its symbol lie: 104, 0 and 96 in the
-    /// Revit 2022 layout. False when the file stores the class in a way that does not give both places.</summary>
-    internal static bool TryInstanceInfoShape(out int size, out int transform, out int symbol)
+    /// <summary>The size of an InstanceInfo in the file being read and where the basis and the origin of its transform and its symbol
+    /// lie: 104, 0, 72 and 96 in the Revit 2022 layout. False when the file stores the class in a way that does not give these places.</summary>
+    internal static bool TryInstanceInfoShape(out int size, out int basis, out int origin, out int symbol)
     {
-        (size, transform, symbol) = (104, 0, 96);
+        (size, basis, origin, symbol) = (104, 0, 72, 96);
         if (!TfBlockDeserializer.FileViewActive) return true;
         if (TfBlockDeserializer.FixedShapeInFile(2238, "m_symbolId", TfBlockDeserializer.IdWidthOfFile) is not { } symbolShape
-            || TfBlockDeserializer.FixedShapeInFile(2238, "m_Trf", 12 * sizeof(double)) is not { } transformShape) return false;
-        (size, transform, symbol) = (symbolShape.Size, transformShape.Offset, symbolShape.Offset);
+            || TfBlockDeserializer.FixedShapeInFile(2238, "m_Trf", 12 * sizeof(double)) is not { } transformShape
+            || TfBlockDeserializer.FixedShapeInFile(78, "m_3x3", 9 * sizeof(double)) is not { } basisShape
+            || TfBlockDeserializer.FixedShapeInFile(78, "m_or", 3 * sizeof(double)) is not { } originShape) return false;
+        (size, basis, origin, symbol) = (symbolShape.Size, transformShape.Offset + basisShape.Offset,
+            transformShape.Offset + originShape.Offset, symbolShape.Offset);
         return true;
     }
 

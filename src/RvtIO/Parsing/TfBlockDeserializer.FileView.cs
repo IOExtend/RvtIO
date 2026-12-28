@@ -149,6 +149,29 @@ internal static partial class TfBlockDeserializer
         return offset < 0 ? null : (total, offset);
     }
 
+    /// <summary>A field of ElementParents: a counted list of entries of <see cref="Size"/> bytes, which are references where
+    /// <see cref="Ids"/> is set, or a value of that size.</summary>
+    internal readonly record struct ParentPart(int Size, bool List, bool Ids);
+
+    /// <summary>The fields of ElementParents (class 1352) in the order the file stores them: the releases differ in the number of lists.
+    /// The fields of Revit 2022 where the file gives none that can be sized; null without a layout of the file.</summary>
+    internal static ParentPart[]? FileParentParts() => !FileViewActive ? null : OfTable("ParentParts", static () =>
+    {
+        ParentPart ids = new(IdBytes, true, true);
+        var parts = new List<ParentPart>();
+        foreach (var f in SerializationFields(1352) ?? [])
+        {
+            bool list = f.Mods == 0x50;
+            int? reference = f.FileRef ?? f.Ref;
+            // A class reference (671) is the two-byte tag of the class.
+            int? size = !list ? FixedFieldSize(f, 0)
+                : f.Type == 14 && reference == 671 ? 2 : FixedFieldSize(f with { Mods = 0 }, 0);
+            if (size is not int bytes) { parts.Clear(); break; }
+            parts.Add(new(bytes, list, list && f.Type == 14 && reference == 20));
+        }
+        return parts.Any(part => part.Ids) ? parts.ToArray() : [ids, ids, new(2, true, false), ids, ids, ids, ids, ids, new(1, false, false)];
+    });
+
     /// <summary>The largest fixed size a class or a field may have. The schema of the file declares the counts, and nested they
     /// multiply beyond any integer: a size above this is refused, so that a sum of a position and a size cannot overflow.</summary>
     internal const int MaxFixedSize = 1 << 24;
@@ -225,13 +248,16 @@ internal static partial class TfBlockDeserializer
     }
 
     /// <summary>The key of the element identifier stored at <paramref name="pos"/>; false for bytes that are none: element ids stay below
-    /// about 100 million, and a larger value is a misread. An identifier above 32 bits has a local key near the top of the integers
-    /// instead, and is one when the file already names it.</summary>
+    /// about 100 million, and a larger value is a misread unless the file already names an element so.</summary>
     internal static bool TryReadElementKeyAt(byte[] data, int pos, out int key) =>
         TryPeekIdAt(data, pos, out key) && IsElementKey(key);
 
-    /// <summary>Whether a decoded identifier can name an element: a plausible id, or the local key of one above 32 bits.</summary>
-    internal static bool IsElementKey(int key) => key > 0 && (key <= 100_000_000 || FileSourceId(key) > int.MaxValue);
+    /// <summary>Whether a decoded identifier can name an element: a plausible id, or a larger one the file names (the local key of an
+    /// identifier above 32 bits is always large).</summary>
+    internal static bool IsElementKey(int key) => key > 0 && (key <= 100_000_000 || IsNamedKey(key));
+
+    /// <summary>Whether the file names an element by the key, or the key was given to an identifier of it.</summary>
+    internal static bool IsNamedKey(int key) => s_view.Value?.Ids?.Names(key) == true;
 
     /// <summary>Whether the code runs under a file view (a file read by its own layout).</summary>
     internal static bool FileViewActive => Volatile.Read(ref s_viewsUsed) != 0 && s_view.Value != null;
