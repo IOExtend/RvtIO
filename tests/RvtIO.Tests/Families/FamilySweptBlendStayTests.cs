@@ -20,7 +20,7 @@ public class FamilySweptBlendStayTests
         {
             Lines = [.. blend.Lines, new(Path, 0, true, [0, 0, 0], [0, 0, 2])],
             Dimensions = [.. blend.Dimensions, SyntheticFamily.Alignment(90, 2, (8, 0, -1), (Path, 0, 1))],
-            Extrusions = [blend.Extrusions[0] with { Blend = blend.Extrusions[0].Blend! with { Swept = new FamilySweptPath(Path, 0, planes) } }],
+            Extrusions = [blend.Extrusions[0] with { Blend = blend.Extrusions[0].Blend! with { Swept = new FamilySweptPath(Path, 0, planes, []) } }],
             Referrers = [.. blend.Referrers, new(90, "Alignment", "GeomSegInPlaneRef.GeomRef.m_elemId", Path),
                 new(Path, "SweptBlendElem", "SweptBlendElem.m_path3dId", Path)],
         };

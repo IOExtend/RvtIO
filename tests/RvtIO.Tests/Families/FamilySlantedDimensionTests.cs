@@ -154,16 +154,49 @@ public class FamilySlantedDimensionTests
         AssertRefused(AlignedToAReferenceLine(tag is int own ? new Dictionary<int, FamilyFaceOrigin> { [7] = new(SyntheticFamily.Extrusion, own) } : null),
             "unsupported-construct", "slanted dimension 39");
 
-    // The point stays where the file has it, so the plane must: a type that moves the plane is refused, not computed.
-    [Fact]
-    public void APlaneThatMovesWithTheTypeIsRefused()
-    {
-        var records = With(SlopedWithoutRightAlignment(), 39, [42, 3], Normal, Distance, FamilyRules.UnlockedSegmentFlag,
+    /// <summary>The right side, <see cref="Distance"/> short of the right plane (plane 3, across X) along its normal, measured to
+    /// the point (1.5, 0) the file keeps on that plane.</summary>
+    internal static FamilyRecords FromThePlaneOfTheRightEdge() =>
+        With(SlopedWithoutRightAlignment(), 39, [42, 3], Normal, Distance, FamilyRules.UnlockedSegmentFlag,
             0.5 / Root5, [[1.5, -0.5, 0], [1.5, 0, 0]]);
 
-        Assert.Null(Solve(records, 3, 1, 0.5 / Root5).Solution.Refusal);
-        var moved = Solve(records, 4, 1, 0.5 / Root5).Solution.Refusal;
-        Assert.Equal(("unverified-anchor", "3"), (moved?.Code, moved?.Detail));
+    // The point is where the dimension meets the plane, and it moves with the plane across it (and no other way): in a type that
+    // moves the plane the side moves with it, at the same slope and the same distance along its normal.
+    [Theory]
+    [InlineData(3, 1.5, 1.0)]
+    [InlineData(4, 2.0, 1.5)]
+    [InlineData(2, 1.0, 0.5)]
+    public void ASideMeasuredFromAPlaneThatMovesFollowsIt(double width, double bottom, double top) =>
+        Assert.Equal([(-width / 2, -0.5), (bottom, -0.5), (top, 0.5), (-width / 2, 0.5)],
+            Corners(FromThePlaneOfTheRightEdge(), width, 1, 0.5 / Root5));
+
+    // The same length read the other way round (from the plane to the side, along the opposite direction) places the same side.
+    [Theory]
+    [InlineData(3, 1.5, 1.0)]
+    [InlineData(4, 2.0, 1.5)]
+    public void ASideMeasuredFromAPlaneThatMovesFollowsItWhateverTheOrderOfTheReferences(double width, double bottom, double top) =>
+        Assert.Equal([(-width / 2, -0.5), (bottom, -0.5), (top, 0.5), (-width / 2, 0.5)],
+            Corners(With(SlopedWithoutRightAlignment(), 39, [3, 42], [-Normal[0], -Normal[1], 0], Distance, FamilyRules.UnlockedSegmentFlag,
+                0.5 / Root5, [[1.5, 0, 0], [1.5, -0.5, 0]]), width, 1, 0.5 / Root5));
+
+    // A plane that nothing places (no label, no centre plane) is held where it is saved, so a label of the length moves the side
+    // measured from it, not the plane: which of the two Revit moves was not seen.
+    [Theory]
+    [InlineData(3, 0.5)]
+    [InlineData(3, 0.4)]
+    [InlineData(4, 0.4)]
+    public void ASideMeasuredFromAPlaneNothingPlacesMovesAndThePlaneStays(double width, double distance)
+    {
+        var records = FromThePlaneOfTheRightEdge();
+        records = records with
+        {
+            Planes = [.. records.Planes, new(9, "RefPlane", 12, [1.5, 0, 0], [1, 0, 0])],
+            Dimensions = [.. records.Dimensions.Select(d => d.Id == 39 ? d with { References = [d.References[0], new(9, 0, -1)] } : d)],
+        };
+        double bottom = 1.5 + (0.5 - distance * Root5) / 2;
+
+        Assert.Equal([(-width / 2, -0.5), (Math.Round(bottom, 7), -0.5), (Math.Round(bottom - 0.5, 7), 0.5), (-width / 2, 0.5)],
+            Corners(records, width, 1, distance));
     }
 
     [Fact]

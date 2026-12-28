@@ -305,8 +305,8 @@ internal static class FamilyTypeProgram
                 json.WriteString("detail", refusal.Detail);
                 json.WriteEndObject();
             }
-            // Triangles in the units of the page, compressed: single precision positions and normals, and the indices, each as
-            // its difference from the one before, which repeats in a mesh of many small faces.
+            // Absolute positions need double precision until the page subtracts the instance's centre of rotation.
+            // Normals are unit vectors; indices are stored as differences, which repeat in a mesh of small faces.
             void Meshes(IReadOnlyList<TriangleMesh> meshes)
             {
                 json.WriteStartArray("meshes");
@@ -320,17 +320,14 @@ internal static class FamilyTypeProgram
                     var packed = new MemoryStream();
                     using (var gzip = new GZipStream(packed, CompressionLevel.Optimal, leaveOpen: true))
                     {
-                        gzip.Write(Singles(mesh.Positions, unitsPerFoot));
-                        gzip.Write(Singles(mesh.Normals, 1));
+                        gzip.Write(MemoryMarshal.AsBytes<double>(Array.ConvertAll(mesh.Positions, value => value * unitsPerFoot)));
+                        gzip.Write(MemoryMarshal.AsBytes<float>(Array.ConvertAll(mesh.Normals, value => (float)value)));
                         gzip.Write(MemoryMarshal.AsBytes<int>(steps));
                     }
                     json.WriteBase64String("triangles", packed.ToArray());
                     json.WriteEndObject();
                 }
                 json.WriteEndArray();
-
-                static ReadOnlySpan<byte> Singles(double[] values, double scale) =>
-                    MemoryMarshal.AsBytes<float>(Array.ConvertAll(values, value => (float)(value * scale)));
             }
             void Corners(IEnumerable<FamilyVertex> vertices)
             {
@@ -470,6 +467,20 @@ internal static class FamilyTypeProgram
                     json.WriteEndObject();
                 }
                 json.WriteEndArray();
+                // [first, second, source]: two variables a type may not give one value
+                if (written.Apart.Count > 0)
+                {
+                    json.WriteStartArray("apart");
+                    foreach (var apart in written.Apart)
+                    {
+                        json.WriteStartArray();
+                        json.WriteNumberValue(apart.First);
+                        json.WriteNumberValue(apart.Second);
+                        json.WriteNumberValue(apart.SourceElementId);
+                        json.WriteEndArray();
+                    }
+                    json.WriteEndArray();
+                }
                 // [[[variable, coefficient]], constant, source], and the variables of the groups that stay, which no guide moves
                 if (written.Guides.Count > 0)
                 {
@@ -531,6 +542,14 @@ internal static class FamilyTypeProgram
                     json.WriteEndArray();
                 }
                 json.WriteEndArray();
+                // [variable]: the places held where they are stored for a type that moves what the places a model
+                // leaves free are tied to (FamilySolver.Holds); the document asks for them, a loaded family does not.
+                if (cutter == null && FamilySolver.Holds(written) is { Count: > 0 } holds)
+                {
+                    json.WriteStartArray("holds");
+                    foreach (var hold in holds) json.WriteNumberValue(hold.Variable);
+                    json.WriteEndArray();
+                }
                 json.WriteStartArray("extrusions");
                 foreach (var extrusion in written.Extrusions) Extrusion(extrusion);
                 json.WriteEndArray();
@@ -644,6 +663,15 @@ internal static class FamilyTypeProgram
                     json.WriteBoolean("ringsByRule", sweep.RingsByRule);
                     json.WriteNumber("capsTurned", (int)sweep.CapsTurned);
                     if (sweep.Lean != 0) Number("lean", sweep.Lean);
+                    if (sweep.Swing is { } swing)
+                    {
+                        json.WriteStartObject("swing");
+                        json.WriteNumber("angle", swing.Angle);
+                        json.WriteNumber("stored", swing.Stored);
+                        json.WriteNumber("axis", swing.Axis);
+                        json.WriteNumber("factor", swing.Factor);
+                        json.WriteEndObject();
+                    }
                     if (sweep.CapEdgeCaps is { } caps) Integers("capEdgeCaps", [caps.Start, caps.End]);
                     if (sweep.MaxSegment > 0) Number("maxSegment", sweep.MaxSegment);
                     if (sweep.Turn is { } turn)

@@ -144,6 +144,25 @@ public class FamilyPartTurnTests
     }
 
     [Fact]
+    public void APartTurnMatchesAChordAcrossThePolarAngleWrap()
+    {
+        var model = Model(Turned(15 * Math.PI / 180, 285 * Math.PI / 180));
+        var revolution = Assert.Single(model.Revolutions);
+        var positions = Stored(model);
+        var faces = Faces(model, positions);
+        double Angle(double[] point) => Math.Atan2(point[1], point[0]);
+        var side = Assert.Single(faces, face => face.OuterVertices is { Count: 4 } ring
+            && ring.All(p => Math.Abs(p[0] * p[0] + p[1] * p[1] - 1) < 1e-9)
+            && Enumerable.Range(0, 4).Any(i => Math.Abs(Angle(ring[i]) - Angle(ring[(i + 1) % 4])) > Math.PI));
+        var outer = side.OuterVertices!;
+        int at = Enumerable.Range(0, 4).First(i => Math.Abs(Angle(outer[i]) - Angle(outer[(i + 1) % 4])) > Math.PI);
+        double[] midpoint = [.. outer[at].Zip(outer[(at + 1) % 4], (a, b) => (a + b) / 2)];
+        var trimmed = new GeoFace(side.Origin, side.Normal) { OuterVertices = [.. outer.Take(at + 1), midpoint, .. outer.Skip(at + 1)] };
+
+        Assert.NotNull(FamilyRevolutionBuilder.Match(revolution, positions, [.. faces.Select(face => face == side ? trimmed : face)]));
+    }
+
+    [Fact]
     public void TheStoredFacesOfAPartTurnMatchItsSurfacesAndBothEnds()
     {
         var model = Model(Turned(0, Math.PI / 2));
@@ -156,6 +175,32 @@ public class FamilyPartTurnTests
         Assert.Equal(5, matched!.Count);
         Assert.Contains(new FamilyFaceKey(FamilyFaceKind.StartCap, 0), matched.Keys);
         Assert.Contains(new FamilyFaceKey(FamilyFaceKind.EndCap, 0), matched.Keys);
+    }
+
+    // A circle of a part turn is open: its corners lie between the ends of the turn, and two of them are a circle (a turn of one section
+    // has no more). A corner of the side that the file leaves half way along the top edge, where another form trims it, is on a side of
+    // the polygon of that circle, and is no corner of the part turn where nothing says so.
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void ACornerHalfWayAlongTheChordOfAnOpenCircleOfTwoCornersIsOnTheSurface(bool offTheChord, bool matches)
+    {
+        var model = Model(Turned(0, Math.PI / 12));
+        var revolution = Assert.Single(model.Revolutions);
+        var positions = Stored(model);
+        var faces = Faces(model, positions);
+        // The side of the cylinder: every corner one from the axis. Its top edge is the pair of corners at the height 2.
+        var side = faces.Single(face => face.OuterVertices!.All(corner => Math.Abs(Math.Sqrt(corner[0] * corner[0] + corner[1] * corner[1]) - 1) < 1e-9));
+        var ring = side.OuterVertices!;
+        int first = Enumerable.Range(0, ring.Count).First(i => Math.Abs(ring[i][2] - 2) < 1e-9 && Math.Abs(ring[(i + 1) % ring.Count][2] - 2) < 1e-9);
+        var next = ring[(first + 1) % ring.Count];
+        double lift = offTheChord ? 0.01 : 0;
+        double[] middle = [(ring[first][0] + next[0]) / 2, (ring[first][1] + next[1]) / 2, 2 + lift];
+        var changed = new GeoFace(side.Origin, side.Normal) { OuterVertices = [.. ring.Take(first + 1), middle, .. ring.Skip(first + 1)] };
+
+        var matched = FamilyRevolutionBuilder.Match(revolution, positions, [.. faces.Select(face => face == side ? changed : face)]);
+
+        Assert.Equal(matches, matched != null);
     }
 
     // The faces as Revit would store them for a turn the other way, or without an end, or of a whole turn, are not the part turn.

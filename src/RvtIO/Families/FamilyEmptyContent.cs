@@ -208,7 +208,7 @@ internal static class FamilyEmptyContent
     }
 
     // What a group can hold besides instances: no type draws any of it.
-    private static readonly HashSet<string> Drawings = ["CurveElem", "VarSketch", "SketchPlane", "LinearDimString", "Alignment"];
+    internal static readonly HashSet<string> Drawings = ["CurveElem", "VarSketch", "SketchPlane", "LinearDimString", "Alignment"];
 
     /// <summary>The records without the dimensions of the groups of drawings and of instances no type shows, when nothing else
     /// reaches into them and at most one dimension along an axis ties each to a level or a pinned plane. What a group holds

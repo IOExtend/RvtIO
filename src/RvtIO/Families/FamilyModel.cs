@@ -207,6 +207,9 @@ internal sealed record FamilyRevolution(int ElementId, IReadOnlyList<IReadOnlyLi
 /// <summary>The way a segment of the path of a sweep runs: along the axis <c>Axis</c>, with it (1) or against it (-1).</summary>
 internal readonly record struct FamilyStep(int Axis, int Way);
 
+/// <summary>Two variables that a type must keep apart, and the element whose relation needs it.</summary>
+internal readonly record struct FamilyApart(int First, int Second, int SourceElementId);
+
 /// <summary>Two corners of a profile that no join of its sketch makes one: a type where they part has no closed profile.</summary>
 internal readonly record struct FamilyGap(FamilyVertex First, FamilyVertex Second);
 
@@ -292,7 +295,16 @@ internal sealed record FamilySweep(int ElementId, int Normal, IReadOnlyList<Fami
     /// edges of (see <see cref="FamilyCapEdge"/>); null for any other path. The path stays on the cap the edge was picked from only
     /// in a type that keeps the caps in the order they have in the saved type.</summary>
     public (int Start, int End)? CapEdgeCaps { get; init; }
+
+    /// <summary>Set for a path of one straight leg that a labelled angle to a plane swings about its start (see <see cref="FamilySwing"/>).</summary>
+    public FamilySwing? Swing { get; init; }
 }
+
+/// <summary>An angle that swings a straight leg of a sweep about its start. The model places the leg as the saved type draws it,
+/// along an axis, with the length its own label gives; the faces of the sweep are then turned about the start, in the plane across
+/// the axis <c>Axis</c>, by <c>Factor</c> (1 or -1) times what the angle (the variable <c>Angle</c>, in radians) is more than
+/// <c>Stored</c>, which is the angle between the leg and the plane as saved.</summary>
+internal sealed record FamilySwing(int Angle, double Stored, int Axis, double Factor);
 
 /// <summary>The ends of the path of a sweep.</summary>
 [Flags]
@@ -526,6 +538,10 @@ internal sealed record FamilyArrayPlace(int ArrayId, long? CountParameterId, int
 /// </summary>
 internal sealed record FamilyStay(IReadOnlyList<int> Variables, int ElementId, bool Verified = false);
 
+/// <summary>A place that the oldest element it belongs to holds where it is stored, when the relations leave a place of its group free
+/// and a type moves what that place is tied to (see <see cref="FamilyModel.HoldOrder"/>); <c>Verified</c>: the oldest element is a reference plane, the one kind seen to stay.</summary>
+internal readonly record struct FamilyHold(int Variable, bool Verified);
+
 /// <summary>
 /// A plane of a placed instance of a loaded family that misses the point the instance stands at, or a planar face of the shape
 /// the file stores for its symbol or a reference line of it wherever it is, that a dimension measures.
@@ -587,6 +603,10 @@ internal sealed record FamilyModel(IReadOnlyList<FamilyVariable> Variables, IRea
     /// only where the two coincide (the first two coordinates of each vertex are those of the plane of the profile).</summary>
     public IReadOnlyList<FamilyGap> Meetings { get; init; } = [];
 
+    /// <summary>Pairs of variables that a type must give two values: where it gives one value, a relation that reads one of them from
+    /// the other (a line held in a plane that leans by their difference) leaves a place free, and the type is refused (inconsistent).</summary>
+    public IReadOnlyList<FamilyApart> Apart { get; init; } = [];
+
     public IReadOnlyList<FamilyRevolution> Revolutions { get; init; } = [];
 
     public IReadOnlyList<FamilySweep> Sweeps { get; init; } = [];
@@ -612,6 +632,13 @@ internal sealed record FamilyModel(IReadOnlyList<FamilyVariable> Variables, IRea
 
     /// <summary>The groups of related coordinates that no element of a checked kind holds (see <see cref="FamilyStay"/>).</summary>
     public IReadOnlyList<FamilyStay> Stays { get; init; } = [];
+
+    /// <summary>Every place an element belongs to that nothing anchors, the oldest element first. Where the relations leave places
+    /// of a group free that a type does not leave as stored (the ends of a beam spaced evenly about its centre, while a dimension from
+    /// one end grows), Revit kept the oldest element where it was and moved the rest, as it did for a group with no anchor at all
+    /// (see <see cref="FamilyStay"/>). Only <see cref="FamilySolver.Solve"/> with <c>keepStored</c> looks at them, and only for a type
+    /// it would refuse for lacking a place otherwise, so that no type that is computed without them changes.</summary>
+    public IReadOnlyList<FamilyHold> HoldOrder { get; init; } = [];
 
     /// <summary>The planes, faces and lines of instances, and the profiles of sweeps, that stand where the saved type has them
     /// (see <see cref="FamilyHeldPlane"/>).</summary>
