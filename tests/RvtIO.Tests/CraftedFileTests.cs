@@ -89,6 +89,20 @@ public sealed class CraftedFileTests
         Assert.Contains("deeper than 64", refused.Message);
     }
 
+    [Fact]
+    public void NonStoredFieldsAreNotCountedAsHeldValues()
+    {
+        var table = new Table();
+        int held = table.Add("V", 0, Scalar("m_x", 4));
+        for (int i = 0; i < NestingLimit; i++) held = table.Add("V", 0, Held("m_v", held));
+        table.U16(0); table.Name("Outer"); table.U16(0); table.U32(1); table.U32(1);
+        table.U32(1); table.Raw((byte)'f'); table.Raw(0x0E, 0, 2, 0); table.U16(held); table.U32(0);
+
+        var document = TfSchemaReader.Parse(table.ToArray());
+
+        Assert.Contains(document.Classes, c => c.Name == "Outer");
+    }
+
     /// <summary>Behind a blob that stops the walk, the next object is looked for at every position: a count of zero and the value the caller
     /// knows. When the items take no bytes, every wrong start reads millions of them.</summary>
     [Theory]

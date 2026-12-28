@@ -268,7 +268,7 @@ internal static class TfSchemaReader
             return IntegerSort.OrderBy(order, c => c.Id);
         }
 
-        // The width of a class is found by following the fields it holds by value (FileSchema.FixedSize, ElemTableLayout.Width).
+        // The width of a class is found by following the stored fields it holds by value (FileSchema.FixedSize, ElemTableLayout.Width).
         // A class that holds itself, or layers of classes that multiply, would keep those readers from ending.
         private void CheckParts()
         {
@@ -282,7 +282,7 @@ internal static class TfSchemaReader
                 int parts = 1, height = 0;
                 foreach (var f in c.Fields)
                 {
-                    if (f is not { Type: 0x0E, Mods: 0, Ref: int id } || !classes.TryGetValue(id, out var held)) continue;
+                    if (f is not { Type: 0x0E, Mods: 0, Stored: true, Ref: int id } || !classes.TryGetValue(id, out var held)) continue;
                     var inner = depth < NestingLimit ? Measure(held, depth + 1) : (Parts: 0, Height: NestingLimit);
                     parts += inner.Parts;
                     height = Math.Max(height, inner.Height + 1);
