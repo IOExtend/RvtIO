@@ -153,6 +153,65 @@ public class OwnSchemaRecordHeaderTests
         Assert.Equal(doubles > 0, record.ReferencesBehindDoubles);
     }
 
+    private const ushort Outline = 297;
+
+    /// <summary>The bytes of a record behind its subclass: [high half of the count][six ids][view rules][flags][class][m_pBBox][m_parents]
+    /// [outline][lists][flag][repeated size].</summary>
+    private static byte[] WholeBody(int width, long unplacedOwner, byte[] outline, byte[] lists)
+    {
+        byte[] Id(long id) => width == 8 ? I64(id) : U32(unchecked((uint)id));
+        return Bytes(U16(0), Id(-2000011), Id(-1), Id(-1), Id(-1), Id(unplacedOwner), Id(-1), Filled(4, 0xFF), U32(0), U16(3524),
+            outline.Length > 0 ? Bytes(U32(uint.MaxValue), U16(Outline)) : U32(0), U32(uint.MaxValue), U16(OwnLayoutScaffold.ElementParents),
+            outline, lists, Filled(1, 0), Filled(4, 0x22));
+    }
+
+    private static IReadOnlyList<uint> ReferencesOf(int width, byte[] body)
+    {
+        var record = new ElementRecord { ElemId = 9, Body = body, Subclass = 0 };
+        using (TfBlockDeserializer.UseFile(OwnLayoutScaffold.Same(width), null)) RecordParser.ExtractReferences(record);
+        return record.References;
+    }
+
+    /// <summary>The pointer of the header says whether an outline stands ahead of the lists: its first double can read as a list that
+    /// takes the outline and the references for its entries and leaves the record as filled as the lists do.</summary>
+    [Theory]
+    [InlineData(4)]
+    [InlineData(8)]
+    public void AnOutlineThatReadsAsAListIsNoParentList(int width)
+    {
+        byte[] Id(long id) => width == 8 ? I64(id) : U32((uint)id);
+        byte[] lists = Bytes(U32(2), Id(4321), Id(4322), Filled(28, 0));
+        // The count that ends at the seven empty lists: the outline and the first list behind it are its entries.
+        double first = BitConverter.Int64BitsToDouble(0x3FF0_0000L << 32 | (uint)(48 / width + 2));
+        byte[] outline = Bytes([.. new[] { first, 2, 3, 4, 5, 6 }.Select(BitConverter.GetBytes)]);
+        Assert.Equal([4321u, 4322u], ReferencesOf(width, WholeBody(width, -1, outline, lists)));
+    }
+
+    /// <summary>A number of the header that equals the class tag of ElementParents does not start the lists.</summary>
+    [Theory]
+    [InlineData(4)]
+    [InlineData(8)]
+    public void AHeaderIdentifierThatEqualsTheTagStartsNoLists(int width)
+    {
+        byte[] Id(long id) => width == 8 ? I64(id) : U32((uint)id);
+        byte[] lists = Bytes(U32(1), Id(4321), Filled(28, 0));
+        Assert.Equal([4321u], ReferencesOf(width, WholeBody(width, OwnLayoutScaffold.ElementParents, [], lists)));
+        byte[] outline = Bytes([.. new[] { 1.0, 2, 3, 4, 5, 6 }.Select(BitConverter.GetBytes)]);
+        Assert.Equal([4321u], ReferencesOf(width, WholeBody(width, OwnLayoutScaffold.ElementParents, outline, lists)));
+    }
+
+    /// <summary>A list as long as the record allows is read where the lists fill the record.</summary>
+    [Theory]
+    [InlineData(4)]
+    [InlineData(8)]
+    public void ALongParentListIsRead(int width)
+    {
+        const int count = 10_001;
+        byte[] Id(long id) => width == 8 ? I64(id) : U32((uint)id);
+        byte[] lists = Bytes(U32(count), Bytes([.. Enumerable.Range(1, count).Select(id => Id(id))]), Filled(28, 0));
+        Assert.Equal(count, ReferencesOf(width, WholeBody(width, -1, [], lists)).Count);
+    }
+
     /// <summary>A record that its lists do not fill is walked by the counts alone: doubles pass as lists there, and
     /// the references behind them are still found.</summary>
     [Theory]

@@ -957,9 +957,8 @@ internal static class BlockParser
             if (!TfBlockDeserializer.TryPeekIdAt(d, i + 3 * width, out int un) || un != -1
                 || !TfBlockDeserializer.TryPeekIdAt(d, i + 4 * width, out int ow) || ow != -1
                 || !TfBlockDeserializer.TryPeekIdAt(d, i + width, out int lvl)) continue;
-            // Mapped wide levels have keys near int.MaxValue, not ordinary level numbers.
-            if (lvl != -1 && (lvl <= 0 || lvl >= 1_000_000
-                && (width != 8 || TfBlockDeserializer.FileSourceId(lvl) <= int.MaxValue))) continue;
+            // A large number is no level unless a file of 64-bit identifiers names an element so.
+            if (lvl != -1 && (lvl <= 0 || lvl >= 1_000_000 && (width != 8 || !TfBlockDeserializer.IsNamedKey(lvl)))) continue;
             if (!TfBlockDeserializer.TryPeekIdAt(d, i + 2 * width, out int fam)
                 || !TfBlockDeserializer.TryPeekIdAt(d, i + 5 * width, out int created)
                 || !TfBlockDeserializer.TryPeekIdAt(d, i + 6 * width, out int demolished)
@@ -2481,7 +2480,7 @@ internal static class BlockParser
             uint eid = LittleEndianBytes.U32(chunk, pos);
             int size = LittleEndianBytes.I32(chunk, pos + header.SizeOffset);
             uint classIdx = header.ClassWord(chunk, pos);
-            if (eid == 0 || eid > 50_000_000 || size <= 0 || size > MaxBlockSize || header.End(pos, (uint)size) > chunk.Length)
+            if (size <= 0 || size > MaxBlockSize || header.End(pos, (uint)size) > chunk.Length || !IsBlockOwner(eid))
             {
                 pos++;
                 continue;
@@ -2611,6 +2610,9 @@ internal static class BlockParser
             TryFindViewCrop(data, start + 16, (int)Math.Min(data.Length, BlockHeader.Narrow.End(start, size)), eid, crops);
     }
 
+    /// <summary>Whether a number found by its place can name an element: a plausible id, or a larger one the file names.</summary>
+    private static bool IsBlockOwner(uint id) => TfBlockDeserializer.IsElementKey(unchecked((int)id), 50_000_000);
+
     private static void CollectViewCrops(byte[] chunk,
         Dictionary<uint, (double[] Origin, double[][] Basis, double[] Offsets, bool[] BoundActive, int RawViewId)> crops)
     {
@@ -2620,7 +2622,7 @@ internal static class BlockParser
         {
             uint eid = LittleEndianBytes.U32(chunk, pos);
             int size = LittleEndianBytes.I32(chunk, pos + header.SizeOffset);
-            if (eid == 0 || eid > 50_000_000 || size <= 0 || size > MaxBlockSize || header.End(pos, (uint)size) > chunk.Length)
+            if (size <= 0 || size > MaxBlockSize || header.End(pos, (uint)size) > chunk.Length || !IsBlockOwner(eid))
             {
                 pos++;
                 continue;
@@ -2717,9 +2719,9 @@ internal static class BlockParser
                 uint eid = BitConverter.ToUInt32(chunk.Slice(blockStart));
                 int size = BitConverter.ToInt32(chunk.Slice(blockStart + header.SizeOffset));
                 uint classIdx = header.ClassWord(chunk, blockStart);
-                if (eid is > 0 and < 50_000_000 && size > 0 && size <= MaxBlockSize
+                if (size > 0 && size <= MaxBlockSize
                     && header.End(blockStart, (uint)size) <= chunk.Length && (classIdx & 0xFFFF) == 0x0F83
-                    && !state.TextNotes.ContainsKey(eid))
+                    && IsBlockOwner(eid) && !state.TextNotes.ContainsKey(eid))
                     ExtractTextNote(chunk, blockStart + 16, (int)header.End(blockStart, (uint)size), eid, state);
             }
             int next = chunk[(at + 2)..].IndexOf(marker);
@@ -2772,7 +2774,7 @@ internal static class BlockParser
         if (!p.DoubleFields.TryGetValue("1990:m_offset@0", out double x) || !p.DoubleFields.TryGetValue("1990:m_offset@1", out double y)
             || !p.DoubleFields.TryGetValue("1990:m_offset@2", out double z) || !p.Fields.TryGetValue("1990:m_dbViewId", out int viewId)) return;
         if (!double.IsFinite(x) || !double.IsFinite(y) || !double.IsFinite(z)) return;
-        if (Math.Abs(x) > 1e5 || Math.Abs(y) > 1e5 || viewId <= 0 || viewId > 50_000_000) return;
+        if (Math.Abs(x) > 1e5 || Math.Abs(y) > 1e5 || !IsBlockOwner(unchecked((uint)viewId))) return;
         state.ViewportPlacements[eid] = (viewId, x, y, z);
         if (p.DoubleFields.TryGetValue("1990:m_scale", out double reciprocal) && double.IsFinite(reciprocal) && reciprocal is > 0.0005 and < 0.6)
             state.ViewportScales[eid] = (int)Math.Round(1 / reciprocal);
@@ -2795,7 +2797,7 @@ internal static class BlockParser
         double z = LittleEndianBytes.F64(d, payload + 0x57);
         int viewId = LittleEndianBytes.I32(d, payload + 0x8F);
         if (!double.IsFinite(x) || !double.IsFinite(y) || !double.IsFinite(z)) return;
-        if (Math.Abs(x) > 1e5 || Math.Abs(y) > 1e5 || viewId <= 0 || viewId > 50_000_000) return;
+        if (Math.Abs(x) > 1e5 || Math.Abs(y) > 1e5 || !IsBlockOwner(unchecked((uint)viewId))) return;
         state.ViewportPlacements[eid] = (viewId, x, y, z);
         // The record also stores the reciprocal of the view scale (0.01 for 1:100, 0.05 for 1:20): a fallback for a
         // view whose scale parameter is not decoded.

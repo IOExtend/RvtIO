@@ -71,6 +71,32 @@ public class OwnSchemaNameTableTests
         Assert.False(ids.TryGetKey(4_294_967_999L, out _));
     }
 
+    /// <summary>A file whose identifiers all fit 32 bits has no key map; a large one is known by the element table.</summary>
+    [Theory]
+    [InlineData(4)]
+    [InlineData(8)]
+    public void ALargeIdentifierOfAFileWithoutAKeyMapIsKnownByTheElementTable(int width)
+    {
+        const uint target = 123_000_000, holder = 123_000_001, parent = 123_000_002;
+        byte[] data = Entry(width, holder, target, "Wall name", -2000011, parent);
+        ParsingState Read(params uint[] known)
+        {
+            var state = new ParsingState();
+            using (TfBlockDeserializer.UseFile(OwnLayoutScaffold.Same(width), null, known.ToDictionary(id => id, _ => 0u)))
+            {
+                NameTableScanner.Scan(data, state);
+                Assert.Equal(known.Contains(target), TfBlockDeserializer.IsElementKey((int)target));
+            }
+            return state;
+        }
+
+        var state = Read(target, holder, parent);
+        Assert.Equal("Wall name", state.ElementNameTable[target]);
+        Assert.Equal(parent, state.NameEntryParentHolder[target]);
+        Assert.Equal(target, state.NameHolderTarget[holder]);
+        Assert.Empty(Read(holder, parent).ElementNameTable);
+    }
+
     /// <summary>An identifier or a category that does not fit 32 bits is no key of a name when the file does not name it.</summary>
     [Theory]
     [InlineData(0x1_0000_00C9L, -2000011L, 301L)]

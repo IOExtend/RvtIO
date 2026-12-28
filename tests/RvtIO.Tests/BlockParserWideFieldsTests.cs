@@ -78,6 +78,22 @@ public class BlockParserWideFieldsTests
         Assert.Equal(14, found.BaseDesignOptionId);
     }
 
+    /// <summary>A level above a million is one when the element table has it.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ALargeLevelIsKnownByTheElementTable(bool known)
+    {
+        const uint levelId = 2_000_000;
+        var block = Wide(4711, levelId, -1, -1, -1, 12, 13, 14);
+        var fields = new Dictionary<uint, BaseElementFields>();
+
+        using (TfBlockDeserializer.UseFile(WideLayout(), null, known ? new Dictionary<uint, uint> { [levelId] = 0 } : []))
+            BlockParser.ExtractBaseFieldsFromBlock(block, 0, block.Length, 4711, fields);
+
+        Assert.Equal(known ? (int?)levelId : null, fields.TryGetValue(4711, out var found) ? found.AssocLevelId : null);
+    }
+
     [Fact]
     public void RejectedBaseFieldsDoNotAllocateKeys()
     {

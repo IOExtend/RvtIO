@@ -180,7 +180,7 @@ public partial class RvtFileReader
                     RecordStop((stream as PartitionChunks)?.StreamName ?? "Partitions", stop);
             }
         }
-        using var nativeScope = nativeLayout == null ? null : TfBlockDeserializer.UseFile(nativeLayout, ids);
+        using var nativeScope = nativeLayout == null ? null : TfBlockDeserializer.UseFile(nativeLayout, ids, elemTable);
         // A file read by its own layout is read as one in the 2022 view: the consumers ask for the canonical form of what they find.
         if (nativeLayout != null) r22View = true;
         diag?.WriteLine($"ElemRec histories: {(elemRecHistories != null ? $"{elemRecHistories.Count} (exact)" : "unavailable")}");
@@ -1751,7 +1751,7 @@ public partial class RvtFileReader
             (chunks, partitionChunkCount, var narrowFrames) = NarrowWideHeaders(nativeLayout.IdWidth, chunks, partitionStreams, framedStreams, ids);
             readFrames = narrowFrames;
         }
-        using var nativeScope = nativeLayout == null ? null : TfBlockDeserializer.UseFile(nativeLayout, ids);
+        using var nativeScope = nativeLayout == null ? null : TfBlockDeserializer.UseFile(nativeLayout, ids, elemTable);
         if (nativeLayout != null) r22View = true;
         if (ids != null && !r22View)
         {

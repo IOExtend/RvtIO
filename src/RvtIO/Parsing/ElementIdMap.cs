@@ -20,6 +20,8 @@ internal sealed class ElementIdMap
             if (row.OwningId is > 0 and <= int.MaxValue) _occupied.Add((int)row.OwningId);
         foreach (var row in rows)
             if (row.Id > int.MaxValue) Key(row.Id);
+        foreach (var row in rows)
+            if (row.OwningId > int.MaxValue) Key(row.OwningId);
     }
 
     internal long SourceId(int key)

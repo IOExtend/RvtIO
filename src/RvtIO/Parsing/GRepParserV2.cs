@@ -1576,7 +1576,7 @@ internal static partial class GRepParserV2
             uint flags = BitConverter.ToUInt32(data, off + shape.Flags);
             if (flags is not (0x80004 or 0x88004 or 0x88204 or 0x1080004 or 0x1088004)) continue;
             if (!TfBlockDeserializer.TryPeekIdAt(data, off + shape.Category, out int style)) continue;
-            if (style != -1 && (style <= 0 || style >= 0x1000000)) continue;
+            if (style != -1 && !TfBlockDeserializer.IsElementKey(style, 0xFFFFFF)) continue;
             int tag = BitConverter.ToInt32(data, off + shape.Tag);
             if (tag >= -1 && tag < 0x100000) return off;
         }

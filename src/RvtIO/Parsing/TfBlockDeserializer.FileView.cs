@@ -14,9 +14,9 @@ internal static partial class TfBlockDeserializer
     /// <summary>Makes the decoders read the blocks of one file by the file's own class schema until the scope is disposed:
     /// class tags are the file's, the fields of a class are those of the file in its order, and element identifiers have the width
     /// of the file. Every key a decoder produces stays the one of the Revit 2022 class the file's class is called after.</summary>
-    internal static IDisposable UseFile(FileLayout layout, ElementIdMap? ids)
+    internal static IDisposable UseFile(FileLayout layout, ElementIdMap? ids, IReadOnlyDictionary<uint, uint>? elements = null)
     {
-        var view = s_views.GetValue(layout, l => new FileView(l, ids));
+        var view = s_views.GetValue(layout, l => new FileView(l, ids, elements));
         Volatile.Write(ref s_viewsUsed, 1);
         var outer = s_view.Value;
         s_view.Value = view;
@@ -254,10 +254,11 @@ internal static partial class TfBlockDeserializer
 
     /// <summary>Whether a decoded identifier can name an element: a plausible id, or a larger one the file names (the local key of an
     /// identifier above 32 bits is always large).</summary>
-    internal static bool IsElementKey(int key) => key > 0 && (key <= 100_000_000 || IsNamedKey(key));
+    internal static bool IsElementKey(int key, int plausible = 100_000_000) => key > 0 && (key <= plausible || IsNamedKey(key));
 
     /// <summary>Whether the file names an element by the key, or the key was given to an identifier of it.</summary>
-    internal static bool IsNamedKey(int key) => s_view.Value?.Ids?.Names(key) == true;
+    internal static bool IsNamedKey(int key) => FileViewActive && s_view.Value is { } view
+        && (view.Elements?.ContainsKey(unchecked((uint)key)) == true || view.Ids?.Names(key) == true);
 
     /// <summary>Whether the code runs under a file view (a file read by its own layout).</summary>
     internal static bool FileViewActive => Volatile.Read(ref s_viewsUsed) != 0 && s_view.Value != null;
@@ -332,16 +333,19 @@ internal static partial class TfBlockDeserializer
         private readonly Dictionary<int, int> _fileClassOf = new();
         private readonly ConcurrentDictionary<int, ushort> _canonical = new();
         internal ElementIdMap? Ids { get; }
+        /// <summary>The element table by local key. A file has a key map only when an identifier of it is above 32 bits.</summary>
+        internal IReadOnlyDictionary<uint, uint>? Elements { get; }
         // A reference: threads that decode blocks of one file at once must not see a half-written shape.
         internal System.Runtime.CompilerServices.StrongBox<GInfoShape>? GInfo { get; set; }
         internal int IdWidth => _layout.IdWidth;
         internal ClassTable Table { get; }
 
-        internal FileView(FileLayout layout, ElementIdMap? ids)
+        internal FileView(FileLayout layout, ElementIdMap? ids, IReadOnlyDictionary<uint, uint>? elements)
         {
             _layout = layout;
             _regenEntry = new(() => layout.RegenEntry());
             Ids = ids;
+            Elements = elements;
             Table = new ClassTable(ShippedTable, this);
         }
 

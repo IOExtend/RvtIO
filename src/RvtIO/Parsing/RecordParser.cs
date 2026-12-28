@@ -295,10 +295,18 @@ internal static class RecordParser
         ushort marker = TfBlockDeserializer.FileTagOf(1352);
         if (marker == 0) return -1;
         var body = rec.Body.Span;
+        if (HeaderParents(rec) is { } parents) return parents.TagAt < end ? parents.TagAt : -1;
         for (int i = ParentsSearchStart(rec); i < end; i++)
             if (BitConverter.ToUInt16(body.Slice(i)) == marker) return i;
         return -1;
     }
+
+    /// <summary>The parent lists by the pointers of the header, in a file read by its own layout: a number of the header or of the outline
+    /// that equals the class tag is not taken for it.</summary>
+    private static (int TagAt, bool Outline)? HeaderParents(ElementRecord rec) =>
+        !TfBlockDeserializer.FileViewActive || rec.Body.Length < 2 ? null
+            : ElementHeaderCategory.FindParents(rec.Body.Span, HeaderIdentifiers(rec, TfBlockDeserializer.FileRegenEntry()?.Length ?? 14),
+                TfBlockDeserializer.FileIdBytes);
 
     internal static List<uint>? ReadR25References(ReadOnlySpan<byte> body, uint elemId, int elemBasePos)
     {
@@ -348,14 +356,16 @@ internal static class RecordParser
         var parts = TfBlockDeserializer.FileParentParts();
 
         // Six doubles can stand ahead of the lists, and the low half of the first can read as a count (0 included). In a file read by
-        // its own layout the lists start where they fill the record; the Revit 2022 walk goes by the count alone. The start right at
-        // the tag goes first: a record that ends in empty lists can be filled from a later place too.
+        // its own layout the pointers of the header say whether they do; without them the lists start where they fill the record, and the
+        // Revit 2022 walk goes by the count alone. The start right at the tag goes first: a record that ends in empty lists can be
+        // filled from a later place too.
+        bool? outline = HeaderParents(rec)?.Outline;
         int filledFrom = parts == null ? -1
-            : ParentsFillRecord(body, refStart, parts) ? refStart
-            : ParentsFillRecord(body, refStart + 48, parts) ? refStart + 48 : -1;
+            : outline != true && ParentsFillRecord(body, refStart, parts) ? refStart
+            : outline != false && ParentsFillRecord(body, refStart + 48, parts) ? refStart + 48 : -1;
         rec.ReferencesBehindDoubles = filledFrom > refStart && count >= 0;
         if (filledFrom >= 0) refStart = filledFrom;
-        else if (count < 0 || count > 10000 || refStart + 4 + count * idBytes > body.Length) refStart += 48;
+        else if (outline == true || count < 0 || count > 10000 || refStart + 4 + count * idBytes > body.Length) refStart += 48;
         // Where no start fills the record the walk may have begun inside the doubles: it is not held to the lists of the class then, and
         // with 32-bit identifiers takes every entry for one, as the Revit 2022 walk does.
         for (int index = 0; refStart + 4 <= body.Length && (filledFrom < 0 || index < parts!.Length); index++)
@@ -368,7 +378,7 @@ internal static class RecordParser
                 continue;
             }
             count = BitConverter.ToInt32(body.Slice(refStart));
-            if (count < 0 || count > 10000 || refStart + 4 + (long)count * part.Size > body.Length) break;
+            if (count < 0 || count > 10000 && filledFrom < 0 || refStart + 4 + (long)count * part.Size > body.Length) break;
             refStart += 4;
             for (int i = 0; i < count && part.Ids; i++)
             {
@@ -393,7 +403,7 @@ internal static class RecordParser
             }
             if (at + 4 > body.Length) return false;
             int count = BitConverter.ToInt32(body.Slice(at));
-            if (count is < 0 or > 10000 || at + 4 + (long)count * part.Size > body.Length) return false;
+            if (count < 0 || at + 4 + (long)count * part.Size > body.Length) return false;
             at += 4 + count * part.Size;
         }
         return at + 4 == body.Length;

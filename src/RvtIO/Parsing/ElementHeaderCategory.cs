@@ -92,6 +92,26 @@ internal static class ElementHeaderCategory
         return ReadOutline(buffer, categoryOffset, recordEnd, idWidth, TfBlockDeserializer.FileTagOf(OutlineTag.Value), TfBlockDeserializer.FileTagOf(ParentsTag.Value));
     }
 
+    /// <summary>Where the object of m_parents starts in the bytes behind the size and the class tag of a record, and whether the six
+    /// doubles of the outline stand ahead of it, by the pointers of the header whose m_categroryId lies at <paramref name="categoryAt"/>;
+    /// null when the bytes do not have the structure. <c>TagAt</c> is the class tag of the m_parents pointer.</summary>
+    internal static (int TagAt, bool Outline)? FindParents(ReadOnlySpan<byte> body, long categoryAt, int idWidth)
+    {
+        long at = categoryAt + (long)IdFieldsBeforeViewRules * idWidth + ViewRulesLength + FlagsLength + ClassDefinitionLength;
+        if (at + 4 > body.Length) return null;
+        uint boxHandle = BitConverter.ToUInt32(body[(int)at..]);
+        at += 4;
+        bool outline = boxHandle != 0;
+        if (outline)
+        {
+            if (boxHandle != NewObjectHandle || at + 2 > body.Length
+                || BitConverter.ToUInt16(body[(int)at..]) != TfBlockDeserializer.FileTagOf(OutlineTag.Value)) return null;
+            at += 2;
+        }
+        return at + 6 <= body.Length && BitConverter.ToUInt32(body[(int)at..]) == NewObjectHandle
+            && BitConverter.ToUInt16(body[((int)at + 4)..]) == TfBlockDeserializer.FileTagOf(ParentsTag.Value) ? ((int)at + 4, outline) : null;
+    }
+
     /// <summary>
     /// The outline of a header whose m_categroryId lies at <paramref name="categoryAt"/> and whose record ends at
     /// <paramref name="recordEnd"/>: the position of m_pBBox follows from the widths of the fields in front of it

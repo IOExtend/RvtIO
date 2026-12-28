@@ -39,7 +39,7 @@ internal static class NameTableScanner
             if (!IsMarker(d, p)) continue;
 
             uint targetId = ReadId(d, p + 4, width);
-            if (!IsElement(targetId, width)) continue;
+            if (!IsElement(targetId)) continue;
             int lengthAt = p + 4 + width, nameAt = p + 8 + width;
             if (nameAt > n) continue;
 
@@ -72,7 +72,7 @@ internal static class NameTableScanner
             int holderPos = q - width;
             if (holderPos < 4) continue;
             uint holderEid = ReadId(d, holderPos, width);
-            if (!IsElement(holderEid, width)) continue;
+            if (!IsElement(holderEid)) continue;
             if (holderPos - 4 >= 0 && !IsMarker(d, holderPos - 4)) continue;
 
             // decode name; FF-masked variant corrupts high bytes of BMP-Latin chars
@@ -98,7 +98,7 @@ internal static class NameTableScanner
             {
                 state.ElementNameTable[targetId] = new string(chars[..nameLen]);
                 state.NameEntryCategory[targetId] = catId;
-                if (IsElement(trailing, width))
+                if (IsElement(trailing))
                     state.NameEntryParentHolder[targetId] = trailing;
             }
             if (!state.NameHolderTarget.ContainsKey(holderEid))
@@ -116,6 +116,6 @@ internal static class NameTableScanner
         return TfBlockDeserializer.TryGetFileIdKey(BitConverter.ToInt64(d.Slice(at)), out int key) && key > 0 ? (uint)key : 0;
     }
 
-    // A larger identifier is a misread unless a file of 64-bit identifiers names an element so.
-    private static bool IsElement(uint id, int width) => id is > 0 and <= 50_000_000 || width == 8 && TfBlockDeserializer.IsNamedKey(unchecked((int)id));
+    // A larger identifier is a misread unless the file names an element so.
+    private static bool IsElement(uint id) => TfBlockDeserializer.IsElementKey(unchecked((int)id), 50_000_000);
 }
