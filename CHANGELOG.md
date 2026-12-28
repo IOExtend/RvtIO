@@ -10,6 +10,8 @@ API between minor releases.
 
 - The types of a family are now computed, in C# and in the page, in these further cases; before, such a family kept the shape
   stored for every type:
+  - An unlocked alignment between an arc of a filled region and an older arc of a form relates nothing: the region is a drawing that
+    follows the form, where no parameter holds a line of it (before, such a family kept the stored shape).
   - A variable that no relation places stays where the file stores it: a type is computed when every relation holds with the free
     variables at their stored values (before, such a type was refused as underdetermined or kept the stored shape), and the form
     that has such a variable has every other place as stored too, or placed whole by the relations. A form whose other places the

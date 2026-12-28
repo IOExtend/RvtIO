@@ -500,6 +500,10 @@ internal sealed record FamilyRecords(IReadOnlyList<FamilyDimensionRecord> Dimens
     /// <summary>The locked alignments of two arcs.</summary>
     public IReadOnlyList<FamilyArcAlignment> ArcAlignments { get; init; } = [];
 
+    /// <summary>The unlocked alignments of two arcs. One is read only where it makes a filled region follow a form; any other is
+    /// refused where it takes part.</summary>
+    public IReadOnlyList<FamilyArcAlignment> UnlockedArcAlignments { get; init; } = [];
+
     /// <summary>Whether an element of the family has paint on a face: it stays whatever material a parameter gives.</summary>
     public bool HasPaint { get; init; }
 

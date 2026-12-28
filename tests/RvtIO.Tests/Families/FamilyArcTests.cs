@@ -160,6 +160,62 @@ public class FamilyArcTests
             "unsupported-construct", "sketch plane of curve 166");
     }
 
+    // A filled region is a drawing of one view: an unlocked alignment of its younger arc to the arc of a form, or a length to an
+    // older plane that no parameter gives, makes the region follow and holds nothing of the form.
+    [Fact]
+    public void AnUnlockedAlignmentOfAnArcOfAFilledRegionHoldsNothing()
+    {
+        foreach (var (diameter, reach) in new[] { (2, 1), (3, 1), (2, 4) })
+        {
+            var (model, positions) = Solve(WithRegionArc(), (Diameter, diameter), (Reach, reach));
+            Assert.DoesNotContain(model.Equations, equation => equation.SourceElementId == 195);
+            Assert.All(model.Extrusions[0].Arcs![0], arc => Assert.Equal((diameter / 2.0, 0),
+                (positions[arc!.Value.Radius], Math.Round(positions[arc.Value.CenterU], 9))));
+        }
+    }
+
+    // Anything else is not shown to leave the form alone: a sketch that is no filled region, a region older than the form, flags
+    // that are not known, and a region that a parameter or anything but such a relation holds.
+    [Theory]
+    [InlineData("no region")]
+    [InlineData("older")]
+    [InlineData("flags")]
+    [InlineData("label")]
+    [InlineData("driven")]
+    [InlineData("angle")]
+    public void AnUnlockedAlignmentOfArcsThatMayMoveTheFormIsRefused(string fault)
+    {
+        var region = WithRegionArc();
+        AssertRefused(fault switch
+        {
+            "no region" => region with { Referrers = [.. region.Referrers.Where(r => r.ClassName != "FilledRegion")] },
+            "older" => region with { SourceIds = new Dictionary<int, long> { [166] = 1 } },
+            "flags" => region with { UnlockedArcAlignments = [region.UnlockedArcAlignments[0] with { Flags = 1 }] },
+            "label" => region with { Dimensions = [.. region.Dimensions.Select(d => d.Id == 198 ? d with { ParameterIds = [Reach] } : d)] },
+            "driven" => region with { Dimensions = [.. region.Dimensions.Select(d => d.Id == 198 ? d with { DrivenSegments = new HashSet<int> { 0 } } : d)] },
+            _ => region with { Referrers = [.. region.Referrers, new(199, "AngularDim", "GeomSegInPlaneRef.GeomRef.m_elemId", 166)] },
+        }, "unrecognized-reference", "ArcAlignment 195");
+    }
+
+    /// <summary>The disc with the quarter arc 166 of a filled region: an unlocked alignment ties it to the half 41 of the disc, and an
+    /// unlocked length its centre to the plane 3, which the parameter 104 moves.</summary>
+    private static FamilyRecords WithRegionArc()
+    {
+        var disc = SyntheticArcs.Disc();
+        return disc with
+        {
+            Lines = [.. disc.Lines, SyntheticArcs.Arc(166, 160, [0, 0, 0], 1, 0, Math.PI / 2)],
+            Planes = [.. disc.Planes, new(3, "RefPlane", 12, [1, 0, 0], [1, 0, 0])],
+            Dimensions = [.. disc.Dimensions, SyntheticFamily.Linear(197, 0, 8, [(1, 0, -1), (3, 0, -1)], [0], [Reach], [1]),
+                SyntheticFamily.Linear(198, 0, 28, [(3, 0, -1), (166, 1, -1)], [FamilyRules.UnlockedSegmentFlag], [-1], [1])],
+            UnlockedArcAlignments = [new(195, new(166, 0, -1), new(41, 0, -1), 14)],
+            Referrers = [.. disc.Referrers,
+                new(195, "ArcAlignment", "ArcRef.GeomRef.m_elemId", 41), new(195, "ArcAlignment", "ArcRef.GeomRef.m_elemId", 166),
+                new(198, "LinearDimString", "GeomSegInPlaneRef.GeomRef.m_elemId", 166),
+                new(99, "FilledRegion", "SketchedRegion.m_sketchId", 160)],
+        };
+    }
+
     /// <summary>The disc with the quarter arcs 166 and 176 of a sketch of their own, aligned in a row to its half 41; the only
     /// radius label is on 176.</summary>
     private static FamilyRecords Chain()

@@ -3462,19 +3462,42 @@ internal static class FamilyModelBuilder
         /// no solid depends on; the dimension is a locked alignment of a line of its sketch to another element that is older, which
         /// is the one that stays (<see cref="IsYounger"/>), and every other relation that names a line of that sketch is such an
         /// alignment too, so nothing holds the region by itself and the alignment holds nothing of the shape.</summary>
-        private bool OnlyDragsRegion(FamilyDimensionRecord dimension)
+        private bool OnlyDragsRegion(FamilyDimensionRecord dimension) => RegionDraggedBy(dimension) is int sketch
+            // Nothing else names a line of the region but the sketch, the lines that join it and such alignments.
+            && NamingRegion(sketch).All(id => records.Dimensions.FirstOrDefault(other => other.Id == id) is { } other && RegionDraggedBy(other) != null);
+
+        // The sketch of the filled region that a locked alignment to an older element drags.
+        private int? RegionDraggedBy(FamilyDimensionRecord d) => d is { IsAlignment: true, HasKnownFlags: true,
+            SegmentFlags: [FamilyRules.LockedSegmentFlag], References: [var first, var second] } ? YoungerRegion(first, second) : null;
+
+        // The sketch of the filled region one of the two is a line of, where the other is older and of no filled region.
+        private int? YoungerRegion(FamilyReference first, FamilyReference second)
         {
             bool Region(int element) => _lines.TryGetValue(element, out var line)
                 && records.Referrers.Any(r => r is { ClassName: "FilledRegion", Field: "SketchedRegion.m_sketchId" } && r.TargetId == line.SketchId);
-            bool Drags(FamilyDimensionRecord d) => d is { IsAlignment: true, HasKnownFlags: true, SegmentFlags: [FamilyRules.LockedSegmentFlag],
-                    References: [var first, var second] } && Region(first.ElementId) != Region(second.ElementId)
-                && IsYounger(Region(first.ElementId) ? first.ElementId : second.ElementId, Region(first.ElementId) ? second.ElementId : first.ElementId);
-            if (!Drags(dimension)) return false;
-            int sketch = _lines[Region(dimension.References[0].ElementId) ? dimension.References[0].ElementId : dimension.References[1].ElementId].SketchId;
-            // Nothing else names a line of the region but the sketch, the lines that join it and such alignments.
+            if (Region(first.ElementId) == Region(second.ElementId)) return null;
+            var (drawn, other) = Region(first.ElementId) ? (first.ElementId, second.ElementId) : (second.ElementId, first.ElementId);
+            return IsYounger(drawn, other) ? _lines[drawn].SketchId : null;
+        }
+
+        // What names a line of the sketch, but the sketch itself and its own lines.
+        private IEnumerable<int> NamingRegion(int sketch)
+        {
             var lines = _lines.Values.Where(line => line.SketchId == sketch).Select(line => line.Id).ToHashSet();
             return records.Referrers.Where(r => lines.Contains(r.TargetId) && r.RecordId != sketch && !lines.Contains(r.RecordId))
-                .All(r => records.Dimensions.FirstOrDefault(other => other.Id == r.RecordId) is { } other && Drags(other));
+                .Select(r => r.RecordId).Distinct();
+        }
+
+        /// <summary>Whether the unlocked alignment of two arcs only makes a filled region follow the model: the arc of the region is
+        /// the younger one, and everything else that names a line of the region is such an alignment or a length between the region
+        /// and one older element that no parameter gives. The region follows and no parameter reaches the form through it.</summary>
+        private bool OnlyDragsRegion(FamilyArcAlignment alignment)
+        {
+            bool Follows(int id) => records.UnlockedArcAlignments.FirstOrDefault(a => a.Id == id) is { } arcs
+                ? FamilyRules.IsKnownDimensionFlags(true, arcs.Flags) && YoungerRegion(arcs.First, arcs.Second) != null
+                : records.Dimensions.FirstOrDefault(d => d.Id == id) is { HasKnownFlags: true, ParameterIds: [-1],
+                    DrivenSegments.Count: 0, References: [var first, var second] } && YoungerRegion(first, second) != null;
+            return YoungerRegion(alignment.First, alignment.Second) is int sketch && NamingRegion(sketch).All(Follows);
         }
 
         /// <summary>Whether the dimension only keeps a connector midway between two planes: an equality of a plane, a connector and a
@@ -5545,6 +5568,7 @@ internal static class FamilyModelBuilder
                 return host is { } named && _planes.TryGetValue(named.ElementId, out var datum) && datum.Origin.Length > 0
                     ? new(named.ElementId, -1, -1) : host;
             }
+            _relatedAlignments.UnionWith(records.UnlockedArcAlignments.Where(OnlyDragsRegion).Select(alignment => alignment.Id));
             foreach (var alignment in records.ArcAlignments)
             {
                 if (!IsProfileArc(alignment.First.ElementId) && !IsProfileArc(alignment.Second.ElementId)) continue;

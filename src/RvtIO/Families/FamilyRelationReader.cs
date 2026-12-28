@@ -569,7 +569,7 @@ internal static class FamilyRelationReader
             var planes = new List<FamilyPlaneRecord>();
             var dimensions = new List<FamilyDimensionRecord>();
             var radials = new List<FamilyRadialDimension>();
-            var aligned = new List<FamilyArcAlignment>();
+            var (aligned, unlockedArcs) = (new List<FamilyArcAlignment>(), new List<FamilyArcAlignment>());
             var turns = new List<FamilyAngularDimension>();
             var angles = new List<FamilyArcEndAngle>();
             var ellipseAngles = new List<FamilyEllipseAngle>();
@@ -592,7 +592,7 @@ internal static class FamilyRelationReader
                     else if (record.ClassName == "CurveElem") lines.Add(Line(record, joints));
                     else if (record.ClassName is "LinearDimString" or "Alignment") dimensions.Add(Dimension(record, driven));
                     else if (record.ClassName == "RadialDim") radials.Add(Radial(record, driven));
-                    else if (record.ClassName == "ArcAlignment") { if (ArcAlignment(record) is { } alignment) aligned.Add(alignment); }
+                    else if (record.ClassName == "ArcAlignment") { if (ArcAlignment(record) is var (alignment, locked)) (locked ? aligned : unlockedArcs).Add(alignment); }
                     else if (record.ClassName == "AngularDim") turns.AddRange(Angular(record, driven));
                     else if (record.ClassName is "RefPlane" or "Level") planes.Add(Plane(record));
                     else if (TfClassNames.IsSubclassOf(record.ClassName, "HostObj"))
@@ -769,6 +769,7 @@ internal static class FamilyRelationReader
                 SketchPlanes = sketchPlanes,
                 EllipseAngles = ellipseAngles,
                 ArcAlignments = aligned,
+                UnlockedArcAlignments = unlockedArcs,
                 HasPaint = _own.Values.Any(record => record.Slots.Any(slot => record.SlotClass(slot) == "GeomMaterialMarker")),
                 EdgeCopies = _edgeCopies,
                 SweepEdges = _sweepEdges,
@@ -1444,17 +1445,18 @@ internal static class FamilyRelationReader
                 _styleTypes.GetValueOrDefault(style, -1));
         }
 
-        /// <summary>A locked alignment of two arcs: one locked segment and the two arcs, of one circle with no offset between them.
+        /// <summary>An alignment of two arcs, and whether it is locked: one segment and the two arcs, of one circle with no offset between them.
         /// Null for one that is not so or is not read: it relates nothing, and what it ties is refused where it takes part.</summary>
-        private FamilyArcAlignment? ArcAlignment(Record record)
+        private (FamilyArcAlignment Alignment, bool Locked)? ArcAlignment(Record record)
         {
             try
             {
                 var (held, references) = Segments(record);
-                if (held is not [{ Parameter: -1, Flags: FamilyRules.LockedSegmentFlag }] || references is not [var first, var second]
+                if (held is not [{ Parameter: -1, Flags: FamilyRules.LockedSegmentFlag or FamilyRules.UnlockedSegmentFlag }]
+                    || references is not [var first, var second]
                     || record.Real("RadialConstraint.m_distance", -1) != 0
                     || record.Vector("RadialConstraint.m_centerOffset", -1).Any(offset => offset != 0)) return null;
-                return new(record.Key, first, second, record.Integer("Dimension.m_flags"));
+                return (new(record.Key, first, second, record.Integer("Dimension.m_flags")), held[0].Flags == FamilyRules.LockedSegmentFlag);
             }
             catch (Unread)
             {
