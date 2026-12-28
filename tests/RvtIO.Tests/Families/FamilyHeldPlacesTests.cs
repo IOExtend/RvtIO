@@ -350,6 +350,33 @@ public sealed class FamilyHeldPlacesTests
     }
 
     [Fact]
+    public void ANotchMustStayOnTheSameBoundaryEdge()
+    {
+        double[] normal = [0, 1, 0], inset = [0.5, 1, 0.5];
+        double[][] saved = [Square[0], inset, Square[1], Square[2], Square[3]];
+        double[][] reversed = [Square[2], Square[1], inset, Square[0], Square[3]];
+        double[][] movedNotch = [Square[0], Square[1], inset, Square[2], Square[3]];
+
+        Assert.True(FamilyHeldPlaces.SameCorners(reversed, saved, normal, centred: false));
+        Assert.False(FamilyHeldPlaces.SameCorners(movedNotch, saved, normal, centred: false));
+        Assert.False(FamilyHeldPlaces.SameCorners(movedNotch, saved, normal, centred: true));
+    }
+
+    [Fact]
+    public void HolesMayBeReorderedButMustStayInTheSamePlacesInTheOutline()
+    {
+        double[] normal = [0, 1, 0];
+        double[][] one = [[0.1, 1, 0.1], [0.4, 1, 0.1], [0.4, 1, 0.4], [0.1, 1, 0.4]];
+        double[][] two = Shifted(one, 0.5, 0, 0.5);
+        IReadOnlyList<double[]>[] holes = [one, two];
+        Assert.True(FamilyHeldPlaces.SameCorners(Square, Square, normal, centred: true,
+            nowHoles: [two, [one[2], one[1], one[0], one[3]]], savedHoles: holes));
+        Assert.False(FamilyHeldPlaces.SameCorners(Square, Square, normal, centred: true,
+            nowHoles: [one, Shifted(two, 0.01, 0, 0)], savedHoles: holes));
+        Assert.False(FamilyHeldPlaces.SameCorners(Square, Square, normal, centred: false, nowHoles: [one], savedHoles: holes));
+    }
+
+    [Fact]
     public void FacesOfAnotherOutlineOrCornerCountAreNotTheSame()
     {
         double[] normal = [0, 1, 0];

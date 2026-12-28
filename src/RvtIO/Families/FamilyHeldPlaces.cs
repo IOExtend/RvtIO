@@ -218,7 +218,7 @@ internal static class FamilyHeldPlaces
 
     /// <summary>Why the instances that stand on a face of an instance turned about an axis it stands off may not follow it in the
     /// type whose numbers are given: they stand where they were across the normal of the face (the model holds those places), so
-    /// the face must be the same there: the same corners across its normal, as the loaded family builds it where the type turns
+    /// the face must be the same there: the same boundary across its normal, as the loaded family builds it where the type turns
     /// the instance. Null where it is, and where the type is refused anyway.</summary>
     private static RvtFamilyRefusal? AcrossRefusal(FamilyPreparation prepared, HeldCalc calc, FamilyRecords records,
         IReadOnlyDictionary<long, double> values)
@@ -244,14 +244,11 @@ internal static class FamilyHeldPlaces
             for (int face = 0; face < found.Count; face++)
             {
                 var saved = calc.Sources[i].Saved![face];
-                if (!SameCorners([.. Vertices(found[face])], saved.Vertices, saved.Normal, centred: false)) return moved;
+                if (!SameOutline(found[face], saved, centred: false)) return moved;
             }
         }
         return null;
     }
-
-    private static IEnumerable<double[]> Vertices(GeoFace face) =>
-        (face.OuterVertices ?? []).Concat(face.InnerVertices?.SelectMany(ring => ring) ?? []);
 
     /// <summary>The faces that a hold is on as the loaded family builds them for a solution, as they were found (<see cref="On"/>);
     /// null where the loaded family builds another number of them.</summary>
@@ -271,10 +268,10 @@ internal static class FamilyHeldPlaces
     }
 
     private static List<SavedFace> SavedOf(NestedSolution solution, FamilyPlacement placement, BuiltOn on) =>
-        [.. (HeldFaces(solution, placement, on) ?? []).Select(face => new SavedFace([.. face.Normal], [.. Vertices(face)]))];
+        [.. (HeldFaces(solution, placement, on) ?? []).Select(face => new SavedFace([.. face.Normal], face.OuterVertices ?? [], face.InnerVertices ?? []))];
 
-    /// <summary>The normal of a face as the loaded family builds it for the saved type, and its corners.</summary>
-    internal sealed record SavedFace(double[] Normal, IReadOnlyList<double[]> Vertices);
+    /// <summary>The normal and boundary loops of a face as the loaded family builds it for the saved type.</summary>
+    internal sealed record SavedFace(double[] Normal, IReadOnlyList<double[]> Outer, IReadOnlyList<IReadOnlyList<double[]>> Inner);
 
     /// <summary>The refusals of the types that give a text, which a loaded family is given, to a plane still held as saved
     /// another text than the saved type does: only the planes not calculated are held, and each of those is the same in every type
@@ -499,24 +496,53 @@ internal static class FamilyHeldPlaces
         foreach (var face in saved)
         {
             var same = built.Where(item => Enumerable.Range(0, 3).All(c => Math.Abs(item.Normal[c] - face.Normal[c]) <= Tolerance)
-                && SameCorners([.. Vertices(item)], face.Vertices, face.Normal, centred: true)).ToList();
+                && SameOutline(item, face, centred: true)).ToList();
             if (same.Count != 1) return null;
             found.Add(same[0]);
         }
         return found;
     }
 
-    // Whether two faces with the normal have the same corners across it (the same outline, but for where it is), or, not
-    // centred, the same corners where they stand across it.
-    internal static bool SameCorners(IReadOnlyList<double[]> now, IReadOnlyList<double[]> saved, double[] normal, bool centred)
+    private static bool SameOutline(GeoFace now, SavedFace saved, bool centred) =>
+        SameCorners(now.OuterVertices ?? [], saved.Outer, saved.Normal, centred, now.InnerVertices, saved.Inner);
+
+    // Compare segments in boundary order, allowing a different start or winding. The outer loop sets a common frame for its holes.
+    internal static bool SameCorners(IReadOnlyList<double[]> now, IReadOnlyList<double[]> saved, double[] normal, bool centred,
+        IReadOnlyList<IReadOnlyList<double[]>>? nowHoles = null, IReadOnlyList<IReadOnlyList<double[]>>? savedHoles = null)
     {
         if (now.Count == 0 || now.Count != saved.Count) return false;
         int[] across = [.. Enumerable.Range(0, 3).Where(c => c != Enumerable.Range(0, 3).MaxBy(k => Math.Abs(normal[k])))];
         double[] Centre(IReadOnlyList<double[]> corners) => [.. across.Select(c => centred ? corners.Average(corner => corner[c]) : 0)];
         double[] a = Centre(now), b = Centre(saved);
-        bool Within(IReadOnlyList<double[]> these, double[] from, IReadOnlyList<double[]> those, double[] to) => these.All(point => those.Any(other =>
-            across.Select((c, k) => Math.Abs(point[c] - from[k] - (other[c] - to[k]))).All(distance => distance <= Tolerance)));
-        return Within(saved, b, now, a) && Within(now, a, saved, b);
+        bool Point(double[] one, double[] other) =>
+            Math.Abs((one[across[0]] - a[0]) - (other[across[0]] - b[0])) <= Tolerance
+            && Math.Abs((one[across[1]] - a[1]) - (other[across[1]] - b[1])) <= Tolerance;
+
+        bool Loop(IReadOnlyList<double[]> one, IReadOnlyList<double[]> other)
+        {
+            int count = one.Count;
+            if (count == 0 || count != other.Count) return false;
+            bool Follows(int start, int step)
+            {
+                for (int i = 1; i < count; i++)
+                    if (!Point(one[i], other[(start + count + step * i) % count])) return false;
+                return true;
+            }
+            for (int start = 0; start < count; start++)
+                if (Point(one[0], other[start]) && (Follows(start, 1) || Follows(start, -1))) return true;
+            return false;
+        }
+
+        if ((nowHoles?.Count ?? 0) != (savedHoles?.Count ?? 0) || !Loop(now, saved)) return false;
+        if (nowHoles is not { Count: > 0 }) return true;
+        var remaining = savedHoles!.ToList();
+        foreach (var hole in nowHoles)
+        {
+            int match = remaining.FindIndex(other => Loop(hole, other));
+            if (match < 0) return false;
+            remaining.RemoveAt(match);
+        }
+        return true;
     }
 
     // The faces the loaded family builds that lie on a plane of the host.
