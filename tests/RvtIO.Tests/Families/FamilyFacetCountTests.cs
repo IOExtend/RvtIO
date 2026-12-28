@@ -130,6 +130,7 @@ public class FamilyFacetCountTests
         Assert.Equal(1, counts[1]);
         Assert.Equal(40000, counts[2]);
         Assert.Equal(40000, counts[3]);
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(5), $"took {watch.Elapsed}");
+        // Wide on purpose: a shared runner collecting coverage is many times slower, and only a runaway search must fail.
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(60), $"took {watch.Elapsed}");
     }
 }
