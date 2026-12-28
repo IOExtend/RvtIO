@@ -27,7 +27,8 @@ public class CarriedInstanceTests
     private static CarriedInstance? Carry(IReadOnlyList<GeoFace> held, params RvtFamilyType[] types) =>
         CarryOf(held, new RvtFamilyTypes(0, types));
 
-    private static CarriedInstance? CarryOf(IReadOnlyList<GeoFace> held, RvtFamilyTypes types, bool cutOrJoined = false, double[][]? basis = null)
+    private static CarriedInstance? CarryOf(IReadOnlyList<GeoFace> held, RvtFamilyTypes types, bool cutOrJoined = false, double[][]? basis = null,
+        FamilyNested.CarriedMaterials? materials = null, Func<GeoFace, int>? materialOf = null)
     {
         var host = SyntheticFamily.Leaf() with
         {
@@ -35,7 +36,8 @@ public class CarriedInstanceTests
             Symbols = [new FamilySymbolRecord(Symbol, 999, [new(Symbol, OfTheSymbol, Label)], new Dictionary<int, FamilyLocalPlane>())],
         };
         var placement = new FamilyPlacement(Instance, Symbol, Symbol, [0, 1, 2], basis ?? Turn, Visible);
-        return FamilyNested.Carry(placement, host, types, held, Why, cutOrJoined);
+        return FamilyNested.Carry(placement, host, types, held, Why, cutOrJoined, materials ?? FamilyNested.CarriedMaterials.None,
+            materialOf ?? (_ => 0));
     }
 
     private static RvtFamilyType Type(double length, string label = "a", int visible = 1) => new("T",
@@ -400,5 +402,217 @@ public class CarriedInstanceTests
         ];
 
         Assert.Equal(named, FamilyRecordReader.FaceHost(captures, tag => elementReference && tag == 40));
+    }
+
+    // What a loaded family reads of a parameter only as the material of the forms it draws.
+    private const long Finish = 300, Other = 301;
+
+    private static FamilyRecords Inside(params FamilyAssociation[] associations) =>
+        SyntheticFamily.Leaf() with { Associations = associations, UsedParameters = new HashSet<long>() };
+
+    private static FamilyAssociation Paints(int form, long parameter = Finish) => new(form, (long)BuiltInParameter.MATERIAL_ID_PARAM, parameter);
+
+    private static FamilyNested.CarriedMaterials MaterialsOf(FamilyRecords inside, int[]? drawn = null, FamilyRecords? host = null,
+        Func<long, bool>? reads = null, bool typed = false, params (long Property, long Own)[] link)
+    {
+        host ??= SyntheticFamily.Leaf() with
+        {
+            Associations = [new(Instance, OfTheInstance, Length)],
+            Symbols = [new FamilySymbolRecord(Symbol, 999, [], new Dictionary<int, FamilyLocalPlane>())],
+        };
+        var placement = new FamilyPlacement(Instance, Symbol, Symbol, [0, 1, 2], Turn, Visible);
+        return FamilyNested.MaterialsOf(inside, reads ?? (_ => false),
+            (link.Length == 0 ? [(OfTheInstance, Finish)] : link).ToDictionary(pair => pair.Property, pair => pair.Own),
+            drawn ?? [Form], placement, host, typed);
+    }
+
+    [Fact]
+    public void AParameterOnlyTheMaterialOfTheDrawnFormsReadsGivesThemTheirMaterial()
+    {
+        var materials = MaterialsOf(Inside(Paints(Form), Paints(Form + 1)), [Form, Form + 1]);
+
+        Assert.Equal(Length, materials.Parameter);
+        Assert.Equal([Length], materials.OnlyMaterial);
+    }
+
+    // The parameter is only a material of a form that is not drawn: it changes no face of the instance.
+    [Fact]
+    public void AParameterThatPaintsAFormThatIsNotDrawnChangesNoFace()
+    {
+        var materials = MaterialsOf(Inside(Paints(Form + 5)));
+
+        Assert.Null(materials.Parameter);
+        Assert.Equal([Length], materials.OnlyMaterial);
+    }
+
+    // Each way the loaded family may read the parameter for more than a material leaves it an input of the shape.
+    [Theory]
+    [InlineData("a record reads it")]
+    [InlineData("a formula reads it")]
+    [InlineData("another property of an element is given by it")]
+    [InlineData("a family inside follows it")]
+    [InlineData("no element uses it")]
+    [InlineData("the loaded family holds paint")]
+    [InlineData("the host holds paint")]
+    public void AParameterTheLoadedFamilyReadsForMoreThanAMaterialIsStillAnInput(string reads)
+    {
+        var inside = Inside(Paints(Form));
+        var host = SyntheticFamily.Leaf() with
+        {
+            Associations = [new(Instance, OfTheInstance, Length)],
+            Symbols = [new FamilySymbolRecord(Symbol, 999, [], new Dictionary<int, FamilyLocalPlane>())],
+            HasPaint = reads == "the host holds paint",
+        };
+        Func<long, bool>? formula = null;
+        switch (reads)
+        {
+            case "a record reads it": inside = inside with { UsedParameters = new HashSet<long> { Finish } }; break;
+            case "a formula reads it": formula = parameter => parameter == Finish; break;
+            case "another property of an element is given by it":
+                inside = inside with { Associations = [.. inside.Associations, new(Form + 1, (long)BuiltInParameter.IS_VISIBLE_PARAM, Finish)] };
+                break;
+            case "a family inside follows it":
+                inside = inside with { Symbols = [new FamilySymbolRecord(9, 5, [new(9, 4000, Finish)], new Dictionary<int, FamilyLocalPlane>())] };
+                break;
+            case "no element uses it": inside = inside with { Associations = [] }; break;
+            case "the loaded family holds paint": inside = inside with { HasPaint = true }; break;
+        }
+
+        var materials = MaterialsOf(inside, host: host, reads: formula);
+
+        Assert.Empty(materials.OnlyMaterial);
+        Assert.Null(materials.Parameter);
+    }
+
+    // A parameter of the host that gives the loaded family another number too is read for it.
+    [Fact]
+    public void AParameterThatAlsoGivesAnotherNumberIsStillAnInput()
+    {
+        var host = SyntheticFamily.Leaf() with
+        {
+            Associations = [new(Instance, OfTheInstance, Length), new(Instance, OfTheSymbol, Length)],
+            Symbols = [new FamilySymbolRecord(Symbol, 999, [], new Dictionary<int, FamilyLocalPlane>())],
+        };
+        var inside = Inside(Paints(Form)) with { UsedParameters = new HashSet<long> { Other } };
+
+        var materials = MaterialsOf(inside, host: host, link: [(OfTheInstance, Finish), (OfTheSymbol, Other)]);
+
+        Assert.Empty(materials.OnlyMaterial);
+    }
+
+    // The faces of the instance are those of the forms drawn: every one has to take the same material, or none does.
+    [Theory]
+    [InlineData("one of two forms drawn takes it")]
+    [InlineData("two forms take different ones")]
+    [InlineData("nothing is drawn")]
+    [InlineData("two parameters of the host give it")]
+    public void AnInstanceWhoseFacesTakeTheMaterialInPartIsLeftAnInput(string case_)
+    {
+        var inside = Inside(Paints(Form), Paints(Form + 1, Other));
+        int[] drawn = [Form, Form + 1];
+        var host = SyntheticFamily.Leaf() with
+        {
+            Associations = [new(Instance, OfTheInstance, Length)],
+            Symbols = [new FamilySymbolRecord(Symbol, 999, [], new Dictionary<int, FamilyLocalPlane>())],
+        };
+        switch (case_)
+        {
+            case "one of two forms drawn takes it": inside = Inside(Paints(Form)); break;
+            case "nothing is drawn": drawn = []; break;
+            case "two parameters of the host give it":
+                inside = Inside(Paints(Form));
+                drawn = [Form];
+                host = host with { Associations = [.. host.Associations, new(Instance, OfTheSymbol, Other)] };
+                break;
+        }
+
+        var materials = MaterialsOf(inside, drawn, host, link: [(OfTheInstance, Finish), (OfTheSymbol, case_ == "two parameters of the host give it" ? Finish : Other)]);
+
+        Assert.Empty(materials.OnlyMaterial);
+        Assert.Null(materials.Parameter);
+    }
+
+    // The forms drawn are read for the saved type of the loaded family: where it has several types and a parameter shows a form in
+    // some of them, an instance of another type may draw other forms than these.
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void ForAFamilyOfSeveralTypesThatShowsAFormByAParameterTheDrawnFormsAreNotKnown(bool typed, bool shows)
+    {
+        var inside = Inside(Paints(Form), shows ? new FamilyAssociation(Form + 1, (long)BuiltInParameter.IS_VISIBLE_PARAM, Other) : Paints(Form + 5, Finish));
+
+        var materials = MaterialsOf(inside, typed: typed);
+
+        Assert.Equal(typed && shows, materials.OnlyMaterial.Count == 0);
+    }
+
+    [Fact]
+    public void FormsThatTakeNoMaterialOfTheHostLeaveItsParametersAlone()
+    {
+        // The drawn form is painted by a parameter the host gives nothing: the material of the faces is the file's.
+        var materials = MaterialsOf(Inside(Paints(Form, Other), Paints(Form + 5)), [Form]);
+
+        Assert.Null(materials.Parameter);
+    }
+
+    private static GeoFace Painted(int own, int nested = 0) =>
+        new(Placed().Origin, [0, 0, 1]) { OuterVertices = Placed().OuterVertices, RenderStyleId = own, NestedRenderStyleId = nested };
+
+    // Materials 7 and 8 are the face's own; what gives a face without one a material is the nested style 9.
+    private static int Style(GeoFace face) => face.RenderStyleId is 7 or 8 ? face.RenderStyleId!.Value : face.NestedRenderStyleId is 9 ? 9 : 0;
+
+    private static readonly FamilyNested.CarriedMaterials PaintsByLength = new(new HashSet<long> { Length }, Length);
+
+    private static RvtFamilyTypes Finishes(params int[] finishes) => new(0, [.. finishes.Select(finish => Type(finish))]);
+
+    // The material is what the types give; the stored faces show what the saved type gives, and nothing else changes with it.
+    [Fact]
+    public void AnInstanceWhoseMaterialTheTypesChangeKeepsItsFacesAndTakesTheMaterial()
+    {
+        var carried = CarryOf([Painted(7), Painted(7)], Finishes(7, 8), materials: PaintsByLength, materialOf: Style);
+
+        Assert.NotNull(carried);
+        Assert.Equal(Length, carried.Material);
+        Assert.DoesNotContain(Length, carried.Inputs.Keys);
+        Assert.True(carried.TakesTheSame(new Dictionary<long, double> { [Length] = 8 }));
+        // Without the proof the number is an input of the shape: another number is another shape.
+        Assert.False(CarryOf([Painted(7)], Finishes(7, 8), materialOf: Style)!.TakesTheSame(new Dictionary<long, double> { [Length] = 8 }));
+    }
+
+    [Theory]
+    [InlineData("the faces do not show what the saved type gives")]
+    [InlineData("the faces would differ without the parameter")]
+    [InlineData("the saved type gives no number")]
+    public void AnInstanceWhoseFacesAreNotTheMaterialOfTheSavedTypeIsNotTaken(string case_)
+    {
+        var types = case_ == "the saved type gives no number" ? new RvtFamilyTypes(0, [new RvtFamilyType("T", [.. Type(1).Parameters.Where(parameter => parameter.Id != Length)])]) : Finishes(7, 8);
+        List<GeoFace> faces = case_ switch
+        {
+            "the faces do not show what the saved type gives" => [Painted(8)],
+            "the faces would differ without the parameter" => [Painted(7, nested: 9), Painted(7)],
+            _ => [Painted(7)],
+        };
+
+        Assert.Null(CarryOf(faces, types, materials: PaintsByLength, materialOf: Style));
+        // The same faces are taken once each of those holds.
+        Assert.NotNull(CarryOf([Painted(7)], Finishes(7), materials: PaintsByLength, materialOf: Style));
+    }
+
+    // A parameter that holds no more than the material of the forms moves no plane of the instance that the host holds.
+    [Fact]
+    public void ThePlanesOfAnInstanceAreNotMovedByAParameterThatOnlyGivesItsMaterial()
+    {
+        var model = new FamilyModel([], [], []) { HeldPlanes = [new(Instance, [Length, Label], "a"), new(Instance + 1, [Length], "b")] };
+        var saved = new Dictionary<long, double> { [Length] = 1, [Label] = 1 };
+        var other = new Dictionary<long, double> { [Length] = 2, [Label] = 1 };
+
+        var freed = FamilyNested.WithoutInputs(model, Instance, new HashSet<long> { Length });
+
+        Assert.Equal([Label], freed.HeldPlanes[0].Inputs);
+        // The planes of another instance stay held by it.
+        Assert.Equal([Length], freed.HeldPlanes[1].Inputs);
+        Assert.Equal("b", new FamilyPreparation(freed, null, [], null) { SavedValues = saved }.MovedPlane(other)?.Detail);
+        Assert.Equal("a", new FamilyPreparation(model, null, [], null) { SavedValues = saved }.MovedPlane(other)?.Detail);
     }
 }

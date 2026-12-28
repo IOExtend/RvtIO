@@ -644,6 +644,15 @@ internal static class FamilyTypeProgram
                     json.WriteBoolean("ringsByRule", sweep.RingsByRule);
                     json.WriteNumber("capsTurned", (int)sweep.CapsTurned);
                     if (sweep.Lean != 0) Number("lean", sweep.Lean);
+                    if (sweep.Swing is { } swing)
+                    {
+                        json.WriteStartObject("swing");
+                        json.WriteNumber("angle", swing.Angle);
+                        json.WriteNumber("stored", swing.Stored);
+                        json.WriteNumber("axis", swing.Axis);
+                        json.WriteNumber("factor", swing.Factor);
+                        json.WriteEndObject();
+                    }
                     if (sweep.CapEdgeCaps is { } caps) Integers("capEdgeCaps", [caps.Start, caps.End]);
                     if (sweep.MaxSegment > 0) Number("maxSegment", sweep.MaxSegment);
                     if (sweep.Turn is { } turn)

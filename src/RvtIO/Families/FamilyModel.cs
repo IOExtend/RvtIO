@@ -292,7 +292,16 @@ internal sealed record FamilySweep(int ElementId, int Normal, IReadOnlyList<Fami
     /// edges of (see <see cref="FamilyCapEdge"/>); null for any other path. The path stays on the cap the edge was picked from only
     /// in a type that keeps the caps in the order they have in the saved type.</summary>
     public (int Start, int End)? CapEdgeCaps { get; init; }
+
+    /// <summary>Set for a path of one straight leg that a labelled angle to a plane swings about its start (see <see cref="FamilySwing"/>).</summary>
+    public FamilySwing? Swing { get; init; }
 }
+
+/// <summary>An angle that swings a straight leg of a sweep about its start. The model places the leg as the saved type draws it,
+/// along an axis, with the length its own label gives; the faces of the sweep are then turned about the start, in the plane across
+/// the axis <c>Axis</c>, by <c>Factor</c> (1 or -1) times what the angle (the variable <c>Angle</c>, in radians) is more than
+/// <c>Stored</c>, which is the angle between the leg and the plane as saved.</summary>
+internal sealed record FamilySwing(int Angle, double Stored, int Axis, double Factor);
 
 /// <summary>The ends of the path of a sweep.</summary>
 [Flags]

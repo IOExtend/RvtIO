@@ -309,7 +309,7 @@ internal static class FamilySweepBuilder
     {
         (sweep, positions) = Legs(sweep, positions);
         var (flat, curved) = Build(sweep, positions, facetsPerTurn);
-        return FamilyTurnedFrame.Back([.. flat, .. curved], sweep.Lean);
+        return Swung(sweep, positions, FamilyTurnedFrame.Back([.. flat, .. curved], sweep.Lean));
     }
 
     /// <summary>The faces of <see cref="Faces"/>, each with whether it is flat: an end face, or a face of a plane that lines of the
@@ -318,7 +318,36 @@ internal static class FamilySweepBuilder
     {
         (sweep, positions) = Legs(sweep, positions);
         var (flat, curved) = Build(sweep, positions, facetsPerTurn);
-        return (FamilyTurnedFrame.Back([.. flat, .. curved], sweep.Lean), [.. flat.Select(_ => true), .. curved.Select(_ => false)]);
+        return (Swung(sweep, positions, FamilyTurnedFrame.Back([.. flat, .. curved], sweep.Lean)), [.. flat.Select(_ => true), .. curved.Select(_ => false)]);
+    }
+
+    /// <summary>The faces turned rigidly about the start of the path by what its <see cref="FamilySweep.Swing"/> asks, as they are
+    /// where it has none. The sine and cosine are the page's too, so that the two turn alike.</summary>
+    private static List<GeoFace> Swung(FamilySweep sweep, IReadOnlyList<double> positions, List<GeoFace> faces)
+    {
+        if (sweep.Swing is not { } swing) return faces;
+        double angle = swing.Factor * (positions[swing.Angle] - swing.Stored);
+        if (angle == 0) return faces;
+        var (cos, sin) = FamilyContourChecks.CosSin(angle);
+        double[] start = Corner(sweep, positions, 0);
+        int u = (swing.Axis + 1) % 3, v = (swing.Axis + 2) % 3;
+        double[] Turn(double[] p, double[] about)
+        {
+            double[] turned = [.. p];
+            double a = p[u] - about[u], b = p[v] - about[v];
+            (turned[u], turned[v]) = (about[u] + cos * a - sin * b, about[v] + sin * a + cos * b);
+            return turned;
+        }
+        double[] origin = [0, 0, 0];
+        return [.. faces.Select(face =>
+        {
+            var turned = face.Copy();
+            turned.Origin = Turn(face.Origin, start);
+            turned.Normal = Turn(face.Normal, origin);
+            turned.OuterVertices = face.OuterVertices?.Select(p => Turn(p, start)).ToList();
+            turned.InnerVertices = face.InnerVertices?.Select(hole => hole.Select(p => Turn(p, start)).ToList()).ToList();
+            return turned;
+        })];
     }
 
     /// <summary>Whether a point lies on a curved side of the sweep, or on the chord of a facet of it that the divisions of an arc
@@ -339,7 +368,7 @@ internal static class FamilySweepBuilder
         (sweep, positions) = Legs(sweep, positions);
         List<FamilyFaceKey> flatKeys = [], curvedKeys = [];
         var (flat, curved) = Build(sweep, positions, facetsPerTurn, flatKeys, curvedKeys);
-        return (FamilyTurnedFrame.Back([.. flat, .. curved], sweep.Lean), [.. flatKeys, .. curvedKeys]);
+        return (Swung(sweep, positions, FamilyTurnedFrame.Back([.. flat, .. curved], sweep.Lean)), [.. flatKeys, .. curvedKeys]);
     }
 
     /// <summary>Whether the sweep is still one for these positions: its profile as an extrusion keeps one, the corners no join
@@ -360,6 +389,10 @@ internal static class FamilySweepBuilder
         foreach (var arc in (sweep.Arcs ?? []).SelectMany(loop => loop).OfType<FamilyArcSegment>())
             if (!(positions[arc.Radius] > Tolerance && double.IsFinite(positions[arc.Radius]))
                 || arc.RadiusV is int other && !(positions[other] > Tolerance && double.IsFinite(positions[other]))) return false;
+        // A swing turns a leg between none and a quarter, about a start that stays where the file has it.
+        if (sweep.Swing is { } swing && !(positions[swing.Angle] >= -Tolerance && positions[swing.Angle] <= Math.PI / 2 + Tolerance
+                && Corner(sweep, positions, 0).Zip(Corner(sweep, stored, 0)).All(pair => Math.Abs(pair.First - pair.Second) <= Tolerance)))
+            return false;
         int along = sweep.Steps[sweep.On].Axis;
         if (sweep.Slants.Count > 0 && !SlantsHold(sweep, positions, stored)) return false;
         foreach (var gap in sweep.Gaps)

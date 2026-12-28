@@ -253,7 +253,8 @@ internal static class FamilyRelationReader
     private static readonly HashSet<string> Fields =
     [
         "Element.m_famId", "Element.m_locked", "Element.m_pParamValueSetDouble",
-        "Dimension.m_flags", "Dimension.m_ArrSegInfo", "DimSegInfo.m_pDimSegInfoBase", "DimSegInfo.m_paramId",
+        "Dimension.m_flags", "Dimension.m_planeNormal", "AngularDim.m_origin", "AngularDim.m_originIsSet", "AngularDim.m_sectorHasBeenSet",
+        "AngularDim.m_pDimArc", "Dimension.m_ArrSegInfo", "DimSegInfo.m_pDimSegInfoBase", "DimSegInfo.m_paramId",
         "DimSegInfo.m_flags", "DimSegValue.m_value", "WitnessRefInfo.m_pWitnessRef", "GeomRef.m_elemId",
         "GeomRef.m_geomTag", "GeomRef.m_subTag", "Alignment.m_constrDir", "LinearConstraint.m_pDimLine",
         "GLine.m_origin", "GLine.m_dirVec", "GCurve.m_endParams", "GInfo.m_tag",
@@ -1419,9 +1420,29 @@ internal static class FamilyRelationReader
             if (held.Count == 0 || references.Count != held.Count + 1) throw new Unread($"segments of dimension {record.Key}");
             long flags = record.Integer("Dimension.m_flags");
             var rays = held.Count == 1 ? RefPoints(record) : null;
+            var sector = held.Count == 1 ? SectorOf(record) : null;
             return [.. held.Select((segment, i) => new FamilyAngularDimension(record.Key, [references[i], references[i + 1]],
                 ParameterKey(segment.Parameter!.Value), segment.Value!.Value, flags, segment.Flags!.Value,
-                driven.GetValueOrDefault(record.Key)?.Contains(i) == true) { Rays = rays?.Count == 2 ? rays : null })];
+                driven.GetValueOrDefault(record.Key)?.Contains(i) == true) { Rays = rays?.Count == 2 ? rays : null, Sector = sector })];
+        }
+
+        // Where an angle of one segment is drawn, when the file says it has been set: the point its arc passes through, the centre
+        // and radius of that arc, and the plane it is in. Null for a file that keeps none of these.
+        private static AngleSector? SectorOf(Record record)
+        {
+            if (record.Find("AngularDim.m_sectorHasBeenSet", -1)?.Integer != 1 || record.Find("AngularDim.m_originIsSet", -1)?.Integer != 1
+                || record.Find("AngularDim.m_origin@2", -1) == null || record.Find("Dimension.m_planeNormal@2", -1) == null
+                || record.Find("AngularDim.m_pDimArc", -1) is not { } pointer) return null;
+            try
+            {
+                int slot = record.Target(pointer);
+                return new(record.Vector("AngularDim.m_origin", -1), record.Vector("GArc.m_center", slot), record.Real("GArc.m_radius", slot),
+                    record.Vector("Dimension.m_planeNormal", -1));
+            }
+            catch (Unread)
+            {
+                return null;
+            }
         }
 
         private FamilyDimensionRecord Dimension(Record record, Dictionary<int, HashSet<int>> driven)

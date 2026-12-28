@@ -16,6 +16,19 @@ API between minor releases.
     the whole family at the stored shape). Still refused: faces that are no faces, a stand that is neither a rotation nor a mirror, an
     instance the file stores joined to a combination or with a cut of its own (a void of the host cannot be told from a void of its
     family), a number of the instance that the types do not tell apart.
+  - A parameter of the host that a loaded family reads only for the material of its forms no longer counts as a number of the shape:
+    the instance keeps its stored faces and takes the material the type gives, where every form it draws takes that one parameter for
+    its material and the saved type's faces carry the material of the saved value (before, such a type left the whole family at the
+    stored shape). Where only some forms take it, the family reads it for anything else, or the loaded family has several types and a parameter shows a
+    form, the parameter stays a number of the shape.
+  - The straight profile of a drawn extrusion that no relation reaches (no dimension, alignment, label or other element names its
+    lines, and its constraints only join curves or keep lines level) stays where the file draws it, when a dimension places the
+    extrusion itself (before, the family kept the stored shape for every type).
+  - A labelled angle of 0 between a plane and the one straight leg of a sweep path now swings the leg about its start in the types
+    that give it another angle up to a quarter turn, with the length its own label gives: the drawn point of the angle says which way
+    the leg turns, where the leg lies in the plane and the angle is drawn about a point of that plane. Any other relation on the leg
+    or the sweep, or a point the file does not draw clear of the plane and the leg, keeps the angle held as before (the page computes
+    it too).
   - An instance taken as the file stores it that a labelled angle or the angle of a cap of a revolution turns: its stored faces move
     by the rotation between the stand the file stores and the stand of the type, about the point the instance stands at (a stand that
     is no rotation of the stored one is refused, as is an instance that stands along a leg). A length to a reference line of the

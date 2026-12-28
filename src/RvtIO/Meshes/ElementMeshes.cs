@@ -709,7 +709,7 @@ public static class ElementMeshes
 
     // The parameters that the loaded families follow; null while a symbol of a drawn instance is not read, which could
     // follow any.
-    private static HashSet<long>? Followed(FamilyRecords records)
+    internal static HashSet<long>? Followed(FamilyRecords records)
     {
         var symbols = records.Symbols ?? [];
         if ((records.Instances ?? []).Any(instance => instance.Shown
@@ -1034,8 +1034,15 @@ public static class ElementMeshes
             // What a revolution cap or a labelled angle turns is the shape the file stores, turned (see Stand). What stands along a leg
             // is placed by planes the loaded family calculates, which are not proven to turn with it: it is not carried.
             else if (held != null && placement.Leg == null
-                         && FamilyNested.Carry(standing, records, types, held, refusal!, CutOrJoined(family, placement.ElementId))
-                         is { } kept) carried[placement.ElementId] = kept;
+                         && FamilyNested.MaterialsOf(data, info, standing, records) is var materials
+                         && FamilyNested.Carry(standing, records, types, held, refusal!, CutOrJoined(family, placement.ElementId), materials, materialOf)
+                         is { } kept)
+            {
+                carried[placement.ElementId] = kept;
+                // What only gives the faces a material does not move the planes of the instance that the host holds.
+                model = FamilyNested.WithoutInputs(model, placement.ElementId, materials.OnlyMaterial);
+                prepared = prepared with { Model = model };
+            }
             // A type that hides an instance draws nothing of it, so one the saved type hides refuses only the types that show it:
             // it is kept without faces, for the number that hides it, which they do not give it.
             else if (placement.VisibilityParameterId is long shows && !IsShown(shows, saved))

@@ -125,7 +125,15 @@ internal sealed record FamilyAngularDimension(int Id, IReadOnlyList<FamilyRefere
     long Flags, long SegmentFlags, bool Driven)
 {
     public IReadOnlyList<double[]>? Rays { get; init; }
+
+    /// <summary>Where the dimension is drawn: the point its arc passes through and the centre of that arc, with the radius and the
+    /// normal of the plane the angle is drawn in; null where the file keeps no such place for it (the sector has not been set).
+    /// The point lies in the sector the angle opens to.</summary>
+    public AngleSector? Sector { get; init; }
 }
+
+/// <summary>The place an angular dimension is drawn at (see <see cref="FamilyAngularDimension.Sector"/>).</summary>
+internal sealed record AngleSector(double[] Origin, double[] Centre, double Radius, double[] Normal);
 
 /// <summary>A constraint of a sketch that holds the end <c>End</c> (0 or 1) of the arc curve <c>ArcLineId</c> at an
 /// angle of its own.</summary>

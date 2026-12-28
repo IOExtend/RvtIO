@@ -1595,6 +1595,13 @@
       [, stored] = legsOf(whole, stored);
     }
     if (!radiiHold(sweep.arcs, positions)) return false;
+    // A swing turns a leg between none and a quarter, about a start that stays where the file has it (FamilySweepBuilder.Holds).
+    if (sweep.swing) {
+      const angle = positions[sweep.swing.angle];
+      const now = sweepCorner(sweep, positions, 0);
+      const was = sweepCorner(sweep, stored, 0);
+      if (!(angle >= -TOLERANCE && angle <= Math.PI / 2 + TOLERANCE) || now.some((component, axis) => !(Math.abs(component - was[axis]) <= TOLERANCE))) return false;
+    }
     const along = sweep.steps[sweep.on][0];
     if ((sweep.slants ?? []).length > 0 && !slantsHold(sweep, positions, stored)) return false;
     for (const [first, second] of sweep.gaps) {
@@ -1711,6 +1718,31 @@
     const turn = (p) => [cos * p[0] - sin * p[2], p[1], sin * p[0] + cos * p[2]];
     return faces.map((face) => ({
       ...face, outer: face.outer.map(turn), inner: face.inner ? face.inner.map((hole) => hole.map(turn)) : face.inner, normal: turn(face.normal),
+    }));
+  };
+
+  // The faces of a sweep whose leg a labelled angle swings, turned rigidly about the start of its path (FamilySweepBuilder.Swung).
+  const swung = (faces, sweep, positions) => {
+    const swing = sweep.swing;
+    if (!swing) return faces;
+    const angle = swing.factor * (positions[swing.angle] - swing.stored);
+    if (angle === 0) return faces;
+    const [cos, sin] = cosSin(angle);
+    const start = sweepCorner(sweep, positions, 0);
+    const u = (swing.axis + 1) % 3;
+    const v = (swing.axis + 2) % 3;
+    const turn = (about) => (p) => {
+      const q = [...p];
+      const a = p[u] - about[u];
+      const b = p[v] - about[v];
+      q[u] = about[u] + cos * a - sin * b;
+      q[v] = about[v] + sin * a + cos * b;
+      return q;
+    };
+    const around = turn(start);
+    const spin = turn([0, 0, 0]);
+    return faces.map((face) => ({
+      ...face, outer: face.outer.map(around), inner: face.inner ? face.inner.map((hole) => hole.map(around)) : face.inner, normal: spin(face.normal),
     }));
   };
 
@@ -2234,7 +2266,7 @@
         }
       });
     }
-    return turnedBack([...flat, ...planes.flatMap(joinedFaces), ...curved], sweep.lean ?? 0);
+    return swung(turnedBack([...flat, ...planes.flatMap(joinedFaces), ...curved], sweep.lean ?? 0), sweep, positions);
   };
 
   const vectorMinus = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];

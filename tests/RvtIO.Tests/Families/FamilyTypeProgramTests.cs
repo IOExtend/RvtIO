@@ -61,7 +61,7 @@ public partial class FamilyTypeProgramTests
     // A verified stay refuses no type, so the page is told of the others only.
     [InlineData(typeof(FamilyStay), "ElementId Variables Verified")]
     // The lines of the legs along no axis (Slants) are written as "slants" and read by the page.
-    [InlineData(typeof(FamilySweep), "Arcs Bends CapEdgeCaps CapsTurned Closed ElementId Gaps Lean Loops MaterialParameterId MaxSegment Normal On Path RingsByRule Slants Steps Turn VisibilityParameterId")]
+    [InlineData(typeof(FamilySweep), "Arcs Bends CapEdgeCaps CapsTurned Closed ElementId Gaps Lean Loops MaterialParameterId MaxSegment Normal On Path RingsByRule Slants Steps Swing Turn VisibilityParameterId")]
     [InlineData(typeof(FamilySlant), "From HeldEnd HeldStart Own Tangent To")]
     [InlineData(typeof(FamilySlantTangent), "Centre Radius Side")]
     [InlineData(typeof(FamilyTurn), "Angle Centre Mid Radius")]
