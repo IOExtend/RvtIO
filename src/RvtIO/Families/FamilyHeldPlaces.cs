@@ -105,7 +105,9 @@ internal static class FamilyHeldPlaces
                 continue;
             }
             // A plane that is where the instance stands in every type holds nothing.
-            if (StaysAtOrigin(records, placement, held, shape.Link.HostFamilyId, shape, LoadedRecords(family, shape), sources, values)) continue;
+            // An instance turned about an axis it stands off has its origin carried away: no plane through it stays.
+            if (placement.Turn is not { Frame: not null }
+                && StaysAtOrigin(records, placement, held, shape.Link.HostFamilyId, shape, LoadedRecords(family, shape), sources, values)) continue;
             // A text the loaded families are given is a number of each type (see FamilyRecords.HostTexts), which calculates the offsets.
             if (computedShape == null || held.Inputs.Any(input => FamilyNested.GivesText(types, input) && !records.HostTexts.ContainsKey(input)))
             {
@@ -117,6 +119,9 @@ internal static class FamilyHeldPlaces
             if (atSaved != null)
                 sources = [.. sources.Select(source =>
                     source.Plane is { } plane ? source with { Faces = On(atSaved, placement, plane) } : source)];
+            // What a face is as saved, to tell in a type whether it stands as it did across its normal (see AcrossRefusal).
+            if (atSaved != null && placement.Turn is { Frame: not null })
+                sources = [.. sources.Select(source => source.Faces is { } on ? source with { Saved = SavedOf(atSaved, placement, on) } : source)];
             double Off(int i) => Placed(atSaved!, placement, held.Offsets[i].Axis, sources[i]) - held.Offsets[i].Offset;
             if (atSaved == null || Enumerable.Range(0, sources.Count).Any(i => !(Math.Abs(Off(i)) <= Tolerance)))
             {
@@ -132,7 +137,7 @@ internal static class FamilyHeldPlaces
             // An instance no type shows (not among the placements) has no number of the host to take it.
             int shown = placements.FindIndex(item => item.ElementId == held.ElementId);
             double[]? flexSlopes = null;
-            if (stretch && shown >= 0 && FlexOf(calc, records, prepared.SavedValues!, stored) is { } flex)
+            if (stretch && shown >= 0 && placement.Turn is not { Frame: not null } && FlexOf(calc, records, prepared.SavedValues!, stored) is { } flex)
             {
                 int change = variables.Count;
                 variables.Add(new(0, false));
@@ -186,15 +191,90 @@ internal static class FamilyHeldPlaces
                 }
             }
         }
-        if (kept.Count == model.HeldPlanes.Count) return WithMovedTexts(prepared, types, records);
-        return WithMovedTexts(prepared with
+        // A hold kept as saved on an instance turned about an axis it stands off is where the turn takes it only in the saved turn.
+        foreach (var held in kept)
+            if (placements.SingleOrDefault(item => item.ElementId == held.ElementId)?.Turn is { Frame: not null } stand)
+                for (int index = 0; index < values.Count; index++)
+                    if (stand.AngleOf(values[index]) is var (angle, why) && (why != null || angle != 0))
+                        refusals[index] ??= new("unsupported-construct", held.Detail);
+        IReadOnlyList<RvtFamilyRefusal?> Texts() =>
+            [.. refusals.Select((refusal, index) => prepared.MovedTexts.ElementAtOrDefault(index) ?? refusal)];
+        if (kept.Count == model.HeldPlanes.Count)
+            return WithMovedTexts(refusals.All(refusal => refusal == null) ? prepared : prepared with { MovedTexts = Texts() }, types, records);
+        var result = prepared with
         {
             Model = model with { Variables = variables, Equations = equations, HeldPlanes = kept, Placements = placements },
             ComputedValues = computed,
-            MovedTexts = [.. refusals.Select((refusal, index) => prepared.MovedTexts.ElementAtOrDefault(index) ?? refusal)],
             HeldCalcs = calculated,
-        }, types, records);
+        };
+        // A face that a type moves across its normal is no place the instances on it are known to follow.
+        foreach (var calc in calculated.Where(calc => calc.Placement.Turn is { Frame: not null }))
+            for (int index = 0; index < types.Types.Count; index++)
+                if (refusals[index] == null && prepared.MovedTexts.ElementAtOrDefault(index) == null
+                    && AcrossRefusal(result, calc, records, ElementMeshes.ValuesIn(result, types, index)) is { } moved)
+                    refusals[index] = moved;
+        return WithMovedTexts(result with { MovedTexts = Texts() }, types, records);
     }
+
+    /// <summary>Why the instances that stand on a face of an instance turned about an axis it stands off may not follow it in the
+    /// type whose numbers are given: they stand where they were across the normal of the face (the model holds those places), so
+    /// the face must be the same there: the same corners across its normal, as the loaded family builds it where the type turns
+    /// the instance. Null where it is, and where the type is refused anyway.</summary>
+    private static RvtFamilyRefusal? AcrossRefusal(FamilyPreparation prepared, HeldCalc calc, FamilyRecords records,
+        IReadOnlyDictionary<long, double> values)
+    {
+        var model = prepared.Model!;
+        var stand = calc.Placement.Turn!;
+        var faces = Enumerable.Range(0, calc.Ids.Count).Where(i => calc.Held.Offsets[i].Tag != stand.ImageTag
+            && calc.Sources[i].Faces != null && calc.Sources[i].Saved != null).ToList();
+        if (faces.Count == 0) return null;
+        var (shown, _) = ElementMeshes.ShownModel(model, values);
+        if (shown == null || FamilySolver.Solve(shown, values, keepStored: true, holdsOf: model).Positions is not { } positions) return null;
+        var (basis, origin, _) = stand.Turned(calc.Placement.Basis, calc.Placement.Origin, values, positions, model.Variables);
+        if (basis == null) return null;
+        double[] at = [.. positions];
+        for (int axis = 0; axis < 3; axis++) at[calc.Placement.Origin[axis]] = origin![axis];
+        var turned = calc.Placement with { Basis = basis };
+        var (placed, _) = FamilyNested.Solve(calc.Shape, turned, records, values, at);
+        if (placed == null) return null;
+        RvtFamilyRefusal moved = new("unsupported-construct", calc.Held.Detail);
+        foreach (int i in faces)
+        {
+            if (MatchedFaces(placed, turned, calc.Sources[i]) is not { } found) return moved;
+            for (int face = 0; face < found.Count; face++)
+            {
+                var saved = calc.Sources[i].Saved![face];
+                if (!SameCorners([.. Vertices(found[face])], saved.Vertices, saved.Normal, centred: false)) return moved;
+            }
+        }
+        return null;
+    }
+
+    private static IEnumerable<double[]> Vertices(GeoFace face) =>
+        (face.OuterVertices ?? []).Concat(face.InnerVertices?.SelectMany(ring => ring) ?? []);
+
+    /// <summary>The faces that a hold is on as the loaded family builds them for a solution, as they were found (<see cref="On"/>);
+    /// null where the loaded family builds another number of them.</summary>
+    private static List<GeoFace>? HeldFaces(NestedSolution solution, FamilyPlacement placement, BuiltOn held)
+    {
+        List<FamilyFaceKey> identities = [];
+        var built = FamilyNested.Faces(solution, placement, 0, identities);
+        var faces = new List<GeoFace>();
+        foreach (var (element, identity, ordinal, count) in held.Faces)
+        {
+            // The same faces of the same form: as many as saved, so that the one held is the one that is meant.
+            var same = Enumerable.Range(0, built.Count).Where(i => built[i].ElementId == element && identities[i].Equals(identity)).ToList();
+            if (same.Count != count) return null;
+            faces.Add(built[same[ordinal]].Face);
+        }
+        return faces;
+    }
+
+    private static List<SavedFace> SavedOf(NestedSolution solution, FamilyPlacement placement, BuiltOn on) =>
+        [.. (HeldFaces(solution, placement, on) ?? []).Select(face => new SavedFace([.. face.Normal], [.. Vertices(face)]))];
+
+    /// <summary>The normal of a face as the loaded family builds it for the saved type, and its corners.</summary>
+    internal sealed record SavedFace(double[] Normal, IReadOnlyList<double[]> Vertices);
 
     /// <summary>The refusals of the types that give a text, which a loaded family is given, to a plane still held as saved
     /// another text than the saved type does: only the planes not calculated are held, and each of those is the same in every type
@@ -237,13 +317,23 @@ internal static class FamilyHeldPlaces
         IReadOnlyDictionary<long, double> saved, IReadOnlyList<double> stored)
     {
         var held = calc.Held;
-        // A type that gives the instance what the saved one does has it as saved.
-        if (held.Inputs.All(input => Of(values, input) == Of(saved, input))) return [.. held.Offsets.Select(offset => offset.Offset)];
+        // An instance turned about an axis it stands off: the planes held in the frame it has once turned (all but the one its image
+        // is aligned to) are where the turn takes them, from the turned origin, which the host solves unturned.
+        var stand = calc.Placement.Turn is { Frame: not null } turn ? turn : null;
+        double angle = 0;
+        if (stand != null)
+        {
+            var (turned, why) = stand.AngleOf(values);
+            if (why != null) return null;
+            angle = turned;
+        }
+        // A type that gives the instance what the saved one does has it as saved, if it turns it as the saved one does.
+        if (angle == 0 && held.Inputs.All(input => Of(values, input) == Of(saved, input))) return [.. held.Offsets.Select(offset => offset.Offset)];
         // Another loaded family chosen for the instance places them itself.
         if (FamilyNested.Chosen(calc.Placement, records, values) is var chosen && chosen != calc.Placement.SymbolId
             && records.Symbols!.Any(symbol => symbol.Id == chosen && symbol.FamilyId != calc.Shape.Link.HostFamilyId))
         {
-            if (!calc.Variants.TryGetValue(chosen, out var variant)) return null;
+            if (stand != null || !calc.Variants.TryGetValue(chosen, out var variant)) return null;
             calc = variant with { Ids = calc.Ids };
         }
         // An already prepared host has the stretch variables in its stored positions.
@@ -251,7 +341,20 @@ internal static class FamilyHeldPlaces
             stored = [.. stored, .. new double[flex.Variable + 1 - stored.Count]];
         var (solution, _) = FamilyNested.Solve(calc.Shape, calc.Placement, records, values, stored, calc.Asked);
         if (solution == null) return null;
-        double[] found = [.. Enumerable.Range(0, calc.Ids.Count).Select(i => Placed(solution, calc.Placement, held.Offsets[i].Axis, calc.Sources[i]))];
+        var turnedPlacement = stand == null || angle == 0 ? calc.Placement
+            : calc.Placement with { Basis = FamilyBasisTurn.About(calc.Placement.Basis, stand.Across, stand.Normal, angle) };
+        double[] moved = stand == null || angle == 0 ? [0, 0, 0] : stand.OriginMoved(calc.Placement.Origin, stored, angle);
+        double[] found = new double[calc.Ids.Count];
+        for (int i = 0; i < found.Length; i++)
+        {
+            bool carried = stand != null && held.Offsets[i].Tag != stand.ImageTag;
+            // Only a face is known to follow the turn: what it is across its normal is checked for each type (AcrossRefusal). One
+            // across the axis of the turn turns in its own plane, which its corners need not show, and what stands on it would turn too.
+            if (carried && (calc.Sources[i].Plane == null || angle != 0 && held.Offsets[i].Axis != stand!.Across && held.Offsets[i].Axis != stand.Normal))
+                return null;
+            found[i] = carried ? PlacedFace(solution, turnedPlacement, held.Offsets[i].Axis, calc.Sources[i]) + moved[held.Offsets[i].Axis]
+                : Placed(solution, calc.Placement, held.Offsets[i].Axis, calc.Sources[i]);
+        }
         return found.All(double.IsFinite) ? found : null;
     }
 
@@ -362,23 +465,58 @@ internal static class FamilyHeldPlaces
     private static double Placed(NestedSolution solution, FamilyPlacement placement, int axis, Source source)
     {
         if (source.Plane == null) return source.Sign * (source.Variable is int variable ? solution.Positions[variable] : source.Stored);
-        if (source.Faces is not { Faces.Count: > 0 } held) return double.NaN;
-        List<FamilyFaceKey> identities = [];
-        var built = FamilyNested.Faces(solution, placement, 0, identities);
+        if (source.Faces is not { Faces.Count: > 0 } held || HeldFaces(solution, placement, held) is not { } faces) return double.NaN;
+        return AlongAxis(solution, faces, axis);
+    }
+
+    // Where the faces lie along the axis from the origin of the solution; not a number where they are not in one plane across it.
+    private static double AlongAxis(NestedSolution solution, IEnumerable<GeoFace> faces, int axis)
+    {
         double? at = null;
-        foreach (var (element, identity, ordinal, count) in held.Faces)
-        {
-            // The same faces of the same form: as many as saved, so that the one held is the one that is meant.
-            var same = Enumerable.Range(0, built.Count).Where(i => built[i].ElementId == element && identities[i].Equals(identity)).ToList();
-            if (same.Count != count) return double.NaN;
-            foreach (var point in built[same[ordinal]].Face.OuterVertices!)
+        foreach (var face in faces)
+            foreach (var point in face.OuterVertices!)
             {
                 double value = point[axis] - solution.Origin[axis];
                 if (at is double first && !(Math.Abs(value - first) <= Tolerance)) return double.NaN;
                 at ??= value;
             }
-        }
         return at ?? double.NaN;
+    }
+
+    // The place of a face of a stand that turns, in the type the solution is for (see MatchedFaces).
+    private static double PlacedFace(NestedSolution solution, FamilyPlacement placement, int axis, Source source) =>
+        MatchedFaces(solution, placement, source) is { } faces ? AlongAxis(solution, faces, axis) : double.NaN;
+
+    /// <summary>The faces a loaded family builds for a type that are the faces held, as saved, when the turn of the instance leaves
+    /// them no identity (another form of the loaded family builds the end face of a bend than the one that builds it straight): each
+    /// held face is the one face built with the same normal as saved and the same outline, which may stand elsewhere across that
+    /// normal (<see cref="AcrossRefusal"/> says whether it does). Null where there is not exactly one such face for each.</summary>
+    private static List<GeoFace>? MatchedFaces(NestedSolution solution, FamilyPlacement placement, Source source)
+    {
+        if (source.Saved is not { Count: > 0 } saved) return null;
+        var built = FamilyNested.Faces(solution, placement).Select(face => face.Face).ToList();
+        var found = new List<GeoFace>();
+        foreach (var face in saved)
+        {
+            var same = built.Where(item => Enumerable.Range(0, 3).All(c => Math.Abs(item.Normal[c] - face.Normal[c]) <= Tolerance)
+                && SameCorners([.. Vertices(item)], face.Vertices, face.Normal, centred: true)).ToList();
+            if (same.Count != 1) return null;
+            found.Add(same[0]);
+        }
+        return found;
+    }
+
+    // Whether two faces with the normal have the same corners across it (the same outline, but for where it is), or, not
+    // centred, the same corners where they stand across it.
+    internal static bool SameCorners(IReadOnlyList<double[]> now, IReadOnlyList<double[]> saved, double[] normal, bool centred)
+    {
+        if (now.Count == 0 || now.Count != saved.Count) return false;
+        int[] across = [.. Enumerable.Range(0, 3).Where(c => c != Enumerable.Range(0, 3).MaxBy(k => Math.Abs(normal[k])))];
+        double[] Centre(IReadOnlyList<double[]> corners) => [.. across.Select(c => centred ? corners.Average(corner => corner[c]) : 0)];
+        double[] a = Centre(now), b = Centre(saved);
+        bool Within(IReadOnlyList<double[]> these, double[] from, IReadOnlyList<double[]> those, double[] to) => these.All(point => those.Any(other =>
+            across.Select((c, k) => Math.Abs(point[c] - from[k] - (other[c] - to[k]))).All(distance => distance <= Tolerance)));
+        return Within(saved, b, now, a) && Within(now, a, saved, b);
     }
 
     // The faces the loaded family builds that lie on a plane of the host.
@@ -411,6 +549,10 @@ internal static class FamilyHeldPlaces
     internal sealed record Source(int? Variable, double Stored, double Sign, FamilyLocalPlane? Plane = null, BuiltOn? Faces = null,
         FamilyPlaneRecord? Datum = null)
     {
+        /// <summary>The faces of <c>Faces</c> as the loaded family builds them for the saved type, kept for an instance off the axis
+        /// of the revolution that turns it.</summary>
+        internal IReadOnlyList<SavedFace>? Saved { get; init; }
+
         internal IReadOnlyList<int> Through { get; init; } = [];
     }
 

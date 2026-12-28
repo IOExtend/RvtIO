@@ -330,4 +330,45 @@ public sealed class FamilyHeldPlacesTests
         };
         return (host, shape, new FamilyPlacement(Instance, SymbolId, SymbolId, [0, 0, 0], placed, null));
     }
+
+    private static readonly double[][] Square = [[0, 1, 0], [1, 1, 0], [1, 1, 1], [0, 1, 1]];
+
+    private static double[][] Shifted(double[][] corners, double x, double y, double z) => [.. corners.Select(c => new[] { c[0] + x, c[1] + y, c[2] + z })];
+
+    // A face of a bend's end that the loaded family builds as another face than the one saved is the held face when its corners
+    // across its normal are those saved, wherever it stands along that normal; it is then compared as it stands (not centred) to
+    // say whether the clamps on it stay put.
+    [Fact]
+    public void FacesAreTheSameAcrossTheirNormalWhateverTheirPlaceAlongIt()
+    {
+        double[] normal = [0, 1, 0];
+
+        Assert.True(FamilyHeldPlaces.SameCorners(Shifted(Square, 0, 2.5, 0), Square, normal, centred: false));
+        // The outline moved across the normal is the same outline only when the faces are compared centred.
+        Assert.False(FamilyHeldPlaces.SameCorners(Shifted(Square, 0.5, 0, 0), Square, normal, centred: false));
+        Assert.True(FamilyHeldPlaces.SameCorners(Shifted(Square, 0.5, 2, -0.25), Square, normal, centred: true));
+    }
+
+    [Fact]
+    public void FacesOfAnotherOutlineOrCornerCountAreNotTheSame()
+    {
+        double[] normal = [0, 1, 0];
+        double[][] wider = [[0, 1, 0], [2, 1, 0], [2, 1, 1], [0, 1, 1]];
+        double[][] more = [.. Square, [0.5, 1, 1.5]];
+
+        Assert.False(FamilyHeldPlaces.SameCorners(wider, Square, normal, centred: false));
+        Assert.False(FamilyHeldPlaces.SameCorners(wider, Square, normal, centred: true));
+        Assert.False(FamilyHeldPlaces.SameCorners(more, Square, normal, centred: false));
+        // A corner twice does not stand for two corners: the corners are compared one for one in count, and both ways.
+        Assert.False(FamilyHeldPlaces.SameCorners([.. Square, Square[0]], Square, normal, centred: false));
+        Assert.False(FamilyHeldPlaces.SameCorners(Square, [Square[0], Square[0], Square[1], Square[2]], normal, centred: false));
+        Assert.False(FamilyHeldPlaces.SameCorners([Square[0], Square[0], Square[1], Square[2]], Square, normal, centred: false));
+        // A face with no corners is no face.
+        Assert.False(FamilyHeldPlaces.SameCorners([], Square, normal, centred: true));
+        Assert.False(FamilyHeldPlaces.SameCorners([], [], normal, centred: true));
+        // One corner moved by more than the tolerance is another outline.
+        Assert.False(FamilyHeldPlaces.SameCorners(Shifted(Square, 1e-6, 0, 0), Square, normal, centred: false));
+        // The normal names the axis the corners are not compared along: along y here, so the same outline in x and z.
+        Assert.True(FamilyHeldPlaces.SameCorners(Shifted(Square, 0, 1e-6, 0), Square, normal, centred: false));
+    }
 }

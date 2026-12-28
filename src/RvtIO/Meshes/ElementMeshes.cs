@@ -394,30 +394,39 @@ public static class ElementMeshes
             .Select(combination => combination.ElementId).ToHashSet();
         var elements = new List<ElementMesh>();
         // The stand of an instance in this type: turned by the angles its parameters give, or why the type has none.
-        (FamilyPlacement? Stood, RvtFamilyRefusal? Refusal) Stand(FamilyPlacement placement)
+        (FamilyPlacement? Stood, IReadOnlyList<double>? At, RvtFamilyRefusal? Refusal) Stand(FamilyPlacement placement)
         {
+            // The places the origin of the instance is read from: those the type solves, but for an instance off the axis of a
+            // revolution, which stands where the turn takes it.
+            IReadOnlyList<double> at = positions;
             // An instance on the cap of a revolution turns with the angle that this type gives it.
             if (placement.Turn is { } stand)
             {
-                var (basis, unturned) = stand.Turned(placement.Basis, values, positions, model.Variables);
-                if (basis == null) return (null, unturned);
+                var (basis, origin, unturned) = stand.Turned(placement.Basis, placement.Origin, values, positions, model.Variables);
+                if (basis == null) return (null, null, unturned);
                 placement = placement with { Basis = basis };
+                if (origin != null)
+                {
+                    var turnedAt = positions.ToArray();
+                    for (int axis = 0; axis < 3; axis++) turnedAt[placement.Origin[axis]] = origin[axis];
+                    at = turnedAt;
+                }
             }
             // An instance turned by a labelled angle stands at the angle this type gives it.
             if (placement.Spin is { } spin)
             {
                 var (spun, unspun) = spin.Turned(placement.Basis, values);
-                if (spun == null) return (null, unspun);
+                if (spun == null) return (null, null, unspun);
                 placement = placement with { Basis = spun };
             }
             // So does one that stands along a leg whose angle a label gives.
             if (placement.Leg is { } leg)
             {
                 var (basis, unturned) = leg.Turned(placement.Basis, values);
-                if (basis == null) return (null, unturned);
+                if (basis == null) return (null, null, unturned);
                 placement = placement with { Basis = basis };
             }
-            return (placement, null);
+            return (placement, at, null);
         }
         foreach (int id in prepared.Elements)
         {
@@ -430,7 +439,7 @@ public static class ElementMeshes
                     elements.Add(new ElementMesh { ElementId = id, Coverage = MeshCoverage.Complete });
                     continue;
                 }
-                var (stoodCarried, unstoodCarried) = Stand(placement);
+                var (stoodCarried, carriedAt, unstoodCarried) = Stand(placement);
                 if (stoodCarried == null) return new(null, unstoodCarried);
                 if (!carried.TakesTheSame(values)) return new(null, carried.Why);
                 var finished = materialOf;
@@ -441,7 +450,7 @@ public static class ElementMeshes
                 }
                 var (kept, keptFailed) = CarriedMeshes(carried, finished, facetsPerTurn > 0);
                 if (keptFailed > 0) return Refused("degenerate-geometry", id);
-                double[] moved = [.. placement.Origin.Select(variable => positions[variable] - model.Variables[variable].Stored)];
+                double[] moved = [.. placement.Origin.Select(variable => carriedAt![variable] - model.Variables[variable].Stored)];
                 // A stand that turned is a rotation about the origin of the instance: the stored shape turns with it, from the stand
                 // the file stores to the stand of this type.
                 var turn = FamilyNested.RotationBetween(placement.Basis, stoodCarried.Basis);
@@ -463,10 +472,10 @@ public static class ElementMeshes
                     elements.Add(new ElementMesh { ElementId = id, Coverage = MeshCoverage.Complete });
                     continue;
                 }
-                var (stood, unstood) = Stand(placement);
+                var (stood, standAt, unstood) = Stand(placement);
                 if (stood == null) return new(null, unstood);
                 placement = stood;
-                var (placed, why) = FamilyNested.Solve(instance.Shape, placement, records!, values, positions);
+                var (placed, why) = FamilyNested.Solve(instance.Shape, placement, records!, values, standAt!);
                 if (placed == null) return new(null, why);
                 if (DrawnInstance(instance, placed, placement, materialOf, facetsPerTurn) is not { } nestedFaces)
                     return Refused("degenerate-geometry", id);

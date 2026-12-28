@@ -128,9 +128,12 @@ internal static class FamilyNested
     /// sweep that has them has the one.</summary>
     internal static NestedPlacementState WithStyleOfCategory(NestedPlacementState state, FamilyRecords records)
     {
-        (int? Category, int? Material) Style(int form) => (
-            records.Referrers.FirstOrDefault(r => r.RecordId == form && r.Field == "GenSweep.m_categoryId")?.TargetId,
-            records.Referrers.FirstOrDefault(r => r.RecordId == form && r.Field == "GenSweep.m_materialId")?.TargetId);
+        // A category or material that is no record (-1, none) is the value the file stores, which two forms may share.
+        (long? Category, long? Material) Style(int form) => (
+            records.Referrers.FirstOrDefault(r => r.RecordId == form && r.Field == "GenSweep.m_categoryId")?.TargetId
+                ?? records.Sweeps?.FirstOrDefault(sweep => sweep.Id == form)?.CategoryId,
+            records.Referrers.FirstOrDefault(r => r.RecordId == form && r.Field == "GenSweep.m_materialId")?.TargetId
+                ?? records.Sweeps?.FirstOrDefault(sweep => sweep.Id == form)?.MaterialId);
         var sweeps = state.Shape.Model.Sweeps.Where(sweep => Style(sweep.ElementId).Category != null)
             .Select(sweep => (Sweep: sweep, Style: Style(sweep.ElementId))).ToList();
         var added = new Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>(state.Stored);

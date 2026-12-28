@@ -100,23 +100,47 @@
   // about the axis of the revolution by the change of that angle from the one the file stores, or the type has none of it.
   const turnedBasis = (placement, values, positions, stored) => {
     const { turn } = placement;
-    for (const parameter of [turn.start, turn.end]) {
+    for (const parameter of [turn.start, turn.end, turn.lineParameter ?? null]) {
       if (parameter !== null && !values.has(parameter)) return refusal('underdetermined', parameter);
     }
     const start = turn.start !== null ? values.get(turn.start) : turn.startStored;
     const end = turn.end !== null ? values.get(turn.end) : turn.endStored;
-    // The caps are numbered for a turn that runs from the start angle up to the end angle; a type that reverses it is not known.
-    const span = end - start;
+    // The caps are numbered for a turn that runs from the start angle up to the end angle, or, for an instance off the axis, down
+    // from it (seen so); a type that reverses the way the file runs the turn is not known.
+    const span = turn.frame === undefined ? end - start : (end - start) * Math.sign(turn.endStored - turn.startStored);
     if (!(span > TOLERANCE && span <= 2 * Math.PI + TOLERANCE)) return refusal('unsupported-construct', `sweep of ${turn.revolution}`);
     // A whole turn has no cap to stand on.
     if (span >= 2 * Math.PI - TOLERANCE) {
       return refusal('unsupported-construct', `whole turn of revolution ${turn.revolution} that holds an instance`);
     }
-    if (turn.fixed.some((variable) => !(Math.abs(positions[variable] - stored[variable]) <= TOLERANCE))) {
+    const angle = turn.factor * (turn.atEnd ? end - turn.endStored : start - turn.startStored);
+    if (turn.fixed.some((variable) => !(turn.frame ?? []).includes(variable) && !(Math.abs(positions[variable] - stored[variable]) <= TOLERANCE))) {
       return refusal('unsupported-construct', `turn of revolution ${turn.revolution} that holds an instance`);
     }
-    const angle = turn.factor * (turn.atEnd ? end - turn.endStored : start - turn.startStored);
-    return { basis: turnedAbout(placement.basis, turn.across, turn.normal, angle) };
+    if (turn.frame === undefined) return { basis: turnedAbout(placement.basis, turn.across, turn.normal, angle) };
+    const [originAcross, originNormal, axisAcross, axisNormal] = turn.frame;
+    // The label of the line the instance is aligned to turns against the basis (FamilyStandTurn.Turned).
+    if (turn.lineParameter !== undefined && !(values.get(turn.lineParameter) >= -TOLERANCE
+      && Math.abs(values.get(turn.lineParameter) - turn.lineStored + angle) <= TOLERANCE)) {
+      return refusal('unsupported-construct', `angle ${turn.lineParameter} that turns a line of an instance`);
+    }
+    if (turn.lineStart !== undefined && Math.abs(angle) > TOLERANCE
+      && !(Math.abs(positions[turn.lineStart[0]] - positions[axisAcross]) <= TOLERANCE
+        && Math.abs(positions[turn.lineStart[1]] - positions[axisNormal]) <= TOLERANCE)) {
+      return refusal('unsupported-construct', `turn of revolution ${turn.revolution} that holds an instance`);
+    }
+    if (!(Math.abs(positions[originAcross] - positions[axisAcross] - (stored[originAcross] - stored[axisAcross])) <= TOLERANCE
+      && Math.abs(positions[originNormal] - positions[axisNormal] - (stored[originNormal] - stored[axisNormal])) <= TOLERANCE)) {
+      return refusal('unsupported-construct', `turn of revolution ${turn.revolution} that holds an instance`);
+    }
+    // The origin turns about the axis as the basis does (FamilyBasisTurn.Point).
+    const radius = placement.origin.map((variable) => positions[variable]);
+    radius[turn.across] -= positions[axisAcross];
+    radius[turn.normal] -= positions[axisNormal];
+    const about = turnedAbout([radius], turn.across, turn.normal, angle)[0];
+    about[turn.across] += positions[axisAcross];
+    about[turn.normal] += positions[axisNormal];
+    return { basis: turnedAbout(placement.basis, turn.across, turn.normal, angle), origin: about };
   };
 
   // The basis of an instance turned by a labelled angle to a line (FamilyAngleTurn.Turned): it turns in the plane it stands on by
@@ -246,6 +270,7 @@
     // The line a leg along no axis lies on places the corners of that leg.
     for (const slant of sweep.slants ?? []) if (slant !== null) used.push(...slant[0].flat(), ...(slant.length > 4 ? [...slant[4][0], slant[4][1]] : []));
     if (sweep.turn) used.push(sweep.turn.radius, sweep.turn.angle);
+    if ((sweep.profileAt ?? -1) >= 0) used.push(sweep.profileAt);
     const along = sweep.steps[sweep.on][0];
     for (const vertex of [...sweep.loops.flat(), ...sweep.gaps.flat()]) {
       for (let axis = 0; axis < 3; axis++) if (axis !== along) used.push(vertex[axis]);
@@ -719,7 +744,7 @@
       for (const extrusion of model.extrusions) usedByExtrusion(extrusion).forEach((variable) => used.add(variable));
       for (const revolution of model.revolutions) usedByRevolution(revolution).forEach((variable) => used.add(variable));
       for (const sweep of model.sweeps) usedBySweep(sweep).forEach((variable) => used.add(variable));
-      for (const placement of model.placements) [...placement.origin, ...(placement.turn?.fixed ?? []), ...(placement.flex ? [placement.flex.variable] : [])].forEach((variable) => used.add(variable));
+      for (const placement of model.placements) [...placement.origin, ...(placement.turn?.fixed ?? []), ...(placement.turn?.frame ?? []), ...(placement.turn?.lineStart ?? []), ...(placement.flex ? [placement.flex.variable] : [])].forEach((variable) => used.add(variable));
       for (const end of arcEnds) [...end.slice(0, 5), ...(end[7] ? [end[7][0]] : [])].forEach((variable) => used.add(variable));
       // The groups that stay, verified or not, and what C# alone reads (FamilySolver.UsedUnseen).
       for (const variable of model.used ?? []) used.add(variable);
@@ -1284,6 +1309,11 @@
     return at;
   };
 
+  // Where the profile stands across the leg it is drawn on: the corner of the path there, or where the leg starts for a profile turned
+  // across a leg that an arc rounds (profileAt).
+  const sweepProfileAcross = (sweep, positions, across) =>
+    (sweep.profileAt ?? -1) >= 0 ? positions[sweep.profileAt] : sweepCorner(sweep, positions, sweep.on)[across];
+
   // The unit vector a leg of the path runs along.
   const sweepRun = (sweep, positions, segment) => {
     const count = sweep.steps.length;
@@ -1365,7 +1395,7 @@
     const across = 3 - sweep.normal - along;
     const sideFirst = (along + 1) % 3 === across;
     const way = sideOfStep(sweep.normal, sweep.steps[sweep.on])[1];
-    const origin = sweepCorner(sweep, positions, sweep.on)[across];
+    const origin = sweepProfileAcross(sweep, positions, across);
     return outlines(sweep, along, positions, facetsPerTurn).map(({ points, segments }) => ({
       points: points.map(([u, v]) => (sideFirst ? [way * (u - origin), v] : [way * (v - origin), u])),
       segments,
@@ -1380,7 +1410,7 @@
     const across = 3 - sweep.normal - along;
     const sideFirst = (along + 1) % 3 === across;
     const way = sideOfStep(sweep.normal, sweep.steps[sweep.on])[1];
-    const origin = sweepCorner(sweep, positions, sweep.on)[across];
+    const origin = sweepProfileAcross(sweep, positions, across);
     return sweep.loops.flatMap((loop, l) => loop.flatMap((corner, i) => {
       const arc = sweep.arcs[l][i];
       if (arc === null || arc[5] !== 0) return [];
@@ -1618,7 +1648,7 @@
     const across = 3 - sweep.normal - along;
     const sideFirst = (along + 1) % 3 === across;
     const way = sideOfStep(sweep.normal, sweep.steps[sweep.on])[1];
-    const origin = sweepCorner(sweep, positions, sweep.on)[across];
+    const origin = sweepProfileAcross(sweep, positions, across);
     const at = (corner) => {
       const [m, b] = sideFirst ? [positions[corner[(along + 1) % 3]], positions[corner[(along + 2) % 3]]]
         : [positions[corner[(along + 2) % 3]], positions[corner[(along + 1) % 3]]];
@@ -4486,10 +4516,13 @@
           }
           // An instance on a cap of a revolution whose angle a parameter gives turns with the angle this type gives it.
           let stood = placement;
+          let standAt = placement.origin.map((variable) => positions[variable]);
           if (placement.turn !== undefined) {
             const turned = turnedBasis(placement, values, positions, model.stored);
             if (turned.refusal) return turned;
             stood = { ...placement, basis: turned.basis };
+            // An instance off the axis stands where the turn takes it.
+            if (turned.origin !== undefined) standAt = turned.origin;
           }
           if (placement.spin !== undefined) {
             const spun = spunBasis(placement, values);
@@ -4509,7 +4542,7 @@
             const finish = instance.material;
             if (finish !== undefined && !values.has(finish)) return refusal('underdetermined', finish);
             if (instance.meshes === null) return refusal('degenerate-geometry', id);
-            const moved = placement.origin.map((variable) => (positions[variable] - model.stored[variable]) * scale);
+            const moved = placement.origin.map((variable, axis) => (standAt[axis] - model.stored[variable]) * scale);
             // A stand that turned is a rotation about the origin of the instance: the stored shape turns with it, from the stand the
             // file stores to the stand of this type (ElementMeshes.Moved).
             const turn = rotationBetween(placement.basis, stood.basis);
@@ -4533,7 +4566,7 @@
             });
             continue;
           }
-          const solved = solveInstance(instance, given, placement.origin.map((variable) => positions[variable]), stood, positions);
+          const solved = solveInstance(instance, given, standAt, stood, positions);
           if (solved.refusal) return solved;
           const cut = drawInstance(solved);
           const meshes = cut === null ? null : meshesOf(cut, (face) => face.material, scale);

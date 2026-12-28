@@ -170,6 +170,49 @@ public class FamilyFixedBendTests
         }, $"curve {Arc}");
     }
 
+    // The top plane stops the upright leg at the cap of the sweep, named by the edge of the leg that the cap ends (the file's history
+    // of the sweep says which leg a tag runs along).
+    private static FamilyRecords AtCapEdge(int sub, bool history = true)
+    {
+        var records = Records();
+        var sweep = records.Sweeps![0];
+        return records with
+        {
+            Dimensions = [.. records.Dimensions.Select(dimension => dimension.Id == Top
+                ? dimension with { References = [dimension.References[0], new(sweep.Id, 14, sub)] } : dimension)],
+            Sweeps = [sweep with { EdgeRuns = history ? new Dictionary<int, int> { [14] = Upright } : new Dictionary<int, int>() }],
+        };
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(2.5)]
+    public void ThePlaneOfTheEndOfTheUprightLegHoldsItWhereTheCapEdgeEndsAtIt(double height) =>
+        Assert.Equal(Expected(height), SyntheticSweep.Volume(SyntheticSweep.Faces(AtCapEdge(1), 720, (SyntheticSweep.Width, 2), (SyntheticSweep.Height, height), (SyntheticSweep.Depth, 0.2))), 1e-9);
+
+    // Whether every relation of the model holds at the places the file stores, in the type the file was saved at.
+    private static bool HoldsAsStored(FamilyRecords records)
+    {
+        var model = FamilyModelBuilder.Build(records).Model!;
+        var saved = new Dictionary<long, double> { [SyntheticSweep.Width] = 2, [SyntheticSweep.Height] = 2, [SyntheticSweep.Depth] = 0.2 };
+        return model.Equations.All(equation => Math.Abs(equation.Terms.Select((term, at) => FamilySolver.Coefficient(term, at, null)
+            * model.Variables[term.Variable].Stored).Sum() - (equation.TargetIn(saved).Target ?? double.NaN)) <= 1e-6);
+    }
+
+    // Sub 1 of the edge is the end the path runs to, where the upright leg ends at the top plane; sub 0 is the end it runs from,
+    // the corner of its arc, which that plane does not hold in the type the file was saved at.
+    [Fact]
+    public void TheEndsOfACapEdgeAreTheEndsOfTheLegItRunsAlong()
+    {
+        Assert.True(HoldsAsStored(AtCapEdge(1)));
+        Assert.False(HoldsAsStored(AtCapEdge(0)));
+    }
+
+    // Without the history the edge belongs to no leg.
+    [Fact]
+    public void AnEdgeOfNoKnownLegIsRefused() =>
+        SyntheticSweep.AssertRefused(AtCapEdge(1, history: false), "unrecognized-reference", $"reference of {Top} to tag 14 of element {Records().Sweeps![0].Id}");
+
     // A plane a label moves moves the free end of the leg with it: the file's choice of what stays is not known.
     private static Dictionary<long, double> Type(double offset) => new()
     {
@@ -197,5 +240,34 @@ public class FamilyFixedBendTests
 
         Assert.True(refusal is null, $"{refusal?.Code}: {refusal?.Detail}");
         Assert.NotNull(model);
+    }
+
+    // A second sweep along the same path reads the bend the first one has read, and is no error.
+    [Fact]
+    public void TwoSweepsAlongOneFixedBendReadItOnce()
+    {
+        var (model, refusal) = FamilyModelBuilder.Build(FamilyPressBendTests.Twin(Records()));
+
+        Assert.True(refusal is null, $"{refusal?.Code}: {refusal?.Detail}");
+        Assert.Equal(2, model!.Sweeps.Count);
+    }
+
+    // The end of an edge at the corner of two straight legs is on the mitre, not where the leg ends.
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void TheEndOfAnEdgeOnAMitreIsRefused(int sub)
+    {
+        var records = SyntheticSweep.Pi();
+        var sweep = records.Sweeps![0];
+        // The leg 62 runs along x from the plane 2 to the plane 3.
+        var (model, refusal) = FamilyModelBuilder.Build(records with
+        {
+            Dimensions = [.. records.Dimensions, SyntheticFamily.Alignment(35, 0, (sub == 1 ? 3 : 2, 0, -1), (sweep.Id, 14, sub))],
+            Sweeps = [sweep with { EdgeRuns = new Dictionary<int, int> { [14] = 62 } }],
+        });
+
+        Assert.Null(model);
+        Assert.Equal("unrecognized-reference", refusal!.Code);
     }
 }

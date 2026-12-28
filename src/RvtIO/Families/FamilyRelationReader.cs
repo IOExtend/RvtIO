@@ -2261,13 +2261,18 @@ internal static class FamilyRelationReader
             if (profile.Any(line => !line.IsStraight && line.Arc == null && line.Ellipse == null))
                 throw new Unread($"curve of revolution {key}");
 
-            var chains = Chains(profile, joints, $"profile of {key}");
+            // A circle the sketch holds as one closed arc is turned as its two half arcs, as the profile of an extrusion has it.
+            var circles = SplitProfileCircles(sketch, profile);
+            var chains = Chains(circles.Lines, [.. joints, .. circles.Joints], $"profile of {key}");
             // A chain no join closes is a loop with one corner that none makes: the builder holds its ends together.
             if (chains.Count == 0) throw new Unread($"profile of {key}");
+            // The halves join the lines only once the revolution is read: one that is not leaves none behind.
+            all.AddRange(circles.Halves);
+            joints.AddRange(circles.Joints);
             return new(key, sketch.Key, start, end, origin, normal, Host(sketch), [.. chains.Select(chain => chain.Curves)], axis.Id)
             {
-                CircleEdges = CircleEdges(record, sketch),
-                SideFaces = SideFaces(record, sketch, key, profile, axis, normal),
+                CircleEdges = CircleEdges(record, sketch, circles.Tags),
+                SideFaces = SideFaces(record, sketch, key, circles.Lines, axis, normal, circles.Tags),
                 CapFaces = CapFaces(record),
             };
         }
@@ -2282,12 +2287,12 @@ internal static class FamilyRelationReader
         // The faces [3, curve] of the history of a revolution are the ones its profile curves sweep; where it does not read there
         // are none, and a dimension to such a face refuses the family.
         private Dictionary<int, int> SideFaces(Record record, Record sketch, int owner, List<FamilySketchLine> profile, FamilySketchLine axis,
-            double[] normal)
+            double[] normal, Dictionary<int, int> halves)
         {
             var faces = new Dictionary<int, int>();
             try
             {
-                var line = Tagged(sketch);
+                var line = Tagged(sketch, halves);
                 foreach (var (tag, entry) in History(record, "GenSweepGStep").Faces)
                     if (entry is [3, var curve] && line(curve) is int id) faces.Add(tag, id);
             }
@@ -2343,12 +2348,12 @@ internal static class FamilyRelationReader
         // The edges [12, curve, 0] of the history of a revolution are the circles the ends of its profile curves turn. Only a
         // dimension to one of them needs them: where the history does not read, there are none, and such a dimension refuses
         // the family.
-        private Dictionary<int, int> CircleEdges(Record record, Record sketch)
+        private Dictionary<int, int> CircleEdges(Record record, Record sketch, Dictionary<int, int> halves)
         {
             var circles = new Dictionary<int, int>();
             try
             {
-                var line = Tagged(sketch);
+                var line = Tagged(sketch, halves);
                 foreach (var (tag, entry) in History(record, "GenSweepGStep").Edges)
                     if (entry is [12, var curve, 0] && line(curve) is int id) circles.Add(tag, id);
             }
@@ -2491,7 +2496,10 @@ internal static class FamilyRelationReader
             var (sides, ends) = SideFaces(record, Tagged(profile.Sketch, circles.Tags), path.ByTag);
             var read = new FamilySweepRecord(key, path.Sketch.Key, path.Origin, path.Normal, path.Copies == null ? Host(path.Sketch) : null,
                 path.Curves, path.Closed, profile.Sketch.Key, profile.Origin, profile.Normal, [.. loops.Select(loop => loop.Curves)], on, [.. planes.Select(Plane)],
-                sides, ends, Facets(elements[key])) { Levels = Levels(elements[key]) };
+                sides, ends, Facets(elements[key])) {
+                Levels = Levels(elements[key]), EdgeRuns = EdgeRuns(record, path.ByTag),
+                CategoryId = record.Find("GenSweep.m_categoryId", -1)?.Integer, MaterialId = record.Find("GenSweep.m_materialId", -1)?.Integer,
+            };
             // The halves of a circle join the lines only once the sweep is read: one that is not leaves none behind.
             all.AddRange(circles.Halves);
             joints.AddRange(circles.Joints);
@@ -2549,6 +2557,21 @@ internal static class FamilyRelationReader
                 Loaded = new(family.Records, family.SketchId, family.Loops, at, x, y, flipped, angle, parameters, values) { Formulas = formulas, FormulasNotRead = notRead, Sides = sides, UnjoinedCorners = family.Unjoined, Shift = shift, LineOfTag = family.OfTag },
                 EdgeHistory = ofBlend == null ? EdgeHistoryOf(sweep) : new Dictionary<int, int[]>(),
             };
+        }
+
+        /// <summary>The edges of a sweep that run along a segment of its path, by tag, with the curve of the path they run along: the
+        /// history gives them as 1, the curve of the profile whose end is swept, which end, and the segment (the way it gives the
+        /// side faces of that curve, which these edges bound). None where it holds none to read.</summary>
+        private static IReadOnlyDictionary<int, int> EdgeRuns(Record sweep, Func<long, int?> ofPath)
+        {
+            var runs = new Dictionary<int, int>();
+            try
+            {
+                foreach (var (tag, keys) in History(sweep, "GenSweepGStep").Edges)
+                    if (keys is [1, _, 0 or 1, var along] && ofPath(along) is int run) runs.Add(tag, run);
+            }
+            catch (Unread) { runs.Clear(); }
+            return runs;
         }
 
         /// <summary>The keys the history of a sweep gives each of its edges; none where it holds none to read.</summary>

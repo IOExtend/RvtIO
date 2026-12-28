@@ -96,6 +96,31 @@ public class FamilyPressBendTests
         Assert.Equal("inconsistent", solution.Refusal?.Code);
     }
 
+    // Where no line holds the leg, the arc is read as turned by the label where locks put its end level with its centre across the
+    // upright leg, whose plane is the one the leg ends at: the end is then a radius from the centre, as the sketch would hold it.
+    private static FamilyRecords Level(bool locked = true, int plane = 13) => Records() with
+    {
+        Dimensions =
+        [
+            .. Records().Dimensions.Where(dimension => dimension.Id is not (PressAlign or CornerAlongX or CornerAlongZ)),
+            SyntheticFamily.Alignment(170, 2, (plane, 0, -1), (Arc, 0, 0)) with { SegmentFlags = [locked ? FamilyRules.LockedSegmentFlag : FamilyRules.UnlockedSegmentFlag] },
+            SyntheticFamily.Alignment(171, 2, (plane, 0, -1), (Arc, 1, -1)) with { SegmentFlags = [locked ? FamilyRules.LockedSegmentFlag : FamilyRules.UnlockedSegmentFlag] },
+        ],
+    };
+
+    [Fact]
+    public void AnEndLockedLevelWithTheCentreReadsTheBendWithoutALine()
+    {
+        var (model, refusal) = FamilyModelBuilder.Build(Level());
+
+        Assert.True(refusal is null, $"{refusal?.Code}: {refusal?.Detail}");
+        Assert.NotNull(model);
+    }
+
+    [Fact]
+    public void AnEndLevelWithTheCentreByUnlockedAlignmentsIsRefused() =>
+        AssertRefused(Level(locked: false), $"curve {Slant} lies on no line");
+
     private static void AssertRefused(FamilyRecords records, string detail) => SyntheticSweep.AssertRefused(records, "unsupported-construct", detail);
 
     // The corner of the line is held by planes that stay: a plane that a label can move is no corner.
@@ -182,5 +207,27 @@ public class FamilyPressBendTests
         {
             Associations = [.. records.Associations, new(Reference, (long)RvtIO.BuiltIns.BuiltInParameter.IS_VISIBLE_PARAM, 140)],
         }, $"curve {Slant} lies on no line");
+    }
+
+    // A second sweep along the same path, whose profile planes are its own.
+    internal static FamilyRecords Twin(FamilyRecords records)
+    {
+        var sweep = records.Sweeps![0];
+        var twin = sweep with
+        {
+            Id = sweep.Id + 1000,
+            ProfilePlanes = [.. sweep.ProfilePlanes.Select(plane => plane with { ElementId = plane.ElementId + 1000 })],
+        };
+        return records with { Sweeps = [sweep, twin] };
+    }
+
+    // A bend that two sweeps run along is read once, as the first sweep reads it.
+    [Fact]
+    public void TwoSweepsAlongOneBendReadItOnce()
+    {
+        var (model, refusal) = FamilyModelBuilder.Build(Twin(Records()));
+
+        Assert.True(refusal is null, $"{refusal?.Code}: {refusal?.Detail}");
+        Assert.NotNull(model);
     }
 }
