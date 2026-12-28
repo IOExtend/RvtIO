@@ -77,25 +77,26 @@ public class OwnSchemaRecordHeaderTests
         Assert.Contains(42u, state.ScannedReferenceIds);
     }
 
-    /// <summary>The three lists of ElementParents hold identifiers of the file's width, found behind the class tag the file gives
-    /// ElementParents; the third holds class references, each of them canonical in a file with its own numbers.</summary>
-    [Fact]
-    public void TheParentListsOfAWideFileHoldEightByteIdentifiersAndCanonicalClasses()
+    /// <summary>The lists of ElementParents hold identifiers of the file's width, found behind the class tag the file gives
+    /// ElementParents; the third holds two-byte class tags, which are no references, and the lists behind it are read on.</summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void TheParentListsOfAWideFileHoldEightByteIdentifiersAroundTheClassTags(int wildcards)
     {
-        const ushort parents = 0x0582, currentTag = 0x0A01, curveTag = 0x0A02;
-        // [high half of the count][category, family, owner view, design option][tag][list 1][list 2][list 3 and the bytes behind it]
+        const ushort parents = 0x0582, wildcard = 0x0A01;
+        // [high half of the count][category, family, owner view, design option][tag][lists 1 to 9][flag][repeated size]
         byte[] body = Bytes(U16(0), Filled(32, 0xFF), U16(parents),
             U32(2), I64(0x7_0000_03EB), I64(0x7_0000_03EC),
             U32(1), I64(0x7_0000_07D5),
-            U32(2), U32(currentTag | (uint)curveTag << 16), U32(currentTag | (uint)curveTag << 16));
+            U32((uint)wildcards), Bytes([.. Enumerable.Repeat(U16(wildcard), wildcards)]),
+            U32(1), I64(4321), Filled(20, 0), Filled(1, 0), Filled(4, 0x22));
         var record = new ElementRecord { ElemId = 9, Body = body, Subclass = 0 };
-        var layout = OwnLayoutScaffold.Layout(8, (OwnLayoutScaffold.ElementParents, parents),
-            (OwnLayoutScaffold.CurrentGeometry, currentTag), (OwnLayoutScaffold.SketchCurve, curveTag));
-        using (TfBlockDeserializer.UseFile(layout, null))
+        using (TfBlockDeserializer.UseFile(OwnLayoutScaffold.Layout(8, (OwnLayoutScaffold.ElementParents, parents)), null))
             RecordParser.ExtractReferences(record);
-        // the two counted references are class numbers of Revit 2022; what the count leaves over stays as stored
-        Assert.Equal([1003u, 1004u, 2005u, (uint)OwnLayoutScaffold.SketchCurve << 16 | OwnLayoutScaffold.CurrentGeometry,
-            (uint)curveTag << 16 | currentTag], record.References);
+        Assert.Equal([1003u, 1004u, 2005u, 4321u], record.References);
     }
 
     /// <summary>The Revit 2022 layout: the class tag is 0x0548, the lists hold 32-bit identifiers and the third is not touched.</summary>

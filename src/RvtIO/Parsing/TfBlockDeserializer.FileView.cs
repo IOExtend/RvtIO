@@ -358,7 +358,8 @@ internal static partial class TfBlockDeserializer
                 int index = plan.CanonicalIndex[i];
                 if (index >= 0 && index < shipped.Count)
                 {
-                    var canonical = shipped[index];
+                    // The array of a field is as long as the file declares it.
+                    var canonical = field.Fixed is int length && length != shipped[index].Cnt ? shipped[index] with { Cnt = length } : shipped[index];
                     if (plan.Narrowed[i]) { chain.Add(canonical with { Wide = true }); continue; }
                     // The 2022 table keeps the legacy type reference of some fields: the file says what the field stores, and
                     // the class and field names stay those of 2022, which the decoders and the captured keys go by.

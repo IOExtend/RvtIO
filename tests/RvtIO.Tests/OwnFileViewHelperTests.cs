@@ -47,6 +47,25 @@ public class OwnFileViewHelperTests
         Assert.Equal(42, captured.Fields["m_wallStructuralUsage"]);
     }
 
+    /// <summary>A fixed array is as long as the file declares it, under the key of the 2022 field.</summary>
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    public void AFixedArrayTakesTheLengthTheFileDeclares(int length)
+    {
+        const int textLocation = 25;
+        var shipped = Shipped();
+        var own = WithFields(shipped, textLocation, fields => fields.Select(f => f.Name == "m_location" ? f with { Fixed = length } : f));
+        using var view = UseFile(own, 8, shipped);
+        var fields = TfBlockDeserializer.SerializationFields(textLocation)!;
+        Assert.Equal(["m_location", "m_text"], fields.Select(f => f.Name));
+        var cursor = Cursor(Bytes(Bytes([.. Enumerable.Repeat(F64(1.5), length)]), Text("Label")));
+        Call("ReadField", cursor, fields[0], new List<(ushort, uint)>(), 0, null);
+        Assert.Equal(8 * length, PositionOf(cursor));
+        Assert.Equal("Label", Call("ReadString", cursor));
+    }
+
     [Theory]
     [InlineData(21, "m_id")]
     [InlineData(141, "m_id")]

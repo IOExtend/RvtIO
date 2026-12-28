@@ -23,7 +23,9 @@ public partial class RvtFileReader
                 && ReferenceEquals(frameOfTheStream.Segments, stream))
                 placedBlocks[index] = new();
             narrowed.AddRange(streams[index] = narrower.Stream(stream, placedBlocks[index], chunks.Store));
-            if (narrower.StoppedEarly is { } stop) RecordStop((stream as PartitionChunks)?.StreamName ?? "Partitions", stop);
+            // Exact framing accounts for every item of a stream, also for one the search for sections stops at.
+            bool framedExactly = index < framedStreams.Count && framedStreams[index] is { } exact && exact.IdWidth == width;
+            if (!framedExactly && narrower.StoppedEarly is { } stop) RecordStop((stream as PartitionChunks)?.StreamName ?? "Partitions", stop);
         }
         int partitionChunkCount = narrowed.Count;
         int sourcePartitionCount = partitionStreams.Sum(s => s.Count);

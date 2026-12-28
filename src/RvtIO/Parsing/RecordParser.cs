@@ -361,15 +361,23 @@ internal static class RecordParser
         for (int group = 0; refStart + 4 <= body.Length; group++)
         {
             count = BitConverter.ToInt32(body.Slice(refStart));
-            int entry = group == 2 ? 4 : idBytes;
+            // The third list (m_regenWildcards) of a file of 64-bit identifiers holds two-byte class tags: they are no references, and
+            // the lists behind them start right after the last one.
+            bool classTags = group == 2 && idBytes == 8;
+            int entry = classTags ? 2 : group == 2 ? 4 : idBytes;
             if (count < 0 || count > 10000 || refStart + 4 + count * entry > body.Length) break;
             refStart += 4;
+            if (classTags)
+            {
+                refStart += count * entry;
+                continue;
+            }
             for (int i = 0; i < count; i++)
             {
                 uint refId = entry == 8 ? unchecked((uint)TfBlockDeserializer.FileIdKey(BitConverter.ToInt64(body.Slice(refStart + i * 8))))
                     : BitConverter.ToUInt32(body.Slice(refStart + i * 4));
-                // The third list of ElementParents (m_regenWildcards) holds class references of two bytes, two of which this
-                // four-byte walk has always taken for one id; each is the class number of the Revit 2022 layout in every release.
+                // The third list of a file of 32-bit identifiers holds the same two-byte class tags, two of which this four-byte
+                // walk has always taken for one id; each is the class number of the Revit 2022 layout in every release.
                 // What lies behind the counted references is no class and stays as it is stored.
                 if (group == 2)
                 {

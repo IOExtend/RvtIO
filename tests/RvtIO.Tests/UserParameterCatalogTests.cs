@@ -141,6 +141,26 @@ public class UserParameterCatalogTests
         return (UserParameterCatalog.Build(state), elements);
     }
 
+    /// <summary>In a file read by its own schema the definition says which store holds the value: a number stored under the id of a
+    /// text neither hides the text nor stands for an empty one.</summary>
+    [Theory]
+    [InlineData(true, "Kitchen")]
+    [InlineData(false, null)]
+    public void Build_TakesAValueFromTheStoreOfItsDefinition(bool textStored, string? expected)
+    {
+        var state = new ParsingState { WideSchema = new FileSchema(new SchemaDocument()), R22View = true };
+        var room = new TfBlockDeserializer.NativeParams();
+        room.Doubles.Add((2001, 0.0));
+        if (textStored) room.Strings.Add((2001, "Kitchen"));
+        // the element comes before the definition
+        (state.ElemClassIdx[Room], state.NativeParams[Room]) = (3471, room);
+        (state.ElemClassIdx[2001], state.NativeParams[2001]) = (2876,
+            Definition(2001, 606, "Occupant", -5000100, "autodesk.parameter.aec.revit.project:2001-1.0.0"));
+        var value = UserParameterCatalog.Build(state).StoredValueOf(new Element { Id = Room, SerializedOwnElementClassId = 3471 }, 2001);
+        Assert.Equal(textStored, value != null);
+        Assert.Equal(expected, value?.Text);
+    }
+
     [Fact]
     public void Build_ReadsDefinitionsAndBindings()
     {

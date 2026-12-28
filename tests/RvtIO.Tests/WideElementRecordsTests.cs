@@ -330,12 +330,14 @@ public class WideElementRecordsTests
         static byte[] Paged(byte[] bytes) => RvtIO.Writing.PageCodec.EncodePadded(RvtIO.Writing.GzipMember.Write(bytes));
     }
 
-    [Fact]
-    public void StrictExportAcceptsFramedWideChainsWithTerminators()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void StrictExportAcceptsFramedWideChainsWithTerminators(bool emptyGeometry)
     {
         string path = TestFiles.Scratch($"terminated-wide-{Guid.NewGuid():N}.rvt");
         string output = Path.ChangeExtension(path, ".json");
-        WriteWideProject(path, terminated: true);
+        WriteWideProject(path, terminated: true, emptyGeometry: emptyGeometry);
 
         var diagnostics = new RvtReadDiagnostics();
         var model = new RvtFileReader(new RvtReaderOptions { Diagnostics = diagnostics }).Read(path);
@@ -363,7 +365,7 @@ public class WideElementRecordsTests
     /// <summary>A wide-layout project of a wall, a family symbol and an instance of it: the reader reads it by its own layout. The file holds no geometry, but its model is not empty.</summary>
     internal static void WriteWideProject(string path) => WriteWideProject(path, terminated: false);
 
-    private static void WriteWideProject(string path, bool terminated, bool unreadTail = false)
+    private static void WriteWideProject(string path, bool terminated, bool unreadTail = false, bool emptyGeometry = false)
     {
         const long instanceId = 2147483648L, typeId = 0x20_0000_0000_0009L;
         var (schemaBytes, ids) = BuildSchema(model: true);
@@ -380,7 +382,8 @@ public class WideElementRecordsTests
         {
             var endHeaders = new ElementCensusTests.Rec(ulong.MaxValue, [], 0);
             var endBlocks = new ElementCensusTests.Rec(ulong.MaxValue, [], 3);
-            geometry = [.. headers.Select(r => WithChecksum(new ElementCensusTests.Rec(r.Owner, [0, 0]))), endBlocks];
+            // An empty body is an item that exact framing accounts for and the search for sections stops at.
+            geometry = [.. headers.Select((r, i) => WithChecksum(new ElementCensusTests.Rec(r.Owner, emptyGeometry && i == 0 ? [] : [0, 0]))), endBlocks];
             headers = [.. headers, endHeaders];
             bodies = [.. bodies.Select(WithChecksum), endBlocks];
         }

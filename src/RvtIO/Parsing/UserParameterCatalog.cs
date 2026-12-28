@@ -60,8 +60,14 @@ internal sealed record UserParameterDefinition(
 
 /// <summary>The value one element stores for a user parameter: the member that is meaningful follows
 /// <see cref="UserParameterDefinition.Storage"/> (Double: Number; Integer: Integer; ElementId: ElementId; String: Text).
-/// <paramref name="InstanceRecord"/> is the instance flag of the NamedParam the value was read from (false for a root store value).</summary>
-internal readonly record struct UserParameterValue(double Number, int Integer, int ElementId, string? Text, bool InstanceRecord = false);
+/// <paramref name="InstanceRecord"/> is the instance flag of the NamedParam the value was read from (false for a root store value).
+/// <paramref name="Stores"/> names the root stores that hold the parameter, in a file read by its own schema.</summary>
+internal readonly record struct UserParameterValue(double Number, int Integer, int ElementId, string? Text, bool InstanceRecord = false,
+    ParameterStores Stores = ParameterStores.None);
+
+/// <summary>The value stores of an element (Element.m_pParamValueSet...).</summary>
+[Flags]
+internal enum ParameterStores : byte { None = 0, Double = 1, Integer = 2, String = 4, ElementId = 8 }
 
 /// <summary>One user parameter an element lists. <see cref="Value"/> is null when the element stores none
 /// (Revit reports eParamHasNoValue and prints an empty string).</summary>
@@ -398,20 +404,62 @@ internal sealed class UserParameterCatalog
             }
             if (np.Doubles.Count + np.Ints.Count + np.Strings.Count + np.ElementIds.Count > 0)
             {
-                Dictionary<int, UserParameterValue>? stored = null;
-                foreach (var (pid, v) in np.Doubles) if (pid > 0) (stored ??= new()).TryAdd(pid, new(v, 0, 0, null));
-                foreach (var (pid, v) in np.Ints) if (pid > 0) (stored ??= new()).TryAdd(pid, new(0, v, 0, null));
-                foreach (var (pid, v) in np.Strings) if (pid > 0) (stored ??= new()).TryAdd(pid, new(0, 0, 0, v));
-                foreach (var (pid, v) in np.ElementIds) if (pid > 0) (stored ??= new()).TryAdd(pid, new(0, 0, v, null));
+                Dictionary<int, UserParameterValue>? stored = state.ReadsOwnLayout ? ValuesOfAllStores(np) : null;
+                if (!state.ReadsOwnLayout)
+                {
+                    foreach (var (pid, v) in np.Doubles) if (pid > 0) (stored ??= new()).TryAdd(pid, new(v, 0, 0, null));
+                    foreach (var (pid, v) in np.Ints) if (pid > 0) (stored ??= new()).TryAdd(pid, new(0, v, 0, null));
+                    foreach (var (pid, v) in np.Strings) if (pid > 0) (stored ??= new()).TryAdd(pid, new(0, 0, 0, v));
+                    foreach (var (pid, v) in np.ElementIds) if (pid > 0) (stored ??= new()).TryAdd(pid, new(0, 0, v, null));
+                }
                 if (stored != null) storedValues[id] = stored;
             }
         }
+        // A value in a store of another kind than the definition's is no value of the parameter.
+        if (state.ReadsOwnLayout)
+            foreach (var stored in storedValues.Values)
+                foreach (var (pid, value) in stored)
+                    if (definitions.TryGetValue(pid, out var definition) && StoreOf(definition.Storage) is var store
+                        && store != ParameterStores.None && (value.Stores & store) == 0)
+                        stored.Remove(pid);
         var sectionView = sectionViews
             .Where(p => state.NativeParams.TryGetValue((uint)p.View, out var view) && view.RootParameterStoresComplete)
             .ToDictionary(p => p.Section, p => p.View);
         return new UserParameterCatalog(definitions, bindings, familyParameters, familyCategory, symbolFamily, instanceSymbol,
             namedValues, storedValues, instanceInfoSymbol, sectionView);
     }
+
+    /// <summary>The positive-id values of an element, each with what every store holds for it: the definition, which can come later in
+    /// the file, says which one counts. Null when there are none.</summary>
+    private static Dictionary<int, UserParameterValue>? ValuesOfAllStores(TfBlockDeserializer.NativeParams np)
+    {
+        Dictionary<int, UserParameterValue>? all = null;
+        foreach (var (pid, v) in np.Doubles) if (Missing(pid, ParameterStores.Double, out var held)) all![pid] = held with { Number = v };
+        foreach (var (pid, v) in np.Ints) if (Missing(pid, ParameterStores.Integer, out var held)) all![pid] = held with { Integer = v };
+        foreach (var (pid, v) in np.Strings) if (Missing(pid, ParameterStores.String, out var held)) all![pid] = held with { Text = v };
+        foreach (var (pid, v) in np.ElementIds) if (Missing(pid, ParameterStores.ElementId, out var held)) all![pid] = held with { ElementId = v };
+        return all;
+
+        // The first value of a store counts; the held value comes back marked with the store.
+        bool Missing(int pid, ParameterStores store, out UserParameterValue held)
+        {
+            held = default;
+            if (pid <= 0) return false;
+            held = (all ??= []).GetValueOrDefault(pid);
+            if ((held.Stores & store) != 0) return false;
+            held = held with { Stores = held.Stores | store };
+            return true;
+        }
+    }
+
+    private static ParameterStores StoreOf(StorageType storage) => storage switch
+    {
+        StorageType.Double => ParameterStores.Double,
+        StorageType.Integer => ParameterStores.Integer,
+        StorageType.String => ParameterStores.String,
+        StorageType.ElementId => ParameterStores.ElementId,
+        _ => ParameterStores.None,
+    };
 
     /// <summary>A Revit 2020 file stores a unit type in the number definition (ParamDefValue.m_unitType) where later releases store
     /// the spec, so no definition of it carries a spec: every ParamDefValue is a number there.</summary>
