@@ -88,8 +88,9 @@ public class FamilyKeepStoredTests
         var moved = FamilySolver.Solve(free, Values(4), keepStored: true);
 
         Assert.Null(moved.Refusal);
-        Assert.Equal(new[] { -2.0, 2.0 }, moved.Positions!.Skip(1).Take(2).ToArray());
-        Assert.Equal(new[] { 10.0, 12.0, 0.0, 1.0 }, moved.Positions.Skip(7).ToArray());
+        var positions = Assert.IsType<double[]>(moved.Positions);
+        Assert.Equal(new[] { -2.0, 2.0 }, positions.Skip(1).Take(2).ToArray());
+        Assert.Equal(new[] { 10.0, 12.0, 0.0, 1.0 }, positions.Skip(7).ToArray());
     }
 
     // A relation that yielded keeps the wish of the line to stay level out of the solution; with a free place in it, nothing shows

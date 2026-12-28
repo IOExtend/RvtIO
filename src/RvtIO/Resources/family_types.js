@@ -4184,19 +4184,19 @@
 
   const mapOf = (object) => new Map(Object.entries(object).map(([key, value]) => [Number(key), value]));
 
-  // The triangles of an instance taken from the file, as they come in the data: compressed with gzip, single precision
-  // positions and normals and then the indices, each as its difference from the one before.
+  // The triangles of an instance taken from the file: gzip-compressed double precision positions, single precision normals,
+  // then the indices as differences from the preceding index.
   const readMesh = async ({ material, vertices, triangles }) => {
     const text = atob(triangles);
     const packed = new Uint8Array(text.length);
     for (let i = 0; i < text.length; i++) packed[i] = text.charCodeAt(i);
     const buffer = await new Response(new Blob([packed]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
-    const indices = new Uint32Array(buffer, vertices * 24);
+    const indices = new Uint32Array(buffer, vertices * 36);
     for (let i = 1; i < indices.length; i++) indices[i] += indices[i - 1];
     return {
       material,
-      positions: new Float32Array(buffer, 0, vertices * 3),
-      normals: Float64Array.from(new Float32Array(buffer, vertices * 12, vertices * 3)),
+      positions: new Float64Array(buffer, 0, vertices * 3),
+      normals: Float64Array.from(new Float32Array(buffer, vertices * 24, vertices * 3)),
       indices,
     };
   };

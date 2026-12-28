@@ -38,6 +38,18 @@ public class FamilyFacetCountTests
         Assert.Equal(2, Count(1, Face(1, [0, 1, 0], 3), Face(1, [0, 1, 0], 3.001)));
 
     [Fact]
+    public void FacetsNearTheToleranceBoundaryAreCountedIndependentlyOfFaceOrder()
+    {
+        var low = Face(1, [0, 0, 1], 0);
+        var middle = Face(1, [0, 0, 1], 0.75e-6);
+        var high = Face(1, [0, 0, 1], 1.5e-6);
+
+        Assert.Equal(2, Count(1, low, high, middle));
+        Assert.Equal(2, Count(1, middle, low, high));
+        Assert.Equal(2, Count(1, high, middle, low));
+    }
+
+    [Fact]
     public void FacetsFacingOppositeWaysInOnePlaceAreEachOne() =>
         Assert.Equal(2, Count(1, Face(1, [0, 1, 0], 3), Face(1, [0, -1, 0], -3)));
 
@@ -107,10 +119,17 @@ public class FamilyFacetCountTests
     {
         var pieces = Enumerable.Range(0, 40000).Select(i => Face(1, [0, 1, 0], 3, u: i)).ToArray();
         var facets = Enumerable.Range(0, 40000).Select(i => Face(2, [Math.Sin(i * 1e-4), Math.Cos(i * 1e-4), 0], 3)).ToArray();
+        var surfaces = Enumerable.Range(0, 40000).Select(i =>
+        {
+            var face = Face(3, [0, 0, 1], 0, u: i);
+            face.Surface = ExactSurface.Cylinder([i, 0, -Math.Sqrt(0.75)], [1, 0, 0], [0, 0, -1], [0, 1, 0], 1);
+            return face;
+        }).ToArray();
         var watch = System.Diagnostics.Stopwatch.StartNew();
-        var counts = FamilyRelationReader.FacetCounts([.. pieces, .. facets]);
+        var counts = FamilyRelationReader.FacetCounts([.. pieces, .. facets, .. surfaces]);
         Assert.Equal(1, counts[1]);
         Assert.Equal(40000, counts[2]);
+        Assert.Equal(40000, counts[3]);
         Assert.True(watch.Elapsed < TimeSpan.FromSeconds(5), $"took {watch.Elapsed}");
     }
 }

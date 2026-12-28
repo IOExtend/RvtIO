@@ -43,15 +43,32 @@ internal static class FamilyRelationReader
             double at = length > 0 ? Math.Clamp(Enumerable.Range(0, 3).Sum(i => (point[i] - line.Start[i]) * run[i]) / length, 0, 1) : 0;
             return Math.Sqrt(Enumerable.Range(0, 3).Sum(i => Math.Pow(point[i] - (line.Start[i] + at * run[i]), 2))) <= OnCurveFit;
         }
-        if (line.Arc is not { } arc) return false;
+        if (line.Arc is not { } arc || !double.IsFinite(arc.Radius) || arc.Radius <= 0) return false;
+        double sweep = arc.EndAngle - arc.StartAngle;
+        if (!double.IsFinite(sweep)) return false;
         double[] from = [.. Enumerable.Range(0, 3).Select(i => point[i] - arc.Center[i])];
         double[] across = [arc.XAxis[1] * arc.YAxis[2] - arc.XAxis[2] * arc.YAxis[1], arc.XAxis[2] * arc.YAxis[0] - arc.XAxis[0] * arc.YAxis[2],
             arc.XAxis[0] * arc.YAxis[1] - arc.XAxis[1] * arc.YAxis[0]];
         if (Math.Abs(from.Zip(across, (a, b) => a * b).Sum()) > OnCurveFit || Math.Abs(Math.Sqrt(from.Sum(x => x * x)) - arc.Radius) > OnCurveFit) return false;
         double angle = Math.Atan2(from.Zip(arc.YAxis, (a, b) => a * b).Sum(), from.Zip(arc.XAxis, (a, b) => a * b).Sum());
-        double sweep = arc.EndAngle - arc.StartAngle;
         double turned = ((Math.Sign(sweep) * (angle - arc.StartAngle)) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI);
         return turned <= Math.Abs(sweep) + OnCurveFit / arc.Radius || 2 * Math.PI - turned <= OnCurveFit / arc.Radius;
+    }
+
+    /// <summary>The only profile curve on whose turned surface all corners of a stored face tag lie, if there is one.</summary>
+    internal static int? TurnedProfileCurve(IReadOnlyList<double[]> corners, IReadOnlyList<FamilySketchLine> profile,
+        double[] origin, double[] along, double[] across)
+    {
+        if (corners.Count == 0) return null;
+        // Each corner may come from either side of the axis in the sketch plane.
+        var places = corners.Select(corner =>
+        {
+            double at = Enumerable.Range(0, 3).Sum(i => (corner[i] - origin[i]) * along[i]);
+            double[] rest = [.. Enumerable.Range(0, 3).Select(i => corner[i] - origin[i] - at * along[i])];
+            double radius = Math.Sqrt(rest.Sum(x => x * x));
+            return new[] { 1.0, -1 }.Select(side => Enumerable.Range(0, 3).Select(i => origin[i] + at * along[i] + side * radius * across[i]).ToArray()).ToList();
+        }).ToList();
+        return profile.Where(line => places.All(options => options.Any(place => OnCurve(line, place)))).ToList() is [var only] ? only.Id : null;
     }
 
     // The faces of an element that have a tag: a node the element does not take its shape from holds none of them.
@@ -66,48 +83,114 @@ internal static class FamilyRelationReader
     internal static Dictionary<int, int> FacetCounts(IEnumerable<GeoFace> faces) =>
         faces.GroupBy(face => face.GInfoTag).ToDictionary(group => group.Key, group => PlanesOf(group));
 
-    // Only a face that is flat on a plane the file gives, with a unit normal and corners on that plane, is told by its plane: any
-    // other face counts for itself. Planes are told apart by their normal (so two faces turned from each other never merge), their
-    // offset and the exact surface the facet lies on (a facet of a round side is a flat polygon of the surface), found by cell so that
-    // a tag of thousands of faces costs no more than a tag of a few.
+    private const double FacetPlaneFit = 1e-6;
+
+    // Only a face with a unit normal and corners on its plane can be grouped. A curved facet must also be on the same exact surface.
     private static int PlanesOf(IEnumerable<GeoFace> faces)
     {
-        const double Fit = 1e-6;
-        var planes = new Dictionary<(long, long, long, long), List<(double X, double Y, double Z, double Offset, RvtIO.Internal.ExactSurface? Surface)>>();
+        var flat = new List<FacetPlane>();
+        var curved = new List<FacetPlane>();
         int count = 0;
         foreach (var face in faces)
         {
             if (face.Normal is not { Length: 3 } n || face.OuterVertices is not { Count: >= 3 } ring
-                || !n.All(double.IsFinite) || Math.Abs(n[0] * n[0] + n[1] * n[1] + n[2] * n[2] - 1) > Fit
+                || !n.All(double.IsFinite) || Math.Abs(n[0] * n[0] + n[1] * n[1] + n[2] * n[2] - 1) > FacetPlaneFit
                 || ring.Any(corner => corner is not { Length: >= 3 } || !double.IsFinite(corner[0] + corner[1] + corner[2])))
             {
                 count++;
                 continue;
             }
             double offset = n[0] * ring[0][0] + n[1] * ring[0][1] + n[2] * ring[0][2];
-            if (!(Math.Abs(offset) < 1e9) || ring.Any(corner => Math.Abs(n[0] * corner[0] + n[1] * corner[1] + n[2] * corner[2] - offset) > Fit))
+            if (!(Math.Abs(offset) < 1e9) || ring.Any(corner => Math.Abs(n[0] * corner[0] + n[1] * corner[1] + n[2] * corner[2] - offset) > FacetPlaneFit))
             {
                 count++;
                 continue;
             }
-            var cell = (Cell(n[0]), Cell(n[1]), Cell(n[2]), Cell(offset));
-            bool known = false;
-            for (long x = -1; x <= 1 && !known; x++)
-                for (long y = -1; y <= 1 && !known; y++)
-                    for (long z = -1; z <= 1 && !known; z++)
-                        for (long o = -1; o <= 1 && !known; o++)
-                            known = planes.TryGetValue((cell.Item1 + x, cell.Item2 + y, cell.Item3 + z, cell.Item4 + o), out var near)
-                                && near.Any(plane => Math.Abs(plane.X - n[0]) <= Fit && Math.Abs(plane.Y - n[1]) <= Fit
-                                    && Math.Abs(plane.Z - n[2]) <= Fit && Math.Abs(plane.Offset - offset) <= Fit
-                                    && (plane.Surface == null ? face.Surface == null : face.Surface != null && plane.Surface.SameAs(face.Surface)));
-            if (known) continue;
-            if (!planes.TryGetValue(cell, out var here)) planes[cell] = here = [];
-            here.Add((n[0], n[1], n[2], offset, face.Surface));
-            count++;
+            if (face.Surface is not { } surface)
+            {
+                flat.Add(new([n[0], n[1], n[2], offset]));
+                continue;
+            }
+            var coordinates = new double[4 + RvtIO.Internal.ExactSurface.MatchCoordinateCount];
+            (coordinates[0], coordinates[1], coordinates[2], coordinates[3]) = (n[0], n[1], n[2], offset);
+            surface.CopyMatchCoordinates(coordinates.AsSpan(4));
+            if (coordinates.All(double.IsFinite)) curved.Add(new(coordinates));
+            else count++;
         }
-        return count;
+        return count + FacetPlane.Count(flat) + FacetPlane.Count(curved);
+    }
 
-        static long Cell(double value) => (long)Math.Floor(value / Fit);
+    private sealed class FacetPlane(double[] coordinates)
+    {
+        private readonly double[] _coordinates = coordinates;
+        private FacetPlane? _left, _right, _parent;
+        private int _axis;
+        private bool _representative, _hasRepresentative;
+
+        private static double Fit(int axis) => axis < 4 ? FacetPlaneFit : RvtIO.Internal.ExactSurface.MatchTolerance;
+
+        internal static int Count(List<FacetPlane> planes)
+        {
+            if (planes.Count <= 1) return planes.Count;
+            // Tolerance is not transitive. Pick representatives in coordinate order and never merge through an intermediate plane.
+            planes.Sort((a, b) => a._coordinates.AsSpan().SequenceCompareTo(b._coordinates));
+            var tree = planes.ToArray();
+            var root = Build(tree, 0, tree.Length, null)!;
+            int count = 0;
+            foreach (var plane in planes)
+            {
+                if (root.Near(plane._coordinates)) continue;
+                plane._representative = true;
+                for (FacetPlane? node = plane; node != null && !node._hasRepresentative; node = node._parent)
+                    node._hasRepresentative = true;
+                count++;
+            }
+            return count;
+        }
+
+        // A balanced range search also splits on surface coordinates when many unrelated surfaces share one plane.
+        private static FacetPlane? Build(FacetPlane[] planes, int start, int length, FacetPlane? parent)
+        {
+            if (length == 0) return null;
+            int axis = 0;
+            if (length > 1)
+            {
+                double span = 0;
+                for (int dimension = 0; dimension < planes[start]._coordinates.Length; dimension++)
+                {
+                    double low = planes[start]._coordinates[dimension], high = low;
+                    for (int i = start + 1; i < start + length; i++)
+                    {
+                        double value = planes[i]._coordinates[dimension];
+                        low = Math.Min(low, value);
+                        high = Math.Max(high, value);
+                    }
+                    double reach = (high - low) / Fit(dimension);
+                    if (reach > span) (axis, span) = (dimension, reach);
+                }
+                Array.Sort(planes, start, length, Comparer<FacetPlane>.Create((a, b) => a._coordinates[axis].CompareTo(b._coordinates[axis])));
+            }
+            int middle = start + length / 2;
+            var node = planes[middle];
+            node._axis = axis;
+            node._parent = parent;
+            node._left = Build(planes, start, middle - start, node);
+            node._right = Build(planes, middle + 1, start + length - middle - 1, node);
+            return node;
+        }
+
+        private bool Near(double[] point)
+        {
+            if (!_hasRepresentative) return false;
+            if (_representative)
+            {
+                int i = 0;
+                while (i < point.Length && Math.Abs(point[i] - _coordinates[i]) <= Fit(i)) i++;
+                if (i == point.Length) return true;
+            }
+            double delta = point[_axis] - _coordinates[_axis], fit = Fit(_axis);
+            return delta <= fit && _left?.Near(point) == true || delta >= -fit && _right?.Near(point) == true;
+        }
     }
 
     // A form no type draws that is computed all the same when a relation names it: a void that no combination holds, or a
@@ -399,7 +482,7 @@ internal static class FamilyRelationReader
 
     /// <summary>One walked record, with its captured values by the object (slot) that holds them; -1 is the record
     /// itself.</summary>
-    private sealed class Record
+    internal sealed class Record
     {
         private readonly WideBlockWalker _walker;
         private readonly WideBlockWalker.Walk _walk;
@@ -446,6 +529,24 @@ internal static class FamilyRelationReader
                 ? pointer.QueuePosition : throw Missing(pointer.DeclaringClass + "." + pointer.Field);
 
         public int Pointer(string name, int slot = -1) => Target(Find(name, slot) ?? throw Missing(name));
+
+        // The point the dimension arc passes through, its centre and radius, and the plane of the angle.
+        internal AngleSector? ReadSector()
+        {
+            if (Find("AngularDim.m_sectorHasBeenSet", -1)?.Integer != 1 || Find("AngularDim.m_originIsSet", -1)?.Integer != 1
+                || Find("AngularDim.m_origin@2", -1) == null || Find("Dimension.m_planeNormal@2", -1) == null
+                || Find("AngularDim.m_pDimArc", -1) is not { } pointer) return null;
+            try
+            {
+                int slot = Target(pointer);
+                return new(Vector("AngularDim.m_origin", -1), Vector("GArc.m_center", slot), Real("GArc.m_radius", slot),
+                    Vector("Dimension.m_planeNormal", -1));
+            }
+            catch (Unread)
+            {
+                return null;
+            }
+        }
 
         /// <summary>The slots of a counted array of pointers, all of them.</summary>
         public int[] Pointers(string name, int slot) =>
@@ -1471,29 +1572,10 @@ internal static class FamilyRelationReader
             if (held.Count == 0 || references.Count != held.Count + 1) throw new Unread($"segments of dimension {record.Key}");
             long flags = record.Integer("Dimension.m_flags");
             var rays = held.Count == 1 ? RefPoints(record) : null;
-            var sector = held.Count == 1 ? SectorOf(record) : null;
+            var sector = held.Count == 1 ? record.ReadSector() : null;
             return [.. held.Select((segment, i) => new FamilyAngularDimension(record.Key, [references[i], references[i + 1]],
                 ParameterKey(segment.Parameter!.Value), segment.Value!.Value, flags, segment.Flags!.Value,
                 driven.GetValueOrDefault(record.Key)?.Contains(i) == true) { Rays = rays?.Count == 2 ? rays : null, Sector = sector })];
-        }
-
-        // Where an angle of one segment is drawn, when the file says it has been set: the point its arc passes through, the centre
-        // and radius of that arc, and the plane it is in. Null for a file that keeps none of these.
-        private static AngleSector? SectorOf(Record record)
-        {
-            if (record.Find("AngularDim.m_sectorHasBeenSet", -1)?.Integer != 1 || record.Find("AngularDim.m_originIsSet", -1)?.Integer != 1
-                || record.Find("AngularDim.m_origin@2", -1) == null || record.Find("Dimension.m_planeNormal@2", -1) == null
-                || record.Find("AngularDim.m_pDimArc", -1) is not { } pointer) return null;
-            try
-            {
-                int slot = record.Target(pointer);
-                return new(record.Vector("AngularDim.m_origin", -1), record.Vector("GArc.m_center", slot), record.Real("GArc.m_radius", slot),
-                    record.Vector("Dimension.m_planeNormal", -1));
-            }
-            catch (Unread)
-            {
-                return null;
-            }
         }
 
         private FamilyDimensionRecord Dimension(Record record, Dictionary<int, HashSet<int>> driven)
@@ -2253,16 +2335,7 @@ internal static class FamilyRelationReader
             foreach (int tag in tags)
             {
                 var corners = ShownFaces(owner, tag).SelectMany(face => face.OuterVertices!).ToList();
-                if (corners.Count == 0) continue;
-                // A corner turns to the plane of the sketch on either side of the axis.
-                var places = corners.Select(corner =>
-                {
-                    double at = Enumerable.Range(0, 3).Sum(i => (corner[i] - axis.Start[i]) * along[i]);
-                    double[] rest = [.. Enumerable.Range(0, 3).Select(i => corner[i] - axis.Start[i] - at * along[i])];
-                    double radius = Math.Sqrt(rest.Sum(x => x * x));
-                    return new[] { 1.0, -1 }.Select(side => Enumerable.Range(0, 3).Select(i => axis.Start[i] + at * along[i] + side * radius * across[i]).ToArray()).ToList();
-                }).ToList();
-                if (profile.Where(line => places.All(options => options.Any(place => OnCurve(line, place)))).ToList() is [var only]) sides.Add(tag, only.Id);
+                if (TurnedProfileCurve(corners, profile, axis.Start, along, across) is int line) sides.Add(tag, line);
             }
             return sides;
         }

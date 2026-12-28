@@ -7044,12 +7044,10 @@ internal static class FamilyModelBuilder
             }
         }
 
-        // The groups of forms that hold together: a model group whose members are forms, their sketches and what is drawn in them, with
-        // no length in it that a parameter gives and nothing but its members and the defining link naming it. Nothing places its sketch
-        // lines relative to each other but the dimensions inside it, which keep their lengths, so the group is one piece: every line of
-        // it goes where the group does along the axes no sketch of it stands across (a form's alignments reach in from outside and
-        // place only some of its lines). Weak, so that a relation that does place a line goes first.
+        // A model group of straight-profile extrusions or blends moves as one piece. On each axis, tie the lines that run in
+        // the sketch plane to one translation; along each sketch's normal, use the form's sketch plane and caps instead.
         private readonly HashSet<int> _rigidGroups = [];
+        private readonly Dictionary<int, (int Group, int[] Translation)> _groupedForms = [];
 
         private void HoldGroups()
         {
@@ -7058,23 +7056,34 @@ internal static class FamilyModelBuilder
                          && !_arrayGroups.ContainsKey(r.RecordId) && !_radialGroups.ContainsKey(r.RecordId)).ToLookup(r => r.RecordId, r => r.TargetId))
             {
                 var own = group.ToHashSet();
+                var forms = own.Where(_extrusions.ContainsKey).Select(id => _extrusions[id]).ToList();
                 var lines = own.Where(_lines.ContainsKey).Select(id => _lines[id]).ToList();
-                var normals = lines.Select(line => line.SketchId).Distinct().Select(sketch => LineSketchNormal(sketch) is { } normal ? AxisOf(normal) : null).ToList();
-                if (lines.Count == 0 || lines.Any(line => !line.IsStraight) || normals.Any(normal => normal == null)
+                var normals = lines.Select(line => line.SketchId).Distinct().ToDictionary(sketch => sketch,
+                    sketch => SketchNormal(sketch) is { } normal ? AxisOf(normal) : null);
+                if (forms.Count == 0 || forms.Any(form => form.Blend?.Swept != null || LeanOf(form.Id) != 0 || _groupedForms.ContainsKey(form.Id)
+                        || !own.Contains(form.SketchId) || form.Blend is { } blend && !own.Contains(blend.TopSketchId)
+                        || form.ProfileCurves.Values.Any(curve => !own.Contains(curve.LineId)))
+                    || lines.Count == 0 || lines.Any(line => !line.IsStraight) || normals.Values.Any(normal => normal == null)
                     || !own.All(id => FamilyEmptyContent.Drawings.Contains(classes.GetValueOrDefault(id, "")) || _extrusions.ContainsKey(id))
                     || records.Referrers.Any(r => r.TargetId == group.Key && r.RecordId != group.Key && !own.Contains(r.RecordId)
                         && r.Field != "ElementGroupType.m_definingGroupInstId")
                     || records.Dimensions.Any(d => own.Contains(d.Id) && (d.ParameterIds.Any(id => id != -1) || d.DrivenSegments.Count > 0)))
                     continue;
+                // A sketch of a form outside the group cannot be translated here along its normal.
+                var sketches = forms.SelectMany(form => form.Blend is { } blend ? new[] { form.SketchId, blend.TopSketchId } : [form.SketchId]).ToHashSet();
+                if (normals.Keys.Any(sketch => !sketches.Contains(sketch))) continue;
                 _rigidGroups.Add(group.Key);
-                foreach (int axis in Enumerable.Range(0, 3).Where(axis => !normals.Contains(axis)))
-                {
-                    var nodes = lines.SelectMany(line => new[] { Slot(line, 0, axis), Slot(line, 1, axis) }).Select(Root).Distinct().ToList();
-                    foreach (int node in nodes.Skip(1))
-                        _equations.Add(new([(node, 1), (nodes[0], -1)], null, 1, _nodes[node].Stored - _nodes[nodes[0]].Stored, group.Key, true));
-                }
+                int[] translation = [Add(0), Add(0), Add(0)];
+                foreach (var form in forms) _groupedForms.Add(form.Id, (group.Key, translation));
+                for (int axis = 0; axis < 3; axis++)
+                    foreach (int node in lines.Where(line => normals[line.SketchId] != axis)
+                                 .SelectMany(line => new[] { Slot(line, 0, axis), Slot(line, 1, axis) }).Select(Root).Distinct().Order())
+                        HoldGroupCoordinate(group.Key, node, translation[axis]);
             }
         }
+
+        private void HoldGroupCoordinate(int group, int node, int translation) =>
+            _equations.Add(new([(node, 1), (translation, -1)], null, 1, _nodes[Root(node)].Stored, group, IsWeak: false));
 
         // Whether a line is one of the path of a sweep that is drawn in the sketch <paramref name="sketch"/> of its own.
         private bool OnDrawnPath(int line, int sketch) => _lines.TryGetValue(line, out var drawn) && drawn.SketchId == sketch
@@ -7388,6 +7397,9 @@ internal static class FamilyModelBuilder
             PlaceArcPlane(extrusion.SketchId, axis, plane, extrusion.Id);
 
             int start = Cap(extrusion, false), end = Cap(extrusion, true);
+            if (_groupedForms.TryGetValue(extrusion.Id, out var group))
+                foreach (int node in new[] { plane, start, end })
+                    HoldGroupCoordinate(group.Group, node, group.Translation[axis]);
             bool blend = extrusion.Blend != null;
             foreach (var (cap, offset, property) in new[]
             {
@@ -7416,8 +7428,15 @@ internal static class FamilyModelBuilder
                 // only the join between those two ends is it.
                 bool joined = Joined(previous, curve);
                 var corner = curve.Reversed ? line.End : line.Start;
-                return Enumerable.Range(0, 3).Select(c => c == axis ? -1
-                    : joined ? Slot(_lines[previous.LineId], previous.Reversed ? 0 : 1, c) : Add(corner[c])).ToArray();
+                return Enumerable.Range(0, 3).Select(c =>
+                {
+                    if (c == axis) return -1;
+                    if (joined) return Slot(_lines[previous.LineId], previous.Reversed ? 0 : 1, c);
+                    int node = Add(corner[c]);
+                    if (_groupedForms.TryGetValue(extrusion.Id, out var group))
+                        HoldGroupCoordinate(group.Group, node, group.Translation[c]);
+                    return node;
+                }).ToArray();
             }).ToArray())];
 
         // A group of related coordinates without a level or a pinned plane is held by its oldest element, when that is a

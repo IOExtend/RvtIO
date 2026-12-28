@@ -2,6 +2,7 @@ using RvtIO.Families;
 using RvtIO.Meshes;
 using RvtIO.Model;
 using RvtIO.Parsing;
+using RvtIO.Scene;
 using Xunit;
 
 namespace RvtIO.Tests.Families;
@@ -1156,9 +1157,12 @@ public class FamilyCombinationTests
         var savedMesh = Assert.Single(saved.Elements!);
         Assert.NotEmpty(savedMesh.Meshes);
         Assert.Equal(2, Highest(savedMesh), 9);
+        Assert.Equal(5.5, ClosedSolid.Volume(savedMesh.Meshes, 1e-8), 8);
         Assert.True(resized.Refusal == null, resized.Refusal?.Detail);
-        Assert.NotEmpty(Assert.Single(resized.Elements!).Meshes);
-        Assert.Equal(3, Highest(Assert.Single(resized.Elements!)), 9);
+        var resizedMesh = Assert.Single(resized.Elements!);
+        Assert.Equal(3, Highest(resizedMesh), 9);
+        // The box grows by one foot; its stored 1 x 0.5 x 1 void is still subtracted.
+        Assert.Equal(8.5, ClosedSolid.Volume(resizedMesh.Meshes, 1e-8), 8);
     }
 
     // The saved type hides a cut whose void the sketch does not hold, so that the model computes it without the void: a type
@@ -1197,7 +1201,9 @@ public class FamilyCombinationTests
         Assert.True(hidden.Refusal == null, hidden.Refusal?.Detail);
         Assert.Empty(Assert.Single(hidden.Elements!).Meshes);
         Assert.True(shown.Refusal == null, shown.Refusal?.Detail);
-        Assert.Equal(3, Highest(Assert.Single(shown.Elements!)), 9);
+        var shownMesh = Assert.Single(shown.Elements!);
+        Assert.Equal(3, Highest(shownMesh), 9);
+        Assert.Equal(8.5, ClosedSolid.Volume(shownMesh.Meshes, 1e-8), 8);
     }
 
     // What the file stores for the joined shape is held against its members by its box: a joined shape that is not that of the

@@ -29,8 +29,9 @@ API between minor releases.
   - A parameter of the host that a loaded family reads only for the material of its forms no longer counts as a number of the shape:
     the instance keeps its stored faces and takes the material the type gives, where every form it draws takes that one parameter for
     its material and the saved type's faces carry the material of the saved value (before, such a type left the whole family at the
-    stored shape). Where only some forms take it, the family reads it for anything else, or the loaded family has several types and a parameter shows a
-    form, the parameter stays a number of the shape.
+    stored shape). A form hidden in the loaded document is included in the material check if the nested instance could show it.
+    If any form that could be drawn does not take the same material parameter, or the family reads the parameter for anything else,
+    the parameter stays a number of the shape.
   - The straight profile of a drawn extrusion that no relation reaches (no dimension, alignment, label or other element names its
     lines, and its constraints only join curves or keep lines level) stays where the file draws it, when a dimension places the
     extrusion itself (before, the family kept the stored shape for every type).
@@ -119,8 +120,8 @@ API between minor releases.
     type. A type whose two edges of the face share that coordinate (an upright face leaves the line free along it) is refused; so is an
     end that shares no coordinate with an edge, a line of a sketch no form is drawn from and a blend whose corners are joined by pairs.
     The page does the same. New tests: `FamilyBlendSideTests`.
-  - A type that moves what the places a group leaves free are tied to is computed when the oldest of those places is an ordinary
-    reference plane: it stays where it is stored and the rest of the group moves, as it did in Revit for the two end planes of a beam
+  - A type can move a group of free places if the oldest place connected to an unplaced form is an ordinary reference plane.
+    The plane stays where it was stored and the rest of the group moves, as it did in Revit for the two end planes of a beam
     spaced equally about its centre, with a dimension from one end growing (before, such a type was refused as underdetermined or kept
     the shape of the saved type). Only a type that is refused for lacking a place is looked at again, so that no computed type changes; a
     group whose oldest free place is of another kind, or that needs more than 16 held places, stays refused. The page holds the same places.
@@ -315,9 +316,10 @@ API between minor releases.
     end, and whose other end is joined to such a line the circle touches there, follows that line (before, the family was refused:
     the tangents of a profile were read for a path only). The path of a sweep drawn in a sketch of its own is read (the record of the
     path, its lines and the joins between them), and a coordinate of it that no relation places stays where the file draws it. A
-    model group of a form, its sketches and what is drawn in them (no length given by a label, nothing else naming the group) is one
-    piece: the lines that no relation places go with the ones that do, by the same offsets as saved (before, a group of that kind
-    refused the family). New tests: `FamilyGroupedSweepTests`, `FamilyTypeProgramTests`.
+    model group of straight-profile extrusions or unswept blends and their sketches can translate as one piece when no internal
+    dimension is labelled or reporting and only its members and defining link name the group. Its profiles and caps keep their
+    stored offsets, even with perpendicular sketches. A type that would stretch the group is refused.
+    New tests: `FamilyGroupedSweepTests`, `FamilyTypeProgramTests`.
 - A loaded family joined into its host is now checked against the saved type by where the seams of curved faces lie: a stored corner
   off the joined shape is accepted only when it lies on its own curved face, inside the turn and along-profile box (the angle of a
   torus taken the short way round) of two corners that are on the shape and on a straight run of stored edges, one of which that

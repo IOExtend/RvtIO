@@ -56,6 +56,19 @@ public class FamilyHoldTests
     }
 
     [Fact]
+    public void AnOlderFreeCoordinateOutsideTheFormsDoesNotBlockAConnectedHold()
+    {
+        var beam = Beam(OldEnd, RightEnd, Plane);
+        int unrelated = beam.Variables.Count;
+        var model = beam with { Variables = [.. beam.Variables, new(9, false)], HoldOrder = [new(unrelated, false), .. beam.HoldOrder] };
+
+        var solution = FamilySolver.Solve(model, Values(0.8), keepStored: true);
+        Assert.Null(solution.Refusal);
+        Assert.Equal(-0.7, solution.Positions![7], 9);
+        Assert.Equal([OldEnd], FamilySolver.Holds(model));
+    }
+
+    [Fact]
     public void AnOldestPlaneNoCheckedKindHoldsLeavesTheTypeRefused()
     {
         var model = Beam(OldEnd with { Verified = false }, RightEnd, Plane);

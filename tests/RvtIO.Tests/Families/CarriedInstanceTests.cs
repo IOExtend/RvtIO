@@ -413,7 +413,7 @@ public class CarriedInstanceTests
     private static FamilyAssociation Paints(int form, long parameter = Finish) => new(form, (long)BuiltInParameter.MATERIAL_ID_PARAM, parameter);
 
     private static FamilyNested.CarriedMaterials MaterialsOf(FamilyRecords inside, int[]? drawn = null, FamilyRecords? host = null,
-        Func<long, bool>? reads = null, bool typed = false, params (long Property, long Own)[] link)
+        Func<long, bool>? reads = null, params (long Property, long Own)[] link)
     {
         host ??= SyntheticFamily.Leaf() with
         {
@@ -423,7 +423,7 @@ public class CarriedInstanceTests
         var placement = new FamilyPlacement(Instance, Symbol, Symbol, [0, 1, 2], Turn, Visible);
         return FamilyNested.MaterialsOf(inside, reads ?? (_ => false),
             (link.Length == 0 ? [(OfTheInstance, Finish)] : link).ToDictionary(pair => pair.Property, pair => pair.Own),
-            drawn ?? [Form], placement, host, typed);
+            drawn ?? [Form], placement, host);
     }
 
     [Fact]
@@ -532,8 +532,37 @@ public class CarriedInstanceTests
         Assert.Null(materials.Parameter);
     }
 
-    // The forms drawn are read for the saved type of the loaded family: where it has several types and a parameter shows a form in
-    // some of them, an instance of another type may draw other forms than these.
+    private static FamilyNested.CarriedMaterials LoadedMaterialsOf(FamilyRecords inside, FamilyRecords? host = null,
+        bool typed = true, bool hiddenForm = true, string? visibilitySource = null)
+    {
+        host ??= SyntheticFamily.Leaf() with
+        {
+            Associations = [new(Instance, OfTheInstance, Length)],
+            Symbols = [new FamilySymbolRecord(Symbol, 999, [], new Dictionary<int, FamilyLocalPlane>())],
+        };
+        RvtFamilyType TypeWithVisibility(string name, int value) => new(name,
+            [new Parameter { Id = (int)Other, StorageType = StorageType.Integer, Value = value }]);
+        var info = new RevitFileInfo { Elements = [new Element { Id = Form }, new Element { Id = Form + 1 }, new Element { Id = Form + 5 }] };
+        var data = new FamilyData
+        {
+            Records = inside,
+            Types = new RvtFamilyTypes(0, typed ? [TypeWithVisibility("Saved", 0), TypeWithVisibility("Other", 1)] : [TypeWithVisibility("Saved", 0)]),
+            Elements =
+            [
+                new(Form, "ExtrusionElem", true, true, false, true, false),
+                new(Form + 1, "ExtrusionElem", true, true, false, hiddenForm, true),
+                new(Form + 5, "RefPlane", false, false, false, true, false),
+            ],
+        };
+        var formulas = new FamilyFormulas(null!, new WideBlockWalker.Walk(), new Dictionary<long, FamilyFormulas.Row>
+        {
+            [Other] = new(Other, StorageType.Integer, visibilitySource == "formula" ? 1 : null, visibilitySource == "reporting", new(0))
+                { Instance = visibilitySource == "instance" },
+        }, []);
+        var nested = new NestedFamilyData(new LoadedFamily(999, 1, 5, new Dictionary<long, long> { [OfTheInstance] = Finish, [OfTheSymbol] = Other }), data, formulas);
+        return FamilyNested.MaterialsOf(nested, info, new FamilyPlacement(Instance, Symbol, Symbol, [0, 1, 2], Turn, Visible), host);
+    }
+
     [Theory]
     [InlineData(true, true)]
     [InlineData(true, false)]
@@ -542,9 +571,70 @@ public class CarriedInstanceTests
     {
         var inside = Inside(Paints(Form), shows ? new FamilyAssociation(Form + 1, (long)BuiltInParameter.IS_VISIBLE_PARAM, Other) : Paints(Form + 5, Finish));
 
-        var materials = MaterialsOf(inside, typed: typed);
+        var materials = LoadedMaterialsOf(inside, typed: typed, hiddenForm: shows);
 
         Assert.Equal(typed && shows, materials.OnlyMaterial.Count == 0);
+    }
+
+    [Fact]
+    public void AHostVisibilityOverridePreventsRepaintingUnidentifiedStoredFaces()
+    {
+        var inside = Inside(Paints(Form), new(Form + 1, (long)BuiltInParameter.IS_VISIBLE_PARAM, Other));
+        var host = SyntheticFamily.Leaf() with
+        {
+            Associations = [new(Instance, OfTheInstance, Length), new(Instance, OfTheSymbol, Label)],
+            Symbols = [new FamilySymbolRecord(Symbol, 999, [], new Dictionary<int, FamilyLocalPlane>())],
+        };
+        // Only the painted form is visible in the loaded document. The host can show the other form of the same type.
+        var materials = LoadedMaterialsOf(inside, host, typed: false);
+
+        Assert.Null(materials.Parameter);
+        Assert.DoesNotContain(Length, materials.OnlyMaterial);
+    }
+
+    [Theory]
+    [InlineData(0L, null, true)]
+    [InlineData(1L, null, false)]
+    [InlineData(null, null, false)]
+    [InlineData(0L, "instance", false)]
+    [InlineData(0L, "formula", false)]
+    [InlineData(0L, "reporting", false)]
+    [InlineData(0L, "host", false)]
+    public void ATypeVisibilityMatchingTheDocumentKeepsItsHiddenFormOutOfRepainting(long? symbolValue, string? visibilitySource, bool repaints)
+    {
+        var inside = Inside(Paints(Form), new(Form + 1, (long)BuiltInParameter.IS_VISIBLE_PARAM, Other));
+        var host = SyntheticFamily.Leaf() with
+        {
+            Associations = visibilitySource == "host" ? [new(Instance, OfTheInstance, Length), new(Instance, OfTheSymbol, Label)]
+                : [new(Instance, OfTheInstance, Length)],
+            Symbols = [new FamilySymbolRecord(Symbol, 999, [], new Dictionary<int, FamilyLocalPlane>())
+            {
+                Wholes = symbolValue is long value ? new Dictionary<long, long> { [OfTheSymbol] = value } : new Dictionary<long, long>(),
+            }],
+        };
+        var materials = LoadedMaterialsOf(inside, host, visibilitySource: visibilitySource);
+
+        Assert.Equal(repaints ? Length : (long?)null, materials.Parameter);
+    }
+
+    [Fact]
+    public void AnUncertainFormDoesNotBlockRepaintingWhenItTakesTheSameMaterial()
+    {
+        var inside = Inside(Paints(Form), Paints(Form + 1), new(Form + 1, (long)BuiltInParameter.IS_VISIBLE_PARAM, Other));
+        var materials = LoadedMaterialsOf(inside);
+
+        Assert.Equal(Length, materials.Parameter);
+        Assert.Equal([Length], materials.OnlyMaterial);
+    }
+
+    [Fact]
+    public void AVisibilityAssociationOutsideTheListedFormsDoesNotBlockRepainting()
+    {
+        var inside = Inside(Paints(Form), new(Form + 5, (long)BuiltInParameter.IS_VISIBLE_PARAM, Other));
+        var materials = LoadedMaterialsOf(inside, hiddenForm: false);
+
+        Assert.Equal(Length, materials.Parameter);
+        Assert.Equal([Length], materials.OnlyMaterial);
     }
 
     [Fact]

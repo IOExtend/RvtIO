@@ -468,7 +468,7 @@ internal static class FamilyRevolutionBuilder
         // Of a part turn, the angles each surface reaches at the ends of the turn, and the loops that are no hole.
         var turn = revolution.IsWholeTurn ? null : new PartTurn(revolution, positions);
         var circles = surfaces.ToDictionary(surface => surface.Key,
-            surface => Circles(polars.SelectMany(polar => polar), surface.Holds, turn != null));
+            surface => Circles(polars.SelectMany(polar => polar), surface.Holds, turn));
 
         var reached = surfaces.ToDictionary(surface => surface.Key, _ => new List<(double R, double V)>());
         var matched = new Dictionary<FamilyFaceKey, GeoFace>();
@@ -552,7 +552,7 @@ internal static class FamilyRevolutionBuilder
                 return (Math.Sqrt(x * x + y * y), corner[axis], Math.Atan2(y, x));
             })]);
         }
-        var circles = surfaces.ToDictionary(surface => surface.Key, surface => Circles(polars.SelectMany(polar => polar), surface.Holds, false));
+        var circles = surfaces.ToDictionary(surface => surface.Key, surface => Circles(polars.SelectMany(polar => polar), surface.Holds, null));
         return [.. polars.Select(polar =>
         {
             double reach = polar.Max(point => point.V) - polar.Min(point => point.V);
@@ -589,13 +589,14 @@ internal static class FamilyRevolutionBuilder
 
         public int[] Outer { get; }
 
-        /// <summary>Whether a corner at the angle and the distance from the axis is in the turn, to the tolerance.</summary>
-        public bool Holds(double angle, double r)
+        public double Unwrap(double angle, double r)
         {
-            double slack = Tolerance / r, turn = angle - _low;
-            turn -= 2 * Math.PI * Math.Floor((turn + slack) / (2 * Math.PI));
-            return turn <= _high - _low + slack;
+            double fromStart = angle - _low;
+            return angle - 2 * Math.PI * Math.Floor((fromStart + Tolerance / r) / (2 * Math.PI));
         }
+
+        /// <summary>Whether a corner at the angle and the distance from the axis is in the turn, to the tolerance.</summary>
+        public bool Holds(double angle, double r) => Unwrap(angle, r) <= _high + Tolerance / r;
 
         /// <summary>Whether a corner at the angle and the distance from the axis is at the end at <paramref name="end"/>.</summary>
         public bool At(double angle, double r, double end) =>
@@ -688,19 +689,22 @@ internal static class FamilyRevolutionBuilder
     /// corner of it out where another form trims it away: when every corner of a circle is on the grid of the regular polygon whose
     /// step is the smallest gap between them (a whole number of sections to the turn), that polygon is the circle's
     /// (<c>Grid</c> is its step, otherwise 0 and the polygon is the corners there are). The corners of a circle of a part turn
-    /// (<paramref name="open"/>) lie between the ends of the turn: its polygon is open, with no side across the part that is not
+    /// (<paramref name="turn"/>) lie between the ends of the turn: its polygon is open, with no side across the part that is not
     /// turned, and two corners are enough.</summary>
     private static List<(double R, double V, double[] Angles, double Grid, bool Open)> Circles(IEnumerable<(double R, double V, double Angle)> points,
-        Func<(double R, double V), bool> on, bool open)
+        Func<(double R, double V), bool> on, PartTurn? turn)
     {
+        bool open = turn != null;
         var found = new List<(double R, double V, List<double> Angles)>();
         foreach (var (r, v, angle) in points)
         {
             // A corner on the axis is on no circle.
             if (r <= Tolerance || !on((r, v))) continue;
+            // Cut the angular range at the sector's start, not where Atan2 wraps within it.
+            double placed = turn?.Unwrap(angle, r) ?? angle;
             int at = found.FindIndex(circle => Math.Abs(circle.R - r) <= Tolerance && Math.Abs(circle.V - v) <= Tolerance);
-            if (at < 0) found.Add((r, v, [angle]));
-            else found[at].Angles.Add(angle);
+            if (at < 0) found.Add((r, v, [placed]));
+            else found[at].Angles.Add(placed);
         }
 
         var circles = new List<(double R, double V, double[] Angles, double Grid, bool Open)>();

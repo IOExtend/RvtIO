@@ -305,8 +305,8 @@ internal static class FamilyTypeProgram
                 json.WriteString("detail", refusal.Detail);
                 json.WriteEndObject();
             }
-            // Triangles in the units of the page, compressed: single precision positions and normals, and the indices, each as
-            // its difference from the one before, which repeats in a mesh of many small faces.
+            // Absolute positions need double precision until the page subtracts the instance's centre of rotation.
+            // Normals are unit vectors; indices are stored as differences, which repeat in a mesh of small faces.
             void Meshes(IReadOnlyList<TriangleMesh> meshes)
             {
                 json.WriteStartArray("meshes");
@@ -320,17 +320,14 @@ internal static class FamilyTypeProgram
                     var packed = new MemoryStream();
                     using (var gzip = new GZipStream(packed, CompressionLevel.Optimal, leaveOpen: true))
                     {
-                        gzip.Write(Singles(mesh.Positions, unitsPerFoot));
-                        gzip.Write(Singles(mesh.Normals, 1));
+                        gzip.Write(MemoryMarshal.AsBytes<double>(Array.ConvertAll(mesh.Positions, value => value * unitsPerFoot)));
+                        gzip.Write(MemoryMarshal.AsBytes<float>(Array.ConvertAll(mesh.Normals, value => (float)value)));
                         gzip.Write(MemoryMarshal.AsBytes<int>(steps));
                     }
                     json.WriteBase64String("triangles", packed.ToArray());
                     json.WriteEndObject();
                 }
                 json.WriteEndArray();
-
-                static ReadOnlySpan<byte> Singles(double[] values, double scale) =>
-                    MemoryMarshal.AsBytes<float>(Array.ConvertAll(values, value => (float)(value * scale)));
             }
             void Corners(IEnumerable<FamilyVertex> vertices)
             {

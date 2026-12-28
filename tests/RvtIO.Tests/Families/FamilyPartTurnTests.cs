@@ -144,6 +144,25 @@ public class FamilyPartTurnTests
     }
 
     [Fact]
+    public void APartTurnMatchesAChordAcrossThePolarAngleWrap()
+    {
+        var model = Model(Turned(15 * Math.PI / 180, 285 * Math.PI / 180));
+        var revolution = Assert.Single(model.Revolutions);
+        var positions = Stored(model);
+        var faces = Faces(model, positions);
+        double Angle(double[] point) => Math.Atan2(point[1], point[0]);
+        var side = Assert.Single(faces, face => face.OuterVertices is { Count: 4 } ring
+            && ring.All(p => Math.Abs(p[0] * p[0] + p[1] * p[1] - 1) < 1e-9)
+            && Enumerable.Range(0, 4).Any(i => Math.Abs(Angle(ring[i]) - Angle(ring[(i + 1) % 4])) > Math.PI));
+        var outer = side.OuterVertices!;
+        int at = Enumerable.Range(0, 4).First(i => Math.Abs(Angle(outer[i]) - Angle(outer[(i + 1) % 4])) > Math.PI);
+        double[] midpoint = [.. outer[at].Zip(outer[(at + 1) % 4], (a, b) => (a + b) / 2)];
+        var trimmed = new GeoFace(side.Origin, side.Normal) { OuterVertices = [.. outer.Take(at + 1), midpoint, .. outer.Skip(at + 1)] };
+
+        Assert.NotNull(FamilyRevolutionBuilder.Match(revolution, positions, [.. faces.Select(face => face == side ? trimmed : face)]));
+    }
+
+    [Fact]
     public void TheStoredFacesOfAPartTurnMatchItsSurfacesAndBothEnds()
     {
         var model = Model(Turned(0, Math.PI / 2));

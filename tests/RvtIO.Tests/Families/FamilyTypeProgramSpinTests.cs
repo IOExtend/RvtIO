@@ -134,6 +134,27 @@ public partial class FamilyTypeProgramTests
         Assert.True(drawn.Max(point => point[2]) - drawn.Min(point => point[2]) > 0.1);
     }
 
+    [SkippableFact]
+    public void AThinStoredFaceFarFromTheOriginKeepsItsShapeWhenTurnedInThePage()
+    {
+        const double storedHeight = 1_000_000;
+        var (prepared, stored) = CarriedAt(placement => placement with { Spin = new FamilyAngleTurn(SpinLabel, 0.5, 1, 2, 1) });
+        var model = prepared.Model!;
+        prepared = prepared with
+        {
+            Model = model with
+            {
+                Variables = [.. model.Variables.Select((variable, i) => i >= 2 ? variable with { Stored = storedHeight } : variable)],
+                Equations = [.. model.Equations.Select((equation, i) => i == 1 ? equation with { Constant = storedHeight } : equation)],
+            },
+        };
+        stored.OuterVertices!.Clear();
+        stored.OuterVertices.AddRange([[0, 0, storedHeight], [1, 0, storedHeight], [1, 0.015625, storedHeight + 0.015625], [0, 0.015625, storedHeight + 0.015625]]);
+
+        var codes = AssertSame(prepared, [(Height, 1), (Width, 1), (Visible, 1), (SpinLabel, 1.5)]);
+        Assert.Equal([""], codes);
+    }
+
     // The same for a mirrored stand that turns about the second axis, the other way: the corners and the page agree with the loaded
     // family stood in the turned stand.
     [SkippableFact]

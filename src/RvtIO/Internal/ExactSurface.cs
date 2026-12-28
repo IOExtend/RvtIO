@@ -45,10 +45,23 @@ internal sealed class ExactSurface
         return new((double[])origin.Clone(), (double[])x.Clone(), (double[])y.Clone(), (double[])z.Clone(), radial, height, along, up, radius);
     }
 
+    internal const int MatchCoordinateCount = 17;
+    internal const double MatchTolerance = 1e-9;
+
+    /// <summary>The frame, profile and radius used to compare surfaces.</summary>
+    internal void CopyMatchCoordinates(Span<double> to)
+    {
+        _origin.AsSpan(0, 3).CopyTo(to);
+        _x.AsSpan(0, 3).CopyTo(to[3..]);
+        _y.AsSpan(0, 3).CopyTo(to[6..]);
+        _z.AsSpan(0, 3).CopyTo(to[9..]);
+        (to[12], to[13], to[14], to[15], to[16]) = (_radial, _height, _along, _up, _radius);
+    }
+
     /// <summary>Whether both are the one surface: the same frame, profile and radius, within a billionth.</summary>
     internal bool SameAs(ExactSurface other)
     {
-        static bool Close(double a, double b) => Math.Abs(a - b) <= 1e-9;
+        static bool Close(double a, double b) => Math.Abs(a - b) <= MatchTolerance;
         static bool Close3(double[] a, double[] b) => Close(a[0], b[0]) && Close(a[1], b[1]) && Close(a[2], b[2]);
         return Close3(_origin, other._origin) && Close3(_x, other._x) && Close3(_y, other._y) && Close3(_z, other._z)
             && Close(_radial, other._radial) && Close(_height, other._height) && Close(_along, other._along) && Close(_up, other._up)

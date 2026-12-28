@@ -199,6 +199,82 @@ public class FamilyGroupedSweepTests
         Assert.Equal([-1, 2, 2, -1, -0.5, 1.5, 1.5, -0.5], Xs(Grouped(), 4));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ConflictingExternalHoldsCannotStretchAGroup(bool reverseMembers)
+    {
+        var grouped = Grouped();
+        var left = SyntheticFamily.Blend().Dimensions.Single(dimension => dimension.Id == 33);
+        var members = grouped.Referrers.Where(reference => reference.RecordId == Group);
+        var records = grouped with
+        {
+            Dimensions = [.. grouped.Dimensions, left],
+            Referrers = [.. grouped.Referrers.Where(reference => reference.RecordId != Group), .. reverseMembers ? members.Reverse() : members],
+        };
+        var model = Built(records);
+
+        Assert.Equal("inconsistent", FamilySolver.Solve(model, new Dictionary<long, double> { [Width] = 4, [Height] = 2 }, keepStored: true).Refusal?.Code);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PerpendicularSketchesRequireOneTranslationForBothForms(bool conflictingHolds)
+    {
+        var grouped = Grouped();
+        var leaf = SyntheticFamily.Leaf();
+        const int form = 150, sketch = 140;
+        double[] OnYZ(double[] point) => [5, point[0], point[1]];
+        var other = leaf.Extrusions[0] with
+        {
+            Id = form, SketchId = sketch, PlaneOrigin = [5, 0, 0], PlaneNormal = [1, 0, 0], PlaneHost = new(3, 0, -1),
+            ProfileCurves = leaf.Extrusions[0].ProfileCurves.ToDictionary(pair => pair.Key, pair => pair.Value with { LineId = pair.Value.LineId + 100 }),
+        };
+        var records = grouped with
+        {
+            Extrusions = [.. grouped.Extrusions, other],
+            Lines = [.. grouped.Lines, .. leaf.Lines.Select(line => line with
+            {
+                Id = line.Id + 100, SketchId = sketch, Start = OnYZ(line.Start), End = OnYZ(line.End),
+            })],
+            Joints = [.. grouped.Joints, .. leaf.Joints.Select(joint => joint with { LineId = joint.LineId + 100, OtherLineId = joint.OtherLineId + 100 })],
+            Constraints = [.. grouped.Constraints, .. leaf.Constraints.Select(constraint => constraint with { SketchId = sketch })],
+            Dimensions = [.. grouped.Dimensions,
+                .. conflictingHolds ? SyntheticFamily.Blend().Dimensions.Where(dimension => dimension.Id is 33 or 71 or 73) : []],
+            Referrers = [.. grouped.Referrers,
+                new(form, "ExtrusionElem", "ExtrusionElemExtrusionHelper.ExtrusionHelper.m_sketchId", sketch),
+                new(sketch, "VarSketch", "ElementIdIndexPairSet.ElementIdPlusIndex.m_elementId", 141),
+                .. leaf.Joints.Select(joint => new FamilyReferrer(joint.LineId + 100, "CurveElem", "CurveElemDriver.EndInfo.m_elemId", joint.OtherLineId + 100)),
+                .. new[] { form, sketch, 141, 142, 143, 144 }.Select(id => new FamilyReferrer(Group, "ElementGroup", FamilyEmptyContent.GroupMemberField, id)),
+            ],
+        };
+        var model = Built(records);
+        Assert.Null(FamilySolver.Solve(model, new Dictionary<long, double> { [Width] = 3, [Height] = 2 }, keepStored: true).Refusal);
+        var changed = FamilySolver.Solve(model, new Dictionary<long, double> { [Width] = 4, [Height] = 2 }, keepStored: true);
+        if (conflictingHolds)
+        {
+            Assert.Equal("inconsistent", changed.Refusal?.Code);
+            return;
+        }
+        Assert.Null(changed.Refusal);
+        var positions = Assert.IsType<double[]>(changed.Positions);
+        var extruded = Assert.Single(model.Extrusions, item => item.ElementId == form);
+        Assert.Equal(5.5, positions[extruded.Start], 9);
+        Assert.Equal(7.5, positions[extruded.End], 9);
+        var blend = Assert.Single(model.Extrusions, item => item.ElementId == SyntheticFamily.Extrusion);
+        Assert.Equal([-1, 2, 2, -1, -0.5, 1.5, 1.5, -0.5],
+            blend.Loops[0].Concat(blend.Blend!.Loop).Select(corner => Math.Round(positions[corner.X], 9)).ToArray());
+    }
+
+    [Fact]
+    public void ChangingTheHeightCannotStretchAGroupedForm()
+    {
+        var model = Built(Grouped());
+        Assert.Null(FamilySolver.Solve(model, new Dictionary<long, double> { [Width] = 3, [Height] = 2 }, keepStored: true).Refusal);
+        Assert.Equal("inconsistent", FamilySolver.Solve(model, new Dictionary<long, double> { [Width] = 3, [Height] = 3 }, keepStored: true).Refusal?.Code);
+    }
+
     [Fact]
     public void AGroupWithAMemberOfNoKnownKindIsNotRead() =>
         AssertRefused(Grouped().Add(new FamilyReferrer(Group, "ElementGroup", FamilyEmptyContent.GroupMemberField, 999)),

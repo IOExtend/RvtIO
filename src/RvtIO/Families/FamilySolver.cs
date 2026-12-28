@@ -87,9 +87,9 @@ internal static class FamilySolver
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<FamilyModel, IReadOnlyList<FamilyHold>> HoldsOfModel = new();
 
     /// <summary>The places of <see cref="FamilyModel.HoldOrder"/> to hold where they are stored for the forms of the model to be
-    /// placed: the oldest one that the relations still leave free, until none is, found for the structure alone. Empty when
-    /// nothing is left free, when the oldest one is of a kind Revit was not seen to hold (see <see cref="FamilyStay"/>), or when
-    /// holding what the model lists does not place it.</summary>
+    /// placed: the oldest one still free and connected to an unplaced form, until all forms are placed. The choice uses only the
+    /// structure of the relations. Empty when nothing is left free, when the oldest one is of a kind Revit was not seen to hold
+    /// (see <see cref="FamilyStay"/>), or when holding what the model lists does not place it.</summary>
     internal static IReadOnlyList<FamilyHold> Holds(FamilyModel model) => HoldsOfModel.GetValue(model, FindHolds);
 
     /// <summary>The sweeps whose path has an arc or a slanted tangent: no linear relation ties their places to their radii and angles.</summary>
@@ -105,6 +105,7 @@ internal static class FamilySolver
 
     private static IReadOnlyList<FamilyHold> FindHolds(FamilyModel model)
     {
+        if (model.HoldOrder.Count == 0) return [];
         // The relations alone: what the forms and instances need is asked of them, as Solve does.
         var relations = model with { Extrusions = [], Revolutions = [], Sweeps = [], Placements = [] };
         var needed = model.Extrusions.SelectMany(UsedBy).Concat(model.Revolutions.SelectMany(UsedBy)).Concat(model.Sweeps.SelectMany(UsedBy))
@@ -118,15 +119,29 @@ internal static class FamilySolver
             .Concat(Ellipses(model).SelectMany(arc => new[] { arc.CenterU, arc.CenterV, arc.Radius, arc.RadiusV!.Value }))
             .Concat(CurvedSweeps(model).SelectMany(sweep => UsedBy(sweep))).Distinct().ToList();
         if (curved.Count > 0 && Determined(relations, any, curved).Count < curved.Count) return [];
-        var asked = needed.Concat(model.HoldOrder.Select(hold => hold.Variable)).Distinct().ToList();
+        var asked = Enumerable.Range(0, model.Variables.Count).ToArray();
+        var links = model.Equations.Select(equation => equation.Terms.Where(term => term.Coefficient != 0)
+                .Select(term => term.Variable).Distinct().ToArray())
+            .Concat(model.ArcEnds.Select(end => new[] { end.U, end.V, end.CenterU, end.CenterV, end.Radius, end.Span?.Variable ?? end.U }.Distinct().ToArray()))
+            .SelectMany((variables, index) => variables.Select(variable => (variable, index, variables)))
+            .ToLookup(link => link.variable);
         var held = new List<FamilyHold>();
         while (true)
         {
             var determined = Determined(Held(relations, held), any, asked);
-            if (needed.All(determined.Contains)) return held;
-            // The oldest place of those the relations leave free, which must be of a kind Revit was seen to hold.
-            if (held.Count == MaxHolds || model.HoldOrder.FirstOrDefault(hold => !determined.Contains(hold.Variable)) is not { Verified: true } next) return [];
-            held.Add(next);
+            var reachable = needed.Where(variable => !determined.Contains(variable)).ToHashSet();
+            if (reachable.Count == 0) return held;
+            // Already determined places cannot connect two remaining degrees of freedom.
+            var pending = new Queue<int>(reachable);
+            var visited = new HashSet<int>();
+            while (pending.TryDequeue(out int variable))
+                foreach (var link in links[variable])
+                    if (visited.Add(link.index))
+                        foreach (int next in link.variables)
+                            if (!determined.Contains(next) && reachable.Add(next)) pending.Enqueue(next);
+            // Only a free place that helps place a form can supply its oldest hold.
+            if (held.Count == MaxHolds || model.HoldOrder.FirstOrDefault(hold => reachable.Contains(hold.Variable)) is not { Verified: true } nextHold) return [];
+            held.Add(nextHold);
         }
     }
 
