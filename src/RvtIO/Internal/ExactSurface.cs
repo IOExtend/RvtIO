@@ -45,6 +45,16 @@ internal sealed class ExactSurface
         return new((double[])origin.Clone(), (double[])x.Clone(), (double[])y.Clone(), (double[])z.Clone(), radial, height, along, up, radius);
     }
 
+    /// <summary>Whether both are the one surface: the same frame, profile and radius, within a billionth.</summary>
+    internal bool SameAs(ExactSurface other)
+    {
+        static bool Close(double a, double b) => Math.Abs(a - b) <= 1e-9;
+        static bool Close3(double[] a, double[] b) => Close(a[0], b[0]) && Close(a[1], b[1]) && Close(a[2], b[2]);
+        return Close3(_origin, other._origin) && Close3(_x, other._x) && Close3(_y, other._y) && Close3(_z, other._z)
+            && Close(_radial, other._radial) && Close(_height, other._height) && Close(_along, other._along) && Close(_up, other._up)
+            && Close(_radius, other._radius);
+    }
+
     /// <summary>The surface moved by a rigid placement of twelve values (see <c>GeoInstance.Transform</c>).</summary>
     internal ExactSurface Placed(double[] t)
     {

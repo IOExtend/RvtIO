@@ -226,7 +226,9 @@ internal sealed record FamilyBlendRecord(int TopSketchId, bool BottomInward, boo
     public IReadOnlyList<FamilyBlendStep>? Steps { get; init; }
 }
 
-internal sealed record FamilySweptPath(int LineId, int StartEnd, IReadOnlyList<FamilyPlaneRecord> Planes);
+/// <summary>The line of the path of a swept blend, which end of it the bottom profile stands at, the planes along each profile
+/// (<c>Planes</c>) and the two planes the profiles are drawn on, which stand across the line at its ends (<c>Stands</c>, by key).</summary>
+internal sealed record FamilySweptPath(int LineId, int StartEnd, IReadOnlyList<FamilyPlaneRecord> Planes, IReadOnlyList<int> Stands);
 
 /// <summary>A revolution: its start and end angles (from the sketch plane, about the axis), what the sketch plane follows
 /// (null when nothing), the closed loops of lines and arcs that are its profile (each curve a sketch line, with the way it is

@@ -61,6 +61,55 @@ internal static class FamilyRelationReader
         return faces.Where(face => face.GInfoFlags != null && (!dropUntaken || face.GeometryNode >= 0));
     }
 
+    /// <summary>How many facets each face tag has. Where other geometry meets a flat facet the file stores it as several faces in
+    /// one plane, which count once: a facet is a plane of its tag, as it is for the one that is cut whole.</summary>
+    internal static Dictionary<int, int> FacetCounts(IEnumerable<GeoFace> faces) =>
+        faces.GroupBy(face => face.GInfoTag).ToDictionary(group => group.Key, group => PlanesOf(group));
+
+    // Only a face that is flat on a plane the file gives, with a unit normal and corners on that plane, is told by its plane: any
+    // other face counts for itself. Planes are told apart by their normal (so two faces turned from each other never merge), their
+    // offset and the exact surface the facet lies on (a facet of a round side is a flat polygon of the surface), found by cell so that
+    // a tag of thousands of faces costs no more than a tag of a few.
+    private static int PlanesOf(IEnumerable<GeoFace> faces)
+    {
+        const double Fit = 1e-6;
+        var planes = new Dictionary<(long, long, long, long), List<(double X, double Y, double Z, double Offset, RvtIO.Internal.ExactSurface? Surface)>>();
+        int count = 0;
+        foreach (var face in faces)
+        {
+            if (face.Normal is not { Length: 3 } n || face.OuterVertices is not { Count: >= 3 } ring
+                || !n.All(double.IsFinite) || Math.Abs(n[0] * n[0] + n[1] * n[1] + n[2] * n[2] - 1) > Fit
+                || ring.Any(corner => corner is not { Length: >= 3 } || !double.IsFinite(corner[0] + corner[1] + corner[2])))
+            {
+                count++;
+                continue;
+            }
+            double offset = n[0] * ring[0][0] + n[1] * ring[0][1] + n[2] * ring[0][2];
+            if (!(Math.Abs(offset) < 1e9) || ring.Any(corner => Math.Abs(n[0] * corner[0] + n[1] * corner[1] + n[2] * corner[2] - offset) > Fit))
+            {
+                count++;
+                continue;
+            }
+            var cell = (Cell(n[0]), Cell(n[1]), Cell(n[2]), Cell(offset));
+            bool known = false;
+            for (long x = -1; x <= 1 && !known; x++)
+                for (long y = -1; y <= 1 && !known; y++)
+                    for (long z = -1; z <= 1 && !known; z++)
+                        for (long o = -1; o <= 1 && !known; o++)
+                            known = planes.TryGetValue((cell.Item1 + x, cell.Item2 + y, cell.Item3 + z, cell.Item4 + o), out var near)
+                                && near.Any(plane => Math.Abs(plane.X - n[0]) <= Fit && Math.Abs(plane.Y - n[1]) <= Fit
+                                    && Math.Abs(plane.Z - n[2]) <= Fit && Math.Abs(plane.Offset - offset) <= Fit
+                                    && (plane.Surface == null ? face.Surface == null : face.Surface != null && plane.Surface.SameAs(face.Surface)));
+            if (known) continue;
+            if (!planes.TryGetValue(cell, out var here)) planes[cell] = here = [];
+            here.Add((n[0], n[1], n[2], offset, face.Surface));
+            count++;
+        }
+        return count;
+
+        static long Cell(double value) => (long)Math.Floor(value / Fit);
+    }
+
     // A form no type draws that is computed all the same when a relation names it: a void that no combination holds, or a
     // form not shown at the Fine detail level, of a kind whose faces are computed.
     internal static bool IsUnseenForm(in FamilyElementFacts fact) =>
@@ -1890,6 +1939,20 @@ internal static class FamilyRelationReader
             };
         }
 
+        /// <summary>The path of a swept blend: lines picked in 3D, or the lines of a sketch drawn for it.</summary>
+        private SweepPath BlendPath(Record record, List<FamilySketchLine> all, List<FamilySketchJoint> joints)
+        {
+            int key = record.Key, path3d = Referenced(record.Integer("SweptBlendElem.m_path3dId")), pathSketch = Referenced(record.Integer("SweptBlendElem.m_pathSketchId"));
+            if (path3d > 0 && pathSketch <= 0) return PickedPath(key, path3d, all, joints);
+            if (pathSketch <= 0 || path3d > 0) throw new Unread($"path of swept blend {key}");
+            var sketch = Own(pathSketch, "path of swept blend " + key);
+            if (!TfClassNames.IsSubclassOf(sketch.ClassName, "Sketch")) throw new Unread($"path of swept blend {key}");
+            var (sketchOrigin, sketchNormal) = Surface(sketch, sketch.Pointer("Sketch.m_pPlane"));
+            if (Chains([.. all.Where(line => line.SketchId == sketch.Key).OrderBy(line => line.Id)], joints, $"path of swept blend {key}") is not [var run])
+                throw new Unread($"path of swept blend {key}");
+            return new(sketch, sketchOrigin, sketchNormal, run.Curves, run.Closed, Tagged(sketch), line => line);
+        }
+
         /// <summary>The sketches of the two profiles of a swept blend and where it stands (see <see cref="FamilySweptPath"/>).</summary>
         private sealed record SweptBlendPath(IReadOnlyList<int> Sketches, FamilySweptPath Path);
 
@@ -1903,17 +1966,16 @@ internal static class FamilyRelationReader
             List<WideBlockWalker.Capture> Each(string name) => [.. record.Values.Where(item => item.Name == name).Select(item => item.Value)];
             var (sketchIds, symbols, planeIds) = (Each("ProfileData.m_profileSketchId"), Each("ProfileData.m_profileFamSymId"),
                 Each("ProfileData.m_profileRefPlaneId"));
-            int path3d = Referenced(record.Integer("SweptBlendElem.m_path3dId"));
             if (sketchIds.Count != 2 || symbols.Count != 2 || planeIds.Count != 2 || sketchIds.Any(id => id.Integer <= 0) || symbols.Any(id => id.Integer > 0)
                 || Each("ProfileData.m_thirdRefPlaneId").Count != 2 || Each("ProfileData.m_fourthRefPlaneId").Count != 2
                 || new[] { "ProfileData.m_xOffset", "ProfileData.m_yOffset", "ProfileData.m_angle" }.Any(name => Each(name) is not [{ Real: 0 }, { Real: 0 }])
-                || Each("ProfileData.m_flippedX") is not [{ Integer: 0 }, { Integer: 0 }]
-                || Referenced(record.Integer("SweptBlendElem.m_pathSketchId")) > 0 || path3d <= 0)
+                || Each("ProfileData.m_flippedX") is not [{ Integer: 0 }, { Integer: 0 }])
                 throw new Unread($"profiles of swept blend {key}");
-            var path = PickedPath(key, path3d, all, joints);
+            var path = BlendPath(record, all, joints);
             if (path is not { Closed: false, Copies: null, Curves: [var curve] } || all.FirstOrDefault(line => line.Id == curve.LineId) is not { IsStraight: true, Arc: null } line)
                 throw new Unread($"path of swept blend {key}");
             var along = new List<FamilyPlaneRecord>();
+            var stands = new List<int>();
             var ends = new int[2];
             for (int profile = 0; profile < 2; profile++)
             {
@@ -1922,6 +1984,7 @@ internal static class FamilyRelationReader
                     || path.OfPlane(Referenced(plane.Integer("ProfileRefPlane.m_curveElemId"))) != line.Id
                     || Host(Own(Referenced(sketchIds[profile].Integer), "sketch of swept blend " + key))?.ElementId != plane.Key)
                     throw new Unread($"profile plane of swept blend {key}");
+                stands.Add(plane.Key);
                 double[] at = plane.Vector("ProfileRefPlane.m_attachmentPoint", -1);
                 bool Meets(double[] end) => Enumerable.Range(0, 3).All(i => Math.Abs(at[i] - end[i]) <= 1e-6);
                 ends[profile] = Meets(line.Start) ? 0 : Meets(line.End) ? 1 : throw new Unread($"profile plane of swept blend {key} off its path");
@@ -1935,7 +1998,7 @@ internal static class FamilyRelationReader
                 }
             }
             if (ends[0] == ends[1]) throw new Unread($"profile planes of swept blend {key}");
-            return new([.. sketchIds.Select(id => Referenced(id.Integer))], new(line.Id, ends[0], along));
+            return new([.. sketchIds.Select(id => Referenced(id.Integer))], new(line.Id, ends[0], along, stands));
         }
 
         /// <summary>A swept blend between two profiles that loaded families draw (null for any other form), along one straight
@@ -1960,19 +2023,7 @@ internal static class FamilyRelationReader
                 throw new Unread($"profiles of swept blend {key}");
 
             // The path is one straight line, drawn in a sketch or picked in 3D.
-            int path3d = Referenced(record.Integer("SweptBlendElem.m_path3dId")), pathSketch = Referenced(record.Integer("SweptBlendElem.m_pathSketchId"));
-            SweepPath path;
-            if (path3d > 0 && pathSketch <= 0) path = PickedPath(key, path3d, all, joints);
-            else if (pathSketch > 0 && path3d <= 0)
-            {
-                var sketch = Own(pathSketch, "path of swept blend " + key);
-                if (!TfClassNames.IsSubclassOf(sketch.ClassName, "Sketch")) throw new Unread($"path of swept blend {key}");
-                var (sketchOrigin, sketchNormal) = Surface(sketch, sketch.Pointer("Sketch.m_pPlane"));
-                if (Chains([.. all.Where(line => line.SketchId == sketch.Key).OrderBy(line => line.Id)], joints, $"path of swept blend {key}") is not [var run])
-                    throw new Unread($"path of swept blend {key}");
-                path = new(sketch, sketchOrigin, sketchNormal, run.Curves, run.Closed, Tagged(sketch), line => line);
-            }
-            else throw new Unread($"path of swept blend {key}");
+            var path = BlendPath(record, all, joints);
             if (path is not { Closed: false, Copies: null, Curves: [var curve] }
                 || all.FirstOrDefault(line => line.Id == curve.LineId) is not { IsStraight: true, Arc: null } line)
                 throw new Unread($"path of swept blend {key}");
@@ -2870,11 +2921,9 @@ internal static class FamilyRelationReader
             return levels;
         }
 
-        /// <summary>How many faces the file stores for each face tag: a curved side is a row of flat faces. The faces counted
+        /// <summary>How many facets the file stores for each face tag (<see cref="FacetCounts"/>): a curved side is a row of flat facets. The faces counted
         /// are those the saved state is compared with, which leave out the faces of untaken geometry nodes.</summary>
-        private static Dictionary<int, int> Facets(Element element) =>
-            TaggedFaces(FamilyRecordReader.Body(element)?.Faces ?? [])
-                .GroupBy(face => face.GInfoTag).ToDictionary(group => group.Key, group => group.Count());
+        private static Dictionary<int, int> Facets(Element element) => FacetCounts(TaggedFaces(FamilyRecordReader.Body(element)?.Faces ?? []));
 
         /// <summary>The face of a member that each face of a combination is, by the tag of the face of the combination (see
         /// <see cref="MemberFaces"/>).</summary>

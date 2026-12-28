@@ -10,6 +10,14 @@ API between minor releases.
 
 - The types of a family are now computed, in C# and in the page, in these further cases; before, such a family kept the shape
   stored for every type:
+  - A variable that no relation places stays where the file stores it: a type is computed when every relation holds with the free
+    variables at their stored values (before, such a type was refused as underdetermined or kept the stored shape), and the form
+    that has such a variable has every other place as stored too, or placed whole by the relations. A form whose other places the
+    type moves, an instance of a loaded family with a free place and a relation that yielded with a free place in it stay refused,
+    and so do the end of an arc, a path with an arc and an ellipse unless what they depend on is placed or exactly as stored.
+  - A curved side of a sweep whose flat facets the file stores as more faces along one leg of the path than along another, because
+    other geometry cuts a facet into pieces in its plane: the pieces count as one facet, so the sides agree on how many facets cut
+    the curve (before, such a sweep was refused with the facets of its curve).
   - An instance of a loaded family that is not computed is taken as the file stores it in every type that gives it the numbers the
     saved type does, without the faces of its loaded family being compared with the stored ones (before, a round face cut at other
     facets than the loaded document cuts it, or other numbers the host gives the instance than the saved type of its document, left
@@ -43,6 +51,13 @@ API between minor releases.
   - A slope that an angle to a form no type draws repeats: where a locked angle from a plane that cannot turn to a side of a sketch
     holds its slope, a second angle with the same plane, value and flags to a face of an undrawn form that only its sketch names holds
     nothing more, so it no longer stops the family. Still refused: another value, flags or label, and a form another relation names.
+  - A dimension along no axis that measures to the point the file keeps on a reference plane no relation holds (a length, or an
+    equality with a side of a polygon on each side of the plane): where other relations place the plane, the point moves with it
+    across it and stays where it is along it, so the sides follow a plane that a type moves (before, the plane was held where it
+    is stored and such a type was refused). A plane nothing else places, and a direction along the plane, keep the old hold.
+  - A sketch of lines whose points are held on arcs (no form is drawn from it, and every dimension of it measures planes the model
+    places without it) is set aside as a drawing when the only parameter that names its lines shows or hides them, as it was with
+    tangent arcs; before, such a parameter kept every type from being computed.
   - A path leg that a labelled angle turns: an arc between a leg along an axis and a leg along no axis, with no tangent
     constraint, whose end on the axis leg the sketch holds at its angle and whose other end joins the slanted leg by a point only, the
     one angle between its two ends being a label below a right angle, and a second angle of that label between the whole leg and a plane
@@ -96,6 +111,18 @@ API between minor releases.
     path that is not one line is refused. A dimension to a side of the blend holds both profiles to it, and a type that parts
     them is refused. A length of one unlocked labelled segment with the equality bit (flags 136) is read as any other length.
     New tests: `FamilyLoadedBlendTests`.
+  - A swept blend between two sketches of its own along one straight line, which may be drawn in a sketch of its own as well as picked
+    in 3D, is read; a locked alignment of a whole line of a form's sketch to a side face of it holds the line in the plane of the face:
+    each end of the line takes the coordinate it shares with an edge of the face from that edge, so the line follows the face in every
+    type. A type whose two edges of the face share that coordinate (an upright face leaves the line free along it) is refused; so is an
+    end that shares no coordinate with an edge, a line of a sketch no form is drawn from and a blend whose corners are joined by pairs.
+    The page does the same. New tests: `FamilyBlendSideTests`.
+  - A type that moves what the places a group leaves free are tied to is computed when the oldest of those places is an ordinary
+    reference plane: it stays where it is stored and the rest of the group moves, as it did in Revit for the two end planes of a beam
+    spaced equally about its centre, with a dimension from one end growing (before, such a type was refused as underdetermined or kept
+    the shape of the saved type). Only a type that is refused for lacking a place is looked at again, so that no computed type changes; a
+    group whose oldest free place is of another kind, or that needs more than 16 held places, stays refused. The page holds the same places.
+    New tests: `FamilyHoldTests`.
   - A sweep cut at its corners by the voids of instances of loaded families is computed, and its thickness moves the plate in
     every type: an instance that cuts a form out cuts at every detail level, whatever its own visibility flags are, as the
     stored cut proves; a void that cuts the stand-in of a family is kept without a dimension that names it; and a group that
@@ -279,6 +306,16 @@ API between minor releases.
     to each other are refused. The page draws the same faces (the drawings are written packed in the data of the shape). The
     subcategory of an import is no relation of its geometry. The check of a stored face against the exact shape takes the middle
     of the largest triangle of a face whose corners are not in one plane. New tests: `FamilyImportDrawingTests`.
+  - A sweep whose profile runs to where the legs of a ring meet (the legs touch along the middle of the opening) is computed in
+    the types that keep that touch or leave a gap: the mitred legs may touch, where the saved type has the same pair touch, and
+    only a shared volume refuses (before, touching legs refused the type); a piece of the ring squeezed to a line has no sides (it
+    threw before). The page does the same. An arc of the profile that a tangent to a line the sketch keeps along an axis holds at one
+    end, and whose other end is joined to such a line the circle touches there, follows that line (before, the family was refused:
+    the tangents of a profile were read for a path only). The path of a sweep drawn in a sketch of its own is read (the record of the
+    path, its lines and the joins between them), and a coordinate of it that no relation places stays where the file draws it. A
+    model group of a form, its sketches and what is drawn in them (no length given by a label, nothing else naming the group) is one
+    piece: the lines that no relation places go with the ones that do, by the same offsets as saved (before, a group of that kind
+    refused the family). New tests: `FamilyGroupedSweepTests`, `FamilyTypeProgramTests`.
 - A loaded family joined into its host is now checked against the saved type by where the seams of curved faces lie: a stored corner
   off the joined shape is accepted only when it lies on its own curved face, inside the turn and along-profile box (the angle of a
   torus taken the short way round) of two corners that are on the shape and on a straight run of stored edges, one of which that

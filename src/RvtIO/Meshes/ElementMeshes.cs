@@ -377,7 +377,7 @@ public static class ElementMeshes
             return new(null, untaken);
         var (shown, unshown) = ShownModel(model, values);
         if (shown == null) return new(null, unshown);
-        var solution = FamilySolver.Solve(shown, values);
+        var solution = FamilySolver.Solve(shown, values, keepStored: true, holdsOf: model);
         if (solution.Positions is not { } positions) return new(null, solution.Refusal);
         solvedPositions = positions;
         if (FamilyContourChecks.Check(shown, positions, values) is { } degenerate) return new(null, degenerate);

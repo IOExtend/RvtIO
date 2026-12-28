@@ -470,6 +470,20 @@ internal static class FamilyTypeProgram
                     json.WriteEndObject();
                 }
                 json.WriteEndArray();
+                // [first, second, source]: two variables a type may not give one value
+                if (written.Apart.Count > 0)
+                {
+                    json.WriteStartArray("apart");
+                    foreach (var apart in written.Apart)
+                    {
+                        json.WriteStartArray();
+                        json.WriteNumberValue(apart.First);
+                        json.WriteNumberValue(apart.Second);
+                        json.WriteNumberValue(apart.SourceElementId);
+                        json.WriteEndArray();
+                    }
+                    json.WriteEndArray();
+                }
                 // [[[variable, coefficient]], constant, source], and the variables of the groups that stay, which no guide moves
                 if (written.Guides.Count > 0)
                 {
@@ -531,6 +545,14 @@ internal static class FamilyTypeProgram
                     json.WriteEndArray();
                 }
                 json.WriteEndArray();
+                // [variable]: the places held where they are stored for a type that moves what the places a model
+                // leaves free are tied to (FamilySolver.Holds); the document asks for them, a loaded family does not.
+                if (cutter == null && FamilySolver.Holds(written) is { Count: > 0 } holds)
+                {
+                    json.WriteStartArray("holds");
+                    foreach (var hold in holds) json.WriteNumberValue(hold.Variable);
+                    json.WriteEndArray();
+                }
                 json.WriteStartArray("extrusions");
                 foreach (var extrusion in written.Extrusions) Extrusion(extrusion);
                 json.WriteEndArray();

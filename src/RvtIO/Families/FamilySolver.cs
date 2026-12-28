@@ -15,6 +15,7 @@ namespace RvtIO.Families;
 internal static class FamilySolver
 {
     private const double Tolerance = 1e-6; // feet
+    private const double Rounding = 1e-9; // feet: what a number may differ from its stored value by and still be the same
     private const double HalfTurn = 1e-9; // the distance from half a turn (radians) within which an angle is one
 
     /// <summary>The cosine below which an angle is taken for a right angle, where the slope of a line has no tangent.</summary>
@@ -50,8 +51,87 @@ internal static class FamilySolver
     /// <param name="structureOnly">Whether only what the relations determine is asked: an end of an arc is then placed whatever
     /// the values give it, not refused for a line that misses its circle or a side it has none of.</param>
     /// <param name="asked">Variables the relations have to determine besides those the forms use.</param>
+    /// <param name="keepStored">Whether a variable the relations do not place stays where it is stored when every relation holds with
+    /// it there. Only the family of a document asks it: what a loaded family places for the host is placed by its relations.</param>
+    /// <param name="holdsOf">The model whose forms the places to hold are found for: the whole model of the family where
+    /// <paramref name="model"/> is what a type shows of it, as the page holds the places found once for every form.</param>
     public static FamilySolution Solve(FamilyModel model, IReadOnlyDictionary<long, double> values, bool structureOnly = false,
-        IReadOnlyList<int>? asked = null)
+        IReadOnlyList<int>? asked = null, bool keepStored = false, FamilyModel? holdsOf = null)
+    {
+        var solution = Solved(model, values, structureOnly, asked);
+        // Only what is refused for lacking a place is looked at again, so that no type that is computed now changes.
+        if (keepStored && !structureOnly && solution.Refusal?.Code == "underdetermined")
+        {
+            var kept = Attempt(model, values, false, asked, exact: false, keepStored: true);
+            if (kept.Refusal == null) return kept;
+            // A type that moves what the places it leaves free are tied to keeps the oldest element of each group where it is.
+            if (Holds(holdsOf ?? model) is { Count: > 0 } holds)
+            {
+                kept = Attempt(Held(model, holds), values, false, asked, exact: false, keepStored: true);
+                if (kept.Refusal == null) return kept;
+            }
+        }
+        return solution;
+    }
+
+    /// <summary>The model with the places <paramref name="holds"/> anchored where they are stored.</summary>
+    internal static FamilyModel Held(FamilyModel model, IReadOnlyList<FamilyHold> holds)
+    {
+        var variables = model.Variables.ToList();
+        foreach (var hold in holds) variables[hold.Variable] = variables[hold.Variable] with { Anchored = true };
+        return model with { Variables = variables };
+    }
+
+    // The most places one model has held; a model that needs more is left refused.
+    private const int MaxHolds = 16;
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<FamilyModel, IReadOnlyList<FamilyHold>> HoldsOfModel = new();
+
+    /// <summary>The places of <see cref="FamilyModel.HoldOrder"/> to hold where they are stored for the forms of the model to be
+    /// placed: the oldest one that the relations still leave free, until none is, found for the structure alone. Empty when
+    /// nothing is left free, when the oldest one is of a kind Revit was not seen to hold (see <see cref="FamilyStay"/>), or when
+    /// holding what the model lists does not place it.</summary>
+    internal static IReadOnlyList<FamilyHold> Holds(FamilyModel model) => HoldsOfModel.GetValue(model, FindHolds);
+
+    /// <summary>The sweeps whose path has an arc or a slanted tangent: no linear relation ties their places to their radii and angles.</summary>
+    private static IEnumerable<FamilySweep> CurvedSweeps(FamilyModel model) => model.Sweeps.Where(sweep => sweep.Turn != null
+        || sweep.Bends.Any(radius => radius >= 0) || sweep.Slants.OfType<FamilySlant>().Any(slant => slant.Tangent != null));
+
+    /// <summary>The arcs with a second semi-axis.</summary>
+    private static IEnumerable<FamilyArcSegment> Ellipses(FamilyModel model) =>
+        model.Extrusions.SelectMany(form => (form.Arcs ?? []).SelectMany(loop => loop).Concat(form.Blend?.Arcs ?? []))
+            .Concat(model.Revolutions.SelectMany(form => (form.Arcs ?? []).SelectMany(loop => loop)))
+            .Concat(model.Sweeps.SelectMany(form => (form.Arcs ?? []).SelectMany(loop => loop)))
+            .OfType<FamilyArcSegment>().Where(arc => arc.RadiusV != null);
+
+    private static IReadOnlyList<FamilyHold> FindHolds(FamilyModel model)
+    {
+        // The relations alone: what the forms and instances need is asked of them, as Solve does.
+        var relations = model with { Extrusions = [], Revolutions = [], Sweeps = [], Placements = [] };
+        var needed = model.Extrusions.SelectMany(UsedBy).Concat(model.Revolutions.SelectMany(UsedBy)).Concat(model.Sweeps.SelectMany(UsedBy))
+            .Concat(model.Placements.SelectMany(placement => placement.Origin.Concat(placement.Flex is { } flex ? [flex.Variable] : [])))
+            .Distinct().ToList();
+        var any = model.Equations.SelectMany(equation => new[] { equation.ParameterId, equation.TrigParameterId }).OfType<long>().Distinct()
+            .ToDictionary(id => id, _ => 0.0);
+        // What Revit does with an arc, an ellipse or a curved path that the relations leave a place of was not shown (see
+        // HoldsWhereStored): holding the oldest place would settle it, so a model with one is left as it is.
+        var curved = model.ArcEnds.SelectMany(end => new[] { end.U, end.V, end.CenterU, end.CenterV, end.Radius, end.Span?.Variable ?? end.U })
+            .Concat(Ellipses(model).SelectMany(arc => new[] { arc.CenterU, arc.CenterV, arc.Radius, arc.RadiusV!.Value }))
+            .Concat(CurvedSweeps(model).SelectMany(sweep => UsedBy(sweep))).Distinct().ToList();
+        if (curved.Count > 0 && Determined(relations, any, curved).Count < curved.Count) return [];
+        var asked = needed.Concat(model.HoldOrder.Select(hold => hold.Variable)).Distinct().ToList();
+        var held = new List<FamilyHold>();
+        while (true)
+        {
+            var determined = Determined(Held(relations, held), any, asked);
+            if (needed.All(determined.Contains)) return held;
+            // The oldest place of those the relations leave free, which must be of a kind Revit was seen to hold.
+            if (held.Count == MaxHolds || model.HoldOrder.FirstOrDefault(hold => !determined.Contains(hold.Variable)) is not { Verified: true } next) return [];
+            held.Add(next);
+        }
+    }
+
+    private static FamilySolution Solved(FamilyModel model, IReadOnlyDictionary<long, double> values, bool structureOnly,
+        IReadOnlyList<int>? asked)
     {
         var solution = Attempt(model, values, structureOnly, asked, exact: false);
         // The coefficients are eliminated as exact fractions, but the right sides are doubles, and the sines and cosines of the
@@ -72,21 +152,21 @@ internal static class FamilySolver
     }
 
     private static FamilySolution Attempt(FamilyModel model, IReadOnlyDictionary<long, double> values, bool structureOnly,
-        IReadOnlyList<int>? asked, bool exact)
+        IReadOnlyList<int>? asked, bool exact, bool keepStored = false)
     {
         // The guides take no part in choosing: the solution is found without them, retries included, and they are looked at once,
         // on the one chosen. A guide that is not met refuses the type; another solution is never looked for to meet it.
         FamilySolution Chosen(FamilySolution found, bool alongLines, bool centres) =>
             found.Refusal != null || structureOnly || model.Guides.Count == 0 ? found
-            : SolveOnce(model, values, structureOnly, asked, alongLines, centres, guides: true, exact: exact);
+            : SolveOnce(model, values, structureOnly, asked, alongLines, centres, guides: true, exact: exact, keepStored: keepStored);
 
-        var solution = SolveOnce(model, values, structureOnly, asked, alongLines: false, centres: false, exact: exact);
+        var solution = SolveOnce(model, values, structureOnly, asked, alongLines: false, centres: false, exact: exact, keepStored: keepStored);
         if (solution.Refusal == null || !model.ArcEnds.Any(end => end.Angle == null)) return Chosen(solution, false, false);
-        solution = SolveOnce(model, values, structureOnly, asked, alongLines: true, centres: false, exact: exact);
+        solution = SolveOnce(model, values, structureOnly, asked, alongLines: true, centres: false, exact: exact, keepStored: keepStored);
         // The centre of a circle that the relations leave one coordinate of is looked for only in a model that is refused for
         // lacking it, so that nothing a type is computed with now changes; and not in what only asks about the structure.
         if (structureOnly || solution.Refusal?.Code != "underdetermined") return Chosen(solution, true, false);
-        var through = SolveOnce(model, values, structureOnly, asked, alongLines: true, centres: true, exact: exact);
+        var through = SolveOnce(model, values, structureOnly, asked, alongLines: true, centres: true, exact: exact, keepStored: keepStored);
         return through.Refusal == null ? Chosen(through, true, true) : solution;
     }
 
@@ -238,7 +318,7 @@ internal static class FamilySolver
 
     private static FamilySolution SolveOnce(FamilyModel model, IReadOnlyDictionary<long, double> values, bool structureOnly,
         IReadOnlyList<int>? asked, bool alongLines, bool centres, IReadOnlySet<int>? tested = null, List<int>? notImplied = null,
-        DeterminationProbe? probe = null, List<int>? yielded = null, bool guides = false, bool exact = false)
+        DeterminationProbe? probe = null, List<int>? yielded = null, bool guides = false, bool exact = false, bool keepStored = false)
     {
         var targets = new double[model.Equations.Count];
         // The tangent a slope takes in this type, where a label gives it; null where the saved coefficients stand.
@@ -580,6 +660,30 @@ internal static class FamilySolver
             }
             yielding.UnionWith(disagreeing);
         }
+        // Revit moves an element only when a relation is broken: a variable the relations do not place stays where it is stored
+        // when every relation holds with it there, and the type asks nothing of it.
+        bool HoldsWhereStored()
+        {
+            var at = model.Variables.Select((variable, v) => Determined(v) ? Value(v) : variable.Stored).ToArray();
+            bool Unmoved(int variable) => Math.Abs(at[variable] - model.Variables[variable].Stored) <= Rounding;
+            // The circle of an arc is no linear relation: a rounding of it moves an end that a line holds by far more. An end the
+            // relations leave a coordinate of stays only on a circle that is as stored, whole.
+            bool Untouched(FamilyArcEnd end) => new[] { end.U, end.V, end.CenterU, end.CenterV, end.Radius, end.Span?.Variable ?? end.U }.All(Unmoved);
+            // A form with a place no relation gives stays whole as stored or is placed whole by the relations: what Revit does with
+            // a free place of a sketch whose other places move, or with the end of an extrusion that moves against a free one, was
+            // not shown, and the contour could turn inside out or cross itself.
+            bool Whole(IEnumerable<int> used) { var list = used.ToList(); return list.All(Determined) || list.All(Unmoved); }
+            return all.All(e => yielding.Contains(e) && !model.Equations[e].MustHold && model.Equations[e].Terms.All(term => Determined(term.Variable))
+                    // A relation that yielded with a free place in it was not met in the saved state, nor does it say where the place goes.
+                    || Math.Abs(model.Equations[e].Terms.Select((term, t) => Coefficient(term, t, tangents[e]) * at[term.Variable]).Sum() - targets[e]) <= Tolerance)
+                && model.ArcEnds.All(end => OnCircle(end, at) && (new[] { end.U, end.V, end.CenterU, end.CenterV, end.Radius }.All(Determined) || Untouched(end)))
+                && model.Extrusions.All(form => Whole(UsedBy(form))) && model.Revolutions.All(form => Whole(UsedBy(form)))
+                && model.Sweeps.All(form => Whole(UsedBy(form)))
+                // Where an instance of a loaded family stands with a free place, the host that moves it was not shown.
+                && model.Placements.All(placement => placement.Origin.Concat(placement.Flex is { } flex ? [flex.Variable] : []).All(Determined))
+                // What Revit does with a semi-axis the relations leave free was not shown (see KeepLooseEllipses).
+                && Ellipses(model).All(arc => new[] { arc.CenterU, arc.CenterV, arc.Radius, arc.RadiusV!.Value }.All(Determined));
+        }
         if (yielded != null) yielded.AddRange(all.Where(yielding.Contains));
         if (PlaceArcEnds(true) is { } weakMiss) return weakMiss;
         // Asked after the ends are placed through their circles, as a query for one variable is: that pass finds the radius and the
@@ -598,7 +702,7 @@ internal static class FamilySolver
                 .Select(placement => (long)placement.ElementId))
             .Concat((asked ?? []).Where(variable => !Determined(variable)).Select(variable => (long)variable))
             .ToList();
-        if (undetermined.Count > 0) return Refused("underdetermined", undetermined);
+        if (undetermined.Count > 0 && (structureOnly || !keepStored || !HoldsWhereStored())) return Refused("underdetermined", undetermined);
 
         var positions = model.Variables.Select(variable => variable.Stored).ToArray();
         var radii = new List<Row>();
@@ -612,7 +716,12 @@ internal static class FamilySolver
             foreach (var (key, value) in row.Coefficients) row.Right -= value.Value * positions[key];
             radii.Add(row);
         }
-        if (radii.Any(row => row.Right <= Tolerance)) FitRadii(radii, positions);
+        if (radii.Any(row => row.Right <= Tolerance))
+        {
+            // Fitting a radius moves free places, which are to stay where they are stored.
+            if (undetermined.Count > 0) return Refused("underdetermined", undetermined);
+            FitRadii(radii, positions);
+        }
         foreach (var (pivot, row) in pivots)
             positions[pivot] = row.Right - row.Coefficients.Where(term => term.Key != pivot)
                 .Sum(term => term.Value.Value * positions[term.Key]);
@@ -621,6 +730,9 @@ internal static class FamilySolver
                 model.Equations[e].Terms.Select((term, t) => Coefficient(term, t, tangents[e]) * positions[term.Variable]).Sum()
                 - targets[e]) <= Tolerance))
             .Select(e => (long)model.Equations[e].SourceElementId)
+            // Two places a relation reads one from the other may not be one.
+            .Concat(model.Apart.Where(apart => !structureOnly && !(Math.Abs(positions[apart.First] - positions[apart.Second]) > Tolerance))
+                .Select(apart => (long)apart.SourceElementId))
             // An end the relations place must be on its circle, and at its angle when the sketch holds it there.
             .Concat(model.ArcEnds.Where(end => new[] { end.U, end.V, end.CenterU, end.CenterV, end.Radius }.All(Determined)
                     && !OnCircle(end, positions))
@@ -637,7 +749,12 @@ internal static class FamilySolver
         if (!structureOnly && model.Stays.FirstOrDefault(stay => !stay.Verified && stay.Variables.Any(variable =>
                 !(Math.Abs(positions[variable] - model.Variables[variable].Stored) <= Tolerance))) is { } moved)
             return Refused("unverified-anchor", [moved.ElementId]);
-        return guides && UnmetGuide(model, pivots, positions) is { } unmet
+        // A place a form uses that the relations leave free stays where it is stored: no guide may be met by moving it.
+        var kept = undetermined.Count == 0 ? null
+            : model.Extrusions.SelectMany(UsedBy).Concat(model.Revolutions.SelectMany(UsedBy)).Concat(model.Sweeps.SelectMany(UsedBy))
+                .Concat(model.Placements.SelectMany(placement => placement.Origin.Concat(placement.Flex is { } flex ? [flex.Variable] : [])))
+                .Concat(asked ?? []).Where(variable => !Determined(variable)).ToHashSet();
+        return guides && UnmetGuide(model, pivots, positions, kept) is { } unmet
             ? Refused("inconsistent", [unmet.SourceElementId]) : new(positions, null) { Unsettled = unsettled ?? [] };
     }
 
@@ -645,9 +762,9 @@ internal static class FamilySolver
     // depends on: what they tie to an arc, whose circle is no linear relation, or to a group that stays, directly or through other
     // free places, stands where it was chosen. That goes by whole groups of tied variables, as which of a group is the free one is
     // only a matter of their numbers. The guides must then hold together for some place of the rest.
-    private static FamilyEquation? UnmetGuide(FamilyModel model, Dictionary<int, Row> pivots, double[] positions)
+    private static FamilyEquation? UnmetGuide(FamilyModel model, Dictionary<int, Row> pivots, double[] positions, IReadOnlySet<int>? kept)
     {
-        var chosen = model.Stays.SelectMany(stay => stay.Variables)
+        var chosen = model.Stays.SelectMany(stay => stay.Variables).Concat(kept ?? new HashSet<int>())
             .Concat(model.ArcEnds.SelectMany(end => new[] { end.U, end.V, end.CenterU, end.CenterV, end.Radius }))
             .Concat(model.ArcEnds.Select(end => end.Span?.Variable).OfType<int>()).ToHashSet();
         for (int count = -1; count != chosen.Count;)

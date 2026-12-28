@@ -2302,8 +2302,10 @@ public class FamilySweepTests
         Assert.NotEmpty(Built(across).Stays);
         Assert.Null(Compute(across, TurnedBy(Math.PI / 3)).Refusal);
 
-        // No dimension gives the radius: the type says nothing of where the sweep is, and the refusal names the sweep.
-        var free = Compute(turned with { RadialDimensions = [] }, TurnedBy(Math.PI / 4)).Refusal;
+        // No dimension gives the radius: it stays as drawn while the angle is the saved one, and another angle says nothing of
+        // where the sweep is: the refusal names the sweep.
+        Assert.Null(Compute(turned with { RadialDimensions = [] }, TurnedBy(Math.PI / 4)).Refusal);
+        var free = Compute(turned with { RadialDimensions = [] }, TurnedBy(Math.PI / 3)).Refusal;
         Assert.Equal("underdetermined", free?.Code);
         Assert.Equal("50", free!.Detail);
     }
