@@ -828,6 +828,8 @@ internal sealed class R22Transcoder
         /// <summary>Diagnostics: element-id reads by outcome.</summary>
         public int Dropped;
         public int DiagMinusOne, DiagDropItem;
+        /// <summary>The scalars read and the most to read (<see cref="WideBlockWalker.StepsFor"/>): items without bytes would never end a payload.</summary>
+        public long Steps, StepLimit;
         /// <summary>Inside a counted array whose items can be left out (fixed-size arrays keep every item).</summary>
         public bool Droppable;
         /// <summary>Inside a fixed-size array (its items keep their places; a dangling id becomes invalid).</summary>
@@ -838,6 +840,8 @@ internal sealed class R22Transcoder
             D = data;
             Pos = pos;
             End = end;
+            Steps = 0;
+            StepLimit = WideBlockWalker.StepsFor(end - pos);
             LegacyHostedLoad = legacyHostedLoad;
             DropReferences = references;
             Slot = -1;
@@ -1748,6 +1752,7 @@ internal sealed class R22Transcoder
 
     private void ReadScalar(Context c, string? declaring, SchemaField f, int depth)
     {
+        if (++c.Steps > c.StepLimit) throw new Fail("step budget");
         switch (f.Type)
         {
             case 1: case 2:
