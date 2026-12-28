@@ -2704,6 +2704,12 @@ internal static partial class ElementBuilder
         return guess;
     }
 
+    /// <summary>The element can take its type from the other one: it is a type for it, or it stands for the symbol the element refers to
+    /// (<see cref="SymbolBeforeViewport"/>).</summary>
+    private static bool LeadsToType(Element e, Element other, IReadOnlyDictionary<int, Element> byId, ParsingState? state,
+        bool categoryOfFamily = false) => e.CanTakeTypeFrom(other)
+            || e.NativeIsSymbol != true && e.CanInferTypeFrom(other) && SymbolBeforeViewport(e, other.Id, byId, state, categoryOfFamily) != other.Id;
+
     /// <summary>In a file read by its own schema: a viewport or the drawing of its view, with an element that is no symbol guessed as its
     /// type. The two refer to each other and to their view, and none of these is a type.</summary>
     private static bool IsViewportWithoutType(Element e, int guess, IReadOnlyDictionary<int, Element> byId, ParsingState? state) =>
@@ -2802,7 +2808,7 @@ internal static partial class ElementBuilder
             {
                 // No category to disambiguate by - only trust a referenced known type.
                 foreach (var r in references)
-                    if (r > 1000 && r != e.Id && seed.Contains(r) && (!byId.TryGetValue(r, out var known) || e.CanTakeTypeFrom(known))) { chosen = r; break; }
+                    if (r > 1000 && r != e.Id && seed.Contains(r) && (!byId.TryGetValue(r, out var known) || LeadsToType(e, known, byId, state))) { chosen = r; break; }
             }
             else
             {
@@ -2814,7 +2820,7 @@ internal static partial class ElementBuilder
                     if (r <= 1000 || r == e.Id) continue;
                     // candidate's own category must be compatible (null or same) - excludes
                     // levels/phases.
-                    if (byId.TryGetValue(r, out var re) && (!e.CanTakeTypeFrom(re) || re.CategoryId.HasValue && re.CategoryId != C)) continue;
+                    if (byId.TryGetValue(r, out var re) && (!LeadsToType(e, re, byId, state) || re.CategoryId.HasValue && re.CategoryId != C)) continue;
 
                     refCat.TryGetValue(r, out var votes);
                     int n = votes.Category == C ? votes.Count : otherCategories.GetValueOrDefault((r, C));
@@ -8753,7 +8759,7 @@ internal static partial class ElementBuilder
                 {
                     if (refId == e.Id) continue;
                     if (!elemByIdLookup.TryGetValue(refId, out var refElem)) continue;
-                    if (refElem.CategoryId == e.CategoryId && e.CanTakeTypeFrom(refElem))
+                    if (refElem.CategoryId == e.CategoryId && LeadsToType(e, refElem, elemByIdLookup, state, fromFamily.Contains(e.Id)))
                     {
                         // Prefer the lowest-ID candidate (types are typically created before
                         // instances)
@@ -10935,7 +10941,8 @@ internal static partial class ElementBuilder
         {
             uint typeCandidate = CollectFamilySymbolCandidates(e);
             slots.Clear();
-            // A symbol refers to other symbols too: a zero it stores itself is its value, not a gap for theirs.
+            // A symbol refers to other symbols too: where it stores a number itself, a zero as well, that is its value and not theirs. Its
+            // list may hold the number of a nested component, which no other reader gives it.
             var ownDoubles = state.ReadsOwnLayout ? state.FamilySymbolBlockDoubles.GetValueOrDefault((uint)e.Id) : null;
             foreach (var symId in doubleSymbols)
             {
@@ -10947,9 +10954,9 @@ internal static partial class ElementBuilder
                         .Select(pair => (pair.Key, (object)pair.Value)).ToArray();
                     valuesBySymbol.Add(symId, values);
                 }
-                foreach (var (projKey, value) in values)
+                foreach (var (projKey, symbolValue) in values)
                 {
-                    if (ownDoubles?.ContainsKey(projKey) == true) continue;
+                    object value = ownDoubles?.TryGetValue(projKey, out double own) == true ? own : symbolValue;
                     int pid = (int)projKey;
                     int index = slots.Find(e, pid);
                     if (index < 0)

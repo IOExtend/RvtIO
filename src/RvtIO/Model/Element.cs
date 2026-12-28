@@ -977,10 +977,11 @@ namespace RvtIO.Model
         internal bool CanInferTypeFrom(Element other) => !IsFamilyDefinition && !other.IsFamilyDefinition
             && SymbolFamilyId != other.Id && other.SymbolFamilyId != Id;
 
-        /// <summary><see cref="CanInferTypeFrom"/>, and the other element is no neighbour of the same class: one that the schema of the
-        /// file makes no symbol is not the type of another of its class.</summary>
+        /// <summary><see cref="CanInferTypeFrom"/>, and the schema of the file does not say that the other element is no symbol. Every type
+        /// is one; a sketch, a part or an instance the element refers to is its neighbour. Nor is this element a symbol by that schema: a
+        /// type has no type.</summary>
         internal bool CanTakeTypeFrom(Element other) => CanInferTypeFrom(other)
-            && !(other.NativeIsSymbol == false && other.NativeRootClassName == NativeRootClassName);
+            && NativeIsSymbol != true && other.NativeIsSymbol != false;
 
         /// <summary>Family.m_bIsHostBased as stored (wall/ceiling/floor/roof-hosted family templates).</summary>
         [JsonIgnore]

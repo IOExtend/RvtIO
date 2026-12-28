@@ -75,6 +75,27 @@ public class OwnSchemaSymbolBlockDoublesTests
         Assert.Equal(0.9, ValueOf(symbol, Inline));
     }
 
+    /// <summary>A symbol lists the number of a nested component and refers to another symbol that has one for the same parameter: the
+    /// parameter it lacks is added with its own number.</summary>
+    [Theory]
+    [InlineData(1.5)]
+    [InlineData(0.0)]
+    public void ASymbolThatListsANumberGetsItRatherThanTheOneOfAnotherSymbol(double listed)
+    {
+        const int other = 2;
+        var state = State(own: true);
+        state.ElemClassIdx[other] = 1829;
+        var native = new TfBlockDeserializer.NativeParams();
+        native.InlineNamedParams.Add(Record(Inline, listed));
+        state.NativeParams[other] = native;
+        var symbol = new Element { Id = other, References = [(int)Symbol] };
+
+        Propagate(state, symbol);
+
+        Assert.Equal(listed, ValueOf(symbol, Inline));
+        Assert.Equal(2.5, ValueOf(symbol, Stored));
+    }
+
     [Fact]
     public void ANumberTheSymbolListsInlineAddsAParameterTheElementLacks()
     {

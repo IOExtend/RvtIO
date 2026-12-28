@@ -6,8 +6,8 @@ using Xunit;
 namespace RvtIO.Tests;
 
 /// <summary>The type an element gets from its references is the same whether the file is read by its own schema or in the Revit 2022
-/// layout: the vote sees the same references. In a file with its own schema only elements that refer to each other and have no type are
-/// treated apart: a viewport and the drawing of its view, lines, sketches and their planes, and two elements of one class.</summary>
+/// layout: the vote sees the same references. Where the file has its own schema, that also says which
+/// elements are symbols: only these are types, and lines, sketches and their planes have none.</summary>
 public class OwnSchemaCategoryAndTypeTests
 {
     private static int? VotedType(bool own, string rootClass, ushort elementClass, ushort typeClass)
@@ -54,17 +54,51 @@ public class OwnSchemaCategoryAndTypeTests
         Assert.Null(VotedType(true, rootClass, (ushort)elementClass, (ushort)typeClass));
     }
 
-    /// <summary>Two surfaces that refer to each other are no types of each other; a symbol of the class of the element can be one.</summary>
+    /// <summary>Only a symbol is a type, whatever the class of the element, and a symbol has no type itself. A file in the Revit 2022
+    /// layout has no schema to tell.</summary>
     [Theory]
-    [InlineData("SiteSurface", false, false)]
-    [InlineData("SiteSurface", true, true)]
-    [InlineData("SiteSurface", null, true)]
-    [InlineData("SurfaceType", false, true)]
-    public void AnElementOfTheSameClassIsNoTypeUnlessItIsASymbol(string otherClass, bool? symbol, bool expected)
+    [InlineData(false, false, false)]
+    [InlineData(false, true, true)]
+    [InlineData(true, true, false)]
+    [InlineData(true, false, false)]
+    [InlineData(null, null, true)]
+    public void OnlyASymbolIsATypeAndItHasNone(bool? symbol, bool? otherSymbol, bool expected)
     {
-        var surface = new Element { Id = 1, NativeRootClassName = "SiteSurface", NativeIsSymbol = false };
-        var other = new Element { Id = 2, NativeRootClassName = otherClass, NativeIsSymbol = symbol };
-        Assert.Equal(expected, surface.CanTakeTypeFrom(other));
+        var element = new Element { Id = 1, NativeRootClassName = "SiteSurface", NativeIsSymbol = symbol };
+        var other = new Element { Id = 2, NativeRootClassName = "SurfaceType", NativeIsSymbol = otherSymbol };
+        Assert.Equal(expected, element.CanTakeTypeFrom(other));
+    }
+
+    /// <summary>A division refers to its sketch and to the division next to it, both of its category: in a file read by its own schema
+    /// neither becomes its type, in the parameters and in the document, and a symbol it refers to as well does.</summary>
+    [Theory]
+    [InlineData(true, null)]
+    [InlineData(false, 1002)]
+    public void ASketchIsNoTypeOfTheElementItOutlines(bool own, int? withoutSymbol)
+    {
+        Assert.Equal(withoutSymbol, Resolve(false));
+        if (own) Assert.Equal(1004, Resolve(true));
+
+        int? Resolve(bool withSymbol)
+        {
+            Element Of(int id, string name, bool symbol, params int[] references) => new()
+            {
+                Id = id, TypeId = -1, CategoryId = -2000126, NativeRootClassName = name, NativeIsSymbol = own ? symbol : null,
+                ReadByOwnSchema = own, References = [.. references],
+            };
+            var sketch = Of(1002, "VarSketch", false);
+            var symbol = Of(1004, "DivisionRule", true);
+            int[] references = withSymbol ? [1002, 1005, 1004] : [1002, 1005];
+            var next = Of(1005, "Division", false, 1002);
+            var division = Of(1006, "Division", false, references);
+            var info = new RevitFileInfo();
+            info.Elements.AddRange([sketch, symbol, next, division, Of(1007, "Division", false, references)]);
+            ElementBuilder.ResolveTypeParams(info, info.Elements.ToDictionary(e => e.Id),
+                new ParsingState { WideSchema = own ? new FileSchema(new SchemaDocument()) : null, R22View = true });
+            int? stored = division.ParameterById(-1002050)?.Value as int?;
+            Assert.Equal(stored, RvtDocument.FromInfo(info).Elements.Single(e => e.Id == 1006).ParameterById(-1002050)?.Value as int?);
+            return stored;
+        }
     }
 
     /// <summary>An element without a category of its own has that of its type; a sketch stores no type, so the link it got is another's.</summary>
@@ -97,11 +131,10 @@ public class OwnSchemaCategoryAndTypeTests
     /// symbol has the symbol, and the viewport where it refers to no symbol.</summary>
     [Theory]
     [InlineData("Viewport", true, true, 1003)]
-    [InlineData("Viewport", true, false, 1002)]
+    [InlineData("Viewport", true, false, null)]
     [InlineData("Viewport", false, true, 1002)]
-    [InlineData("FamilySurrogate", true, true, 1002)]
-    [InlineData("DimensionStyle", true, true, 1002)]
-    public void Vote_TakesASymbolBeforeAViewport(string rootClass, bool own, bool symbol, int expected)
+    [InlineData("FamilySurrogate", true, true, 1003)]
+    public void Vote_TakesASymbolBeforeAViewport(string rootClass, bool own, bool symbol, int? expected)
     {
         static Element Typed(int id, int type)
         {
@@ -111,8 +144,8 @@ public class OwnSchemaCategoryAndTypeTests
         }
         var viewport = Typed(1002, 1003);
         viewport.NativeRootClassName = rootClass;
-        viewport.NativeIsSymbol = false;
-        var viewType = new Element { Id = 1003, NativeRootClassName = "DBViewType", NativeIsSymbol = symbol };
+        viewport.NativeIsSymbol = own ? false : null;
+        var viewType = new Element { Id = 1003, NativeRootClassName = "DBViewType", NativeIsSymbol = own ? symbol : null };
         var viewer = new Element { Id = 1006, References = [1002, 1003] };
         var info = new RevitFileInfo();
         info.Elements.AddRange([viewport, viewType, Typed(1005, 1002), viewer]);
@@ -129,19 +162,19 @@ public class OwnSchemaCategoryAndTypeTests
     [InlineData("Viewport", true, false, null)]
     [InlineData("DBDrawing", true, false, null)]
     [InlineData("Viewport", true, true, 1004)]
-    [InlineData("SketchPlane", true, false, 1004)]
+    [InlineData("SketchPlane", true, false, null)]
     [InlineData("Viewport", false, false, 1004)]
     public void AViewportAndItsDrawingAreNoTypesOfEachOther(string rootClass, bool own, bool symbol, int? expected)
     {
         static Element Of(int id, bool own, params int[] references) =>
             new() { Id = id, TypeId = -1, CategoryId = -2000510, References = [.. references], ReadByOwnSchema = own };
         var other = Of(1004, own);
-        other.NativeIsSymbol = symbol;
+        other.NativeIsSymbol = own ? symbol : null;
         var user = Of(1005, own);
         user.Parameters.Add(BipHelpers.MakeBipParam(-1002050, "ELEM_TYPE_PARAM", StorageType.ElementId, 1004));
         var element = Of(1006, own, 1004);
         element.NativeRootClassName = rootClass;
-        element.NativeIsSymbol = false;
+        element.NativeIsSymbol = own ? false : null;
         var info = new RevitFileInfo();
         info.Elements.AddRange([other, user, element]);
 
