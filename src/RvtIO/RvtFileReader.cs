@@ -4387,6 +4387,7 @@ public partial class RvtFileReader
         if (dumpGrepEnv != null)
             foreach (var part in dumpGrepEnv.Split(','))
                 if (uint.TryParse(part, out uint dge)) dumpGrepEids.Add(dge);
+        state.ReserveWalkTables();
         bool paged = state.PartitionScratch != null;
         if (paged) unreadable = null;
         var wallGReps = new List<OwnWallGRep>();

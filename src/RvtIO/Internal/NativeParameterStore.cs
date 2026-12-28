@@ -185,6 +185,8 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
         definingGroups?.Remove(id);
     }
 
+    internal void EnsureCapacity(int count) => entries.EnsureCapacity(count);
+
     internal void TrimExcess()
     {
         entries.TrimExcess();

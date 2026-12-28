@@ -227,6 +227,18 @@ internal class ParsingState : JsonReadFacts
     /// a verdict when the records agree it is there or agree there is none, null when they disagree or no record was read.</summary>
     public Dictionary<uint, Parsing.ElementHeaderBox?> HeaderBoundingBoxes { get; private set; } = new();
 
+    /// <summary>Makes room in the tables the walk fills for nearly every record. Left to grow by doubling, each would be up to
+    /// half empty at the peak of the read.</summary>
+    internal void ReserveWalkTables()
+    {
+        int records = Records.Count;
+        HeaderCategories.EnsureCapacity(records);
+        HeaderDesignOptions.EnsureCapacity(records);
+        HeaderBoundingBoxes.EnsureCapacity(records);
+        ComputedSymbolTargetClasses.EnsureCapacity(records);
+        NativeParams.EnsureCapacity(records);
+    }
+
     internal void ReleaseSceneHeaderBoundingBoxes()
     {
         if (!KeepExportProvenance) HeaderBoundingBoxes = new();
