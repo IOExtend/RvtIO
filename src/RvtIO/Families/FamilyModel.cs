@@ -375,12 +375,12 @@ internal sealed record FamilyFlex(long ParameterId, int Variable);
 /// towards the second: every image of an axis turns, so the instance turns about its own origin.</summary>
 internal static class FamilyBasisTurn
 {
-    internal static double[][] About(double[][] basis, int across, int normal, double angle)
+    internal static double[][] About(double[][] basis, int across, int normal, double angle, bool snap = true)
     {
         double cos = Math.Cos(angle), sin = Math.Sin(angle);
         // A quarter turn lays the axes on axes exactly.
-        if (Math.Abs(sin) <= 1e-9) sin = 0;
-        if (Math.Abs(cos) <= 1e-9) cos = 0;
+        if (snap && Math.Abs(sin) <= 1e-9) sin = 0;
+        if (snap && Math.Abs(cos) <= 1e-9) cos = 0;
         return [.. basis.Select(image =>
         {
             double[] turned = [.. image];
@@ -390,7 +390,7 @@ internal static class FamilyBasisTurn
         })];
     }
 
-    /// <summary>The place of <paramref name="point"/> turned by <paramref name="angle"/> as <see cref="About"/> turns a basis,
+    /// <summary>The place of <paramref name="point"/> turned by <paramref name="angle"/> without snapping, to match the cap,
     /// about the line along the third axis that stands at <paramref name="axisAcross"/> and <paramref name="axisNormal"/> along the
     /// two axes.</summary>
     internal static double[] Point(double[] point, double axisAcross, double axisNormal, int across, int normal, double angle)
@@ -398,7 +398,7 @@ internal static class FamilyBasisTurn
         double[] radius = [.. point];
         radius[across] -= axisAcross;
         radius[normal] -= axisNormal;
-        var turned = About([radius], across, normal, angle)[0];
+        var turned = About([radius], across, normal, angle, snap: false)[0];
         turned[across] += axisAcross;
         turned[normal] += axisNormal;
         return turned;
@@ -559,7 +559,8 @@ internal sealed record FamilyStandTurn(int RevolutionId, long? StartParameterId,
         if (!(Math.Abs(positions[frame.OriginAcross] - positions[frame.AxisAcross] - (variables[frame.OriginAcross].Stored - variables[frame.AxisAcross].Stored)) <= Tolerance
                 && Math.Abs(positions[frame.OriginNormal] - positions[frame.AxisNormal] - (variables[frame.OriginNormal].Stored - variables[frame.AxisNormal].Stored)) <= Tolerance))
             return (null, null, new("unsupported-construct", $"turn of revolution {RevolutionId} that holds an instance"));
-        return (FamilyBasisTurn.About(basis, Across, Normal, angle), FamilyBasisTurn.Point([.. origin.Select(variable => positions[variable])],
+        // Snapping the rotation at a large radius can move the instance away from the generated cap.
+        return (FamilyBasisTurn.About(basis, Across, Normal, angle, snap: false), FamilyBasisTurn.Point([.. origin.Select(variable => positions[variable])],
             positions[frame.AxisAcross], positions[frame.AxisNormal], Across, Normal, angle), null);
     }
 }

@@ -82,12 +82,12 @@
     && (placement.array === undefined || values.get(placement.array.count) > placement.array.index);
 
   // The basis of an instance turned by an angle in the plane of two axes, from the first towards the second (FamilyBasisTurn.About).
-  const turnedAbout = (basis, across, normal, angle) => {
+  const turnedAbout = (basis, across, normal, angle, snap = true) => {
     let cos = Math.cos(angle);
     let sin = Math.sin(angle);
     // A quarter turn lays the axes on axes exactly.
-    if (Math.abs(sin) <= 1e-9) sin = 0;
-    if (Math.abs(cos) <= 1e-9) cos = 0;
+    if (snap && Math.abs(sin) <= 1e-9) sin = 0;
+    if (snap && Math.abs(cos) <= 1e-9) cos = 0;
     return basis.map((image) => {
       const turned = [...image];
       turned[across] = cos * image[across] - sin * image[normal];
@@ -133,14 +133,14 @@
       && Math.abs(positions[originNormal] - positions[axisNormal] - (stored[originNormal] - stored[axisNormal])) <= TOLERANCE)) {
       return refusal('unsupported-construct', `turn of revolution ${turn.revolution} that holds an instance`);
     }
-    // The origin turns about the axis as the basis does (FamilyBasisTurn.Point).
+    // The origin and basis turn without snapping to match the cap (FamilyBasisTurn.Point).
     const radius = placement.origin.map((variable) => positions[variable]);
     radius[turn.across] -= positions[axisAcross];
     radius[turn.normal] -= positions[axisNormal];
-    const about = turnedAbout([radius], turn.across, turn.normal, angle)[0];
+    const about = turnedAbout([radius], turn.across, turn.normal, angle, false)[0];
     about[turn.across] += positions[axisAcross];
     about[turn.normal] += positions[axisNormal];
-    return { basis: turnedAbout(placement.basis, turn.across, turn.normal, angle), origin: about };
+    return { basis: turnedAbout(placement.basis, turn.across, turn.normal, angle, false), origin: about };
   };
 
   // The basis of an instance turned by a labelled angle to a line (FamilyAngleTurn.Turned): it turns in the plane it stands on by

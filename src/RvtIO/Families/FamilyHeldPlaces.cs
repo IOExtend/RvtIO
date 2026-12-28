@@ -339,7 +339,7 @@ internal static class FamilyHeldPlaces
         var (solution, _) = FamilyNested.Solve(calc.Shape, calc.Placement, records, values, stored, calc.Asked);
         if (solution == null) return null;
         var turnedPlacement = stand == null || angle == 0 ? calc.Placement
-            : calc.Placement with { Basis = FamilyBasisTurn.About(calc.Placement.Basis, stand.Across, stand.Normal, angle) };
+            : calc.Placement with { Basis = FamilyBasisTurn.About(calc.Placement.Basis, stand.Across, stand.Normal, angle, snap: false) };
         double[] moved = stand == null || angle == 0 ? [0, 0, 0] : stand.OriginMoved(calc.Placement.Origin, stored, angle);
         double[] found = new double[calc.Ids.Count];
         for (int i = 0; i < found.Length; i++)

@@ -144,6 +144,58 @@ public partial class FamilyTypeProgramTests
         Assert.InRange(drawn.Min(point => point[1]), 0.5 * Math.Sin(0.5) - 1e-9, 0.5 * Math.Sin(0.5) + 1e-9);
     }
 
+    [SkippableTheory]
+    [InlineData(4, -0.5)]
+    [InlineData(200_000, -5e-10)]
+    [InlineData(200_000, -2e-9)]
+    [InlineData(200_000, -Math.PI / 2 + 5e-10)]
+    public void OffAxisStandContactVerticesFollowTheGeneratedCap(double radius, double end)
+    {
+        var at = new double[] { radius / 2, 0, 0.5 };
+        var (model, refusal) = FamilyModelBuilder.Build(FamilyStandTurnTests.OffAxis(at, radius));
+        Assert.Null(refusal);
+        var placement = Assert.Single(model!.Placements);
+        var form = Assert.Single(model.Revolutions);
+        // Two radially separated contact edges check both the rotation of the origin and the rotation of the basis.
+        var contact = FamilyNested.Place(placement.Basis, at, [0, 1, 0],
+            [[0, 0, 0], [radius / 4, 0, 0], [radius / 4, 0, 1], [0, 0, 1]], null);
+        var prepared = Prepared(model) with
+        {
+            Elements = [form.ElementId, placement.ElementId],
+            Carried = new Dictionary<int, CarriedInstance>
+            {
+                [placement.ElementId] = new([contact], new Dictionary<long, double?>(), new("unsupported-construct", "stored contact face")),
+            },
+        };
+        var values = new Dictionary<long, double> { [100] = radius, [101] = 2, [placement.Turn!.EndParameterId!.Value] = end };
+        var (turned, why) = form.TurnedBy(values);
+        Assert.Null(why);
+        var faces = FamilyRevolutionBuilder.Faces(turned!, [.. model.Variables.Select(v => v.Stored)],
+            key => key.Kind == FamilyFaceKind.EndCap ? 1 : 0);
+        var cap = Assert.Single(faces, face => face.RenderStyleId == 1);
+
+        var shape = ElementMeshes.ComputeShape(prepared, null, values, MaterialOf, ElementMeshes.SmoothFacets);
+        var (data, _) = FamilyTypeProgram.Describe(prepared, null, [values], MaterialOf, IsMaterial, Scale, ElementMeshes.SmoothFacets);
+        var page = Assert.Single(Run(data));
+        Assert.Null(shape.Refusal);
+        Assert.Null(page.Refusal);
+        var nested = Assert.Single(shape.Elements!, element => element.ElementId == placement.ElementId);
+        var pageNested = Assert.Single(page.Elements!, element => element.Id == placement.ElementId);
+        Assert.All(new[]
+        {
+            (Engine: "C#", Vertices: Assert.Single(nested.Meshes).Positions, Scale: 1.0),
+            (Engine: "page", Vertices: Assert.Single(pageNested.Meshes).Positions, Scale),
+        }, result =>
+        {
+            Assert.Equal(12, result.Vertices.Length);
+            for (int i = 0; i < result.Vertices.Length; i += 3)
+            {
+                double gap = Enumerable.Range(0, 3).Sum(k => (result.Vertices[i + k] / result.Scale - cap.Origin[k]) * cap.Normal[k]);
+                Assert.True(Math.Abs(gap) <= 1e-6, $"{result.Engine} contact vertex {i / 3} is {gap:R} ft from the cap plane");
+            }
+        });
+    }
+
     private const long LineLabel = 430;
 
     private static FamilyPreparation OffAxisWithLine(bool lineOffAxis)

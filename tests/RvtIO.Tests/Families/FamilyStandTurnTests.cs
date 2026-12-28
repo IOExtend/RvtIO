@@ -15,9 +15,9 @@ public class FamilyStandTurnTests
     // The cylinder of SyntheticRevolution (its axis is Z, its sketch plane is Y = 0 with the profile on +X) turned from 0 to a
     // quarter turn, the end angle given by the parameter 110, the caps 7 (start) and 8 (end) named by the history of its faces,
     // and an instance on the axis standing on the cap given.
-    private static FamilyRecords Stood(int cap = OtherCap, double[]? origin = null, bool driven = true, int? edge = null)
+    private static FamilyRecords Stood(int cap = OtherCap, double[]? origin = null, bool driven = true, int? edge = null, double radius = 1)
     {
-        var turned = SyntheticRevolution.Cylinder();
+        var turned = SyntheticRevolution.Cylinder(radius);
         return turned with
         {
             Revolutions =
@@ -189,9 +189,9 @@ public class FamilyStandTurnTests
 
     // An instance in the sketch plane, off the axis, on the end cap of a turn that the file runs down from a quarter turn to none:
     // the cap, and the instance with it, turn about the axis, so its origin turns as its basis does.
-    private static FamilyRecords OffAxis(double[]? origin = null)
+    internal static FamilyRecords OffAxis(double[]? origin = null, double radius = 1)
     {
-        var records = Stood(OtherCap, origin ?? [0.5, 0, 1]);
+        var records = Stood(OtherCap, origin ?? [0.5, 0, 1], radius: radius);
         return records with
         {
             Revolutions = [records.Revolutions![0] with { StartAngle = Math.PI / 2, EndAngle = 0 }],
