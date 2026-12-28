@@ -57,6 +57,31 @@ public class NoTypeElementLinkTests
         Assert.Equal(-1, byParameter.TypeId);
     }
 
+    /// <summary>The lines of an outline refer to each other and share a category. In a file read by its own schema
+    /// none of them becomes the type of another; a wall of the same file still gets its type from its references.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ALineGetsNoTypeFromTheLinesItRefersTo(bool ownSchema)
+    {
+        const int sketchLines = -2000045;
+        var first = WithCategory(new Element { Id = 1040, TypeId = -1, References = [1041, 1042] }, sketchLines, "OST_SketchLines");
+        var second = WithCategory(new Element { Id = 1041, TypeId = -1, References = [1040, 1042] }, sketchLines, "OST_SketchLines");
+        var type = WithCategory(new Element { Id = 1060, TypeId = -1 }, WallsCategory, "OST_Walls");
+        var wall = WithCategory(new Element { Id = 1061, TypeId = -1, References = [1060] }, WallsCategory, "OST_Walls");
+        var info = new RevitFileInfo();
+        info.Elements.AddRange([first, second, type, wall]);
+        var state = StateOf((1040, 838), (1041, 838));
+        if (ownSchema) (state.WideSchema, state.R22View) = (new FileSchema(new SchemaDocument()), true);
+        state.NativeParams[1040] = new TfBlockDeserializer.NativeParams(); // the class of an element is kept with its stored values
+
+        ElementBuilder.PostProcess(info, state);
+
+        Assert.Equal(ownSchema ? [-1, -1] : [1041, 1040], new[] { first.TypeId, second.TypeId });
+        Assert.Equal(1060, wall.TypeId);
+        Assert.Equal(ownSchema, first.HasNoType);
+    }
+
     [Fact]
     public void PostProcess_VotesTheTypeParametersOfAnElementWhoseTypeIdGuessWasAStyleOrCategoryElement()
     {

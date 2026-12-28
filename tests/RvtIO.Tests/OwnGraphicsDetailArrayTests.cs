@@ -70,6 +70,60 @@ public class OwnGraphicsDetailArrayTests
         Assert.Equal(new[] { 0d, 0.5, 0d }, array.Value.Step);
     }
 
+    private static GRepParserV2.Cur WalkInstanceInfo(int width, long symbol, bool extraDouble, FileLayout? layout, ElementIdMap? ids)
+    {
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream);
+        var wire = new Wire(writer, width, false);
+        if (extraDouble) writer.Write(77.0);
+        foreach (double value in Placement) writer.Write(value);
+        wire.Id(symbol);
+        writer.Write(0u); // the document pointer: none
+        byte[] info = stream.ToArray();
+        var c = new GRepParserV2.Cur { D = info, Pos = 0, End = info.Length, RootClass = 2007 };
+        c.Queue.AddRange([(1976, 500), (2238, 501)]);
+        c.QueueLinks.AddRange([(-1, "m_subNodes"), (0, "m_instanceInfo")]);
+        using var scope = layout == null ? null : TfBlockDeserializer.UseFile(layout, ids);
+        GRepParserV2.WalkQueueItem(c, 1);
+        Assert.Equal(info.Length, c.Pos);
+        return c;
+    }
+
+    private static readonly double[] Placement = [1, 0, 0, 0, 1, 0, 0, 0, 1, 4, 5, 6];
+
+    /// <summary>The symbol of a nested instance can have an identifier above 32 bits: it is known by its local key, which lies near the
+    /// top of the integers. The same number stored as it is, or an identifier the file does not name, is a misread.</summary>
+    [Theory]
+    [InlineData(123L, 123)]
+    [InlineData(4_294_967_419L, int.MaxValue)]
+    [InlineData(4_294_967_420L, null)]
+    [InlineData(2_000_000_000L, null)]
+    public void ANestedInstanceNamesASymbolOfAnyIdentifierOfTheFile(long stored, int? key)
+    {
+        var ids = new ElementIdMap([new(4_294_967_419L, 4_294_967_419L, 0, 0, -1, 0)]);
+
+        var c = WalkInstanceInfo(8, stored, false, Layout(8), ids);
+
+        Assert.Equal(key is int symbol ? [symbol] : [], c.Instances.Select(instance => instance.SymbolElemId));
+        Assert.False(ids.TryGetKey(4_294_967_420L, out _)); // the walk gives no key to what it reads
+    }
+
+    /// <summary>A field the file stores ahead of the transform moves the transform as well as the symbol.</summary>
+    [Theory]
+    [InlineData(4, false, false)] // no layout of the file: Revit 2022
+    [InlineData(4, false, true)]
+    [InlineData(4, true, true)]
+    [InlineData(8, true, true)]
+    public void ThePlacementOfANestedInstanceIsReadWhereTheFileStoresIt(int width, bool extraDouble, bool viewed)
+    {
+        var layout = !viewed ? null : extraDouble ? Layout(width, 0, Adds(2237, StoredField("m_scale", 7), "m_Trf")) : Layout(width);
+
+        var instance = Assert.Single(WalkInstanceInfo(width, 123, extraDouble, layout, null).Instances);
+
+        Assert.Equal(123, instance.SymbolElemId);
+        Assert.Equal(Placement, instance.Transform);
+    }
+
     [Fact]
     public void ARecordOfThe2022SizeIsNotTakenWhereTheFileStoresAWiderGInfo()
     {

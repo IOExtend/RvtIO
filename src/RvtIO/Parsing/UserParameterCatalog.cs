@@ -461,6 +461,14 @@ internal sealed class UserParameterCatalog
         _ => ParameterStores.None,
     };
 
+    /// <summary>The kind the ParamDef of a parameter gives its values, as <see cref="Build"/> reads it; None for an id the file does not
+    /// define or a definition that is not validated.</summary>
+    internal static StorageType DefinedStorage(ParsingState state, int parameterId) =>
+        state.NativeParams.TryGetValue((uint)parameterId, out var np) && np.Fields.TryGetValue("2870:m_pParamDef.class", out int definitionClass)
+            ? UserParameterDefinition.StorageOf(definitionClass,
+                np.StringFields.ContainsKey(TfClassNames.Key("ParamDefValue", "m_specTypeId")) || NumbersByUnitType(state))
+            : StorageType.None;
+
     /// <summary>A Revit 2020 file stores a unit type in the number definition (ParamDefValue.m_unitType) where later releases store
     /// the spec, so no definition of it carries a spec: every ParamDefValue is a number there.</summary>
     internal static bool NumbersByUnitType(ParsingState state)

@@ -224,6 +224,15 @@ internal static partial class TfBlockDeserializer
         return true;
     }
 
+    /// <summary>The key of the element identifier stored at <paramref name="pos"/>; false for bytes that are none: element ids stay below
+    /// about 100 million, and a larger value is a misread. An identifier above 32 bits has a local key near the top of the integers
+    /// instead, and is one when the file already names it.</summary>
+    internal static bool TryReadElementKeyAt(byte[] data, int pos, out int key) =>
+        TryPeekIdAt(data, pos, out key) && IsElementKey(key);
+
+    /// <summary>Whether a decoded identifier can name an element: a plausible id, or the local key of one above 32 bits.</summary>
+    internal static bool IsElementKey(int key) => key > 0 && (key <= 100_000_000 || FileSourceId(key) > int.MaxValue);
+
     /// <summary>Whether the code runs under a file view (a file read by its own layout).</summary>
     internal static bool FileViewActive => Volatile.Read(ref s_viewsUsed) != 0 && s_view.Value != null;
 

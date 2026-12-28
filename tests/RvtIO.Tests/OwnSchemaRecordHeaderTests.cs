@@ -130,6 +130,29 @@ public class OwnSchemaRecordHeaderTests
         Assert.Equal([1003u, 1004u, 2005u], record.References);
     }
 
+    /// <summary>A first double of zero low bits reads as an empty list: the lists are found where they fill the record all the
+    /// same. Files of both identifier widths hold two-byte class tags in the third list.</summary>
+    [Theory]
+    [InlineData(8, 6)]
+    [InlineData(8, 0)]
+    [InlineData(4, 6)]
+    [InlineData(4, 0)]
+    public void TheParentListsAreFoundBehindDoublesThatReadAsAnEmptyList(int width, int doubles)
+    {
+        const ushort parents = 0x0582;
+        byte[] Id(long id) => width == 8 ? I64(id) : U32((uint)id);
+        byte[] outline = Bytes([.. Enumerable.Repeat(BitConverter.GetBytes(-26.5), doubles)]);
+        byte[] lists = Bytes(U32(1), Id(1003), U32(0), U32(3), U16(0x0A01), U16(0x0A02), U16(0x0A03), U32(1), Id(2005),
+            Filled(16, 0), U32(1), Id(4321));
+        // [high half of the count][category, family, owner view, design option][tag][doubles][nine lists][flag][repeated size]
+        byte[] body = Bytes(U16(0), Filled(4 * width, 0xFF), U16(parents), outline, lists, Filled(1, 1), Filled(4, 0));
+        var record = new ElementRecord { ElemId = 9, Body = body, Subclass = 0 };
+        using (TfBlockDeserializer.UseFile(OwnLayoutScaffold.Layout(width, (OwnLayoutScaffold.ElementParents, parents)), null))
+            RecordParser.ExtractReferences(record);
+        Assert.Equal([1003u, 2005u, 4321u], record.References);
+        Assert.Equal(doubles > 0, record.ReferencesBehindDoubles);
+    }
+
     /// <summary>A file that does not have the class ElementParents has no marker to find: the Revit 2022 number is not looked for in it.</summary>
     [Fact]
     public void AFileWithoutElementParentsHasNoParentLists()

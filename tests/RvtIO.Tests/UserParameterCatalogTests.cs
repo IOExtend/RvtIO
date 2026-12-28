@@ -161,6 +161,33 @@ public class UserParameterCatalogTests
         Assert.Equal(expected, value?.Text);
     }
 
+    /// <summary>The model gets the value from the store of the definition too, and none where that store holds none. A file of the
+    /// Revit 2022 layout keeps the first row.</summary>
+    [Theory]
+    [InlineData(true, true, StorageType.String, "Kitchen")]
+    [InlineData(true, false, null, null)]
+    [InlineData(false, true, StorageType.Double, 0.0)]
+    public void TheModelTakesAValueFromTheStoreOfItsDefinition(bool ownSchema, bool textStored, StorageType? type, object? expected)
+    {
+        var state = new ParsingState { WideSchema = ownSchema ? new FileSchema(new SchemaDocument()) : null, R22View = ownSchema };
+        var room = new TfBlockDeserializer.NativeParams();
+        room.Doubles.Add((2001, 0.0));
+        if (textStored) room.Strings.Add((2001, "Kitchen"));
+        (state.ElemClassIdx[Room], state.NativeParams[Room]) = (3471, room);
+        (state.ElemClassIdx[2001], state.NativeParams[2001]) = (2876,
+            Definition(2001, 606, "Occupant", -5000100, "autodesk.parameter.aec.revit.project:2001-1.0.0"));
+        var element = new Element { Id = Room, SerializedOwnElementClassId = 3471 };
+        var info = new RevitFileInfo { Elements = [element] };
+
+        ElementBuilder.ApplyNativeParams(info, state);
+        RvtFileReader.FinalizeParameterValues(info, state, UserParameterCatalog.Build(state));
+
+        var parameter = element.Parameters.SingleOrDefault(p => p.Id == 2001);
+        Assert.Equal(type, parameter?.StorageType);
+        Assert.Equal(expected, parameter?.Value);
+        Assert.Equal(type != null, element.NativeParameterStoreIds!.Contains(2001));
+    }
+
     [Fact]
     public void Build_ReadsDefinitionsAndBindings()
     {

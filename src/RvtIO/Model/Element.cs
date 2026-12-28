@@ -2639,10 +2639,11 @@ namespace RvtIO.Model
         [JsonIgnore]
         internal bool ReferencesBehindDoubles { get; set; }
 
-        /// <summary>A graphic style (class 2050), a category element (632) or a system type: none of them has a type, so
-        /// none is guessed for it.</summary>
+        /// <summary>A graphic style (class 2050), a category element (632), a system type, or a line of a file read by its own schema:
+        /// none of them has a type, so none is guessed for it.</summary>
         [JsonIgnore]
-        internal bool HasNoType => NativeRecordClass is 2050 or 632 || IsSystemType;
+        internal bool HasNoType => NativeRecordClass is 2050 or 632 || IsSystemType
+            || ReadByOwnSchema && NativeRecordClass is int recordClass && Internal.ParsingState.IsLine(recordClass);
 
         /// <summary>The vertical extent of a Grid's datum plane in feet, [lowest, highest]: the V interval of
         /// <c>DatumPlane.m_pSurface</c> placed at its origin. The grid is put on the levels inside it.

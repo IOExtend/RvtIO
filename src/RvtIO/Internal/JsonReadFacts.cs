@@ -17,9 +17,14 @@ internal class JsonReadFacts
     internal bool IsCategoryElement(uint eid) => ElemClassIdx.GetValueOrDefault(eid) == 632;
     /// <summary>The element is a duct or piping system type (RbsSystemType, class 3190).</summary>
     internal bool IsSystemType(uint eid) => TfBlockDeserializer.IsSubclassOf(ElemClassIdx.GetValueOrDefault(eid), 3190);
-    /// <summary>The element has no type: what <see cref="StoresNoType"/> covers, and a system type, which is a type
-    /// itself. A type link guessed for a system type names another one, and its name would replace its own.</summary>
-    internal bool HasNoType(uint eid) => StoresNoType(eid) || IsSystemType(eid);
+    /// <summary>The element has no type: what <see cref="StoresNoType"/> covers, a system type, which is a type
+    /// itself, and a line of a file read by its own schema. A type link guessed for a system type names another one, and its name
+    /// would replace its own.</summary>
+    internal bool HasNoType(uint eid) => StoresNoType(eid) || IsSystemType(eid)
+        || ReadsOwnLayout && IsLine(ElemClassIdx.GetValueOrDefault(eid));
+    /// <summary>The class is that of a model, detail or sketch line (CurveElem, 838, or one that derives from it), which stores no type.
+    /// The lines of one outline refer to each other, so a type guessed from the references of a line is its neighbour.</summary>
+    internal static bool IsLine(int elementClass) => TfBlockDeserializer.IsSubclassOf(elementClass, 838);
     /// <summary>The element is a NonPlanarSketch (class 2571), a SketchPlane (3607) or a VarSketch (4065) of a file read by its own
     /// schema. No class chain down to Element has a type, a symbol or a name field, so a type, a category or a name found for such an
     /// element through a reference is another one's.</summary>

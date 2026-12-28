@@ -5224,6 +5224,11 @@ internal static partial class ElementBuilder
         bool hasZeroDimStyle = Parameter.HasZeroDimensionStyle(info, state);
         // Most elements of a class hold the same cell classes, parameter store ids and list fields: one array serves them all.
         var sharedArrays = new SharedArrays();
+        // In a file read by its own schema the definition of a parameter names the store of its values: a row of another store is none.
+        var definedStorages = state.ReadsOwnLayout ? new System.Collections.Concurrent.ConcurrentDictionary<int, StorageType>() : null;
+        bool OtherStore(int pid, StorageType store) => definedStorages != null && pid > 0
+            && definedStorages.GetOrAdd(pid, static (id, parsed) => UserParameterCatalog.DefinedStorage(parsed, id), state) is var defined
+            && defined != StorageType.None && defined != store;
         // With no host edits or zero-ID resolution before the domain check, an
         // element whose category is final needs no scratch copy of its table edits.
         var earlyDomains = sceneOnly && !state.ReadsOwnLayout && deferZeroElementIds && effectsScratch != null
@@ -5467,21 +5472,25 @@ internal static partial class ElementBuilder
             storeIds.Clear();
             foreach (var (pid, v) in np.Doubles)
             {
+                if (OtherStore(pid, StorageType.Double)) continue;
                 if (!sceneOnly) storeIds.Add(pid);
                 if (pid != -1002053) Apply(pid, StorageType.Double, v, noRevitValue: !double.IsFinite(v) || Math.Abs(v) >= 1e29);
             }
             foreach (var (pid, v) in np.Ints)
             {
+                if (OtherStore(pid, StorageType.Integer)) continue;
                 if (!sceneOnly) storeIds.Add(pid);
                 if (pid != -1002053) Apply(pid, StorageType.Integer, v);
             }
             foreach (var (pid, v) in np.Strings)
             {
+                if (OtherStore(pid, StorageType.String)) continue;
                 if (!sceneOnly) storeIds.Add(pid);
                 Apply(pid, StorageType.String, v);
             }
             foreach (var (pid, v) in np.ElementIds)
             {
+                if (OtherStore(pid, StorageType.ElementId)) continue;
                 if (!sceneOnly) storeIds.Add(pid);
                 if (pid != -1002053)
                     Apply(pid, StorageType.ElementId, v, noRevitValue: !Parameter.IsSetElementId(pid, v, Parameter.IsValidZeroElementIdTarget(e, pid, hasZeroPhase, hasZeroDimStyle)));

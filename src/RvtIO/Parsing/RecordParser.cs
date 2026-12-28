@@ -345,66 +345,49 @@ internal static class RecordParser
         int count = BitConverter.ToInt32(body.Slice(refStart));
         // The lists of ElementParents hold element identifiers of the width of the file, except the third (class references).
         int idBytes = TfBlockDeserializer.FileIdBytes;
+        bool ownLayout = TfBlockDeserializer.FileViewActive;
 
-        // The low half of the first double can read as a count. The Revit 2022 walk may pass such doubles by chance and still reach the
-        // lists; with 64-bit identifiers it does not, so there the lists start where they fill the record.
-        bool doublesReadAsCount = idBytes == 8 && count > 0 && !ParentListsFillRecord(body, refStart) && ParentListsFillRecord(body, refStart + 48);
-        if (count < 0 || count > 10000 || refStart + 4 + count * idBytes > body.Length || doublesReadAsCount)
-        {
-            refStart += 48; // skip geometry doubles
-            if (refStart + 4 > body.Length) return;
-            count = BitConverter.ToInt32(body.Slice(refStart));
-            if (count < 0 || count > 10000 || refStart + 4 + count * idBytes > body.Length) return;
-        }
-
-        rec.ReferencesBehindDoubles = doublesReadAsCount;
-        for (int group = 0; refStart + 4 <= body.Length; group++)
+        // Six doubles can stand ahead of the lists, and the low half of the first can read as a count (0 included). In a file read by
+        // its own layout the lists start where they fill the record; the Revit 2022 walk goes by the count alone. The start right at
+        // the tag goes first: a record that ends in empty lists is filled from later places too.
+        int filledFrom = !ownLayout ? -1
+            : ParentListsFillRecord(body, refStart, idBytes) ? refStart
+            : ParentListsFillRecord(body, refStart + 48, idBytes) ? refStart + 48 : -1;
+        rec.ReferencesBehindDoubles = filledFrom > refStart && count >= 0;
+        if (filledFrom >= 0) refStart = filledFrom;
+        else if (count < 0 || count > 10000 || refStart + 4 + count * idBytes > body.Length) refStart += 48;
+        for (int group = 0; refStart + 4 <= body.Length && (filledFrom < 0 || group < ParentListCount); group++)
         {
             count = BitConverter.ToInt32(body.Slice(refStart));
-            // The third list (m_regenWildcards) of a file of 64-bit identifiers holds two-byte class tags: they are no references, and
-            // the lists behind them start right after the last one.
-            bool classTags = group == 2 && idBytes == 8;
-            int entry = classTags ? 2 : group == 2 ? 4 : idBytes;
+            // The third list (m_regenWildcards) holds two-byte class tags: they are no references, and the lists behind them start
+            // right after the last one. The Revit 2022 walk has always taken two of them for one id.
+            bool classTags = group == ClassTagList && ownLayout;
+            int entry = classTags ? 2 : idBytes;
             if (count < 0 || count > 10000 || refStart + 4 + count * entry > body.Length) break;
             refStart += 4;
-            if (classTags)
-            {
-                refStart += count * entry;
-                continue;
-            }
-            for (int i = 0; i < count; i++)
+            for (int i = 0; i < count && !classTags; i++)
             {
                 uint refId = entry == 8 ? unchecked((uint)TfBlockDeserializer.FileIdKey(BitConverter.ToInt64(body.Slice(refStart + i * 8))))
                     : BitConverter.ToUInt32(body.Slice(refStart + i * 4));
-                // The third list of a file of 32-bit identifiers holds the same two-byte class tags, two of which this four-byte
-                // walk has always taken for one id; each is the class number of the Revit 2022 layout in every release.
-                // What lies behind the counted references is no class and stays as it is stored.
-                if (group == 2)
-                {
-                    uint low = refId & 0xFFFFu, high = refId >> 16;
-                    if (2 * i < count) low = TfBlockDeserializer.CanonicalTag((ushort)low);
-                    if (2 * i + 1 < count) high = TfBlockDeserializer.CanonicalTag((ushort)high);
-                    refId = high << 16 | low;
-                }
                 if (refId > 0 && refId < 0xFFFFFF00) rec.EditFields(buffer).References.Add(refId);
             }
             refStart += count * entry;
-            if (refStart + 4 > body.Length) break;
-            int nextCount = BitConverter.ToInt32(body.Slice(refStart));
-            if (nextCount < 0 || nextCount > 10000) break;
         }
     }
 
-    /// <summary>Whether the nine lists of ElementParents, read from <paramref name="at"/> in a file of 64-bit identifiers, end right before
-    /// the flag of the class and the repeated size that close the record. The third list holds class references of two bytes.</summary>
-    private static bool ParentListsFillRecord(ReadOnlySpan<byte> body, int at)
+    private const int ParentListCount = 9, ClassTagList = 2;
+
+    /// <summary>Whether the nine lists of ElementParents, read from <paramref name="at"/> with identifiers of <paramref name="idBytes"/>
+    /// bytes, end right before the flag of the class and the repeated size that close the record. The third list holds class tags of
+    /// two bytes.</summary>
+    private static bool ParentListsFillRecord(ReadOnlySpan<byte> body, int at, int idBytes)
     {
-        for (int list = 0; list < 9; list++)
+        for (int list = 0; list < ParentListCount; list++)
         {
             if (at + 4 > body.Length) return false;
             int count = BitConverter.ToInt32(body.Slice(at));
             if (count is < 0 or > 10000) return false;
-            at += 4 + count * (list == 2 ? 2 : 8);
+            at += 4 + count * (list == ClassTagList ? 2 : idBytes);
         }
         return at + 5 == body.Length;
     }

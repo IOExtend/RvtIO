@@ -4872,10 +4872,8 @@ internal static partial class TfBlockDeserializer
                 bool valid = true;
                 for (int i = 0; i < 5; i++)
                 {
-                    // A file of 8-byte identifiers stores each level id in eight bytes (raw value: the scan must not allocate keys).
-                    long raw = idBytes == 8 ? BitConverter.ToInt64(d, pos + i * 8) : BitConverter.ToInt32(d, pos + i * 4);
-                    if (raw != -1 && (raw <= 0 || raw > 100_000_000)) { valid = false; break; }
-                    int id = (int)raw;
+                    // A file of 8-byte identifiers stores each level id in eight bytes (the scan must not allocate keys).
+                    if (!TryPeekIdAt(d, pos + i * idBytes, out int id) || id != -1 && !IsElementKey(id)) { valid = false; break; }
                     ids[i] = id;
                     if (i > 0)
                     {
@@ -5375,7 +5373,7 @@ internal static partial class TfBlockDeserializer
                 }
             }
             if (!parentRead || !coarserRead) { failure = "missing"; return false; }
-            if (parentViewId is < -1 or > 100_000_000) { failure = "bad-parent"; return false; }
+            if (parentViewId is not (-1 or 0) && !IsElementKey(parentViewId)) { failure = "bad-parent"; return false; }
             if (!(coarserScale >= 0) || coarserScale > 1) { failure = "bad-coarser"; return false; }
             // The loop stopped at the front-cut polyline: a count-prefixed array of XYZ points in model
             // feet. A failure here never loses the parent/scale facts above; the mark just falls back

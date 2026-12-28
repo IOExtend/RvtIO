@@ -1922,7 +1922,7 @@ internal static partial class GRepParserV2
         return new ModelFacePattern(placer.Id, origin, u, v, placer.Color);
     }
 
-    private static void WalkQueueItem(Cur c, int qi)
+    internal static void WalkQueueItem(Cur c, int qi)
     {
         if (!TryWalkQueueItem(c, qi)) throw Stop;
     }
@@ -2306,25 +2306,24 @@ internal static partial class GRepParserV2
                     // Layout: [m_Trf: 12xf64 = basisX/Y/Z + origin]
                     // [m_symbolId: i32] [m_cda: u32]. Preceded in-stream by the GInstance's own
                     // fields which the generic walk already consumed.
-                    // A file of another release may store more fields or wider identifiers: its own size and offset then stand.
-                    var (infoSize, symbolOffset) = TfBlockDeserializer.FixedShapeInFile(2238, "m_symbolId", TfBlockDeserializer.IdWidthOfFile) ?? (104, 96);
+                    // A file of another release may store more fields or wider identifiers: its own size and offsets then stand.
+                    if (!TryInstanceInfoShape(out int infoSize, out int transformOffset, out int symbolOffset)) throw Stop;
                     if (c.Pos + infoSize > c.End) throw Stop;
                     var trf = new double[12];
                     bool ok = true;
                     for (int i = 0; i < 12; i++)
                     {
-                        trf[i] = BitConverter.ToDouble(c.D, c.Pos + 8 * i);
+                        trf[i] = BitConverter.ToDouble(c.D, c.Pos + transformOffset + 8 * i);
                         if (!IsFinite(trf[i])) { ok = false; break; }
                     }
-                    int symId = TfBlockDeserializer.ReadIdAt(c.D, c.Pos + symbolOffset);
+                    bool isElementId = TfBlockDeserializer.TryReadElementKeyAt(c.D, c.Pos + symbolOffset, out int symId);
                     if (c.Debug)
                         DiagnosticSink.WriteLine($"  V2 InstanceInfo qi={qi} ok={ok} symbol={symId} owner="
                             + (qi < c.QueueLinks.Count && c.QueueLinks[qi].ParentQueueIndex >= 0
                                 ? c.Queue[c.QueueLinks[qi].ParentQueueIndex].Cls : -1)
                             + $" trf=[{string.Join(',', trf.Select(value => value.ToString("G6", System.Globalization.CultureInfo.InvariantCulture)))}]");
                     c.Take(infoSize);
-                    // Element ids are < ~100M in practice; larger values = misparse.
-                    if (ok && symId > 0 && symId < 100_000_000)
+                    if (ok && isElementId)
                     {
                         // The basis rows must form a plausible placement (rigid, or uniformly
                         // scaled).
@@ -2366,6 +2365,18 @@ internal static partial class GRepParserV2
                     foreach (var sf in qf)
                         if (!TryReadField(c, sf, 1)) return false;
                 }
+        return true;
+    }
+
+    /// <summary>The size of an InstanceInfo in the file being read and where its transform and its symbol lie: 104, 0 and 96 in the
+    /// Revit 2022 layout. False when the file stores the class in a way that does not give both places.</summary>
+    internal static bool TryInstanceInfoShape(out int size, out int transform, out int symbol)
+    {
+        (size, transform, symbol) = (104, 0, 96);
+        if (!TfBlockDeserializer.FileViewActive) return true;
+        if (TfBlockDeserializer.FixedShapeInFile(2238, "m_symbolId", TfBlockDeserializer.IdWidthOfFile) is not { } symbolShape
+            || TfBlockDeserializer.FixedShapeInFile(2238, "m_Trf", 12 * sizeof(double)) is not { } transformShape) return false;
+        (size, transform, symbol) = (symbolShape.Size, transformShape.Offset, symbolShape.Offset);
         return true;
     }
 
