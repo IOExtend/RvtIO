@@ -438,6 +438,10 @@ API between minor releases.
 
 ### Fixed
 
+- A crafted file of a few kilobytes no longer ends the process with a stack overflow or keeps the reader busy without end. A class
+  table that nests its templates, inline definitions or classes held by value deeper than 64, or in which a class holds itself or more
+  than 100,000 parts by value, is refused like a damaged one, and a walk over a payload stops at a step budget set by its size, so
+  arrays of items without bytes end it. New tests: `CraftedFileTests`.
 - A family whose alignment or angle names one line twice no longer fails with an unhandled exception where the reader looks for
   the plane on its other side: such a relation holds nothing there, and the family is read by its other relations or refused.
 - A computed type of a family is no longer refused when a face of the file with a hair of warp and no stored surface is a facet

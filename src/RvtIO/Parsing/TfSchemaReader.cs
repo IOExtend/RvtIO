@@ -63,6 +63,9 @@ internal static class TfSchemaReader
 {
     private sealed class Failure(string message) : Exception(message);
 
+    // Far above what Revit writes: a class table nests its definitions a few deep, and a class holds a few hundred parts by value.
+    private const int NestingLimit = 64, PartLimit = 100_000;
+
     /// <summary>Parses a decoded Formats/Latest stream. Throws <see cref="FormatException"/> when neither layout fits.</summary>
     internal static SchemaDocument Parse(byte[] data) => Parse(data, [true, false]);
 
@@ -145,6 +148,7 @@ internal static class TfSchemaReader
     {
         private int o;
         private int counter = 12;
+        private int nesting;
         private readonly List<SchemaClass> order = [];
 
         private byte U8() => o < d.Length ? d[o++] : throw new Failure($"end of stream at {o:X}");
@@ -162,6 +166,11 @@ internal static class TfSchemaReader
             return s;
         }
 
+        private void Nest(int at)
+        {
+            if (++nesting > NestingLimit) throw new Failure($"definitions nested deeper than {NestingLimit} at {at:X}");
+        }
+
         private int TypeRef()
         {
             int start = o;
@@ -172,7 +181,9 @@ internal static class TfSchemaReader
             if (id != counter) throw new Failure($"inline id {id} differs from counter {counter} at {start:X}");
             counter++;
             if (U16() != 0) throw new Failure($"inline definition marker at {o - 2:X}");
+            Nest(start);
             Body(id, Name(false));
+            nesting--;
             return id;
         }
 
@@ -231,11 +242,13 @@ internal static class TfSchemaReader
                 uint n = U32();
                 if (n > 8) throw new Failure($"template argument count {n} at {o - 4:X}");
                 args = [];
+                Nest(start);
                 for (uint i = 0; i < n; i++)
                 {
                     if (U8() != 0x20) throw new Failure($"template argument tag at {o - 1:X}");
                     args.Add(Core("", true));
                 }
+                nesting--;
             }
             else if (type is 0 or > 0x0F)
                 throw new Failure($"unknown type code {type:X} at {start:X}");
@@ -251,7 +264,33 @@ internal static class TfSchemaReader
                 string name = Name(false);
                 Body(counter++, name);
             }
+            CheckParts();
             return IntegerSort.OrderBy(order, c => c.Id);
+        }
+
+        // The width of a class is found by following the fields it holds by value (FileSchema.FixedSize, ElemTableLayout.Width).
+        // A class that holds itself, or layers of classes that multiply, would keep those readers from ending.
+        private void CheckParts()
+        {
+            var classes = order.ToDictionary(c => c.Id);
+            var known = new Dictionary<int, (int Parts, int Height)>();
+            foreach (var c in order) Measure(c, 0);
+
+            (int Parts, int Height) Measure(SchemaClass c, int depth)
+            {
+                if (known.TryGetValue(c.Id, out var measured)) return measured;
+                int parts = 1, height = 0;
+                foreach (var f in c.Fields)
+                {
+                    if (f is not { Type: 0x0E, Mods: 0, Ref: int id } || !classes.TryGetValue(id, out var held)) continue;
+                    var inner = depth < NestingLimit ? Measure(held, depth + 1) : (Parts: 0, Height: NestingLimit);
+                    parts += inner.Parts;
+                    height = Math.Max(height, inner.Height + 1);
+                    if (parts > PartLimit || height > NestingLimit)
+                        throw new Failure($"class {c.Name} holds classes by value deeper than {NestingLimit} or more than {PartLimit} of them");
+                }
+                return known[c.Id] = (parts, height);
+            }
         }
     }
 
