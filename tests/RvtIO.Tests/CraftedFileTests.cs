@@ -103,6 +103,26 @@ public sealed class CraftedFileTests
         Assert.Contains(document.Classes, c => c.Name == "Outer");
     }
 
+    /// <summary>The structured walk over a counted array of zero-byte items ends at its step budget: the crafted count is refused, while
+    /// a count within the budget rewrites to the same bytes.</summary>
+    [Fact]
+    public void TheTranscoderStopsAZeroByteArrayAtItsStepBudget()
+    {
+        var schema = TfSchemaReader.Parse(ProjectTable("empty items"));
+        int wall = schema.Classes.Single(c => c.Name == "Wall").Id;
+        const long wallId = 9;
+        byte[] Body(uint count) => [.. BitConverter.GetBytes((ushort)wall), .. BitConverter.GetBytes(wallId), .. BitConverter.GetBytes(count)];
+        var transcoder = new R22Transcoder(schema, schema, 8);
+
+        byte[] within = Body(0);
+        Assert.Equal(within, transcoder.Payload(within, 0, within.Length, out var withinFailure));
+        Assert.Null(withinFailure);
+
+        byte[] crafted = Body(5_000_000);
+        Assert.Null(transcoder.Payload(crafted, 0, crafted.Length, out var failure));
+        Assert.Contains("step budget", failure);
+    }
+
     /// <summary>Behind a blob that stops the walk, the next object is looked for at every position: a count of zero and the value the caller
     /// knows. When the items take no bytes, every wrong start reads millions of them.</summary>
     [Theory]
