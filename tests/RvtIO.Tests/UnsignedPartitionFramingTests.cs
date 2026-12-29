@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using OpenMcdf;
 using RvtIO.Parsing;
 using RvtIO.Writing;
@@ -240,6 +241,76 @@ public class UnsignedPartitionFramingTests
             var diagnostics = new StringWriter();
             new RvtFileReader(new RvtReaderOptions { DiagnosticOutput = diagnostics }).Read(path);
             Assert.Contains("Chunks: 9 segments of the exact framing", diagnostics.ToString());
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    private static byte[] BlockBody(ushort cls)
+    {
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream);
+        writer.Write(cls);
+        writer.Write((ushort)0);
+        return stream.ToArray();
+    }
+
+    private static void WriteElemTable(RootStorage root, FormatsSchema schema, params int[] ids)
+    {
+        var rec = schema.Get("ElemRec")!;
+        int rowLength = ElemTableLayout.RowLength(schema)!.Value;
+        using var table = new MemoryStream();
+        using (var writer = new BinaryWriter(table))
+        {
+            writer.Write((ushort)schema.Get("ElemTable")!.Id);
+            writer.Write((uint)ids.Length);
+            foreach (int id in ids)
+            {
+                byte[] row = new byte[rowLength];
+                void Put(string[] path, int value) => BinaryPrimitives.WriteInt32LittleEndian(
+                    row.AsSpan(ElemTableLayout.Offset(schema, rec, path)!.Value), value);
+                Put(["m_id"], id);
+                Put(["m_history", "m_originalElementId"], id);
+                Put(["m_history", "m_creationDate"], 0);
+                Put(["m_history", "m_lastModificationDate"], 0);
+                Put(["m_history", "m_lastUserModificationDate"], 0);
+                Put(["m_partitionId"], 0);
+                Put(["m_OwningElementId"], -1);
+                writer.Write(row);
+            }
+            writer.Write((byte)0);
+        }
+        using var stream = root.CreateStorage("Global").CreateStream("ElemTable");
+        stream.Write(PagedStreamCodec.Encode(new byte[8], table.ToArray()));
+    }
+
+    [Fact]
+    public void AReadOfAnUnsignedFile_ExportsOnlyTheElementsOfItsProjectBlock()
+    {
+        const int project = 1001, familySymbol = 9001;
+        var schema = Schema(elementTable: true);
+        string path = Path.Combine(Path.GetTempPath(), $"rvtio-unsigned-{Guid.NewGuid():N}.rvt");
+        try
+        {
+            using (var root = RootStorage.Create(path, OpenMcdf.Version.V3))
+            {
+                using (var info = root.CreateStream("BasicFileInfo")) info.Write(RvtWriterTests.BuildBasicFileInfoBytes(2016));
+                using (var projectInfo = root.CreateStream("ProjectInformation")) projectInfo.Write([1, 2, 3, 4]);
+                using (var latest = root.CreateStorage("Formats").CreateStream("Latest")) latest.Write(PagedStreamCodec.Encode([], SchemaBytes(elementTable: true)));
+                WriteElemTable(root, schema, project);
+                using var partition = root.CreateStorage("Partitions").CreateStream("0");
+                byte[] body = BlockBody(0x0725);
+                partition.Write(Stream(PartitionFraming.TagsOf(schema, allowUnsigned: true)!.Value, plusFour: true, signed: false, 100,
+                    new Block(false, [new((uint)project, body)]),
+                    new Block(true, [new((uint)familySymbol, body)])));
+            }
+            var diagnostics = new StringWriter();
+            var read = new RvtFileReader(new RvtReaderOptions { DiagnosticOutput = diagnostics }).Read(path);
+
+            Assert.Contains("segments of the exact framing", diagnostics.ToString());
+            Assert.Equal([project], read.Elements.Select(e => e.Id).Order());
         }
         finally
         {

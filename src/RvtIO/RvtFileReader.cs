@@ -5234,11 +5234,52 @@ public partial class RvtFileReader
             list is PartitionChunks segments && partitionRefs != null
                 ? partitionRefs.Contains(segments.Reference(index)) : partitionArrays?.Contains(list[index]) == true;
 
+        // Chunks of a verified partition framing that hold no record of the project's own block (the keyed blocks of loaded
+        // family documents) are not scanned by the legacy fallback: their records are not project elements.
+        var keyedPartitionRefs = new HashSet<PartitionChunks.Chunk>(ReferenceEqualityComparer.Instance);
+        var keyedPartitionArrays = new HashSet<byte[]>(ReferenceEqualityComparer.Instance);
+        if (!skipPartitionScan && state.FramedPartitions is { Count: > 0 } framedPartitions)
+        {
+            foreach (var frame in framedPartitions)
+            {
+                if (frame == null) continue;
+                var segmentsList = frame.Segments;
+                long start = 0, coveredTo = 0;
+                int nextItem = 0;
+                for (int s = 0; s < segmentsList.Count; s++)
+                {
+                    long end = start + PartitionChunks.LengthAt(segmentsList, s);
+                    bool project = coveredTo > start;
+                    while (nextItem < frame.Items.Count && frame.Items[nextItem].Offset < end)
+                    {
+                        var item = frame.Items[nextItem++];
+                        if (item.Offset + item.Length > start) project = true;
+                        coveredTo = Math.Max(coveredTo, item.Offset + item.Length);
+                    }
+                    if (!project)
+                    {
+                        if (segmentsList is PartitionChunks segments) keyedPartitionRefs.Add(segments.Reference(s));
+                        else keyedPartitionArrays.Add(segmentsList[s]);
+                    }
+                    start = end;
+                }
+            }
+        }
+        bool IsKeyedPartitionChunk(IReadOnlyList<byte[]> list, int index) =>
+            list is PartitionChunks segments
+                ? keyedPartitionRefs.Contains(segments.Reference(index)) : keyedPartitionArrays.Contains(list[index]);
+
         IReadOnlyList<byte[]> GetLegacyScanChunks(IReadOnlyList<byte[]> list)
         {
-            if (!skipPartitionScan) return list;
-            if (list is PartitionChunks selected)
-                return selected.Select(Enumerable.Range(0, selected.Count).Where(i => !IsPartitionChunk(list, i)));
+            if (!skipPartitionScan)
+            {
+                if (keyedPartitionRefs.Count == 0 && keyedPartitionArrays.Count == 0) return list;
+                if (list is PartitionChunks selected)
+                    return selected.Select(Enumerable.Range(0, selected.Count).Where(i => !IsKeyedPartitionChunk(list, i)));
+                return list.Where((_, i) => !IsKeyedPartitionChunk(list, i)).ToArray();
+            }
+            if (list is PartitionChunks partitionList)
+                return partitionList.Select(Enumerable.Range(0, partitionList.Count).Where(i => !IsPartitionChunk(list, i)));
             return list.Where((_, i) => !IsPartitionChunk(list, i)).ToArray();
         }
         var nonRecordScan = GetLegacyScanChunks(state.NonRecordChunks);
