@@ -500,7 +500,7 @@ public class OwnSchemaCategoryAndTypeTests
         if (stored != null)
         {
             state.WideNames[1008] = stored;
-            state.NativeParams[1008] = new TfBlockDeserializer.NativeParams { StringFields = { ["m_viewName"] = stored } };
+            state.NativeParams[1008] = ReadView(stored);
         }
         state.WideNames[1009] = "South";
         if (blockNames) (state.ViewNames[1008], state.ViewNames[1009]) = ("North Alias", "South Alias");
@@ -508,6 +508,20 @@ public class OwnSchemaCategoryAndTypeTests
         ElementBuilder.PostProcess(info, state);
 
         Assert.Equal((expectedName, expected), (viewport.Name, viewport.ParameterById(-1005112)?.Value as string));
+    }
+
+    /// <summary>The record of a view with this name, as the reader of a file with its own schema builds it from the block.</summary>
+    private static TfBlockDeserializer.NativeParams ReadView(string name)
+    {
+        var schema = new SchemaDocument
+        {
+            Classes = [new SchemaClass(1, "DBView", 0, 1, [new("m_viewName", 8, 0, 0, null, null, null, null)], []), new SchemaClass(2, "DBViewDrafting", 1, 1, [], [])],
+        };
+        byte[] block = [2, 0, .. BitConverter.GetBytes(name.Length), .. System.Text.Encoding.Unicode.GetBytes(name)];
+        var reader = new WideNativeParams(schema);
+        var walk = reader.Walker.Run(block, 0, block.Length, 2);
+        Assert.True(walk.Exact, walk.Error);
+        return reader.Build(walk, 2)!;
     }
 
     /// <summary>A view whose record stores a blank name has none: neither a string found in its block nor the name of its type is one.</summary>
@@ -526,7 +540,9 @@ public class OwnSchemaCategoryAndTypeTests
         info.Elements.AddRange([type, sheet]);
         var state = OwnState();
         state.WideNames[1006] = "";
-        state.NativeParams[1006] = new TfBlockDeserializer.NativeParams { Fields = { ["m_dbViewTypeId"] = 1005 }, StringFields = { ["m_viewName"] = "" } };
+        var record = ReadView("");
+        record.Fields["m_dbViewTypeId"] = 1005;
+        state.NativeParams[1006] = record;
         if (blockName) state.ViewNames[1006] = "Scan Alias";
 
         ElementBuilder.PostProcess(info, state);

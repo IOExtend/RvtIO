@@ -2337,7 +2337,7 @@ internal static partial class ElementBuilder
     /// <summary>The record of the view stores a blank name, so a string found for the view is not its name either.</summary>
     private static bool StoresBlankViewName(uint viewId, ParsingState state) =>
         NameOfView(viewId, state) == null && state.NativeParams.TryGetValue(viewId, out var record)
-        && record.CapturedStringFields?.TryGetValue("m_viewName", out string? name) == true && string.IsNullOrWhiteSpace(name);
+        && record.CapturedStringFields?.TryGetValue(WideNativeParams.ViewNameKey, out string? name) == true && string.IsNullOrWhiteSpace(name);
 
     /// <summary>The name in the element's own record: SymbolInfo.m_name of a Symbol (106), Font.m_name of a FontElem (1926).
     /// Another class holds a symbol info or a font as a value, whose name is not the name of the element.</summary>

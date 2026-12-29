@@ -47,6 +47,9 @@ internal sealed partial class WideNativeParams
 
     internal const string ViewerViewKey = "viewer:m_dbViewId";
 
+    /// <summary>The stored name of a view. Only integer fields are kept under their bare name as well.</summary>
+    internal const string ViewNameKey = "108:m_viewName";
+
     private static readonly string HostLayerPointer = TfClassNames.Key("HostObjAttr", "m_pCompoundStructure");
     private static readonly string HostLayerArray = TfClassNames.Key("CompoundStructure", "m_layers");
     private const string HostStructureKeyPrefix = "hoststructure:";
