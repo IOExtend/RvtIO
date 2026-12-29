@@ -30,10 +30,10 @@ namespace RvtIO.Scene;
 /// a built-in parameter is <c>revit:bip:&lt;id&gt;</c>, other parameters have no key.</para>
 /// <para>Values are text: the display string of <see cref="Parameter.AsValueString()"/>, with the invariant culture, and only
 /// where it is the text Revit shows. A string is the stored text; a double is its value in the display unit and the unit symbol
-/// (<c>3200.4 mm</c>) when the unit comes from the parameter's measurement spec and is mm, m², m³, ° or A, the units whose
-/// factor converts Revit's internal unit, and is left out otherwise (no spec, as for every built-in double, whose unit the
-/// reader only guesses from the parameter name, or a unit the reader converts with a factor that is not Revit's); an integer of a shared, project or family
-/// parameter (a plain integer or a Yes/No, shown as 1 or 0) is the number in decimal; a built-in integer, which may be an
+/// (<c>3200.4 mm</c>) when the unit comes from the parameter's measurement spec and is mm, m², m³, ° or A, and is
+/// left out otherwise (no spec, as for every built-in double, whose unit the reader only guesses from the parameter name, or
+/// another unit of the reader, such as K, which Revit may show in another one); an integer of a shared, project or family parameter
+/// (a plain integer or a Yes/No, shown as 1 or 0) is the number in decimal; a built-in integer, which may be an
 /// enumeration, and an element id are left out. Typed property values are not written.</para>
 /// </remarks>
 public static class RvtSceneReader
@@ -710,8 +710,8 @@ public static class RvtSceneReader
     };
 
     /// <summary>The display units whose factor converts Revit's internal unit (foot, square foot, cubic foot, radian, ampere) to
-    /// them (the cubic one to ten digits, beyond the six the text shows). The reader gives other units (W, V, °C, Pa, ...) a
-    /// factor of 1, which is not Revit's conversion, and gives an area per unit length the unit m²: such values are left out.</summary>
+    /// them (the cubic one to ten digits, beyond the six the text shows). Values in the other units of the
+    /// reader (W, V, K, Pa, ...) are left out: Revit may show them in another unit, such as °C for K.</summary>
     private static readonly Dictionary<string, double> ExactUnits = new(StringComparer.Ordinal)
     {
         ["mm"] = 304.8, ["m²"] = 0.09290304, ["m³"] = 0.0283168466, ["°"] = 180.0 / Math.PI, ["A"] = 1.0,
