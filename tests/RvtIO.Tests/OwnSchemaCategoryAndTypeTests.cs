@@ -221,6 +221,71 @@ public class OwnSchemaCategoryAndTypeTests
         }
     }
 
+    /// <summary>The stored view type of a drawing stays its type where it refers to a family symbol as well, also where that has the lowest id or
+    /// another drawing has it as its type: the vote is for guesses only.</summary>
+    [Theory]
+    [InlineData(1002, true)]
+    [InlineData(1002, false)]
+    [InlineData(1009, true)]
+    [InlineData(1009, false)]
+    public void NoVoteReplacesTheStoredViewTypeOfADrawing(int viewportId, bool voted)
+    {
+        static Element Of(int id, string name, bool symbol, params int[] references) => new()
+        {
+            Id = id, TypeId = -1, CategoryId = -2000510, NativeRootClassName = name, NativeIsSymbol = symbol, References = [.. references],
+            NativeHeaderCategoryId = -2000510, ReadByOwnSchema = true,
+        };
+        var (other, shown) = (Of(1004, "FamilySymbol", true), Of(1005, "DBViewType", true));
+        (other.Name, shown.Name) = ("Other", "Shown");
+        var drawing = Of(1006, "DBDrawing", false, viewportId, 1004, 1005);
+        var next = Of(1007, "DBDrawing", false, 1004);
+        if (voted) next.Parameters.Add(BipHelpers.MakeBipParam(-1002050, "ELEM_TYPE_PARAM", StorageType.ElementId, 1004));
+        else next.References = [];
+        var info = new RevitFileInfo();
+        info.Elements.AddRange([Of(viewportId, "Viewport", false), other, shown, drawing, next]);
+        var state = OwnState();
+        var (viewport, view) = (new TfBlockDeserializer.NativeParams(), new TfBlockDeserializer.NativeParams());
+        viewport.Fields["1990:m_dbDrawingId"] = 1006;
+        viewport.Fields["1990:m_dbViewId"] = 1008;
+        view.Fields["m_dbViewTypeId"] = 1005;
+        (state.NativeParams[(uint)viewportId], state.NativeParams[1008]) = (viewport, view);
+
+        ElementBuilder.PostProcess(info, state);
+
+        foreach (var element in new[] { drawing, RvtDocument.FromInfo(info).Elements.Single(e => e.Id == 1006) })
+        {
+            Assert.Equal(1005, element.TypeElementId);
+            foreach (int id in new[] { -1002050, -1002052, -1002000 }) Assert.Equal(1005, element.ParameterById(id)?.Value);
+            Assert.Equal("Shown", element.Name);
+        }
+    }
+
+    /// <summary>The type the record of a wall names stays its type, whatever the ids and the votes of the other symbols it refers to are. A record
+    /// that is there twice names none.</summary>
+    [Theory]
+    [InlineData(1, 1005)]
+    [InlineData(2, 1004)]
+    public void NoVoteReplacesTheTypeTheRecordOfAWallNames(int blocks, int expected)
+    {
+        static Element Of(int id, string name, bool symbol, params int[] references) => new()
+        {
+            Id = id, TypeId = -1, CategoryId = -2000011, NativeRootClassName = name, NativeIsSymbol = symbol, References = [.. references],
+            NativeHeaderCategoryId = -2000011, ReadByOwnSchema = true,
+        };
+        var wall = Of(1006, "SWall", false, 1004, 1005);
+        var next = Of(1007, "SWall", false, 1004);
+        next.Parameters.Add(BipHelpers.MakeBipParam(-1002050, "ELEM_TYPE_PARAM", StorageType.ElementId, 1004));
+        var info = new RevitFileInfo();
+        info.Elements.AddRange([Of(1004, "BasicWallType", true), Of(1005, "BasicWallType", true), wall, next]);
+        var state = OwnState();
+        state.SystemOccurrenceTypeIds[1006] = (blocks, 3524, 1005);
+
+        ElementBuilder.PostProcess(info, state);
+
+        Assert.Equal(expected, wall.TypeElementId);
+        foreach (int id in new[] { -1002050, -1002052, -1002000 }) Assert.Equal(expected, wall.ParameterById(id)?.Value);
+    }
+
     /// <summary>A picked type the vote does not confirm gives an element without a header category no parameters in the reader. The document
     /// adds the parameter, and names the type the element is known by there, not another symbol it refers to first.</summary>
     [Fact]

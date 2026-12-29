@@ -2699,9 +2699,7 @@ internal static partial class ElementBuilder
         bool categoryOfFamily = false)
     {
         if (state?.ReadsOwnLayout != true || byId.GetValueOrDefault(guess) is not { } target) return guess;
-        if ((target.NativeRootClassName == "Viewport" || IsViewType(target)) && StoredViewType(e, state) is int stored
-            && byId.GetValueOrDefault(stored) is { NativeIsSymbol: true } type && IsViewType(type) && e.CanTakeTypeFrom(type)
-            && e.ReadReferences?.Contains(stored) == true) return stored;
+        if ((target.NativeRootClassName == "Viewport" || IsViewType(target)) && ReferencedViewType(e, byId, state) is int stored) return stored;
         if (target.NativeRootClassName != "Viewport"
             && !(categoryOfFamily && e.NativeRootClassName == "Viewer" && target.NativeIsSymbol == false)) return guess;
         int found = guess;
@@ -2713,10 +2711,23 @@ internal static partial class ElementBuilder
             if (found == guess) found = r;
         }
         return found;
-
-        static bool IsViewType(Element symbol) =>
-            symbol.NativeRootClassName == "DBViewType" || symbol.NativeRootClassChain?.Contains("DBViewType") == true;
     }
+
+    private static bool IsViewType(Element symbol) =>
+        symbol.NativeRootClassName == "DBViewType" || symbol.NativeRootClassChain?.Contains("DBViewType") == true;
+
+    /// <summary>The view type the file stores for an element or for its view (<see cref="StoredViewType"/>), where it is one the element can
+    /// have and refers to. Null otherwise.</summary>
+    private static int? ReferencedViewType(Element e, IReadOnlyDictionary<int, Element> byId, ParsingState state) =>
+        StoredViewType(e, state) is int stored && byId.GetValueOrDefault(stored) is { NativeIsSymbol: true } type && IsViewType(type)
+        && e.CanTakeTypeFrom(type) && e.ReadReferences?.Contains(stored) == true ? stored : null;
+
+    /// <summary>The type the file stores for an element, where the element refers to it: its view type (<see cref="ReferencedViewType"/>), or
+    /// the one its own record names (a wall, a floor, a duct). Null otherwise.</summary>
+    private static int? StoredType(Element e, IReadOnlyDictionary<int, Element> byId, ParsingState state) =>
+        ReferencedViewType(e, byId, state) ?? (state.SystemOccurrenceTypeIds.TryGetValue((uint)e.Id, out var own)
+            && own is { BlockCount: 1, TypeId: > 0 } && byId.GetValueOrDefault(own.TypeId.Value) is { NativeIsSymbol: true } type
+            && e.CanTakeTypeFrom(type) && e.ReadReferences?.Contains(own.TypeId.Value) == true ? own.TypeId : null);
 
     /// <summary>The view type a view stores, or the one stored by the view of a viewer or by the view a drawing shows: the viewport of the
     /// drawing names both.</summary>
@@ -8851,12 +8862,18 @@ internal static partial class ElementBuilder
             var votes = new TypeVotes(rvtInfo, elemByIdLookup, state);
             foreach (var e in picked)
             {
+                // A type the file stores for the element is no pick: no other symbol the element refers to is its type, whatever its id is
+                // and however many others have it.
+                if (StoredType(e, elemByIdLookup, state!) is int stored)
+                {
+                    e.TypeId = stored;
+                    continue;
+                }
+                state!.PickedTypes.Add((uint)e.Id);
                 int voted = votes.Choose(e);
                 if (voted > 0) voted = SymbolBeforeViewport(e, voted, elemByIdLookup, state, fromFamily.Contains(e.Id));
                 if (voted > 0 && elemByIdLookup.GetValueOrDefault(voted) is { NativeIsSymbol: true } type && e.CanTakeTypeFrom(type) && !NoType(voted))
                     e.TypeId = voted;
-                // The view type the file stores for the element or for its view is no pick: it needs no vote to be the type.
-                if (StoredViewType(e, state!) != e.TypeId) state!.PickedTypes.Add((uint)e.Id);
             }
         }
         // Also overwrite ELEM_TYPE_PARAM / SYMBOL_ID_PARAM / ELEM_FAMILY_AND_TYPE_PARAM values when

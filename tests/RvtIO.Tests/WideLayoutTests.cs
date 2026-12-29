@@ -372,6 +372,33 @@ public class WideLayoutTests
             }
     }
 
+    /// <summary>A separator is an empty item. One whose size or closing size is not zero announces a body that is not there: the section does
+    /// not end with it, and its bytes stay as the file stores them.</summary>
+    [Theory]
+    [InlineData(0, 8)]
+    [InlineData(0, 12)]
+    [InlineData(1, 12)]
+    [InlineData(1, 16)]
+    [InlineData(2, 12)]
+    [InlineData(2, 16)]
+    public void ASeparatorWithASizeEndsNoSection(int which, int word)
+    {
+        byte[] record = Record(8, 7, 6, 0x11), root = Block(8, 7, 20, 0x21), second = Block(8, 7, 10, 0x31);
+        byte[][] parts = [record, Separator(8, false, 0), root, Separator(8, true, 1), second, Separator(8, true, 1)];
+        int at = parts.Take(2 * which + 1).Sum(part => part.Length);
+        byte[] wide = Bytes(parts);
+        var narrower = new WideHeaderNarrower(8, null);
+        narrower.Stream([wide]);
+        Assert.Null(narrower.StoppedEarly);
+
+        wide[at + word] = 2;
+        byte[] narrowed = Bytes([.. narrower.Stream([wide])]);
+
+        Assert.Contains(FormattableString.Invariant($"the sections end at {at:N0} of {wide.Length:N0} decoded bytes"), narrower.StoppedEarly);
+        Assert.Equal(narrower.StoppedEarly, narrower.CheckSections([wide]));
+        Assert.Equal(wide[at..], narrowed[^(wide.Length - at)..]);
+    }
+
     [Fact]
     public void AnOwnerIsNarrowedToItsKeyAndASplitStreamIsCutAtItemBoundaries()
     {

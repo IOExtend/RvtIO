@@ -101,6 +101,8 @@ internal sealed class WideHeaderNarrower(int sourceWidth, ElementIdMap? ids)
         }
         bool IsSeparator(long at) => at + w <= n && input.Span(at, w).IndexOfAnyExcept((byte)0xFF) < 0;
         bool IsZero(long at) => input.Span(at, 8).IndexOfAnyExcept((byte)0) < 0;
+        // A separator stores an empty item: its two size words, after the owner and the count where it has one, are zero.
+        bool IsWholeSeparator(long at, int sizes) => at + sizes + 8 <= n && IsSeparator(at) && IsZero(at + sizes);
         // [id:W][u32 size][size bytes][u32 size]
         bool TryRecord(long at, out int length)
         {
@@ -136,15 +138,15 @@ internal sealed class WideHeaderNarrower(int sourceWidth, ElementIdMap? ids)
             // section: records
             long recordsAt = p;
             while (p + w + 8 <= n && !IsSeparator(p) && TryRecord(p, out int length)) Item(length, block: false);
-            if (!IsSeparator(p) || p + w + 8 > n || (p == recordsAt && !HasRecordlessSectionAhead(p))) return (p, false);
+            if (!IsWholeSeparator(p, w) || (p == recordsAt && !HasRecordlessSectionAhead(p))) return (p, false);
             Separator(w + 8, false);
             // root blocks
             while (p + w + 12 <= n && !IsSeparator(p) && TryBlock(p, out int length)) Item(length, block: true);
-            if (!IsSeparator(p) || p + w + 12 > n) return (p, false);
+            if (!IsWholeSeparator(p, w + 4)) return (p, false);
             Separator(w + 12, true);
             // second blocks (one per record: placeholders and geometry)
             while (p + w + 12 <= n && !IsSeparator(p) && TryBlock(p, out int length)) Item(length, block: true);
-            if (!IsSeparator(p) || p + w + 12 > n) return (p, false);
+            if (!IsWholeSeparator(p, w + 4)) return (p, false);
             Separator(w + 12, true);
             endSection?.Invoke();
         }
