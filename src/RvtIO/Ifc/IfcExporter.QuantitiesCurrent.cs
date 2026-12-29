@@ -846,6 +846,7 @@ public partial class IfcExporter
             OpeningsWithFormerDepthClearance = _openingsWithFormerDepthClearanceCurrent,
         };
 
+        var hostsWithFallbackCuts = new HashSet<int>();
         for (int index = 0; index < entityCount; index++)
         {
             var (storeyId, relationType, relationArgs) = w.EntityAt(index);
@@ -881,7 +882,10 @@ public partial class IfcExporter
                 }
             }
             else if (TryEntityId(relationArgsArray[4], out int host) && TryEntityId(relationArgsArray[5], out int opening))
+            {
                 context.HostByOpening[opening] = host;
+                if (_curvedFallbackOpenings.ContainsKey(opening)) hostsWithFallbackCuts.Add(host);
+            }
         }
 
         int sets = 0;
@@ -889,6 +893,10 @@ public partial class IfcExporter
         {
             var (productId, type, args) = w.EntityAt(index);
             var quantities = QuantitiesOfProductCurrent(context, productId, type, args);
+            // The source wall is still gross. Net values require the intersection with the
+            // new voids, not the full cutter volumes, which extend past the wall faces.
+            if (hostsWithFallbackCuts.Contains(productId))
+                quantities.RemoveAll(q => q.Name is "NetVolume" or "NetSideArea");
             if (quantities.Count == 0) continue;
 
             string globalId = SplitStepArguments(args)[0].Trim('\'');

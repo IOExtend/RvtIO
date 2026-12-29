@@ -105,7 +105,8 @@ describe the synthetic prismatic cut, not an arc length or a comparison with a r
 
 `IfcCurvedFallbackOpeningExportTests` also runs the full IFC exporter on a synthetic closed arc wall and a rotated, reflected door.
 It checks the emitted cutter against the wall body across the full opening span, verifies absolute placement and the void, fill,
-type and material links, and checks Width, Height and Depth together. The nominal door width is 4 ft and the cut is 3 ft.
+type and material links, and checks Width, Height and Depth together. The fallback cut stays 4 ft wide in both schemas, even
+when an unrelated hardware dimension is 3 ft. The host keeps its gross quantities but omits unmeasured net values.
 The legacy axes option keeps the old model-axis quantities without shortening or rotating the new through-cutter.
 
 Not covered: curtain walls, openings that a cut loop of the family symbol rebuilds (`ApplyCurrentDoorWindowOpenings`), a door

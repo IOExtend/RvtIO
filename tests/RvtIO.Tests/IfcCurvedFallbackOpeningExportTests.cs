@@ -19,12 +19,10 @@ public class IfcCurvedFallbackOpeningExportTests
     public void CurvedFallback_ExportsAThroughOpeningWithItsPlacementQuantitiesAndAssociations(
         IfcSchema schema, bool legacyAxes, double hardwareHeight)
     {
-        var w = new StepWriter();
         using var output = new StringWriter(CultureInfo.InvariantCulture);
         new IfcExporter { Schema = schema, OpeningQuantitiesSwapped = legacyAxes, LengthUnit = IfcUnitFamily.Millimetre }
             .Export(Model(hardwareHeight), output);
-        foreach (Match row in Regex.Matches(output.ToString(), @"^#(\d+)=(\w+)\((.*)\);\r?$", RegexOptions.Multiline))
-            w.AddWithId(int.Parse(row.Groups[1].Value), row.Groups[2].Value, row.Groups[3].Value);
+        var w = ReadStep(output.ToString());
         var entities = Enumerable.Range(0, w.EntityCount).Select(w.EntityAt).ToArray();
         var index = Enumerable.Range(0, w.EntityCount).ToDictionary(i => w.EntityAt(i).Id);
         static int Id(string reference) => int.Parse(reference[1..], CultureInfo.InvariantCulture);
@@ -114,6 +112,45 @@ public class IfcCurvedFallbackOpeningExportTests
         Assert.Equal("'Test timber'", Args(material)[0]);
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void CurvedFallback_OmitsUnmeasuredNetWallQuantitiesButKeepsGrossQuantities(IfcSchema schema)
+    {
+        var exporter = new IfcExporter { Schema = schema, LengthUnit = IfcUnitFamily.Metre };
+        var cut = ExportWallQuantities(withDoor: true);
+        var uncut = ExportWallQuantities(withDoor: false);
+        foreach (string name in new[] { "GrossVolume", "GrossSideArea", "GrossFootprintArea" })
+        {
+            Assert.True(uncut[name] > 0);
+            Assert.Equal(uncut[name], cut[name]);
+        }
+        foreach (string name in new[] { "NetVolume", "NetSideArea" })
+        {
+            Assert.True(uncut[name] > 0);
+            Assert.DoesNotContain(name, cut.Keys);
+        }
+
+        Dictionary<string, double> ExportWallQuantities(bool withDoor)
+        {
+            var info = Model();
+            if (!withDoor) info.Elements.RemoveAll(e => e.CategoryId == -2000023);
+            using var output = new StringWriter(CultureInfo.InvariantCulture);
+            exporter.Export(info, output);
+            var w = ReadStep(output.ToString());
+            var rows = Enumerable.Range(0, w.EntityCount).Select(w.EntityAt).ToArray();
+            Assert.Equal(withDoor, rows.Any(e => e.Type == "IFCRELVOIDSELEMENT"));
+            var wall = Assert.Single(rows, e => e.Type is "IFCWALLSTANDARDCASE" or "IFCWALL");
+            var byRef = rows.ToDictionary(e => $"#{e.Id}");
+            return rows.Where(e => e.Type == "IFCRELDEFINESBYPROPERTIES")
+                .Select(e => IfcExporter.SplitStepArguments(e.Args))
+                .Where(a => a[4] == $"(#{wall.Id})" && byRef[a[5]].Type == "IFCELEMENTQUANTITY")
+                .SelectMany(a => IfcExporter.SplitStepArguments(IfcExporter.SplitStepArguments(byRef[a[5]].Args)[5][1..^1]))
+                .Select(r => IfcExporter.SplitStepArguments(byRef[r].Args))
+                .ToDictionary(a => a[0].Trim('\''), a => double.Parse(a[3], CultureInfo.InvariantCulture));
+        }
+    }
+
     [Fact]
     public void CurvedFallback_WithoutAStoredWidthWritesNoOpening()
     {
@@ -124,6 +161,14 @@ public class IfcCurvedFallbackOpeningExportTests
         new IfcExporter { LengthUnit = IfcUnitFamily.Millimetre }.Export(info, output);
         Assert.Contains("IFCDOOR(", output.ToString());
         Assert.DoesNotContain("IFCOPENINGELEMENT(", output.ToString());
+    }
+
+    private static StepWriter ReadStep(string text)
+    {
+        var w = new StepWriter();
+        foreach (Match row in Regex.Matches(text, @"^#(\d+)=(\w+)\((.*)\);\r?$", RegexOptions.Multiline))
+            w.AddWithId(int.Parse(row.Groups[1].Value), row.Groups[2].Value, row.Groups[3].Value);
+        return w;
     }
 
     private static RevitFileInfo Model(double hardwareHeight = 3.0)
