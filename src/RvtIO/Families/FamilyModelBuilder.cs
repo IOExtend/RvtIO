@@ -7609,13 +7609,16 @@ internal static class FamilyModelBuilder
         }
 
         // A model group of straight-profile extrusions or blends moves as one piece. On each axis, tie the lines that run in
-        // the sketch plane to one translation; along each sketch's normal, use the form's sketch plane and caps instead.
+        // the sketch plane to one translation; along each sketch's normal, use the form's sketch plane and caps instead. Where
+        // one group of its type is placed and it holds one form, Revit moved the cap whose distance a parameter gives (PlaceCaps).
         private readonly HashSet<int> _rigidGroups = [];
-        private readonly Dictionary<int, (int Group, int[] Translation)> _groupedForms = [];
+        private readonly Dictionary<int, (int Group, int[] Translation, bool Alone)> _groupedForms = [];
 
         private void HoldGroups()
         {
             var classes = records.Referrers.DistinctBy(r => r.RecordId).ToDictionary(r => r.RecordId, r => r.ClassName);
+            var ofType = records.Referrers.Where(r => r is { ClassName: "ElementGroup", Field: "GroupAssocMembership.GroupMembership.m_groupId" })
+                .ToLookup(r => r.TargetId, r => r.RecordId);
             foreach (var group in records.Referrers.Where(r => r is { ClassName: "ElementGroup", Field: FamilyEmptyContent.GroupMemberField }
                          && !_arrayGroups.ContainsKey(r.RecordId) && !_radialGroups.ContainsKey(r.RecordId)).ToLookup(r => r.RecordId, r => r.TargetId))
             {
@@ -7638,7 +7641,8 @@ internal static class FamilyModelBuilder
                 if (normals.Keys.Any(sketch => !sketches.Contains(sketch))) continue;
                 _rigidGroups.Add(group.Key);
                 int[] translation = [Add(0), Add(0), Add(0)];
-                foreach (var form in forms) _groupedForms.Add(form.Id, (group.Key, translation));
+                bool alone = forms.Count == 1 && ofType.Any(groups => groups.Distinct().ToList() is [var only] && only == group.Key);
+                foreach (var form in forms) _groupedForms.Add(form.Id, (group.Key, translation, alone));
                 for (int axis = 0; axis < 3; axis++)
                     foreach (int node in lines.Where(line => normals[line.SketchId] != axis)
                                  .SelectMany(line => new[] { Slot(line, 0, axis), Slot(line, 1, axis) }).Select(Root).Distinct().Order())
@@ -8036,9 +8040,8 @@ internal static class FamilyModelBuilder
             PlaceArcPlane(extrusion.SketchId, axis, plane, extrusion.Id);
 
             int start = Cap(extrusion, false), end = Cap(extrusion, true);
-            if (_groupedForms.TryGetValue(extrusion.Id, out var group))
-                foreach (int node in new[] { plane, start, end })
-                    HoldGroupCoordinate(group.Group, node, group.Translation[axis]);
+            bool grouped = _groupedForms.TryGetValue(extrusion.Id, out var group);
+            if (grouped) HoldGroupCoordinate(group.Group, plane, group.Translation[axis]);
             bool blend = extrusion.Blend != null;
             foreach (var (cap, offset, property) in new[]
             {
@@ -8048,6 +8051,8 @@ internal static class FamilyModelBuilder
             {
                 long? bound = records.Associations.Where(a => a.ElementId == extrusion.Id
                     && a.ElementPropertyId == (long)property).Select(a => (long?)a.FamilyParameterId).FirstOrDefault();
+                if (grouped && (!group.Alone || _heldCaps.Contains(cap)))
+                    HoldGroupCoordinate(group.Group, cap, group.Translation[axis]);
                 if (bound != null || !_heldCaps.Contains(cap))
                     _equations.Add(new([(cap, 1), (plane, -1)], bound, bound != null ? way : 1,
                         bound != null ? 0 : way * offset, extrusion.Id, false, IsOffset: true));

@@ -1,3 +1,4 @@
+using RvtIO.BuiltIns;
 using RvtIO.Families;
 using RvtIO.Meshes;
 using Xunit;
@@ -273,6 +274,81 @@ public class FamilyGroupedSweepTests
         var model = Built(Grouped());
         Assert.Null(FamilySolver.Solve(model, new Dictionary<long, double> { [Width] = 3, [Height] = 2 }, keepStored: true).Refusal);
         Assert.Equal("inconsistent", FamilySolver.Solve(model, new Dictionary<long, double> { [Width] = 3, [Height] = 3 }, keepStored: true).Refusal?.Code);
+    }
+
+    private static FamilyReferrer OfType(int group) =>
+        new(group, "ElementGroup", "GroupAssocMembership.GroupMembership.m_groupId", Group + 1);
+
+    // The grouped blend whose top stands as far from its bottom as the parameter Offset says, in the only group placed of its type.
+    private static FamilyRecords Long(bool topAligned = false)
+    {
+        var records = Grouped().Add(OfType(Group));
+        return (topAligned ? records : records.Without(34)) with
+        {
+            Associations = [new(SyntheticFamily.Extrusion, (long)BuiltInParameter.BLEND_END_PARAM, Offset)],
+        };
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AParameterGivesTheLengthOfTheFormOfTheOnlyGroupOfItsType(bool another)
+    {
+        var records = Long();
+        if (another)
+            records = records.Add(OfType(Group + 2))
+                .Add(new FamilyReferrer(Group + 2, "ElementGroup", FamilyEmptyContent.GroupMemberField, 999))
+                .Add(new FamilyReferrer(999, "LinearDimString", "Element.m_id", 999));
+        var model = Built(records);
+
+        var solution = FamilySolver.Solve(model, new Dictionary<long, double> { [Width] = 4, [Height] = 2, [Offset] = 3 }, keepStored: true);
+
+        Assert.Equal(another ? "inconsistent" : null, solution.Refusal?.Code);
+        if (another) return;
+        var form = Assert.Single(model.Extrusions);
+        Assert.Equal(0, solution.Positions![form.Start], 9);
+        Assert.Equal(3, solution.Positions[form.End], 9);
+        Assert.Equal([-1, 2, 2, -1], form.Loops[0].Select(corner => Math.Round(solution.Positions[corner.X], 9)));
+    }
+
+    // Revit was seen to stretch a group by a parameter of the form alone, not by what holds a cap.
+    [Fact]
+    public void ACapThatARelationHoldsAsWellDoesNotStretchTheGroup() =>
+        Assert.Equal("inconsistent", FamilySolver.Solve(Built(Long(topAligned: true)),
+            new Dictionary<long, double> { [Width] = 3, [Height] = 3, [Offset] = 3 }, keepStored: true).Refusal?.Code);
+
+    [Fact]
+    public void AFormHeldByOneCapMovesAsAWholeInTheOnlyGroupOfItsType()
+    {
+        var records = Grouped().Add(OfType(Group));
+        // The sketch stands on a plane that nothing else holds.
+        var model = Built(records with
+        {
+            Planes = [.. records.Planes, new(11, "RefPlane", 12, [0, 0, 0], [0, 0, 1])],
+            Extrusions = [records.Extrusions[0] with { PlaneHost = new(11, 0, -1) }],
+        });
+
+        var solution = FamilySolver.Solve(model, new Dictionary<long, double> { [Width] = 3, [Height] = 3 }, keepStored: true);
+
+        Assert.Null(solution.Refusal);
+        var form = Assert.Single(model.Extrusions);
+        Assert.Equal(1, solution.Positions![form.Start], 9);
+        Assert.Equal(3, solution.Positions[form.End], 9);
+    }
+
+    // Two forms of a group keep their places to each other, also in the only group of its type.
+    [Fact]
+    public void AGroupOfTwoFormsDoesNotStretch()
+    {
+        var records = Long();
+        var blend = Assert.Single(records.Extrusions);
+        var twin = blend with { Id = blend.Id + 100 };
+        records = records with { Extrusions = [blend, twin] };
+        records = records.Add(new FamilyReferrer(twin.Id, "BlendElem", "ExtrusionElemExtrusionHelper.ExtrusionHelper.m_sketchId", twin.SketchId))
+            .Add(new FamilyReferrer(Group, "ElementGroup", FamilyEmptyContent.GroupMemberField, twin.Id));
+
+        Assert.Equal("inconsistent", FamilySolver.Solve(Built(records),
+            new Dictionary<long, double> { [Width] = 3, [Height] = 2, [Offset] = 3 }, keepStored: true).Refusal?.Code);
     }
 
     [Fact]

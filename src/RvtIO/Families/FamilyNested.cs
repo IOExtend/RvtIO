@@ -672,7 +672,7 @@ internal static class FamilyNested
     }
 
     /// <summary>The parameters of the host that an instance of a loaded family is given and the loaded family reads for the material of
-    /// its forms and nothing else (<c>OnlyMaterial</c>): no shape depends on them, and what a type gives one changes the material of
+    /// its forms at most (<c>OnlyMaterial</c>): no shape depends on them, and what a type gives one changes the material of
     /// the faces of those forms only. <c>Parameter</c> is the one of them that gives the material of every form the instance draws,
     /// so that every face of it takes that material; null where no form drawn takes one the host gives.</summary>
     internal sealed record CarriedMaterials(IReadOnlySet<long> OnlyMaterial, long? Parameter)
@@ -697,15 +697,16 @@ internal static class FamilyNested
         var saved = types is { Types.Count: > 0 } ? ElementMeshes.ValuesOf(types.Types[types.CurrentIndex]) : null;
         var driven = data.Formulas.Driven;
         var reporting = data.Formulas.Reporting;
-        return MaterialsOf(inside, data.Formulas.Reads, data.Link.HostToNested, drawn, placement, host, hidden,
+        return MaterialsOf(inside, data.Formulas.CalculatedFrom, data.Link.HostToNested, drawn, placement, host, hidden,
             types is { Types.Count: 1 }, saved, id => !data.Formulas.IsWhole(id) || data.Formulas.IsInstance(id) || driven.Contains(id) || reporting.Contains(id));
     }
 
-    /// <summary>A parameter is only a material where every use of it in the loaded family (<paramref name="inside"/>) is the
-    /// material of an element: the family reads it nowhere else (no dimension, formula, label, visibility or lookup names it, no
-    /// loaded family inside it follows it) and holds no paint. Repaint only where every form that could be drawn takes that one
-    /// material parameter. A form hidden in the loaded document is still possible unless the instance keeps it hidden.</summary>
-    internal static CarriedMaterials MaterialsOf(FamilyRecords inside, Func<long, bool> formulaReads, IReadOnlyDictionary<long, long> hostToNested,
+    /// <summary>A parameter is only a material where every use of it in the loaded family (<paramref name="inside"/>), if any, is the
+    /// material of an element: the family reads it nowhere else (no dimension, label, visibility or lookup names it, no loaded family
+    /// inside it follows it, and nothing reads what formulas calculate from it) and holds no paint. Repaint only where every form
+    /// that could be drawn takes that one material parameter. A form hidden in the loaded document is still possible unless the
+    /// instance keeps it hidden.</summary>
+    internal static CarriedMaterials MaterialsOf(FamilyRecords inside, Func<long, IReadOnlySet<long>?> calculatedFrom, IReadOnlyDictionary<long, long> hostToNested,
         IReadOnlyCollection<int> drawn, FamilyPlacement placement, FamilyRecords host, IReadOnlySet<int>? hidden = null,
         bool singleType = false, IReadOnlyDictionary<long, double>? saved = null, Func<long, bool>? variableVisibility = null)
     {
@@ -735,14 +736,20 @@ internal static class FamilyNested
             if (wholes.Count == 0) return singleType;
             return stored == 0 && wholes.Any(value => value.Id == placement.SymbolId) && wholes.All(value => value.Value == stored);
         }
-        bool Only(long parameter) => !used.Contains(parameter) && !followed.Contains(parameter) && !formulaReads(parameter)
-            && inside.Associations.Where(association => association.FamilyParameterId == parameter) is var uses
-            && uses.Any() && uses.All(association => association.ElementPropertyId == material);
+        // A wide id has another number in the records than in the formulas, so what reads it is not found.
+        bool Unread(long parameter) => parameter <= int.MaxValue && !used.Contains(parameter) && !followed.Contains(parameter);
+        bool Unused(long parameter) => Unread(parameter) && inside.Associations.All(association => association.FamilyParameterId != parameter);
+        // What formulas calculate from it is read by nothing either, not even as a material.
+        bool Only(long parameter) => Unread(parameter) && calculatedFrom(parameter)?.All(Unused) == true
+            && inside.Associations.Where(association => association.FamilyParameterId == parameter)
+                .All(association => association.ElementPropertyId == material);
         // What each parameter of the host is given to in the loaded family.
         var given = associations.GroupBy(association => association.FamilyParameterId).ToDictionary(group => group.Key,
             group => group.Select(association => association.ElementPropertyId != -1
                 && hostToNested.TryGetValue(association.ElementPropertyId, out long nested) ? nested : (long?)null).ToList());
         var only = given.Where(pair => pair.Value.All(nested => nested is long own && Only(own))).Select(pair => pair.Key).ToHashSet();
+        // What nothing at all reads stays no input where the materials of the faces are not told.
+        var untold = new CarriedMaterials(only.Where(parameter => given[parameter].All(nested => Unused(nested!.Value))).ToHashSet(), null);
         // Include any listed form that might be drawn, even if the saved document hides it.
         var possible = hidden == null ? drawn : drawn.Concat(hidden.Where(id => !StaysHidden(id)));
         var taken = possible.Select(id => inside.Associations.Where(association => association.ElementId == id && association.ElementPropertyId == material)
@@ -750,13 +757,13 @@ internal static class FamilyNested
         // Some drawn elements with a material parameter and some without, or two of them, leave a face of the instance unplaced.
         if (taken.Any(own => own.Count > 1) || taken.Any(own => own.Count == 0) && taken.Any(own => own.Count == 1)
             || taken.Where(own => own.Count == 1).Select(own => own[0]).Distinct().Count() > 1)
-            return CarriedMaterials.None;
+            return untold;
         if (taken.All(own => own.Count == 0)) return new(only, null);
         long one = taken[0][0];
         // Parameters of the host that give the loaded family that material: one, or the instance stays as it was.
         var givers = given.Where(pair => pair.Value.Contains(one)).Select(pair => pair.Key).ToList();
         if (givers.Count == 0) return new(only, null);
-        return givers.Count == 1 && only.Contains(givers[0]) ? new(only, givers[0]) : CarriedMaterials.None;
+        return givers.Count == 1 && only.Contains(givers[0]) ? new(only, givers[0]) : untold;
     }
 
     // A face with a normal and corners of three finite numbers each, and no empty ring.

@@ -108,6 +108,34 @@ public class FamilyCapEdgeReaderTests
         }
     }
 
+    // A type keeps a copy of what it places (a group type, its members), whose records name the family but not its elements: the
+    // copy is no form or line of the family, and leaves its content known.
+    [Theory]
+    [InlineData(-1, true)]
+    [InlineData(500, false)]
+    public void WhatATypeKeepsUnplacedIsNoElementOfTheFamily(int unplacedOwner, bool read)
+    {
+        string path = TestFiles.Scratch($"cap-edge-reader-{Guid.NewGuid():N}.rfa");
+        try
+        {
+            SyntheticFamilyFile.Write(path, false, 61, 65, ProfileLineId, unplacedOwner: unplacedOwner);
+            using var root = RootStorage.OpenRead(path);
+            var elements = new[] { SweepId, 65 }.ToDictionary(id => id, id => new Element { Id = id, SerializedUnplacedOwnerId = unplacedOwner });
+            var info = new RevitFileInfo { Elements = [.. elements.Values] };
+
+            var family = FamilyRecordReader.Read(root, info, new ElementIdMap([]), OwnerId, null);
+            var records = FamilyRelationReader.Read(root, elements, new ElementIdMap([]), OwnerId, null, [])!;
+
+            Assert.True(family.ElementRecordsRead);
+            Assert.Equal(read ? [SweepId] : [], family.Elements.Select(fact => fact.ElementId));
+            Assert.Equal(read, records.Lines.Any(line => line.Id == 65));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
     // The offset a profile is placed with is float noise when it is none; a real offset, or one that is not a number, is not computed.
     [Theory]
     [InlineData(0, true)]
@@ -417,7 +445,7 @@ public class FamilyCapEdgeReaderTests
         Ids.SignatureMarker = Add("SignatureMarker", null);
 
         Ids.Element = Add("Element", null, Ptr("m_pParamValueSetDouble", 1), Ptr("m_cellList", 1),
-            Ref("m_famId", Ids.ElementId), B("m_locked"));
+            Ref("m_famId", Ids.ElementId), Ref("m_unplacedOwnerId", Ids.ElementId), B("m_locked"));
         Ids.FamilyBase = Add("FamilyBase", Ids.Element, Ptr("m_pFamilyTypes"));
         Ids.Family = Add("Family", Ids.FamilyBase);
         Ids.FamilyTypePair = Add("FamilyTypePair", null, new Fld("name", 8));
@@ -470,7 +498,8 @@ public class FamilyCapEdgeReaderTests
         profileFields.Add(Ref("m_fourthRefPlaneId", Ids.ElementId));
         profileFields.Add(B("m_flippedX"));
         Ids.ProfileData = Add("ProfileData", null, [.. profileFields]);
-        Ids.SweepElem = Add("SweepElem", Ids.Element, Inline("m_profileData", Ids.ProfileData),
+        int genSweep = Add("GenSweep", Ids.Element);
+        Ids.SweepElem = Add("SweepElem", genSweep, Inline("m_profileData", Ids.ProfileData),
             Ref("m_pathSketchId", Ids.ElementId), Ref("m_path3dId", Ids.ElementId), B("m_isTrajSegmented"), D("m_maxSegmentAngle"));
         Ids.SweptBlendElem = Add("SweptBlendElem", Ids.Element, InlineArray("m_profileData", Ids.ProfileData),
             Ref("m_pathSketchId", Ids.ElementId), Ref("m_path3dId", Ids.ElementId));
@@ -550,7 +579,7 @@ public class FamilyCapEdgeReaderTests
         internal static void Write(string path, bool capEdge, long pathLineSource, long otherLineSource, long profileLineSource,
             long sweepProfileSketch = ProfileSketchId, long pathUser = SweepId, bool anchorMember = false,
             bool anchorInTable = false, bool picksAnchor = false, PathDefect defect = PathDefect.None, double profileOffset = 0, bool drawn = false,
-            int sketchPlaneOn = 0, double? maxSegment = null, bool spline = false)
+            int sketchPlaneOn = 0, double? maxSegment = null, bool spline = false, long unplacedOwner = -1)
         {
             byte[] schema = BuildSchema(defect == PathDefect.NoMemberTable);
             using var root = RootStorage.Create(path, OpenMcdf.Version.V4);
@@ -568,7 +597,7 @@ public class FamilyCapEdgeReaderTests
                 ((ulong)ProfileSketchId, (ushort)Ids.Sketch,
                     Sketch(ProfileSketchId, capEdge, capEdge ? [ProfileCurveTag] : [], capEdge ? [profileLineSource] : [])),
                 ((ulong)profileLineSource, (ushort)Ids.CurveElem, Line(profileLineSource, ProfileSketchId, ProfileCurveTag, [0, 0, 0], [1, 0, 0])),
-                ((ulong)SweepId, (ushort)Ids.SweepElem, Sweep(sweepProfileSketch, profileOffset, maxSegment)),
+                ((ulong)SweepId, (ushort)Ids.SweepElem, Sweep(sweepProfileSketch, profileOffset, maxSegment, unplacedOwner)),
                 ((ulong)PathId, (ushort)Ids.Path3d,
                     Path(pathUser, capEdge ? [0, 0, 0.5] : picksAnchor ? [0, 1, 0] : [0, 0, 0],
                         capEdge ? [1, 0, 0.5] : picksAnchor ? [1.5, 1, 0] : [1, 0, 0], anchorInTable, picksAnchor, defect)),
@@ -577,7 +606,7 @@ public class FamilyCapEdgeReaderTests
                     : Member(drawn ? MemberId : pathLineSource, 0, -1)),
                 ((ulong)otherLineSource, (ushort)Ids.CurveElem, anchorMember
                     ? Line(otherLineSource, PathSketchId, 0, [0, 1, 0], [1.5, 1, 0])
-                    : Line(otherLineSource, 62, 0, [3, 0, 0], [4, 0, 0])),
+                    : Line(otherLineSource, 62, 0, [3, 0, 0], [4, 0, 0], unplacedOwner: unplacedOwner)),
             };
             if (sketchPlaneOn == 1) records.Add(((ulong)ViewId, (ushort)Ids.DBViewPlan, View()));
             if (anchorMember)
@@ -645,6 +674,7 @@ public class FamilyCapEdgeReaderTests
                     }));
                     b.NullPointer();
                     b.Id(OwnerId);
+                    b.Id(-1);
                     b.Bool(false);
                     b.Id(ProfileSketchId);
                 })),
@@ -669,6 +699,7 @@ public class FamilyCapEdgeReaderTests
                 step.Count(0);
             })));
             b.Id(OwnerId);
+            b.Id(-1);
             b.Bool(false);
             b.Count(2);
             Profile(b, Plane0, 70, thirdPlaneCopies);
@@ -693,6 +724,7 @@ public class FamilyCapEdgeReaderTests
             b.NullPointer();
             b.NullPointer();
             b.Id(OwnerId);
+            b.Id(-1);
             b.Bool(false);
             b.Pointer(Ids.FamilyTypeTable, t =>
             {
@@ -710,6 +742,7 @@ public class FamilyCapEdgeReaderTests
             b.NullPointer();
             b.NullPointer();
             b.Id(OwnerId);
+            b.Id(-1);
             b.Bool(false);
             if (on == 0) b.Pointer(Ids.GeomOnPlaneRef, p => { p.Id(Plane0); p.Int(0); p.Int(-1); });
             else b.Pointer(Ids.OnDBViewPlaneRef, p => { p.Id(-1); p.Int(0); p.Int(-1); p.Id(on == 1 ? ViewId : Plane0); });
@@ -721,6 +754,7 @@ public class FamilyCapEdgeReaderTests
             b.NullPointer();
             b.NullPointer();
             b.Id(OwnerId);
+            b.Id(-1);
             b.Bool(false);
         });
 
@@ -732,6 +766,7 @@ public class FamilyCapEdgeReaderTests
                 b.NullPointer();
                 b.NullPointer();
                 b.Id(OwnerId);
+                b.Id(-1);
                 b.Bool(false);
                 b.Pointer(Ids.Plane, PlaneBody);
                 b.Int(12);
@@ -764,6 +799,7 @@ public class FamilyCapEdgeReaderTests
                     cells.Count(0);
             });
             b.Id(OwnerId);
+            b.Id(-1);
             b.Bool(false);
             b.Pointer(Ids.Plane, PlaneBody);
             b.Id(SketchPlaneId);
@@ -775,13 +811,14 @@ public class FamilyCapEdgeReaderTests
             b.Count(0);
         });
 
-        private static byte[] Line(long source, long sketch, int tag, double[] start, double[] end, bool axis = false, long? nextLine = null) => Body.Root(b =>
+        private static byte[] Line(long source, long sketch, int tag, double[] start, double[] end, bool axis = false, long? nextLine = null, long unplacedOwner = -1) => Body.Root(b =>
         {
             b.NullPointer();
             b.Pointer(Ids.CellList, cells => cells.PointerArray(axis
                 ? [(Ids.SketchMembership, m => m.Id(sketch)), (Ids.RevolutionCurveData, m => m.Bool(true))]
                 : [(Ids.SketchMembership, m => m.Id(sketch))]));
             b.Id(OwnerId);
+            b.Id(unplacedOwner);
             b.Bool(false);
             b.Pointer(Ids.CurveDriver, d =>
             {
@@ -807,6 +844,7 @@ public class FamilyCapEdgeReaderTests
                 (Ids.Path3dMembership, m => m.Id(PathId)),
                 (Ids.EdgeRefCurveData, e => { e.Id(target); e.Int(geometryTag); e.Int(subTag); })));
             b.Id(OwnerId);
+            b.Id(-1);
             b.Bool(false);
             b.NullPointer();
         });
@@ -827,6 +865,7 @@ public class FamilyCapEdgeReaderTests
                 }));
             })));
             b.Id(OwnerId);
+            b.Id(-1);
             b.Bool(false);
             b.Id(user);
             b.PointerArray((Ids.CurveLoop, loop =>
@@ -842,7 +881,7 @@ public class FamilyCapEdgeReaderTests
             }));
         });
 
-        private static byte[] Sweep(long profileSketch, double profileOffset = 0, double? maxSegment = null) => Body.Root(b =>
+        private static byte[] Sweep(long profileSketch, double profileOffset = 0, double? maxSegment = null, long unplacedOwner = -1) => Body.Root(b =>
         {
             b.NullPointer();
             b.Pointer(Ids.CellList, cells => cells.PointerArray((Ids.GenSweepGStep, step =>
@@ -851,6 +890,7 @@ public class FamilyCapEdgeReaderTests
                 step.Count(0);
             })));
             b.Id(OwnerId);
+            b.Id(unplacedOwner);
             b.Bool(false);
             b.Double(profileOffset); b.Double(0); b.Double(0);
             b.Id(profileSketch);
@@ -902,6 +942,7 @@ public class FamilyCapEdgeReaderTests
                     });
                 })));
             b.Id(OwnerId);
+            b.Id(-1);
             b.Bool(false);
             b.Bool(false);
         });

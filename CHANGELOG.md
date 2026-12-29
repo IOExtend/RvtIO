@@ -11,6 +11,10 @@ API between minor releases.
 - The types of a family are now computed, in C# and in the page, in these further cases; before, such a family kept the shape
   stored for every type:
   - A member of a combination that is not read and that nothing can move is joined by the faces the file stores for it.
+  - A type may give an instance of a loaded family another value of a parameter that nothing in the loaded family reads, nor what its
+    formulas calculate from it, where a relation of the host measures to a plane of the instance.
+  - The one form of a model group is as long as the parameter tied to its start or end makes it, where no other group of that type is
+    placed (before, a type that gives that parameter another value was refused).
   - A form with a side that is not built (a spline, an ellipse or an arc copied from the edge of a cap) is kept as the file stores
     it: a type is drawn only where none of its places moves and its visibility and material are as saved.
   - A guide sketch no longer stops a family with places the relations leave free, where no guide is tied to such a place of a form.
@@ -462,6 +466,8 @@ API between minor releases.
 
 ### Fixed
 
+- A computed type of a family, and its saved one, no longer draws the copies of forms that a model group type keeps beside the groups
+  placed: Revit shows none of them, and relations of such a copy no longer stop a type from being computed.
 - A family whose alignment or angle names one line twice no longer fails with an unhandled exception where the reader looks for
   the plane on its other side: such a relation holds nothing there, and the family is read by its other relations or refused.
 - A computed type of a family is no longer refused when a face of the file with a hair of warp and no stored surface is a facet

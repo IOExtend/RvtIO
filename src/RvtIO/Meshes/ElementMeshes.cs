@@ -1071,8 +1071,15 @@ public static class ElementMeshes
                     model.HeldPlanes.All(plane => plane.ElementId != placement.ElementId));
             if (state == null && shape.Shape != null) unmatched[placement.ElementId] = shape.Shape;
             if (state != null)
+            {
                 computed[placement.ElementId] = FamilyNested.WithStyleOfCategory(state, data.Data.Records!) with
                     { Variants = Variants(placement, records, types, family, familyId, info, materialOf) };
+                if (model.HeldPlanes.Any(plane => plane.ElementId == placement.ElementId))
+                {
+                    model = FamilyNested.WithoutInputs(model, placement.ElementId, FamilyNested.MaterialsOf(data, info, standing, records).OnlyMaterial);
+                    prepared = prepared with { Model = model };
+                }
+            }
             // What a revolution cap or a labelled angle turns is the shape the file stores, turned (see Stand). What stands along a leg
             // is placed by planes the loaded family calculates, which are not proven to turn with it: it is not carried.
             else if (held != null && placement.Leg == null

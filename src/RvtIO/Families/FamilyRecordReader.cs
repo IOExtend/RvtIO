@@ -30,9 +30,11 @@ internal static class FamilyRecordReader
     internal static FamilyData Read(RootStorage root, RevitFileInfo info, ElementIdMap? ids, long ownerId,
         IReadOnlyDictionary<ulong, int>? currentCopies, int block = 0, int depth = 0)
     {
+        // What a type owns is not placed: a group type keeps a copy of its members, which Revit never shows.
         var elements = new Dictionary<int, Element>();
         foreach (var element in info.ElementsWithLoadedFamilies)
-            if (!element.IsBlockOnly && !(info.ElemTableIsExact && element.IsDiscovered && block == 0))
+            if (!element.IsBlockOnly && element.SerializedUnplacedOwnerId is not > 0
+                && !(info.ElemTableIsExact && element.IsDiscovered && block == 0))
                 elements.TryAdd(element.Id, element);
 
         var records = new Dictionary<int, ElementRecord?>();
@@ -618,8 +620,11 @@ internal static class FamilyRecordReader
                 if (formsListed && (form || FamilyRules.OtherShapeClasses.Any(name => walker.IsA(cls, name)))
                     && !(element != null
                         && FamilyRules.IsDrawnInViewsOnly(walker.Class(cls)?.Name ?? "?", element.Category, element.OwnerViewId)))
-                    formsListed = walker.Run(record.Body.ToArray(), 0, record.Body.Length, cls).Captures
-                        .FirstOrDefault(c => c.Key == "Element.m_famId") is { Integer: > 0 } named && named.Integer != ownerId;
+                {
+                    var captures = walker.Run(record.Body.ToArray(), 0, record.Body.Length, cls).Captures;
+                    formsListed = captures.FirstOrDefault(c => c.Key == "Element.m_famId") is { Integer: > 0 } named && named.Integer != ownerId
+                        || captures.FirstOrDefault(c => c.Key == "Element.m_unplacedOwnerId").Integer > 0;
+                }
                 return;
             }
             int key = listed!.Value;
@@ -696,7 +701,7 @@ internal static class FamilyRecordReader
         // Which voids cut which solid of a combination.
         ("ElementIdSetWrapper", "m_set") => WideBlockWalker.AllItemsKeyPrefix + declaring.Name + "." + field.Name,
         ("std::pair< ElementId, ElementIdSetWrapper >", "first") => declaring.Name + "." + field.Name,
-        ("Element", "m_famId") or ("GenSweep", "m_cutting") or ("FamElemVisibility", "m_flags") or
+        ("Element", "m_famId" or "m_unplacedOwnerId") or ("GenSweep", "m_cutting") or ("FamElemVisibility", "m_flags") or
         ("ParamIdPair", "m_famParamId") or ("ParamIdPair", "m_elemPropId") or ("GroupMembership", "m_groupId") or
         ("GeomCombinationMembership", "m_alwaysVisible") or ("AddGeomToCombinationGStep", "m_memberId") or
         ("GeomStepList", "m_bRepCutOutGList" or "m_bRepPostCutOutGList") => declaring.Name + "." + field.Name,

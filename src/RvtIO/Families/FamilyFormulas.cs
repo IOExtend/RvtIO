@@ -44,10 +44,15 @@ internal sealed class FamilyFormulas
         public RvtFamilyRefusal Refusal { get; } = new(code, detail);
     }
 
+    // The expressions by the ones they are in, the parameters by their formulas (null where these are not read), and the expressions
+    // that name a parameter.
+    private sealed record Calculations(ILookup<int, int> Holders, ILookup<int, long>? Formulas, ILookup<long, int> References);
+
     private readonly WideBlockWalker _walker;
     private readonly WideBlockWalker.Walk _walk;
     private readonly Dictionary<long, Row> _rows;
     private ILookup<int, WideBlockWalker.Capture>? _slots;
+    private Calculations? _calculations;
 
     internal FamilyFormulas(WideBlockWalker walker, WideBlockWalker.Walk walk, Dictionary<long, Row> rows, SizeTable[] tables)
     {
@@ -74,6 +79,45 @@ internal sealed class FamilyFormulas
 
     /// <summary>Whether a formula names <paramref name="id"/>, in whichever branch of it.</summary>
     internal bool Reads(long id) => _walk.Captures.Any(c => c.Key == "formula-reference" && c.Integer == id);
+
+    /// <summary>The parameters formulas calculate from <paramref name="id"/>, in whichever branch and through others; null where a
+    /// reference to one is in no formula of a parameter, as what it gives is then not known.</summary>
+    internal IReadOnlySet<long>? CalculatedFrom(long id)
+    {
+        var (holders, formulas, references) = _calculations ??= ReadCalculations();
+        if (formulas == null) return null;
+        var calculated = new HashSet<long>();
+        var open = new Stack<long>([id]);
+        while (open.TryPop(out long read))
+            foreach (int reference in references[read])
+            {
+                var above = new HashSet<int>();
+                var slots = new Stack<int>([reference]);
+                while (slots.TryPop(out int slot))
+                    if (above.Add(slot))
+                        foreach (int holder in holders[slot]) slots.Push(holder);
+                var given = above.SelectMany(slot => formulas[slot]).ToList();
+                if (given.Count == 0) return null;
+                foreach (long parameter in given)
+                    if (calculated.Add(parameter)) open.Push(parameter);
+            }
+        return calculated;
+    }
+
+    private Calculations ReadCalculations()
+    {
+        ILookup<int, long>? formulas = null;
+        try
+        {
+            // Each type keeps a copy of the formulas beside those of the family.
+            formulas = _walk.Captures.GroupBy(c => c.QueueIndex).Where(store => store.Any(c => c.Key == "FamilyParams.m_params#"))
+                .SelectMany(store => ReadStore(store).Rows).Where(row => row.Fields[1].Integer != 0)
+                .ToLookup(row => row.Fields[1].QueuePosition, row => row.Id);
+        }
+        catch (RvtWriteRefusedException) { }
+        return new(_walk.Captures.Where(c => c.QueuePosition > 0).ToLookup(c => c.QueuePosition, c => c.QueueIndex), formulas,
+            _walk.Captures.Where(c => c.Key == "formula-reference").ToLookup(c => c.Integer, c => c.QueueIndex));
+    }
 
     /// <summary>Whether a formula takes a parameter into more than sums, differences, products and quotients (see
     /// <see cref="FamilyLoadedFormulas.Bends"/>). The sine of a number is a number.</summary>

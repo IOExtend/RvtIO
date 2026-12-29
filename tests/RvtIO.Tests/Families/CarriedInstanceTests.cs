@@ -413,7 +413,7 @@ public class CarriedInstanceTests
     private static FamilyAssociation Paints(int form, long parameter = Finish) => new(form, (long)BuiltInParameter.MATERIAL_ID_PARAM, parameter);
 
     private static FamilyNested.CarriedMaterials MaterialsOf(FamilyRecords inside, int[]? drawn = null, FamilyRecords? host = null,
-        Func<long, bool>? reads = null, params (long Property, long Own)[] link)
+        Func<long, IReadOnlySet<long>?>? calculates = null, params (long Property, long Own)[] link)
     {
         host ??= SyntheticFamily.Leaf() with
         {
@@ -421,7 +421,7 @@ public class CarriedInstanceTests
             Symbols = [new FamilySymbolRecord(Symbol, 999, [], new Dictionary<int, FamilyLocalPlane>())],
         };
         var placement = new FamilyPlacement(Instance, Symbol, Symbol, [0, 1, 2], Turn, Visible);
-        return FamilyNested.MaterialsOf(inside, reads ?? (_ => false),
+        return FamilyNested.MaterialsOf(inside, calculates ?? (_ => new HashSet<long>()),
             (link.Length == 0 ? [(OfTheInstance, Finish)] : link).ToDictionary(pair => pair.Property, pair => pair.Own),
             drawn ?? [Form], placement, host);
     }
@@ -448,10 +448,11 @@ public class CarriedInstanceTests
     // Each way the loaded family may read the parameter for more than a material leaves it an input of the shape.
     [Theory]
     [InlineData("a record reads it")]
-    [InlineData("a formula reads it")]
+    [InlineData("a formula calculates a number that is read from it")]
+    [InlineData("a formula calculates a material from it")]
+    [InlineData("a formula of nothing known reads it")]
     [InlineData("another property of an element is given by it")]
     [InlineData("a family inside follows it")]
-    [InlineData("no element uses it")]
     [InlineData("the loaded family holds paint")]
     [InlineData("the host holds paint")]
     public void AParameterTheLoadedFamilyReadsForMoreThanAMaterialIsStillAnInput(string reads)
@@ -463,24 +464,49 @@ public class CarriedInstanceTests
             Symbols = [new FamilySymbolRecord(Symbol, 999, [], new Dictionary<int, FamilyLocalPlane>())],
             HasPaint = reads == "the host holds paint",
         };
-        Func<long, bool>? formula = null;
+        Func<long, IReadOnlySet<long>?>? formula = null;
         switch (reads)
         {
             case "a record reads it": inside = inside with { UsedParameters = new HashSet<long> { Finish } }; break;
-            case "a formula reads it": formula = parameter => parameter == Finish; break;
+            case "a formula calculates a number that is read from it":
+                inside = inside with { UsedParameters = new HashSet<long> { Other } };
+                formula = _ => new HashSet<long> { Other };
+                break;
+            case "a formula calculates a material from it":
+                inside = inside with { Associations = [.. inside.Associations, Paints(Form + 1, Other)] };
+                formula = _ => new HashSet<long> { Other };
+                break;
+            case "a formula of nothing known reads it": formula = _ => null; break;
             case "another property of an element is given by it":
                 inside = inside with { Associations = [.. inside.Associations, new(Form + 1, (long)BuiltInParameter.IS_VISIBLE_PARAM, Finish)] };
                 break;
             case "a family inside follows it":
                 inside = inside with { Symbols = [new FamilySymbolRecord(9, 5, [new(9, 4000, Finish)], new Dictionary<int, FamilyLocalPlane>())] };
                 break;
-            case "no element uses it": inside = inside with { Associations = [] }; break;
             case "the loaded family holds paint": inside = inside with { HasPaint = true }; break;
         }
 
-        var materials = MaterialsOf(inside, host: host, reads: formula);
+        var materials = MaterialsOf(inside, host: host, calculates: formula);
 
         Assert.Empty(materials.OnlyMaterial);
+        Assert.Null(materials.Parameter);
+    }
+
+    // A parameter that nothing in the loaded family reads, nor what its formulas calculate from it, moves nothing: also where the
+    // forms drawn take two materials, which leaves a parameter that gives one of them an input.
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void AParameterTheLoadedFamilyDoesNothingWithIsNoInput(bool calculated, bool twoMaterials)
+    {
+        const long Idle = 302, Result = 303;
+        var inside = twoMaterials ? Inside(Paints(Form), Paints(Form + 1, Other)) : Inside();
+
+        var materials = MaterialsOf(inside, [Form, Form + 1], calculates: _ => calculated ? new HashSet<long> { Result } : new HashSet<long>(),
+            link: [(OfTheInstance, Idle)]);
+
+        Assert.Equal([Length], materials.OnlyMaterial);
         Assert.Null(materials.Parameter);
     }
 
