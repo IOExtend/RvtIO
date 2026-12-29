@@ -4708,7 +4708,8 @@ internal static class FamilyModelBuilder
         /// turn. The line lies in that plane in the saved type, starts where two locked alignments to planes put it, and is turned
         /// about its start by one label, an angle to a plane across the same axis that is zero in the saved type. The way a growing
         /// label turns the line is the one the sector the angle is drawn in tells (<see cref="SectorSides"/>); a line that it turns
-        /// from the first axis of the turn towards the second is not read. The alignment then holds in the frame the instance has
+        /// from the first axis of the turn towards the second is not read, nor one with anything standing on a work plane that
+        /// follows it or its sketch. The alignment then holds in the frame the instance has
         /// before it turns, and holds after it too where the line and the cap turn alike (<see cref="FamilyStandTurn.Turned"/>
         /// checks that in each type): the label is no relation of the model.</summary>
         private void FindStandImage(FamilyInstanceRecord instance, int axis, int across, int normal)
@@ -4756,6 +4757,11 @@ internal static class FamilyModelBuilder
             bool StartOn(int along) => records.Dimensions.Any(dimension => HoldsStart(dimension, along));
             var known = records.Dimensions.Where(dimension => dimension.References.Any(reference => reference.ElementId == line.Id)).ToList();
             if (!StartOn(across) || !StartOn(normal)
+                // What stands on a work plane that follows the line would have to turn with it, which is not computed.
+                || IsStoodOn(line.Id) || IsStoodOn(line.SketchId)
+                // Either curve can record the join. Only the start of the line stays put when the label turns it.
+                || records.Joints.Any(joint => joint.LineId == line.Id && joint.End != 0
+                    || joint.OtherLineId == line.Id && joint.OtherEnd != 0)
                 || known.Any(dimension => dimension != alignment && !(dimension.IsAlignment
                     ? HoldsStart(dimension, across) || HoldsStart(dimension, normal)
                     : dimension.SegmentFlags is [FamilyRules.LockedSegmentFlag] && dimension.References.All(reference => reference.ElementId == line.Id)))
@@ -6844,9 +6850,12 @@ internal static class FamilyModelBuilder
             if (turning is not [{ ParameterId: not -1, Driven: false } labelled] || holding is not [var locked]
                 || !IsReadAngle(labelled) || !labelled.References.Contains(new(stub.Id, 0, -1)) || labelled.References.Count != 2
                 || locked.ParameterId != -1 || locked.Driven || !IsReadAngle(locked) || locked.SegmentFlags != FamilyRules.LockedSegmentFlag
-                || locked.References.Count != 2 || !locked.References.Contains(new(stub.Id, 0, -1))) return;
-            var held = locked.References.Single(reference => reference.ElementId != stub.Id);
-            if (held is not { GeometryTag: 0, SubTag: -1 } || !_planes.TryGetValue(held.ElementId, out var across) || AxisOf(across.Normal) is not int heldAxis
+                || locked.References.Count != 2) return;
+            var witness = locked.References[0];
+            var held = locked.References[1];
+            if (held.ElementId == stub.Id) (witness, held) = (held, witness);
+            if (witness != new FamilyReference(stub.Id, 0, -1) || held.ElementId == stub.Id
+                || held is not { GeometryTag: 0, SubTag: -1 } || !_planes.TryGetValue(held.ElementId, out var across) || AxisOf(across.Normal) is not int heldAxis
                 || heldAxis == normal || Angles.Count(angle => angle.References.Any(reference => reference.ElementId == held.ElementId)) != 1) return;
 
             if (sweep == null)

@@ -493,6 +493,9 @@ namespace RvtIO.Model
                 ? elementId > 0
                 : elementId != -1 && (elementId != 0 || hasResolvedZeroTarget);
 
+        /// <summary>True when the native double can represent a set parameter value.</summary>
+        internal static bool IsSetDouble(double value) => double.IsFinite(value) && Math.Abs(value) < 1e29;
+
         /// <summary>
         /// Whether this parameter carries a value stored or computed in Revit rather than an unset sentinel,
         /// synthesized reader placeholder, or approximate fallback (<see cref="IsApproximate"/>).
@@ -513,7 +516,7 @@ namespace RvtIO.Model
                     return false;
                 return StorageType switch
                 {
-                    StorageType.Double => _value is double d && double.IsFinite(d) && Math.Abs(d) < 1e29,
+                    StorageType.Double => _value is double d && IsSetDouble(d),
                     StorageType.ElementId => _value is int eid && IsSetElementId(Id, eid, HasResolvedZeroElementId),
                     StorageType.Integer => _value is int iv
                         ? !(iv == -1 && (Id is >= -1019017 and <= -1019012

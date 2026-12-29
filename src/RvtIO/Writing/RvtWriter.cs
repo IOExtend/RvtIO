@@ -232,9 +232,10 @@ public static class RvtWriter
         var batch = edits.Select(edit =>
         {
             ArgumentNullException.ThrowIfNull(edit);
-            ParameterWriter.Validate(edit.ParameterId, edit.Value);
+            var checkedEdit = new ParameterWriter.Edit(edit.ElementId, edit.ParameterId, edit.Value);
+            checkedEdit.NameRefusal(() => ParameterWriter.Validate(edit.ParameterId, edit.Value));
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(edit.ElementId);
-            return new ParameterWriter.Edit(edit.ElementId, edit.ParameterId, edit.Value);
+            return checkedEdit;
         }).ToArray();
         return RewriteCore(sourcePath, outputPath, new RvtWriteRequest(), parameterEdits: batch);
     }
@@ -338,6 +339,7 @@ public static class RvtWriter
         Dictionary<string, byte[]>? replacements = null;
         int rewrittenRecordCount;
         RvtWriteCapabilities capabilities;
+        Action<string>? verifyParameters = null;
         using var sourceFile = new FileStream(fullSource, FileMode.Open, FileAccess.Read, FileShare.Read);
         using (var root = RootStorage.Open(sourceFile, StorageModeFlags.LeaveOpen))
         {
@@ -373,12 +375,15 @@ public static class RvtWriter
                 var tags = inspection.FramingTags!.Value;
                 int idWidth = capabilities.ElementIdWidth!.Value;
                 foreach (var edit in parameterEdits ?? [])
-                    pending.Apply(ParameterWriter.Plan(root, tags, idWidth, edit, pending));
+                    edit.NameRefusal(() => pending.Apply(ParameterWriter.Plan(root, tags, idWidth, edit, pending)));
                 foreach (var edit in familyEdits ?? [])
                     pending.Apply(StandaloneFamilyParameterWriter.Plan(root, tags, idWidth, edit, pending));
                 if (sharedParameterSwaps is not null)
                     pending.Apply(SharedParameterSwapWriter.Plan(root, tags, idWidth, sharedParameterSwaps, pending));
                 request = new RvtWriteRequest { PartitionRecordEdits = pending.Records.Values.ToArray() };
+                // Also when nothing is replaced: "already matched" has to hold for the value the reader shows.
+                if (sharedParameterSwaps is null)
+                    verifyParameters = path => ParameterReadBack.Verify(path, tags, idWidth, parameterEdits ?? [], pending);
             }
             if (request.PagedStreamEdits.Count > 0 || request.PartitionRecordEdits.Count > 0)
                 replacements = BuildReplacements(root, inspection, request, pending);
@@ -392,6 +397,7 @@ public static class RvtWriter
         Action<string>? verifyEditedOutput = replacements is null
             ? null
             : temporaryPath => VerifyOutputEligibility(temporaryPath, outputKindHint, capabilities, request);
+        verifyEditedOutput += verifyParameters;
 
         var containerResult = ContainerRewriter.Rewrite(
             fullSource,
