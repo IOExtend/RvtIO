@@ -30,7 +30,8 @@ API between minor releases.
     face for the type, stands where that face is: it is the face the loaded family builds with the normal the file stores, turned
     and moved with the instance, and its other two coordinates must stay where the file has them or the type is refused (before, such
     a type was refused). A plane of the instance may be aligned to a line that a label turns with the cap: which way the label turns
-    it is read from the sector its angle is drawn in, and a type that turns the two apart is refused.
+    it is read from the sector its angle is drawn in, and a type that turns the two apart is refused. A family where something
+    stands on a work plane that follows that line or its sketch stays refused.
   - A sweep of a loaded family that has no stored face of its own takes its style from the stored sweeps that store the same
     category and material, a stored none included (before, only a category that names a record counted, and the type was refused).
   - A curved side of a sweep whose flat facets the file stores as more faces along one leg of the path than along another, because
