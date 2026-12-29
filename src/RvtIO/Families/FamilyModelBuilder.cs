@@ -4198,6 +4198,22 @@ internal static class FamilyModelBuilder
             }
         }
 
+        // The arrays held by their last member of which a relation, or what stands on it, reads a member between the first and
+        // the last.
+        private HashSet<int> ReadBetween()
+        {
+            var between = _arrayGroups.Values
+                .Where(member => member.Array.LastHeld && member.Index > 0 && member.Index < member.Array.Groups.Count - 1)
+                .ToDictionary(member => member.Instance.Id, member => member.Array.Id);
+            return [.. records.Dimensions.Where(d => !d.OnlyShows).SelectMany(d => d.References)
+                .Concat(Angles.SelectMany(angle => angle.References))
+                .Concat(records.Extrusions.Select(form => form.PlaneHost)
+                    .Concat((records.Revolutions ?? []).Select(form => form.PlaneHost))
+                    .Concat((records.Sweeps ?? []).Select(form => form.PathHost))
+                    .Concat((records.Instances ?? []).Select(instance => instance.Host)).OfType<FamilyReference>())
+                .Where(reference => between.ContainsKey(reference.ElementId)).Select(reference => between[reference.ElementId])];
+        }
+
         private bool IsArrayMember(int instance) => _arrayGroups.Values.Any(member => member.Instance.Id == instance)
             || _radialGroups.Values.Any(member => member.Instance.Id == instance);
 
@@ -8581,9 +8597,13 @@ internal static class FamilyModelBuilder
                     Voids = [.. combination.Voids ?? []], Spared = [.. combination.Spared ?? []],
                 }).ToList();
             CheckCutters();
+            var readBetween = ReadBetween();
             var members = _arrayGroups.Values.ToDictionary(member => member.Instance.Id, member => new FamilyArrayPlace(
                 member.Array.Id, member.Array.CountParameterId, member.Index, member.Array.Groups.Count, member.Array.LastHeld)
-                { Cutter = records.CutForms.Values.Any(cutters => cutters.Contains(member.Instance.Id)) });
+            {
+                Cutter = records.CutForms.Values.Any(cutters => cutters.Contains(member.Instance.Id)),
+                BetweenRead = readBetween.Contains(member.Array.Id),
+            });
             // A radial array keeps the count the file stores, and a radius that has no size would put every member at the centre.
             foreach (var member in _radialGroups.Values)
                 members.Add(member.Instance.Id, new FamilyArrayPlace(member.Array.Id, member.Array.CountParameterId, member.Index,

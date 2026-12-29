@@ -337,6 +337,8 @@ internal static class FamilyRecordReader
             var (walker, family, bodies) = WalkFamilyRecord(root, ownerId, currentCopies, block, StandaloneFamilyParameterWriter.CaptureKey);
 
             var (stored, saved) = FamilyTypeTable.Read(walker, family);
+            (stored, saved) = FamilyTypeTable.OfLoaded(stored, saved, block,
+                () => LoadedFamilyParameterWriter.ReadStore(walker, family, "FamilyBase.m_familyParams"));
             if (stored.Length == 0) return (null, null);
             var definitions = new Dictionary<long, TypeParameter>();
             var types = stored.Select(type =>

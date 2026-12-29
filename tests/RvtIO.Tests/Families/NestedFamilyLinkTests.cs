@@ -1,5 +1,6 @@
 using OpenMcdf;
 using RvtIO.Families;
+using RvtIO.Parsing;
 using Xunit;
 
 namespace RvtIO.Tests.Families;
@@ -29,6 +30,14 @@ public class NestedFamilyLinkTests
     [InlineData(new long[0], new long[0], null)]
     public void TheFamilyOfADocumentIsTheOneNotLoadedIntoIt(long[] owners, long[] loaded, long? own) =>
         Assert.Equal(own, NestedFamilies.OwnFamily(owners, loaded.ToHashSet()));
+
+    // Files with 64-bit ids name the field of the loaded document's id for its width.
+    [Theory]
+    [InlineData("m_id")]
+    [InlineData("m_id64")]
+    public void TheIdOfTheLoadedDocumentIsReadUnderBothItsNames(string field) =>
+        Assert.Equal("pair-nested", NestedFamilies.CaptureKey(new SchemaClass(1, "ForeignElemRef", 0, 0, [], []),
+            new SchemaField(field, 11, 0, 0, null, null, null, null)));
 
     // A shared parameter is one element for the host and every family loaded into it, so no pair of a loaded family names
     // it: it is itself there.

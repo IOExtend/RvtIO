@@ -1,6 +1,8 @@
 using RvtIO.BuiltIns;
 using RvtIO.Families;
+using RvtIO.Meshes;
 using RvtIO.Model;
+using RvtIO.Parsing;
 using Xunit;
 
 namespace RvtIO.Tests.Families;
@@ -108,6 +110,54 @@ public class FamilyEmptyContentTests
             Tree(Document([Nested(Instance)], records), (999, chooses)), Instance));
     }
 
+    // A family of a group of drawings, whose records the model does not read: a group of something unknown.
+    internal static RvtDocument Drawing(bool read = true, params FamilyElementFacts[] besides)
+    {
+        var records = Group(SyntheticFamily.Leaf(), 500, 501);
+        var info = new RevitFileInfo();
+        info.Family = new FamilyData
+        {
+            Elements = [new(500, "ElementGroup", false, false, false, null, null), new(501, "CurveElem", false, false, false, null, null), .. besides],
+            ElementRecordsRead = read, Records = records,
+            Types = new RvtFamilyTypes(0, [new("a", []), new("b", [])]),
+        };
+        return RvtDocument.FromInfo(info);
+    }
+
+    [Fact]
+    public void EveryTypeOfAFamilyThatDrawsNothingIsEmptyWhateverItsRecordsSay()
+    {
+        var document = Drawing();
+
+        for (int type = 0; type < 2; type++)
+        {
+            var computed = ElementMeshes.ComputeFamilyType(document, type);
+            Assert.Null(computed.Refusal);
+            Assert.Empty(computed.Elements!);
+        }
+    }
+
+    [Theory]
+    // a void, an instance that only cuts, a form that the saved type hides, an element whose geometry is not known
+    [InlineData("void")]
+    [InlineData("cuts")]
+    [InlineData("hidden")]
+    [InlineData("unknown")]
+    [InlineData("unread")]
+    public void AFamilyThatCanDrawSomethingIsStillRefusedForItsRecords(string content)
+    {
+        FamilyElementFacts[] besides = content switch
+        {
+            "void" => [new(1, "ExtrusionElem", true, true, true, true, false)],
+            "cuts" => [new(1, "FamilyInstance", true, false, false, true, false, OnlyCuts: true)],
+            "hidden" => [new(1, "ExtrusionElem", true, true, false, true, true)],
+            "unknown" => [new(1, "SomeElem", false, true, false, null, null)],
+            _ => [],
+        };
+
+        Assert.NotNull(ElementMeshes.ComputeFamilyType(Drawing(content != "unread", besides), 1).Refusal);
+    }
+
     private static FamilyRecords With(FamilyInstanceRecord[] instances, params FamilyDimensionRecord[] dimensions) =>
         Instances(instances) with { Dimensions = [.. SyntheticFamily.Leaf().Dimensions, .. dimensions] };
 
@@ -198,6 +248,63 @@ public class FamilyEmptyContentTests
         AssertBuilt(Group(Group(records, 70, Instance), 71, 63));
         // Held together, they could carry a plane that moves with one of them to the other.
         AssertRefused(Group(Group(records.Add(SyntheticFamily.Alignment(65, 0, (3, 0, -1), (63, 1, -1))), 70, Instance), 71, 63), "72");
+    }
+
+    // An instance with a width of its own, 2 where the symbol it was made from has 4, locked by both sides to the two planes
+    // the width of the family moves.
+    private static FamilyRecords Stretched(double width = 2, FamilyInstanceRecord[]? others = null, int to = 2,
+        params FamilyDimensionRecord[] more)
+    {
+        FamilySymbolRecord Sides(int id, double half) => new(id, 999, [], new Dictionary<int, FamilyLocalPlane>
+        {
+            [1] = new([-half, 0, 0], [1, 0, 0]), [2] = new([half, 0, 0], [1, 0, 0]),
+        });
+        var records = With([Placed(Instance) with { SymbolId = 67 }, .. others ?? []],
+            [SyntheticFamily.Alignment(62, 0, (to, 0, -1), (Instance, 1, -1)),
+                SyntheticFamily.Alignment(63, 0, (3, 0, -1), (Instance, 2, -1)), .. more]);
+        return records with
+        {
+            Symbols = [Sides(Symbol, 2), Sides(67, width / 2)],
+            // A plane that nothing places: a parameter does not hold it where it is.
+            Planes = [.. records.Planes, new(9, "RefPlane", 12, [-1, 0, 0], [1, 0, 0])],
+        };
+    }
+
+    [Fact]
+    public void AnInstanceNoTypeShowsThatStretchesWithThePlanesItIsLockedToMovesNothing() => AssertBuilt(Stretched());
+
+    private static void AssertHeld(FamilyRecords records)
+    {
+        var (model, _) = FamilyModelBuilder.Build(records);
+
+        Assert.True(model == null || FamilySolver.Solve(model, new Dictionary<long, double> { [100] = 5, [101] = 4 }).Refusal != null);
+    }
+
+    // Each of these keeps the locks: a width that is that of the symbol it was made from, so nothing says it stretches;
+    // another relation that names it; something standing on it.
+    [Theory]
+    [InlineData("width")]
+    [InlineData("relation")]
+    [InlineData("standing")]
+    public void ALockedInstanceThatMayNotStretchStillHoldsItsPlanes(string guard) => AssertHeld(guard switch
+    {
+        "width" => Stretched(width: 4),
+        "relation" => Stretched(more: SyntheticFamily.Linear(64, 0, 8, [(1, 0, -1), (Instance, 1, -1)], [0], [100], [1])),
+        _ => Stretched(others: [Placed(63, host: Instance)]),
+    });
+
+    // Revit may carry with the instance a plane that nothing else drives: the locks of a plane that only an unlocked
+    // length measures, or no length at all, are kept; a locked length drives it.
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData(0, false)]
+    [InlineData(1, true)]
+    public void TheLocksOfAStretchedInstanceAreLeftOutOnlyWherePlanesAreDrivenWithoutThem(int? length, bool left)
+    {
+        var records = Stretched(to: 9, more: length is int flags
+            ? [SyntheticFamily.Linear(64, 0, 8, [(1, 0, -1), (9, 0, -1)], [flags], [-1], [1])] : []);
+
+        Assert.Equal(!left, FamilyEmptyContent.Prune(records).Dimensions.Any(dimension => dimension.Id == 62));
     }
 
     [Fact]

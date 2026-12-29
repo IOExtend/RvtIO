@@ -301,11 +301,18 @@ internal static class FamilyHeldPlaces
         foreach (var (symbol, state) in prepared.Nested?.GetValueOrDefault(held.ElementId)?.Variants ?? new Dictionary<int, NestedPlacementState>())
         {
             var standing = placement with { SymbolId = symbol, MasterSymbolId = symbol };
-            if (Sources(records, standing, held, state.Shape, LoadedRecords(family, state.Shape)) is { } sources)
+            if (SameReferences(records, held, placement.SymbolId, symbol)
+                && Sources(records, standing, held, state.Shape, LoadedRecords(family, state.Shape)) is { } sources)
                 variants[symbol] = new HeldCalc(held, standing, state.Shape, sources, [], [.. sources.Select(source => source.Variable).OfType<int>()]);
         }
         return variants;
     }
+
+    /// <summary>Whether what a hold measures is the same in the symbols of two families: only the named references (Left to Top,
+    /// tags 0 to 8) mean one plane in both, any other tag is a number of its own symbol.</summary>
+    internal static bool SameReferences(FamilyRecords records, FamilyHeldPlane held, int saved, int chosen) =>
+        held.Offsets.All(offset => offset.Tag is >= 0 and <= 8
+            && new[] { saved, chosen }.All(id => records.Symbols!.Single(symbol => symbol.Id == id).Planes.ContainsKey(offset.Tag)));
 
     /// <summary>The offsets of a calculated hold for the numbers of a type (<paramref name="values"/>), in the order of the hold;
     /// the offsets as saved for one that gives the instance what the saved type does; null where the loaded family does not place
@@ -330,7 +337,7 @@ internal static class FamilyHeldPlaces
         if (FamilyNested.Chosen(calc.Placement, records, values) is var chosen && chosen != calc.Placement.SymbolId
             && records.Symbols!.Any(symbol => symbol.Id == chosen && symbol.FamilyId != calc.Shape.Link.HostFamilyId))
         {
-            if (stand != null || !calc.Variants.TryGetValue(chosen, out var variant)) return null;
+            if (stand != null || calc.Placement.Flex != null || !calc.Variants.TryGetValue(chosen, out var variant)) return null;
             calc = variant with { Ids = calc.Ids };
         }
         // An already prepared host has the stretch variables in its stored positions.

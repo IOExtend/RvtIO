@@ -10,7 +10,15 @@ namespace RvtIO.Families;
 /// size tables that give its parameters, and the numbers its types store.</summary>
 internal sealed class NestedShape
 {
-    internal required LoadedFamily Link { get; init; }
+    internal required LoadedFamily Link { get; set; }
+
+    /// <summary>The same loaded family with the ids of the host paired with its ids as <paramref name="link"/> says.</summary>
+    internal NestedShape Relinked(LoadedFamily link)
+    {
+        var copy = (NestedShape)MemberwiseClone();
+        copy.Link = link;
+        return copy;
+    }
 
     internal required FamilyModel Model { get; init; }
 
@@ -371,6 +379,67 @@ internal static class FamilyNested
     private static bool ThroughOrigin(FamilySweep sweep, IReadOnlyList<double> positions) =>
         sweep.Path.All(point => Enumerable.Range(1, 2).Select(step => (sweep.Steps[0].Axis + step) % 3)
             .All(axis => Math.Abs(positions[axis == 0 ? point.X : axis == 1 ? point.Y : point.Z]) <= SavedTolerance));
+
+    /// <summary>The shape of another loaded family that a parameter choosing the type of an instance gives it, with the parameters
+    /// the host gives the instance paired by name, as Revit hands them on from the saved family to the chosen one; null where
+    /// what the instance has then is not known. A face of the shape takes the material the document stores for it, so a material
+    /// parameter of it must be one the host gives, and the shape is of plain forms only.</summary>
+    internal static NestedShape? Swapped(NestedShape shape, NestedShape was, NestedFamilyData saved, NestedFamilyData chosen,
+        FamilySymbolRecord symbol, FamilyPlacement placement, FamilyRecords host, Func<GeoFace, int> materialOf)
+    {
+        if (shape is not { Imports.Count: 0, Inner: null, IsCutter: false, TurnedBy: null, Matched.Count: > 0 }
+            || shape.Model.Combinations.Count > 0
+            || was is not { Imports.Count: 0, Inner: null, IsCutter: false, TurnedBy: null }
+            || placement is not { Array: null, Turn: null, Spin: null, Leg: null }
+            || saved.Data.Types is not { Types.Count: > 0 } old || chosen.Data.Types is not { Types.Count: > 0 } types)
+            return null;
+        // The parameters of the chosen family by name; a name two of them have pairs none.
+        var named = types.Types[0].Parameters.GroupBy(item => item.Definition.Name ?? "", StringComparer.Ordinal)
+            .Where(group => group.Key.Length > 0 && group.Count() == 1).ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
+        var pairs = new Dictionary<long, long>(chosen.Link.HostToNested);
+        var former = old.Types[0].Parameters.DistinctBy(item => item.Id).ToDictionary(item => (long)item.Id);
+        foreach (var (id, inner) in saved.Link.HostToNested)
+            if (!pairs.ContainsKey(id) && former.TryGetValue(inner, out var parameter) && named.TryGetValue(parameter.Definition.Name ?? "", out var same)
+                && same.StorageType == parameter.StorageType && same.SpecType == parameter.SpecType
+                && saved.Formulas.IsInstance(inner) == chosen.Formulas.IsInstance(same.Id)
+                // One the chosen family calculates or measures takes nothing from the host.
+                && !chosen.Formulas.Driven.Contains(same.Id) && !chosen.Formulas.Reporting.Contains(same.Id))
+                pairs.Add(id, same.Id);
+        var swapped = shape.Relinked(chosen.Link with { HostToNested = pairs });
+        // The parameters the symbols themselves associate have to be the same ones.
+        var own = host.Symbols!.Single(item => item.Id == placement.SymbolId);
+        IEnumerable<(long, long)> Bound(IEnumerable<FamilyAssociation> associations) => Paired(associations.Select(association =>
+            association with { ElementPropertyId = pairs.GetValueOrDefault(association.ElementPropertyId, association.ElementPropertyId) }));
+        if (!Bound(symbol.Associations).SequenceEqual(Bound(SymbolAssociations(placement, host)))) return null;
+        // An instance keeps its own numbers when its type changes, and which those are is not read: each number of the instance
+        // that nothing gives must be one the chosen symbol holds, and the same where the saved family had it.
+        var given = GivenByHost(swapped, placement with { SymbolId = symbol.Id, MasterSymbolId = symbol.Id }, host);
+        var holds = Typed(swapped, symbol);
+        var had = Typed(swapped, own);
+        foreach (var parameter in types.Types[0].Parameters)
+        {
+            long id = parameter.Id;
+            // So is a text of the instance that a formula reads: it would take the one of the document.
+            if (parameter.StorageType == StorageType.String && chosen.Formulas.IsInstance(id) && chosen.Formulas.Reads(id)
+                && !given.Contains(id))
+                return null;
+            if (parameter.StorageType is not (StorageType.Double or StorageType.Integer) || !chosen.Formulas.IsInstance(id)
+                || given.Contains(id) || chosen.Formulas.Driven.Contains(id) || chosen.Formulas.Reporting.Contains(id))
+                continue;
+            // The saved family has it too where one of its parameters is paired with it, by name or by being the same shared one.
+            if (!holds.TryGetValue(id, out double value)
+                || saved.Link.HostToNested.Keys.Any(key => pairs.GetValueOrDefault(key) == id)
+                    && !(had.TryGetValue(id, out double before) && before == value))
+                return null;
+        }
+        // The material of a face that a parameter gives is that of the type of the document, unless the host gives it. One the face
+        // or its graphics style has is named by an id of the document of the chosen family, which means another element in the host.
+        if (swapped.Matched.Any(face => (swapped.FinishOf(face.ElementId, face.Key) is long finish ? !given.Contains(finish)
+                    : face.Face.RenderStyleId is > 0 || face.Face.NestedRenderStyleId is > 0)
+                || materialOf(ElementMeshes.Given(face.Face, null)) > 0))
+            return null;
+        return swapped;
+    }
 
     private static IEnumerable<(long, long)> Paired(IEnumerable<FamilyAssociation> associations) =>
         associations.Select(association => (association.ElementPropertyId, association.FamilyParameterId)).Distinct().Order();

@@ -314,7 +314,7 @@ public partial class RvtFileReader
             ShareEqualVertices = _options.ShareEqualVertices,
             FineCircularEdges = _options.FineCircularEdges,
             KeepSurfaces = familyDocument,
-            RewrittenFamily = familyDocument && r22View && WideElementRecords.IdWidth(wideSchema!) == sizeof(int),
+            RewrittenFamily = familyDocument && r22View && ids == null,
             KeepBlockSources = keepBlockSources,
             // Without the measures at the other detail levels nothing but the placements reads a block again.
             UndrawnFaces = keepBlockSources ? new() { LeaveBlocks = !_options.DetailLevelQuantities } : null,
@@ -1111,7 +1111,7 @@ public partial class RvtFileReader
         if (!releasePartitions) ApplyWallFunctions();
 
         // of the releases other than 2022 a file lists the elements of its element table only (the record and stream heuristics
-        // also find ids of the loaded families' own documents); a family of 32-bit ids in the 2022 layout builds the others apart
+        // also find ids of the loaded families' own documents); a family in the 2022 layout, none of whose ids needs more than 32 bits, builds the others apart
         var extraRecordIds = new List<uint>();
         if (state.BuildsRecordsOutsideTheTable)
             foreach (uint id in state.Records.Keys)

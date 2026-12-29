@@ -66,11 +66,33 @@ public class NestedFamilyDocumentTests
         Assert.Empty(ElementMeshes.Extract(document).FamilyGaps);
     }
 
-    // Of the other releases only that is read so: for a project, a family with 64-bit ids (its records outside the table are
-    // not known to be loaded families' only) and a family read by its own schema nothing outside the table is built.
+    // So does a family of a release that stores 64-bit ids: its types have the faces those of the same family of 2023 have, and
+    // the elements it lists stay those of its table.
+    [SkippableFact]
+    public void AFamilyWith64BitIdsComputesTheTypesOfItsLoadedFamiliesAsTheOlderCopyDoes()
+    {
+        RvtDocument Open(string file) => RvtDocument.Open(TestFiles.FindRelative(file), new RvtReaderOptions { R22Layout = true });
+        var (newer, older) = (Open("2025/rst_advanced_sample_family.rfa"), Open("2023/rst_advanced_sample_family.rfa"));
+        static IEnumerable<double> Points(RvtFamilyTypeMeshes type) =>
+            type.Elements!.SelectMany(element => element.Meshes).SelectMany(mesh => mesh.Positions).Select(value => Math.Round((double)value, 6));
+
+        Assert.DoesNotContain(newer.RawData.Elements, element => element.IsDiscovered);
+        Assert.NotEmpty(newer.RawData.LoadedFamilyElements!);
+        Assert.All(Enumerable.Range(0, older.RawData.Family!.Types!.Types.Count), index =>
+        {
+            var (computed, expected) = (ElementMeshes.ComputeFamilyType(newer, index), ElementMeshes.ComputeFamilyType(older, index));
+            Assert.Null(computed.Refusal);
+            Assert.Null(expected.Refusal);
+            Assert.NotEmpty(Points(computed));
+            Assert.Equal(Points(expected), Points(computed));
+        });
+    }
+
+    // Only a family is read so, and only in the 2022 layout: for a project and for a family read by its own schema nothing
+    // outside the table is built.
     [SkippableTheory]
     [InlineData("2020/Test_2020.rvt", true)]
-    [InlineData("2025/rac_advanced_sample_family.rfa", true)]
+    [InlineData("2025/rac_advanced_sample_family.rfa", false)]
     [InlineData("families/stray-record-2021.rfa", false)]
     public void OtherFilesBuildTheElementsOfTheirTableOnly(string file, bool r22Layout)
     {

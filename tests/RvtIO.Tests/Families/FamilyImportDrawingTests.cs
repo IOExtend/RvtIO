@@ -233,6 +233,34 @@ public partial class FamilyTypeProgramTests
         Assert.Equal(["", "unsupported-construct"], codes);
     }
 
+    // The host itself stands drawing A and a parameter of it chooses drawing B: the page draws the chosen one as C# does.
+    [SkippableFact]
+    public void AHostCanChooseTheDrawingOfItsOwnInstanceInCSharpAndInThePage()
+    {
+        var (first, second) = (Drawing(998, 1, 7), Drawing(997, 2, 8));
+        var placement = new FamilyPlacement(Standing, DrawingSymbolA, DrawingSymbolA, [0, 1, 2], Identity, null);
+        var host = SyntheticFamily.Leaf() with
+        {
+            Associations = [new(Standing, -1, HostChooser)],
+            Symbols =
+            [
+                new FamilySymbolRecord(DrawingSymbolA, 998, [], new Dictionary<int, FamilyLocalPlane>()),
+                new FamilySymbolRecord(DrawingSymbolB, 997, [], new Dictionary<int, FamilyLocalPlane>()),
+            ],
+        };
+        var state = first with { Variants = new Dictionary<int, NestedPlacementState> { [DrawingSymbolB] = second } };
+        var prepared = new FamilyPreparation(new([new(1, true), new(0, true), new(0, true)], [], []) { Placements = [placement] },
+            new Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>(), [Standing], null)
+        {
+            Nested = new Dictionary<int, NestedPlacementState> { [Standing] = state },
+        };
+
+        Assert.Equal(["", ""], AssertSameNested(prepared, host, [(HostChooser, DrawingSymbolA)], [(HostChooser, DrawingSymbolB)]));
+        var chosen = ElementMeshes.ComputeShape(prepared, host, new Dictionary<long, double> { [HostChooser] = DrawingSymbolB },
+            MaterialOf, ElementMeshes.SmoothFacets);
+        Assert.Equal([1.0, 3.0, 0.0, 2.0, 0.0, 0.0], Bounds(chosen).Select(value => Math.Round(value, 9)));
+    }
+
     private static NestedShape TwoTypes(double secondGap, bool typeParameter) => new()
     {
         Link = new(999, 1, 5, new Dictionary<long, long>()), Model = new FamilyModel([], [], []),

@@ -4383,6 +4383,13 @@
       return finishVoids(form, cutters, values, solved, voids, placeVoids);
     };
 
+    // A parameter that chooses the type of an instance may give it another loaded family in a type.
+    const chosenBy = (stored, given) => given.shape === undefined && given.variant === undefined ? stored : {
+      ...stored,
+      shape: given.shape ?? stored.shape,
+      faces: given.variant === undefined ? stored.faces : data.variantFaces[given.variant],
+    };
+
     // An instance of a loaded family solved for what a type gives it, and the instances inside it for what that family gives them
     // (FamilyNested.Solve): all are solved before any is drawn, so the first refusal is the same as in C#.
     const solveInstance = (instance, given, origin, placement, hostPositions) => {
@@ -4404,12 +4411,7 @@
         if (stored === undefined || innerGiven === undefined)
           return refusal('unsupported-construct', `instance ${placed.id} of nested family ${whole.owner}`);
         if (innerGiven.refusal) return { refusal: innerGiven.refusal };
-        // A parameter that chooses the type of the instance may give it the drawing of another loaded family in this type.
-        const within = innerGiven.shape === undefined && innerGiven.variant === undefined ? stored : {
-          ...stored,
-          shape: innerGiven.shape ?? stored.shape,
-          faces: innerGiven.variant === undefined ? stored.faces : data.variantFaces[innerGiven.variant],
-        };
+        const within = chosenBy(stored, innerGiven);
         const found = solveInstance(within, innerGiven, placed.origin.map((variable) => solved.positions[variable]), placed, solved.positions);
         if (found.refusal) return found;
         inside.push(found);
@@ -4601,7 +4603,7 @@
             });
             continue;
           }
-          const solved = solveInstance(instance, given, standAt, stood, positions);
+          const solved = solveInstance(chosenBy(instance, given), given, standAt, stood, positions);
           if (solved.refusal) return solved;
           const cut = drawInstance(solved);
           const meshes = cut === null ? null : meshesOf(cut, (face) => face.material, scale);

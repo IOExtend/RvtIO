@@ -562,6 +562,10 @@ internal static class FamilyRelationReader
         }
     }
 
+    /// <summary>Whether a record can be left unread without a refusal: a material ties nothing of the family, so what its copies
+    /// differ in (a fill pattern, say) moves no face. A record that does not walk exactly is not known to be one.</summary>
+    internal static bool LeftUnread(string className, bool exact, bool differing) => exact && differing && className == "MaterialElem";
+
     /// <summary>A reader with <c>profile</c> set reads the document of a loaded profile family, for which the file has no
     /// elements: it takes every record of its block but those that name another family, whose document can have the same
     /// block number.</summary>
@@ -649,6 +653,7 @@ internal static class FamilyRelationReader
                         _symbols.Add(key, new(key, className, walker, walk));
                     continue;
                 }
+                if (LeftUnread(className, walk.Exact, differing.Contains(key))) continue;
                 if (!walk.Exact || differing.Contains(key))
                 {
                     // Without the elements of the document, a record not read of what draws or holds a profile may be of it.

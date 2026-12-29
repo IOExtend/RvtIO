@@ -611,6 +611,10 @@ internal sealed record FamilyArrayPlace(int ArrayId, long? CountParameterId, int
     /// null for any other array. A type that gives it no size is refused: every member would stand at the centre.</summary>
     public long? RadiusParameterId { get; init; }
 
+    /// <summary>In an array that holds its last member, whether a relation reads a member between the first and the last:
+    /// another count moves it.</summary>
+    public bool BetweenRead { get; init; }
+
     // The count a type gives the array; null when it gives none, or one that is no whole number.
     internal int? Count(IReadOnlyDictionary<long, double> values) =>
         CountParameterId is not long parameter ? Stored
@@ -621,10 +625,13 @@ internal sealed record FamilyArrayPlace(int ArrayId, long? CountParameterId, int
     public bool Shows(IReadOnlyDictionary<long, double> values) => Count(values) is int count && Index < count;
 
     /// <summary>The refusal of a type whose count the file does not store the members for; null for one it does.</summary>
-    public RvtFamilyRefusal? Refusal(IReadOnlyDictionary<long, double> values) =>
+    /// <param name="values">The values of the type.</param>
+    /// <param name="unseen">Whether the members not stored for make no difference: the type shows none.</param>
+    public RvtFamilyRefusal? Refusal(IReadOnlyDictionary<long, double> values, bool unseen = false) =>
         RadiusParameterId is long radius && !(values.GetValueOrDefault(radius, double.NaN) > 1e-6) ? new("unsupported-construct", $"radius of array {ArrayId}")
-        : Count(values) is int count && count >= 2 && (count <= Stored || Cutter && !LastHeld && Stored >= 2 && count <= MaxCutterMembers)
-            && (!LastHeld || count == Stored) ? null
+        : Count(values) is int count && count >= 2
+            && (unseen || (count <= Stored || Cutter && !LastHeld && Stored >= 2 && count <= MaxCutterMembers)
+                && (!LastHeld || count == Stored)) ? null
         : new("unsupported-construct", $"count of array {ArrayId}");
 }
 

@@ -90,8 +90,9 @@ public partial class FamilyTypeProgramTests
     [InlineData(typeof(FamilyLegTurn), "Across Along Back Factor LengthParameterId MarkerSign Normal OffLegParameterId OnLegEquation OnMarkerEquation ParameterId RunParameterId Stored")]
     [InlineData(typeof(FamilyStandTurn), "Across AtEnd EndParameterId EndStored Factor Fixed Frame ImageTag LineParameterId LineStart LineStored Normal RevolutionId StartParameterId StartStored Used")]
     // Whether a type refuses an array for its count is decided in C#, which writes that refusal for each type; the page hides
-    // the members beyond the count. The radius of a radial array (RadiusParameterId) is refused the same way.
-    [InlineData(typeof(FamilyArrayPlace), "ArrayId CountParameterId Cutter Index LastHeld RadiusParameterId Stored")]
+    // the members beyond the count. The radius of a radial array (RadiusParameterId) is refused the same way, and whether a
+    // relation reads a member between the first and the last (BetweenRead) is asked for that refusal alone.
+    [InlineData(typeof(FamilyArrayPlace), "ArrayId BetweenRead CountParameterId Cutter Index LastHeld RadiusParameterId Stored")]
     // The planes of the host stretch an instance by a change of one number of its loaded family, which the page adds to it.
     [InlineData(typeof(FamilyFlex), "ParameterId Variable")]
     // The leg a face of a sweep is swept along only names it among the faces of a loaded family, in C# (FamilyHeldPlaces).
@@ -2880,6 +2881,18 @@ public partial class FamilyTypeProgramTests
         using var data = System.Text.Json.JsonDocument.Parse(program.Data);
         Assert.True(data.RootElement.GetProperty("model").TryGetProperty("cutForms", out _));
         return expected.Select(type => type.Refusal?.Code ?? "").ToArray();
+    }
+
+    [SkippableFact]
+    public void AFamilyThatDrawsNothingIsEmptyOnThePageToo()
+    {
+        var document = FamilyEmptyContentTests.Drawing();
+        var expected = new[] { 0, 1 }.Select(index => ElementMeshes.ComputeFamilyType(document, index, smooth: true)).ToList();
+
+        var program = ElementMeshes.BuildFamilyTypeProgram(document, [0, 1], Scale);
+
+        Assert.Null(program.Refusal);
+        Compare(expected, Run(program.Data!), "nothing drawn", document.RawData.Family!.Prepared!);
     }
 
     // The size of the void of the instance a type gives, and a type that gives it none: the void has no extent.
