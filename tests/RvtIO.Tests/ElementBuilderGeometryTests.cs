@@ -626,7 +626,8 @@ public class ElementBuilderGeometryTests
 
         var face = Assert.Single(ElementBuilder.BuildGeometryData(grep)!.Faces);
 
-        Assert.Equal(0x00088204u, face.GInfoFlags);
+        Assert.Equal(first, face.GInfoFlags);
+        Assert.Equal(0x00088204u, face.DisplayFace.GInfoFlags);
     }
 
     [Theory]
@@ -645,7 +646,8 @@ public class ElementBuilderGeometryTests
 
         var face = Assert.Single(geometry.Faces);
         // A drawn face of a node Revit does not take is left out with its node, so it does not stand for the pair.
-        Assert.Equal(secondNode < 0, face.EarlierState);
+        Assert.Equal(firstHidden, face.EarlierState);
+        Assert.Equal(secondNode < 0, face.DisplayFace.EarlierState);
     }
 
     [Theory]
@@ -1589,6 +1591,35 @@ public class ElementBuilderGeometryTests
         Assert.Null(faces[3].GInfoFlags);
         Assert.False(faces[3].PlacedFromRetired);
     }
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TheDrawnDuplicateKeepsItsOwnMaterialThroughArchivePlacementAndClipping(bool compact)
+    {
+        using var scratch = new MemoryStream();
+        var store = new GeometryFaceStore(new PartitionChunks.Backing(scratch), compact);
+        var cap = new GRepFace
+        {
+            Vertices = [[0, 0, 0], [2, 0, 0], [2, 1, 0], [0, 1, 0]], XVector = [0, 0, 1],
+            GeometryNode = 1, GInfoFlags = 0x000882E4u, RenderStyleId = 10,
+        };
+        var symbol = ElementBuilder.BuildGeometryData(new GRepData
+        {
+            Faces = [cap, cap with { GeometryNode = 2, GInfoFlags = 0x00088004u, RenderStyleId = 20 }],
+        })!;
+        store.Archive(new Element { Geometry = symbol });
+        Assert.Equal(10, Assert.Single(symbol.ReadFaces).RenderStyleId);
+        var placed = ElementBuilder.TransformGeometry(symbol, [1, 0, 0, 0, 1, 0, 0, 0, 1, 5, 0, 0])!;
+        var clipped = ElementBuilder.ClipGeometryToBounds(placed, [5.5, -1, -1, 6.5, 2, 1])!;
+        var face = Assert.Single(clipped.Faces);
+        Assert.True(face.EarlierState);
+        var (meshes, failed) = RvtIO.Meshes.ElementMeshes.Triangulate(clipped.Faces, f => f.NestedRenderStyleId ?? 0);
+        Assert.Equal(0, failed);
+        var mesh = Assert.Single(meshes);
+        Assert.Equal(20, mesh.MaterialId);
+        Assert.Equal(new[] { 5.5, 6.5 }, mesh.Positions.Where((_, i) => i % 3 == 0).Distinct().Order());
+    }
+
     [Fact]
     public void APlacementLosingADuplicateFaceStoresItsOwnPages()
     {

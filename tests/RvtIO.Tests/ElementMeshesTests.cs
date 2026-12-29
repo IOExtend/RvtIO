@@ -632,6 +632,32 @@ public class ElementMeshesTests
     }
 
     [Theory]
+    [InlineData(0, false)]
+    [InlineData(1, false)]
+    [InlineData(4, true)]
+    public void OnlyDrawnMissingPatchesCountTowardAGhostNode(int drawnPatches, bool ghost)
+    {
+        static GRepFace Patch(int x, int z, int node, uint handle, bool hidden = false) => new()
+        {
+            Vertices = [[x, 0, z], [x + 1, 0, z], [x, 1, z]], XVector = [0, 0, 1],
+            GeometryNode = node, SourceFace = handle, GInfoFlags = hidden ? 0x000882E4u : 0x00088204u,
+        };
+        var primary = Enumerable.Range(0, 4).Select(i => Patch(i, 0, 2, (uint)i + 10)).ToArray();
+        var duplicates = Enumerable.Range(0, 4).Select(i => Patch(i, 0, 1, (uint)i + 1, i >= drawnPatches));
+        var geometry = ElementBuilder.BuildGeometryData(new GRepData
+        {
+            BoundingBox = [0, 0, 0, 4, 1, 100],
+            Faces = [.. primary.Take(ghost ? 4 : 1), .. duplicates, .. primary.Skip(ghost ? 4 : 1),
+                Patch(0, 4, 2, 14), Patch(0, 100, -3, 15)],
+        })!;
+        var element = Assert.Single(ElementMeshes.Extract(Document(Product(1, geometry))).Elements);
+
+        Assert.Equal(ghost ? MeshCoverage.Partial : MeshCoverage.Complete, element.Coverage);
+        Assert.Equal(ghost ? 100 : 4, element.Meshes.SelectMany(mesh => mesh.Positions.Where((_, i) => i % 3 == 2)).Max());
+        Assert.Equal(ghost ? 3 : 2.5, Area(element.Meshes), 12);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void SymbolPlacedInAnElementWithGhostNodes_IsNotShared(bool archive)

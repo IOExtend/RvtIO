@@ -21,8 +21,12 @@ internal static class SurfaceRefinement
     // Every cut halves the angle of an edge: no edge of a surface needs more.
     private const int MaxDepth = 12;
 
-    internal static IReadOnlyList<GeoFace> Refine(IReadOnlyList<GeoFace> faces, double maxAngle = MaxAngle) =>
-        faces.Any(face => face.Surface != null) ? Cut(Settle(faces), maxAngle) : faces;
+    internal static IReadOnlyList<GeoFace> Refine(IReadOnlyList<GeoFace> faces, double maxAngle = MaxAngle)
+    {
+        if (!faces.Any(face => face.DisplayFace.Surface != null)) return faces;
+        if (faces.Any(face => face.DrawnDuplicate != null)) faces = faces.Select(face => face.DisplayFace).ToList();
+        return Cut(Settle(faces), maxAngle);
+    }
 
     // What a corner or an edge lies on.
     private class Bounds

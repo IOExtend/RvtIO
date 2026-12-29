@@ -100,7 +100,7 @@ public static partial class ElevationPrinter
                         yield return (tube, true, null);
         }
         foreach (var face in geometry.Faces)
-            if (!replaced.Contains(face)) yield return (face, false, null);
+            if (!replaced.Contains(face)) yield return (face.DisplayFace, false, null);
 
         GeoFace? ProjectTube(List<GeoFace> patches)
         {

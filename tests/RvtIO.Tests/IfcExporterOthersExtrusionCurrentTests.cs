@@ -1,7 +1,11 @@
 using System.Globalization;
+using System.Text.Json;
 using System.Text.RegularExpressions;
+using RvtIO.Compact;
 using RvtIO.Ifc;
+using RvtIO.Internal;
 using RvtIO.Model;
+using RvtIO.Parsing;
 using Xunit;
 
 namespace RvtIO.Tests;
@@ -612,6 +616,50 @@ public class IfcExporterOthersExtrusionCurrentTests
         string ifc = Export(Floor(geometry), IfcProfile.Current);
 
         Assert.DoesNotContain("=IFCEXTRUDEDAREASOLID(", ifc);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, 2, false)]
+    [InlineData(IfcSchema.Ifc4, 2, false)]
+    [InlineData(IfcSchema.Ifc2x3, 1, true)]
+    [InlineData(IfcSchema.Ifc4, 1, true)]
+    [InlineData(IfcSchema.Ifc2x3, -2, false)]
+    [InlineData(IfcSchema.Ifc4, 1, false)]
+    public void ADrawnCopyOfAHiddenCapDoesNotChangeTheIfcSolid(IfcSchema schema, int copyNode, bool capOnlyFilled)
+    {
+        var box = Box(1, 1, 1);
+        List<GRepFace> faces = box.Faces.Select((face, i) => new GRepFace
+        {
+            Origin = face.OuterVertices![0], Vertices = face.OuterVertices,
+            XVector = i == 0 ? [0, 0, -1] : i == 1 ? [0, 0, 1] : [0, 0, 0],
+            GeometryNode = 1, GInfoFlags = i == 0 ? 0x000882E4u : capOnlyFilled ? 0x00088004u : 0x00088204u,
+        }).ToList();
+
+        (string Ifc, byte[] Full, byte[] Compact) ExportCap(bool includeCopy)
+        {
+            var geometry = ElementBuilder.BuildGeometryData(new GRepData
+            {
+                BoundingBox = box.BoundingBox,
+                Faces = includeCopy ? [.. faces, faces[0] with
+                    { GeometryNode = copyNode, GInfoFlags = capOnlyFilled ? 0x00088004u : 0x00088204u }] : faces,
+                Solids = [new() { FaceIndices = [0, 1, 2, 3, 4, 5], IsClosed = true }],
+            })!;
+            var info = new RevitFileInfo();
+            info.Elements.Add(Floor(geometry));
+            using var output = new StringWriter();
+            using var compact = new MemoryStream();
+            var full = JsonSerializer.SerializeToUtf8Bytes(info);
+            CompactJsonExporter.Export(info, compact);
+            new IfcExporter { Profile = IfcProfile.Current, Schema = schema, Timestamp = DateTimeOffset.UnixEpoch }.Export(info, output);
+            return (output.ToString(), full, compact.ToArray());
+        }
+
+        var control = ExportCap(false);
+        var withCopy = ExportCap(true);
+        Assert.Contains("'Body','SweptSolid'", control.Ifc);
+        Assert.Equal(control.Ifc, withCopy.Ifc);
+        Assert.Equal(control.Full, withCopy.Full);
+        Assert.Equal(control.Compact, withCopy.Compact);
     }
 
     [Fact]

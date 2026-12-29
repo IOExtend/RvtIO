@@ -424,8 +424,9 @@ internal static partial class ShadedViewport
             var cylinderEdges = solarRailing || showEdges && display is { Surfaces: 7 or 8 }
                 ? ElevationPrinter.CylinderOutlineEdges(element.Id, geometry, camera.Look,
                     closedOnly: !solarRailing && display!.Surfaces == 8) : null;
-            foreach (var face in geometry.Faces)
+            foreach (var source in geometry.Faces)
             {
+                var face = source.DisplayFace;
                 if (face.OuterVertices is not { Count: >= 3 } ring || face.EarlierState
                     || ElevationPrinter.MeshHiddenInView(document, face, hiddenCategories)) continue;
                 bool rpcMesh = rpcType != null && face.PolygonMesh;
@@ -544,7 +545,7 @@ internal static partial class ShadedViewport
 
             void AddSectionCaps()
             {
-                var solid = geometry.Faces.Where(face => !face.EarlierState
+                var solid = geometry.Faces.Select(face => face.DisplayFace).Where(face => !face.EarlierState
                     && !ElevationPrinter.MeshHiddenInView(document, face, hiddenCategories)).ToList();
                 foreach (var (index, outward, offset) in planes)
                 {

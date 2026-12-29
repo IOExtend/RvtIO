@@ -157,10 +157,10 @@ namespace RvtIO.Model
             : storedFaceFacts.BoundaryCount;
 
         internal bool HasTakenFaceNode => storedFaces != null ? storedFaceFacts.Taken
-            : FacesOnDemand?.AnyTakenNode ?? ReadFaces.Any(face => face.GeometryNode > 0);
+            : FacesOnDemand?.AnyTakenNode ?? ReadFaces.Any(face => face.DisplayFace.GeometryNode > 0);
 
         internal bool HasUntakenFaceNode => storedFaces != null ? storedFaceFacts.Untaken
-            : ReadFaces.Any(face => face.GeometryNode < 0);
+            : ReadFaces.Any(face => face.DisplayFace.GeometryNode < 0);
 
         internal bool HasOnlyUnfilledFaces => storedFaces != null ? storedFaceFacts.OnlyUnfilled
             : FacesOnDemand is { } left ? left.Count > 0 && left.OnlyUnfilled
@@ -176,8 +176,8 @@ namespace RvtIO.Model
             {
                 if (HasOuterBoundary(face)) boundaries++;
                 if (face.AnalyticCylinderRadius > 0) cylinders++;
-                taken |= face.GeometryNode > 0;
-                untaken |= face.GeometryNode < 0;
+                taken |= face.DisplayFace.GeometryNode > 0;
+                untaken |= face.DisplayFace.GeometryNode < 0;
                 onlyUnfilled = onlyUnfilled && ProductRules.IsUnfilledFace(face);
             }
             storedFaceFacts = (boundaries, taken, untaken, onlyUnfilled, cylinders < 3);
@@ -417,6 +417,7 @@ namespace RvtIO.Model
             public List<int>? EdgeIndices;
             public RvtIO.Internal.ExactSurface? Surface;
             public List<double[]>? StoredPoints;
+            public GeoFace? DrawnDuplicate;
 
             internal RareFields Copy() => (RareFields)MemberwiseClone();
         }
@@ -650,6 +651,15 @@ namespace RvtIO.Model
         /// draws it.</summary>
         internal bool EarlierState => Retired || PlacedFromRetired
             || GInfoFlags is uint flags && GRepParserV2.IsHiddenInstanceVariant(flags);
+
+        // This outline can be drawn by a different source face without changing the face referenced by a solid.
+        internal GeoFace? DrawnDuplicate
+        {
+            get => _rare?.DrawnDuplicate;
+            set { if (value != null || _rare != null) Rare.DrawnDuplicate = value; }
+        }
+
+        internal GeoFace DisplayFace => DrawnDuplicate ?? this;
 
         /// <summary>The material of a face that was placed here from a nested symbol (GInstance); RenderStyleId is
         /// left unset for such faces. The solids of nested instances are collected like the instance's own.</summary>

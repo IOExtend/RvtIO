@@ -687,7 +687,7 @@ internal static partial class ElementBuilder
     /// <summary>
     /// Removes only bit-identical polygon faces after nested GInstance expansion. RVT can serialize
     /// the resolved face beside the same face from its symbol; retaining both creates coincident
-    /// IFC shells. See <see cref="StandingFace"/> for the exception. A drawn face takes the place of one that is not drawn.
+    /// IFC shells. See <see cref="StandingFace"/> for the exception. A drawn duplicate can represent the outline in a view.
     /// </summary>
     internal static void DeduplicateExactFaces(GeometryData geometry)
     {
@@ -736,9 +736,13 @@ internal static partial class ElementBuilder
                     for (int index = 0; index < oldIndex; index++) oldToNew[index] = index;
                 }
             }
-            // Not for a node Revit does not take: the solid would lose the face with it.
-            if (exists && uniqueFaces![newIndex].EarlierState && !face.EarlierState
-                && (face.GeometryNode >= 0 || uniqueFaces[newIndex].GeometryNode < 0)) uniqueFaces[newIndex] = face;
+            if (exists && uniqueFaces![newIndex].DisplayFace.EarlierState && !face.DisplayFace.EarlierState
+                && (face.DisplayFace.GeometryNode >= 0 || uniqueFaces[newIndex].GeometryNode < 0))
+            {
+                var retained = uniqueFaces[newIndex].Copy();
+                retained.DrawnDuplicate = face.DisplayFace;
+                uniqueFaces[newIndex] = retained;
+            }
             if (oldToNew != null) oldToNew[oldIndex] = newIndex;
         }
         if (uniqueFaces == null) return;
@@ -835,6 +839,8 @@ internal static partial class ElementBuilder
         foreach (var face in faces)
         {
             faceOutside = false;
+            // The drawable copy can have different trim or placement evidence from the solid's face.
+            if (face.DrawnDuplicate != null) return null;
             if (face.OuterVertices is not { Count: >= 3 } outer || face.GeometryNode == int.MinValue || face.Normal.Length < 3) return null;
             if (face.ModelPattern is { } pattern && (pattern.Origin.Length < 2 || pattern.U.Length < 3 || pattern.V.Length < 3)) return null;
             if (face.MeshArcs != null)
@@ -1124,6 +1130,19 @@ internal static partial class ElementBuilder
                 verts.Add(w);
             }
             if (verts == null) { DropFace(sourceFaceIndex); continue; }
+            var placed = PlaceFace(f, verts);
+            if (f.DrawnDuplicate is { OuterVertices: { Count: >= 3 } outline } drawn)
+            {
+                var drawnVertices = outline.Select(Map).ToList();
+                if (drawnVertices.All(point => double.IsFinite(point[0]) && double.IsFinite(point[1]) && double.IsFinite(point[2])))
+                    placed.DrawnDuplicate = PlaceFace(drawn, drawnVertices);
+            }
+            placedFaces.Add(placed);
+            if (faceMap != null) faceMap[sourceFaceIndex] = placedFaces.Count;
+        }
+
+        GeoFace PlaceFace(GeoFace f, List<double[]> verts)
+        {
             double[] normal = [];
             double[] origin = [];
             if (!areaOnly)
@@ -1137,7 +1156,7 @@ internal static partial class ElementBuilder
                 inner = f.InnerVertices
                     .Select(loop => loop.Select(Map).ToList())
                     .Where(loop => loop.Count >= 3).ToList();
-            placedFaces.Add(new GeoFace(origin, normal, includePlaneAxes: !areaOnly)
+            return new GeoFace(origin, normal, includePlaneAxes: !areaOnly)
             {
                 OuterVertices = verts,
                 InnerVertices = inner is { Count: > 0 } ? inner : null,
@@ -1159,8 +1178,7 @@ internal static partial class ElementBuilder
                 PlacedFromRetired = f.EarlierState,
                 MeshArcs = rigid ? f.MeshArcs?.Select(arc => arc.Transformed(Map, MapAxis, 1) with { Edge = arc.Edge }).ToArray() : null,
                 QuadratureArea = rigid ? f.QuadratureArea : null,
-            });
-            if (faceMap != null) faceMap[sourceFaceIndex] = placedFaces.Count;
+            };
         }
         if (!topologyOnly && placedFaces.Count == 0) return null;
         // the Revit face meshes of the nodes are made in the frame of the symbol and placed
@@ -1402,6 +1420,12 @@ internal static partial class ElementBuilder
                 continue;
             }
 
+            GeoFace? drawnDuplicate = null;
+            if (face.DrawnDuplicate is { } drawn)
+            {
+                drawnDuplicate = ClipGeometryToBounds(new GeometryData { Faces = [drawn] }, bounds, out bool drawnChanged, ownsSource)?.Faces[0];
+                changed |= drawnChanged;
+            }
             int newIndex = result.Faces.Count;
             if (ownsSource)
             {
@@ -1409,6 +1433,7 @@ internal static partial class ElementBuilder
                 // and planar data, but discards the source envelope and quadrature area.
                 if (!ReferenceEquals(originalCorner, polygon[0])) face.Origin = (double[])polygon[0].Clone();
                 face.OuterVertices = polygon;
+                face.DrawnDuplicate = drawnDuplicate;
                 face.Envelope = null;
                 face.QuadratureArea = null;
                 // The corners a cut makes are on the box, not on the surface of the face.
@@ -1424,6 +1449,7 @@ internal static partial class ElementBuilder
                     YVector = (double[])face.YVector.Clone(),
                     Normal = (double[])face.Normal.Clone(),
                     OuterVertices = polygon,
+                    DrawnDuplicate = drawnDuplicate,
                     InnerVertices = face.InnerVertices?.Select(ring =>
                         ring.Select(point => (double[])point.Clone()).ToList()).ToList(),
                     Area = face.Area,
@@ -1720,14 +1746,23 @@ internal static partial class ElementBuilder
         static bool IsUndrawn(GRepFace face) => face.GInfoFlags is uint flags
             && ((flags & ProductRules.FaceActiveFlag) == 0 || GRepParserV2.IsHiddenInstanceVariant(flags));
 
-        bool Supersedes(GRepFace face, int index)
+        bool CanDrawInstead(GRepFace face, int index)
         {
-            var existing = geo.Faces[index];
-            // An untaken variant would leave a hole when the exporter drops its node.
+            var existing = geo.Faces[index].DisplayFace;
+            // An untaken variant cannot draw the outline of a taken node.
             // Only replacing a retired face requires fill, to exclude the unfilled box of a curtain wall.
             return existing.EarlierState && (face.GeometryNode >= 0 || existing.GeometryNode < 0)
                 && !IsUndrawn(face) && (!existing.Retired || face.GInfoFlags is not uint flags
                     || (flags & ProductRules.FaceFillFlag) != 0);
+        }
+
+        void KeepDrawnCopy(int index, GeoFace drawn)
+        {
+            // A filled successor replaces a retired state, as before. A still-active hidden face
+            // remains the solid's boundary, even if a different face draws the same outline.
+            var existing = geo.Faces[index];
+            if (existing.Retired) geo.Faces[index] = drawn;
+            else existing.DrawnDuplicate = drawn;
         }
 
         bool preserveSourceFaces = grep.PreserveSourceFaceIdentity;
@@ -1763,7 +1798,7 @@ internal static partial class ElementBuilder
                     if (!preserveSourceFaces && exists)
                     {
                         RecordDuplicate(grepFaceIndex, index);
-                        if (!Supersedes(fp, index)) continue;
+                        if (!CanDrawInstead(fp, index)) continue;
                         replaced = index;
                     }
                     else index = geo.Faces.Count;
@@ -1803,7 +1838,7 @@ internal static partial class ElementBuilder
                     GInfoFlags = fp.GInfoFlags,
                     GInfoTag = fp.GInfoTag ?? 0,
                 };
-                if (replaced >= 0) geo.Faces[replaced] = gf;
+                if (replaced >= 0) KeepDrawnCopy(replaced, gf);
                 else
                 {
                     if (grepFaceToGeoFace != null) grepFaceToGeoFace[grepFaceIndex] = geo.Faces.Count;
@@ -1822,7 +1857,7 @@ internal static partial class ElementBuilder
                 if (exists)
                 {
                     RecordDuplicate(grepFaceIndex, index);
-                    if (!Supersedes(fp, index)) continue;
+                    if (!CanDrawInstead(fp, index)) continue;
                     replacedByCorners = index;
                 }
                 else index = geo.Faces.Count;
@@ -1860,7 +1895,8 @@ internal static partial class ElementBuilder
             {
                 geoFace.OuterVertices = corners;
 
-                var edgeIndices = includeEdgesAndInstances ? new List<int>() : null;
+                var edgeIndices = includeEdgesAndInstances && (replacedByCorners < 0 || geo.Faces[replacedByCorners].Retired)
+                    ? new List<int>() : null;
                 if (edgeIndices != null) AddPolygonEdges(corners, edgeIndices);
 
                 if (fp.InnerLoops.Count > 0)
@@ -1885,7 +1921,7 @@ internal static partial class ElementBuilder
 
             if (replacedByCorners >= 0)
             {
-                geo.Faces[replacedByCorners] = geoFace;
+                KeepDrawnCopy(replacedByCorners, geoFace);
                 continue;
             }
             if (grepFaceToGeoFace != null) grepFaceToGeoFace[grepFaceIndex] = geo.Faces.Count;
@@ -1897,13 +1933,15 @@ internal static partial class ElementBuilder
         if (geo.Faces.Count != faces.Count)
         {
             var nodesWithPolygons = new HashSet<int>();
-            foreach (var polygonFace in geo.Faces)
-                if (polygonFace.GeometryNode > 0) nodesWithPolygons.Add(polygonFace.GeometryNode);
-            ghostNodes = faces.Where(face => face.GeometryNode > 0 && !nodesWithPolygons.Contains(face.GeometryNode))
+            foreach (var source in geo.Faces)
+            {
+                var drawn = source.DisplayFace;
+                if (drawn.GeometryNode > 0 && !drawn.EarlierState) nodesWithPolygons.Add(drawn.GeometryNode);
+            }
+            // A hidden source handle does not represent a missing drawable face.
+            ghostNodes = faces.Where(face => face.GeometryNode > 0 && !IsUndrawn(face) && !nodesWithPolygons.Contains(face.GeometryNode))
                 .GroupBy(face => face.GeometryNode)
-                // Missing undrawn duplicates do not imply missing visible geometry.
-                .Where(group => group.Any(face => !IsUndrawn(face))
-                    && group.Select(face => face.SourceFace).Distinct().Count() >= GRepParserV2.MinSolidFaces)
+                .Where(group => group.Select(face => face.SourceFace).Distinct().Count() >= GRepParserV2.MinSolidFaces)
                 .OrderBy(group => group.Key)
                 .Select(group => (Node: group.Key, Style: group.First().GeometryStyle,
                     RenderStyleId: group.Select(face => face.RenderStyleId ?? 0).Where(id => id > 0)
@@ -9148,7 +9186,7 @@ internal static partial class ElementBuilder
 
     // The source is freshly placed geometry. Its faces already own their coordinates.
     private static int LastFaceNode(List<GeoFace> faces) =>
-        faces.Count == 0 ? 0 : faces.Max(face => Math.Abs(face.GeometryNode));
+        faces.Count == 0 ? 0 : faces.Max(face => Math.Max(Math.Abs(face.GeometryNode), Math.Abs(face.DisplayFace.GeometryNode)));
 
     internal static void AppendPlacedGeometry(GeometryData target, GeometryData source, long? instanceOrder = null)
     {
@@ -9173,6 +9211,11 @@ internal static partial class ElementBuilder
             lastNode = Math.Max(lastNode, Math.Abs(face.GeometryNode));
             if (instanceOrder is { } and not 0 && face.NodeOrder != 0)
                 face.NodeOrder = GRepParserV2.NestOrderKey(instanceOrder.Value, face.NodeOrder);
+            if (face.DrawnDuplicate is not { } drawn) continue;
+            drawn.GeometryNode += Math.Sign(drawn.GeometryNode) * nodeOffset;
+            lastNode = Math.Max(lastNode, Math.Abs(drawn.GeometryNode));
+            if (instanceOrder is { } and not 0 && drawn.NodeOrder != 0)
+                drawn.NodeOrder = GRepParserV2.NestOrderKey(instanceOrder.Value, drawn.NodeOrder);
         }
         target.Faces.AddRange(source.Faces);
 
