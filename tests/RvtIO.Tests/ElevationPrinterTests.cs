@@ -1246,10 +1246,12 @@ public class ElevationPrinterTests
     [InlineData(true, 100, "east", false, true, false, false, true)]
     [InlineData(true, 100, "east", true, true, false, false, true)]
     [InlineData(true, 100, "east", false, true, false, false, false, true)]
+    [InlineData(true, 20, "section", false, false, false, false, false, false, false, false, true)]
+    [InlineData(true, 100, "east", false, true, false, false, false, false, false, false, true)]
     public void Collect_ProjectsThinRoundRailWithItsVerifiedPlacedFaces(bool matchingFaces, int scale,
         string direction = "section", bool inclined = false, bool surfacePatterns = false, bool occluded = false,
         bool rotate = false, bool rotateAboutZ = false, bool generalPlacement = false, bool glazedCover = false,
-        bool facingFacetNormals = false)
+        bool facingFacetNormals = false, bool hidden = false)
     {
         const double radius = 1d / 192;
         double rise = inclined ? 0.25 : 0;
@@ -1311,6 +1313,7 @@ public class ElevationPrinterTests
             rail.Geometry.Faces.Add(new GeoFace
             {
                 MeshMarker = !matchingFaces && facet == 0 ? 0 : face,
+                GInfoFlags = hidden ? 0x000882E4u : null,
                 OuterVertices = ring.Select(Place).ToList(),
                 Normal = facingFacetNormals
                     ? [Math.Cos((facet + 0.5) * Math.PI / 16), 0, -Math.Sin((facet + 0.5) * Math.PI / 16)]
@@ -1341,7 +1344,7 @@ public class ElevationPrinterTests
             Assert.Single(content.Faces);
             var tubes = content.Edges.Where(edge => edge.CategoryId == rail.CategoryId
                 && Math.Abs(edge.X2 - edge.X1) > 2500).ToList();
-            if (!matchingFaces || !surfacePatterns || occluded)
+            if (!matchingFaces || !surfacePatterns || occluded || hidden)
                 Assert.Empty(tubes);
             else
             {
@@ -1355,7 +1358,7 @@ public class ElevationPrinterTests
             return;
         }
 
-        if (!matchingFaces)
+        if (!matchingFaces || hidden)
         {
             Assert.Null(content);
             return;
@@ -2842,7 +2845,8 @@ public class ElevationPrinterTests
     [Theory]
     [InlineData(8, true)]
     [InlineData(8.5, false)]
-    public void Collect_ProjectsBothEdgesOfTheNestedRoundBaluster(double depth, bool continuousTube)
+    [InlineData(8.5, true, true)]
+    public void Collect_ProjectsBothEdgesOfTheNestedRoundBaluster(double depth, bool continuousTube, bool hidden = false)
     {
         const int category = (int)BuiltInCategory.OST_StairsRailing;
         const double center = 3, radius = 0.25;
@@ -2865,6 +2869,7 @@ public class ElevationPrinterTests
             {
                 OuterVertices = [Point(i, 0), Point(i + 1, 0), Point(i + 1, 3), Point(i, 3)],
                 Normal = [Math.Cos(angle), Math.Sin(angle), 0], GeometryNode = 1, MeshMarker = i < 4 ? 19u : 20u,
+                GInfoFlags = hidden ? 0x000882E4u : null,
             });
         }
         var symbol = new Element
@@ -2880,7 +2885,7 @@ public class ElevationPrinterTests
             .Where(edge => edge.CategoryId == category && Math.Abs(edge.X1 - edge.X2) < 1e-6
                 && Math.Abs(edge.Y1 - edge.Y2) > 2.5 * FeetToMillimetres)
             .Select(edge => Math.Round(edge.X1 / FeetToMillimetres, 6)).Order().ToArray();
-        Assert.Equal(new[] { center - radius, center + radius }, sides);
+        Assert.Equal(hidden ? [] : [center - radius, center + radius], sides);
         var spans = content.Edges.Where(edge => edge.CategoryId == category
                 && Math.Abs(edge.Y1 - FeetToMillimetres) < 1e-6 && Math.Abs(edge.Y1 - edge.Y2) < 1e-6)
             .Select(edge => (Math.Round(Math.Min(edge.X1, edge.X2) / FeetToMillimetres, 6),

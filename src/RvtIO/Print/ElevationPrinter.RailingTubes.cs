@@ -33,7 +33,8 @@ public static partial class ElevationPrinter
             && ElementBuilder.IsRigidPlacement(transform))
         {
             // Face handles are local to a GRep. Check the placed vertices as well as the source handle.
-            var placed = geometry.Faces.Where(face => face.MeshMarker != 0 && face.OuterVertices is { Count: >= 3 })
+            var placed = geometry.Faces.Select(face => face.DisplayFace)
+                .Where(face => !face.EarlierState && face.MeshMarker != 0 && face.OuterVertices is { Count: >= 3 })
                 .ToLookup(face => (face.MeshMarker, Key(face.OuterVertices![0])));
             var cylinders = source.Faces.Where(face => face.SourceFace != 0 && face.CurvedSurface
                 && face.AnalyticCylinderOrigin is { Length: 3 } && face.AnalyticCylinderAxis is { Length: 3 }
@@ -96,11 +97,14 @@ public static partial class ElevationPrinter
             }
             if (renderTubes)
                 foreach (var post in NestedRoundBalusterFaces(geometry))
-                    if (!replaced.Overlaps(post) && ProjectTube(post) is { } tube)
+                    if (!post.Any(face => face.EarlierState) && !replaced.Overlaps(post) && ProjectTube(post) is { } tube)
                         yield return (tube, true, null);
         }
-        foreach (var face in geometry.Faces)
-            if (!replaced.Contains(face)) yield return (face.DisplayFace, false, null);
+        foreach (var original in geometry.Faces)
+        {
+            var face = original.DisplayFace;
+            if (!replaced.Contains(original) && !replaced.Contains(face)) yield return (face, false, null);
+        }
 
         GeoFace? ProjectTube(List<GeoFace> patches)
         {
@@ -124,7 +128,7 @@ public static partial class ElevationPrinter
     {
         if (geometry.MeshNodes is not { Count: > 0 } nodes) yield break;
         // Nested baluster meshes retain their cylinder definitions in the family frame.
-        var placed = geometry.Faces.Where(face => !face.PlaneSurface && face.MeshMarker != 0
+        var placed = geometry.Faces.Select(face => face.DisplayFace).Where(face => !face.PlaneSurface && face.MeshMarker != 0
             && face.OuterVertices is { Count: >= 3 }).ToLookup(face => face.GeometryNode);
         foreach (var node in nodes)
         {
