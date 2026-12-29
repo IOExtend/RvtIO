@@ -204,7 +204,7 @@ public class RecordRoutingTests
         void Holder(ulong owner, int partition, byte digest)
         {
             if (!census.Holders.TryGetValue(owner, out var list)) census.Holders[owner] = list = [];
-            list.Add(partition);
+            list.Add(new(partition, 0));
             census.Digests[(owner, partition)] = [digest];
         }
         Holder(1, 0, 1); Holder(1, 2, 2);   // differing copies, route 2 holds one: 2
@@ -247,7 +247,7 @@ public class RecordRoutingTests
         void Element(int id, int modified, params int[] partitions)
         {
             rows.Add(new(id, id, 0, 0, -1, modified));
-            census.Holders[(ulong)id] = [.. partitions];
+            census.Holders[(ulong)id] = partitions.Select(p => new RecordRouting.Holder(p, 0)).ToList();
             foreach (int partition in partitions)
             {
                 census.StreamLengths[partition] = 100;
@@ -321,7 +321,7 @@ public class RecordRoutingTests
         {
             Schema = FormatsSchema.TryParse(Schema())!, Tags = new PartitionFraming.Tags(1, 2, 3, 4, 5), IdWidth = 4,
         };
-        census.Holders[owner] = [.. partitions];
+        census.Holders[owner] = partitions.Select(p => new RecordRouting.Holder(p, 0)).ToList();
         foreach (int partition in partitions)
         {
             census.StreamLengths[partition] = 100;
@@ -366,7 +366,7 @@ public class RecordRoutingTests
         {
             ulong owner = (ulong)(source + 1);
             int earlier = source == 0 ? 1 : 0;
-            census.Holders[owner] = [earlier, latest];
+            census.Holders[owner] = [new(earlier, 0), new(latest, 0)];
             census.Digests[(owner, earlier)] = [1];
             census.Digests[(owner, latest)] = [2];
             rows.Add(new((int)owner, (int)owner, 0, 0, -1, source * 10));
@@ -395,7 +395,7 @@ public class RecordRoutingTests
         for (int source = 1; source < increments - 1; source++)
         {
             ulong owner = (ulong)(source + 1);
-            census.Holders[owner] = [0, source + 1];
+            census.Holders[owner] = [new(0, 0), new(source + 1, 0)];
             census.Digests[(owner, 0)] = [1];
             census.Digests[(owner, source + 1)] = [2];
             rows.Add(new((int)owner, (int)owner, 0, 0, -1, source * 10));
@@ -405,7 +405,7 @@ public class RecordRoutingTests
 
         // every element has another latest holder; none is left out for the size of the table
         Assert.Equal(rows.Count, current.Count);
-        Assert.All(current, pair => Assert.Equal(census.Holders[pair.Key].Max(), pair.Value));
+        Assert.All(current, pair => Assert.Equal(census.Holders[pair.Key].Max(holder => holder.Partition), pair.Value));
     }
 
     [Fact]
@@ -473,7 +473,7 @@ public class RecordRoutingTests
         var current = RecordRouting.Current(census, rows, table);
         Assert.Equal(68, census.Holders.Count(h => h.Value.Count > 1 && ids.Contains(h.Key)));
         Assert.Equal(68, current.Count); // the table names the latest holder, or a copy with its bytes, for every one of them
-        Assert.All(current, pair => Assert.Contains(pair.Value, census.Holders[pair.Key]));
+        Assert.All(current, pair => Assert.Contains(census.Holders[pair.Key], holder => holder.Partition == pair.Value));
         // the records dropped are exactly the copies of the other partitions, three channels each
         int stale = RecordRouting.StaleByPartition(census, current).Values.Sum(ranges => ranges.Count);
         Assert.Equal(census.Items.Count(i => current.ContainsKey(i.Owner)) - 3 * current.Count, stale);

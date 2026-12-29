@@ -101,7 +101,7 @@ internal static class SharedParameterInventory
             if (current.TryGetValue((ulong)id, out int number))
                 copies.RemoveAll(copy => copy.Partition != number);
             else if (census.Holders.TryGetValue((ulong)id, out var holders))
-                missingCopy = holders.Any(holder => copies.All(copy => copy.Partition != holder));
+                missingCopy = holders.Any(holder => copies.All(copy => copy.Partition != holder.Partition));
             if (copies.Count == 0) continue;
             if (missingCopy || copies.Any(copy => copy.Definition != copies[0].Definition))
             {

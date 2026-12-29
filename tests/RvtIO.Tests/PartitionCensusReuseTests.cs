@@ -323,6 +323,67 @@ public sealed class PartitionCensusReuseTests : IDisposable
     }
 
     [Fact]
+    public void TryCollectFramed_BoundsAllocationForEqualLengthCopies()
+    {
+        const int owners = 16_384;
+        var schema = new FormatsSchema(TfSchemaReader.Parse(SchemaBytes()));
+        var rows = Enumerable.Range(1, owners).Select(id => new ElemTableLayout.Row(id, id, 0, 0, -1, null)).ToArray();
+        var items = new List<PartitionFraming.ProjectItem>(owners * 3);
+        foreach (var row in rows)
+            for (int channel = 101; channel <= 103; channel++)
+                items.Add(new(channel, (ulong)row.Id, items.Count * 16L, 16));
+        var frame = new PartitionFraming.Framed([new byte[items.Count * 16]], items, 4, 0);
+        PartitionFraming.Framed?[] frames = [frame, frame with { Partition = 1 }];
+        long[] lengths = [1, 2];
+        RecordRouting.Census Collect()
+        {
+            var census = RecordRouting.Begin(schema, out _)!;
+            Assert.True(RecordRouting.TryCollectFramed(census, rows, frames, lengths));
+            return census;
+        }
+
+        Collect();
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var measured = Collect();
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(owners * 2, measured.Digests.Count);
+        Assert.All(measured.Digests.Values, digest => Assert.Equal(32, digest.Length));
+        var current = RecordRouting.Current(measured, rows, new DocumentIncrementTable.Table([], [], []));
+        Assert.Equal(owners, current.Count);
+        Assert.All(current.Values, partition => Assert.Equal(1, partition));
+        Assert.True(allocated < 23 * 1024 * 1024, $"census allocated {allocated:N0} bytes");
+    }
+
+    [Fact]
+    public void TryCollectFramed_OnlyHashesMatchingTotalLengthsAcrossManyPartitions()
+    {
+        const int count = 64;
+        var schema = new FormatsSchema(TfSchemaReader.Parse(SchemaBytes()));
+        PartitionFraming.Framed?[] frames = new PartitionFraming.Framed?[count];
+        for (int partition = 0; partition < count; partition++)
+        {
+            int tail = partition == 31 ? 30 : partition;
+            int first = partition == 31 ? 17 : 16;
+            frames[partition] = new([new byte[48 + tail]],
+                [new(101, 1, 0, first), new(102, 1, first, 32 - first), new(103, 1, 32, 16 + tail)], 4, partition);
+        }
+
+        var census = RecordRouting.Begin(schema, out _)!;
+        Assert.True(RecordRouting.TryCollectFramed(census, [new(1, 1, 0, 0, -1, null)], frames, new long[count]));
+        Assert.Equal(count, census.Digests.Count);
+        for (int partition = 0; partition < count; partition++)
+        {
+            byte[] digest = census.Digests[(1, partition)];
+            if (partition is 30 or 31)
+                Assert.Equal(32, digest.Length);
+            else
+                Assert.Equal(48L + partition, BitConverter.ToInt64(digest));
+        }
+        Assert.Equal(census.Digests[(1, 30)], census.Digests[(1, 31)]);
+    }
+
+    [Fact]
     public void TryCollectFramed_RefusesStreamsItCannotPlace_AndLeavesTheCensusEmpty()
     {
         var schema = new FormatsSchema(TfSchemaReader.Parse(SchemaBytes()));
