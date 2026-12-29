@@ -755,9 +755,10 @@ internal static class FamilyTypeProgram
                 if (written.Stored.Count > 0)
                 {
                     json.WriteStartArray("kept");
-                    foreach (var (_, form) in written.Stored.OrderBy(pair => pair.Key))
+                    foreach (var (id, form) in written.Stored.OrderBy(pair => pair.Key))
                     {
                         json.WriteStartObject();
+                        json.WriteNumber("id", id);
                         Integers("variables", form.Variables.Select(variable => (long)variable));
                         json.WriteStartArray("held");
                         foreach (long parameter in form.Parameters)

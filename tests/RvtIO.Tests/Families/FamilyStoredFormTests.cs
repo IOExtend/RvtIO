@@ -230,6 +230,34 @@ public class FamilyStoredFormTests
         Assert.Equal(["", "unsupported-construct", "underdetermined"], FamilyTypeProgramTests.AssertSame(Kept(follows: false, Finish),
             [(Width, 3), (Finish, 7)], [(Width, 3), (Finish, 9)], [(Width, 3)]));
 
+    // The two answers are compared whole, so the page has to name the same form.
+    [SkippableFact]
+    public void ThePageNamesTheKeptFormThatATypeLeavesFreeAsCSharpDoes()
+    {
+        const long total = 555;
+        var prepared = Kept(follows: false, null);
+        var kept = prepared.Model!;
+        // Two places nothing holds but their sum, stored as 3 and 9.
+        var model = kept with
+        {
+            Equations = [.. kept.Equations, new([new(6, 1), new(7, 1)], total, 1, 0, 72)],
+            Stored = new Dictionary<int, FamilyStoredPlaces> { [51] = kept.Stored[51] with { Variables = [6, 7] } },
+        };
+
+        Assert.Equal(["", "underdetermined"], FamilyTypeProgramTests.AssertSame(prepared with { Model = model },
+            [(Width, 3), (total, 12)], [(Width, 3), (total, 13)]));
+    }
+
+    [SkippableFact]
+    public void ThePageNamesTheMissingMaterialOfAKeptFormBeforeAMissingCutAsCSharpDoes()
+    {
+        const long cuts = 556;
+        var prepared = Kept(follows: false, Finish);
+        var model = prepared.Model! with { VoidCutParameters = new Dictionary<int, long> { [50] = cuts } };
+
+        Assert.Equal(["underdetermined"], FamilyTypeProgramTests.AssertSame(prepared with { Model = model }, [(Width, 3)]));
+    }
+
     // What Revit does with a semi-axis the relations leave free was not shown: only beside a kept form does an ellipse none of
     // whose places moved stay.
     [Fact]

@@ -4515,14 +4515,14 @@
       for (const { visibility } of [...model.extrusions, ...model.revolutions, ...model.sweeps, ...model.placements]) {
         if (visibility !== null && !values.has(visibility)) return refusal('underdetermined', visibility);
       }
+      for (const form of model.kept ?? []) {
+        for (const [parameter] of form.held) if (!values.has(parameter)) return refusal('underdetermined', parameter);
+      }
       for (const parameter of Object.values(model.cuts ?? {})) if (!values.has(parameter)) return refusal('underdetermined', parameter);
       const shown = shownOf(model, values);
       // The combinations without the voids this type lets cut nothing with.
       const combinations = new Map(shown.combinations.map((combination) => [combination.id, combination]));
       const revolutions = new Map(shown.revolutions.map((revolution) => [revolution.id, revolution]));
-      for (const form of shown.kept ?? []) {
-        for (const [parameter] of form.held) if (!values.has(parameter)) return refusal('underdetermined', parameter);
-      }
       for (const { material } of [...shown.extrusions, ...shown.revolutions, ...shown.sweeps]) {
         if (material !== null && !values.has(material)) return refusal('underdetermined', material);
       }
