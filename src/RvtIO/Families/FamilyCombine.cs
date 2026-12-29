@@ -174,11 +174,11 @@ internal static class FamilyCombine
     }
 
     /// <summary>The faces a file stores for a member, each looking out of the shape (a void is stored inside out), and the corners
-    /// of faces that meet taken as one; null where they are not one closed shape: a face with no area, a normal that is none, or
-    /// sides that no other face runs back, which a shape with a face that looks the wrong way leaves.</summary>
+    /// of faces that meet taken as one; null where the faces do not close or the shell has no finite nonzero signed volume.</summary>
     internal static List<GeoFace>? Outward(IReadOnlyList<GeoFace> stored)
     {
         var faces = new List<GeoFace>();
+        double[]? origin = null;
         double volume = 0;
         foreach (var held in stored)
         {
@@ -201,10 +201,12 @@ internal static class FamilyCombine
                 (face.InnerVertices ??= []).Add(Dot(around, normal) > 0 ? [.. hole.AsEnumerable().Reverse()] : [.. hole]);
             }
             face.Normal = normal;
-            volume += area * Dot(normal, outer[0]) / 3;
+            // Measure from the shell so a large placement does not dominate the signed sum.
+            origin ??= outer[0];
+            volume += area * Dot(normal, Minus(outer[0], origin)) / 3;
             faces.Add(face);
         }
-        if (faces.Count == 0 || !Closed(faces)) return null;
+        if (volume == 0 || !double.IsFinite(volume) || !Closed(faces)) return null;
         // A shape that the faces look into is turned over.
         if (volume < 0)
             foreach (var face in faces)

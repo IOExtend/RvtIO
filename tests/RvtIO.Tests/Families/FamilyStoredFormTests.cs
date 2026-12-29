@@ -64,6 +64,53 @@ public class FamilyStoredFormTests
     }
 
     [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(6)]
+    public void AKeptFormMustEncloseVolume(int faceCount)
+    {
+        var records = TwoForms();
+        var model = Built(records);
+        var positions = model.Variables.Select(variable => variable.Stored).ToArray();
+        var leaf = new GeometryData();
+        leaf.Faces.AddRange(FamilyExtrusionBuilder.Faces(Assert.Single(model.Extrusions), positions, _ => 0));
+        GeoFace Face(double[] normal, params double[][] corners) => new(corners[0], normal) { OuterVertices = [.. corners] };
+        double[] a = [5, 0, 0], b = [6, 0, 0], c = [6, 1, 0], d = [5, 1, 0];
+        double[] e = [5, 0, 1], f = [6, 0, 1], g = [6, 1, 1], h = [5, 1, 1];
+        var stored = new GeometryData();
+        stored.Faces.Add(Face([0, 0, -1], a, d, c, b));
+        if (faceCount == 2)
+            stored.Faces.Add(Face([0, 0, 1], a, b, c, d));
+        else if (faceCount == 6)
+            stored.Faces.AddRange([Face([0, 0, 1], e, f, g, h), Face([0, -1, 0], a, b, f, e),
+                Face([1, 0, 0], b, c, g, f), Face([0, 1, 0], c, d, h, g), Face([-1, 0, 0], d, a, e, h)]);
+        var types = FamilyCombinationTests.CutTypes(1, (3, 1));
+        var info = new RevitFileInfo { FamilyOwnerId = 5, IsStandaloneFamily = true };
+        info.Elements.Add(new Element { Id = SyntheticFamily.Extrusion, UniqueId = "leaf", Geometry = leaf });
+        info.Elements.Add(new Element { Id = Form, UniqueId = "kept", Geometry = stored });
+        info.Family = new FamilyData
+        {
+            Elements = [new(SyntheticFamily.Extrusion, "ExtrusionElem", true, true, false, true, false),
+                new(Form, "ExtrusionElem", true, true, false, true, false)],
+            ElementRecordsRead = true, Records = records, Types = types,
+        };
+
+        var result = ElementMeshes.ComputeFamilyType(RvtDocument.FromInfo(info), 1);
+        if (faceCount == 6)
+        {
+            Assert.Null(result.Refusal);
+            Assert.Equal(3, FamilyCombinationTests.Highest(Assert.Single(result.Elements!, element => element.ElementId == SyntheticFamily.Extrusion)), 9);
+            var kept = Assert.Single(result.Elements!, element => element.ElementId == Form);
+            Assert.Equal(1, ClosedSolid.Volume(kept.Meshes, 1e-8), 9);
+        }
+        else
+        {
+            Assert.Null(result.Elements);
+            Assert.Equal(new RvtFamilyRefusal("saved-state-mismatch", $"element {Form}"), result.Refusal);
+        }
+    }
+
+    [Theory]
     [InlineData("parameter")]
     [InlineData("cut")]
     [InlineData("dimensioned face")]
