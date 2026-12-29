@@ -101,6 +101,12 @@ internal static class ValidatedElementNames
     private static IEnumerable<Validation> OwnNames(Element element, JsonReadFacts state)
     {
         uint id = (uint)element.Id;
+        // A string another source has for a view, its viewer or its drawing is not its name.
+        if (Named(element.StoredViewName))
+        {
+            yield return new(element.StoredViewName!, "view");
+            yield break;
+        }
         if (state.WideNames.TryGetValue(id, out string? wideName) && Named(wideName)) yield return new(wideName, "wide-own-name");
         if (Named(element.ValidatedMepTypeName)) yield return new(element.ValidatedMepTypeName!, "mep-type");
         if (Named(element.ValidatedDuctTypeName)) yield return new(element.ValidatedDuctTypeName!, "duct-type");
@@ -118,7 +124,6 @@ internal static class ValidatedElementNames
             yield return new(tableName, "name-table");
         if (state.StoresOf(id).LevelName is { } levelName && Named(levelName))
             yield return new(levelName, "level");
-        if (Named(element.StoredViewName)) yield return new(element.StoredViewName!, "view");
         if (Named(element.SerializedMaterialName)) yield return new(element.SerializedMaterialName!, "material");
     }
 

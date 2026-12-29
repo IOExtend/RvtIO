@@ -392,6 +392,80 @@ public class OwnSchemaCategoryAndTypeTests
         }
     }
 
+    /// <summary>A view, its viewer and its drawing have one name, in the model and in the JSON: the one the view stores, else a name of the table
+    /// that is not blank. A name the table has for the viewer or the drawing itself is not theirs.</summary>
+    [Theory]
+    [InlineData("North", null, "North")]
+    [InlineData("North", "Alias", "North")]
+    [InlineData("North", " ", "North")]
+    [InlineData(" ", "Alias", "Alias")]
+    [InlineData(null, "Alias", "Alias")]
+    [InlineData(null, " ", null)]
+    public void AViewItsViewerAndItsDrawingHaveOneName(string? stored, string? listed, string? expected)
+    {
+        static Element Of(int id, params string[] chain) => new()
+        {
+            Id = id, TypeId = -1, NativeRootClassName = chain[0], NativeRootClassChain = chain, NativeIsSymbol = false, ReadByOwnSchema = true,
+        };
+        var info = new RevitFileInfo();
+        info.Elements.AddRange([Of(1006, "DBDrawing"), Of(1007, "Section", "Viewer"), Of(1008, "DBViewSection", "DBView")]);
+        var state = OwnState();
+        var (viewport, viewer) = (new TfBlockDeserializer.NativeParams(), new TfBlockDeserializer.NativeParams());
+        viewport.Fields["1990:m_dbDrawingId"] = 1006;
+        viewport.Fields["1990:m_dbViewId"] = 1008;
+        viewer.Fields[WideNativeParams.ViewerViewKey] = 1008;
+        (state.NativeParams[1002], state.NativeParams[1007]) = (viewport, viewer);
+        if (stored != null) state.WideNames[1008] = stored;
+        if (listed != null) state.ElementNameTable[1008] = listed;
+        if (expected != null) (state.ElementNameTable[1006], state.ElementNameTable[1007]) = ("Sheet 1", "Sheet 2");
+
+        ElementBuilder.PostProcess(info, state);
+
+        var byId = info.Elements.ToDictionary(e => e.Id);
+        var counts = byId.Keys.ToDictionary(id => id, _ => 1);
+        foreach (var element in info.Elements)
+        {
+            Assert.Equal(expected, element.StoredViewName);
+            if (expected != null) Assert.Equal(expected, element.Name);
+            var names = RvtIO.Export.ValidatedElementNames.Candidates(element, byId, counts, state).Select(name => name.Name).Distinct();
+            Assert.Equal(expected != null ? [expected] : [], names);
+        }
+    }
+
+    /// <summary>The records of elements that are no viewer, view or drawing are not read again for a view: in scratch storage each read decodes the
+    /// whole record.</summary>
+    [Fact]
+    public void AnElementWithoutAViewIsNotReadForOne()
+    {
+        using var scratch = new MemoryStream();
+        var state = new ParsingState
+        {
+            WideSchema = new FileSchema(new SchemaDocument()), R22View = true,
+            NativeParams = new RvtIO.Internal.NativeParameterStore(new PartitionChunks.Backing(scratch)),
+        };
+        var byId = new Dictionary<int, Element>();
+        for (int id = 1; id <= 200; id++)
+        {
+            var record = new TfBlockDeserializer.NativeParams();
+            for (int field = 0; field < 20; field++) record.Fields[$"field{field}"] = field;
+            state.NativeParams[(uint)id] = record;
+            byId[id] = new Element { Id = id, NativeRootClassName = "FamilyInstance", NativeRootClassChain = ["FamilyInstance", "Element"] };
+        }
+        Ask();
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        Ask();
+        Assert.True(GC.GetAllocatedBytesForCurrentThread() - before < 200 * 40);
+
+        void Ask()
+        {
+            foreach (var element in byId.Values)
+            {
+                Assert.Null(ElementBuilder.NameOfItsView(element, state));
+                Assert.Null(ElementBuilder.StoredType(element, byId, state));
+            }
+        }
+    }
+
     /// <summary>A view keeps the name it has when it takes the view type it stores, whether it refers to nothing of its category or to a graphic
     /// style, which is no type.</summary>
     [Theory]
@@ -407,6 +481,7 @@ public class OwnSchemaCategoryAndTypeTests
         var type = Of(1005, "DBViewType", -2000279, true);
         var (style, drafting) = (Of(1002, "GStyleElem", -2003100, false), Of(1006, "DBViewDrafting", -2003100, false, refersToStyle ? [1002, 1005] : [1005]));
         style.NativeIsSymbol = null;
+        drafting.NativeRootClassChain = ["DBViewDrafting", "DBView"];
         (type.Name, drafting.Name) = ("Drafting View", "Roof Details");
         var info = new RevitFileInfo();
         info.Elements.AddRange([style, type, drafting]);
@@ -621,7 +696,7 @@ public class OwnSchemaCategoryAndTypeTests
     {
         static Element Of(int id, string rootClass, bool symbol) =>
             new() { Id = id, CategoryId = -2000279, NativeRootClassName = rootClass, NativeIsSymbol = symbol };
-        var element = Of(1006, ofViewer ? "Viewer" : "DBDrawing", false);
+        var element = Of(1006, ofViewer ? "Viewer" : "DBView", false);
         element.References = [1002, 1004, 1003, 1005];
         var state = OwnState();
         var native = new TfBlockDeserializer.NativeParams();

@@ -3106,6 +3106,12 @@ namespace RvtIO.Model
         /// <summary>A view type or a class derived from it (that of an area plan).</summary>
         internal bool IsViewType => NativeRootClassName == "DBViewType" || NativeRootClassChain?.Contains("DBViewType") == true;
 
+        /// <summary>A view of any kind.</summary>
+        internal bool IsView => NativeRootClassName == "DBView" || NativeRootClassChain?.Contains("DBView") == true;
+
+        /// <summary>A viewer or an element of a class derived from it (a section, a callout, an elevation arrow).</summary>
+        internal bool IsViewer => NativeRootClassName == "Viewer" || NativeRootClassChain?.Contains("Viewer") == true;
+
         /// <summary>A viewport or an element of a class derived from it.</summary>
         internal bool IsViewport => NativeRootClassName == "Viewport" || NativeRootClassChain?.Contains("Viewport") == true;
 
