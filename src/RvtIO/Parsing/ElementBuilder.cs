@@ -1717,12 +1717,18 @@ internal static partial class ElementBuilder
             grepFaceToGeoFace[source] = target;
         }
 
-        // An earlier state of a face or a hidden one, which is not drawn, can have the outline of the face the solid has now, and
-        // that one takes its place when it is a drawn, filled face of the body (not the unfilled box a curtain wall keeps of its body).
-        const uint DrawnBodyFace = ProductRules.FaceActiveFlag | ProductRules.FaceFillFlag;
-        bool Supersedes(GRepFace face, int existing) => geo.Faces[existing].EarlierState
-            && (face.GInfoFlags is not uint flags
-                || (flags & DrawnBodyFace) == DrawnBodyFace && !GRepParserV2.IsHiddenInstanceVariant(flags));
+        static bool IsUndrawn(GRepFace face) => face.GInfoFlags is uint flags
+            && ((flags & ProductRules.FaceActiveFlag) == 0 || GRepParserV2.IsHiddenInstanceVariant(flags));
+
+        bool Supersedes(GRepFace face, int index)
+        {
+            var existing = geo.Faces[index];
+            // An untaken variant would leave a hole when the exporter drops its node.
+            // Only replacing a retired face requires fill, to exclude the unfilled box of a curtain wall.
+            return existing.EarlierState && (face.GeometryNode >= 0 || existing.GeometryNode < 0)
+                && !IsUndrawn(face) && (!existing.Retired || face.GInfoFlags is not uint flags
+                    || (flags & ProductRules.FaceFillFlag) != 0);
+        }
 
         bool preserveSourceFaces = grep.PreserveSourceFaceIdentity;
         int lastEnvelope = -1;
@@ -1895,7 +1901,9 @@ internal static partial class ElementBuilder
                 if (polygonFace.GeometryNode > 0) nodesWithPolygons.Add(polygonFace.GeometryNode);
             ghostNodes = faces.Where(face => face.GeometryNode > 0 && !nodesWithPolygons.Contains(face.GeometryNode))
                 .GroupBy(face => face.GeometryNode)
-                .Where(group => group.Select(face => face.SourceFace).Distinct().Count() >= GRepParserV2.MinSolidFaces)
+                // Missing undrawn duplicates do not imply missing visible geometry.
+                .Where(group => group.Any(face => !IsUndrawn(face))
+                    && group.Select(face => face.SourceFace).Distinct().Count() >= GRepParserV2.MinSolidFaces)
                 .OrderBy(group => group.Key)
                 .Select(group => (Node: group.Key, Style: group.First().GeometryStyle,
                     RenderStyleId: group.Select(face => face.RenderStyleId ?? 0).Where(id => id > 0)

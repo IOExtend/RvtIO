@@ -600,12 +600,14 @@ public class ElementBuilderGeometryTests
     }
 
     // A curtain wall keeps an unfilled box where its body was, which no view draws.
-    [Fact]
-    public void AnUnfilledCopyDoesNotTakeThePlaceOfAnEarlierFace()
+    [Theory]
+    [InlineData(0x000880E4u)]
+    [InlineData(0x00088004u)]
+    public void AnUnfilledCopyDoesNotTakeThePlaceOfARetiredFace(uint copyFlags)
     {
         List<double[]> outline = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]];
         GRepFace Face(uint flags) => new() { XVector = [0, 0, 1], Vertices = outline, GInfoFlags = flags };
-        var grep = new GRepData { BoundingBox = [0, 0, 0, 1, 1, 0], Faces = [Face(0x00008204), Face(0x000880E4)] };
+        var grep = new GRepData { BoundingBox = [0, 0, 0, 1, 1, 0], Faces = [Face(0x00008204), Face(copyFlags)] };
 
         var face = Assert.Single(ElementBuilder.BuildGeometryData(grep)!.Faces);
 

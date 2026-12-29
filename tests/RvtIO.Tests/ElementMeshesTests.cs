@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using RvtIO.BuiltIns;
 using RvtIO.Geometry.Meshing;
+using RvtIO.Ifc;
 using RvtIO.Internal;
 using RvtIO.Meshes;
 using RvtIO.Model;
@@ -155,6 +156,71 @@ public class ElementMeshesTests
 
         Assert.Equal(area, Area(element.Meshes), 9);
         Assert.Equal(MeshCoverage.Complete, element.Coverage);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AVisibleUnfilledFaceOutranksItsHiddenFilledCopy(bool hiddenFirst)
+    {
+        var visible = QuadAt(0, 1, 0x00088004);
+        var hidden = QuadAt(0, 1, HiddenFlags);
+        var block = new GRepData
+        {
+            IsOpenSurface = true,
+            Faces = [hiddenFirst ? hidden : visible, hiddenFirst ? visible : hidden, QuadAt(1, 1, LiveFlags)],
+        };
+        var element = Assert.Single(ElementMeshes.Extract(Document(Product(1, ElementBuilder.BuildGeometryData(block)))).Elements);
+
+        Assert.Equal(2, Area(element.Meshes), 9);
+        Assert.Equal(MeshCoverage.Complete, element.Coverage);
+    }
+
+    [Fact]
+    public void LosingOnlyHiddenDuplicatesDoesNotKeepTheUntakenMesh()
+    {
+        var block = new GRepData
+        {
+            IsOpenSurface = true,
+            Faces = [.. Enumerable.Range(0, 4).Select(z => QuadAt(z, 1, HiddenFlags)),
+                .. Enumerable.Range(0, 5).Select(z => QuadAt(z, 2, LiveFlags)), QuadAt(100, -3, LiveFlags)],
+        };
+        var element = Assert.Single(ElementMeshes.Extract(Document(Product(1, ElementBuilder.BuildGeometryData(block)))).Elements);
+
+        Assert.Equal(4, element.Meshes.SelectMany(mesh => mesh.Positions.Where((_, i) => i % 3 == 2)).Max());
+        Assert.Equal(5, Area(element.Meshes), 9);
+        Assert.Equal(MeshCoverage.Complete, element.Coverage);
+    }
+
+    private static GRepFace QuadAt(int z, int node, uint flags) => new()
+    {
+        Origin = [0, 0, z], XVector = [0, 0, 1], Vertices = [[0, 0, z], [1, 0, z], [1, 1, z], [0, 1, z]],
+        GeometryNode = node, SourceFace = (uint)(z + 1), GInfoFlags = flags,
+    };
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void AVisibleUntakenCopyDoesNotRemoveTheIfcCap(IfcSchema schema)
+    {
+        var box = BoxBlock([0, 0, 0], [1, 1, 1]);
+        foreach (var face in box.Faces) face.GInfoFlags = LiveFlags;
+        box.Faces[1].GInfoFlags = HiddenFlags;
+        box.Solids = [new GRepSolid { IsClosed = true, FaceIndices = [0, 1, 2, 3, 4, 5] }];
+        string path = TestFiles.Scratch($"taken-cap-{schema}.ifc");
+        var exporter = new IfcExporter { Profile = IfcProfile.Current, Schema = schema, Timestamp = DateTimeOffset.UnixEpoch };
+        string Export()
+        {
+            var element = Product(1, ElementBuilder.BuildGeometryData(box));
+            exporter.Export(new RevitFileInfo { Elements = [element] }, path);
+            return File.ReadAllText(path);
+        }
+
+        string control = Export();
+        Assert.Contains("=IFCEXTRUDEDAREASOLID(", control);
+
+        box.Faces.Add(box.Faces[1] with { GeometryNode = -3, GInfoFlags = LiveFlags });
+        Assert.Equal(control, Export());
     }
 
     // The body of a curtain wall is nothing but such faces: its panels are what is drawn.
