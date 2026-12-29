@@ -241,12 +241,33 @@ public class SceneParametersTests
             Parameters = [flag, Stored(BuiltInParameter.WALL_STRUCTURAL_SIGNIFICANT, 1)],
         };
         var state = new ParsingState { ArchiveSceneParameters = sceneRead ? _ => { } : null };
-        ElementBuilder.EnrichTypeLevelBips(new RevitFileInfo { Elements = [wall] }, state, new() { [1] = wall });
+        ElementBuilder.EnrichTypeLevelBips(new RevitFileInfo { Elements = [wall] }, state, new() { [1] = wall }, sceneOnly: sceneRead);
 
         // The exports keep the value of the rule; a scene read keeps the one of the file.
         Assert.Equal(sceneRead ? 0 : 1, flag.Value);
         string? text = Read(wall).Where(property => property.Name == Caption(id)).Select(property => property.Text).SingleOrDefault();
         Assert.Equal(sceneRead ? "No" : null, text);
+    }
+
+    [Fact]
+    public void AnExportedArchivedValueIsStillReplacedByTheRule()
+    {
+        using var scratch = new MemoryStream();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var flag = Stored(BuiltInParameter.WALL_ATTR_ROOM_BOUNDING, 0);
+        flag.EqualsNativeFields = true;
+        var wall = new Element
+        {
+            Id = 1, CategoryId = (int)BuiltInCategory.OST_Walls, NativeRootClassName = "SWall",
+            Parameters = [flag, Stored(BuiltInParameter.WALL_STRUCTURAL_SIGNIFICANT, 1)],
+        };
+        archive.Archive(wall);
+
+        var state = new ParsingState { ArchiveSceneParameters = archive.Archive };
+        ElementBuilder.EnrichTypeLevelBips(new RevitFileInfo { Elements = [wall] }, state, new() { [1] = wall });
+
+        // The scratch export uses the archive callback too; it is not a scene read.
+        Assert.Equal(1, wall.Parameters.Single(parameter => parameter.Id == (int)BuiltInParameter.WALL_ATTR_ROOM_BOUNDING).Value);
     }
 
     private static string Caption(int id)

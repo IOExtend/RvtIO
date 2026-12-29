@@ -8943,7 +8943,7 @@ internal static partial class ElementBuilder
         // The browser and scene paths do not run the detached quantity pass concurrently.
         // Finish each enriched parameter list before writing it back to scratch.
         bool combineFamilyRules = archiveParameters != null && (sceneOnly || OperatingSystem.IsBrowser());
-        if (!combineFamilyRules) EnrichTypeLevelBips(rvtInfo, state, elemByIdLookup);
+        if (!combineFamilyRules) EnrichTypeLevelBips(rvtInfo, state, elemByIdLookup, sceneOnly: sceneOnly);
         // These detached bodies supply IFC quantities. Scene consumers use the visible geometry and public parameters.
         var quantities = detailLevelQuantities && !sceneOnly && state != null && state.PartitionScratch == null && !OperatingSystem.IsBrowser()
             && SymbolDiagPath == null && !GRepParserV2.IsDecodeTracingEnabled()
@@ -9077,7 +9077,7 @@ internal static partial class ElementBuilder
 
         void ApplyParameterAndSketchPasses()
         {
-            ApplyFamilyParameterRules(rvtInfo, state, elemByIdLookup, enrichTypeLevels: combineFamilyRules);
+            ApplyFamilyParameterRules(rvtInfo, state, elemByIdLookup, enrichTypeLevels: combineFamilyRules, sceneOnly: sceneOnly);
             ApplyDerivedDesignOptionName(rvtInfo, archiveParameters);
             ApplyCurveDriverLevelParams(rvtInfo, elemByIdLookup);
             ApplyInstancePlacementParameters(rvtInfo, state?.ElemClassIdx, elemByIdLookup, archiveParameters);
@@ -10091,11 +10091,11 @@ internal static partial class ElementBuilder
     // category, name and references, which none of these rules changes. With scratch storage
     // keep the editable list through all four rules, then archive it before the next element.
     internal static void ApplyFamilyParameterRules(RevitFileInfo info, ParsingState? state,
-        Dictionary<int, Element> elementsById, bool enrichTypeLevels = false)
+        Dictionary<int, Element> elementsById, bool enrichTypeLevels = false, bool sceneOnly = false)
     {
         var definitions = new Dictionary<uint, Parameter.DefinitionData>();
         var archive = state?.ArchiveSceneParameters;
-        if (enrichTypeLevels && archive == null) EnrichTypeLevelBips(info, state, elementsById);
+        if (enrichTypeLevels && archive == null) EnrichTypeLevelBips(info, state, elementsById, sceneOnly: sceneOnly);
         List<Action<Element>>? edits = archive == null ? null : new(4);
         PropagateChainPlaceholders(info, state, definitions, edits);
         PropagateTypeElementIdParams(info, state, elementsById, edits);
@@ -10104,7 +10104,7 @@ internal static partial class ElementBuilder
         if (edits == null) return;
         if (enrichTypeLevels)
         {
-            EnrichTypeLevelBips(info, state, elementsById, edits);
+            EnrichTypeLevelBips(info, state, elementsById, edits, sceneOnly);
             return;
         }
 
@@ -10686,7 +10686,7 @@ internal static partial class ElementBuilder
     ];
 
     internal static void EnrichTypeLevelBips(RevitFileInfo rvtInfo, ParsingState? state,
-        Dictionary<int, Element> elemById, List<Action<Element>>? familyEdits = null)
+        Dictionary<int, Element> elemById, List<Action<Element>>? familyEdits = null, bool sceneOnly = false)
     {
         if (state == null || rvtInfo.Elements.Count == 0) return;
 
@@ -10697,16 +10697,16 @@ internal static partial class ElementBuilder
                 levelElevations.Add(id, elevation);
         if (state.ArchiveSceneParameters != null)
         {
-            EnrichTypeLevelBipRange(rvtInfo.Elements, 0, rvtInfo.Elements.Count, state, elemById, levelElevations, familyEdits);
+            EnrichTypeLevelBipRange(rvtInfo.Elements, 0, rvtInfo.Elements.Count, state, elemById, levelElevations, familyEdits, sceneOnly);
             return;
         }
         Parallel.ForEach(System.Collections.Concurrent.Partitioner.Create(0, rvtInfo.Elements.Count),
-            range => EnrichTypeLevelBipRange(rvtInfo.Elements, range.Item1, range.Item2, state, elemById, levelElevations));
+            range => EnrichTypeLevelBipRange(rvtInfo.Elements, range.Item1, range.Item2, state, elemById, levelElevations, sceneOnly: sceneOnly));
     }
 
     private static void EnrichTypeLevelBipRange(IReadOnlyList<Element> elements, int start, int end,
         ParsingState state, Dictionary<int, Element> elemById, Dictionary<int, double> levelElevations,
-        List<Action<Element>>? familyEdits = null)
+        List<Action<Element>>? familyEdits = null, bool sceneOnly = false)
     {
         void Finish(Element element)
         {
@@ -10719,7 +10719,7 @@ internal static partial class ElementBuilder
         void ReplaceStored(Parameter parameter, object value)
         {
             bool isStored = parameter.FromNativeFields || parameter.EqualsNativeFields;
-            if (isStored && state.ArchiveSceneParameters != null) return;
+            if (isStored && sceneOnly) return;
             parameter.Value = value;
             parameter.ReplacesNativeFields = isStored;
         }
