@@ -51902,7 +51902,8 @@ public partial class IfcExporter
     /// </summary>
     internal static bool TryResolveHostedOpeningBox(Element hostedElem, double[] bbox,
         Element wallElem, IReadOnlyDictionary<int, Element> elemById,
-        HostedOpeningGeometry commonOpening, out HostedOpeningGeometry opening, double[]? fallbackAxis = null)
+        HostedOpeningGeometry commonOpening, out HostedOpeningGeometry opening, double[]? fallbackAxis = null,
+        bool allowInferredClearWidth = true)
     {
         opening = default;
         double[] wallBbox = wallElem.DecodedBox
@@ -51991,7 +51992,7 @@ public partial class IfcExporter
         double widthFt = hasCommonOpening
             ? commonOpening.WidthFt : hasAuthoredSpan
                 ? authoredWidthFt : fallbackDimensions.WidthFt;
-        if (!hasCommonOpening && TryResolveSerializedClearOpeningWidth(
+        if (allowInferredClearWidth && !hasCommonOpening && TryResolveSerializedClearOpeningWidth(
                 hostedElem, hostedType, widthFt, wallThicknessFt,
                 out double clearWidthFt))
             widthFt = clearWidthFt;

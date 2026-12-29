@@ -11,14 +11,18 @@ public class IfcCurvedFallbackOpeningExportTests
     private const double MmPerFoot = 304.8;
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void CurvedFallback_ExportsAThroughOpeningWithItsPlacementQuantitiesAndAssociations(bool legacyAxes)
+    [InlineData(IfcSchema.Ifc2x3, false, 3.0)]
+    [InlineData(IfcSchema.Ifc2x3, true, 3.0)]
+    [InlineData(IfcSchema.Ifc4, false, 3.0)]
+    [InlineData(IfcSchema.Ifc2x3, false, 3.01)]
+    [InlineData(IfcSchema.Ifc4, false, 3.01)]
+    public void CurvedFallback_ExportsAThroughOpeningWithItsPlacementQuantitiesAndAssociations(
+        IfcSchema schema, bool legacyAxes, double hardwareHeight)
     {
         var w = new StepWriter();
         using var output = new StringWriter(CultureInfo.InvariantCulture);
-        new IfcExporter { OpeningQuantitiesSwapped = legacyAxes, LengthUnit = IfcUnitFamily.Millimetre }
-            .Export(Model(), output);
+        new IfcExporter { Schema = schema, OpeningQuantitiesSwapped = legacyAxes, LengthUnit = IfcUnitFamily.Millimetre }
+            .Export(Model(hardwareHeight), output);
         foreach (Match row in Regex.Matches(output.ToString(), @"^#(\d+)=(\w+)\((.*)\);\r?$", RegexOptions.Multiline))
             w.AddWithId(int.Parse(row.Groups[1].Value), row.Groups[2].Value, row.Groups[3].Value);
         var entities = Enumerable.Range(0, w.EntityCount).Select(w.EntityAt).ToArray();
@@ -65,7 +69,7 @@ public class IfcCurvedFallbackOpeningExportTests
         Assert.Equal(0.6, tangent[1], 9);
         var box = Assert.IsType<IfcExporter.ProfileExtrusion>(IfcExporter.ReadBodyExtrusionCurrent(w, index, openingArgs[6], readProfileOrigin: true));
         Assert.True(box.Rectangle);
-        Assert.Equal(3, box.ExtentX / MmPerFoot, 6);
+        Assert.Equal(4, box.ExtentX / MmPerFoot, 6);
         Assert.Equal(7, box.Depth / MmPerFoot, 6);
 
         var wallArgs = Args(wallRef);
@@ -84,8 +88,8 @@ public class IfcCurvedFallbackOpeningExportTests
         {
             var a = footprint[i];
             var b = footprint[(i + 1) % footprint.Length];
-            if (Math.Abs(a.Along) <= 1.5) radial.Add(a.Radial);
-            foreach (double boundary in new[] { -1.5, 1.5 })
+            if (Math.Abs(a.Along) <= 2) radial.Add(a.Radial);
+            foreach (double boundary in new[] { -2.0, 2.0 })
                 if (Math.Min(a.Along, b.Along) < boundary && boundary < Math.Max(a.Along, b.Along))
                     radial.Add(a.Radial + (b.Radial - a.Radial) * (boundary - a.Along) / (b.Along - a.Along));
         }
@@ -94,17 +98,17 @@ public class IfcCurvedFallbackOpeningExportTests
         double halfDepth = box.ExtentY / (2 * MmPerFoot);
         Assert.True(radialCentre - halfDepth < radial.Min(), "The emitted cutter misses part of the inner wall face.");
         Assert.True(radialCentre + halfDepth > radial.Max(), "The emitted cutter misses part of the outer wall face.");
-        Assert.True(radialCentre - halfDepth < Math.Sqrt(9.5 * 9.5 - 1.5 * 1.5) - 10);
+        Assert.True(radialCentre - halfDepth < Math.Sqrt(9.5 * 9.5 - 2 * 2) - 10);
         Assert.True(radialCentre + halfDepth > 0.5);
 
         var q = Quantities(opRef);
-        Assert.Equal(3, q["Width"], 6);
+        Assert.Equal(4, q["Width"], 6);
         Assert.Equal(legacyAxes ? 1 : 7, q["Height"], 6);
         Assert.True(box.ExtentY / MmPerFoot > 1);
         Assert.Equal(legacyAxes ? 7 : 1, q["Depth"], 6); // the thickness of the wall, not of the deeper cutter
         Assert.Equal(4, Quantities(doorRef)["Width"], 6);
         string type = Relation("IFCRELDEFINESBYTYPE", a => Lists(a[4]).Contains(doorRef))[5];
-        Assert.Equal("IFCDOORSTYLE", w.EntityAt(index[Id(type)]).Type);
+        Assert.Equal(schema == IfcSchema.Ifc4 ? "IFCDOORTYPE" : "IFCDOORSTYLE", w.EntityAt(index[Id(type)]).Type);
         Assert.Equal("'Four foot leaf'", Args(type)[2]);
         string material = Relation("IFCRELASSOCIATESMATERIAL", a => Lists(a[4]).Contains(type))[5];
         Assert.Equal("'Test timber'", Args(material)[0]);
@@ -122,7 +126,7 @@ public class IfcCurvedFallbackOpeningExportTests
         Assert.DoesNotContain("IFCOPENINGELEMENT(", output.ToString());
     }
 
-    private static RevitFileInfo Model()
+    private static RevitFileInfo Model(double hardwareHeight = 3.0)
     {
         const int phaseId = 99, typeId = 42, materialId = 43;
         var (geometry, wall) = IfcExporterCurrentArcWallTests.ArcWall(radius: 10, thickness: 1, height: 10);
@@ -152,7 +156,8 @@ public class IfcCurvedFallbackOpeningExportTests
             Geometry = doorGeometry, BoundingBox = doorGeometry.BoundingBox,
             Parameters = [Ref(-1012100, phaseId), new Parameter { Id = -1002050, Value = typeId, StorageType = StorageType.ElementId,
                 Definition = new Definition { Name = "ELEM_TYPE_PARAM" } }, Length(-1001301, 4), Length(-1001300, 7),
-                new Parameter { Id = 900001, Value = 3.0, StorageType = StorageType.Double, SpecType = "autodesk.spec.aec:length-2.0.0" }],
+                new Parameter { Id = 900001, Value = hardwareHeight, StorageType = StorageType.Double,
+                    SpecType = "autodesk.spec.aec:length-2.0.0", Definition = new Definition { Name = "Hardware mounting height" } }],
         };
         var type = new Element { Id = typeId, Name = door.Name, FamilyName = door.FamilyName, CategoryId = door.CategoryId,
             Parameters = [new Parameter { Id = -1002107, Value = materialId, StorageType = StorageType.ElementId,

@@ -47,9 +47,11 @@ public partial class IfcExporter
         bool Concentric(Internal.Arc arc) => Math.Abs(arc.Centre[0] - centre[0]) < gapFt
             && Math.Abs(arc.Centre[1] - centre[1]) < gapFt
             && Math.Abs(arc.X[2]) <= 1e-9 && Math.Abs(arc.Y[2]) <= 1e-9;
+        // A gross wall has no reveal return to remove. Matching an arbitrary length parameter
+        // to the nominal width minus wall thickness does not establish a narrower cut.
         if (!Concentric(first) || !Concentric(second)
-            || !TryResolveHostedOpeningBox(insert, bbox, wall, elements, default, out legacyBox)
-            || !TryResolveHostedOpeningBox(insert, bbox, wall, elements, default, out opening, tangent))
+            || !TryResolveHostedOpeningBox(insert, bbox, wall, elements, default, out legacyBox, allowInferredClearWidth: false)
+            || !TryResolveHostedOpeningBox(insert, bbox, wall, elements, default, out opening, tangent, allowInferredClearWidth: false))
             return false;
 
         var sampled = CurveLoopCurrent(ring, [0, 0, 1], outer: true, [first, second], out var corners, shift: 0);
