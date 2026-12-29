@@ -125,6 +125,52 @@ public class IfcHostedOpeningRegressionTests
     }
 
     [Fact]
+    public void CurvedWall_CounterRotatingAPolygonAndItsPlacementPreservesTheQuantities()
+    {
+        const string id = "arc-window";
+        var aligned = Measure(0);
+        var counterRotated = Measure(0.6);
+        foreach (var (name, expected) in new[] { ("Width", 3.0), ("Height", 2.0), ("Depth", 1.0) })
+        {
+            Assert.Equal(expected, aligned[name], 9);
+            Assert.Equal(aligned[name], counterRotated[name], 9);
+        }
+
+        Dictionary<string, double> Measure(double angle)
+        {
+            var model = new HostedOpeningModel(Fixture);
+            var w = model.Writer;
+            int host = model.HostEntity[Opening(id).Host];
+            var arc = model.Elements[model.ElementByEntity[host]].Location!;
+            var centre = arc.ArcCenter!;
+            double c = Math.Cos(angle), s = Math.Sin(angle);
+            int origin = w.Add("IFCCARTESIANPOINT", FormattableString.Invariant($"({centre[0] * 0.3048:R},{(centre[1] + arc.ArcRadius!.Value) * 0.3048:R},1.)"));
+            int xAxis = w.Add("IFCDIRECTION", FormattableString.Invariant($"({c:R},{s:R},0.)"));
+            int zAxis = w.Add("IFCDIRECTION", "(0.,0.,1.)");
+            int placement = w.Add("IFCAXIS2PLACEMENT3D", $"#{origin},#{zAxis},#{xAxis}");
+            int profileOrigin = w.Add("IFCCARTESIANPOINT", "(0.,0.,0.)");
+            int profileFrame = w.Add("IFCAXIS2PLACEMENT3D", $"#{profileOrigin},$,$");
+            // In model space both versions have the same asymmetric triangular footprint.
+            int[] points = new[] { (-1.5, -0.5), (1.5, -0.5), (-1.5, 0.5) }
+                .Select(p => w.Add("IFCCARTESIANPOINT", FormattableString.Invariant($"({(c * p.Item1 + s * p.Item2):R},{(-s * p.Item1 + c * p.Item2):R})")))
+                .ToArray();
+            int loop = w.Add("IFCPOLYLINE", $"(#{points[0]},#{points[1]},#{points[2]},#{points[0]})");
+            int profile = w.Add("IFCARBITRARYCLOSEDPROFILEDEF", $".AREA.,$,#{loop}");
+            int solid = w.Add("IFCEXTRUDEDAREASOLID", $"#{profile},#{profileFrame},#{zAxis},2.");
+            int rep = w.Add("IFCSHAPEREPRESENTATION", $"$,'Body','SweptSolid',(#{solid})");
+            int shape = w.Add("IFCPRODUCTDEFINITIONSHAPE", $"$,$,(#{rep})");
+            int opening = model.OpeningEntity[id];
+            var snapshot = model.Snapshot();
+            w.ReplaceArgs(Array.FindIndex(snapshot, e => e.Id == model.OpeningPlacement[id]), $"$,#{placement}");
+            var args = IfcExporter.SplitStepArguments(model.Find(opening).Args);
+            args[6] = $"#{shape}";
+            w.ReplaceArgs(Array.FindIndex(snapshot, e => e.Id == opening), string.Join(',', args));
+            model.ApplyQuantities();
+            return model.LengthQuantities(opening);
+        }
+    }
+
+    [Fact]
     public void CurvedWall_WithoutDecodedBodyKeepsTheOriginalFallbackFrame()
     {
         // An arc location and wall box alone don't establish a through-cut's depth.

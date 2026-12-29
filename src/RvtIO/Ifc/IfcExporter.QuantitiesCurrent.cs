@@ -699,16 +699,23 @@ public partial class IfcExporter
             || ModelPlacementCurrent(context.W, context.IndexById, placementReference, stopAt: context.SitePlacementIds) is not { } placement)
             return null;
 
-        // Find the cutter, not its placement origin (which can be a corner). The midpoint of
-        // the profile bounds plus half the sweep locates it in the same model frame as the arc.
-        double[] centre = new double[3];
-        for (int i = 0; i < 3; i++)
+        // Bound the profile along the model axes: the midpoint of a local box can move
+        // when an asymmetric profile is re-expressed in a different opening frame.
+        double minX = double.PositiveInfinity, minY = double.PositiveInfinity;
+        double maxX = double.NegativeInfinity, maxY = double.NegativeInfinity;
+        foreach (var p in loop)
         {
-            int axis = i;
-            centre[i] = origin[i] + (loop.Min(p => p[axis]) + loop.Max(p => p[axis]) + sweepAxis[i] * body.Depth) / 2;
+            var modelOffset = placement.Axes.Apply(p);
+            minX = Math.Min(minX, modelOffset[0]);
+            maxX = Math.Max(maxX, modelOffset[0]);
+            minY = Math.Min(minY, modelOffset[1]);
+            maxY = Math.Max(maxY, modelOffset[1]);
         }
-        centre = placement.ToWorld(centre);
-        if (HorizontalArcTangentAtCurrent(host.Location, centre[0] / FeetToMetres, centre[1] / FeetToMetres) is not { } tangent)
+        var centre = placement.ToWorld(origin);
+        var sweep = placement.Axes.Apply(sweepAxis);
+        double x = centre[0] + (minX + maxX + sweep[0] * body.Depth) / 2;
+        double y = centre[1] + (minY + maxY + sweep[1] * body.Depth) / 2;
+        if (HorizontalArcTangentAtCurrent(host.Location, x / FeetToMetres, y / FeetToMetres) is not { } tangent)
             return null;
         var frame = new FrameCurrent(tangent, [-tangent[1], tangent[0], 0], [0, 0, 1]);
         return HostAxisOpeningQuantitiesCurrent(placement.Axes, frame, body);
