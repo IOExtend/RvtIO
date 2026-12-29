@@ -31,10 +31,12 @@ namespace RvtIO.Scene;
 /// <para>Values are text: the display string of <see cref="Parameter.AsValueString()"/>, with the invariant culture, and only
 /// where it is the text Revit shows. A string is the stored text; a double is its value in the display unit and the unit symbol
 /// (<c>3200.4 mm</c>) when the unit comes from the parameter's measurement spec and is mm, m², m³, ° or A, and is
-/// left out otherwise (no spec, as for every built-in double, whose unit the reader only guesses from the parameter name, or
-/// another unit of the reader, such as K, which Revit may show in another one); an integer of a shared, project or family parameter
-/// (a plain integer or a Yes/No, shown as 1 or 0) is the number in decimal; a built-in integer, which may be an
-/// enumeration, and an element id are left out. Typed property values are not written.</para>
+/// left out otherwise (no spec, as for every built-in double, whose unit the reader only guesses from the parameter name,
+/// another unit of the reader, such as K, which Revit may show in another one, or a stationing, distance, roughness,
+/// section property, section or reinforcement area, site angle or rotation spec, whose label follows the document's
+/// format); an integer of a shared, project or family parameter (a plain integer or a Yes/No, shown as 1 or 0) is the
+/// number in decimal; a built-in integer, which may be an enumeration, and an element id are left out. Typed property
+/// values are not written.</para>
 /// </remarks>
 public static class RvtSceneReader
 {
@@ -697,12 +699,9 @@ public static class RvtSceneReader
         StorageType.String => parameter.Value as string,
         // The unit form of AsValueString, with a unit resolved from the parameter's measurement spec. Without a spec (every
         // built-in double) the reader guesses the unit from the parameter name, as for the factor TEXT_WIDTH_SCALE: left out.
-        StorageType.Double when parameter.Value is double value && parameter.SpecType is { } spec && parameter.UnitSymbol is { } unit
+        StorageType.Double when parameter.Value is double value && parameter.SpecType is { } spec
+            && ListedSpecs.Contains(SpecName(spec)) && parameter.UnitSymbol is { } unit
             && ExactUnits.TryGetValue(unit, out double exact) && parameter.ConversionFactor == exact
-            && !spec.Contains(":surfaceAreaPerUnitLength-", StringComparison.Ordinal)
-            // Stationing can be written as a station label such as 1+024.555, which follows the document's format.
-            && !spec.Contains(":stationing-", StringComparison.Ordinal)
-            && !spec.Contains(":stationingInterval-", StringComparison.Ordinal)
             => string.Create(CultureInfo.InvariantCulture, $"{value * exact:G6} {unit}"),
         // A user parameter that stores an integer is an Integer or a Yes/No, both shown by AsValueString as the number. A
         // built-in one may be an enumeration, which the public API cannot tell from a number, so it is left out.
@@ -711,6 +710,26 @@ public static class RvtSceneReader
         // An ElementId: the public API does not give the name Revit shows for the referenced element.
         _ => null,
     };
+
+    /// <summary>The specs, by name, whose numbers are listed. The reader has one of the units below for other specs too, but
+    /// that is not enough to list them: their label follows the document's format of the spec, such as a station
+    /// 1+024.555, degrees, minutes and seconds for a site angle or inches for a roughness.</summary>
+    private static readonly HashSet<string> ListedSpecs = new(StringComparer.Ordinal)
+    {
+        "length", "sheetLength", "decimalSheetLength", "cableTraySize", "conduitSize", "wireDiameter", "ductSize",
+        "ductInsulationThickness", "ductLiningThickness", "pipeSize", "pipeDimension", "pipeInsulationThickness",
+        "barDiameter", "crackWidth", "reinforcementCover", "reinforcementLength", "reinforcementSpacing", "displacement",
+        "sectionDimension", "area", "crossSection", "volume", "reinforcementVolume", "angle", "current",
+    };
+
+    /// <summary>The name of a spec without its discipline and version, which a spec id may lack: "length" of
+    /// autodesk.spec.aec:length-2.0.0.</summary>
+    private static string SpecName(string spec)
+    {
+        string name = spec[(spec.LastIndexOf(':') + 1)..];
+        int dash = name.IndexOf('-');
+        return dash > 0 ? name[..dash] : name;
+    }
 
     /// <summary>The display units whose factor converts Revit's internal unit (foot, square foot, cubic foot, radian, ampere) to
     /// them (the cubic one to ten digits, beyond the six the text shows). Values in the other units of the
