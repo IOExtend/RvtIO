@@ -2458,9 +2458,18 @@ public partial class RvtFileReader
         ownPartitionWallParts = null;
         // the exact framing of the partition streams (PartitionFraming), when the class table names its marker classes and the id width is known
         var formats = FormatsSchema.TryRead(root);
-        var framing = formats != null && PartitionFraming.TagsOf(formats, allowUnsigned: true) is { } framingTags
-            && SchemaRelease.IdWidth(SchemaRelease.Effective(SchemaRelease.Saved(BasicFileInfoReader.Read(root).GetValueOrDefault("RevitVersion")),
-                SchemaRelease.FromSchema(formats))) is int framingIdWidth ? (Tags: framingTags, IdWidth: framingIdWidth) : ((PartitionFraming.Tags Tags, int IdWidth)?)null;
+        var release = formats == null ? null : SchemaRelease.Effective(
+            SchemaRelease.Saved(BasicFileInfoReader.Read(root).GetValueOrDefault("RevitVersion")), SchemaRelease.FromSchema(formats));
+        var framingIdWidth = SchemaRelease.IdWidth(release);
+        var framingTags = formats == null ? null : PartitionFraming.TagsOf(formats, allowUnsigned: true);
+        if (formats != null && framingTags is { Unsigned: true })
+        {
+            // An older schema without a recognized release still declares the width of its element id.
+            if (ElemTableLayout.DisagreesWithRelease(formats)) framingIdWidth = null;
+            else if (framingIdWidth is null) framingIdWidth = ElemTableLayout.IdWidth(formats);
+        }
+        var framing = framingTags is { } tags && framingIdWidth is int width ? (Tags: tags, IdWidth: width)
+            : ((PartitionFraming.Tags Tags, int IdWidth)?)null;
 
         var routingLog = _options.ResolveCurrentCopies ? diag : null;
         var routingInputs = partEntries.Count > 1 ? ReadRoutingInputs(root, formats, routingLog) : null;

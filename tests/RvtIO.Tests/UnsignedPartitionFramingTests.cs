@@ -13,15 +13,15 @@ namespace RvtIO.Tests;
 /// 4 bytes per record. The streams are built here byte by byte; no Revit file is needed.</summary>
 public class UnsignedPartitionFramingTests
 {
-    /// <summary>A class table whose ContentMarker has the class id of release 2016 (744). <paramref name="signature"/> adds the
-    /// SignatureMarker class, <paramref name="elementTable"/> the classes of Global/ElemTable with 4-byte ids.</summary>
-    internal static FormatsSchema Schema(bool signature = false, bool elementTable = false)
-        => new(TfSchemaReader.Parse(SchemaBytes(signature, elementTable)));
+    /// <summary>A class table whose ContentMarker has the class id of release 2016 (744), or an unlisted id one number later.
+    /// <paramref name="signature"/> adds the SignatureMarker class, <paramref name="elementTable"/> the classes of Global/ElemTable with 4-byte ids.</summary>
+    internal static FormatsSchema Schema(bool signature = false, bool elementTable = false, int markerShift = 0)
+        => new(TfSchemaReader.Parse(SchemaBytes(signature, elementTable, markerShift)));
 
-    private static byte[] SchemaBytes(bool signature = false, bool elementTable = false)
+    private static byte[] SchemaBytes(bool signature = false, bool elementTable = false, int markerShift = 0)
     {
         var writer = new SchemaStreamEditorTests.Writer();
-        for (int id = 12; id < 743; id++) writer.Top(new Cls("Filler" + id, new NoRef(), 1, [], []));
+        for (int id = 12; id < 743 + markerShift; id++) writer.Top(new Cls("Filler" + id, new NoRef(), 1, [], []));
         foreach (string name in new[] { "ContentKey", "ContentMarker", "SegmentMarker", "SegmentCheckback" })
             writer.Top(new Cls(name, new NoRef(), 1, [], []));
         if (signature) writer.Top(new Cls("SignatureMarker", new NoRef(), 1, [], []));
@@ -311,6 +311,37 @@ public class UnsignedPartitionFramingTests
 
             Assert.Contains("segments of the exact framing", diagnostics.ToString());
             Assert.Equal([project], read.Elements.Select(e => e.Id).Order());
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void AnUnlistedMarkerWithoutASavingYear_StillCutsTheUnsignedStreamByTheDeclaredIdWidth()
+    {
+        var schema = Schema(elementTable: true, markerShift: 1);
+        Assert.Null(SchemaRelease.FromSchema(schema));
+        string path = Path.Combine(Path.GetTempPath(), $"rvtio-unsigned-{Guid.NewGuid():N}.rvt");
+        try
+        {
+            using (var root = RootStorage.Create(path, OpenMcdf.Version.V3))
+            {
+                using (var info = root.CreateStream("BasicFileInfo")) info.Write(RvtWriterTests.BuildBasicFileInfoBytes(null));
+                using (var projectInfo = root.CreateStream("ProjectInformation")) projectInfo.Write([1, 2, 3, 4]);
+                using (var latest = root.CreateStorage("Formats").CreateStream("Latest")) latest.Write(PagedStreamCodec.Encode([], SchemaBytes(elementTable: true, markerShift: 1)));
+                WriteElemTable(root, schema, 1001);
+                using var partition = root.CreateStorage("Partitions").CreateStream("0");
+                byte[] body = BlockBody(0x0725);
+                partition.Write(Stream(PartitionFraming.TagsOf(schema, allowUnsigned: true)!.Value, plusFour: true, signed: false, 100,
+                    new Block(false, [new(1001, body)])));
+            }
+            var diagnostics = new StringWriter();
+            var read = new RvtFileReader(new RvtReaderOptions { DiagnosticOutput = diagnostics }).Read(path);
+
+            Assert.Contains("Chunks: 3 segments of the exact framing", diagnostics.ToString());
+            Assert.Equal([1001], read.Elements.Select(e => e.Id).Order());
         }
         finally
         {
