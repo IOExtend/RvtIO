@@ -420,15 +420,17 @@ internal static partial class ShadedViewport
             bool solarRoofWindow = showEdges && view.SolarStudy != null && category == (int)BuiltInCategory.OST_Windows
                 && element.SerializedHostId is > 0 and int roofId
                 && document.GetElement(roofId)?.CategoryId == (int)BuiltInCategory.OST_Roofs;
+            // Use the same display rings for outline incidence and drawing, even when a duplicate draws the face.
+            var visibleFaces = geometry.Faces.Select(face => face.DisplayFace).Where(face =>
+                face.OuterVertices is { Count: >= 3 } && !face.EarlierState
+                && !ElevationPrinter.MeshHiddenInView(document, face, hiddenCategories));
             // A Realistic view outlines the round bodies; the lines along a fillet are the edges of its neighbours.
             var cylinderEdges = solarRailing || showEdges && display is { Surfaces: 7 or 8 }
-                ? ElevationPrinter.CylinderOutlineEdges(element.Id, geometry, camera.Look,
+                ? ElevationPrinter.CylinderOutlineEdges(element.Id, geometry, visibleFaces, camera.Look,
                     closedOnly: !solarRailing && display!.Surfaces == 8) : null;
-            foreach (var source in geometry.Faces)
+            foreach (var face in visibleFaces)
             {
-                var face = source.DisplayFace;
-                if (face.OuterVertices is not { Count: >= 3 } ring || face.EarlierState
-                    || ElevationPrinter.MeshHiddenInView(document, face, hiddenCategories)) continue;
+                var ring = face.OuterVertices!;
                 bool rpcMesh = rpcType != null && face.PolygonMesh;
                 var normal = face.Normal;
                 double facing = Dot(normal[0], normal[1], normal[2], camera.Look);
