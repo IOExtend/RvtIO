@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Reflection;
 using IOScene;
 using RvtIO.BuiltIns;
+using RvtIO.Compact;
 using RvtIO.Meshes;
 using RvtIO.Model;
 using RvtIO.Parsing;
@@ -1889,6 +1890,31 @@ public class RvtSceneReaderTests
         var document = MapOne(new Element { Id = Wall, UniqueId = "w", Parameters = [angle, power, perLength] });
         Assert.Equal("45 \u00B0", Assert.Single(Texts(document)).Value);
         Assert.Empty(document.Validate());
+    }
+
+    [Fact]
+    public void StationingIsLeftOutBecauseItsLabelFollowsTheDocumentFormat()
+    {
+        // 1024.555 m stored in feet: the reader converts it to millimetres as a length, but a document with the
+        // stationingMeters format labels it 1+024.555.
+        const string Spec = "autodesk.spec.aec.infrastructure:stationing-1.0.0";
+        double stored = 1024.555 / Foot;
+        var stationing = User(910, "Station", stored);
+        stationing.SpecType = Spec;
+        stationing.UnitSymbol = "mm";
+        stationing.ConversionFactor = 304.8;
+        var document = MapOne(new Element { Id = Wall, UniqueId = "w", Parameters = [stationing] });
+
+        Assert.Empty(Texts(document));
+        Assert.Empty(document.Validate());
+
+        var schema = new TfBlockDeserializer.DocumentSchemaMap(0, 0, []);
+        var sdk = UnitSchemaEvaluator.EvaluateDisplay(schema, out _)!;
+        var units = new TfBlockDeserializer.UnitsElemOptions(77, -1, 1, 10, 50, new TfBlockDeserializer.UnitOptions(
+            [new TfBlockDeserializer.UnitFormatOption(Spec, "", "autodesk.unit.unit:stationingMeters-1.0.0", 0.001, 0, 0, 0, 0, 0, 0, 0)],
+            1, 0, 0, 2));
+        var settings = CompactFormatSettings.Create(units, sdk, (schema, schema))!;
+        Assert.Equal("1+024.555", RvtIO.Compact.CompactValueFormatter.Format(stored, Spec, settings));
     }
 
     [Fact]

@@ -700,6 +700,9 @@ public static class RvtSceneReader
         StorageType.Double when parameter.Value is double value && parameter.SpecType is { } spec && parameter.UnitSymbol is { } unit
             && ExactUnits.TryGetValue(unit, out double exact) && parameter.ConversionFactor == exact
             && !spec.Contains(":surfaceAreaPerUnitLength-", StringComparison.Ordinal)
+            // Stationing can be written as a station label such as 1+024.555, which follows the document's format.
+            && !spec.Contains(":stationing-", StringComparison.Ordinal)
+            && !spec.Contains(":stationingInterval-", StringComparison.Ordinal)
             => string.Create(CultureInfo.InvariantCulture, $"{value * exact:G6} {unit}"),
         // A user parameter that stores an integer is an Integer or a Yes/No, both shown by AsValueString as the number. A
         // built-in one may be an enumeration, which the public API cannot tell from a number, so it is left out.

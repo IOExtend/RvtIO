@@ -447,7 +447,8 @@ API between minor releases.
   internal one, which has feet in place of metres: 18 Pa read as `5.4864 Pa` and 57 L/s as `2.01294 m/s`. Flow is now in L/s and
   apparent power in VA; a linear force is in N/m, an area force in N/m², a mass per length in kg/m and an area per length in m²/m.
   A temperature is in K, the unit it is stored in, instead of the same number with °C. Roughness, distance, stationing, section and
-  reinforcement areas, site angles and rotations now have their unit, so a scene lists those of its parameters too. A spec without a
+  reinforcement areas, site angles and rotations now have their unit, so a scene lists those of its parameters too; stationing and
+  its interval stay out of a scene, where their label can be a station format the reader does not reproduce. A spec without a
   known conversion, such as viscosity, has a null `UnitSymbol` and `ConversionFactor` instead of an empty symbol and 1, and
   `AsValueString` gives the stored number. Code that converted these values itself must stop doing so. `Value` and the IFC export are
   unchanged (#549).
