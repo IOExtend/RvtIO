@@ -526,6 +526,29 @@ public class RecordRoutingTests
         Assert.Equal(new (long, int)[] { (1, 2), (4, 3) }, stale[1]);
     }
 
+    [Fact]
+    public void FramedRoutingNamesCopiesByLengthWhereTheirTotalLengthIsUnique()
+    {
+        var census = new RecordRouting.Census
+        {
+            Schema = FormatsSchema.TryParse(Schema())!, Tags = new(1, 2, 3, 4, 5), IdWidth = 4,
+        };
+        var frames = new List<PartitionFraming.Framed?>
+        {
+            new([[1, 2], [3, 4, 5], [6, 7, 8, 9], [10, 11, 12, 13, 14]], [new(101, 10, 0, 2)], census.IdWidth, Partition: 1),
+            new([[1, 2, 3], [4, 5, 6, 7]], [new(101, 10, 0, 3)], census.IdWidth, Partition: 2),
+            new([[8, 9], [10, 11, 12, 13, 14]], [new(101, 10, 0, 2)], census.IdWidth, Partition: 3),
+            new([[15, 16, 17, 18], [19, 20, 21, 22, 23]], [new(101, 10, 0, 4)], census.IdWidth, Partition: 4),
+        };
+        ElemTableLayout.Row[] rows = [new(10, 10, 0, 0, -1, 0)];
+        Assert.True(RecordRouting.TryCollectFramed(census, rows, frames, [17, 17, 17, 17]));
+
+        Assert.Equal(System.Security.Cryptography.SHA256.HashData([1, 2]), census.Digests[(10, 1)]);
+        Assert.Equal(BitConverter.GetBytes(3L), census.Digests[(10, 2)]);
+        Assert.Equal(System.Security.Cryptography.SHA256.HashData([8, 9]), census.Digests[(10, 3)]);
+        Assert.Equal(BitConverter.GetBytes(4L), census.Digests[(10, 4)]);
+    }
+
     /// <summary>The bytes of the stale ranges leave the chunks: a range inside a chunk, a range that runs from one chunk into
     /// the next, a range at the very end. A chunk no range reaches is the same array.</summary>
     [Fact]

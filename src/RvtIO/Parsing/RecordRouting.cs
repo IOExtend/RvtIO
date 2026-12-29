@@ -139,6 +139,13 @@ internal static class RecordRouting
                 copyLengths.TryGetValue((item.Owner, item.Partition), out long length);
                 copyLengths[(item.Owner, item.Partition)] = length + item.Length;
             }
+        var copiesByLength = new Dictionary<(ulong Owner, long Length), int>();
+        foreach (var (copy, length) in copyLengths)
+        {
+            var key = (copy.Owner, length);
+            copiesByLength.TryGetValue(key, out int count);
+            copiesByLength[key] = count + 1;
+        }
         foreach (var frame in frames)
         {
             int partition = frame!.Partition!.Value;
@@ -151,7 +158,7 @@ internal static class RecordRouting
                     if (!hashers.TryGetValue(item.Owner, out var hasher))
                     {
                         long length = copyLengths[(item.Owner, partition)];
-                        if (!census.Holders[item.Owner].Exists(other => other != partition && copyLengths[(item.Owner, other)] == length))
+                        if (copiesByLength[(item.Owner, length)] == 1)
                         {
                             census.Digests[(item.Owner, partition)] = BitConverter.GetBytes(length);
                             continue;
