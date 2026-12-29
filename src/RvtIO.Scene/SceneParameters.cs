@@ -59,8 +59,8 @@ internal sealed class SceneParameters
             Value = SceneValue.FromText(text),
         });
 
-        // Several built-in parameters share a caption: the level of an instance is stored under up to three of them.
-        var written = new HashSet<(string Name, string Text)>();
+        // Built-in parameters can share a caption and a text, and each has its own key. Only a repeated entry of one of them is left out.
+        var written = new HashSet<(int Id, string Text)>();
         // The built-in entries written from the parameter list; the IFC entries repeat an authored operation.
         HashSet<int>? writtenBuiltIns = null;
 
@@ -95,7 +95,7 @@ internal sealed class SceneParameters
             }
             else
                 text = UserText(parameter, isType);
-            if (text is { } && (parameter.Id > 0 || parameter.StorageType == StorageType.String || written.Add((caption, text))))
+            if (text is { } && (parameter.Id > 0 || parameter.StorageType == StorageType.String || written.Add((parameter.Id, text))))
             {
                 Add(parameter.Id, caption, text);
                 if (parameter.Id < 0) (writtenBuiltIns ??= []).Add(parameter.Id);

@@ -161,13 +161,25 @@ public class SceneParametersTests
     }
 
     [Fact]
-    public void ParametersOfOneCaptionAndTextAreWrittenOnce()
+    public void BuiltInParametersOfOneCaptionAndTextKeepTheirKeys()
     {
         var element = new Element
         {
-            Id = 1, Parameters = [Reference(BuiltInParameter.LEVEL_PARAM, Level), Reference(BuiltInParameter.SCHEDULE_LEVEL_PARAM, Level)],
+            Id = 1,
+            Parameters =
+            [
+                Reference(BuiltInParameter.LEVEL_PARAM, Level), Reference(BuiltInParameter.SCHEDULE_LEVEL_PARAM, Level),
+                // a repeated entry of one of them
+                Reference(BuiltInParameter.LEVEL_PARAM, Level),
+            ],
         };
-        Assert.Equal([("Level", "Level 1")], Read(element));
+        var properties = new SceneParameters(RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [element, new Element { Id = Level, Name = "Level 1", CategoryId = (int)BuiltInCategory.OST_Levels }],
+        })).Read(element, isType: false);
+        Assert.Equal(
+            [("revit:bip:-1001952", "Level", "Level 1"), ("revit:bip:-1002062", "Level", "Level 1")],
+            properties.Select(property => (property.Key, property.Name, property.Value.Text)));
     }
 
     [Fact]
