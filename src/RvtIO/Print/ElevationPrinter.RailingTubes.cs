@@ -159,7 +159,9 @@ public static partial class ElevationPrinter
     {
         if (Math.Abs(vertical[2] - 1) > 1e-9 || origin.Length != 3
             || geometry is not { BrepSolids: [{ IsClosed: true } solid], UnresolvedSymbol: false }
-            || solid.FaceIndices.Count != geometry.Faces.Count) return null;
+            || solid.FaceIndices.Count != geometry.Faces.Count
+            // The synthesized silhouette has no source flags, so fall back to the visible faces of a partially hidden body.
+            || geometry.Faces.Any(face => face.EarlierState)) return null;
         var caps = geometry.Faces.Where(face => face is { PlaneSurface: true, CurvedSurface: false,
             OuterVertices.Count: >= 3 } && Math.Abs(Math.Abs(face.Normal[2]) - 1) < 1e-9)
             .OrderByDescending(face => face.OuterVertices![0][2]).ToArray();

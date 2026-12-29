@@ -352,6 +352,12 @@ public class ElevationPrinterTests
             Assert.All(content.Faces, face => Assert.All(face.Points,
                 point => Assert.InRange(point.X, (1 - corner) * FeetToMillimetres, (1 + corner) * FeetToMillimetres)));
         }
+
+        if (circularCaps && lit)
+        {
+            foreach (var face in faces) face.GInfoFlags = 0x000882E4;
+            Assert.Null(ElevationPrinter.Collect(document, "east", planeView: view));
+        }
     }
 
     [Theory]
