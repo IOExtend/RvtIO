@@ -13,7 +13,7 @@ namespace RvtIO.Parsing;
 /// schema instead of fixed class numbers (they differ per release: ContentMarker 779 in 2020, 817 in 2022, 869 in 2023, 891 in
 /// 2024, 913 in 2025, 931 in 2026).
 ///
-///   stream   := u32 9, u32 0, block*, terminal
+///   stream   := u32 9 (7 before Revit 2018), u32 0, block*, terminal
 ///   block    := u16 ContentMarker, u32 pointer (0 = the null-key map, 0xFFFFFFFF = a keyed block), [pointer != 0: u16 ContentKey],
 ///               u32 owner count, [pointer != 0: 16-byte key], segment*, empty segment, u16 SignatureMarker, u32 n, n bytes, u32 m, 2*m bytes
 ///   terminal := ContentMarker, pointer 0, owner count 0xFFFFFFFF
@@ -313,7 +313,7 @@ internal static partial class PartitionFraming
         {
             var input = open();
             using var rented = input.Pages as IDisposable; // the pooled page window, returned when the walk ends
-            Require(input.U32() == 9 && input.U32() == 0, "format");
+            Require(input.U32() == (tags.Unsigned ? 7u : 9u) && input.U32() == 0, "format");
             var keys = new HashSet<string>();
             var scratch = new InflateScratch();
 #if RVTIO_EXACT_ZLIB

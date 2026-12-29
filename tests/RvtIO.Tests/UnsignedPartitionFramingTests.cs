@@ -7,8 +7,8 @@ using NoRef = RvtIO.Tests.SchemaStreamEditorTests.NoRef;
 
 namespace RvtIO.Tests;
 
-/// <summary>The partition framing of schemas without a SignatureMarker class (Revit releases before 2018, as public reports of
-/// Autodesk's sample projects describe them): no block carries a signature, and a chain's declared size is its record sizes plus
+/// <summary>The partition framing of schemas without a SignatureMarker class (Revit releases before 2018, measured on the
+/// templates Autodesk installs for 2014 to 2016): the stream starts with 7 instead of 9, no block carries a signature, and a chain's declared size is its record sizes plus
 /// 4 bytes per record. The streams are built here byte by byte; no Revit file is needed.</summary>
 public class UnsignedPartitionFramingTests
 {
@@ -41,7 +41,7 @@ public class UnsignedPartitionFramingTests
     {
         using var stream = new MemoryStream();
         using var writer = new BinaryWriter(stream);
-        writer.Write(9u);
+        writer.Write(tags.Unsigned ? 7u : 9u);
         writer.Write(0u);
         for (int index = 0; index < blocks.Length; index++)
         {
@@ -195,6 +195,10 @@ public class UnsignedPartitionFramingTests
         // the sizes of the older layout with a signature behind the block: the signature is not a block
         var withSignature = Stream(UnsignedTags() with { SignatureMarker = signedTags.SignatureMarker }, plusFour: true, signed: true, 100, Blocks);
         Assert.Equal("content-marker", Walk(withSignature, UnsignedTags()).Failure);
+        // the first number of the stream belongs to the layout
+        byte[] wrongStart = Unsigned();
+        wrongStart[0] = 9;
+        Assert.Equal("format", Walk(wrongStart, UnsignedTags()).Failure);
         // sizes of the records alone and no signature
         Assert.Equal("chain-counts", Walk(Stream(UnsignedTags(), plusFour: false, signed: false, 100, Blocks), UnsignedTags()).Failure);
     }
