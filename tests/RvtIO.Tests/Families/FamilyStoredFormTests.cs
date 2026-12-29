@@ -64,6 +64,37 @@ public class FamilyStoredFormTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AKeptFormOfCoincidentFacesEnclosesNoVolume(bool reversed)
+    {
+        GeoFace Face(double[] normal, params double[][] corners) => new(corners[0], normal) { OuterVertices = [.. corners] };
+        double[] a = [0, 0, 0], b = [1, 1, 2], c = [1, 3, 1];
+        GeoFace[] stored = reversed
+            ? [Face([1, 0, 0], a, c, b), Face([-1, 0, 0], c, a, b)]
+            : [Face([-1, 0, 0], a, b, c), Face([1, 0, 0], b, a, c)];
+
+        Assert.Null(FamilyCombine.Outward(stored));
+    }
+
+    [Fact]
+    public void AKeptFormOfFourFacesEnclosesItsVolume()
+    {
+        GeoFace Face(double[] normal, params double[][] corners) => new(corners[0], normal) { OuterVertices = [.. corners] };
+        double[] a = [0, 0, 0], b = [1, 1, 2], c = [1, 3, 1], d = [0, 0, 1];
+        GeoFace[] stored =
+        [
+            Face([-1, 0, 0], a, b, c), Face([1, 0, 0], a, c, d),
+            Face([-1, 0, 0], a, d, b), Face([1, 0, 0], b, d, c),
+        ];
+
+        var outward = FamilyCombine.Outward(stored);
+
+        Assert.NotNull(outward);
+        Assert.Equal(1.0 / 3, ClosedSolid.Volume(outward!), 9);
+    }
+
+    [Theory]
     [InlineData(1)]
     [InlineData(2)]
     [InlineData(6)]

@@ -179,11 +179,12 @@ internal static class FamilyCombine
     {
         var faces = new List<GeoFace>();
         double[]? origin = null;
-        double volume = 0;
+        double volume = 0, spread = 0;
+        double ringTerms = 0;
         foreach (var held in stored)
         {
             if (held.OuterVertices is not { Count: >= 3 } outer || held.InnerVertices?.Any(ring => ring.Count < 3) == true) return null;
-            var across = Newell(outer);
+            var across = Newell(outer, out double acrossScale, boundRounding: true);
             double length = Math.Sqrt(Dot(across, across));
             // A sliver has no area and is no part of the shape, as Read leaves it.
             if (!(length > 0) || !held.Normal.All(double.IsFinite)) continue;
@@ -194,19 +195,28 @@ internal static class FamilyCombine
             var normal = turned ? [-across[0] / length, -across[1] / length, -across[2] / length] : new[] { across[0] / length, across[1] / length, across[2] / length };
             double area = length / 2;
             face.InnerVertices = null;
+            double faceTerms = outer.Count;
             foreach (var hole in held.InnerVertices ?? [])
             {
-                var around = Newell(hole);
+                var around = Newell(hole, out double aroundScale, boundRounding: true);
                 area -= Math.Sqrt(Dot(around, around)) / 2;
+                acrossScale += aroundScale;
+                faceTerms += hole.Count;
                 (face.InnerVertices ??= []).Add(Dot(around, normal) > 0 ? [.. hole.AsEnumerable().Reverse()] : [.. hole]);
             }
             face.Normal = normal;
             // Measure from the shell so a large placement does not dominate the signed sum.
             origin ??= outer[0];
-            volume += area * Dot(normal, Minus(outer[0], origin)) / 3;
+            var offset = Minus(outer[0], origin);
+            volume += area * Dot(normal, offset) / 3;
+            // The pyramids of a flat shell cancel to zero; bound their rounding by machine epsilon times their sizes.
+            spread += acrossScale * (Math.Abs(offset[0]) + Math.Abs(offset[1]) + Math.Abs(offset[2])) / 6;
+            ringTerms = Math.Max(ringTerms, faceTerms);
             faces.Add(face);
         }
-        if (volume == 0 || !double.IsFinite(volume) || !Closed(faces)) return null;
+        // Include accumulation within a face and across the shell, in addition to the per-face arithmetic.
+        double roundoff = (faces.Count + ringTerms + 16) * (Math.BitIncrement(1.0) - 1.0) * spread;
+        if (!double.IsFinite(volume) || !(Math.Abs(volume) > roundoff) || !Closed(faces)) return null;
         // A shape that the faces look into is turned over.
         if (volume < 0)
             foreach (var face in faces)
@@ -1003,16 +1013,31 @@ internal static class FamilyCombine
         return Apart(point, (a.X + t * dx, a.Y + t * dy));
     }
 
-    private static double[] Newell(IReadOnlyList<double[]> ring)
+    private static double[] Newell(IReadOnlyList<double[]> ring) => Newell(ring, out _, boundRounding: false);
+
+    // The Newell vector of a ring and the sum of the magnitudes of the products it adds, for bounding rounding.
+    private static double[] Newell(IReadOnlyList<double[]> ring, out double scale, bool boundRounding)
     {
         var origin = ring[0];
         double x = 0, y = 0, z = 0;
+        scale = 0;
         for (int i = 0; i < ring.Count; i++)
         {
             double[] a = Minus(ring[i], origin), b = Minus(ring[(i + 1) % ring.Count], origin);
-            x += (a[1] - b[1]) * (a[2] + b[2]);
-            y += (a[2] - b[2]) * (a[0] + b[0]);
-            z += (a[0] - b[0]) * (a[1] + b[1]);
+            double dx = (a[1] - b[1]) * (a[2] + b[2]);
+            double dy = (a[2] - b[2]) * (a[0] + b[0]);
+            double dz = (a[0] - b[0]) * (a[1] + b[1]);
+            x += dx;
+            y += dy;
+            z += dz;
+            if (boundRounding)
+            {
+                // Use the magnitudes before cancellation in either factor of each product.
+                double sx = Math.Abs(a[0]) + Math.Abs(b[0]);
+                double sy = Math.Abs(a[1]) + Math.Abs(b[1]);
+                double sz = Math.Abs(a[2]) + Math.Abs(b[2]);
+                scale += sy * sz + sz * sx + sx * sy;
+            }
         }
         return [x, y, z];
     }
