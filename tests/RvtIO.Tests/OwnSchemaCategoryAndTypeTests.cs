@@ -393,23 +393,31 @@ public class OwnSchemaCategoryAndTypeTests
     }
 
     /// <summary>A view, its viewer and its drawing have one name, in the model and in the JSON: the one the view stores, else a name of the table
-    /// that is not blank. A name the table has for the viewer or the drawing itself is not theirs.</summary>
+    /// that is not blank. A name the table has for the viewer or the drawing itself is not theirs, also where the view has none. An element
+    /// outside the element table is built without its class.</summary>
     [Theory]
-    [InlineData("North", null, "North")]
-    [InlineData("North", "Alias", "North")]
-    [InlineData("North", " ", "North")]
-    [InlineData(" ", "Alias", "Alias")]
-    [InlineData(null, "Alias", "Alias")]
-    [InlineData(null, " ", null)]
-    public void AViewItsViewerAndItsDrawingHaveOneName(string? stored, string? listed, string? expected)
+    [InlineData("North", null, "North", false)]
+    [InlineData("North", "Alias", "North", false)]
+    [InlineData("North", "Alias", "North", true)]
+    [InlineData("North", " ", "North", false)]
+    [InlineData(" ", "Alias", "Alias", false)]
+    [InlineData(null, "Alias", "Alias", false)]
+    [InlineData(null, "Alias", "Alias", true)]
+    [InlineData(null, " ", null, false)]
+    [InlineData(" ", null, null, false)]
+    [InlineData(" ", " ", null, true)]
+    public void AViewItsViewerAndItsDrawingHaveOneName(string? stored, string? listed, string? expected, bool discovered)
     {
-        static Element Of(int id, params string[] chain) => new()
-        {
-            Id = id, TypeId = -1, NativeRootClassName = chain[0], NativeRootClassChain = chain, NativeIsSymbol = false, ReadByOwnSchema = true,
-        };
         var info = new RevitFileInfo();
+        var state = StateWithViews();
         info.Elements.AddRange([Of(1006, "DBDrawing"), Of(1007, "Section", "Viewer"), Of(1008, "DBViewSection", "DBView")]);
-        var state = OwnState();
+        Element Of(int id, params string[] chain)
+        {
+            state.NativeRootClassNames[(uint)id] = chain[0];
+            var element = new Element { Id = id, TypeId = -1, ReadByOwnSchema = true, IsDiscovered = discovered };
+            if (!discovered) (element.NativeRootClassName, element.NativeRootClassChain, element.NativeIsSymbol) = (chain[0], chain, false);
+            return element;
+        }
         var (viewport, viewer) = (new TfBlockDeserializer.NativeParams(), new TfBlockDeserializer.NativeParams());
         viewport.Fields["1990:m_dbDrawingId"] = 1006;
         viewport.Fields["1990:m_dbViewId"] = 1008;
@@ -417,7 +425,7 @@ public class OwnSchemaCategoryAndTypeTests
         (state.NativeParams[1002], state.NativeParams[1007]) = (viewport, viewer);
         if (stored != null) state.WideNames[1008] = stored;
         if (listed != null) state.ElementNameTable[1008] = listed;
-        if (expected != null) (state.ElementNameTable[1006], state.ElementNameTable[1007]) = ("Sheet 1", "Sheet 2");
+        (state.ElementNameTable[1006], state.ElementNameTable[1007]) = ("Sheet 1", "Sheet 2");
 
         ElementBuilder.PostProcess(info, state);
 
@@ -431,6 +439,45 @@ public class OwnSchemaCategoryAndTypeTests
             Assert.Equal(expected != null ? [expected] : [], names);
         }
     }
+
+    /// <summary>The string found in the block of a view does not replace the name the file stores for the view, neither in the view nor in what
+    /// shows it. Where the file stores none, it stays the name.</summary>
+    [Theory]
+    [InlineData("North", "North")]
+    [InlineData(null, "Scan Alias")]
+    public void AStringOfTheBlockDoesNotReplaceTheStoredNameOfAView(string? stored, string expected)
+    {
+        static Element Of(int id, int category, string[] chain, params int[] references) => new()
+        {
+            Id = id, TypeId = -1, CategoryId = category, NativeRootClassName = chain[0], NativeRootClassChain = chain, NativeIsSymbol = false,
+            ReadByOwnSchema = true, References = [.. references],
+        };
+        var info = new RevitFileInfo();
+        info.Elements.AddRange([Of(1002, -2000515, ["Viewport"], 1008), Of(1007, -2000278, ["Section", "Viewer"], 1008),
+            Of(1008, -2000279, ["DBViewSection", "DBView"])]);
+        var state = OwnState();
+        var viewer = new TfBlockDeserializer.NativeParams();
+        viewer.Fields[WideNativeParams.ViewerViewKey] = 1008;
+        state.NativeParams[1007] = viewer;
+        if (stored != null) state.WideNames[1008] = stored;
+        (state.ViewNames[1007], state.ViewNames[1008]) = ("Scan Alias", "Scan Alias");
+
+        ElementBuilder.PostProcess(info, state);
+
+        Assert.All(info.Elements, element => Assert.Equal((expected, expected), (element.Name, element.ParameterById(-1005112)?.Value as string)));
+    }
+
+    /// <summary>A state whose schema has the classes of a view and of its viewer.</summary>
+    private static ParsingState StateWithViews() => new()
+    {
+        WideSchema = new FileSchema(new SchemaDocument
+        {
+            Classes = [new SchemaClass(20, "Viewer", 0, 1, [], []), new SchemaClass(21, "Section", 20, 1, [], []),
+                new SchemaClass(22, "DBView", 0, 1, [], []), new SchemaClass(23, "DBViewSection", 22, 1, [], []),
+                new SchemaClass(24, "DBDrawing", 0, 1, [], [])],
+        }),
+        R22View = true,
+    };
 
     /// <summary>The records of elements that are no viewer, view or drawing are not read again for a view: in scratch storage each read decodes the
     /// whole record.</summary>
@@ -460,7 +507,7 @@ public class OwnSchemaCategoryAndTypeTests
         {
             foreach (var element in byId.Values)
             {
-                Assert.Null(ElementBuilder.NameOfItsView(element, state));
+                Assert.Null(ElementBuilder.ViewOf(element, state));
                 Assert.Null(ElementBuilder.StoredType(element, byId, state));
             }
         }

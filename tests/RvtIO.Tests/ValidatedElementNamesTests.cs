@@ -142,7 +142,7 @@ public class ValidatedElementNamesTests
     public void AViewDoesNotTakeTheNameOfItsViewType(string typeClass, bool ownSchema, string? viewName, string? expected)
     {
         var type = new Element { Id = 500, Name = "Floor Plan", NativeRootClassName = typeClass, ValidatedIfcTypeOwnName = "Floor Plan" };
-        var viewer = new Element { Id = 100, Name = "Level 1", TypeId = 500, ReadByOwnSchema = ownSchema, StoredViewName = viewName };
+        var viewer = new Element { Id = 100, Name = "Level 1", TypeId = 500, ReadByOwnSchema = ownSchema, StandsForAView = viewName != null, StoredViewName = viewName };
         if (typeClass == "DBViewTypeAreaPlan") type.NativeRootClassChain = ["DBViewTypeAreaPlan", "DBViewType"];
         viewer.Parameters.Add(TypeLink(500));
         Assert.Equal(expected, Name(viewer, new ParsingState(), type));

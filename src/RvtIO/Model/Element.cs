@@ -462,6 +462,7 @@ namespace RvtIO.Model
             internal List<(ushort ClassId, int ElementId, bool Cutout)>? CutOutSteps;
             internal ReplacedCategory? Replaced;
             internal string? StoredViewName;
+            internal bool StandsForAView;
 
             internal SparseData ShallowCopy() => (SparseData)MemberwiseClone();
         }
@@ -3103,14 +3104,20 @@ namespace RvtIO.Model
             }
         }
 
+        /// <summary>In a file read by its own schema: a view, or a viewer or a drawing whose view the file stores. Its name is
+        /// <see cref="StoredViewName"/> or none.</summary>
+        [JsonIgnore]
+        internal bool StandsForAView
+        {
+            get => _sparse?.StandsForAView == true;
+            set
+            {
+                if (value || _sparse != null) SparseDataForWrite().StandsForAView = value;
+            }
+        }
+
         /// <summary>A view type or a class derived from it (that of an area plan).</summary>
         internal bool IsViewType => NativeRootClassName == "DBViewType" || NativeRootClassChain?.Contains("DBViewType") == true;
-
-        /// <summary>A view of any kind.</summary>
-        internal bool IsView => NativeRootClassName == "DBView" || NativeRootClassChain?.Contains("DBView") == true;
-
-        /// <summary>A viewer or an element of a class derived from it (a section, a callout, an elevation arrow).</summary>
-        internal bool IsViewer => NativeRootClassName == "Viewer" || NativeRootClassChain?.Contains("Viewer") == true;
 
         /// <summary>A viewport or an element of a class derived from it.</summary>
         internal bool IsViewport => NativeRootClassName == "Viewport" || NativeRootClassChain?.Contains("Viewport") == true;

@@ -2731,32 +2731,29 @@ internal static partial class ElementBuilder
             && own is { BlockCount: 1, TypeId: > 0 } && byId.GetValueOrDefault(own.TypeId.Value) is { NativeIsSymbol: true } type
             && e.CanTakeTypeFrom(type) && e.ReadReferences?.Contains(own.TypeId.Value) == true ? own.TypeId : null);
 
-    /// <summary>The stored name of a view itself, of the view of a viewer or of the view a drawing shows. Null where the link or the name is
-    /// not stored.</summary>
-    internal static string? NameOfItsView(Element e, ParsingState state)
+    /// <summary>The view an element is or stands for: a view itself, the view a viewer belongs to, or the one shown by the viewport of a drawing.
+    /// Null for any other element and where the link is not stored.</summary>
+    internal static uint? ViewOf(Element e, ParsingState state)
     {
         uint id = (uint)e.Id;
-        if (e.NativeRootClassName == "DBDrawing")
-            return ViewportsOfDrawings(state).TryGetValue(id, out uint viewport) ? StoredViewName(id, viewport, "1990:m_dbViewId", state) : null;
+        // An element outside the element table is built without its class, which is known all the same.
+        string? className = e.NativeRootClassName ?? state.NativeRootClassNames.GetValueOrDefault(id);
+        if (className == null) return null;
+        if (className == "DBDrawing")
+            return ViewportsOfDrawings(state).TryGetValue(id, out uint viewport) ? Linked(viewport, "1990:m_dbViewId") : null;
+        var chain = e.NativeRootClassChain ?? state.WideSchema?.ChainOf(className);
+        if (className == "DBView" || chain?.Contains("DBView") == true) return id;
         // The record of an element can lie in scratch storage: only that of a viewer is read.
-        return e.IsView ? NameOfView(id, state) : e.IsViewer ? StoredViewName(id, id, WideNativeParams.ViewerViewKey, state) : null;
+        return className == "Viewer" || chain?.Contains("Viewer") == true ? Linked(id, WideNativeParams.ViewerViewKey) : null;
+
+        uint? Linked(uint holder, string field) => state.NativeParams.TryGetValue(holder, out var record)
+            && record.Fields.TryGetValue(field, out int view) && view > 0 && (uint)view != id ? (uint)view : null;
     }
 
-    /// <summary>The view type a view stores, or the one stored by the view of a viewer or by the view a drawing shows: the viewport of the
-    /// drawing names both.</summary>
-    private static int? StoredViewType(Element e, ParsingState state)
-    {
-        uint id = (uint)e.Id;
-        if (e.IsView) return Stored(id, "m_dbViewTypeId");
-        if (!e.IsViewer && e.NativeRootClassName != "DBDrawing") return null;
-        int? view = e.NativeRootClassName == "DBDrawing"
-            ? ViewportsOfDrawings(state).TryGetValue(id, out uint viewport) ? Stored(viewport, "1990:m_dbViewId") : null
-            : Stored(id, WideNativeParams.ViewerViewKey);
-        return view is int shown ? Stored((uint)shown, "m_dbViewTypeId") : null;
-
-        int? Stored(uint holder, string field) =>
-            state.NativeParams.TryGetValue(holder, out var record) && record.Fields.TryGetValue(field, out int value) && value > 0 ? value : null;
-    }
+    /// <summary>The view type stored by the view an element is or stands for (<see cref="ViewOf"/>).</summary>
+    private static int? StoredViewType(Element e, ParsingState state) =>
+        ViewOf(e, state) is uint view && state.NativeParams.TryGetValue(view, out var record)
+        && record.Fields.TryGetValue("m_dbViewTypeId", out int type) && type > 0 ? type : null;
 
     /// <summary>The element can take its type from the other one: it is a type for it, or it stands for the symbol the element refers to
     /// (<see cref="SymbolBeforeViewport"/>).</summary>
@@ -4822,9 +4819,11 @@ internal static partial class ElementBuilder
                     if (state.ViewNames.TryGetValue((uint)r, out var shown)
                         && byId.TryGetValue(r, out var re) && re.CategoryId is int rc
                         && ViewCategories.Contains(rc) && rc != -2003100) // not the sheet itself
-                    { nm = shown; break; }
+                    { nm = re.StoredViewName ?? shown; break; }
             }
             if (nm == null) continue;
+            // The string of the block is a guess: the name the file stores for the view comes before it.
+            nm = e.StoredViewName ?? nm;
             Add(e, -1005112, "VIEW_NAME", nm);
             if (string.IsNullOrEmpty(e.Name) || e.Name != nm) e.Name = nm;
             archiveParameters?.Invoke(e);
@@ -8930,7 +8929,9 @@ internal static partial class ElementBuilder
                         || (elemByIdLookup.GetValueOrDefault(e.TypeId)?.NativeIsSymbol ?? false) == false));
             if (state?.ReadsOwnLayout != true) continue;
             // A view is named by itself, and a viewer and a drawing by their view, not by their type and whatever that was taken from.
-            e.StoredViewName = NameOfItsView(e, state);
+            uint? view = ViewOf(e, state);
+            e.StandsForAView = view != null;
+            e.StoredViewName = view is uint shown ? NameOfView(shown, state) : null;
             if (e.StoredViewName is { } viewName) (e.Name, e.StoresOwnName) = (viewName, true);
             // Without a stored name, one that has a type only because its view stores it keeps the name it had.
             else if (typedByRecord.Contains(e.Id) && ReferencedViewType(e, elemByIdLookup, state) == e.TypeId) e.StoresOwnName = true;

@@ -101,10 +101,10 @@ internal static class ValidatedElementNames
     private static IEnumerable<Validation> OwnNames(Element element, JsonReadFacts state)
     {
         uint id = (uint)element.Id;
-        // A string another source has for a view, its viewer or its drawing is not its name.
-        if (Named(element.StoredViewName))
+        // A string another source has for a view, its viewer or its drawing is not its name, also where the view has none.
+        if (element.StandsForAView)
         {
-            yield return new(element.StoredViewName!, "view");
+            if (Named(element.StoredViewName)) yield return new(element.StoredViewName!, "view");
             yield break;
         }
         if (state.WideNames.TryGetValue(id, out string? wideName) && Named(wideName)) yield return new(wideName, "wide-own-name");
