@@ -2144,7 +2144,11 @@ public partial class RvtFileReader
                     state.MaterialAppearances[id] = material;
                     state.MaterialNames[id] = (1, material.Name);
                 }
-                if (source.StairComponents is { } stair) state.StairMembershipRoots[id] = new(1, stair);
+                if (source.StairComponents is { } stair)
+                {
+                    state.StairMembershipRoots[id] = new(1, stair);
+                    state.SourceSchemaStairMembershipOwners.Add(id);
+                }
                 if (source.HostCuts is { } cuts)
                 {
                     state.HostCuttingElementIds[id] = cuts.Cutters;
@@ -2200,7 +2204,10 @@ public partial class RvtFileReader
                     state.ElemClassIdx[id] = (ushort)r22;
                     // the element's own root (its m_id is the id): the class number of the Revit 2022 table, by class name
                     if (source.OwnRoot)
+                    {
                         state.OwnedElementClassRoots[id] = new(1, (ushort)r22);
+                        state.SourceSchemaClassRootOwners.Add(id);
+                    }
                     if (captureIfcHosts && source.OwnRoot && source.Exact && r22 is 1772 or 1794 or 1829)
                         state.ComputedSymbolTargetClasses[id] = (1, (ushort)r22);
                     if (captureIfcHosts && source.OwnRoot && source.Exact && r22 is 3681 or 3742
@@ -4113,13 +4120,19 @@ public partial class RvtFileReader
         // the seed where it is counted; a root the count leaves out, such as one whose rewrite failed (unknown tag), keeps it
         if (state.WideSchema != null)
             foreach (var (_, _, classId, owner) in roots)
-                if (StairComponentSource.CountsClassRoot(state, classId, owner)) state.OwnedElementClassRoots.Remove(owner);
+                if (StairComponentSource.CountsClassRoot(state, classId, owner)
+                    && !state.SourceSchemaClassRootOwners.Contains(owner))
+                    state.OwnedElementClassRoots.Remove(owner);
         HashSet<uint>? ownersWithCurrentRoot = partlyFramed ? [] : null;
         if (ownersWithCurrentRoot != null)
             foreach (var (frame, _, _, owner) in roots)
                 if (IsCurrentRoot(frame, owner)) ownersWithCurrentRoot.Add(owner);
         foreach (var (frame, record, classId, owner) in roots)
         {
+            bool preserveMembership = state.SourceSchemaStairMembershipOwners.Contains(owner)
+                && state.StairMembershipRoots.ContainsKey(owner);
+            bool preserveClassRoot = state.SourceSchemaClassRootOwners.Contains(owner)
+                && state.OwnedElementClassRoots.ContainsKey(owner);
             if (classAndOwnPayloadsOnly)
             {
                 if (partlyFramed && !IsCurrentRoot(frame, owner))
@@ -4129,14 +4142,16 @@ public partial class RvtFileReader
                     if (!ownersWithCurrentRoot!.Contains(owner))
                     {
                         var (classData, classStart) = frame.ReadItem(record);
-                        StairComponentSource.RecordClassRoot(state, classData, classStart, (uint)(record.Length - 16), classId, owner);
+                        StairComponentSource.RecordClassRoot(state, classData, classStart, (uint)(record.Length - 16), classId, owner,
+                            preserveClassRoot);
                     }
                     continue;
                 }
                 if (StairComponentSource.NeedsRecord(state, classId, owner))
                 {
                     var (bytes, offset) = frame.ReadItem(record);
-                    StairComponentSource.Record(state, bytes, offset, (uint)(record.Length - 16), classId, owner);
+                    StairComponentSource.Record(state, bytes, offset, (uint)(record.Length - 16), classId, owner,
+                        preserveMembership, preserveClassRoot);
                 }
                 continue;
             }
@@ -4152,7 +4167,7 @@ public partial class RvtFileReader
             if (classId is not (3471 or 187) && !StairComponentSource.NeedsRecord(state, classId, owner)) continue;
             var (data, start) = frame.ReadItem(record);
             uint size = (uint)(record.Length - 16);
-            StairComponentSource.Record(state, data, start, size, classId, owner);
+            StairComponentSource.Record(state, data, start, size, classId, owner, preserveMembership, preserveClassRoot);
             if (classId == 3471)
             {
                 RecordRoomNameSource(state, data, start, size, classId, owner);
