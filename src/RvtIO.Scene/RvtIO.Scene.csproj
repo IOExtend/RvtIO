@@ -2,6 +2,7 @@
 
   <PropertyGroup Condition="'$(BuildNativeCoreOnly)' == 'true'">
     <IsPackable>false</IsPackable>
+    <DefineConstants>$(DefineConstants);RVTIO_NATIVE_CORE</DefineConstants>
   </PropertyGroup>
 
   <PropertyGroup>

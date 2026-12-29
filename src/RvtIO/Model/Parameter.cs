@@ -126,7 +126,7 @@ namespace RvtIO.Model
         private int _bits;
         private const int StorageTypeMask = 0xFF;
         private const int ReadOnlyFlag = 1 << 8, ApproximateFlag = 1 << 9, NativeFieldsFlag = 1 << 10,
-            NoRevitValueFlag = 1 << 11, ResolvedZeroElementIdFlag = 1 << 12;
+            NoRevitValueFlag = 1 << 11, ResolvedZeroElementIdFlag = 1 << 12, NativeValueFlag = 1 << 13, ReplacedNativeValueFlag = 1 << 14;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private bool Has(int flag) => (_bits & flag) != 0;
@@ -323,6 +323,12 @@ namespace RvtIO.Model
         /// <summary>The value was set by <c>ApplyNativeParams</c>: a parameter store of the element or a rule over decoded fields.</summary>
         [System.Text.Json.Serialization.JsonIgnore]
         internal bool FromNativeFields { get => Has(NativeFieldsFlag); set => Set(NativeFieldsFlag, value); }
+
+        /// <summary>The value was there before <c>ApplyNativeParams</c>, which found the same one in the file. An archived list does not keep this mark.</summary>
+        internal bool EqualsNativeFields { get => Has(NativeValueFlag); set => Set(NativeValueFlag, value); }
+
+        /// <summary>A later rule of the reader put its own value in place of the one the file stores.</summary>
+        internal bool ReplacesNativeFields { get => Has(ReplacedNativeValueFlag); set => Set(ReplacedNativeValueFlag, value); }
 
         /// <summary>True when the parameter slot exists on the element with a synthesized default or
         /// unset sentinel, rather than a value stored or computed in Revit.</summary>

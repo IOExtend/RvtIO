@@ -427,6 +427,12 @@ API between minor releases.
 
 ### Changed
 
+- The parameters of a scene have the captions and the texts Revit shows: `Unconnected Height` instead of `WALL_USER_HEIGHT_PARAM`, and
+  `Yes`, `Exterior` or the name of a level, a material or a phase. Built-in lengths, areas, volumes and angles the file stores,
+  built-in Yes/No values and known choices, `IfcGUID` and `Export to IFC` are written now; before, all of them were left out. A Yes/No
+  parameter defined by the file is `Yes` or `No` (before, `1` or `0`), and one whose name is not known is left out. The keys and the
+  texts already written under them are the same, and so are the texts of `RvtSceneResult.FamilyTypes`. One
+  exception: a level, a material or a phase whose id does not fit 32 bits is its name (before, the id).
 - PDF printing no longer reads the fonts installed on the machine or measures text with Windows, so a print has the same text
   layout on Windows, Linux and macOS. It embeds the bundled Liberation Sans and Liberation Mono for Arial and Courier New.
   Arial Narrow is drawn with Liberation Sans at 82% of its width and Arial Black with its bold face at 115%, which keeps their
@@ -438,6 +444,9 @@ API between minor releases.
 
 ### Fixed
 
+- A scene read from a file or a stream (`RvtSceneReader.Read(path)`, `ReadStream`) lists the numbers and texts of the parameters a
+  family defines. The reader dropped them, because it told only a Yes/No and a material from the definition of such a parameter. A
+  scene of a document that is already open (`Read(RvtDocument)`, `--scene`) still leaves them out.
 - A crafted file of a few kilobytes no longer ends the process with a stack overflow or keeps the reader busy without end. A class
   table that nests its templates, inline definitions or classes held by value deeper than 64, or in which a class holds itself or more
   than 100,000 parts by value, is refused like a damaged one, and a walk over a payload stops at a step budget set by its size, so

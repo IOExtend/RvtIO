@@ -8,6 +8,7 @@ internal class ParsingState : JsonReadFacts
 {
     internal bool KeepExportProvenance { get; init; } = true;
     internal Action<Model.Element>? ArchiveSceneParameters { get; init; }
+    internal UserParameterCatalog? UserParameters { get; set; }
     internal Dictionary<uint, TfBlockDeserializer.RegionSketch> FilledRegionSketches { get; } = new();
     internal double? PipeFittingAnnotationSize { get; set; }
     internal double? DuctFittingAnnotationSize { get; set; }

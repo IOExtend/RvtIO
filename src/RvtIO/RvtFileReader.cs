@@ -488,13 +488,16 @@ public partial class RvtFileReader
         UserParameterCatalog? userParameters = null;
         if (stringScan != null)
         {
-            if (state.KeepExportProvenance) userParameters = UserParameterCatalog.Build(state);
+            BuildUserParameters();
         }
         else
         {
             ScanElementStrings();
-            if (state.KeepExportProvenance) userParameters = UserParameterCatalog.Build(state);
+            BuildUserParameters();
         }
+
+        void BuildUserParameters() => state.UserParameters = userParameters =
+            state.KeepExportProvenance ? UserParameterCatalog.Build(state) : UserParameterCatalog.BuildDefinitions(state);
 
         void ScanElementStrings()
         {

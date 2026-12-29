@@ -5188,6 +5188,8 @@ internal static partial class ElementBuilder
                         existing.HasNoRevitValue = noRevitValue;
                         e.BoundingBoxDimensionParamIds?.Remove(pid);
                     }
+                    else if (existing.StorageType == st && existing.Value is T same && EqualityComparer<T>.Default.Equals(same, val))
+                        existing.EqualsNativeFields = true;
                     return;
                 }
                 var par = BipHelpers.MakeStoredBipParam(pid, st, Parameter.BoxParsedValue(val), noRevitValue);
@@ -5355,6 +5357,9 @@ internal static partial class ElementBuilder
                 var namedStorage = FamilyParamStorageFromSpec(state, named.ParamId);
                 if (namedStorage == StorageType.None && existing is { StorageType: not StorageType.None })
                     namedStorage = existing.StorageType;
+                // A scene lists every parameter of the element; the exports take the others from the catalog of the file.
+                if (namedStorage == StorageType.None && sceneOnly && state.UserParameters?.TryGetDefinition(named.ParamId, out var definition) == true)
+                    namedStorage = definition.Storage;
                 if (namedStorage == StorageType.None) continue;
                 bool namedUnset = (isSymbolRecord && named.Instance)
                     || namedStorage switch
@@ -10693,6 +10698,15 @@ internal static partial class ElementBuilder
             state.ArchiveSceneParameters?.Invoke(element);
         }
 
+        // The exports take the value of the rule. A scene shows what the file stores, or nothing.
+        void ReplaceStored(Parameter parameter, object value)
+        {
+            bool isStored = parameter.FromNativeFields || parameter.EqualsNativeFields;
+            if (isStored && state.ArchiveSceneParameters != null) return;
+            parameter.Value = value;
+            parameter.ReplacesNativeFields = isStored;
+        }
+
         var typeScans = new Dictionary<(int TypeId, bool IsWall), RefScan>();
 
         void Accumulate(ref RefScan scan, int rid, int ownerId, bool isWall)
@@ -10893,7 +10907,7 @@ internal static partial class ElementBuilder
                 var rbParam = Find(e, -1001007);
                 if (rbParam == null)
                     EnsureBip(-1001007, "WALL_ATTR_ROOM_BOUNDING", StorageType.Integer, 1);
-                else if (rbParam.Value is int iv && iv == 0) rbParam.Value = 1; // override extracted 0
+                else if (rbParam.Value is int iv && iv == 0) ReplaceStored(rbParam, 1); // override extracted 0
 
                 // STRUCTURAL_ANALYTICAL_MODEL (-1001552): walls default to 1 when structural
                 // significant
@@ -10901,7 +10915,7 @@ internal static partial class ElementBuilder
                 bool isStructural = e.Parameters.Any(p => p.Id == -1001596 && p.Value is int i && i == 1);
                 if (samParam == null)
                     EnsureBip(-1001552, "STRUCTURAL_ANALYTICAL_MODEL", StorageType.Integer, isStructural ? 1 : 0);
-                else if (samParam.Value is int iv && iv == 0 && isStructural) samParam.Value = 1;
+                else if (samParam.Value is int iv && iv == 0 && isStructural) ReplaceStored(samParam, 1);
             }
 
             // FAMILY_LEVEL_PARAM = first OST_Levels reference (the "Level" field for
@@ -10970,7 +10984,7 @@ internal static partial class ElementBuilder
                 else
                 {
                     // Override -1 sentinel; preserve explicitly stored values that aren't sentinels
-                    if (iepExisting.Value is double iev && iev == -1.0) iepExisting.Value = elev;
+                    if (iepExisting.Value is double iev && iev == -1.0) ReplaceStored(iepExisting, elev);
                     else if (iepExisting.Value is int ievi && ievi == -1) iepExisting.Value = elev;
                     if (iepExisting.StorageType == StorageType.None) iepExisting.StorageType = StorageType.Double;
                 }
@@ -10998,7 +11012,7 @@ internal static partial class ElementBuilder
                 if (sillExisting == null)
                     AddParameter(BipHelpers.MakeBipParam(-1001361, "INSTANCE_SILL_HEIGHT_PARAM", StorageType.Double, computedSill));
                 else if (e.HostId is null or <= 0)
-                    sillExisting.Value = computedSill; // free instance: stored value is a 0 placeholder
+                    ReplaceStored(sillExisting, computedSill); // free instance: stored value is a 0 placeholder
             }
 
             // Wall- and instance-common ANALYTICAL_* BIPs propagated from the structural material.
