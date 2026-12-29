@@ -117,6 +117,9 @@ internal static partial class PartitionFraming
         /// when the walk is asked to.</summary>
         internal int KeyedRecordCount { get; init; }
 
+        /// <summary>The framing of <see cref="Tags.Unsigned"/>.</summary>
+        internal bool Unsigned { get; init; }
+
         private long[]? starts;
         internal List<(string Key, ProjectItem Item)>? FamilyAnnotationItems { get; init; }
 

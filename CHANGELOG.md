@@ -441,7 +441,8 @@ API between minor releases.
 - Cut the partition streams of files saved before Revit 2018 by their exact framing, and recognise the class tables of Revit
   2016, 2017, 2018 and 2019 by their ContentMarker class. These streams start with 7 instead of 9, have no signature block, and
   their segment size counts 4 more bytes per record. Before, such a stream had no exact framing, so the records of the loaded
-  families were taken for elements of the project and records that are no longer current were read. Checked on templates that
+  families were taken for elements of the project and records that are no longer current were read. In these streams the names
+  come from the project's own blocks, not from those of loaded families, which repeat element ids. Checked on templates that
   Autodesk installs for 2014, 2015 and 2016; no file of 2017 or 2018 was available. The record decoders still follow the layouts
   of 2020 and later, so names and parameters of older files can be missing or wrong, and the editors and the writer still refuse
   these streams. `rvtio downgrade` still refuses a source or a profile saved before Revit 2019.

@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Text.Json;
 using OpenMcdf;
 using RvtIO.Parsing;
 using RvtIO.Writing;
@@ -316,6 +317,136 @@ public class UnsignedPartitionFramingTests
         {
             File.Delete(path);
         }
+    }
+
+    // A record body holding the name-table entry of another element (see NameTableScanner).
+    private static byte[] NameHolder(uint holder, uint target, string name)
+    {
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream);
+        writer.Write(BlockBody(0x0725));
+        writer.Write(new byte[40]); // the scan starts 40 bytes into a chunk
+        writer.Write(1u);
+        writer.Write(holder);
+        writer.Write(Enumerable.Repeat((byte)0xFF, 28).ToArray());
+        writer.Write(1u);
+        writer.Write(target);
+        writer.Write((uint)name.Length);
+        writer.Write(System.Text.Encoding.Unicode.GetBytes(name));
+        writer.Write(-2000011); // BuiltInCategory
+        writer.Write(0u);
+        writer.Write(new byte[16]);
+        return stream.ToArray();
+    }
+
+    private static void WriteCollidingFile(string path, byte[] projectBody, byte[] familyBody)
+    {
+        const uint project = 1001;
+        var schema = Schema(elementTable: true);
+        using var root = RootStorage.Create(path, OpenMcdf.Version.V3);
+        using (var info = root.CreateStream("BasicFileInfo")) info.Write(RvtWriterTests.BuildBasicFileInfoBytes(2016));
+        using (var projectInfo = root.CreateStream("ProjectInformation")) projectInfo.Write([1, 2, 3, 4]);
+        using (var latest = root.CreateStorage("Formats").CreateStream("Latest")) latest.Write(PagedStreamCodec.Encode([], SchemaBytes(elementTable: true)));
+        WriteElemTable(root, schema, (int)project);
+        using var partition = root.CreateStorage("Partitions").CreateStream("0");
+        partition.Write(Stream(PartitionFraming.TagsOf(schema, allowUnsigned: true)!.Value, plusFour: true, signed: false, 100,
+            new Block(false, [new(project, projectBody)]),
+            new Block(true, [new(project, familyBody)])));
+    }
+
+    // The element with the same id in the keyed block of a family is another element, and so is its name. The name scan runs
+    // over the chunks in memory, over the chunks in scratch, or, for a scene, inside the record pass.
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(false, true, true)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(true, true, true)]
+    public void AReadOfAnUnsignedFile_NamesItsElementsFromItsProjectBlockOnly(bool r22Layout, bool scratch, bool sceneOnly)
+    {
+        const uint project = 1001, holder = 5000;
+        string? Name(byte[] projectBody, byte[] familyBody)
+        {
+            string path = Path.Combine(Path.GetTempPath(), $"rvtio-unsigned-{Guid.NewGuid():N}.rvt");
+            try
+            {
+                WriteCollidingFile(path, projectBody, familyBody);
+                string? name = null;
+                new RvtFileReader(new RvtReaderOptions
+                {
+                    R22Layout = r22Layout,
+                    SceneOnly = sceneOnly,
+                    CreatePartitionScratch = scratch ? () => new MemoryStream() : null,
+                })
+                { CaptureScratchExportFacts = state => name = state.ElementNameTable.GetValueOrDefault(project) }.Read(path);
+                return name;
+            }
+            finally
+            {
+                File.Delete(path);
+            }
+        }
+
+        byte[] plain = BlockBody(0x0725);
+        Assert.Null(Name(plain, NameHolder(holder, project, "Family Name")));
+        Assert.Equal("Project Name", Name(NameHolder(holder, project, "Project Name"), plain));
+        Assert.Equal("Project Name", Name(NameHolder(holder, project, "Project Name"), NameHolder(holder, project, "Family Name")));
+    }
+
+    [Theory]
+    [InlineData("--no-r22-layout")]
+    [InlineData("--r22-layout")]
+    public void AFullJsonExportOfAnUnsignedFile_NamesItsElementsFromItsProjectBlockOnly(string layout)
+    {
+        const uint project = 1001, holder = 5000;
+        string? Name(byte[] projectBody, byte[] familyBody)
+        {
+            string path = Path.Combine(Path.GetTempPath(), $"rvtio-unsigned-{Guid.NewGuid():N}.rvt");
+            string json = path + ".json";
+            try
+            {
+                WriteCollidingFile(path, projectBody, familyBody);
+                Assert.Equal(0, global::Program.Main([path, "--json", json, "--json-full", layout]));
+                using var document = JsonDocument.Parse(File.ReadAllBytes(json));
+                var element = Assert.Single(document.RootElement.GetProperty("Elements").EnumerateArray(),
+                    e => e.GetProperty("Id").GetUInt32() == project);
+                return element.TryGetProperty("Name", out var name) ? name.GetString() : null;
+            }
+            finally
+            {
+                File.Delete(path);
+                File.Delete(json);
+            }
+        }
+
+        byte[] plain = BlockBody(0x0725);
+        Assert.Null(Name(plain, NameHolder(holder, project, "Family Name")));
+        Assert.Equal("Project Name", Name(NameHolder(holder, project, "Project Name"), plain));
+    }
+
+    [Fact]
+    public void TheReadThatKeepsItsState_NamesFromTheProjectBlockOnlyToo()
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"rvtio-unsigned-{Guid.NewGuid():N}.rvt");
+        try
+        {
+            WriteCollidingFile(path, BlockBody(0x0725), NameHolder(5000, 1001, "Family Name"));
+            var (_, state) = new RvtFileReader(new RvtReaderOptions()).ReadWithState(path);
+            Assert.False(state.ElementNameTable.ContainsKey(1001));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    // A file of several increments loses the copies that are not current before it is read.
+    [Fact]
+    public void AFramingPrunedOfStaleCopies_IsStillTheUnsignedOne()
+    {
+        var frame = new PartitionFraming.Framed([[1, 2, 3, 4]], [], 4) { Unsigned = true };
+        Assert.True(RecordRouting.OnPruned(frame, [], [(0, 4)]).Unsigned);
     }
 
     [Fact]
