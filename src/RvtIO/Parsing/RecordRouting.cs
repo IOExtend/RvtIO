@@ -132,20 +132,7 @@ internal static class RecordRouting
         foreach (var row in rows)
             if (census.Holders.TryGetValue((ulong)row.Id, out var holders) && holders.Count > 1) repeated.Add((ulong)row.Id);
         if (repeated.Count == 0) return true;
-        var copyLengths = new Dictionary<(ulong Owner, int Partition), long>();
-        foreach (var item in census.Items)
-            if (repeated.Contains(item.Owner))
-            {
-                copyLengths.TryGetValue((item.Owner, item.Partition), out long length);
-                copyLengths[(item.Owner, item.Partition)] = length + item.Length;
-            }
-        var copiesByLength = new Dictionary<(ulong Owner, long Length), int>();
-        foreach (var (copy, length) in copyLengths)
-        {
-            var key = (copy.Owner, length);
-            copiesByLength.TryGetValue(key, out int count);
-            copiesByLength[key] = count + 1;
-        }
+        DigestByUniqueLength(census, repeated);
         foreach (var frame in frames)
         {
             int partition = frame!.Partition!.Value;
@@ -156,15 +143,7 @@ internal static class RecordRouting
                 {
                     if (!repeated.Contains(item.Owner) || census.Digests.ContainsKey((item.Owner, partition))) continue;
                     if (!hashers.TryGetValue(item.Owner, out var hasher))
-                    {
-                        long length = copyLengths[(item.Owner, partition)];
-                        if (copiesByLength[(item.Owner, length)] == 1)
-                        {
-                            census.Digests[(item.Owner, partition)] = BitConverter.GetBytes(length);
-                            continue;
-                        }
                         hashers[item.Owner] = hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-                    }
                     var (bytes, start) = frame.ReadItem(item);
                     hasher.AppendData(bytes.AsSpan(start, item.Length));
                 }
@@ -176,6 +155,33 @@ internal static class RecordRouting
             }
         }
         return true;
+    }
+
+    /// <summary>Gives every copy whose total length no other copy of its element has that length as its digest. The length sums
+    /// live only in here, so none of them is held while the other copies are read and hashed.</summary>
+    private static void DigestByUniqueLength(Census census, HashSet<ulong> repeated)
+    {
+        var copyLengths = new Dictionary<(ulong Owner, int Partition), long>();
+        foreach (var item in census.Items)
+            if (repeated.Contains(item.Owner))
+            {
+                copyLengths.TryGetValue((item.Owner, item.Partition), out long length);
+                copyLengths[(item.Owner, item.Partition)] = length + item.Length;
+            }
+        // The copies of one element at a time, sorted so that equal lengths are neighbours.
+        var copies = new List<(long Length, int Partition)>();
+        foreach (ulong owner in repeated)
+        {
+            copies.Clear();
+            foreach (int partition in census.Holders[owner]) copies.Add((copyLengths[(owner, partition)], partition));
+            copies.Sort();
+            for (int i = 0; i < copies.Count; i++)
+            {
+                var (length, partition) = copies[i];
+                if ((i == 0 || copies[i - 1].Length != length) && (i + 1 == copies.Count || copies[i + 1].Length != length))
+                    census.Digests[(owner, partition)] = BitConverter.GetBytes(length);
+            }
+        }
     }
 
     private static void AddProjectItem(Census census, int partition, ulong owner, long offset, int length)
