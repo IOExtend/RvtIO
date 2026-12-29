@@ -714,6 +714,9 @@ internal static partial class ElementBuilder
         int[]? oldToNew = null;
         List<GeoFace>? uniqueFaces = null;
         Dictionary<int, int>? takenFaces = null;
+        bool hasTakenNode = false;
+        foreach (var source in sourceFaces) hasTakenNode |= source.GeometryNode > 0;
+        bool dropsUntakenNodes = hasTakenNode && geometry.GhostNodes is not { Count: > 0 };
         for (int oldIndex = 0; oldIndex < sourceFaces.Count; oldIndex++)
         {
             var face = sourceFaces[oldIndex];
@@ -737,7 +740,8 @@ internal static partial class ElementBuilder
                 }
             }
             // As in the build of one block: the face kept stands for a repeated one that is drawn.
-            if (exists && !face.VoidForm && !face.EarlierState) uniqueFaces![newIndex].VoidForm = false;
+            if (exists && !face.VoidForm && !face.EarlierState && !(dropsUntakenNodes && face.GeometryNode < 0))
+                uniqueFaces![newIndex].VoidForm = false;
             if (oldToNew != null) oldToNew[oldIndex] = newIndex;
         }
         if (uniqueFaces == null) return;
@@ -1725,8 +1729,12 @@ internal static partial class ElementBuilder
             && (face.GInfoFlags is not uint flags || (flags & DrawnBodyFace) == DrawnBodyFace);
 
         // The face of a void form can have the outline of a face of the solid it cuts, and then stands for that one.
+        bool hasTakenNode = false;
+        foreach (var candidate in faces) hasTakenNode |= candidate.GeometryNode > 0;
+        bool dropsUntakenNodes = hasTakenNode && grep.DisplayOnlyNodes is not { Count: > 0 };
         void StandsForDrawnFace(GRepFace face, int existing)
         {
+            if (dropsUntakenNodes && face.GeometryNode < 0) return;
             if (!ProductRules.IsVoidFormFace(face) && (face.GInfoFlags is not uint flags || (flags & ProductRules.FaceActiveFlag) != 0))
                 geo.Faces[existing].VoidForm = false;
         }

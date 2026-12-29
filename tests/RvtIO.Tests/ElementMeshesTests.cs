@@ -232,10 +232,10 @@ public class ElementMeshesTests
         Assert.Equal(MeshCoverage.Complete, element.Coverage);
     }
 
-    private static GRepFace Square(double side, double z, uint? flags, int? style = null) => new()
+    private static GRepFace Square(double side, double z, uint? flags, int? style = null, int node = 1) => new()
     {
         Vertices = [[0, 0, z], [side, 0, z], [side, side, z], [0, side, z]], Origin = [0, 0, z], XVector = [0, 0, 1],
-        GeometryNode = 1, GInfoFlags = flags, RenderStyleId = style,
+        GeometryNode = node, GInfoFlags = flags, RenderStyleId = style,
     };
 
     // Of faces with the same outline the first is kept: a void at the bottom of a pocket then stands for the floor of the solid.
@@ -260,6 +260,37 @@ public class ElementMeshesTests
             };
         }
         else state.GrepBlocks[InstanceId] = new GRepData { Faces = [hole, floor, top] };
+
+        var document = placed ? Built(state, SymbolId, OtherSymbolId) : Built(state);
+        var set = ElementMeshes.Extract(document, new ElementMeshOptions { UseSymbolPlacements = false });
+
+        Assert.Equal(area, Area(set.Elements.Single(item => item.ElementId == InstanceId).Meshes), 9);
+    }
+
+    // A duplicate that the mesh leaves out with its untaken node does not stand for the void face it matches.
+    [Theory]
+    [InlineData(false, -1, 9.0)]
+    [InlineData(false, 1, 10.0)]
+    [InlineData(true, -1, 9.0)]
+    [InlineData(true, 1, 10.0)]
+    public void ADuplicateOnAnUntakenNodeDoesNotDrawAVoidFaceOfATakenNode(bool placed, int duplicateNode, double area)
+    {
+        const uint OtherSymbolId = 77;
+        var state = new ParsingState();
+        var hole = Square(1, 0, 0x00088004, -4000010);
+        var duplicate = Square(1, 0, LiveFlags, node: duplicateNode);
+        var solid = Square(3, 1, LiveFlags);
+        if (placed)
+        {
+            state.GrepBlocks[SymbolId] = new GRepData { Faces = [hole] };
+            state.GrepBlocks[OtherSymbolId] = new GRepData { Faces = [duplicate, solid] };
+            state.GrepBlocks[InstanceId] = new GRepData
+            {
+                Instances = [new GRepInstance { SymbolElemId = SymbolId, Transform = Identity },
+                    new GRepInstance { SymbolElemId = (int)OtherSymbolId, Transform = Identity }],
+            };
+        }
+        else state.GrepBlocks[InstanceId] = new GRepData { Faces = [hole, duplicate, solid] };
 
         var document = placed ? Built(state, SymbolId, OtherSymbolId) : Built(state);
         var set = ElementMeshes.Extract(document, new ElementMeshOptions { UseSymbolPlacements = false });
