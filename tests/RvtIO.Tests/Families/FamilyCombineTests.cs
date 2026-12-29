@@ -1,4 +1,5 @@
 using RvtIO.Families;
+using RvtIO.Internal;
 using RvtIO.Model;
 using Xunit;
 
@@ -233,6 +234,23 @@ public class FamilyCombineTests
         Assert.Equal(area, Area(faces), 6);
     }
 
+    // A solid whose corner stands out of a sloped side by less than the distance the sides of a face are asked at: the pieces
+    // there are thinner than that and are lost, and the corners around the loss differ by less than a wall can be thick.
+    [Theory]
+    [InlineData(3e-7)]
+    [InlineData(-3e-7)]
+    public void ACornerThatStandsOutOfASlopedSideByAHairIsOneWithIt(double standing)
+    {
+        var wedge = Prism([(0, 0), (10, 0), (10, 5), (0, 10)], 0, 12, axis: 0);
+        var block = Prism([(2, 1), (8, 1), (8, 6 + standing), (2, 8)], 6, 12, axis: 0);
+
+        var faces = Join([wedge, block]);
+
+        AssertClosed(faces);
+        Assert.Equal(6, faces.Count);
+        Assert.Equal(900, Volume(faces), 4);
+    }
+
     [Fact]
     public void AVoidThroughASolidLeavesAHole()
     {
@@ -412,6 +430,213 @@ public class FamilyCombineTests
         Assert.False(FamilySavedState.SameCut(Join([Box(-2, -2, 0, 2, 2, 1)], Prism(Circle(18, 1), -1, 2)), whole));
     }
 
+    // The corners of the file are on the curve, and a cut finely enough holds them; a hole of another size does not.
+    [Fact]
+    public void TheCornersOfAStoredRoundHoleLieOnTheFinelyCutHoleOnlyWhereItIsTheSameHole()
+    {
+        var stored = StoredPlate(48);
+
+        Assert.InRange(FamilySavedState.Farthest(Join([Box(-2, -2, 0, 2, 2, 1)], Prism(Circle(720, 1), -1, 2)), stored), 0, FamilySavedState.CornerSlack);
+        Assert.True(FamilySavedState.Farthest(Join([Box(-2, -2, 0, 2, 2, 1)], Prism(Circle(720, 1.05), -1, 2)), stored) > FamilySavedState.CornerSlack);
+    }
+
+    // The file keeps, inside a shape, the remnant of a seam as a face a few micrometres wide: it draws nothing, so a corner of it
+    // off the cut is no difference. A face as long and wider than a seam gap is one, and its corner is off the cut.
+    [Theory]
+    [InlineData(3e-6, true)]
+    [InlineData(2e-4, false)]
+    public void ACornerOfASeamSliverInsideTheShapeIsNoDifferenceButOneOfAWiderFaceIs(double width, bool near)
+    {
+        var plate = Box(-2, -2, 0, 2, 2, 1);
+        plate.Add(Face([[0, 0, 0.2], [0, 0, 0.8], [width, 0, 0.8], [width, 0, 0.2]]));
+
+        double far = FamilySavedState.Farthest(Box(-2, -2, 0, 2, 2, 1), plate);
+
+        Assert.Equal(near, far <= FamilySavedState.CornerSlack);
+    }
+
+    // A plane that cuts a chord of a round wall leaves a corner on the chord, inside the curve. Where the file stores the curve
+    // the corner is as far off the cut as the chord is off the curve; where it does not, nothing says it may be.
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public void ACornerOnAChordOfAStoredCurveIsOnTheCutOnlyWhereTheFileStoresTheCurve(bool stored, bool near)
+    {
+        var plate = StoredPlate(24);
+        var wall = plate.First(face => face.CurvedSurface);
+        var ring = wall.OuterVertices!;
+        int top = Enumerable.Range(0, ring.Count).First(i => ring[i][2] == 1 && ring[(i + 1) % ring.Count][2] == 1);
+        var next = ring[(top + 1) % ring.Count];
+        ring.Insert(top + 1, [(ring[top][0] + next[0]) / 2, (ring[top][1] + next[1]) / 2, 1]);
+        if (stored) foreach (var face in plate.Where(face => face.CurvedSurface)) face.Surface = ExactSurface.Cylinder([0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], 1);
+
+        var far = FamilySavedState.Farthest(Join([Box(-2, -2, 0, 2, 2, 1)], Prism(Circle(720, 1), -1, 2)), plate);
+
+        Assert.Equal(near, far <= FamilySavedState.CornerSlack);
+    }
+
+    // A plate with a round hole as the file stores it, a few facets to the hole, each with the cylinder it is cut from.
+    private static List<GeoFace> StoredSurfacedPlate(int facets, double radius = 1)
+    {
+        var plate = StoredPlate(facets);
+        foreach (var face in plate.Where(face => face.CurvedSurface)) face.Surface = ExactSurface.Cylinder([0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], radius);
+        return plate;
+    }
+
+    // The slack of a stored curve is what a corner cut out of a chord is off it, not what its widest chord is: a hole of another
+    // size has every corner of the file off its cut however few facets the file draws it with.
+    [Theory]
+    [InlineData(8, 0.95)]
+    [InlineData(8, 1.05)]
+    [InlineData(6, 0.9)]
+    [InlineData(12, 0.98)]
+    public void AHoleOfAnotherSizeIsNotTheStoredOneHoweverFewFacetsTheFileDrawsItWith(int facets, double radius)
+    {
+        var stored = StoredSurfacedPlate(facets);
+        var drawn = Join([Box(-2, -2, 0, 2, 2, 1)], Prism(Circle(720, radius), -1, 2));
+
+        Assert.True(FamilySavedState.Farthest(drawn, stored) > FamilySavedState.CornerSlack
+            || FamilySavedState.FarthestBeyond(drawn, stored) > FamilySavedState.CornerSlack);
+    }
+
+    // A sphere as facets: bands of quadrilaterals between two parallels, triangles at the poles; outwards counter-clockwise.
+    private static List<GeoFace> Sphere(int bands, int around, double radius, bool stored)
+    {
+        double[] At(int band, int i) => band == 0 ? [0, 0, radius] : band == bands ? [0, 0, -radius]
+            : [radius * Math.Sin(Math.PI * band / bands) * Math.Cos(2 * Math.PI * i / around),
+               radius * Math.Sin(Math.PI * band / bands) * Math.Sin(2 * Math.PI * i / around), radius * Math.Cos(Math.PI * band / bands)];
+        var surface = ExactSurface.RevolvedCircle([0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], 0, 0, radius);
+        var faces = new List<GeoFace>();
+        for (int band = 0; band < bands; band++)
+            for (int i = 0; i < around; i++)
+            {
+                int j = (i + 1) % around;
+                List<double[]> ring = band == 0 ? [At(0, 0), At(1, i), At(1, j)] : band == bands - 1 ? [At(band, i), At(bands, 0), At(band, j)]
+                    : [At(band, i), At(band + 1, i), At(band + 1, j), At(band, j)];
+                // Outwards: the order above runs counter-clockwise seen from outside for z down the bands.
+                var face = Face(ring);
+                if (face.Normal[0] * ring[0][0] + face.Normal[1] * ring[0][1] + face.Normal[2] * ring[0][2] < 0)
+                {
+                    ring.Reverse();
+                    face = Face(ring);
+                }
+                face.CurvedSurface = true;
+                if (stored) face.Surface = surface;
+                faces.Add(face);
+            }
+        return faces;
+    }
+
+    // A round shape of curved faces only has no flat face to say its size: only its corners and its chords do.
+    [Theory]
+    [InlineData(0.98)]
+    [InlineData(1.02)]
+    [InlineData(0.995)]
+    public void ASphereOfAnotherSizeIsNotTheStoredOneHoweverCoarseTheFileDrawsIt(double radius)
+    {
+        var stored = Sphere(6, 12, 1, stored: true);
+        var drawn = Sphere(120, 240, radius, stored: false);
+
+        Assert.True(FamilySavedState.Farthest(drawn, stored) > FamilySavedState.CornerSlack
+            || FamilySavedState.FarthestBeyond(drawn, stored) > FamilySavedState.CornerSlack);
+    }
+
+    [Fact]
+    public void ASphereIsTheStoredOneWhereItIsTheSameSphere()
+    {
+        var stored = Sphere(6, 12, 1, stored: true);
+        var drawn = Sphere(120, 240, 1, stored: false);
+
+        Assert.InRange(FamilySavedState.Farthest(drawn, stored), 0, FamilySavedState.CornerSlack);
+        Assert.InRange(FamilySavedState.FarthestBeyond(drawn, stored), 0, FamilySavedState.CornerSlack);
+    }
+
+    // A notch in the wall that is shallower than the chord of the file is off its curve is no part of the stored shape, though its
+    // points are nearer the chords than the chords are off the curve.
+    [Theory]
+    [InlineData(1.03)]
+    [InlineData(1.06)]
+    public void ANotchInAStoredRoundWallShallowerThanItsChordIsShown(double depth)
+    {
+        var stored = StoredSurfacedPlate(8);
+        var notch = new[] { (0.9, 0.05), (depth, 0.05), (depth, 0.07), (0.9, 0.07) };
+        var drawn = Join([Box(-2, -2, 0, 2, 2, 1)], Prism(Circle(720, 1), -1, 2), Prism(notch, -1, 2));
+
+        Assert.True(FamilySavedState.Farthest(drawn, stored) > FamilySavedState.CornerSlack
+            || FamilySavedState.FarthestBeyond(drawn, stored) > FamilySavedState.CornerSlack);
+    }
+
+    [Fact]
+    public void TheHoleOfAFewFacetsIsTheStoredOneWhereItIsTheSameHole()
+    {
+        var stored = StoredSurfacedPlate(8);
+        var drawn = Join([Box(-2, -2, 0, 2, 2, 1)], Prism(Circle(720, 1), -1, 2));
+
+        Assert.InRange(FamilySavedState.Farthest(drawn, stored), 0, FamilySavedState.CornerSlack);
+        Assert.InRange(FamilySavedState.FarthestBeyond(drawn, stored), 0, FamilySavedState.CornerSlack);
+    }
+
+    // A pipe as the file stores it, its walls of 24 chords.
+    private static List<GeoFace> StoredPipe()
+    {
+        var faces = Join([Prism(Circle(24, 1), 0, 2)], Prism(Circle(24, 0.8), -1, 3));
+        foreach (var face in faces.Where(face => Math.Abs(face.Normal[2]) < 0.5)) face.CurvedSurface = true;
+        return faces;
+    }
+
+    private static List<GeoFace> DrawnPipe() => Join([Prism(Circle(720, 1), 0, 2)], Prism(Circle(720, 0.8), -1, 3));
+
+    [Fact]
+    public void AFinelyCutPipeGoesNowhereBeyondTheChordsOfTheStoredOne() =>
+        Assert.InRange(FamilySavedState.FarthestBeyond(DrawnPipe(), StoredPipe()), 0, FamilySavedState.CornerSlack);
+
+    // The same pipe leaning: a point near its rim stands off a chord of the file square to it, not along an axis of the space.
+    [Fact]
+    public void ALeaningPipeGoesNowhereBeyondTheStoredOneEither()
+    {
+        var circle = Circle(720, 1);
+        var drawn = DrawnPipe();
+        // The wall once more in a narrow band below the rim, as a finely cut bend has it.
+        for (int i = 0; i < circle.Count; i++)
+        {
+            var ((ax, ay), (bx, by)) = (circle[i], circle[(i + 1) % circle.Count]);
+            drawn.Add(new([ax, ay, 1.99], [ax, ay, 0]) { OuterVertices = [[ax, ay, 1.99], [bx, by, 1.99], [bx, by, 1.997], [ax, ay, 1.997]] });
+        }
+
+        Assert.InRange(FamilySavedState.FarthestBeyond(Leaning(drawn), Leaning(StoredPipe())), 0, FamilySavedState.CornerSlack);
+
+        static List<GeoFace> Leaning(List<GeoFace> faces)
+        {
+            double c = Math.Cos(0.7), s = Math.Sin(0.7);
+            // About x, then about y.
+            double[] Turn(double[] p) => [c * p[0] + s * (s * p[1] + c * p[2]), c * p[1] - s * p[2], -s * p[0] + c * (s * p[1] + c * p[2])];
+            return [.. faces.Select(face => new GeoFace(Turn(face.Origin), Turn(face.Normal))
+            {
+                OuterVertices = face.OuterVertices!.ConvertAll(Turn),
+                InnerVertices = face.InnerVertices?.ConvertAll(ring => ring.ConvertAll(Turn)),
+                CurvedSurface = face.CurvedSurface,
+            })];
+        }
+    }
+
+    // A slot of the rim, all its height or half of it, and a hole through the wall, each between two corners of the file: every
+    // corner of the file is on the cut, but the cut has what the file does not.
+    [Theory]
+    [InlineData(-1, 3)]
+    [InlineData(-1, 1)]
+    [InlineData(0.9, 1.1)]
+    public void ACutBetweenTheStoredCornersOfARoundWallShows(double from, double to)
+    {
+        // Half a chord round from the corner of the file on the x axis.
+        double c = Math.Cos(2 * Math.PI / 48), s = Math.Sin(2 * Math.PI / 48);
+        var slot = new[] { (0.7, -0.02), (1.2, -0.02), (1.2, 0.02), (0.7, 0.02) }
+            .Select(p => (p.Item1 * c - p.Item2 * s, p.Item1 * s + p.Item2 * c)).ToList();
+        var cut = Join([Prism(Circle(720, 1), 0, 2)], Prism(Circle(720, 0.8), -1, 3), Prism(slot, from, to));
+
+        Assert.InRange(FamilySavedState.Farthest(cut, StoredPipe()), 0, FamilySavedState.CornerSlack);
+        Assert.True(FamilySavedState.FarthestBeyond(cut, StoredPipe()) > FamilySavedState.CornerSlack);
+    }
+
     [Fact]
     public void ACutShapeOfFlatFacesIsTheStoredOneOnlyWithTheSameFaces()
     {
@@ -422,6 +647,18 @@ public class FamilyCombineTests
         Assert.False(FamilySavedState.SameCut(Join([Box(0, 0, 0, 4, 4, 2)], Box(1, 1, 0.5, 2, 2, 2)), stored));
         Assert.False(FamilySavedState.SameCut(Join([Box(0, 0, 0, 4, 4, 2)], Box(1, 1, 1, 2.5, 2, 2)), stored));
         Assert.False(FamilySavedState.SameCut(Box(0, 0, 0, 4, 4, 2), stored));
+    }
+
+    [Fact]
+    public void AFlatFaceNoBuiltFaceLiesWithIsLeftToTheCornersOnlyWhereTheCallerCheckedThem()
+    {
+        // The file has one more flat face, in a plane of its own, than the built box has.
+        List<GeoFace> stored = [.. Box(0, 0, 0, 4, 4, 2), Box(0, 0, 5, 1, 1, 6)[0]];
+
+        Assert.False(FamilySavedState.SameCut(Box(0, 0, 0, 4, 4, 2), stored));
+        Assert.True(FamilySavedState.SameCut(Box(0, 0, 0, 4, 4, 2), stored, refaceted: true));
+        // The faces that do lie in a plane of the built shape still have to cover the same extent of it.
+        Assert.False(FamilySavedState.SameCut(Box(0, 0, 0, 4, 4, 2), Box(0, 0, 0, 4, 4, 2.5), refaceted: true));
     }
 
     // The builder turns the ends of a round extrusion inward, as the file stores them; the cut needs them looking out.
@@ -458,5 +695,236 @@ public class FamilyCombineTests
 
         Assert.Equal(cut + Volume(level), joined, 6);
         Assert.InRange(joined, Volume(upright), Volume(upright) + Volume(level));
+    }
+
+    // The relations of a model may leave two faces that are one this far apart: no skin is left between them.
+    [Theory]
+    [InlineData(0)]
+    [InlineData(2.5e-7)]
+    [InlineData(9e-7)]
+    public void FacesApartByLessThanRelationsAreSolvedToAreOne(double apart)
+    {
+        var halved = FamilyCombine.Join([Box(0, 0, 0, 2, 2, 4)], [Box(-1, -1, 2, 3, 3, 4 - apart)], Material);
+        var stacked = FamilyCombine.Join([Box(0, 0, 0, 2, 2, 2), Box(0, 0, 2 + apart, 2, 2, 4)], [], Material);
+
+        Assert.NotNull(halved);
+        Assert.NotNull(stacked);
+        Assert.Equal(24, Area(halved), 4);
+        Assert.Equal(40, Area(stacked), 4);
+    }
+
+    // Each corner of a slanted side is solved for alone, so two such sides that are one may also lean this much towards one another.
+    [Theory]
+    [InlineData(0, 5e-7)]
+    [InlineData(4.5e-7, 5.8e-7)]
+    [InlineData(9e-7, 0)]
+    public void FacesThatLeanByLessThanRelationsAreSolvedToAreOne(double first, double second)
+    {
+        var halved = FamilyCombine.Join([Box(0, 0, 0, 2, 2, 2)], [Prism([(1, -1), (2 - first, -1), (2 - second, 3), (1, 3)], -1, 3)], Material);
+        var paired = FamilyCombine.Join([Box(0, 0, 0, 2, 2, 2), Prism([(2 + first, 0), (4, 0), (4, 2), (2 + second, 2)], 0, 2)], [], Material);
+
+        Assert.NotNull(halved);
+        Assert.NotNull(paired);
+        Assert.Equal(16, Area(halved), 4);
+        Assert.Equal(40, Area(paired), 4);
+    }
+
+    // Round rods of one radius that meet at a right angle, as in a tee, a cross or an elbow, touch where their sides are farthest
+    // from both axes. The facets part from one another there by less than their sides are asked about elsewhere.
+    [Theory]
+    [InlineData(0.026, -3, -3)]
+    [InlineData(0.026, -3, 0)]
+    [InlineData(0.026, 0, 0)]
+    [InlineData(0.05, -3, -3)]
+    [InlineData(0.05, 0, 0)]
+    [InlineData(0.5, -3, 0)]
+    public void RoundRodsOfOneRadiusThatMeetAreOneShape(double radius, double from, double levelFrom)
+    {
+        var upright = Prism(Circle(720, radius), from, 3);
+        var level = Prism(Circle(720, radius), levelFrom, 3, axis: 0);
+
+        // Null unless closed. A side of a facet may be run back by two shorter ones here, so AssertClosed is too strict.
+        var joined = FamilyCombine.Join([upright, level], [], Material);
+        var cut = FamilyCombine.Join([upright], [level], Material);
+
+        Assert.NotNull(joined);
+        // What a void of the same radius leaves runs out to nothing where the two touch, which is not told from a skin.
+        if (cut != null) Assert.Equal(Volume(cut) + Volume(level), Volume(joined), 9);
+        // What rods that go through one another share is two thirds of the cube around it.
+        if (levelFrom < 0)
+            Assert.Equal(16 / 3.0 * Math.Pow(radius, 3), Volume(upright) + Volume(level) - Volume(joined), 2e-4 * Math.Pow(radius, 3));
+    }
+
+    // Rounds meant to be one whose facets start elsewhere, or whose radii differ by as much as relations are solved to, cross one
+    // another all along: no wall of no thickness may be left between them. Where the shape cannot be told it is not given.
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(-4e-7, 0)]
+    [InlineData(-4e-7, 0.1)]
+    [InlineData(-4e-7, 0.25)]
+    [InlineData(0, 0.1)]
+    [InlineData(0, 0.2)]
+    [InlineData(0, 0.25)]
+    [InlineData(4e-7, 0.1)]
+    [InlineData(4e-7, 0.25)]
+    public void ARodCutByAVoidOfItsOwnRadiusLeavesNoSkin(double wider, double turned)
+    {
+        const double Radius = 0.05;
+        static List<(double, double)> Turned(double radius, double degrees) => [.. Enumerable.Range(0, 720).Select(k =>
+            (radius * Math.Cos((k * 0.5 + degrees) * Math.PI / 180), radius * Math.Sin((k * 0.5 + degrees) * Math.PI / 180)))];
+        var plate = Box(-0.2, -0.2, 0, 0.2, 0.2, 0.05);
+        var rod = Prism(Turned(Radius, 0), -0.1, 0.3);
+        var bore = Prism(Turned(Radius + wider, turned), 0.02, 0.4);
+
+        // Below the plate the rod stands out by 0.1; above z = 0.02 there is neither rod nor plate.
+        double around = 720 * Math.Sin(Math.PI / 360) / 2 * 2 * Radius;
+        double plateArea = 2 * 0.16 + 4 * 0.4 * 0.05;
+        var both = FamilyCombine.Join([plate, rod], [bore], Material);
+        if (both != null) Assert.InRange(Area(both), 0.999 * (plateArea + around * 0.13), 1.001 * (plateArea + around * 0.13));
+        else Assert.True((wider, turned) != (0, 0));
+
+        double end = 720 / 2 * Math.Sin(Math.PI / 360) * Radius * Radius;
+        var alone = FamilyCombine.Join([rod], [bore], Material);
+        if (alone != null) Assert.InRange(Area(alone), 0.999 * (around * 0.12 + 2 * end), 1.001 * (around * 0.12 + 2 * end));
+        else Assert.True((wider, turned) != (0, 0));
+    }
+
+    // Two boxes 4 by 4 that share half a foot of their heights, 0 to 1 and 0.5 to 2, and a void 1 by 1 through both: a solid the void
+    // is not taken off keeps what it has inside the void, whichever is listed first.
+    [Theory]
+    [InlineData(false, false, 30)]
+    [InlineData(false, true, 31.5)]
+    [InlineData(true, false, 31)]
+    [InlineData(true, true, 32)]
+    public void AVoidIsNotTakenOffASolidItSpares(bool lower, bool upper, double volume)
+    {
+        List<GeoFace> low = Box(0, 0, 0, 4, 4, 1), high = Box(0, 0, 0.5, 4, 4, 2), hole = Box(1, 1, -1, 2, 2, 3);
+        List<(int, int)> Spared(int first, int second) => [.. new[] { (lower, first), (upper, second) }.Where(solid => solid.Item1).Select(solid => (solid.Item2, 0))];
+
+        Assert.Equal(volume, Volume(FamilyCombine.Join([low, high], [hole], Material, Spared(0, 1))!), 1e-9);
+        Assert.Equal(volume, Volume(FamilyCombine.Join([high, low], [hole], Material, Spared(1, 0))!), 1e-9);
+    }
+
+    // The tops of two solids lie in one plane, and the void takes the first away: over the hole the top is of the second, whichever
+    // is listed first.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AFaceOverAHoleIsOfTheSolidTheVoidSpares(bool sparedFirst)
+    {
+        List<GeoFace> cut = Box(0, 0, 0, 4, 4, 2, 1), spared = Box(0, 0, 1, 4, 4, 2, 2), hole = Box(1, 1, -1, 2, 2, 3);
+
+        var faces = sparedFirst ? FamilyCombine.Join([spared, cut], [hole], Material, [(0, 0)])! : FamilyCombine.Join([cut, spared], [hole], Material, [(1, 0)])!;
+
+        Assert.Equal(31, Volume(faces), 1e-9);
+        var tops = faces.Where(face => face.Normal[2] > 0.5).ToList();
+        Assert.Equal(sparedFirst ? [2] : [1, 2], tops.Select(Material).Order());
+        Assert.Equal(sparedFirst ? 16 : 1, Area(tops.Where(face => Material(face) == 2)), 1e-9);
+    }
+
+    // The wall one void makes in the first solid lies where another void takes the second solid away: it is of the first alone.
+    [Fact]
+    public void AWallIsNotOfASolidThatIsCutAwayThere()
+    {
+        List<GeoFace> first = Box(0, 0, 0, 4, 4, 1, 1), second = Box(0, 0, 0, 4, 4, 1, 2);
+        List<GeoFace> narrow = Box(1, 1, -1, 2, 2, 2), wide = Box(-1, -1, -1, 5, 5, 2);
+
+        var faces = FamilyCombine.Join([first, second], [narrow, wide], Material, [(0, 1)])!;
+
+        Assert.Equal(15, Volume(faces), 1e-9);
+        Assert.All(faces, face => Assert.Equal(1, Material(face)));
+    }
+
+    // The same for one corner of an arc that is solved for apart from the others.
+    [Theory]
+    [InlineData(3e-7)]
+    [InlineData(1e-6)]
+    public void ARodWithACornerOfItsOwnLeavesNoSkin(double off)
+    {
+        var round = Circle(720, 0.05).ToList();
+        var bent = round.ToList();
+        bent[7] = (bent[7].Item1 + off, bent[7].Item2 - off);
+
+        var faces = FamilyCombine.Join([Prism(round, -0.1, 0.3)], [Prism(bent, 0.02, 0.4)], Material);
+
+        double expected = 720 * Math.Sin(Math.PI / 720) * 2 * 0.05 * 0.12 + 720 * Math.Sin(Math.PI / 360) * 0.05 * 0.05;
+        if (faces != null) Assert.InRange(Area(faces), 0.999 * expected, 1.001 * expected);
+    }
+
+    // A blend from a hexagon to an octagon has sides whose four corners lie in no plane: it stands on a round prism, whose end
+    // holds the hexagon, as one shape, closed, with the volume of the two.
+    [Fact]
+    public void ABlendWithSidesThatAreNotFlatStandsOnAPrismAsOneShape()
+    {
+        var hexagon = Circle(6, 1);
+        var octagon = Circle(8, 1.6);
+        var start = hexagon.Select(corner => new[] { 1.0, corner.Item1, corner.Item2 }).ToList();
+        var end = octagon.Select(corner => new[] { 2.0, corner.Item1, corner.Item2 }).ToList();
+        var blend = new List<GeoFace>
+        {
+            Face([.. end]),
+            Face([.. start.AsEnumerable().Reverse()]),
+        };
+        // A quad over each edge of the hexagon to a chord of the octagon, and a triangle where the chord skips a corner.
+        for (int i = 0; i < 6; i++)
+        {
+            var (a, b) = (start[i], start[(i + 1) % 6]);
+            int from = i * 8 / 6, to = (i + 1) * 8 / 6;
+            blend.Add(Face([a, b, end[to % 8], end[from % 8]]));
+            if (to - from > 1) blend.Add(Face([end[from % 8], end[to % 8], end[(from + 1) % 8]]));
+        }
+        Assert.Contains(blend.Skip(2), face => face.OuterVertices!.Count == 4 && Math.Abs(OffPlane(face.OuterVertices!)) > 1e-4);
+
+        var faces = FamilyCombine.Join([Prism(Circle(24, 1), 0, 1, axis: 0), blend], [], Material);
+
+        Assert.NotNull(faces);
+        AssertClosed(faces);
+        double expected = Volume(Prism(Circle(24, 1), 0, 1, axis: 0)) + Volume(blend);
+        Assert.InRange(Volume(faces), 0.98 * expected, 1.02 * expected);
+    }
+
+    // The diagonal that is shorter lies outside a quad that is concave in projection: a triangle along it runs the other way round.
+    // The split is along the diagonal that lies inside.
+    [Fact]
+    public void AWarpedQuadThatIsConcaveIsSplitAlongTheDiagonalInsideIt()
+    {
+        double[] a = [0, 0, 0], b = [10, 3, 0], c = [9, 0, 0], d = [10, -3, 0.05];
+        var quad = Face([a, b, c, d]);
+        Assert.True(Math.Abs(OffPlane(quad.OuterVertices!)) > 1e-4);
+
+        var split = FamilyCombine.Flat([quad]);
+
+        Assert.Equal(2, split.Count);
+        double[] Newell(List<double[]> ring)
+        {
+            double x = 0, y = 0, z = 0;
+            for (int i = 0; i < ring.Count; i++)
+            {
+                double[] p = [ring[i][0] - ring[0][0], ring[i][1] - ring[0][1], ring[i][2] - ring[0][2]];
+                double[] q = [ring[(i + 1) % ring.Count][0] - ring[0][0], ring[(i + 1) % ring.Count][1] - ring[0][1], ring[(i + 1) % ring.Count][2] - ring[0][2]];
+                x += (p[1] - q[1]) * (p[2] + q[2]);
+                y += (p[2] - q[2]) * (p[0] + q[0]);
+                z += (p[0] - q[0]) * (p[1] + q[1]);
+            }
+            return [x, y, z];
+        }
+        var whole = Newell(quad.OuterVertices!);
+        foreach (var half in split)
+        {
+            var n = Newell(half.OuterVertices!);
+            Assert.True(n[0] * whole[0] + n[1] * whole[1] + n[2] * whole[2] > 0);
+            // Both have the diagonal from the first corner to the third.
+            Assert.Contains(half.OuterVertices!, corner => corner.SequenceEqual(a));
+            Assert.Contains(half.OuterVertices!, corner => corner.SequenceEqual(c));
+        }
+    }
+
+    // How far the fourth corner of a quad is off the plane of the other three.
+    private static double OffPlane(List<double[]> c)
+    {
+        double[] Minus(double[] a, double[] b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+        var (u, v, w) = (Minus(c[1], c[0]), Minus(c[2], c[0]), Minus(c[3], c[0]));
+        double[] n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+        return (n[0] * w[0] + n[1] * w[1] + n[2] * w[2]) / Math.Sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
     }
 }

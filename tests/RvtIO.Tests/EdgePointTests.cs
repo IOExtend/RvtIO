@@ -1,3 +1,4 @@
+using RvtIO.Internal;
 using RvtIO.Parsing;
 using Xunit;
 
@@ -53,7 +54,7 @@ public class EdgePointTests
     [Fact]
     public void Edges_next_to_ruled_and_Hermite_faces_are_marked_and_the_others_are_not()
     {
-        var surfaces = new Dictionary<uint, GRepParserV2.SurfaceRec>
+        var surfaces = new FastMap<uint, GRepParserV2.SurfaceRec>
         {
             [1] = new() { Kind = GRepParserV2.SurfKind.Plane }, [2] = new() { Kind = GRepParserV2.SurfKind.Hermite },
             [3] = new() { Kind = GRepParserV2.SurfKind.Ruled }, [4] = new() { Kind = GRepParserV2.SurfKind.Cylinder },
@@ -61,7 +62,7 @@ public class EdgePointTests
         var plain = new GRepParserV2.EdgeRec { Handle = 10, FaceA = 1, FaceB = 4 };
         var hermite = new GRepParserV2.EdgeRec { Handle = 11, FaceA = 1, FaceB = 2 };
         var ruled = new GRepParserV2.EdgeRec { Handle = 12, FaceA = 3, FaceB = 4 };
-        var edges = new Dictionary<uint, GRepParserV2.EdgeRec?> { [10] = plain, [11] = hermite, [12] = ruled, [13] = null };
+        var edges = new FastMap<uint, GRepParserV2.EdgeRec?> { [10] = plain, [11] = hermite, [12] = ruled, [13] = null };
         GRepParserV2.MeshMarkFreeformEdges(edges, surfaces);
         Assert.False(plain.FreeformShared);
         Assert.True(hermite.FreeformShared);
@@ -159,7 +160,7 @@ public class EdgePointTests
             Start = new() { UB = 3.14159265358979, VB = 0 }, EndP = new() { UB = 6.283185307179575, VB = 0 },
             Interior = { new() { UB = 3.490660407763654, VB = 2.589050205961555e-15 }, new() { UB = 4.71238898038469, VB = 0 } },
         };
-        var surfaces = new Dictionary<uint, GRepParserV2.SurfaceRec> { [32] = cylinder };
+        var surfaces = new FastMap<uint, GRepParserV2.SurfaceRec> { [32] = cylinder };
         Assert.True(GRepParserV2.TryCylinderNeighbourArc(edge, true, surfaces, new HashSet<uint> { 32u }, out var arc));
         Assert.Equal(new[] { -1.8962062022989088e-18, 0.29527559055118, -7.193315973768625e-16 }, arc.Center);
         Assert.Equal(new[] { 0.0, -1.0, 0.0 }, arc.Normal);

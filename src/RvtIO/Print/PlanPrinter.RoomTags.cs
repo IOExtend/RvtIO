@@ -66,8 +66,7 @@ public static partial class PlanPrinter
     private static void DrawAnnotationLabel(PdfPage page, RvtDocument? document, TfBlockDeserializer.TitleBlockLabel label,
         string text, double x, double y, double labelX, double baseline, double size, PdfTextAlignment alignment)
     {
-        if (OperatingSystem.IsWindows() && document != null && page.Owner.Font is { } font
-            && string.Equals(font.Name, "Arial", StringComparison.OrdinalIgnoreCase)
+        if (document != null && page.Owner.Font?.HasArialMetrics == true
             && label.By == 0 && label.Bx > 0
             && document.RawData.RegularArialSymbolLabelStyles?.Contains(label.AttrId) == true)
             SheetComposer.DrawTitleBlockText(page, [text], x + label.Ox * FeetToMillimetres,

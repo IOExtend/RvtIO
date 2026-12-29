@@ -129,6 +129,19 @@ public class OwnUnitOptionsTests
         Assert.Equal(321, state.OwnUnitOptions[88].Options!.FamilyId);
     }
     [Fact]
+    public void EqualOptionsOfOtherOwnersAreOneInstance_ButNotZeroAccuraciesOfOtherSigns()
+    {
+        var state = new ParsingState();
+        Record(state, Block(Map([Option(Length), Option("other", accuracy: 0d)])));
+        Record(state, Block(Map([Option(Length), Option("other", accuracy: -0d)]), owner: 88, family: 321), 88);
+        var first = state.OwnUnitOptions[77].Options!.Value.Options;
+        var second = state.OwnUnitOptions[88].Options!.Value.Options;
+        Assert.Same(first[0], second[0]);
+        Assert.NotSame(first[1], second[1]);
+        Assert.Equal((false, true), (double.IsNegative(first[1].Accuracy), double.IsNegative(second[1].Accuracy)));
+        Assert.Equal(Read(Block(Map([Option(Length), Option("other", accuracy: -0d)]), owner: 88, family: 321))!.Value.Options, second);
+    }
+    [Fact]
     public void WrongSuppliedOwnerCountsButDoesNotAcquireSettings()
     { var state = new ParsingState(); Record(state, Block(Map([Option(Length)])), 88); Assert.Null(state.OwnUnitOptions[88].Options); }
     /// <summary>A file with its own schema read in the Revit 2022 layout: the wide read records the units element from the file's

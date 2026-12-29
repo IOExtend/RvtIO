@@ -1,4 +1,5 @@
 using RvtIO;
+using RvtIO.Parsing;
 using Xunit;
 
 namespace RvtIO.Tests;
@@ -27,7 +28,8 @@ public class RecordChunkGuidScanTests
     {
         var map = new Dictionary<Guid, uint>();
         var prefixes = RvtFileReader.BuildGuidPrefixSet(captions.Keys);
-        foreach (var chunk in chunks) RvtFileReader.MapRecordChunkGuids(chunk, captions, prefixes, known, map);
+        var ids = new StringScanner.ElementIdIndex(known);
+        foreach (var chunk in chunks) RvtFileReader.MapRecordChunkGuids(chunk, captions, prefixes, ids, map);
         return map;
     }
 
@@ -71,5 +73,32 @@ public class RecordChunkGuidScanTests
         BitConverter.TryWriteBytes(chunk.AsSpan(16, 4), 150u);
         Assert.Equal(150u, Actual([chunk], new() { [g] = "x" }, [150u])[g]);
         Assert.Empty(Actual([chunk], new() { [g] = "x" }, [99u]));
+    }
+
+    [Fact]
+    public void PrefixCollisionsStillRequireTheFullGuidAndKeepTheLastEvenMatch()
+    {
+        var caption = new Guid("12345678-2222-3333-4444-555555555555");
+        var shortCollision = new Guid("43215678-2222-3333-4444-555555555555");
+        var wideCollision = new Guid("12345678-2222-3333-5555-555555555555");
+        var chunk = new byte[132];
+        Write(0, caption, 100);
+        Write(22, shortCollision, 101);
+        Write(44, wideCollision, 102);
+        Write(66, caption, 103);
+        Write(89, caption, 104);
+        Write(112, caption, uint.MaxValue - 1);
+
+        var map = Actual([chunk], new() { [caption] = "Name" }, [100, 101, 102, 103, 104]);
+
+        Assert.Equal(103u, Assert.Single(map).Value);
+        var sparse = Actual([chunk], new() { [caption] = "Name" }, [100, 101, 102, 103, 104, uint.MaxValue - 1]);
+        Assert.Equal(uint.MaxValue - 1, Assert.Single(sparse).Value);
+
+        void Write(int offset, Guid guid, uint id)
+        {
+            guid.TryWriteBytes(chunk.AsSpan(offset, 16));
+            BitConverter.TryWriteBytes(chunk.AsSpan(offset + 16, 4), id);
+        }
     }
 }

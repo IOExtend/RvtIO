@@ -1528,7 +1528,7 @@ public static partial class ElevationPrinter
                 maxElevationTubeDiameter, elevationTubes, farClipDepth, paintDetailCuts))
             {
                 bool roundShaft = projectRoundShafts && projectedSilhouette;
-                if (face.OuterVertices is not { Count: >= 3 } vertices || face.Retired
+                if (face.OuterVertices is not { Count: >= 3 } vertices || face.EarlierState
                     || MeshHiddenInView(document, face, hiddenCategories)) continue;
                 // Cylinder patches share the smooth surface identified by their source face and the mesh node.
                 // Retain the other saved curved patches on the round services in Fine electrical sections.
@@ -4265,6 +4265,23 @@ public static partial class ElevationPrinter
         return depth != 0 ? depth : TieOrder.Compare(left, right);
     }
 
+    /// <summary>Whether coplanar faces of these two categories meet in a seam that Revit inks. A sweep along the edge of
+    /// its host (a slab edge on its floor or foundation slab, a wall sweep on its wall, a fascia, gutter or soffit on
+    /// its roof) joins the host and leaves no seam; faces of one category leave none either, as the facets of one
+    /// surface.</summary>
+    internal static bool SeparateSurfaces(int category, int other) =>
+        category != other && !SweepJoins(category, other) && !SweepJoins(other, category);
+
+    private static bool SweepJoins(int sweep, int host) => sweep switch
+    {
+        (int)BuiltInCategory.OST_EdgeSlab =>
+            host is (int)BuiltInCategory.OST_Floors or (int)BuiltInCategory.OST_StructuralFoundation,
+        (int)BuiltInCategory.OST_Cornices => host == (int)BuiltInCategory.OST_Walls,
+        (int)BuiltInCategory.OST_Fascia or (int)BuiltInCategory.OST_Gutter or (int)BuiltInCategory.OST_RoofSoffit
+            => host == (int)BuiltInCategory.OST_Roofs,
+        _ => false,
+    };
+
     internal static (long Ax, long Ay, long Bx, long By) ProjectedEdgeKey(double x1, double y1, double x2, double y2)
     {
         long ax = (long)Math.Round(x1 * 10), ay = (long)Math.Round(y1 * 10);
@@ -4408,7 +4425,10 @@ public static partial class ElevationPrinter
                 {
                     var o = edgeFaces[other];
                     // Opposite sides form a seam. Same-side copies can belong to the same native face.
+                    // Coplanar faces of two categories, such as the jamb of a floor opening flush with the walls of the
+                    // shaft, are two surfaces: Revit inks the seam between them.
                     if (o.Nx == nx && o.Ny == ny && o.Nz == nz && o.Off == off
+                        && !SeparateSurfaces(categoryId, o.CategoryId)
                         && (!UsesDetailProfileDepth(face, i)
                             || ProjectedSide(a, b, points) * ProjectedSide(a, b, o.Points) == -1))
                     {
@@ -6253,6 +6273,12 @@ public static partial class ElevationPrinter
     private static double Project(double[] point, double[] basis, double units = FeetToMillimetres) =>
         (point[0] * basis[0] + point[1] * basis[1] + point[2] * basis[2]) * units;
 
+    private static double Project(double[] point, DirectionVector basis, double units = FeetToMillimetres) =>
+        (point[0] * basis.X + point[1] * basis.Y + point[2] * basis.Z) * units;
+
+    private static double Project(DirectionVector point, double[] basis, double units = FeetToMillimetres) =>
+        (point.X * basis[0] + point.Y * basis[1] + point.Z * basis[2]) * units;
+
     private static IEnumerable<CollectedEdge> SiteWireEdges(
         List<(List<double[]> Points, GeoFace Face, double Facing)> faces, double[] horizontal, double[] vertical,
         double[] direction, double planeDepth, bool cutMesh)
@@ -8059,7 +8085,7 @@ public static partial class ElevationPrinter
         var lines = PlanPrinter.WrapPlanNoteText(page, value, size, width, wrap);
         bool opaque = document.RawData.OpaqueSymbolLabelStyles?.Contains(label.AttrId) == true;
         bool useArialLayout = document.RawData.RegularArialSymbolLabelStyles?.Contains(label.AttrId) == true
-            && font.Name.Equals("Arial", StringComparison.OrdinalIgnoreCase);
+            && font.HasArialMetrics;
         SheetComposer.DrawTitleBlockText(page, lines, x + label.Ox * FeetToMillimetres,
             y + label.Oy * FeetToMillimetres, size, height * lines.Count, label.Flags,
             label.Bx, label.By, label.Hx, label.Hy, opaque, useArialLayout, allowOtherArialSizes);

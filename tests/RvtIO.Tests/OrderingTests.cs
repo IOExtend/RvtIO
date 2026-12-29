@@ -3,7 +3,7 @@ using Xunit;
 
 namespace RvtIO.Tests;
 
-/// <summary>The sort and the key comparer that stand in for those of the library give what the library gives.</summary>
+/// <summary>The sort and the map key that stand in for those of the library give what the library gives.</summary>
 public class OrderingTests
 {
     private readonly record struct Triple(long X, long Y, long Z) : IComparable<Triple>
@@ -73,25 +73,25 @@ public class OrderingTests
     }
 
     [Fact]
-    public void LongTripleComparer_FindsTheKeysTheDefaultComparerFinds()
+    public void LongTriple_FindsTheKeysATupleFinds()
     {
         var random = new Random(3);
-        var withComparer = new Dictionary<(long, long, long), int>(LongTripleComparer.Instance);
-        var byDefault = new Dictionary<(long, long, long), int>();
+        var byTriple = new FastMap<LongTriple, int>();
+        var byTuple = new Dictionary<(long, long, long), int>();
         var keys = new List<(long, long, long)>();
         for (int i = 0; i < 20_000; i++)
         {
             var key = (Next(), Next(), Next());
             keys.Add(key);
-            Assert.Equal(byDefault.TryAdd(key, i), withComparer.TryAdd(key, i));
+            Assert.Equal(byTuple.TryAdd(key, i), byTriple.TryAdd(new LongTriple(key.Item1, key.Item2, key.Item3), i));
         }
 
-        Assert.Equal(byDefault.Count, withComparer.Count);
-        foreach (var key in keys) Assert.Equal(byDefault[key], withComparer[key]);
+        Assert.Equal(byTuple.Count, byTriple.Count);
+        foreach (var key in keys) Assert.Equal(byTuple[key], byTriple[new LongTriple(key.Item1, key.Item2, key.Item3)]);
         for (int i = 0; i < 20_000; i++)
         {
             var key = (Next(), Next(), Next());
-            Assert.Equal(byDefault.ContainsKey(key), withComparer.ContainsKey(key));
+            Assert.Equal(byTuple.ContainsKey(key), byTriple.ContainsKey(new LongTriple(key.Item1, key.Item2, key.Item3)));
         }
 
         // few distinct numbers, so that keys repeat, and the ends of the range
@@ -99,20 +99,20 @@ public class OrderingTests
     }
 
     [Fact]
-    public void LongTripleComparer_TellsKeysApartByEachOfTheirNumbers()
+    public void LongTriple_TellsKeysApartByEachOfTheirNumbers()
     {
-        var comparer = LongTripleComparer.Instance;
-        Assert.True(comparer.Equals((1, -2, 3), (1, -2, 3)));
-        Assert.Equal(comparer.GetHashCode((1, -2, 3)), comparer.GetHashCode((1, -2, 3)));
-        Assert.False(comparer.Equals((1, -2, 3), (0, -2, 3)));
-        Assert.False(comparer.Equals((1, -2, 3), (1, 2, 3)));
-        Assert.False(comparer.Equals((1, -2, 3), (1, -2, 4)));
+        var key = new LongTriple(1, -2, 3);
+        Assert.True(key.Equals(new LongTriple(1, -2, 3)));
+        Assert.Equal(key.GetHashCode(), new LongTriple(1, -2, 3).GetHashCode());
+        Assert.False(key.Equals(new LongTriple(0, -2, 3)));
+        Assert.False(key.Equals(new LongTriple(1, 2, 3)));
+        Assert.False(key.Equals(new LongTriple(1, -2, 4)));
         // the cells of a grid differ by one in one number: their hashes are not all the same
         var hashes = new HashSet<int>();
         for (long x = -8; x <= 8; x++)
             for (long y = -8; y <= 8; y++)
                 for (long z = -8; z <= 8; z++)
-                    hashes.Add(comparer.GetHashCode((x, y, z)));
+                    hashes.Add(new LongTriple(x, y, z).GetHashCode());
         Assert.True(hashes.Count > 17 * 17 * 17 * 9 / 10);
     }
 }

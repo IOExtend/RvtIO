@@ -16,4 +16,8 @@ public sealed record RvtFamilyTypes(int CurrentIndex, IReadOnlyList<RvtFamilyTyp
 {
     /// <summary>The parameters every type stores the same value for, read or not.</summary>
     internal IReadOnlySet<long> StoredAlike { get; init; } = new HashSet<long>();
+
+    /// <summary>For each type, by its index, the parameters it and the saved type store the same value for (see
+    /// <see cref="StoredAlike"/>).</summary>
+    internal IReadOnlyList<IReadOnlySet<long>> AlikeSaved { get; init; } = [];
 }

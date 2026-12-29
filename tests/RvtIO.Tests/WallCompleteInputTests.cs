@@ -27,6 +27,39 @@ public class WallCompleteInputTests
     }
 
     [Theory]
+    [InlineData("histories")] [InlineData("null-histories")]
+    public void ReaderRetainsOnlyFaceHistoriesWithOriginalCountsAndDuplicates(string mutation)
+    {
+        byte[] bytes = WallCutoutStepTests.Block(mutation);
+        var full = Read(bytes, out var expectedFailure)!;
+        var reader = new TfBlockDeserializer.WallCompleteInputRead(bytes, 0, BitConverter.ToUInt32(bytes, 8), 3524);
+        var selected = reader.Read(out var failure)!;
+        Assert.Null(expectedFailure);
+        Assert.Null(failure);
+        Assert.Equal(full.End, selected.End);
+        var expected = full.Histories.Histories.Steps[0];
+        var actual = selected.Histories.Histories.Steps[0];
+        Assert.Equal(expected.End, actual.End);
+        Assert.Equal(expected.Id, actual.Id);
+        Assert.Equal(4, expected.Tables.Count);
+        var faces = Assert.Single(actual.Tables);
+        Assert.Equal(System.Text.Json.JsonSerializer.Serialize(expected.Tables[0]),
+            System.Text.Json.JsonSerializer.Serialize(faces));
+        Assert.Equal(TfBlockDeserializer.SelectOwnWallSide0Id(full), TfBlockDeserializer.SelectOwnWallSide0Id(selected));
+        var rows = TfBlockDeserializer.SelectOwnWallBaseFaceHistories(selected);
+        if (mutation == "null-histories")
+        {
+            Assert.Equal(uint.MaxValue, faces.Count);
+            Assert.Null(rows);
+        }
+        else
+        {
+            Assert.Equal(71, TfBlockDeserializer.SelectOwnWallSide0Id(selected));
+            Assert.Equal(new[] { 71, 72, 72 }, rows!.Select(row => row.Id));
+        }
+    }
+
+    [Theory]
     [InlineData(0)] [InlineData(1)] [InlineData(2)]
     public void GElementBoxesAreTwoXYZValuesAndOwnedQueueOrderIsRetained(int children)
     {

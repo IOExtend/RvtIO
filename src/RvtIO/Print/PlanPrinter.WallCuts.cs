@@ -79,10 +79,23 @@ public static partial class PlanPrinter
                 && (curtain.Complete || order.All(id => curtain.Panels.Any(panel => panel.Id == id)
                         || IsCurtainPanelWithoutBounds(document, wall.Id, id))
                     && CoversCurtainWallCut(wall, allCutRings,
-                        HostedOn(wall.Id).Doors.Where(HasPlanRepresentation).Select(door => door.BoundingBox))))
+                        HostedOn(wall.Id).Doors.Where(HasPlanRepresentation).Select(door => door.BoundingBox),
+                        Reach(host))))
                 (resolvedWalls ??= []).Add(wall.Id);
 
         return result;
+
+        // A curtain wall states no width of its own, and the stand-in width it is listed with says nothing about how
+        // far its panels stand off its line or how far short of its ends its grid stops. The file does: the parts it
+        // hosts are its own, and the grid stops short of a wall it runs into.
+        (List<List<(double X, double Y)>> Own, double Start, double End) Reach(Element host) => WidthOf(host) != null
+            ? ([], 0, 0)
+            : (cutRingsByHost.GetValueOrDefault(host.Id) ?? [], EndSlack(host, 0), EndSlack(host, 1));
+
+        // The thickness of the widest wall met at that end of the location line.
+        double EndSlack(Element host, int end) => host.SerializedWallEndJoins?
+            .Where(join => join.End == end && join.JoinType == 0 && join.ElementId != host.Id)
+            .Max(join => document.GetElement(join.ElementId) is { } partner ? WidthOf(partner) : null) ?? 0;
 
         // The stored grid order of a curtain wall. A wall root the reader does not decode to its end has none: the
         // panels the file hosts on the wall are then its panels (they equal the stored order wherever both exist).
@@ -157,11 +170,12 @@ public static partial class PlanPrinter
         } && owner == hostId;
 
     // Only use the remaining sections where the cuts, and the doors the wall hosts, cover the host's length, apart from
-    // the span of one wall thickness at each end, where the wall joins the next one and its body or corner post
-    // covers the plan.
+    // the span of one wall thickness at each end, its own or that of the wall run into, where the wall joins the next
+    // one and its body or corner post covers the plan.
     private static bool CoversCurtainWallCut(
         (int Id, double X1, double Y1, double X2, double Y2, double Width) wall,
-        List<List<(double X, double Y)>> rings, IEnumerable<double[]?> doorBounds)
+        List<List<(double X, double Y)>> rings, IEnumerable<double[]?> doorBounds,
+        (List<List<(double X, double Y)>> Own, double Start, double End) reach)
     {
         const double endpointResolution = 0.1;
         double dx = wall.X2 - wall.X1, dy = wall.Y2 - wall.Y1;
@@ -188,14 +202,14 @@ public static partial class PlanPrinter
             return (From: corners.Min(Along), To: corners.Max(Along));
         });
 
-        double coveredThrough = wall.Width;
-        foreach (var (from, to) in rings.Where(WithinWall)
+        double coveredThrough = Math.Max(wall.Width, reach.Start);
+        foreach (var (from, to) in reach.Own.Concat(rings.Where(WithinWall))
             .Select(ring => (From: ring.Min(Along), To: ring.Max(Along))).Concat(doorSpans).OrderBy(span => span.From))
         {
             if (from > coveredThrough + endpointResolution) break;
             coveredThrough = Math.Max(coveredThrough, to);
         }
-        return coveredThrough >= length - wall.Width - endpointResolution;
+        return coveredThrough >= length - Math.Max(wall.Width, reach.End) - endpointResolution;
     }
 
     internal static Dictionary<int, List<(double X, double Y)>> CollectProjectedWallTops(

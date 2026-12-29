@@ -92,7 +92,7 @@ public class ElementBuilderFloorTypeNameSourceTests
         {
             [(uint)type.Id] = (1, "Unvalidated replacement"),
         };
-        var nativeParams = new Dictionary<uint,
+        var nativeParams = new FastMap<uint,
             TfBlockDeserializer.NativeParams>
         {
             [(uint)instance.Id] = FloorNativeParams(type.Id),
@@ -161,7 +161,7 @@ public class ElementBuilderFloorTypeNameSourceTests
         {
             [(uint)type.Id] = (1, "Canonical floor Reference"),
         };
-        var nativeParams = new Dictionary<uint,
+        var nativeParams = new FastMap<uint,
             TfBlockDeserializer.NativeParams>
         {
             [(uint)instance.Id] = FloorNativeParams(type.Id),
@@ -212,7 +212,7 @@ public class ElementBuilderFloorTypeNameSourceTests
         ElementBuilder.ApplyValidatedFloorTypeReferenceNames(
             elements, elements.ToDictionary(element => element.Id),
             new Dictionary<uint, (int BlockCount, string? TerminalName)>(),
-            new Dictionary<uint, TfBlockDeserializer.NativeParams>
+            new FastMap<uint, TfBlockDeserializer.NativeParams>
             {
                 [(uint)instance.Id] = FloorNativeParams(type.Id),
             });
@@ -238,7 +238,7 @@ public class ElementBuilderFloorTypeNameSourceTests
             {
                 [(uint)type.Id] = (1, "Terminal type name"),
             },
-            new Dictionary<uint, TfBlockDeserializer.NativeParams>
+            new FastMap<uint, TfBlockDeserializer.NativeParams>
             {
                 [(uint)instance.Id] = FloorNativeParams(type.Id),
             });
@@ -273,7 +273,7 @@ public class ElementBuilderFloorTypeNameSourceTests
                 // the block of a type with text parameters ends in the last of them
                 [(uint)type.Id] = (1, "Terminal string"),
             },
-            new Dictionary<uint, TfBlockDeserializer.NativeParams>
+            new FastMap<uint, TfBlockDeserializer.NativeParams>
             {
                 [(uint)instance.Id] = FloorNativeParams(type.Id),
             },
@@ -306,7 +306,7 @@ public class ElementBuilderFloorTypeNameSourceTests
             {
                 [(uint)type.Id] = (1, "Terminal foundation string"),
             },
-            new Dictionary<uint, TfBlockDeserializer.NativeParams>
+            new FastMap<uint, TfBlockDeserializer.NativeParams>
             {
                 [(uint)instance.Id] = FloorNativeParams(type.Id),
             },
@@ -357,7 +357,7 @@ public class ElementBuilderFloorTypeNameSourceTests
             {
                 [(uint)type.Id] = (1, "Must not leak"),
             },
-            new Dictionary<uint, TfBlockDeserializer.NativeParams>
+            new FastMap<uint, TfBlockDeserializer.NativeParams>
             {
                 [(uint)instance.Id] = FloorNativeParams(type.Id),
             });
@@ -554,7 +554,7 @@ public class ElementBuilderCeilingTypeNameSourceTests
         var serializedType = Ceiling(200, 0, "Serialized type");
         var instance = Ceiling(300, 250, "Instance");
         var elements = new List<Element> { serializedType, instance };
-        var nativeParams = new Dictionary<uint,
+        var nativeParams = new FastMap<uint,
             TfBlockDeserializer.NativeParams>
         {
             [(uint)instance.Id] = CeilingNativeParams(
@@ -713,7 +713,7 @@ public class ElementBuilderCeilingTypeNameSourceTests
         return nativeParams;
     }
 
-    private static Dictionary<uint, ushort> CeilingClassIds(int instanceId) =>
+    private static FastMap<uint, ushort> CeilingClassIds(int instanceId) =>
         new() { [(uint)instanceId] = CeilingClassId };
 
     private static void AddTypeParameters(Element element, int typeId)

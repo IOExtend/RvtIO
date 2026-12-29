@@ -82,7 +82,7 @@ public partial class IfcExporter
     /// kept. Faces of no solid are kept. Returns <paramref name="light"/> itself when nothing is left out, and null when nothing
     /// is left.</summary>
     internal static GeometryData? LightSourceBesideMappedBody(
-        GeometryData light, IEnumerable<(GeometryData? SymbolLight, double[] Transform)> mapped)
+        GeometryData light, IEnumerable<(GeometryData? SymbolLight, PlacementMatrix Transform)> mapped)
     {
         var placed = new List<List<FaceLoops>>();
         foreach (var (symbolLight, transform) in mapped)
@@ -139,7 +139,7 @@ public partial class IfcExporter
     /// <summary>The loops of the faces <paramref name="faceIndices"/> of <paramref name="geometry"/>, each face with its own holes,
     /// moved by <paramref name="transform"/> (row-major, as <see cref="GeoInstance.Transform"/>; null: not moved). Null when an
     /// index is out of range, a face has no outer loop or a point is not three finite numbers.</summary>
-    private static List<FaceLoops>? SolidFaceLoops(GeometryData geometry, IReadOnlyList<int> faceIndices, double[]? transform)
+    private static List<FaceLoops>? SolidFaceLoops(GeometryData geometry, IReadOnlyList<int> faceIndices, PlacementMatrix? transform)
     {
         List<double[]>? Moved(List<double[]> loop)
         {

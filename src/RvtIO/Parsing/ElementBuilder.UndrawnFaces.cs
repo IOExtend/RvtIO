@@ -9,13 +9,12 @@ internal static partial class ElementBuilder
     internal static HashSet<int> GroupTemplateIds(ParsingState state)
     {
         var templateIds = new HashSet<int>();
-        foreach (var native in state.NativeParams.Values)
-            if (native.Fields.TryGetValue("1333:m_definingGroupInstId", out int defining) && defining > 0)
-            {
-                templateIds.Add(defining);
-                if (state.GroupMembers.TryGetValue((uint)defining, out var templateMembers))
-                    foreach (int member in templateMembers) templateIds.Add(member);
-            }
+        foreach (int defining in state.NativeParams.DefiningGroupInstances())
+        {
+            templateIds.Add(defining);
+            if (state.GroupMembers.TryGetValue((uint)defining, out var templateMembers))
+                foreach (int member in templateMembers) templateIds.Add(member);
+        }
         return templateIds;
     }
 
@@ -45,13 +44,13 @@ internal static partial class ElementBuilder
         void Place(int symbolId, double[] transform)
         {
             if (symbolId <= 0) return;
-            bool box = state.GrepBlocks.TryGetValue((uint)symbolId, out var symbol)
-                && symbol.FaceCount > ScaledComponentFaceBudget && IsRescaledPlacement(transform);
+            bool box = state.GrepBlocks.PlacementOf((uint)symbolId) is { FaceCount: > ScaledComponentFaceBudget }
+                && IsRescaledPlacement(transform);
             if (!box) placed.Add(symbolId);
         }
-        foreach (var (owner, block) in state.GrepBlocks)
+        foreach (uint owner in state.GrepBlocks.Keys)
         {
-            if (neverDrawn.Contains(owner)) continue;
+            if (neverDrawn.Contains(owner) || state.GrepBlocks.PlacementOf(owner) is not { } block) continue;
             if (block.SymbolElemId > 0) Place(block.SymbolElemId, block.InstanceTransform ?? []);
             foreach (var instance in block.Instances) Place(instance.SymbolElemId, instance.Transform);
         }
@@ -78,16 +77,17 @@ internal static partial class ElementBuilder
         void Walk(int symbolId, double[] transform)
         {
             if (symbolId <= 0 || transform.Length < 12 || !path.Add(symbolId)) return;
-            var symbol = decoded is { } one && one.Owner == symbolId ? one.Block : state.GrepBlocks.GetValueOrDefault((uint)symbolId);
-            if (symbol != null && !(symbol.FaceCount > ScaledComponentFaceBudget && IsRescaledPlacement(transform)))
+            var placement = decoded is { } one && one.Owner == symbolId
+                ? new GRepBlockStore.PlacementInfo(one.Block) : state.GrepBlocks.PlacementOf((uint)symbolId);
+            if (placement is { } symbol && !(symbol.FaceCount > ScaledComponentFaceBudget && IsRescaledPlacement(transform)))
             {
                 read.Add(symbolId);
                 foreach (var child in symbol.Instances) Walk(child.SymbolElemId, ComposeTransforms(transform, child.Transform));
             }
             path.Remove(symbolId);
         }
-        foreach (var block in state.GrepBlocks.Values)
-            foreach (var instance in block.Instances) Walk(instance.SymbolElemId, instance.Transform);
+        foreach (uint owner in state.GrepBlocks.Keys)
+            foreach (var instance in state.GrepBlocks.Instances(owner)) Walk(instance.SymbolElemId, instance.Transform);
         foreach (var placement in state.FamilyInstanceTransforms.Values) Walk(placement.SymbolId, placement.Trf);
         foreach (var computed in state.ComputedFamilySymbols.Values)
             if (computed.Symbol is { SymbolId: > 0 } symbol)
@@ -128,11 +128,11 @@ internal static partial class ElementBuilder
 
     /// <summary>The geometry of the block of an element: the one made when the block gave up its faces, or the one built from
     /// the block now.</summary>
-    private static GeometryData? OwnGeometry(uint elemId, GRepData block, ParsingState state)
+    internal static GeometryData? OwnGeometry(uint elemId, GRepData block, ParsingState state)
     {
         // A block that replaced the one the geometry was made from (the native body of a wall) has a geometry of its own.
         if (state.UndrawnFaces is not { } undrawn || !undrawn.Prebuilt.TryRemove(elemId, out var prebuilt) || !ReferenceEquals(prebuilt.Block, block))
-            return BuildGeometryData(block, state.SeparateFacesWithDistinctOpenings);
+            return BuildGeometryData(block, state.SeparateFacesWithDistinctOpenings, includeEdgesAndInstances: true, state.Placements, state.Vectors);
         Interlocked.Increment(ref undrawn.Left.Value);
         Interlocked.Add(ref undrawn.LeftFaces.Value, prebuilt.Geometry.FacesOnDemand?.Count ?? 0);
         return prebuilt.Geometry;
@@ -164,14 +164,16 @@ internal static partial class ElementBuilder
         var neverDrawn = OwnersNeverDrawn(state, elemTableIsExact);
         // Only the placed faces ask for it while the elements are built.
         chosen.NeverDrawn = state.PlacedFaces != null ? neverDrawn : null;
-        var placedWhole = neverDrawn.Count == 0 ? null : SymbolsPlacedWhole(state, neverDrawn);
-        foreach (var (owner, block) in state.GrepBlocks)
+        HashSet<int>? placedWhole = null;
+        foreach (var (owner, block) in state.GrepBlocks.ResidentBlocks())
         {
             if (block.Source is not { } source) continue;
             block.Source = null;
             if (block.Faces.Count == 0 || block.Instances.Count > 0 || block.SymbolElemId != 0
-                || !neverDrawn.Contains(owner) || owner > int.MaxValue || placedWhole!.Contains((int)owner))
+                || !neverDrawn.Contains(owner) || owner > int.MaxValue)
                 continue;
+            placedWhole ??= SymbolsPlacedWhole(state, neverDrawn);
+            if (placedWhole.Contains((int)owner)) continue;
             if (GRepParserV2.BlockLength(source.Data, source.Start, source.Size) >= (long)bytesPerFace * block.Faces.Count) continue;
             chosen.Blocks[owner] = (GRepParserV2.BlockBytes(source.Data, source.Start, source.Size), source.Size, block);
         }
@@ -290,7 +292,7 @@ internal static partial class ElementBuilder
     /// <summary>What a reader on the way to a scene asks of faces that are not there (see GeometryData.FaceFacts).</summary>
     private static GeometryData.FaceFacts FactsOf(GeometryData geometry, List<GeoFace> faces, bool measureShell = true) => new(
         faces.Count, faces.Any(face => face.GeometryNode > 0),
-        faces.All(face => face.GInfoFlags is uint flags && (flags & ProductRules.FaceFillFlag) == 0),
+        faces.All(ProductRules.IsUnfilledFace),
         measureShell ? SolidQuantities.OfSingleClosedShell(geometry) : null) { ShellMeasured = measureShell };
 
     /// <summary>The categories whose faces a finalization pass reads, whether the element is drawn or not: the solids and the

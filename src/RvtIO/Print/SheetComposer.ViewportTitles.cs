@@ -47,7 +47,7 @@ public static partial class SheetComposer
             string text = label.Prefix + value + label.Suffix;
             double lineWidth = label.Width * FeetToMillimetres;
             // Revit lays out a label of regular Arial by its widths in the system layout, as it does on a title block.
-            bool arial = OperatingSystem.IsWindows() && string.Equals(font.Name, "Arial", StringComparison.OrdinalIgnoreCase)
+            bool arial = font.HasArialMetrics
                 && label.By == 0 && label.Bx > 0
                 && document.RawData.RegularArialSymbolLabelStyles?.Contains(label.AttrId) == true;
             bool wrapped = wrap && lineWidth > 0 && Measure(text) > lineWidth;
@@ -62,11 +62,11 @@ public static partial class SheetComposer
             for (int i = 0; i < lines.Count; i++)
             {
                 double baseline = first - i * lineHeight;
-                if (arial && WindowsArialLayout.TryMeasureAtSize(lines[i], position.Size, out double layoutWidth, out _))
+                if (arial && ArialLayout.TryMeasureAtSize(font, lines[i], position.Size, out double layoutWidth, out _))
                 {
                     double left = position.Alignment switch
                     {
-                        PdfTextAlignment.Center => position.X - layoutWidth / 2 - WindowsArialLayout.HalfPixelMillimetres,
+                        PdfTextAlignment.Center => position.X - layoutWidth / 2 - ArialLayout.HalfPixelMillimetres,
                         PdfTextAlignment.Right => position.X - layoutWidth,
                         _ => position.X,
                     };
@@ -75,7 +75,7 @@ public static partial class SheetComposer
                 else page.DrawText(lines[i], position.X, baseline, position.Size, position.Alignment);
             }
 
-            double Measure(string line) => arial && WindowsArialLayout.TryMeasureAtSize(line, position.Size, out double measured, out _)
+            double Measure(string line) => arial && ArialLayout.TryMeasureAtSize(font, line, position.Size, out double measured, out _)
                 ? measured : page.MeasureText(line, position.Size);
         }
         return true;

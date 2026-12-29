@@ -34,7 +34,7 @@ public partial class IfcExporter
         ifcType.StartsWith("IFCFLOW", StringComparison.Ordinal) || ifcType.StartsWith("IFCDISTRIBUTION", StringComparison.Ordinal)
         || ifcType is "IFCENERGYCONVERSIONDEVICE" or "IFCELECTRICDISTRIBUTIONPOINT" or "IFCELECTRICDISTRIBUTIONBOARD"
             or "IFCOUTLET" or "IFCSWITCHINGDEVICE" or "IFCFURNISHINGELEMENT" or "IFCFURNITURE"
-            or "IFCSYSTEMFURNITUREELEMENT" or "IFCBUILDINGELEMENTPROXY";
+            or "IFCSYSTEMFURNITUREELEMENT" or "IFCBUILDINGELEMENTPROXY" or "IFCTRANSPORTELEMENT";
 
     /// <summary>Whether the instance is asked for a room at all: a plain family instance that is exported as a room-related
     /// class and whose family is of a listed category. The category of the instance stands in where its family is not
@@ -223,7 +223,7 @@ public partial class IfcExporter
         if (instance.NativeListFields is { } stored && stored.TryGetValue(AssociatedLevelField, out int associated)) levelId = associated;
         else
             foreach (int parameterId in new[] { -1001952, -1002062, -1114000, -1001350, -1001365, -1001383, -1002063 })
-                if (instance.Parameters.FirstOrDefault(parameter => parameter.Id == parameterId)?.Value is int parameterLevel
+                if (instance.ReadParameters.FirstOrDefault(parameter => parameter.Id == parameterId)?.Value is int parameterLevel
                     && levelElevations.ContainsKey(parameterLevel))
                 {
                     levelId = parameterLevel;

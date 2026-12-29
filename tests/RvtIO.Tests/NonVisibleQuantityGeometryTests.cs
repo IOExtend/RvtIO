@@ -93,6 +93,73 @@ public class NonVisibleQuantityGeometryTests
         Assert.Single(door.Geometry!.Faces);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void FinalizationOnlyResolvesDetachedQuantityGeometryWhenRequested(bool includeIfcQuantities)
+    {
+        int quantityReads = 0;
+        var visible = new GRepData { Faces = [Quad(0)] };
+        visible.SetCoarseQuantityFactory(() =>
+        {
+            quantityReads++;
+            return new GRepData { IsOpenSurface = true, Faces = [Quad(1), Quad(2)] };
+        });
+        var state = new ParsingState { GrepBlocks = { [10] = visible } };
+        var door = new Element { Id = 10, CategoryId = -2000023, Geometry = ElementBuilder.BuildGeometryData(visible) };
+        var info = new RevitFileInfo { Elements = [door] };
+
+        ElementBuilder.PostProcess(info, state, sceneOnly: !includeIfcQuantities);
+
+        Assert.Equal(includeIfcQuantities ? 1 : 0, quantityReads);
+        if (includeIfcQuantities) Assert.Equal(2d, door.CoarseSurfaceArea!.Value, 9);
+        else Assert.Null(door.CoarseSurfaceArea);
+        Assert.Single(door.Geometry!.Faces);
+    }
+
+    [Fact]
+    public void ScratchDetailFlagsFollowNestedSymbolsWithoutReplayingGeometry()
+    {
+        using var stream = new MemoryStream();
+        var backing = new PartitionChunks.Backing(stream);
+        // Only the decoded summary is meaningful here; replaying the bytes would fail.
+        var block = new PartitionChunks.Block([0], 0, 1, backing);
+        var blocks = new GRepBlockStore();
+        blocks.Set(10, new GRepData { Instances = [new GRepInstance { SymbolElemId = 20 }] }, block, 1);
+        blocks.Set(20, new GRepData
+        {
+            Instances = [new GRepInstance { SymbolElemId = 10 }],
+            CoarseQuantities = new GRepData(),
+            Medium = new GRepData(),
+        }, block, 1);
+
+        Assert.True(blocks.HasDetailAlternative(10, GRepBlockStore.DetailAlternatives.CoarseQuantities, []));
+        Assert.True(blocks.HasDetailAlternative(10, GRepBlockStore.DetailAlternatives.Medium, []));
+        Assert.False(blocks.HasDetailAlternative(10, GRepBlockStore.DetailAlternatives.Coarse, []));
+    }
+
+    [Fact]
+    public void ScratchDefersQuantityGeometryUntilRequested()
+    {
+        using var stream = new MemoryStream();
+        var block = new PartitionChunks.Block([0], 0, 1, new PartitionChunks.Backing(stream));
+        int reads = 0;
+        var nested = new GRepData { Medium = new GRepData() };
+        nested.SetCoarseQuantityFactory(() => { reads++; return null; });
+        var blocks = new GRepBlockStore();
+
+        blocks.Set(1, new GRepData { Instances = [new GRepInstance { SymbolElemId = 2 }] }, block, 1);
+        blocks.Set(2, nested, block, 1);
+
+        Assert.True(blocks.HasDetailAlternative(1, GRepBlockStore.DetailAlternatives.Medium, []));
+        Assert.False(blocks.HasDetailAlternative(1, GRepBlockStore.DetailAlternatives.Coarse, []));
+        Assert.Equal(0, reads);
+        Assert.False(blocks.HasDetailAlternative(1, GRepBlockStore.DetailAlternatives.CoarseQuantities, []));
+        Assert.False(blocks.HasDetailAlternative(1, GRepBlockStore.DetailAlternatives.CoarseQuantities, []));
+        Assert.Equal(1, reads);
+        GC.KeepAlive(nested);
+    }
+
     [Fact]
     public void SurfaceArea_CountsSourceSurfaceOnceAcrossFacetsAndSeparatelyAcrossNodes()
     {

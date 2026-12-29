@@ -8,6 +8,1092 @@ API between minor releases.
 
 ### Added
 
+- The types of a family are now computed, in C# and in the page, in these further cases; before, such a family kept the shape
+  stored for every type:
+  - An unlocked alignment between an arc of a filled region and an older arc of a form relates nothing: the region is a drawing that
+    follows the form, where no parameter holds a line of it (before, such a family kept the stored shape).
+  - A variable that no relation places stays where the file stores it: a type is computed when every relation holds with the free
+    variables at their stored values (before, such a type was refused as underdetermined or kept the stored shape), and the form
+    that has such a variable has every other place as stored too, or placed whole by the relations. A form whose other places the
+    type moves, an instance of a loaded family with a free place and a relation that yielded with a free place in it stay refused,
+    and so do the end of an arc, a path with an arc and an ellipse unless what they depend on is placed or exactly as stored.
+  - A curved side of a sweep whose flat facets the file stores as more faces along one leg of the path than along another, because
+    other geometry cuts a facet into pieces in its plane: the pieces count as one facet, so the sides agree on how many facets cut
+    the curve (before, such a sweep was refused with the facets of its curve).
+  - An instance of a loaded family that is not computed is taken as the file stores it in every type that gives it the numbers the
+    saved type does, without the faces of its loaded family being compared with the stored ones (before, a round face cut at other
+    facets than the loaded document cuts it, or other numbers the host gives the instance than the saved type of its document, left
+    the whole family at the stored shape). Still refused: faces that are no faces, a stand that is neither a rotation nor a mirror, an
+    instance the file stores joined to a combination or with a cut of its own (a void of the host cannot be told from a void of its
+    family), a number of the instance that the types do not tell apart.
+  - A parameter of the host that a loaded family reads only for the material of its forms no longer counts as a number of the shape:
+    the instance keeps its stored faces and takes the material the type gives, where every form it draws takes that one parameter for
+    its material and the saved type's faces carry the material of the saved value (before, such a type left the whole family at the
+    stored shape). A form hidden in the loaded document is included in the material check if the nested instance could show it.
+    If any form that could be drawn does not take the same material parameter, or the family reads the parameter for anything else,
+    the parameter stays a number of the shape.
+  - The straight profile of a drawn extrusion that no relation reaches (no dimension, alignment, label or other element names its
+    lines, and its constraints only join curves or keep lines level) stays where the file draws it, when a dimension places the
+    extrusion itself (before, the family kept the stored shape for every type).
+  - A labelled angle of 0 between a plane and the one straight leg of a sweep path now swings the leg about its start in the types
+    that give it another angle up to a quarter turn, with the length its own label gives: the drawn point of the angle says which way
+    the leg turns, where the leg lies in the plane and the angle is drawn about a point of that plane. Any other relation on the leg
+    or the sweep, or a point the file does not draw clear of the plane and the leg, keeps the angle held as before (the page computes
+    it too).
+  - An instance taken as the file stores it that a labelled angle or the angle of a cap of a revolution turns: its stored faces move
+    by the rotation between the stand the file stores and the stand of the type, about the point the instance stands at (a stand that
+    is no rotation of the stored one is refused, as is an instance that stands along a leg). A length to a reference line of the
+    instance along the axis it turns about through its origin, and a labelled angle to a reference plane across that axis that no
+    other angle names, no longer refuse the family.
+  - The faces of a revolution that a combination keeps are numbered by the profile curve whose turned surface carries their corners
+    when only one does; the circles of a part turn may have two corners, and a round side of an extrusion that a combination joins
+    can be named by a radial dimension through the combination.
+  - An arc of a revolution that no radial dimension sizes, and whose centre is aligned to no plane where the sketch holds neither end
+    at an angle, follows its ends where the other relations place its centre and radius (before, it stayed as drawn and the type was
+    refused); an unlocked dimension that shows a distance is no such relation.
+  - A slope that an angle to a form no type draws repeats: where a locked angle from a plane that cannot turn to a side of a sketch
+    holds its slope, a second angle with the same plane, value and flags to a face of an undrawn form that only its sketch names holds
+    nothing more, so it no longer stops the family. Still refused: another value, flags or label, and a form another relation names.
+  - A dimension along no axis that measures to the point the file keeps on a reference plane no relation holds (a length, or an
+    equality with a side of a polygon on each side of the plane): where other relations place the plane, the point moves with it
+    across it and stays where it is along it, so the sides follow a plane that a type moves (before, the plane was held where it
+    is stored and such a type was refused). A plane nothing else places, and a direction along the plane, keep the old hold.
+  - A sketch of lines whose points are held on arcs (no form is drawn from it, and every dimension of it measures planes the model
+    places without it) is set aside as a drawing when the only parameter that names its lines shows or hides them, as it was with
+    tangent arcs; before, such a parameter kept every type from being computed.
+  - A path leg that a labelled angle turns: an arc between a leg along an axis and a leg along no axis, with no tangent
+    constraint, whose end on the axis leg the sketch holds at its angle and whose other end joins the slanted leg by a point only, the
+    one angle between its two ends being a label below a right angle, and a second angle of that label between the whole leg and a plane
+    across the axis telling the slope of the leg. The label turns the slanted leg in every type, which stays
+    tangent to the arc (the end of the arc is the centre plus the radius by the cosine and the sine of the label; a leg with a labelled
+    length runs that long along the cosine and the sine, and one between two such arcs of one label, the same way, lies on the line
+    through both). A label beyond a right angle, or an arc whose angle, lock, label or turning does not meet this, is refused
+    (the page does the same). A label of a right angle (within 1e-9 of one) is computed for a leg with a labelled length: the end of the
+    leg is a point of the model in both coordinates (no axis holds it), so the leg may run along an axis in a type; a leg between two
+    arcs has no length and keeps the tangent of the label, which a right angle has none of, and is refused there. The equation carries
+    a slope function (tangent, sine or cosine). New tests: `FamilyTurnedBendTests`, `FamilyRightAngleTests`,
+    `FamilyTypeProgramTests`, `FamilyTypeProgramRightAngleTests`.
+  - The same bend with no end of the arc held by any constraint, where the sketch places the start of the arc by two locked
+    alignments to planes and locks the leg, as a whole line, in line with a reference line of another sketch: that line starts at a
+    corner two planes that stay hold and leans from a plane that stays by the label that turns the arc. The end of the arc is then
+    the corner plus a reach along the line (one more unknown, the cosine and the sine of the label on its two coordinates), which
+    makes the arc tangent to the axis leg in every type or refuses the type; the sketch of the line is read by nothing (it names
+    only older planes, and what it names is placed without it). A family saved at a right angle is refused. New tests: `FamilyPressBendTests`,
+    `FamilyPressBendRightAngleTests`, `FamilyTypeProgramTests`.
+  - An instance of a loaded family that no type shows (its visibility parameter is a no in every type of the family that is read
+    itself, not of one loaded into another, whose holder can hand it that parameter; and it cuts no form), that
+    stands on nothing, is unpinned and is named only by lengths along no axis and by labelled or locked angles, is left out of the
+    shape with those relations; what they name besides it must stand without them (a plane that stays or is placed, a line that
+    the other relations place; a line of the sketch of a reference line counts as placed where that sketch places it by itself:
+    planes that stand cross at its corner, a label or a lock gives each line its direction from a plane or a line that has one, and a
+    length is held), else the family is refused. A connector on a line that nothing names follows the line and keeps a sketch no
+    relation reads. New tests: `FamilyHiddenInstanceTests`, `FamilyPressSketchTests`, `FamilyDraggedSketchTests`.
+  - A radial array of loaded instances is read (its centre, circle, angles and count) and computed: each member stands the
+    radius of the type from the centre along the direction the file stores, the stored state must equal the turn of the first
+    member by the stored angles (else refused), one dimension must name the array, and a type that gives another count or a
+    radius that is not above zero is refused. A face splitter of one whole circle on a face of a revolution is read and not drawn.
+    The circle through both ends of an arc that nothing else gives a shape, about the centre coordinate other relations place,
+    is the arc of a type whose kept shape the ends contradict (checked against Revit for one family), with the centre kept on the
+    side of the chord it is saved on (else refused); the hold of a plane of a
+    hidden instance whose loaded family is not computed is dropped where that plane is pinned at its origin. New tests:
+    `FamilyRadialArrayTests`, `FamilyTypeProgramTests`, `FamilyRevolutionTests`.
+  - A sweep along a path the file cuts into segments (its largest segment angle stored with it): an arc of the path that turns
+    no more than that angle is two straight legs that meet at a mitre where the tangents at the ends of the arc meet, and a type
+    that turns it further, or cuts any other path so, is refused (the page does the same), as is a profile that stands between the
+    ends of such an arc but not at its middle (it is not carried to an end). New tests:
+    `FamilySegmentedPathTests`, `FamilyTypeProgramTests`, `FamilyCapEdgeReaderTests`.
+  - A turned profile whose chain of curves has one corner that no sketch join makes (an ellipse arc meeting a line) is held
+    closed: its two ends are placed by their own dimensions, the file must store them together (else refused), and a type that
+    moves one off the other is refused (the page does the same). The patches of a turned ellipse in a nested family are held to
+    the profile alone, as no exact surface is stored for them, and together they must leave the straight line between the rims.
+    New tests: `FamilyRevolutionTests`, `FamilyTypeProgramTests`.
+  - A swept blend between two profiles that loaded families draw, along one straight line, is computed: each profile is laid as
+    the profile of a sweep (offsets from host parameters included, a signed offset no longer being refused as a negative
+    length), the sides join the corners of the two by the pairs the stored face history names, which must run once round both
+    profiles the one way or the other; a profile with an arc, a mirror or a turn, a corner joined by pairs, a void blend or a
+    path that is not one line is refused. A dimension to a side of the blend holds both profiles to it, and a type that parts
+    them is refused. A length of one unlocked labelled segment with the equality bit (flags 136) is read as any other length.
+    New tests: `FamilyLoadedBlendTests`.
+  - A swept blend between two sketches of its own along one straight line, which may be drawn in a sketch of its own as well as picked
+    in 3D, is read; a locked alignment of a whole line of a form's sketch to a side face of it holds the line in the plane of the face:
+    each end of the line takes the coordinate it shares with an edge of the face from that edge, so the line follows the face in every
+    type. A type whose two edges of the face share that coordinate (an upright face leaves the line free along it) is refused; so is an
+    end that shares no coordinate with an edge, a line of a sketch no form is drawn from and a blend whose corners are joined by pairs.
+    The page does the same. New tests: `FamilyBlendSideTests`.
+  - A type can move a group of free places if the oldest place connected to an unplaced form is an ordinary reference plane.
+    The plane stays where it was stored and the rest of the group moves, as it did in Revit for the two end planes of a beam
+    spaced equally about its centre, with a dimension from one end growing (before, such a type was refused as underdetermined or kept
+    the shape of the saved type). Only a type that is refused for lacking a place is looked at again, so that no computed type changes; a
+    group whose oldest free place is of another kind, or that needs more than 16 held places, stays refused. The page holds the same places.
+    New tests: `FamilyHoldTests`.
+  - A sweep cut at its corners by the voids of instances of loaded families is computed, and its thickness moves the plate in
+    every type: an instance that cuts a form out cuts at every detail level, whatever its own visibility flags are, as the
+    stored cut proves; a void that cuts the stand-in of a family is kept without a dimension that names it; and a group that
+    holds a face of a loaded profile, whose oldest element is the sweep that owns the face and that no checked element holds,
+    follows the profile instead of staying where it is stored. The page cuts a sweep as it cuts an extrusion. New tests:
+    `FamilyLoadedProfileTests`, `FamilyEmptyContentTests`.
+  - A revolution about an axis that leans in the plane of its sketch (a loaded family turns its flanges about one) is solved in
+    the frame where its axis is upright and turned back by the lean, which a weak relation holds at its slope (an end of the
+    axis that no relation places stays where it is drawn, so a type that moves the start of the axis is refused); the faces a
+    loaded family stores are matched revolution by revolution, a face on the surfaces of two of them being the face of each; the
+    centre of a quarter ellipse that the other relations place follows them (its semi-axes stay as drawn); a sketch of symbols
+    whose points lie on arcs is read as a drawing; and a profile line aligned to the end of a leaning reference line is read.
+    New tests: `FamilyLeaningAxisTests`, `FamilyRevolutionTests`, `FamilyStandInFacesTests`, `FamilyTypeProgramTests`.
+  - A loaded family whose stored mesh cuts the seam of a curved face and a flat one into chords no longer fails the saved-state
+    check on a point of the exact shape that lies between a chord and its seam, on the curved face, with the stored flat face
+    reaching over it (at the profile place between the seam and the chord, not on the far side of a tube); a point off the
+    curve, beyond the chord or the seam, or beside a chord whose ends are not on the seam still fails. New tests:
+    `FamilyLuneTests`.
+  - An instance of a loaded family held by planes of the host whose one real length nothing gives (no association, no formula,
+    no host formula) is stretched by them: that length is a number of the host, set by the held planes, and the page adds it as
+    C# does. A length that no type of the loaded family holds is stretched only where giving the loaded family the stretched
+    length again draws the same shape (nothing of it follows the length by a formula, a held plane or an instance of its own).
+    The offsets must follow it linearly (probed at five stretches); none, two such lengths, or a kink is refused. A table of
+    sizes that lists a size twice gives its value where the rows agree on the column asked; an arc held at one end whose other
+    end a line joins, and whose centre and radius the other relations place, follows them (the free end must fit, else
+    inconsistent). New tests: `FamilyTypeProgramTests` (stretched instance, `FamilyFlexTests`), `FamilyRevolutionTests`,
+    `FamilyFormulaTests`.
+  - A side of a profile that nothing keeps along its axis (no horizontal/vertical constraint, no whole-side alignment to a plane
+    across it) whose end an unlocked dimension holds to a plane the other end does not follow turns: its two ends are two
+    places, and the wish of the side to stay level is the last weak relation and gives way to the others (the page does the
+    same). A dimension or alignment to the whole side keeps one place for it, as before, and so does a side that a right angle,
+    a length or a tangent join names. New tests: `FamilyTurningLineTests`, `FamilySolverTests`, `FamilyTypeProgramTests` (a side
+    that turns).
+  - A loaded family whose stored faces hold a seam sliver (a face a few micrometres wide, left where a swept tube meets a turned
+    cylinder) no longer fails the saved-state check on a corner of that sliver that lies inside the shape; a wider face still does.
+  - An instance of a loaded family that a labelled angle to one of its reference lines turns about its origin (the angle of the
+    label less the angle the file stores), placed by the reference planes its mirrored image lines stand on, with the form that
+    only stands in for it left out of the faces; the page turns the instance the same way. A normal that differs from the stored
+    one by no more than the corners of the face can tell is taken as the same normal. New tests: `FamilyTurnedInstanceTests`,
+    `FamilyTypeProgramTests` (turned instance).
+    The two lengths that place such an instance only show a distance, so they give way to what holds the origin; the two lines they
+    start from must cross; a measure to an end of an instance line that is not at the origin, or to a straight line that crosses the
+    plane it is aligned to, is refused. New tests: `FamilySpinTests`.
+  - A sweep along an arc that is the whole path, drawn the same distance either side of a plane its centre is locked to, with one
+    angle between its ends (an equality of the two ends and the plane, no end held at an angle): the profile stands at the middle of the arc and the
+    arc turns half of the angle either way. Where the edges of an arc swept by a smooth sweep are all cut alike, the smooth cut keeps the corners of
+    the file as corners. A rectangle on an arc takes the cut of the arc from the faces the file stores, and a length of the flags 141 (one unlocked
+    unlabelled segment) is read as one of the flags 140.
+  - A sweep path that ends in a leg running along no axis, tangent to an arc: a locked angle to a plane gives the leg its direction,
+    the arc touches it a radius from its centre across that direction (held by a tangent constraint, or by alignments of the centre
+    and the start of the leg to one line across the leg), and a label gives its length. A detail sketch of arcs beside it is left out
+    where the relations place all it is dimensioned from without it. The path is refused where one of these is missing or the saved
+    shape does not meet it.
+  - Weak (unlocked) relations that contradict each other once the others are held: where exactly one does, and every place a form,
+    an instance, the end of an arc or a group that stays reads is the same whichever weak relation is let go, the type is
+    computed (the page does the same; not where the family has arcs with ends, which the check of the equations judges as before);
+    it is refused as before otherwise, and an instance whose loaded family a host reads a
+    place of that depends on the choice is refused too. A face of a loaded sweep that a held plane of an instance rests on is
+    found again by what it is swept from, not by its number among the faces of all forms, and a size table that has no row for
+    the keys gives the default of its formula, if its key columns are of the kind the keys are. A void a type's number stops from cutting no longer makes a loaded family unreadable, and a
+    size table row of another letter case that gives the same number is no longer a refusal. New tests: `FamilySolverTests`, `FamilyTypeProgramTests` (weak relations),
+    `FamilyClosedShapeTests`, `FamilyFormulaTests`, `FamilyNestedCombinationTests`, `FamilyLoadedProfileTests`.
+  - What these cases do not show stays refused or held. A sketch that only follows its planes is still read where a form, an instance, a
+    text, a connector or another sketch stands on one of its lines, so what stands there moves with the line. An end of a line of an
+    instance away from its origin is held as saved: a type that gives the loaded family something else is refused. A sweep of an
+    ellipse with a semi-axis that nothing holds keeps the ellipse as saved. A size table key within rounding of a row (a zero with the
+    noise of a sum) does not get the default; two texts of the host that differ for one parameter of a loaded family, and a text a
+    formula reads that the chosen type does not hold, are refused; an instance is released from its origin only by planes proved to
+    stay. A stored face with a corner a hair out of its plane shows a pocket or a boss as a flat one does, and a shape that is refused
+    is told so without trying every edge for every corner. The page refuses the types that C# refuses for weak relations that disagree
+    on what a group that stays, a held plane or a place of a loaded family reads. New tests: `FamilyDraggedSketchTests`,
+    `FamilyPlacementTests`, `FamilySweepEllipseTests`, `FamilyHeldPlacesTests`, `FamilyGateAttackTests`, `FamilyNestedTypeTests`,
+    `FamilyTypeProgramTests`.
+  - A loaded family that stands on the cap of a revolution whose start or end angle a parameter gives: it turns with the angle about the axis of the
+    revolution, if it stands on the axis. A type that moves anything the revolution is built from, or turns it a whole turn or more, is refused.
+  - A branch that leans by one angle in every type (a swept blend along a straight path, with a loaded profile of arcs of any
+    turn): the forms are built in the turned frame and turned back, and a plane slanted by a locked angle, a line parallel to it,
+    and the start of the path of a swept blend are held where the file has them.
+  - A loaded family that holds instances of other loaded families (down to two levels): each instance is computed from its own
+    family, and the whole has to be the shape the file stores for the saved type.
+  - A sweep along a whole-path arc that an array of instances of a loaded family (a void-only family) cuts, inside a loaded
+    family: the sweep is built whole (its profile lines must be the ones the stored curved faces lie on) and cut by the voids of
+    the members of the array the type shows; a centre dimension to a plane that stays where it is, read with a zero value, is
+    held like a lock; a whole-number parameter whose formula leaves a whole number within the arithmetic error is that whole
+    number. The page does the same; a loaded family that also joins forms in the cut instance is not drawn, a type that gives
+    the array a count the file stores no members for is refused, and so is a sweep with a bend and a straight-sided profile
+    where a round void leaves a wall the file stores as an exact cylinder. New tests: `FamilyCutFormTests`,
+    `FamilyTypeProgramTests`.
+  - A join of forms that leaves open sides at corners a hair apart, along a facet of a round: these corners are welded.
+  - A sweep path whose leg that leans starts at a mitre with a leg along an axis and ends where an arc rounds it: the leg runs from the
+    corner to the point where it touches the circle of the arc (the tangent from the corner, on the side the file draws it), so the
+    arc and the leg move together with the radius and the centre. A leg of such a sweep ending at the mitre is stored as strips of a
+    facet; they are taken for the facet where they lie in its plane and inside it, tile it by area, and meet in edges of two with a strip on each side. A
+    loaded family that holds forms beside its instances, and instances whose material the host gives, is drawn and checked against
+    the faces the file stores for the saved type. The tangent leg is refused where the corner is not outside the circle or the turn
+    changes its way. New tests: `FamilyPointedLegTests`.
+  - A sweep whose profile is a loaded family with lines that end together and no join between them: the profile is closed where each
+    such end meets exactly one other, if no parameter gives the profile anything.
+  - A loaded family that holds the stand-in of the face it is placed on, voids that cut it, and also an annotation symbol that
+    only a view draws, is a cutter family like one without the symbol: an instance of it that only cuts no longer leaves the
+    shape of the family incomplete. New tests: `FamilyCutFormTests`.
+  - A dimension or alignment to a side face of a sweep with a loaded profile that a parameter of the host drives: the face is tied to
+    the corner of the profile where the loaded family puts it in each type.
+  - A leg of a sweep path along no axis that no arc rounds, in an open path or a closed one, whose two corners the other relations
+    place: it meets the legs next to it at mitres. A type that turns such a corner the other way or runs a leg backwards is refused.
+  - A form whose sketch plane is a face of an extrusion that no type draws.
+  - A sweep whose profile, a whole ellipse, stands square to a leg of its path that runs along no axis: the profile is read across the
+    leg, as one on a leg along an axis is, and its ellipse is two halves with the two semi-axes as variables. Of the two segments
+    of one unlocked dimension that hangs a plane between two references, the second yields where the other relations place both references,
+    the type moves the first one and the last one stays; any other contradiction of the two is refused as before. A loaded family joined into its host is accepted for a combination without voids that Revit cut coarser than its forms, when its
+    shape equals the join of the forms cut finely at the corners, and for a flat face of the file that no face of the shape lies in the
+    plane of, when the corners of both lie on each other's cut. A revolution whose axis only a horizontal or vertical constraint names keeps
+    it where it is drawn. New tests: `FamilySolverTests`, `FamilyCombineTests`.
+  - The check of a joined shape with curved faces against the stored one lets a corner be off the curve of its face only where a straight
+    run of edges goes through it (a chord); a corner of a curved face pushed in from its curve, off any chord, is a difference. New tests:
+    `FamilyGateAttackTests`.
+  - An arc of a revolution that the sketch holds at one end only, where nothing else gives it a shape: it keeps its radius and goes with
+    both its ends, and a type that moves them apart is refused.
+  - A profile that is a whole ellipse, when the sketch holds its turn: it follows its two semi-axes.
+  - A sketch of slanted lines that only an array of drawings copies: it places nothing, so it is not read.
+  - An unlabelled dimension that only places an instance that draws nothing, stands on nothing, is not pinned and that nothing else
+    stands on: it holds nothing of the shape.
+  - A chain of lengths with the flags 140, none of them locked or marked equal: they are ordinary lengths, as one such length was.
+  - A dimension or alignment to a side face of a sweep with a loaded profile that keeps its saved shape, to the edge of a side of a
+    blend on one of its caps, or, along no axis, an alignment of straight sides of extrusions, also as faces of a combination.
+  - A loaded profile whose one driven parameter has a formula of the one length it is drawn with: the length is the one that makes
+    the formula give what the host gives, for a formula of sums, differences, products and quotients that is a straight line of it.
+  - A reference plane in the sketch of a profile of a sweep that is the normal of the plane of the path, when that plane is a level or
+    is pinned.
+  - A join of forms with a swept blend between outlines that are not alike, whose side quads lie in no plane: each is two triangles
+    along its shorter diagonal, so the join is closed where it left open sides before.
+  - An unlabelled equality that keeps a connector, bound to a form no type draws, midway between two planes that other dimensions hold.
+  - A line style on the reference line that an unlabelled alignment drags after a connector bound to the edges of a face: it names
+    no place the line is held at, so the line is dragged as any other.
+  - A blend whose corners the file joins by pairs, as a round-to-rectangular transition does: each side is a fan from a corner of one
+    profile over a segment of the other, read when the pairs walk once round both profiles one corner at a time and the corners the
+    file stores for each face are the ones the pairs give. A void blend of that kind, and one with a material or paint on a
+    side over a segment of its top, is not read. Locked linear dimensions of the flags 4 and locked alignments of the flags 6, between
+    two references, are read as the others (checked against Revit on one family).
+  - Two slanted lines of a profile that the sketch holds at a right angle: each keeps the direction the file draws it in, and a type
+    that cannot keep it is refused. So is one that gives such a side another length while nothing else holds the direction of either:
+    the types compared with Revit only move them as they are. Such an angle of a side that a label turns is still refused.
+  - A combination without stored faces whose voids cut its solids away whole: it is shown as nothing, as in Revit.
+  - An arc of a profile whose labelled angle is past half a turn in the saved type: it stays past half a turn in every type, and a type
+    that gives it half a turn or less is refused. An arc of an extrusion drawn against the normal of its sketch plane is now held at the
+    end the sketch means; before, the other end was taken and the types were refused as inconsistent.
+  - A regular polygon whose sides are all measured and kept at their slopes: nothing of it is held in place besides, and relations
+    that come out as contradictory are solved once more with exact right sides.
+  - A blend drawn from the higher profile to the lower one: the same solid turned inside out, its faces wound the other way round.
+    An extrusion with a negative height is still refused.
+  - A sweep whose profile is offset by float noise (below 1e-9 feet) is read as an unoffset one.
+  - A nested form that the saved type does not draw, which has no stored face to take its look from: it takes the look the host stores
+    for the other forms of the same category and material parameter, when those all agree.
+  - A plane of a loaded family that no type shows an instance of: the family stands in for the instance, and where every stay of its family is verified,
+    the plane is placed in each type; otherwise a type that moves it is refused.
+  - A planar face of such an instance is placed the same way, measured from the origin of its own family; a model text whose work plane
+    lies across an axis and that only a visibility parameter drives; a guide sketch of a loaded family whose plane follows nothing; the
+    plane of a plan view, which nothing moves; a locked alignment that only drags the lines of a filled region to an older element; and
+    a side alignment between two guide lines, which must then keep its slopes. A straight profile line that nothing keeps along its axis
+    and that an unlocked dimension measures to is no longer read as kept: a type that moves what the dimension measures from is refused.
+  - A sweep whose path is picked from edges of a combination, from a blend's cap edges, or is drawn with members no relation moves, and a
+    path of arcs that closes on itself; and a profile of straight lines carried round an arc of the path: a line square to the axis is a ring
+    in the plane of the legs, a line parallel to it a cylinder, any other a cone. A type that turns a line of one kind into another is refused.
+  - The leg of a bend: a reference line from where two planes that stay cross, as long as a label says and leaning by another label
+    from one of them, with a marker line square to it at its far end, and an instance of a loaded family held flush with the line and the
+    marker. The instance stands along the leg at its length less the depth the loaded family gives the far plane, and turns with the leg
+    about the axis square to the sketch; the side the leg leans to is the one the angle was drawn on, which its stored rays show. A type
+    that gives the leg no angle between a plane and a line, or no room for the instance, or a plane of the instance that does not lie on
+    the leg, is refused; where the loaded family is not computed, a type that gives it other numbers is refused as before.
+  - A line of a reference sketch whose length the sketch holds at the length the file draws, with its start placed by planes: a line
+    along an axis, or one that leans at an angle the sketch holds. Its end follows its start by that length, so a type that moves the
+    two apart by another amount is refused. A family refused for such a length is read once more with the guide sketches, as one
+    refused for an angle nothing reads is. New tests: `FamilyReferenceLineTests` and `FamilyReferenceSketchSlantTests` (held length).
+  - A loaded family whose only content is an imported drawing, used as the instance inside a loaded family whose parameter of
+    the type chooses which of several such families it is: each chosen family draws the faces its own document stores, where its
+    relations put every place of the drawing where the file has it at the saved type, and the type of the host that names the
+    symbol chooses the drawing. A symbol the host chooses is the type of the loaded family it is named by when the types differ
+    in a number the symbols do not hold and exactly one type that has the numbers of the symbol has that name; a parameter of
+    the type follows the chosen type, a parameter of the instance still must not change with it. A chosen symbol of another
+    family without such a drawing is refused, and so is a type that moves the plane a drawing is locked to; two drawings locked
+    to each other are refused. The page draws the same faces (the drawings are written packed in the data of the shape). The
+    subcategory of an import is no relation of its geometry. The check of a stored face against the exact shape takes the middle
+    of the largest triangle of a face whose corners are not in one plane. New tests: `FamilyImportDrawingTests`.
+  - A sweep whose profile runs to where the legs of a ring meet (the legs touch along the middle of the opening) is computed in
+    the types that keep that touch or leave a gap: the mitred legs may touch, where the saved type has the same pair touch, and
+    only a shared volume refuses (before, touching legs refused the type); a piece of the ring squeezed to a line has no sides (it
+    threw before). The page does the same. An arc of the profile that a tangent to a line the sketch keeps along an axis holds at one
+    end, and whose other end is joined to such a line the circle touches there, follows that line (before, the family was refused:
+    the tangents of a profile were read for a path only). The path of a sweep drawn in a sketch of its own is read (the record of the
+    path, its lines and the joins between them), and a coordinate of it that no relation places stays where the file draws it. A
+    model group of straight-profile extrusions or unswept blends and their sketches can translate as one piece when no internal
+    dimension is labelled or reporting and only its members and defining link name the group. Its profiles and caps keep their
+    stored offsets, even with perpendicular sketches. A type that would stretch the group is refused.
+    New tests: `FamilyGroupedSweepTests`, `FamilyTypeProgramTests`.
+- A loaded family joined into its host is now checked against the saved type by where the seams of curved faces lie: a stored corner
+  off the joined shape is accepted only when it lies on its own curved face, inside the turn and along-profile box (the angle of a
+  torus taken the short way round) of two corners that are on the shape and on a straight run of stored edges, one of which that
+  face shares with a second face (a node of the face's grid beside a chord of the seam). This replaces a fixed slack and lets types with joined cylinders and cones be computed. A sweep whose arc is held
+  at one end by an angle, joined to a slanted leg by a point only, keeps its radius, free end and axis leg, and the length of the
+  slanted leg is held; a type that moves them is refused. An instance hosted on a level keeps its place.
+- A node of a chord of a seam of two joined forms is now let be where the forms explain it: a stored corner off the joined shape on a
+  straight run of stored edges whose nearest corners on the shape are on two sides of the joined forms (cut at the fine facets) is
+  accepted when the point of the seam of those two sides in the plane through the corner square to the chord is as far from the
+  corner as the corner is from the shape (to 0.03 mm), no farther than a quarter of the chord, and is itself on the shape, which no
+  other form covers. This lets the types of a loaded family that joins sweeps of an ellipse with a torus and a cylinder be
+  computed. New tests: `FamilyFormSeamTests`.
+- The types of a family are now computed when a family loaded into it holds a combination of forms, with voids or without: the
+  instance is the forms of the loaded family joined and cut at the values the host gives it, beside the forms no combination holds,
+  in the one material the file stores for the combinations. The file must store the saved type as that shape: the same flat planes
+  with as many faces in each, every stored corner within 0.1 mm of the shape as it is drawn, and no face of the drawn shape further
+  than that from the stored ones beyond what their facets leave, so that a chamfer or a slot only one of them has refuses the type. A "cuts geometry" parameter of those forms, a void that a parameter shows or gives a material, and solids of
+  one combination that no one parameter shows are still refused. The page computes these types as the library does.
+- Types of a loaded family that differ only in a number a formula gives are no longer refused as indistinguishable.
+- The types of a family are now computed when a sweep runs once round a circle, drawn or picked from the edges of a cap of an
+  extrusion, as a ring does: it is the revolution of its profile about the axis of the circle. The profile must stand in a plane
+  through that axis, at the circle, and lie on one side of the axis. It goes with the ring where an alignment or a length of zero keeps
+  it on the planes through its point; where nothing does, a type that moves that point is refused. It has the facets round the axis
+  that any revolution has, whatever number the file stores for the saved type.
+- The types of a family are now computed when a sketch holds the end of an arc by a tangent join to a straight side that the sketch
+  keeps along its axis, whose end meets the arc where the radius is square to it: the end is held at that angle. Before, such a
+  family was refused for the tangent join.
+- The types of a family are now computed when the sketch does not wholly hold an ellipse of a profile (its turn or the angle of
+  an end) but the other relations place its centre, both semi-axes and both its ends: it follows them, and a type in which they
+  disagree with the ellipse is refused. Before, such an ellipse stayed as saved and every type that moved it was refused as
+  inconsistent.
+- The types of a family now have the values of the built-in parameters that Revit is known to give a number, such as the thickness of
+  a cable tray or the takeoff length of a duct fitting. A dimension labelled with one places the shape by it; before, such a family
+  was refused (`saved-state-mismatch`).
+- The types of a family are now computed when an extrusion or a blend is stored cut by instances of a loaded family that holds
+  only voids and the form standing for the face it is placed on, as a grille is cut by its slots: the form is built whole and cut
+  by the voids of the instances a type shows. The cut of the saved type must be the one the file stores (the same flat planes, with
+  as many faces in each, and each instance must cut something), so a void too many or too few refuses every type. An instance that
+  a parameter shows and hides, a void further than any model reaches, an array of more than 100 members and voids that leave nothing
+  of the form are refused. Two rules come from the output of Revit for this kind of file and not from the file: a member of an array
+  beyond the count a type gives it cuts nothing, and the members of an array beyond those the file stores stand along the line of
+  its first two. Any other array is still refused for a count beyond the stored members. The page computes these types as the
+  library does. Before, every type of such a family kept the shape stored for it or was refused for the cut.
+- The types of a family are now computed when the path of a sweep has a leg along no axis of its plane, next to a leg along an
+  axis and rounded to it by a tangent arc of any turn below half a turn, in C# and in the page. The end of such a leg that the path
+  starts or stops at must be held by a locked alignment or a dimension, and a type is refused where a leg runs the other way
+  than saved, a corner turns the other way, or a leg is no longer than its arc takes. A leg with an arc at one end and a mitre at the
+  other, a bend between two such legs and a profile on one are still refused.
+  The saved type of such a family, drawn from the faces the file stores until now, is computed too and has the facets of the others.
+- The types of a family are now computed when a locked angle holds a line of a sketch that no form uses, such as a guide
+  triangle under a grille. Such a line may place no form: the sketch is looked at once, on the shape the other relations give, and
+  a type that does not meet it is refused, as is one in which it would move an arc or a group that stays. Only a family that was
+  refused for such an angle, and is not loaded into another one, is read this way; any other is read as before.
+- The types of a family are now computed when a connector is bound to the loop of edges of a face and an unlabelled dimension
+  or alignment only drags a free reference line after it: a straight line across the axis, drawn after the connector, alone in
+  a sketch no form is drawn from, unpinned and held by nothing else along the axis. The face places the connector, so the line
+  follows. Before, such a dimension was refused as an unrecognized reference. Any other dimension to a connector on a loop is
+  still refused.
+- The types of a family are now computed when an arc of a profile has an end that the sketch holds at no angle and the other
+  relations of the sketch put that end (the angle the file draws it at is then only checked against them; before, only an arc
+  of a circle drawn as quarters was taken so), when the angle between the two ends of an arc is a label whose equality
+  about a plane its centre lies on mirrors the ends (the arc keeps the way it is drawn, whatever angle a type gives it, short
+  of half a turn). Before, such a family showed the shape of the saved type for every type. The page computes them as the
+  library does. The angle taken at such an end may only agree with the sketch: where it would otherwise put the end, or the
+  centre or the radius of its arc, ahead of a relation that yields (an unlocked radius or length), every such relation of the
+  family is checked, and a type where one of them does not hold is refused. An end that nothing but the angle would put keeps the
+  family refused, and so does a circle of four quarters with more than one such end whose angles the other relations do not
+  imply (see below).
+- The types of a family are now computed when a connector stands on a line of a sketch and a dimension only places it along that
+  line, and when a dimension only shows the distance to the plane that the profile of a form no type draws stands on. Before,
+  such a dimension was refused as an unrecognized reference, so the family kept the shapes stored in the file for its types.
+  A connector on a line is free only along that line; a dimension across it is still refused.
+- A dimension that only shows the distance from the centre of a circle of the profile of a form no type draws to the plane that
+  profile stands on no longer makes a family refuse its types, when nothing else holds that centre along the axis. The types of
+  such a family are computed instead of keeping the stored shapes.
+
+- The types of a family are now computed when a circle of four quarter arcs leaves more than one of their ends free of an
+  angle, if every free end joins a held end of another quarter and the relations other than unlocked dimensions imply the
+  angles assumed at the free ends, so that no unlocked dimension would place the circle without them. Before, a second free end
+  made the profile unsupported and the family kept the shapes stored in the file for its types.
+
+- The types of a family are now computed when the path of a sweep is picked from the edges of one cap of an extrusion: the path
+  lies where the cap does and follows the lines of the profile, so a parameter that sets the depth of the extrusion or the size
+  of its profile moves the sweep. The cap is the plane the curves of the path lie on, which the number its edge has in the
+  history of the extrusion has to agree with; a type that swaps the start and the end of the extrusion is refused. A path on the
+  edges of several caps, on an edge that is no straight line of the profile, or on lines the file does not join is still
+  refused. Before, such a path was refused, so the family kept the shapes stored in the file for its types.
+
+- The types of a family are now computed when a labelled angle between a slanted side of a profile and a plane (or a side along
+  an axis) gives that side its slope: each type leans the side by the tangent of the label, the way the file draws it. Before,
+  such an angle was refused as an unrecognized reference, so the types other than the saved one kept the shapes stored in the
+  file. A type whose label is a right angle, lies on the other side of one than the saved label, or is not between zero and a
+  half turn is refused. A side drawn at 45 degrees to the plane, a side of a profile family that a sweep
+  loads, and a side that a dimension along no axis measures (to the side, to an end of it or along it) keep being refused, and
+  so is a sketch with such a side that holds a right angle between two lines. So is a type that turns such a side where it is
+  the oldest element of a group nothing else holds, and every type of such a family that would put an end of an arc where a
+  line meets its circle: the line may turn with the label, whether the end is on the side or a fixed offset from a point of it.
+  The saved type is reproduced only when the label it saves gives the slope the file draws.
+
+- The types of a family are now computed when the profile of a sweep along a straight path has an arc of no whole quarters, and
+  when an unlocked, unlabelled length has the flags 13. Such an arc that the sketch holds at one end only goes with its two
+  ends as it is drawn, and a type that would change its radius is refused. A corner of the profile of any sweep that nothing
+  holds across the plane of the path stands where the file draws it, and a type that moves that plane or the rest of the profile
+  across it is refused. Before, such a family kept the shape of the saved type for every type.
+
+### Changed
+
+- PDF printing no longer reads the fonts installed on the machine or measures text with Windows, so a print has the same text
+  layout on Windows, Linux and macOS. It embeds the bundled Liberation Sans and Liberation Mono for Arial and Courier New.
+  Arial Narrow is drawn with Liberation Sans at 82% of its width and Arial Black with its bold face at 115%, which keeps their
+  texts in place. On Windows the letters now have the Liberation shapes, with capitals about 4% lower, and a text can move by
+  a fraction of a point. `RVTIO_FONTS` still names folders of fonts to use first; a script the bundled fonts lack, such as
+  Arabic, now needs it. `PdfFonts.TryFind` always returns a font, and its `path` is null for the bundled one. `rvtio print`
+  names the characters it has no glyph for and the named fonts it replaces. A font file is embedded once however many
+  faces are drawn with it. `RvtIO` and `RvtIO.Cli` packages grow by about 3.1 MB (#469).
+
+### Fixed
+
+- Cut the partition streams of files saved before Revit 2018 by their exact framing, and recognise the class tables of Revit
+  2016, 2017, 2018 and 2019 by their ContentMarker class. These streams start with 7 instead of 9, have no signature block, and
+  their segment size counts 4 more bytes per record. Before, such a stream had no exact framing, so the records of the loaded
+  families were taken for elements of the project and records that are no longer current were read. Checked on templates that
+  Autodesk installs for 2014, 2015 and 2016; no file of 2017 or 2018 was available. The record decoders still follow the layouts
+  of 2020 and later, so names and parameters of older files can be missing or wrong, and the editors and the writer still refuse
+  these streams. `rvtio downgrade` still refuses a source or a profile saved before Revit 2019.
+- A crafted file of a few kilobytes no longer ends the process with a stack overflow or keeps the reader busy without end. A class
+  table that nests its templates, inline definitions or classes held by value deeper than 64, or in which a class holds itself or more
+  than 100,000 parts by value, is refused like a damaged one, and a walk over a payload stops at a step budget set by its size, so
+  arrays of items without bytes end it. New tests: `CraftedFileTests`.
+- A family whose alignment or angle names one line twice no longer fails with an unhandled exception where the reader looks for
+  the plane on its other side: such a relation holds nothing there, and the family is read by its other relations or refused.
+- A computed type of a family is no longer refused when a face of the file with a hair of warp and no stored surface is a facet
+  of a curve of the cut, and no longer let through when a chord node is further off its curve than a chord can put it. An
+  instance of a loaded family that stands on a work plane through a line of a sketch drawn on a plane that follows something a
+  label may move is refused instead of staying where the file has it. A loaded family's instance on a face now finds its stored
+  faces although the host stores none for the stand-in form, two parameters of a symbol that give one text differently are
+  refused, and a seam crossing a hair beyond the end of a section is found. The page reads the reach of an ellipse of a sweep
+  with both its semi-axes, as C# does.
+- A type of a family whose dimension measures to an end of a whole circle of a profile is now refused. The dimension moved nothing of
+  the circle, so a type with another value showed the shape of the saved one.
+- A computed type of a family now draws a combination of forms without voids as the one solid its forms make, as Revit does, in C# and
+  in the page. Before, each form was drawn whole, so the faces inside the solid were drawn too and counted in its area. Where the join
+  gives no closed shape, or the forms differ in material, they are still drawn whole.
+- Forms of a combination whose faces come closer together than 1e-6 feet without being one are joined and cut in a computed type of a
+  family, in C# and in the page. The fine facets of round forms of one radius that meet at a right angle, as the branches of a fitting
+  do, are that close near the points where the surfaces touch. Before, such a shape did not close: the forms were drawn whole, or,
+  where a void cuts them, the type was refused (`degenerate-geometry`). A shape that does not close is now joined once more with the
+  sides of each face asked about at half the distance to the next one, and is not taken if that leaves two faces back to back with
+  next to nothing between them. Faces closer than about 2e-7 feet are still one.
+- A void of a combination of forms is taken only off the solids the file says it cuts, in C# and in the page. Before, it was taken off
+  every solid that reaches into it, so a computed type could lack a part Revit keeps, or its family was refused
+  (`saved-state-mismatch`). A combination with voids that does not say which of them cut each solid is not computed.
+- A solid keeps the face it shares with a hidden solid of the same record. Of two faces with one outline the reader kept one;
+  when that was the face of the solid Revit does not take, the meshes and the IFC of the current profile left it out with that
+  solid, so the visible one had a hole there, as an anchor bolt without the top of its shank. The face of the visible solid is
+  kept beside it now.
+- A file saved in several increments: an element that neither the increment of its last modification nor the increment
+  `Global/DocumentIncrementTable` names for it still holds is now read from the latest partition that holds it, when that partition is
+  of a later save and its increment still counts elements. Before, the move also had to be recorded in the version histories, and in a
+  table with many increments the search for it stopped at a work limit, so some of these elements were read from every copy
+  (Refs #192). The types, names, storeys and quantities of such elements can differ; `--keep-all-copies` still decodes every copy.
+- The openings that the default reading of such a file lost or named differently from `--keep-all-copies` are written again (Refs #192):
+  those of a wall whose record holds its own profile sketch, those a joined wall cuts at the end of another wall, and those of a
+  curtain wall that has no solid of its own. The rules apply to every file, so single-save files can gain such openings too.
+- IFC export, current profile: a placed room whose number is empty keeps the space between its name and the missing number in the names
+  of its IfcSpace and IfcSpaceType (`Name :id`) and in `Reference`, as Revit writes them (Refs #192).
+- A family instance without a stored level that is placed on the work plane of a level is contained in the storey of that level, not
+  in the storey at its lowest point (Refs #192).
+- A family instance whose record the block scan cannot reach in a file read from its current copies takes the type its own record
+  names, for every category but detail items; before, only generic annotations did (Refs #192).
+- The category, design option and bounding box of an element come from its own header record wherever the partition streams are read by
+  their framing (Refs #192). Before, a scan of the streams looked for the headers and could miss one at the start of a chunk. In a
+  file saved in several increments, dropping the superseded copies moves other records to that place, so the compact JSON of some
+  elements had no category, type, level or identity. The own data block of an element is taken from its framing too where the scan
+  did not reach it, which adds missing type, family and energy analysis values.
+- The wall of a pipe that a pipe of the same radius crosses is now drawn. Its curved face is two pieces that meet at two points,
+  and the points of their edges do not tell the pieces from the opening between them, so the opening was drawn in place of the
+  wall. The loops the file stores for the face are now used where its edges alone are ambiguous.
+- IFC export, current profile: a flat face made of several separate regions is now one `IfcFace` per region, each with its own
+  outer bound and only its own holes as inner bounds. Before, all regions were bounds of a single `IfcFace`, so the outlines of
+  the other regions stood for holes outside its outer bound and a reader that subtracts inner bounds lost them.
+- Element classes come from the element's own framed project record even if another partition cannot be framed. Blocks found
+  only by the byte scan no longer confer an own class or make a known class ambiguous. Wall location lines, railing hosts and
+  lengths, and stair inputs likewise come only from framed project records, so where a partition cannot be framed these values
+  stay empty instead of being taken from the scan, where a loaded family's record could replace the project's. A file whose
+  partitions are all framed keeps its class hints as before.
+- IFC export, current profile: `OverallHeight` and `OverallWidth` of a door or window whose family cuts its wall with a
+  stored profile the reader does not decode are the instance's own Rough Height and Rough Width instead of the nominal
+  Height and Width. A door or window of a curtain wall without a height parameter, whose solid keeps the same clearance
+  below and above inside its box, is as high as the box, in `OverallHeight` and in the `Height` quantity (its `Area`
+  follows). A door or window without a parameter and without a solid in its frame has the `OverallWidth` of its `Width`
+  quantity.
+- IFC export, current profile: a straight rectangular wall whose solid is trimmed at the bottom, by a join or a cut, now
+  starts at the bottom of that solid. Before, only its height came from the solid and its base from the location line plus the
+  base offset, so it kept its height but sat too low, by exactly the base offset where the solid starts at the level.
+- IFC export, current profile: a straight wall whose edited profile has several separate outlines is now an `IfcWall` with one
+  body item per piece. Before, it was an `IfcWallStandardCase` that filled the gaps, or that showed only the first piece.
+  Profiles with arcs are not covered yet. A wall that a full-height opening cuts in two stays the whole wall with its opening.
+- IFC export, current profile: an elevator or escalator now says what it is (`ELEVATOR` or `ESCALATOR` in the
+  `OperationType` of an IFC2X3 `IfcTransportElement`, the `PredefinedType` of an IFC4 one and of the type), and one
+  modelled in Specialty Equipment or Generic Models is an `IfcTransportElement` instead of an
+  `IfcBuildingElementProxy` when its family name or `IfcExportAs` says so (see
+  [Ramps and Transport Elements](docs/ifc-export.md#ramps-and-transport-elements-current-profile)).
+- A flat face whose loop is one closed edge or two edges meeting at both ends, such as the end of a round extrusion, takes the
+  way the file walks the loop, as other loops do. Before, it followed the order of the stored points, so such ends faced into
+  the solid and the read and computed meshes were left open. A computed type now faces the ends of every circle out of the solid,
+  and a family whose stored ends face otherwise is refused; the page script no longer gets `outwardCircles`. Projects hold such
+  faces too: their triangles, normals and loop order turn in GLB, Scene and IFC output, and shaded views of a print show ends
+  that were hidden. A far edge that only showed as the rim of an end painted over its own solid no longer prints.
+- A void of a family whose types decide with a yes/no parameter ("Cuts Geometry") whether it cuts is part of the cut only in the
+  types that let it cut: the others show the solid whole, and the types that were refused as unrecognized are computed. The saved
+  type that lets no void cut is no longer taken for the one with the cut.
+- A family type is refused, instead of computed with a shape its relations may not settle, when it moves a group whose oldest
+  element is a line of the sketch of a form no type draws, and when the profile of a revolution has two or more slanted sides
+  and its sketch holds a right angle between two lines.
+- A hole of a face that runs along the outline stays open. Before, the mesher asked whether most of the points of a hole lie
+  inside the outline, which is chance for points on it, so such a hole could be filled in GLB and Scene output, and a family
+  type with such a face could be refused.
+- A file of another release than Revit 2022 whose partition stream leaves the known section layout more than 2 GiB before its
+  end is no longer refused with "Stream was too long": the rest of the stream stays in its own segments instead of being
+  copied into one array. The same holds for a rest just short of that size, which was copied and then failed the walk over its
+  blocks with an arithmetic overflow (#436).
+
+## [0.10.0] - 2026-12-19
+
+### Removed
+
+- The `--navisworks` mode of the optional `RvtIO.Nwc` tool, which created the cache through an installed Navisworks.
+  Use `--native` to export an NWC with RvtIO's own code.
+
+### Fixed
+
+- The curved patches of a cylinder, a cone and a surface of revolution are wound by the sense the file gives the face (flipped
+  against its surface or not), as the IFC mesh of the face already was, not by the direction in which its trim edges are
+  stored. Meshes drawn from the faces (`ElementMeshes`, and so the GLB export) no longer have inward triangles on such
+  faces: the chamfers of a nut and the bores of a part came out turned in, and a body that has them had a wrong signed
+  volume.
+- A family that holds a plane of an instance of a loaded family that is not computed (its geometry has gaps, say), where the
+  plane is a pinned, centre, origin or level plane at the instance origin that no relation of the loaded family names, no
+  longer has its types refused with `plane N of instance N measured by N`: such a plane stays where the instance stands in
+  every type.
+- A bend (a tube swept along an arc) no longer loses the parts of its curved faces that lie beyond the chords of their stored
+  edges, and so no longer comes out with open edges. The reader cut every face to the box stored with the geometry, and that
+  box is made of the stored edge points, which follow the chords: a curved face that bulges past them was cut off. A face
+  whose stored edge points lie within the box is now kept whole, also when it is placed in an instance whose box holds those
+  points; a face with a stored point outside the box is still cut as before.
+
+### Added
+
+- Report the number of elements of the element table in `RvtReadProgress.Elements`, with a second `metadata` update as
+  soon as the table is read, so that a host can size its memory for the read before the heavy phases begin.
+- The types of a family with an arc whose centre the relations leave one coordinate of can now be computed: when the radius, the
+  end of the arc that no angle holds and one coordinate of the centre are known, the circle through the end gives the other
+  coordinate, on the side of the end that the centre is saved on. It is looked for only in a model that is refused as
+  `underdetermined` without it, so no type that is computed now changes, except that a type shown as the faces the file stores
+  may now be computed (the same to 0.001 mm). A circle that does not reach the end, or an end saved level with the centre, stays
+  refused. The page computes the same. The types of one such family agree with types exported from Revit 2022 to 0.001 mm.
+- The types of a family with a reference line that leans, drawn in a sketch of its own that no form uses (the 45° tails of a
+  guide square, say), can now be computed when a locked or labelled length along no axis measures it: the leaning lines of
+  such a sketch are places their neighbours put, as the leaning side of a profile is, and the angles that keep them at their
+  slope are read, unlabelled or labelled with the angle the file draws (a type that gives such a label another angle is
+  refused, `inconsistent`). An end that lies on a line along an axis has that line's coordinates across it, and two such
+  lines that keep one firm slope and meet at an end may have their sides aligned. What refers to such a line is checked as
+  for any line of the model, so a family whose reference lines are members of an array or a group is still refused. A type
+  that the sketch does not hold of the planes it is aligned to is refused (`inconsistent`) instead of drawn. The page
+  computes the same. Before, such types were refused (`unsupported-construct`), and the types that were drawn as saved
+  (the stored shape) are computed now, with the round edges as fine as the other computed types have them.
+- The types of a family that shows and hides a solid form cut by a void (a combination with a visibility parameter) can now
+  be computed: the void shows nothing of its own, so the parameter need not be on it. Before, such types were refused
+  (`unrecognized-reference`), but for those that keep the saved shape, which were drawn from the faces the file stores and
+  are now computed too. The types of such families were compared with types exported from Revit 2022 and agree to 0.01 mm.
+  A type shaped as the saved one that the relations cannot solve (a cut whose void the sketch does not hold, shown by the type
+  only) takes the faces the file stores, in a page as in C#.
+- The types of a family with a sweep that bends through a quarter arc held by its own angular dimension, not by angles or
+  tangent constraints at its ends, can now be computed: a locked or labelled dimension of 90° between the two ends keeps the arc
+  a quarter, and a type that gives a labelled one another angle is refused. The profile may be drawn across an arc between two
+  straight legs, and an end cap that the file numbers by its profile loop is read as one. A nested family of one revolved form
+  that the host places at other values than its own is computed when the faces the host file stores for it lie on its round
+  surfaces, each round one a patch of that surface, though they are not one for one the faces computed; before, such an instance was drawn only as saved, and a type
+  that changed it was refused (`saved-state-mismatch`). The page computes the same. In the types of one such family, every point
+  Revit 2022 gives for them lies on the computed shape within 0.001 mm.
+- The types of a family that has a loaded family of several types can now be computed: the numbers that the chosen type of the
+  loaded family holds in the host tell which of its types give the rest, which must agree. A type chosen in place of the saved
+  one may differ only in what it holds, with the same parameters associated, and a text that the loaded family uses may not
+  differ between its types. Where the loaded family is one straight sweep through its origin that runs back along its x axis
+  (the one direction verified) and the chosen type has its profile turned, the instance is turned about the path. A dimension
+  or an alignment of the host to a face of the stored shape of an instance, or to a reference plane that its "Is Reference"
+  setting names, is calculated for each type from the faces and planes of the loaded family; an alignment moves an instance on
+  a work plane off the offset it had from it; and a text that the host gives a loaded family that does nothing with it no
+  longer refuses the types. Before, such types were refused (`unsupported-construct`). The page computes the same, but for the
+  points it takes from the file, which it keeps in single precision. The types of one such family were compared with types
+  exported from Revit 2022 and agree to 0.001 mm.
+- The types of a family with an arc whose end only a slanted line holds (the sketch holds neither end at an angle, and the
+  relations leave the end one variable to move with) can now be computed when the radius changes: the end is where that line
+  meets the circle, the meeting nearer to the end as saved. A line that misses the circle is refused (`inconsistent`), and so is
+  an end saved as far from one meeting as from the other (`underdetermined`). Before, such an end kept its saved offset from the
+  centre, which contradicted a new radius and refused the type. The page computes the same. The points of types of one
+  such family were compared with types exported from Revit 2022 and agree to 0.001 mm.
+- A family with a face splitter (a one-line sketch that cuts a face of a combination into regions) is read past it: a
+  dimension or an alignment to the splitter holds the line of its sketch, the records that tie the splitter to its
+  combination are known, a length with the flags of an array's spacing (12 and the bit 0x40) that is locked, unlabelled
+  and of two references is read as the locked length it is, and a parameter that gives the faces of a combination a
+  material is carried, so that a type that stores a material for it is refused. The regions are not drawn: a family that
+  has a splitter and a mark painting a face is refused (`unsupported-construct`), as the mark may paint a region. A form
+  whose material parameter holds no material (-1) is also checked against the stored faces by the material its graphics
+  style gives, which Revit draws them with; before, such a form was refused unless its stored faces had no material of
+  their own. No type of our sample families changed shape or gained a switch.
+- A group of related positions that no level, pinned plane, centre or origin plane or host holds is now held, where the file
+  stores it, by its oldest element when that is a reference plane or a straight line of a sketch of its own that holds no form,
+  and a type may move the rest of the group instead of being refused (`unverified-anchor`). In the types of the families it
+  was compared with, Revit 2022 kept such planes and such a line (one its API calls a model line) where they were and moved
+  the other positions of the group exactly as the solver does; the extents of the solids of a family whose types move such a
+  group agree. A reference line is not told from a model line in the file and was not compared. The oldest element of any
+  other kind, a face splitter's line, a group of the profile family of a sweep (solved at the numbers of the host), an unlocked
+  alignment, an array and a plane a slanted dimension is measured on still refuse as before. The page computes the same.
+- A locked alignment of two arcs (`ArcAlignment`) is read: the two arcs are one circle in every type. The sketches of the
+  two must stand on the same plane or face, else the family is refused. A quarter arc that no form is drawn from is followed
+  where a dimension measures it or such an alignment ties it to an arc of a form, at once or through other such arcs, its
+  own angle holds its span, and one end of it is held at its angle, by the sketch or by locks of one plane or line to its
+  centre and to that end. Where no alignment ties it to a form, its radius is also held by a label or a lock, or its centre
+  along both its axes. A sweep whose path takes its radius from such an arc has its types computed; before, the family was
+  refused (`unrecognized-reference`). A type in which the radius of an arc held at an angle is not above zero is refused
+  (`inconsistent`). The page needs no new data. The types of a welded elbow were compared with types exported from
+  Revit 2022 and their edge points agree to 0.001 mm.
+
+### Changed
+
+- Read RVT files with much less managed memory in browser hosts: with partition scratch storage the read keeps the
+  partitions, the parameter records and the geometry records out of the managed heap, and hands the decoding of parameter
+  batches, geometry and element names to workers, validating every answer. What is read is unchanged.
+- The second read that measures the solids and the curve lengths for the compact JSON export uses the schema of the file,
+  not the Revit 2022 layout. A curve element that stores no length parameter now gets its length (`Dimensions.Length`)
+  from its curve record; the other quantities are the same on the files compared.
+- Downgrade workers can process records from the next partition block while the writer finishes the previous one.
+  Block headers, records and end markers are still written in their original order.
+- A dimension or alignment to a reference plane of an instance of a loaded family that goes through the point the instance
+  stands at no longer takes the plane to stay there: the loaded family can move it, as its width does a right plane. The
+  plane holds nothing only where it is one that stays (pinned, a level, or a centre or origin plane) that no relation of the
+  loaded family moves, where a pin or a level always stays and so does what locked relations that no parameter gives tie to
+  one, and every type a parameter may give the instance, and both symbols of the instance, are of the same family, also for
+  an instance that is not computed or that no type shows. Where it is not known to stay, it is calculated for each type from
+  the loaded family, or held as saved, so that a type that changes the instance is refused (`unsupported-construct`).
+- The shipped schema classes are looked up by their class ID in an array instead of a hash table, and the field chain of
+  a class is kept in the same array. An ID below zero or beyond the array is still answered from the table, so what is
+  read is unchanged.
+- The string scan of the element names, the scan of a record chunk for GUIDs and the owner census of the partition framing
+  keep their id maps and sets in the internal map and in a matching internal set, which call the key's `Equals` and
+  `GetHashCode` directly, instead of in a `Dictionary` and a `HashSet`. Both enumerate in the order the library's
+  collections do, so what is read is unchanged.
+- The geometry reader keeps its id-keyed maps in the same internal map, and the maps and sets of lattice points and node
+  pairs of its ring graph, of its check for a closed shell and of its periodic edges in structs that compare and hash their
+  integers directly. A face orders its rings, and picks the larger outer cycle, with a loop and a stable insertion sort
+  instead of LINQ, and a ring of up to 64 points tests its sides for a repeat pairwise instead of through a set. The maps
+  enumerate in the order a `Dictionary` does and the sort keeps equal areas in ring order, so what is read is unchanged.
+- The search of a block for a view's crop box jumps with a vectorized search to the next byte that can be the top byte
+  of a unit basis row, checks the top bytes of the first row before it reads any double, and takes the square root of a
+  row only when its squared length is near 1. The boxes found are unchanged.
+- The classification of coplanar rings into outer rings and holes collects and sorts the rings with loops and a stable
+  insertion sort instead of LINQ, and finds the parent of a ring by walking back to the smallest larger ring that holds
+  it, so it tests fewer pairs. The regions found are unchanged; only a ring with infinite coordinates may no longer make
+  the test of an unrelated pair throw.
+- A read of a file keeps the decoded schema stream (`Formats/Latest`) and the decoded global stream (`Global/Latest`)
+  until the read ends and gives each caller its own copy, instead of inflating and checking the same stream again for
+  every caller. The other streams are decoded as before, and what is read is unchanged.
+- The vertices of a closed shell, which its volume and face areas are measured from, are looked up in blocks of eight
+  tolerance cells instead of in 27 single cells. The vertex a point gets is unchanged, also where a coordinate is so
+  large that its cell index runs past the range of a `long`.
+- The slot of a named record field is found in a table of its layout's own, an open-addressing array of slots indexed by
+  a hash of the key's length, first eight and last four characters, instead of in a `Dictionary<string, int>`. A match
+  is still a full ordinal comparison of the key, so every lookup gives the answer it gave before.
+- The view settings of a file (hidden elements and categories, draw order, view filters, shaded, opaque and section
+  views, halftone and MEP hidden-line settings) are read from the native parameters in one pass with loops instead of
+  about 25 LINQ pipelines, and the lists of a record's double and string fields are created with
+  `Interlocked.CompareExchange` instead of `LazyInitializer`. What is read is unchanged.
+- The faces the geometry reader drops as repeats are matched by a key that holds their quantized corners, and those of
+  their openings, as numbers, instead of by a Base64 string built for each face. The same faces are merged as before.
+- The passes at the end of a read look up a parameter by its id with a scan of the element's parameter list, and walk
+  elements and parameters as spans, instead of with LINQ and list enumerators. A lookup still gives the first parameter
+  with the id, so what is read is unchanged.
+- The arc of a sweep's path is now cut the way Revit cuts it: an edge that is an arc gets as many equal divisions as keep each
+  chord within 1.5945 mm of it, two at least, and a facet of the profile runs between the lines of both of its edges, a corner
+  of one edge on a line of the other lying on the chord of its own division. Cut smooth, as a viewer shows it, every corner is on
+  the surface, in the divisions of the finest edge, and no division turns more than the 6 degrees to which the surfaces of
+  the file are smoothed. Before, the cut was one step per arc read from the stored faces, so a sweep
+  whose edges are cut differently (a bend whose circle splits nearest to and furthest from the centre) was refused
+  (`unsupported-construct`), and a type with another radius or angle kept the saved step. The page computes the same, and its
+  data names `ringsByRule` instead of `ringSteps`. The divisions were read from swept tubes made by Revit 2022; other releases
+  were not checked.
+- Note the rare facts of a parameter record kept in scratch (view display style, section type, plan annotations, family
+  document membership and the like) when it is stored. The passes that look for them in every record of the file decode
+  only the records that can have them, and read the same result.
+- Let the browser geometry workers decode the blocks that carry a deferred quantity view (door and window hidden variants)
+  and the blocks above one packet of 1 MiB, up to 8 MiB, which the main thread decoded alone while the workers waited.
+  The reader makes the quantity view again, lazily, from the same block, so the geometry is the same.
+- Leave out the SHA-256 digests of the wall records of a single-partition file when the read is a scene read. Only the export
+  keeps the provenance that they confirm; the scene is the same, and such a file unpacks sooner in the browser.
+- Read the stored parameter records and the stored geometry records of up to 256 KiB into a buffer of the thread instead
+  of a new array each, and keep them out of the chunk cache. The large arrays that these reads made set off a full
+  collection of the heap every few dozen megabytes, so a large model now reads sooner in the browser.
+- Share up to 65 536 parameter definitions among the parameter records kept in scratch, instead of 4 096. A large model
+  can have several times as many, and each definition past the table wrote its names into every record that holds it
+  and read them back as new strings, so the browser spent much of its post-processing on those strings.
+- Copy the parameters of an element kept in scratch into its list in one step when the list is first asked for, instead
+  of adding them one by one to a growing list.
+- Keep the geometry blocks, from which the placed faces of instances are built on demand, as their encoded bytes when the
+  read has them in its scratch, instead of decoded. A large Revit 2022 file read for a scene in the browser held a great
+  many decoded objects for these faces, which the scene does not read, and every full collection of the heap went
+  through them. The faces are the same when they are read.
+- Hold one instance of each format option that the units elements of a model hold, instead of a copy in each. A model
+  with many loaded families holds much the same options in the units element of every family.
+- Hold the stored fields that the parameter-list rules read as one array of numbers in each element, instead of a
+  dictionary of its own. A large model kept one of these dictionaries in many of its elements after it was read, and every
+  full collection of the heap in the browser went through them. The fields and their values are the same.
+- Keep the references of the elements of a scene read as they are stored while the read follows them. Two passes read
+  them through the editable list, which replaced the compact array of every element with a list for the rest of the read
+  and brought the long lists kept in scratch back into memory. The references are the same.
+- Keep the fields that only views, annotations, plan graphics, reinforcement, materials, wall and floor types, families
+  and a few other kinds of elements carry in objects of their own, which an element holds only when it carries one of
+  them. Every element had room for all of them, about half of its size. The fields and their values are the same.
+- Keep the 64-bit source IDs of an element, its type and its host in an object of their own as well: only files that
+  hold IDs past the 32-bit range have them, and only on the elements that refer to one.
+- Hold the summary that an element's archived parameter list keeps (category and family, phases, workset, type
+  references, rules and the like) once for all lists with the same summary, instead of in each list. The elements of one
+  kind hold equal summaries, so a large model kept a fraction of the objects. A list that changes a value takes the shared
+  summary of the new value; the lists and their values are the same.
+- Keep the fields that a few percent of the elements of a model carry (nested instances, sketch planes, cut-out steps,
+  validated IFC type names, extensible storage, the bounding-box dimension ids and the like) in an object of their own,
+  which an element holds only when it carries one of them. The fields and their values are the same.
+- Keep whether each of the 23 nullable id fields of an element has a value (the category, host, workset, phase and group
+  ids, the element's original id and its two export GUIDs, and the like) as a bit in one word of the element, instead
+  of a flag next to every value that took as much room as the value. The properties read and write as before; a bit is
+  set and cleared atomically, so two threads setting different fields of one element lose neither.
+- Hold one array for all elements that carry the same cell classes, parameter store ids or schema list fields, instead
+  of an array of each. A model has hundreds of thousands of such small arrays and a few thousand different contents;
+  the values read are the same. The origin and the plane axes of a classifier-only face are made when they are first
+  read, as the plane axes of a placed face already were, instead of three zero arrays for each face; classifier-only
+  faces with the same normal hold one array for it.
+
+### Breaking changes
+
+- `GeoBrepSolid.FaceIndices` is a `FaceIndexList`, `GeoInstance.Transform` is a `PlacementMatrix` and `LocationCurve.Direction` is a
+  `DirectionVector`, so that the many solids, instances and curves of a large model hold shared storage instead of an array of
+  their own. A solid nearly always holds a run of
+  faces (start, start + 1, ...): the list keeps the first number and the length, and turns into a list of its own when it
+  is changed in a way a run cannot take. `FaceIndexList` reads and changes like a `List<int>` (indexer, `Add`, `AddRange`,
+  `Insert`, `Remove`, `RemoveAt`, `Reverse`, `Clear`, enumeration, collection expressions, a `List<int>` converts to it
+  and is adopted as it is); it is not a `List<int>`, so a member that takes `List<int>` takes the property through
+  `IReadOnlyList<int>` or `.ToList()`. A `PlacementMatrix` holds the 12 numbers of the placement and never changes, so
+  instances at the same place share one object: read it with the indexer, `Length`, `AsSpan()` or `ToArray()`, change it
+  by assigning another one (`new PlacementMatrix(numbers)`, `With(index, value)`, a `double[]` or a collection expression
+  converts to it). Code that changed `instance.Transform[i]` in place must assign a new placement instead. A
+  `DirectionVector` holds the three numbers of a direction and never changes, so curves that run the same way share one
+  object: read it with `X`, `Y`, `Z`, the indexer or `ToArray()`, change it by assigning another one (`new DirectionVector(x, y, z)`,
+  `With(index, value)`, a `double[]` or a collection expression of three numbers converts to it; any other count throws).
+  Code that changed `curve.Direction[i]` in place must assign a new direction instead. The three types are written to and
+  read from JSON as arrays of numbers through the options of the serializer, as the arrays were.
+
+### Fixed
+
+- A worker answer to a batch of parameters is now numbered and ends with an end mark and the count of blocks it read. The reader
+  decodes the batch itself when the answer belongs to another batch, and fails the read with `InvalidDataException` when an
+  answer is cut short, counts other blocks than were sent or names a block that was not sent in its shard. Before, a late or
+  shortened answer could be applied to the wrong owners or taken for a complete one.
+- A list, a set or a map of a geometry record, and a list of a parameter record kept in scratch, that states more items than
+  the rest of the record can hold, is rejected with `InvalidDataException` before anything is allocated for it.
+- A read with `RvtReaderOptions.CreatePartitionScratch` no longer loses data that a read in memory has:
+  the export of compact JSON works (it failed with "The reader kept no parsing state"); the model pattern, the material
+  regions, the polygon mesh and its style, and the top-plan exclusion of a face; the day schedules of an energy analysis
+  model; the crop box of a view; and the curve-only display graphics of a graphics block that has no geometry (also in a
+  read in memory).
+- A worker that answers with the faces of a record encoded no longer leaves the early geometry preview empty, and a name
+  scan with a work queue that takes nothing falls back to the reader instead of failing.
+- A partition stream without framing that is too large to scan as one array is now reported as a read limit
+  (`partition-record-scan`, naming the stream) and only that stream is left out. Before, the whole index was dropped and the
+  read reported that the schema lacked the expected element header.
+- A field of an element record that a read of the source geometry, of the IFC hosts or of the curve lengths also asked for
+  reached the record of the element no more; it does again.
+- A node flag with its high bit set is read as the unsigned value it is, so the planar loop of such a node is no longer rejected.
+- IFC property values that differ only in their description are written as separate entities again, and a smoothed family
+  surface whose refinement drops the only face of a taken node still draws the untaken nodes.
+- A duct or piping system type has no type: `TypeId` is no longer guessed for it from what it refers to, and it no
+  longer takes the name of the element so found, mostly another system type. It takes the name its own record stores
+  before any string found near its id. The IFC `ObjectType` of the systems of such a type named the wrong system type.
+- A duct or piping system type of a file with 64-bit element ids that is read without `RvtReaderOptions.R22Layout` now
+  has the name its own record stores in `Element.Name`. It had none, so the IFC `ObjectType` of its systems was empty
+  when the model was exported with `IfcExporter` without the command line's validated names.
+- Native NWC export uses NwcIO 0.21.0 to compress geometry in chunks, avoiding the 2 GiB limit on the
+  uncompressed geometry buffer.
+- A family is no longer reported as having an incomplete shape (`unknown-geometry` in `MeshSet.FamilyGaps`, which also
+  refuses to compute its types) because a dimension or constraint, a work plane or work grid, a graphic or dimension style
+  or a parameter of it stores geometry of its own: none of those is part of the shape. A nested family that holds nothing
+  but such elements is now known to draw nothing, so its instances are left out instead of being reported as
+  `missing-geometry`.
+- The types of a family that holds a reference plane of an instance of a loaded family, whose profile its symbol turns, are no
+  longer refused with `plane N of instance N measured by N` for that plane: the turn of the profile turns what the loaded
+  family draws, not its planes, so a plane is found where the stand the file gives the instance lays it. The types of such a
+  family were compared with types exported from Revit 2022 and agree to 0.001 mm.
+- A type or a font element that had no name but a string found near its id now takes the name its own record stores.
+  Many of them, mostly records of loaded family documents outside the element table, carried the name of another element,
+  such as that of a wall type on a dimension style. Nor does a record that stores a name take that of the element which
+  a link read as its type leads to: view types, arrowhead styles and fonts often did. A sketch or a sketch plane outside
+  the element table takes no such string. IFC object types made from such a type name change with it.
+- Only a material reports the category `OST_Materials` now. Families, styles, fonts, parameter definitions and other
+  elements that refer to a material were given it: a family now reports the category the file stores for it, the others
+  none (`CategoryId` is null, `ELEM_CATEGORY_PARAM` is -1). A family symbol whose own record states no category takes
+  the category of its family, and so do the elements typed to it.
+- Every family now reports in `CategoryId` the category the file stores for it, not one guessed from what it refers to
+  (sheets, viewports and others). Its `ELEM_CATEGORY_PARAM` is empty (-1) unless its header states a category, as in Revit.
+  Elements that took such a guess from a family, mostly the styles, fonts and parameter definitions of its own document,
+  report none unless their header states one; an instance of a nested family has the category of the family of its symbol.
+- A file saved in several increments is now read from one copy of an element that a later save moved out of the
+  increment of its last modification: where the version histories of `Global/DocumentIncrementTable` lead from that
+  increment to the latest partition that holds the element, the copies in the other partitions are dropped. Before,
+  every copy was kept: a family export could lose nested components without a warning, and a project could take
+  values of such an element from a superseded copy. The types, names, categories and parameters of such elements can
+  differ from earlier output; `--keep-all-copies` still decodes every copy.
+- A built-in number (a double) stored for one element is no longer given to the elements whose records refer to it.
+  Wall heights and offsets, dimension settings and material properties appeared on views, materials, viewports and other
+  elements that do not store them, and which element got which depended on the order of the records, so that copies of a
+  few records changed the parameters of many unrelated elements. An element now has only the doubles read from its own
+  data, and a value of its own that such a number had hidden shows again. A wall without a width of its own still takes
+  the width of a wall type it refers to; where no such width is known, as for a curtain wall, which has none, the wall
+  has none instead of the width of another wall. The print then draws it at the width it uses for a wall of unknown
+  width. Likewise an element whose level is not read no longer gets an "Elevation from Level" worked out from a level
+  elevation that was not its own.
+- A plan print that leaned on such borrowed numbers no longer needs them. A level plan named differently from its level
+  ("Level 1 - Plan") is found through the level its view range cuts, so the plan of a level with nothing to print is no
+  longer drawn with the content of another level. A curtain wall is still drawn by its panels alone when its panels
+  stand off its location line and when its grid stops short of the walls it runs into.
+- A built-in integer or element id (the type, the family and type, a wall's structural usage or key reference) stored for
+  one element is no longer given to the elements whose records refer to it. A record that names another element does not say
+  that its value is inherited, and the values taken that way mostly came from elements of other categories: a pipe or a
+  duct was given the type of a fitting or a piece of equipment, a wall the type of a door in it, and the names and
+  families worked out from those types were wrong. An element now has only the integers read from its own data, and a
+  value of its own that a borrowed one had hidden shows again, as the structural usage of a wall and the load-bearing
+  property that follows from it. Where the file stores no type for an element, its name and family stay unresolved instead
+  of being those of another element.
+
+## [0.9.0] - 2026-12-15
+
+### Added
+
+- `rvtio swap-shared-parameters` and `RvtWriter.SwapSharedParameters` replace the GUID, name and description of shared
+  parameters a project, template or standalone family already holds, into a new file. The FOP row of the new GUID gives the
+  name and description, and its data type must equal the model's. The parameter element, the document's GUID table, the
+  parameter list of the project information or family metadata and the name copies bound to the parameter's element ID
+  (schedule headings, combined parameters, filter rules) are revised. Parameter values are never rewritten, and a heading
+  changed by hand keeps its text. A missing GUID, another data type, two parameters under one GUID, a name clash and a
+  GUID kept anywhere else are refused. See [shared parameter swap](docs/shared-parameter-swap.md). This was run
+  on the Revit 2022 sample projects, not opened in Revit.
+- A family that is not computed from its relations (for a curve, a constraint or a form that is not read) now gives the types
+  that differ from the saved type in no parameter the family reads: each has the shape the file stores, as the saved type
+  does, and the other types keep the refusal. Before, all the types had to be alike in those parameters, so one type that
+  differed refused every type, the saved one too. That stored shape is taken on the same conditions as before: it is whole,
+  and what is shown or takes a material is known to do so. The page computes the same.
+- More types of a family with loaded families placed in it can now be computed. A loaded family may hold revolutions, sweeps,
+  visibility and material parameters. A plane or a line of an instance that the host holds (an alignment or a dimension to it) is
+  placed for each type where the solve of the loaded family puts it, using the numbers the symbol gives its geometry tags; a line
+  of a sketch whose plane is across the direction and cannot move stays where it is. The plane or line stays held as saved, and
+  the type is refused, where the loaded family is not computed for the instance or does not put it where the host holds it at the
+  saved type. A face of an instance takes the material of the parameter the host gives it in every type, and none where a type
+  gives no material, not the material of the saved type. This was not run against Revit.
+- The types of a family with a sweep of a circle whose end faces the file cuts coarser than its sides, or stores looking
+  different ways (one into the solid, one out of it), can now be computed. The direction of each end face is read by itself from the
+  faces of the saved type, and every type keeps it. Coarser end faces are compared with the file at their own cut, where the rows of
+  faces along the path are whole, but are drawn with the facets of the sides, as before, so that the mesh closes. Such a family was
+  refused (`saved-state-mismatch`). The page takes the direction per end from C# (`capsTurned`). This was not run against Revit.
+- The types of a family that stores the end faces of a circle looking out of the solid, instead of into it as most do, can now
+  be computed: the way is read from the faces of the saved type, circle by circle, and every type keeps it. Such a family was
+  refused (`saved-state-mismatch`) before. The page takes the direction from C# (`outwardCircles`); a family whose two ends of
+  one circle look different ways is still refused. This was not run against Revit.
+
+- The types of a family with a labelled dimension to a circle of a revolution, with an unlocked alignment, or with an arc of a
+  profile that nothing places can now be computed. A dimension to the circle that an end of a profile curve turns about the axis
+  drives that end; only a whole turn, a dimension in the plane of the sketch and a point the file keeps at an end of the curve
+  are read, anything else is refused. An unlocked alignment relates nothing: both its sides stay where they are stored, and a
+  type that would move one is refused (`unverified-anchor`). An arc of any turn neither end of which the sketch holds at its
+  angle keeps its radius, and its centre keeps its place from both ends, only where the family is not determined without that;
+  elsewhere its ends slide along its circle as before. A type that moves the ends of such a kept arc apart is refused. The page
+  needs no change. The circle dimensions and the kept arcs were compared with types exported from Revit 2022; the rest was not
+  run against Revit.
+- A parameter of the host that every type gives a text (a key of a size table, say) now tells the types apart where it is an
+  input of a plane or a profile held as saved: a type that gives the text the saved type does is computed as the saved type,
+  any other type is refused with the detail of the held plane, whether or not it shows the form, as one that gives another number
+  is. Before, such a family was refused as a whole, because the numbers of the types did not tell the texts apart. A type that
+  stores no text for the parameter is read as the empty text; a family where some types give the parameter no text is still
+  refused as a whole. C# writes the refusal for each type, so the page needs no change. This was not run against Revit.
+- The types of a family whose sweep has a profile of a loaded profile family with a formula that a parameter of the host could
+  change are no longer all refused: the profile is held as the saved type gives it, as the offsets and the turn of a profile that
+  parameters give already were. A type that gives the parameters the host drives into the profile the numbers the saved type
+  gives them is computed, with the profile as stored; any other type is refused (`unsupported-construct`, "formula of the profile
+  of N") whether or not it shows the sweep. The formulas of the profile family are calculated only where the next entry says.
+  The refusal is written for each type by C#, so the page needs no formula. This was not run against Revit.
+- The formulas and size tables of a loaded profile family are now calculated for each type of the host, where a length of the
+  sweep's profile follows a formula and none of the parameters the host drives into the profile has one. Such a length is a
+  parameter of its own in the relations of the family, and each type is given what the formulas calculate from what that type
+  gives (a number, or a text for a text parameter such as a key of a size table; every other parameter is what the saved type holds
+  for it, unless the geometry of the profile measures it). A type whose formulas refuse it, or find no row (or several) for its
+  key, is refused with that reason, whether or not it shows the sweep. The calculation is used only where it gives the saved type
+  the values the file stores for it; otherwise nothing is calculated and the profile stays held as saved, as before. A text key of
+  a `size_lookup` is matched as written, and refused where a row of another case would match it too. A size table column in a unit
+  that is not known is read as a column with no numbers, which a lookup that touches it refuses (it threw before). C# gives the
+  page the lengths among the values of each type, so the page needs no formula. This was not run against Revit.
+- The types of a family whose profile has an arc of any turn with no radius label and no centre placed by a relation, but with
+  an end the sketch holds at its angle, are computed where the relations place the ends of the arc: with both ends held the
+  circle is the one the ends and their angles make, and with one end held it is the circle through the two ends that has the
+  held direction at that end (the radius is `−|d|² / (2·d·u)` for the chord `d` from the held end to the other one and the
+  direction `u` from the centre to the held end). A type whose ends have no such circle (a chord square to the held direction,
+  or a circle behind the held end) is refused (`underdetermined`, `inconsistent`), and a radius that a dimension holds is still
+  placed first, so a type that moves the ends off it is refused as before. The directions of the held ends are taken on the
+  grid the slanted dimensions already use, so that two ends whose angles are equal up to rounding give the same circle. The
+  page computes the same; this was not run against Revit.
+- The types of a family whose extrusion has an ellipse in its profile (a half or a quarter of one, with its axes along those of
+  the sketch plane) are read: the shape follows the two semi-axes of the ellipse as the profile of a revolution already did,
+  and the ellipse is cut into facets as the file stores it. The reader also gave a profile curve that is an ellipse the sense of
+  its sketch line without checking it (it checked lines and arcs), so the outline closed with a stray edge and the faces built at
+  the saved type were not the stored ones. An ellipse in a profile family that is swept along a path, or in a blend, and a whole ellipse, are still
+  refused. No type of the files tried changes from refused to computed by this alone: what stops them after the ellipse is
+  elsewhere (an arc of any turn whose centre no relation places). The page computes the same; this was not run against Revit.
+- The types of a family where one void cuts the solids of several joined shapes (a fitting whose bore is cut through two
+  bodies) are computed. The void belongs to each shape that lists it and cuts the solid of each, as it does when one shape holds
+  it; before, the file was read as if only the first shape held it, and every type was refused. A solid still belongs to one
+  shape, and a form that cuts in one shape and joins in another is refused. The page computes the same; this was not run
+  against Revit.
+- The types of a family whose sketch of a sweep path has a line that starts on another line (a branch on a run, as a tee has)
+  are computed. The constraint that puts the start on the line holds nothing a type could move apart from the coordinates the
+  join of the two lines already ties together, so it is read when both lines run along an axis; a slanted line, or a start on
+  the line that no join records, is still refused. The types of such a family were refused in every size before. Nothing of the
+  equations changes, so the page computes the same; this was not run against Revit.
+- The types of a family with a dimension that keeps its segments equal and whose every segment is locked at one length are
+  computed. Whether the padlock locks the chain or each segment, no type moves a segment, so each stays at the length the file
+  stores for it and a label that asks for another length is `inconsistent`. Before, the dimension was refused and so was
+  every type of the family. The flags are read from the file; this was not run against Revit. An equality locked in only some
+  segments, or at different lengths, is still refused. The page computes the same.
+- The types of a family with a revolution whose profile is half of a circle closed by the line that joins its ends (a ball)
+  are computed in every size, when the sketch holds one end of the arc at its angle. The line lies on a diameter, so the
+  free end is the one opposite the held end, whatever radius a type gives the circle: the arc keeps its centre and its ends
+  follow its radius, as a native Revit session shows for every type of the families it was run on (the boxes of every
+  element agree to 0.001 mm). Before, such an arc stayed as the file draws it and a type that moved it was refused
+  (`inconsistent`); an arc whose ends the sketch holds at no angle still does. The page computes the same.
+- The types of a family whose sketch has a side that runs along no axis, and whose dimensions measure along the normal of
+  that side, are computed. A length between the ends of such sides, a whole side that holds its slope, and reference planes
+  across an axis is read along the direction the file stores for the dimension, rounded to a grid of 2^-30 so that two
+  dimensions of one side are one relation; the plane is the point the file stores for the dimension (`Dimension.m_refPnts`)
+  and stays where it is, so that a type that moves the plane is refused (`unverified-anchor`). An unlabelled angle between
+  such a side and another side, a line along an axis of the sketch or a plane across one now holds the side at that angle,
+  or agrees with the slope it already has; an angle of flags 13, which the Revit API shows no different from flags 12, only
+  has to agree. A locked angle holds only while both sides keep their slopes, so a type that turns one of them is refused
+  (`inconsistent`). A whole side a dimension measures to keeps its slope in every type: where its unlocked angle yields to the
+  places of its ends and the side turns, the type is refused (`inconsistent`). An alignment along such a direction, a
+  dimension without a length, a plane the file keeps no point for, a reference line of a sketch of its own and a whole side
+  that holds no slope are refused (`unsupported-construct`). The page computes the same from the same relations.
+- The types of a family with a revolution whose start or end angle a family parameter gives are computed. Each type turns
+  the profile from the angle the file stores to the one its parameter gives, which the file stores as it stores the angles
+  of the revolution; an angle that makes a whole turn closes the turn on itself. The saved type must give the angles the
+  file stores the revolution at. A type that gives no value for such a parameter, or angles that turn through nothing or
+  through more than a turn, is refused, and so is a part turn of a type where the file stores a whole turn, which has no
+  stored ends to take the style of its ends from. The page computes the same.
+- The types of a family with a revolution that turns its profile through less than a whole turn are computed. The profile
+  turns between the start and end angles the file stores for the revolution, a positive angle away from the side the normal
+  of the sketch plane points to, whichever way the axis line runs, as the stored faces of every such revolution read show. The
+  shown turn is cut into as many equal steps as it takes of at most those of a whole turn, a line across the axis turns into a sector,
+  and the profile closes the solid at each end. The saved state is compared as for a whole turn, and the stored faces must
+  also stay between the angles, reach both of them, and hold the profile at each end. A revolution that turns through
+  nothing or through more than a turn and a profile on both sides of the axis are refused as before. The page computes the
+  same.
+- The types of a family with a revolution whose profile has a part of an ellipse (`GEllipse`) are computed. The part must
+  turn one to three whole quarters of the ellipse's angle, with its own axes along those of the sketch plane, so its ends
+  lie on the axes through its centre. Its ends follow the centre and both semi-axes, which dimensions to the ends of the
+  axes (references 6 to 9), to the halves of the axes across them (4, 5) and to the line through the centre (1) place. An
+  ellipse whose turn and end angles the sketch does not all hold stays as the file draws it, and a type that would move it
+  is refused (`inconsistent`). So do the ellipses of a family whose shape the relations would otherwise leave undetermined,
+  where holding the ellipses determines it: a semi-axis that nothing measures and that the ends tie to nothing else, as the
+  other semi-axis of a half ellipse whose ends lie on one axis. Any other ellipse, an ellipse in another kind of form, and a dimension to a focus or along
+  a half of an axis are refused as before. The page computes the same.
+- The types of a family with a linear array of instances of a loaded family are computed. The array (`Pattern`) is read
+  when each of its members is a group of one instance the family shows and its dimensions keep the members equally spaced:
+  the members are placed as those dimensions relate them, and a type whose count parameter gives the array fewer members
+  shows only the first ones, as an array that holds its second member places them. The file stores the members of the
+  saved count only: a type that gives more, fewer than two, or, for an array that holds its last member and spreads the
+  others up to it, any other count than the saved one is refused (`unsupported-construct`). Two members that other
+  relations place along an axis space the array between them there. Where fewer do, the first member and the one the array
+  holds make up the two and stand where the file left them; a type that moves the members along that axis is refused
+  (`unverified-anchor`), as Revit could keep either that place or the spacing. Any other array is refused as before. The
+  page computes the same.
+
+- The meshes and the scene of a family file show and hide model text (`Text3dElem`) as its settings say, as they do an
+  imported drawing: text shown at the Fine detail level is drawn, text that is not is left out. Model text made the shape
+  incomplete before (`unknown-geometry`), which refused every computed type of the family. A family that shows model text in
+  some type still refuses its computed types. An unlabelled dimension or alignment from a plane to unpinned model text no
+  type shows, the only one that places the text along that axis and along an axis of the text's work plane, no longer
+  refuses the types: the text moves nothing else. Any other dimension to model text is refused as before.
+- The types of a family no longer refuse an unlabelled dimension or alignment from a plane to one of the two planes of a
+  connector (`ConnectorElem`) through its centre, when the connector stands on a reference plane, is bound to no loop of
+  edges, is not pinned, and the dimension measures along the way that plane of the connector faces, in the reference plane,
+  and is the only one that places the connector along that axis: the connector follows the plane and moves nothing else.
+  Any other dimension to a connector, including one to a connector on a face or on an edge loop, is refused as before. A
+  connector or hidden model text placed this way that is older than the centre or origin plane holding the plane it is
+  placed on would hold that plane instead: a type that moves that plane is refused as `unverified-anchor`.
+- The types of a family no longer refuse a dimension or alignment to a reference plane of an instance of a loaded family
+  that misses the point the instance stands at. The plane stays as far from that point as the saved type has it, which is
+  where it is while the instance is given what the saved type gives it. A type that gives the instance another value
+  through its associations or those of its symbols, its type among them, is refused as before
+  (`unsupported-construct`), whether or not it shows the instance. Where some type gives one of those a value that is
+  neither a number nor the same text in every type, and the types do not store it alike, which types give the instance
+  the same is not known: every type is refused as before. The page computes the same.
+- The same holds for a dimension or alignment to a flat face of the shape the file stores for the symbol of such an
+  instance, or to a straight reference line of the symbol that runs across the dimension, even through the point the
+  instance stands at: either stays where the saved type has it. A face that does not face the way the dimension measures, a
+  line along it, and a tag that a face and a line of the symbol share are refused as before.
+- The types of a beam or of a line-based family are no longer refused for the dimension that sets the length of the
+  instance (`unrecognized-reference`, "flags 40" or "flags 44"): Revit labels it with the built-in length of the instance
+  (`INSTANCE_LENGTH_PARAM` or `FAMILY_LINE_LENGTH_PARAM`) and adds the bit 0x20 to its flags. Each type stores a value
+  for that length; it is now read as a number, so the types of the family list it, and the dimension takes it as it takes
+  any label. Only one segment with the flags 40 or 44, the ones found in files, is taken so; any other dimension with that
+  bit is refused as before.
+- The types of a family no longer refuse an unlabelled angular dimension between a slanted straight line of the profile of
+  an extrusion or a revolution and a reference plane across an axis of the line's sketch, or a line of the sketch along
+  such an axis (`unrecognized-reference`, "AngularDim"): the line keeps the slope the file draws it at, so its run across
+  that axis follows its run along the other. An unlocked angle holds only what the other dimensions leave free. The angle
+  must be the one the file draws the line at, measured from either side. A labelled or driven angle, an angle to the plane
+  the sketch is drawn on, and any other angle to a slanted line are refused as before. The page computes the same: a
+  relation may now count a variable by a slope that is no whole number, which the page and C# both eliminate exactly.
+- The types of a family no longer refuse a sweep whose profile offsets, angle or horizontal mirror a family parameter gives
+  (`PROFILE_OFFSET_X`, `PROFILE_OFFSET_Y`, `PROFILE_ANGLE`, `PROFILE_FLIPPED_HOR`; `unrecognized-reference`,
+  "association"), where the profile is one the types are computed for in the saved type: no offset, and no turn or mirror
+  for a profile sketched in place, or whole quarter turns or a mirror for a profile family. The profile stays placed as the
+  file stores it for the saved type, which is where it is in every type that gives those parameters what the saved type
+  does; a type that gives one of them another value is refused (`unsupported-construct`, "profile of sweep"), whether or
+  not it shows the sweep. Where some type gives one of them no number and the types do not store it alike, every type is
+  refused. Any other property of a sweep that a parameter gives, such as the type of its profile family
+  (`PROFILE_FAM_TYPE`), is refused as before.
+- A family with an array (of groups, linear or radial) whose types differ in no parameter the family reads gives every type
+  the shape the file stores, as a family without one does. Any parameter that differed between its types refused it
+  before. An array takes its count from the parameter it is labelled with (`BaseArray.m_labelId`), which the family reads
+  as it reads any other; an array no parameter labels has the same count in every type. Such a family whose types give an
+  array another count, or differ in anything else the family reads, does not take the saved shape: only a linear array
+  computed as the entry above describes can give its types another count.
+- The list of the parameters that a family loaded into another counts as trivial (`FamilyBase.m_trivialParamIds`) no
+  longer counts as the host reading them. They are the loaded family's parameters, which the host gives values only
+  through its associations, read as before; a built-in one on the list, such as the type comments, was taken for the
+  host's parameter of the same number. Types of the host that differ only in such a parameter are now alike in shape.
+- A reference plane drawn in the sketch of an extrusion, blend or revolution, or of the path of a sweep, no longer refuses
+  every type of the family (`unrecognized-reference`) when it stands across the plane of that sketch: the sketch plane moves
+  along its normal, which leaves such a plane where it is, and the dimensions to it place it as any other plane. One that
+  lies along the sketch plane, and one drawn in the sketch of the profile of a sweep, whose frame also slides along the
+  path, are refused as before.
+- An instance of a loaded family on a work plane whose frame has a third row that differs from its third column is no longer
+  refused (`unsupported-construct`, "frame of work plane"): the plane faces the way its third column says, as it does for
+  extrusions, and the instance stands with its third axis that way. Hidden model text on such a plane is read the same way.
+- The types of a family no longer refuse an unlabelled, unlocked dimension of one segment with the flags 140 that the
+  family's dimension manager does not compute from others: as a labelled one, it is a length, since one segment has nothing
+  to be equal to, and it holds what any unlocked length holds.
+- A group of related positions that no level, pinned plane, centre or origin plane or host holds no longer refuses every
+  type of the family as `unverified-anchor`. Which element Revit then holds is not established, but it holds one where the
+  file stores it, so a type that leaves every position of the group where it is stored is computed alike whichever it holds.
+  A type that moves one of them, or changes the radius or angle of an arc of a sweep path that starts in the group, is
+  refused as `unverified-anchor` as before; one whose values contradict each other is refused as `inconsistent` first. Such
+  a group of a profile family a sweep is drawn with stays where the host's saved type has it. The page computes the same.
+  A family whose types differ in nothing that shapes it takes the shape the file stores also where its relations, which
+  no longer refuse, do not compute the saved type.
+- Such a dimension from a connector or from hidden model text may also end at a whole straight line across the axis it
+  measures along, when the line is older than the connector or text, not only at a plane: what is younger than the line
+  cannot hold the place of the line. A dimension to the end of a line, along a line, or to a line younger than what it
+  places is refused as before, and so is one to a plane that does not face along the dimension or to a face of a host.
+- Print the title block labels that show several parameters, such as a project name over its address, with each
+  parameter in its saved order, prefix, suffix, spaces and line break. Only the first parameter printed before. A
+  parameter without a value is left out with its prefix and suffix. The line break saved with a parameter starts a new
+  line only when both that parameter and the one before it print; this rule was not compared with Revit.
+  Title block labels also print the text a sheet or the project information stores for parameters that printed nothing
+  before: Designed By, Approved By, Sheet Issue Date, Project Address, Project Status, Author, Building Name,
+  Organization Name and Description, and project or shared text parameters. Numbers, lengths, yes/no values and the
+  current revision fields of a sheet are still left out: they need Revit's formatting or the revisions of the clouds
+  on the sheet.
 - Print the parts of ducts, pipes, their fittings, accessories and air terminals that another of them hides as hidden
   lines in a section or elevation of a mechanical, electrical or plumbing discipline that shows hidden lines, in the
   Hidden Line style or Shaded with edges, with the line style of Mechanical Settings (Hidden Line), as Revit does. They
@@ -156,23 +1242,156 @@ API between minor releases.
 - Print the "UP" label of a stair that was dragged from its default place in a plan, at the saved position; it was
   left out before.
 - Hide the floor pattern under the cut flight of a stair with stringers that turns higher up, as for a straight stair.
-- Recognise the class tables of Revit 2016, 2017, 2018 and 2019 by their ContentMarker class, and cut the partition
-  streams of files saved before Revit 2018 by their exact framing. These streams have no signature block, and their
-  segment size counts 4 more bytes per record. Before, such streams had no exact framing, so record routing and the
-  framed chunks were not used for them. Checked only on synthetic streams built in the tests; no file saved by these
-  releases was read. The record decoders still follow the layouts of 2020 and later, and the editors and the writer
-  still refuse these streams. `rvtio downgrade` still refuses a source or a profile saved before Revit 2019.
+- Print on a sheet the outline of a footprint roof that stands above the view range of a floor plan, dashed in the
+  Overhead line style, as Revit does; it printed nothing before. The roof must be of a basic roof type and its sketch must
+  have a slope arrow and no line that defines the slope. A roof with a line that defines the slope, a roof of the sloped
+  glazing type, a roof without a slope arrow, a ceiling plan and a view that hides roofs print as before. The roof without a
+  slope arrow was not compared with Revit. The sketch lines of a roof are read from Revit 2022 files so far; the files of
+  the other versions that were tried print as before.
 
 ### Changed
 
+- The number reads in the parser's hottest loops go through an inlined helper instead of `BitConverter`, which the Mono
+  AOT compiler of a browser (WebAssembly) build does not inline. What is read is unchanged, and CoreCLR inlined those
+  calls already.
+- The number reads of the block, record and stream scanners go through the same inlined helper instead of `BitConverter`,
+  as those of the parser's hottest loops do. What is read is unchanged.
+- The string scan tests the four bytes at every offset against a bitmap of the known element IDs instead of asking a hash
+  set; the few IDs far above the others are kept in a small hash set behind a filter on their top 16 bits. The GUID
+  prefixes of a record chunk are rejected by their low 16 bits before the hash lookup. Both are exact filters in front of
+  the same lookups, so what is read is unchanged.
+- The scan for the length prefix of a string steps over a run of zero bytes at once instead of testing each offset. A
+  length byte of zero was rejected anyway, so what is read is unchanged.
+- A file with several partition streams has each stream read and inflated once. The census that finds the current copy
+  of an element several streams hold was a walk of its own over every stream before the streams were cut; it is now
+  taken from the cut streams, and the copies that are not current are removed after it. The chunks, records and routes
+  are the same. On a synthetic file of three partitions (74 MB stored, 135 MB inflated) the partition step took about
+  half the time, allocated about a third less and had a lower peak working set.
 - A material that a parameter gives a combination of forms no longer refuses the types of a family when only the voids
   of the combination do not take it: a void shows no material, and the faces it cuts are of the solid they cut. A
   visibility is still taken only when every member takes it too.
 - The types of a family read the structural material (`STRUCTURAL_MATERIAL_PARAM`) of each type as an element id; it was
   read without a value, and the types whose forms take it were refused as `underdetermined`.
+- The per-field checks of the block and geometry readers test the cheap conditions (an int, a flag, a null) before the
+  name of the field, and the names that nothing cheaper precedes are compared by length first. A browser (WebAssembly)
+  AOT build compares a string with a literal in two calls, also where the lengths differ. What is read is unchanged.
+- A type may give a labelled dimension no length also where the family is saved with one: Revit saves labelled dimensions
+  of no length. Such a type was refused as `degenerate-geometry`; a form it collapses or turns inside out still is, and
+  so is a labelled length below zero. The page computes the same.
+- More families whose types differ in nothing that shapes them take the shape the file stores in every type. Numbers that
+  differ only in their last digits, as those a formula gives do, are alike within a billionth, and a parameter that only the
+  list of the family's parameters or a value a record keeps of its own names is not read for the shape. The types that gain
+  a shape this way in our sample families were compared with types exported from Revit 2022.
+- Such a family whose types also differ in the materials given to its forms now switches them: each type has the stored
+  shape with its own materials, and the page does the same. The types stay as the model leaves them where it is not known
+  that the parameter is what gives all the faces of the form their material: the form is neither drawn nor a member of
+  combinations that take the same parameter, the family has paint, the faces of the saved type do not have the material the
+  parameter gives it, or they would have different ones without it. The materials of each type in our sample families were
+  compared with types exported from Revit 2022.
+- Such a family whose types also differ in which of its forms and nested instances they show now switches them: each type
+  has the stored faces of what it shows, also of what the saved type hides, and the page does the same. The types stay as
+  the model leaves them where the parameter is read for more than that, where the file does not have the form shown or
+  hidden as the saved type says or would not hold it whole if shown, where the form is drawn only in combinations that the
+  same parameter does not show, and where a nested instance has shared parts that it does not show. What each type of our
+  sample families shows was compared with types exported from Revit 2022.
+- The capture lists of the rebar and block readers and the field maps of block reads are sized once instead of grown: each
+  starts at the count of the last read of the same class, or at the exact count where it is known beforehand, and the
+  check for the original wall schemas is made once. A read allocates a little less, and what is read is unchanged.
+- The geometry and parameter decoders catch their stops in small methods. In a browser (WebAssembly) AOT build, Mono
+  runs the rest of a method that caught an exception in its interpreter, and these catches were inside large loops. What
+  is read is unchanged.
+- The hottest loops of the decoders and of the mesh and bounds code go over the span of a list (or by index) instead of
+  `foreach`. That compiles to a `try`/`finally` that disposes the enumerator, and a browser (WebAssembly) AOT build
+  compiles a method with such a clause without inlining it. A loop over a dictionary or a queue that cannot go that way
+  is in a small method of its own. What is read is unchanged, and CoreCLR is not affected.
+- The hottest id tables of the read (the element table, the records, the native parameters, the definitions of the built-in
+  parameters) and the shared vertices of solids are kept in an internal map that calls the key's `Equals` and `GetHashCode`
+  directly instead of in a `Dictionary`, whose default comparer a browser (WebAssembly) AOT build does not devirtualize. It
+  enumerates in the order a `Dictionary` does, so what is read is unchanged.
 
 ### Fixed
 
+- `rvtio audit-shared-parameters` reads a shared parameter that carries an extensible storage entity. Such a parameter was
+  reported as unreadable.
+- A stream that a save writes in several pieces no longer leaves free sectors in the mini stream. Such a stream started in the
+  mini stream and was moved out of it once it passed 4,096 bytes, and the mini sectors it left kept its first bytes. The rewrite
+  now holds the first 4,096 bytes of a written stream, so a stream that grows that far starts in regular sectors. The streams that
+  RvtIO writes today come in pieces of one 65,249 byte page and were not affected; a test now checks that a rewritten container
+  has no free sectors at all, also when the source has many.
+- The command line creates the missing folders of an IFC, scene, compact JSON or full JSON output and of the `--report`
+  file, as it already did for GLB and CSV. Such an export ended with an unhandled exception after the read, and a report in
+  a missing folder was not written (exit code 1).
+- The CSV of `rvtio info` and `rvtio sheets` puts an apostrophe in front of a field that starts like a spreadsheet formula
+  (`=`, `+`, `-`, `@`, or a tab or line break), as the element CSV (`--csv`) already did. Metadata, sheet names and sheet
+  parameters come from the file and were written unguarded, so a spreadsheet could evaluate them.
+- A family file in which an extrusion, a blend, a sweep or a nested instance has a cut of its own is no longer reported as
+  incomplete (`void` in `MeshSet.FamilyGaps`): the recorded faces of these include the cut, as compared with Revit 2022. Its
+  types that differ in nothing that shapes it can now take the stored shape.
+- A family file with a combination whose solid forms are all off at the Fine detail level is no longer reported as
+  incomplete (`visibility` in `MeshSet.FamilyGaps`): Revit shows nothing of such a combination in any type, as compared
+  with families exported from Revit 2022. Its forms no longer keep the family's types from being computed.
+- A family type that moves a plane to which the centre of an arc of a revolution is aligned is now computed where the sketch
+  holds neither end of the arc at an angle and the planes it reaches are placed without it: the arc goes with the plane in
+  the shape it is drawn, as compared with a family exported from Revit 2022. Such a type was refused (`inconsistent`).
+- Stop drawing faces of an earlier state of a solid, which a file keeps beside the current ones, also where an instance
+  places them. Where a filled current face has the outline of an earlier one, the current one takes its place.
+- Draw all the parts of a curved face whose trim loop touches itself at points: only one of them was drawn. Most corners
+  of a chamfered hex nut or bolt head were left open this way, and parts of the pipe insulation at some fittings. The
+  areas of the families checked against Revit 2022 come within half a percent of Revit's.
+- Draw a thin ring face with its hole when a chord of the outer circle leaves a point of the inner one outside: it was
+  drawn as two full discs. A loop the file walks as a hole is one, and that point is moved onto the outline; the loop as
+  read stays as it was.
+- Cut curved faces whose trim loops did not triangulate, which were drawn as their whole surface without its holes and
+  notches. Such loops are cut again with their points rounded, which only chooses the triangles, so two reads of one
+  loop give the same ones. The families whose type shapes changed were compared with their types exported from
+  Revit 2022.
+- Refuse a family type whose loaded family gives one of its whole-number parameters a fraction by a formula
+  (`unsupported-construct`): Revit rounds such a value, and how is not known here. Before, the fraction was used as it
+  was.
+- Ink the seam between coplanar faces of two categories in elevations and sections, as Revit does. The seam was taken
+  for a triangulation diagonal and left out. On the rac_advanced sheet A2, the section through the main stair now
+  shows the jamb of the upper floor opening against the shaft walls, and on the rst_basic sheet S206 a stair section
+  shows the seams between the stair and its stringers. A sweep along its host still leaves no seam: a slab edge on its
+  floor, and, not compared with Revit, a slab edge on a foundation slab, a wall sweep on its wall and a fascia, gutter
+  or soffit on its roof.
+- Print a shaded 3D view with the saved Parts Visibility of the view. A view that shows parts only draws the parts in
+  place of the elements they divide, and a part divided again gives way to its own parts; a view that shows the
+  originals leaves the parts out, and an excluded part never prints. A view that shows parts only but hides the Parts
+  category draws the originals, as Revit does on the rst_basic sheet S202. Before, every element and every part
+  printed together, so the coplanar faces hid most of the joints. On the rst_basic sheet S001 the retaining wall of
+  the Structure (Complete) view now shows its seven panels with their joints; line-ink recall against Revit's PDF,
+  measured at 400 dpi, rose from 0.978 to 0.983 and precision stays 0.967. The divided elements and parts are the
+  ones the file's part makers name (`PartMaker.m_dividedElementIds`); where the reader has no geometry for a part,
+  as in the Revit 2024 and 2026 rst_basic, a view that shows parts prints the original elements and leaves the parts
+  out. The view's `VIEW_PARTS_VISIBILITY`
+  parameter is now read from the file (`DBView.m_partsVisibility`); before it always read 1 (Show Original). Plans,
+  elevations and sections do not follow the setting yet.
+- Print only the end segments of a plan grid whose type sets Center Segment to None, each for the length that the
+  view keeps for it, as Revit does. The whole grid printed before, as a dashed line across the plan. On the
+  rac_advanced sheet A1, grids 5 and 6 no longer cross the courtyard. Line-ink precision against Revit's PDF, measured
+  at 400 dpi so that Revit's repeated strokes do not count, rose from 0.994 to 0.998; the 100 dpi score of
+  `tools/parity/score.py` reads these thin dashes as too light and does not change. Grids of a Custom center segment,
+  grids that the crop trims and grids without a usable end segment length still print continuous.
+- Lay out schedules and revision tables saved in regular Arial the same way under Liberation Sans and Arimo as under
+  Arial. Without Arial, a header that does not fit its column overran it on one line, and the rows used the generic
+  pitch. Header texts now wrap inside their columns, a word longer than its column breaks between letters
+  ("Manufactur", "er"), and the rows keep Revit's 23-pixel pitch. On rme_advanced M701 line-ink recall against
+  Revit's PDF rose from 0.854 to 0.999 and precision from 0.857 to 0.998 on Linux; no other of the 26 sample sheets
+  lost.
+- Print texts saved in Courier New, Arial Narrow or in an italic or bold Arial face with a free font of the same
+  widths when the named font is missing, as on most Linux machines: Liberation Mono or Cousine for Courier New,
+  Liberation Sans Narrow for Arial Narrow, Liberation Sans or Arimo for Arial. These texts fell back to the regular
+  sheet font before. Liberation Mono and Cousine take the cap height of Courier New, so a Courier New text keeps
+  Revit's size. On the seven rst_advanced graphical column schedules, whose titles are Courier New Bold Italic,
+  line-ink recall against Revit's PDFs rose by 0.006 to 0.017 on Linux. A few other sample sheets change slightly
+  where they set a text in italic Arial or in a half-point size of Arial. Arial Black has no free substitute and
+  still prints in the sheet font.
+- Include `THIRD-PARTY-NOTICES.md` in both CLI release archives. In 0.8.0, both shipped Bouncy Castle without
+  the notice. The release packer now rejects any binary archive missing it. The notice includes the Bouncy Castle
+  license and lists NwcIO.
+- Print text at Revit's size where Liberation Sans or Arimo stands in for Arial (Linux): their own cap height made every
+  title block and annotation text about 4% larger and wider than Revit's. They now use the cap height of Arial when a
+  stored cap height becomes a font size.
 - Draw a family of a category Revit never cuts whole in a Fine section of an electrical view with shading and edges,
   as the reference does, such as a rooftop fan the section passes through: its near side was cut away, which showed
   the inside of the fan. Its outline is now drawn around all of it, and the facets of its round faces join without

@@ -45,39 +45,46 @@ public class NwcExportTests
     }
 
     [Fact]
-    public void NavisworksCommandOpensTheExactCacheItCreates()
+    public void NativeExportWritesMoreThanTwoGiBOfUncompressedGeometry()
     {
-        string directory = Path.GetFullPath(Path.GetTempPath());
-        string executable = Path.Combine(directory, "Navisworks Manage", "Roamer.exe");
-        string ifc = Path.Combine(directory, "sample model.ifc");
-        string cache = Path.ChangeExtension(ifc, ".nwc");
-        string log = Path.Combine(directory, "native trace.log");
+        var root = new NwcNode { Id = 0, Name = "Model", Class = "Model" };
+        var owner = new NwcNode { Id = 1, Name = "Lines", Class = "LcRevitElement", Parent = root };
+        root.Children.Add(owner);
+        NwcVector[] vertices = [new(0, 0, 0), new(1, 0, 0)];
+        int[] indices = Enumerable.Range(0, 180_000).Select(index => index % 2).ToArray();
 
-        var command = NavisworksExport.CreateStartInfo(executable, ifc, cache, log);
+        // The meshes share their input buffers, but their serialized positions alone exceed 2 GiB.
+        NwcMesh[] meshes = Enumerable.Range(1, 1_000).Select(id => new NwcMesh
+        {
+            Id = id,
+            Name = owner.Name,
+            Node = owner,
+            Vertices = vertices,
+            Indices = [],
+            LineIndices = indices,
+        }).ToArray();
+        var document = NwcDocument.Create(
+            fileInfo: new NwcFileInfo { SourcePath = "model.rvt", LengthUnit = NwcLengthUnit.Meters },
+            meshes: meshes, rootNode: root);
 
-        Assert.False(command.UseShellExecute);
-        Assert.Equal(executable, command.FileName);
-        Assert.Equal(Path.GetDirectoryName(executable), command.WorkingDirectory);
-        Assert.Equal(new[] { "-NoGui", "-log", log, "-CreateCache", ifc, "-OpenFile", cache, "-Exit" },
-            command.ArgumentList);
-    }
-
-    [Fact]
-    public void NavisworksModeRejectsAnExistingDestinationBeforeStartingTheApplication()
-    {
-        var directory = Directory.CreateTempSubdirectory();
+        string path = TestFiles.Scratch("native-large-geometry.nwc");
         try
         {
-            string path = Path.Combine(directory.FullName, "existing.nwc");
-            File.WriteAllText(path, "original");
+            NwcExport.Save(document, path, native: true);
 
-            Assert.Equal(2, global::RvtIO.Nwc.Program.Main(["missing.rvt", path, "--navisworks", "missing.exe"]));
-            Assert.Equal("original", File.ReadAllText(path));
-            Assert.Equal(path, Assert.Single(Directory.GetFiles(directory.FullName)));
+            var reopened = NwcDocument.Open(path, new()
+            {
+                Strict = true,
+                ReadMeshes = false,
+                ReadTransforms = false,
+                KeepStreamCatalog = false,
+                MaxTotalDecompressedBytes = 3L << 30,
+            });
+            Assert.NotNull(reopened.DbCache?.Find(@"cache\LcOpNwdGeometry"));
         }
         finally
         {
-            directory.Delete(recursive: true);
+            File.Delete(path);
         }
     }
 

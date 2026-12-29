@@ -103,12 +103,12 @@ public class BaseRailingSerializationTests
         var occurrenceParams = Decode(
             TaggedNullOverridePayload, BaseRailingClassId)!;
         var attributeParams = Decode(StairsRailingAttributePayload, 3705)!;
-        var nativeParams = new Dictionary<uint, TfBlockDeserializer.NativeParams>
+        var nativeParams = new FastMap<uint, TfBlockDeserializer.NativeParams>
         {
             [(uint)occurrenceId] = occurrenceParams,
             [(uint)attributeId] = attributeParams,
         };
-        var classIds = new Dictionary<uint, ushort>
+        var classIds = new FastMap<uint, ushort>
         {
             [(uint)occurrenceId] = BaseRailingClassId,
             [(uint)attributeId] = 3705,
@@ -134,12 +134,12 @@ public class BaseRailingSerializationTests
         var attributeParams = new TfBlockDeserializer.NativeParams();
         attributeParams.Fields["m_id"] = attributeId;
         attributeParams.Doubles.Add((-1008602, 3.608923884514436));
-        var nativeParams = new Dictionary<uint, TfBlockDeserializer.NativeParams>
+        var nativeParams = new FastMap<uint, TfBlockDeserializer.NativeParams>
         {
             [(uint)occurrenceId] = occurrenceParams,
             [(uint)attributeId] = attributeParams,
         };
-        var classIds = new Dictionary<uint, ushort>
+        var classIds = new FastMap<uint, ushort>
         {
             [(uint)occurrenceId] = BaseRailingClassId,
             [(uint)attributeId] = 3705,
@@ -164,12 +164,12 @@ public class BaseRailingSerializationTests
             TaggedNullOverridePayload, BaseRailingClassId)!;
         if (mismatch == "owner")
             occurrenceParams.Fields["m_id"] = occurrenceId + 1;
-        var nativeParams = new Dictionary<uint, TfBlockDeserializer.NativeParams>
+        var nativeParams = new FastMap<uint, TfBlockDeserializer.NativeParams>
         {
             [(uint)occurrenceId] = occurrenceParams,
             [(uint)attributeId] = Decode(StairsRailingAttributePayload, 3705)!,
         };
-        var classIds = new Dictionary<uint, ushort>
+        var classIds = new FastMap<uint, ushort>
         {
             [(uint)occurrenceId] = mismatch == "class" ? (ushort)1794 : BaseRailingClassId,
             [(uint)attributeId] = 3705,
@@ -200,12 +200,12 @@ public class BaseRailingSerializationTests
             attributeParams.Fields["m_id"] = attributeId + 1;
         else if (mismatch == "nonfinite")
             attributeParams.DoubleFields["m_topRailHeight"] = double.NaN;
-        var nativeParams = new Dictionary<uint, TfBlockDeserializer.NativeParams>
+        var nativeParams = new FastMap<uint, TfBlockDeserializer.NativeParams>
         {
             [(uint)occurrenceId] = occurrenceParams,
             [(uint)attributeId] = attributeParams,
         };
-        var classIds = new Dictionary<uint, ushort>
+        var classIds = new FastMap<uint, ushort>
         {
             [(uint)occurrenceId] = BaseRailingClassId,
             [(uint)attributeId] = mismatch == "class" ? (ushort)1794 : (ushort)3705,

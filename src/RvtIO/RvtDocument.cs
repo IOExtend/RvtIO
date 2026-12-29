@@ -92,7 +92,7 @@ public class RvtDocument
     /// <summary>Number of elements in the document.</summary>
     public int ElementCount => _info.Elements.Count;
 
-    private RvtDocument(RevitFileInfo info, string? sourcePath = null)
+    private RvtDocument(RevitFileInfo info, string? sourcePath = null, Action<Element>? archiveParameters = null)
     {
         _info = info;
         _sourcePath = sourcePath;
@@ -109,25 +109,21 @@ public class RvtDocument
         _typeElementIds = new HashSet<int>();
         foreach (var e in info.Elements)
         {
-            foreach (var p in e.Parameters)
-            {
-                if (p.DefinitionName is "ELEM_TYPE_PARAM" or "ELEM_FAMILY_AND_TYPE_PARAM"
-                    && p.Value is int typeId && typeId > 0)
-                {
-                    _typeElementIds.Add(typeId);
-                    break;
-                }
-            }
+            int typeId = e.GetTypeReferenceId(includeFamilyAndType: true);
+            if (typeId > 0) _typeElementIds.Add(typeId);
         }
 
-        SynthesizeMissingParams();
-        info.AttachSourceElementIds();
-        Parameter.ResolveZeroElementIds(_info);
+        SynthesizeMissingParams(archiveParameters);
+        // A system type is a type whether or not an element names it as its own.
+        foreach (var e in info.Elements)
+            if (e.IsSystemType) _typeElementIds.Add(e.Id);
+        info.AttachSourceElementIds(archiveParameters);
+        Parameter.ResolveZeroElementIds(_info, archiveParameters: archiveParameters);
 
         ResolveElementNames();
 
-        // Build UniqueId index (only if UniqueIds are present)
-        if (info.Elements.Any(e => e.UniqueId != null))
+        // Paged scenes look up elements by numeric key and defer textual UniqueIds.
+        if (archiveParameters == null && info.Elements.Any(e => e.UniqueId != null))
         {
             _elemByUniqueId = new Dictionary<string, Element>(StringComparer.OrdinalIgnoreCase);
             foreach (var e in info.Elements)
@@ -142,7 +138,7 @@ public class RvtDocument
     /// Synthesize standard Revit BIPs that the binary parser may not have extracted.
     /// Runs once during construction to ensure API compatibility with Revit.
     /// </summary>
-    private void SynthesizeMissingParams()
+    private void SynthesizeMissingParams(Action<Element>? archiveParameters)
     {
         // Graphic styles and category elements that the guess of an element named as its type: no type, but still the first
         // element of their category that the guess of the elements after it finds, as a known type is.
@@ -150,8 +146,13 @@ public class RvtDocument
         foreach (var elem in _info.Elements)
         {
             // ELEM_CATEGORY_PARAM is always available in the Revit API; synthesized from CategoryId.
-            if (elem.CategoryId.HasValue && elem.LookupParameter("ELEM_CATEGORY_PARAM") == null)
+            // An element whose category the reader took back keeps the parameter and reports -1 in it.
+            if ((elem.CategoryId.HasValue || elem.Replaced != null) && !(elem.ArchivedParameterNameFacts?.HasCategoryByName
+                ?? (elem.LookupParameter("ELEM_CATEGORY_PARAM") != null)))
             {
+                // That of a family is its header category in Revit, not the category the family stores.
+                int value = elem.Replaced is not { OfFamily: true } ? elem.CategoryId ?? -1
+                    : elem.NativeHeaderCategoryId is int header && header != -1 ? header : -1;
                 elem.Parameters.Add(new Parameter
                 {
                     Id = (int)BuiltInParameter.ELEM_CATEGORY_PARAM,
@@ -162,7 +163,8 @@ public class RvtDocument
                         Name = "ELEM_CATEGORY_PARAM"
                     },
                     StorageType = StorageType.Integer,
-                    Value = elem.CategoryId.Value,
+                    Value = value,
+                    HasNoRevitValue = value == -1,
                     IsReadOnly = true
                 });
             }
@@ -170,19 +172,19 @@ public class RvtDocument
             // ELEM_TYPE_PARAM for elements that don't have it but reference a type element:
             // walls often don't get it from the binary, but their References include the type ID.
             // An element whose earlier guess named a graphic style or a category element has no type and gets no other guess;
-            // nor does a graphic style or a category element itself, which the file stores without one.
-            if (elem.FamilyTypeId <= 0 && elem.TypeGuessOnNoType == 0 && elem.NativeRecordClass is not (2050 or 632)
-                && elem.References != null && elem.References.Count > 0)
+            // nor does a graphic style, a category element or a system type itself, which the file stores without one.
+            if (elem.FamilyTypeId <= 0 && elem.TypeGuessOnNoType == 0 && !elem.HasNoType
+                && !elem.SymbolFamilyId.HasValue && elem.ReadReferences is { Count: > 0 })
             {
                 // Look for a referenced element with same category that:
                 // a) is already known as a type (in _typeElementIds), OR
                 // b) has the same CategoryId and no geometry/bbox (likely a type definition)
                 int? candidateTypeId = null;
-                foreach (var refId in elem.References)
+                foreach (var refId in elem.ReadReferences)
                 {
                     if (refId <= 0 || refId == elem.Id) continue;
                     if (!_elemById.TryGetValue(refId, out var refElem)) continue;
-                    if (refElem.CategoryId != elem.CategoryId) continue;
+                    if (refElem.GuessCategoryId != elem.GuessCategoryId || !elem.CanInferTypeFrom(refElem)) continue;
 
                     // Known type element: best match
                     if (_typeElementIds.Contains(refId) || namedAsNoType.Contains(refId))
@@ -226,11 +228,12 @@ public class RvtDocument
 
             // Fix SYMBOL_ID_PARAM and ELEM_FAMILY_PARAM: copy value from ELEM_TYPE_PARAM if empty
             int familyTypeId = elem.FamilyTypeId; // re-check after possible synthesis above
-            if (familyTypeId > 0)
+            if (familyTypeId > 0 && elem.ArchivedParameterNameFacts is not { HasEmptyTypeParameter: false })
             {
                 FixEmptyElementIdParam(elem, "SYMBOL_ID_PARAM", (int)BuiltInParameter.SYMBOL_ID_PARAM, familyTypeId);
                 FixEmptyElementIdParam(elem, "ELEM_FAMILY_PARAM", (int)BuiltInParameter.ELEM_FAMILY_PARAM, familyTypeId);
             }
+            archiveParameters?.Invoke(elem);
         }
     }
 
@@ -245,22 +248,23 @@ public class RvtDocument
         {
             // A level, a view, a grid, a room or a sheet carries its own name: a type lookup must not replace it (a
             // level whose ELEM_TYPE_PARAM resolves to a wall type was renamed to that type, e.g. "8mm Head").
-            if (elem.Category is "OST_Levels" or "OST_Views" or "OST_Grids" or "OST_Rooms" or "OST_Sheets"
-                or "OST_Areas" or "OST_TextNotes") continue;
-            // A graphic style (GStyleElem, class 2050) and a category element (class 632) have no type: a type link on
-            // them is a guess.
-            if (elem.NativeRecordClass is 2050 or 632) continue;
+            if ((elem.Replaced is { } before ? before.Name : elem.Category) is "OST_Levels" or "OST_Views" or "OST_Grids"
+                or "OST_Rooms" or "OST_Sheets" or "OST_Areas" or "OST_TextNotes") continue;
+            // A graphic style, a category element and a system type have no type: a type link on them is a guess.
+            if (elem.HasNoType) continue;
             // A material (MaterialElem, class 2486) is a document definition, not an instance: its type parameter is a guess and
             // never gives it a name, as in the name pass of the reader. An element that only carries the category of materials,
             // which it gets from what it refers to, is no material.
             if (elem.NativeRecordClass is 2486) continue;
+            // A family restored to its stored category owns its name. The old Materials guess cannot supply it.
+            if (elem.Replaced is { OfFamily: true, Id: (int)BuiltIns.BuiltInCategory.OST_Materials }) continue;
             int typeId = elem.FamilyTypeId;
             if (typeId <= 0) continue;
             if (!_elemById.TryGetValue(typeId, out var typeElem)) continue;
 
             // In Revit API, instance.Name always returns the type name.
             // Override scanned name with the type name when available.
-            if (!string.IsNullOrEmpty(typeElem.Name) && !_typeElementIds.Contains(elem.Id))
+            if (!string.IsNullOrEmpty(typeElem.Name) && !elem.StoresOwnName && !_typeElementIds.Contains(elem.Id))
             {
                 // Always prefer the type name for instances (Revit API behavior).
                 // But if type name looks like a font/rendering artifact, keep instance name.
@@ -340,8 +344,9 @@ public class RvtDocument
         var p = elem.LookupParameter(paramName);
         if (p != null && !p.HasValue)
         {
-            p.Value = value;
-            p.StorageType = StorageType.ElementId;
+            var editable = elem.Parameters.First(parameter => parameter.DefinitionName == paramName);
+            editable.Value = value;
+            editable.StorageType = StorageType.ElementId;
         }
         else if (p == null)
         {
@@ -373,10 +378,10 @@ public class RvtDocument
     /// <exception cref="ArgumentNullException"><paramref name="stream"/> is null.</exception>
     /// <exception cref="ArgumentException"><paramref name="stream"/> is not readable or not seekable, or is closed.</exception>
     /// <exception cref="RvtInputException">The stream is empty, is not a compound file, or is cut or damaged.</exception>
-    /// <exception cref="RvtLimitException">A stream is longer than one array can hold, or a file with no project
-    /// partitions contains a source element ID above the range of document-local keys.</exception>
+    /// <exception cref="RvtLimitException">A stream that requires an array is longer than one array can hold, or a file
+    /// with no project partitions contains a source element ID above the range of document-local keys.</exception>
     public static RvtDocument OpenStream(Stream stream, RvtReaderOptions? options = null)
-        => new(new RvtFileReader(options).ReadStream(stream));
+        => new(new RvtFileReader(options).ReadStream(stream), archiveParameters: options?.ArchiveSceneParameters);
 
     /// <summary>
     /// Wrap an existing RevitFileInfo as a queryable Document.
@@ -494,7 +499,8 @@ public class RvtDocument
         return new(_info.Elements.Where(e => idSet.Contains(e.Id)), _typeElementIds);
     }
 
-    /// <summary>Set of element IDs that are known type definitions (referenced by ELEM_TYPE_PARAM).</summary>
+    /// <summary>Set of element IDs that are known type definitions (referenced by ELEM_TYPE_PARAM, or duct and piping
+    /// system types, which no instance has to name).</summary>
     public IReadOnlySet<int> TypeElementIds => _typeElementIds;
 
 

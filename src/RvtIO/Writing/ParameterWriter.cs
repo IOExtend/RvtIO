@@ -158,8 +158,8 @@ internal static class ParameterWriter
         ulong terminator = idWidth == 8 ? ulong.MaxValue : uint.MaxValue;
         byte[]? definition = null;
         byte[]? body = null;
-        int? category = null;
-        bool sawHeader = false;
+        var categories = new Dictionary<int, int?>();
+        var bodyPartitions = new HashSet<int>();
         int partition = -1;
         var globals = new HashSet<long>();
         ScanPartitions(root, tags, idWidth, (number, record) =>
@@ -175,17 +175,15 @@ internal static class ParameterWriter
                 }
                 if (record.Owner != (ulong)edit.ElementId)
                     return;
-                if (sawHeader)
+                int? headerCategory = ReadMainModelHeader(record) is { } fields
+                    && UserParameterWriter.Integer(fields, "m_categroryId") is >= int.MinValue and <= int.MaxValue and long id
+                    ? (int)id : null;
+                if (!categories.TryAdd(number, headerCategory))
                 {
                     if (edit.UserDefined)
-                        throw Unverified($"Element {edit.ElementId} has more than one project header.");
-                    category = null;
-                    return;
+                        throw Unverified($"Element {edit.ElementId} has more than one project header in partition {number}.");
+                    categories[number] = null;
                 }
-                sawHeader = true;
-                if (ReadMainModelHeader(record) is { } fields
-                    && UserParameterWriter.Integer(fields, "m_categroryId") is >= int.MinValue and <= int.MaxValue and long id)
-                    category = (int)id;
             }
             if (record.Channel != 102)
                 return;
@@ -230,10 +228,13 @@ internal static class ParameterWriter
             }
             if (record.Owner != (ulong)edit.ElementId)
                 return;
-            if (body is not null)
-                throw Unverified($"Element {edit.ElementId} has more than one project record.");
-            body = record.Body.ToArray();
-            partition = number;
+            if (!bodyPartitions.Add(number))
+                throw Unverified($"Element {edit.ElementId} has more than one project record in partition {number}.");
+            if (number > partition)
+            {
+                body = record.Body.ToArray();
+                partition = number;
+            }
         }, pending);
 
         WideBlockWalker.Walk? ReadMainModelHeader(PartitionFraming.Record record)
@@ -247,6 +248,15 @@ internal static class ParameterWriter
 
         if (body is null)
             throw Unverified($"No project record was found for element {edit.ElementId}.");
+        // After the write, the copies may differ. The reader will use the edited record when the table routes to the latest holder.
+        if (bodyPartitions.Count > 1
+            && (elements.First(row => row.Id == edit.ElementId).LastModificationDate is not int episode
+                || PagedGzipStream.Read(root, "Global", "DocumentIncrementTable") is not { } incrementBytes
+                || DocumentIncrementTable.TryParse(incrementBytes, formats, out _) is not { } increments
+                || DocumentIncrementTable.Route(increments, episode) != partition))
+            throw Unverified($"Element {edit.ElementId} has project records in several partitions and its current record could not be verified.");
+
+        int? category = categories.GetValueOrDefault(partition);
         int classId = body.Length < 2 ? -1 : BinaryPrimitives.ReadUInt16LittleEndian(body);
         string? ownerClass = walker.Class(classId)?.Name;
         if (ownerClass == "ParamElemGlobal")
@@ -658,7 +668,24 @@ internal static class ParameterWriter
         return slot;
     }
 
-    private static byte[]? EditProjectInformation(RootStorage root, Pending pending, string field, string oldValue, string newValue)
+    private static byte[]? EditProjectInformation(RootStorage root, Pending pending, string field, string oldValue, string newValue) =>
+        EditProjectInformationXml(root, pending, doc =>
+        {
+            XNamespace atom = "http://www.w3.org/2005/Atom";
+            XNamespace partAtom = "urn:schemas-autodesk-com:partatom";
+            var values = doc.Elements(atom + "entry").Elements(partAtom + "features").Elements(partAtom + "feature")
+                .Elements(partAtom + "group").Elements(atom + field).Where(e => (string?)e.Attribute("type") == "system").ToArray();
+            if (values is not [var target] || target.HasElements || NormalizeXmlText(target.Value) != NormalizeXmlText(oldValue))
+                throw Unverified($"The stored parameter and its ProjectInformation XML field '{field}' do not match.");
+            if (oldValue == newValue)
+                return false;
+            target.Value = newValue;
+            return true;
+        });
+
+    /// <summary>The ProjectInformation archive with its one XML document changed by <paramref name="revise"/>; null when
+    /// that returns false.</summary>
+    internal static byte[]? EditProjectInformationXml(RootStorage root, Pending pending, Func<XDocument, bool> revise)
     {
         if (pending.OpenMetadata(root, "ProjectInformation") is not { } source)
             throw Unverified("The ProjectInformation stream is missing.");
@@ -672,16 +699,9 @@ internal static class ParameterWriter
                 var entry = zip.Entries[0];
                 using var xml = XmlReader.Create(entry.Open(), new XmlReaderSettings { CloseInput = true, MaxCharactersInDocument = 16 * 1024 * 1024 });
                 var doc = XDocument.Load(xml, LoadOptions.PreserveWhitespace);
-                XNamespace atom = "http://www.w3.org/2005/Atom";
-                XNamespace partAtom = "urn:schemas-autodesk-com:partatom";
-                var values = doc.Elements(atom + "entry").Elements(partAtom + "features").Elements(partAtom + "feature")
-                    .Elements(partAtom + "group").Elements(atom + field).Where(e => (string?)e.Attribute("type") == "system").ToArray();
-                if (values is not [var target] || target.HasElements || NormalizeXmlText(target.Value) != NormalizeXmlText(oldValue))
-                    throw Unverified($"The stored parameter and its ProjectInformation XML field '{field}' do not match.");
-                if (oldValue == newValue)
+                if (!revise(doc))
                     return null;
 
-                target.Value = newValue;
                 using var buffer = new MemoryStream();
                 using (var output = new ZipArchive(buffer, ZipArchiveMode.Create, leaveOpen: true))
                 {

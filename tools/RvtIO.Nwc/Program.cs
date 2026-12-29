@@ -5,7 +5,7 @@ namespace RvtIO.Nwc;
 
 internal static class Program
 {
-    private const string Usage = "Usage: RvtIO.Nwc <input.rvt> <output.nwc> [--native | --navisworks <Roamer.exe>]";
+    private const string Usage = "Usage: RvtIO.Nwc <input.rvt> <output.nwc> [--native]";
 
     public static int Main(string[] args)
     {
@@ -15,15 +15,9 @@ internal static class Program
             return 0;
         }
 
-        string? navisworks = null;
         bool native = args is [_, _, "--native"];
         if (native)
             args = args[..2];
-        else if (args is [_, _, "--navisworks", var executable])
-        {
-            navisworks = executable;
-            args = args[..2];
-        }
 
         if (args is not [var input, var output] ||
             !string.Equals(Path.GetExtension(input), ".rvt", StringComparison.OrdinalIgnoreCase) ||
@@ -37,13 +31,6 @@ internal static class Program
         {
             if (File.Exists(output))
                 throw new IOException($"The output file already exists: '{output}'.");
-
-            if (navisworks is not null)
-            {
-                NavisworksExport.Save(input, output, navisworks);
-                Console.Out.WriteLine($"Exported '{output}' with Autodesk Navisworks.");
-                return 0;
-            }
 
             var source = new FileInfo(input);
             long length = source.Length;

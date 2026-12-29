@@ -777,9 +777,9 @@ public class SheetComposerTests
         const double millimetresPerPoint = 25.4 / 72;
         double size = fontPoints * millimetresPerPoint;
         if (PdfFonts.TryFind(out _) is not { } font
-            || !string.Equals(font.Name, "Arial", StringComparison.OrdinalIgnoreCase)
-            || !WindowsArialLayout.TryMeasureAtSize(" ", size, out _, out double arialAscent))
-            throw new SkipException("Windows Arial metrics are required.");
+            || !font.HasArialMetrics
+            || !ArialLayout.TryMeasureAtSize(font, " ", size, out _, out double arialAscent))
+            throw new SkipException("A font with the metrics of Arial is required.");
 
         var view = View(30, "Section", 0);
         view.NativeRootClassName = "DBViewSection";
@@ -807,13 +807,13 @@ public class SheetComposerTests
         {
             // Revit sets a right-aligned line by its width in the system layout, not by the glyph advances.
             double width = !rightAligned ? 0
-                : regularArial && WindowsArialLayout.TryMeasureAtSize(lines[i], size, out double systemWidth, out _)
+                : regularArial && ArialLayout.TryMeasureAtSize(font, lines[i], size, out double systemWidth, out _)
                     ? systemWidth : page.MeasureText(lines[i], size);
             Assert.Equal((5 - width) / millimetresPerPoint, placed[i].X, 3);
             Assert.Equal((5 - ascent - pitch * i) / millimetresPerPoint, placed[i].Y, 3);
         }
         if (rightAligned && regularArial)
-            Assert.True(WindowsArialLayout.TryMeasureAtSize(lines[0], size, out double layoutWidth, out _)
+            Assert.True(ArialLayout.TryMeasureAtSize(font, lines[0], size, out double layoutWidth, out _)
                 && Math.Abs(layoutWidth - page.MeasureText(lines[0], size)) > 0.01,
                 "The system layout is expected to differ from the glyph advances.");
     }
@@ -829,9 +829,9 @@ public class SheetComposerTests
         const double size = 12 * millimetresPerPoint;
         const string text = "www.autodesk.com/revit";
         if (PdfFonts.TryFind(out _) is not { } font
-            || !string.Equals(font.Name, "Arial", StringComparison.OrdinalIgnoreCase)
-            || !WindowsArialLayout.TryMeasureAtSize(text, size, out double layoutWidth, out _))
-            throw new SkipException("Windows Arial metrics are required.");
+            || !font.HasArialMetrics
+            || !ArialLayout.TryMeasureAtSize(font, text, size, out double layoutWidth, out _))
+            throw new SkipException("A font with the metrics of Arial is required.");
 
         var sheet = Sheet(100, "A101", "Plans");
         var document = Document(sheet, TitleBlockType(300), TitleBlock(301, sheet.Id, 300));
@@ -846,9 +846,9 @@ public class SheetComposerTests
 
         // Revit centres the text by its width in the system layout, not by the glyph advances.
         double glyphWidth = page.MeasureText(text, size);
-        Assert.True(Math.Abs(layoutWidth - glyphWidth) > 0.5, "The system layout is expected to differ from the glyph advances.");
+        Assert.True(Math.Abs(layoutWidth - glyphWidth) > 0.1, "The system layout is expected to differ from the glyph advances.");
         double left = regularArial
-            ? 100 - layoutWidth / 2 - WindowsArialLayout.HalfPixelMillimetres
+            ? 100 - layoutWidth / 2 - ArialLayout.HalfPixelMillimetres
             : 100 - glyphWidth / 2;
         // An italic text takes a face of its own, which is placed with a text matrix.
         var match = Assert.Single(System.Text.RegularExpressions.Regex.Matches(page.Content,
@@ -1091,9 +1091,9 @@ public class SheetComposerTests
         const double millimetresPerPoint = 25.4 / 72;
         double size = fontPoints * millimetresPerPoint;
         if (PdfFonts.TryFind(out _) is not { } font
-            || !string.Equals(font.Name, "Arial", StringComparison.OrdinalIgnoreCase)
-            || !WindowsArialLayout.TryMeasureAtSize(" ", size, out _, out double arialAscent, out double arialPitch))
-            throw new SkipException("Windows Arial metrics are required.");
+            || !font.HasArialMetrics
+            || !ArialLayout.TryMeasureAtSize(font, " ", size, out _, out double arialAscent, out double arialPitch))
+            throw new SkipException("A font with the metrics of Arial is required.");
 
         const int sheetId = 100;
         var note = new RevitFileInfo.PlanNote("First\nSecond", fontPoints, 0.25, 0.5, 0.4, 0.1,
@@ -1425,15 +1425,15 @@ public class SheetComposerTests
     [SkippableTheory]
     [InlineData("Change", 0, 5, 0)]
     [InlineData("Description", 1, 4, 681)]
-    [InlineData("New Revision", 1, 5, 830)]
+    [InlineData("New Revision", 1, 5, 832)]
     public void Render_UsesSavedRevisionRowPitchAndHeadingAlignment(string heading, int alignment,
         double headerCapMm, int expectedLayoutWidth)
     {
         var font = PdfFonts.TryFind(out _) ?? throw new SkipException("A PDF font is required.");
-        if (font.CapHeight <= 0 || !string.Equals(font.Name, "Arial", StringComparison.OrdinalIgnoreCase))
-            throw new SkipException("The saved schedule uses regular Arial.");
-        if (alignment == 1 && !WindowsArialLayout.TryMeasureAtSize("A", 136 * 25.4 / 384, out _, out _))
-            throw new SkipException("Centered revision layout uses Windows Arial metrics.");
+        if (font.CapHeight <= 0 || !font.HasArialMetrics)
+            throw new SkipException("A font with the metrics of Arial is required.");
+        if (alignment == 1 && !ArialLayout.TryMeasureAtSize(font, "A", 136 * 25.4 / 384, out _, out _))
+            throw new SkipException("A font with the metrics of Arial is required.");
 
         const int sheet = 100, instance = 401, schedule = 402;
         var document = Document(Sheet(sheet, "A101", "Title"), TitleBlockType(300), TitleBlock(301, sheet, 300),
@@ -1464,9 +1464,9 @@ public class SheetComposerTests
     public void CircularAnnotation_DrawsTheBorderAndWrapsTheSavedBoldCaption()
     {
         var font = PdfFonts.TryFind(out _) ?? throw new SkipException("A PDF font is required.");
-        if (!WindowsArialLayout.TryMeasureAtSize("W", 17.5 * 25.4 / 72, out _, out _, out _, bold: true)
-            || !string.Equals(PdfFonts.TryFindBold()?.Name, "arialbd", StringComparison.OrdinalIgnoreCase))
-            throw new SkipException("The comparison uses the Windows bold Arial baseline.");
+        if (!ArialLayout.TryMeasureAtSize(font, "W", 17.5 * 25.4 / 72, out _, out _, out _, bold: true)
+            || PdfFonts.TryFindNamed("Arial", bold: true) is not { HasArialMetrics: true })
+            throw new SkipException("A font with the metrics of Arial is required.");
 
         const double pointsPerFoot = 864;
         const double point = 25.4 / 72;
@@ -1483,17 +1483,17 @@ public class SheetComposerTests
         string glyph = pdf.BoldFont!.GlyphOf('W').ToString("X4", CultureInfo.InvariantCulture);
         Assert.Equal(23, page.Content.Split(" l ", StringSplitOptions.None).Length - 1);
         Assert.Contains("h B\n", page.Content);
-        Assert.Contains($"83.6875 Td <{glyph}> Tj ET", page.Content);
-        Assert.Contains($"63.4375 Td <{glyph}> Tj ET", page.Content);
+        Assert.Contains($"83.875 Td <{glyph}> Tj ET", page.Content);
+        Assert.Contains($"63.8125 Td <{glyph}> Tj ET", page.Content);
     }
 
     [SkippableFact]
     public void Render_PlacesAScheduleTitleAtItsSavedTopRightAlignment()
     {
         var font = PdfFonts.TryFind(out _) ?? throw new SkipException("A PDF font is required.");
-        if (!string.Equals(font.Name, "Arial", StringComparison.OrdinalIgnoreCase)
-            || !WindowsArialLayout.TryMeasureAtSize(" ", 12.5 * 25.4 / 72, out _, out _, out _))
-            throw new SkipException("The comparison uses the measured Windows Arial baseline.");
+        if (!font.HasArialMetrics
+            || !ArialLayout.TryMeasureAtSize(font, " ", 12.5 * 25.4 / 72, out _, out _, out _))
+            throw new SkipException("A font with the metrics of Arial is required.");
 
         const int sheet = 100, instance = 401, schedule = 402;
         const string title = "Schedule title";
@@ -1525,8 +1525,8 @@ public class SheetComposerTests
     public void Render_UsesSavedPlantingBodyStyleAndSpacerForGroupedRows(bool initialSpacer)
     {
         var font = PdfFonts.TryFind(out _) ?? throw new SkipException("A PDF font is required.");
-        if (!string.Equals(font.Name, "Arial", StringComparison.OrdinalIgnoreCase))
-            throw new SkipException("The saved schedule uses regular Arial.");
+        if (!font.HasArialMetrics)
+            throw new SkipException("A font with the metrics of Arial is required.");
 
         const int sheet = 100, instance = 401, schedule = 402;
         const string mark = "T1";
@@ -2332,9 +2332,9 @@ public class SheetComposerTests
         const string name = "Alpha";
         double size = 24 * millimetresPerPoint;
         if (PdfFonts.TryFind(out _) is not { } font
-            || !string.Equals(font.Name, "Arial", StringComparison.OrdinalIgnoreCase)
-            || !WindowsArialLayout.TryMeasureAtSize(name, size, out double layoutWidth, out _))
-            throw new SkipException("Windows Arial metrics are required.");
+            || !font.HasArialMetrics
+            || !ArialLayout.TryMeasureAtSize(font, name, size, out double layoutWidth, out _))
+            throw new SkipException("A font with the metrics of Arial is required.");
         double glyphWidth = name.Sum(c => font.AdvanceOf(font.GlyphOf(c))) / (double)font.UnitsPerEm * size;
         Assert.True(Math.Abs(layoutWidth - glyphWidth) > 0.05, "The system layout is expected to differ from the glyph advances.");
         string glyphs = string.Concat(name.Select(c => font.GlyphOf(c).ToString("X4", CultureInfo.InvariantCulture)));
@@ -2351,7 +2351,7 @@ public class SheetComposerTests
         double anchor = Left(0);
         double width = regularArial ? layoutWidth : glyphWidth;
         double expected = anchor - (flags == 0x80
-            ? width / 2 + (regularArial ? WindowsArialLayout.HalfPixelMillimetres : 0) : width);
+            ? width / 2 + (regularArial ? ArialLayout.HalfPixelMillimetres : 0) : width);
         Assert.Equal(expected, Left(flags), 2);
     }
 
@@ -2364,9 +2364,9 @@ public class SheetComposerTests
         const string name = "Graphical Column Schedule";
         double size = 24 * 25.4 / 72;
         if (PdfFonts.TryFind(out _) is not { } font
-            || !string.Equals(font.Name, "Arial", StringComparison.OrdinalIgnoreCase)
-            || !WindowsArialLayout.TryMeasureAtSize(name, size, out double layoutWidth, out _))
-            throw new SkipException("Windows Arial metrics are required.");
+            || !font.HasArialMetrics
+            || !ArialLayout.TryMeasureAtSize(font, name, size, out double layoutWidth, out _))
+            throw new SkipException("A font with the metrics of Arial is required.");
         double glyphWidth = name.Sum(c => font.AdvanceOf(font.GlyphOf(c))) / (double)font.UnitsPerEm * size;
         Assert.True(Math.Abs(layoutWidth - glyphWidth) > 0.05, "The system layout is expected to differ from the glyph advances.");
         string Glyphs(string text) => "<" + string.Concat(text.Select(c => font.GlyphOf(c).ToString("X4", CultureInfo.InvariantCulture))) + "> Tj";
@@ -2468,6 +2468,8 @@ public class SheetComposerTests
         });
         var label = new TfBlockDeserializer.TitleBlockLabel(1, 1, 0, 0, 1, 1, 0, 0.03, 0.5, styleId, 0x100, -1007402, "", "");
         var document = Document([.. elements]);
+        document.RawData.PlanViewRanges = Enumerable.Range(400, planScales.Length)
+            .ToDictionary(id => id, _ => (new[] { 4.0 }, new[] { 500 }));
         document.RawData.TitleBlockLines = new Dictionary<int, IReadOnlyList<(double, double, double, double, int)>>
             { [symbolId] = [(0, 0, 1, 0, 0)] };
         document.RawData.TitleBlockLabels = new Dictionary<int, IReadOnlyList<TfBlockDeserializer.TitleBlockLabel>>
@@ -2522,10 +2524,10 @@ public class SheetComposerTests
         string text = closeToWrapLimit ? "WWWW WWWW" : "WWWWWWWW";
         string firstLine = closeToWrapLimit && regularArial ? "WWWW" : text;
         var font = PdfFonts.TryFind(out _);
-        if (!string.Equals(font?.Name, "Arial", StringComparison.OrdinalIgnoreCase) || font == null
-            || !WindowsArialLayout.TryMeasureAtSize(text, size, out double fullLayoutWidth, out _)
-            || !WindowsArialLayout.TryMeasureAtSize(firstLine, size, out double layoutWidth, out double layoutAscent))
-            throw new SkipException("Windows Arial layout and the embedded Arial font are required.");
+        if (font is not { HasArialMetrics: true }
+            || !ArialLayout.TryMeasureAtSize(font, text, size, out double fullLayoutWidth, out _)
+            || !ArialLayout.TryMeasureAtSize(font, firstLine, size, out double layoutWidth, out double layoutAscent))
+            throw new SkipException("A font with the metrics of Arial is required.");
 
         var sheet = Sheet(100, text, "Test");
         double FontWidth(string value) => value.Sum(c => font.AdvanceOf(font.GlyphOf(c))) * size / font.UnitsPerEm;
@@ -3372,6 +3374,67 @@ public class SheetComposerTests
         };
 
         Assert.Null(PlanPrinter.CollectPlanGrids(RvtDocument.FromInfo(info), view, crop, 50));
+    }
+
+    // A grid type without a center segment (style 1) prints only its end segments. The view keeps their lengths in
+    // model feet, the end one first, and -1 for the type's own length on paper (0.04 ft at 1:50 is 2 ft). The grid
+    // runs from -12 ft to 12 ft. Any other style, a length that is missing or zero, end segments that meet, and a
+    // crop that trims the grid leave it as one line.
+    [Theory]
+    [InlineData(1, 0.04, 3, 5, false, 50, -7d, 9d)]
+    [InlineData(1, 0.04, -1, -1, false, 50, -10d, 10d)]
+    [InlineData(1, 0.04, -1, 5, false, 50, -7d, 10d)]
+    [InlineData(1, null, 3, 5, false, 50, -7d, 9d)]
+    [InlineData(1, 0.04, -1, -1, true, 125, -7d, 7d)]
+    [InlineData(1, null, -1, -1, false, 50, null, null)]
+    [InlineData(1, 0d, -1, -1, false, 50, null, null)]
+    [InlineData(1, 0.04, 0, 0, false, 50, null, null)]
+    [InlineData(1, 0.04, 13, 12, false, 50, null, null)]
+    [InlineData(1, 0.04, -1, -1, true, 50, null, null)]
+    [InlineData(0, 0.04, 3, 5, false, 50, null, null)]
+    [InlineData(2, 0.04, 3, 5, false, 50, null, null)]
+    [InlineData(null, 0.04, 3, 5, false, 50, null, null)]
+    public void PlanGridsWithoutACenterSegmentPrintTheirEndSegments(int? centerStyle, double? typeFeet,
+        double endFeet, double startFeet, bool modelCrop, int scale, double? startPieceEndFeet, double? endPieceStartFeet)
+    {
+        var view = View(300, "Plan", 0);
+        view.ViewAnnotationCropActive = false;
+        var crop = new ViewCropFrame(0, 0, 0, [1, 0, 0], [0, 1, 0], [0, 0, -1], -5, -5, 5, 5, modelCrop);
+        var grid = new Element
+        {
+            Id = 400, CategoryId = (int)BuiltInCategory.OST_Grids, TypeId = 401,
+            Location = new LocationCurve { CurveType = "Line", StartPoint = [0, -12, 0], EndPoint = [0, 12, 0] },
+        };
+        var symbol = new Element
+        {
+            Id = 402, FamilyName = "M_Grid Head - Circle", BoundingBox = [-0.02, -0.02, 0, 0.02, 0.02, 0],
+        };
+        var info = new RevitFileInfo
+        {
+            Elements = [view, grid, symbol],
+            DatumExtents = new Dictionary<int, TfBlockDeserializer.ViewDatumExtents>
+            {
+                [view.Id] = new(view.Id, [0, 0, -1],
+                    new() { [grid.Id] = new(0, 0, 0, null, EndSegmentLengths: (endFeet, startFeet)) }),
+            },
+            DatumHeads = new Dictionary<int, TfBlockDeserializer.DatumHead>
+            {
+                [grid.TypeId] = new(symbol.Id, 2, typeFeet, false, true, 0, centerStyle),
+            },
+        };
+
+        var result = Assert.Single(PlanPrinter.CollectPlanGrids(RvtDocument.FromInfo(info), view, crop, scale)!);
+
+        if (startPieceEndFeet is null || endPieceStartFeet is null)
+        {
+            Assert.Null(result.Gap);
+            return;
+        }
+        Assert.NotNull(result.Gap);
+        Assert.Equal(0, result.Gap.StartPieceEnd.X, 8);
+        Assert.Equal(startPieceEndFeet.Value * FeetToMillimetres, result.Gap.StartPieceEnd.Y, 8);
+        Assert.Equal(0, result.Gap.EndPieceStart.X, 8);
+        Assert.Equal(endPieceStartFeet.Value * FeetToMillimetres, result.Gap.EndPieceStart.Y, 8);
     }
 
     [Theory]

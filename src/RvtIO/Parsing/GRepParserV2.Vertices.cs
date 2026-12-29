@@ -1,3 +1,4 @@
+using RvtIO.Internal;
 namespace RvtIO.Parsing;
 
 internal static partial class GRepParserV2
@@ -42,7 +43,7 @@ internal static partial class GRepParserV2
     /// The Edge that follows e in the loop of its first Face and
     /// the one that precedes it in the loop of the second.
     /// </summary>
-    internal static List<(uint, int)> MeshConnectedSlots(EdgeRec e, int which, Dictionary<uint, EdgeRec?> edges, Dictionary<uint, (uint First, uint Last, uint Face)> loopBySentinel)
+    internal static List<(uint, int)> MeshConnectedSlots(EdgeRec e, int which, FastMap<uint, EdgeRec?> edges, Dictionary<uint, (uint First, uint Last, uint Face)> loopBySentinel)
     {
         var offers = new List<(uint, int)>(2);
         void Connected(uint link, uint face, int previous)
@@ -70,7 +71,7 @@ internal static partial class GRepParserV2
 
         internal bool TryGet(uint edge, int end, out double[] value) => _value.TryGetValue((edge, end), out value!);
 
-        internal static MeshVertexTable Build(Cur c, Dictionary<uint, EdgeRec?> edges, Dictionary<uint, SurfaceRec> surfaces, HashSet<uint> activeFaces,
+        internal static MeshVertexTable Build(Cur c, FastMap<uint, EdgeRec?> edges, FastMap<uint, SurfaceRec> surfaces, HashSet<uint> activeFaces,
             Dictionary<uint, List<int>> loopsByFace)
         {
             var table = new MeshVertexTable();

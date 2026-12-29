@@ -12,6 +12,9 @@ public partial class IfcExporter
     /// <summary>Axis-wise tolerance of the vertex comparator of the triangle sets, in feet.</summary>
     private const double MeshVertexTolerance = 0.0005233832795;
 
+    /// <summary>Most raw points whose answers one node keeps; beyond it the memo starts over.</summary>
+    private const int MeshPointAnswerLimit = 4096;
+
     private (StepWriter Writer, int Id)? _meshGlobalOrigin;
 
     private static readonly bool MeshLogOn = Environment.GetEnvironmentVariable("RVTIO_MESH_LOG") == "1";
@@ -20,22 +23,23 @@ public partial class IfcExporter
     /// <summary>Writes the Geometry nodes exported as triangle sets: one IfcFacetedBrep per node holding one IfcFace per triangle of the
     /// face meshes, the vertices shared by a tolerant per-node cache, nothing dropped or reordered. A node whose
     /// faces are not all there (or do not mesh) is left to the dense polygons. Returns the nodes written.</summary>
-    private HashSet<int> WriteTriangleNodes(StepWriter w, GeometryData geo, double offX, double offY, double offZ,
-        Func<double[], double[]>? localFrame, List<(long Order, int Node, int BrepId)> items)
+    private HashSet<int> WriteTriangleNodes(StepWriter w, GeometryData geo, IReadOnlyList<GeoFace> sourceFaces,
+        double offX, double offY, double offZ, Func<double[], double[]>? localFrame,
+        List<(long Order, int Node, int BrepId)> items)
     {
         var written = new HashSet<int>();
         if (!CurrentProfile || !GRepParserV2.MeshEnabled || geo.MeshNodes is not { Count: > 0 } nodes)
         {
-            if (MeshLogOn && CurrentProfile && geo.Faces.Count > 200)
-                MeshLog($"geometry without the reference nodes: {geo.Faces.Count} faces, nodes {string.Join(" ", geo.Faces.GroupBy(f => f.GeometryNode).OrderBy(g => g.Key).Take(12).Select(g => $"{g.Key}:{g.Count()}"))}, meshNodes={(geo.MeshNodes == null ? "null" : "0")}");
+            if (MeshLogOn && CurrentProfile && sourceFaces.Count > 200)
+                MeshLog($"geometry without the reference nodes: {sourceFaces.Count} faces, nodes {string.Join(" ", sourceFaces.GroupBy(f => f.GeometryNode).OrderBy(g => g.Key).Take(12).Select(g => $"{g.Key}:{g.Count()}"))}, meshNodes={(geo.MeshNodes == null ? "null" : "0")}");
             return written;
         }
         if (MeshLogOn)
-            MeshLog("geometry: nodes " + string.Join(" ", geo.Faces.GroupBy(f => f.GeometryNode).OrderBy(g => g.Key).Select(g => $"{g.Key}:{g.Count()}"))
+            MeshLog("geometry: nodes " + string.Join(" ", sourceFaces.GroupBy(f => f.GeometryNode).OrderBy(g => g.Key).Select(g => $"{g.Key}:{g.Count()}"))
                 + $" ghost={geo.GhostNodes?.Count ?? 0} decoded=" + string.Join(",", nodes.Select(n => $"{n.Node}:{n.Faces.Count}")));
         foreach (var node in nodes)
         {
-            var nodeFaces = geo.Faces.Where(face => face.GeometryNode == node.Node).ToList();
+            var nodeFaces = sourceFaces.Where(face => face.GeometryNode == node.Node).ToList();
             if (!node.Ghost && (nodeFaces.Count == 0 || nodeFaces.Any(face => (face.SourceFace == 0 && face.MeshMarker == 0)
                 || !node.Faces.Any(meshFace => (uint)meshFace.Marker == (face.SourceFace != 0 ? face.SourceFace : face.MeshMarker)))))
             {
@@ -87,11 +91,12 @@ public partial class IfcExporter
             foreach (var mesh in meshes)
             {
                 var ids = mesh.Vertices.Select(v => PointId(Place(v))).ToArray();
+                Func<int, int> pointId = index => ids[index];
                 foreach (var triangle in mesh.Triangles)
                 {
-                    int loopId = w.Add("IFCPOLYLOOP", StepWriter.List(triangle.Select(index => R(ids[index]))));
-                    int boundId = w.Add("IFCFACEOUTERBOUND", $"{R(loopId)},.T.");
-                    faceIds.Add(w.Add("IFCFACE", StepWriter.List(new[] { R(boundId) })));
+                    int loopId = w.Add("IFCPOLYLOOP", StepWriter.RefList(triangle, pointId));
+                    int boundId = w.Add("IFCFACEOUTERBOUND", $"#{loopId},.T.");
+                    faceIds.Add(w.Add("IFCFACE", StepWriter.RefList(boundId)));
                 }
             }
             int shellId = w.Add("IFCCLOSEDSHELL", StepWriter.List(faceIds.Select(R)));
@@ -110,7 +115,22 @@ public partial class IfcExporter
     private Func<double[], int> CreatePointCache(StepWriter w, Func<double[], double[]>? localFrame, double offX, double offY, double offZ)
     {
         var cache = new Dictionary<(long, long, long), List<(double[] Point, int Id)>>();
+        // The point ids of the raw points asked for before: the meshes of a node share the points of the edges they share, and a point
+        // asked for again finds the same point. That holds while every point added to the cache has a larger id than those in it, so the
+        // shared origin, whose id can be smaller, clears it. The memo is bounded because a raw point welded to one already in the cache
+        // would otherwise keep an entry for every coordinate of the node; starting it over only costs the lookup.
+        var answered = new Dictionary<(double, double, double), int>();
         return raw =>
+        {
+            var exact = (raw[0], raw[1], raw[2]);
+            if (answered.TryGetValue(exact, out int answer)) return answer;
+            int id = Find(raw);
+            if (answered.Count >= MeshPointAnswerLimit) answered.Clear();
+            answered[exact] = id;
+            return id;
+        };
+
+        int Find(double[] raw)
         {
             long cx = (long)Math.Floor(raw[0] / MeshVertexTolerance), cy = (long)Math.Floor(raw[1] / MeshVertexTolerance), cz = (long)Math.Floor(raw[2] / MeshVertexTolerance);
             int found = -1;
@@ -136,6 +156,7 @@ public partial class IfcExporter
                 if (_meshGlobalOrigin is not { } origin || !ReferenceEquals(origin.Writer, w))
                     _meshGlobalOrigin = (w, w.Add("IFCCARTESIANPOINT", StepWriter.List(D(0), D(0), D(0))));
                 pointId = _meshGlobalOrigin.Value.Id;
+                answered.Clear();
             }
             else
                 pointId = w.Add("IFCCARTESIANPOINT", StepWriter.List(
@@ -144,6 +165,6 @@ public partial class IfcExporter
             if (!cache.TryGetValue(key, out var list)) cache[key] = list = new();
             list.Add((raw, pointId));
             return pointId;
-        };
+        }
     }
 }

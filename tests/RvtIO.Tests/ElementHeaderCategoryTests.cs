@@ -152,6 +152,74 @@ public class ElementHeaderCategoryTests
         Assert.Equal(-2000035, state.HeaderCategories[32]);
     }
 
+    /// <summary>A record as the partition stream holds it: its last four bytes repeat the size.</summary>
+    private static byte[] Item(uint id, int category)
+    {
+        byte[] record = Record(id, category);
+        record.AsSpan(4, 4).CopyTo(record.AsSpan(record.Length - 4));
+        return record;
+    }
+
+    [Fact]
+    public void AHeaderThatRemovedCopiesLeaveAtTheStartOfAChunk_IsReadByTheFraming()
+    {
+        // The zeros at the end of a chunk and the header behind them have the shape of a block of owner 0. In the file a superseded copy
+        // of 50 is the first record of the second chunk; the pruning moves 51 to its place.
+        byte[] stale = Item(50, -2000032), wall = Item(51, -2000011), next = Item(52, -2000035);
+        List<byte[]> chunks = [new byte[16], [.. stale, .. wall, .. next]];
+        var framed = new PartitionFraming.Framed(chunks,
+            [new(101, 50, 16, stale.Length), new(101, 51, 16 + stale.Length, wall.Length), new(101, 52, 16 + stale.Length + wall.Length, next.Length)], 4);
+        (long Start, int Length)[] superseded = [(16, stale.Length)];
+        RecordRouting.Drop(framed.Items, superseded);
+        var pruned = RecordRouting.Prune(chunks, [16, chunks[1].Length], superseded)!;
+        HashSet<uint> known = [50, 51, 52];
+
+        var walked = new List<uint>();
+        TfStreamWalker.Walk(pruned, known, (_, _, _, _, _) => { }, (_, _, id) => walked.Add(id));
+        Assert.Equal([52u], walked);
+
+        var state = new ParsingState { AllKnownIds = known, Chunks = pruned, FramedPartitions = [RecordRouting.OnPruned(framed, pruned, superseded)] };
+        RvtFileReader.ParseFramedBlocks(state, collectBlockOnlyIds: true, []);
+        RvtFileReader.RunTfStreamWalk(state);
+
+        Assert.Equal(new Dictionary<uint, int?> { [51] = -2000011, [52] = -2000035 }, state.HeaderCategories);
+        Assert.Equal([51u, 52u], state.HeaderDesignOptions.Keys.Order());
+    }
+
+    [Fact]
+    public void TheHeaderOfALoadedFamilyDoesNotReplaceTheHeaderOfTheProjectElementWithItsId()
+    {
+        byte[] own = Item(61, -2000011), family = Item(61, -2000035), other = Item(62, -2000032);
+        byte[] stream = [.. own, .. family, .. other];
+        // the framing lists only the records of the project; 62 is left to the walk
+        var state = new ParsingState
+        {
+            AllKnownIds = [61, 62], Chunks = [stream], FramedPartitions = [new PartitionFraming.Framed([stream], [new(101, 61, 0, own.Length)], 4)],
+        };
+
+        RvtFileReader.ParseFramedBlocks(state, collectBlockOnlyIds: true, []);
+        RvtFileReader.RunTfStreamWalk(state);
+
+        Assert.Equal(new Dictionary<uint, int?> { [61] = -2000011, [62] = -2000032 }, state.HeaderCategories);
+    }
+
+    [Fact]
+    public void ProjectCopiesOfAHeaderThatDisagreeLeaveItUnknown()
+    {
+        byte[] first = Item(61, -2000011), second = Item(61, -2000035);
+        byte[] stream = [.. first, .. second];
+        var state = new ParsingState
+        {
+            AllKnownIds = [61], Chunks = [stream],
+            FramedPartitions = [new PartitionFraming.Framed([stream], [new(101, 61, 0, first.Length), new(101, 61, first.Length, second.Length)], 4)],
+        };
+
+        RvtFileReader.ParseFramedBlocks(state, collectBlockOnlyIds: true, []);
+        RvtFileReader.RunTfStreamWalk(state);
+
+        Assert.Null(state.HeaderCategories[61]);
+    }
+
     [Fact]
     public void Walk_DoesNotVisitARecordOfAnIdThatIsNotKnown()
     {

@@ -1,3 +1,4 @@
+using RvtIO.Internal;
 using RvtIO.Lookup;
 using RvtIO.Parsing;
 using Xunit;
@@ -29,6 +30,43 @@ public class GraphicsStyleMaterialTests
         Assert.True(TfBlockDeserializer.TryExtractGraphicsStyle(block, 0, dataSize, 2050, out int category, out int material));
         Assert.Equal(expectedMaterial, material);
         Assert.Equal(expectedCategory, category);
+    }
+
+    [Fact]
+    public void StyleMaterialAndPensKeepIndependentDuplicateCounts()
+    {
+        byte[] block = Convert.FromBase64String(FamilyStyleBlock);
+        uint size = BitConverter.ToUInt32(block, 8), owner = BitConverter.ToUInt32(block);
+        Assert.True(TfBlockDeserializer.TryExtractGraphicsStyleFull(block, 0, size, 2050,
+            out int category, out int styleOwner, out int type, out int pen, out int color, out int pattern, out int material));
+        var state = new ParsingState();
+        RvtFileReader.RecordGraphicsStyle(state, block, 0, size, 2050, owner);
+        Assert.Equal((1, (int?)material, category), state.GraphicsStyles[owner]);
+        Assert.Equal((1, (int?)category, (int?)styleOwner, (int?)type, (int?)pen, (int?)color, (int?)pattern),
+            state.GraphicsStylePens[owner]);
+
+        state.GraphicsStylePens.Clear();
+        RvtFileReader.RecordGraphicsStyle(state, block, 0, size, 2050, owner);
+        Assert.Equal((2, (int?)null, 0), state.GraphicsStyles[owner]);
+        Assert.Equal(pen, state.GraphicsStylePens[owner].PenNumber);
+
+        RvtFileReader.RecordGraphicsStyle(state, block, 0, size, 2050, owner);
+        Assert.Equal((3, (int?)null, 0), state.GraphicsStyles[owner]);
+        Assert.Equal(2, state.GraphicsStylePens[owner].BlockCount);
+        Assert.Null(state.GraphicsStylePens[owner].PenNumber);
+    }
+
+    [Fact]
+    public void IncompleteStyleDoesNotPublishPartiallyReadFields()
+    {
+        byte[] block = Convert.FromBase64String(FamilyStyleBlock)[..^8];
+        uint size = (uint)block.Length - 16, owner = BitConverter.ToUInt32(block);
+        BitConverter.TryWriteBytes(block.AsSpan(8), size);
+        BitConverter.TryWriteBytes(block.AsSpan(block.Length - 4), size);
+        var state = new ParsingState();
+        RvtFileReader.RecordGraphicsStyle(state, block, 0, size, 2050, owner);
+        Assert.Equal((1, (int?)null, 0), state.GraphicsStyles[owner]);
+        Assert.Null(state.GraphicsStylePens[owner].CategoryId);
     }
 
     [Fact]

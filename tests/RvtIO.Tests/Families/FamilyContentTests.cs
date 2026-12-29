@@ -17,6 +17,14 @@ public sealed class FamilyContentTests
     [InlineData("CurveElem", false, true, false, true, false, "Excluded", null)]
     [InlineData("NonPlanarSketch", false, true, false, true, false, "Excluded", null)]
     [InlineData("FamilySymbol", false, true, false, true, false, "Excluded", null)]
+    // Constraints, dimensions, work planes, styles and parameters are no part of the shape, read or not.
+    [InlineData("Alignment", false, true, false, null, null, "Excluded", null)]
+    [InlineData("LinearDimString", false, true, false, null, null, "Excluded", null)]
+    [InlineData("SketchPlane", false, true, false, null, null, "Excluded", null)]
+    [InlineData("SketchGrid", false, true, false, null, null, "Excluded", null)]
+    [InlineData("GStyleElem", false, true, false, null, null, "Excluded", null)]
+    [InlineData("DimensionStyle", false, true, false, null, null, "Excluded", null)]
+    [InlineData("ParamElemFamily", false, true, false, null, null, "Excluded", null)]
     // A void is never shown: the shape it cuts is the geometry of the combination.
     [InlineData("ExtrusionElem", true, true, true, true, false, "Excluded", null)]
     [InlineData("ExtrusionElem", true, true, false, false, false, "Excluded", null)]
@@ -29,6 +37,11 @@ public sealed class FamilyContentTests
     [InlineData("ImportInstance", false, true, false, true, false, "Shown", null)]
     [InlineData("ImportInstance", false, true, false, true, true, "Hidden", null)]
     [InlineData("MasterImportSymbol", false, true, false, null, null, "Excluded", null)]
+    // Model text likewise.
+    [InlineData("Text3dElem", false, true, false, true, false, "Shown", null)]
+    [InlineData("Text3dElem", false, true, false, false, false, "Excluded", null)]
+    [InlineData("Text3dElem", false, true, false, true, true, "Hidden", null)]
+    [InlineData("Text3dElem", false, false, false, true, false, "Gap", "missing-geometry")]
     public void ContentIsClassified(string className, bool isForm, bool hasGeometry, bool cutting, bool? shownInFine,
         bool? hidden, string kind, string? gap)
     {
@@ -54,19 +67,24 @@ public sealed class FamilyContentTests
     }
 
     [Theory]
-    // class, form, void, shown in Fine, combination member, no type draws it
-    [InlineData("SweepElem", true, false, false, false, true)]
-    [InlineData("SweepElem", true, true, true, false, true)]
-    [InlineData("SweepElem", true, false, true, false, false)]
-    [InlineData("ExtrusionElem", true, false, null, false, false)]
-    // The combination it is a member of may draw what it is.
-    [InlineData("ExtrusionElem", true, false, false, true, false)]
-    [InlineData("CurveElem", false, false, false, false, false)]
-    public void FormsNoTypeDrawsAreTold(string className, bool isForm, bool cutting, bool? shownInFine, bool member, bool undrawn)
+    // class, form, void, shown in Fine, combination member, a computed combination holds it as a void, no type draws it
+    [InlineData("SweepElem", true, false, false, false, false, true)]
+    [InlineData("SweepElem", true, true, true, false, false, true)]
+    [InlineData("SweepElem", true, false, true, false, false, false)]
+    [InlineData("ExtrusionElem", true, false, null, false, false, false)]
+    // The combination it is a member of may draw what it is. A solid member off at Fine leaves its combination off with it,
+    // while a void off at Fine still cuts a combination that is computed. The voids of one that is not are in no type.
+    [InlineData("ExtrusionElem", true, false, true, true, false, false)]
+    [InlineData("ExtrusionElem", true, false, false, true, false, true)]
+    [InlineData("ExtrusionElem", true, true, false, true, true, false)]
+    [InlineData("ExtrusionElem", true, true, false, true, false, true)]
+    [InlineData("CurveElem", false, false, false, false, false, false)]
+    public void FormsNoTypeDrawsAreTold(string className, bool isForm, bool cutting, bool? shownInFine, bool member, bool cuts,
+        bool undrawn)
     {
         var facts = new FamilyElementFacts(1, className, isForm, true, cutting, shownInFine, false, member);
 
-        Assert.Equal(undrawn, FamilyContent.IsUndrawnForm(facts));
+        Assert.Equal(undrawn, FamilyContent.IsUndrawnForm(facts, cuts));
     }
 
     [Fact]
@@ -94,14 +112,78 @@ public sealed class FamilyContentTests
     // combination member, member shown always, a cut step of its own, kind, gap
     [InlineData(true, false, false, "Excluded", null)]
     [InlineData(true, true, false, "Gap", "visibility")]
-    // Whether the recorded faces include such a cut is not established: they are shown and the scene is incomplete.
-    [InlineData(false, false, true, "Shown", "void")]
+    // The recorded faces of an extrusion, a blend, a sweep and a nested instance include such a cut: nothing is missing.
+    [InlineData(false, false, true, "Shown", null)]
+    [InlineData(false, false, true, "Shown", null, "BlendElem")]
+    [InlineData(false, false, true, "Shown", null, "SweepElem")]
+    [InlineData(false, false, true, "Shown", null, "FamilyInstance")]
+    // Whether those of another element do is not established: they are shown and the scene is incomplete.
+    [InlineData(false, false, true, "Shown", "void", "RevolutionElem")]
+    [InlineData(false, false, true, "Shown", "void", "FormElem")]
     public void FormsInCombinationsAndFormsCutByAStepAreClassified(bool member, bool alwaysVisible, bool ownCut, string kind,
-        string? gap)
+        string? gap, string className = "ExtrusionElem")
     {
-        var facts = new FamilyElementFacts(1, "ExtrusionElem", true, true, false, true, false, member, alwaysVisible, ownCut);
+        var facts = new FamilyElementFacts(1, className, true, true, false, true, false, member, alwaysVisible, ownCut);
 
         Assert.Equal((Enum.Parse<FamilyContentKind>(kind), gap), FamilyContent.Classify(facts));
+    }
+
+    // A body the symbol gives, placed or clipped to the box of the element, does not have the element's own cut.
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, true)]
+    [InlineData(false, true, true)]
+    public void ACutElementDrawnWithoutItsOwnFacesLeavesTheShapeIncomplete(bool placed, bool clipped, bool incomplete)
+    {
+        var body = new GeometryData
+        {
+            ExactMappedInstances = placed ? [new GeoInstance { SymbolId = 2 }] : null, PlacedSymbolClipped = clipped,
+        };
+        var info = new RevitFileInfo { Elements = [new Element { Id = 1, Geometry = body }] };
+        var family = new FamilyData
+        {
+            Elements = [new FamilyElementFacts(1, "FamilyInstance", true, true, false, true, false, CutByOwnStep: true)],
+        };
+
+        var gaps = ElementMeshes.FamilyElements(info, family).Gaps;
+
+        Assert.Equal(incomplete ? ["void"] : [], gaps);
+    }
+
+    // A combination the file stores no faces for is shown as nothing where its voids cut its solid away whole, and a gap otherwise, as
+    // where the void around the solid does not cut it.
+    [Theory]
+    [InlineData(-1, 3, false, true)]
+    [InlineData(-1, 3, true, false)]
+    [InlineData(1, 3, false, false)]
+    [InlineData(5, 8, false, false)]
+    public void ACombinationCutAwayWholeIsShownAsNothing(double voidFrom, double voidTo, bool spared, bool shownAsNothing)
+    {
+        var info = new RevitFileInfo
+        {
+            Elements =
+            [
+                new Element { Id = 10 },
+                new Element { Id = 11, Geometry = new GeometryData { Faces = CutterWorld.Box(0, 0, 0, 2, 2, 2) } },
+                new Element { Id = 12, Geometry = new GeometryData { Faces = CutterWorld.Box(voidFrom, -1, -1, voidTo, 3, 3) } },
+            ],
+        };
+        var family = new FamilyData
+        {
+            Elements =
+            [
+                new FamilyElementFacts(10, "FamilyGeomCombination", true, false, false, true, false, Members: [11, 12],
+                    Spared: spared ? [(11, 12)] : []),
+                new FamilyElementFacts(11, "ExtrusionElem", true, true, false, true, false, CombinationMember: true),
+                new FamilyElementFacts(12, "ExtrusionElem", true, true, true, true, false, CombinationMember: true),
+            ],
+        };
+
+        var (listed, _, gaps) = ElementMeshes.FamilyElements(info, family);
+
+        Assert.Equal(shownAsNothing ? [] : ["missing-geometry"], gaps);
+        Assert.Equal(shownAsNothing ? [10] : [], listed.Select(item => item.Element.Id));
+        if (shownAsNothing) Assert.Empty(ElementMeshes.WholeFaces(listed[0].Body)!);
     }
 
     [SkippableFact]

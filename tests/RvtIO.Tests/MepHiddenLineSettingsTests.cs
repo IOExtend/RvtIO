@@ -10,7 +10,7 @@ public class MepHiddenLineSettingsTests
     [Fact]
     public void MepHiddenLineSettings_ReadsTheOneSettingsRecord()
     {
-        var records = new Dictionary<uint, TfBlockDeserializer.NativeParams> { [70] = Record(70, 1, 142) };
+        var records = new FastMap<uint, TfBlockDeserializer.NativeParams> { [70] = Record(70, 1, 142) };
 
         var settings = ElementBuilder.MepHiddenLineSettings(records);
 
@@ -29,7 +29,7 @@ public class MepHiddenLineSettingsTests
     public void MepHiddenLineSettings_ReadsNothingItCannotTrust(string change)
     {
         var record = Record(70, 1, 142);
-        var records = new Dictionary<uint, TfBlockDeserializer.NativeParams> { [70] = record };
+        var records = new FastMap<uint, TfBlockDeserializer.NativeParams> { [70] = record };
         switch (change)
         {
             case "off": record.Fields["2391:m_drawHiddenLine"] = 0; break;

@@ -12,6 +12,14 @@ internal static class StairComponentSource
     internal sealed record ElementClassRoot(int BlockCount, ushort? ClassId);
     internal readonly record struct CoreComponent(int Id, ushort ClassId);
 
+    private static bool HasStairNameParameters(ushort classId) => classId is 3681 or 3708 or 3686 or 3727;
+
+    // Check only the frame's class and owner. Even an invalid payload counts
+    // towards ambiguity for the roots handled by Record.
+    internal static bool NeedsRecord(ParsingState state, ushort classId, uint owner) =>
+        HasStairNameParameters(classId) || classId == 485 || TfBlockDeserializer.IsSubclassOf(classId, 2870)
+        || CountsClassRoot(state, classId, owner);
+
     internal static void Record(ParsingState state, byte[] data, int start, uint size,
         ushort classId, uint owner)
     {
@@ -23,7 +31,7 @@ internal static class StairComponentSource
             state.StairNamingDefinitionRoots[owner] = state.StairNamingDefinitionRoots.TryGetValue(owner, out var priorDefinition)
                 ? (priorDefinition.BlockCount + 1, null) : (1, name);
         }
-        if (classId is 3681 or 3708 or 3686 or 3727)
+        if (HasStairNameParameters(classId))
         {
             var input = headerMatches ? TfBlockDeserializer.ExtractStairNameParameters(data, start, size, classId) : null;
             state.StairNameParameterRoots[owner] = state.StairNameParameterRoots.TryGetValue(owner, out var priorNames)
@@ -49,9 +57,13 @@ internal static class StairComponentSource
             state.StairMembershipRoots[owner] = state.StairMembershipRoots.TryGetValue(owner, out var prior)
                 ? new(prior.BlockCount + 1, null) : new(1, value);
         }
+        RecordClassRoot(state, data, start, size, classId, owner);
+    }
+
+    internal static void RecordClassRoot(ParsingState state, byte[] data, int start, uint size, ushort classId, uint owner)
+    {
         if (!CountsClassRoot(state, classId, owner)) return;
-        ushort? exactClass = headerMatches
-            && TfBlockDeserializer.TryExtractOwnElementClass(data, start, size, classId, out int namedOwner)
+        ushort? exactClass = TfBlockDeserializer.TryExtractOwnElementClass(data, start, size, classId, out int namedOwner)
             && namedOwner == owner ? classId : null;
         state.OwnedElementClassRoots[owner] = state.OwnedElementClassRoots.TryGetValue(owner, out var existing)
             ? new(existing.BlockCount + 1, null) : new(1, exactClass);
@@ -84,8 +96,8 @@ internal static class StairComponentSource
     /// semantic class of table-backed ids, so a railing's non-owned duplicate cannot be hidden by scan order. Separate GElement frames
     /// never count.</summary>
     internal static bool CountsClassRoot(ParsingState state, ushort classId, uint owner) =>
-        TfBlockDeserializer.IsSubclassOf(classId, 37)
-        && (classId == 3681 || (state.ElemRecOwningElementIds?.ContainsKey(owner) ?? false));
+        (classId == 3681 || (state.ElemRecOwningElementIds?.ContainsKey(owner) ?? false))
+        && TfBlockDeserializer.IsSubclassOf(classId, 37);
 
     internal static void Apply(IReadOnlyList<Element> elements, ParsingState state,
         IReadOnlyDictionary<int, Element>? unique = null)

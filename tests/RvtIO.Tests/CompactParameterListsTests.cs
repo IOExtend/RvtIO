@@ -43,14 +43,14 @@ public class CompactParameterListsTests
         int styleType = 0, int linearType = 1)
     {
         var dimension = Make(cellClasses: cellClasses);
-        dimension.NativeListFields = new()
+        dimension.NativeListFields = new(new Dictionary<string, int>
         {
             ["160:m_dimSketchPlaneId"] = -1, ["160:m_flags"] = flags, ["160:m_showLabelGP"] = 0, ["160:m_styleSymbolId"] = styleId,
-        };
+        });
         var style = new Element
         {
             Id = styleId,
-            NativeListFields = new() { ["174:m_dimensionStyleType"] = styleType, ["174:m_linearDimType"] = linearType },
+            NativeListFields = new(new Dictionary<string, int> { ["174:m_dimensionStyleType"] = styleType, ["174:m_linearDimType"] = linearType }),
         };
         return (dimension, id => id == styleId ? style : null);
     }

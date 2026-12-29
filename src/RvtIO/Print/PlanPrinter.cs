@@ -34,8 +34,8 @@ public sealed record PlanLevel(int LevelId, string? Name, double? ElevationFeet)
     public string? SourceElementId { get; init; }
 }
 
-/// <summary>A view a plan can be printed for: a named plan view whose name or stored elevation matches a printable
-/// level. The scale is the view's own view scale.</summary>
+/// <summary>A view a plan can be printed for: a named plan view whose name matches a printable level, or a level plan
+/// named differently whose view range cuts one. The scale is the view's own view scale.</summary>
 /// <param name="ViewId">The element id of the view.</param>
 /// <param name="Name">The view name.</param>
 /// <param name="LevelId">The level the plan of the view is drawn from.</param>
@@ -102,6 +102,8 @@ public static partial class PlanPrinter
         internal List<(double X1, double Y1, double X2, double Y2, bool Cut)>? GenericModelLines { get; init; }
         internal List<(double X, double Y, double Radius)>? DetailCircles { get; init; }
         internal List<(double X1, double Y1, double X2, double Y2, int StyleId)>? DetailLines { get; init; }
+        /// <summary>The footprint roofs above the view range that a floor plan draws as outlines in the overhead line style.</summary>
+        internal List<RoofOutline>? OverheadRoofOutlines { get; init; }
         internal List<List<(double X, double Y)>>? ProjectedFloorOutlines { get; init; }
         internal List<PlanRebarPath>? RebarPaths { get; init; }
         internal List<FoundationProjection>? Foundations { get; init; }
@@ -273,6 +275,21 @@ public static partial class PlanPrinter
                 return arc with { X = centre.X, Y = centre.Y, From = from, To = from + arc.To - arc.From };
             }).ToList())).ToList();
         GrowLowerFoundationBounds(lowerFoundations, Grow);
+        var overheadRoofOutlines = content.OverheadRoofOutlines?.Select(outline => new RoofOutline(
+            outline.Lines.Select(line =>
+            {
+                var a = Map(line.X1, line.Y1);
+                var b = Map(line.X2, line.Y2);
+                return (a.X, a.Y, b.X, b.Y);
+            }).ToList(),
+            outline.Arcs.Select(arc =>
+            {
+                var centre = Map(arc.X, arc.Y);
+                var start = Map(Math.Cos(arc.From * Math.PI / 180), Math.Sin(arc.From * Math.PI / 180));
+                double from = Math.Atan2(start.Y, start.X) * 180 / Math.PI;
+                return arc with { X = centre.X, Y = centre.Y, From = from, To = from + arc.To - arc.From };
+            }).ToList())).ToList();
+        GrowOverheadRoofOutlineBounds(overheadRoofOutlines, Grow);
         foreach (var room in rooms)
             foreach (var point in room.polygon) Grow(point.X, point.Y);
         if (minX > maxX)
@@ -346,6 +363,7 @@ public static partial class PlanPrinter
                 var b = Map(line.X2, line.Y2);
                 return (a.X, a.Y, b.X, b.Y, line.StyleId);
             }).ToList(),
+            OverheadRoofOutlines = overheadRoofOutlines,
             DetailCircles = content.DetailCircles?.Select(circle =>
             {
                 var center = Map(circle.X, circle.Y);
@@ -416,8 +434,9 @@ public static partial class PlanPrinter
         return levels;
     }
 
-    /// <summary>The views a plan can be printed for: a named plan view whose name matches a printable level (or whose
-    /// stored elevation equals the level's). A section or an elevation is left out until its renderer exists.</summary>
+    /// <summary>The views a plan can be printed for: a named plan view whose name matches a printable level, or has
+    /// "level" in it and cuts one by its view range. A section or an elevation is left out until its renderer exists.
+    /// </summary>
     /// <param name="document">The opened document.</param>
     public static IReadOnlyList<PlanView> Views(RvtDocument document)
     {
@@ -441,20 +460,14 @@ public static partial class PlanPrinter
                     break;
                 }
             }
-            // The elevation fallback is for a level plan named differently from its level ("Level 1 - Plan"); a site
-            // view, a section or a 3D view shares the level elevation but is not the plan of that level.
+            // The fallback is for a level plan named differently from its level ("Level 1 - Plan"): the level its own
+            // view range cuts. The name test keeps out a site plan, which is cut from a level but is not its plan.
             if (levelId == null && name.Contains("level", StringComparison.OrdinalIgnoreCase)
-                && element.LookupParameter(BuiltInParameter.LEVEL_ELEV)?.Value is double elevation)
+                && document.RawData.PlanViewRanges?.GetValueOrDefault(element.Id) is (_, [var cut, ..])
+                && levels.FirstOrDefault(level => level.LevelId == cut) is { } cutLevel)
             {
-                foreach (var level in levels)
-                {
-                    if (level.ElevationFeet is double levelElevation && Math.Abs(levelElevation - elevation) < 1e-6)
-                    {
-                        levelId = level.LevelId;
-                        sourceLevelId = level.SourceElementId;
-                        break;
-                    }
-                }
+                levelId = cutLevel.LevelId;
+                sourceLevelId = cutLevel.SourceElementId;
             }
             if (levelId == null) continue;
             int scale = element.LookupParameter(BuiltInParameter.VIEW_SCALE)?.Value is int value && value > 0 ? value : 100;
@@ -1539,12 +1552,20 @@ public static partial class PlanPrinter
                 Grow(line.X2, line.Y2);
             }
 
+        // A footprint roof above the view range that the plan still draws overhead (floor plans only).
+        var overheadRoofOutlines = planRange is { } roofRange
+            && planViewElement?.NativeListFields?.GetValueOrDefault(TfClassNames.Key("DBViewPlan", "m_planViewType")) == 1
+            && hiddenCategories?.Contains((int)BuiltInCategory.OST_Roofs) != true
+            && CollectOverheadRoofOutlines(document, roofRange.Top, IsHidden) is { Count: > 0 } roofOutlines ? roofOutlines : null;
+        GrowOverheadRoofOutlineBounds(overheadRoofOutlines, Grow);
+
         if (walls.Count == 0 && columns.Count == 0 && !framingDrawn && projectedFloorOutlines == null
             && rebarPaths is not { Count: > 0 } && foundations is not { Count: > 0 }
             && wireframeWalls is not { Count: > 0 } && otherLevelWallCuts is not { Count: > 0 }
             && legacyStairLines is not { Count: > 0 } && genericModelLines is not { Count: > 0 }
             && otherLevelWalls?.WallEdges is not { Count: > 0 } && padEdges is not { Count: > 0 }
-            && otherLevelFloorJoints is not { Count: > 0 } && lowerFoundations is not { Count: > 0 }) return null;
+            && otherLevelFloorJoints is not { Count: > 0 } && lowerFoundations is not { Count: > 0 }
+            && overheadRoofOutlines == null) return null;
 
         // The grid lines the plan keeps run to the extent of what it draws, so they come after every element
         // that grows it.
@@ -1610,6 +1631,7 @@ public static partial class PlanPrinter
                 && planRange is { } coverRange
                 ? CollectFramingFloorCovers(document, IsHidden, coverRange.Bottom, coverRange.Cut) : null,
             DetailCircles = detailCircles, DetailLines = detailLines, FixtureCircles = fixtureCircles,
+            OverheadRoofOutlines = overheadRoofOutlines,
             ProjectedWallTops = viewId is int wallView && planRange is { } wallRange
                 && document.RawData.UnshadedHiddenLineViews?.Contains(wallView) == true
                 ? CollectProjectedWallTops(document, walls.Select(wall => wall.Id), gaps, wallRange.Bottom, wallRange.Cut)
@@ -2473,6 +2495,9 @@ public static partial class PlanPrinter
                 showCovered: planViewId is not int foundationView || document.RawData.ViewHiddenCategories
                     ?.GetValueOrDefault(foundationView)
                     ?.Contains((int)BuiltInCategory.OST_HiddenStructuralFoundationLines) != true);
+
+        if (page != null && document != null && content.OverheadRoofOutlines is { Count: > 0 } roofOutlines)
+            DrawOverheadRoofOutlines(page, document, roofOutlines, scale, ToX, ToY, clipRect);
 
         // The lines drawn in the view itself lie over the model and its white covers, each in its line style.
         if (page != null && content.DetailLines is { Count: > 0 } viewLines)

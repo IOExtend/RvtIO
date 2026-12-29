@@ -5,8 +5,8 @@ namespace RvtIO.Families;
 /// <summary>
 /// Whether the profiles of solved variable values still describe the forms of the family: every segment keeps a length
 /// and its direction, segments meet only where consecutive ones of a loop share a corner, every loop stays inside the
-/// loops it was inside, an extrusion ends above its start, and a labelled dimension is more than zero, or not less
-/// where the family itself is saved with none.
+/// loops it was inside, an extrusion ends above its start, and a labelled dimension is not below zero: Revit saves labelled
+/// dimensions of no length, and what one collapses is refused by these checks of the forms.
 /// </summary>
 internal static class FamilyContourChecks
 {
@@ -17,7 +17,7 @@ internal static class FamilyContourChecks
     {
         foreach (var equation in model.Equations)
             if (!equation.IsOffset && equation.ParameterId is long parameter && values.TryGetValue(parameter, out double value)
-                && !(value > Tolerance || equation.MayBeEmpty && value >= -Tolerance))
+                && !(value >= -Tolerance))
                 return Refused(parameter);
         var stored = model.Variables.Select(variable => variable.Stored).ToArray();
         foreach (var extrusion in model.Extrusions)
@@ -25,27 +25,67 @@ internal static class FamilyContourChecks
         foreach (var revolution in model.Revolutions)
             if (!FamilyRevolutionBuilder.Holds(revolution, positions, stored)) return Refused(revolution.ElementId);
         foreach (var sweep in model.Sweeps)
-            if (!FamilySweepBuilder.Holds(sweep, positions, stored)) return Refused(sweep.ElementId);
+            if (!FamilySweepBuilder.Holds(sweep, positions, stored) || !KeepsCapOrder(sweep, positions, stored))
+                return Refused(sweep.ElementId);
         return null;
+    }
+
+    /// <summary>Whether the caps of the extrusion a path of picked edges is on (<see cref="FamilySweep.CapEdgeCaps"/>) lie in the order
+    /// they have as saved. The history numbers the caps of an edge by their offsets, so a type that swaps them would have the edge
+    /// the file names on the other cap, where the path is not; and with no depth the cap is not told.</summary>
+    private static bool KeepsCapOrder(FamilySweep sweep, IReadOnlyList<double> positions, double[] stored) =>
+        sweep.CapEdgeCaps is not { } caps
+        || (positions[caps.End] - positions[caps.Start]) * Math.Sign(stored[caps.End] - stored[caps.Start]) > Tolerance;
+
+    /// <summary>The angle of the vector (<paramref name="x"/>, <paramref name="y"/>) from the x axis, in (-pi, pi]. Built of
+    /// additions, products, quotients and square roots only, which every engine rounds the same: the library functions of .NET and
+    /// of the page differ in the last bit, and a polygon whose points are cut along an angle then triangulates two ways.</summary>
+    internal static double Atan2(double y, double x)
+    {
+        double ax = Math.Abs(x), ay = Math.Abs(y);
+        if (ax == 0 && ay == 0) return 0;
+        // The arc tangent of a ratio up to 1, halved three times (atan t = 2 atan(t / (1 + sqrt(1 + t t)))), then its series.
+        double t = Math.Min(ax, ay) / Math.Max(ax, ay);
+        for (int i = 0; i < 3; i++) t /= 1 + Math.Sqrt(1 + t * t);
+        double t2 = t * t;
+        double angle = 8 * t * (1 + t2 * (-1.0 / 3 + t2 * (1.0 / 5 + t2 * (-1.0 / 7 + t2 * (1.0 / 9 + t2 * (-1.0 / 11 + t2 * (1.0 / 13 + t2 * (-1.0 / 15))))))));
+        if (ay > ax) angle = Math.PI / 2 - angle;
+        if (x < 0) angle = Math.PI - angle;
+        return y < 0 ? -angle : angle;
+    }
+
+    /// <summary>The cosine and sine of <paramref name="x"/> in the same way as <see cref="Atan2"/>, for angles of a few turns.
+    /// The page script has the same code.</summary>
+    internal static (double Cos, double Sin) CosSin(double x)
+    {
+        double k = Math.Floor(x * 0.6366197723675814 + 0.5);
+        double r = ((x - k * 1.57079632673412561417e+00) - k * 6.07710050630396597660e-11) - k * 2.02226624871116645580e-21;
+        double r2 = r * r;
+        double sin = r * (1 + r2 * (-1.0 / 6 + r2 * (1.0 / 120 + r2 * (-1.0 / 5040 + r2 * (1.0 / 362880 + r2 * (-1.0 / 39916800 + r2 * (1.0 / 6227020800 + r2 * (-1.0 / 1307674368000 + r2 * (1.0 / 355687428096000)))))))));
+        double cos = 1 + r2 * (-0.5 + r2 * (1.0 / 24 + r2 * (-1.0 / 720 + r2 * (1.0 / 40320 + r2 * (-1.0 / 3628800 + r2 * (1.0 / 479001600 + r2 * (-1.0 / 87178291200 + r2 * (1.0 / 20922789888000))))))));
+        return ((long)k & 3) switch { 0 => (cos, sin), 1 => (-sin, cos), 2 => (-cos, -sin), _ => (sin, -cos) };
     }
 
     /// <summary>The points between the ends of an arc, in the order it is run, where it is cut into its facets. With
     /// <paramref name="facetsPerTurn"/> above 0 it is cut into as many as a circle of that many has for it, never fewer. An arc of
-    /// no whole quarters (<c>Quarters</c> 0) runs from the corner <paramref name="start"/> to the corner <paramref name="end"/>.</summary>
+    /// no whole quarters (<c>Quarters</c> 0) runs from the corner <paramref name="start"/> to the corner <paramref name="end"/>;
+    /// a part of an ellipse is of whole quarters, cut at equal steps of its angle.</summary>
     internal static IEnumerable<(double U, double V)> Between(FamilyArcSegment arc, IReadOnlyList<double> positions, int facetsPerTurn,
         (double U, double V) start, (double U, double V) end)
     {
         double centreU = positions[arc.CenterU], centreV = positions[arc.CenterV], radius = positions[arc.Radius];
+        double radiusV = arc.RadiusV is int across ? positions[across] : radius;
         if (arc.Quarters == 0)
         {
-            double first = Math.Atan2(start.V - centreV, start.U - centreU);
-            double turn = arc.Way * (Math.Atan2(end.V - centreV, end.U - centreU) - first);
+            double first = Atan2(start.V - centreV, start.U - centreU);
+            double turn = arc.Way * (Atan2(end.V - centreV, end.U - centreU) - first);
             turn -= 2 * Math.PI * Math.Floor(turn / (2 * Math.PI));
             int cut = facetsPerTurn > 0 ? Math.Max(arc.Facets, (int)Math.Ceiling(turn / (2 * Math.PI) * facetsPerTurn)) : arc.Facets;
             for (int facet = 1; facet < cut; facet++)
             {
                 double angle = first + arc.Way * turn * facet / cut;
-                yield return (centreU + radius * Math.Cos(angle), centreV + radius * Math.Sin(angle));
+                var (cos, sin) = CosSin(angle);
+                yield return (centreU + radius * cos, centreV + radius * sin);
             }
             yield break;
         }
@@ -54,7 +94,8 @@ internal static class FamilyContourChecks
         {
             // The ends lie on the axes through the centre, so the direction of the start is a multiple of a quarter turn.
             double angle = Math.PI / 2 * (arc.StartQuarter + (double)arc.Way * arc.Quarters * facet / facets);
-            yield return (centreU + radius * Math.Cos(angle), centreV + radius * Math.Sin(angle));
+            var (cos, sin) = CosSin(angle);
+            yield return (centreU + radius * cos, centreV + radiusV * sin);
         }
     }
 
@@ -115,10 +156,15 @@ internal static class FamilyContourChecks
     private static bool Holds(FamilyExtrusion extrusion, IReadOnlyList<double> positions, double[] stored)
     {
         double height = positions[extrusion.End] - positions[extrusion.Start];
-        if (!(height > Tolerance && double.IsFinite(height))) return false;
+        // A blend may be drawn from the higher profile to the lower one; it is the same solid turned inside out.
+        if (!((extrusion.Blend == null ? height : Math.Abs(height)) > Tolerance && double.IsFinite(height))) return false;
+        // Which cap the file stores looking into the solid is known only for the way the saved type draws it.
+        if (extrusion.Blend is { StartInward: true } or { EndInward: true } && !(height * (stored[extrusion.End] - stored[extrusion.Start]) > 0))
+            return false;
         // A radius that is not above zero is no arc.
         foreach (var arc in (extrusion.Arcs ?? []).SelectMany(loop => loop).Concat(extrusion.Blend?.Arcs ?? []).OfType<FamilyArcSegment>())
-            if (!(positions[arc.Radius] > Tolerance && double.IsFinite(positions[arc.Radius]))) return false;
+            foreach (int radius in arc.RadiusV is int across ? [arc.Radius, across] : new[] { arc.Radius })
+                if (!(positions[radius] > Tolerance && double.IsFinite(positions[radius]))) return false;
         // The profile at the end of a blend holds as the one at the start does, and so keeps the way it turns.
         return OutlinesHold(Profiles(extrusion, positions), Profiles(extrusion, stored))
             && (extrusion.Blend == null || OutlinesHold([EndOutline(extrusion, positions).Points], [EndOutline(extrusion, stored).Points]));

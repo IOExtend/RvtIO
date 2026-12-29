@@ -65,7 +65,11 @@ public class TfSchemaToolsTests
     public void Json_RoundTripsEveryField()
     {
         var doc = TfSchemaReader.Parse(Stream(true));
-        var again = TfSchemaReader.ReadJson(TfSchemaReader.WriteJson(doc));
+        doc.Source = "модель \"A\"\\B\n\t";
+        string json = TfSchemaReader.WriteJson(doc);
+        Assert.Contains("\"source\":" + System.Text.Json.JsonSerializer.Serialize(doc.Source), json);
+        var again = TfSchemaReader.ReadJson(json);
+        Assert.Equal(doc.Source, again.Source);
         Assert.Equal(doc.StreamSha256, again.StreamSha256);
         Assert.Equal(doc.Classes.Count, again.Classes.Count);
         for (int i = 0; i < doc.Classes.Count; i++)

@@ -1,5 +1,6 @@
 using RvtIO.Ifc;
 using RvtIO.Model;
+using RvtIO.Parsing;
 using System.Text.RegularExpressions;
 using Xunit;
 
@@ -64,12 +65,20 @@ public class IfcExporterCircularSegmentTests
         Assert.DoesNotContain("=IFCEXTRUDEDAREASOLID(", ifc);
     }
 
-    [Fact]
-    public void HollowTubeWithTwoCoaxialCylinders_ExportsHollowCircleExtrusion()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void HollowTubeWithTwoCoaxialCylinders_ExportsHollowCircleExtrusion(bool archiveFaces)
     {
         GeometryData tube = Tube(0.25, hollowRadius: 0.2, provenance: true);
 
+        using var scratch = new MemoryStream();
+        if (archiveFaces)
+            new GeometryFaceStore(new PartitionChunks.Backing(scratch)).ArchiveForExport(new Element { Geometry = tube });
+        var sourceFaces = tube.ReadFaces;
+
         Assert.True(IfcExporter.TryGetExactCircularExtrusion(tube, out var extrusion));
+        Assert.Same(sourceFaces, tube.ReadFaces);
         Assert.Equal(0.25, extrusion.RadiusFt, 10);
         Assert.Equal(0.2, extrusion.InnerRadiusFt, 10);
         Assert.Equal(4, extrusion.LengthFt, 10);
@@ -77,6 +86,32 @@ public class IfcExporterCircularSegmentTests
         string ifc = Export(tube, PipeCategory, IfcProfile.Current);
         Assert.Single(Regex.Matches(ifc, "=IFCCIRCLEHOLLOWPROFILEDEF\\(\\.AREA\\.,'[^']+',#\\d+,76\\.2\\d*,15\\.24\\d*\\)"));
         Assert.DoesNotContain("=IFCFACETEDBREP(", ifc);
+    }
+
+    [Fact]
+    public void FacesTakenOutOfTheArchive_GoBackToItBeforeTheFileIsWritten()
+    {
+        string Run(bool archiveAgain, out GeometryData tube)
+        {
+            tube = Tube(0.25, hollowRadius: 0, provenance: false);
+            using var scratch = new MemoryStream();
+            var store = new GeometryFaceStore(new PartitionChunks.Backing(scratch));
+            store.ArchiveForExport(new Element { Geometry = tube });
+            Assert.IsNotType<List<GeoFace>>(tube.ReadFaces);
+            // A read of the whole list, as most products of a model have by the end of the product loop, takes it out of the archive.
+            Assert.IsType<List<GeoFace>>(tube.Faces);
+            return Export(tube, PipeCategory, IfcProfile.Current, archiveAgain ? store.ArchiveForExport : null);
+        }
+
+        string held = Run(archiveAgain: false, out var heldTube);
+        Assert.IsType<List<GeoFace>>(heldTube.ReadFaces);
+
+        string archived = Run(archiveAgain: true, out var archivedTube);
+        Assert.IsNotType<List<GeoFace>>(archivedTube.ReadFaces);
+        Assert.Equal(heldTube.Faces.Count, archivedTube.ReadFaces.Count);
+        Assert.Contains("=IFCFACETEDBREP(", archived);
+        Assert.Equal(Regex.Replace(held, "^FILE_NAME.*$", "", RegexOptions.Multiline),
+            Regex.Replace(archived, "^FILE_NAME.*$", "", RegexOptions.Multiline));
     }
 
     [Fact]
@@ -287,9 +322,9 @@ public class IfcExporterCircularSegmentTests
                     if (index != axisIndex) vertex[index] *= factor;
     }
 
-    private static string Export(GeometryData geometry, int category, IfcProfile profile)
+    private static string Export(GeometryData geometry, int category, IfcProfile profile, Action<Element>? archive = null)
     {
-        var info = new RevitFileInfo();
+        var info = new RevitFileInfo { ExportGeometryArchive = archive };
         info.Elements.Add(new Element
         {
             Id = 502,

@@ -108,8 +108,10 @@ public class GateValveFlangeTests
         int index = types.FindIndex(candidate => candidate.Name == type);
         Assert.Null(ElementMeshes.ComputeFamilyType(document, index).Refusal);
         var prepared = family.Prepared!;
-        var values = ElementMeshes.ValuesOf(types[index]);
+        // What a type is given includes where the flanges put the planes the host measures them by.
+        var values = ElementMeshes.ValuesIn(prepared, family.Types!, index);
         var host = FamilySolver.Solve(prepared.Model!, values);
+        Assert.Null(host.Refusal);
         var placement = prepared.Model!.Placements.Single(item => item.ElementId == placementId);
         var (nested, refusal) = FamilyNested.Solve(prepared.Nested![placementId].Shape, placement, family.Records!, values, host.Positions!);
         Assert.Null(refusal);
@@ -190,7 +192,8 @@ public class GateValveFlangeTests
     }
 
     // The type of the host that chooses another type of the loaded family for a flange has a flange this code does not know: that
-    // type is refused, and the others are drawn.
+    // type is refused, and the others are drawn. The host measures a plane of that flange, which is then not placed for the type,
+    // so the refusal names that plane.
     [SkippableFact]
     public void ATypeThatChoosesAnotherTypeForAFlangeIsRefusedAlone()
     {
@@ -204,13 +207,13 @@ public class GateValveFlangeTests
 
         Assert.Null(refused.Elements);
         Assert.Equal("unsupported-construct", refused.Refusal!.Code);
-        Assert.Contains("10164283", refused.Refusal.Detail);
+        Assert.Contains($"of instance {DinRight} measured by", refused.Refusal.Detail);
         Assert.Null(saved.Refusal);
     }
 
-    // A loaded family of several types is refused with its number of types: which type an instance is of cannot be told from one.
+    // Which type an instance is of is told by the numbers of its symbol, so the model keeps those of every type.
     [SkippableFact]
-    public void ALoadedFamilyOfSeveralTypesIsRefused()
+    public void ALoadedFamilyOfSeveralTypesKeepsTheNumbersOfEach()
     {
         var document = Fresh();
         var nested = document.RawData.Family!.Nested![0];
@@ -223,9 +226,8 @@ public class GateValveFlangeTests
 
         var (shape, refusal) = FamilyNested.Prepare(nested with { Data = two }, document.RawData);
 
-        Assert.Null(shape);
-        Assert.Equal("unsupported-construct", refusal!.Code);
-        Assert.Contains("2 types", refusal.Detail);
+        Assert.Null(refusal);
+        Assert.Equal(2, shape!.Types.Count);
     }
 
     // A box of 1 by 1 by 2 along x, placed with its x axis turned about (-1) or kept (1): it stands from 0 to 2 or from -2 to 0, and

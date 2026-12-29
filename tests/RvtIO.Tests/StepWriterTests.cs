@@ -16,6 +16,29 @@ public class StepWriterTests
         Assert.Equal(expected, StepWriter.Real(value));
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    [InlineData(5)]
+    public void RefList_ResolvesEveryOccurrenceInOrderAndMatchesStepList(int count)
+    {
+        int[] ids = [int.MaxValue, 1, int.MaxValue, 10, 999];
+        var points = ids.Take(count).ToList();
+        var visited = new List<int>();
+
+        string actual = StepWriter.RefList(points, point =>
+        {
+            visited.Add(point);
+            return point;
+        });
+
+        Assert.Equal(points, visited);
+        Assert.Equal(StepWriter.List(points.Select(StepWriter.Ref)), actual);
+    }
+
     [Fact]
     public void Rollback_ForgetsTheArcsOfThePolylinesItTakesBack()
     {

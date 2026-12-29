@@ -8,6 +8,43 @@ namespace RvtIO.Tests;
 public class OwnWallPlanarBodyTests
 {
     [Fact]
+    public void WallWorkerRejectsMissingMetadataAndReportsAnInvalidPlanarFrameSeparately()
+    {
+        const int wallMetadata = 2 * sizeof(int) + 8 * sizeof(double);
+        using var packet = new MemoryStream();
+        using var writer = new BinaryWriter(packet);
+        writer.Write(0);
+        writer.Write(0u);
+        writer.Write(new byte[BrowserPendingGeometry.BlockHeaderSize]);
+        writer.Write(1);
+        writer.Write((uint)wallMetadata);
+        writer.Write(new byte[wallMetadata + BrowserPendingGeometry.BlockHeaderSize]);
+
+        byte[] shard = RvtFileReader.DecodeBrowserWallGeometryPacket(packet.ToArray());
+        using var reply = new MemoryStream();
+        using var output = new BinaryWriter(reply);
+        output.Write(shard.Length);
+        output.Write(shard);
+        for (int i = 0; i < 3; i++) output.Write(0);
+        byte[] bytes = reply.ToArray();
+        var ranges = BrowserPendingGeometry.ReadReply(bytes, count: 2)!;
+
+        Assert.Equal(-1, ranges[0].Length);
+        Assert.Equal(1, ranges[1].Length);
+        Assert.Equal(0, bytes[ranges[1].Offset]);
+    }
+
+    [Fact]
+    public void WallTrimRequiresAUniqueHistoryTagForEachSide()
+    {
+        var first = new TfBlockDeserializer.WallHistoryEntry(0, [1, -1, -1], 0, 0);
+        var second = new TfBlockDeserializer.WallHistoryEntry(92, [2, -1, -1], 0, 0);
+        Assert.Equal((0, 92), TfBlockDeserializer.SelectOwnWallSideTags([second, first]));
+        Assert.Null(TfBlockDeserializer.SelectOwnWallSideTags([first, second, first]));
+        Assert.Null(TfBlockDeserializer.SelectOwnWallSideTags([first, second with { Id = -1 }]));
+    }
+
+    [Fact]
     public void InactiveClassifierFaceKeepsItsNodeAndNormalWithoutAddingGeometry()
     {
         var source = Cube();

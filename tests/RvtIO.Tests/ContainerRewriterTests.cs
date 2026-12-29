@@ -711,4 +711,111 @@ public sealed class ContainerRewriterTests : IDisposable
         }
         Assert.Contains("'<root>'", Assert.Throws<InvalidDataException>(() => ContainerRewriter.CheckWritten(okCopy, result.Entries, result.RootStorage)).Message);
     }
+
+    /// <summary>What the allocation tables of a compound file use: its sector size, how many sectors the file holds, how many of them
+    /// the FAT marks free, how many of those hold a byte that is not zero, and how many sectors of the mini stream the mini FAT marks free.</summary>
+    private readonly record struct Allocation(int SectorSize, int Sectors, int FreeSectors, int FreeSectorsWithData, int FreeMiniSectors);
+
+    private static Allocation ReadAllocation(string path)
+    {
+        const uint Free = 0xFFFFFFFF, EndOfChain = 0xFFFFFFFE;
+        byte[] file = File.ReadAllBytes(path);
+        int sectorSize = 1 << BitConverter.ToUInt16(file, 30);
+        int perSector = sectorSize / 4;
+        int sectors = (file.Length - sectorSize + sectorSize - 1) / sectorSize;
+        ReadOnlySpan<byte> Sector(uint n) => file.AsSpan(checked((int)((n + 1) * sectorSize)), sectorSize);
+
+        var fatSectors = new List<uint>();
+        for (int i = 0; i < 109; i++) fatSectors.Add(BitConverter.ToUInt32(file, 76 + 4 * i));
+        uint difat = BitConverter.ToUInt32(file, 68);
+        for (int i = 0; i < BitConverter.ToInt32(file, 72); i++)
+        {
+            var sector = Sector(difat);
+            for (int k = 0; k < perSector - 1; k++) fatSectors.Add(BitConverter.ToUInt32(sector[(4 * k)..]));
+            difat = BitConverter.ToUInt32(sector[(sectorSize - 4)..]);
+        }
+        var fat = new List<uint>();
+        foreach (uint n in fatSectors.Where(n => n != Free).Take(BitConverter.ToInt32(file, 44)))
+            for (int k = 0; k < perSector; k++) fat.Add(BitConverter.ToUInt32(Sector(n)[(4 * k)..]));
+
+        int free = 0, freeWithData = 0;
+        for (uint n = 0; n < sectors; n++)
+        {
+            if (fat[(int)n] != Free) continue;
+            free++;
+            if (Sector(n).IndexOfAnyExcept((byte)0) >= 0) freeWithData++;
+        }
+
+        // The mini FAT covers the mini stream, which is as long as the root directory entry declares.
+        var miniFat = new List<uint>();
+        for (uint n = BitConverter.ToUInt32(file, 60); n != EndOfChain; n = fat[(int)n])
+            for (int k = 0; k < perSector; k++) miniFat.Add(BitConverter.ToUInt32(Sector(n)[(4 * k)..]));
+        long miniStream = BitConverter.ToInt64(Sector(BitConverter.ToUInt32(file, 48))[120..]);
+        int freeMini = miniFat.Take((int)((miniStream + 63) / 64)).Count(entry => entry == Free);
+        return new(sectorSize, sectors, free, freeWithData, freeMini);
+    }
+
+    /// <summary>A source whose streams were rewritten in place: the compound file then marks the old sectors free and adds new ones at
+    /// its end, as a structured storage edit in place does. The free sectors still hold the old bytes.</summary>
+    private string CreateSourceWithFreeSectors(OpenMcdf.Version version)
+    {
+        string source = CreateSource(version: version);
+        using (var root = RootStorage.Open(source, FileMode.Open))
+        {
+            root.Delete("Big");
+            using (var big = root.CreateStream("Big"))
+                big.Write(Content("rewritten big", 1_600_000));
+            root.Delete("Small");
+            using (var small = root.CreateStream("Small"))
+                small.Write(Content("rewritten small", 3_000));
+            using var partition = root.OpenStorage("Partitions").OpenStream("1");
+            partition.SetLength(100_000);
+        }
+        return source;
+    }
+
+    [Theory]
+    [InlineData(OpenMcdf.Version.V3)]
+    [InlineData(OpenMcdf.Version.V4)]
+    public void Rewrite_BuildsANewContainer_WithoutTheFreeSectorsOfTheSource(OpenMcdf.Version version)
+    {
+        // An edit in place leaves the replaced sectors free with their old bytes; a container like that grew far past its content,
+        // and a newer Revit refused to open it. A rewrite allocates only the sectors that the written streams use.
+        string source = CreateSourceWithFreeSectors(version);
+        var before = ReadAllocation(source);
+        Assert.True(before.FreeSectors > 0, "The source should have free sectors.");
+
+        var replacements = new Dictionary<string, byte[]>
+        {
+            ["Mini4095"] = Content("grown", 250_000),                 // a mini stream that becomes a regular one
+            ["Global/Inner/Deep"] = Content("shrunk", 900),           // a regular stream that becomes a mini stream
+        };
+        var generated = new Dictionary<string, Func<Stream, ContainerEntry>>
+        {
+            // Written in small pieces: the stream starts in the mini stream and moves out of it while it grows.
+            ["Global/Latest"] = stream =>
+            {
+                byte[] bytes = Content("generated", 120_000);
+                for (int offset = 0; offset < bytes.Length; offset += 1000)
+                    stream.Write(bytes, offset, Math.Min(1000, bytes.Length - offset));
+                return new ContainerEntry(true, bytes.Length, Sha(bytes));
+            },
+        };
+        ContainerRewriter.Rewrite(source, P("out.rvt"), replacements, generated: generated);
+
+        var after = ReadAllocation(P("out.rvt"));
+        Assert.Equal(before.SectorSize, after.SectorSize);
+        Assert.Equal(new Allocation(after.SectorSize, after.Sectors, 0, 0, 0), after);
+        Assert.Equal(ReadStorageMetadata(source), ReadStorageMetadata(P("out.rvt")), new StorageMetadataComparer());
+    }
+
+    private sealed class StorageMetadataComparer : IEqualityComparer<(StorageDirectoryMetadata Root, Dictionary<string, StorageDirectoryMetadata> Storages)>
+    {
+        public bool Equals((StorageDirectoryMetadata Root, Dictionary<string, StorageDirectoryMetadata> Storages) x,
+            (StorageDirectoryMetadata Root, Dictionary<string, StorageDirectoryMetadata> Storages) y) =>
+            x.Root with { CreationFileTime = 0 } == y.Root with { CreationFileTime = 0 }
+            && x.Storages.Count == y.Storages.Count && x.Storages.All(pair => y.Storages.TryGetValue(pair.Key, out var other) && other == pair.Value);
+
+        public int GetHashCode((StorageDirectoryMetadata Root, Dictionary<string, StorageDirectoryMetadata> Storages) obj) => obj.Storages.Count;
+    }
 }

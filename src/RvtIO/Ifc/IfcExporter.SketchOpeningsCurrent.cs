@@ -99,7 +99,7 @@ public partial class IfcExporter
     {
         var ownersByWall = new SortedDictionary<int, List<Element>>();
         foreach (var owner in elemById.Values.Where(element => element.SketchLoops is { Count: >= 2 }).OrderBy(element => element.Id))
-            foreach (int wallId in owner.References?.Where(id => id != owner.Id && wallIfcIds.ContainsKey(id)).Distinct() ?? [])
+            foreach (int wallId in owner.References?.Where(id => wallIfcIds.ContainsKey(id)).Distinct() ?? [])
             {
                 if (owner.References!.Count(id => id == wallId) != 1) continue;
                 if (!ownersByWall.TryGetValue(wallId, out var owners)) ownersByWall[wallId] = owners = [];

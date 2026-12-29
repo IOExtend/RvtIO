@@ -167,6 +167,40 @@ public sealed class FamilySceneTests
     private static RvtFamilyType Type(string name, double width, params Parameter[] more) =>
         new(name, [Value(100, StorageType.Double, width), Value(101, StorageType.Double, 2.0), .. more]);
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OnlyAnExplicitlyUnsetCombinationFaceMaterialAllowsComputation(bool unread)
+    {
+        const int combination = 60;
+        Parameter FinishOf(int id) => Value(300, StorageType.ElementId, id);
+        var finish = unread ? new Parameter { Id = 300, StorageType = StorageType.None } : FinishOf(7);
+        var info = Computed([Type("saved", 3, FinishOf(-1)), Type("wide", 4, FinishOf(-1)), Type("other", 4, finish)],
+            SyntheticFamily.Leaf() with { Combinations = [new(combination, [Extrusion])], Associations = [new(combination, -1, 300)] });
+        var family = info.Family!;
+        info.Elements.Add(new Element { Id = combination, Geometry = info.Elements.Single(e => e.Id == Extrusion).Geometry });
+        info.Family = new FamilyData
+        {
+            Types = family.Types, Records = family.Records,
+            Elements = [Assert.Single(family.Elements) with { CombinationMember = true },
+                new(combination, "FamilyGeomCombination", true, true, false, true, false, Members: [Extrusion])],
+        };
+        var document = RvtDocument.FromInfo(info);
+        var wide = ElementMeshes.ComputeFamilyType(document, 1);
+        Assert.Null(wide.Refusal);
+        var x = Assert.Single(wide.Elements!).Meshes.SelectMany(mesh => mesh.Positions.Chunk(3)).Select(point => point[0]).ToList();
+        Assert.Equal(4, x.Max() - x.Min(), 1e-6);
+        Assert.Null(ElementMeshes.ComputeFamilyType(document, 0).Refusal);
+        Assert.Equal("unsupported-construct", ElementMeshes.ComputeFamilyType(document, 2).Refusal?.Code);
+
+        var program = ElementMeshes.BuildFamilyTypeProgram(document, [2, 1, 0], 1);
+        using var data = JsonDocument.Parse(program.Data!);
+        var types = data.RootElement.GetProperty("types");
+        Assert.Equal("unsupported-construct", types[0].GetProperty("refusal").GetProperty("code").GetString());
+        Assert.False(types[1].TryGetProperty("refusal", out _));
+        Assert.False(types[2].TryGetProperty("refusal", out _));
+    }
+
     private static RvtSceneResult Scene(RevitFileInfo info)
     {
         var document = RvtDocument.FromInfo(info);
@@ -288,7 +322,9 @@ public sealed class FamilySceneTests
 
         Assert.Null(types[1].Refusal);
         Assert.Equal(Extrusion, Assert.Single(types[1].Instances!).ElementId);
-        Assert.Equal("underdetermined", types[2].Refusal!.Code);
+        // The form no relation names stays as drawn when the type shows it.
+        Assert.Null(types[2].Refusal);
+        Assert.Equal(2, types[2].Instances!.Count);
     }
 
     // An instance of a loaded family that is not computed and that the file stores no faces for: a type that hides it draws
@@ -308,7 +344,7 @@ public sealed class FamilySceneTests
         };
         var info = Computed([Type("A", 3, YesNo(shownWhenSaved)), Type("B", 4, YesNo(false)), Type("C", 4, YesNo(true))],
             records, others: new FamilyElementFacts(Sign, "FamilyInstance", true, true, false, true, !shownWhenSaved));
-        // A loaded family of two types is not computed.
+        // A loaded family whose records are not read is not computed.
         var loaded = new FamilyData { Elements = [], Types = Types(0, "a", "b") };
         info.Family = new FamilyData
         {
@@ -321,8 +357,8 @@ public sealed class FamilySceneTests
         var hides = ElementMeshes.ComputeFamilyType(document, 1);
         var shows = ElementMeshes.ComputeFamilyType(document, 2);
 
-        Assert.Equal("unsupported-construct", shows.Refusal!.Code);
-        Assert.Contains("2 types", shows.Refusal.Detail);
+        Assert.Equal("unrecognized-reference", shows.Refusal!.Code);
+        Assert.Contains("records are not read", shows.Refusal.Detail);
         if (shownWhenSaved)
         {
             Assert.Equal(shows.Refusal, hides.Refusal);
@@ -531,6 +567,8 @@ public sealed class FamilySceneTests
             exact,
             Value(2, StorageType.Double, 3.0, Length),
             Value((int)BuiltInParameter.FAMILY_WIDTH_PARAM, StorageType.Double, 3.0),
+            Value((int)BuiltInParameter.INSTANCE_LENGTH_PARAM, StorageType.Double, 3.0),
+            Value((int)BuiltInParameter.FAMILY_LINE_LENGTH_PARAM, StorageType.Double, 3.0),
             Value((int)BuiltInParameter.ALL_MODEL_COST, StorageType.Double, 3.0),
             Value(3, StorageType.ElementId, Material),
             Value(4, StorageType.ElementId, Material, source: Wide),
@@ -542,7 +580,7 @@ public sealed class FamilySceneTests
 
         var values = MapTypes(new(0, [new RvtFamilyType("A", parameters)])).FamilyTypes!.Types[0].Parameters;
 
-        Assert.Equal(["914.4 mm", "914.4 mm", "914.4 mm", null, "Concrete", "Concrete", "5000000000", null, "Text", null],
+        Assert.Equal(["914.4 mm", "914.4 mm", "914.4 mm", "914.4 mm", "914.4 mm", null, "Concrete", "Concrete", "5000000000", null, "Text", null],
             values.Select(v => v.Text));
         Assert.Equal("p1", values[0].Name);
         Assert.Equal("8", values[^1].Name); // a parameter whose definition was not read is listed by its id

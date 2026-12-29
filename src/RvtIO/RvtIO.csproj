@@ -26,9 +26,13 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="RvtIO.Tests" />
+    <InternalsVisibleTo Include="RvtIO.Scene" />
     <InternalsVisibleTo Include="RvtIO.Cli" />
     <InternalsVisibleTo Include="RvtIO.RootProbe" />
-    <InternalsVisibleTo Include="IOExtend.Operations" Condition="'$(IOExtendParallelDowngradeGzip)' == 'true' or '$(IOExtendDowngradePayloadCache)' == 'true' or '$(IOExtendParallelDowngradeRecords)' == 'true'" />
+    <InternalsVisibleTo Include="IOExtend.Web" />
+    <!-- The browser operations assembly reads partition scratch, which a build selects by default (not by a property
+         of its own), so the grant is not tied to the opt-in downgrade properties. -->
+    <InternalsVisibleTo Include="IOExtend.Operations" />
   </ItemGroup>
 
   <ItemGroup>
@@ -47,6 +51,14 @@
     <EmbeddedResource Include="Resources\compact_value_gate.tsv" Condition="'$(BuildNativeCoreOnly)' != 'true'" />
     <EmbeddedResource Include="Resources\compact_observed_lists.tsv" Condition="'$(BuildNativeCoreOnly)' != 'true'" />
     <EmbeddedResource Include="Resources\compact_label_overrides.tsv" Condition="'$(BuildNativeCoreOnly)' != 'true'" />
+  </ItemGroup>
+
+  <!-- Fonts for PDF printing, so that its output does not depend on the fonts of the machine. The OFL reserves their
+       names, so the files stay byte-identical to the upstream release. A native-core build has no printing.
+       Upstream's LICENSE is stored as LICENSE.txt: NuGet renames a packed file only between names with one extension. -->
+  <ItemGroup Condition="'$(BuildNativeCoreOnly)' != 'true'">
+    <EmbeddedResource Include="Resources\Fonts\*.ttf" LogicalName="RvtIO.Fonts.%(Filename)%(Extension)" />
+    <None Include="Resources\Fonts\LICENSE.txt" Pack="true" PackagePath="licenses\Liberation-Fonts-OFL-1.1.txt" />
   </ItemGroup>
 
   <ItemGroup>

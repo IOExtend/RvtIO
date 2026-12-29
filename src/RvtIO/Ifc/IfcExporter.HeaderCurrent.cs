@@ -135,7 +135,7 @@ public partial class IfcExporter
         const int projectInformationCategoryId = -2003101;
         foreach (Element element in info.Elements)
             if (element.CategoryId == projectInformationCategoryId
-                && element.Parameters.FirstOrDefault(parameter => parameter.Id == parameterId)?.Value is string { Length: > 0 } text)
+                && element.ReadParameters.FirstOrDefault(parameter => parameter.Id == parameterId)?.Value is string { Length: > 0 } text)
                 return text;
         return string.IsNullOrEmpty(streamValue) ? null : streamValue;
     }

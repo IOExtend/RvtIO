@@ -85,6 +85,34 @@ public class ReadProgressTests
         Assert.Equal(new RvtReadProgress("parameter-stream"), stream[0]);
         Assert.True(stream.Length >= 3 && stream[^1].Total > 0 && stream[^1].Completed == stream[^1].Total);
         Assert.Equal(new RvtReadProgress("parameter-stream", 0, stream[^1].Total), stream[1]);
+        foreach (string phase in new[] { "element-records", "element-properties" })
+        {
+            var scan = progress.Updates.Where(update => update.Phase == phase).ToArray();
+            Assert.True(scan[^1].Total > 0);
+            Assert.Contains(new RvtReadProgress(phase, 0, scan[^1].Total), scan);
+            Assert.Equal(new RvtReadProgress(phase, scan[^1].Total, scan[^1].Total), scan[^1]);
+        }
+        var build = progress.Updates.Where(update => update.Phase == "build-model").ToArray();
+        Assert.Equal(new RvtReadProgress("build-model"), build[0]);
+        Assert.Equal(new RvtReadProgress("build-model", 0, 1), build[1]);
+        Assert.Equal(new RvtReadProgress("build-model", 1, 1), build[^1]);
+        Assert.Equal(Enumerable.Range(0, 5).Select(pass => new RvtReadProgress("recover-geometry", pass, 4)),
+            progress.Updates.Where(update => update.Phase == "recover-geometry" && update.GeometryBlocks == null));
+        Assert.Equal(Enumerable.Range(0, 8).Select(pass => new RvtReadProgress("finalize-model", pass, 7)),
+            progress.Updates.Where(update => update.Phase == "finalize-model"));
+    }
+
+    [Fact]
+    public void ProjectFile_ReportsTheElementCountWithAMetadataUpdateBeforeThePartitions()
+    {
+        var progress = new Log();
+        Read(WriteProject, new RvtReaderOptions { Progress = progress });
+
+        var counted = Assert.Single(progress.Updates, update => update.Elements != null);
+        Assert.Equal("metadata", counted.Phase);
+        Assert.True(counted.Elements > 0);
+        Assert.True(progress.Updates.IndexOf(counted) < progress.Updates.FindIndex(update => update.Phase == "partitions"));
+        Assert.All(progress.Updates.Where(update => update != counted), update => Assert.Null(update.Elements));
     }
 
     [Fact]
@@ -144,26 +172,49 @@ public class ReadProgressTests
     {
         var counting = new Log();
         Read(WriteProject, new RvtReaderOptions { Progress = counting });
-        int updates = counting.Updates.Count;
-        Assert.True(updates > ProjectPhases.Length);
+        AssertWellFormed(counting.Updates, ProjectPhases);
 
-        for (int stop = 0; stop < updates; stop++)
+        // A scan reports its intermediate counts at most every 500 ms (IsTimed), so the number of updates, and the position of each one,
+        // changes from one read to the next. Each read therefore stops at an update of the first read chosen by what it reports, not by its
+        // position: the n-th update with that phase, count and payload.
+        var stops = counting.Updates.Select((update, index) => (Update: update, Occurrence: counting.Updates.Take(index).Count(earlier => earlier == update))).ToList();
+        foreach (var (target, occurrence) in stops)
         {
-            var thrown = new InvalidOperationException("stop at " + stop);
-            int at = stop;
-            var progress = new Log((index, _) => index == at ? thrown : null);
+            var thrown = new InvalidOperationException($"stop at {target}, occurrence {occurrence}");
+            Log progress = null!;
+            bool IsStop(int index, RvtReadProgress update) =>
+                update == target && progress.Updates.Take(index).Count(earlier => earlier == target) == occurrence;
+            progress = new Log((index, update) => IsStop(index, update) ? thrown : null);
             string path = WriteFile(WriteProject);
-            try
-            {
-                var caught = Assert.Throws<InvalidOperationException>(() => new RvtFileReader(new RvtReaderOptions { Progress = progress }).Read(path));
-                Assert.Same(thrown, caught);
-            }
+            Exception? caught;
+            try { caught = Record.Exception(() => new RvtFileReader(new RvtReaderOptions { Progress = progress }).Read(path)); }
             finally { File.Delete(path); }
-            // Nothing is reported after the update that threw, and its phase is the one the unthrowing read reported at that index.
-            Assert.Equal(stop + 1, progress.Updates.Count);
-            Assert.Equal(counting.Updates[stop], progress.Updates[stop]);
+
+            // The update that matches fired if the read reported it; then the read has to end there with the observer's exception.
+            bool fired = Enumerable.Range(0, progress.Updates.Count).Any(index => IsStop(index, progress.Updates[index]));
+            if (!fired)
+            {
+                Assert.Null(caught);
+                // Only an update that a scan's 500 ms timer reports can be missing from another read.
+                Assert.True(IsTimed(target), $"The read did not report {target}, occurrence {occurrence}.");
+                continue;
+            }
+
+            Assert.Same(thrown, caught);
+            // Nothing is reported after the update that threw, and the phases before it came in their order.
+            Assert.Equal(progress.Updates.Count - 1, Assert.Single(Enumerable.Range(0, progress.Updates.Count), index => IsStop(index, progress.Updates[index])));
+            var runs = new List<string>();
+            foreach (var update in progress.Updates)
+                if (runs.Count == 0 || runs[^1] != update.Phase) runs.Add(update.Phase);
+            Assert.Equal(ProjectPhases.Take(Array.IndexOf(ProjectPhases, target.Phase) + 1), runs);
         }
     }
+
+    /// <summary>An update that a scan reports when its 500 ms timer runs out: an intermediate count of the element records, the property
+    /// scan or the model build, or an intermediate count of geometry blocks. Starts, ends and pass counts are always reported.</summary>
+    private static bool IsTimed(RvtReadProgress update) => update.GeometryBlocks is { } blocks
+        ? blocks.Completed > 0 && blocks.Completed < blocks.Total
+        : update.Phase is "element-records" or "element-properties" or "build-model" && update.Completed > 0 && update.Completed < update.Total;
 
     [Fact]
     public void CompactExport_ReportsTheSecondReadOfAWideFileAfterTheFirstOneCompleted()

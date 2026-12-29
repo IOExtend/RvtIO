@@ -104,6 +104,20 @@ public class AnalyticalGraphicsTests
         Assert.DoesNotContain(" Do", page.Content);
     }
 
+    [Fact]
+    public void ABlockWithNoFacesStillGivesTheMemberItsDisplayStrokes()
+    {
+        byte[] bytes = MemberBlock();
+        var state = new ParsingState();
+        state.ElemClassIdx[40] = 267;
+        var job = new BlockParser.PendingGRep(bytes, 40, 0, BitConverter.ToUInt32(bytes, 8), IsFamilyCut: false);
+
+        BlockParser.ApplyPendingGRep(state, job, null);
+
+        Assert.Single(state.AnalyticalMemberGraphics[40]);
+        Assert.Empty(state.GrepBlocks);
+    }
+
     private static byte[] MemberBlock()
     {
         using var stream = new MemoryStream();

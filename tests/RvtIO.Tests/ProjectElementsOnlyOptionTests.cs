@@ -143,6 +143,40 @@ public class ProjectElementsOnlyOptionTests
         Assert.Equal([KeyValuePair.Create(10u, Loaded)], RvtFileReader.FamilyDocumentElementsOf(state));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FamilyMembershipUsesCurrentRecordsWithoutReadingScratch(bool archived)
+    {
+        using var scratch = new WriteOnlyScratch();
+        var state = new ParsingState { NativeParams = new(archived ? new PartitionChunks.Backing(scratch) : null) };
+        var store = state.NativeParams;
+        var layouts = new NativeFieldLayouts();
+        var member = Native(("m_famId", 500)).Stored(layouts);
+        var owner = Native(("1773:m_inPlace", 0)).Stored(layouts);
+        state.ElemTable[10] = state.ElemTable[11] = 0;
+        store[10] = member;
+        store[11] = Native(("m_famId", 500));
+        store[12] = Native(("m_famId", 500)); // Outside the element table.
+        Assert.Empty(RvtFileReader.FamilyDocumentElementsOf(state));
+
+        store[500] = owner;
+        var original = new[] { KeyValuePair.Create(10u, 500), KeyValuePair.Create(11u, 500) };
+        Assert.Equal(original, RvtFileReader.FamilyDocumentElementsOf(state));
+        member.Fields["m_famId"] = 0;
+        Assert.Equal(archived ? original : [original[1]], RvtFileReader.FamilyDocumentElementsOf(state));
+        owner.Fields["1773:m_inPlace"] = 1;
+        Assert.Equal(archived ? original : [], RvtFileReader.FamilyDocumentElementsOf(state));
+
+        store[500] = Native();
+        Assert.Empty(RvtFileReader.FamilyDocumentElementsOf(state));
+        store[10] = Native(("m_famId", 600));
+        store[600] = Native(("1773:m_inPlace", 0));
+        Assert.Equal([KeyValuePair.Create(10u, 600)], RvtFileReader.FamilyDocumentElementsOf(state));
+        store.Remove(600);
+        Assert.Empty(RvtFileReader.FamilyDocumentElementsOf(state));
+    }
+
     /// <summary>A family lists the content of its document. That is what the family owns: its content is reached through an
     /// element of the project that uses it, and through content that is reached, not through the family.</summary>
     [Fact]
@@ -214,6 +248,25 @@ public class ProjectElementsOnlyOptionTests
         Assert.Equal([Unused, UsedByTheUnused], state.RecordsNotReferredTo.Order());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void InitialGeometryTargetsIncludeRoomsAndRecordlessReferencesOnlyForTheCurrentWave(bool defer)
+    {
+        var state = new ParsingState { AllKnownIds = [1, 2, 3, 4], RecordsNotReferredTo = defer ? [3, 5, 6, 7] : null };
+        state.GrepBlocks.Set(1, new GRepData { Instances = [new GRepInstance { SymbolElemId = 5 }, new GRepInstance { SymbolElemId = 8 }] });
+        state.GrepBlocks.Set(2, new GRepData());
+        state.RoomNameSource[2] = (1, null);
+        state.RoomNameSource[6] = (1, null);
+        state.Records[7] = new ElementRecord { ElemId = 7, References = [9] };
+        state.Records[10] = new ElementRecord { ElemId = 10, References = [0, 1, 3, 5, 11, 11] };
+
+        var actual = RvtFileReader.InitialGeometryTargets(state);
+
+        uint[] expected = defer ? [2, 4, 8, 10, 11] : [2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+        Assert.Equal(expected, actual.Order());
+    }
+
     private static TfBlockDeserializer.NativeParams Native(params (string Name, int Value)[] fields)
     {
         var native = new TfBlockDeserializer.NativeParams();
@@ -226,8 +279,10 @@ public class ProjectElementsOnlyOptionTests
     /// workset table (it ends as an empty element), of a record that names the group instance it defines, of the definition of
     /// a family parameter, of id 0 and of an id above the positive integers, and those of whatever one of these holds, or an
     /// id of the two tables that is none of the records left out, or an element no reach followed.</summary>
-    [Fact]
-    public void Release_DropsTheStateOfTheRecordsLeftOut_ButForWhatALaterPassCanStillAskFor()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Release_DropsTheStateOfTheRecordsLeftOut_ButForWhatALaterPassCanStillAskFor(bool archived)
     {
         const uint Built = 10, OfTheTable = 20, OfTheWorksets = 21, OfTheWorksetsAlone = 22, OfTheTableAlone = 23, Template = 30,
             ParameterDefinition = 31, BlockAlone = 40, Dropped = 50, HeldByTheDropped = 51, Zero = 0, AboveTheIntegers = 0x8000_0001;
@@ -244,7 +299,12 @@ public class ProjectElementsOnlyOptionTests
         uint[] withoutARecord = [OfTheWorksetsAlone, OfTheTableAlone];
         uint[] others = [Built, BlockAlone, unchecked((uint)NegativeId), .. withoutARecord];
         uint[] all = [.. others, .. leftOut];
-        var state = new ParsingState { RecordsNotReferredTo = [Dropped] };
+        using var scratch = new MemoryStream();
+        var state = new ParsingState
+        {
+            RecordsNotReferredTo = [Dropped],
+            NativeParams = new(archived ? new PartitionChunks.Backing(scratch) : null),
+        };
         state.ElemTable[Built] = 0;
         state.ElemTable[OfTheTable] = 0;
         state.ElemTable[OfTheTableAlone] = 0;
@@ -268,8 +328,8 @@ public class ProjectElementsOnlyOptionTests
         state.NativeParams[ParameterDefinition] = Native(("2870:m_pParamDef.class", 2866), ("m_any", (int)HeldByTheDefinition));
         state.NativeParams[Zero] = Native(("m_any", (int)HeldByZero));
         state.NativeParams[AboveTheIntegers] = Native(("m_any", (int)HeldAboveTheIntegers));
-        state.NativeParams[BlockAlone].ElementIds.Add((1, (int)HeldByTheBlockAlone));
-        state.NativeParams[unchecked((uint)NegativeId)].Ints.Add((1, (int)HeldByTheNegativeId));
+        state.NativeParams[BlockAlone] = new() { ElementIds = { (1, (int)HeldByTheBlockAlone) } };
+        state.NativeParams[unchecked((uint)NegativeId)] = new() { Ints = { (1, (int)HeldByTheNegativeId) } };
         state.NativeParams[Dropped] = Native(("m_any", (int)HeldByTheDropped));
 
         int dropped = RvtFileReader.ReleaseRecordsLeftOut(state, [.. leftOut],
@@ -360,6 +420,30 @@ public class ProjectElementsOnlyOptionTests
         Assert.Empty(RvtFileReader.ReachOutsideTheElementTable(state, [element], reached, [200]));
     }
 
+    /// <summary>The references of the built elements are followed as they are stored: the compact array of a scene read and the
+    /// list a scene read keeps in scratch stay in the element. An editable list in their place would be held by every element
+    /// for the rest of the read, and would bring a list kept in scratch back into memory.</summary>
+    [Fact]
+    public void Reach_ReadsTheReferencesAsStored()
+    {
+        var state = new ParsingState();
+        var compact = new Element { Id = 10 };
+        compact.SetReferences([102, 103], editable: false);
+        var archived = new Element { Id = 11 };
+        archived.SetReferences(Enumerable.Range(200, 40), editable: false);
+        archived.ArchiveReferences(values => values.AsReadOnly());
+        var compactReferences = compact.ReadReferences;
+        var archivedReferences = archived.ReadReferences;
+        Assert.IsType<int[]>(compactReferences);
+        Assert.IsNotType<int[]>(archivedReferences);
+
+        var added = RvtFileReader.ReachOutsideTheElementTable(state, [compact, archived], []);
+
+        Assert.Equal([102u, 103u, .. Enumerable.Range(200, 40).Select(id => (uint)id)], added.Order());
+        Assert.Same(compactReferences, compact.ReadReferences);
+        Assert.Same(archivedReferences, archived.ReadReferences);
+    }
+
     /// <summary>A real file of Revit 2022 holds the content of its loaded families outside the element table and, as elements
     /// with a family id, in it. With the option fewer elements are built; every element of the table that is no content of a
     /// family document is there with the same category and geometry, and so is the content that something refers to; the
@@ -445,4 +529,199 @@ public class ProjectElementsOnlyOptionTests
         element.CoarseSurfaceArea);
 
     private static string Numbers(double[]? values) => values == null ? "-" : string.Join(',', values);
+
+    [Fact]
+    public void SceneReadUsesTheSceneOnlyPath()
+    {
+        Assert.False(new RvtReaderOptions().SceneOnly);
+        Assert.True(RvtSceneReader.ReaderOptions(new RvtReadDiagnostics(), null).SceneOnly);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void SceneReadKeepsMaterialStylesWithoutBuildingPrintViews(bool sceneOnly, bool archived)
+    {
+        using var scratch = new MemoryStream();
+        var state = new ParsingState { NativeParams = new(archived ? new PartitionChunks.Backing(scratch) : null) };
+        state.GraphicsStyles[42] = (1, 15, -2000011);
+        state.ElemClassIdx[10] = 3546;
+        state.NativeParams[10] = new TfBlockDeserializer.NativeParams
+        {
+            Fields = { ["3546:m_sectionHeadFamilyTagId"] = 11, ["3546:m_sectionTailFamilyTagId"] = 12 },
+        };
+        var info = new RevitFileInfo();
+        ElementBuilder.PostProcess(info, state, sceneOnly: sceneOnly);
+
+        Assert.Equal((15, -2000011), info.GraphicsStyles![42]);
+        if (sceneOnly)
+        {
+            Assert.Null(info.SectionMarkerSymbols);
+            Assert.Null(info.PlanElevationMarks);
+            Assert.Null(info.PlanDimensions);
+            Assert.Null(info.ViewHiddenElements);
+        }
+        else
+        {
+            Assert.Equal((11, 12), info.SectionMarkerSymbols![10]);
+            Assert.NotNull(info.PlanElevationMarks);
+            Assert.NotNull(info.PlanDimensions);
+            Assert.NotNull(info.ViewHiddenElements);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ArchivedReferencesExcludeOnlyTheOwningFamilyAndSurviveFurtherWaves(bool familyFirst)
+    {
+        var state = new ParsingState { FamilyDocumentElements = new() { [20] = 500, [30] = 500, [40] = 500 } };
+        foreach (uint id in new uint[] { 10, 20, 30, 40, 500 }) state.ElemTable[id] = 0;
+        using var scratch = new WriteOnlyScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var references = new HashSet<int>();
+        var family = ElementWithValues(500, 20, 30, 40);
+        var instance = ElementWithValues(10, 0, -1, 500, 30, 30, "20", 40.0);
+        List<Element> elements = familyFirst ? [family, instance] : [instance, family];
+        foreach (var element in elements) Collect(element);
+        Assert.Equal(30, Assert.Single(references));
+        var waves = new List<uint[]>();
+
+        var leftOut = RvtFileReader.BuildReferredToOutsideTheTable(state, elements, [20, 30, 40, 60], ids =>
+        {
+            waves.Add([.. ids]);
+            var built = ids.Select(id => ElementWithValues((int)id, id switch { 30 => 40, 40 => 60, _ => 30 })).ToList();
+            foreach (var element in built) Collect(element);
+            return built;
+        }, references);
+
+        Assert.Equal([[30u], [40u], [60u]], waves);
+        Assert.Equal([10, 30, 40, 500, 60], elements.Select(e => e.Id));
+        Assert.Equal([20u], leftOut);
+        Assert.Empty(references);
+
+        void Collect(Element element)
+        {
+            RvtFileReader.CollectParameterReferences(state, element, references);
+            archive.Archive(element);
+        }
+
+        static Element ElementWithValues(int id, params object[] values) =>
+            new() { Id = id, Parameters = values.Select(value => new Parameter { Value = value }).ToList() };
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FamilyParameterStorageUsesCurrentDefinitionsWithoutReadingScratch(bool archived)
+    {
+        using var scratch = new WriteOnlyScratch();
+        var store = new NativeParameterStore(archived ? new PartitionChunks.Backing(scratch) : null);
+        const string field = "2870:m_pParamDef.class";
+        var definition = Native((field, 2866), ("m_famId", 500)).Stored(new NativeFieldLayouts());
+        Assert.Equal(StorageType.None, store.FamilyParameterStorage(10));
+        store[10] = definition;
+        Assert.Equal(StorageType.Integer, store.FamilyParameterStorage(10));
+        definition.Fields[field] = 2781;
+        Assert.Equal(archived ? StorageType.Integer : StorageType.ElementId, store.FamilyParameterStorage(10));
+
+        store[10] = Native((field, 2781), (NativeParameterStore.DefiningGroupInstanceField, 0));
+        Assert.True(store.IsProjectDefinition(10));
+        Assert.Equal(StorageType.ElementId, store.FamilyParameterStorage(10));
+        store[10] = Native((field, 606));
+        Assert.True(store.IsProjectDefinition(10));
+        Assert.Equal(StorageType.None, store.FamilyParameterStorage(10));
+        store[10] = Native((NativeParameterStore.DefiningGroupInstanceField, -1));
+        Assert.True(store.IsProjectDefinition(10));
+        Assert.Equal(StorageType.None, store.FamilyParameterStorage(10));
+        store.Remove(10);
+        Assert.False(store.IsProjectDefinition(10));
+        Assert.Equal(StorageType.None, store.FamilyParameterStorage(10));
+    }
+
+    [Fact]
+    public void ReleaseUsesCurrentDefinitionFieldsAndFollowsCompactReferences()
+    {
+        using var scratch = new MemoryStream();
+        var state = new ParsingState { NativeParams = new(new PartitionChunks.Backing(scratch)) };
+        var layouts = new NativeFieldLayouts();
+        state.NativeParams[10] = Native(("1333:m_definingGroupInstId", 0), ("held", 30)).Stored(layouts);
+        state.NativeParams[20] = Native(("2870:m_pParamDef.class", -1));
+        state.NativeParams[30] = Native();
+        state.NativeParams[40] = Native(("1333:m_definingGroupInstId", 22));
+        state.NativeParams[40] = Native(("held", 50));
+        state.NativeParams[50] = Native();
+
+        Assert.Equal(2, RvtFileReader.ReleaseRecordsLeftOut(state, [10, 20, 30, 40, 50], []));
+        Assert.Equal(new uint[] { 10, 20, 30 }, state.NativeParams.Keys.Order());
+    }
+
+    [Fact]
+    public void ReleaseChecksResidentDefinitionFieldsAfterMutation()
+    {
+        var state = new ParsingState();
+        state.NativeParams[10] = Native();
+        state.NativeParams[20] = Native(("1333:m_definingGroupInstId", 10));
+        state.NativeParams[10].Fields["2870:m_pParamDef.class"] = 0;
+        state.NativeParams[20].Fields.Remove("1333:m_definingGroupInstId");
+
+        Assert.Equal(1, RvtFileReader.ReleaseRecordsLeftOut(state, [10, 20], []));
+        Assert.Equal(10u, Assert.Single(state.NativeParams.Keys));
+    }
+
+    private sealed class WriteOnlyScratch : MemoryStream
+    {
+        public override int Read(Span<byte> buffer) => throw new InvalidOperationException("Reopened archived parameters.");
+    }
+
+    [Fact]
+    public void BuildUsesParameterReferencesCollectedBeforeEachWaveWasArchived()
+    {
+        var state = new ParsingState();
+        state.ElemTable[10] = 0;
+        var elements = new List<Element> { new() { Id = 10 } };
+        var parameterReferences = new HashSet<int> { 42 };
+        var waves = new List<uint[]>();
+
+        var leftOut = RvtFileReader.BuildReferredToOutsideTheTable(state, elements, [40, 41, 42], ids =>
+        {
+            waves.Add([.. ids]);
+            if (ids.Contains(42u)) parameterReferences.Add(40);
+            return ids.Select(id => new Element { Id = (int)id });
+        }, parameterReferences);
+
+        Assert.Equal([[42u], [40u]], waves);
+        Assert.Equal([10, 40, 42], elements.Select(element => element.Id));
+        Assert.Equal([41u], leftOut);
+        Assert.Empty(parameterReferences);
+    }
+
+    [Fact]
+    public void Reach_UsesStoredGeometryReferencesWithCurrentStylesAndMergedInstances()
+    {
+        var state = new ParsingState();
+        state.GrepBlocks.RecordProjectReferences = true;
+        using var stream = new MemoryStream();
+        var backing = new PartitionChunks.Backing(stream);
+        // A replay would fail on this block, so the reach must use the retained references.
+        var archived = new PartitionChunks.Block([0], 0, 1, backing);
+        state.GrepBlocks.Set(10, new GRepData
+        {
+            Instances = [new GRepInstance { SymbolElemId = 101 }],
+            Faces = [new GRepFace { RenderStyleId = 102, GeometryStyle = 17 }],
+            Coarse = new GRepData { SymbolElemId = 103 },
+            Medium = new GRepData { Instances = [new GRepInstance { SymbolElemId = 104 }] },
+            CoarseQuantities = new GRepData { SymbolElemId = 110 },
+        }, archived, 1);
+        state.GrepBlocks.MergeInstances(10, [new GRepInstance { SymbolElemId = 105 }]);
+        state.GraphicsStyles[17] = (1, 106, 0);
+        var reached = new HashSet<uint>();
+
+        RvtFileReader.ReachOutsideTheElementTable(state, [], reached, [10]);
+
+        Assert.Equal(new uint[] { 101, 102, 103, 104, 105, 106 }, reached.Order());
+    }
+
 }

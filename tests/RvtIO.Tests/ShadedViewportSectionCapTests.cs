@@ -184,6 +184,20 @@ public class ShadedViewportSectionCapTests
         Assert.True(Inked(at(0, 0)));
     }
 
+    // Neither the faces nor the face on the section box: what remains of the faces after a cut, or a placed copy of it.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TheViewLeavesOutASolidOfAnEarlierState(bool placed)
+    {
+        var faces = Box(-1, 1, 0, 2, 0, 2);
+        foreach (var face in faces)
+            if (placed) face.PlacedFromRetired = true;
+            else face.GInfoFlags = 0x8204;
+
+        Assert.Null(Render(Duct, faces, [9, -9, 9, 1, 9, -9], [false, false, false, true, false, false]));
+    }
+
     [Fact]
     public void ASecondPlaneOfTheBoxDoesNotStrokeAcrossAnOpening()
     {

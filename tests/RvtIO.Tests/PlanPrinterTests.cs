@@ -1040,6 +1040,41 @@ public class PlanPrinterTests
         }
     }
 
+    // A curtain wall has no width of its own. Its grid stops short of the walls it runs into, up to a thickness of
+    // theirs, and its panes may stand off its location line. The walls run into are a foot thick.
+    [Theory]
+    [InlineData(true, 0, 0.45, true)]
+    [InlineData(true, 0.25, 0.45, true)]
+    [InlineData(true, 0, 0.75, true)]
+    [InlineData(true, 0, 1.2, false)]
+    [InlineData(false, 0, 0.45, false)]
+    public void CollectLevel_CountsAWidthlessCurtainWallsOwnPartsUpToTheWallsItRunsInto(bool joined, double offset,
+        double inset, bool resolved)
+    {
+        const int level = 10, view = 30, hostId = 20, typeId = 41, first = 50, last = 51;
+        var (host, type) = CurtainHost(hostId, typeId, "NewCurtainWallType", [40, 42]);
+        host.Parameters.RemoveAll(p => p.Id == (int)BuiltInParameter.WALL_ATTR_WIDTH_PARAM);
+        // The file also lists such a wall as joined to itself, so the plan does not cut its ends back.
+        if (joined)
+            host.SerializedWallEndJoins = [new(0, first, 3, 0), new(0, hostId, 0, 0), new(1, last, 3, 0), new(1, hostId, 1, 0)];
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements =
+            {
+                Level(level, "Level 1", 0), host, type,
+                // The second panel of the stored order is not in the file: the cut has to cover the wall by itself.
+                CurtainPart(40, (int)BuiltInCategory.OST_CurtainWallPanels, hostId, inset, 10 - inset, offset: offset),
+                UnboundedPanel(42, hostId),
+                Wall(first, level, 0, 0.5, 0, 9, 1), Wall(last, level, 10, 0.5, 10, 9, 1),
+            },
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [view] = ([4, 8, 0], [level, level, level]) },
+        });
+
+        var content = PlanPrinter.CollectLevel(document, level, view)!;
+
+        Assert.Equal(resolved, content.ResolvedCurtainWalls?.Contains(hostId) == true);
+    }
+
     private static (Element Host, Element Type) CurtainHost(int hostId, int typeId, string typeClass, int[]? order,
         double widthFeet = 1)
     {
@@ -1052,15 +1087,16 @@ public class PlanPrinterTests
 
     // A pane or post of the host, one foot of plan width around its line, as a prism the saved flag calls closed or not.
     private static Element CurtainPart(int id, int category, int hostId, double start, double end,
-        bool closed = true, Action<GeometryData>? shape = null)
+        bool closed = true, Action<GeometryData>? shape = null, double offset = 0)
     {
-        var geometry = ExtrudePlanRing([(start, 0.4), (end, 0.4), (end, 0.6), (start, 0.6)]);
+        double near = 0.4 + offset, far = 0.6 + offset;
+        var geometry = ExtrudePlanRing([(start, near), (end, near), (end, far), (start, far)]);
         shape?.Invoke(geometry);
         geometry.BrepSolids = [new() { IsClosed = closed, FaceIndices = [.. Enumerable.Range(0, geometry.Faces.Count)] }];
         return new Element
         {
             Id = id, CategoryId = category, SerializedHostId = hostId, Geometry = geometry,
-            BoundingBox = [start, 0.4, 0, end, 0.6, 8],
+            BoundingBox = [start, near, 0, end, far, 8],
         };
     }
 
@@ -4214,6 +4250,30 @@ public class PlanPrinterTests
     private static void Add(Element element, BuiltInParameter id, StorageType storage, object value) =>
         element.Parameters.Add(BipHelpers.MakeBipParam((int)id, id.ToString(), storage, value));
 
+    [Theory]
+    [InlineData("Level 1 - Plan", 10, 10)]
+    // The view's own level holds nothing to print: no other level stands for it, even at the same height.
+    [InlineData("Level 1 - Plan", 11, null)]
+    // A name that does not say it is a level plan, and a view without a view range.
+    [InlineData("Site", 10, null)]
+    [InlineData("Level 1 - Plan", 0, null)]
+    public void Views_FindTheLevelOfARenamedLevelPlanFromItsViewRange(string name, int cutLevelId, int? expected)
+    {
+        var view = new Element { Id = 30, NativeRecordClass = 1005 };
+        Add(view, BuiltInParameter.VIEW_NAME, StorageType.String, name);
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements =
+            {
+                Level(10, "Level 1", 0), Level(11, "Level 2", 0), Wall(20, 10, 0, 0, 10, 0), view,
+            },
+            PlanViewRanges = cutLevelId == 0
+                ? null : new Dictionary<int, (double[], int[])> { [30] = ([4], [cutLevelId]) },
+        });
+
+        Assert.Equal(expected, PlanPrinter.Views(document).SingleOrDefault()?.LevelId);
+    }
+
     private static Element Level(int id, string name, double elevationFeet)
     {
         var level = new Element { Id = id, Name = name, CategoryId = (int)BuiltInCategory.OST_Levels };
@@ -5669,9 +5729,9 @@ public class PlanPrinterTests
         const double centreX = 50, centreY = 40, size = 12 * 25.4 / 72;
         const string text = "101A";
         var font = PdfFonts.TryFind(out _);
-        if (!string.Equals(font?.Name, "Arial", StringComparison.OrdinalIgnoreCase) || font == null
-            || !WindowsArialLayout.TryMeasureAtSize(text, size, out double layoutWidth, out _))
-            throw new SkipException("Windows Arial layout and the embedded Arial font are required.");
+        if (font is not { HasArialMetrics: true }
+            || !ArialLayout.TryMeasureAtSize(font, text, size, out double layoutWidth, out _))
+            throw new SkipException("A font with the metrics of Arial is required.");
 
         var document = RvtDocument.FromInfo(new RevitFileInfo
             { RegularArialSymbolLabelStyles = regularArial ? new HashSet<int> { attribute } : null });
@@ -5684,7 +5744,7 @@ public class PlanPrinterTests
 
         double glyphWidth = text.Sum(c => font.AdvanceOf(font.GlyphOf(c))) * size / font.UnitsPerEm;
         double left = regularArial
-            ? centreX - layoutWidth / 2 - WindowsArialLayout.HalfPixelMillimetres : centreX - glyphWidth / 2;
+            ? centreX - layoutWidth / 2 - ArialLayout.HalfPixelMillimetres : centreX - glyphWidth / 2;
         var match = System.Text.RegularExpressions.Regex.Match(page.Content,
             @"BT /F\d+ 12 Tf (?<x>-?[\d.]+) (?<y>-?[\d.]+) Td");
         Assert.True(match.Success, page.Content);
@@ -5759,6 +5819,67 @@ public class PlanPrinterTests
 
         Assert.Equal(drawn, page.Content.Contains($"({name}) Tj", StringComparison.Ordinal));
         Assert.Contains(" l S", page.Content);
+    }
+
+    [Fact]
+    public void GapBetweenEndSegments_StopsEachEndSegmentAtItsLengthFromItsOwnEnd()
+    {
+        // A 10 m grid with 3 m end segments at its start and 2 m at its end.
+        var gap = PlanPrinter.GapBetweenEndSegments((0, 0), (0, 10000), 3000, 2000);
+
+        Assert.NotNull(gap);
+        Assert.Equal((0d, 3000d), gap.StartPieceEnd);
+        Assert.Equal((0d, 8000d), gap.EndPieceStart);
+
+        var slanted = PlanPrinter.GapBetweenEndSegments((0, 0), (6000, 8000), 3000, 2000);
+
+        Assert.NotNull(slanted);
+        Assert.Equal(1800, slanted.StartPieceEnd.X, 8);
+        Assert.Equal(2400, slanted.StartPieceEnd.Y, 8);
+        Assert.Equal(4800, slanted.EndPieceStart.X, 8);
+        Assert.Equal(6400, slanted.EndPieceStart.Y, 8);
+    }
+
+    [Theory]
+    // The end segments meet or overlap.
+    [InlineData(6000, 4000)]
+    [InlineData(6000, 5000)]
+    // A length that is missing, zero or not a number says nothing about where the segment stops.
+    [InlineData(0, 2000)]
+    [InlineData(3000, 0)]
+    [InlineData(0, 0)]
+    [InlineData(-1, 2000)]
+    [InlineData(double.NaN, 2000)]
+    [InlineData(3000, double.NaN)]
+    public void GapBetweenEndSegments_LeavesTheWholeLineWhenTheLengthsDoNotFit(double fromStart, double fromEnd)
+    {
+        Assert.Null(PlanPrinter.GapBetweenEndSegments((0, 0), (0, 10000), fromStart, fromEnd));
+    }
+
+    [Fact]
+    public void GapBetweenEndSegments_LeavesTheWholeLineOfAGridWithoutLength()
+    {
+        Assert.Null(PlanPrinter.GapBetweenEndSegments((0, 0), (0, 0), 1, 1));
+    }
+
+    [Fact]
+    public void DrawPlanGrids_DrawsOnlyTheEndSegmentsOfAGridWithoutACenterSegment()
+    {
+        var document = Document(Level(1, "First", 0), Wall(100, 1, 0, 0, 10, 0));
+        var content = PlanPrinter.CollectLevel(document, 1)!;
+        var whole = new PlanPrinter.PlanGrid(0, "A", 5, (0, 0), (0, 10000), false, false, null, null);
+        var gapped = whole with { Gap = PlanPrinter.GapBetweenEndSegments((0, 0), (0, 10000), 3000, 2000) };
+
+        string Draw(PlanPrinter.PlanGrid grid)
+        {
+            var page = new PdfDocument().AddPage(PdfPageSize.A3);
+            PlanPrinter.DrawPlanGrids(page, document, [grid], content, 100, 20, 20);
+            return page.Content;
+        }
+
+        // With no dash pattern each piece is one stroke: the whole grid takes one, the gapped grid two.
+        Assert.Equal(1, Count(Draw(whole), " l S"));
+        Assert.Equal(2, Count(Draw(gapped), " l S"));
     }
 
     [Fact]

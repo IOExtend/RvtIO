@@ -169,6 +169,7 @@ internal static partial class ShadedViewport
             ? document.RawData.AnalyticalMemberGraphics : null;
         var hidden = ViewPhaseVisibility.HiddenInView(document.RawData, view.Id);
         var hiddenCategories = display?.HiddenCategories ?? document.RawData.ViewHiddenCategories?.GetValueOrDefault(view.Id);
+        int partsMode = PartsVisibility.Mode(view, hiddenCategories);
         bool ExcludedByOwner(Element element)
         {
             if (element.SerializedOwningElementId is not > 0) return false;
@@ -389,6 +390,8 @@ internal static partial class ShadedViewport
                         analytical.Add(new(line.From, line.To, strokeWidth, style.Color));
                 continue;
             }
+            // A view of parts draws them in place of the element they divide.
+            if (PartsVisibility.Hides(document, partsMode, element)) continue;
             // Analytical boundary-condition families describe glyphs in their own coordinates.
             if (ExcludedByOwner(element) || display != null
                 && category == (int)BuiltInCategory.OST_BoundaryConditions && element.SerializedOwningElementId is > 0) continue;
@@ -423,7 +426,7 @@ internal static partial class ShadedViewport
                     closedOnly: !solarRailing && display!.Surfaces == 8) : null;
             foreach (var face in geometry.Faces)
             {
-                if (face.OuterVertices is not { Count: >= 3 } ring || face.Retired
+                if (face.OuterVertices is not { Count: >= 3 } ring || face.EarlierState
                     || ElevationPrinter.MeshHiddenInView(document, face, hiddenCategories)) continue;
                 bool rpcMesh = rpcType != null && face.PolygonMesh;
                 var normal = face.Normal;
@@ -541,7 +544,7 @@ internal static partial class ShadedViewport
 
             void AddSectionCaps()
             {
-                var solid = geometry.Faces.Where(face => !face.Retired
+                var solid = geometry.Faces.Where(face => !face.EarlierState
                     && !ElevationPrinter.MeshHiddenInView(document, face, hiddenCategories)).ToList();
                 foreach (var (index, outward, offset) in planes)
                 {

@@ -120,6 +120,22 @@ public class IfcExporterCurrentPropertyValueCacheTests
     }
 
     [Fact]
+    public void ValuesThatDifferOnlyInDescription_StayTwoEntities()
+    {
+        var w = Writer(
+            ("IFCPROPERTYSINGLEVALUE", "'Base Offset','WALL_BASE_OFFSET',IFCIDENTIFIER('A'),$"),
+            ("IFCPROPERTYSINGLEVALUE", "'Base Offset','FAMILY_BASE_LEVEL_OFFSET_PARAM',IFCIDENTIFIER('A'),$"),
+            ("IFCPROPERTYSET", $"{Guid22},#5,'Pset_A',$,(#1)"),
+            ("IFCPROPERTYSET", $"{Guid22},#5,'Pset_B',$,(#2)"));
+
+        Assert.Equal(0, IfcExporter.ApplyCurrentPropertyValueCache(w));
+
+        Assert.Equal(2, ArgsOf(w, "IFCPROPERTYSINGLEVALUE").Count());
+        Assert.Equal(new[] { $"{Guid22},#5,'Pset_A',$,(#1)", $"{Guid22},#5,'Pset_B',$,(#2)" },
+            ArgsOf(w, "IFCPROPERTYSET"));
+    }
+
+    [Fact]
     public void ReferenceToAnotherEntity_PassesThroughUntouched()
     {
         var w = Writer(

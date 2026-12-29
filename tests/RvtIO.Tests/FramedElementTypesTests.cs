@@ -9,6 +9,19 @@ namespace RvtIO.Tests;
 public class FramedElementTypesTests
 {
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ScratchTypeSourcesSurviveReleaseWithoutReadingDuringPreparation(bool crossesSegments)
+    {
+        var fixture = new Fixture();
+        fixture.Add("Viewer3d", 10, w => { fixture.Id(w, 20); w.Write(false); });
+        fixture.Add("DBView3d", 20, w => { fixture.Id(w, 30); fixture.Id(w, 10); });
+        fixture.Add("DBViewType", 30);
+
+        Assert.Equal(30, fixture.TypeOfAfterScratchRelease(10, crossesSegments));
+    }
+
+    [Theory]
     [InlineData(4, true)]
     [InlineData(8, true)]
     [InlineData(4, false)]
@@ -153,6 +166,24 @@ public class FramedElementTypesTests
     }
 
     [Theory]
+    // the category the element had when the types were guessed decides, not the one the reader reports afterwards
+    [InlineData(BuiltInCategory.OST_DetailComponents, BuiltInCategory.OST_GenericAnnotation, 20)]
+    [InlineData(BuiltInCategory.OST_Doors, BuiltInCategory.OST_DetailComponents, 99)]
+    public void ADetailComponentIsOneByTheCategoryBeforeItWasReplaced(
+        BuiltInCategory before, BuiltInCategory now, long expected)
+    {
+        var fixture = new Fixture();
+        fixture.Add("FamilyInstance", 10, w => fixture.Id(w, 20));
+        fixture.Add("FamilySymbol", 20);
+        var element = new Element
+        {
+            Id = 10, TypeId = 99, CategoryId = (int)now, Replaced = new((int)before, before.ToString(), false),
+        };
+
+        Assert.Equal(expected, fixture.Apply(element));
+    }
+
+    [Theory]
     [InlineData(4, 1, false, false, false, true)]
     [InlineData(8, 1, false, false, false, true)]
     [InlineData(4, 0, false, false, false, false)]
@@ -175,7 +206,7 @@ public class FramedElementTypesTests
             .Select(i => new DocumentIncrementTable.Increment(i, 1, 1, [])).ToArray();
         var table = new DocumentIncrementTable.Table(increments, increments, permutation ? [(1, 2)] : []);
         var typePartitions = FramedElementTypes.TypePartitionsWithoutRoutedCopy(
-            new Dictionary<ulong, List<int>> { [10] = [0, 2] }, rows, table, new Dictionary<ulong, int>());
+            new Dictionary<ulong, List<int>> { [10] = [0, 2] }, rows, table);
         var element = new Element
         {
             Id = 10, TypeId = 20, Name = "Earlier name", HostId = 32,
@@ -188,6 +219,43 @@ public class FramedElementTypesTests
         Assert.Equal(32, element.HostId);
         Assert.Equal(20, element.FamilyTypeId);
         Assert.Same(parameters, element.Parameters);
+    }
+
+    [Fact]
+    public void AHistoryRoutedFamilyRecoversItsTypeFromTheLatestHolderWhenEveryCopyIsKept()
+    {
+        var fixture = new Fixture();
+        fixture.Add("FamilyInstance", 10, w => fixture.Id(w, 20), partition: 0);
+        fixture.Add("FamilyInstance", 10, w => fixture.Id(w, 21), partition: 2);
+        fixture.Add("FamilySymbol", 20);
+        fixture.Add("SysPanelFamSym", 21);
+
+        var increments = new[]
+        {
+            new DocumentIncrementTable.Increment(0, 1, 5, [new DocumentIncrementTable.Version(-1, 5)]),
+            new DocumentIncrementTable.Increment(10, 1, 5, [new DocumentIncrementTable.Version(-1, 10), new DocumentIncrementTable.Version(2, 5)]),
+            new DocumentIncrementTable.Increment(20, 1, 6, [new DocumentIncrementTable.Version(-1, 6)]),
+        };
+        var table = new DocumentIncrementTable.Table(increments, increments, []);
+        var rows = new[] { new ElemTableLayout.Row(10, 10, 0, 0, -1, 5) };
+        var holders = new Dictionary<ulong, List<int>> { [10] = [0, 2] };
+        var census = new RecordRouting.Census
+        {
+            Schema = FormatsSchema.TryParse(RecordRoutingTests.Schema())!, Tags = new PartitionFraming.Tags(1, 2, 3, 4, 5), IdWidth = 4,
+        };
+        census.Holders[10] = [0, 2];
+        census.StreamLengths[0] = 100;
+        census.StreamLengths[2] = 100;
+        census.Digests[(10, 0)] = [0];
+        census.Digests[(10, 2)] = [2];
+        var current = RecordRouting.Current(census, rows, table);
+        Assert.Equal(new Dictionary<ulong, int> { [10] = 2 }, current);
+
+        // keep-all-copies leaves both records in place: the fallback for the lost increment still recovers the latest holder's symbol
+        var typePartitions = FramedElementTypes.TypePartitionsWithoutRoutedCopy(holders, rows, table);
+        Assert.Equal(new Dictionary<ulong, int> { [10] = 2 }, typePartitions);
+        var element = new Element { Id = 10, TypeId = -1 };
+        Assert.Equal(21, fixture.Apply(element, wasRouted: true, typePartitions: typePartitions, recoverUnanchoredTypes: true));
     }
 
     [Fact]
@@ -497,11 +565,50 @@ public class FramedElementTypesTests
         internal long TypeOf(int owner, BuiltInCategory category = BuiltInCategory.INVALID, bool wasRouted = false, int? stairOwner = null)
             => Apply(new Element { Id = owner, TypeId = 99, CategoryId = (int)category }, wasRouted, stairOwner);
 
+        internal long TypeOfAfterScratchRelease(int owner, bool crossesSegments)
+        {
+            using var scratch = new CountingScratch();
+            var backing = new PartitionChunks.Backing(scratch);
+            var frames = new List<PartitionFraming.Framed?>();
+            foreach (var frame in _frames)
+            {
+                byte[] bytes = Assert.Single(frame!.Segments);
+                var item = Assert.Single(frame.Items) with { BodyClass = BitConverter.ToUInt16(bytes, _width + 8) };
+                var chunks = new PartitionChunks(backing);
+                if (crossesSegments)
+                {
+                    int split = bytes.Length / 2;
+                    chunks.Add(bytes[..split]);
+                    chunks.Add(bytes[split..]);
+                }
+                else chunks.Add(bytes);
+                frames.Add(frame with { Segments = chunks, Items = [item] });
+            }
+
+            var ids = new ElementIdMap(_ids.Select(id => new ElemTableLayout.Row(id, id, 0, 0, 0)).ToArray());
+            var state = new ParsingState { ElementIds = ids, ElemTable = new FastMap<uint, uint>(_ids.ToDictionary(id => (uint)ids.Key(id), _ => 0u)) };
+            var types = FramedElementTypes.Prepare(_schema, new Dictionary<Guid, SchemaField[]?>(), frames,
+                state, unroutedTypePartitions: null, recoverUnanchoredTypes: false);
+            Assert.NotNull(types);
+            Assert.Equal(0, scratch.Reads);
+
+            foreach (var frame in frames)
+            {
+                ((PartitionChunks)frame!.Segments).Clear();
+                frame.Items.Clear();
+            }
+            frames.Clear();
+            var element = new Element { Id = owner, TypeId = 99 };
+            Assert.Equal(1, types.Apply(state, [element], unroutedTypePartitions: null, recoverUnanchoredTypes: false));
+            Assert.True(scratch.Reads > 0);
+            return element.TypeId;
+        }
+
         internal long Apply(Element element, bool wasRouted = false, int? stairOwner = null,
             IReadOnlyDictionary<ulong, int>? typePartitions = null, bool recoverUnanchoredTypes = false, bool anchored = false)
         {
             var ids = new ElementIdMap(_ids.Select(id => new ElemTableLayout.Row(id, id, 0, 0, 0)).ToArray());
-            var state = new ParsingState { ElementIds = ids, ElemTable = _ids.ToDictionary(id => (uint)ids.Key(id), _ => 0u) };
+            var state = new ParsingState { ElementIds = ids, ElemTable = new(_ids.ToDictionary(id => (uint)ids.Key(id), _ => 0u)) };
             if (wasRouted) state.IncrementRoutedPartitions = new Dictionary<ulong, int> { [(uint)element.Id] = 1 };
             if (stairOwner is int stair) state.ElemRecOwningElementIds = new Dictionary<uint, int> { [(uint)element.Id] = stair };
             if (anchored) state.NativeParamsFromRootClass.Add((uint)element.Id);
@@ -512,6 +619,17 @@ public class FramedElementTypesTests
             Assert.Equal(FramedElementTypes.Apply(_schema, entities, _frames, state, [element], typePartitions, recoverUnanchoredTypes), lateChanges);
             Assert.Equal(element.TypeId, copy.TypeId);
             return ids.SourceId(element.TypeId);
+        }
+    }
+
+    private sealed class CountingScratch : MemoryStream
+    {
+        internal int Reads { get; private set; }
+
+        public override int Read(Span<byte> buffer)
+        {
+            Reads++;
+            return base.Read(buffer);
         }
     }
 }

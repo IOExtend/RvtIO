@@ -60,7 +60,7 @@ public partial class IfcExporter
             var copy = ramp.ShallowCopy();
             if (relink)
             {
-                var parameters = ramp.Parameters.ToList();
+                var parameters = ramp.ReadParameters.ToList();
                 int index = parameters.FindIndex(p => p.DefinitionName is "ELEM_TYPE_PARAM" && p.Value is int);
                 if (index >= 0) parameters[index] = parameters[index].ShallowCopy(typeId);
                 else parameters.Add(new Parameter

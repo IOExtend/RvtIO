@@ -36,6 +36,13 @@ internal static class PagedGzipStream
     /// or null when the stream is missing or does not decode exactly.</summary>
     internal static byte[]? Read(RootStorage root, string storageName, string streamName, out long rawLength)
     {
+        if (ReadCache.Current is { } cache && ReferenceEquals(cache.Root, root) && ReadCache.Keeps(storageName, streamName))
+            return cache.Read(storageName, streamName, out rawLength);
+        return ReadUncached(root, storageName, streamName, out rawLength);
+    }
+
+    private static byte[]? ReadUncached(RootStorage root, string storageName, string streamName, out long rawLength)
+    {
         rawLength = 0;
         try
         {
@@ -53,6 +60,53 @@ internal static class PagedGzipStream
         }
     }
 
+    /// <summary>Keeps Formats/Latest and Global/Latest, which <see cref="PagedGzipStream.Read(RootStorage, string, string, out long)"/>
+    /// decodes from one file while a read of that file runs, because the reader asks for these two several times. Every other stream
+    /// is asked for once or twice and can be large (the content documents), so it is decoded as before and not held until the read
+    /// ends. Each call gets its own copy, so a caller that changes its bytes changes nobody else's. The scope flows into the
+    /// parallel work of the read.</summary>
+    internal sealed class ReadCache : IDisposable
+    {
+        private static readonly AsyncLocal<ReadCache?> current = new();
+        private readonly ReadCache? outer;
+        private readonly Dictionary<(string Storage, string Stream), (byte[]? Bytes, long RawLength)> streams = new();
+
+        private ReadCache(RootStorage root)
+        {
+            Root = root;
+            outer = current.Value;
+            current.Value = this;
+        }
+
+        internal static ReadCache? Current => current.Value;
+
+        internal RootStorage Root { get; }
+
+        /// <summary>Starts keeping the streams decoded from <paramref name="root"/> until the result is disposed.</summary>
+        internal static ReadCache Use(RootStorage root) => new(root);
+
+        /// <summary>Whether a read keeps this stream: the two schema and global streams that the reader decodes again and again.</summary>
+        internal static bool Keeps(string storageName, string streamName) =>
+            streamName == "Latest" && (storageName == "Formats" || storageName == "Global");
+
+        internal byte[]? Read(string storageName, string streamName, out long rawLength)
+        {
+            (byte[]? Bytes, long RawLength) entry;
+            lock (streams)
+            {
+                if (!streams.TryGetValue((storageName, streamName), out entry))
+                {
+                    byte[]? bytes = ReadUncached(Root, storageName, streamName, out long length);
+                    streams[(storageName, streamName)] = entry = (bytes, length);
+                }
+            }
+            rawLength = entry.RawLength;
+            return (byte[]?)entry.Bytes?.Clone();
+        }
+
+        public void Dispose() => current.Value = outer;
+    }
+
     /// <summary>Inflates the gzip member once every page segment is removed. Null when a
     /// segment is malformed, no deflate gzip header starts at offset 0 or 8, or the member does
     /// not match its own CRC-32 and length.</summary>
@@ -60,11 +114,11 @@ internal static class PagedGzipStream
     {
         // A terminal page can put padding at the expected segment marker. The gzip CRC-32 and
         // length still prove the member is complete when the tail-tolerant removal is used.
-        byte[]? body = RemoveSegments(raw) ?? RemoveSegments(raw, tolerateTail: true);
-        if (body == null) return null;
-        int start = IsGzipHeader(body, 0) ? 0 : IsGzipHeader(body, PrefixLength) ? PrefixLength : -1;
+        // Both possible header positions precede the first page segment.
+        int start = IsGzipHeader(raw, 0) ? 0 : IsGzipHeader(raw, PrefixLength) ? PrefixLength : -1;
         if (start < 0) return null;
-        return InflateMember(body, start);
+        byte[]? body = RemoveSegments(raw) ?? RemoveSegments(raw, tolerateTail: true);
+        return body == null ? null : InflateMember(body, start);
     }
 
     /// <summary>Inflates one gzip member and requires its CRC-32 and length trailer right after the deflate data.
@@ -76,15 +130,29 @@ internal static class PagedGzipStream
         if (deflateStart < 0) return null;
         var inflater = new Inflater(noHeader: true);
         inflater.SetInput(body, deflateStart, body.Length - deflateStart);
-        using var output = new MemoryStream();
-        var buffer = new byte[81_920];
+        // A member can have padding after the trailer. Keep the decoded blocks
+        // until the inflater has located it, without resizing a contiguous stream.
+        const int blockSize = 81_920;
+        var blocks = new List<byte[]>();
+        var crc = new Crc32();
+        int length = 0;
         try
         {
             while (!inflater.IsFinished)
             {
-                int count = inflater.Inflate(buffer, 0, buffer.Length);
-                if (count == 0 && (inflater.IsNeedingInput || inflater.IsNeedingDictionary)) return null;
-                output.Write(buffer, 0, count);
+                var block = GC.AllocateUninitializedArray<byte>(blockSize);
+                int filled = 0;
+                while (filled < block.Length && !inflater.IsFinished)
+                {
+                    int count = inflater.Inflate(block, filled, block.Length - filled);
+                    if (count == 0 && (inflater.IsNeedingInput || inflater.IsNeedingDictionary)) return null;
+                    filled += count;
+                }
+                if (filled == 0) break;
+                if (filled > Array.MaxLength - length) throw new IOException("Stream was too long.");
+                length += filled;
+                crc.Update(new ArraySegment<byte>(block, 0, filled));
+                blocks.Add(block);
             }
         }
         // the inflater indexes its code tables with unchecked lengths of a corrupt dynamic header
@@ -93,13 +161,21 @@ internal static class PagedGzipStream
             return null;
         }
         int trailer = deflateStart + (int)inflater.TotalIn;
-        if (trailer + 8 > body.Length) return null;
-        byte[] decoded = output.ToArray();
-        var crc = new Crc32();
-        crc.Update(decoded);
-        return BinaryPrimitives.ReadUInt32LittleEndian(body.AsSpan(trailer)) == (uint)crc.Value
-            && BinaryPrimitives.ReadUInt32LittleEndian(body.AsSpan(trailer + 4)) == (uint)decoded.Length
-            ? decoded : null;
+        if (trailer > body.Length - 8
+            || BinaryPrimitives.ReadUInt32LittleEndian(body.AsSpan(trailer)) != (uint)crc.Value
+            || BinaryPrimitives.ReadUInt32LittleEndian(body.AsSpan(trailer + 4)) != (uint)length)
+            return null;
+
+        if (length == blockSize) return blocks[0];
+        var decoded = GC.AllocateUninitializedArray<byte>(length);
+        int offset = 0;
+        foreach (var block in blocks)
+        {
+            int count = Math.Min(length - offset, block.Length);
+            block.AsSpan(0, count).CopyTo(decoded.AsSpan(offset));
+            offset += count;
+        }
+        return decoded;
     }
 
     /// <summary>Offset of the deflate data after the gzip header (RFC 1952), or -1 when the header is cut,
@@ -145,26 +221,24 @@ internal static class PagedGzipStream
     /// After a verified segment, any shorter tail without a segment is kept unchanged.</summary>
     internal static byte[]? RemoveSegments(byte[] raw, bool tolerateTail = false)
     {
-        var body = new MemoryStream(raw.Length);
-        int source = 0;
+        // Validate before allocating. A tolerant read keeps the entire tail
+        // after the last valid page, except an exact terminal segment.
+        int pages = 0;
         for (long segment = PageDataLength; segment < raw.Length; segment += PageStride)
         {
-            int start = (int)segment;
-            if (!HoldsSegment(raw, start))
+            if (!HoldsSegment(raw, segment))
             {
-                int remaining = raw.Length - start;
-                if (tolerateTail && remaining == SegmentLength)
-                {
-                    body.Write(raw, source, start - source);
-                    return body.ToArray();
-                }
-                if (!tolerateTail || source == 0) return null; // the first boundary of a multi-page stream always holds a segment
+                if (!tolerateTail) return null;
+                if (raw.Length - segment == SegmentLength) pages++;
+                else if (pages == 0) return null;
                 break;
             }
-            body.Write(raw, source, start - source);
-            source = start + SegmentLength;
+            pages++;
         }
-        body.Write(raw, source, raw.Length - source);
-        return body.ToArray();
+        var body = GC.AllocateUninitializedArray<byte>(raw.Length - pages * SegmentLength);
+        for (int i = 0; i < pages; i++)
+            raw.AsSpan(i * PageStride, PageDataLength).CopyTo(body.AsSpan(i * PageDataLength));
+        raw.AsSpan(pages * PageStride).CopyTo(body.AsSpan(pages * PageDataLength));
+        return body;
     }
 }

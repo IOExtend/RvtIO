@@ -32,6 +32,38 @@ public class PagedGzipStreamTests
         return [.. raw];
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(81_919)]
+    [InlineData(81_920)]
+    [InlineData(81_921)]
+    [InlineData(245_760)]
+    [InlineData(400_001)]
+    public void PagedMemberVerifiesTheTrailerAtTheActualEndOfDeflate(int length)
+    {
+        byte[] payload = Payload(length);
+        byte[] member = length == 0
+            ? [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+            : Member(payload);
+        const int page = PagedGzipStream.PageDataLength;
+        var raw = new List<byte>();
+        for (int start = 0; start < member.Length; start += page)
+        {
+            if (start > 0) raw.AddRange(new byte[PagedGzipStream.SegmentLength]);
+            raw.AddRange(member.AsSpan(start, Math.Min(page, member.Length - start)).ToArray());
+        }
+        int end = raw.Count;
+        raw.AddRange([1, 2, 3, 4, 5]);
+        byte[] input = [.. raw];
+        Assert.Equal(payload, PagedGzipStream.Decompress(input));
+        Assert.Equal(raw.ToArray(), input);
+        input[end - 8] ^= 1;
+        Assert.Null(PagedGzipStream.Decompress(input));
+        input[end - 8] ^= 1;
+        input[end - 1] ^= 1;
+        Assert.Null(PagedGzipStream.Decompress(input));
+    }
+
     [Fact]
     public void MemberEndingBeforeTheNextSegmentPosition_DecodesWithPaddingOverThatPosition()
     {

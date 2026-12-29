@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using RvtIO.Internal;
 using RvtIO.Model;
 
@@ -20,23 +21,17 @@ internal static class SolidQuantities
     /// volumes and surfaces add up, the largest face is the largest of any solid. Null otherwise.</summary>
     internal static Shell? OfAllSolids(GeometryData? geometry)
     {
-        if (geometry?.BrepSolids is not { Count: > 0 } solids || geometry.Faces.Count == 0) return null;
+        if (geometry?.BrepSolids is not { Count: > 0 } solids || geometry.ReadFaces is not { Count: > 0 } faces) return null;
         var covered = new HashSet<int>();
         double volume = 0, surface = 0, largest = 0;
         foreach (var solid in solids)
         {
-            if (!solid.IsClosed || solid.FaceIndices.Any(i => i < 0 || i >= geometry.Faces.Count || !geometry.Faces[i].PlaneSurface))
+            if (!solid.IsClosed || OfClosedShell(faces, solid.FaceIndices, planarOnly: true) is not { } shell)
                 return null;
-            var one = new GeometryData
-            {
-                Faces = solid.FaceIndices.Select(i => geometry.Faces[i]).ToList(),
-                BrepSolids = [new GeoBrepSolid { FaceIndices = Enumerable.Range(0, solid.FaceIndices.Count).ToList(), IsClosed = true }],
-            };
-            if (OfSingleClosedShell(one) is not { } shell) return null;
             volume += shell.Volume; surface += shell.SurfaceArea; largest = Math.Max(largest, shell.LargestFaceArea);
             covered.UnionWith(solid.FaceIndices);
         }
-        return covered.Count == geometry.Faces.Count ? new Shell(volume, surface, largest) : null;
+        return covered.Count == faces.Count ? new Shell(volume, surface, largest) : null;
     }
 
     internal static Shell? OfSingleClosedShell(GeometryData? geometry)
@@ -44,13 +39,20 @@ internal static class SolidQuantities
         // faces left to be built on demand were measured before they were dropped
         if (geometry?.FacesOnDemand is { ShellMeasured: true } left) return left.Shell;
         if (geometry?.BrepSolids is not { Count: 1 } solids || !solids[0].IsClosed) return null;
+        return OfClosedShell(geometry.ReadFaces, solids[0].FaceIndices, planarOnly: false);
+    }
+
+    private static Shell? OfClosedShell(IReadOnlyList<GeoFace> source, IReadOnlyList<int> indices, bool planarOnly)
+    {
         var faces = new List<List<List<double[]>>>(); // face -> loops (outer first) -> points
-        foreach (int index in solids[0].FaceIndices)
+        foreach (int index in indices)
         {
-            if (index < 0 || index >= geometry.Faces.Count || geometry.Faces[index].OuterVertices is not { Count: >= 3 } outer) return null;
+            if ((uint)index >= (uint)source.Count) return null;
+            var face = source[index];
+            if ((planarOnly && !face.PlaneSurface) || face.OuterVertices is not { Count: >= 3 } outer) return null;
             var loops = new List<List<double[]>> { outer };
             double[] outerArea = VectorArea(outer);
-            foreach (var inner in geometry.Faces[index].InnerVertices ?? [])
+            foreach (var inner in face.InnerVertices ?? [])
             {
                 if (inner.Count < 3) return null;
                 // holes run against the outer boundary
@@ -120,7 +122,7 @@ internal static class SolidQuantities
     /// floor steps.</summary>
     internal static double? RoomPlanArea(GeometryData? boundary)
     {
-        if (boundary?.Faces is not { Count: > 0 } faces) return null;
+        if (boundary?.ReadFaces is not { Count: > 0 } faces) return null;
         double projected = 0;
         foreach (var face in faces)
         {
@@ -149,24 +151,46 @@ internal static class SolidQuantities
     private static double Dot(double[] a, double[] b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 
     /// <summary>Numbers the points of a shell, one number per position within <see cref="VertexTolerance"/>.</summary>
+    /// <remarks>A point is matched against the known points of its own tolerance cell and the 26 around it. Among several
+    /// matches it takes the one in the first cell in (x, y, z) order from (-1, -1, -1), and in that cell the one numbered
+    /// first. The points are stored in blocks of 2 x 2 x 2 tolerance cells, so a point looks in 8 blocks rather than 27 cells.</remarks>
     private sealed class VertexIndex
     {
-        private readonly Dictionary<(long, long, long), List<(double[] Point, int Id)>> _cells = new(LongTripleComparer.Instance);
+        private readonly FastMap<LongTriple, List<Entry>> _blocks = new();
         private int _count;
+
+        private readonly record struct Entry(double[] Point, int Id, long Cx, long Cy, long Cz);
 
         public int Id(double[] point)
         {
             long cx = (long)Math.Floor(point[0] / VertexTolerance), cy = (long)Math.Floor(point[1] / VertexTolerance), cz = (long)Math.Floor(point[2] / VertexTolerance);
-            for (long dx = -1; dx <= 1; dx++)
-                for (long dy = -1; dy <= 1; dy++)
-                    for (long dz = -1; dz <= 1; dz++)
-                        if (_cells.TryGetValue((cx + dx, cy + dy, cz + dz), out var known))
-                            foreach (var (other, id) in known)
-                                if (Math.Abs(other[0] - point[0]) <= VertexTolerance && Math.Abs(other[1] - point[1]) <= VertexTolerance
-                                    && Math.Abs(other[2] - point[2]) <= VertexTolerance)
-                                    return id;
-            if (!_cells.TryGetValue((cx, cy, cz), out var cell)) _cells[(cx, cy, cz)] = cell = new();
-            cell.Add((point, _count));
+            int best = -1;
+            long bestX = 0, bestY = 0, bestZ = 0;
+            // The cells cx - 1 .. cx + 1 lie in two blocks: those of cx - 1 and of cx + 1, which hold cx too. Where a cell index
+            // has run beyond the range of a long, cx - 1 and cx + 1 wrap around as they did when the cells were looked up one
+            // by one, and their blocks are not neighbours.
+            long xl = (cx - 1) >> 1, xh = (cx + 1) >> 1, yl = (cy - 1) >> 1, yh = (cy + 1) >> 1, zl = (cz - 1) >> 1, zh = (cz + 1) >> 1;
+            for (int ix = 0; ix < 2; ix++)
+                for (int iy = 0; iy < 2; iy++)
+                    for (int iz = 0; iz < 2; iz++)
+                    {
+                        if (!_blocks.TryGetValue(new LongTriple(ix == 0 ? xl : xh, iy == 0 ? yl : yh, iz == 0 ? zl : zh), out var known)) continue;
+                        foreach (ref readonly var entry in CollectionsMarshal.AsSpan(known))
+                        {
+                            long ox = entry.Cx - cx, oy = entry.Cy - cy, oz = entry.Cz - cz;
+                            if (ox is < -1 or > 1 || oy is < -1 or > 1 || oz is < -1 or > 1) continue;
+                            var other = entry.Point;
+                            if (!(Math.Abs(other[0] - point[0]) <= VertexTolerance && Math.Abs(other[1] - point[1]) <= VertexTolerance
+                                && Math.Abs(other[2] - point[2]) <= VertexTolerance)) continue;
+                            if (best >= 0 && !(ox < bestX || ox == bestX && (oy < bestY || oy == bestY
+                                    && (oz < bestZ || oz == bestZ && entry.Id < best)))) continue;
+                            (best, bestX, bestY, bestZ) = (entry.Id, ox, oy, oz);
+                        }
+                    }
+            if (best >= 0) return best;
+            ref var block = ref _blocks.GetValueRefOrAddDefault(new LongTriple(cx >> 1, cy >> 1, cz >> 1), out _);
+            block ??= new();
+            block.Add(new Entry(point, _count, cx, cy, cz));
             return _count++;
         }
     }

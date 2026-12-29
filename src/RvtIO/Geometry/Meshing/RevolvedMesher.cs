@@ -1,5 +1,6 @@
 namespace RvtIO.Geometry.Meshing;
 
+using RvtIO.Internal;
 using Pt = (double U, double V);
 
 internal static class RevolvedMesher
@@ -345,7 +346,7 @@ internal static class RevolvedMesher
         {
             var o = new List<int>();
             foreach (var k in keys) if (table.TryGetValue(k, out var l)) o.AddRange(l);
-            o.Sort();
+            IntegerSort.Sort(o);
             return o;
         }
 

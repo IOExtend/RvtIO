@@ -6,6 +6,7 @@
 *.rfa binary
 *.rws binary
 *.gz binary
+*.ttf binary
 *.png binary
 *.jpg binary
 *.jpeg binary

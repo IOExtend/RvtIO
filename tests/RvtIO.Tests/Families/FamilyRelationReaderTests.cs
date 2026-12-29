@@ -60,6 +60,29 @@ public class FamilyRelationReaderTests
             index => Assert.Null(ElementMeshes.ComputeFamilyType(document, index).Refusal));
     }
 
+    // The fixture has a linear array whose count a parameter gives. The file stores as many groups in it as that parameter
+    // gives in the saved type, the original first, and the dimensions that keep them equally spaced, which name the groups in
+    // their order.
+    [SkippableFact]
+    public void TheArrayOfAFileIsReadWithItsGroupsAndTheDimensionsThatSpaceThem()
+    {
+        var document = RvtDocument.Open(TestFiles.FindRelative("families/array-data-only-types.rfa"), new RvtReaderOptions { R22Layout = true });
+        var family = document.RawData.Family!;
+        var records = family.Records!;
+
+        var array = Assert.Single(records.Arrays);
+        var label = Assert.Single(records.Referrers, referrer => referrer.Field == "BaseArray.m_labelId");
+        Assert.Equal((array.Id, (long?)label.TargetId), (label.RecordId, array.CountParameterId));
+        Assert.Equal(ElementMeshes.ValuesOf(family.Types!.Types[family.Types.CurrentIndex])[label.TargetId], array.Groups.Count);
+        Assert.NotEmpty(array.DimensionIds);
+        Assert.All(array.DimensionIds, id =>
+        {
+            var spacing = Assert.Single(records.Dimensions, dimension => dimension.Id == id);
+            Assert.True(spacing.SpacesArray);
+            Assert.Equal(array.Groups, spacing.References.Select(reference => reference.ElementId));
+        });
+    }
+
     // An element index of a sketch constraint follows four objects of the sketch and its absorbed curves, and counts only
     // the filled places among the curves: a curve removed from a sketch leaves its place empty.
     [Theory]
@@ -78,4 +101,100 @@ public class FamilyRelationReaderTests
     [InlineData(2, 5, null)]
     public void AConstraintIndexFollowsTheAbsorbedCurvesHoweverManyTheCurvesAre(long absorbed, long element, int? curve) =>
         Assert.Equal(curve, FamilyRelationReader.ConstrainedCurve(element, absorbed, [13, 14, 15]));
+
+    // A face tag of a revolution that a combination keeps names the profile curve whose turned surface carries its corners: the
+    // curve is the one a corner lies on, a line or an arc, within the span it is drawn over.
+    private static FamilySketchLine Straight() => new(1, 9, true, [1, 0, 0], [3, 0, 0]);
+
+    private static FamilySketchLine Quarter() => new(2, 9, false, [3, 0, 0], [0, 3, 0],
+        new FamilyArc([0, 0, 0], [1, 0, 0], [0, 1, 0], 3, 0, Math.PI / 2));
+
+    [Theory]
+    [InlineData(2, 0, 0, true)]
+    [InlineData(1, 0, 0, true)]
+    [InlineData(3, 0, 0, true)]
+    [InlineData(3.5, 0, 0, false)]
+    [InlineData(2, 0.001, 0, false)]
+    [InlineData(2, 0, 0.001, false)]
+    public void ACornerIsOnAStraightLineWhereItLiesBetweenItsEnds(double x, double y, double z, bool on) =>
+        Assert.Equal(on, FamilyRelationReader.OnCurve(Straight(), [x, y, z]));
+
+    [Theory]
+    [InlineData(3, 0, 0, true)]
+    [InlineData(0, 3, 0, true)]
+    [InlineData(2.1213203435596424, 2.1213203435596424, 0, true)]
+    [InlineData(-2.1213203435596424, 2.1213203435596424, 0, false)]
+    [InlineData(2.1213203435596424, 2.1213203435596424, 0.001, false)]
+    [InlineData(2, 2, 0, false)]
+    public void ACornerIsOnAnArcWhereItLiesOnTheCircleWithinTheAngleItIsDrawnOver(double x, double y, double z, bool on) =>
+        Assert.Equal(on, FamilyRelationReader.OnCurve(Quarter(), [x, y, z]));
+
+    [Theory]
+    [InlineData(double.NaN, Math.PI / 2, 3)]
+    [InlineData(0, double.NaN, 3)]
+    [InlineData(0, double.PositiveInfinity, 3)]
+    [InlineData(0, Math.PI / 2, double.NaN)]
+    [InlineData(0, Math.PI / 2, double.PositiveInfinity)]
+    [InlineData(0, Math.PI / 2, 0)]
+    public void MalformedArcsDoNotMatchACorner(double start, double end, double radius)
+    {
+        var line = Quarter();
+        var malformed = line with { Arc = line.Arc! with { StartAngle = start, EndAngle = end, Radius = radius } };
+
+        Assert.False(FamilyRelationReader.OnCurve(malformed, radius == 0 ? [0, 0, 0] : [3, 0, 0]));
+    }
+
+    [Theory]
+    [InlineData(true, true, 0, true)]
+    [InlineData(false, true, 0, false)]
+    [InlineData(true, false, 0, false)]
+    [InlineData(true, true, 1, false)]
+    public void AnAngularDimensionReadsItsSectorFromTheQueuedArc(bool sectorSet, bool originSet, int arcSlot, bool read)
+    {
+        var walk = new WideBlockWalker.Walk();
+        walk.Queue.Add(12);
+        walk.Captures.Add(new("AngularDim.m_sectorHasBeenSet", WideBlockWalker.CaptureKind.Integer, sectorSet ? 1 : 0, 0, null, true, -1, "", ""));
+        walk.Captures.Add(new("AngularDim.m_originIsSet", WideBlockWalker.CaptureKind.Integer, originSet ? 1 : 0, 0, null, true, -1, "", ""));
+        walk.Captures.Add(new("AngularDim.m_pDimArc", WideBlockWalker.CaptureKind.PointerClass, 12, 0, null, true, -1, "", "", QueuePosition: arcSlot));
+        void Real(string key, double value, int slot) => walk.Captures.Add(new(key, WideBlockWalker.CaptureKind.Real, 0, value, null, slot < 0, slot, "", ""));
+        for (int i = 0; i < 3; i++)
+        {
+            Real($"AngularDim.m_origin@{i}", i + 1, -1);
+            Real($"Dimension.m_planeNormal@{i}", i == 2 ? 1 : 0, -1);
+            Real($"GArc.m_center@{i}", i + 2, 0);
+        }
+        Real("GArc.m_radius", 2, 0);
+
+        var sector = new FamilyRelationReader.Record(1, "AngularDim", null!, walk).ReadSector();
+        if (!read) { Assert.Null(sector); return; }
+        Assert.NotNull(sector);
+        Assert.Equal([1, 2, 3], sector.Origin);
+        Assert.Equal([2, 3, 4], sector.Centre);
+        Assert.Equal([0, 0, 1], sector.Normal);
+        Assert.Equal(2, sector.Radius);
+    }
+
+    [Fact]
+    public void ARevolutionFaceTagNamesOnlyTheCurveThatCarriesAllItsCorners()
+    {
+        var side = new FamilySketchLine(1, 9, true, [-2, 0, 0], [-2, 0, 1]);
+        var cap = new FamilySketchLine(2, 9, true, [0, 0, 0], [-2, 0, 0]);
+        double[][] corners = [[2, 0, 0], [0, 2, 0], [0, 2, 1], [2, 0, 1]];
+        int? Curve(double[][] points, params FamilySketchLine[] profile) =>
+            FamilyRelationReader.TurnedProfileCurve(points, profile, [0, 0, 0], [0, 0, 1], [1, 0, 0]);
+
+        Assert.Equal(side.Id, Curve(corners, cap, side));
+        Assert.Null(Curve(corners, cap, side, side with { Id = 3 }));
+        Assert.Null(Curve([.. corners, [1, 0, 0.5]], cap, side));
+    }
+
+    [Fact]
+    public void ACornerIsOnNoEllipseOrPointOfTheReader()
+    {
+        var ellipse = new FamilySketchLine(3, 9, false, [3, 0, 0], [3, 0, 0],
+            Ellipse: new FamilyEllipse([0, 0, 0], [1, 0, 0], [0, 1, 0], 3, 2, 0, 2 * Math.PI));
+
+        Assert.False(FamilyRelationReader.OnCurve(ellipse, [3, 0, 0]));
+        Assert.False(FamilyRelationReader.OnCurve(new FamilySketchLine(4, 9, false, [0, 0, 0], [0, 0, 0]), [0, 0, 0]));
+    }
 }

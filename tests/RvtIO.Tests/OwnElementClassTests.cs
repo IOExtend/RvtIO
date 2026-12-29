@@ -40,6 +40,42 @@ public class OwnElementClassTests
         Reject(bytes, 3708);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void BlockScansKeepTheFirstNameInPartitionOrder(bool scratch)
+    {
+        using var storage = new MemoryStream();
+        var chunks = new PartitionChunks(scratch ? new PartitionChunks.Backing(storage) : null);
+        chunks.Add(NameHolder("first"));
+        chunks.Add(NameHolder("later"));
+        var state = new ParsingState
+        {
+            Chunks = chunks,
+            NonRecordChunks = chunks.Select([0]),
+            RecordChunks = chunks.Select([1]),
+        };
+
+        RvtFileReader.ParseBlocks(state, null);
+
+        Assert.Equal("first", state.ElementNameTable[42]);
+        Assert.Equal(42u, state.NameHolderTarget[13]);
+
+        static byte[] NameHolder(string name)
+        {
+            var result = new byte[64 + name.Length * 2];
+            result[0] = 1;
+            BitConverter.TryWriteBytes(result.AsSpan(4), 13u);
+            result.AsSpan(8, 28).Fill(0xff);
+            result[40] = 1;
+            BitConverter.TryWriteBytes(result.AsSpan(44), 42u);
+            BitConverter.TryWriteBytes(result.AsSpan(48), name.Length);
+            System.Text.Encoding.Unicode.GetBytes(name, result.AsSpan(52));
+            BitConverter.TryWriteBytes(result.AsSpan(52 + name.Length * 2), -2000011);
+            return result;
+        }
+    }
+
     [Fact]
     public void WrongFooter_Rejects()
     {
@@ -56,6 +92,74 @@ public class OwnElementClassTests
         byte[] bytes = Frame(3708);
         BitConverter.GetBytes(owner).CopyTo(bytes, 0);
         Reject(bytes, 3708);
+    }
+
+    [Fact]
+    public void OwnClassReadsTheFullElementTailAfterAVariableLengthPointer()
+    {
+        byte[] source = Frame(3708);
+        // The first non-null pointer carries a class tag even for an external handle.
+        byte[] frame = [.. source[..14], .. BitConverter.GetBytes(19u), 0, 0, .. source[18..]];
+        uint size = (uint)frame.Length - 16;
+        BitConverter.TryWriteBytes(frame.AsSpan(8), size);
+        BitConverter.TryWriteBytes(frame.AsSpan(frame.Length - 4), size);
+        Assert.True(TfBlockDeserializer.TryExtractOwnElementClass(frame, 0, size, 3708, out int owner));
+        Assert.Equal(123, owner);
+
+        const int scalarBytes = 8 * sizeof(int) + 3;
+        int ownerOffset = frame.Length - sizeof(uint) - scalarBytes;
+        var foreign = (byte[])frame.Clone();
+        BitConverter.TryWriteBytes(foreign.AsSpan(ownerOffset - sizeof(uint)), 2u);
+        Reject(foreign, 3708);
+        var other = (byte[])frame.Clone();
+        BitConverter.TryWriteBytes(other.AsSpan(ownerOffset), 124);
+        Reject(other, 3708);
+
+        for (int missing = 1; missing <= scalarBytes; missing++)
+        {
+            var shorter = frame[..^missing];
+            uint remaining = size - (uint)missing;
+            BitConverter.TryWriteBytes(shorter.AsSpan(8), remaining);
+            BitConverter.TryWriteBytes(shorter.AsSpan(shorter.Length - 4), remaining);
+            Reject(shorter, 3708);
+        }
+    }
+
+    [Theory]
+    [InlineData(0u, 37, true)]
+    [InlineData(uint.MaxValue, 0, true)]
+    [InlineData(0u, 65000, false)]
+    [InlineData(1u, 37, true)]
+    [InlineData(1u, 65000, false)]
+    public void OwnerCheckValidatesTagsOnBothSidesOfConstraints(uint constraints, ushort cellTag, bool valid)
+    {
+        byte[] source = Frame(3708);
+        byte[] entries = constraints == 1 ? [1, 0, 0, 0, 37, 0] : [];
+        byte[] frame = [.. source[..14], 1, 0, 0, 0, 37, 0, .. source[18..38],
+            .. BitConverter.GetBytes(constraints), .. entries, 2, 0, 0, 0, .. BitConverter.GetBytes(cellTag), .. source[46..]];
+        uint size = (uint)frame.Length - 16;
+        BitConverter.TryWriteBytes(frame.AsSpan(8), size);
+        BitConverter.TryWriteBytes(frame.AsSpan(frame.Length - 4), size);
+        byte[] padded = [0, 0, .. frame, 0];
+        Assert.Equal(valid, TfBlockDeserializer.TryExtractOwnElementClass(padded, 2, size, 3708, out int owner));
+        Assert.Equal(valid ? 123 : -1, owner);
+        padded[20] = 0xff;
+        padded[21] = 0xff;
+        Assert.False(TfBlockDeserializer.TryExtractOwnElementClass(padded, 2, size, 3708, out _));
+    }
+
+    [Fact]
+    public void InlinePointerConsumesItsGInfoBeforeOwnerValidation()
+    {
+        byte[] source = Frame(3708);
+        byte[] frame = [.. source[..14], 1, 0, 0, 0, 4, 0, 8, 0, .. source[18..]];
+        uint size = (uint)frame.Length - 16;
+        BitConverter.TryWriteBytes(frame.AsSpan(8), size);
+        BitConverter.TryWriteBytes(frame.AsSpan(frame.Length - 4), size);
+        Assert.True(TfBlockDeserializer.TryExtractOwnElementClass(frame, 0, size, 3708, out int owner));
+        Assert.Equal(123, owner);
+        frame[20] = 9;
+        Reject(frame, 3708);
     }
 
     [Fact]
@@ -120,6 +224,86 @@ public class OwnElementClassTests
         Assert.Equal(new StairComponentSource.ElementClassRoot(2, null), walked.OwnedElementClassRoots[123]);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SmallElementClassesComeFromTheirProjectRecordsEvenWhenAnotherPartitionCannotBeFramed(bool removeFamilyRecords)
+    {
+        const ushort linePattern = 2325, material = 2486;
+        byte[] pattern = Frame(linePattern), paint = Frame(material);
+        BitConverter.GetBytes(456u).CopyTo(paint, 0);
+        BitConverter.GetBytes(456).CopyTo(paint, 50);
+        // A loaded family can reuse both IDs. Neither of its roots belongs to the project table.
+        byte[] family = Frame(157);
+        byte[] stream = removeFamilyRecords ? [.. pattern, .. paint] : [.. family, .. pattern, .. paint, .. paint];
+        int start = removeFamilyRecords ? 0 : family.Length;
+        var state = new ParsingState
+        {
+            AllKnownIds = [123, 456],
+            ElemRecOwningElementIds = new() { [123] = -1, [456] = -1 },
+            Chunks = [stream],
+            FramedPartitions = [new PartitionFraming.Framed([stream],
+                [new(102, 123, start, pattern.Length), new(102, 456, start + pattern.Length, paint.Length)], 4), null],
+        };
+        Element[] elements = [new() { Id = 123 }, new() { Id = 456 }];
+
+        RvtFileReader.RunTfStreamWalk(state);
+        StairComponentSource.Apply(elements, state);
+
+        Assert.Multiple(
+            () => Assert.Equal("LinePatternElem", elements[0].RootClassName),
+            () => Assert.Equal("MaterialElem", elements[1].RootClassName),
+            () => Assert.Equal((linePattern, material), (state.ElemClassIdx[123], state.ElemClassIdx[456])));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ARootTheWalkCannotAnchorOnIsHandedOverByTheFraming(bool framed)
+    {
+        // The only block of a chunk, with the end of the chunk behind it: no item follows that would confirm it. Removing the superseded
+        // copies in front of a block leaves it like this.
+        byte[] root = Frame(37);
+        byte[] stream = [.. root, .. Enumerable.Repeat((byte)0xAB, 12)];
+        var state = new ParsingState
+        {
+            AllKnownIds = [123], Chunks = [stream],
+            FramedPartitions = framed ? [new PartitionFraming.Framed([stream], [new(102, 123, 0, root.Length)], 4)] : null,
+        };
+
+        RvtFileReader.RunTfStreamWalk(state);
+
+        Assert.Equal(framed, state.NativeParams.TryGetValue(123, out var native) && native.Fields["m_id"] == 123);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void UnframedBytesCannotSupplyOrInvalidateAnOwnClass(bool hasSchemaSeed, bool duplicate)
+    {
+        const ushort material = 2486;
+        byte[] stream = Frame(material);
+        var state = new ParsingState
+        {
+            WideSchema = hasSchemaSeed ? new FileSchema(new SchemaDocument()) : null,
+            R22View = hasSchemaSeed,
+            AllKnownIds = [123],
+            ElemRecOwningElementIds = new() { [123] = -1 },
+            Chunks = [duplicate ? [.. stream, .. stream] : stream],
+            FramedPartitions = [null],
+        };
+        if (hasSchemaSeed) state.OwnedElementClassRoots[123] = new(1, material);
+        var element = new Element { Id = 123 };
+
+        RvtFileReader.RunTfStreamWalk(state);
+        StairComponentSource.Apply([element], state);
+
+        Assert.Empty(state.WalkedElementClassRoots);
+        Assert.Equal(hasSchemaSeed ? "MaterialElem" : null, element.RootClassName);
+    }
+
     [Fact]
     public void AFileWithItsOwnClassSchema_CountsTheRecordInPlaceOfTheSeededRoot_AndKeepsTheSeedOfARootLeftWithoutA2022Class()
     {
@@ -165,8 +349,10 @@ public class OwnElementClassTests
         Assert.Equal([123u], state.BlockOnlyIds);
     }
 
-    [Fact]
-    public void CrossingGeometryUsesOnlyItsOwnBytesAndLeavesContiguousGeometryQueued()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CrossingGeometryUsesOnlyItsOwnBytesAndLeavesContiguousGeometryQueued(bool storeSegments)
     {
         var contiguous = Frame(2007);
         var large = new byte[144];
@@ -180,11 +366,16 @@ public class OwnElementClassTests
         BitConverter.GetBytes((uint)(large.Length - 16)).CopyTo(large, 8);
         BitConverter.GetBytes((uint)(large.Length - 16)).CopyTo(large, large.Length - 4);
         BitConverter.GetBytes(789u).CopyTo(small, 0);
+        using var scratch = new MemoryStream();
+        var segments = new PartitionChunks(storeSegments ? new PartitionChunks.Backing(scratch) : null)
+        {
+            contiguous, large[..20], Array.Empty<byte>(), large[20..], small[..24], small[24..],
+        };
         var state = new ParsingState
         {
             AllKnownIds = [123, 456, 789],
-            FramedPartitions = [new PartitionFraming.Framed(
-                [contiguous, large[..20], [], large[20..], small[..24], small[24..]],
+            Chunks = segments,
+            FramedPartitions = [new PartitionFraming.Framed(segments,
                 [new(102, 123, 0, contiguous.Length), new(102, 456, contiguous.Length, large.Length),
                  new(102, 789, contiguous.Length + large.Length, small.Length)], 4)],
         };
@@ -192,7 +383,13 @@ public class OwnElementClassTests
 
         RvtFileReader.ParseFramedBlocks(state, collectBlockOnlyIds: true, pending);
 
-        Assert.Same(contiguous, Assert.Single(pending).Chunk);
+        var job = Assert.Single(pending);
+        if (storeSegments)
+        {
+            Assert.Empty(job.Chunk);
+            Assert.Equal(contiguous, job.Stored!.Value.Read().Data);
+        }
+        else Assert.Same(contiguous, job.Chunk);
         Assert.Equal("East", state.ViewNames[456]);
         Assert.False(state.ViewNames.ContainsKey(789));
         Assert.Equal(2, state.BlockClassInventory[2007].Count);
@@ -226,6 +423,107 @@ public class OwnElementClassTests
         Assert.Contains("East", state.ElemStrings[123]);
         Assert.Equal(state.ElemStrings[123], state.ElemStrings[456]);
         Assert.Equal("East", state.ViewNames[456]);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FramedBlockReplayKeepsFirstFamilyDefaultsAndStillQueuesFamilyCuts(bool storeSegments)
+    {
+        static byte[] Symbol(uint owner, int value, string name)
+        {
+            var bytes = new byte[448];
+            using var writer = new BinaryWriter(new MemoryStream(bytes));
+            writer.Write(owner); writer.Write(0); writer.Write(bytes.Length - 16); writer.Write(0x0725);
+            writer.Write(name.Length); writer.Write(System.Text.Encoding.Unicode.GetBytes(name));
+            writer.Write(-1); writer.Write(0x0EB6); writer.Write(new byte[6]); writer.Write(-1); writer.Write(100001);
+            writer.BaseStream.Position = 96;
+            writer.Write((double)value); writer.Write(-1); writer.Write(100002);
+            writer.BaseStream.Position = 160;
+            writer.Write(-1); writer.Write(100003); writer.Write(value); writer.Write(1);
+            writer.BaseStream.Position = 224;
+            writer.Write(value); writer.Write(100004); writer.Write(new byte[12]); writer.Write(-1);
+            writer.BaseStream.Position = bytes.Length - 4;
+            writer.Write(bytes.Length - 16);
+            return bytes;
+        }
+
+        var first = Symbol(123, 700, "first");
+        var later = Symbol(123, 800, "later");
+        var added = Symbol(456, 900, "added");
+        // The crossing frame contributes defaults, but only contiguous frames can queue cuts.
+        using var scratch = new MemoryStream();
+        var segments = new PartitionChunks(storeSegments ? new PartitionChunks.Backing(scratch) : null);
+        foreach (var bytes in new[] { first[..32], first[32..], later, added }) segments.Add(bytes);
+        var state = new ParsingState
+        {
+            AllKnownIds = [123],
+            Chunks = segments,
+            FramedPartitions = [new PartitionFraming.Framed(segments,
+                [new(102, 123, 0, first.Length), new(102, 123, first.Length, later.Length),
+                 new(102, 456, first.Length + later.Length, added.Length)], 4)],
+        };
+        RvtFileReader.ParseFramedBlocks(state, collectBlockOnlyIds: true, []);
+        Assert.False(state.FamilySymbolBlockStrings.ContainsKey(456));
+
+        state.AllKnownIds.UnionWith(state.BlockOnlyIds);
+        var pending = new List<BlockParser.PendingGRep>();
+        RvtFileReader.ParseFramedBlocks(state, collectBlockOnlyIds: false, pending, repeatOfFirstPass: true);
+
+        Assert.Equal([123u, 456u], pending.Select(job => job.Eid));
+        Assert.All(pending, job => Assert.True(job.IsFamilyCut));
+        foreach (var job in pending)
+        {
+            var expected = job.Eid == 123 ? later : added;
+            if (storeSegments)
+            {
+                Assert.Empty(job.Chunk);
+                var (bytes, start) = job.Stored!.Value.Read();
+                Assert.Equal(expected, bytes.AsSpan(start, expected.Length).ToArray());
+            }
+            else Assert.Same(expected, job.Chunk);
+        }
+        Assert.Equal("first", state.FamilySymbolBlockStrings[123][100001]);
+        Assert.Equal("added", state.FamilySymbolBlockStrings[456][100001]);
+        foreach (var (owner, value) in new[] { (123u, 700), (456u, 900) })
+        {
+            Assert.Equal((double)value, state.FamilySymbolBlockDoubles[owner][100002]);
+            Assert.Equal(value, state.FamilySymbolBlockInts[owner][100003]);
+            Assert.Equal(value, state.FamilySymbolBlockElemIds[owner][100004]);
+        }
+    }
+
+    [Fact]
+    public void FramedBlockReplayUsesRecordReferencesForPlacementsAndScansNewOwners()
+    {
+        static byte[] Instance(uint owner, int symbol)
+        {
+            var bytes = new byte[120];
+            BitConverter.GetBytes(owner).CopyTo(bytes, 0);
+            BitConverter.GetBytes(bytes.Length - 16).CopyTo(bytes, 8);
+            BitConverter.GetBytes(0x0702).CopyTo(bytes, 12);
+            foreach (int offset in new[] { 16, 48, 80 }) BitConverter.GetBytes(1d).CopyTo(bytes, offset);
+            BitConverter.GetBytes(symbol).CopyTo(bytes, 112);
+            BitConverter.GetBytes(bytes.Length - 16).CopyTo(bytes, 116);
+            return bytes;
+        }
+
+        var state = new ParsingState
+        {
+            AllKnownIds = [123, 789],
+            Records = new() { [123] = new() { References = [789] }, [789] = new() { References = [123] } },
+            FramedPartitions = [new PartitionFraming.Framed(
+                [Instance(123, 456), Instance(123, 789), Instance(789, 456), Instance(456, 123)],
+                [new(102, 123, 0, 120), new(102, 123, 120, 120), new(102, 789, 240, 120), new(102, 456, 360, 120)], 4)],
+        };
+        RvtFileReader.ParseFramedBlocks(state, collectBlockOnlyIds: true, []);
+        Assert.Equal(789, Assert.Single(state.FamilyInstanceTransforms).Value.SymbolId);
+
+        state.AllKnownIds.UnionWith(state.BlockOnlyIds);
+        RvtFileReader.ParseFramedBlocks(state, collectBlockOnlyIds: false, [], repeatOfFirstPass: true);
+        Assert.Equal(789, state.FamilyInstanceTransforms[123].SymbolId);
+        Assert.False(state.FamilyInstanceTransforms.ContainsKey(789));
+        Assert.Equal(123, state.FamilyInstanceTransforms[456].SymbolId);
     }
 
     [Fact]
@@ -291,8 +589,171 @@ public class OwnElementClassTests
         Assert.DoesNotContain(999u, state.BlockOnlyIds);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ParseBlocks_KeepsTheLegacyScanOrderWithScratchSegments(bool storeSegments)
+    {
+        byte[] known = Frame(0x07D7), discovered = Frame(0x07D7);
+        BitConverter.GetBytes(456u).CopyTo(discovered, 0);
+        using var scratch = new MemoryStream();
+        var segments = new PartitionChunks(storeSegments ? new PartitionChunks.Backing(scratch) : null);
+        segments.Add(known);
+        segments.Add(discovered);
+        var state = new ParsingState
+        {
+            AllKnownIds = [123],
+            Chunks = segments,
+            NonRecordChunks = segments,
+        };
+
+        RvtFileReader.ParseBlocks(state, null);
+
+        Assert.Equal([456u], state.BlockOnlyIds);
+        Assert.Equal(4, state.BlockClassInventory[0x07D7].Count);
+        Assert.Equal(storeSegments ? known.Length + discovered.Length : 0, scratch.Length);
+    }
+
     [Fact]
-    public void TheGeometryOfARecordThatRunsIntoTheNextSegmentOrIsOverTheSizeLimit_IsNotDecoded()
+    public void PendingGeometryUsesTheExactRecordAfterAShorterSegmentReusesTheBuffer()
+    {
+        var first = Frame(0x07D7);
+        var last = Frame(0x07D6);
+        BitConverter.GetBytes(456u).CopyTo(last, 0);
+        first[16] = 13;
+        last[16] = 27;
+        using var scratch = new MemoryStream();
+        var segments = new PartitionChunks(new PartitionChunks.Backing(scratch));
+        segments.Add([0, 0, 0, 0, .. first]);
+        segments.Add([0, .. last]);
+        var state = new ParsingState
+        {
+            Chunks = segments, AllKnownIds = [123, 456], CollectBlockClassInventory = true,
+            FramedPartitions = [new PartitionFraming.Framed(segments,
+                [new(103, 123, 4, first.Length), new(103, 456, 5 + first.Length, last.Length)], 4)],
+        };
+        var pending = new List<BlockParser.PendingGRep>();
+
+        RvtFileReader.ParseFramedBlocks(state, collectBlockOnlyIds: false, pending);
+
+        Assert.Equal([123u, 456u], pending.Select(p => p.Eid));
+        Assert.Equal(13, state.BlockClassInventory[0x07D7].SampleData![0]);
+        Assert.Equal(27, state.BlockClassInventory[0x07D6].SampleData![0]);
+        Assert.All(pending, p => Assert.Empty(p.Chunk));
+        Assert.Equal(first, pending[0].Stored!.Value.Read().Data);
+        Assert.Equal(last, pending[1].Stored!.Value.Read().Data);
+    }
+
+    [Fact]
+    public void FramedClassCountIncludesAnOwnedRootWithAMismatchedHeader()
+    {
+        var first = Frame(3708);
+        var second = Frame(157);
+        BitConverter.GetBytes(456u).CopyTo(second, 0);
+        var state = new ParsingState
+        {
+            ElemRecOwningElementIds = new() { [123] = -1 },
+            FramedPartitions = [new PartitionFraming.Framed([first, second],
+                [new(102, 123, 0, first.Length, 3708), new(102, 123, first.Length, second.Length, 157)], 4)],
+        };
+
+        RvtFileReader.RecordFramedRoots(state);
+
+        Assert.Equal(new StairComponentSource.ElementClassRoot(2, null), state.OwnedElementClassRoots[123]);
+        Assert.Equal(state.OwnedElementClassRoots[123], state.WalkedElementClassRoots[123]);
+        Assert.Equal(3708, state.ElemClassIdx[123]);
+    }
+
+    [Theory]
+    [InlineData(true, 3524, -2000011)]
+    [InlineData(false, 1913, -2000032)]
+    public void PartialFramingOnlySeedsClassHintsFromMatchingRoots(bool matchingOwner, ushort expectedClass, int expectedCategory)
+    {
+        byte[] wall = Frame(3524), floor = Frame(1913);
+        if (!matchingOwner) BitConverter.GetBytes(999).CopyTo(wall, 50);
+        const uint size = 2_000_000;
+        Array.Resize(ref wall, (int)size + 16);
+        BitConverter.TryWriteBytes(wall.AsSpan(8), size);
+        BitConverter.TryWriteBytes(wall.AsSpan(wall.Length - 4), size);
+        // The wall is framed but unavailable to the scan. The floor is in the
+        // readable bytes of a partition that could not be framed.
+        var state = new ParsingState
+        {
+            AllKnownIds = [123],
+            ElemRecOwningElementIds = new() { [123] = -1 },
+            Chunks = [wall, [.. floor, .. floor]],
+            FramedPartitions = [new PartitionFraming.Framed([wall], [new(102, 123, 0, wall.Length)], 4), null],
+        };
+
+        RvtFileReader.RunTfStreamWalk(state);
+        var element = new Element { Id = 123, CategoryId = -2000032 };
+        ElementBuilder.PostProcess(new RevitFileInfo { Elements = [element] }, state);
+
+        Assert.Equal(expectedClass, state.ElemClassIdx[123]);
+        Assert.Equal(matchingOwner ? expectedClass : (ushort?)null, state.WalkedElementClassRoots[123].ClassId);
+        Assert.Equal(expectedCategory, element.CategoryId);
+    }
+
+    [Theory]
+    [InlineData(2, false, true)]
+    [InlineData(2, true, true)]
+    [InlineData(1, false, false)]
+    public void AFullyFramedFileSeedsTheClassHintFromItsProjectRecordsBeforeTheScan(int copies, bool largeCopies, bool tableOwner)
+    {
+        // A family block of the same id comes first in the stream: the scan must not decide the class of the element.
+        byte[] family = Frame(1913);
+        var framed = new List<PartitionFraming.Framed?>();
+        for (int copy = 0; copy < copies; copy++)
+        {
+            byte[] wall = Frame(3524);
+            if (largeCopies)
+            {
+                const uint size = 2_000_000;
+                Array.Resize(ref wall, (int)size + 16);
+                BitConverter.TryWriteBytes(wall.AsSpan(8), size);
+                BitConverter.TryWriteBytes(wall.AsSpan(wall.Length - 4), size);
+            }
+            framed.Add(new PartitionFraming.Framed([wall], [new(102, 123, 0, wall.Length)], 4));
+        }
+        var state = new ParsingState { AllKnownIds = [123], Chunks = [family], FramedPartitions = framed };
+        if (tableOwner) state.ElemRecOwningElementIds = new() { [123] = -1 };
+
+        RvtFileReader.RunTfStreamWalk(state);
+        var element = new Element { Id = 123, CategoryId = -2000011 };
+        ElementBuilder.PostProcess(new RevitFileInfo { Elements = [element] }, state);
+
+        Assert.Equal(3524, state.ElemClassIdx[123]);
+        Assert.Equal(-2000011, element.CategoryId);
+        // the own class is still only read from a unique, verified root
+        Assert.Equal(copies == 1 && tableOwner ? (ushort?)3524 : null, state.WalkedElementClassRoots.GetValueOrDefault(123u)?.ClassId);
+    }
+
+    [Fact]
+    public void FramedScheduleRecoveryKeepsTheSourceRecordLocation()
+    {
+        byte[] schedule = Frame(1012);
+        using var scratch = new MemoryStream();
+        var segments = new PartitionChunks(new PartitionChunks.Backing(scratch));
+        segments.Add(schedule[..15]);
+        segments.Add(schedule[15..]);
+        var item = new PartitionFraming.ProjectItem(102, 123, 0, schedule.Length);
+        var frame = new PartitionFraming.Framed(segments, [item], 4);
+        var state = new ParsingState { AllKnownIds = [123], FramedPartitions = [frame] };
+        var deferred = new List<(PartitionFraming.Framed Frame, PartitionFraming.ProjectItem Item, ushort Class, uint Owner)>();
+
+        RvtFileReader.RecordFramedRoots(state, deferred);
+
+        var source = Assert.Single(deferred);
+        Assert.Same(frame, source.Frame);
+        Assert.Equal(item, source.Item);
+        Assert.Equal((1012, 123u), ((int)source.Class, source.Owner));
+        Assert.Equal(schedule.Length, scratch.Length);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TheGeometryOfARecordThatRunsIntoTheNextSegmentOrIsOverTheSizeLimit_IsNotDecoded(bool storeSegments)
     {
         byte[] crossing = Frame(0x07D7), whole = Frame(0x07D7);
         BitConverter.GetBytes(456u).CopyTo(whole, 0);
@@ -304,10 +765,15 @@ public class OwnElementClassTests
         BitConverter.GetBytes((ushort)0x07D7).CopyTo(large, 12);
         BitConverter.GetBytes(size).CopyTo(large, 16 + (int)size - 4);
         byte[] stream = [.. crossing, .. whole, .. large];
+        using var scratch = new MemoryStream();
+        var segments = new PartitionChunks(storeSegments ? new PartitionChunks.Backing(scratch) : null);
+        segments.Add(stream[..10]);
+        segments.Add(stream[10..]);
         var state = new ParsingState
         {
             AllKnownIds = [123, 456, 789],
-            FramedPartitions = [new PartitionFraming.Framed([stream[..10], stream[10..]],
+            Chunks = segments,
+            FramedPartitions = [new PartitionFraming.Framed(segments,
                 [new(103, 123, 0, crossing.Length), new(103, 456, crossing.Length, whole.Length),
                  new(103, 789, crossing.Length + whole.Length, large.Length)], 4)],
         };
@@ -317,6 +783,15 @@ public class OwnElementClassTests
 
         Assert.Equal(3, state.BlockClassInventory[0x07D7].Count);
         Assert.Equal([456u], pending.Select(p => p.Eid));
+        if (storeSegments)
+        {
+            Assert.Equal(stream.Length, scratch.Length);
+            var job = Assert.Single(pending);
+            Assert.Empty(job.Chunk);
+            var (data, start) = job.Stored!.Value.Read();
+            Assert.Equal(0, start);
+            Assert.Equal(whole, data);
+        }
     }
 
     // TESTFILE.rvt is saved in five increments; reading it with and without the removal of the superseded copies changes the records around

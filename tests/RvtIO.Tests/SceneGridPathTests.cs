@@ -1,5 +1,6 @@
 using System.Text;
 using IOScene;
+using RvtIO.Internal;
 using RvtIO.Meshes;
 using RvtIO.Model;
 using RvtIO.Parsing;
@@ -97,6 +98,49 @@ public class SceneGridPathTests
                 Id(w, member);
             }
         }
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void FramedGridReadsOnlyKnownGridBlocksAndRejectsDuplicateRoots(bool savedClass, bool duplicate)
+    {
+        using var bytes = new MemoryStream();
+        using var writer = new BinaryWriter(bytes);
+        writer.Write(200u);
+        writer.Write(0);
+        writer.Write(0);
+        writer.Write((ushort)9);
+        writer.Write(200);
+        Text(writer, "Chain");
+        writer.Write(2);
+        writer.Write(0); writer.Write(201);
+        writer.Write(1); writer.Write(202);
+        int size = (int)bytes.Length - 12;
+        writer.Write(size);
+        bytes.Position = 8;
+        writer.Write(size);
+        var block = bytes.ToArray();
+
+        using var scratch = new MemoryStream();
+        var segments = new PartitionChunks(new PartitionChunks.Backing(scratch));
+        segments.Add(block);
+        segments.Add(new byte[20]);
+        segments.Add(new byte[20]);
+        // Neither an unrelated class nor an unknown owner needs its payload.
+        scratch.SetLength(block.Length);
+        var item = new PartitionFraming.ProjectItem(102, 200, 0, block.Length, savedClass ? (ushort)9 : null);
+        var frame = new PartitionFraming.Framed(segments,
+            [item, new(102, 200, block.Length, 20, 3), new(102, 500, block.Length + 20, 20)], 4);
+        if (duplicate) frame.Items.Add(item);
+        var state = new ParsingState { Chunks = segments, AllKnownIds = [200], FramedPartitions = [frame] };
+
+        RvtFileReader.ReadNarrowGridAxes(state, new GridAxisReader(GridSchema(false), new Dictionary<Guid, SchemaField[]?>()));
+
+        var (_, members) = state.GridAxes!.Value;
+        if (duplicate) Assert.Empty(members);
+        else Assert.Equal(new[] { 201, 202 }, members.Order());
     }
 
     private static Element LineElement(int id, string name) => new()

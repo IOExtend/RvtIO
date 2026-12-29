@@ -1647,17 +1647,20 @@ public class ElevationPrinterTests
         Assert.Equal(drawn, content?.Edges.Any(edge => edge.CategoryId == wall.CategoryId) == true);
     }
 
-    // 0x88204 is a face of the solid, 0x8204 what remains of a face after a cut; a face with no flags read stays.
+    // 0x88204 is a face of the solid, 0x8204 what remains of a face after a cut; a face with no flags read stays. A face an
+    // instance places keeps no flags, only that it is a copy of such remains.
     [Theory]
-    [InlineData(null, true)]
-    [InlineData(0x88204u, true)]
-    [InlineData(0x8204u, false)]
-    public void Collect_LeavesOutAFaceThatIsAnEarlierStateOfItsSolid(uint? flags, bool drawn)
+    [InlineData(null, false, true)]
+    [InlineData(0x88204u, false, true)]
+    [InlineData(0x8204u, false, false)]
+    [InlineData(null, true, false)]
+    public void Collect_LeavesOutAFaceThatIsAnEarlierStateOfItsSolid(uint? flags, bool placedFromRetired, bool drawn)
     {
         var view = SectionView(900, [10, 0, 0]);
         var wall = QuadWall(901, [[7, 0, 0], [7, 3, 0], [7, 3, 2], [7, 0, 2]], [1, 0, 0]);
         wall.Geometry!.Faces[0].PlaneSurface = true;
         wall.Geometry.Faces[0].GInfoFlags = flags;
+        wall.Geometry.Faces[0].PlacedFromRetired = placedFromRetired;
 
         var content = ElevationPrinter.Collect(Document(view, wall), "east", planeView: view);
 
@@ -12543,9 +12546,9 @@ public class ElevationPrinterTests
 
         Assert.Equal(opaque ? 2 : 0, CountOccurrences(page.Content, " 13.5 re f\n"));
         Assert.Equal(2, CountOccurrences(page.Content, "BT /F2 "));
-        if (opaque && OperatingSystem.IsWindows() && font.Name.Equals("Arial", StringComparison.OrdinalIgnoreCase))
+        if (opaque && font.HasArialMetrics)
         {
-            Assert.Contains(" 39.1875 13.5 re f\n", page.Content);
+            Assert.Contains(" 39 13.5 re f\n", page.Content);
             Assert.Contains(" 6.75 13.5 re f\n", page.Content);
         }
     }
@@ -13979,6 +13982,26 @@ public class ElevationPrinterTests
 
         Assert.Equal(2, content.Faces.Count);
         Assert.Equal(6, content.Edges.Count);
+    }
+
+    [Theory]
+    [InlineData((int)BuiltInCategory.OST_Floors, (int)BuiltInCategory.OST_Walls, true)]
+    [InlineData((int)BuiltInCategory.OST_Floors, (int)BuiltInCategory.OST_EdgeSlab, false)]
+    [InlineData((int)BuiltInCategory.OST_StructuralFoundation, (int)BuiltInCategory.OST_EdgeSlab, false)]
+    public void Collect_InksTheSeamOfCoplanarFacesOfTwoCategories(int lowerCategory, int upperCategory, bool seam)
+    {
+        // A slab side flush with the wall above it, as the jamb of a floor opening along a shaft wall: two surfaces in
+        // one plane, so the seam between them is inked. A slab edge along its floor or foundation slab joins it and
+        // leaves none.
+        var document = Document(
+            QuadWall(602, [[0, 0, 0], [4, 0, 0], [4, 0, 1], [0, 0, 1]], [0, 1, 0], category: lowerCategory),
+            QuadWall(603, [[0, 0, 1], [4, 0, 1], [4, 0, 4], [0, 0, 4]], [0, 1, 0], category: upperCategory));
+
+        var content = ElevationPrinter.Collect(document, "south")!;
+
+        Assert.Equal(seam ? 7 : 6, content.Edges.Count);
+        Assert.Equal(seam, content.Edges.Any(edge => Math.Abs(edge.Y1 - FeetToMillimetres) < 1e-6
+            && Math.Abs(edge.Y2 - FeetToMillimetres) < 1e-6 && Math.Abs(edge.X1 - edge.X2) > 1));
     }
 
     [Theory]

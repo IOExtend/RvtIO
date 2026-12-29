@@ -197,7 +197,7 @@ public static partial class ElevationPrinter
         double[] transform;
         GeometryData? symbol;
         if (geometry.Instances is [{ Transform: { Length: 12 } placement } instance])
-            (transform, symbol) = (placement, document.GetElement(instance.SymbolId)?.Geometry);
+            (transform, symbol) = (placement.ToArray(), document.GetElement(instance.SymbolId)?.Geometry);
         // A column that a join or a cut changed keeps its own solid in model space instead of placing its type.
         else if (column && geometry.Instances is not { Count: > 0 })
             (transform, symbol) = ([1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0], geometry);

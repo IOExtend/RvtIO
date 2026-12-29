@@ -92,6 +92,41 @@ public class NestedInstanceRecordTests
         Assert.DoesNotContain(Records().UnsupportedContent, entry => entry.StartsWith("FamilyInstance "));
     }
 
+    // Families whose nested instances stand on work planes with a turned frame, whose third row is not its third column: each
+    // instance is read, standing with its third axis along the normal of its plane, the third column.
+    [SkippableFact]
+    public void AnInstanceOnAWorkPlaneWithATurnedFrameStandsWithItsThirdAxisAlongTheNormalOfThePlane()
+    {
+        var records = RvtDocument.Open(TestFiles.FindRelative("families/nested-face-on-turned-work-plane.rfa"),
+            new RvtReaderOptions { R22Layout = true }).RawData.Family!.Records!;
+
+        Assert.DoesNotContain(records.UnsupportedContent, entry => entry.StartsWith("frame of work plane", StringComparison.Ordinal));
+        var standing = records.Instances!.Where(instance => instance.HostNormal != null).ToList();
+        Assert.NotEmpty(standing);
+        Assert.All(standing, instance =>
+            Assert.Equal(1, Math.Abs(Enumerable.Range(0, 3).Sum(i => instance.HostNormal![i] * instance.Basis[2][i])), 1e-9));
+    }
+
+    // What a dimension measures to of a nested instance that is no reference plane of its symbol is a planar face of the shape the
+    // file stores for the symbol, or a reference line of it: the first family measures to faces, the second to a line.
+    [SkippableTheory]
+    [InlineData("families/nested-face-on-turned-work-plane.rfa", true)]
+    [InlineData("families/nested-reference-line.rfa", false)]
+    public void ATagOfANestedInstanceThatIsNoPlaneIsAFaceOrALineOfItsSymbol(string file, bool face)
+    {
+        var records = RvtDocument.Open(TestFiles.FindRelative(file), new RvtReaderOptions { R22Layout = true }).RawData.Family!.Records!;
+        var instances = records.Instances!.ToDictionary(instance => instance.Id);
+        var symbols = records.Symbols!.ToDictionary(symbol => symbol.Id);
+
+        var measured = records.Dimensions.SelectMany(dimension => dimension.References)
+            .Where(reference => instances.ContainsKey(reference.ElementId) && reference.SubTag == -1)
+            .Select(reference => (Symbol: symbols[instances[reference.ElementId].SymbolId], Tag: reference.GeometryTag))
+            .Where(item => !item.Symbol.Planes.ContainsKey(item.Tag)).ToList();
+        Assert.NotEmpty(measured);
+        Assert.All(measured, item => Assert.True(item.Symbol.Faces.ContainsKey(item.Tag) || item.Symbol.Lines.ContainsKey(item.Tag)));
+        Assert.Contains(measured, item => face ? item.Symbol.Faces.ContainsKey(item.Tag) : item.Symbol.Lines.ContainsKey(item.Tag));
+    }
+
     private static void AssertNear(double[] expected, double[] actual)
     {
         Assert.Equal(expected.Length, actual.Length);

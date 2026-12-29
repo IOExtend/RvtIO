@@ -93,7 +93,11 @@ internal static partial class TfBlockDeserializer
                 [new("m_cda", 14, 0, 413, null)]),
         };
 
-    private static bool HasGElementGraphSchemas() => GElementGraphSchemas.All(pair =>
+    private static readonly Lazy<bool> GElementGraphSchemasMatch = new(CheckGElementGraphSchemas);
+
+    private static bool HasGElementGraphSchemas() => GElementGraphSchemasMatch.Value;
+
+    private static bool CheckGElementGraphSchemas() => GElementGraphSchemas.All(pair =>
         Schemas.TryGetValue(pair.Key, out var actual) && actual.Name == pair.Value.Name
         && actual.Base == pair.Value.Base && actual.Fields.SequenceEqual(pair.Value.Fields));
 

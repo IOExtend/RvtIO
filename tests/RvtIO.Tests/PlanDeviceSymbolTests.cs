@@ -56,7 +56,7 @@ public class PlanDeviceSymbolTests
             level: reason == "other level" ? LevelId + 1 : LevelId);
         if (reason == "ceiling plan")
             document.GetElement(ViewId)!.NativeListFields =
-                new() { [TfClassNames.Key("DBViewPlan", "m_planViewType")] = 2 };
+                new(new Dictionary<string, int> { [TfClassNames.Key("DBViewPlan", "m_planViewType")] = 2 });
         if (reason == "hidden element")
             document.RawData.ViewHiddenElements = new Dictionary<int, HashSet<int>> { [ViewId] = [DeviceId] };
         if (reason == "hidden category")

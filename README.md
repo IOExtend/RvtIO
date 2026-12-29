@@ -2,6 +2,8 @@
   <img src="docs/images/rvtio-banner.png" alt="RvtIO" width="640">
 </p>
 
+[![NuGet downloads for all RvtIO packages](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2FIOExtend%2F.github%2Fnuget-stats%2Fdownloads.json&query=%24.totals.RvtIO&label=NuGet%20downloads&style=flat-square&color=F2A33A&logo=nuget)](https://github.com/IOExtend/.github/blob/nuget-stats/README.md#rvtio)
+
 RvtIO is a .NET library and command line tool that reads Autodesk Revit projects (`.rvt`) and families (`.rfa`) directly from disk, without Revit or the Revit API, and exports IFC and JSON.
 
 ## What it does
@@ -91,7 +93,7 @@ Export multiple formats in a single read:
 rvtio project.rvt --ifc project.ifc --glb project.glb --csv elements.csv --compact-json project.compact.json --scene project.scene.json
 ```
 
-A `.ifc` output path selects IFC and a `.glb` output path selects binary glTF 2.0 (GLB). Any other positional output path selects JSON, which is compact by default. With explicit output options, the model is read once and each requested format is exported sequentially. Single-output and multi-output exports produce byte-identical files. On Revit 2023+ (own-schema) models, JSON formats retain their wide-schema representation by default (use `--r22-layout` to export JSON in Revit 2022 layout too), while IFC, GLB, CSV, and Scene exports use the Revit 2022 layout. If no output path is given, the tool writes `output.json`. Diagnostics go to standard error. See [GLB export and element CSV](docs/glb-export.md).
+A `.ifc` output path selects IFC and a `.glb` output path selects binary glTF 2.0 (GLB). Any other positional output path selects JSON, which is compact by default. With explicit output options, the requested formats share the primary read and export sequentially. Wide-layout Compact JSON measures quantities in a separate read using the file's schema, so its output is identical in standalone and combined exports. On Revit 2023+ (own-schema) models, JSON formats retain their wide-schema representation by default (use `--r22-layout` to export JSON in Revit 2022 layout too), while IFC, GLB, CSV, and Scene exports use the Revit 2022 layout. If no output path is given, the tool writes `output.json`. Diagnostics go to standard error. See [GLB export and element CSV](docs/glb-export.md).
 
 List the sheets and the viewports placed on them:
 
@@ -109,6 +111,15 @@ rvtio audit-shared-parameters project.rvt shared-parameters.txt --report shared-
 
 The command reads both inputs and lists missing definitions, metadata differences, incompatible types and collisions.
 See the [audit report format](docs/shared-parameter-audit.md).
+
+Replace the GUID, name and description of shared parameters a model already holds, writing a new file:
+
+```sh
+rvtio swap-shared-parameters project.rvt project-swapped.rvt shared-parameters.txt map.txt
+```
+
+Each map line names a GUID of the model and the GUID it gets; the name and description come from the shared parameter file.
+See [shared parameter swap](docs/shared-parameter-swap.md).
 
 Inspect file metadata or inventory a folder recursively without reading geometry or `Partitions`:
 

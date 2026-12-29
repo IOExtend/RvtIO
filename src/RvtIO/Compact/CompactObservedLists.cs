@@ -35,7 +35,7 @@ internal static class CompactObservedLists
         if (feature.StartsWith("ptr:", StringComparison.Ordinal))
         {
             if (facts.Get("field:" + feature[4..]) is not int tag) return "-";
-            return tag == 0 ? "null" : TfBlockDeserializer.Schemas.TryGetValue(tag, out var schema) ? schema.Name : null;
+            return tag == 0 ? "null" : TfBlockDeserializer.TryGetClass(tag, out var schema) ? schema.Name : null;
         }
         if (feature.StartsWith("f:", StringComparison.Ordinal)) return facts.Get("field:" + feature[2..]) is int number ? Text(number) : "-";
         if (feature.StartsWith("cell:", StringComparison.Ordinal)) return Text(facts.Get("cellHas:" + feature[5..]));

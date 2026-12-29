@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using RvtIO.Model;
 using RvtIO.Parsing;
 
@@ -5,6 +6,8 @@ namespace RvtIO.Internal;
 
 internal class ParsingState : JsonReadFacts
 {
+    internal bool KeepExportProvenance { get; init; } = true;
+    internal Action<Model.Element>? ArchiveSceneParameters { get; init; }
     internal Dictionary<uint, TfBlockDeserializer.RegionSketch> FilledRegionSketches { get; } = new();
     internal double? PipeFittingAnnotationSize { get; set; }
     internal double? DuctFittingAnnotationSize { get; set; }
@@ -25,6 +28,18 @@ internal class ParsingState : JsonReadFacts
 
     /// <summary>The key layouts that the named fields of the stored records share (see <see cref="Parsing.NativeFieldMap{TValue}"/>).</summary>
     internal Parsing.NativeFieldLayouts NativeFieldLayouts { get; } = new();
+
+    /// <summary>The placements of the instances of the read: instances that stand at the same place hold one
+    /// <see cref="Model.PlacementMatrix"/> (a model places very many symbols and most of them repeat a few hundred turns).</summary>
+    internal Model.PlacementMatrix.Pool Placements { get; } = new();
+
+    /// <summary>The directions of the straight curves of the read: curves that run the same way hold one
+    /// <see cref="Model.DirectionVector"/>.</summary>
+    internal Model.DirectionVector.Pool Directions { get; } = new();
+
+    /// <summary>The small arrays of numbers of the read that are only read after they are made (the normals of the faces that only
+    /// classify a solid): equal arrays are one.</summary>
+    internal SharedArrays Vectors { get; } = new();
 
     /// <summary>Set with <see cref="RvtReaderOptions.ShareEqualVertices"/>: the equal vertices of a decoded block are one array.</summary>
     internal bool ShareEqualVertices { get; init; }
@@ -96,37 +111,48 @@ internal class ParsingState : JsonReadFacts
 
     /// <summary>The geometry blocks of the elements whose placed faces are left to demand, and of the symbols they place, with the
     /// state the placement reads them from: first the state of the read, after the elements are built a state that holds these
-    /// blocks alone, so that the rest of the read can be released.</summary>
+    /// blocks alone, so that the rest of the read can be released. A block in the scratch of the read is held as its bytes, not
+    /// decoded: the faces of next to none of these elements are read on the way to a scene.</summary>
     internal sealed class PlacedFaceSource
     {
-        internal readonly System.Collections.Concurrent.ConcurrentDictionary<uint, GRepData> Blocks = new();
+        internal readonly System.Collections.Concurrent.ConcurrentDictionary<uint, GRepBlockStore.Kept> Blocks = new();
         internal volatile ParsingState State = null!;
         /// <summary>The elements that gave up placed faces clipped to their box, and the times placed faces were built again.</summary>
         internal readonly System.Runtime.CompilerServices.StrongBox<int> LeftClipped = new(), Rebuilt = new();
 
         /// <summary>From here on the faces are built from a state that holds their blocks alone: <paramref name="read"/> is not held.</summary>
-        internal void Detach(ParsingState read) => State = new ParsingState
+        internal void Detach(ParsingState read)
         {
-            SeparateFacesWithDistinctOpenings = read.SeparateFacesWithDistinctOpenings,
-            GrepBlocks = new Dictionary<uint, GRepData>(Blocks),
-            FamilyInstanceTransforms = read.FamilyInstanceTransforms,
-        };
+            State = new ParsingState
+            {
+                SeparateFacesWithDistinctOpenings = read.SeparateFacesWithDistinctOpenings,
+                GrepBlocks = GRepBlockStore.Kept.Hold(Blocks),
+                FamilyInstanceTransforms = read.FamilyInstanceTransforms,
+            };
+            // the store above holds them
+            Blocks.Clear();
+        }
     }
     public HashSet<uint> OwnCurrentWallRoots { get; } = new();
     public Dictionary<uint, IReadOnlyDictionary<uint, uint>> OwnCurrentWallFaceGroups { get; } = new();
     /// <summary>Element-table membership. Values are zero: ElemRec has no type/class column.</summary>
-    public Dictionary<uint, uint> ElemTable { get; set; } = new();
+    public FastMap<uint, uint> ElemTable { get; set; } = new();
     internal ElementIdMap? ElementIds { get; set; }
 
     /// <summary>Per-element workset ids from ElemTable offset-20 (workshared files only).</summary>
     public Dictionary<uint, uint> ElemWorksets { get; set; } = new();
-    public Dictionary<uint, ElementRecord> Records { get; set; } = new();
+    public FastMap<uint, ElementRecord> Records { get; set; } = new();
 
     /// <summary>Complete own UnitsElem roots, retaining family/document ownership and
     /// every format option. Duplicates or malformed roots clear the value. This is not
     /// Document.GetUnits: Global/Latest's owned UnitsTracking must choose the owner.</summary>
     public Dictionary<uint, (int BlockCount, TfBlockDeserializer.UnitsElemOptions? Options)>
         OwnUnitOptions { get; } = new();
+
+    /// <summary>One instance of each format option that <see cref="OwnUnitOptions"/> holds: a model holds much the same options in
+    /// the units element of every family it has loaded.</summary>
+    internal Dictionary<TfBlockDeserializer.UnitFormatOption, TfBlockDeserializer.UnitFormatOption> SharedUnitFormatOptions { get; }
+        = new(TfBlockDeserializer.SameUnitFormatOption.Instance);
 
     /// <summary>Positive owner reached through the CRC-checked Global/Latest root's
     /// named AppInfoManager and its unique owned UnitsTracking. Not a first UnitsElem.</summary>
@@ -183,23 +209,34 @@ internal class ParsingState : JsonReadFacts
         return null;
     }
 
-    /// <summary>ElementHeader.m_categroryId of the element records the continuous walk accepted (see <see cref="ElementHeaderCategory"/>);
+    /// <summary>The ids whose element header was read by the framing of the partition streams; the continuous walk leaves them alone.
+    /// Empty once the walk is done.</summary>
+    internal HashSet<uint> FramedHeaderOwners { get; } = [];
+
+    /// <summary>ElementHeader.m_categroryId of the element records read by the framing or accepted by the continuous walk (see <see cref="ElementHeaderCategory"/>);
     /// a null value marks an id whose records disagree or whose header could not be read.</summary>
-    public Dictionary<uint, int?> HeaderCategories { get; } = new();
+    public Dictionary<uint, int?> HeaderCategories { get; private set; } = new();
 
     // Categories proved by the current project's own framed header and a compatible root.
     internal Dictionary<uint, int?> CurrentFramedCategories { get; } = new();
 
     /// <summary>ElementHeader.m_designOptionId per element id (files with 64-bit ids; null: the records of the id disagree).</summary>
-    public Dictionary<uint, int?> HeaderDesignOptions { get; } = new();
+    public Dictionary<uint, int?> HeaderDesignOptions { get; private set; } = new();
 
     /// <summary>The axis-aligned outline the ElementHeader of the element's records stores (see <see cref="Parsing.ElementHeaderCategory"/>):
     /// a verdict when the records agree it is there or agree there is none, null when they disagree or no record was read.</summary>
-    public Dictionary<uint, Parsing.ElementHeaderBox?> HeaderBoundingBoxes { get; } = new();
+    public Dictionary<uint, Parsing.ElementHeaderBox?> HeaderBoundingBoxes { get; private set; } = new();
+
+    internal void ReleaseSceneHeaderBoundingBoxes()
+    {
+        if (!KeepExportProvenance) HeaderBoundingBoxes = new();
+    }
 
     /// <summary>The partition chunks of this <see cref="JsonReadFacts.WideSchema"/> file were rewritten into the Revit 2022 layout (<see cref="Parsing.R22Transcoder"/>),
     /// so the 2022 record, block and geometry readers apply to them.</summary>
     public bool R22View { get; set; }
+    public bool ReadSourceSceneGeometry { get; set; }
+    internal bool CollectPrintGraphics { get; init; } = true;
 
     /// <summary>True when record routing removed the superseded copies of repeated elements from the partition chunks
     /// (<see cref="Parsing.RecordRouting"/>). The per-chunk block walk then no longer stops at a header-like byte run whose element
@@ -215,6 +252,12 @@ internal class ParsingState : JsonReadFacts
     /// <summary>For multi-partition files whose partition headers and increment table decode: maps each multi-partition
     /// element id to the partition number that holds its current copy (populated even when stale-copy pruning is disabled).</summary>
     public IReadOnlyDictionary<ulong, int>? IncrementRoutedPartitions { get; set; }
+
+    /// <summary>For multi-partition files whose element table and document increment table decode: the partition each element
+    /// row's last modification routes to. Unlike <see cref="IncrementRoutedPartitions"/>, this map is also filled when a
+    /// partition stream cannot be framed and the record census is unavailable; it can prove a framed copy current, and
+    /// leaves a framed copy whose partition it does not name unproven.</summary>
+    public IReadOnlyDictionary<ulong, int>? TableRoutedPartitions { get; set; }
 
     /// <summary>How many of the first <see cref="Chunks"/> are the chunks of the partition streams (the chunks of Formats and Global follow).</summary>
     public int PartitionChunkCount { get; set; }
@@ -246,12 +289,76 @@ internal class ParsingState : JsonReadFacts
     public HashSet<uint> AllKnownIds { get; set; } = new();
     public Dictionary<uint, List<string>> ElemStrings { get; set; } = new();
     public Dictionary<uint, List<string>> ElemScanStrings { get; set; } = new();
-    // PrePropagateBipDoubles can share inherited maps. After that pass they are read-only.
+    internal Dictionary<uint, string>? SceneFallbackNames { get; set; }
+    internal Dictionary<uint, string>? SceneFallbackScanNames { get; set; }
+    internal Dictionary<int, string>? SceneParameterNames { get; set; }
+    public Dictionary<uint, List<double>> ElemDoubles { get; set; } = new();
     public Dictionary<uint, Dictionary<int, double>> ElemBipDoubles { get; set; } = new();
     public Dictionary<uint, Dictionary<uint, string>> ElemParamStrings { get; set; } = new();
     public Dictionary<uint, Dictionary<int, int>> ElemBipInts { get; set; } = new();
+    internal ElementValueStore<int, double>? StoredBipDoubles { get; private set; }
+    private ElementValueStore<int, int>? storedBipInts;
+    private ElementValueStore<uint, string>? storedParamStrings;
+
+    internal void ArchiveElementValues()
+    {
+        if (KeepExportProvenance || PartitionScratch is not { } scratch) return;
+        StoredBipDoubles = new(scratch, ElemBipDoubles, static (w, v) => w.Write(v), static (w, v) => w.Write(v),
+            static r => r.ReadInt32(), static r => r.ReadDouble());
+        ElemBipDoubles = new();
+        storedBipInts = new(scratch, ElemBipInts, static (w, v) => w.Write(v), static (w, v) => w.Write(v),
+            static r => r.ReadInt32(), static r => r.ReadInt32());
+        ElemBipInts = new();
+        storedParamStrings = new(scratch, ElemParamStrings, static (w, v) => w.Write(v), NativeParameterStore.WriteString,
+            static r => r.ReadUInt32(), NativeParameterStore.ReadString);
+        ElemParamStrings = new();
+    }
+
+    internal bool TryReadBipDoubles(uint owner, [NotNullWhen(true)] out Dictionary<int, double>? values) =>
+        StoredBipDoubles != null ? StoredBipDoubles.TryGetValue(owner, out values) : ElemBipDoubles.TryGetValue(owner, out values);
+
+    internal bool TryReadBipInts(uint owner, [NotNullWhen(true)] out Dictionary<int, int>? values) =>
+        storedBipInts != null ? storedBipInts.TryGetValue(owner, out values) : ElemBipInts.TryGetValue(owner, out values);
+
+    internal bool TryReadParamStrings(uint owner, [NotNullWhen(true)] out Dictionary<uint, string>? values) =>
+        storedParamStrings != null ? storedParamStrings.TryGetValue(owner, out values) : ElemParamStrings.TryGetValue(owner, out values);
+
+    /// <summary>The ids of the records whose body holds the function of a basic wall type once, as the integer fallback -1,
+    /// noted when <see cref="ReleaseRecordWalkTables"/> drops the records. Null while the records are kept.</summary>
+    internal HashSet<uint>? WallFunctionBodyFallbacks { get; private set; }
+
+    /// <summary>Drops the tables of the record walk that the finalization does not read: the strings of the records, the
+    /// records themselves, and the ids and routes the walk used to choose what to read. The names of the parameter definitions
+    /// and the one fact the finalization reads from the records are kept. Only for a read that keeps no state after it returns,
+    /// once every element is built and when no second finalization follows.</summary>
+    internal void ReleaseRecordWalkTables()
+    {
+        SceneParameterNames ??= Parsing.ElementBuilder.CollectParameterDefinitionNames(this);
+        WallFunctionBodyFallbacks = Parsing.ElementBuilder.WallFunctionBodyFallbacks(this);
+        ElemStrings = new();
+        ElemScanStrings = new();
+        Records = new();
+        if (RecordsNotReferredTo != null) RecordsNotReferredTo = new();
+        TableRoutedPartitions = null;
+    }
+
+    internal void ReleaseElementBuildInputs()
+    {
+        SceneFallbackNames = null;
+        SceneFallbackScanNames = null;
+        HeaderCategories = new();
+        HeaderDesignOptions = new();
+        ElemBaseFields = new();
+        StoredBipDoubles = null;
+        storedBipInts = null;
+        storedParamStrings = null;
+        ElemBipDoubles = new();
+        ElemBipInts = new();
+        ElemParamStrings = new();
+    }
+
     public Dictionary<uint, BaseElementFields> ElemBaseFields { get; set; } = new();
-    public Dictionary<uint, GRepData> GrepBlocks { get; set; } = new();
+    public GRepBlockStore GrepBlocks { get; set; } = new();
     /// <summary>With <see cref="RvtReaderOptions.ProjectElementsOnly"/>: the ids that nothing kept refers to so far, of the
     /// records outside the element table and, once the walk has read the family ids, of <see cref="FamilyDocumentElements"/>.
     /// Their geometry blocks are not decoded and no element is built for them. Null when every record is read.</summary>
@@ -260,7 +367,7 @@ internal class ParsingState : JsonReadFacts
     /// document of a loaded family, each with the id of that family: the family id of its own record (m_famId above zero).
     /// They are no elements of the project: like a record outside the table, one is read only when something kept, other
     /// than its family, refers to it. Null until the walk has read the family ids, and when every record is read.</summary>
-    public Dictionary<uint, int>? FamilyDocumentElements { get; set; }
+    public FastMap<uint, int>? FamilyDocumentElements { get; set; }
     /// <summary>The geometry blocks the block scan collected in its two passes, when <see cref="RecordsNotReferredTo"/> is set.
     /// The scan decodes none of them: the walk decodes from here, in their order, the blocks of the owners that do not wait,
     /// and then those of an owner that is referred to after all.</summary>
@@ -270,6 +377,9 @@ internal class ParsingState : JsonReadFacts
     public int BuiltWithoutDecodedGeometry { get; set; }
     // Symbol-local faces are read-only to the placement pass. The cache is scoped to model building.
     internal System.Collections.Concurrent.ConcurrentDictionary<GRepData, Lazy<Model.GeometryData?>>? SymbolPlacementGeometry { get; set; }
+    // The replay cache owns decoded scratch blocks weakly, so their local faces must not keep those blocks alive.
+    internal Func<GRepData, Model.GeometryData?>? ScratchSymbolPlacementGeometry { get; set; }
+    internal ElementBuilder.PlacementCornerCache? ScratchPlacementCorners { get; set; }
     internal Dictionary<uint, Model.Parameter.DefinitionData>? ReaderParameterDefinitions { get; set; }
     public Dictionary<uint, PlanFixtureGraphics> PlanFixtureGraphicsBySymbol { get; } = new();
     public Dictionary<int, IReadOnlyList<StyledModelLine>> AnalyticalMemberGraphics { get; } = new();
@@ -304,7 +414,7 @@ internal class ParsingState : JsonReadFacts
 
     /// <summary>FamilySymbol.m_complexCutGeoms decoded as an exact family-local BRep.
     /// Kept separate from the symbol's visible GRep because it is a void operand.</summary>
-    public Dictionary<uint, GRepData> FamilyCutGreps { get; } = new();
+    public GRepBlockStore FamilyCutGreps { get; } = new();
 
     /// <summary>Drops the decoded geometry blocks once every element has its own geometry and the quantity pass has read
     /// them. A caller that reads this state after the read (the Compact JSON export, the command line tool) must not ask for it.</summary>
@@ -331,6 +441,9 @@ internal class ParsingState : JsonReadFacts
     public Dictionary<uint, (int BlockCount, List<TfBlockDeserializer.OwnWallCutoutStep>? Steps,
         CurveDriverData? Axis, int? CrossSection)>
         OwnWallCutoutSteps { get; } = new();
+    public Dictionary<uint, (int[] Instances, CurveDriverData Axis, int CrossSection)> OwnSourceWallPrimaryCuts { get; } = new();
+    public Dictionary<uint, double> OwnSourceBasicWallWidths { get; } = new();
+    public Dictionary<uint, string> OwnSourceIfcSymbolNames { get; } = new();
     /// <summary>Profile helper cell of each own wall root (<see cref="TfBlockDeserializer.ExtractOwnWallHelperInput"/>);
     /// a repeated root block clears the value.</summary>
     public Dictionary<uint, (int BlockCount, TfBlockDeserializer.OwnWallHelperInput? Input)> OwnWallHelpers { get; } = new();
@@ -349,9 +462,11 @@ internal class ParsingState : JsonReadFacts
     public HashSet<uint> HostCutOutStepsFromLayoutSearch { get; } = new();
     public HashSet<uint> BlockOnlyIds { get; set; } = new();
     public Dictionary<uint, (string ForgeId, string? DisplayName)> ForgeParamDefs { get; set; } = new();
-    public List<byte[]> Chunks { get; set; } = new();
-    public List<byte[]> RecordChunks { get; set; } = new();
-    public List<byte[]> NonRecordChunks { get; set; } = new();
+    public IReadOnlyList<byte[]> Chunks { get; set; } = [];
+    public IReadOnlyList<byte[]> RecordChunks { get; set; } = [];
+    public IReadOnlyList<byte[]> NonRecordChunks { get; set; } = [];
+    internal Dictionary<PartitionChunks.Chunk, List<(int Start, int End)>>? LegacyRecordRanges { get; set; }
+    internal PartitionChunks.Backing? PartitionScratch => (Chunks as PartitionChunks)?.Store;
     public Dictionary<uint, double> WallTypeWidths { get; set; } = new();
 
     /// <summary>Wall function enum extracted from classIdx=0x00012100 blocks at offset 0x18.
@@ -631,6 +746,7 @@ internal class ParsingState : JsonReadFacts
     /// <summary>Curve line style + length from the full CurveElem schema walk (handles
     /// detail arcs the GInfoBlob pattern scan can't reach).</summary>
     public Dictionary<uint, (int GStyle, double Length, (double X, double Y, double Radius)? Circle, Model.LocationCurve? Arc)> CurveGeometry { get; set; } = new();
+    internal Dictionary<uint, double>? SourceCurveLengths { get; set; }
 
     /// <summary>Elements whose NativeParams came from a block of their own ElemTable class (the element root).</summary>
     public HashSet<uint> NativeParamsFromRootClass { get; } = new();
@@ -667,13 +783,11 @@ internal class ParsingState : JsonReadFacts
     public Dictionary<uint, StairComponentSource.MembershipRoot> StairMembershipRoots { get; } = new();
     public Dictionary<uint, StairComponentSource.ElementClassRoot> OwnedElementClassRoots { get; } = new();
 
-    /// <summary>The same root count as <see cref="OwnedElementClassRoots"/>, taken from the counted roots alone (the records of the project's
-    /// block, or the stream walk when a stream is not read by its framing). A file with its own class schema is seeded in
-    /// <see cref="OwnedElementClassRoots"/> by the schema index; read by the walk, the walk then counts the same block a second time, so
-    /// every id there reads as a duplicate; the stair source reads this table instead.</summary>
+    /// <summary>Root counts taken only from framed records in the project's own block.
+    /// Unlike <see cref="OwnedElementClassRoots"/>, this table does not contain seeds from the native schema index.</summary>
     public Dictionary<uint, StairComponentSource.ElementClassRoot> WalkedElementClassRoots { get; } = new();
 
-    /// <summary>The root count of the stair source: the stream walk's own count when the walk saw the element, else the seeded one.</summary>
+    /// <summary>The framed root count when available, otherwise the native schema seed.</summary>
     internal StairComponentSource.ElementClassRoot? StairClassRoot(uint id) =>
         WalkedElementClassRoots.TryGetValue(id, out var walked) ? walked
         : OwnedElementClassRoots.TryGetValue(id, out var seeded) ? seeded : null;

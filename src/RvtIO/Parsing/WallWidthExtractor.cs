@@ -1,3 +1,6 @@
+using System.Numerics;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 using RvtIO.Internal;
 
 namespace RvtIO.Parsing;
@@ -10,67 +13,71 @@ internal static class WallWidthExtractor
         foreach (var (id, record) in state.Records)
             if (record.CategoryId == -2000011) wallIds.Add(id);
 
-        var wallBlocks = ExtractFromBlocks(state, wallIds);
+        var blockGridWidths = ExtractFromBlocks(state, wallIds);
         ExtractFromGrid(state);
-        ExtractFromBlockGrid(state, wallIds, wallBlocks);
+        ExtractFromBlockGrid(state, wallIds, blockGridWidths);
     }
 
     /// <summary>Extract wall widths from 0xFFFF block Tf data (half-width anchor pattern).</summary>
-    private static List<(byte[] Chunk, uint Id, int Start, int End)> ExtractFromBlocks(ParsingState state, HashSet<uint> wallIds)
+    private static Dictionary<uint, (double Width, int Coordinates)> ExtractFromBlocks(ParsingState state, HashSet<uint> wallIds)
     {
-        var nonRecordChunks = state.NonRecordChunks;
-        var recordChunks = state.RecordChunks;
         var wallTypeWidths = state.WallTypeWidths;
         var elemBipDoubles = state.ElemBipDoubles;
 
         var wallInstWidths = new Dictionary<uint, (double width, uint typeId)>(); // instanceId to (width, typeId)
-        var wallBlocks = new List<(byte[] Chunk, uint Id, int Start, int End)>();
-        foreach (var chunk in nonRecordChunks.Concat(recordChunks))
+        var blockGridWidths = new Dictionary<uint, (double Width, int Coordinates)>();
+        if (wallIds.Count != 0)
+        {
+            PartitionChunks.ScanReadOnlyInOrder(state.NonRecordChunks, ScanChunk);
+            PartitionChunks.ScanReadOnlyInOrder(state.RecordChunks, ScanChunk);
+        }
+
+        void ScanChunk(int _, ReadOnlySpan<byte> chunk)
         {
             int pos = 0;
-            while (pos + 16 <= chunk.Length)
+            while (pos <= chunk.Length - 16)
             {
-                uint eid = BitConverter.ToUInt32(chunk, pos);
-                if (pos + 12 <= chunk.Length)
+                uint eid = BitConverter.ToUInt32(chunk[pos..]);
+                uint dsz = BitConverter.ToUInt32(chunk[(pos + 8)..]);
+                ushort rm = BitConverter.IsLittleEndian ? (ushort)dsz : (ushort)(dsz >> 16);
+                if (rm == 0x053C && ElementIdEncoding.IsSupported(eid))
                 {
-                    uint rbs = BitConverter.ToUInt32(chunk, pos + 4);
-                    ushort rm = BitConverter.ToUInt16(chunk, pos + 8);
-                    if (rm == 0x053C && ElementIdEncoding.IsSupported(eid)
-                        && rbs > 0 && rbs < 500_000 && pos + 12 + (int)rbs <= chunk.Length)
-                    { pos += 12 + (int)rbs; continue; }
+                    uint rbs = BitConverter.ToUInt32(chunk[(pos + 4)..]);
+                    if (rbs > 0 && rbs < 500_000 && rbs <= chunk.Length - pos - 12)
+                    {
+                        pos += 12 + (int)rbs;
+                        continue;
+                    }
                 }
-                uint dsz = BitConverter.ToUInt32(chunk, pos + 8);
-                if (dsz > 1_000_000) { pos++; continue; }
-                if (eid == 0) { pos += 4; continue; }
+                if (dsz > 1_000_000)
+                {
+                    pos = NextPossibleBlock(chunk, pos + 1);
+                    continue;
+                }
+                if (eid == 0)
+                {
+                    if (dsz == 0 && BitConverter.ToUInt64(chunk[(pos + 4)..]) == 0)
+                    {
+                        int nonzero = chunk[(pos + 12)..].IndexOfAnyExcept((byte)0);
+                        if (nonzero < 0) break;
+                        // The zero-owner path advances in four-byte steps until a header can change it.
+                        pos += (nonzero & ~3) + 4;
+                    }
+                    else pos += 4;
+                    continue;
+                }
                 if (dsz == 0) { pos++; continue; }
-                if (pos + 16 + (int)dsz > chunk.Length) break;
+                if (dsz > chunk.Length - pos - 16) break;
                 int dataStart = pos + 16;
                 pos = dataStart + (int)dsz;
                 if (!wallIds.Contains(eid)) continue;
-                if (dsz >= 48) wallBlocks.Add((chunk, eid, dataStart, pos));
-                if ((BitConverter.ToUInt32(chunk, dataStart - 4) >> 16) != 0xFFFF || wallInstWidths.ContainsKey(eid)) continue;
-                for (int i = dataStart; i + 24 <= pos; i += 2)
-                {
-                    int wai = BitConverter.ToInt32(chunk, i);
-                    int uli = BitConverter.ToInt32(chunk, i + 4);
-                    int as2 = BitConverter.ToInt32(chunk, i + 8);
-                    int at2 = BitConverter.ToInt32(chunk, i + 12);
-                    int ab2 = BitConverter.ToInt32(chunk, i + 16);
-                    int cf2 = BitConverter.ToInt32(chunk, i + 20);
-                    if (wai <= 0) continue;
-                    if (uli == 0) continue;
-                    bool ap1 = as2 == -9 && at2 >= -100 && at2 <= 0 && ab2 >= -100 && ab2 <= 0;
-                    bool ap2 = as2 == -1 && at2 == -1 && ab2 == -1;
-                    if (!ap1 && !ap2) continue;
-                    if (cf2 != -1) continue;
-                    if (i - 16 >= dataStart)
-                    {
-                        double hw = BitConverter.ToDouble(chunk, i - 16);
-                        if (hw > 0.001 && hw < 50 && !double.IsNaN(hw) && !double.IsInfinity(hw))
-                            wallInstWidths[eid] = (hw * 2, (uint)wai);
-                    }
-                    break;
-                }
+                // Keep only the best grid while the chunk is borrowed. Instance and preview widths still win.
+                if (dsz >= 48 && !wallTypeWidths.ContainsKey(eid)
+                    && !(elemBipDoubles.TryGetValue(eid, out var parameters) && parameters.ContainsKey(-1001105)))
+                    CollectGridWidth(chunk, eid, dataStart, pos, blockGridWidths);
+                if ((BitConverter.ToUInt32(chunk[(dataStart - 4)..]) >> 16) != 0xFFFF || wallInstWidths.ContainsKey(eid)) continue;
+                if (FindInstanceWidth(chunk[dataStart..pos]) is { } width)
+                    wallInstWidths[eid] = width;
             }
         }
         foreach (var (eid, (w, tid)) in wallInstWidths)
@@ -87,7 +94,62 @@ internal static class WallWidthExtractor
             bd.TryAdd(-1001000, w);
         }
         DiagnosticSink.WriteLine($"Wall widths extracted: {wallInstWidths.Count} instances, {wallTypeWidths.Count} types");
-        return wallBlocks;
+        return blockGridWidths;
+    }
+
+    private static (double Width, uint TypeId)? FindInstanceWidth(ReadOnlySpan<byte> data)
+    {
+        ReadOnlySpan<byte> sentinel = [0xff, 0xff, 0xff, 0xff];
+        int next = 0;
+        while (next <= data.Length - 24)
+        {
+            int relative = data[(next + 20)..].IndexOf(sentinel);
+            if (relative < 0) break;
+            int start = next + relative;
+            // Preserve the two-byte alignment of the original scan, including overlapping sentinels.
+            next = (start + 2) & ~1;
+            if ((start & 1) != 0) continue;
+
+            int typeId = BitConverter.ToInt32(data[start..]);
+            if (typeId <= 0 || BitConverter.ToInt32(data[(start + 4)..]) == 0) continue;
+            int first = BitConverter.ToInt32(data[(start + 8)..]);
+            int second = BitConverter.ToInt32(data[(start + 12)..]);
+            int third = BitConverter.ToInt32(data[(start + 16)..]);
+            bool layered = first == -9 && second is >= -100 and <= 0 && third is >= -100 and <= 0;
+            bool plain = first == -1 && second == -1 && third == -1;
+            if (!layered && !plain) continue;
+
+            // The first matching anchor ends the search even if its half-width is unusable.
+            if (start < 16) return null;
+            double halfWidth = BitConverter.ToDouble(data[(start - 16)..]);
+            return halfWidth is > 0.001 and < 50 ? (halfWidth * 2, (uint)typeId) : null;
+        }
+        return null;
+    }
+
+    private static int NextPossibleBlock(ReadOnlySpan<byte> chunk, int position)
+    {
+        if (!BitConverter.IsLittleEndian || !Vector128.IsHardwareAccelerated) return position;
+        ref byte first = ref MemoryMarshal.GetReference(chunk);
+        int width = Vector128<byte>.Count;
+        int limit = chunk.Length - 15;
+        var middleSizeLimit = Vector128.Create((byte)16);
+        var recordLow = Vector128.Create((byte)0x3C);
+        var recordHigh = Vector128.Create((byte)0x05);
+        for (; position <= limit - width; position += width)
+        {
+            var low = Vector128.LoadUnsafe(ref first, (nuint)(position + 8));
+            var high = Vector128.LoadUnsafe(ref first, (nuint)(position + 9));
+            var middleSize = Vector128.LoadUnsafe(ref first, (nuint)(position + 10));
+            var highSize = Vector128.LoadUnsafe(ref first, (nuint)(position + 11));
+            // Blocks of at most 1,000,000 bytes fit in 20 bits. The scalar loop checks the exact limit.
+            var block = Vector128.LessThan(middleSize, middleSizeLimit)
+                & Vector128.Equals(highSize, Vector128<byte>.Zero);
+            var record = Vector128.Equals(low, recordLow) & Vector128.Equals(high, recordHigh);
+            uint candidates = (block | record).ExtractMostSignificantBits();
+            if (candidates != 0) return position + BitOperations.TrailingZeroCount(candidates);
+        }
+        return position;
     }
 
     /// <summary>Extract wall widths from CompoundStructure Grid patterns near PreviewElemId.</summary>
@@ -120,54 +182,27 @@ internal static class WallWidthExtractor
         }
 
         uint firstPreview = previewToWallType.Keys.Min(), lastPreview = previewToWallType.Keys.Max();
-        var previewPositions = new Dictionary<int, List<(int off, uint wtId)>>();
-        for (int ci = 0; ci < chunks.Count; ci++)
-        {
-            var chunk = chunks[ci];
-            for (int pOff = 0; pOff + 4 <= chunk.Length; pOff++)
-            {
-                uint pv = BitConverter.ToUInt32(chunk, pOff);
-                if (pv < firstPreview || pv > lastPreview || !previewToWallType.TryGetValue(pv, out var wtId)) continue;
-                if (!previewPositions.TryGetValue(ci, out var list))
-                    previewPositions[ci] = list = new List<(int, uint)>();
-                list.Add((pOff, wtId));
-            }
-        }
-
+        var previewPositions = new List<(int Offset, uint WallType)>();
         var allGridMatches = new List<(uint wtId, double width, int nCoords, int dist, int chunkIdx)>();
-        foreach (var (ci, positions) in previewPositions)
+        PartitionChunks.ScanReadOnlyInOrder(chunks, (ci, chunk) =>
         {
-            var chunk = chunks[ci];
-            var sortedPreviews = positions.OrderBy(p => p.off).ToList();
-            var gridsInChunk = new List<(int off, double width, int nCoords)>();
-            for (int gOff = 0; gOff + 48 <= chunk.Length; gOff++)
+            previewPositions.Clear();
+            FindPreviews(chunk, previewToWallType, firstPreview, lastPreview, previewPositions);
+            if (previewPositions.Count == 0) return;
+
+            int nextGrid = 0, closest = -1;
+            while (TryScanGrid(chunk, chunk.Length, ref nextGrid, out var grid))
             {
-                var (tw, nc) = DetectGrid(chunk, gOff);
-                if (nc >= 2)
-                {
-                    gridsInChunk.Add((gOff, tw, nc));
-                    gOff += nc * 24 - 1; // skip past this Grid
-                }
+                // Both scans advance in byte order. The last preview at least 300 bytes before the grid is the closest.
+                while (closest + 1 < previewPositions.Count && previewPositions[closest + 1].Offset <= grid.Offset - 300)
+                    closest++;
+                if (closest < 0) continue;
+                var (offset, wallType) = previewPositions[closest];
+                int distance = grid.Offset - offset;
+                if (distance <= 1000)
+                    allGridMatches.Add((wallType, grid.Width, grid.Coordinates, distance, ci));
             }
-            foreach (var (gOff, gw, gnc) in gridsInChunk)
-            {
-                (int off, uint wtId)? bestPreview = null;
-                foreach (var (pOff, wtId) in sortedPreviews)
-                {
-                    int dist = gOff - pOff;
-                    if (dist >= 300 && dist <= 1000)
-                    {
-                        if (bestPreview == null || dist < gOff - bestPreview.Value.off)
-                            bestPreview = (pOff, wtId);
-                    }
-                }
-                if (bestPreview != null)
-                {
-                    int d = gOff - bestPreview.Value.off;
-                    allGridMatches.Add((bestPreview.Value.wtId, gw, gnc, d, ci));
-                }
-            }
-        }
+        });
 
         // Filter bad chunks: more than 5 matches in a chunk sharing the same (rounded width, dist) are false positives
         var badChunks = new HashSet<int>();
@@ -210,6 +245,50 @@ internal static class WallWidthExtractor
         DiagnosticSink.WriteLine($"Unmatched wall type defs: {wallTypeDefIds.Count - wallTypeWidths.Count}");
     }
 
+    internal static void FindPreviews(ReadOnlySpan<byte> chunk, Dictionary<uint, uint> previews,
+        uint first, uint last, List<(int Offset, uint WallType)> positions)
+    {
+        int limit = chunk.Length - sizeof(uint) + 1;
+        int offset = 0;
+        if (BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated)
+        {
+            var minimum = Vector128.Create(first);
+            var maximum = Vector128.Create(last);
+            ref byte bytes = ref MemoryMarshal.GetReference(chunk);
+            const int starts = 16;
+            for (; offset <= limit - starts; offset += starts)
+            {
+                uint candidates = Match(ref bytes, offset, minimum, maximum)
+                    | (Match(ref bytes, offset + 1, minimum, maximum) << 1)
+                    | (Match(ref bytes, offset + 2, minimum, maximum) << 2)
+                    | (Match(ref bytes, offset + 3, minimum, maximum) << 3);
+                while (candidates != 0)
+                {
+                    int start = offset + BitOperations.TrailingZeroCount(candidates);
+                    uint id = BitConverter.ToUInt32(chunk[start..]);
+                    if (previews.TryGetValue(id, out uint wallType)) positions.Add((start, wallType));
+                    candidates &= candidates - 1;
+                }
+            }
+        }
+        for (; offset < limit; offset++)
+        {
+            uint id = BitConverter.ToUInt32(chunk[offset..]);
+            if (id >= first && id <= last && previews.TryGetValue(id, out uint wallType))
+                positions.Add((offset, wallType));
+        }
+
+        static uint Match(ref byte bytes, int offset, Vector128<uint> minimum, Vector128<uint> maximum)
+        {
+            var ids = Vector128.LoadUnsafe(ref bytes, (nuint)offset).AsUInt32();
+            uint lanes = (Vector128.GreaterThanOrEqual(ids, minimum) & Vector128.LessThanOrEqual(ids, maximum))
+                .ExtractMostSignificantBits();
+            // Each SIMD lane describes every fourth byte start at this alignment.
+            lanes = (lanes | (lanes << 6)) & 0x0303;
+            return (lanes | (lanes << 3)) & 0x1111;
+        }
+    }
+
     /// <summary>Extract wall widths by scanning Grid patterns inside blocks belonging to wall type elements.</summary>
     /// <remarks>
     /// This solves the cross-chunk problem: instead of relying on PreviewElemId proximity,
@@ -217,7 +296,7 @@ internal static class WallWidthExtractor
     /// own elemId for association. Works for both ElemTable types and discovered types.
     /// </remarks>
     private static void ExtractFromBlockGrid(ParsingState state, HashSet<uint> wallIds,
-        List<(byte[] Chunk, uint Id, int Start, int End)> wallBlocks)
+        Dictionary<uint, (double Width, int Coordinates)> blockGridWidths)
     {
         var records = state.Records;
         var wallTypeWidths = state.WallTypeWidths;
@@ -234,44 +313,18 @@ internal static class WallWidthExtractor
         }
         if (wallTypeIds.Count == 0) return;
 
-        var blockGridWidths = new Dictionary<uint, (double width, int nCoords)>();
-        foreach (var (chunk, eid, start, end) in wallBlocks)
-        {
-            if (!wallTypeIds.Contains(eid)) continue;
-            for (int g = start; g + 48 <= end; g++)
-            {
-                var (tw, nc) = DetectGrid(chunk, g);
-                if (nc >= 2)
-                {
-                    if (!blockGridWidths.TryGetValue(eid, out var existing) || nc > existing.nCoords)
-                        blockGridWidths[eid] = (tw, nc);
-                    g += nc * 24 - 1; // skip past
-                }
-            }
-        }
-
         // CompoundStructure may also be in a record body, after the refs
         foreach (uint eid in wallTypeIds)
         {
             if (blockGridWidths.ContainsKey(eid)) continue; // already found in block
             var body = records[eid].Body.Span;
-            if (body.Length < 48) continue;
-            for (int g = 0; g + 48 <= body.Length; g++)
-            {
-                var (tw, nc) = DetectGrid(body, g);
-                if (nc >= 2)
-                {
-                    if (!blockGridWidths.TryGetValue(eid, out var existing) || nc > existing.nCoords)
-                        blockGridWidths[eid] = (tw, nc);
-                    g += nc * 24 - 1;
-                }
-            }
+            CollectGridWidth(body, eid, 0, body.Length, blockGridWidths);
         }
 
         int added = 0;
         foreach (var (eid, (w, nc)) in blockGridWidths.OrderBy(x => x.Key))
         {
-            if (wallTypeWidths.ContainsKey(eid)) continue;
+            if (!wallTypeIds.Contains(eid)) continue;
             DiagnosticSink.WriteLine($"    wt {eid}: {w:F6}ft/{w * 304.8:F1}mm - block-grid({nc}c)");
             wallTypeWidths[eid] = w;
             if (!elemBipDoubles.TryGetValue(eid, out var bd))
@@ -280,6 +333,42 @@ internal static class WallWidthExtractor
             added++;
         }
         DiagnosticSink.WriteLine($"Block-grid widths: {added} types added (total wallTypeWidths: {wallTypeWidths.Count})");
+    }
+
+    private static void CollectGridWidth(ReadOnlySpan<byte> chunk, uint owner, int start, int end,
+        Dictionary<uint, (double Width, int Coordinates)> widths)
+    {
+        while (TryScanGrid(chunk, end, ref start, out var grid))
+        {
+            if (!widths.TryGetValue(owner, out var existing) || grid.Coordinates > existing.Coordinates)
+                widths[owner] = (grid.Width, grid.Coordinates);
+        }
+    }
+
+    internal static bool TryScanGrid(ReadOnlySpan<byte> chunk, int end, ref int next,
+        out (int Offset, double Width, int Coordinates) grid)
+    {
+        const int rowBytes = 24;
+        int limit = end - 2 * rowBytes + 1;
+        int highByte = BitConverter.IsLittleEndian ? rowBytes + sizeof(double) - 1 : rowBytes;
+        while (next < limit)
+        {
+            // The second row starts with a positive double between 0.003 and 5. Its most significant
+            // byte can only be 0x3f or 0x40. The original checks still validate every candidate.
+            int relative = chunk.Slice(next + highByte, limit - next).IndexOfAny((byte)0x3F, (byte)0x40);
+            if (relative < 0) break;
+            int candidate = next + relative;
+            var (width, coordinates) = DetectGrid(chunk, candidate);
+            if (coordinates >= 2)
+            {
+                next = candidate + coordinates * rowBytes;
+                grid = (candidate, width, coordinates);
+                return true;
+            }
+            next = candidate + 1;
+        }
+        grid = default;
+        return false;
     }
 
     private static (double totalW, int nCoords) DetectGrid(ReadOnlySpan<byte> chunk, int off)

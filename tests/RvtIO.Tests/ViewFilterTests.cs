@@ -54,6 +54,18 @@ public class ViewFilterTests
     }
 
     [Fact]
+    public void ABrowserWorkerLeavesARecordItsAnswerCannotCarryToTheReader()
+    {
+        byte[] block = Block(2892, FilterElementPayload(Words(1, PipeCategory), AndData,
+            [AndObject(ParameterData), ParameterObject(653), Words(0)]));
+
+        byte[] answer = RvtFileReader.DecodeBrowserParameterBatch(BrowserBatch.Of(group: 5, block));
+
+        // A parameter filter is not part of the answer's format: the answer only names the owner.
+        Assert.Equal(BitConverter.GetBytes(~5), BrowserBatch.Records(answer));
+    }
+
+    [Fact]
     public void AnInverseRuleIsReadAsTheNegationOfItsInnerRule()
     {
         var filter = ReadFilter(Words(1, PipeCategory), AndData,
@@ -374,10 +386,13 @@ public class ViewFilterTests
     // A ParameterFilterElement (2892): the fields of Element, the name, the pointers to the category rule and to the rule
     // combination (a null one is 4 bytes) and the proxy view; then the queued objects, breadth first.
     private static TfBlockDeserializer.NativeParams? ReadFilterElement(byte[] categories, int? combination, byte[][] objects)
+        => ReadBlock(2892, FilterElementPayload(categories, combination, objects));
+
+    private static byte[] FilterElementPayload(byte[] categories, int? combination, byte[][] objects)
     {
         byte[] root = Concat(new byte[17 * sizeof(int) + 3], Text("Pipes"), Pointer(CategoryRule),
             combination is int cls ? Pointer(cls) : Words(0), Words(-1));
-        return ReadBlock(2892, Concat(root, categories, Concat(objects)));
+        return Concat(root, categories, Concat(objects));
     }
 
     // The objects of the queue: a logical data (inverted, filters), a parameter data (inverted, quick prefilter, rules),
@@ -413,12 +428,17 @@ public class ViewFilterTests
 
     private static TfBlockDeserializer.NativeParams? ReadBlock(ushort rootClass, byte[] payload)
     {
+        var block = Block(rootClass, payload);
+        return TfBlockDeserializer.ExtractParams(block, 0, BitConverter.ToUInt32(block, 8), rootClass);
+    }
+
+    private static byte[] Block(ushort rootClass, byte[] payload)
+    {
         using var stream = new MemoryStream(); using var writer = new BinaryWriter(stream);
         uint size = (uint)payload.Length + 2;
         writer.Write(100); writer.Write(0u); writer.Write(size); writer.Write(rootClass);
         writer.Write(payload); writer.Write(size);
-        var block = stream.ToArray();
-        return TfBlockDeserializer.ExtractParams(block, 0, BitConverter.ToUInt32(block, 8), rootClass);
+        return stream.ToArray();
     }
 
     private static byte[] Pointer(int cls) => Concat(Words(-1), Tag(cls));

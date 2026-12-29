@@ -22,14 +22,14 @@ internal static class RtfText
     /// <param name="end">The offset one past the last byte to read.</param>
     /// <returns>The plain text, the font size in points when the RTF declares one, or null when the bytes are not an
     /// RTF string.</returns>
-    public static (string Text, double? FontSizePoints)? Parse(byte[] data, int start, int end)
+    public static (string Text, double? FontSizePoints)? Parse(ReadOnlySpan<byte> data, int start, int end)
         => Parse(data, start, end, out _);
 
-    internal static (string Text, double? FontSizePoints)? Parse(byte[] data, int start, int end, out bool underlined)
+    internal static (string Text, double? FontSizePoints)? Parse(ReadOnlySpan<byte> data, int start, int end, out bool underlined)
         => Parse(data, start, end, out underlined, out _);
 
     /// <summary>Parses an RTF string and tells whether all of its visible text is underlined or italic.</summary>
-    internal static (string Text, double? FontSizePoints)? Parse(byte[] data, int start, int end, out bool underlined,
+    internal static (string Text, double? FontSizePoints)? Parse(ReadOnlySpan<byte> data, int start, int end, out bool underlined,
         out bool italic)
     {
         underlined = false;
@@ -165,12 +165,12 @@ internal static class RtfText
                 int wordStart = i + 1;
                 int wordEnd = wordStart;
                 while (wordEnd < end && char.IsAsciiLetter((char)data[wordEnd])) wordEnd++;
-                string name = Encoding.ASCII.GetString(data, wordStart, wordEnd - wordStart);
+                string name = Encoding.ASCII.GetString(data[wordStart..wordEnd]);
                 int number = int.MinValue;
                 int numberEnd = wordEnd;
                 if (numberEnd < end && data[numberEnd] == (byte)'-') numberEnd++;
                 while (numberEnd < end && IsDigit(data[numberEnd])) numberEnd++;
-                if (numberEnd > wordEnd) int.TryParse(Encoding.ASCII.GetString(data, wordEnd, numberEnd - wordEnd),
+                if (numberEnd > wordEnd) int.TryParse(Encoding.ASCII.GetString(data[wordEnd..numberEnd]),
                     NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out number);
                 if (numberEnd < end && data[numberEnd] == (byte)' ') numberEnd++;
                 if (skipFrom < 0)
@@ -281,11 +281,11 @@ internal static class RtfText
         or "rsidtbl" or "xmlnstbl" or "themedata" or "colorschememapping" or "datastore" or "latentstyles"
         or "filetbl" or "revtbl" or "pn" or "fldinst" or "fldrslt" or "bkmkstart" or "bkmkend";
 
-    private static string ControlWordName(byte[] data, int start, int end)
+    private static string ControlWordName(ReadOnlySpan<byte> data, int start, int end)
     {
         int at = start;
         while (at < end && char.IsAsciiLetter((char)data[at])) at++;
-        return Encoding.ASCII.GetString(data, start, at - start);
+        return Encoding.ASCII.GetString(data[start..at]);
     }
 
     private static bool IsDigit(byte b) => b is >= (byte)'0' and <= (byte)'9';

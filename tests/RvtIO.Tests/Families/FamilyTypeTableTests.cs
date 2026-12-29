@@ -84,7 +84,9 @@ public sealed class FamilyTypeTableTests
     [InlineData(BuiltInParameter.FAMILY_THICKNESS_PARAM)]
     [InlineData(BuiltInParameter.FAMILY_ROUGH_WIDTH_PARAM)]
     [InlineData(BuiltInParameter.FAMILY_ROUGH_HEIGHT_PARAM)]
-    public void ThicknessAndRoughSizesAreLengthsOfEachType(BuiltInParameter builtIn)
+    [InlineData(BuiltInParameter.INSTANCE_LENGTH_PARAM)] // the length of a beam
+    [InlineData(BuiltInParameter.FAMILY_LINE_LENGTH_PARAM)] // the length of a line-based family
+    public void ThicknessRoughSizesAndInstanceLengthsAreLengthsOfEachType(BuiltInParameter builtIn)
     {
         var number = StandaloneFamilyParameterTests.BuiltInNumber.Elevation with { Id = (int)builtIn };
         var types = Open(s => s.CreateSource(number: number)).FamilyTypes!;

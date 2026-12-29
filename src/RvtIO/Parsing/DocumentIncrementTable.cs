@@ -130,22 +130,39 @@ internal static class DocumentIncrementTable
     internal static int? Route(Table table, long episode)
     {
         var rows = table.Increments;
-        int index = -1;
-        for (int i = 0; i < rows.Count && index < 0; i++)
-            if (rows[i].Greatest >= episode) index = i;
+        int index = IncrementOf(table, episode);
         // a redirect always points to a later increment, so the walk ends after at most rows.Count steps
         while (index >= 0 && index < rows.Count)
         {
             var row = rows[index];
-            var versions = row.Versions;
-            bool chronological = versions.Zip(versions.Skip(1)).All(p => p.First.CausedBy < p.Second.CausedBy && p.First.TotalElements >= p.Second.TotalElements);
-            if (!chronological || versions.Any(v => v.CausedBy < -1)) return null;
-            var last = versions.Count > 0 ? versions[^1] : null;
-            if (last != null && last.TotalElements != row.TotalElements) return null;
+            if (!Consistent(row)) return null;
             if (row.TotalElements > 0) return index;
+            var last = row.Versions.Count > 0 ? row.Versions[^1] : null;
             if (last == null || last.CausedBy <= index || last.CausedBy >= rows.Count) return null;
             index = (int)last.CausedBy;
         }
         return null;
+    }
+
+    /// <summary>The first increment whose greatest episode reaches <paramref name="episode"/>: the save that wrote the elements
+    /// last modified then. -1 when the episode lies outside every increment.</summary>
+    internal static int IncrementOf(Table table, long episode)
+    {
+        for (int i = 0; i < table.Increments.Count; i++)
+            if (table.Increments[i].Greatest >= episode) return i;
+        return -1;
+    }
+
+    /// <summary>Whether the increment row is consistent and still counts elements in its partition stream.</summary>
+    internal static bool KeepsElements(Table table, int index) =>
+        (uint)index < (uint)table.Increments.Count && Consistent(table.Increments[index]) && table.Increments[index].TotalElements > 0;
+
+    /// <summary>A version history is chronological, its counts only fall, and the last one is the count of the increment.</summary>
+    private static bool Consistent(Increment row)
+    {
+        var versions = row.Versions;
+        return versions.Zip(versions.Skip(1)).All(p => p.First.CausedBy < p.Second.CausedBy && p.First.TotalElements >= p.Second.TotalElements)
+            && versions.All(v => v.CausedBy >= -1)
+            && (versions.Count == 0 || versions[^1].TotalElements == row.TotalElements);
     }
 }

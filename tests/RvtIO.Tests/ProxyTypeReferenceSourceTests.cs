@@ -61,7 +61,7 @@ public class ElementBuilderProxyTypeReferenceSourceTests
         {
             [(uint)type.Id] = "Unvalidated replacement",
         };
-        var nativeParams = new Dictionary<uint, TfBlockDeserializer.NativeParams>
+        var nativeParams = new FastMap<uint, TfBlockDeserializer.NativeParams>
         {
             [(uint)instance.Id] = ProxyNativeParams(type.Id),
         };
@@ -129,7 +129,7 @@ public class ElementBuilderProxyTypeReferenceSourceTests
         {
             [(uint)type.Id] = "Canonical proxy Reference",
         };
-        var nativeParams = new Dictionary<uint, TfBlockDeserializer.NativeParams>
+        var nativeParams = new FastMap<uint, TfBlockDeserializer.NativeParams>
         {
             [(uint)instance.Id] = ProxyNativeParams(type.Id),
         };
@@ -155,7 +155,7 @@ public class ElementBuilderProxyTypeReferenceSourceTests
         {
             [(uint)type.Id] = "Canonical proxy Reference",
         };
-        var nativeParams = new Dictionary<uint, TfBlockDeserializer.NativeParams>
+        var nativeParams = new FastMap<uint, TfBlockDeserializer.NativeParams>
         {
             [(uint)instance.Id] = ProxyNativeParams(type.Id),
         };
@@ -180,7 +180,7 @@ public class ElementBuilderProxyTypeReferenceSourceTests
         {
             [(uint)type.Id] = "Canonical proxy Reference",
         };
-        var nativeParams = new Dictionary<uint, TfBlockDeserializer.NativeParams>
+        var nativeParams = new FastMap<uint, TfBlockDeserializer.NativeParams>
         {
             [(uint)validatedInstance.Id] = ProxyNativeParams(type.Id),
             // unvalidatedSibling deliberately has no NativeParams row at all - the real-world
@@ -207,7 +207,7 @@ public class ElementBuilderProxyTypeReferenceSourceTests
 
         ElementBuilder.ApplyValidatedProxyTypeReferenceNames(
             elements, elements.ToDictionary(element => element.Id),
-            new Dictionary<uint, TfBlockDeserializer.NativeParams>
+            new FastMap<uint, TfBlockDeserializer.NativeParams>
             {
                 [(uint)instance.Id] = ProxyNativeParams(type.Id),
             },
@@ -235,7 +235,7 @@ public class ElementBuilderProxyTypeReferenceSourceTests
 
         ElementBuilder.ApplyValidatedProxyTypeReferenceNames(
             elements, elements.ToDictionary(element => element.Id),
-            new Dictionary<uint, TfBlockDeserializer.NativeParams>
+            new FastMap<uint, TfBlockDeserializer.NativeParams>
             {
                 [(uint)instance.Id] = ProxyNativeParams(type.Id),
             },

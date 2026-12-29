@@ -1,3 +1,4 @@
+using RvtIO.Internal;
 using RvtIO.Model;
 using RvtIO.Parsing;
 using Xunit;
@@ -34,7 +35,7 @@ public class MullionSymbolLengthTests
         instance.Parameters.Add(new Parameter { Id = -1004005, Value = 3d, StorageType = StorageType.Double, IsApproximate = true });
         var own = Axis();
         var master = Axis(); master.DoubleFields["2520:m_pCurve.endParams@1"] = 100;
-        ElementBuilder.ApplyMullionSymbolLength([instance], new Dictionary<uint, TfBlockDeserializer.NativeParams> { [20] = own, [30] = master });
+        ElementBuilder.ApplyMullionSymbolLength([instance], new FastMap<uint, TfBlockDeserializer.NativeParams> { [20] = own, [30] = master });
         var length = Assert.Single(instance.Parameters);
         Assert.Equal(10d, length.Value);
         Assert.False(length.IsApproximate);
@@ -56,7 +57,7 @@ public class MullionSymbolLengthTests
         if (mutation == "zero") own.DoubleFields["2520:m_pCurve.endParams@1"] = 2;
         if (mutation == "no-own-symbol") instance.InstanceSymbolId = null;
         if (mutation == "wrong-category") instance.CategoryId = -2000023;
-        ElementBuilder.ApplyMullionSymbolLength([instance], new Dictionary<uint, TfBlockDeserializer.NativeParams> { [20] = own });
+        ElementBuilder.ApplyMullionSymbolLength([instance], new FastMap<uint, TfBlockDeserializer.NativeParams> { [20] = own });
         var length = Assert.Single(instance.Parameters);
         Assert.Equal(3d, length.Value);
         Assert.True(length.IsApproximate);

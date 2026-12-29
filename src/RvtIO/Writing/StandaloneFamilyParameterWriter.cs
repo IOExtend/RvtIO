@@ -610,7 +610,7 @@ internal static class StandaloneFamilyParameterWriter
     private static IEnumerable<XElement> TypeParts(XDocument document) =>
         document.Elements(Atom + "entry").Elements(PartAtom + "family").Elements(PartAtom + "part");
 
-    private static XDocument ReadPartAtom(RootStorage root, Pending pending)
+    internal static XDocument ReadPartAtom(RootStorage root, Pending pending)
     {
         using var stream = pending.OpenMetadata(root, "PartAtom")
             ?? throw Unverified("The family metadata stream is missing.");
@@ -774,7 +774,7 @@ internal static class StandaloneFamilyParameterWriter
         return entry;
     }
 
-    private static string PartAtomParameterName(string caption)
+    internal static string PartAtomParameterName(string caption)
     {
         string name = new(caption.Select(c => char.IsLetterOrDigit(c) || c is '_' or '.' ? c : '_').ToArray());
         return name[0] != '_' && !char.IsLetter(name[0]) ? "_" + name : name;
@@ -823,7 +823,7 @@ internal static class StandaloneFamilyParameterWriter
             && typeId.AsSpan(LocalSharedPrefix.Length, 40).Equals($"{episode:N}{original.OriginalElementId:x8}", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static byte[] SerializePartAtom(XDocument document)
+    internal static byte[] SerializePartAtom(XDocument document)
     {
         using var buffer = new MemoryStream();
         using (var output = XmlWriter.Create(buffer, new XmlWriterSettings { NewLineHandling = NewLineHandling.Entitize }))

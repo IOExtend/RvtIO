@@ -224,6 +224,78 @@ public class MepCurveParamsTests
         Assert.Equal("", Value(pipe, -1140279));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PipesAndFittingsReadSharedRecordsOncePerPass(bool archived)
+    {
+        using var scratch = new CountingScratch();
+        var (_, names) = MepState();
+        var state = new ParsingState { NativeParams = new(archived ? new PartitionChunks.Backing(scratch) : null) };
+        var store = state.NativeParams;
+        var pipes = new[] { new Element { Id = 1 }, new Element { Id = 2 } };
+        var fitting = new Element { Id = 3, CategoryId = -2008049 };
+        var info = new RevitFileInfo { Elements = [.. pipes, fitting] };
+        foreach (var pipe in pipes)
+        {
+            state.ElemClassIdx[(uint)pipe.Id] = 3210;
+            var record = Connectors((40, pipe.Id, 0));
+            record.Fields["602:m_idSegment"] = 60;
+            store[(uint)pipe.Id] = record;
+        }
+        state.ElemClassIdx[3] = 1794;
+        store[3] = new() { Fields = { ["2382#0:m_idSystem"] = 40, ["2382#0:m_eSystemType"] = 1 } };
+        store[40] = new() { StringFields = { ["3170:m_strName"] = "Main" }, Fields = { ["3170:m_typeId"] = 50 } };
+        store[50] = new() { StringFields = { ["3190:m_abbreviation"] = "M" }, Fields = { ["3190:m_basicSystemType"] = 1 } };
+        store[60] = new() { Fields = { ["2968:m_materialId"] = 0 }, StringFields = { ["2968:m_description"] = "" } };
+
+        ElementBuilder.ApplyMepSystemParams(info, state, names);
+
+        Assert.Equal(archived ? store.Count : 0, scratch.Reads);
+        foreach (var e in info.Elements)
+        {
+            Assert.Equal("Main", Value(e, -1140324));
+            Assert.Equal(50, Value(e, -1140334));
+            Assert.Equal("M", Value(e, -1150468));
+            Assert.Equal("Supply Air", Value(e, -1140325));
+        }
+        foreach (var pipe in pipes)
+        {
+            Assert.Equal(0, Value(pipe, -1140202));
+            Assert.Equal("", Value(pipe, -1140279));
+            Assert.Null(Value(pipe, -1140200));
+            Assert.Null(Value(pipe, -1140204));
+        }
+
+        store[40] = new() { StringFields = { ["3170:m_strName"] = "Branch" }, Fields = { ["3170:m_typeId"] = 50 } };
+        store[50] = new();
+        store[60] = new() { Fields = { ["2967:m_scheduleTypeId"] = 12 }, DoubleFields = { ["2968:m_roughness"] = 0d } };
+        ElementBuilder.ApplyMepSystemParams(info, state, names);
+
+        Assert.Equal(archived ? 2 * store.Count : 0, scratch.Reads);
+        foreach (var e in info.Elements)
+        {
+            Assert.Equal("Branch", Value(e, -1140324));
+            Assert.Equal("", Value(e, -1150468));
+        }
+        foreach (var pipe in pipes)
+        {
+            Assert.Equal(12, Value(pipe, -1140200));
+            Assert.Equal(0d, Value(pipe, -1140204));
+        }
+    }
+
+    private sealed class CountingScratch : MemoryStream
+    {
+        public int Reads { get; private set; }
+
+        public override int Read(Span<byte> buffer)
+        {
+            Reads++;
+            return base.Read(buffer);
+        }
+    }
+
     [Fact]
     public void SystemTypeAndSystemElements_GetTheirOwnValues()
     {

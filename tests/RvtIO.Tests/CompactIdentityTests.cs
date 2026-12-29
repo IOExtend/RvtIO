@@ -26,8 +26,7 @@ public class CompactIdentityTests
         };
         if (fields is { Length: > 0 })
         {
-            element.NativeListFields = [];
-            foreach (var (key, value) in fields) element.NativeListFields[key] = value;
+            element.NativeListFields = new(fields.Select(field => KeyValuePair.Create(field.Key, field.Value)));
         }
         return element;
     }

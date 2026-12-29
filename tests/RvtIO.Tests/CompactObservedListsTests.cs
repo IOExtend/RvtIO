@@ -22,7 +22,7 @@ public class CompactObservedListsTests
         NativeCellListTag = 0,
         NativeParameterStoreIds = [.. stored ?? []],
         NativeParameterStoresComplete = true,
-        NativeListFields = fields,
+        NativeListFields = fields == null ? null : new(fields),
     };
 
     private static CompactListResult Run(string recordClass, Element element, int header) =>

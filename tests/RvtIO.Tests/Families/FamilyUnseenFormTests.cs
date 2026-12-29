@@ -1,4 +1,5 @@
 using RvtIO.Families;
+using RvtIO.Internal;
 using RvtIO.Meshes;
 using RvtIO.Model;
 using Xunit;
@@ -170,6 +171,40 @@ public class FamilyUnseenFormTests
             new() { [Width] = 1, [Height] = 2 });
     }
 
+    // Only a sweep no type draws is compared with its stored faces without its arcs having been cut first, so only here can an
+    // edge have more divisions than an int counts.
+    [Fact]
+    public void ACornerFarInsideAnArcIsOnNoChordOfAnEdgeOfMoreDivisionsThanCanBeDoubled()
+    {
+        // The path is one arc of the radius 1000 about (0, 1000, 0), turned far enough to cut an edge that many times; the
+        // profile is a circle of 0.25 about it, in two halves.
+        const double radius = 1000, angle = 2 * Math.PI * 3_000_000 + 1.5;
+        double[] positions = [0, radius, angle, 0.25, -0.25];
+        Assert.Equal(int.MaxValue, FamilySweepBuilder.ArcDivisions(angle, radius));
+        FamilyArcSegment Half(int start) => new(0, 0, 3, 1, start, 2, 2);
+        var sweep = new FamilySweep(1, 2, [new(0, 0, 0)], [new(0, 1)], false, 0, [[new(0, 3, 0), new(0, 4, 0)]], null, null,
+            [[Half(0), Half(2)]])
+        {
+            Turn = new FamilyTurn(1, 2, new FamilyStep(1, 1)),
+        };
+        var torus = ExactSurface.RevolvedCircle([0, radius, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], radius, 0, 0.25)!;
+        // The point of the profile at a to the side of the path and b above its plane, where the arc has turned through theta.
+        double[] At(double theta, double a, double b) =>
+            [(radius - a) * Math.Sin(theta), radius - (radius - a) * Math.Cos(theta), b];
+        GeoFace Face(double middle, params double[][] more)
+        {
+            List<double[]> corners =
+                [At(0, 0.25, 0), At(0, -0.25, 0), At(angle, 0.25, 0), At(angle, -0.25, 0), At(0, 0, middle), .. more];
+            return new(corners[0], [0, 0, 1]) { OuterVertices = corners, Surface = torus };
+        }
+        GeoFace? Match(GeoFace upper) =>
+            FamilySweepBuilder.Match(sweep, positions, [upper, Face(-0.25)], null, shapeOnly: true);
+
+        Assert.NotNull(Match(Face(0.25)));
+        // A tenth of the way from the path to the centre of its arc.
+        Assert.Null(Match(Face(0.25, At(0, radius / 10, 0))));
+    }
+
     private static void ComparedByShape(FamilyModel model, int form, List<GeoFace> faces, Dictionary<long, double> values)
     {
         var stored = new Dictionary<int, IReadOnlyList<GeoFace>> { [form] = faces };
@@ -206,6 +241,31 @@ public class FamilyUnseenFormTests
 
         Assert.True(refusal == null, refusal?.Detail);
         Assert.Equal([Unseen], shape!.Model.UnseenExtrusions.Select(extrusion => extrusion.ElementId));
+    }
+
+    // A loaded family that measures to a plane of an instance of its own that misses its origin holds it where its own saved
+    // type has it, which the host does not say it gives that instance: it is not computed, even though no type shows the
+    // instance. A parameter reaches the instance, so the dimension is not one that only places it.
+    [Fact]
+    public void ALoadedFamilyThatHoldsAPlaneOfAnInstanceOfItsOwnIsRefused()
+    {
+        var records = With();
+        records = records with
+        {
+            Instances = [new FamilyInstanceRecord(60, 61, 61, [1, 0.25, 2], [[1, 0, 0], [0, 1, 0], [0, 0, 1]], -1)],
+            Symbols = [new FamilySymbolRecord(61, 999, [], new Dictionary<int, FamilyLocalPlane> { [2] = new([0.5, 0, 0], [1, 0, 0]) })],
+            Dimensions = [.. records.Dimensions, SyntheticFamily.Alignment(62, 0, (3, 0, -1), (60, 2, -1))],
+            Associations = [.. records.Associations, new(60, 555, 103)],
+        };
+        var info = Saved(records, Type(3, 2));
+        var nested = new NestedFamilyData(new LoadedFamily(999, 1, 5, new Dictionary<long, long>()), info.Family!,
+            new FamilyFormulas(null!, null!, new Dictionary<long, FamilyFormulas.Row>(), []));
+
+        var (shape, refusal) = FamilyNested.Prepare(nested, info);
+
+        Assert.Null(shape);
+        Assert.Equal(("unsupported-construct", "nested family 5: instances of its own"),
+            (refusal?.Code, refusal?.Detail));
     }
 
     private static double[] Stored(FamilyModel model) => [.. model.Variables.Select(variable => variable.Stored)];
@@ -294,6 +354,11 @@ public class FamilyUnseenFormTests
     [InlineData("ExtrusionElem", false, null, false, false)]
     [InlineData("ExtrusionElem", true, null, true, false)]
     [InlineData("Blend", true, null, false, false)]
+    // a member of a combination that is off at the Fine detail level is in no type, as its combination is
+    [InlineData("ExtrusionElem", false, false, true, true)]
+    [InlineData("ExtrusionElem", true, true, true, false)]
+    // a void off at Fine is computed when a relation names it, in a combination or not
+    [InlineData("ExtrusionElem", true, false, true, true)]
     public void TheFormsNoTypeDrawsThatAreComputed(string className, bool cutting, bool? shown, bool member, bool computed)
     {
         var facts = new FamilyElementFacts(1, className, true, true, cutting, shown, false, member);

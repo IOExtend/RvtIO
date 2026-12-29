@@ -34,7 +34,8 @@ internal static partial class TfBlockDeserializer
     internal static List<OwnWallCutoutStep>? ExtractOwnWallCutoutSteps(
         byte[] data, int start, uint size, ushort classId, out string? failure)
     {
-        var history = ExtractOwnWallGeometryHistories(data, start, size, classId, out failure);
+        var history = ExtractOwnWallGeometryHistoriesCore(data, start, size, classId, false,
+            out failure, out _, out _, out _, out _, out _, WallHistoryTables.None);
         if (history is not { Complete: true }) return null;
         var fields = SerializationFields(1793)?.Where(field => field.Declaring == 1793).ToArray();
         string[] ids = ["m_bCutSomething", "m_instId", "m_infillIdBefore", "m_infillIdAfter"];

@@ -121,7 +121,7 @@ public class SectionMarkDedupeTests
         section.ViewCrop = new(10, 0, 0, [0, -1, 0], [0, 0, 1], [1, 0, 0], -6, bottom, 6, top, true);
         var view = new Element { Id = plan };
         if (ceiling)
-            view.NativeListFields = new() { [RvtIO.Parsing.TfClassNames.Key("DBViewPlan", "m_planViewType")] = 2 };
+            view.NativeListFields = new(new Dictionary<string, int> { [RvtIO.Parsing.TfClassNames.Key("DBViewPlan", "m_planViewType")] = 2 });
         var floor = new Element { Id = level };
         floor.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.LEVEL_ELEV,
             nameof(BuiltInParameter.LEVEL_ELEV), StorageType.Double, 0.0));

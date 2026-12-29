@@ -37,6 +37,31 @@ public class CompactSolidQuantitiesTests
     }
 
     [Fact]
+    public void From_GivesACurveWithoutALengthParameterTheLengthOfItsCurveRecord()
+    {
+        const int curveElemLength = -1004005;
+        var state = new ParsingState { SourceCurveLengths = new() { [10] = 4.5, [11] = 9 } };
+        var info = new RevitFileInfo();
+        info.Elements.AddRange(
+        [
+            new Element { Id = 10 },
+            new Element
+            {
+                Id = 11,
+                Parameters = [new Parameter { Id = curveElemLength, StorageType = StorageType.Double, Value = 3.0 }],
+            },
+            new Element { Id = 12 },
+        ]);
+
+        var quantities = CompactSolidQuantities.From(info, state, null);
+
+        Assert.Equal(4.5, quantities.CurveLength(10));
+        // the length the element stores wins over the record's
+        Assert.Equal(3.0, quantities.CurveLength(11));
+        Assert.Null(quantities.CurveLength(12));
+    }
+
+    [Fact]
     public void OneClosedBox_IsShapeOne_WithItsVolumeHalfSurfaceLargestFaceAndDepth()
     {
         var solids = CompactSolidQuantities.Measure(Solids(true, Box(0, 0, 0, 2, 3, 6)), 1);

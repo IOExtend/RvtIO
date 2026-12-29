@@ -18,7 +18,7 @@ internal static class IfcGuid
 
     internal static string? FromElement(Element element)
     {
-        foreach (var parameter in element.Parameters)
+        foreach (var parameter in element.ReadParameters)
         {
             if (parameter.Id == (int)BuiltInParameter.IFC_GUID
                 && parameter.Value is string stored

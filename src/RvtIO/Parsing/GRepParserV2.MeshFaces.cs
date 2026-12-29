@@ -9,7 +9,7 @@ internal static partial class GRepParserV2
     /// <summary>
     /// Marks the edges next to a ruled or Hermite face (<see cref="EdgeRec.FreeformShared"/>).
     /// </summary>
-    internal static void MeshMarkFreeformEdges(Dictionary<uint, EdgeRec?> edges, Dictionary<uint, SurfaceRec> surfaces)
+    internal static void MeshMarkFreeformEdges(FastMap<uint, EdgeRec?> edges, FastMap<uint, SurfaceRec> surfaces)
     {
         bool Freeform(uint face) => surfaces.TryGetValue(face, out var s) && s.Kind is SurfKind.Ruled or SurfKind.Hermite;
         foreach (var e in edges.Values)
@@ -17,7 +17,7 @@ internal static partial class GRepParserV2
     }
 
     private static BrFace? BuildBrFace(uint face, SurfaceRec surface, bool flipped, List<int> loopIndices,
-        Cur c, Dictionary<uint, EdgeRec?> edges, Dictionary<uint, SurfaceRec> surfaces, HashSet<uint>? activeFaces = null, MeshVertexTable? vertices = null)
+        Cur c, FastMap<uint, EdgeRec?> edges, FastMap<uint, SurfaceRec> surfaces, HashSet<uint>? activeFaces = null, MeshVertexTable? vertices = null)
     {
         if (surface.Kind is not (SurfKind.Plane or SurfKind.Cylinder or SurfKind.Cone or SurfKind.Rev or SurfKind.Ruled or SurfKind.Hermite)) return null;
         bool cone = surface.Kind == SurfKind.Cone;
@@ -319,7 +319,7 @@ internal static partial class GRepParserV2
     /// The nesting depth of every loop of a planar face (how many other loops enclose it), from the
     /// uv polygons of the loops as the Edges list them; null when a loop cannot be assembled.
     /// </summary>
-    private static int[]? MeshLoopDepths(Cur c, Dictionary<uint, EdgeRec?> edges, uint face, List<int> loopIndices)
+    private static int[]? MeshLoopDepths(Cur c, FastMap<uint, EdgeRec?> edges, uint face, List<int> loopIndices)
     {
         var polygons = new List<List<double[]>>();
         foreach (int index in loopIndices)
@@ -394,7 +394,7 @@ internal static partial class GRepParserV2
     /// <summary>
     /// The Face an Edge is evaluated on: the first of its two Faces (FaceA, face[0]) that is an active body Face with a surface the decoder evaluates, else the second.
     /// </summary>
-    internal static uint? MeshEdgeEvaluationFace(EdgeRec e, uint face, HashSet<uint> activeFaces, Dictionary<uint, SurfaceRec> surfaces)
+    internal static uint? MeshEdgeEvaluationFace(EdgeRec e, uint face, HashSet<uint> activeFaces, FastMap<uint, SurfaceRec> surfaces)
     {
         foreach (uint candidate in new[] { e.FaceA, e.FaceB })
             if (activeFaces.Contains(candidate) && surfaces.TryGetValue(candidate, out var s)
@@ -499,7 +499,7 @@ internal static partial class GRepParserV2
     /// The circle of an edge between a plane and a cylinder square to it (other side), as P(t) = C
     /// + R cos t X + R sin t Y.
     /// </summary>
-    internal static bool TryArc(EdgeRec e, bool sideA, SurfaceRec plane, Dictionary<uint, SurfaceRec> surfaces, uint face, out MeshArcModel arc)
+    internal static bool TryArc(EdgeRec e, bool sideA, SurfaceRec plane, FastMap<uint, SurfaceRec> surfaces, uint face, out MeshArcModel arc)
     {
         arc = null!;
         uint other = sideA ? e.FaceB : e.FaceA;
@@ -531,7 +531,7 @@ internal static partial class GRepParserV2
     /// the cylinder): Revit takes the curve of that cylinder face for the edge, whatever
     /// kind of face the edge is walked on.
     /// </summary>
-    internal static bool TryCylinderNeighbourArc(EdgeRec e, bool sideA, Dictionary<uint, SurfaceRec> surfaces, HashSet<uint>? activeFaces, out MeshArcModel arc)
+    internal static bool TryCylinderNeighbourArc(EdgeRec e, bool sideA, FastMap<uint, SurfaceRec> surfaces, HashSet<uint>? activeFaces, out MeshArcModel arc)
     {
         arc = null!;
         uint other = sideA ? e.FaceB : e.FaceA;
@@ -598,14 +598,14 @@ internal static partial class GRepParserV2
     /// The edge is the isoparametric circle of an active cylinder beside the plane (the plane
     /// square to the cylinder axis): Revit takes the circle of that cylinder face for it.
     /// </summary>
-    private static bool MeshIsCylinderArc(EdgeRec e, bool sideA, SurfaceRec plane, Dictionary<uint, SurfaceRec> surfaces, uint face) =>
+    private static bool MeshIsCylinderArc(EdgeRec e, bool sideA, SurfaceRec plane, FastMap<uint, SurfaceRec> surfaces, uint face) =>
         TryArc(e, sideA, plane, surfaces, face, out _);
 
     /// <summary>
     /// An arc edge (flag 8) with no active cylinder beside it: the circular arc is set from (first point,
     /// first interior point, last point), see <see cref="ThreePointArc"/>.
     /// </summary>
-    private static bool TryThreePointArc(EdgeRec e, bool sideA, List<double[]> pts, Dictionary<uint, SurfaceRec> surfaces, HashSet<uint>? activeFaces,
+    private static bool TryThreePointArc(EdgeRec e, bool sideA, List<double[]> pts, FastMap<uint, SurfaceRec> surfaces, HashSet<uint>? activeFaces,
         out MeshArcModel arc)
     {
         arc = null!;
@@ -634,7 +634,7 @@ internal static partial class GRepParserV2
     /// An edge of a plane square to the axis of the cone on its other side: the circle of the cone
     /// at the slant distance of the edge.
     /// </summary>
-    private static bool TryArcOfConeNeighbour(EdgeRec e, bool sideA, SurfaceRec plane, Dictionary<uint, SurfaceRec> surfaces, out MeshArcModel arc)
+    private static bool TryArcOfConeNeighbour(EdgeRec e, bool sideA, SurfaceRec plane, FastMap<uint, SurfaceRec> surfaces, out MeshArcModel arc)
     {
         arc = null!;
         uint other = sideA ? e.FaceB : e.FaceA;
@@ -657,7 +657,7 @@ internal static partial class GRepParserV2
     /// the circle around the axis at the constant profile parameter of the edge on the revolved
     /// face (the revolved face's own curve of that edge).
     /// </summary>
-    private static bool TryArcOfRevolvedNeighbour(Cur c, EdgeRec e, bool sideA, Dictionary<uint, SurfaceRec> surfaces, List<double[]> pts,
+    private static bool TryArcOfRevolvedNeighbour(Cur c, EdgeRec e, bool sideA, FastMap<uint, SurfaceRec> surfaces, List<double[]> pts,
         out MeshCurve curve, out double paramV1, out double paramV2, bool simpleProfile = false)
     {
         curve = null!; paramV1 = 0; paramV2 = 1;

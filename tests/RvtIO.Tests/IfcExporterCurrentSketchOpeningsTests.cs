@@ -174,6 +174,21 @@ public class IfcExporterCurrentSketchOpeningsTests
     }
 
     [Fact]
+    public void Current_WritesTheHolesOfASketchTheWallItselfHolds()
+    {
+        // The current record of a wall can hold its sketch itself; only a superseded copy names a separate owner.
+        var elements = WallWithSketch(Outer, HoleA);
+        var owner = elements.Single(e => e.Id == OwnerId);
+        elements.Remove(owner);
+        elements[0].SketchLoops = owner.SketchLoops;
+        elements[0].References!.AddRange(owner.References!);
+        foreach (var line in elements.Where(e => e.HostId == OwnerId)) line.HostId = WallId;
+
+        var opening = Assert.Single(Openings(Export(IfcProfile.Current, elements)));
+        Assert.Equal(("OST_Walls:Wall 100:100:1", "Opening", "100"), opening);
+    }
+
+    [Fact]
     public void Legacy_WritesNoSketchOpening()
     {
         Assert.DoesNotContain("=IFCOPENINGELEMENT(", Export(IfcProfile.Legacy, WallWithSketch(Outer, HoleA)));

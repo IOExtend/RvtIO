@@ -29,6 +29,10 @@ internal sealed class FamilyData
     /// <summary>Why <see cref="Nested"/> is null for a family with a shown instance.</summary>
     internal string? NestedError { get; init; }
 
+    /// <summary>The families of instances that no type shows and that a dimension or an alignment names, with their documents;
+    /// those that cannot be read are left out. Only what they hold at their origin is taken from them.</summary>
+    internal IReadOnlyList<NestedFamilyData>? Unshown { get; init; }
+
     /// <summary>The form that stands for the face a family placed on one is hosted by; no instance of the family holds it.
     /// Null for another family, or when the record does not name it.</summary>
     internal int? HostStandIn { get; init; }
@@ -44,7 +48,32 @@ internal sealed record NestedFamilyData(LoadedFamily Link, FamilyData Data, Fami
 /// <summary>What one placed instance of a loaded family needs to be computed: the model of the loaded family and the stored face
 /// each face of it is in the instance at the saved type, by the element of the loaded family and the face of its model.</summary>
 internal sealed record NestedPlacementState(NestedShape Shape,
-    IReadOnlyDictionary<(int ElementId, FamilyFaceKey Face), GeoFace> Stored);
+    IReadOnlyDictionary<(int ElementId, FamilyFaceKey Face), GeoFace> Stored)
+{
+    /// <summary>The parameters of the loaded family that parameters of the host give the instance.</summary>
+    public IReadOnlySet<long> Given { get; init; } = new HashSet<long>();
+
+    /// <summary>What an instance is where a parameter that chooses its type gives it a symbol of another loaded family, by that
+    /// symbol: an imported drawing, which its document alone says (<see cref="NestedShape.Imports"/>).</summary>
+    internal IReadOnlyDictionary<int, NestedPlacementState> Variants { get; init; } = new Dictionary<int, NestedPlacementState>();
+
+    /// <summary>The state the instance has for the values of its host: itself, or the variant of the family its chooser gives it a
+    /// symbol of. The placement of that variant stands on the symbol chosen.</summary>
+    internal (NestedPlacementState State, FamilyPlacement Placement) For(FamilyPlacement placement, FamilyRecords host,
+        IReadOnlyDictionary<long, double> values)
+    {
+        if (Variants.Count == 0) return (this, placement);
+        int chosen = FamilyNested.Chosen(placement, host, values);
+        return Variants.TryGetValue(chosen, out var variant) ? (variant, placement with { SymbolId = chosen, MasterSymbolId = chosen })
+            : (this, placement);
+    }
+
+    /// <summary>The parameter whose value gives a face of the instance its material in each type: one the host gives. The value
+    /// of any other names an element of the loaded family's document, so the face keeps the material the file stores for
+    /// it.</summary>
+    internal long? FinishOf(int form, FamilyFaceKey key) =>
+        Shape.FinishOf(form, key) is long parameter && Given.Contains(parameter) ? parameter : null;
+}
 
 /// <summary>One placed instance of a loaded family that is not computed, as the file stores it: its faces at the saved type,
 /// the number that type gives it through each parameter it takes (null for none), and why the loaded family is not
@@ -53,6 +82,10 @@ internal sealed record NestedPlacementState(NestedShape Shape,
 internal sealed record CarriedInstance(IReadOnlyList<GeoFace> Faces, IReadOnlyDictionary<long, double?> Inputs, RvtFamilyRefusal Why,
     bool Cut = true)
 {
+    /// <summary>The parameter that gives the instance its material, where the types give it different ones; null where its
+    /// faces keep the materials the file stores.</summary>
+    public long? Material { get; init; }
+
     /// <summary>Whether a type gives the instance what the saved one does: its shape is then the stored one, moved to where
     /// the instance stands.</summary>
     public bool TakesTheSame(IReadOnlyDictionary<long, double> values) =>
@@ -70,6 +103,52 @@ internal sealed record FamilyPreparation(FamilyModel? Model,
 
     /// <summary>The placed instances of loaded families that are taken as the file stores them, by element.</summary>
     public IReadOnlyDictionary<int, CarriedInstance>? Carried { get; init; }
+
+    /// <summary>The values of the saved type, which a type gives the instances whose planes, and the sweeps whose profiles, the
+    /// model holds as saved (<see cref="FamilyModel.HeldPlanes"/>) or is refused; null for a model that holds none.</summary>
+    public IReadOnlyDictionary<long, double>? SavedValues { get; init; }
+
+    /// <summary>For each type of the family, by its index, the refusal of a type that gives another text than the saved type to an
+    /// input of a plane held as saved (<see cref="FamilyHeldPlane"/>), assigns a combination face material, has refused profile formulas
+    /// (<see cref="FamilyProfileValues"/>) or for which a loaded family does not place a plane it places for others
+    /// (<see cref="FamilyHeldPlaces"/>); null for a type that is none of these. Empty for a model without them. The numbers of the
+    /// inputs are compared by <see cref="MovedPlane"/>. For a family taken as saved while some of its types differ in what it
+    /// reads, the refusal of the model for each of those (<c>ElementMeshes.ShapedAsSaved</c>).</summary>
+    public IReadOnlyList<RvtFamilyRefusal?> MovedTexts { get; init; } = [];
+
+    /// <summary>For each type of the family, by its index, what is calculated for it: the number of each parameter of the model
+    /// that stands for a length the formulas of a loaded profile family give (<see cref="FamilyProfileFormulas"/>) or for where a
+    /// loaded family places a held plane (<see cref="FamilyHeldPlaces"/>). Empty for a model with none. A type is given them in
+    /// addition to its own numbers (<c>ElementMeshes.ValuesIn</c>).</summary>
+    public IReadOnlyList<IReadOnlyDictionary<long, double>> ComputedValues { get; init; } = [];
+
+    /// <summary>For a model that computes the types: the family as the file stores it, for the types shaped as saved
+    /// (<c>ElementMeshes.ShapedAsSaved</c>) that the model does not compute; made at first use, and null where the file does not
+    /// hold the shape whole or what is shown or takes a material is not known to do so. Null for a family that is only taken as
+    /// saved.</summary>
+    public Lazy<FamilyPreparation?>? StoredShape { get; init; }
+
+    /// <summary>The holds whose offsets are calculated (<see cref="FamilyHeldPlaces"/>), with what calculates them.</summary>
+    public IReadOnlyList<FamilyHeldPlaces.HeldCalc> HeldCalcs { get; init; } = [];
+
+    /// <summary>The plane held as saved (<see cref="FamilyHeldPlane"/>) that the values of a type move, as the refusal of the
+    /// type; null when they move none.</summary>
+    public RvtFamilyRefusal? MovedPlane(IReadOnlyDictionary<long, double> values)
+    {
+        static double? Of(IReadOnlyDictionary<long, double> numbers, long id) => numbers.TryGetValue(id, out double value) ? value : null;
+        return Model?.HeldPlanes.FirstOrDefault(plane => plane.Inputs.Any(input => Of(values, input) != Of(SavedValues!, input)))
+            is { } moved ? new("unsupported-construct", moved.Detail) : null;
+    }
+
+    /// <summary>The refusal of a type that gives an array a count the file does not store the members for
+    /// (<see cref="FamilyArrayPlace"/>); null when it gives none such.</summary>
+    public RvtFamilyRefusal? UnstoredCount(IReadOnlyDictionary<long, double> values) =>
+        Model?.Placements.Select(placement => placement.Array?.Refusal(values)).FirstOrDefault(refusal => refusal != null);
+
+    /// <summary>The refusal of a type that gives a revolution no turn (<see cref="FamilyRevolution.TurnedBy"/>), whether it
+    /// shows it or not; null when it gives each one.</summary>
+    public RvtFamilyRefusal? UnmadeTurn(IReadOnlyDictionary<long, double> values) =>
+        Model?.Revolutions.Select(revolution => revolution.TurnedBy(values).Refusal).FirstOrDefault(refusal => refusal != null);
 }
 
 /// <summary>What the file records about one element, for the shape of the family at its saved type in a 3D view at the Fine
@@ -90,8 +169,16 @@ internal sealed record FamilyPreparation(FamilyModel? Model,
 /// <param name="PlacesOwnFormsOnly">All its geometry places other forms of the family, as a model group places its
 /// members.</param>
 /// <param name="Members">The forms a combination joins, by element key; null for an element that is no combination.</param>
-/// <param name="DrawsNothing">An instance without geometry of a loaded family that draws nothing in any type.</param>
+/// <param name="DrawsNothing">An instance without geometry of a loaded family that draws nothing in any type, or the form that
+/// stands for the face a loaded family is placed on, when that family cuts it with voids of its own.</param>
+/// <param name="CutBy">The instances that cut the form out (its cut-out steps, one for each), for an extrusion or a blend that
+/// records no other cut and is no member of a combination; its faces are stored cut and it is then no <paramref name="CutByOwnStep"/>.
+/// Null for any other element.</param>
+/// <param name="OnlyCuts">An instance of a loaded family that has voids and the stand-in of the face it is placed on, and nothing
+/// else: it draws nothing, it only cuts what it is placed on.</param>
+/// <param name="Spared">The solids of a combination with a void of it that does not cut them, by element key.</param>
 internal readonly record struct FamilyElementFacts(int ElementId, string ClassName, bool IsForm, bool HasGeometry,
     bool Cutting, bool? ShownInFine, bool? HiddenBySavedType, bool CombinationMember = false, bool MemberShownAlways = false,
     bool CutByOwnStep = false, bool DrawnInViewsOnly = false, bool PlacesOwnFormsOnly = false,
-    IReadOnlyList<int>? Members = null, bool DrawsNothing = false);
+    IReadOnlyList<int>? Members = null, bool DrawsNothing = false, IReadOnlyList<int>? CutBy = null, bool OnlyCuts = false,
+    IReadOnlyList<(int Solid, int Void)>? Spared = null);

@@ -14,11 +14,11 @@ internal static class NameTableScanner
 {
     /// <summary>Marker dword check. Clean form: 01 00 00 00. A second on-disk variant
     /// (observed in superseded/journal regions) has high bytes FF-masked: 04 FF FF FF.</summary>
-    private static bool IsMarker(byte[] d, int p)
+    private static bool IsMarker(ReadOnlySpan<byte> d, int p)
         => (d[p] == 0x01 && d[p + 1] == 0x00 && d[p + 2] == 0x00 && d[p + 3] == 0x00)
         || (d[p] == 0x04 && d[p + 1] == 0xFF && d[p + 2] == 0xFF && d[p + 3] == 0xFF);
 
-    public static void Scan(byte[] d, ParsingState state)
+    public static void Scan(ReadOnlySpan<byte> d, ParsingState state)
     {
         int n = d.Length;
         // Anchor on the SECOND marker: [marker][targetId:4][nameLen:4][UTF-16 name][catId:4][trailing:4]
@@ -28,12 +28,12 @@ internal static class NameTableScanner
         Span<char> chars = stackalloc char[maxNameLength];
         for (int p = 40; p <= last; p++)
         {
-            int next = d.AsSpan(p, last - p + 1).IndexOfAny((byte)1, (byte)4);
+            int next = d.Slice(p, last - p + 1).IndexOfAny((byte)1, (byte)4);
             if (next < 0) break;
             p += next;
             if (!IsMarker(d, p)) continue;
 
-            uint targetId = BitConverter.ToUInt32(d, p + 4);
+            uint targetId = BitConverter.ToUInt32(d.Slice(p + 4));
             if (targetId == 0 || targetId > 50_000_000) continue;
 
             // nameLen: clean form [len:u16][00 00]; FF-masked form [len:u8][FF FF FF]
@@ -63,7 +63,7 @@ internal static class NameTableScanner
             }
             if (run < 28) continue;
             int holderPos = q - 4;
-            uint holderEid = BitConverter.ToUInt32(d, holderPos);
+            uint holderEid = BitConverter.ToUInt32(d.Slice(holderPos));
             if (holderEid == 0 || holderEid > 50_000_000) continue;
             if (holderPos - 4 >= 0 && !IsMarker(d, holderPos - 4)) continue;
 
@@ -71,7 +71,7 @@ internal static class NameTableScanner
             bool ok = true;
             for (int k = 0; k < nameLen; k++)
             {
-                char c = (char)BitConverter.ToUInt16(d, p + 12 + k * 2);
+                char c = (char)BitConverter.ToUInt16(d.Slice(p + 12 + k * 2));
                 if ((c & 0xFF00) == 0xFF00) c = (char)(c & 0x00FF);
                 if (c == '\0' || (c < 0x20 && c != '\t')) { ok = false; break; }
                 chars[k] = c;
@@ -79,10 +79,10 @@ internal static class NameTableScanner
             if (!ok) continue;
 
             int end = p + 12 + nameLen * 2;
-            int catId = BitConverter.ToInt32(d, end);
+            int catId = BitConverter.ToInt32(d.Slice(end));
             // category id sanity: BuiltInCategory range (acts as the entry checksum)
             if (catId < -2_200_000 || catId > -2_000_000) continue;
-            uint trailing = BitConverter.ToUInt32(d, end + 4);
+            uint trailing = BitConverter.ToUInt32(d.Slice(end + 4));
 
             // first entry wins (duplicates across incremental-save regions are identical)
             if (!state.ElementNameTable.ContainsKey(targetId))

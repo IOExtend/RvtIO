@@ -280,7 +280,7 @@ public class SystemTypeIdentityTests
 
     private static uint Size(byte[] block) => BitConverter.ToUInt32(block, 8);
 
-    private static byte[] Block(ushort cls, string? mutation = null)
+    internal static byte[] Block(ushort cls, string? mutation = null)
     {
         using var stream = new MemoryStream(); using var writer = new BinaryWriter(stream);
         writer.Write(100); writer.Write(0u); writer.Write(0u); writer.Write(cls);

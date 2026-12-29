@@ -1,3 +1,4 @@
+using RvtIO.Internal;
 using RvtIO.Model;
 
 namespace RvtIO.Parsing;
@@ -30,7 +31,7 @@ internal static partial class ElementBuilder
     /// At the first detail level, Coarse then Medium then Fine, that has solids, the sum of the
     /// volumes of the solids, and half the sum of the areas of their faces.
     /// </summary>
-    internal static void ApplyInstanceQuantities(RevitFileInfo info, IReadOnlyDictionary<uint, ushort>? classByElement)
+    internal static void ApplyInstanceQuantities(RevitFileInfo info, FastMap<uint, ushort>? classByElement)
     {
         if (classByElement == null) return;
         foreach (var e in info.Elements)

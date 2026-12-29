@@ -11,7 +11,7 @@ internal static partial class ElementBuilder
         const int equalityTextFlag = 0x80;
         var byView = new Dictionary<int, List<RevitFileInfo.PlanDimension>>();
         var styles = new Dictionary<int, RevitFileInfo.PlanDimensionStyle>();
-        foreach (var (id, saved) in state.NativeParams)
+        foreach (var (id, saved) in state.NativeParams.Having(NativeParameterStore.Features.PlanDimension))
         {
             if (saved is not { DimensionLine: { } line, DimensionReferences: { Count: >= 2 } references,
                     DimensionValues: { } values }

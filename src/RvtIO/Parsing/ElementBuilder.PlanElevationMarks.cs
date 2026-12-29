@@ -8,7 +8,7 @@ internal static partial class ElementBuilder
     internal static List<RevitFileInfo.PlanElevationMark> ReadPlanElevationMarks(ParsingState state)
     {
         var result = new List<RevitFileInfo.PlanElevationMark>();
-        foreach (var (markerId, marker) in state.NativeParams)
+        foreach (var (markerId, marker) in state.NativeParams.Having(NativeParameterStore.Features.ElevationMarker))
         {
             if (state.ElemClassIdx.GetValueOrDefault(markerId) != 2247
                 || !marker.DoubleFields.TryGetValue("2247:m_pos@0", out double x) || !double.IsFinite(x)

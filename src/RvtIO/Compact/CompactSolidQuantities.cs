@@ -6,9 +6,7 @@ using RvtIO.Parsing;
 namespace RvtIO.Compact;
 
 /// <summary>
-/// Quantities that the wide layouts (Revit 2020 and 2023 to 2026) do not decode for the compact JSON export and that the reader
-/// of the IFC export has: the file is read a second time in the Revit 2022 layout (<see cref="RvtReaderOptions.R22Layout"/>,
-/// the options of the IFC export for the current profile) and the values of its elements are looked up by element id.
+/// Quantities measured from the saved geometry for the compact JSON export, looked up by element id.
 /// </summary>
 internal sealed class CompactSolidQuantities
 {
@@ -31,7 +29,7 @@ internal sealed class CompactSolidQuantities
         return result;
     }
 
-    /// <summary>Reads the file in the Revit 2022 layout. This second read reports no phases of its own: the single update
+    /// <summary>Reads the geometry using the file's schema. This second read reports no phases of its own: the single update
     /// <c>quantities</c> to <see cref="RvtReaderOptions.Progress"/> marks it, because the first read has already reported <c>complete</c>.</summary>
     internal static CompactSolidQuantities Read(string path, RvtReaderOptions options, Func<int, bool>? wantsSolids)
     {
@@ -40,7 +38,8 @@ internal sealed class CompactSolidQuantities
         {
             SystemFamilyNameLocale = "ENU",
             SeparateFacesWithDistinctOpenings = true,
-            R22Layout = true,
+            ReadSourceSceneGeometry = true,
+            ReadSourceCurveLengths = true,
             ResolveCurrentCopies = options.ResolveCurrentCopies,
         });
         var info = reader.Read(path);
@@ -48,7 +47,7 @@ internal sealed class CompactSolidQuantities
         return From(info, state, wantsSolids);
     }
 
-    /// <summary>Extracts quantities directly from an already-decoded Revit 2022 layout model.</summary>
+    /// <summary>Extracts quantities from an already-decoded model and its saved curve records.</summary>
     internal static CompactSolidQuantities From(RevitFileInfo info, ParsingState state, Func<int, bool>? wantsSolids)
     {
         var result = new CompactSolidQuantities();
@@ -60,6 +59,8 @@ internal sealed class CompactSolidQuantities
             {
                 if (element.Parameters.FirstOrDefault(p => p.Id == CurveElemLengthParameter) is { Value: double length })
                     result._curveLength.TryAdd(element.Id, length);
+                else if (state.SourceCurveLengths?.TryGetValue((uint)element.Id, out length) == true)
+                    result._curveLength.TryAdd(element.Id, length);
                 if (element.CategoryId is int category && (wantsSolids?.Invoke(category) ?? true))
                     result._solids.TryAdd(element.Id, Measure(element, state) with { Category = category });
             }
@@ -68,7 +69,7 @@ internal sealed class CompactSolidQuantities
         return result;
     }
 
-    /// <summary>The length (CURVE_ELEM_LENGTH, feet) of the curve of a curve element, null when the Revit 2022 reader holds none.</summary>
+    /// <summary>The length (CURVE_ELEM_LENGTH, feet) of a curve element, if available.</summary>
     internal double? CurveLength(int elementId) => _curveLength.TryGetValue(elementId, out double length) ? length : null;
 
     internal Solids? SolidsOf(int elementId) => _solids.TryGetValue(elementId, out var solids) ? solids : null;

@@ -650,6 +650,46 @@ public class MeshFreeformTests
         Assert.True(worst < 1e-12);
     }
 
+    [Fact]
+    public void Hermite_surface_control_points_preserve_the_separable_order_and_bits()
+    {
+        double[] u = [-0.0, .32, 1.9], v = [.81, 1.2];
+        var points = Field(1.23);
+        var du = Field(-.93);
+        var dv = Field(.27);
+        var duv = Field(1.71);
+        duv[1] = [2.13];
+        dv[3] = [];
+
+        var controls = Hermite.Surface(u, v, points, du, dv, duv)!.ControlPoints;
+        Assert.Equal(4 * points.Length, controls.Length);
+        for (int iu = 0; iu < 2 * u.Length; iu++)
+            for (int iv = 0; iv < 2 * v.Length; iv++)
+            {
+                int node = (iv / 2) * u.Length + iu / 2;
+                var position = points[node].Zip(du[node], (point, slope) => Adjust(u, iu, point, slope));
+                var slopeV = dv[node].Zip(duv[node], (slope, mixed) => Adjust(u, iu, slope, mixed));
+                var expected = position.Zip(slopeV, (point, slope) => Adjust(v, iv, point, slope));
+                Assert.Equal(expected.Select(BitConverter.DoubleToInt64Bits),
+                    controls[iu * (2 * v.Length) + iv].Select(BitConverter.DoubleToInt64Bits));
+            }
+
+        double[][] Field(double scale) => Enumerable.Range(0, u.Length * v.Length)
+            .Select(i => new[] { (i + .7) * scale, -0.0, (i - 2.3) / scale }).ToArray();
+
+        static double Adjust(double[] knots, int index, double value, double derivative)
+        {
+            int node = index / 2;
+            if (index % 2 == 0)
+            {
+                double step = node == 0 ? 0 : knots[node] - knots[node - 1];
+                return value - step / 3.0 * derivative;
+            }
+            double next = node + 1 == knots.Length ? 0 : knots[node + 1] - knots[node];
+            return value + next / 3.0 * derivative;
+        }
+    }
+
     /// <summary>The kNurbSurface faces are the Hermite surfaces of Revit: the nodes taken from them (value and
     /// derivatives at the distinct knots, by a 5 point stencil) rebuild the control net.</summary>
     [Fact]

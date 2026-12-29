@@ -31,7 +31,7 @@ public class CompactFamilyInstanceListTests
         NativeCellClasses = cells,
         NativeParameterStoreIds = [],
         NativeParameterStoresComplete = true,
-        NativeListFields = fields,
+        NativeListFields = new(fields),
         NativeTailWalkComplete = tailComplete,
         NativeNamedParameters = named,
     };

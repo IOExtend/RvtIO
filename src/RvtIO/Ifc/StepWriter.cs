@@ -115,6 +115,21 @@ internal class StepWriter
 
     public static string Ref(int id) => $"#{id}";
 
+    internal static string RefList(int id) => $"(#{id})";
+
+    // Avoid a string per vertex and the intermediate join on the common polygon paths.
+    // Resolving a point can write an entity, so evaluate each occurrence exactly once, in order.
+    internal static string RefList<T>(IReadOnlyList<T> items, Func<T, int> resolve) => items.Count switch
+    {
+        1 => RefList(resolve(items[0])),
+        3 => $"(#{resolve(items[0])},#{resolve(items[1])},#{resolve(items[2])})",
+        4 => $"(#{resolve(items[0])},#{resolve(items[1])},#{resolve(items[2])},#{resolve(items[3])})",
+        _ => OtherRefs(items, resolve)
+    };
+
+    private static string OtherRefs<T>(IReadOnlyList<T> items, Func<T, int> resolve) =>
+        List(items.Select(item => Ref(resolve(item))));
+
     public static string Str(string? s) => s == null ? "$" : $"'{Escape(s)}'";
 
     /// <summary>A length given in millimetres, written in metres by moving the decimal point of its 17

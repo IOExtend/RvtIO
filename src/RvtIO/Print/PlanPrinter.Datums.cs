@@ -10,7 +10,14 @@ public static partial class PlanPrinter
     internal sealed record PlanGrid(int TypeId, string Name, double Radius,
         (double X, double Y) Start, (double X, double Y) End,
         bool StartBubble, bool EndBubble, TfBlockDeserializer.DatumLeader? StartLeader,
-        TfBlockDeserializer.DatumLeader? EndLeader);
+        TfBlockDeserializer.DatumLeader? EndLeader, PlanGridGap? Gap = null);
+
+    /// <summary>The two end segments of a grid whose type has no center segment: the line is drawn from its start to
+    /// <see cref="StartPieceEnd"/> and from <see cref="EndPieceStart"/> to its end.</summary>
+    internal sealed record PlanGridGap((double X, double Y) StartPieceEnd, (double X, double Y) EndPieceStart);
+
+    /// <summary>The value of a grid type's Center Segment parameter that leaves only the end segments.</summary>
+    internal const int GridCenterSegmentNone = 1;
 
     internal static List<PlanGrid>? CollectPlanGrids(RvtDocument document, Element view, ViewCropFrame crop, double scale)
     {
@@ -35,6 +42,8 @@ public static partial class PlanPrinter
                 continue;
             double x0 = line.StartPoint[0] * FeetToMillimetres, y0 = line.StartPoint[1] * FeetToMillimetres;
             double x1 = line.EndPoint[0] * FeetToMillimetres, y1 = line.EndPoint[1] * FeetToMillimetres;
+            var modelStart = (X: x0, Y: y0);
+            var modelEnd = (X: x1, Y: y1);
             if (crop.Active && !ElevationPrinter.ClipSegment(x0, y0, x1, y1, box.X0, box.Y0, box.X1, box.Y1,
                     out _, out _, out _, out _)) continue;
             var extent = extents?.Datums.GetValueOrDefault(element.Id);
@@ -56,13 +65,41 @@ public static partial class PlanPrinter
                 if (!ElevationPrinter.ClipSegment(x0, y0, x1, y1, box.X0 - margin, box.Y0 - margin,
                         box.X1 + margin, box.Y1 + margin, out x0, out y0, out x1, out y1)) continue;
             }
+            PlanGridGap? gap = null;
+            // A grid that the crop trims is not cut: no sample shows where Revit measures its end segments from, so
+            // it prints as one line, as it did before.
+            bool whole = Math.Abs(x0 - modelStart.X) < 1e-6 && Math.Abs(y0 - modelStart.Y) < 1e-6
+                && Math.Abs(x1 - modelEnd.X) < 1e-6 && Math.Abs(y1 - modelEnd.Y) < 1e-6;
+            if (head.CenterSegmentStyle == GridCenterSegmentNone && whole)
+            {
+                // The view keeps the end segment lengths in model feet, the end one first; -1 leaves the type's
+                // paper length.
+                double typeLength = head.EndSegmentLength.GetValueOrDefault() * FeetToMillimetres * scale;
+                double fromEnd = extent?.EndSegmentLengths is { First: >= 0 } lengths
+                    ? lengths.First * FeetToMillimetres : typeLength;
+                double fromStart = extent?.EndSegmentLengths is { Second: >= 0 } other
+                    ? other.Second * FeetToMillimetres : typeLength;
+                gap = GapBetweenEndSegments(modelStart, modelEnd, fromStart, fromEnd);
+            }
             grids.Add(new PlanGrid(element.TypeId, element.Name ?? "", radius, (x0, y0), (x1, y1),
                 BubbleVisible((flags >> 2) & 3, startBubble), BubbleVisible(flags & 3, endBubble),
-                extent?.BubbleLeader, extent?.FreeEndLeader));
+                extent?.BubbleLeader, extent?.FreeEndLeader, gap));
         }
         return grids;
 
         static bool BubbleVisible(int flag, bool visible) => flag == 0 ? visible : flag == 1;
+    }
+
+    /// <summary>Where the end segments of a grid without a center segment stop. Null, so that the whole line shows,
+    /// when a length is zero, negative or not a number, and when the end segments meet.</summary>
+    internal static PlanGridGap? GapBetweenEndSegments((double X, double Y) start, (double X, double Y) end,
+        double fromStart, double fromEnd)
+    {
+        double dx = end.X - start.X, dy = end.Y - start.Y;
+        double length = Math.Sqrt(dx * dx + dy * dy);
+        if (!(fromStart > 0) || !(fromEnd > 0) || !(length > 0) || fromStart + fromEnd >= length) return null;
+        double along = fromStart / length, back = fromEnd / length;
+        return new PlanGridGap((start.X + dx * along, start.Y + dy * along), (end.X - dx * back, end.Y - dy * back));
     }
 
     internal static void DrawPlanGrids(PdfPage page, RvtDocument document, List<PlanGrid> grids,
@@ -84,7 +121,14 @@ public static partial class PlanPrinter
             var pattern = document.RawData.GridCenterCategories?.GetValueOrDefault(grid.TypeId) is int category
                 && LinePatterns.TryGetDashes(document, category, out var dashes)
                 ? dashes.Select(pt => pt * ptToMm).ToArray() : [];
-            ElevationPrinter.DrawDatumDashes(page, start.X, start.Y, end.X, end.Y, pattern);
+            if (grid.Gap is { } gap)
+            {
+                ElevationPrinter.DrawDatumDashes(page, start.X, start.Y,
+                    ToX(gap.StartPieceEnd.X), ToY(gap.StartPieceEnd.Y), pattern);
+                ElevationPrinter.DrawDatumDashes(page, ToX(gap.EndPieceStart.X), ToY(gap.EndPieceStart.Y),
+                    end.X, end.Y, pattern);
+            }
+            else ElevationPrinter.DrawDatumDashes(page, start.X, start.Y, end.X, end.Y, pattern);
 
             (double X, double Y) DrawEnd((double X, double Y) point, int side, bool show,
                 TfBlockDeserializer.DatumLeader? leader)

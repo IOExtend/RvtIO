@@ -1,6 +1,8 @@
 using System.Text.RegularExpressions;
 using RvtIO.Ifc;
+using RvtIO.Internal;
 using RvtIO.Model;
+using RvtIO.Parsing;
 using Xunit;
 
 namespace RvtIO.Tests;
@@ -505,13 +507,27 @@ public class IfcExporterCurrentStyleTests
         Assert.Matches($@"=IFCSURFACESTYLERENDERING\(#\d+,{expected},", ifc);
     }
 
-    [Fact]
-    public void ExportCurrent_ListsTheBodyItemsInTheOrderOfReferencesNodeWalk()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ExportCurrent_ListsTheBodyItemsInTheOrderOfReferencesNodeWalk(bool archived)
     {
         var geometry = new GeometryData { BoundingBox = [0, 0, 0, 20, 5, 5], Faces = [] };
         AddBox(geometry, [10, 0, 0], [14, 4, 4], node: 1, order: 2L << 42, material: 710);
         AddBox(geometry, [0, 0, 0], [4, 4, 4], node: 2, order: 1L << 42, material: 700);
-        string ifc = Export(IfcProfile.Current, ProductOf(geometry), ShadedMaterial(700, "Brass", 0x336699), ShadedMaterial(710, "Steel", 0x999999));
+        var product = ProductOf(geometry);
+        var brass = ShadedMaterial(700, "Brass", 0x336699);
+        var steel = ShadedMaterial(710, "Steel", 0x999999);
+        using var scratch = new MemoryStream();
+        if (archived)
+        {
+            var backing = new PartitionChunks.Backing(scratch);
+            new GeometryFaceStore(backing, compact: true).ArchiveForExport(product);
+            var parameters = new ElementParameterArchive(backing);
+            parameters.Archive(brass);
+            parameters.Archive(steel);
+        }
+        string ifc = Export(IfcProfile.Current, product, brass, steel);
 
         Assert.Equal(["Brass", "Steel"], BodyItemStyles(ifc));
     }

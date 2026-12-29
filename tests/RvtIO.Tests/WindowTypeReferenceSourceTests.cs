@@ -58,7 +58,7 @@ public class ElementBuilderWindowTypeReferenceSourceTests
         {
             [(uint)type.Id] = "Unvalidated replacement",
         };
-        var nativeParams = new Dictionary<uint, TfBlockDeserializer.NativeParams>
+        var nativeParams = new FastMap<uint, TfBlockDeserializer.NativeParams>
         {
             [(uint)instance.Id] = WindowNativeParams(type.Id),
         };
@@ -120,7 +120,7 @@ public class ElementBuilderWindowTypeReferenceSourceTests
         {
             [(uint)type.Id] = "Canonical window Reference",
         };
-        var nativeParams = new Dictionary<uint, TfBlockDeserializer.NativeParams>
+        var nativeParams = new FastMap<uint, TfBlockDeserializer.NativeParams>
         {
             [(uint)instance.Id] = WindowNativeParams(type.Id),
         };
@@ -149,7 +149,7 @@ public class ElementBuilderWindowTypeReferenceSourceTests
         {
             [(uint)type.Id] = "Canonical window Reference",
         };
-        var nativeParams = new Dictionary<uint, TfBlockDeserializer.NativeParams>
+        var nativeParams = new FastMap<uint, TfBlockDeserializer.NativeParams>
         {
             [(uint)validatedInstance.Id] = WindowNativeParams(type.Id),
             // unvalidatedSibling deliberately has no NativeParams row at all - the
@@ -177,7 +177,7 @@ public class ElementBuilderWindowTypeReferenceSourceTests
 
         ElementBuilder.ApplyValidatedWindowTypeReferenceNames(
             elements, elements.ToDictionary(element => element.Id),
-            new Dictionary<uint, TfBlockDeserializer.NativeParams>
+            new FastMap<uint, TfBlockDeserializer.NativeParams>
             {
                 [(uint)instance.Id] = WindowNativeParams(type.Id),
             },
@@ -200,7 +200,7 @@ public class ElementBuilderWindowTypeReferenceSourceTests
 
         ElementBuilder.ApplyValidatedWindowTypeReferenceNames(
             elements, elements.ToDictionary(element => element.Id),
-            new Dictionary<uint, TfBlockDeserializer.NativeParams>
+            new FastMap<uint, TfBlockDeserializer.NativeParams>
             {
                 [(uint)instance.Id] = WindowNativeParams(type.Id),
             },
@@ -230,7 +230,7 @@ public class ElementBuilderWindowTypeReferenceSourceTests
 
         ElementBuilder.ApplyValidatedWindowTypeReferenceNames(
             elements, elements.ToDictionary(element => element.Id),
-            new Dictionary<uint, TfBlockDeserializer.NativeParams>
+            new FastMap<uint, TfBlockDeserializer.NativeParams>
             {
                 [(uint)instance.Id] = WindowNativeParams(type.Id),
             },

@@ -78,10 +78,10 @@ public static partial class PlanPrinter
             double pitch = size * (font.Ascent - font.Descent + Math.Max(0, font.LineGap)) / font.UnitsPerEm;
             double below = -size * font.Descent / font.UnitsPerEm;
             var widths = lines.Select(line => page.MeasureText(line, size)).ToArray();
-            if (style.RegularArial && string.Equals(font.Name, "Arial", StringComparison.OrdinalIgnoreCase)
-                && WindowsArialLayout.TryMeasureAtSize(lines[0], size, out double topWidth, out double arialAscent,
+            if (style.RegularArial && font.HasArialMetrics
+                && ArialLayout.TryMeasureAtSize(font, lines[0], size, out double topWidth, out double arialAscent,
                     out double arialPitch)
-                && WindowsArialLayout.TryMeasureAtSize(lines[1], size, out double bottomWidth, out _))
+                && ArialLayout.TryMeasureAtSize(font, lines[1], size, out double bottomWidth, out _))
             {
                 (ascent, pitch, below) = (arialAscent, arialPitch, arialPitch - arialAscent);
                 widths = [topWidth, bottomWidth];

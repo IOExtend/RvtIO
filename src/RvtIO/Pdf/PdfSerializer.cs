@@ -5,7 +5,7 @@ using System.Text;
 namespace RvtIO.Pdf;
 
 /// <summary>Writes the objects of a <see cref="PdfDocument"/> as PDF 1.4: catalog, page tree, one content stream per
-/// page, the standard Helvetica font, the embedded TrueType font when the document has one, and the cross-reference
+/// page, the standard Helvetica font, the embedded TrueType fonts the document has, and the cross-reference
 /// table. Everything is written uncompressed, so a page can be inspected in a text editor while the writer is
 /// developed.</summary>
 internal static class PdfSerializer
@@ -14,8 +14,7 @@ internal static class PdfSerializer
     private const int PagesId = 2;
     private const int HelveticaId = 3;
     private const int Type0Id = 4;
-    private const int FirstPageWithFont = 9;
-    private const int FirstPageWithoutFont = 4;
+    private const int ObjectsPerFont = 5;
 
     private static string EncodeName(string value)
     {
@@ -34,13 +33,24 @@ internal static class PdfSerializer
     {
         IReadOnlyList<PdfPage> pages = document.Pages;
         PdfTrueTypeFont? font = document.Font;
-        int firstPage = font != null ? FirstPageWithFont : FirstPageWithoutFont;
         var bold = document.UsedBoldCharacters.Count > 0 ? document.BoldFont : null;
-        int boldId = firstPage;
-        if (bold != null) firstPage += 5;
-        int firstAdditionalFont = firstPage;
-        firstPage += document.AdditionalFonts.Count * 5;
-        int AdditionalFontId(int index) => firstAdditionalFont + index * 5;
+        // Fonts of one file, such as Arial and the narrower Arial Narrow, share its objects, so no file is written twice.
+        var embedded = new List<(PdfTrueTypeFont Font, HashSet<char> Characters)>();
+        int Embed(PdfTrueTypeFont drawn, HashSet<char> characters)
+        {
+            int index = embedded.FindIndex(entry => entry.Font.HasSameFile(drawn));
+            if (index < 0)
+            {
+                index = embedded.Count;
+                embedded.Add((drawn.Embedded, [.. characters]));
+            }
+            else embedded[index].Characters.UnionWith(characters);
+            return Type0Id + index * ObjectsPerFont;
+        }
+        int fontId = font != null ? Embed(font, document.UsedCharacters) : 0;
+        int boldId = bold != null ? Embed(bold, document.UsedBoldCharacters) : 0;
+        int[] additionalFontIds = [.. document.AdditionalFonts.Select(entry => Embed(entry.Font, entry.Characters))];
+        int firstPage = Type0Id + embedded.Count * ObjectsPerFont;
         int PageId(int index) => firstPage + index * 2;
         int ContentId(int index) => firstPage + index * 2 + 1;
         int ImageId(int index) => firstPage + pages.Count * 2 + index;
@@ -146,22 +156,17 @@ internal static class PdfSerializer
             EndObject();
         }
 
-        if (font != null) WriteFont(font, document.UsedCharacters, Type0Id);
-        if (bold != null) WriteFont(bold, document.UsedBoldCharacters, boldId);
-        for (int i = 0; i < document.AdditionalFonts.Count; i++)
-        {
-            var (additional, characters) = document.AdditionalFonts[i];
-            WriteFont(additional, characters, AdditionalFontId(i));
-        }
+        for (int i = 0; i < embedded.Count; i++)
+            WriteFont(embedded[i].Font, embedded[i].Characters, Type0Id + i * ObjectsPerFont);
 
         for (int i = 0; i < pages.Count; i++)
         {
             PdfPage page = pages[i];
             var (width, height) = page.Size.InPoints;
-            string fonts = font != null ? $"/F1 {HelveticaId} 0 R /F2 {Type0Id} 0 R" : $"/F1 {HelveticaId} 0 R";
+            string fonts = font != null ? $"/F1 {HelveticaId} 0 R /F2 {fontId} 0 R" : $"/F1 {HelveticaId} 0 R";
             if (bold != null) fonts += $" /F3 {boldId} 0 R";
             for (int k = 0; k < document.AdditionalFonts.Count; k++)
-                fonts += $" /F{k + 4} {AdditionalFontId(k)} 0 R";
+                fonts += $" /F{k + 4} {additionalFontIds[k]} 0 R";
             var images = new StringBuilder();
             for (int k = 0; k < page.Images.Count; k++)
                 images.Append($"/Im{k} {ImageId(document.ImageIndex(page.Images[k]))} 0 R ");

@@ -13,7 +13,7 @@ internal static partial class TfBlockDeserializer
         public bool? FlippedY { get; init; }
     }
 
-    private static readonly Lazy<(List<TfField> Root, List<TfField> Info)?> ComputedFamilySymbolFields = new(() =>
+    private static readonly Lazy<(List<TfField> Root, List<TfField> Info, TfField? Master, TfField? References)?> ComputedFamilySymbolFields = new(() =>
     {
         var root = SerializationFields(1794);
         var info = SerializationFields(2238);
@@ -31,7 +31,11 @@ internal static partial class TfBlockDeserializer
             || transform[0] is not { Declaring: 78, Name: "m_3x3", Type: 13, Mods: 16, Cnt: 3, Ref: null }
             || transform[1] is not { Declaring: 78, Name: "m_or", Type: 7, Mods: 16, Cnt: 3, Ref: 77 })
             return null;
-        return (root, info);
+        var masters = root.Where(f => f.Name == "m_masterSymbolId").ToArray();
+        var references = root.Where(f => f.Declaring == 1794 && f.Name == "m_refs").ToArray();
+        return (root, info,
+            masters is [{ Declaring: 1794, Type: 14, Mods: 0, Ref: 20, Cnt: null }] ? masters[0] : null,
+            references is [{ Type: 14, Mods: 81, Ref: null, Cnt: null }] ? references[0] : null);
     });
 
     /// <summary>FamilyInstance's own Instance.m_pInstanceInfo -> InstInfoBase.m_symbolId.
@@ -40,8 +44,14 @@ internal static partial class TfBlockDeserializer
     /// are covered; its finite raw Trf is kept with that symbol. Later objects, placement normalization and
     /// DoorWindowInfo.FlippedSymbol are not covered.</summary>
     internal static ComputedFamilySymbol? ExtractComputedFamilySymbol(
-        byte[] data, int start, uint size, ushort classId)
+        byte[] data, int start, uint size, ushort classId) =>
+        ExtractComputedFamilySymbol(data, start, size, classId, out _, shareRoot: false);
+
+    internal static ComputedFamilySymbol? ExtractComputedFamilySymbol(
+        byte[] data, int start, uint size, ushort classId,
+        out (int? MasterId, CurtainFamilyHost? CurtainHost)? instanceRoot, bool shareRoot = true)
     {
+        instanceRoot = null;
         if (classId != 1794 || start < 0 || start > data.Length - 16 || size < 4
             || size > int.MaxValue || (long)start + 16 + size > data.Length
             || BitConverter.ToUInt32(data, start + 8) != size
@@ -49,7 +59,10 @@ internal static partial class TfBlockDeserializer
             || BitConverter.ToUInt32(data, start + 12 + (int)size) != size)
             return null;
         if (ComputedFamilySymbolFields.Value is not { } layout) return null;
-        var (rootFields, infoFields) = layout;
+        var (rootFields, infoFields, masterField, referencesField) = layout;
+        // Keep the ordinary ReadField path for standalone reads and full diagnostic traces.
+        if (!shareRoot || CaptureAllFields) masterField = referencesField = null;
+        int master = 0, referenceIndex = -1;
         var cursor = new Cursor { D = data, Pos = start + 14,
             End = start + 12 + (int)size, RootClassId = classId };
         var queue = new List<(ushort Cls, uint Id)>();
@@ -75,6 +88,16 @@ internal static partial class TfBlockDeserializer
                         return null;
                     target = before;
                 }
+                else if (ReferenceEquals(field, masterField))
+                    master = ReadI32(cursor);
+                else if (ReferenceEquals(field, referencesField))
+                {
+                    int pos = cursor.Pos, before = queue.Count;
+                    ReadField(cursor, field, queue, 0, null);
+                    if (BitConverter.ToUInt32(data, pos) == 1 && queue.Count == before + 1
+                        && queue[before].Cls is 897 or 2518)
+                        referenceIndex = before;
+                }
                 else if (field is { Declaring: 1795, Name: "m_hostId", Type: 14, Mods: 0, Ref: 20, Cnt: null })
                     hostId = ReadI32(cursor);
                 else if (field is { Declaring: 1794, Name: "m_insertOrientation", Type: 4, Mods: 0, Ref: null, Cnt: null })
@@ -95,6 +118,15 @@ internal static partial class TfBlockDeserializer
             }
             if (owner <= 0 || owner != BitConverter.ToInt32(data, start) || target < 0)
                 return null;
+            if (masterField != null && referencesField != null)
+            {
+                // Both tails can append to the queue or fail independently. Keep the root's
+                // master even when the instance info or the curtain reference is incomplete.
+                var host = referenceIndex < 0 ? null : ReadCurtainReference(
+                    new Cursor { D = data, Pos = cursor.Pos, End = cursor.End, RootClassId = classId },
+                    new List<(ushort, uint)>(queue), referenceIndex, owner);
+                instanceRoot = (master > 0 && master != owner ? master : null, host);
+            }
             for (int index = 0; index < target; index++)
                 ReadDeferredObject(cursor, queue[index].Cls, queue);
             int infoStart = cursor.Pos - start;

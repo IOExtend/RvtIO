@@ -28,7 +28,7 @@ internal static class TfClassNames
 
     /// <summary>The name of a 2022 class id, or null when the table has none.</summary>
     internal static string? NameOf(int classId)
-        => TfBlockDeserializer.Schemas.TryGetValue(classId, out var schema) ? schema.Name : null;
+        => TfBlockDeserializer.TryGetClass(classId, out var schema) ? schema.Name : null;
 
     /// <summary>The key of a field capture in <see cref="Model.Element.NativeListFields"/> and the other "class id:field" maps:
     /// the 2022 id of the class that declares the field, a colon and the field spelling (<c>m_familyId</c>, <c>m_refs#</c>, ...).</summary>

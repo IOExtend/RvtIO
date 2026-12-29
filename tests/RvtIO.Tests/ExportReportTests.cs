@@ -487,11 +487,11 @@ public class ExportReportTests
         return bytes;
     }
 
-    private static byte[] IntactMember()
+    private static byte[] IntactMember(byte[]? data = null)
     {
         using var stream = new MemoryStream();
         using (var gzip = new System.IO.Compression.GZipStream(stream, System.IO.Compression.CompressionLevel.SmallestSize, leaveOpen: true))
-            gzip.Write(new byte[3000].Select((_, i) => (byte)(i * 7)).ToArray());
+            gzip.Write(data ?? new byte[3000].Select((_, i) => (byte)(i * 7)).ToArray());
         byte[] member = stream.ToArray();
         member[8] = 0;
         member[9] = 0x0B;   // the RVT member header
@@ -504,6 +504,32 @@ public class ExportReportTests
 
     private static ExportReport ReportOf(RvtReadDiagnostics diagnostics) =>
         ExportReport.ForRead("damaged.rvt", 1, diagnostics, false, false, [1], new RevitFileInfo());
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void SupplementalChunksKeepOrderAndGlobalBytesEvenWithAnUnreadableSchema(bool archived, bool validSchema)
+    {
+        byte[] formats = Enumerable.Range(0, 1000).Select(i => (byte)(128 + i % 128)).ToArray();
+        formats.AsSpan(0, 32).Clear();
+        if (validSchema) "\x04\0Wall"u8.CopyTo(formats);
+        "\x03\0\0\0m_A\x05"u8.CopyTo(formats.AsSpan(12));
+        byte[] global = NoGzipMember(1500);
+        using var root = ContainerWith(("Formats", "Latest", IntactMember(formats)), ("Global", "ContentDocuments", IntactMember(global)));
+        using var scratch = new MemoryStream();
+        var chunks = new PartitionChunks(archived ? new PartitionChunks.Backing(scratch) : null);
+        chunks.Add(new byte[] { 1, 2, 3 });
+        var schemas = new RvtFileReader().AppendFormatsAndGlobal(root, chunks, null);
+
+        if (validSchema) Assert.Equal("m_A", Assert.Single(schemas!["Wall"].Fields).Name);
+        else Assert.Null(schemas);
+        Assert.Equal(3, chunks.Count);
+        Assert.Equal(new byte[] { 1, 2, 3 }, chunks[0]);
+        Assert.Equal(formats, chunks[1]);
+        Assert.Equal(global, chunks[2]);
+    }
 
     [Fact]
     public void AStorageStreamWithoutAGzipHeaderIsAFailedStreamAndThePartialReport()

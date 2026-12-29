@@ -150,6 +150,280 @@ public class PlacedFacesOnDemandOptionTests
         Assert.Null(left.Geometry.FacesOnDemand);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CachedPlacementPreservesWholeTopologyAndFacesBeforeAndAfterDetach(bool detach)
+    {
+        Element Read(bool defer)
+        {
+            var state = new ParsingState
+            {
+                KeepExportProvenance = false, PlacedFaces = defer ? new() : null,
+                GrepBlocks = new(new GeometryReplayArchive(new PartitionChunks.Backing(new MemoryStream()))),
+            };
+            var stored = new PartitionChunks.Block([], 0, 0, null);
+            var symbol = new GRepData
+            {
+                Faces = [Triangle(0).Faces[0], Triangle(2).Faces[0], Triangle(4).Faces[0], Triangle(6).Faces[0]],
+                Solids = [new GRepSolid { IsClosed = false, FaceIndices = [0, 1, 2, 3] }],
+            };
+            state.GrepBlocks.Set(SymbolId, symbol, stored);
+            state.GrepBlocks.Set(NestedId, Triangle(100), stored);
+            state.GrepBlocks.Set(InstanceId, new GRepData
+            {
+                BoundingBox = [0, 0, 0, 7, 1, 0],
+                Instances = [new GRepInstance { SymbolElemId = SymbolId, Transform = Identity }],
+            }, stored);
+            state.Records[InstanceId] = new ElementRecord { ElemId = InstanceId };
+            state.FamilyInstanceTransforms[InstanceId] = new FamilyInstanceData { SymbolId = NestedId, Trf = Identity };
+            state.GrepBlocks.BeginFinePlacementCache(block => ElementBuilder.BuildGeometryData(block));
+            var element = ElementBuilder.CreateElemTableElement(InstanceId, 0, state, []);
+            state.GrepBlocks.EndFinePlacementCache();
+            if (defer)
+            {
+                Assert.Equal(0, state.PlacedFaces!.Rebuilt.Value);
+                Assert.Equal(4, element.Geometry!.FacesOnDemand!.Count);
+                if (detach)
+                {
+                    state.PlacedFaces.Detach(state);
+                    state.ReleaseDecodedGeometry();
+                }
+            }
+            return element;
+        }
+
+        var ordinary = Read(false);
+        var deferred = Read(true);
+        Assert.Equal(Digest(ordinary, withFaces: false), Digest(deferred, withFaces: false));
+        Assert.NotNull(deferred.Geometry!.FacesOnDemand);
+        Assert.Equal(Digest(ordinary.Geometry!.Faces), Digest(deferred.Geometry.Faces));
+        Assert.Null(deferred.Geometry.FacesOnDemand);
+    }
+
+    [Fact]
+    public void WholePlacementChecksClippingAcrossAllFacesAfterDiscardingShortLoops()
+    {
+        double[] box = [0, 0, 0, 5, 1, 1];
+        List<GeoFace> faces = [Polygon(0), Polygon(2), Polygon(6)];
+        Assert.Null(ElementBuilder.WholePlacementFacts(faces, Identity, box));
+
+        faces[0].InnerVertices = [[[0.1, 0.1, 0], [0.2, 0.1, 0], [0.1, 0.2, 0]], [[8, 0, 0]]];
+        Assert.Null(ElementBuilder.WholePlacementFacts(faces, Identity, box));
+        var placed = ElementBuilder.TransformGeometry(new GeometryData { Faces = faces }, Identity);
+        Assert.Equal(2, ElementBuilder.ClipGeometryToBounds(placed!, box)!.Faces.Count);
+
+        faces[0].InnerVertices![1].AddRange([[9, 0, 0], [8, 1, 0]]);
+        var facts = ElementBuilder.WholePlacementFacts(faces, Identity, box);
+        Assert.Equal(3, facts!.Count);
+        placed = ElementBuilder.TransformGeometry(new GeometryData { Faces = faces }, Identity);
+        Assert.Same(placed, ElementBuilder.ClipGeometryToBounds(placed!, box));
+    }
+
+    [Fact]
+    public void WholePlacementRejectsDuplicateRingsCollapsedCornersAndNonFinitePoints()
+    {
+        List<GeoFace> faces = [Polygon(0), Polygon(2), Polygon(4)];
+        faces[1].GeometryNode = 2;
+        var facts = ElementBuilder.WholePlacementFacts(faces, Identity, null);
+        Assert.True(facts!.AnyTakenNode);
+        Assert.False(facts.OnlyUnfilled);
+        Assert.False(facts.ShellMeasured);
+        var shifted = (double[])Identity.Clone();
+        shifted[9] = 18014398509481984d;
+        Assert.Null(ElementBuilder.WholePlacementFacts(faces, shifted, null));
+        faces[2] = Polygon(0);
+        faces[2].OuterVertices!.Reverse();
+        Assert.Null(ElementBuilder.WholePlacementFacts(faces, Identity, null));
+        faces[2] = Polygon(double.NaN);
+        Assert.Null(ElementBuilder.WholePlacementFacts(faces, Identity, null));
+        faces[2] = Polygon(4);
+        faces[2].OuterVertices!.Add([4, -0.0, 0]);
+        Assert.Null(ElementBuilder.WholePlacementFacts(faces, Identity, null));
+    }
+
+    [Fact]
+    public void WholePlacementCountsTheCornersKeptByClipping()
+    {
+        double[] box = [0, 0, 0, 5, 1, 1];
+        List<GeoFace> faces = [Polygon(0), Polygon(2), Polygon(4)];
+        var transform = (double[])Identity.Clone();
+        transform[9] = -0.0;
+        faces[0].OuterVertices = [[0, 0, 0], [-0.0, -0.0, -0.0], [0, 0, 0], [1, 0, 0], [0, 1, 0], [-0.0, -0.0, -0.0]];
+        var facts = ElementBuilder.WholePlacementFacts(faces, transform, box);
+        Assert.Equal(3, facts!.Count);
+        var placed = ElementBuilder.TransformGeometry(new GeometryData { Faces = faces }, transform);
+        var ring = placed!.Faces[0].OuterVertices!;
+        Assert.False(double.IsNegative(ring[0][0]));
+        Assert.True(double.IsNegative(ring[^1][0]));
+        var kept = ElementBuilder.ClipGeometryToBounds(placed!, box, out bool clipped, ownsSource: true);
+        Assert.False(clipped);
+        Assert.Equal(3, kept!.Faces[0].OuterVertices!.Count);
+        Assert.Equal(6, faces[0].OuterVertices!.Count);
+
+        // A later hole can prevent even an earlier ring from being cleaned.
+        faces[2].InnerVertices = [[[4, 0, 0], [4, 1, 0], [6, 0, 0]]];
+        Assert.Null(ElementBuilder.WholePlacementFacts(faces, Identity, box));
+        faces[2] = Polygon(0);
+        faces[2].OuterVertices!.Reverse();
+        Assert.Null(ElementBuilder.WholePlacementFacts(faces, transform, box));
+        faces[2] = Polygon(4);
+        faces[0].OuterVertices = [[0, 0, 0], [1, 0, 0], [1, 0, 0], [0, 0, 0]];
+        Assert.Null(ElementBuilder.WholePlacementFacts(faces, Identity, box));
+    }
+
+    [Fact]
+    public void WholePlacementChecksCyclicDuplicatesAndTheClosingEdge()
+    {
+        List<GeoFace> faces = [Polygon(0), Polygon(2), Polygon(4)];
+        faces[2].OuterVertices = [[1, 0, 0], [0, 1, 0], [0, 0, 0]];
+        Assert.Null(ElementBuilder.WholePlacementFacts(faces, Identity, null));
+        faces[2].OuterVertices = [[1, 0, 0], [0, 1, 0], [0, 0, 0], [1, 0, 0]];
+        Assert.Null(ElementBuilder.WholePlacementFacts(faces, Identity, null));
+        faces[2].OuterVertices = [[1, 1, 0], [-1, 0, 0], [1, 0, 0]];
+        Assert.Equal(3, ElementBuilder.WholePlacementFacts(faces, Identity, null)!.Count);
+    }
+
+    [Fact]
+    public void WholePlacementReusesCornersButTestsEveryIncidentFaceAgainstTheBox()
+    {
+        double[] a = [0, 0, 0], b = [1, 0, 0], c = [0, 1, 0], d = [0, 0, 1];
+        var symbol = new GeometryData
+        {
+            Faces =
+            [
+                new() { OuterVertices = [a, b, c], GeometryNode = -1 },
+                new() { OuterVertices = [a, b, d], GeometryNode = 2 },
+                new() { OuterVertices = [a, c, d], InnerVertices = [[[0, 0.2, 0.2], [0, 0.3, 0.2], [0, 0.2, 0.3]]] },
+                new() { OuterVertices = [b, c, d] },
+            ],
+        };
+        var cache = new ElementBuilder.PlacementCornerCache();
+        Assert.Null(cache.Get(symbol));
+        var index = Assert.IsType<ElementBuilder.PlacementCornerCache.Index>(cache.Get(symbol));
+        double[] box = [0, 0, 0, 1, 1, 1];
+        var facts = cache.Check(symbol.Faces, Identity, box, index, out bool untaken, out bool bypass);
+        Assert.Equal(ElementBuilder.WholePlacementFacts(symbol.Faces, Identity, box), facts);
+        Assert.True(facts!.AnyTakenNode);
+        Assert.True(untaken);
+        Assert.False(bypass);
+
+        // Only c is outside. Its second use is on the face with a hole, whose own points are inside.
+        box[4] = 0.5;
+        Assert.Equal(facts, cache.Check(symbol.Faces, Identity, box, index, out _, out bypass));
+        Assert.True(bypass);
+        box[4] = 1;
+        box[3] = 0.5;
+        Assert.Null(cache.Check(symbol.Faces, Identity, box, index, out _, out bypass));
+        Assert.False(bypass);
+
+        var shifted = (double[])Identity.Clone();
+        shifted[9] = 18014398509481984d;
+        Assert.Null(cache.Check(symbol.Faces, shifted, null, index, out _, out _));
+        Assert.Equal(facts, cache.Check(symbol.Faces, Identity, null, index, out _, out _));
+    }
+
+    [Fact]
+    public void WholePlacementPreservesSignedZeroAndReleasesScratchAfterDuplicateRings()
+    {
+        double[] a = [0, 0, 0], b = [1, 0, 0], c = [0, 1, 0], d = [0, 0, 1], zero = [-0.0, -0.0, -0.0];
+        var symbol = new GeometryData
+        {
+            Faces =
+            [
+                new() { OuterVertices = [a, zero, b, c, zero] },
+                new() { OuterVertices = [c, a, d] },
+                new() { OuterVertices = [b, a, d] },
+                new() { OuterVertices = [c, b, a] },
+            ],
+        };
+        var transform = (double[])Identity.Clone();
+        transform[9] = -0.0;
+        double[] box = [0, 0, 0, 1, 1, 1];
+        var cache = new ElementBuilder.PlacementCornerCache();
+        Assert.Null(cache.Get(symbol));
+        var slots = Assert.IsType<ElementBuilder.PlacementCornerCache.Index>(cache.Get(symbol));
+        Assert.Null(cache.Check(symbol.Faces, transform, box, slots, out _, out _));
+
+        var distinct = new GeometryData { Faces = [.. symbol.Faces.Take(3), new() { OuterVertices = [c, b, d] }] };
+        Assert.Null(cache.Get(distinct));
+        var index = Assert.IsType<ElementBuilder.PlacementCornerCache.Index>(cache.Get(distinct));
+        var expected = ElementBuilder.WholePlacementFacts(distinct.Faces, transform, box);
+        Assert.Equal(4, expected!.Count);
+        Parallel.For(0, 64, i =>
+        {
+            Assert.Equal(expected, cache.Check(distinct.Faces, transform, box, index, out _, out _));
+            Assert.Null(cache.Check(symbol.Faces, transform, box, slots, out _, out _));
+        });
+    }
+
+    private static GeoFace Polygon(double x) => new()
+    {
+        OuterVertices = [[x, 0, 0], [x + 1, 0, 0], [x, 1, 0]],
+    };
+
+    [Theory]
+    [InlineData(false, -2000170, true)]
+    [InlineData(false, -2000171, true)]
+    [InlineData(false, -2000080, false)]
+    [InlineData(false, null, false)]
+    [InlineData(true, null, true)]
+    public void PlacedShellCanBeMeasuredAfterTheSceneRead(bool provenance, int? category, bool measured)
+    {
+        static GRepFace Face(double[] a, double[] b, double[] c) => new()
+        {
+            Vertices = [a, b, c], Origin = a, XVector = [0, 0, 1], GeometryNode = 1,
+        };
+        double[] o = [0, 0, 0], x = [1, 0, 0], y = [0, 1, 0], z = [0, 0, 1];
+        var symbol = new GRepData
+        {
+            Faces = [Face(o, y, x), Face(o, x, z), Face(o, z, y), Face(x, y, z)],
+            Solids = [new GRepSolid { IsClosed = true, FaceIndices = [0, 1, 2, 3] }],
+        };
+        Element element;
+        var placements = new ParsingState.PlacedFaceSource();
+        using (var scratch = new MemoryStream())
+        {
+            var state = new ParsingState
+            {
+                KeepExportProvenance = provenance, PlacedFaces = placements,
+                GrepBlocks = new(new GeometryReplayArchive(new PartitionChunks.Backing(scratch))),
+            };
+            var stored = new PartitionChunks.Block([], 0, 0, null);
+            state.GrepBlocks.Set(SymbolId, symbol, stored);
+            state.GrepBlocks.Set(InstanceId, new GRepData
+            {
+                Instances = [new GRepInstance { SymbolElemId = SymbolId, Transform = Identity }],
+            }, stored);
+            state.Records[InstanceId] = new ElementRecord { ElemId = InstanceId, CategoryId = category };
+            element = ElementBuilder.CreateElemTableElement(InstanceId, 0, state, []);
+            state.PlacedFaces.Detach(state);
+            state.ReleaseDecodedGeometry();
+        }
+
+        var geometry = element.Geometry!;
+        Assert.Equal(measured, geometry.FacesOnDemand!.ShellMeasured);
+        if (category == null)
+        {
+            // The final category can come from the type after the placement was built.
+            var type = new Element { Id = SymbolId, CategoryId = -2000170 };
+            element.TypeId = SymbolId;
+            ElementBuilder.PostProcess(new RevitFileInfo { Elements = [type, element] });
+            Assert.Equal(type.CategoryId, element.CategoryId);
+            double Value(int id) => Assert.IsType<double>(Assert.Single(element.Parameters, p => p.Id == id).Value);
+            Assert.Equal(Math.Sqrt(3) / 2, Value(-1012805), 12);
+            Assert.Equal(1.0 / 6, Value(-1012806), 12);
+        }
+        var shell = SolidQuantities.OfSingleClosedShell(geometry);
+        Assert.NotNull(shell);
+        Assert.Equal(1.0 / 6, shell.Value.Volume, 12);
+        Assert.Equal((3 + Math.Sqrt(3)) / 2, shell.Value.SurfaceArea, 12);
+        Assert.Equal(Math.Sqrt(3) / 2, shell.Value.LargestFaceArea, 12);
+        Assert.Equal(measured, geometry.FacesOnDemand != null);
+        Assert.Equal(shell, SolidQuantities.OfSingleClosedShell(geometry));
+        Assert.Equal(measured ? 0 : 1, placements.Rebuilt.Value);
+    }
+
     /// <summary>Until the reader detaches the source of the faces from the read, the faces left to demand are built from the
     /// state of the read itself: a reader of the faces between the two gets the same faces.</summary>
     [Fact]
@@ -184,6 +458,60 @@ public class PlacedFacesOnDemandOptionTests
             Assert.NotNull(instance.Geometry!.FacesOnDemand);
             return (instance, new WeakReference(state));
         }
+    }
+
+    /// <summary>A read whose blocks are in its scratch, as a browser reads: the blocks kept for the faces left to demand are not
+    /// held decoded, neither while the elements are built nor after, and the faces are built, the same faces, once the scratch
+    /// is gone.</summary>
+    [Fact]
+    public void BlocksInTheScratchOfTheRead_AreNotHeldDecoded_AndGiveTheFacesOnceTheScratchIsGone()
+    {
+        var kept = BuiltInstance(onDemand: false).Instance;
+        var scratch = new MemoryStream();
+        var (instance, decoded) = Read(scratch);
+        Assert.True(scratch.Length > 0, "the blocks are not in the scratch");
+        scratch.Dispose();
+
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+
+        Assert.All(decoded, block => Assert.False(block.IsAlive, "a decoded block is still held"));
+        Assert.NotNull(instance.Geometry!.FacesOnDemand);
+        Assert.Equal(Digest(kept.Geometry!.Faces), Digest(instance.Geometry.Faces));
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static (Element Instance, WeakReference[] Decoded) Read(Stream scratch)
+        {
+            var (instance, state) = BuiltInstance(onDemand: true, detach: false, scratch: scratch);
+            // the blocks the read decoded to build the elements, while anything holds them
+            var decoded = new uint[] { NestedId, SymbolId, InstanceId }.Select(id => new WeakReference(state.GrepBlocks[id])).ToArray();
+            state.PlacedFaces!.Detach(state);
+            state.ReleaseDecodedGeometry();
+            return (instance, decoded);
+        }
+    }
+
+    /// <summary>A real file read as a browser reads it, with its blocks in the scratch of the read, which is gone when the read is
+    /// done: the faces built on demand after that are the faces of a read without the option.</summary>
+    [SkippableFact]
+    public void Test2022_WithItsBlocksInScratch_TheFacesBuiltOnDemandAreTheFacesOfAReadWithoutTheOption()
+    {
+        string path = TestFiles.Find("Test_2022.rvt");
+        var kept = Read(onDemand: false);
+        var onDemand = Read(onDemand: true);
+
+        int left = onDemand.Elements.Count(element => element.Geometry?.FacesOnDemand != null);
+        Assert.True(left > 100, $"{left} elements left their faces to demand");
+        Assert.Equal(kept.Elements.Select(element => Digest(element, withFaces: false)), onDemand.Elements.Select(element => Digest(element, withFaces: false)));
+        Assert.Equal(kept.Elements.Select(element => Digest(element.Geometry?.Faces)), onDemand.Elements.Select(element => Digest(element.Geometry?.Faces)));
+        Assert.DoesNotContain(onDemand.Elements, element => element.Geometry?.FacesOnDemand != null);
+
+        RevitFileInfo Read(bool onDemand) => new RvtFileReader(new RvtReaderOptions
+        {
+            ReleasePartitions = true, DetailLevelQuantities = false, PlacedFacesOnDemand = onDemand,
+            ReadSourceSceneGeometry = true, CreatePartitionScratch = () => new MemoryStream(),
+        }).Read(path);
     }
 
     /// <summary>A real file with instances of families. With the option their faces are left to demand; nothing else of any
@@ -242,20 +570,27 @@ public class PlacedFacesOnDemandOptionTests
 
     /// <summary>A symbol of one triangle that places a nested symbol, and an instance that places the symbol twice: built by
     /// the element builder of the reader, which then drops the blocks it decoded, as a scene read does. Without
-    /// <paramref name="detach"/> the state is left as the reader has it between building the elements and that.</summary>
-    private static (Element Instance, ParsingState State) BuiltInstance(bool onDemand, bool detach = true)
+    /// <paramref name="detach"/> the state is left as the reader has it between building the elements and that. With
+    /// <paramref name="scratch"/> the blocks are in the scratch of the read, as in a browser.</summary>
+    private static (Element Instance, ParsingState State) BuiltInstance(bool onDemand, bool detach = true, Stream? scratch = null)
     {
-        var state = new ParsingState { PlacedFaces = onDemand ? new() : null };
-        state.GrepBlocks[NestedId] = Triangle(5);
-        state.GrepBlocks[SymbolId] = Triangle(0, NestedId);
-        state.GrepBlocks[InstanceId] = new GRepData
+        var state = new ParsingState
+        {
+            PlacedFaces = onDemand ? new() : null,
+            GrepBlocks = scratch == null ? new() : new(new GeometryReplayArchive(new PartitionChunks.Backing(scratch))),
+        };
+        // where a block lies in the partitions, which a block in the scratch is not read from again
+        PartitionChunks.Block? stored = scratch == null ? null : new PartitionChunks.Block([], 0, 0, null);
+        state.GrepBlocks.Set(NestedId, Triangle(5), stored);
+        state.GrepBlocks.Set(SymbolId, Triangle(0, NestedId), stored);
+        state.GrepBlocks.Set(InstanceId, new GRepData
         {
             Instances =
             [
                 new GRepInstance { SymbolElemId = SymbolId, Transform = [1, 0, 0, 0, 1, 0, 0, 0, 1, 10, 20, 30] },
                 new GRepInstance { SymbolElemId = SymbolId, Transform = [0, 1, 0, -1, 0, 0, 0, 0, 1, -4, 0, 2] },
             ],
-        };
+        }, stored);
         var info = new RevitFileInfo();
         foreach (int id in new[] { NestedId, SymbolId, InstanceId }) ElementBuilder.BuildBlockOnlyElement((uint)id, state, info);
         if (detach)

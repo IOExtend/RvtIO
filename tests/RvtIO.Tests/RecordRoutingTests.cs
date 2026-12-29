@@ -184,7 +184,7 @@ public class RecordRoutingTests
     }
 
     [Fact]
-    public void TheTableIsFollowedOnlyWhereItNamesTheLatestHolderOrTheCopiesAreIdentical()
+    public void WhereTheNamedIncrementHoldsTheElementTheTableIsFollowedOnlyToTheLatestHolderOrIdenticalCopies()
     {
         var schema = FormatsSchema.TryParse(Schema())!;
         var table = Parse(Table(Rows));   // episodes 827 to 846 route to increment 2, 847 to increment 3
@@ -197,7 +197,7 @@ public class RecordRoutingTests
             census.Digests[(owner, partition)] = [digest];
         }
         Holder(1, 0, 1); Holder(1, 2, 2);   // differing copies, route 2 holds one: 2
-        Holder(2, 0, 1); Holder(2, 3, 2);   // differing copies, route 2 holds none: not proven, every copy stays
+        Holder(2, 0, 1); Holder(2, 3, 2);   // differing copies, route 2 holds none: 3 was written after the last modification
         Holder(6, 0, 1); Holder(6, 2, 2); Holder(6, 3, 3);   // differing copies, route 2 holds one but is not the latest: every copy stays
         Holder(7, 0, 1); Holder(7, 2, 5); Holder(7, 3, 5);   // route 2 holds the bytes of the latest copy: the latest, 3
         Holder(3, 2, 7); Holder(3, 3, 7);   // identical copies, route 3: the copy in the longer stream, 2
@@ -208,7 +208,193 @@ public class RecordRoutingTests
             new(1, 1, 0, 0, -1, 830), new(2, 2, 0, 0, -1, 830), new(3, 3, 0, 0, -1, 847), new(4, 4, 0, 0, -1, 847), new(6, 6, 0, 0, -1, 830), new(7, 7, 0, 0, -1, 830),
         };
         var current = RecordRouting.Current(census, rows, table);
-        Assert.Equal(new Dictionary<ulong, int> { [1] = 2, [3] = 2, [7] = 3 }, current);
+        Assert.Equal(new Dictionary<ulong, int> { [1] = 2, [2] = 3, [3] = 2, [7] = 3 }, current);
+    }
+
+    // later saves took elements out of earlier increments: the counts left are what those partition streams still hold
+    private static readonly (int, int, (int, int)[])[] TakenRows =
+    [
+        (0, 10, [(-1, 10)]),                  // 0: never taken from, so its superseded copies stay
+        (1, 0, [(-1, 5), (2, 0)]),            // 1: emptied by 2
+        (2, 0, [(-1, 6), (3, 0)]),            // 2: emptied by 3
+        (3, 1, [(-1, 7), (4, 1)]),            // 3: 4 took all but one
+        (4, 8, [(-1, 8)]),
+        (5, 0, [(-1, 9), (6, 2), (7, 0)]),    // 5: 6 took most of it, 7 the rest
+        (6, 3, [(-1, 3)]),
+        (7, 2, [(-1, 2)]),
+    ];
+
+    [Fact]
+    public void AnElementItsIncrementNoLongerHoldsIsReadFromTheLatestHolderWrittenAfterIt()
+    {
+        var table = Parse(Table(TakenRows));
+        var census = new RecordRouting.Census
+        {
+            Schema = FormatsSchema.TryParse(Schema())!, Tags = new PartitionFraming.Tags(1, 2, 3, 4, 5), IdWidth = 4,
+        };
+        var rows = new List<ElemTableLayout.Row>();
+        void Element(int id, int modified, params int[] partitions)
+        {
+            rows.Add(new(id, id, 0, 0, -1, modified));
+            census.Holders[(ulong)id] = [.. partitions];
+            foreach (int partition in partitions)
+            {
+                census.StreamLengths[partition] = 100;
+                census.Digests[((ulong)id, partition)] = [(byte)partition]; // every copy differs
+            }
+        }
+        Element(1, 3, 0, 4);    // 3 gave it away to 4
+        Element(2, 3, 0, 3);    // 3 still holds it: the table names the latest holder
+        Element(3, 3, 0, 2);    // the only holders are older than the modification: every copy stays
+        Element(4, 3, 0, 6);    // 6 was written after 3, though no history leads there
+        Element(5, 1, 0, 4);    // taken three times: 1 to 2 to 3 to 4
+        Element(6, 5, 0, 6);    // the emptied 5 is routed on to 7, yet 6 took from 5 as well
+        Element(7, 1, 0, 3, 4); // the table names 3, which holds it, and 4 differs: every copy stays, as before
+        Element(8, 5, 5, 6);    // the emptied 5 still holds it, against its own row: every copy stays
+
+        Assert.Equal(new Dictionary<ulong, int> { [1] = 4, [2] = 3, [4] = 6, [5] = 4, [6] = 6 }, RecordRouting.Current(census, rows, table));
+        // a permutation of the episodes is not interpreted: only what the table names directly is taken
+        Assert.Equal(new Dictionary<ulong, int> { [2] = 3 }, RecordRouting.Current(census, rows, table with { Permutation = [(1L, 2L)] }));
+    }
+
+    [Fact]
+    public void AnEpisodeBelongsToTheIncrementWhoseRangeHoldsIt()
+    {
+        var table = Parse(Table(TakenRows));
+        Assert.Equal(1, DocumentIncrementTable.IncrementOf(table, 1));
+        Assert.Equal(-1, DocumentIncrementTable.IncrementOf(table, 8));
+    }
+
+    [Fact]
+    public void TheMoveNeedNotBeRecordedInAVersionHistory()
+    {
+        // increment 1 still counts an element and records no decrease; its stream no longer holds element 10
+        foreach (var versions in new (int, int)[][] { [(2, 1)], [(-1, 1), (2, 1)], [(-1, 1)] })
+        {
+            var table = Parse(Table([(0, 5, [(-1, 5)]), (10, 1, versions), (20, 5, [(-1, 5)])]));
+            // episode 5 is of increment 1: the copy of 2 was written after it, the copy of 0 before it
+            Assert.Equal(new Dictionary<ulong, int> { [10] = 2 }, CurrentFor(table, 5, 0, 2));
+            Assert.Empty(CurrentFor(table, 5, 0, 1, 2));   // 1 still holds it, and its copy differs from the latest
+            Assert.Empty(CurrentFor(table, 15, 0, 1));     // episode 15 is of increment 2: both copies are older
+        }
+    }
+
+    [Fact]
+    public void AnEmptiedOrInconsistentDestinationHolderIsNotPruned()
+    {
+        // increment 1 gave elements to 2, which was emptied into 3
+        var emptied = Parse(Table([
+            (0, 5, [(-1, 5)]),
+            (10, 5, [(-1, 10), (2, 5)]),
+            (20, 0, [(-1, 5), (3, 0)]),
+            (30, 8, [(-1, 8)]),
+        ]));
+        // 2 is still a consistent intermediate, but its own row says its partition holds nothing
+        Assert.Empty(CurrentFor(emptied, 5, 0, 2));
+        Assert.Equal(new Dictionary<ulong, int> { [10] = 3 }, CurrentFor(emptied, 5, 0, 3));
+
+        // increment 2's terminal count (4) disagrees with its row (5): it is no destination, and 3 still is
+        var inconsistent = Parse(Table([
+            (0, 5, [(-1, 5)]),
+            (10, 5, [(-1, 10), (2, 5)]),
+            (20, 5, [(-1, 9), (3, 4)]),
+            (30, 7, [(-1, 7)]),
+        ]));
+        Assert.Empty(CurrentFor(inconsistent, 5, 0, 2));
+        Assert.Equal(new Dictionary<ulong, int> { [10] = 3 }, CurrentFor(inconsistent, 5, 0, 3));
+    }
+
+    private static RecordRouting.Census Census(ulong owner, int[] partitions)
+    {
+        var census = new RecordRouting.Census
+        {
+            Schema = FormatsSchema.TryParse(Schema())!, Tags = new PartitionFraming.Tags(1, 2, 3, 4, 5), IdWidth = 4,
+        };
+        census.Holders[owner] = [.. partitions];
+        foreach (int partition in partitions)
+        {
+            census.StreamLengths[partition] = 100;
+            census.Digests[(owner, partition)] = [(byte)partition];
+        }
+        return census;
+    }
+
+    private static Dictionary<ulong, int> CurrentFor(DocumentIncrementTable.Table table, int modified, params int[] partitions) =>
+        RecordRouting.Current(Census(10, partitions), [new(10, 10, 0, 0, -1, modified)], table);
+
+    private static DocumentIncrementTable.Table ChainTable(int increments)
+    {
+        var rows = new List<DocumentIncrementTable.Increment>();
+        for (int index = 0; index < increments; index++)
+        {
+            int total = increments - index;
+            var versions = new List<DocumentIncrementTable.Version>
+            {
+                new(-1, index + 1 < increments ? total + 1 : total),
+            };
+            if (index + 1 < increments) versions.Add(new(index + 1, total));
+            rows.Add(new DocumentIncrementTable.Increment(index * 10, 1, total, versions));
+        }
+        return new DocumentIncrementTable.Table(rows, rows, []);
+    }
+
+    [Fact]
+    public void ALongChainOfIncrementsIsRoutedToASharedHolderInLinearSpace()
+    {
+        const int increments = 4096;
+        var table = ChainTable(increments);
+        var census = new RecordRouting.Census
+        {
+            Schema = FormatsSchema.TryParse(Schema())!, Tags = new PartitionFraming.Tags(1, 2, 3, 4, 5), IdWidth = 4,
+        };
+        int latest = increments - 1;
+        census.StreamLengths[0] = 100;
+        census.StreamLengths[latest] = 100;
+        var rows = new List<ElemTableLayout.Row>();
+        for (int source = 0; source < latest; source++)
+        {
+            ulong owner = (ulong)(source + 1);
+            int earlier = source == 0 ? 1 : 0;
+            census.Holders[owner] = [earlier, latest];
+            census.Digests[(owner, earlier)] = [1];
+            census.Digests[(owner, latest)] = [2];
+            rows.Add(new((int)owner, (int)owner, 0, 0, -1, source * 10));
+        }
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var current = RecordRouting.Current(census, rows, table);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(latest, current.Count);
+        Assert.All(current, pair => Assert.Equal(latest, pair.Value));
+        Assert.True(allocated < 64L * 1024 * 1024, $"routing allocated {allocated} bytes");
+    }
+
+    [Fact]
+    public void ALongChainOfIncrementsIsRoutedForEveryHolder()
+    {
+        const int increments = 1024;
+        var table = ChainTable(increments);
+        var census = new RecordRouting.Census
+        {
+            Schema = FormatsSchema.TryParse(Schema())!, Tags = new PartitionFraming.Tags(1, 2, 3, 4, 5), IdWidth = 4,
+        };
+        for (int partition = 0; partition < increments; partition++) census.StreamLengths[partition] = 100;
+        var rows = new List<ElemTableLayout.Row>();
+        for (int source = 1; source < increments - 1; source++)
+        {
+            ulong owner = (ulong)(source + 1);
+            census.Holders[owner] = [0, source + 1];
+            census.Digests[(owner, 0)] = [1];
+            census.Digests[(owner, source + 1)] = [2];
+            rows.Add(new((int)owner, (int)owner, 0, 0, -1, source * 10));
+        }
+
+        var current = RecordRouting.Current(census, rows, table);
+
+        // every element has another latest holder; none is left out for the size of the table
+        Assert.Equal(rows.Count, current.Count);
+        Assert.All(current, pair => Assert.Equal(census.Holders[pair.Key].Max(), pair.Value));
     }
 
     [Fact]
@@ -254,12 +440,20 @@ public class RecordRoutingTests
         var census = RecordRouting.Begin(schema, out failure)!;
         Assert.Null(failure);
         var storage = root.OpenStorage("Partitions");
+        var frames = new List<PartitionFraming.Framed?>();
+        var streamLengths = new List<long>();
         foreach (int partition in new[] { 0, 1, 3, 4, 5 })
         {
             using var stream = storage.OpenStream(partition.ToString());
             var raw = new byte[stream.Length];
             stream.ReadExactly(raw);
             Assert.True(RecordRouting.Collect(census, partition, raw, out failure), failure);
+            RvtFileReader.CutPartition(raw, (census.Tags, census.IdWidth), new ChunkDecompressor(),
+                out _, out failure, out var framed);
+            Assert.Null(failure);
+            Assert.NotNull(framed);
+            frames.Add(framed with { Partition = partition });
+            streamLengths.Add(raw.LongLength);
         }
         Assert.Equal(8050 + 88 + 1 + 90, census.Items.Count / 3);
         Assert.Equal(50851, census.KeyedRecords);
@@ -270,8 +464,50 @@ public class RecordRoutingTests
         Assert.Equal(68, current.Count); // the table names the latest holder, or a copy with its bytes, for every one of them
         Assert.All(current, pair => Assert.Contains(pair.Value, census.Holders[pair.Key]));
         // the records dropped are exactly the copies of the other partitions, three channels each
-        int stale = new[] { 0, 1, 3, 4, 5 }.Sum(p => RecordRouting.Stale(census, current, p).Count);
+        int stale = RecordRouting.StaleByPartition(census, current).Values.Sum(ranges => ranges.Count);
         Assert.Equal(census.Items.Count(i => current.ContainsKey(i.Owner)) - 3 * current.Count, stale);
+
+        var reused = RecordRouting.Begin(schema, out _)!;
+        Assert.True(RecordRouting.TryCollectFramed(reused, frames, streamLengths));
+        Assert.Equal(census.Items, reused.Items);
+        var reusedCurrent = RecordRouting.Current(reused, rows, table);
+        Assert.Equal(current.OrderBy(pair => pair.Key), reusedCurrent.OrderBy(pair => pair.Key));
+        foreach (var (key, digest) in reused.Digests) Assert.Equal(census.Digests[key], digest);
+        var originalStale = RecordRouting.StaleByPartition(census, current);
+        foreach (var (partition, ranges) in RecordRouting.StaleByPartition(reused, reusedCurrent))
+            Assert.Equal(originalStale[partition], ranges);
+    }
+
+    [Fact]
+    public void FramedRoutingHashesOnlyRepeatedOwnersInItemOrder()
+    {
+        var census = new RecordRouting.Census
+        {
+            Schema = FormatsSchema.TryParse(Schema())!, Tags = new(1, 2, 3, 4, 5), IdWidth = 4,
+        };
+        var first = new PartitionFraming.Framed([[1, 2, 3, 4, 5], [6, 7, 8, 9]],
+            [new(101, 10, 1, 2), new(101, 20, 3, 1), new(102, 10, 4, 3)], census.IdWidth, Partition: 1)
+        {
+            KeyedRecordCount = 3,
+        };
+        var second = new PartitionFraming.Framed([[2, 3, 5], [6, 7, 9]],
+            [new(101, 10, 0, 2), new(102, 10, 2, 3), new(101, 30, 5, 1)], census.IdWidth, Partition: 2);
+
+        Assert.False(RecordRouting.TryCollectFramed(census, [first, null], [7, 8]));
+        Assert.False(RecordRouting.TryCollectFramed(census, [first, second with { Partition = 1 }], [7, 8]));
+        Assert.Empty(census.Items);
+        Assert.Empty(census.StreamLengths);
+        Assert.True(RecordRouting.TryCollectFramed(census, [first, second], [7, 8]));
+
+        byte[] hash = System.Security.Cryptography.SHA256.HashData([2, 3, 5, 6, 7]);
+        Assert.Equal(hash, census.Digests[(10, 1)]);
+        Assert.Equal(hash, census.Digests[(10, 2)]);
+        Assert.Equal(2, census.Digests.Count);
+        Assert.Equal(3, census.KeyedRecords);
+        Assert.Equal([5, 4], census.SegmentLengths[1]);
+        var stale = RecordRouting.StaleByPartition(census, new() { [10] = 2 });
+        Assert.Single(stale);
+        Assert.Equal(new (long, int)[] { (1, 2), (4, 3) }, stale[1]);
     }
 
     /// <summary>The bytes of the stale ranges leave the chunks: a range inside a chunk, a range that runs from one chunk into
@@ -290,6 +526,63 @@ public class RecordRoutingTests
         Assert.Equal(new byte[] { 30, 31, 32, 33, 34, 35, 36, 37 }, pruned[3]);
         // chunks that are not the segments the ranges were measured in are left alone
         Assert.Null(RecordRouting.Prune(chunks, [10, 10, 10, 9], [(2, 3)]));
+    }
+
+    [Fact]
+    public void PrunePartition_CompactsScratchWithoutChangingOriginalSegments()
+    {
+        using var scratch = new MemoryStream();
+        var chunks = new PartitionChunks(new PartitionChunks.Backing(scratch));
+        chunks.Add([0, 1, 2, 3, 4, 5, 6, 7]);
+        chunks.Add([8, 9, 10]);
+        chunks.Add([11, 12, 13, 14, 15]);
+        chunks.Add([16, 17]);
+        chunks.Add([18, 19]);
+        byte[] original = chunks[0]; // Also keep a cached copy alive across the overlapping move.
+
+        var pruned = RecordRouting.PrunePartition(chunks, [8, 3, 5, 2, 2], [(1, 1), (7, 5), (14, 2), (16, 2)]);
+
+        Assert.NotNull(pruned);
+        Assert.Same(chunks.Store, pruned.Store);
+        Assert.Equal(5, pruned.Count);
+        Assert.Equal(new byte[] { 0, 2, 3, 4, 5, 6 }, pruned[0]);
+        Assert.Empty(pruned[1]);
+        Assert.Equal(new byte[] { 12, 13 }, pruned[2]);
+        Assert.Empty(pruned[3]);
+        Assert.Same(chunks.Reference(4), pruned.Reference(4));
+        Assert.Equal(28, scratch.Length);
+        Assert.Equal(new byte[] { 0, 1, 2, 3, 4, 5, 6, 7 }, original);
+        Assert.Equal(Enumerable.Range(0, 20).Select(i => (byte)i), chunks.SelectMany(c => c));
+    }
+
+    [Fact]
+    public void PrunePartition_UsesResidentBytesEvenWhenThePartitionHasScratch()
+    {
+        using var scratch = new MemoryStream();
+        var chunks = new PartitionChunks(new PartitionChunks.Backing(scratch));
+        chunks.Add([1, 2, 3]);
+        byte[] resident = [4, 5, 6];
+        chunks.Add(new PartitionChunks.Chunk(resident.Length, resident, 0));
+
+        var pruned = RecordRouting.PrunePartition(chunks, [3, 3], [(2, 2)]);
+
+        Assert.NotNull(pruned);
+        Assert.Equal(new byte[] { 1, 2 }, pruned[0]);
+        Assert.Equal(new byte[] { 5, 6 }, pruned[1]);
+        Assert.Equal(new byte[] { 4, 5, 6 }, resident);
+    }
+
+    [Fact]
+    public void PrunePartition_ChecksLengthsBeforeReadingAndPropagatesScratchFailures()
+    {
+        using var scratch = new MemoryStream();
+        var chunks = new PartitionChunks(new PartitionChunks.Backing(scratch));
+        chunks.Add([1, 2, 3]);
+        scratch.SetLength(1);
+
+        Assert.Null(RecordRouting.PrunePartition(chunks, [2], [(1, 1)]));
+        Assert.Throws<PartitionChunks.StorageFailure>(() => RecordRouting.PrunePartition(chunks, [3], [(1, 1)]));
+        Assert.Equal(1, scratch.Length);
     }
 
     /// <summary>After the pruning the framing reads every record that stays from the pruned chunks, at the offset it has there:

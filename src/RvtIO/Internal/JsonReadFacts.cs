@@ -6,7 +6,7 @@ namespace RvtIO.Internal;
 internal class JsonReadFacts
 {
     /// <summary>First block class ID (low 16 bits) seen per element in the continuous walk.</summary>
-    public Dictionary<uint, ushort> ElemClassIdx { get; } = new();
+    public FastMap<uint, ushort> ElemClassIdx { get; } = new();
     /// <summary>The element is a GStyleElem (class 2050). Its schema chain stores no name and no type, so a name found in its
     /// blocks, near its id or behind a type link belongs to something else.</summary>
     internal bool IsGraphicStyle(uint eid) => ElemClassIdx.GetValueOrDefault(eid) == 2050;
@@ -15,6 +15,11 @@ internal class JsonReadFacts
     internal bool StoresNoType(uint eid) => IsGraphicStyle(eid) || IsCategoryElement(eid);
     /// <summary>The element is a CategoryElem (class 632). Its name is the one its Category stores.</summary>
     internal bool IsCategoryElement(uint eid) => ElemClassIdx.GetValueOrDefault(eid) == 632;
+    /// <summary>The element is a duct or piping system type (RbsSystemType, class 3190).</summary>
+    internal bool IsSystemType(uint eid) => TfBlockDeserializer.IsSubclassOf(ElemClassIdx.GetValueOrDefault(eid), 3190);
+    /// <summary>The element has no type: what <see cref="StoresNoType"/> covers, and a system type, which is a type
+    /// itself. A type link guessed for a system type names another one, and its name would replace its own.</summary>
+    internal bool HasNoType(uint eid) => StoresNoType(eid) || IsSystemType(eid);
     /// <summary>The file's own schema, or null for the shipped 2022 layout.</summary>
     public FileSchema? WideSchema { get; set; }
     /// <summary>The element's own name from its root in the file's schema.</summary>
@@ -31,7 +36,7 @@ internal class JsonReadFacts
     public Dictionary<uint, (int BlockCount, ushort ClassId, RawCompoundStructureLayer[]? Layers, string? TypeName)>
         HostTypeCompoundStructures { get; } = new();
     /// <summary>Native m_pParamValueSet stores and captured fields by element.</summary>
-    public Dictionary<uint, TfBlockDeserializer.NativeParams> NativeParams { get; set; } = new();
+    public NativeParameterStore NativeParams { get; init; } = new(null);
 
     internal readonly record struct JsonStores(
         TfBlockDeserializer.NativeRows<(int ParamId, double Value)> Doubles,

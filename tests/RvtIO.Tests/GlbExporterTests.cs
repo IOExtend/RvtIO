@@ -149,6 +149,32 @@ public class GlbExporterTests
         + mat4[8] * (mat4[1] * mat4[6] - mat4[5] * mat4[2]);
 
     [Fact]
+    public void FaceWithCrossingTrim_StaysInsideTheOutlineInGlb()
+    {
+        var face = new GeoFace
+        {
+            OuterVertices = [[0, 0, 0], [10, 0, 0], [10, 10, 0], [0, 10, 0]],
+            InnerVertices = [[[9, 4, 0], [9, 4.00001, 0], [11, 4.00001, 0], [11, 4, 0]]],
+            Normal = [0, 0, 1],
+        };
+        var (triangles, failed) = ElementMeshes.Triangulate([face], _ => 0);
+        Assert.Equal(1, failed);
+        var (json, bin) = ParseGlb(GlbExporter.ExportToBytes(SampleDocument(), new MeshSet
+        {
+            Elements = [new() { ElementId = WallId, Meshes = triangles, Coverage = MeshCoverage.Partial }],
+        }));
+        using (json)
+        {
+            var root = json.RootElement;
+            int accessor = root.GetProperty("meshes")[0].GetProperty("primitives")[0]
+                .GetProperty("attributes").GetProperty("POSITION").GetInt32();
+            var positions = ReadFloatAccessor(root, bin, accessor);
+            Assert.Equal(4 * 3, positions.Length);
+            Assert.Equal(10 * MetresPerFoot, positions.Where((_, i) => i % 3 == 0).Max(), 6);
+        }
+    }
+
+    [Fact]
     public void ConvertsZUpFeetToYUpMetres_WithExactOrientationAndPosition()
     {
         var doc = SampleDocument();
