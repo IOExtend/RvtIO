@@ -270,6 +270,9 @@ internal class ParsingState : JsonReadFacts
     /// <summary>Elements whose references were found by scanning the record for identifier pairs, not by walking its parent lists.</summary>
     internal HashSet<uint> ScannedReferenceIds { get; } = new();
 
+    /// <summary>Elements the file names no type for: a type identifier they have was picked among their references.</summary>
+    internal HashSet<uint> PickedTypes { get; } = new();
+
     /// <summary>The bars of the reinforcement elements (Rebar, RebarInSystem) by element id, read by <see cref="Parsing.RebarReader"/>.</summary>
     public Dictionary<uint, Parsing.RebarBars> RebarBars { get; } = new();
     public IReadOnlyDictionary<uint, PlanWire>? PlanWires { get; set; }

@@ -196,12 +196,12 @@ internal static partial class Revit2027ApiValues
         }
     }
 
-    private static bool HasValue(Element element, BuiltInParameter id) => element.Parameters.Any(p => p.Id == (int)id && Stands(element, p));
+    private static bool HasValue(Element element, BuiltInParameter id) => element.ReadParameters.Any(p => p.Id == (int)id && Stands(element, p));
 
     private static void SetQuantity(Element element, BuiltInParameter id, double? value)
     {
         if (value is not > 0 || !double.IsFinite(value.Value)) return;
-        bool alone = !element.Parameters.Any(p => p.Id == (int)id && p.HasRevitValue);
+        bool alone = !element.ReadParameters.Any(p => p.Id == (int)id && p.HasRevitValue);
         SetParameter(element, id, StorageType.Double, value.Value);
         if (alone && element.ReadByOwnSchema && element.Parameters.FirstOrDefault(p => p.Id == (int)id) is { } measured) measured.IsMeasuredOnSolids = true;
     }

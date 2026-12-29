@@ -84,12 +84,16 @@ public class OwnSchemaCategoryAndTypeTests
         Assert.Equal(expected, element.CanTakeTypeFrom(type));
     }
 
-    /// <summary>A bar refers to its own type and to the type of its hook, which another bar has as its type parameter: the parameters of
-    /// the bar name the type it is known by, and also where no other element votes for that.</summary>
+    /// <summary>A bar refers to its own type and to the type of its hook, which another bar has as its type parameter: where the file names
+    /// the type of the bar, its parameters name that one. A type picked among the references gives way to the vote, and stands in where
+    /// there is none for an element whose header stores a category.</summary>
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void TheTypeParametersNameTheTypeTheElementIsKnownBy(bool hook)
+    [InlineData(true, false, true, 1004)]
+    [InlineData(false, false, true, 1004)]
+    [InlineData(true, true, true, 1005)]
+    [InlineData(false, true, true, 1004)]
+    [InlineData(false, true, false, null)]
+    public void TheTypeParametersNameTheTypeTheElementIsKnownBy(bool hook, bool picked, bool headerCategory, int? expected)
     {
         static Element Of(int id, string name, bool symbol, int type, params int[] references) => new()
         {
@@ -97,15 +101,17 @@ public class OwnSchemaCategoryAndTypeTests
             References = [.. references],
         };
         var bar = Of(1006, "Rebar", false, 1004, hook ? [1005, 1004] : [1004]);
+        bar.NativeHeaderCategoryId = headerCategory ? -2009000 : -1;
         var other = Of(1007, "Rebar", false, -1);
         other.Parameters.Add(BipHelpers.MakeBipParam(-1002050, "ELEM_TYPE_PARAM", StorageType.ElementId, 1005));
         var info = new RevitFileInfo();
         info.Elements.AddRange([Of(1004, "RebarBarType", true, -1), Of(1005, "RebarHookType", true, -1), bar, other]);
+        var state = new ParsingState { WideSchema = new FileSchema(new SchemaDocument()), R22View = true };
+        if (picked) state.PickedTypes.Add(1006);
 
-        ElementBuilder.ResolveTypeParams(info, info.Elements.ToDictionary(e => e.Id),
-            new ParsingState { WideSchema = new FileSchema(new SchemaDocument()), R22View = true });
+        ElementBuilder.ResolveTypeParams(info, info.Elements.ToDictionary(e => e.Id), state);
 
-        foreach (int id in new[] { -1002050, -1002052, -1002000 }) Assert.Equal(1004, bar.ParameterById(id)?.Value);
+        foreach (int id in new[] { -1002050, -1002052, -1002000 }) Assert.Equal(expected, bar.ParameterById(id)?.Value as int?);
     }
 
     /// <summary>A division refers to its sketch and to the division next to it, both of its category: in a file read by its own schema
@@ -223,6 +229,58 @@ public class OwnSchemaCategoryAndTypeTests
         Assert.Equal(expected, element.ParameterById(-1002050)?.Value as int?);
         Assert.Equal(expected, RvtDocument.FromInfo(info).Elements.Single(e => e.Id == 1006).ParameterById(-1002050)?.Value as int?);
     }
+
+    /// <summary>A drawing refers to the types of its texts too. Neither one of another category nor one that is no view type stands before
+    /// the view type, wherever the references put it; a view type without a category still counts, and another symbol does where the drawing
+    /// refers to no view type.</summary>
+    [Theory]
+    [InlineData("DBViewType", -2000279, -2000300, true, 1005)]
+    [InlineData("DBViewType", -2000279, -2000300, false, 1005)]
+    [InlineData("DBViewType", -2000279, -2000279, true, 1005)]
+    [InlineData("DBViewType", null, -2000300, true, 1005)]
+    [InlineData("ViewportType", -2000279, -2000300, true, 1005)]
+    [InlineData("DBViewType", -2000300, -2000300, true, 1002)]
+    public void ADrawingTakesNoTypeOfAnotherCategoryForItsViewport(string typeClass, int? typeCategory, int textCategory, bool textFirst, int expected)
+    {
+        const int category = -2000279;
+        var viewport = new Element { Id = 1002, CategoryId = category, NativeRootClassName = "Viewport", NativeIsSymbol = false };
+        var text = new Element { Id = 1004, CategoryId = textCategory, NativeRootClassName = "TextNoteType", NativeIsSymbol = true };
+        var type = new Element { Id = 1005, CategoryId = typeCategory, NativeRootClassName = typeClass, NativeIsSymbol = true };
+        var drawing = new Element { Id = 1006, CategoryId = category, NativeRootClassName = "DBDrawing", NativeIsSymbol = false,
+            References = textFirst ? [1002, 1004, 1005] : [1002, 1005, 1004] };
+
+        Assert.Equal(expected, ElementBuilder.SymbolBeforeViewport(drawing, viewport.Id,
+            new[] { viewport, text, type, drawing }.ToDictionary(e => e.Id), OwnState()));
+    }
+
+    /// <summary>The view type the file stores for a view, or for the view of a viewer, stands before the first one among the references.</summary>
+    [Theory]
+    [InlineData(true, 1005, 1005)]
+    [InlineData(false, 1005, 1005)]
+    [InlineData(true, -1, 1004)]
+    [InlineData(false, 1003, 1004)]
+    public void TheStoredViewTypeStandsBeforeAReferencedOne(bool ofViewer, int stored, int expected)
+    {
+        static Element Of(int id, string rootClass, bool symbol) =>
+            new() { Id = id, CategoryId = -2000279, NativeRootClassName = rootClass, NativeIsSymbol = symbol };
+        var element = Of(1006, ofViewer ? "Viewer" : "DBDrawing", false);
+        element.References = [1002, 1004];
+        var state = OwnState();
+        var native = new TfBlockDeserializer.NativeParams();
+        state.NativeParams[1006] = native;
+        if (ofViewer)
+        {
+            native.Fields[WideNativeParams.ViewerViewKey] = 1007;
+            state.NativeParams[1007] = native = new TfBlockDeserializer.NativeParams();
+        }
+        native.Fields["m_dbViewTypeId"] = stored;
+        Element[] elements = [Of(1002, "Viewport", false), Of(1003, "TextNoteType", true), Of(1004, "DBViewType", true),
+            Of(1005, "DBViewType", true), element];
+
+        Assert.Equal(expected, ElementBuilder.SymbolBeforeViewport(element, 1002, elements.ToDictionary(e => e.Id), state));
+    }
+
+    private static ParsingState OwnState() => new() { WideSchema = new FileSchema(new SchemaDocument()), R22View = true };
 
     /// <summary>A viewer of a family refers to the view and to the view type. Where its category is only a guess from the family, that guess
     /// makes the view no type of it.</summary>

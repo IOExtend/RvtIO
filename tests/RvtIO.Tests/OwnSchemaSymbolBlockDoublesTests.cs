@@ -54,6 +54,35 @@ public class OwnSchemaSymbolBlockDoublesTests
 
     private static object? ValueOf(Element element, int id) => Assert.Single(element.Parameters, p => p.Id == id).Value;
 
+    /// <summary>The numbers a symbol stores are its own, whether it refers to another symbol or not and whatever that one lists. A zero adds
+    /// no parameter, and a value the symbol has already stands.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ASymbolHasTheNumbersItStoresWithoutAnotherSymbolListingThem(bool refersToAnother)
+    {
+        const int other = 2;
+        const uint width = 9, zero = 10, residue = 11, kept = 12;
+        var state = State(own: true);
+        state.ElemClassIdx[other] = 1829;
+        var native = new TfBlockDeserializer.NativeParams();
+        foreach (var (id, number) in new[] { (width, 1.5), (zero, 0.0), (residue, 1e-13), (kept, 3.0) })
+        {
+            state.NativeParams[id] = Definition(612);
+            native.InlineNamedParams.Add(Record((int)id, number));
+        }
+        state.NativeParams[other] = native;
+        var symbol = new Element { Id = other, References = refersToAnother ? [(int)Symbol] : [] };
+        symbol.Parameters.Add(Number((int)kept, 4.0));
+
+        Propagate(state, symbol);
+
+        Assert.Equal(1.5, ValueOf(symbol, (int)width));
+        Assert.Equal(4.0, ValueOf(symbol, (int)kept));
+        Assert.DoesNotContain(symbol.Parameters, p => p.Id is (int)zero or (int)residue);
+        Assert.Equal(refersToAnother, symbol.Parameters.Any(p => p.Id == Stored && p.Value is 2.5));
+    }
+
     /// <summary>A symbol that refers to another one keeps the zero it stores, and still takes a number it stores none for.</summary>
     [Theory]
     [InlineData(0.0)]

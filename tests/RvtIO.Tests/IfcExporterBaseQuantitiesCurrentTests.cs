@@ -1322,9 +1322,12 @@ public class IfcExporterBaseQuantitiesCurrentTests
             archive.Archive(new Element { Id = 20, Parameters = [Param(-1012806, 5)] });
             archive.Archive(element);
         }
+        var parameters = element.ReadParameters;
 
         Apply(w, owner, new() { [21] = element }, new() { [beam] = 21 });
 
+        // The export only looks at the parameters, so an archived list is not copied into memory.
+        Assert.Same(parameters, element.ReadParameters);
         Assert.Equal(expected * CubicFeet, Quantities(w, "IFCQUANTITYVOLUME").Single(q => q.Name == "NetVolume").Value, 9);
     }
 

@@ -2692,16 +2692,39 @@ internal static partial class ElementBuilder
 
     /// <summary>In a file read by its own schema, the symbol an element refers to where its type was guessed to be a viewport, which is no
     /// type; the guess itself where it refers to none. A viewer refers to its viewport and to the view type. The same holds for a viewer whose
-    /// own category was only guessed from its family (<paramref name="categoryOfFamily"/>) and whose type was guessed to be a view by it.</summary>
+    /// own category was only guessed from its family (<paramref name="categoryOfFamily"/>) and whose type was guessed to be a view by it. The
+    /// view type stored for the element or for its view comes first, then a view type it refers to, then another symbol; a symbol of another
+    /// category is none of them, for the element refers to the types of its texts and lines too.</summary>
     internal static int SymbolBeforeViewport(Element e, int guess, IReadOnlyDictionary<int, Element> byId, ParsingState? state,
         bool categoryOfFamily = false)
     {
         if (state?.ReadsOwnLayout != true || byId.GetValueOrDefault(guess) is not { } target) return guess;
         if (target.NativeRootClassName != "Viewport"
             && !(categoryOfFamily && e.NativeRootClassName == "Viewer" && target.NativeIsSymbol == false)) return guess;
+        if (StoredViewType(e, state) is int stored && byId.GetValueOrDefault(stored) is { NativeIsSymbol: true } type
+            && IsViewType(type) && e.CanTakeTypeFrom(type)) return stored;
+        int found = guess;
         foreach (int r in e.ReadReferences ?? [])
-            if (r != e.Id && byId.GetValueOrDefault(r) is { NativeIsSymbol: true } symbol && e.CanInferTypeFrom(symbol)) return r;
-        return guess;
+        {
+            if (r == e.Id || byId.GetValueOrDefault(r) is not { NativeIsSymbol: true } symbol || !e.CanTakeTypeFrom(symbol)
+                || !categoryOfFamily && e.CategoryId.HasValue && symbol.CategoryId.HasValue && symbol.CategoryId != e.CategoryId) continue;
+            if (IsViewType(symbol)) return r;
+            if (found == guess) found = r;
+        }
+        return found;
+
+        static bool IsViewType(Element symbol) =>
+            symbol.NativeRootClassName == "DBViewType" || symbol.NativeRootClassChain?.Contains("DBViewType") == true;
+    }
+
+    /// <summary>The view type a view stores, or the one the view of a viewer stores.</summary>
+    private static int? StoredViewType(Element e, ParsingState state)
+    {
+        const string viewType = "m_dbViewTypeId";
+        if (state.NativeParams.GetValueOrDefault((uint)e.Id)?.Fields is not { } fields) return null;
+        if (fields.TryGetValue(viewType, out int own) && own > 0) return own;
+        return fields.TryGetValue(WideNativeParams.ViewerViewKey, out int view) && view > 0
+            && state.NativeParams.GetValueOrDefault((uint)view)?.Fields.TryGetValue(viewType, out int ofView) == true && ofView > 0 ? ofView : null;
     }
 
     /// <summary>The element can take its type from the other one: it is a type for it, or it stands for the symbol the element refers to
@@ -2804,12 +2827,12 @@ internal static partial class ElementBuilder
         {
             if (e.ReadReferences is not { } references) continue;
             int chosen = -1;
-            if (state?.ReadsOwnLayout == true && e.TypeId > 0 && byId.TryGetValue(e.TypeId, out var typeOfElement)
-                && typeOfElement.NativeIsSymbol == true && e.CanTakeTypeFrom(typeOfElement))
-            {
-                // The element is known by a type already: the parameters name that one, not another symbol it refers to (the hook of a bar).
-                chosen = e.TypeId;
-            }
+            // The element can be known by a type already. Where the file names it, the parameters name that one, not another symbol the
+            // element refers to (the hook of a bar); a type that was itself picked among the references is only taken when the vote finds none.
+            int typeById = state?.ReadsOwnLayout == true && e.TypeId > 0 && byId.TryGetValue(e.TypeId, out var typeOfElement)
+                && typeOfElement.NativeIsSymbol == true && e.CanTakeTypeFrom(typeOfElement) ? e.TypeId : -1;
+            bool pickedType = state?.PickedTypes.Contains((uint)e.Id) == true;
+            if (typeById > 0 && !pickedType) chosen = typeById;
             else if (!e.CategoryId.HasValue)
             {
                 // No category to disambiguate by - only trust a referenced known type.
@@ -2839,6 +2862,9 @@ internal static partial class ElementBuilder
                 }
             }
 
+            // An element whose header stores no category (a font, a warning) is none that has a type.
+            if (chosen < 0 && pickedType && e.NativeHeaderCategoryId is int stored && stored != Compact.CompactHeaderCategory.NullCategory)
+                chosen = typeById;
             if (chosen < 0) continue;
             chosen = TypeOfGuess(e, SymbolBeforeViewport(e, chosen, byId, state));
             if (chosen <= 0) continue;
@@ -8777,7 +8803,12 @@ internal static partial class ElementBuilder
             int guess = resolved.Value;
             resolved = SymbolBeforeViewport(e, guess, elemByIdLookup, state, fromFamily.Contains(e.Id));
             if (resolved != guess && elemByIdLookup[guess].NativeRootClassName != "Viewport") viewersOfGuessedViews.Add(e.Id);
-            if (!NoType(resolved.Value) && !IsViewportWithoutType(e, resolved.Value, elemByIdLookup, state)) { e.TypeId = resolved.Value; continue; }
+            if (!NoType(resolved.Value) && !IsViewportWithoutType(e, resolved.Value, elemByIdLookup, state))
+            {
+                e.TypeId = resolved.Value;
+                state?.PickedTypes.Add((uint)e.Id);
+                continue;
+            }
             // A graphic style or a category element is no type: the element keeps no type id. The parameters that hold no element
             // would have taken it as their value below, which makes it a known type to the vote of the type parameters.
             e.TypeIdOnNoType = resolved.Value;
@@ -10650,6 +10681,20 @@ internal static partial class ElementBuilder
         return false;
     }
 
+    /// <summary>The list holds the parameter with the number or the element it has here, so the value is not another symbol's.</summary>
+    private static bool StoresNumberOf(TfBlockDeserializer.NativeParams native, Parameter parameter)
+    {
+        foreach (var named in native.NamedParams)
+            if (named.ParamId == parameter.Id && parameter.Value switch
+                {
+                    double number => Math.Abs(number - named.Value) <= OwnSchemaZero,
+                    int id when parameter.StorageType == StorageType.ElementId => id == named.ElemId,
+                    int number => number == named.Int || number == named.Value,
+                    _ => false,
+                }) return true;
+        return false;
+    }
+
     private static Parameter? FindParameterById(List<Parameter> parameters, int id)
     {
         foreach (var parameter in CollectionsMarshal.AsSpan(parameters))
@@ -10950,6 +10995,9 @@ internal static partial class ElementBuilder
             // A symbol refers to other symbols too: where it stores a number itself, a zero as well, that is its value and not theirs. Its
             // list may hold the number of a nested component, which no other reader gives it.
             var ownDoubles = state.ReadsOwnLayout ? state.FamilySymbolBlockDoubles.GetValueOrDefault((uint)e.Id) : null;
+            // They need no other symbol that lists the same parameter. A zero is only kept from being filled in below.
+            foreach (var (projKey, own) in ownDoubles ?? [])
+                if (Math.Abs(own) >= OwnSchemaZero) FillDouble(projKey, own);
             foreach (var symId in doubleSymbols)
             {
                 if (!valuesBySymbol.TryGetValue(symId, out var values))
@@ -10961,38 +11009,7 @@ internal static partial class ElementBuilder
                     valuesBySymbol.Add(symId, values);
                 }
                 foreach (var (projKey, symbolValue) in values)
-                {
-                    object value = ownDoubles?.TryGetValue(projKey, out double own) == true ? own : symbolValue;
-                    int pid = (int)projKey;
-                    int index = slots.Find(e, pid);
-                    if (index < 0)
-                    {
-                        var definition = FamilyDefinition(projKey, state, definitions);
-                        e.Parameters.Add(new Parameter(definition)
-                        {
-                            Id = pid,
-                            StorageType = StorageType.Double,
-                            Value = value,
-                        });
-                    }
-                    else if (e.ReadParameters[index] is var p && (!state.ReadsOwnLayout || !p.FromNativeFields
-                        || p.Value is double { } storedZero && Math.Abs(storedZero) < OwnSchemaZero))
-                    {
-                        // Only fill in true placeholders. Never crush real string/double values. A stored 0.0 is the placeholder
-                        // too: the symbol block of the type holds the value the field of a class-wide row stands in for. A file
-                        // with its own schema keeps the rounding residue of a computed zero (1e-13), which is no value either.
-                        bool isPlaceholder = p.Value == null
-                            || (p.Value is double d0 && (d0 == 0.0 || state.ReadsOwnLayout && Math.Abs(d0) < OwnSchemaZero))
-                            || (p.Value is int i0 && (i0 == 0 || i0 == -1))
-                            || (p.Value is string s0 && (string.IsNullOrEmpty(s0) || s0 == "-1"));
-                        if (isPlaceholder && p.StorageType != StorageType.String)
-                        {
-                            p = e.Parameters[index];
-                            p.Value = value;
-                            p.StorageType = StorageType.Double;
-                        }
-                    }
-                }
+                    FillDouble(projKey, ownDoubles?.TryGetValue(projKey, out double own) == true ? own : symbolValue);
             }
 
             foreach (var symId in stringSymbols)
@@ -11033,6 +11050,39 @@ internal static partial class ElementBuilder
                         var parameter = e.Parameters[index];
                         parameter.Value = elemValue;
                         parameter.StorageType = StorageType.ElementId;
+                    }
+                }
+            }
+
+            void FillDouble(uint projKey, object value)
+            {
+                int pid = (int)projKey;
+                int index = slots.Find(e, pid);
+                if (index < 0)
+                {
+                    var definition = FamilyDefinition(projKey, state, definitions);
+                    e.Parameters.Add(new Parameter(definition)
+                    {
+                        Id = pid,
+                        StorageType = StorageType.Double,
+                        Value = value,
+                    });
+                }
+                else if (e.ReadParameters[index] is var p && (!state.ReadsOwnLayout || !p.FromNativeFields
+                    || p.Value is double { } storedZero && Math.Abs(storedZero) < OwnSchemaZero))
+                {
+                    // Only fill in true placeholders. Never crush real string/double values. A stored 0.0 is the placeholder
+                    // too: the symbol block of the type holds the value the field of a class-wide row stands in for. A file
+                    // with its own schema keeps the rounding residue of a computed zero (1e-13), which is no value either.
+                    bool isPlaceholder = p.Value == null
+                        || (p.Value is double d0 && (d0 == 0.0 || state.ReadsOwnLayout && Math.Abs(d0) < OwnSchemaZero))
+                        || (p.Value is int i0 && (i0 == 0 || i0 == -1))
+                        || (p.Value is string s0 && (string.IsNullOrEmpty(s0) || s0 == "-1"));
+                    if (isPlaceholder && p.StorageType != StorageType.String)
+                    {
+                        p = e.Parameters[index];
+                        p.Value = value;
+                        p.StorageType = StorageType.Double;
                     }
                 }
             }
@@ -11174,7 +11224,7 @@ internal static partial class ElementBuilder
                     var listed = e.ParameterById(definition.Id);
                     if (listed is not { StorageType: StorageType.Double or StorageType.Integer or StorageType.ElementId, HasNoRevitValue: false }
                         || StoresNamedParameter(instanceNative, definition.Id)
-                        || (typeNative != null && StoresNamedParameter(typeNative, definition.Id))) continue;
+                        || (typeNative != null && StoresNumberOf(typeNative, listed))) continue;
                     // an element the type names (a material) stays; the id of another parameter is a link of the definitions
                     if (listed is { StorageType: StorageType.ElementId, Value: int target } && target > 0 && elemById.ContainsKey(target)
                         && !state.IsParameterElement((uint)target)) continue;

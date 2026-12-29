@@ -941,7 +941,7 @@ public partial class IfcExporter
         StoredHostQuantityFeetCurrent(element, HostVolumeComputedParameterId) * CubicFeetToCubicMetres;
 
     private static double? StoredHostQuantityFeetCurrent(Element element, int parameterId) =>
-        element.Parameters.Any(parameter => parameter.Id == parameterId && parameter.IsMeasuredOnSolids)
+        element.ReadParameters.Any(parameter => parameter.Id == parameterId && parameter.IsMeasuredOnSolids)
             ? null : ExactParameterFeetCurrent(element, null, parameterId);
 
     /// <summary>Volume (m3) and surface area (m2) summed over all the shells of the element's decoded geometry.</summary>

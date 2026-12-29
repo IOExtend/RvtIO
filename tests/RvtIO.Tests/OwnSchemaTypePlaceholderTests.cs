@@ -67,15 +67,16 @@ public class OwnSchemaTypePlaceholderTests
     }
 
     [Theory]
-    [InlineData(true, 0.5)]
-    [InlineData(false, "")]
-    public void ANumberTheTypeStoresStandsWhereItsReferencesLieBehindDoubles(bool behindDoubles, object expected)
+    [InlineData(true, 0.5, 0.5)]
+    [InlineData(true, 1.0, "")] // the instance has the number of another symbol
+    [InlineData(false, 0.5, "")]
+    public void ANumberTheTypeStoresStandsWhereItsReferencesLieBehindDoubles(bool behindDoubles, double ofType, object expected)
     {
         var (info, instance) = Model(0.5);
         info.Elements[1].ReferencesBehindDoubles = behindDoubles;
         var state = State(wide: true);
         state.NativeParams[20] = new TfBlockDeserializer.NativeParams();
-        state.NativeParams[20].NamedParams.Add(new TfBlockDeserializer.NamedParamRecord(Definition, null, 0.5, 0, 0, false, false));
+        state.NativeParams[20].NamedParams.Add(new TfBlockDeserializer.NamedParamRecord(Definition, null, ofType, 0, 0, false, false));
 
         Run(info, state);
 
