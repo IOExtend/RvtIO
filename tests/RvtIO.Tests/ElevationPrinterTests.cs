@@ -355,8 +355,20 @@ public class ElevationPrinterTests
 
         if (circularCaps && lit)
         {
+            faces[1].GInfoFlags = 0x000882E4;
+            var withoutCap = Assert.IsType<ElevationPrinter.ElevationContent>(ElevationPrinter.Collect(document, "east", planeView: view));
+            Assert.Equal(2 * FeetToMillimetres, Assert.Single(withoutCap.Faces).Points.Max(point => point.X), 6);
+            Assert.Equal(PageContent(content), PageContent(withoutCap));
+
             foreach (var face in faces) face.GInfoFlags = 0x000882E4;
             Assert.Null(ElevationPrinter.Collect(document, "east", planeView: view));
+
+            static string PageContent(ElevationPrinter.ElevationContent elevation)
+            {
+                var page = new PdfDocument().AddPage(PdfPageSize.A4);
+                ElevationPrinter.DrawContent(page, elevation, 100, 100, 100);
+                return page.Content;
+            }
         }
     }
 
@@ -1392,10 +1404,12 @@ public class ElevationPrinterTests
     [InlineData(100, true, false, true, false, false, false, false, 0, false, false, false, 0, true, true)]
     // So does a detail that paints its cuts.
     [InlineData(100, true, false, true, false, false, false, false, 0, false, false, false, 0, true, true, true)]
+    [InlineData(100, true, false, false, false, false, false, false, 0, true, false, true, 0, false, false, false, true)]
+    [InlineData(100, true, false, false, false, false, false, false, 0, true, false, false, 0, false, false, false, true)]
     public void Collect_ProjectsAVerifiedRoundShaftWithItsSurfacePattern(int scale, bool matchingPlacement,
         bool backingWall, bool genericModel, bool missingTangent, bool foregroundWall = false, bool opening = false,
         bool placed = false, double farClip = 0, bool elevation = false, bool sunlit = false, bool ownSolid = false,
-        double axisNoise = 0, bool lying = false, bool section = false, bool detail = false)
+        double axisNoise = 0, bool lying = false, bool section = false, bool detail = false, bool hidden = false)
     {
         var view = SectionView(900, [0, 0, 0]);
         Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, scale);
@@ -1466,8 +1480,21 @@ public class ElevationPrinterTests
             { [904] = ("Surface", [grid]) };
 
         (double, double, double, double)? window = detail ? (-3000, -2000, 3000, 2000) : null;
-        var content = ElevationPrinter.Collect(document, (genericModel || elevation) && !section ? "east" : "section",
-            planeView: view, isDetail: detail, cropWindow: window)!;
+        var direction = (genericModel || elevation) && !section ? "east" : "section";
+        var content = ElevationPrinter.Collect(document, direction, planeView: view, isDetail: detail, cropWindow: window)!;
+        if (hidden)
+        {
+            var points = Assert.Single(content.Faces).Points;
+            Assert.Equal(2 * FeetToMillimetres, points.Max(point => point.X) - points.Min(point => point.X), 6);
+            column.Geometry!.Faces[1].GInfoFlags = 0x000882E4;
+            var withoutCap = Assert.IsType<ElevationPrinter.ElevationContent>(ElevationPrinter.Collect(document, direction, planeView: view));
+            var withoutCapPoints = Assert.Single(withoutCap.Faces).Points;
+            Assert.Equal(points, withoutCapPoints);
+            Assert.NotEmpty(withoutCap.Hatch!.DashedFaces);
+            foreach (var face in column.Geometry!.Faces) face.GInfoFlags = 0x000882E4;
+            Assert.Null(ElevationPrinter.Collect(document, direction, planeView: view, isDetail: detail, cropWindow: window));
+            return;
+        }
         if (matchingPlacement && !missingTangent && !sunlit && !(ownSolid && genericModel) && axisNoise < 1e-9)
         {
             var face = Assert.Single(content.Faces, face => content.Hatch!.DashedFaces.ContainsKey(face.Points));

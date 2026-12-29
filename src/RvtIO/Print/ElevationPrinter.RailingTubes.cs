@@ -159,15 +159,14 @@ public static partial class ElevationPrinter
     {
         if (Math.Abs(vertical[2] - 1) > 1e-9 || origin.Length != 3
             || geometry is not { BrepSolids: [{ IsClosed: true } solid], UnresolvedSymbol: false }
-            || solid.FaceIndices.Count != geometry.Faces.Count
-            // The synthesized silhouette has no source flags, so fall back to the visible faces of a partially hidden body.
-            || geometry.Faces.Any(face => face.EarlierState)) return null;
+            || solid.FaceIndices.Count != geometry.Faces.Count) return null;
         var caps = geometry.Faces.Where(face => face is { PlaneSurface: true, CurvedSurface: false,
             OuterVertices.Count: >= 3 } && Math.Abs(Math.Abs(face.Normal[2]) - 1) < 1e-9)
             .OrderByDescending(face => face.OuterVertices![0][2]).ToArray();
         if (caps is not [var upper, var lower]) return null;
-        var sides = geometry.Faces.Except(caps).ToArray();
-        if (PlanPrinter.VerticalFoundationCylinder(upper, lower, sides) is not { } cylinder
+        // Caps verify the rims but do not contribute to the elevation silhouette.
+        var sides = geometry.Faces.Except(caps).Select(face => face.DisplayFace).ToArray();
+        if (sides.Any(face => face.EarlierState) || PlanPrinter.VerticalFoundationCylinder(upper, lower, sides) is not { } cylinder
             || sides.Select(face => face.RenderStyleId ?? face.NestedRenderStyleId).Distinct().ToArray()
                 is not [> 0 and int material]) return null;
         double top = upper.OuterVertices![0][2], bottom = lower.OuterVertices![0][2];
@@ -215,8 +214,11 @@ public static partial class ElevationPrinter
             var native = indices.Select(index => symbol.Faces[index]).ToArray();
             var facets = indices.Select(index => geometry.Faces[index]).ToArray();
             var sides = native.Where(face => face.AnalyticCylinderRadius > 0).ToArray();
+            var placedSides = facets.Where((_, index) => native[index].AnalyticCylinderRadius > 0)
+                .Select(face => face.DisplayFace).ToArray();
             if (sides.Length < 2 || column && (native.Length != sides.Length + 2
                 || native.Except(sides).Any(face => !face.PlaneSurface || !Upright(face.Normal)))
+                || placedSides.Any(face => face.EarlierState)
                 || sides[0] is not { AnalyticCylinderOrigin: { Length: 3 } axisOrigin,
                     AnalyticCylinderRadius: > 0 and < double.PositiveInfinity and double radius }
                 // The two halves of a cylinder come out of the file with parameters that differ in the last bits.
@@ -224,8 +226,8 @@ public static partial class ElevationPrinter
                     || Math.Abs(face.AnalyticCylinderRadius - radius) > 1e-9
                     || face.AnalyticCylinderOrigin is not { Length: 3 } centreline
                     || centreline.Zip(axisOrigin).Any(pair => Math.Abs(pair.First - pair.Second) > 1e-9))
-                || (facets[0].RenderStyleId ?? facets[0].NestedRenderStyleId) is not (> 0 and int material)
-                || facets.Any(face => (face.RenderStyleId ?? face.NestedRenderStyleId) != material)
+                || (placedSides[0].RenderStyleId ?? placedSides[0].NestedRenderStyleId) is not (> 0 and int material)
+                || placedSides.Any(face => (face.RenderStyleId ?? face.NestedRenderStyleId) != material)
                 || !native.Zip(facets).All(pair => pair.First.OuterVertices is { Count: >= 3 } source
                     && pair.Second.OuterVertices is { } placed && source.Count == placed.Count
                     && source.Zip(placed).All(points => ElementBuilder.TransformGeometryPoint(points.First, transform).Zip(points.Second)
@@ -233,10 +235,10 @@ public static partial class ElevationPrinter
 
             var centre = ElementBuilder.TransformGeometryPoint(axisOrigin, transform);
             if ((Project(centre, view, 1) - radius) * FeetToMillimetres <= Project(origin, view, 1)) continue;
-            double bottom = facets.Min(face => face.OuterVertices!.Min(point => point[2]));
-            double top = facets.Max(face => face.OuterVertices!.Max(point => point[2]));
+            double bottom = placedSides.Min(face => face.OuterVertices!.Min(point => point[2]));
+            double top = placedSides.Max(face => face.OuterVertices!.Max(point => point[2]));
             if (!(top > bottom)) continue;
-            if (!column && (facets.Any(facet =>
+            if (!column && (placedSides.Any(facet =>
                 Math.Abs(facet.OuterVertices!.Min(p => p[2]) - bottom) > 1e-6
                 || Math.Abs(facet.OuterVertices!.Max(p => p[2]) - top) > 1e-6)
                 || !HasTangent(-1, bottom) || !HasTangent(1, bottom)
@@ -273,7 +275,7 @@ public static partial class ElevationPrinter
                 // A trimmed cylinder can omit a tangent. Check that its actual rims span each tangent
                 // at both ends before replacing the curved sides of a compound solid.
                 double centreX = Project(centre, horizontal, 1), centreDepth = Project(centre, view, 1);
-                foreach (var facet in facets)
+                foreach (var facet in placedSides)
                 {
                     var vertices = facet.OuterVertices!;
                     for (int i = 0; i < vertices.Count; i++)
