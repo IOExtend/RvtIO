@@ -274,6 +274,95 @@ public class SceneParametersTests
         Assert.Equal(sceneOnly ? "76.2 mm" : null, text);
     }
 
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public void StoredReferenceToNothingIsNotReplacedByAGuessInAScene(bool sceneOnly, bool withArchive)
+    {
+        using var stream = new MemoryStream();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(stream));
+        var wall = new Element
+        {
+            Id = 1, CategoryId = (int)BuiltInCategory.OST_Walls, NativeRootClassName = "SWall", References = [311, 315, Oak],
+            Parameters = [Reference(BuiltInParameter.WALL_HEIGHT_TYPE, -1), Reference(BuiltInParameter.STRUCTURAL_MATERIAL_PARAM, -1)],
+        };
+        Element[] elements =
+        [
+            wall,
+            new Element { Id = 311, Name = "Level 1", CategoryId = (int)BuiltInCategory.OST_Levels },
+            new Element { Id = 315, Name = "Level B", CategoryId = (int)BuiltInCategory.OST_Levels },
+            new Element { Id = Oak, SerializedMaterialName = "Oak", CategoryId = (int)BuiltInCategory.OST_Materials },
+        ];
+        var state = new ParsingState { SceneOnly = sceneOnly, ArchiveSceneParameters = withArchive ? archive.Archive : null };
+        state.ElemClassIdx[Oak] = 2486;
+        var info = new RevitFileInfo { Elements = [.. elements] };
+        ElementBuilder.EnrichTypeLevelBips(info, state, elements.ToDictionary(element => element.Id));
+
+        // The exports take the level and the material of the rule.
+        Assert.Equal(sceneOnly ? [-1, -1] : [315, Oak], new[] { BuiltInParameter.WALL_HEIGHT_TYPE, BuiltInParameter.STRUCTURAL_MATERIAL_PARAM }
+            .Select(id => wall.ReadParameters.Single(parameter => parameter.Id == (int)id).Value));
+        var texts = new SceneParameters(RvtDocument.FromInfo(info)).Read(wall, isType: false)
+            .Where(property => property.Name is "Top Constraint" or "Structural Material")
+            .Select(property => (property.Name, property.Value.Text));
+        Assert.Equal(sceneOnly ? [("Top Constraint", "Unconnected")] : [], texts);
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public void StoredElevationAndOffsetSurviveThePlacementRuleInASceneRead(bool sceneOnly, bool withArchive)
+    {
+        using var stream = new MemoryStream();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(stream));
+        var baluster = new Element
+        {
+            Id = 1, CategoryId = (int)BuiltInCategory.OST_StairsRailingBaluster, NativeRootClassName = "FamilyInstance",
+            NativeMasterSymbolId = 2, InstanceOriginZ = 9, Transform = new InstanceTransform { Origin = [0, 0, 9] }, References = [Level],
+            Parameters =
+            [
+                Stored(BuiltInParameter.INSTANCE_ELEVATION_PARAM, 0.25), Stored(BuiltInParameter.INSTANCE_FREE_HOST_OFFSET_PARAM, 0.5),
+                Reference(BuiltInParameter.HOST_ID_PARAM, -1), Reference(BuiltInParameter.FAMILY_LEVEL_PARAM, Level),
+            ],
+        };
+        var level = new Element
+        {
+            Id = Level, Name = "Level 1", CategoryId = (int)BuiltInCategory.OST_Levels, Parameters = [Stored(BuiltInParameter.LEVEL_ELEV, 5.0)],
+        };
+        var info = new RevitFileInfo { Elements = [baluster, level] };
+        var byId = info.Elements.ToDictionary(element => element.Id);
+        Action<Element>? archiveParameters = withArchive ? archive.Archive : null;
+        var state = new ParsingState { SceneOnly = sceneOnly, ArchiveSceneParameters = archiveParameters };
+        ElementBuilder.EnrichTypeLevelBips(info, state, byId);
+        ElementBuilder.ApplyInstancePlacementParameters(info, null, byId, archiveParameters, sceneOnly);
+
+        Assert.Equal(sceneOnly ? [0.25, 0.5] : [4.0, 9.0], new[] { BuiltInParameter.INSTANCE_ELEVATION_PARAM, BuiltInParameter.INSTANCE_FREE_HOST_OFFSET_PARAM }
+            .Select(id => baluster.ReadParameters.Single(parameter => parameter.Id == (int)id).Value));
+        var texts = new SceneParameters(RvtDocument.FromInfo(info)).Read(baluster, isType: false)
+            .Where(property => property.Key is "revit:bip:-1001360" or "revit:bip:-1001364").Select(property => property.Value.Text);
+        Assert.Equal(sceneOnly ? ["76.2 mm", "152.4 mm"] : [], texts);
+    }
+
+    [Theory]
+    [InlineData(true, 7.0, "2133.6 mm")]
+    [InlineData(false, 3.25, null)]
+    public void StoredHeadHeightSurvivesItsRuleInASceneRead(bool sceneOnly, double expected, string? text)
+    {
+        var window = new Element
+        {
+            Id = 1, CategoryId = (int)BuiltInCategory.OST_Windows, NativeMasterSymbolId = 2,
+            Parameters = [Stored(BuiltInParameter.INSTANCE_SILL_HEIGHT_PARAM, 0.25), Stored(BuiltInParameter.INSTANCE_HEAD_HEIGHT_PARAM, 7.0)],
+        };
+        var type = new Element { Id = 2, Parameters = [Stored(BuiltInParameter.GENERIC_HEIGHT, 3.0)] };
+        ElementBuilder.ApplyHeadHeight(new RevitFileInfo { Elements = [window, type] }, sceneOnly: sceneOnly);
+
+        Assert.Equal(expected, window.ReadParameters.Single(parameter => parameter.Id == (int)BuiltInParameter.INSTANCE_HEAD_HEIGHT_PARAM).Value);
+        Assert.Equal(text, Read(window).SingleOrDefault(property => property.Name == "Head Height").Text);
+    }
+
     private static string Caption(int id)
     {
         Assert.True(CompactLabels.TryGetParameterLabel(id, out string label));
