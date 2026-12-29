@@ -106,15 +106,20 @@ internal sealed class FamilyFormulas
 
     private Calculations ReadCalculations()
     {
-        ILookup<int, long>? formulas = null;
+        ILookup<int, long>? formulas = Array.Empty<(int Key, long Value)>().ToLookup(pair => pair.Key, pair => pair.Value);
         try
         {
-            // Each type keeps a copy of the formulas beside those of the family.
-            formulas = _walk.Captures.GroupBy(c => c.QueueIndex).Where(store => store.Any(c => c.Key == "FamilyParams.m_params#"))
-                .SelectMany(store => ReadStore(store).Rows).Where(row => row.Fields[1].Integer != 0)
-                .ToLookup(row => row.Fields[1].QueuePosition, row => row.Id);
+            // Each type keeps a copy of the formulas beside those of the family. A record without any parameter store
+            // captures none, and has no formula to read.
+            if (_walk.Captures.Any(c => c.Key == "FamilyParams.m_params#"))
+            {
+                var stores = ReadStore(_walker, _walk, "FamilyBase.m_familyParams").Rows
+                    .Concat(FamilyTypeTable.Read(_walker, _walk).Types.SelectMany(type => type.Values.Rows));
+                formulas = stores.Where(row => row.Fields[1].Integer != 0)
+                    .ToLookup(row => row.Fields[1].QueuePosition, row => row.Id);
+            }
         }
-        catch (RvtWriteRefusedException) { }
+        catch (RvtWriteRefusedException) { formulas = null; }
         return new(_walk.Captures.Where(c => c.QueuePosition > 0).ToLookup(c => c.QueuePosition, c => c.QueueIndex), formulas,
             _walk.Captures.Where(c => c.Key == "formula-reference").ToLookup(c => c.Integer, c => c.QueueIndex));
     }

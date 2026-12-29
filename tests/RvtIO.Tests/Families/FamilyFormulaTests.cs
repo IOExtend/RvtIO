@@ -1,4 +1,5 @@
 using OpenMcdf;
+using RvtIO.BuiltIns;
 using RvtIO.Families;
 using RvtIO.Parsing;
 using Xunit;
@@ -167,38 +168,25 @@ public class FamilyFormulaTests
         Assert.Equal(bends, new FamilyFormulas(null!, walk, [], []).Bends);
     }
 
-    // The family and each type of it keep a copy of the parameters with their formulas: what one calculates from a parameter, and what
-    // another calculates from that, are calculated from it. A reference that no formula of a parameter holds tells nothing.
+    // The family and each type of it keep a copy of the parameters with their formulas: a two-type family stores one parameter
+    // list in the family and one inline in each pair of the type table, and what a formula calculates from a parameter is found
+    // across all of them.
     [Theory]
-    [InlineData(5, new long[] { 6, 7 })]
-    [InlineData(6, new long[] { 7 })]
-    [InlineData(7, new long[0])]
-    [InlineData(8, null)]
-    public void WhatFormulasCalculateFromAParameterIsFoundThroughEachOther(long parameter, long[]? calculated)
+    [InlineData(false, new long[0])]
+    [InlineData(true, new long[] { 75 })]
+    public void WhatFormulasCalculateFromAParameterIsFoundInATwoTypeFamily(bool formula, long[] calculated)
     {
-        var walk = new WideBlockWalker.Walk();
-        void Capture(string name, long integer, int slot, int child = -1) =>
-            walk.Captures.Add(new(name, WideBlockWalker.CaptureKind.Integer, integer, 0, null, false, slot, "x", name, QueuePosition: child));
-        void Store(int slot, params (long Id, int Formula)[] rows)
-        {
-            walk.Captures.Add(new("FamilyParams.m_params#", WideBlockWalker.CaptureKind.Integer, rows.Length, 0, null, false, slot,
-                "FamilyParams", "m_params", ValueOffset: 0));
-            foreach (var (id, formula) in rows)
-                foreach (string field in new[] { "m_str", "m_oExpression", "m_value", "m_elemId", "m_paramId", "m_int", "m_instance", "m_reporting" })
-                    walk.Captures.Add(new("slot", WideBlockWalker.CaptureKind.Integer,
-                        field == "m_paramId" ? id : field == "m_oExpression" && formula > 0 ? 9 : 0, 0, null, false, slot, "NamedParam", field,
-                        QueuePosition: field == "m_oExpression" && formula > 0 ? formula : -1));
-        }
-        // 6 is (5), in the store of the family; 7 is (6), in the store of a type only; 8 is read by an expression nothing holds.
-        Store(1, (5, 0), (6, 10), (7, 0));
-        Store(2, (5, 0), (7, 12));
-        Capture("ParenExpression.m_pSubexpression", 0, 10, 11);
-        Capture("formula-reference", 5, 11);
-        Capture("ParenExpression.m_pSubexpression", 0, 12, 13);
-        Capture("formula-reference", 6, 13);
-        Capture("formula-reference", 8, 14);
+        using var source = new StandaloneFamilyParameterTests();
+        string path = source.CreateSource(shape: formula
+            ? new StandaloneFamilyParameterTests.FamilyShape(BuiltInCategory.OST_GenericModel, Formula: true) : null);
+        using var root = RootStorage.OpenRead(path);
+        var (formulas, error) = FamilyFormulas.Read(root, 70, null, null, 0);
 
-        Assert.Equal(calculated, new FamilyFormulas(null!, walk, [], []).CalculatedFrom(parameter)?.Order());
+        Assert.Null(error);
+        Assert.NotNull(formulas);
+        // 75 is the formula-driven parameter of the fixture, calculated from 71 in every parameter list.
+        Assert.Equal(calculated, formulas!.CalculatedFrom(71)?.Order());
+        Assert.Empty(formulas.CalculatedFrom(75)!);
     }
 
     // The columns of a size table are counted by the file: a count the record cannot hold, or a negative one, is not read, and no
