@@ -136,7 +136,7 @@ public class ReaderScanTests
         }
     }
 
-    private sealed class CountingScratch : MemoryStream
+    private sealed class CountingScratch(int capacity = 0) : MemoryStream(capacity)
     {
         internal int Reads { get; private set; }
 
@@ -349,13 +349,13 @@ public class ReaderScanTests
     }
 
     /// <summary>Workers that answer like the browser pool: after the given number of replies the pool is gone.</summary>
-    private sealed class RecordQueue(byte[] index, int replies) : BrowserNameScan.IQueue
+    private sealed class RecordQueue(byte[] index, int replies, int capacity = 2) : BrowserNameScan.IQueue
     {
         private readonly BrowserRecordScan.Worker worker = new(index);
         private readonly List<byte[]> answers = [];
         internal bool Closed { get; private set; }
 
-        public int Capacity => 2;
+        public int Capacity => capacity;
 
         public int Submit(ReadOnlySpan<byte> chunk)
         {
@@ -404,6 +404,49 @@ public class ReaderScanTests
         var scan = new RvtFileReader.RecordScan(chunks, state, null);
 
         scan.Finish(null, workers ? index => new RecordQueue(index, int.MaxValue) : null);
+
+        Assert.Equal(chunks.Count, scratch.Reads);
+        Assert.Equal(known.Order(), state.Records.Keys.Order());
+    }
+
+    [Fact]
+    public void StoppedRecordWorkersDoNotReadAheadIntoLargerChunks()
+    {
+        const int capacity = 24;
+        const int smallSize = 4 * 1024, largeSize = 1024 * 1024;
+        using var scratch = new CountingScratch(capacity * (smallSize + 4 * largeSize));
+        var chunks = new PartitionChunks(new PartitionChunks.Backing(scratch));
+        var known = new HashSet<uint>();
+        byte[] small = new byte[smallSize], large = new byte[largeSize];
+        for (int index = 0; index < capacity * 5; index++)
+        {
+            uint id = (uint)(500 + index);
+            known.Add(id);
+            byte[] chunk = index < capacity ? small : large;
+            BinaryPrimitives.WriteUInt32LittleEndian(chunk, id);
+            BinaryPrimitives.WriteUInt32LittleEndian(chunk.AsSpan(4), 4);
+            BinaryPrimitives.WriteUInt16LittleEndian(chunk.AsSpan(8), 0x053C);
+            chunks.Add(chunk);
+        }
+        var state = new ParsingState { Chunks = chunks, CollectPrintGraphics = false, AllKnownIds = known };
+        var scan = new RvtFileReader.RecordScan(chunks, state, null);
+        using var queue = new RecordQueue(BrowserNameScan.PackIndex(known, []), replies: 1, capacity);
+        using var pipeline = new BrowserRecordScan.Pipeline(chunks, 0, queue);
+
+        for (int index = 0; index < chunks.Count; index++)
+        {
+            var found = pipeline.Take(index);
+            if (index == 0)
+            {
+                Assert.Equal(capacity, scratch.Reads);
+                Assert.NotNull(found);
+            }
+            // The first collection stops the pool. At most the first large chunk has already been read for it.
+            Assert.InRange(scratch.Reads, 0, Math.Max(capacity + 1, index + 1));
+            scan.Advance(found, pipeline.Bytes(index));
+            pipeline.Release(index);
+        }
+        scan.Finish(null);
 
         Assert.Equal(chunks.Count, scratch.Reads);
         Assert.Equal(known.Order(), state.Records.Keys.Order());

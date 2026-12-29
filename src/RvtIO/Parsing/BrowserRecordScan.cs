@@ -107,31 +107,36 @@ internal static class BrowserRecordScan
         private readonly byte[]?[] buffers = new byte[]?[Math.Max(queue.Capacity, 0)];
         private readonly ReadOnlyMemory<byte>?[] payloads = new ReadOnlyMemory<byte>?[Math.Max(queue.Capacity, 0)];
         private int submitted = first;
+        private bool stopped;
 
         /// <summary>The answer for a chunk. Null when the reader has to scan it itself.</summary>
         internal Findings? Take(int index)
         {
             if (tickets.Length == 0) return null;
-            for (; submitted < chunks.Count && submitted - index < tickets.Length; submitted++)
+            for (; !stopped && submitted < chunks.Count && submitted - index < tickets.Length; submitted++)
             {
                 int slot = submitted % tickets.Length;
                 ReleaseSlot(slot);
                 tickets[slot] = -1;
                 if (chunks.Reference(submitted).Length <= BrowserNameScan.InputLimit)
+                {
                     Submit(submitted, slot);
+                    // Keep the rejected chunk and the pending slots, but let the reader read the rest on demand.
+                    stopped = tickets[slot] < 0;
+                }
             }
+            if (index >= submitted) return null;
             int ticket = tickets[index % tickets.Length];
             return ticket < 0 ? null : Findings.TryRead(queue.Collect(ticket), chunks.Reference(index).Length);
         }
 
-        /// <summary>The bytes read for a chunk, whether or not a worker took and answered them. Null for a chunk too large to
-        /// submit, and for a queue without capacity.</summary>
-        internal ReadOnlyMemory<byte>? Bytes(int index) => tickets.Length == 0 ? null : payloads[index % tickets.Length];
+        /// <summary>The bytes read for a chunk, whether or not a worker took and answered them. Null if not read ahead.</summary>
+        internal ReadOnlyMemory<byte>? Bytes(int index) => index < submitted ? payloads[index % tickets.Length] : null;
 
         /// <summary>Lets go of the buffer kept for a chunk once the reader is done with it.</summary>
         internal void Release(int index)
         {
-            if (tickets.Length != 0) ReleaseSlot(index % tickets.Length);
+            if (index < submitted) ReleaseSlot(index % tickets.Length);
         }
 
         private void Submit(int index, int slot)
