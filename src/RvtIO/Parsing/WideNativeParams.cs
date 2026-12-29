@@ -644,23 +644,45 @@ internal sealed partial class WideNativeParams
         {
             string name = _walker.Class(classId)!.Name;
             if (name == "SpacingRuleInst" && queueIndex >= 0 && queueIndex < walk.Queue.Count
-                && _walker.Class(walk.Queue[queueIndex])?.Name is "WallCGDriver")
+                && _walker.IsA(walk.Queue[queueIndex], "WallCGDriver"))
                 instances.Add(values);
             if (name != "SpacingRule") continue;
             string prefix = "1169#" + (rules++).ToString(CultureInfo.InvariantCulture) + ":";
-            np.Fields[prefix + "m_layoutType"] = Int(values, "m_layoutType", 0);
-            np.Fields[prefix + "m_adjustBorder"] = Int(values, "m_adjustBorder", 0);
-            np.DoubleFields[prefix + "m_spacing"] = Real(values, "m_spacing");
+            if (TryInt(values, "m_layoutType", out int layoutType)) np.Fields[prefix + "m_layoutType"] = layoutType;
+            if (TryInt(values, "m_adjustBorder", out int adjustBorder)) np.Fields[prefix + "m_adjustBorder"] = adjustBorder;
+            if (TryReal(values, "m_spacing", out double spacing)) np.DoubleFields[prefix + "m_spacing"] = spacing;
         }
         if (instances.Count != 2) return;
         for (int i = 0; i < 2; i++)
         {
             string prefix = "368#" + i.ToString(CultureInfo.InvariantCulture) + ":";
-            np.Fields[prefix + "m_fixedNum"] = Int(instances[i], "m_fixedNum", 0);
-            np.Fields[prefix + "m_justify"] = Int(instances[i], "m_justify", 0);
-            np.DoubleFields[prefix + "m_angle"] = Real(instances[i], "m_angle");
-            np.DoubleFields[prefix + "m_origin"] = Real(instances[i], "m_origin");
+            if (TryInt(instances[i], "m_fixedNum", out int fixedNum)) np.Fields[prefix + "m_fixedNum"] = fixedNum;
+            if (TryInt(instances[i], "m_justify", out int justify)) np.Fields[prefix + "m_justify"] = justify;
+            if (TryReal(instances[i], "m_angle", out double angle)) np.DoubleFields[prefix + "m_angle"] = angle;
+            if (TryReal(instances[i], "m_origin", out double origin)) np.DoubleFields[prefix + "m_origin"] = origin;
         }
+    }
+
+    private static bool TryInt(Dictionary<string, object?> values, string name, out int value)
+    {
+        if (values.GetValueOrDefault(name) is long raw && raw >= int.MinValue && raw <= int.MaxValue)
+        {
+            value = (int)raw;
+            return true;
+        }
+        value = 0;
+        return false;
+    }
+
+    private static bool TryReal(Dictionary<string, object?> values, string name, out double value)
+    {
+        if (values.GetValueOrDefault(name) is double raw)
+        {
+            value = raw;
+            return true;
+        }
+        value = 0;
+        return false;
     }
 
     private static int Int(Dictionary<string, object?> values, string name, int fallback) =>
