@@ -128,14 +128,18 @@ internal static class FamilyNested
     /// sweep that has them has the one.</summary>
     internal static NestedPlacementState WithStyleOfCategory(NestedPlacementState state, FamilyRecords records)
     {
-        // A category or material that is no record (-1, none) is the value the file stores, which two forms may share.
-        (long? Category, long? Material) Style(int form) => (
-            records.Referrers.FirstOrDefault(r => r.RecordId == form && r.Field == "GenSweep.m_categoryId")?.TargetId
-                ?? records.Sweeps?.FirstOrDefault(sweep => sweep.Id == form)?.CategoryId,
-            records.Referrers.FirstOrDefault(r => r.RecordId == form && r.Field == "GenSweep.m_materialId")?.TargetId
-                ?? records.Sweeps?.FirstOrDefault(sweep => sweep.Id == form)?.MaterialId);
-        var sweeps = state.Shape.Model.Sweeps.Where(sweep => Style(sweep.ElementId).Category != null)
-            .Select(sweep => (Sweep: sweep, Style: Style(sweep.ElementId))).ToList();
+        (long Category, long? Material)? Style(int form)
+        {
+            var stored = records.Sweeps?.FirstOrDefault(sweep => sweep.Id == form);
+            // Compare source IDs, including explicit -1 (none). Unresolved references share a key, not an identity.
+            long? category = stored?.CategoryId
+                ?? records.Referrers.FirstOrDefault(r => r.RecordId == form && r.Field == "GenSweep.m_categoryId")?.TargetId;
+            long? material = stored?.MaterialId
+                ?? records.Referrers.FirstOrDefault(r => r.RecordId == form && r.Field == "GenSweep.m_materialId")?.TargetId;
+            return category is long id && id != int.MinValue && material != int.MinValue ? (id, material) : null;
+        }
+        var sweeps = state.Shape.Model.Sweeps.Select(sweep => (Sweep: sweep, Style: Style(sweep.ElementId)))
+            .Where(item => item.Style != null).ToList();
         var added = new Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>(state.Stored);
         foreach (var (sweep, style) in sweeps.Where(item => !state.Stored.ContainsKey((item.Sweep.ElementId, FamilySweepBuilder.SideKey))))
         {
