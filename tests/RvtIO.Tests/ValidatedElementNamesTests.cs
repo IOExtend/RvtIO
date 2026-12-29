@@ -129,6 +129,19 @@ public class ValidatedElementNamesTests
         Assert.Equal("Single-Flush:800 x 2100", ifc);
     }
 
+    /// <summary>The name of a view type is not the name of a view or a viewer that has it, in a file read by its own schema.</summary>
+    [Theory]
+    [InlineData("DBViewType", true, null)]
+    [InlineData("FamilySymbol", true, "Floor Plan")]
+    [InlineData("DBViewType", false, "Floor Plan")]
+    public void AViewDoesNotTakeTheNameOfItsViewType(string typeClass, bool ownSchema, string? expected)
+    {
+        var type = new Element { Id = 500, Name = "Floor Plan", NativeRootClassName = typeClass, ValidatedIfcTypeOwnName = "Floor Plan" };
+        var viewer = new Element { Id = 100, Name = "Level 1", TypeId = 500, ReadByOwnSchema = ownSchema };
+        viewer.Parameters.Add(TypeLink(500));
+        Assert.Equal(expected, Name(viewer, new ParsingState(), type));
+    }
+
     [Theory]
     [InlineData("disagree")] [InlineData("self")] [InlineData("duplicate")] [InlineData("unvalidated_type")]
     public void FamilyInstance_WithoutAnAgreedUniqueValidatedType_IsNull(string mode)

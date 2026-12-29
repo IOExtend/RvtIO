@@ -8796,7 +8796,8 @@ internal static partial class ElementBuilder
         ComputeWallSolids(rvtInfo.Elements);
 
         var picked = new List<Element>();
-        var viewersOfGuessedViews = new HashSet<int>();   // their type is the view type put in place of the view, or the stored one where they had none
+        var viewersOfGuessedViews = new HashSet<int>();   // their type is the view type that SymbolBeforeViewport put in place of the view
+        var typedByRecord = new HashSet<int>();           // the file stores their type and nothing else would have given one
         // Resolve TypeId independently: ElemTable contains no type element id. The parameters are tried in the order of
         // the direct type links above.
         foreach (var e in rvtInfo.Elements)
@@ -8842,18 +8843,20 @@ internal static partial class ElementBuilder
             {
                 if (!stored.HasValue) continue;
                 e.TypeId = stored.Value;
-                viewersOfGuessedViews.Add(e.Id);
+                typedByRecord.Add(e.Id);
                 continue;
             }
             int guess = resolved.Value;
             resolved = SymbolBeforeViewport(e, guess, elemByIdLookup, state, fromFamily.Contains(e.Id));
             if (resolved != guess && elemByIdLookup[guess].NativeRootClassName != "Viewport") viewersOfGuessedViews.Add(e.Id);
+            bool noType = NoType(resolved.Value) || IsViewportWithoutType(e, resolved.Value, elemByIdLookup, state);
             if (stored.HasValue)
             {
                 e.TypeId = stored.Value;
+                if (noType) typedByRecord.Add(e.Id);
                 continue;
             }
-            if (!NoType(resolved.Value) && !IsViewportWithoutType(e, resolved.Value, elemByIdLookup, state))
+            if (!noType)
             {
                 e.TypeId = resolved.Value;
                 if (!named && state?.ReadsOwnLayout == true) picked.Add(e);
@@ -8895,6 +8898,10 @@ internal static partial class ElementBuilder
                 if (reference.TargetId > 0 && elemByIdLookup.ContainsKey(reference.TargetId)) continue;
                 e.Parameters[reference.Index].Value = e.TypeId;
             }
+            // The family parameter is filled with the rest of the parameters later, but not that of an element without a category.
+            if (typedByRecord.Contains(e.Id) && !e.CategoryId.HasValue
+                && e.ParameterById((int)BuiltIns.BuiltInParameter.ELEM_FAMILY_PARAM) is { Value: int and <= 0 })
+                e.ParameterByIdForEdit((int)BuiltIns.BuiltInParameter.ELEM_FAMILY_PARAM)!.Value = e.TypeId;
         }
         // Capture source names before instances start inheriting names in element order.
         var idToName = new Dictionary<int, string>();
@@ -8913,6 +8920,9 @@ internal static partial class ElementBuilder
             if (state != null && viewersOfGuessedViews.Contains(e.Id)
                 && StoredViewName((uint)e.Id, (uint)e.Id, WideNativeParams.ViewerViewKey, state) is { } viewName)
                 (e.Name, e.StoresOwnName) = (viewName, true);
+            // so is an element that has the stored type of its view, and a view is named by itself: neither is named by the view type
+            if (typedByRecord.Contains(e.Id) && ReferencedViewType(e, elemByIdLookup, state!) == e.TypeId)
+                (e.Name, e.StoresOwnName) = (StoredViewName((uint)e.Id, (uint)e.Id, WideNativeParams.ViewerViewKey, state!) ?? e.Name, true);
         }
 
         // Type name propagation: instances get their Name from their type element

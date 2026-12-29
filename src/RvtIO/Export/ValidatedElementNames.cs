@@ -128,10 +128,12 @@ internal static class ValidatedElementNames
         if (IfcExporter.ResolveMepCurveTypeName(element, byId) is { } mepName && Named(mepName))
             yield return new(mepName, "mep-curve-type");
         // Family instance: both type links agree, the type is unique and its name table entry has the parent family chain
-        // (IfcExporter.ResolveProductFamilyAndTypeName).
+        // (IfcExporter.ResolveProductFamilyAndTypeName). A view type names no view and no viewer: these have a name of their own, which is
+        // not the one of the type where the file does not confirm it.
         if (element.FamilyTypeId > 0 && element.TypeId == element.FamilyTypeId && element.FamilyTypeId != element.Id
             && counts.GetValueOrDefault(element.FamilyTypeId) == 1
-            && byId.TryGetValue(element.FamilyTypeId, out Element? chainType) && Named(chainType.ValidatedIfcTypeOwnName))
+            && byId.TryGetValue(element.FamilyTypeId, out Element? chainType) && Named(chainType.ValidatedIfcTypeOwnName)
+            && !(element.ReadByOwnSchema && chainType.NativeRootClassName == "DBViewType"))
             yield return new(chainType.ValidatedIfcTypeOwnName!, "name-table-chain");
         // A host object (wall, floor, ceiling, roof, building pad) reaches the own root of its type through the exact
         // own link on which both unique roots and their classes agree.

@@ -316,6 +316,76 @@ public class OwnSchemaCategoryAndTypeTests
         }
     }
 
+    /// <summary>A viewer that refers to no symbol of its category takes the type its view stores, in all four type parameters. It is named by the
+    /// view and not by the view type: where the view stores no name, the viewer gets none either, also in the document.</summary>
+    [Theory]
+    [InlineData(null, "North")]
+    [InlineData(null, null)]
+    [InlineData(-2003100, "North")]
+    [InlineData(-2003100, null)]
+    public void AViewerWithTheStoredTypeOfItsViewIsNotNamedByTheType(int? category, string? viewName)
+    {
+        static Element Of(int id, string name, int? category, bool symbol, params int[] references) => new()
+        {
+            Id = id, TypeId = -1, CategoryId = category, NativeRootClassName = name, NativeIsSymbol = symbol, References = [.. references],
+            NativeHeaderCategoryId = category, ReadByOwnSchema = true,
+        };
+        var type = Of(1005, "DBViewType", -2000279, true);
+        type.Name = "Elevation Type";
+        var viewer = Of(1006, "Viewer", category, false, 1005);
+        viewer.Parameters.Add(BipHelpers.MakeBipParam(-1002051, "ELEM_FAMILY_PARAM", StorageType.ElementId, -1));
+        var info = new RevitFileInfo();
+        info.Elements.AddRange([type, viewer]);
+        var state = OwnState();
+        var (own, view) = (new TfBlockDeserializer.NativeParams(), new TfBlockDeserializer.NativeParams());
+        own.Fields[WideNativeParams.ViewerViewKey] = 1008;
+        view.Fields["m_dbViewTypeId"] = 1005;
+        (state.NativeParams[1006], state.NativeParams[1008]) = (own, view);
+        if (viewName != null) state.WideNames[1008] = viewName;
+
+        ElementBuilder.PostProcess(info, state);
+
+        foreach (var element in new[] { viewer, RvtDocument.FromInfo(info).Elements.Single(e => e.Id == 1006) })
+        {
+            Assert.Equal(1005, element.TypeElementId);
+            foreach (int id in new[] { -1002050, -1002051, -1002052, -1002000 }) Assert.Equal(1005, element.ParameterById(id)?.Value);
+            Assert.Equal(viewName, element.Name);
+        }
+    }
+
+    /// <summary>A view keeps the name it has when it takes the view type it stores, whether it refers to nothing of its category or to a graphic
+    /// style, which is no type.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AViewWithItsStoredTypeIsNotNamedByTheType(bool refersToStyle)
+    {
+        static Element Of(int id, string name, int category, bool symbol, params int[] references) => new()
+        {
+            Id = id, TypeId = -1, CategoryId = category, NativeRootClassName = name, NativeIsSymbol = symbol, References = [.. references],
+            NativeHeaderCategoryId = category, ReadByOwnSchema = true,
+        };
+        var type = Of(1005, "DBViewType", -2000279, true);
+        var (style, drafting) = (Of(1002, "GStyleElem", -2003100, false), Of(1006, "DBViewDrafting", -2003100, false, refersToStyle ? [1002, 1005] : [1005]));
+        style.NativeIsSymbol = null;
+        (type.Name, drafting.Name) = ("Drafting View", "Roof Details");
+        var info = new RevitFileInfo();
+        info.Elements.AddRange([style, type, drafting]);
+        var state = OwnState();
+        state.ElemClassIdx[1002] = 2050;
+        var own = new TfBlockDeserializer.NativeParams();
+        own.Fields["m_dbViewTypeId"] = 1005;
+        state.NativeParams[1006] = own;
+
+        ElementBuilder.PostProcess(info, state);
+
+        foreach (var element in new[] { drafting, RvtDocument.FromInfo(info).Elements.Single(e => e.Id == 1006) })
+        {
+            Assert.Equal((1005, "Roof Details"), (element.TypeElementId, element.Name));
+            Assert.Equal(1005, element.ParameterById(-1002050)?.Value);
+        }
+    }
+
     /// <summary>A picked type the vote does not confirm gives an element without a header category no parameters in the reader. The document
     /// adds the parameter, and names the type the element is known by there, not another symbol it refers to first.</summary>
     [Fact]
