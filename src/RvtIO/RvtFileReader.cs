@@ -357,7 +357,7 @@ public partial class RvtFileReader
                     state.FineCircularEdges, state.KeepSurfaces);
         }
         state.GrepBlocks.RecordProjectReferences = projectElementsOnly && elemTableIsExact && wideSchema is null;
-        ReadProjectNames(state, partitionStreams, framedStreams);
+        ReadProjectNamesAndBipStrings(state, partitionStreams, framedStreams);
         progress?.Report(new("element-records"));
         var sourceRecordTimer = state.ReadSourceSceneGeometry && progress != null ? Stopwatch.StartNew() : null;
         long sourceRecordBytes = sourceRecordTimer == null ? 0 : GC.GetTotalAllocatedBytes(precise: false);
@@ -1758,7 +1758,7 @@ public partial class RvtFileReader
             TableRoutedPartitions = LocalPartitionRoutes(routing.Table, ids),
             PartitionChunkCount = partitionChunkCount,
         };
-        ReadProjectNames(state, partitionStreams, framedStreams);
+        ReadProjectNamesAndBipStrings(state, partitionStreams, framedStreams);
         ReadWideElementIndex(root, state, partitionStreams, framedStreams, wideSchema, diag);
         ReadRebarBars(root, state, partitionStreams, framedStreams, wideSchema);
         ClassifyAndParseRecords(chunks, state, diag);
@@ -3162,7 +3162,7 @@ public partial class RvtFileReader
             // before the same bounded read buffer is returned to the pool.
             if (scanBlocks)
                 ScanScratchChunk(chunk.Span, isNonRecordChunk[index] ? otherScans! : recordScans!, knownIds: null,
-                    names: !state.ProjectNamesRead);
+                    namesAndBipStrings: !state.ProjectNamesAndBipStringsRead);
         }
 
         internal (PartitionChunks NonRecords, bool[] IsNonRecordChunk, bool ScannedBlocks) Finish(TextWriter? diag)
@@ -5084,12 +5084,12 @@ public partial class RvtFileReader
         PartitionChunks.Block? block = null, uint size = 0, GRepBlockStore.PendingBody encoded = default) =>
         geometry != null && state.GrepBlocks.TryAdd(eid, geometry, state.PartitionScratch != null ? block : null, size, encoded);
 
-    private static void ScanScratchChunk(ReadOnlySpan<byte> chunk, ParsingState state, HashSet<uint>? knownIds, bool names)
+    private static void ScanScratchChunk(ReadOnlySpan<byte> chunk, ParsingState state, HashSet<uint>? knownIds, bool namesAndBipStrings)
     {
-        if (names) NameTableScanner.Scan(chunk, state);
+        if (namesAndBipStrings) NameTableScanner.Scan(chunk, state);
         BlockParser.CollectShadingEntries(chunk, state.ShadingEntries);
         BlockParser.CollectHvacTables(chunk, knownIds, state.HvacSpaceTypeParams, state.HvacScheduleRefs);
-        BlockParser.CollectLevelElevationsAndBipStrings(chunk, state);
+        BlockParser.CollectLevelElevationsAndBipStrings(chunk, state, collectStrings: namesAndBipStrings);
         BlockParser.CollectTextNotes(chunk, state);
     }
 
@@ -5116,10 +5116,10 @@ public partial class RvtFileReader
         return keyed;
     }
 
-    /// <summary>With the framing of <see cref="PartitionFraming.Tags.Unsigned"/> a partition gives the names of the project's own
-    /// block only: the keyed block of a family repeats element ids of the project. They are read from the streams of the file,
+    /// <summary>With the framing of <see cref="PartitionFraming.Tags.Unsigned"/> a partition gives names and BIP strings from the
+    /// project's own block only: the keyed block of a family repeats element ids of the project. Read them from the original streams,
     /// before the read releases them: a rewrite into the Revit 2022 layout puts both blocks into one chunk.</summary>
-    private static void ReadProjectNames(ParsingState state, IReadOnlyList<IReadOnlyList<byte[]>> partitionStreams,
+    private static void ReadProjectNamesAndBipStrings(ParsingState state, IReadOnlyList<IReadOnlyList<byte[]>> partitionStreams,
         IReadOnlyList<PartitionFraming.Framed?> framedStreams)
     {
         if (!framedStreams.Any(frame => frame is { Unsigned: true })) return;
@@ -5131,21 +5131,31 @@ public partial class RvtFileReader
                 var buffer = new PartitionFraming.SegmentBuffer();
                 foreach (var item in projectFrame.Items)
                 {
-                    if (item.Length < 56) continue; // The second marker starts at byte 40 and needs at least 16 bytes.
+                    // Channel 101 is the element record, not the block layout read by the BIP collector.
+                    if (item.Channel == 101 && item.Length < 56) continue;
                     var (data, start, _) = projectFrame.Bytes(item, out _, boundUncachedRead: true, buffer: buffer);
-                    NameTableScanner.Scan(data.AsSpan(start, item.Length), state);
+                    var bytes = data.AsSpan(start, item.Length);
+                    NameTableScanner.Scan(bytes, state);
+                    if (item.Channel != 101 && projectFrame.IdWidth == sizeof(uint))
+                        BlockParser.CollectBipStrings(bytes, state);
                 }
                 continue;
             }
             var chunks = partitionStreams[index];
             var keyed = framedStreams[index] is { } frame ? KeyedSegments(frame).ToHashSet() : [];
             for (int i = 0; i < chunks.Count; i++)
-                if (!keyed.Contains(i)) NameTableScanner.Scan(chunks[i], state);
+                if (!keyed.Contains(i)) ScanUnframedChunk(chunks[i]);
         }
         // the Formats and Global streams, which follow the partition chunks
         for (int i = state.PartitionChunkCount; i < state.Chunks.Count; i++)
-            NameTableScanner.Scan(state.Chunks[i], state);
-        state.ProjectNamesRead = true;
+            ScanUnframedChunk(state.Chunks[i]);
+        state.ProjectNamesAndBipStringsRead = true;
+
+        void ScanUnframedChunk(byte[] bytes)
+        {
+            NameTableScanner.Scan(bytes, state);
+            BlockParser.CollectBipStrings(bytes, state);
+        }
     }
 
     private static void MergeSceneScans(ParsingState state, ParsingState scans)
@@ -5209,7 +5219,7 @@ public partial class RvtFileReader
         // Each scan owns its result maps and keeps the original order of its input chunks.
         var commonScans = new (string Name, Action<byte[]> Scan)[]
         {
-            ("name table", chunk => { if (!state.ProjectNamesRead) NameTableScanner.Scan(chunk, state); }),
+            ("name table", chunk => { if (!state.ProjectNamesAndBipStringsRead) NameTableScanner.Scan(chunk, state); }),
             ("shading entries", chunk => BlockParser.CollectShadingEntries(chunk, state.ShadingEntries)),
             ("hvac tables", chunk => BlockParser.CollectHvacTables(
                 chunk, state.AllKnownIds, state.HvacSpaceTypeParams, state.HvacScheduleRefs)),
@@ -5221,7 +5231,7 @@ public partial class RvtFileReader
             {
                 ScanChunks(chunk =>
                 {
-                    ScanScratchChunk(chunk, state, state.AllKnownIds, names: !state.ProjectNamesRead);
+                    ScanScratchChunk(chunk, state, state.AllKnownIds, namesAndBipStrings: !state.ProjectNamesAndBipStringsRead);
                     if (state.CollectPrintGraphics)
                         BlockParser.CollectViewPlanes(chunk, state, includeImages: true);
                 });
@@ -5237,7 +5247,7 @@ public partial class RvtFileReader
             [
                 .. commonScans,
                 ("level elevations", chunk => BlockParser.CollectLevelElevations(chunk, state)),
-                ("bip strings", chunk => BlockParser.CollectBipStrings(chunk, state)),
+                ("bip strings", chunk => { if (!state.ProjectNamesAndBipStringsRead) BlockParser.CollectBipStrings(chunk, state); }),
             ];
             var scanTimes = new TimeSpan[scans.Length + 1];
             Parallel.For(0, scanTimes.Length, index =>

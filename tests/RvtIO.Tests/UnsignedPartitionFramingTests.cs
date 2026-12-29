@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Text.Json;
 using OpenMcdf;
+using RvtIO.BuiltIns;
 using RvtIO.Parsing;
 using RvtIO.Writing;
 using Xunit;
@@ -348,6 +349,17 @@ public class UnsignedPartitionFramingTests
         using (var projectInfo = root.CreateStream("ProjectInformation")) projectInfo.Write([1, 2, 3, 4]);
         using (var latest = root.CreateStorage("Formats").CreateStream("Latest")) latest.Write(PagedStreamCodec.Encode([], SchemaBytes(elementTable: true)));
         WriteElemTable(root, schema, (int)project);
+        // Supply a history stream so strict exports check the partition read rather than a missing stream.
+        byte[] history = new byte[127];
+        history[0] = 0xA2;
+        history[1] = 0x04;
+        history[2] = 1;
+        Guid.Parse("11111111-2222-3333-4444-555555555555").TryWriteBytes(history.AsSpan(38));
+        history[106] = 1;
+        Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee").TryWriteBytes(history.AsSpan(110));
+        history[126] = 1;
+        using (var historyStream = root.OpenStorage("Global").CreateStream("History"))
+            historyStream.Write(PagedStreamCodec.Encode(new byte[8], history));
         using var partition = root.CreateStorage("Partitions").CreateStream("0");
         partition.Write(Stream(PartitionFraming.TagsOf(schema, allowUnsigned: true)!.Value, plusFour: true, signed: false, 100,
             new Block(false, [new(project, projectBody)], Split: splitProject),
@@ -409,7 +421,7 @@ public class UnsignedPartitionFramingTests
             try
             {
                 WriteCollidingFile(path, projectBody, familyBody, splitProject);
-                Assert.Equal(0, global::Program.Main([path, "--json", json, "--json-full", layout]));
+                Assert.Equal(0, global::Program.Main([path, "--json", json, "--json-full", layout, "--strict"]));
                 using var document = JsonDocument.Parse(File.ReadAllBytes(json));
                 var element = Assert.Single(document.RootElement.GetProperty("Elements").EnumerateArray(),
                     e => e.GetProperty("Id").GetUInt32() == project);
@@ -440,6 +452,58 @@ public class UnsignedPartitionFramingTests
         finally
         {
             File.Delete(path);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(false, true, true)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, false)]
+    public void AReadOfAnUnsignedFile_OnlyUsesProjectMarks(bool r22Layout, bool scratch, bool sceneOnly)
+    {
+        const int project = 1001;
+        string? Mark(string? projectMark, string? familyMark)
+        {
+            string path = Path.Combine(Path.GetTempPath(), $"rvtio-unsigned-{Guid.NewGuid():N}.rvt");
+            try
+            {
+                WriteCollidingFile(path, MarkBody(projectMark), MarkBody(familyMark));
+                var read = new RvtFileReader(new RvtReaderOptions
+                {
+                    R22Layout = r22Layout,
+                    SceneOnly = sceneOnly,
+                    CreatePartitionScratch = scratch ? () => new MemoryStream() : null,
+                }).Read(path);
+                var element = Assert.Single(read.Elements);
+                Assert.Equal(project, element.Id);
+                var mark = element.Parameters.SingleOrDefault(p => p.Id == (int)BuiltInParameter.ALL_MODEL_MARK);
+                return mark?.Value as string;
+            }
+            finally
+            {
+                File.Delete(path);
+            }
+        }
+
+        Assert.Null(Mark(null, null));
+        Assert.Equal("Project Mark", Mark("Project Mark", null));
+        Assert.Null(Mark(null, "Family Mark"));
+        Assert.Equal("Project Mark", Mark("Project Mark", "Family Mark"));
+
+        static byte[] MarkBody(string? mark)
+        {
+            using var stream = new MemoryStream();
+            using var writer = new BinaryWriter(stream);
+            writer.Write(BlockBody(0x0725));
+            if (mark != null)
+            {
+                writer.Write((int)BuiltInParameter.ALL_MODEL_MARK);
+                writer.Write(mark.Length);
+                writer.Write(System.Text.Encoding.Unicode.GetBytes(mark));
+            }
+            return stream.ToArray();
         }
     }
 
