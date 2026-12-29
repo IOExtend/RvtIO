@@ -183,15 +183,15 @@ public class OwnSchemaCategoryAndTypeTests
         Assert.Equal(expected > 0 ? expected : null, drawing.ParameterById(-1002050)?.Value as int?);
     }
 
-    /// <summary>The stored view type of a drawing needs no vote, whatever category its header stores: the type, the parameters and the name are
-    /// that one, also in the document made of the elements, which makes no guess of its own.</summary>
+    /// <summary>The stored view type of a drawing needs no vote, whatever category its header stores: the type and the parameters are that one,
+    /// also in the document made of the elements, which makes no guess of its own. No type names the drawing: its view has no name here.</summary>
     [Theory]
     [InlineData(null, true)]
     [InlineData(null, false)]
     [InlineData(-1, true)]
     [InlineData(-1, false)]
     [InlineData(-2000510, true)]
-    public void TheStoredViewTypeOfADrawingIsTheOneOfItsParametersAndName(int? headerCategory, bool otherFirst)
+    public void TheStoredViewTypeOfADrawingIsTheOneOfItsParameters(int? headerCategory, bool otherFirst)
     {
         static Element Of(int id, string name, bool symbol, params int[] references) => new()
         {
@@ -217,7 +217,7 @@ public class OwnSchemaCategoryAndTypeTests
         {
             Assert.Equal(1005, element.TypeElementId);
             foreach (int id in new[] { -1002050, -1002052, -1002000 }) Assert.Equal(1005, element.ParameterById(id)?.Value);
-            Assert.Equal("Shown", element.Name);
+            Assert.Null(element.Name);
         }
     }
 
@@ -256,7 +256,7 @@ public class OwnSchemaCategoryAndTypeTests
         {
             Assert.Equal(1005, element.TypeElementId);
             foreach (int id in new[] { -1002050, -1002052, -1002000 }) Assert.Equal(1005, element.ParameterById(id)?.Value);
-            Assert.Equal("Shown", element.Name);
+            Assert.Null(element.Name);
         }
     }
 
@@ -415,6 +415,7 @@ public class OwnSchemaCategoryAndTypeTests
         {
             state.NativeRootClassNames[(uint)id] = chain[0];
             var element = new Element { Id = id, TypeId = -1, ReadByOwnSchema = true, IsDiscovered = discovered };
+            if (id != 1008) element.Name = "Sheet";
             if (!discovered) (element.NativeRootClassName, element.NativeRootClassChain, element.NativeIsSymbol) = (chain[0], chain, false);
             return element;
         }
@@ -434,7 +435,7 @@ public class OwnSchemaCategoryAndTypeTests
         foreach (var element in info.Elements)
         {
             Assert.Equal(expected, element.StoredViewName);
-            if (expected != null) Assert.Equal(expected, element.Name);
+            Assert.Equal(expected, element.Name);
             var names = RvtIO.Export.ValidatedElementNames.Candidates(element, byId, counts, state).Select(name => name.Name).Distinct();
             Assert.Equal(expected != null ? [expected] : [], names);
         }
@@ -465,6 +466,85 @@ public class OwnSchemaCategoryAndTypeTests
         ElementBuilder.PostProcess(info, state);
 
         Assert.All(info.Elements, element => Assert.Equal((expected, expected), (element.Name, element.ParameterById(-1005112)?.Value as string)));
+    }
+
+    /// <summary>A viewport reports the view it stores, not the first one it refers to, also where no string was found in a block. It takes the
+    /// name of that view as before, unless only its type names it.</summary>
+    [Theory]
+    [InlineData("North", true, false, "North", "North")]
+    [InlineData("North", false, false, "North", "North")]
+    [InlineData("North", false, true, "North", "Title")]
+    [InlineData(null, true, false, "North Alias", "North Alias")]
+    [InlineData(null, false, false, null, null)]
+    public void AViewportReportsTheViewItStores(string? stored, bool blockNames, bool typed, string? expected, string? expectedName)
+    {
+        static Element Of(int id, int category, string[] chain, params int[] references) => new()
+        {
+            Id = id, TypeId = -1, CategoryId = category, NativeRootClassName = chain[0], NativeRootClassChain = chain, NativeIsSymbol = false,
+            ReadByOwnSchema = true, References = [.. references],
+        };
+        var info = new RevitFileInfo();
+        var viewport = Of(1002, -2000515, ["Viewport"], 1009, 1008);
+        if (typed) viewport.Name = "Title";
+        info.Elements.AddRange([viewport, Of(1008, -2000279, ["DBViewSection", "DBView"]), Of(1009, -2000279, ["DBViewSection", "DBView"])]);
+        var state = OwnState();
+        var record = new TfBlockDeserializer.NativeParams();
+        record.Fields["1990:m_dbViewId"] = 1008;
+        state.NativeParams[1002] = record;
+        if (stored != null) state.WideNames[1008] = stored;
+        state.WideNames[1009] = "South";
+        if (blockNames) (state.ViewNames[1008], state.ViewNames[1009]) = ("North Alias", "South Alias");
+
+        ElementBuilder.PostProcess(info, state);
+
+        Assert.Equal((expectedName, expected), (viewport.Name, viewport.ParameterById(-1005112)?.Value as string));
+    }
+
+    /// <summary>A drawing whose view has no name keeps its type, and the JSON does not give it the name of the type.</summary>
+    [Fact]
+    public void ADrawingOfAViewWithoutANameIsNotNamedByItsType()
+    {
+        var type = new Element { Id = 1005, Name = "Detail Group", ValidatedIfcTypeOwnName = "Detail Group", NativeRootClassName = "GroupType", ReadByOwnSchema = true };
+        var drawing = new Element
+        {
+            Id = 1006, TypeId = 1005, NativeRootClassName = "DBDrawing", ReadByOwnSchema = true, StandsForAView = true,
+            Parameters = [new() { Id = -1002050, Definition = new Definition { Id = -1002050, Name = "ELEM_TYPE_PARAM" }, StorageType = StorageType.ElementId, Value = 1005 }],
+        };
+        Assert.Equal(1005, drawing.FamilyTypeId);
+        var byId = new Dictionary<int, Element> { [1005] = type, [1006] = drawing };
+        var counts = byId.Keys.ToDictionary(id => id, _ => 1);
+        Assert.Empty(RvtIO.Export.ValidatedElementNames.Candidates(drawing, byId, counts, OwnState()));
+
+        drawing.StandsForAView = false;
+        Assert.Contains(RvtIO.Export.ValidatedElementNames.Candidates(drawing, byId, counts, OwnState()), name => name.Name == "Detail Group");
+    }
+
+    /// <summary>The viewport of a drawing is found without reading the records of other elements from scratch storage.</summary>
+    [Fact]
+    public void TheViewportOfADrawingIsFoundWithoutReadingOtherRecords()
+    {
+        using var scratch = new MemoryStream();
+        var state = new ParsingState
+        {
+            WideSchema = new FileSchema(new SchemaDocument()), R22View = true,
+            NativeParams = new RvtIO.Internal.NativeParameterStore(new PartitionChunks.Backing(scratch)),
+        };
+        for (uint id = 1; id <= 1200; id++)
+        {
+            var record = new TfBlockDeserializer.NativeParams();
+            for (int field = 0; field < 20; field++) record.Fields[$"field{field}"] = field;
+            state.NativeParams[id] = record;
+        }
+        var viewport = new TfBlockDeserializer.NativeParams();
+        (viewport.Fields["1990:m_dbDrawingId"], viewport.Fields["1990:m_dbViewId"]) = (2006, 2008);
+        state.NativeParams[2002] = viewport;
+        var drawing = new Element { Id = 2006, NativeRootClassName = "DBDrawing" };
+        // the first record read takes the buffer all others use
+        Assert.Equal(20, state.NativeParams[1].Fields.Count);
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        Assert.Equal(2008u, ElementBuilder.ViewOf(drawing, state));
+        Assert.InRange(GC.GetAllocatedBytesForCurrentThread() - before, 0, 1200 * 40);
     }
 
     /// <summary>A state whose schema has the classes of a view and of its viewer.</summary>

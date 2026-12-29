@@ -2315,7 +2315,7 @@ internal static partial class ElementBuilder
     private static Dictionary<uint, uint> ViewportsOfDrawings(ParsingState state) => DrawingViewports.GetValue(state, s =>
     {
         var map = new Dictionary<uint, uint>();
-        foreach (var (id, record) in s.NativeParams)
+        foreach (var (id, record) in s.NativeParams.Having(NativeParameterStore.Features.ViewportDrawing))
             if (record.Fields.TryGetValue("1990:m_dbDrawingId", out int drawing) && drawing > 0) map.TryAdd((uint)drawing, id);
         return map;
     });
@@ -2748,6 +2748,15 @@ internal static partial class ElementBuilder
 
         uint? Linked(uint holder, string field) => state.NativeParams.TryGetValue(holder, out var record)
             && record.Fields.TryGetValue(field, out int view) && view > 0 && (uint)view != id ? (uint)view : null;
+    }
+
+    /// <summary>The view a viewport shows (Viewport.m_dbViewId). Null for any other element and where the link is not stored.</summary>
+    private static uint? ViewOfViewport(Element e, ParsingState state)
+    {
+        string? className = e.NativeRootClassName ?? state.NativeRootClassNames.GetValueOrDefault((uint)e.Id);
+        return className != null && (className == "Viewport" || (e.NativeRootClassChain ?? state.WideSchema?.ChainOf(className))?.Contains("Viewport") == true)
+            && state.NativeParams.TryGetValue((uint)e.Id, out var record)
+            && record.Fields.TryGetValue("1990:m_dbViewId", out int view) && view > 0 && view != e.Id ? (uint)view : null;
     }
 
     /// <summary>The view type stored by the view an element is or stands for (<see cref="ViewOf"/>).</summary>
@@ -4821,11 +4830,14 @@ internal static partial class ElementBuilder
                         && ViewCategories.Contains(rc) && rc != -2003100) // not the sheet itself
                     { nm = re.StoredViewName ?? shown; break; }
             }
+            // The string of a block and the order of the references are guesses: the view a viewport stores and the name the file stores for
+            // a view come before them. A viewport that no guess names keeps the name of its type.
+            bool keepsName = nm == null && !string.IsNullOrEmpty(e.Name);
+            if (state.ReadsOwnLayout && (ViewOfViewport(e, state) ?? (nm != null ? ViewOf(e, state) : null)) is uint view)
+                nm = NameOfView(view, state) ?? state.ViewNames.GetValueOrDefault(view);
             if (nm == null) continue;
-            // The string of the block is a guess: the name the file stores for the view comes before it.
-            nm = e.StoredViewName ?? nm;
             Add(e, -1005112, "VIEW_NAME", nm);
-            if (string.IsNullOrEmpty(e.Name) || e.Name != nm) e.Name = nm;
+            if (!keepsName) e.Name = nm;
             archiveParameters?.Invoke(e);
         }
     }
@@ -8928,13 +8940,14 @@ internal static partial class ElementBuilder
                     && (e.NativeRootClassChain?.Contains("DBView") == true || state.NativeRootClassNames.GetValueOrDefault((uint)e.Id) == "GeoLocation"
                         || (elemByIdLookup.GetValueOrDefault(e.TypeId)?.NativeIsSymbol ?? false) == false));
             if (state?.ReadsOwnLayout != true) continue;
-            // A view is named by itself, and a viewer and a drawing by their view, not by their type and whatever that was taken from.
+            // A view is named by itself, and a viewer and a drawing by their view, not by their type and whatever that was taken from. Where
+            // the view stores no name, a string found for the viewer or the drawing is not one either.
             uint? view = ViewOf(e, state);
             e.StandsForAView = view != null;
             e.StoredViewName = view is uint shown ? NameOfView(shown, state) : null;
-            if (e.StoredViewName is { } viewName) (e.Name, e.StoresOwnName) = (viewName, true);
-            // Without a stored name, one that has a type only because its view stores it keeps the name it had.
-            else if (typedByRecord.Contains(e.Id) && ReferencedViewType(e, elemByIdLookup, state) == e.TypeId) e.StoresOwnName = true;
+            if (view == null) continue;
+            if (e.StoredViewName != null || view != (uint)e.Id) e.Name = e.StoredViewName;
+            e.StoresOwnName = true;
         }
 
         // Type name propagation: instances get their Name from their type element

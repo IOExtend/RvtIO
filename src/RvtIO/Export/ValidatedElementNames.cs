@@ -90,7 +90,8 @@ internal static class ValidatedElementNames
             named = true;
             yield return validation;
         }
-        if (named || element.Id == 0 || state.SystemTypeRoots.ContainsKey((uint)element.Id)
+        // A viewer or a drawing whose view has no name keeps its type, but the name of the type is not that of the view.
+        if (named || element.StandsForAView || element.Id == 0 || state.SystemTypeRoots.ContainsKey((uint)element.Id)
             || state.StoresNoType((uint)element.Id)) yield break;
         foreach (Validation validation in TypeNames(element, byId, counts, state))
             yield return validation;

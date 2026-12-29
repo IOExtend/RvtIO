@@ -67,6 +67,7 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
         ViewDrawOrder = 1 << 25,
         SpotCoordinate = 1 << 26,
         LegacyStairType = 1 << 27,
+        ViewportDrawing = 1 << 28,
     }
 
     // One entry per record of the file: the record itself when it stays in memory, or where it is stored in scratch, with the
@@ -131,6 +132,7 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
             features |= Features.FamilyMep;
         if (connectors || fields.ContainsKey("1219:m_idSystemType")) features |= Features.ConnectorGraph;
         if (fields.ContainsKey("1990:m_attrId")) features |= Features.PlanTag;
+        if (fields.ContainsKey("1990:m_dbDrawingId")) features |= Features.ViewportDrawing;
         if (fields.ContainsKey("2391:m_drawHiddenLine")) features |= Features.MepHiddenLine;
         if (fields.ContainsKey("3669:m_stairsAttrVersion")) features |= Features.LegacyStairType;
         if (fields.ContainsKey("3702:m_stairsLinkElementId")) features |= Features.StairPath;
