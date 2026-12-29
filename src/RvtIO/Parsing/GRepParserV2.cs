@@ -2376,10 +2376,20 @@ internal static partial class GRepParserV2
         if (!TfBlockDeserializer.FileViewActive) return true;
         if (TfBlockDeserializer.FixedShapeInFile(2238, "m_symbolId", TfBlockDeserializer.IdWidthOfFile) is not { } symbolShape
             || TfBlockDeserializer.FixedShapeInFile(2238, "m_Trf", 12 * sizeof(double)) is not { } transformShape
-            || TfBlockDeserializer.FixedShapeInFile(78, "m_3x3", 9 * sizeof(double)) is not { } basisShape
+            || !TryTransformShape(out int basisInTransform, out int originInTransform)) return false;
+        (size, basis, origin, symbol) = (symbolShape.Size, transformShape.Offset + basisInTransform,
+            transformShape.Offset + originInTransform, symbolShape.Offset);
+        return true;
+    }
+
+    /// <summary>Where the basis and the origin of a Trf lie in the file being read: 0 and 72 in the Revit 2022 layout.</summary>
+    private static bool TryTransformShape(out int basis, out int origin)
+    {
+        (basis, origin) = (0, 72);
+        if (!TfBlockDeserializer.FileViewActive) return true;
+        if (TfBlockDeserializer.FixedShapeInFile(78, "m_3x3", 9 * sizeof(double)) is not { } basisShape
             || TfBlockDeserializer.FixedShapeInFile(78, "m_or", 3 * sizeof(double)) is not { } originShape) return false;
-        (size, basis, origin, symbol) = (symbolShape.Size, transformShape.Offset + basisShape.Offset,
-            transformShape.Offset + originShape.Offset, symbolShape.Offset);
+        (basis, origin) = (basisShape.Offset, originShape.Offset);
         return true;
     }
 

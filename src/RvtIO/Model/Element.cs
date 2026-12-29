@@ -2641,7 +2641,7 @@ namespace RvtIO.Model
         [JsonIgnore]
         internal bool ReadByOwnSchema { get; set; }
 
-        /// <summary>The references of the element lie behind doubles that read as a list themselves.</summary>
+        /// <summary>The references of the element lie behind the six doubles of an outline.</summary>
         [JsonIgnore]
         internal bool ReferencesBehindDoubles { get; set; }
 

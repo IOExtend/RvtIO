@@ -365,7 +365,8 @@ internal static class RecordParser
             : outline is bool behindOutline ? ParentsEnd(body, refStart + (behindOutline ? 48 : 0), parts) >= 0 ? refStart + (behindOutline ? 48 : 0) : -1
             : ParentsEnd(body, refStart, parts) == body.Length - 4 ? refStart
             : ParentsEnd(body, refStart + 48, parts) == body.Length - 4 ? refStart + 48 : -1;
-        rec.ReferencesBehindDoubles = filledFrom > refStart && count >= 0;
+        // Where the outline stands does not depend on its numbers, whatever count the first one reads as.
+        rec.ReferencesBehindDoubles = outline == true || filledFrom > refStart;
         if (filledFrom >= 0) refStart = filledFrom;
         else if (outline == true || count < 0 || count > 10000 || refStart + 4 + count * idBytes > body.Length) refStart += 48;
         // Where no start fills the record the walk may have begun inside the doubles: it is not held to the lists of the class then, and

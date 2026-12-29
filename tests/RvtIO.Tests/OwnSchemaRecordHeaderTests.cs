@@ -165,6 +165,29 @@ public class OwnSchemaRecordHeaderTests
             outline, lists, Filled(1, 0), Filled(4, 0x22));
     }
 
+    /// <summary>Whether the lists lie behind an outline is the header's to say: the low half of the first coordinate, a count of zero for
+    /// 0.125 and a negative one for 0.1, does not matter.</summary>
+    [Theory]
+    [InlineData(4, 0.125)]
+    [InlineData(4, 0.1)]
+    [InlineData(8, 0.125)]
+    [InlineData(8, 0.1)]
+    public void ACoordinateOfTheOutlineDoesNotDecideWhetherTheListsLieBehindIt(int width, double first)
+    {
+        byte[] Id(long id) => width == 8 ? I64(id) : U32((uint)id);
+        byte[] lists = Bytes(U32(1), Id(1003), Filled(28, 0));
+        byte[] outline = Bytes([.. new[] { first, 0, 0, 1, 1, 1 }.Select(BitConverter.GetBytes)]);
+        Assert.Equal((true, false), (Behind(outline), Behind([])));
+
+        bool Behind(byte[] stored)
+        {
+            var record = new ElementRecord { ElemId = 9, Body = WholeBody(width, -1, stored, lists), Subclass = 0 };
+            using (TfBlockDeserializer.UseFile(OwnLayoutScaffold.Same(width), null)) RecordParser.ExtractReferences(record);
+            Assert.Equal([1003u], record.References);
+            return record.ReferencesBehindDoubles;
+        }
+    }
+
     private static IReadOnlyList<uint> ReferencesOf(int width, byte[] body)
     {
         var record = new ElementRecord { ElemId = 9, Body = body, Subclass = 0 };

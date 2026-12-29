@@ -2804,7 +2804,13 @@ internal static partial class ElementBuilder
         {
             if (e.ReadReferences is not { } references) continue;
             int chosen = -1;
-            if (!e.CategoryId.HasValue)
+            if (state?.ReadsOwnLayout == true && e.TypeId > 0 && byId.TryGetValue(e.TypeId, out var typeOfElement)
+                && typeOfElement.NativeIsSymbol == true && e.CanTakeTypeFrom(typeOfElement))
+            {
+                // The element is known by a type already: the parameters name that one, not another symbol it refers to (the hook of a bar).
+                chosen = e.TypeId;
+            }
+            else if (!e.CategoryId.HasValue)
             {
                 // No category to disambiguate by - only trust a referenced known type.
                 foreach (var r in references)
@@ -10417,7 +10423,7 @@ internal static partial class ElementBuilder
                 else ownerLines.Remove(owner);
         }
 
-        // A group whose members lie behind doubles that read as a count (the Revit 2022 walk stops there) lists the lines of the
+        // A group whose members lie behind an outline (the Revit 2022 walk can stop inside it) lists the lines of the
         // sketches it holds; each line belongs to its sketch.
         if (state.ReadsOwnLayout)
         {
@@ -11151,7 +11157,7 @@ internal static partial class ElementBuilder
 
             // A text placeholder of the type is not filled with a number or id the symbols list for the instance: the instance prints
             // none, as the Revit 2022 layout reading does. A number the instance stores itself stands, and so does one its type stores
-            // where only the reading of 64-bit identifiers finds the references of the type.
+            // where the references of the type lie behind an outline, inside which the Revit 2022 walk can stop.
             // The surrogate of a loaded family's symbol is no instance: it keeps the numbers its symbol stores.
             if (state.ReadsOwnLayout && state.ElemClassIdx.GetValueOrDefault((uint)e.Id) != 1829
                 && e.NativeRootClassName != "FamSymSurrogate" && state.ElemClassIdx.GetValueOrDefault((uint)e.TypeId) == 1829

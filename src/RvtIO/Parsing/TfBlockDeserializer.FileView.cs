@@ -179,7 +179,8 @@ internal static partial class TfBlockDeserializer
     // Both numbers are at most MaxFixedSize, so the sum cannot overflow before it is checked.
     private static bool AddFixedSize(ref int total, int size) => (total += size) <= MaxFixedSize;
 
-    private static int? FixedFieldSize(TfField f, int depth)
+    /// <summary>The bytes the file being read stores a field in, or null for a field of no fixed width.</summary>
+    internal static int? FixedFieldSize(TfField f, int depth)
     {
         if (depth > 8) return null;
         int count = 1;

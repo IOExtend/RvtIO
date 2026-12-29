@@ -70,6 +70,47 @@ public class OwnGraphicsDetailArrayTests
         Assert.Equal(new[] { 0d, 0.5, 0d }, array.Value.Step);
     }
 
+    /// <summary>A file can store the count ahead of the step and the origin of the step ahead of its basis.</summary>
+    [Theory]
+    [InlineData(4, true, false)]
+    [InlineData(4, false, true)]
+    [InlineData(8, true, true)]
+    public void TheCountAndTheStepAreReadWhereTheFileStoresThem(int width, bool countFirst, bool originFirst)
+    {
+        var array = Assert.Single(Capture(width, countFirst, originFirst, [1, 0, 0, 0, 1, 0, 0, 0, 1], [0, 0.5, 0])!);
+        Assert.Equal(4, array.Value.Count);
+        Assert.Equal(new[] { 0d, 0.5, 0d }, array.Value.Step);
+    }
+
+    /// <summary>The origin (1, 0, 0) and the rows Y, Z, X read basis first as no rotation and a step along X; the step rotates.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AStepThatRotatesIsNoTranslationWhateverTheOrderOfTheFile(bool originFirst) =>
+        Assert.Null(Capture(8, false, originFirst, [0, 1, 0, 0, 0, 1, 1, 0, 0], [1, 0, 0]));
+
+    private static Dictionary<int, (int Count, double[] Step)>? Capture(int width, bool countFirst, bool originFirst, double[] basis, double[] origin)
+    {
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream);
+        var wire = new Wire(writer, width, false);
+        wire.Info(0, 0, 0, 0u);
+        wire.Pointer(uint.MaxValue, 2238);
+        writer.Write(0u); // embedded pointer
+        writer.Write(0u); // forbidden target
+        writer.Write((ushort)0); // two flags
+        if (countFirst) writer.Write(4);
+        foreach (double value in originFirst ? [.. origin, .. basis] : basis.Concat(origin)) writer.Write(value);
+        if (!countFirst) writer.Write(4);
+        var c = Frame(stream.ToArray());
+        List<(int, Func<List<SchemaField>, List<SchemaField>>)> edits = [];
+        if (countFirst) edits.Add((1975, fields => [fields[1], fields[0]]));
+        if (originFirst) edits.Add((78, fields => [fields[1], fields[0]]));
+        using var scope = TfBlockDeserializer.UseFile(Layout(width, 0, [.. edits]), null);
+        GRepParserV2.CaptureDetailArray(c, 2, 0);
+        return c.DetailArrays;
+    }
+
     private static GRepParserV2.Cur WalkInstanceInfo(int width, long symbol, bool extraDouble, FileLayout? layout, ElementIdMap? ids,
         double[]? stored = null)
     {

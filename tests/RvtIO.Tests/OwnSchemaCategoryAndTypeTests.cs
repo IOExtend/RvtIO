@@ -69,6 +69,30 @@ public class OwnSchemaCategoryAndTypeTests
         Assert.Equal(expected, element.CanTakeTypeFrom(other));
     }
 
+    /// <summary>A bar refers to its own type and to the type of its hook, which another bar has as its type parameter: the parameters of
+    /// the bar name the type it is known by, and also where no other element votes for that.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void TheTypeParametersNameTheTypeTheElementIsKnownBy(bool hook)
+    {
+        static Element Of(int id, string name, bool symbol, int type, params int[] references) => new()
+        {
+            Id = id, TypeId = type, CategoryId = -2009000, NativeRootClassName = name, NativeIsSymbol = symbol, ReadByOwnSchema = true,
+            References = [.. references],
+        };
+        var bar = Of(1006, "Rebar", false, 1004, hook ? [1005, 1004] : [1004]);
+        var other = Of(1007, "Rebar", false, -1);
+        other.Parameters.Add(BipHelpers.MakeBipParam(-1002050, "ELEM_TYPE_PARAM", StorageType.ElementId, 1005));
+        var info = new RevitFileInfo();
+        info.Elements.AddRange([Of(1004, "RebarBarType", true, -1), Of(1005, "RebarHookType", true, -1), bar, other]);
+
+        ElementBuilder.ResolveTypeParams(info, info.Elements.ToDictionary(e => e.Id),
+            new ParsingState { WideSchema = new FileSchema(new SchemaDocument()), R22View = true });
+
+        foreach (int id in new[] { -1002050, -1002052, -1002000 }) Assert.Equal(1004, bar.ParameterById(id)?.Value);
+    }
+
     /// <summary>A division refers to its sketch and to the division next to it, both of its category: in a file read by its own schema
     /// neither becomes its type, in the parameters and in the document, and a symbol it refers to as well does.</summary>
     [Theory]
