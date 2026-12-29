@@ -140,6 +140,36 @@ public class FamilyStandImageTests
         Assert.Equal(Label, Assert.Single(model!.Placements).Turn!.LineParameterId);
     }
 
+    [Theory]
+    [InlineData(1, false, false)] // The line alone records the join at its moving end.
+    [InlineData(1, true, false)] // The profile alone records the same join.
+    [InlineData(0, false, true)] // A join at the fixed pivot does not have to turn.
+    public void AJoinToAnIndependentProfileMayNotDependOnTheMovingEnd(int end, bool incoming, bool supported)
+    {
+        const int ProfileLine = 131;
+        var records = OnAWorkPlane("form");
+        var extrusion = Assert.Single(records.Extrusions);
+        records = records with
+        {
+            Extrusions = [extrusion with { PlaneHost = null }],
+            Referrers = Imaged().Referrers,
+        };
+        Assert.Null(FamilyModelBuilder.Build(records).Refusal);
+
+        FamilySketchJoint joint = incoming ? new(ProfileLine, end, Line, end) : new(Line, end, ProfileLine, end);
+        var (model, refusal) = FamilyModelBuilder.Build(records with { Joints = [.. records.Joints, joint] });
+        if (supported)
+        {
+            Assert.Null(refusal);
+            Assert.Equal(Label, Assert.Single(model!.Placements).Turn!.LineParameterId);
+        }
+        else
+        {
+            Assert.Null(model);
+            Assert.Equal(new RvtFamilyRefusal("unsupported-construct", "measure of 300 to instance 60 that turns"), refusal);
+        }
+    }
+
     // A line drawn the other way from its start, the angle in the sector beside it: the label turns it the same way about.
     [Fact]
     public void ALineDrawnTheOtherWayIsReadWithItsOwnSector()

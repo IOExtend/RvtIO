@@ -4619,6 +4619,9 @@ internal static class FamilyModelBuilder
             if (!StartOn(across) || !StartOn(normal)
                 // What stands on a work plane that follows the line would have to turn with it, which is not computed.
                 || IsStoodOn(line.Id) || IsStoodOn(line.SketchId)
+                // Either curve can record the join. Only the start of the line stays put when the label turns it.
+                || records.Joints.Any(joint => joint.LineId == line.Id && joint.End != 0
+                    || joint.OtherLineId == line.Id && joint.OtherEnd != 0)
                 || known.Any(dimension => dimension != alignment && !(dimension.IsAlignment
                     ? HoldsStart(dimension, across) || HoldsStart(dimension, normal)
                     : dimension.SegmentFlags is [FamilyRules.LockedSegmentFlag] && dimension.References.All(reference => reference.ElementId == line.Id)))
