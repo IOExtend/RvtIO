@@ -68,6 +68,36 @@ public class SceneParametersTests
     }
 
     [Fact]
+    public void CategoryOfTheElementHeaderComesBeforeTheOneOfTheRecord()
+    {
+        var slab = new Element { CategoryId = (int)BuiltInCategory.OST_Floors, NativeHeaderCategoryId = (int)BuiltInCategory.OST_StructuralFoundation };
+        Assert.Equal("Structural Foundations", RvtSceneReader.CategoryName(slab));
+        // a header that names no built-in category leaves the one of the reader
+        slab.NativeHeaderCategoryId = -1;
+        Assert.Equal("Floors", RvtSceneReader.CategoryName(slab));
+    }
+
+    [Fact]
+    public void BothGridsOfACurtainWallAreWrittenThoughTheyShareCaptionsAndValues()
+    {
+        var element = new Element
+        {
+            Id = 1,
+            Parameters =
+            [
+                Stored(BuiltInParameter.SPACING_NUM_DIVISIONS_VERT, 4),
+                Stored(BuiltInParameter.SPACING_NUM_DIVISIONS_HORIZ, 4),
+                Stored(BuiltInParameter.SPACING_LAYOUT_VERT, 0),
+                Stored(BuiltInParameter.SPACING_LAYOUT_HORIZ, 3),
+                Stored(BuiltInParameter.SPACING_JUSTIFICATION_VERT, 4),
+                Stored(BuiltInParameter.SPACING_JUSTIFICATION_HORIZ, 1),
+            ],
+        };
+        Assert.Equal([("Number", "4"), ("Number", "4"), ("Layout", "None"), ("Layout", "Maximum Spacing"),
+            ("Justification", "Beginning"), ("Justification", "Beginning")], Read(element));
+    }
+
+    [Fact]
     public void DefaultOfTheReaderIsLeftOut()
     {
         var offset = Stored(BuiltInParameter.WALL_BASE_OFFSET, 1.25);
@@ -156,17 +186,24 @@ public class SceneParametersTests
     [Theory]
     [InlineData(-3, -3, "System Mullion Profile: Rectangular", "Perpendicular to Face")]
     [InlineData(Profile, -3, "Cap Profile : 1:2 cap", "Perpendicular to Face")]
-    // the profile of a corner mullion, and a position whose text is not known
-    [InlineData(-1, -2, null, null)]
+    // no profile of its own, and a position whose text is not known
+    [InlineData(-1, -2, "Default", null)]
+    // a corner mullion has neither
+    [InlineData(-1, null, null, null)]
     // an element without the names of a family type
     [InlineData(Other, -2, null, null)]
-    public void MullionTypeHasTheProfileAndThePositionRevitShows(int profile, int position, string? profileText, string? positionText)
+    public void MullionTypeHasTheProfileAndThePositionRevitShows(int profile, int? position, string? profileText, string? positionText)
     {
         var profileParameter = Reference(BuiltInParameter.MULLION_PROFILE, profile);
         profileParameter.HasNoRevitValue = profile == -1;
-        var positionParameter = Reference(BuiltInParameter.MULLION_POSITION, position);
-        positionParameter.HasNoRevitValue = false;
-        var read = Read(new Element { Id = 1, Parameters = [profileParameter, positionParameter, Reference(BuiltInParameter.MATERIAL_ID_PARAM, Oak)] }, isType: true);
+        var type = new Element { Id = 1, Parameters = [profileParameter, Reference(BuiltInParameter.MATERIAL_ID_PARAM, Oak)] };
+        if (position is int value)
+        {
+            var positionParameter = Reference(BuiltInParameter.MULLION_POSITION, value);
+            positionParameter.HasNoRevitValue = false;
+            type.Parameters.Add(positionParameter);
+        }
+        var read = Read(type, isType: true);
         Assert.Equal(profileText, read.SingleOrDefault(p => p.Name == "Profile").Text);
         Assert.Equal(positionText, read.SingleOrDefault(p => p.Name == "Position").Text);
         Assert.Contains(("Material", "Oak"), read);
@@ -178,6 +215,66 @@ public class SceneParametersTests
         var element = new Element { Id = 1, Parameters = [Reference(BuiltInParameter.WALL_HEIGHT_TYPE, -1), Reference(BuiltInParameter.PHASE_DEMOLISHED, -1)] };
         Assert.Equal([("Top Constraint", "Unconnected")], Read(element));
         Assert.Empty(Read(element, isType: true));
+    }
+
+    [Theory]
+    [InlineData(-1, true, "None")]
+    // the reader's own default is not a stored empty phase
+    [InlineData(null, true, null)]
+    [InlineData(-1, false, null)]
+    public void EmptyPhaseOfDemolitionIsNoneWhereTheRecordStoresIt(int? stored, bool hasPhase, string? expected)
+    {
+        var demolished = Reference(BuiltInParameter.PHASE_DEMOLISHED, -1);
+        demolished.FromNativeFields = false;
+        var element = new Element { Id = 1, SerializedDemolishedPhaseId = stored, Parameters = [demolished] };
+        if (hasPhase) element.Parameters.Add(Reference(BuiltInParameter.PHASE_CREATED, Phase));
+        Assert.Equal(expected, Read(element).SingleOrDefault(p => p.Name == "Phase Demolished").Text);
+    }
+
+    [Fact]
+    public void EmptyConnectionOfABeamIsNoneWhereTheRecordStoresIt()
+    {
+        var start = Reference(BuiltInParameter.STRUCT_CONNECTION_BEAM_START, -1);
+        start.FromNativeFields = false;
+        Assert.Empty(Read(new Element { Id = 1, Parameters = [start] }));
+        Assert.Equal([("Start Connection", "None")], Read(new Element { Id = 1, StructuralConnectionTypes = (-1, -1), Parameters = [start] }));
+    }
+
+    [Fact]
+    public void CurtainWallTypeHasItsPanelAndItsMullionsAndABasicWallTypeHasNot()
+    {
+        Element Type(string recordClass) => new()
+        {
+            Id = 1, NativeRootClassName = recordClass,
+            Parameters = [Reference(BuiltInParameter.AUTO_MULLION_INTERIOR_VERT, -1), Reference(BuiltInParameter.AUTO_MULLION_BORDER1_VERT, Profile)],
+        };
+        Assert.Equal([("Interior Type", "None"), ("Border 1 Type", "Cap Profile : 1:2 cap")], Read(Type("NewCurtainWallType"), isType: true).Where(p => p.Name.EndsWith("Type", StringComparison.Ordinal)));
+        Assert.DoesNotContain(Read(Type("BasicWallType"), isType: true), p => p.Text == "None");
+    }
+
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(1, false)]
+    public void CommonJustificationIsLeftOutWhereTheEndsHaveTheirOwn(int independent, bool listed)
+    {
+        var beam = new Element
+        {
+            Id = 1, Parameters = [Stored(BuiltInParameter.Y_JUSTIFICATION, 2), Stored(BuiltInParameter.Z_JUSTIFICATION, 0), Stored(BuiltInParameter.YZ_JUSTIFICATION, independent)],
+        };
+        Assert.Equal(listed ? [("y Justification", "Origin"), ("z Justification", "Top"), ("yz Justification", "Uniform")] : [("yz Justification", "Independent")], Read(beam));
+    }
+
+    [Theory]
+    [InlineData("autodesk.spec.aec.structural:sectionProperty", 1.0, "30.48 cm")]
+    [InlineData("autodesk.spec.aec.structural:momentOfInertia", 0.001, "863.097 cm\u2074")]
+    [InlineData("autodesk.spec.aec.structural:weightPerUnitLength", 980.665, "100 kgf/m")]
+    [InlineData("autodesk.spec.aec.energy:heatTransferCoefficient", 1.2, "1.2 W/(m\u00B2\u00B7K)")]
+    [InlineData("autodesk.spec.aec.piping:slope", 0.02, "2 %")]
+    [InlineData("autodesk.spec.measurable:currency", 45.0, "45")]
+    public void NumberHasTheUnitOfItsSpec(string spec, double stored, string expected)
+    {
+        var parameter = new Parameter { Id = 19, Value = stored, StorageType = StorageType.Double, Definition = new Definition { Id = 19, Name = "Value" } };
+        Assert.Equal([("Value", expected)], Read(new Element { Id = 1, Parameters = [parameter] }, definitions: UserParameterCatalog.BuildDefinitions(Definitions(spec + "-1.0.0"))));
     }
 
     [Fact]
@@ -249,6 +346,173 @@ public class SceneParametersTests
         Assert.Equal(sceneRead ? "No" : null, text);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void StoredByCategoryMaterialIsNotTheReferencedOne(bool sceneRead)
+    {
+        var material = Reference(BuiltInParameter.STRUCTURAL_MATERIAL_PARAM, -1);
+        var element = new Element { Id = 1, CategoryId = (int)BuiltInCategory.OST_StructuralColumns, References = [Oak], Parameters = [material] };
+        var oak = new Element { Id = Oak, CategoryId = (int)BuiltInCategory.OST_Materials };
+        var state = new ParsingState { ArchiveSceneParameters = sceneRead ? _ => { } : null };
+        state.ElemClassIdx[Oak] = 2486;
+        ElementBuilder.EnrichTypeLevelBips(new RevitFileInfo { Elements = [element, oak] }, state, new() { [1] = element, [Oak] = oak });
+
+        // the exports take the referenced material
+        Assert.Equal(Oak, material.Value);
+        Assert.Contains(("Structural Material", "<By Category>"), Read(element));
+    }
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void MaterialOfATypeIsListedUnlessItIsAParameterOfTheInstances(bool ofInstances, bool listed)
+    {
+        var state = new ParsingState();
+        var native = state.NativeParams[102] = new TfBlockDeserializer.NativeParams();
+        state.ElemClassIdx[102] = 1829;
+        native.NamedParams.Add(new(-1005500, null, 0, -1, 0, ofInstances, false));
+        var type = new Element { Id = 102 };
+        ElementBuilder.ApplyNativeParams(new RevitFileInfo { Elements = [type] }, state, sceneOnly: true);
+        Assert.Equal(listed, Read(type, isType: true).Contains(("Structural Material", "<By Category>")));
+    }
+
+    [Theory]
+    [InlineData(2, 0.0, Math.PI / 2)]
+    [InlineData(2, Math.PI, -Math.PI / 2)]
+    [InlineData(2, Math.PI / 2, Math.PI)]
+    [InlineData(1, 0.0, 0.0)]
+    public void CrossSectionRotationOfABraceIsAQuarterTurnFromTheStoredAngle(int structuralType, double stored, double expected)
+    {
+        var member = new Element { Id = 1, NativeStructuralType = structuralType, CurveDriverRotation = stored };
+        ElementBuilder.ApplyCrossSectionRotation(new RevitFileInfo { Elements = [member] });
+        Assert.Equal(expected, (double)member.Parameters.Single(parameter => parameter.Id == -1001586).Value!, 12);
+    }
+
+    [Theory]
+    [InlineData((int)BuiltInCategory.OST_Doors, "sill", true, false)]
+    // a sill is that of a door or a window
+    [InlineData((int)BuiltInCategory.OST_Furniture, "sill", false, false)]
+    [InlineData((int)BuiltInCategory.OST_Doors, "", false, false)]
+    [InlineData((int)BuiltInCategory.OST_Furniture, "offset", false, true)]
+    [InlineData((int)BuiltInCategory.OST_StructuralFoundation, "offset", false, false)]
+    [InlineData((int)BuiltInCategory.OST_Furniture, "offset driven", false, false)]
+    [InlineData((int)BuiltInCategory.OST_GenericModel, "generic driven", false, true)]
+    public void SillAndOffsetFromHostAreListedOnlyWhereRevitHasThem(int category, string facts, bool sill, bool offset)
+    {
+        var instance = new Element
+        {
+            Id = 1, CategoryId = category,
+            FamilyCurveDriver = facts.Contains("generic", StringComparison.Ordinal) ? FamilyCurveDriverKind.Generic
+                : facts.Contains("driven", StringComparison.Ordinal) ? FamilyCurveDriverKind.Other : FamilyCurveDriverKind.None,
+            NativeHeaderCategoryId = category,
+            Parameters =
+            [
+                Stored(BuiltInParameter.INSTANCE_SILL_HEIGHT_PARAM, 1.0), Stored(BuiltInParameter.INSTANCE_FREE_HOST_OFFSET_PARAM, 2.0),
+                Reference(BuiltInParameter.ELEM_TYPE_PARAM, 3),
+            ],
+        };
+        var family = new Element
+        {
+            Id = 4, FamilyInstancesHaveSill = facts.Contains("sill", StringComparison.Ordinal), FamilyInstancesHaveHostOffset = facts.Contains("offset", StringComparison.Ordinal),
+        };
+        var info = new RevitFileInfo { Elements = [instance, new Element { Id = 3, SymbolFamilyId = 4 }, family] };
+        var names = new SceneParameters(RvtDocument.FromInfo(info)).Read(instance, isType: false).Select(property => property.Name).ToList();
+        Assert.Equal(sill, names.Contains("Sill Height"));
+        Assert.Equal(offset, names.Contains("Offset from Host"));
+    }
+
+    [Theory]
+    [InlineData(1, 1, true)]
+    [InlineData(0, 1, false)]
+    // a brace
+    [InlineData(1, 2, false)]
+    public void StickSymbolLocationIsListedOnlyWithASymbolicRepresentationOfTheFamily(int representation, int structuralType, bool listed)
+    {
+        var beam = new Element
+        {
+            Id = 1, CategoryId = (int)BuiltInCategory.OST_StructuralFraming, NativeStructuralType = structuralType,
+            Parameters = [Stored(BuiltInParameter.STRUCTURAL_STICK_SYMBOL_LOCATION, 0), Reference(BuiltInParameter.ELEM_TYPE_PARAM, 3)],
+        };
+        var family = new Element { Id = 4, FamilySymbolicRepresentation = representation };
+        var info = new RevitFileInfo { Elements = [beam, new Element { Id = 3, SymbolFamilyId = 4 }, family] };
+        Assert.Equal(listed, new SceneParameters(RvtDocument.FromInfo(info)).Read(beam, isType: false)
+            .Any(property => property.Name == "Stick Symbol Location"));
+    }
+
+    [Theory]
+    [InlineData("", 0, true, false)]
+    [InlineData("1772:m_elevationFixed", 1, false, false)]
+    [InlineData("1773:m_inPlace", 1, false, false)]
+    [InlineData("1773:m_is2d", 1, false, false)]
+    [InlineData("1773:m_isModel", 0, false, false)]
+    [InlineData("1773:m_isCurtainPanel", 1, false, false)]
+    [InlineData("1772:m_bHasAnyDummyRefs", 1, false, false)]
+    // a family hosted by a wall
+    [InlineData("1772:m_refTypeIds@0", 1, false, true)]
+    [InlineData("1772:m_refTypeIds@0", 7, true, false)]
+    [InlineData("1772:m_refTypeIds@0 1772:m_elevationFixed", 1, false, false)]
+    public void FamilySaysWhetherItsInstancesHaveAnOffsetOrASill(string fields, int value, bool offset, bool sill)
+    {
+        var state = new ParsingState();
+        var native = state.NativeParams[102] = new TfBlockDeserializer.NativeParams();
+        foreach (string field in new[] { "1772:m_refTypeIds@0", "1772:m_elevationFixed", "1772:m_bHasAnyDummyRefs", "1773:m_inPlace", "1773:m_isCurtainPanel",
+            "1773:m_isCrvDriven", "1773:m_is2d" }) native.Fields[field] = 0;
+        native.Fields["1773:m_isModel"] = 1;
+        native.Fields["1773:m_categoryId"] = (int)BuiltInCategory.OST_Furniture;
+        foreach (string field in fields.Split(' ', StringSplitOptions.RemoveEmptyEntries)) native.Fields[field] = value;
+        var family = new Element { Id = 102 };
+        ElementBuilder.ApplyNativeParams(new RevitFileInfo { Elements = [family] }, state, sceneOnly: true);
+        Assert.Equal((offset, sill), (family.FamilyInstancesHaveHostOffset, family.FamilyInstancesHaveSill));
+    }
+
+    [Theory]
+    [InlineData(0, 0, 0, "None")]
+    [InlineData(920, 1, 0, "Generic")]
+    [InlineData(920, 1, 1, "Other")]
+    [InlineData(1709, 0, 0, "Other")]
+    public void CurveDriverOfAnInstanceIsKept(int driver, int references, int useOffsetPosition, string expected)
+    {
+        var state = new ParsingState();
+        var native = state.NativeParams[102] = new TfBlockDeserializer.NativeParams();
+        native.Fields["1794:m_pCurveDriver"] = driver;
+        native.Fields["1794:m_refs#"] = references;
+        native.Fields["1794:m_useOffsetPos"] = useOffsetPosition;
+        var instance = new Element { Id = 102 };
+        ElementBuilder.ApplyNativeParams(new RevitFileInfo { Elements = [instance] }, state, sceneOnly: true);
+        Assert.Equal(expected, instance.FamilyCurveDriver.ToString());
+    }
+
+    [Theory]
+    [InlineData((int)BuiltInCategory.OST_StructuralColumns, false)]
+    [InlineData((int)BuiltInCategory.OST_Furniture, true)]
+    public void ColumnHasNoSecondLevelBesideItsOwn(int category, bool listed)
+    {
+        var element = new Element
+        {
+            Id = 1, CategoryId = category,
+            Parameters = [Reference(BuiltInParameter.LEVEL_PARAM, Level), Reference(BuiltInParameter.FAMILY_LEVEL_PARAM, Phase)],
+        };
+        Assert.Equal(listed, Read(element).Contains(("Level", "New Construction")));
+    }
+
+    [Theory]
+    [InlineData(0, "No")]
+    [InlineData(1, "Yes")]
+    public void WallThatIsNotStructuralHasNoAnalyticalModel(int structural, string expected)
+    {
+        var wall = new Element
+        {
+            Id = 1, NativeRootClassName = "SWall",
+            Parameters = [Stored(BuiltInParameter.STRUCTURAL_ANALYTICAL_MODEL, 1), Stored(BuiltInParameter.WALL_STRUCTURAL_SIGNIFICANT, structural)],
+        };
+        Assert.Contains((Caption((int)BuiltInParameter.STRUCTURAL_ANALYTICAL_MODEL), expected), Read(wall));
+    }
+
+    [Fact]
+    public void YesNoWithAnotherNumberIsLeftOut() =>
+        Assert.Empty(Read(new Element { Id = 1, Parameters = [Stored(BuiltInParameter.WALL_TOP_IS_ATTACHED, -1)] }));
+
     private static string Caption(int id)
     {
         Assert.True(CompactLabels.TryGetParameterLabel(id, out string label));
@@ -272,7 +536,7 @@ public class SceneParametersTests
         Assert.Equal(listed, new SceneParameters(RvtDocument.FromInfo(info)).Read(panel, isType: false).Any(property => property.Name == "Area"));
     }
 
-    private static ParsingState Definitions()
+    private static ParsingState Definitions(string? spec = null)
     {
         var state = new ParsingState();
         void Add(int id, int definitionClass, string caption, string? spec = null)
@@ -293,6 +557,7 @@ public class SceneParametersTests
         Add(16, 612, "Load", "autodesk.spec.aec.electrical:power-1.0.0");
         Add(17, 612, "Pressure", "autodesk.spec.aec.piping:pressure-1.0.0");
         Add(18, 612, "Duct width", "autodesk.spec.aec.hvac:ductSize-1.0.0");
+        if (spec != null) Add(19, 612, "Value", spec);
         return state;
     }
 
@@ -320,6 +585,22 @@ public class SceneParametersTests
         var exported = new Element { Id = 102 };
         ElementBuilder.ApplyNativeParams(new RevitFileInfo { Elements = [exported] }, state);
         Assert.Equal([12, 14], exported.Parameters.Where(parameter => parameter.Id > 0).Select(parameter => parameter.Id).Order());
+    }
+
+    [Fact]
+    public void DefinitionSaysWhichSlotOfARecordHoldsTheValue()
+    {
+        var state = Definitions();
+        var native = state.NativeParams[102] = new TfBlockDeserializer.NativeParams();
+        state.ElemClassIdx[102] = 1794;
+        native.NamedParams.Add(new(15, null, 0.5, 0, 0, true, false));
+        state.UserParameters = UserParameterCatalog.BuildDefinitions(state);
+
+        // another decoder guessed an integer for a length
+        var element = new Element { Id = 102, Parameters = [new() { Id = 15, StorageType = StorageType.Integer, Value = 0 }] };
+        ElementBuilder.ApplyNativeParams(new RevitFileInfo { Elements = [element] }, state);
+
+        Assert.Equal([("Depth", "152.4 mm")], Read(element, definitions: state.UserParameters));
     }
 
     [Fact]

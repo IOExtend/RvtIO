@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Reflection;
 using IOScene;
 using RvtIO.BuiltIns;
+using RvtIO.Compact;
 using RvtIO.Families;
 using RvtIO.Meshes;
 using RvtIO.Model;
@@ -340,7 +341,7 @@ public static class RvtSceneReader
                 SourceId = uniqueId,
                 IfcGuid = element != null ? IfcGuidOf(element, uniqueId) : null,
                 Kind = SceneNodeKind.Element,
-                Name = (mesh.Line != null || mesh.Arc != null) && string.IsNullOrWhiteSpace(element?.Name) ? "Model Lines" : element?.Name ?? string.Empty,
+                Name = (mesh.Line != null || mesh.Arc != null) && string.IsNullOrWhiteSpace(element?.Name) ? "Model Lines" : NameOf(document, element),
                 Category = CategoryName(element),
                 TypeName = element != null ? document.GetTypeElement(element)?.Name ?? string.Empty : string.Empty,
             };
@@ -654,8 +655,21 @@ public static class RvtSceneReader
         return code == null ? null : new SceneDiagnostic(SceneSeverity.Warning, code, $"Element {mesh.ElementId} {text}.", sourceId);
     }
 
-    private static string CategoryName(Element? element) =>
-        element?.CategoryId is int id && ((BuiltInCategory)id).TryGetCategoryName(out string? name) ? name : element?.Category ?? string.Empty;
+    /// <summary>An instance without a name of its own has its type's name. Only a type link the element stores counts.</summary>
+    private static string NameOf(RvtDocument document, Element? element)
+    {
+        if (element == null) return string.Empty;
+        if (!string.IsNullOrEmpty(element.Name)) return element.Name;
+        int typeId = element.FamilyTypeId;
+        return typeId > 0 && (typeId == element.NativeMasterSymbolId || typeId == element.SerializedSystemTypeId)
+            ? document.GetElement(typeId)?.Name ?? string.Empty : string.Empty;
+    }
+
+    // The category of the element header is the one Revit shows. The record of a Revit 2022 element can give the one of its class
+    // instead: a foundation slab reads as a floor, a wall used as a curtain panel as a wall.
+    internal static string CategoryName(Element? element) =>
+        element != null && CompactHeaderCategory.Of(element) is int header && ((BuiltInCategory)header).TryGetCategoryName(out string? shown) ? shown
+        : element?.CategoryId is int id && ((BuiltInCategory)id).TryGetCategoryName(out string? name) ? name : element?.Category ?? string.Empty;
 
     /// <summary>Adds the set of the parameters that have a value the file stores; null when none has.</summary>
     private static int? AddPropertySet(SceneDocument scene, string name, string key, List<SceneProperty> parameters,

@@ -1,0 +1,36 @@
+using RvtIO.Model;
+
+namespace RvtIO.Parsing;
+
+internal static partial class ElementBuilder
+{
+    /// <summary>
+    /// What decides whether Revit lists "Offset from Host" and "Sill Height" for a family instance: the conditions of the groups of
+    /// -1001364 and -1001361 in <c>CompactParameterListRules</c>, whose other facts a scene read does not keep. Also the symbolic
+    /// representation and the structural material of a family, which decide on the connections and the stick symbol of its beams and columns.
+    /// </summary>
+    internal static void ApplyFamilyPlacement(TfBlockDeserializer.NativeParams np, Element element)
+    {
+        if (np.Fields.TryGetValue("1794:m_pCurveDriver", out int driver) && driver != 0)
+            element.FamilyCurveDriver = driver == GenericInstanceCurveDriver
+                && (np.Fields.GetValueOrDefault("1794:m_refs#") == 0 || np.Fields.GetValueOrDefault("1794:m_useOffsetPos") == 0)
+                    ? FamilyCurveDriverKind.Generic : FamilyCurveDriverKind.Other;
+
+        if (np.Fields.TryGetValue("1773:m_eSymbolicRepType", out int representation)) element.FamilySymbolicRepresentation = representation;
+        if (np.Fields.TryGetValue("1773:m_eStructMaterialType", out int material)) element.FamilyStructuralMaterialType = material;
+
+        if (!np.Fields.TryGetValue("1772:m_refTypeIds@0", out int host) || !np.Fields.TryGetValue("1772:m_elevationFixed", out int elevationFixed)
+            || !np.Fields.TryGetValue("1772:m_bHasAnyDummyRefs", out int dummyReferences) || !np.Fields.TryGetValue("1773:m_inPlace", out int inPlace)
+            || !np.Fields.TryGetValue("1773:m_categoryId", out int category) || !np.Fields.TryGetValue("1773:m_isCurtainPanel", out int curtainPanel)
+            || !np.Fields.TryGetValue("1773:m_isCrvDriven", out int curveDriven) || !np.Fields.TryGetValue("1773:m_is2d", out int is2d)
+            || !np.Fields.TryGetValue("1773:m_isModel", out int isModel)) return;
+        bool isCurtainMember = curtainPanel != 0 || category == CurtainMullionCategory;
+        element.FamilyInstancesHaveHostOffset = elevationFixed == 0 && inPlace == 0 && isModel != 0 && is2d == 0 && !isCurtainMember
+            && category != ModelGroupCategory && !(category == StructuralFramingCategory && curveDriven != 0)
+            && host is 0 or GenericHost && (dummyReferences == 0 || host == GenericHost);
+        element.FamilyInstancesHaveSill = elevationFixed == 0 && inPlace == 0 && !isCurtainMember && host == WallHost;
+    }
+
+    private const int GenericInstanceCurveDriver = 920, WallHost = 1, GenericHost = 7;
+    private const int CurtainMullionCategory = -2000171, ModelGroupCategory = -2000127, StructuralFramingCategory = -2001320;
+}

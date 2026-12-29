@@ -19,6 +19,22 @@ internal static partial class TfBlockDeserializer
         };
         if (target == 0) return false;
         if (depth > 40 || !HasOriginalCurtainAuxiliarySchemas()) throw Fail;
+        if (target == 369 && capture != null)
+        {
+            // CGDriver.m_ruleInst holds the grids by position: the vertical one, then the horizontal one.
+            for (int i = 0; i < 2; i++)
+            {
+                var item = new NativeParams();
+                ReadInlineStruct(c, target, queue, depth, item);
+                string prefix = "368#" + i.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":";
+                foreach (var (key, value) in item.Fields)
+                    if (key.StartsWith("369:", StringComparison.Ordinal)) capture.Fields[prefix + key[4..]] = value;
+                if (item.CapturedDoubleFields is { } doubles)
+                    foreach (var (key, value) in doubles)
+                        if (key.StartsWith("369:", StringComparison.Ordinal)) capture.DoubleFields[prefix + key[4..]] = value;
+            }
+            return true;
+        }
         ReadField(c, f with { Ref = target }, queue, depth, capture);
         return true;
     }

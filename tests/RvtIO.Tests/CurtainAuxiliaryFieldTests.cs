@@ -1,3 +1,5 @@
+using RvtIO.Internal;
+using RvtIO.Model;
 using RvtIO.Parsing;
 using Xunit;
 
@@ -19,6 +21,72 @@ public class CurtainAuxiliaryFieldTests
         Complete(368, Payload(368, count));
         Assert.Null(TfBlockDeserializer.SerializationFields(368)!.Single(f => f.Name == "m_ruleInst").Ref);
         Assert.Equal(2, TfBlockDeserializer.SerializationFields(368)!.Single(f => f.Name == "m_ruleInst").Cnt);
+    }
+
+    [Fact]
+    public void DriverRulesAreKeptByPosition()
+    {
+        var result = Read(Block(368, Payload(368, 0)));
+        Assert.NotNull(result);
+        // the vertical grid is stored first, the horizontal one second
+        Assert.Equal(11.125, result.DoubleFields["368#0:m_angle"]);
+        Assert.Equal(22.125, result.DoubleFields["368#1:m_angle"]);
+        Assert.Equal(-1, result.Fields["368#1:m_fixedNum"]);
+    }
+
+    // Vertical (0) and horizontal (1) of the driver; the queued pair of a wall whose driver was not read is the other way round,
+    // and a basic wall can queue a pair without having a grid.
+    [Theory]
+    [InlineData("368", 2559, 5, 4)]
+    [InlineData("369", 2559, 4, 5)]
+    [InlineData("369", 512, null, null)]
+    public void NumbersOfAWallGoToTheirGrids(string source, int typeClass, int? vertical, int? horizontal)
+    {
+        var state = new ParsingState();
+        state.ElemClassIdx[102] = 3524;
+        state.SystemOccurrenceTypeIds[102] = (1, 3524, 7);
+        state.SystemTypeRoots[7] = (1, (ushort)typeClass, null);
+        var native = state.NativeParams[102] = new TfBlockDeserializer.NativeParams();
+        for (int i = 0; i < 2; i++)
+        {
+            native.Fields[$"{source}#{i}:m_fixedNum"] = 5 - i;
+            native.Fields[$"{source}#{i}:m_justify"] = 15 - i;
+            native.DoubleFields[$"{source}#{i}:m_angle"] = 25 - i;
+            native.DoubleFields[$"{source}#{i}:m_origin"] = 35 - i;
+        }
+        var wall = new Element { Id = 102, CategoryId = -2000011 };
+        ElementBuilder.ApplyNativeParams(new RevitFileInfo { Elements = [wall] }, state);
+
+        object? Value(int id) => wall.ReadParameters.FirstOrDefault(parameter => parameter.Id == id)?.Value;
+        foreach (var (verticalId, horizontalId, offset) in new[] { (-1013306, -1013307, 0), (-1013304, -1013305, 10) })
+            Assert.Equal((vertical + offset, horizontal + offset), ((int?)Value(verticalId), (int?)Value(horizontalId)));
+        foreach (var (verticalId, horizontalId, offset) in new[] { (-1013309, -1013310, 20.0), (-1013312, -1013313, 30.0) })
+            Assert.Equal((vertical + offset, horizontal + offset), ((double?)Value(verticalId), (double?)Value(horizontalId)));
+    }
+
+    [Theory]
+    [InlineData(1169, 1169)]
+    [InlineData(1169, 0)]
+    [InlineData(0, 1169)]
+    [InlineData(0, 0)]
+    public void TypeRulesBelongToTheLineSpecsThatExist(int u, int v)
+    {
+        var np = new TfBlockDeserializer.NativeParams();
+        np.Fields["513:m_oULineSpec"] = u;
+        np.Fields["513:m_oVLineSpec"] = v;
+        for (int i = 0; i < (u > 0 ? 1 : 0) + (v > 0 ? 1 : 0); i++)
+        {
+            np.Fields[$"1169#{i}:m_layoutType"] = 1;
+            np.Fields[$"1169#{i}:m_adjustBorder"] = 0;
+            np.DoubleFields[$"1169#{i}:m_spacing"] = i + 1;
+        }
+        var grids = ElementBuilder.CurtainTypeGrids(np)!;
+        Assert.Equal((true, u > 0 ? 1 : 0, u > 0 ? 1.0 : (double?)null, 0), grids[0]);
+        Assert.Equal((false, v > 0 ? 1 : 0, v > 0 ? (u > 0 ? 2.0 : 1.0) : (double?)null, 0), grids[1]);
+        // a rule that was not read leaves nothing to assign
+        np.Fields["1169#2:m_layoutType"] = 1;
+        np.Fields.Remove("1169#0:m_layoutType");
+        if (u > 0 || v > 0) Assert.Null(ElementBuilder.CurtainTypeGrids(np));
     }
 
     [Theory]

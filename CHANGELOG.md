@@ -459,6 +459,33 @@ API between minor releases.
   source geometry read of a scene now takes the levels from the class schema of the file too.
 - The unfilled faces of a void form (the cut of a roof window or a sink) are no longer drawn as a box around the solid geometry
   beside it (`ElementMeshes`, and so the scene and GLB).
+- Model text is drawn, the runs and landings of a demolished stair are not, and neither are two records of the document that hold
+  geometry without being elements (`AllPlanTopologies`, `KeynotingSystem`; `ElementMeshes`, and so the scene and GLB).
+- A scene lists more of the values the file stores: `None` for an empty phase of demolition of a Revit 2022 element, an empty
+  connection of a beam or column and an empty mullion of a curtain wall type, `Default` for a mullion type without a profile, the
+  panel and the mullions of a curtain wall type by name, further texts of choices (justification, structural usage, attachment,
+  column style, thermal properties and others), and numbers in the units of section properties, heat transfer, apparent power, pipe
+  roughness and slope, and currency.
+- The type of a system curtain panel has its material in files of Revit 2023 and later too, as a mullion type has (scene, compact
+  and full JSON).
+- Both grids of a curtain wall and of its type have their own number, justification, angle, offset, layout and spacing; the vertical
+  grid had those of the horizontal one. A basic wall no longer has values of a grid (scene, full JSON).
+- A family instance takes values from its own symbol and its type only, no longer from the symbols of joined, hosted or nested
+  elements, and keeps a stored zero; a value is read from the slot its definition names (scene, full JSON). Any other
+  element (a level, a grid, a slab edge, a rail, a family type) no longer repeats the values of a symbol it only refers to.
+- A data type id in a symbol record is no longer taken for the value of a parameter (scene, full JSON, IFC property sets).
+- A beam or column has its connections also where the reader has no parameter for the symbolic representation of its family, and
+  a column that is not of steel no longer has them, as in Revit (scene, compact and full JSON, IFC with the Revit
+  parameters).
+- An element in a design option has the names of the option set and the option instead of `Main Model` (scene, full JSON, IFC with
+  the Revit parameters).
+- The cross-section rotation of a brace is a quarter turn from its stored angle, as in Revit (scene, full JSON, IFC with the Revit
+  parameters).
+- A type whose record stores its name no longer has a type comment or a keynote as its name (scene, GLB, names of ceilings and curtain
+  wall types in IFC).
+- A scene shows the category of the element header (a foundation slab, a wall used as a curtain panel), `<By Category>` for a
+  structural material the file stores so, `No` for the analytical model of a wall that is not structural, and the sill height, the
+  offset from the host and the stick symbol location only for the families that have them in Revit.
 - A crafted file of a few kilobytes no longer ends the process with a stack overflow or keeps the reader busy without end. A class
   table that nests its templates, inline definitions or classes held by value deeper than 64, or in which a class holds itself or more
   than 100,000 parts by value, is refused like a damaged one, and a walk over a payload stops at a step budget set by its size, so

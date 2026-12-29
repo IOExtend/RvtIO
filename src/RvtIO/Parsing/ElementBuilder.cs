@@ -2195,9 +2195,8 @@ internal static partial class ElementBuilder
     }
 
     /// <summary>
-    /// Resolve an element's name. Priority: 1. Name table 2. Native 0xFFFF-block or schema-walk name 3. Block strings
-    /// (heuristic) 4. The name its record stores 5. Scan strings (heuristic, may be contaminated). A system type takes
-    /// the name its record stores before the block strings.
+    /// Resolve an element's name. Priority: 1. Name table 2. The name its record stores 3. Native 0xFFFF-block or schema-walk
+    /// name 4. Block strings (heuristic) 5. Scan strings (heuristic, may be contaminated).
     /// </summary>
     internal static string? ResolveElementName(uint eid, ParsingState state)
     {
@@ -2208,21 +2207,20 @@ internal static partial class ElementBuilder
         // a category element has the name its Category stores
         if (state.CategoryNames.TryGetValue(eid, out var category) && category is { BlockCount: 1, Name: not null })
             return category.Name.Length > 0 ? category.Name : null;
+        // SymbolInfo.m_name is the type's name. The names below are the first string of a block, which for a system
+        // type can be its Type Comments or Keynote
+        if (StoredRecordName(eid, state) is { } stored)
+            return stored.StartsWith(WideNativeParams.InternalNamePrefix, StringComparison.Ordinal) ? null : stored;
         if (state.NativeElementNames.TryGetValue(eid, out var nativeName))
             return nativeName;
         if (state.WideNames.TryGetValue(eid, out var wideName) && !string.IsNullOrWhiteSpace(wideName))
             return wideName;
-        // A duct or piping system type stores its name in its own SymbolInfo; the strings of its block and those found near
-        // its id can be another element's or a piece of one of its own, so the stored name comes before them
-        if (state.IsSystemType(eid) && StoredRecordName(eid, state) is { } systemTypeName)
-            return systemTypeName;
         // what is left is a string found near the id of a category element: that of another element
         if (state.IsCategoryElement(eid)) return null;
         if (state.SceneFallbackNames is { } sceneNames)
         {
-            // the same order as the read that keeps the strings: block strings, the stored name, then a string near the id
+            // the same order as the read that keeps the strings: block strings, then a string near the id
             if (sceneNames.TryGetValue(eid, out var sceneName)) return sceneName;
-            if (StoredRecordName(eid, state) is { } sceneStored) return sceneStored;
             if (state.ElemClassIdx.GetValueOrDefault(eid) is 3607 or 4065 && !state.ElemTable.ContainsKey(eid)) return null;
             return state.SceneFallbackScanNames?.GetValueOrDefault(eid);
         }
@@ -2230,7 +2228,6 @@ internal static partial class ElementBuilder
         if (state.ElemStrings.TryGetValue(eid, out var blkStrs))
             foundName = blkStrs.FirstOrDefault(StringScanner.IsValidElementName);
         if (foundName != null) return foundName;
-        if (StoredRecordName(eid, state) is { } stored) return stored;
         // SketchPlane (3607) and VarSketch (4065) declare no name; outside the element table nothing else names such a
         // record, so a string near its id is another one's
         if (state.ElemClassIdx.GetValueOrDefault(eid) is 3607 or 4065 && !state.ElemTable.ContainsKey(eid)) return null;
@@ -2695,12 +2692,22 @@ internal static partial class ElementBuilder
 
     /// <summary>
     /// "Design Option" (DESIGN_OPTION_PARAM, string) is "Main Model" for an element outside any
-    /// design option (DESIGN_OPTION_ID -1, or -4 on Material elements).
+    /// design option (DESIGN_OPTION_ID -1, or -4 on Material elements), and "set : option" for one in an option.
     /// </summary>
     internal static void ApplyDerivedDesignOptionName(RevitFileInfo info, Action<Element>? archiveParameters)
     {
+        DesignOptions? options = null;
         foreach (var e in ElementsWithParameterEdits(info.Elements, archiveParameters))
         {
+            // The element header names the option; DESIGN_OPTION_ID can still hold the default -1, so it cannot say "Main Model" here.
+            if (e.NativeHeaderDesignOptionId is int optionId && optionId != -1)
+            {
+                options ??= DesignOptions.Of(info.Elements);
+                if (options.SetOf(optionId) is int set && options.NameOf(set) is { } setName && options.NameOf(optionId) is { } optionName
+                    && !e.ReadParameters.Any(parameter => parameter.Id == -1013200))
+                    e.Parameters.Add(DesignOptionName(setName + " : " + optionName));
+                continue;
+            }
             if (e.TryApplyArchivedMainModelDesignOptionName()) continue;
             Parameter? option = null;
             bool hasName = false;
@@ -2718,8 +2725,10 @@ internal static partial class ElementBuilder
         }
     }
 
-    internal static Parameter MainModelDesignOptionName() =>
-        BipHelpers.MakeBipParam(-1013200, "DESIGN_OPTION_PARAM", StorageType.String, "Main Model");
+    internal static Parameter MainModelDesignOptionName() => DesignOptionName("Main Model");
+
+    private static Parameter DesignOptionName(string name) =>
+        BipHelpers.MakeBipParam(-1013200, "DESIGN_OPTION_PARAM", StorageType.String, name);
 
     /// <summary>
     /// Storage type of a file-defined parameter from its data spec (None when the file has no
@@ -3702,7 +3711,13 @@ internal static partial class ElementBuilder
             bool trussMember = e.SerializedHostId is int host && host > 0
                 && byId.TryGetValue(host, out var hostElement) && hostElement.Category == "OST_StructuralTruss";
             if (trussMember) e.Parameters.RemoveAll(p => p.Id == -1001586);
-            else SetParam(e, -1001586, "STRUCTURAL_BEND_DIR_ANGLE", StorageType.Double, rotation);
+            else
+            {
+                // The curve driver of a brace (m_structType 2) counts the angle from a quarter turn before Revit's zero.
+                if (e.NativeStructuralType == 2)
+                    rotation += rotation > Math.PI / 2 + 1e-9 ? -3 * Math.PI / 2 : Math.PI / 2;
+                SetParam(e, -1001586, "STRUCTURAL_BEND_DIR_ANGLE", StorageType.Double, rotation);
+            }
             archiveParameters?.Invoke(e);
         }
     }
@@ -3781,14 +3796,14 @@ internal static partial class ElementBuilder
             if (e.StructuralConnectionTypes is not { } connections || e.NativeMasterSymbolId is not int symbolId
                 || !byId.TryGetValue(symbolId, out var symbol) || symbol.SymbolFamilyId is not int familyId
                 || !byId.TryGetValue(familyId, out var family)
-                || family.ParameterById(-1005197)?.Value is not int symbolicRepresentation
-                || symbolicRepresentation != 1) continue;
+                || (family.FamilySymbolicRepresentation ?? family.ParameterById(-1005197)?.Value) is not 1) continue;
             if (e.CategoryId == -2001320)
             {
                 SetParam(e, -1018801, "STRUCT_CONNECTION_BEAM_START", StorageType.ElementId, connections.First);
                 SetParam(e, -1018802, "STRUCT_CONNECTION_BEAM_END", StorageType.ElementId, connections.Second);
             }
-            else if (e.CategoryId == -2001330)
+            // Only a column of steel has them (the group of -1018804 in CompactParameterListRules).
+            else if (e.CategoryId == -2001330 && family.FamilyStructuralMaterialType is null or 1)
             {
                 SetParam(e, -1018804, "STRUCT_CONNECTION_COLUMN_BASE", StorageType.ElementId, connections.First);
                 SetParam(e, -1018803, "STRUCT_CONNECTION_COLUMN_TOP", StorageType.ElementId, connections.Second);
@@ -5347,6 +5362,7 @@ internal static partial class ElementBuilder
             {
                 if (named.ParamId >= 0 || !NativeNamedParameters.VerifiedIds.Contains(named.ParamId)
                     || !ApiParameterDefinitions.TryGetStorage(named.ParamId, out var namedStorage)) continue;
+                if (isSymbolRecord && named is { ParamId: -1005500, Instance: true }) e.InstancesHaveStructuralMaterial = true;
                 bool namedUnset = (isSymbolRecord && named.Instance)
                     || (symbolAnalyticNone && named.ParamId is -1005430 or -1005432 or -1005433)
                     || namedStorage switch
@@ -5370,11 +5386,13 @@ internal static partial class ElementBuilder
                 EnsureParameterIndex();
                 byId.TryGetValue(named.ParamId, out var existing);
                 var namedStorage = FamilyParamStorageFromSpec(state, named.ParamId);
-                if (namedStorage == StorageType.None && existing is { StorageType: not StorageType.None })
-                    namedStorage = existing.StorageType;
+                // The definition says which slot holds the value; an earlier guess of the storage does not.
                 // A scene lists every parameter of the element; the exports take the others from the catalog of the file.
-                if (namedStorage == StorageType.None && sceneOnly && state.UserParameters?.TryGetDefinition(named.ParamId, out var definition) == true)
+                if (namedStorage == StorageType.None && (sceneOnly || existing != null)
+                    && state.UserParameters?.TryGetDefinition(named.ParamId, out var definition) == true)
                     namedStorage = definition.Storage;
+                if (namedStorage == StorageType.None && existing != null)
+                    namedStorage = existing.StorageType;
                 if (namedStorage == StorageType.None) continue;
                 bool namedUnset = (isSymbolRecord && named.Instance)
                     || namedStorage switch
@@ -5447,6 +5465,14 @@ internal static partial class ElementBuilder
                 ApplyFlexCurveGeometry(np, recordClass, (pid, st, val, force) => Apply(pid, st, val, force), e);
             else if (recordClass == 3910 && MullionPosition(np) is { } mullionPosition)
                 Apply(-1007362, StorageType.ElementId, mullionPosition, force: true); // MULLION_POSITION
+            if (recordClass == 2559 && CurtainTypeGrids(np) is { } grids)
+                foreach (var (horizontal, layout, spacing, adjust) in grids)
+                {
+                    Apply(horizontal ? -1013301 : -1013300, StorageType.Integer, layout, force: true); // SPACING_LAYOUT_*
+                    if (spacing is not double length) continue;
+                    Apply(horizontal ? -1013303 : -1013302, StorageType.Double, length, force: true); // SPACING_LENGTH_*
+                    Apply(horizontal ? -1013317 : -1013316, StorageType.Integer, adjust, force: true); // CURTAINGRID_ADJUST_BORDER_*
+                }
             if (doubleFields.TryGetValue("1709:m_rotation", out double curveDriverRotation) && double.IsFinite(curveDriverRotation))
                 e.CurveDriverRotation = curveDriverRotation;
             if (np.Fields.TryGetValue("1708:m_refLevelId", out int curveDriverLevel))
@@ -5464,9 +5490,10 @@ internal static partial class ElementBuilder
                 && doubleFields.TryGetValue("1801#1:m_offset", out double topLevelOffset)
                 && !np.Fields.ContainsKey("1801#2:m_elemId"))
                 e.FamilyLevelRefs = (baseLevelRef, baseLevelOffset, topLevelRef, topLevelOffset);
-            // Curtain grid SpacingRuleInst pair: first horizontal, then vertical.
-            if (np.Fields.ContainsKey("369#0:m_fixedNum") && np.Fields.ContainsKey("369#1:m_fixedNum")
-                && !np.Fields.ContainsKey("369#2:m_fixedNum"))
+            // A walk that does not reach the driver of a curtain wall leaves its queued pair: the horizontal grid, then the vertical one.
+            // A basic wall can queue such a pair too, without having a grid.
+            if (recordClass == 3524 && !np.Fields.ContainsKey("368#0:m_fixedNum") && np.Fields.ContainsKey("369#0:m_fixedNum")
+                && np.Fields.ContainsKey("369#1:m_fixedNum") && !np.Fields.ContainsKey("369#2:m_fixedNum") && IsCurtainWall((uint)e.Id, state))
             {
                 foreach (var (occurrence, number, justification, angle, origin) in new[]
                 {
@@ -5514,6 +5541,7 @@ internal static partial class ElementBuilder
                 e.SymbolFamilyId = symbolFamily;
             if (np.Fields.TryGetValue("1773:m_bIsHostBased", out int hostBased))
                 e.FamilyIsHostBased = hostBased != 0;
+            ApplyFamilyPlacement(np, e);
             if (np.Fields.TryGetValue("1772:m_refTypeIds@0", out int firstHostType)
                 && np.Fields.TryGetValue("1773:m_categoryId", out int familyCategory)
                 && np.Fields.TryGetValue("1773:m_isCurtainPanel", out int curtainPanel)
@@ -10268,7 +10296,6 @@ internal static partial class ElementBuilder
         var stringSymbols = new List<uint>();
         var integerSymbols = new List<uint>();
         var elementIdSymbols = new List<uint>();
-        var seen = new HashSet<uint>();
         var valuesBySymbol = new Dictionary<uint, (uint Id, object Value)[]>();
         var slots = new FamilyParameterIndex();
         if (edits != null) edits.Add(Apply);
@@ -10280,26 +10307,20 @@ internal static partial class ElementBuilder
             stringSymbols.Clear();
             integerSymbols.Clear();
             elementIdSymbols.Clear();
-            seen.Clear();
 
-            // Parameter edits leave the type and references unchanged. Read the archived
-            // references once, preserving their first occurrence in every matching map.
             uint type = e.TypeId > 0 ? (uint)e.TypeId : 0;
             var typeValues = type == 0 ? FamilySymbolValues.None : available.GetValueOrDefault(type);
             if ((typeValues & FamilySymbolValues.Strings) != 0) stringSymbols.Add(type);
             if ((typeValues & FamilySymbolValues.Integers) != 0) integerSymbols.Add(type);
-            if (e.ReadReferences is { } references)
+            // The instance names its own symbol (InstInfoBase.m_symbolId). Its other references are
+            // joined, hosted or nested elements, whose symbols hold values of those elements.
+            if (e.InstanceSymbolId is int own && own > 0 && (uint)own != type
+                && available.TryGetValue((uint)own, out var kinds))
             {
-                foreach (int id in references)
-                {
-                    if (id <= 0 || id == e.Id || (uint)id == type) continue;
-                    uint symbol = (uint)id;
-                    if (!available.TryGetValue(symbol, out var kinds) || !seen.Add(symbol)) continue;
-                    if ((kinds & FamilySymbolValues.Doubles) != 0) doubleSymbols.Add(symbol);
-                    if ((kinds & FamilySymbolValues.Strings) != 0) stringSymbols.Add(symbol);
-                    if ((kinds & FamilySymbolValues.Integers) != 0) integerSymbols.Add(symbol);
-                    if ((kinds & FamilySymbolValues.ElementIds) != 0) elementIdSymbols.Add(symbol);
-                }
+                if ((kinds & FamilySymbolValues.Doubles) != 0) doubleSymbols.Add((uint)own);
+                if ((kinds & FamilySymbolValues.Strings) != 0) stringSymbols.Add((uint)own);
+                if ((kinds & FamilySymbolValues.Integers) != 0) integerSymbols.Add((uint)own);
+                if ((kinds & FamilySymbolValues.ElementIds) != 0) elementIdSymbols.Add((uint)own);
             }
             // Doubles and element ids fill placeholders, so instance values go first.
             if ((typeValues & FamilySymbolValues.Doubles) != 0) doubleSymbols.Add(type);
@@ -10337,8 +10358,10 @@ internal static partial class ElementBuilder
                     }
                     else
                     {
-                        // Only fill in true placeholders. Never crush real string/double values.
+                        // Only fill in true placeholders. Never crush real string/double values,
+                        // nor a zero the element itself stores.
                         var p = e.ReadParameters[index];
+                        if (p.HasRevitValue && p.Value is 0 or 0.0) continue;
                         bool isPlaceholder = p.Value == null
                             || (p.Value is double d0 && d0 == 0.0)
                             || (p.Value is int i0 && (i0 == 0 || i0 == -1))
@@ -10366,6 +10389,7 @@ internal static partial class ElementBuilder
                     if (index < 0) continue; // Only fill existing parameters.
                     var p = e.ReadParameters[index];
                     if (p.StorageType != StorageType.Integer && p.StorageType != StorageType.None) continue;
+                    if (p.HasRevitValue && p.Value is 0 or 0.0) continue; // a stored value wins over a symbol's
                     bool isPlaceholder = p.Value == null
                         || (p.Value is int iv && (iv == 0 || iv == -1));
                     if (!isPlaceholder && !isInstanceSpecific) continue;
@@ -10824,8 +10848,15 @@ internal static partial class ElementBuilder
                 AddParameter(BipHelpers.MakeBipParam(id, name, st, value));
                 return;
             }
-            if (existing.Value is not int iv || NeedsReferenceEdit(iv, value, expectedCategoryId))
+            if (existing.Value is not int iv) existing.Value = value;
+            else if (NeedsReferenceEdit(iv, value, expectedCategoryId))
+            {
+                // The exports take the referenced material, also from a scratch read. The mark tells the scene that the
+                // file stores "<By Category>".
+                if (id == -1005500 && iv == -1 && (existing.FromNativeFields || existing.EqualsNativeFields))
+                    existing.ReplacesNativeFields = true;
                 existing.Value = value;
+            }
         }
 
         for (int index = start; index < end; index++)

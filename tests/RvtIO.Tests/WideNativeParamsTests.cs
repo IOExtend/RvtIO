@@ -16,7 +16,8 @@ public class WideNativeParamsTests
     private const int IdentifierId = 1, ElementIdId = 2, PlaneId = 3, LevelId = 4, PhasesId = 5, RoomId = 6, RootId = 7, SubRootId = 8, HolderId = 9,
         NamedParamId = 10, FamilyParamsId = 11, InlineParamsId = 12, QueuedParamsId = 13, XyzId = 14, CalculationPointId = 15, RegenHolderId = 16,
         PlainPointId = 17, PlanePointId = 18, BaseRailingAttrId = 19, StairsRailingAttrId = 20, OtherAttrId = 21,
-        SymbolId = 23, MullionTypeId = 24, SweepTypeId = 25;
+        SymbolId = 23, MullionTypeId = 24, SweepTypeId = 25, PanelTypeId = 26,
+        SpacingInstanceId = 27, WallGridDriverId = 28, OtherGridDriverId = 29, SpacingRuleId = 30, DrivenId = 31;
 
     private static SchemaField Field(string name, byte type, byte mods = 0, int? reference = null, int? fixedCount = null) =>
         new(name, type, mods, 0, fixedCount, reference, null, null);
@@ -49,6 +50,12 @@ public class WideNativeParamsTests
             new(SymbolId, "Symbol", 0, 1, [Field("m_renderStyleId", 14, 0, ElementIdId)], []),
             new(MullionTypeId, "SysMullionFamSym", SymbolId, 1, [Field("m_profileId", 14, 0, ElementIdId), Field("m_position", 1)], []),
             new(SweepTypeId, "CorniceAttr", SymbolId, 1, [], []),
+            new(PanelTypeId, "SysPanelFamSym", SymbolId, 1, [], []),
+            new(SpacingInstanceId, "SpacingRuleInst", 0, 1, [Field("m_fixedNum", 4), Field("m_justify", 4), Field("m_angle", 7), Field("m_origin", 7)], []),
+            new(WallGridDriverId, "WallCGDriver", 0, 1, [Field("m_vertical", 14, 0, SpacingInstanceId), Field("m_horizontal", 14, 0, SpacingInstanceId)], []),
+            new(OtherGridDriverId, "OtherCGDriver", 0, 1, [Field("m_vertical", 14, 0, SpacingInstanceId), Field("m_horizontal", 14, 0, SpacingInstanceId)], []),
+            new(SpacingRuleId, "SpacingRule", 0, 1, [Field("m_layoutType", 4), Field("m_adjustBorder", 4), Field("m_spacing", 7)], []),
+            new(DrivenId, "Driven", 0, 1, [Field("m_pDriver", 14, 2)], []),
         ],
     };
 
@@ -258,13 +265,41 @@ public class WideNativeParamsTests
     }
 
     [Fact]
-    public void Build_KeepsTheMaterialTheProfileAndThePositionOfAMullionType_AndNoMaterialOfAnotherType()
+    public void Build_KeepsTheMaterialTheProfileAndThePositionOfAMullionType_TheMaterialOfAPanelType_AndNoMaterialOfAnotherType()
     {
         var fields = Params.Build(Walk(MullionTypeId, w => { w.Write(77L); w.Write(-3L); w.Write((byte)1); }), MullionTypeId)!.Fields;
         Assert.Equal(77, fields["106:m_renderStyleId"]);
         Assert.Equal(-3, fields["3910:m_profileId"]);
         Assert.Equal(1, fields["3910:m_position"]);
+        Assert.Equal(78, Params.Build(Walk(PanelTypeId, w => w.Write(78L)), PanelTypeId)!.Fields["106:m_renderStyleId"]);
         Assert.DoesNotContain(Params.Build(Walk(SweepTypeId, w => w.Write(77L)), SweepTypeId)!.Fields.Keys, key => key.Contains("m_renderStyleId"));
+    }
+
+    [Theory]
+    [InlineData(WallGridDriverId, true)]
+    [InlineData(OtherGridDriverId, false)]
+    public void Build_KeepsTheGridPairOfTheDriverOfACurtainWall(int driver, bool kept)
+    {
+        var np = Params.Build(Walk(DrivenId, w =>
+        {
+            w.Write(1u); w.Write((ushort)driver);
+            w.Write(4); w.Write(1); w.Write(0.5); w.Write(2.0);
+            w.Write(7); w.Write(2); w.Write(0.25); w.Write(3.0);
+        }))!;
+        Assert.Equal(kept, np.Fields.ContainsKey("368#0:m_fixedNum"));
+        if (!kept) return;
+        Assert.Equal((4, 1, 0.5, 2.0), Grid(0));
+        Assert.Equal((7, 2, 0.25, 3.0), Grid(1));
+
+        (int, int, double, double) Grid(int i) => (np.Fields[$"368#{i}:m_fixedNum"], np.Fields[$"368#{i}:m_justify"],
+            np.DoubleFields[$"368#{i}:m_angle"], np.DoubleFields[$"368#{i}:m_origin"]);
+    }
+
+    [Fact]
+    public void Build_KeepsTheSpacingRuleOfACurtainWallType()
+    {
+        var np = Params.Build(Walk(DrivenId, w => { w.Write(1u); w.Write((ushort)SpacingRuleId); w.Write(2); w.Write(1); w.Write(5.5); }))!;
+        Assert.Equal((2, 1, 5.5), (np.Fields["1169#0:m_layoutType"], np.Fields["1169#0:m_adjustBorder"], np.DoubleFields["1169#0:m_spacing"]));
     }
 
     [Fact]

@@ -33,7 +33,7 @@ internal sealed partial class WideNativeParams
     ];
 
     /// <summary>Revit's internal names ("SecretInternal..." styles) are not the names Revit prints.</summary>
-    private const string InternalNamePrefix = "SecretInternal";
+    internal const string InternalNamePrefix = "SecretInternal";
 
     private static readonly Dictionary<string, int> NameFieldOrder = NameFields
         .Select((name, index) => (name, index)).ToDictionary(field => field.name, field => field.index, StringComparer.Ordinal);
@@ -109,7 +109,7 @@ internal sealed partial class WideNativeParams
             ["ParamValueDouble", "ParamValueInt", "ParamValueAString", "ParamValueElementId", "NamedParam", "ForgeTypeId", "FormatOptions", "AUnits",
                 "CompoundStructureLayer", "Connector", "ConnectorId", "SegmentConnectorCalculation", "MEPFamilyConnectorCalculationHvac",
                 "MEPFamilyConnectorCalculationPiping", "MEPFamilyConnectorCalculationElectrical", "SegmentConnectorPosition",
-                "DimSegInfo", "DimSegValue",
+                "DimSegInfo", "DimSegValue", "SpacingRuleInst", "SpacingRule",
                 .. (captureIfcHostMetadata ? new[] { "GridSegment" } : Array.Empty<string>())], ids: ids);
     }
 
@@ -310,8 +310,8 @@ internal sealed partial class WideNativeParams
         if (!walk.RootRead) return null;
         var np = new TfBlockDeserializer.NativeParams();
         // The Revit 2022 rule that reads the Material parameter of a wall sweep type from its render style does not hold for every
-        // type of a Revit 2025 file (Revit prints "None" for some with the same field set). The one of a mullion type does.
-        bool hasSymbolMaterial = rootClassId >= 0 && _walker.Class(rootClassId)?.Name == "SysMullionFamSym";
+        // type of a Revit 2025 file (Revit prints "None" for some with the same field set). The one of a mullion or system panel type does.
+        bool hasSymbolMaterial = rootClassId >= 0 && _walker.Class(rootClassId)?.Name is "SysMullionFamSym" or "SysPanelFamSym";
         // keyed captures: the key is "<2022 id>:<name>[@i|#]"; a root field is also kept under its bare name
         foreach (var c in walk.Captures)
         {
@@ -408,6 +408,7 @@ internal sealed partial class WideNativeParams
         }
 
         AddConnectorRecords(np, walk);
+        AddCurtainGridRecords(np, walk);
         AddDriveLine(np, walk, rootClassId);
         AddFlexCurveNodes(np, walk, rootClassId);
         AddSpotDimension(np, walk, rootClassId);
@@ -630,6 +631,35 @@ internal sealed partial class WideNativeParams
                 np.Fields[$"771#{owner}:calcOccurrence"] = occurrence;
             }
             calculations++;
+        }
+    }
+
+    /// <summary>The grids of a curtain wall under the keys of the Revit 2022 walk: the SpacingRuleInst pair of its CGDriver
+    /// (vertical, then horizontal) and the SpacingRule of each line spec of its type (<c>CopyOccurrence</c>).</summary>
+    private void AddCurtainGridRecords(TfBlockDeserializer.NativeParams np, WideBlockWalker.Walk walk)
+    {
+        var instances = new List<Dictionary<string, object?>>();
+        int rules = 0;
+        foreach (var (classId, queueIndex, values) in walk.Records)
+        {
+            string name = _walker.Class(classId)!.Name;
+            if (name == "SpacingRuleInst" && queueIndex >= 0 && queueIndex < walk.Queue.Count
+                && _walker.Class(walk.Queue[queueIndex])?.Name is "WallCGDriver")
+                instances.Add(values);
+            if (name != "SpacingRule") continue;
+            string prefix = "1169#" + (rules++).ToString(CultureInfo.InvariantCulture) + ":";
+            np.Fields[prefix + "m_layoutType"] = Int(values, "m_layoutType", 0);
+            np.Fields[prefix + "m_adjustBorder"] = Int(values, "m_adjustBorder", 0);
+            np.DoubleFields[prefix + "m_spacing"] = Real(values, "m_spacing");
+        }
+        if (instances.Count != 2) return;
+        for (int i = 0; i < 2; i++)
+        {
+            string prefix = "368#" + i.ToString(CultureInfo.InvariantCulture) + ":";
+            np.Fields[prefix + "m_fixedNum"] = Int(instances[i], "m_fixedNum", 0);
+            np.Fields[prefix + "m_justify"] = Int(instances[i], "m_justify", 0);
+            np.DoubleFields[prefix + "m_angle"] = Real(instances[i], "m_angle");
+            np.DoubleFields[prefix + "m_origin"] = Real(instances[i], "m_origin");
         }
     }
 

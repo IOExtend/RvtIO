@@ -29,8 +29,8 @@ public class SystemTypeLinkTests
         Assert.Equal("Stored name", ElementBuilder.ResolveElementName(1100, state));
         Assert.Equal("In its block", ElementBuilder.ResolveElementName(1200, state));
         Assert.Equal("Table name", ElementBuilder.ResolveElementName(1300, state));
-        // the order of the sources is that of a system type only
-        Assert.Equal("In its block", ElementBuilder.ResolveElementName(1400, state));
+        // as of any other symbol
+        Assert.Equal("Stored name", ElementBuilder.ResolveElementName(1400, state));
     }
 
     [Fact]

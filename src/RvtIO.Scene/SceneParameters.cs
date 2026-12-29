@@ -1,9 +1,7 @@
 using System.Globalization;
 using IOScene;
 using RvtIO.BuiltIns;
-#if !RVTIO_NATIVE_CORE
 using RvtIO.Compact;
-#endif
 using RvtIO.Model;
 using RvtIO.Parsing;
 
@@ -65,14 +63,20 @@ internal sealed class SceneParameters
         string? recordClass = RecordClass(element);
         var parameters = element.ReadParameters.ToList();
         bool hasPhase = parameters.Exists(parameter => parameter is { Id: (int)BuiltInParameter.PHASE_CREATED, HasRevitValue: true } && IsStored(parameter));
+        // Independent justification has a value at each end; Revit then hides the common ones, which the record keeps.
+        bool endsJustified = parameters.Exists(parameter => parameter is { Id: (int)BuiltInParameter.YZ_JUSTIFICATION, Value: 1 } && IsStored(parameter));
         foreach (var parameter in parameters)
         {
+            if (endsJustified && parameter.Id is (int)BuiltInParameter.Y_JUSTIFICATION or (int)BuiltInParameter.Z_JUSTIFICATION) continue;
             if (IsIfcParameter(parameter.Id) && parameter.Value is not string)
                 continue;
-            if (Caption(parameter) is not { } caption) continue;
+            if (!IsListed(element, parameter.Id) || Caption(parameter) is not { } caption) continue;
             bool isExact = IsStored(parameter) || !isType && parameters.Count(other => other.Id == parameter.Id) == 1 && IsDerived(element, recordClass, parameter.Id);
-            if ((parameter.Id < 0 ? BuiltInText(parameter, isType, hasPhase, isExact) : UserText(parameter, isType)) is { } text
-                && (parameter.Id > 0 || parameter.StorageType == StorageType.String || written.Add((caption, text))))
+            // A wall that is not structural has no analytical model, whatever its own flag stores.
+            bool noModel = recordClass == "SWall" && parameter.Id == (int)BuiltInParameter.STRUCTURAL_ANALYTICAL_MODEL && IsStored(parameter)
+                && parameters.Exists(other => other is { Id: (int)BuiltInParameter.WALL_STRUCTURAL_SIGNIFICANT, Value: 0 } && IsStored(other));
+            if ((noModel ? "No" : parameter.Id < 0 ? BuiltInText(element, parameter, isType, hasPhase, isExact) : UserText(parameter, isType)) is { } text
+                && (parameter.Id > 0 || parameter.StorageType == StorageType.String || IsOfCurtainGrid(parameter.Id) || written.Add((caption, text))))
                 Add(parameter.Id, caption, text);
         }
         foreach (var (id, label, value) in IfcParameters(element))
@@ -88,6 +92,32 @@ internal sealed class SceneParameters
         }
         return properties;
     }
+
+    /// <summary>Whether Revit lists a parameter that the reader fills for more elements than have it.</summary>
+    private bool IsListed(Element element, int id) => id switch
+    {
+        (int)BuiltInParameter.INSTANCE_SILL_HEIGHT_PARAM =>
+            (CompactHeaderCategory.Of(element) ?? element.CategoryId) is (int)BuiltInCategory.OST_Doors or (int)BuiltInCategory.OST_Windows
+            && element.FamilyCurveDriver == FamilyCurveDriverKind.None && FamilyOf(element)?.FamilyInstancesHaveSill == true,
+        (int)BuiltInParameter.INSTANCE_FREE_HOST_OFFSET_PARAM =>
+            element.FamilyCurveDriver == FamilyCurveDriverKind.Generic
+            || element.FamilyCurveDriver == FamilyCurveDriverKind.None && FamilyOf(element)?.FamilyInstancesHaveHostOffset == true
+                && CompactHeaderCategory.Of(element) != (int)BuiltInCategory.OST_StructuralFoundation,
+        // Listed with a symbolic representation of the family (CompactFramingUserData), but not for a brace.
+        (int)BuiltInParameter.STRUCTURAL_STICK_SYMBOL_LOCATION =>
+            element.NativeStructuralType != 2 && FamilyOf(element)?.FamilySymbolicRepresentation is not (null or 0),
+        // A column has a base and a top level; a second "Level" beside the one it is associated with can be either.
+        (int)BuiltInParameter.FAMILY_LEVEL_PARAM => element.CategoryId is not ((int)BuiltInCategory.OST_Columns or (int)BuiltInCategory.OST_StructuralColumns)
+            || !element.ReadParameters.Any(other => other is { Id: (int)BuiltInParameter.LEVEL_PARAM, Value: int level } && level > 0),
+        _ => true,
+    };
+
+    private Element? FamilyOf(Element element) => _document.GetTypeElement(element)?.SymbolFamilyId is int family ? _document.GetElement(family) : null;
+
+    // The two grids of a curtain wall share their captions (Revit tells them apart by group), and their values are separate even
+    // when equal.
+    private static bool IsOfCurtainGrid(int id) =>
+        id is >= (int)BuiltInParameter.CURTAINGRID_USE_CURVE_DIST_HORIZ and <= (int)BuiltInParameter.SPACING_LAYOUT_VERT;
 
     /// <summary>The caption Revit shows, else the name the reader has; null for a parameter of the file whose name is not known.</summary>
     private string? Caption(Parameter parameter)
@@ -128,17 +158,28 @@ internal sealed class SceneParameters
         };
     }
 
-    private string? BuiltInText(Parameter parameter, bool isType, bool hasPhase, bool isExact)
+    private string? BuiltInText(Element element, Parameter parameter, bool isType, bool hasPhase, bool isExact)
     {
+        if (isType && parameter.Id == (int)BuiltInParameter.STRUCTURAL_MATERIAL_PARAM && element.InstancesHaveStructuralMaterial == true) return null;
+        // The reader marks a stored "<By Category>" whose value it replaced with a referenced material for the exports.
+        if (parameter is { Id: (int)BuiltInParameter.STRUCTURAL_MATERIAL_PARAM, ReplacesNativeFields: true }) return "<By Category>";
         if (parameter.StorageType == StorageType.String) return parameter.HasRevitValue ? parameter.Value as string : null;
         // The file names its types and references by id; the names of the type are in the scene element.
         if (Parameter.IsTypeElementIdParameter(parameter.Id)) return parameter.SourceElementId;
         if (!parameter.HasRevitValue)
-            return IsStored(parameter) && parameter is { StorageType: StorageType.ElementId, Value: -1 } ? parameter.Id switch
+            return parameter is { StorageType: StorageType.ElementId, Value: -1 } ? parameter.Id switch
             {
-                (int)BuiltInParameter.PHASE_DEMOLISHED when hasPhase => "None",
-                (int)BuiltInParameter.WALL_HEIGHT_TYPE when !isType => "Unconnected",
-                _ => null,
+                // A Revit 2022 record stores the empty phase and connections as well; the reader keeps them beside its own default.
+                (int)BuiltInParameter.PHASE_DEMOLISHED => hasPhase && (IsStored(parameter) || element.SerializedDemolishedPhaseId == -1) ? "None" : null,
+                (int)BuiltInParameter.STRUCT_CONNECTION_BEAM_START or (int)BuiltInParameter.STRUCT_CONNECTION_BEAM_END
+                    or (int)BuiltInParameter.STRUCT_CONNECTION_COLUMN_BASE or (int)BuiltInParameter.STRUCT_CONNECTION_COLUMN_TOP =>
+                    element.StructuralConnectionTypes != null ? "None" : null,
+                (int)BuiltInParameter.WALL_HEIGHT_TYPE when isType => null,
+                // A corner mullion has neither a position nor a profile in Revit.
+                (int)BuiltInParameter.MULLION_PROFILE when !element.ReadParameters.Any(other => other.Id == (int)BuiltInParameter.MULLION_POSITION) => null,
+                // The type of a basic wall holds the fields of the mullions too.
+                _ when parameter.Id != (int)BuiltInParameter.MULLION_PROFILE && IsFamilyTypeReference(parameter.Id) && RecordClass(element) != "NewCurtainWallType" => null,
+                _ => IsStored(parameter) ? Choices.GetValueOrDefault((parameter.Id, -1)) : null,
             } : null;
         if (!isExact) return parameter.SourceElementId;
         ApiParameterDefinitions.TryGet(parameter.Id, out _, out _, out string spec);
@@ -147,7 +188,8 @@ internal sealed class SceneParameters
             StorageType.Double when parameter.Value is double value => Measure(value, spec),
             StorageType.Integer when parameter.Value is int value => UnitSchemaEvaluator.DisplayNameKey(spec) switch
             {
-                BoolSpec => value != 0 ? "Yes" : "No",
+                // Any other number, such as -1, is no answer.
+                BoolSpec => value switch { 0 => "No", 1 => "Yes", _ => null },
                 IntegerSpec => value.ToString(CultureInfo.InvariantCulture),
                 _ => Choices.GetValueOrDefault((parameter.Id, value)),
             },
@@ -183,9 +225,15 @@ internal sealed class SceneParameters
         if (parameter.Value is not int id) return parameter.SourceElementId;
         // A negative id is a choice of Revit, not an element.
         if (Choices.TryGetValue((parameter.Id, id), out string? choice)) return choice;
-        if ((parameter.Id == (int)BuiltInParameter.MULLION_PROFILE ? NameOfFamilyType(id) : NameOfReference(id)) is not { } name) return parameter.SourceElementId;
+        if ((IsFamilyTypeReference(parameter.Id) ? NameOfFamilyType(id) : NameOfReference(id)) is not { } name) return parameter.SourceElementId;
         return parameter.Id == (int)BuiltInParameter.WALL_HEIGHT_TYPE ? "Up to level: " + name : name;
     }
+
+    /// <summary>The profile of a mullion type, and the panel and the mullions of a curtain wall type.</summary>
+    private static bool IsFamilyTypeReference(int id) => (BuiltInParameter)id is BuiltInParameter.MULLION_PROFILE or BuiltInParameter.AUTO_PANEL_WALL
+        or BuiltInParameter.AUTO_MULLION_INTERIOR_VERT or BuiltInParameter.AUTO_MULLION_INTERIOR_HORIZ
+        or BuiltInParameter.AUTO_MULLION_BORDER1_VERT or BuiltInParameter.AUTO_MULLION_BORDER1_HORIZ
+        or BuiltInParameter.AUTO_MULLION_BORDER2_VERT or BuiltInParameter.AUTO_MULLION_BORDER2_HORIZ;
 
     /// <summary>The names the type and its family store themselves, which the reader joins with a colon alone; a name can hold a colon.</summary>
     private string? NameOfFamilyType(int id) =>
@@ -232,7 +280,19 @@ internal sealed class SceneParameters
         ["autodesk.spec.aec.electrical:power"] = (Foot * Foot, "W"),
         ["autodesk.spec.aec.electrical:wattage"] = (Foot * Foot, "W"),
         ["autodesk.spec.aec.piping:flow"] = (Foot * Foot * Foot * 1000, "L/s"),
+        ["autodesk.spec.aec.electrical:apparentPower"] = (Foot * Foot, "VA"),
         ["autodesk.spec.aec.structural:force"] = (Foot / 1000, "kN"),
+        ["autodesk.spec.aec.structural:sectionProperty"] = (30.48, "cm"),
+        ["autodesk.spec.aec.structural:sectionArea"] = (30.48 * 30.48, "cm²"),
+        ["autodesk.spec.aec.structural:sectionModulus"] = (30.48 * 30.48 * 30.48, "cm³"),
+        ["autodesk.spec.aec.structural:momentOfInertia"] = (30.48 * 30.48 * 30.48 * 30.48, "cm⁴"),
+        ["autodesk.spec.aec.structural:reinforcementVolume"] = (30.48 * 30.48 * 30.48, "cm³"),
+        ["autodesk.spec.aec.structural:surfaceAreaPerUnitLength"] = (Foot, "m²/m"),
+        ["autodesk.spec.aec.structural:weightPerUnitLength"] = (1 / 9.80665, "kgf/m"),
+        ["autodesk.spec.aec.energy:heatTransferCoefficient"] = (1, "W/(m²·K)"),
+        ["autodesk.spec.aec.piping:roughness"] = (304.8, "mm"),
+        ["autodesk.spec.aec.piping:slope"] = (100, "%"),
+        ["autodesk.spec.measurable:currency"] = (1, ""),
     };
 
     /// <summary>The texts Revit shows for the stored number of a choice, each seen in its output. A number not listed is left out.</summary>
@@ -247,15 +307,72 @@ internal sealed class SceneParameters
         [((int)BuiltInParameter.WALL_KEY_REF_PARAM, 0)] = "Wall Centerline",
         [((int)BuiltInParameter.WALL_KEY_REF_PARAM, 2)] = "Finish Face: Exterior",
         [((int)BuiltInParameter.WALL_KEY_REF_PARAM, 3)] = "Finish Face: Interior",
+        [((int)BuiltInParameter.WALL_KEY_REF_PARAM, 4)] = "Core Face: Exterior",
+        [((int)BuiltInParameter.WALL_KEY_REF_PARAM, 5)] = "Core Face: Interior",
         [((int)BuiltInParameter.TYPE_WALL_CLOSURE, 0)] = "By host",
         [((int)BuiltInParameter.STAIRS_RAILING_CONNECTION, 0)] = "Trim",
+        [((int)BuiltInParameter.STAIRS_RAILING_CONNECTION, 1)] = "Weld",
         [((int)BuiltInParameter.STAIRS_RAILING_ANGLED_CONNECTION, 0)] = "Add Vertical/Horizontal Segments",
         [((int)BuiltInParameter.STAIRS_RAILING_TANGENT_CONNECTION, 2)] = "Extend Rails to Meet",
+        [((int)BuiltInParameter.SPACING_LAYOUT_VERT, 0)] = "None",
         [((int)BuiltInParameter.SPACING_LAYOUT_VERT, 1)] = "Fixed Distance",
+        [((int)BuiltInParameter.SPACING_LAYOUT_VERT, 3)] = "Maximum Spacing",
+        [((int)BuiltInParameter.SPACING_LAYOUT_HORIZ, 0)] = "None",
+        [((int)BuiltInParameter.SPACING_LAYOUT_HORIZ, 1)] = "Fixed Distance",
+        [((int)BuiltInParameter.SPACING_LAYOUT_HORIZ, 3)] = "Maximum Spacing",
+        // The stored justification counts along each grid's own direction: the two grids use different numbers.
+        [((int)BuiltInParameter.SPACING_JUSTIFICATION_HORIZ, 1)] = "Beginning",
+        [((int)BuiltInParameter.SPACING_JUSTIFICATION_VERT, 4)] = "Beginning",
+        [((int)BuiltInParameter.SPACING_JUSTIFICATION_VERT, 2)] = "Center",
+        [((int)BuiltInParameter.SPACING_JUSTIFICATION_VERT, 5)] = "End",
+        [((int)BuiltInParameter.AUTO_JOIN_CONDITION_WALL, 0)] = "Not Defined",
         [((int)BuiltInParameter.AUTO_JOIN_CONDITION_WALL, 1)] = "Vertical Grid Continuous",
+        [((int)BuiltInParameter.AUTO_JOIN_CONDITION_WALL, 4)] = "Border and Horizontal Grid Continuous",
+        [((int)BuiltInParameter.ANALYTICAL_DEFINE_THERMAL_PROPERTIES_BY, 0)] = "Building Type",
         [((int)BuiltInParameter.ANALYTICAL_DEFINE_THERMAL_PROPERTIES_BY, 1)] = "Schematic Type",
         [((int)BuiltInParameter.MULLION_POSITION, -3)] = "Perpendicular to Face",
         [((int)BuiltInParameter.MULLION_PROFILE, -3)] = "System Mullion Profile: Rectangular",
+        [((int)BuiltInParameter.MULLION_PROFILE, -1)] = "Default",
+        [((int)BuiltInParameter.STRUCTURAL_MATERIAL_PARAM, -1)] = "<By Category>",
+        [((int)BuiltInParameter.AUTO_MULLION_INTERIOR_VERT, -1)] = "None",
+        [((int)BuiltInParameter.AUTO_MULLION_INTERIOR_HORIZ, -1)] = "None",
+        [((int)BuiltInParameter.AUTO_MULLION_BORDER1_VERT, -1)] = "None",
+        [((int)BuiltInParameter.AUTO_MULLION_BORDER1_HORIZ, -1)] = "None",
+        [((int)BuiltInParameter.AUTO_MULLION_BORDER2_VERT, -1)] = "None",
+        [((int)BuiltInParameter.AUTO_MULLION_BORDER2_HORIZ, -1)] = "None",
+        [((int)BuiltInParameter.WALL_HEIGHT_TYPE, -1)] = "Unconnected",
         [((int)BuiltInParameter.ROOF_EAVE_CUT_PARAM, 33615)] = "Plumb Cut",
+        [((int)BuiltInParameter.ROOF_EAVE_CUT_PARAM, 33618)] = "Two Cut - Square",
+        [((int)BuiltInParameter.ROOF_EAVE_CUT_PARAM, 33619)] = "Two Cut - Plumb",
+        [((int)BuiltInParameter.Z_JUSTIFICATION, 0)] = "Top",
+        [((int)BuiltInParameter.Z_JUSTIFICATION, 2)] = "Origin",
+        [((int)BuiltInParameter.Z_JUSTIFICATION, 3)] = "Bottom",
+        [((int)BuiltInParameter.Y_JUSTIFICATION, 0)] = "Left",
+        [((int)BuiltInParameter.Y_JUSTIFICATION, 2)] = "Origin",
+        [((int)BuiltInParameter.Y_JUSTIFICATION, 3)] = "Right",
+        [((int)BuiltInParameter.YZ_JUSTIFICATION, 0)] = "Uniform",
+        [((int)BuiltInParameter.YZ_JUSTIFICATION, 1)] = "Independent",
+        [((int)BuiltInParameter.INSTANCE_STRUCT_USAGE_PARAM, 0)] = "Other",
+        [((int)BuiltInParameter.INSTANCE_STRUCT_USAGE_PARAM, 3)] = "Girder",
+        [((int)BuiltInParameter.INSTANCE_STRUCT_USAGE_PARAM, 4)] = "Joist",
+        [((int)BuiltInParameter.INSTANCE_STRUCT_USAGE_PARAM, 6)] = "Other",
+        [((int)BuiltInParameter.STRUCTURAL_BEAM_START_ATTACHMENT_TYPE, 1)] = "Distance",
+        [((int)BuiltInParameter.STRUCTURAL_BEAM_START_ATTACHMENT_TYPE, 4)] = "End Elevation",
+        [((int)BuiltInParameter.STRUCTURAL_BEAM_END_ATTACHMENT_TYPE, 1)] = "Distance",
+        [((int)BuiltInParameter.STRUCTURAL_BEAM_END_ATTACHMENT_TYPE, 4)] = "End Elevation",
+        [((int)BuiltInParameter.STRUCTURAL_STICK_SYMBOL_LOCATION, 0)] = "Center of Geometry",
+        [((int)BuiltInParameter.STRUCTURAL_STICK_SYMBOL_LOCATION, 1)] = "Top of Geometry",
+        [((int)BuiltInParameter.STRUCTURAL_STICK_SYMBOL_LOCATION, 3)] = "Location Line",
+        [((int)BuiltInParameter.SLANTED_COLUMN_TYPE_PARAM, 0)] = "Vertical",
+        [((int)BuiltInParameter.COLUMN_TOP_ATTACH_JUSTIFICATION_PARAM, 0)] = "Minimum Intersection",
+        [((int)BuiltInParameter.COLUMN_TOP_ATTACH_JUSTIFICATION_PARAM, 2)] = "Maximum Intersection",
+        [((int)BuiltInParameter.STAIRS_TRISERTYPE_RISER_TREAD_CONNECTION, 0)] = "Extend Riser Behind Tread",
+        [((int)BuiltInParameter.STAIRS_TRISERTYPE_RISER_TREAD_CONNECTION, 1)] = "Extend Tread Under Riser",
+        [((int)BuiltInParameter.RAMP_ATTR_SHAPE, 1)] = "Solid",
+        [((int)BuiltInParameter.RBS_PIPE_FLOW_STATE_PARAM, 0)] = "Laminar",
+        [((int)BuiltInParameter.RBS_CURVE_VERT_OFFSET_PARAM, 0)] = "Middle",
+        [((int)BuiltInParameter.RBS_CURVE_VERT_OFFSET_PARAM, 1)] = "Bottom",
+        [((int)BuiltInParameter.RBS_CURVE_HOR_OFFSET_PARAM, 0)] = "Center",
+        [((int)BuiltInParameter.ROOF_RAFTER_OR_TRUSS_PARAM, 0)] = "Truss",
     };
 }
