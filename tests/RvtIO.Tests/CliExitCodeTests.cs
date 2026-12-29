@@ -79,18 +79,22 @@ public class CliExitCodeTests
         return (process.ExitCode, error.Result);
     }
 
-    internal static void WriteSyntheticRvt(string path, byte[]? extraPartition = null, bool standaloneFamily = false)
+    internal static void WriteSyntheticRvt(string path, byte[]? extraPartition = null, bool standaloneFamily = false, int elementCount = 1)
     {
         using var elemTable = new MemoryStream();
         using (var writer = new BinaryWriter(elemTable))
         {
             writer.Write((ushort)1312);
-            writer.Write(1);
-            writer.Write(12345); writer.Write(100); writer.Write(64);
-            writer.Write(523); writer.Write(999); writer.Write(7); writer.Write(42);
+            writer.Write(elementCount);
+            for (int i = 0; i < elementCount; i++)
+            {
+                writer.Write(12345 + i); writer.Write(100 + i); writer.Write(64);
+                writer.Write(523); writer.Write(999); writer.Write(7); writer.Write(42);
+            }
         }
         byte[] intactPartition = CoverageCensusTests.Partition(
-            CoverageCensusTests.Block(false, CoverageCensusTests.R(12345, CoverageCensusTests.Body("Plain", 5, 0, 0, 0))));
+            CoverageCensusTests.Block(false, Enumerable.Range(0, elementCount)
+                .Select(i => CoverageCensusTests.R((uint)(12345 + i), CoverageCensusTests.Body("Plain", 5, 0, 0, 0))).ToArray()));
         var streams = new List<(string Path, byte[] Bytes)>
         {
             ("Global/ElemTable", RvtIO.Writing.PageCodec.EncodePadded(RvtIO.Writing.GzipMember.Write(elemTable.ToArray()))),
@@ -103,6 +107,51 @@ public class CliExitCodeTests
         if (standaloneFamily)
             streams.Add(("PartAtom", "<entry/>"u8.ToArray()));
         CoverageCensusTests.WriteFile(path, streams.ToArray());
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(4201)]
+    public void FullJsonIsUnindentedByDefaultAndKeepsTheIndentedFormatOnRequest(int count)
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "rvtio-cli-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            string rvt = Path.Combine(directory, "input.rvt");
+            WriteSyntheticRvt(rvt, elementCount: count);
+            string full = Path.Combine(directory, "full.json");
+            string indented = Path.Combine(directory, "indented.json");
+            var (exit, error) = RunWithOutput(rvt, "--full-json", full);
+            Assert.True(exit == RvtExitCodes.Success, error);
+            (exit, error) = RunWithOutput(rvt, indented, "--json-full", "--json-indent");
+            Assert.True(exit == RvtExitCodes.Success, error);
+
+            string compactText = File.ReadAllText(full), indentedText = File.ReadAllText(indented);
+            using var compactDoc = JsonDocument.Parse(compactText);
+            using var indentedDoc = JsonDocument.Parse(indentedText);
+            Assert.Equal(count, compactDoc.RootElement.GetProperty("Elements").GetArrayLength());
+            var options = new JsonSerializerOptions
+            {
+                Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+            };
+            Assert.Equal(JsonSerializer.Serialize(indentedDoc.RootElement, options), compactText);
+            options = new JsonSerializerOptions(options) { WriteIndented = true };
+            Assert.Equal(JsonSerializer.Serialize(compactDoc.RootElement, options), indentedText);
+            Assert.True(compactText.Length < indentedText.Length);
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    [Theory]
+    [InlineData("output.json")]
+    [InlineData("output.ifc")]
+    [InlineData("output.glb")]
+    public void JsonIndentWithoutFullOutputIsAUsageError(string output)
+    {
+        var (exit, error) = RunWithOutput("missing.rvt", output, "--json-indent");
+        Assert.Equal(1, exit);
+        Assert.Contains("--json-indent requires full JSON output", error);
     }
 
     [Fact]
