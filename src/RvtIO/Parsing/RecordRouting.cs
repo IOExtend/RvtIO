@@ -34,7 +34,8 @@ internal static class RecordRouting
         internal required PartitionFraming.Tags Tags { get; init; }
         internal required int IdWidth { get; init; }
         internal Dictionary<ulong, List<int>> Holders { get; } = [];
-        /// <summary>SHA-256 over all items (the three channels in file order) of one element in one partition stream.</summary>
+        /// <summary>What tells the copies of one element apart: SHA-256 over all its items (the three channels in file order) in one
+        /// partition stream, or their total length where no other copy of the element has that length.</summary>
         internal Dictionary<(ulong Owner, int Partition), byte[]> Digests { get; } = [];
         /// <summary>Stored length of each partition stream: the reader decompresses the longest first.</summary>
         internal Dictionary<int, long> StreamLengths { get; } = [];
@@ -99,10 +100,12 @@ internal static class RecordRouting
 
     /// <summary>The census of partition streams the reader has already cut by their framing (<see cref="PartitionFraming.Framed"/>,
     /// with <see cref="PartitionFraming.Framed.KeyedRecordCount"/> counted), so no stream is read or inflated a second time. It holds
-    /// what <see cref="Collect"/> gives for the same streams, except that digests are taken only of the elements several partitions
-    /// hold, the only ones <see cref="Current"/> compares. False, with the census untouched, when a stream has no framing, no
-    /// partition number, a number another stream has too, or another id width.</summary>
-    internal static bool TryCollectFramed(Census census, IReadOnlyList<PartitionFraming.Framed?> frames, IReadOnlyList<long> streamLengths)
+    /// what <see cref="Collect"/> gives for the same streams, except that digests are taken only of the elements <see cref="Current"/>
+    /// compares: those with a row that several partitions hold. Copies are read only where their lengths leave the answer open.
+    /// False, with the census untouched, when a stream has no framing, no partition number, a number another stream has too, or
+    /// another id width.</summary>
+    internal static bool TryCollectFramed(Census census, IReadOnlyList<ElemTableLayout.Row> rows,
+        IReadOnlyList<PartitionFraming.Framed?> frames, IReadOnlyList<long> streamLengths)
     {
         if (frames.Count != streamLengths.Count) return false;
         var partitions = new HashSet<int>();
@@ -125,7 +128,17 @@ internal static class RecordRouting
             foreach (var item in frame.Items) AddProjectItem(census, partition, item.Owner, item.Offset, item.Length);
         }
 
-        if (!census.Holders.Values.Any(holders => holders.Count > 1)) return true;
+        var repeated = new HashSet<ulong>();
+        foreach (var row in rows)
+            if (census.Holders.TryGetValue((ulong)row.Id, out var holders) && holders.Count > 1) repeated.Add((ulong)row.Id);
+        if (repeated.Count == 0) return true;
+        var copyLengths = new Dictionary<(ulong Owner, int Partition), long>();
+        foreach (var item in census.Items)
+            if (repeated.Contains(item.Owner))
+            {
+                copyLengths.TryGetValue((item.Owner, item.Partition), out long length);
+                copyLengths[(item.Owner, item.Partition)] = length + item.Length;
+            }
         foreach (var frame in frames)
         {
             int partition = frame!.Partition!.Value;
@@ -134,9 +147,17 @@ internal static class RecordRouting
             {
                 foreach (var item in frame.Items)
                 {
-                    if (census.Holders[item.Owner].Count < 2) continue;
+                    if (!repeated.Contains(item.Owner) || census.Digests.ContainsKey((item.Owner, partition))) continue;
                     if (!hashers.TryGetValue(item.Owner, out var hasher))
+                    {
+                        long length = copyLengths[(item.Owner, partition)];
+                        if (!census.Holders[item.Owner].Exists(other => other != partition && copyLengths[(item.Owner, other)] == length))
+                        {
+                            census.Digests[(item.Owner, partition)] = BitConverter.GetBytes(length);
+                            continue;
+                        }
                         hashers[item.Owner] = hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                    }
                     var (bytes, start) = frame.ReadItem(item);
                     hasher.AppendData(bytes.AsSpan(start, item.Length));
                 }

@@ -2725,7 +2725,7 @@ public partial class RvtFileReader
             if (framed[index] == null)
             { diag?.WriteLine($"Record routing: not applied (framing of partition {names[index]}: {framingFailures[index]})"); return null; }
         }
-        if (!RecordRouting.TryCollectFramed(inputs.Census, framed, streamLengths))
+        if (!RecordRouting.TryCollectFramed(inputs.Census, inputs.Rows, framed, streamLengths))
             return PlanRecordRouting(inputs, partStor, names, diag, recoverTypeIds, streamInput);
         diag?.WriteLine("Record routing: census taken from the framed partition streams");
         return FinishRouting(inputs, diag, recoverTypeIds);

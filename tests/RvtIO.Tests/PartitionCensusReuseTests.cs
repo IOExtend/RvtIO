@@ -272,9 +272,16 @@ public sealed class PartitionCensusReuseTests : IDisposable
     }
 
     [Fact]
-    public void TryCollectFramed_HoldsWhatTheCensusWalkHolds_WithDigestsOfRepeatedElementsOnly()
+    public void TryCollectFramed_HoldsWhatTheCensusWalkHolds_AndTellsTheSameCopiesApart()
     {
-        string path = WriteSample(2, Elements);
+        Element[] elements =
+        [
+            .. Elements,
+            new(110, 15, new Dictionary<int, byte[]> { [0] = Bytes(1, 2, 3), [1] = Bytes(1, 2, 4) }),
+            new(111, 15, new Dictionary<int, byte[]> { [0] = Bytes(1, 2, 3), [1] = Bytes(1, 2) }),
+            new(112, 15, new Dictionary<int, byte[]> { [0] = Bytes(1, 2, 3), [1] = Bytes(1, 2, 3) }),
+        ];
+        string path = WriteSample(2, elements);
         using var root = RootStorage.OpenRead(path);
         var schema = FormatsSchema.TryRead(root)!;
         var walked = RecordRouting.Begin(schema, out _)!;
@@ -295,7 +302,8 @@ public sealed class PartitionCensusReuseTests : IDisposable
             lengths.Add(raw.Length);
         }
 
-        Assert.True(RecordRouting.TryCollectFramed(framedCensus, frames, lengths));
+        var rows = elements.Where(e => e.Id != 112).Select(e => new ElemTableLayout.Row(e.Id, e.Id, 0, 0, -1, e.LastModified)).ToList();
+        Assert.True(RecordRouting.TryCollectFramed(framedCensus, rows, frames, lengths));
 
         Assert.Equal(walked.Items, framedCensus.Items);
         Assert.Equal(walked.Holders, framedCensus.Holders);
@@ -303,9 +311,15 @@ public sealed class PartitionCensusReuseTests : IDisposable
         Assert.Equal(1, framedCensus.KeyedRecords);
         Assert.Equal(walked.StreamLengths, framedCensus.StreamLengths);
         Assert.Equal(walked.SegmentLengths, framedCensus.SegmentLengths);
-        var repeated = walked.Digests.Where(d => walked.Holders[d.Key.Owner].Count > 1).ToDictionary();
-        Assert.Equal(4, repeated.Count);
-        Assert.Equal(repeated, framedCensus.Digests);
+        // Every repeated element with a row has the digests that its comparison asks for, and 112 has no row.
+        var repeated = walked.Holders.Where(h => h.Value.Count > 1 && h.Key != 112).Select(h => h.Key).ToList();
+        Assert.Equal(new ulong[] { 100, 101, 110, 111 }, repeated.Order());
+        Assert.Equal(repeated.SelectMany(id => new[] { (id, 0), (id, 1) }).Order(), framedCensus.Digests.Keys.Order());
+        Assert.All(repeated, id => Assert.Equal(walked.Digests[(id, 0)].AsSpan().SequenceEqual(walked.Digests[(id, 1)]),
+            framedCensus.Digests[(id, 0)].AsSpan().SequenceEqual(framedCensus.Digests[(id, 1)])));
+        Assert.Equal(walked.Digests[(110, 0)], framedCensus.Digests[(110, 0)]);
+        // The lengths alone tell the copies of 111 apart, so their bytes are not hashed.
+        Assert.Equal(sizeof(long), framedCensus.Digests[(111, 0)].Length);
     }
 
     [Fact]
@@ -317,7 +331,7 @@ public sealed class PartitionCensusReuseTests : IDisposable
         void Refused(IReadOnlyList<PartitionFraming.Framed?> frames, IReadOnlyList<long>? lengths = null)
         {
             var census = RecordRouting.Begin(schema, out _)!;
-            Assert.False(RecordRouting.TryCollectFramed(census, frames, lengths ?? [.. frames.Select(_ => 10L)]));
+            Assert.False(RecordRouting.TryCollectFramed(census, [], frames, lengths ?? [.. frames.Select(_ => 10L)]));
             Assert.Empty(census.Items);
             Assert.Empty(census.StreamLengths);
         }

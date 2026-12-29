@@ -479,11 +479,15 @@ public class RecordRoutingTests
         Assert.Equal(census.Items.Count(i => current.ContainsKey(i.Owner)) - 3 * current.Count, stale);
 
         var reused = RecordRouting.Begin(schema, out _)!;
-        Assert.True(RecordRouting.TryCollectFramed(reused, frames, streamLengths));
+        Assert.True(RecordRouting.TryCollectFramed(reused, rows, frames, streamLengths));
         Assert.Equal(census.Items, reused.Items);
         var reusedCurrent = RecordRouting.Current(reused, rows, table);
         Assert.Equal(current.OrderBy(pair => pair.Key), reusedCurrent.OrderBy(pair => pair.Key));
-        foreach (var (key, digest) in reused.Digests) Assert.Equal(census.Digests[key], digest);
+        // where the lengths tell the copies apart the digest is the length, so compare which copies are the same
+        foreach (var copies in reused.Digests.GroupBy(d => d.Key.Owner))
+            foreach (var a in copies)
+                foreach (var b in copies)
+                    Assert.Equal(census.Digests[a.Key].AsSpan().SequenceEqual(census.Digests[b.Key]), a.Value.AsSpan().SequenceEqual(b.Value));
         var originalStale = RecordRouting.StaleByPartition(census, current);
         foreach (var (partition, ranges) in RecordRouting.StaleByPartition(reused, reusedCurrent))
             Assert.Equal(originalStale[partition], ranges);
@@ -504,11 +508,12 @@ public class RecordRoutingTests
         var second = new PartitionFraming.Framed([[2, 3, 5], [6, 7, 9]],
             [new(101, 10, 0, 2), new(102, 10, 2, 3), new(101, 30, 5, 1)], census.IdWidth, Partition: 2);
 
-        Assert.False(RecordRouting.TryCollectFramed(census, [first, null], [7, 8]));
-        Assert.False(RecordRouting.TryCollectFramed(census, [first, second with { Partition = 1 }], [7, 8]));
+        ElemTableLayout.Row[] rows = [new(10, 10, 0, 0, -1, 0)];
+        Assert.False(RecordRouting.TryCollectFramed(census, rows, [first, null], [7, 8]));
+        Assert.False(RecordRouting.TryCollectFramed(census, rows, [first, second with { Partition = 1 }], [7, 8]));
         Assert.Empty(census.Items);
         Assert.Empty(census.StreamLengths);
-        Assert.True(RecordRouting.TryCollectFramed(census, [first, second], [7, 8]));
+        Assert.True(RecordRouting.TryCollectFramed(census, rows, [first, second], [7, 8]));
 
         byte[] hash = System.Security.Cryptography.SHA256.HashData([2, 3, 5, 6, 7]);
         Assert.Equal(hash, census.Digests[(10, 1)]);
