@@ -286,6 +286,36 @@ public class OwnSchemaCategoryAndTypeTests
         foreach (int id in new[] { -1002050, -1002052, -1002000 }) Assert.Equal(expected, wall.ParameterById(id)?.Value);
     }
 
+    /// <summary>A foundation slab is filed under the floors and its type under the foundations: the type its record names is its type, in the reader
+    /// and in the document, whether or not it refers to an ordinary floor type as well.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AFoundationSlabTakesTheTypeOfAnotherCategoryItsRecordNames(bool refersToFloorType)
+    {
+        static Element Of(int id, string name, int category, bool symbol, params int[] references) => new()
+        {
+            Id = id, TypeId = -1, CategoryId = category, NativeRootClassName = name, NativeIsSymbol = symbol, References = [.. references],
+            NativeHeaderCategoryId = category, ReadByOwnSchema = true,
+        };
+        var (ordinary, foundation) = (Of(1004, "FloorAttributes", -2000032, true), Of(1005, "FloorAttributes", -2001300, true));
+        (ordinary.Name, foundation.Name) = ("Ordinary", "Foundation");
+        var slab = Of(1006, "Floor", -2000032, false, refersToFloorType ? [1004, 1005] : [1005]);
+        var info = new RevitFileInfo();
+        info.Elements.AddRange([ordinary, foundation, slab]);
+        var state = OwnState();
+        state.SystemOccurrenceTypeIds[1006] = (1, 1913, 1005);
+
+        ElementBuilder.PostProcess(info, state);
+
+        foreach (var element in new[] { slab, RvtDocument.FromInfo(info).Elements.Single(e => e.Id == 1006) })
+        {
+            Assert.Equal(1005, element.TypeElementId);
+            foreach (int id in new[] { -1002050, -1002052, -1002000 }) Assert.Equal(1005, element.ParameterById(id)?.Value);
+            Assert.Equal("Foundation", element.Name);
+        }
+    }
+
     /// <summary>A picked type the vote does not confirm gives an element without a header category no parameters in the reader. The document
     /// adds the parameter, and names the type the element is known by there, not another symbol it refers to first.</summary>
     [Fact]

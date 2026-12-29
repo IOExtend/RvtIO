@@ -8796,7 +8796,7 @@ internal static partial class ElementBuilder
         ComputeWallSolids(rvtInfo.Elements);
 
         var picked = new List<Element>();
-        var viewersOfGuessedViews = new HashSet<int>();   // their type is the view type that SymbolBeforeViewport put in place of the view
+        var viewersOfGuessedViews = new HashSet<int>();   // their type is the view type put in place of the view, or the stored one where they had none
         // Resolve TypeId independently: ElemTable contains no type element id. The parameters are tried in the order of
         // the direct type links above.
         foreach (var e in rvtInfo.Elements)
@@ -8835,10 +8835,24 @@ internal static partial class ElementBuilder
                     }
                 }
             }
-            if (!resolved.HasValue) continue;
+            // A type the file stores for the element needs no guess, and none replaces it: the type of a foundation slab is of another
+            // category than the slab, and other symbols of its own category are not its type, whatever their ids are.
+            int? stored = !named && state?.ReadsOwnLayout == true ? StoredType(e, elemByIdLookup, state) : null;
+            if (!resolved.HasValue)
+            {
+                if (!stored.HasValue) continue;
+                e.TypeId = stored.Value;
+                viewersOfGuessedViews.Add(e.Id);
+                continue;
+            }
             int guess = resolved.Value;
             resolved = SymbolBeforeViewport(e, guess, elemByIdLookup, state, fromFamily.Contains(e.Id));
             if (resolved != guess && elemByIdLookup[guess].NativeRootClassName != "Viewport") viewersOfGuessedViews.Add(e.Id);
+            if (stored.HasValue)
+            {
+                e.TypeId = stored.Value;
+                continue;
+            }
             if (!NoType(resolved.Value) && !IsViewportWithoutType(e, resolved.Value, elemByIdLookup, state))
             {
                 e.TypeId = resolved.Value;
@@ -8862,13 +8876,6 @@ internal static partial class ElementBuilder
             var votes = new TypeVotes(rvtInfo, elemByIdLookup, state);
             foreach (var e in picked)
             {
-                // A type the file stores for the element is no pick: no other symbol the element refers to is its type, whatever its id is
-                // and however many others have it.
-                if (StoredType(e, elemByIdLookup, state!) is int stored)
-                {
-                    e.TypeId = stored;
-                    continue;
-                }
                 state!.PickedTypes.Add((uint)e.Id);
                 int voted = votes.Choose(e);
                 if (voted > 0) voted = SymbolBeforeViewport(e, voted, elemByIdLookup, state, fromFamily.Contains(e.Id));

@@ -103,26 +103,21 @@ internal sealed class WideHeaderNarrower(int sourceWidth, ElementIdMap? ids)
         bool IsZero(long at) => input.Span(at, 8).IndexOfAnyExcept((byte)0) < 0;
         // A separator stores an empty item: its two size words, after the owner and the count where it has one, are zero.
         bool IsWholeSeparator(long at, int sizes) => at + sizes + 8 <= n && IsSeparator(at) && IsZero(at + sizes);
-        // [id:W][u32 size][size bytes][u32 size]
-        bool TryRecord(long at, out int length)
+        // [id:W][u32 size][size bytes][u32 size], a block with a u32 before the size. The size can be zero, as in the exact framing (an
+        // element without geometry). Bytes that are no items can look like one here, as nothing bounds the sections: an owner of zeros with an
+        // empty body is none (a run of zeros), nor is a body larger than any an element has.
+        bool TryItem(long at, int head, out int length)
         {
             length = 0;
-            if (at + w + 8 > n) return false;
-            uint size = input.UInt32(at + w);
-            if (size < 2 || size > 8_000_000 || at + w + 8 + size > n || input.UInt32(at + w + 4 + size) != size) return false;
-            length = w + 8 + (int)size;
+            if (at + head + 8 > n) return false;
+            uint size = input.UInt32(at + head);
+            if (size > 64_000_000 || at + head + 8 + size > n || input.UInt32(at + head + 4 + size) != size
+                || size == 0 && input.Span(at, w).IndexOfAnyExcept((byte)0) < 0) return false;
+            length = head + 8 + (int)size;
             return true;
         }
-        // [id:W][u32][u32 size][size bytes][u32 size]
-        bool TryBlock(long at, out int length)
-        {
-            length = 0;
-            if (at + w + 12 > n) return false;
-            uint size = input.UInt32(at + w + 4);
-            if (size < 2 || size > 64_000_000 || at + w + 12 + size > n || input.UInt32(at + w + 8 + size) != size) return false;
-            length = w + 12 + (int)size;
-            return true;
-        }
+        bool TryRecord(long at, out int length) => TryItem(at, w, out length);
+        bool TryBlock(long at, out int length) => TryItem(at, w + 4, out length);
         bool HasRecordlessSectionAhead(long at)
         {
             if (at + w + 8 > n || !IsSeparator(at) || !IsZero(at + w)) return false;
