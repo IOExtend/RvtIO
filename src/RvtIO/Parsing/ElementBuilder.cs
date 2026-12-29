@@ -10681,17 +10681,29 @@ internal static partial class ElementBuilder
         return false;
     }
 
-    /// <summary>The list holds the parameter with the number or the element it has here, so the value is not another symbol's.</summary>
-    private static bool StoresNumberOf(TfBlockDeserializer.NativeParams native, Parameter parameter)
+    /// <summary>The list holds the parameter with the number or the element it has here, so the value is not another symbol's. An entry has a
+    /// slot for each kind of value and leaves zero in those the parameter does not use. So the kind of the parameter says which slot counts,
+    /// and where it is unknown a zero is only stored if no slot has a number.</summary>
+    private static bool StoresNumberOf(ParsingState state, TfBlockDeserializer.NativeParams native, Parameter parameter)
     {
         foreach (var named in native.NamedParams)
-            if (named.ParamId == parameter.Id && parameter.Value switch
+        {
+            if (named.ParamId != parameter.Id) continue;
+            if (parameter.StorageType == StorageType.ElementId)
+            {
+                if (parameter.Value is int id && id == named.ElemId) return true;
+                continue;
+            }
+            if (parameter.Value is not (double or int)) continue;
+            double number = Convert.ToDouble(parameter.Value, System.Globalization.CultureInfo.InvariantCulture);
+            bool real = Math.Abs(number - named.Value) <= OwnSchemaZero, whole = Math.Abs(number - named.Int) <= OwnSchemaZero;
+            if (FamilyParamStorageFromSpec(state, parameter.Id) switch
                 {
-                    double number => Math.Abs(number - named.Value) <= OwnSchemaZero,
-                    int id when parameter.StorageType == StorageType.ElementId => id == named.ElemId,
-                    int number => number == named.Int || number == named.Value,
-                    _ => false,
+                    StorageType.Double => real,
+                    StorageType.Integer => whole,
+                    _ => Math.Abs(number) <= OwnSchemaZero ? real && whole : real || whole,
                 }) return true;
+        }
         return false;
     }
 
@@ -11224,7 +11236,7 @@ internal static partial class ElementBuilder
                     var listed = e.ParameterById(definition.Id);
                     if (listed is not { StorageType: StorageType.Double or StorageType.Integer or StorageType.ElementId, HasNoRevitValue: false }
                         || StoresNamedParameter(instanceNative, definition.Id)
-                        || (typeNative != null && StoresNumberOf(typeNative, listed))) continue;
+                        || (typeNative != null && StoresNumberOf(state, typeNative, listed))) continue;
                     // an element the type names (a material) stays; the id of another parameter is a link of the definitions
                     if (listed is { StorageType: StorageType.ElementId, Value: int target } && target > 0 && elemById.ContainsKey(target)
                         && !state.IsParameterElement((uint)target)) continue;

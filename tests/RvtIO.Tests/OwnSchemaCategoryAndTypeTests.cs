@@ -84,34 +84,61 @@ public class OwnSchemaCategoryAndTypeTests
         Assert.Equal(expected, element.CanTakeTypeFrom(type));
     }
 
-    /// <summary>A bar refers to its own type and to the type of its hook, which another bar has as its type parameter: where the file names
-    /// the type of the bar, its parameters name that one. A type picked among the references gives way to the vote, and stands in where
-    /// there is none for an element whose header stores a category.</summary>
+    /// <summary>A run refers to its own type and to the type of its support, which another run has as its type parameter: where the file names
+    /// the type of the run, its parameters name that one. A type picked among the references gives way to the vote, and stands in where
+    /// there is none for an element whose header stores a category. An element that watches a link stores none and has no type.</summary>
     [Theory]
     [InlineData(true, false, true, 1004)]
     [InlineData(false, false, true, 1004)]
     [InlineData(true, true, true, 1005)]
     [InlineData(false, true, true, 1004)]
     [InlineData(false, true, false, null)]
-    public void TheTypeParametersNameTheTypeTheElementIsKnownBy(bool hook, bool picked, bool headerCategory, int? expected)
+    public void TheTypeParametersNameTheTypeTheElementIsKnownBy(bool support, bool picked, bool headerCategory, int? expected)
     {
         static Element Of(int id, string name, bool symbol, int type, params int[] references) => new()
         {
             Id = id, TypeId = type, CategoryId = -2009000, NativeRootClassName = name, NativeIsSymbol = symbol, ReadByOwnSchema = true,
             References = [.. references],
         };
-        var bar = Of(1006, "Rebar", false, 1004, hook ? [1005, 1004] : [1004]);
-        bar.NativeHeaderCategoryId = headerCategory ? -2009000 : -1;
-        var other = Of(1007, "Rebar", false, -1);
+        var run = Of(1006, "StairsRun", false, 1004, support ? [1005, 1004] : [1004]);
+        run.NativeHeaderCategoryId = headerCategory ? -2009000 : -1;
+        var other = Of(1007, "StairsRun", false, -1);
         other.Parameters.Add(BipHelpers.MakeBipParam(-1002050, "ELEM_TYPE_PARAM", StorageType.ElementId, 1005));
         var info = new RevitFileInfo();
-        info.Elements.AddRange([Of(1004, "RebarBarType", true, -1), Of(1005, "RebarHookType", true, -1), bar, other]);
+        info.Elements.AddRange([Of(1004, "StairsRunType", true, -1), Of(1005, "StairsSupportType", true, -1), run, other]);
         var state = new ParsingState { WideSchema = new FileSchema(new SchemaDocument()), R22View = true };
         if (picked) state.PickedTypes.Add(1006);
 
         ElementBuilder.ResolveTypeParams(info, info.Elements.ToDictionary(e => e.Id), state);
 
-        foreach (int id in new[] { -1002050, -1002052, -1002000 }) Assert.Equal(expected, bar.ParameterById(id)?.Value as int?);
+        foreach (int id in new[] { -1002050, -1002052, -1002000 }) Assert.Equal(expected, run.ParameterById(id)?.Value as int?);
+    }
+
+    /// <summary>The type of a bar is a bar type, also where its type was picked among its references and several bars refer to the hook, one of
+    /// which has it as its type parameter: the vote finds the bar type, and the hook has no part in it.</summary>
+    [Theory]
+    [InlineData("Rebar", 1004)]
+    [InlineData("RebarInSystem", 1004)]
+    [InlineData("Wall", 1005)]
+    public void TheHookOfABarIsNotItsType(string rootClass, int expected)
+    {
+        static Element Of(int id, string name, bool symbol, params int[] references) => new()
+        {
+            Id = id, TypeId = -1, CategoryId = -2009000, NativeRootClassName = name, NativeIsSymbol = symbol, References = [.. references],
+        };
+        var bar = Of(1006, rootClass, false, 1005, 1004);
+        bar.TypeId = 1004;
+        bar.NativeHeaderCategoryId = -2009000;
+        var hooked = Of(1007, rootClass, false, 1005);
+        hooked.Parameters.Add(BipHelpers.MakeBipParam(-1002050, "ELEM_TYPE_PARAM", StorageType.ElementId, 1005));
+        var info = new RevitFileInfo();
+        info.Elements.AddRange([Of(1004, "RebarBarType", true), Of(1005, "RebarHookType", true), bar, hooked, Of(1008, rootClass, false, 1005)]);
+        var state = OwnState();
+        state.PickedTypes.Add(1006);
+
+        ElementBuilder.ResolveTypeParams(info, info.Elements.ToDictionary(e => e.Id), state);
+
+        foreach (int id in new[] { -1002050, -1002052, -1002000 }) Assert.Equal(expected, bar.ParameterById(id)?.Value);
     }
 
     /// <summary>A division refers to its sketch and to the division next to it, both of its category: in a file read by its own schema

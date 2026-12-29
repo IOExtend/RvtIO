@@ -83,6 +83,33 @@ public class OwnSchemaTypePlaceholderTests
         Assert.Equal(expected, instance.Parameters.Single(p => p.Id == Definition).Value);
     }
 
+    /// <summary>The entry of a parameter has a slot for a real number and one for an integer. A zero in the slot the parameter does not use
+    /// is no zero the type stores.</summary>
+    [Theory]
+    [InlineData(2866, 0.0, 1, 0.0, "")]     // yes/no: the type stores yes
+    [InlineData(2866, 0.0, 0, 0.0, 0.0)]
+    [InlineData(2866, 0.0, 1, 1.0, 1.0)]
+    [InlineData(612, 0.0, 1, 0.0, 0.0)]     // a length: the integer slot does not count
+    [InlineData(612, 1.0, 0, 0.0, "")]
+    [InlineData(0, 0.0, 1, 0.0, "")]        // the kind is unknown
+    [InlineData(0, 0.0, 0, 0.0, 0.0)]
+    [InlineData(0, 0.0, 1, 1.0, 1.0)]
+    public void AZeroOfTheUnusedSlotIsNoNumberTheTypeStores(int definitionClass, double real, int whole, double listed, object expected)
+    {
+        var (info, instance) = Model(listed);
+        info.Elements[1].ReferencesBehindDoubles = true;
+        var state = State(wide: true);
+        if (definitionClass == 0) state.NativeParams[Definition] = new TfBlockDeserializer.NativeParams();
+        else state.NativeParams[Definition].Fields["2870:m_pParamDef.class"] = definitionClass;
+        if (definitionClass == 2866) state.NativeParams[Definition].StringFields.Clear();
+        state.NativeParams[20] = new TfBlockDeserializer.NativeParams();
+        state.NativeParams[20].NamedParams.Add(new TfBlockDeserializer.NamedParamRecord(Definition, null, real, 0, whole, false, false));
+
+        Run(info, state);
+
+        Assert.Equal(expected, instance.Parameters.First(p => p.Id == Definition).Value);
+    }
+
     [Theory]
     [InlineData(0.5, 0.25, 0.5)] // another number than the one of the listed type
     [InlineData(0.5, 0.5, "")]

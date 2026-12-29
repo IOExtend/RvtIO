@@ -979,10 +979,12 @@ namespace RvtIO.Model
 
         /// <summary><see cref="CanInferTypeFrom"/>, and the schema of the file does not say that the other element is no symbol. Every type
         /// is one; a sketch, a part or an instance the element refers to is its neighbour. Nor is this element a symbol by that schema: a
-        /// type has no type. The type of a view is a view type and not, say, the browser organization the project browser refers to.</summary>
+        /// type has no type. The type of a view is a view type and not, say, the browser organization the project browser refers to; the type
+        /// of a bar is a bar type and not that of its hook.</summary>
         internal bool CanTakeTypeFrom(Element other) => CanInferTypeFrom(other)
             && NativeIsSymbol != true && other.NativeIsSymbol != false
-            && !(NativeRootClassChain?.Contains("DBView") == true && other.NativeRootClassChain?.Contains("DBViewType") == false);
+            && !(NativeRootClassChain?.Contains("DBView") == true && other.NativeRootClassChain?.Contains("DBViewType") == false)
+            && !(NativeRootClassName is "Rebar" or "RebarInSystem" && other.NativeRootClassName is { } type && type != "RebarBarType");
 
         /// <summary>Family.m_bIsHostBased as stored (wall/ceiling/floor/roof-hosted family templates).</summary>
         [JsonIgnore]
