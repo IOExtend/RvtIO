@@ -106,10 +106,10 @@ internal static class FamilySolver
     private static IReadOnlyList<FamilyHold> FindHolds(FamilyModel model)
     {
         if (model.HoldOrder.Count == 0) return [];
-        // The relations alone: what the forms and instances need is asked of them, as Solve does.
+        // Only rebuilt forms and placements need holds. A kept form may retain free places; they are still queried below
+        // and checked against the stored geometry when solving a type.
         var relations = model with { Extrusions = [], Revolutions = [], Sweeps = [], Placements = [] };
         var needed = model.Extrusions.SelectMany(UsedBy).Concat(model.Revolutions.SelectMany(UsedBy)).Concat(model.Sweeps.SelectMany(UsedBy))
-            .Concat(UsedByStored(model))
             .Concat(model.Placements.SelectMany(placement => placement.Origin.Concat(placement.Flex is { } flex ? [flex.Variable] : [])))
             .Distinct().ToList();
         var any = model.Equations.SelectMany(equation => new[] { equation.ParameterId, equation.TrigParameterId }).OfType<long>().Distinct()
@@ -749,7 +749,8 @@ internal static class FamilySolver
             .Select(extrusion => (long)extrusion.ElementId)
             .Concat(model.Revolutions.Where(revolution => !UsedBy(revolution).All(Determined)).Select(revolution => (long)revolution.ElementId))
             .Concat(model.Sweeps.Where(sweep => !UsedBy(sweep).All(Determined)).Select(sweep => (long)sweep.ElementId))
-            .Concat(model.Stored.Where(form => !form.Value.Variables.All(Determined)).Select(form => (long)form.Key))
+            // A determination probe queries individual places; it does not require the kept forms to be placed.
+            .Concat(probe == null ? model.Stored.Where(form => !form.Value.Variables.All(Determined)).Select(form => (long)form.Key) : [])
             .Concat(model.Placements.Where(placement => !placement.Origin.Concat(placement.Flex is { } flex ? [flex.Variable] : []).All(Determined))
                 .Select(placement => (long)placement.ElementId))
             .Concat((asked ?? []).Where(variable => !Determined(variable)).Select(variable => (long)variable))

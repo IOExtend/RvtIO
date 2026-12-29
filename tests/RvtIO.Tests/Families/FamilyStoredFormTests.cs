@@ -211,6 +211,21 @@ public class FamilyStoredFormTests
     }
 
     [SkippableFact]
+    public void ThePageCanResizeAnAdjacentBoxWithAVerifiedHold()
+    {
+        var prepared = Kept(follows: false, null);
+        var box = prepared.Model!;
+        var model = box with
+        {
+            Variables = [box.Variables[0] with { Anchored = false }, .. box.Variables.Skip(1)],
+            Equations = [new([new(1, 1), new(0, -1)], Width, 1, 0, 70)],
+            HoldOrder = [new(0, true)],
+        };
+
+        Assert.Equal(["", ""], FamilyTypeProgramTests.AssertSame(prepared with { Model = model }, [(Width, 3)], [(Width, 4)]));
+    }
+
+    [SkippableFact]
     public void AKeptFormGivenAnotherMaterialIsRefusedAsInCSharp() =>
         Assert.Equal(["", "unsupported-construct", "underdetermined"], FamilyTypeProgramTests.AssertSame(Kept(follows: false, Finish),
             [(Width, 3), (Finish, 7)], [(Width, 3), (Finish, 9)], [(Width, 3)]));

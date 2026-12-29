@@ -1551,8 +1551,10 @@ internal static class FamilyModelBuilder
             }
             var without = model with { Equations = [.. model.Equations.Where((_, i) => i >= _equations.Count || !_equations[i].IsAssumed)] };
             var any = model.Equations.SelectMany(equation => new[] { equation.ParameterId, equation.TrigParameterId }).OfType<long>().Distinct().ToDictionary(id => id, _ => 0.0);
-            if (FamilySolver.Solve(without, any, structureOnly: true).Refusal?.Code == "underdetermined"
-                && FamilySolver.Solve(model, any, structureOnly: true).Refusal?.Code != "underdetermined")
+            // Free places on a kept form do not tell us whether an assumed angle placed a rebuilt form.
+            var noKeptForms = new Dictionary<int, FamilyStoredPlaces>();
+            if (FamilySolver.Solve(without with { Stored = noKeptForms }, any, structureOnly: true).Refusal?.Code == "underdetermined"
+                && FamilySolver.Solve(model with { Stored = noKeptForms }, any, structureOnly: true).Refusal?.Code != "underdetermined")
                 throw Unsupported($"curve {_equations[assumed].Source}");
             // The assumed angle is strong, and so is held before an unchecked weak relation (an unlocked dimension), which then
             // yields to it where they disagree: what only weak relations put of an unheld end, the angle would put instead,
