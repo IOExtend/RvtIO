@@ -51903,7 +51903,7 @@ public partial class IfcExporter
     internal static bool TryResolveHostedOpeningBox(Element hostedElem, double[] bbox,
         Element wallElem, IReadOnlyDictionary<int, Element> elemById,
         HostedOpeningGeometry commonOpening, out HostedOpeningGeometry opening, double[]? fallbackAxis = null,
-        bool allowInferredClearWidth = true)
+        bool allowInferredClearWidth = true, (double WidthFt, double HeightFt)? decodedDimensions = null)
     {
         opening = default;
         double[] wallBbox = wallElem.DecodedBox
@@ -51987,7 +51987,7 @@ public partial class IfcExporter
         if (wallThicknessFt <= 0 || wallThicknessFt > 3)
             wallThicknessFt = 0.66;
 
-        var fallbackDimensions = ResolveHostedOpeningDimensions(
+        var fallbackDimensions = decodedDimensions ?? ResolveHostedOpeningDimensions(
             hostedElem, hostedType, bbox, ux, uy);
         double widthFt = hasCommonOpening
             ? commonOpening.WidthFt : hasAuthoredSpan
@@ -63561,11 +63561,17 @@ public partial class IfcExporter
 
     private static double GetSerializedPositiveDimension(
         Element elem, Element? typeElem, params int[] ids)
+        => GetPositiveDimension(elem, typeElem, ids, storedOnly: false);
+
+    private static double GetStoredPositiveDimension(Element elem, Element? typeElem, params int[] ids)
+        => GetPositiveDimension(elem, typeElem, ids, storedOnly: true);
+
+    private static double GetPositiveDimension(Element elem, Element? typeElem, int[] ids, bool storedOnly)
     {
         foreach (int id in ids)
             foreach (var parameter in elem.ReadParameters.Concat(
                          typeElem?.ReadParameters ?? Enumerable.Empty<Parameter>()))
-                if (parameter.Id == id && parameter.Value is double value
+                if (parameter.Id == id && (!storedOnly || parameter.HasRevitValue) && parameter.Value is double value
                     && value > 0 && double.IsFinite(value))
                     return value;
         return 0;

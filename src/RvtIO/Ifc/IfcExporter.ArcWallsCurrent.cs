@@ -32,10 +32,14 @@ public partial class IfcExporter
     {
         opening = legacyBox = default;
         profileOffsetFt = thicknessFt = 0;
+        var insertType = LinkedFamilyType(insert, elements);
+        double width = GetStoredPositiveDimension(insert, insertType, -1001301, -1001305);
+        double height = GetStoredPositiveDimension(insert, insertType, -1001300, -1001304);
+        var dimensions = (width, height > 0 ? height : bbox[5] - bbox[2]);
         if (wall.Location is not { ArcCenter: { Length: 3 } centre }
             || HorizontalArcTangentAtCurrent(wall.Location, (bbox[0] + bbox[3]) / 2, (bbox[1] + bbox[4]) / 2) is not { } tangent
             // Without a stored width the box of the insert would give one, and it is too wide along a slanted tangent.
-            || GetSerializedPositiveDimension(insert, LinkedFamilyType(insert, elements), -1001301, -1001305) <= 0
+            || width <= 0
             || wall.Geometry?.BrepSolids is not [{ IsClosed: true }]
             || FirstSolidFacesCurrent(wall) is not { Count: 6 } faces
             || faces.Any(face => face.InnerVertices is { Count: > 0 })
@@ -50,8 +54,10 @@ public partial class IfcExporter
         // A gross wall has no reveal return to remove. Matching an arbitrary length parameter
         // to the nominal width minus wall thickness does not establish a narrower cut.
         if (!Concentric(first) || !Concentric(second)
-            || !TryResolveHostedOpeningBox(insert, bbox, wall, elements, default, out legacyBox, allowInferredClearWidth: false)
-            || !TryResolveHostedOpeningBox(insert, bbox, wall, elements, default, out opening, tangent, allowInferredClearWidth: false))
+            || !TryResolveHostedOpeningBox(insert, bbox, wall, elements, default, out legacyBox,
+                allowInferredClearWidth: false, decodedDimensions: dimensions)
+            || !TryResolveHostedOpeningBox(insert, bbox, wall, elements, default, out opening, tangent,
+                allowInferredClearWidth: false, decodedDimensions: dimensions))
             return false;
 
         var sampled = CurveLoopCurrent(ring, [0, 0, 1], outer: true, [first, second], out var corners, shift: 0);

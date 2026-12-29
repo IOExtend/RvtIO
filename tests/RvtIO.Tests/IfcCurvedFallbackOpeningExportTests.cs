@@ -151,16 +151,56 @@ public class IfcCurvedFallbackOpeningExportTests
         }
     }
 
-    [Fact]
-    public void CurvedFallback_WithoutAStoredWidthWritesNoOpening()
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    public void CurvedFallback_WithoutAStoredWidthWritesNoOpening(IfcSchema schema, bool approximate)
     {
         var info = Model();
         var door = info.Elements.Single(e => e.CategoryId == -2000023 && e.Geometry != null);
-        door.Parameters = [.. door.Parameters.Where(p => p.Id != -1001301)];
+        if (approximate)
+            door.Parameters.Single(p => p.Id == -1001301).IsApproximate = true;
+        else
+            door.Parameters = [.. door.Parameters.Where(p => p.Id != -1001301)];
         using var output = new StringWriter(CultureInfo.InvariantCulture);
-        new IfcExporter { LengthUnit = IfcUnitFamily.Millimetre }.Export(info, output);
+        new IfcExporter { Schema = schema, LengthUnit = IfcUnitFamily.Millimetre }.Export(info, output);
         Assert.Contains("IFCDOOR(", output.ToString());
         Assert.DoesNotContain("IFCOPENINGELEMENT(", output.ToString());
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    public void CurvedFallback_WithoutAStoredHeightUsesDecodedExtent(IfcSchema schema, bool unset)
+    {
+        var info = Model();
+        var door = info.Elements.Single(e => e.CategoryId == -2000023 && e.Geometry != null);
+        if (unset)
+            door.Parameters.Single(p => p.Id == -1001300).Value = 1e30;
+        else
+            door.Parameters = [.. door.Parameters.Where(p => p.Id != -1001300)];
+
+        using var output = new StringWriter(CultureInfo.InvariantCulture);
+        new IfcExporter { Schema = schema, LengthUnit = IfcUnitFamily.Millimetre }.Export(info, output);
+        var w = ReadStep(output.ToString());
+        var rows = Enumerable.Range(0, w.EntityCount).Select(w.EntityAt).ToArray();
+        var index = Enumerable.Range(0, w.EntityCount).ToDictionary(i => w.EntityAt(i).Id);
+        var byRef = rows.ToDictionary(e => $"#{e.Id}");
+        var opening = Assert.Single(rows, e => e.Type == "IFCOPENINGELEMENT");
+        string[] Args(string reference) => IfcExporter.SplitStepArguments(byRef[reference].Args);
+        var solid = Assert.IsType<IfcExporter.ProfileExtrusion>(IfcExporter.ReadBodyExtrusionCurrent(
+            w, index, IfcExporter.SplitStepArguments(opening.Args)[6], readProfileOrigin: true));
+        Assert.Equal(7, solid.Depth / MmPerFoot, 6);
+        var quantityRef = Assert.Single(rows.Where(e => e.Type == "IFCRELDEFINESBYPROPERTIES")
+            .Select(e => IfcExporter.SplitStepArguments(e.Args)),
+            a => a[4] == $"(#{opening.Id})" && byRef[a[5]].Type == "IFCELEMENTQUANTITY")[5];
+        var height = Assert.Single(IfcExporter.SplitStepArguments(Args(quantityRef)[5][1..^1])
+            .Select(Args), a => a[0] == "'Height'");
+        Assert.Equal(7, double.Parse(height[3], CultureInfo.InvariantCulture) / MmPerFoot, 6);
     }
 
     private static StepWriter ReadStep(string text)
