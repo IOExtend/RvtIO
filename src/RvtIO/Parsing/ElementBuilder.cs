@@ -10713,12 +10713,13 @@ internal static partial class ElementBuilder
         }
 
         // The exports take the value of the rule. A scene shows what the file stores, or nothing.
-        void ReplaceStored(Parameter parameter, object value)
+        bool ReplaceStored(Parameter parameter, object value)
         {
             bool isStored = parameter.FromNativeFields || parameter.EqualsNativeFields;
-            if (isStored && state.SceneOnly) return;
+            if (isStored && state.SceneOnly) return false;
             parameter.Value = value;
             parameter.ReplacesNativeFields = true;
+            return true;
         }
 
         var typeScans = new Dictionary<(int TypeId, bool IsWall), RefScan>();
@@ -11024,13 +11025,15 @@ internal static partial class ElementBuilder
             if (e.Transform?.Origin is { Length: 3 } org)
             {
                 double lvlElev2 = 0;
-                if (firstLevelId > 0) levelElevations.TryGetValue(firstLevelId, out lvlElev2);
+                bool levelKnown = firstLevelId > 0 && levelElevations.TryGetValue(firstLevelId, out lvlElev2);
                 double computedSill = Math.Round(org[2] - lvlElev2, 12);
                 var sillExisting = Find(e, -1001361);
+                bool computed = sillExisting == null;
                 if (sillExisting == null)
                     AddParameter(BipHelpers.MakeBipParam(-1001361, "INSTANCE_SILL_HEIGHT_PARAM", StorageType.Double, computedSill));
                 else if (e.HostId is null or <= 0)
-                    ReplaceStored(sillExisting, computedSill); // free instance: stored value is a 0 placeholder
+                    computed = ReplaceStored(sillExisting, computedSill); // free instance: stored value is a 0 placeholder
+                if (computed && !levelKnown) e.SillLevelUnknown = true;
             }
 
             // Wall- and instance-common ANALYTICAL_* BIPs propagated from the structural material.

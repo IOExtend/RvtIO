@@ -347,6 +347,46 @@ public class SceneParametersTests
     }
 
     [Theory]
+    // no sill in the file: without the elevation of a level there is only the height of the origin
+    [InlineData(null, null, false, null, null)]
+    [InlineData(null, null, true, null, null)]
+    [InlineData(null, 1.0, false, "914.4 mm", "1828.8 mm")]
+    [InlineData(null, 1.0, true, "914.4 mm", "1828.8 mm")]
+    // the stored sill needs no level
+    [InlineData(0.25, null, false, "76.2 mm", "990.6 mm")]
+    [InlineData(0.25, null, true, "76.2 mm", "990.6 mm")]
+    public void SillAndHeadHeightAreListedOnlyFromAStoredSillOrAKnownLevel(double? stored, double? levelElevation, bool withArchive,
+        string? sill, string? head)
+    {
+        using var stream = new MemoryStream();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(stream));
+        var window = new Element
+        {
+            Id = 1, CategoryId = (int)BuiltInCategory.OST_Windows, NativeRootClassName = "FamilyInstance", NativeMasterSymbolId = 2,
+            Transform = new InstanceTransform { Origin = [0, 0, 4] }, References = levelElevation == null ? [] : [Level],
+            Parameters = stored is double value ? [Stored(BuiltInParameter.INSTANCE_SILL_HEIGHT_PARAM, value)] : [],
+        };
+        var type = new Element { Id = 2, Parameters = [Stored(BuiltInParameter.GENERIC_HEIGHT, 3.0)] };
+        var level = new Element
+        {
+            Id = Level, CategoryId = (int)BuiltInCategory.OST_Levels,
+            Parameters = levelElevation is double elevation ? [Stored(BuiltInParameter.LEVEL_ELEV, elevation)] : [],
+        };
+        var info = new RevitFileInfo { Elements = [window, type, level] };
+        var byId = info.Elements.ToDictionary(element => element.Id);
+        Action<Element>? archiveParameters = withArchive ? archive.Archive : null;
+        ElementBuilder.EnrichTypeLevelBips(info, new ParsingState { SceneOnly = true, ArchiveSceneParameters = archiveParameters }, byId);
+        ElementBuilder.ApplyHeadHeight(info, byId, archiveParameters, sceneOnly: true);
+
+        // The exports have both numbers in every case.
+        Assert.Single(window.ReadParameters, parameter => parameter.Id == (int)BuiltInParameter.INSTANCE_HEAD_HEIGHT_PARAM);
+        var texts = new SceneParameters(RvtDocument.FromInfo(info)).Read(window, isType: false)
+            .ToDictionary(property => property.Key!, property => property.Value.Text);
+        Assert.Equal(sill, texts.GetValueOrDefault("revit:bip:-1001361"));
+        Assert.Equal(head, texts.GetValueOrDefault("revit:bip:-1001362"));
+    }
+
+    [Theory]
     [InlineData(true, 7.0, "2133.6 mm")]
     [InlineData(false, 3.25, null)]
     public void StoredHeadHeightSurvivesItsRuleInASceneRead(bool sceneOnly, double expected, string? text)
