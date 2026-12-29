@@ -514,6 +514,8 @@ internal static partial class TfBlockDeserializer
         "602:m_idSegment", "2968:m_materialId", "2967:m_scheduleTypeId", "2968:m_roughness", "2968:m_description",
         // Type of an MEP curve occurrence (RbsCurve.getTypeId_), see ExtractSystemOccurrenceTypeId.
         "602:m_idType",
+        // Position of a mullion type (ElementBuilder.MullionPosition); its profile is a row of NativeFieldParameters.
+        "3910:m_sysProfile", "3910:m_position",
         // Coped end of a structural framing member (ElementBuilder.ApplyFramingCutLength).
         "3789:m_copingDistance",
         // Parameter definitions (UserParameterCatalog): the owned ParamDef of every ParamElem, the instance flag of a

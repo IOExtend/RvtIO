@@ -5430,6 +5430,8 @@ internal static partial class ElementBuilder
                 ApplyMepCurveGeometry(np, recordClass, (pid, st, val, force) => Apply(pid, st, val, force), e);
             else if (recordClass is 3177 or 3180)
                 ApplyFlexCurveGeometry(np, recordClass, (pid, st, val, force) => Apply(pid, st, val, force), e);
+            else if (recordClass == 3910 && MullionPosition(np) is { } mullionPosition)
+                Apply(-1007362, StorageType.ElementId, mullionPosition, force: true); // MULLION_POSITION
             if (doubleFields.TryGetValue("1709:m_rotation", out double curveDriverRotation) && double.IsFinite(curveDriverRotation))
                 e.CurveDriverRotation = curveDriverRotation;
             if (np.Fields.TryGetValue("1708:m_refLevelId", out int curveDriverLevel))

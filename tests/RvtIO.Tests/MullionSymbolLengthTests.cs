@@ -28,6 +28,34 @@ public class MullionSymbolLengthTests
         Assert.DoesNotContain("2520:m_pCurve.endParams@1", fields.Keys);
     }
 
+    [Theory]
+    [InlineData("SysRectMullionProfile", 0, -3)]
+    [InlineData("SysCircMullionProfile", 0, -3)]
+    [InlineData("SysCustMullionProfile", 1, -2)]
+    [InlineData("SysLMullionProfile", 0, null)]
+    [InlineData("SysVMullionProfile", 0, null)]
+    [InlineData("SysTrapMullionProfile", 0, null)]
+    [InlineData("SysQuadMullionProfile", 0, null)]
+    [InlineData(null, 0, null)]
+    public void TypeHasItsProfileAndUnlessItIsACornerItsPosition(string? profileClass, int stored, int? position)
+    {
+        const int typeId = 30, profile = 40, material = 50;
+        var type = new Element { Id = typeId, CategoryId = -2000171 };
+        var native = new TfBlockDeserializer.NativeParams();
+        native.Fields["3910:m_sysProfile"] = profileClass == null ? 0 : TfClassNames.IdOf(profileClass);
+        native.Fields["3910:m_position"] = stored;
+        native.Fields["3910:m_profileId"] = profile;
+        native.Fields["106:m_renderStyleId"] = material;
+        var state = new ParsingState();
+        state.NativeParams[typeId] = native;
+        state.ElemClassIdx[typeId] = 3910;
+        ElementBuilder.ApplyNativeParams(new RevitFileInfo { Elements = [type] }, state);
+        Assert.Equal(position, type.Parameters.SingleOrDefault(p => p.Id == -1007362)?.Value);
+        Assert.Equal(profile, type.Parameters.Single(p => p.Id == -1007361).Value);
+        Assert.Equal(material, type.Parameters.Single(p => p.Id == -1002107).Value);
+        Assert.All(type.Parameters.Where(p => p.Id is -1007362 or -1007361 or -1002107), p => Assert.True(p.FromNativeFields && p.HasRevitValue));
+    }
+
     [Fact]
     public void Apply_UsesOwnSymbolAndReplacesApproximateLength()
     {

@@ -15,7 +15,8 @@ public class WideNativeParamsTests
 {
     private const int IdentifierId = 1, ElementIdId = 2, PlaneId = 3, LevelId = 4, PhasesId = 5, RoomId = 6, RootId = 7, SubRootId = 8, HolderId = 9,
         NamedParamId = 10, FamilyParamsId = 11, InlineParamsId = 12, QueuedParamsId = 13, XyzId = 14, CalculationPointId = 15, RegenHolderId = 16,
-        PlainPointId = 17, PlanePointId = 18, BaseRailingAttrId = 19, StairsRailingAttrId = 20, OtherAttrId = 21;
+        PlainPointId = 17, PlanePointId = 18, BaseRailingAttrId = 19, StairsRailingAttrId = 20, OtherAttrId = 21,
+        SymbolId = 23, MullionTypeId = 24, SweepTypeId = 25;
 
     private static SchemaField Field(string name, byte type, byte mods = 0, int? reference = null, int? fixedCount = null) =>
         new(name, type, mods, 0, fixedCount, reference, null, null);
@@ -45,6 +46,9 @@ public class WideNativeParamsTests
             new(BaseRailingAttrId, "BaseRailingAttr", 0, 1, [Field("m_topRailHeight", 7)], []),
             new(StairsRailingAttrId, "StairsRailingAttr", BaseRailingAttrId, 1, [], []),
             new(OtherAttrId, "OtherAttr", 0, 1, [Field("m_topRailHeight", 7)], []),
+            new(SymbolId, "Symbol", 0, 1, [Field("m_renderStyleId", 14, 0, ElementIdId)], []),
+            new(MullionTypeId, "SysMullionFamSym", SymbolId, 1, [Field("m_profileId", 14, 0, ElementIdId), Field("m_position", 1)], []),
+            new(SweepTypeId, "CorniceAttr", SymbolId, 1, [], []),
         ],
     };
 
@@ -251,6 +255,16 @@ public class WideNativeParamsTests
 
         var other = Params.Build(Walk(OtherAttrId, w => w.Write(4.0)));
         Assert.False(other?.DoubleFields.ContainsKey("m_topRailHeight") ?? false);
+    }
+
+    [Fact]
+    public void Build_KeepsTheMaterialTheProfileAndThePositionOfAMullionType_AndNoMaterialOfAnotherType()
+    {
+        var fields = Params.Build(Walk(MullionTypeId, w => { w.Write(77L); w.Write(-3L); w.Write((byte)1); }), MullionTypeId)!.Fields;
+        Assert.Equal(77, fields["106:m_renderStyleId"]);
+        Assert.Equal(-3, fields["3910:m_profileId"]);
+        Assert.Equal(1, fields["3910:m_position"]);
+        Assert.DoesNotContain(Params.Build(Walk(SweepTypeId, w => w.Write(77L)), SweepTypeId)!.Fields.Keys, key => key.Contains("m_renderStyleId"));
     }
 
     [Fact]
