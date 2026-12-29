@@ -129,6 +129,15 @@ public class FamilyOutletLegTests
         Assert.Equal(start[2] + length * run[1], end[2], 9);
     }
 
+    [Fact]
+    public void TheLockedAngleCanNameTheDatumFirst()
+    {
+        var records = Records(r => Turned(r, Holding, angle => angle with { References = [angle.References[1], angle.References[0]] }));
+        var (start, end) = Placed(Built(records), Type(1.4));
+        Assert.Equal(start[0] + Reach * Run(1.4)[0], end[0], 9);
+        Assert.Equal(start[2] + Reach * Run(1.4)[1], end[2], 9);
+    }
+
     [Theory]
     [InlineData(Leg)]
     [InlineData(Stub)]
@@ -279,6 +288,7 @@ public class FamilyOutletLegTests
         "an angle that only its cosine shows", "an angle that only its sine shows", "rays too short to show a side", "a leg along the stub",
         "a copy of the leg as an edge", "a leg drawn along an axis", "a pipe turned with its sketch", "a profile a loaded family draws",
         "a lock between the joined endpoints", "a length segment of unknown flags", "two distinct start joins",
+        "a held angle naming the stub twice",
     };
 
     private static FamilyRecords Dimension(FamilyRecords records, int id, Func<FamilyDimensionRecord, FamilyDimensionRecord> change) =>
@@ -401,6 +411,7 @@ public class FamilyOutletLegTests
             "a held angle of unknown flags" => Turned(r, Holding, angle => angle with { Flags = 1 << 20 }),
             "a held angle to the stub as a point" => Turned(r, Holding, angle => angle with { References = [new(Stub, 0, 0), new(Across, 0, -1)] }),
             "a held angle to a point of the plane" => Turned(r, Holding, angle => angle with { References = [new(Stub, 0, -1), new(Across, 0, 0)] }),
+            "a held angle naming the stub twice" => Turned(r, Holding, angle => angle with { References = [new(Stub, 0, -1), new(Stub, 0, -1)] }),
             "a held angle to the plane of the sketch" => Turned(r, Holding, angle => angle with { Value = 0, References = [new(Stub, 0, -1), new(4, 0, -1)] }),
             "another angle on the plane" => r with
             {

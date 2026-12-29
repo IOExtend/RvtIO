@@ -6844,9 +6844,12 @@ internal static class FamilyModelBuilder
             if (turning is not [{ ParameterId: not -1, Driven: false } labelled] || holding is not [var locked]
                 || !IsReadAngle(labelled) || !labelled.References.Contains(new(stub.Id, 0, -1)) || labelled.References.Count != 2
                 || locked.ParameterId != -1 || locked.Driven || !IsReadAngle(locked) || locked.SegmentFlags != FamilyRules.LockedSegmentFlag
-                || locked.References.Count != 2 || !locked.References.Contains(new(stub.Id, 0, -1))) return;
-            var held = locked.References.Single(reference => reference.ElementId != stub.Id);
-            if (held is not { GeometryTag: 0, SubTag: -1 } || !_planes.TryGetValue(held.ElementId, out var across) || AxisOf(across.Normal) is not int heldAxis
+                || locked.References.Count != 2) return;
+            var witness = locked.References[0];
+            var held = locked.References[1];
+            if (held.ElementId == stub.Id) (witness, held) = (held, witness);
+            if (witness != new FamilyReference(stub.Id, 0, -1) || held.ElementId == stub.Id
+                || held is not { GeometryTag: 0, SubTag: -1 } || !_planes.TryGetValue(held.ElementId, out var across) || AxisOf(across.Normal) is not int heldAxis
                 || heldAxis == normal || Angles.Count(angle => angle.References.Any(reference => reference.ElementId == held.ElementId)) != 1) return;
 
             if (sweep == null)
