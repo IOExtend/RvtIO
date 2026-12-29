@@ -326,6 +326,7 @@ public partial class RvtFileReader
             Chunks = chunks,
             NativeParams = new(chunks.Store),
             KeepExportProvenance = _options.ArchiveSceneGeometry == null,
+            SceneOnly = _options.SceneOnly,
             ArchiveSceneParameters = _options.ArchiveSceneParameters,
             OwnPartitionWallParts = ownPartitionWallParts,
             TfClassSchemas = tfSchemas ?? new(),

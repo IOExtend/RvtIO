@@ -208,25 +208,58 @@ public class SceneParametersTests
     }
 
     [Theory]
-    [InlineData((int)BuiltInParameter.WALL_ATTR_ROOM_BOUNDING, false)]
-    [InlineData((int)BuiltInParameter.STRUCTURAL_ANALYTICAL_MODEL, false)]
-    [InlineData((int)BuiltInParameter.WALL_ATTR_ROOM_BOUNDING, true)]
-    [InlineData((int)BuiltInParameter.STRUCTURAL_ANALYTICAL_MODEL, true)]
-    public void StoredNoThatARuleOfTheReaderReplacesIsNotListedAsYes(int id, bool sceneRead)
+    [InlineData((int)BuiltInParameter.WALL_ATTR_ROOM_BOUNDING, true, false)]
+    [InlineData((int)BuiltInParameter.WALL_ATTR_ROOM_BOUNDING, true, true)]
+    [InlineData((int)BuiltInParameter.WALL_ATTR_ROOM_BOUNDING, false, false)]
+    [InlineData((int)BuiltInParameter.WALL_ATTR_ROOM_BOUNDING, false, true)]
+    [InlineData((int)BuiltInParameter.STRUCTURAL_ANALYTICAL_MODEL, true, false)]
+    [InlineData((int)BuiltInParameter.STRUCTURAL_ANALYTICAL_MODEL, true, true)]
+    [InlineData((int)BuiltInParameter.STRUCTURAL_ANALYTICAL_MODEL, false, false)]
+    [InlineData((int)BuiltInParameter.STRUCTURAL_ANALYTICAL_MODEL, false, true)]
+    public void StoredNoThatARuleOfTheReaderReplacesIsNotListedAsYes(int id, bool sceneOnly, bool withArchive)
     {
+        using var stream = new MemoryStream();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(stream));
         var flag = Stored((BuiltInParameter)id, 0);
         var wall = new Element
         {
             Id = 1, CategoryId = (int)BuiltInCategory.OST_Walls, NativeRootClassName = "SWall",
             Parameters = [flag, Stored(BuiltInParameter.WALL_STRUCTURAL_SIGNIFICANT, 1)],
         };
-        var state = new ParsingState { ArchiveSceneParameters = sceneRead ? _ => { } : null };
+        var state = new ParsingState { SceneOnly = sceneOnly, ArchiveSceneParameters = withArchive ? archive.Archive : null };
         ElementBuilder.EnrichTypeLevelBips(new RevitFileInfo { Elements = [wall] }, state, new() { [1] = wall });
 
         // The exports keep the value of the rule; a scene read keeps the one of the file.
-        Assert.Equal(sceneRead ? 0 : 1, flag.Value);
+        var stored = wall.ReadParameters.Single(parameter => parameter.Id == id);
+        Assert.Equal(sceneOnly ? 0 : 1, stored.Value);
+        Assert.Equal(!sceneOnly, stored.ReplacesNativeFields);
         string? text = Read(wall).Where(property => property.Name == Caption(id)).Select(property => property.Text).SingleOrDefault();
-        Assert.Equal(sceneRead ? "No" : null, text);
+        Assert.Equal(sceneOnly ? "No" : null, text);
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public void StoredSillOfAFreeInstanceSurvivesARuleOnlyInASceneRead(bool sceneOnly, bool withArchive)
+    {
+        using var stream = new MemoryStream();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(stream));
+        var sill = Stored(BuiltInParameter.INSTANCE_SILL_HEIGHT_PARAM, 0.25);
+        var instance = new Element
+        {
+            Id = 1, CategoryId = (int)BuiltInCategory.OST_Windows, NativeRootClassName = "FamilyInstance",
+            Transform = new InstanceTransform { Origin = [0, 0, 4] }, Parameters = [sill],
+        };
+        var state = new ParsingState { SceneOnly = sceneOnly, ArchiveSceneParameters = withArchive ? archive.Archive : null };
+        ElementBuilder.EnrichTypeLevelBips(new RevitFileInfo { Elements = [instance] }, state, new() { [1] = instance });
+
+        var stored = instance.ReadParameters.Single(parameter => parameter.Id == (int)BuiltInParameter.INSTANCE_SILL_HEIGHT_PARAM);
+        Assert.Equal(sceneOnly ? 0.25 : 4.0, stored.Value);
+        string? text = Read(instance).Where(property => property.Name == Caption((int)BuiltInParameter.INSTANCE_SILL_HEIGHT_PARAM))
+            .Select(property => property.Text).SingleOrDefault();
+        Assert.Equal(sceneOnly ? "76.2 mm" : null, text);
     }
 
     private static string Caption(int id)
@@ -314,20 +347,58 @@ public class SceneParametersTests
     }
 
     [Theory]
-    [InlineData(1.25, true)]
-    [InlineData(1.5, false)]
-    public void ValueTheReaderHadBeforeIsListedWhenTheFileStoresTheSame(double stored, bool listed)
+    [InlineData(1.25, true, false)]
+    [InlineData(1.25, true, true)]
+    [InlineData(1.5, false, false)]
+    [InlineData(1.5, false, true)]
+    public void ValueTheReaderHadBeforeIsListedWhenTheFileStoresTheSame(double stored, bool listed, bool withArchive)
     {
-        var state = new ParsingState();
+        using var stream = new MemoryStream();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(stream));
+        var state = new ParsingState { SceneOnly = true, ArchiveSceneParameters = withArchive ? archive.Archive : null };
         state.NativeParams[102] = new TfBlockDeserializer.NativeParams();
         state.NativeParams[102].Doubles.Add(((int)BuiltInParameter.WALL_BASE_OFFSET, stored));
         var offset = Stored(BuiltInParameter.WALL_BASE_OFFSET, 1.25);
         offset.FromNativeFields = false;
         var element = new Element { Id = 102, Parameters = [offset] };
-        ElementBuilder.ApplyNativeParams(new RevitFileInfo { Elements = [element] }, state);
-        Assert.Equal(1.25, offset.Value);
-        Assert.False(offset.FromNativeFields);
+        ElementBuilder.ApplyNativeParams(new RevitFileInfo { Elements = [element] }, state, sceneOnly: true);
+        var value = element.ReadParameters.Single(parameter => parameter.Id == (int)BuiltInParameter.WALL_BASE_OFFSET);
+        Assert.Equal(1.25, value.Value);
+        Assert.False(value.FromNativeFields);
+        Assert.Equal(listed, value.EqualsNativeFields);
         Assert.Equal(listed ? [("Base Offset", "381 mm")] : [], Read(element));
+    }
+
+    [Fact]
+    public void DoorOperationIsWrittenOnceForAType()
+    {
+        const string operationKey = "revit:bip:-1001211";
+        var type = new Element
+        {
+            Id = 1, NativeRootClassName = "FamilySymbol", NativeIsSymbol = true, CategoryId = (int)BuiltInCategory.OST_Doors,
+            Parameters = [Stored(BuiltInParameter.DOOR_OPERATION_TYPE, "Single Swing Left")],
+        };
+        var properties = new SceneParameters(RvtDocument.FromInfo(new RevitFileInfo { Elements = [type] })).Read(type, isType: true);
+        Assert.Equal(1, properties.Count(property => property.Key == operationKey));
+        var operation = Assert.Single(properties, property => property.Key == operationKey);
+        Assert.Equal("Operation", operation.Name);
+        Assert.Equal("Single Swing Left", operation.Value.Text);
+    }
+
+    [Fact]
+    public void ManyUserTextParametersAreAllListed()
+    {
+        var element = new Element
+        {
+            Id = 1,
+            Parameters = Enumerable.Range(1, 2000).Select(id => new Parameter
+            {
+                Id = id, Value = "Text " + id, StorageType = StorageType.String,
+                Definition = new Definition { Id = id, Name = "Note " + id },
+            }).ToList(),
+        };
+        var properties = new SceneParameters(RvtDocument.FromInfo(new RevitFileInfo { Elements = [element] })).Read(element, isType: false);
+        Assert.Equal(2000, properties.Count);
     }
 
     [Fact]

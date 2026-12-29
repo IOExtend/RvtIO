@@ -61,22 +61,49 @@ internal sealed class SceneParameters
 
         // Several built-in parameters share a caption: the level of an instance is stored under up to three of them.
         var written = new HashSet<(string Name, string Text)>();
+        // The built-in entries written from the parameter list; the IFC entries repeat an authored operation.
+        HashSet<int>? writtenBuiltIns = null;
 
         string? recordClass = RecordClass(element);
         var parameters = element.ReadParameters.ToList();
         bool hasPhase = parameters.Exists(parameter => parameter is { Id: (int)BuiltInParameter.PHASE_CREATED, HasRevitValue: true } && IsStored(parameter));
+        Dictionary<int, int>? builtInCounts = null;
+        int BuiltInCount(int id)
+        {
+            if (builtInCounts == null)
+            {
+                builtInCounts = new();
+                foreach (var other in parameters)
+                    if (other.Id < 0) builtInCounts[other.Id] = builtInCounts.GetValueOrDefault(other.Id) + 1;
+            }
+            return builtInCounts.GetValueOrDefault(id);
+        }
         foreach (var parameter in parameters)
         {
             if (IsIfcParameter(parameter.Id) && parameter.Value is not string)
                 continue;
             if (Caption(parameter) is not { } caption) continue;
-            bool isExact = IsStored(parameter) || !isType && parameters.Count(other => other.Id == parameter.Id) == 1 && IsDerived(element, recordClass, parameter.Id);
-            if ((parameter.Id < 0 ? BuiltInText(parameter, isType, hasPhase, isExact) : UserText(parameter, isType)) is { } text
-                && (parameter.Id > 0 || parameter.StorageType == StorageType.String || written.Add((caption, text))))
+            string? text;
+            if (parameter.Id < 0)
+            {
+                // Only a number, integer or reference of the file uses IsExact; strings and unset values have a text of their own.
+                bool needsExact = parameter.StorageType != StorageType.String
+                    && !Parameter.IsTypeElementIdParameter(parameter.Id) && parameter.HasRevitValue;
+                bool isExact = needsExact && (IsStored(parameter)
+                    || !isType && !parameter.ReplacesNativeFields && BuiltInCount(parameter.Id) == 1 && IsDerived(element, recordClass, parameter.Id));
+                text = BuiltInText(parameter, isType, hasPhase, isExact);
+            }
+            else
+                text = UserText(parameter, isType);
+            if (text is { } && (parameter.Id > 0 || parameter.StorageType == StorageType.String || written.Add((caption, text))))
+            {
                 Add(parameter.Id, caption, text);
+                if (parameter.Id < 0) (writtenBuiltIns ??= []).Add(parameter.Id);
+            }
         }
         foreach (var (id, label, value) in IfcParameters(element))
         {
+            if (writtenBuiltIns?.Contains(id) == true) continue;
             string text = id switch
             {
                 // No entry where the file stores the choice of the user, whose text is not known.

@@ -10702,9 +10702,9 @@ internal static partial class ElementBuilder
         void ReplaceStored(Parameter parameter, object value)
         {
             bool isStored = parameter.FromNativeFields || parameter.EqualsNativeFields;
-            if (isStored && state.ArchiveSceneParameters != null) return;
+            if (isStored && state.SceneOnly) return;
             parameter.Value = value;
-            parameter.ReplacesNativeFields = isStored;
+            parameter.ReplacesNativeFields = true;
         }
 
         var typeScans = new Dictionary<(int TypeId, bool IsWall), RefScan>();
