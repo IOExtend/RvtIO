@@ -2880,14 +2880,14 @@ internal static partial class ElementBuilder
         {
             if (e.ReadReferences is null) continue;
             // The element can be known by a type already: the parameters name that one, not another symbol the element refers to (the hook
-            // of a bar). An element whose header stores no category (a font, a warning) is none that has a type: one that was only picked
-            // among its references needs the vote for it.
+            // of a bar). An element whose header stores no category (a font, a warning) is none that has a type: where that was only picked
+            // among its references, the vote has to find one as well, and the parameters still name the one the element is known by.
             int typeById = state?.ReadsOwnLayout == true && e.TypeId > 0 && byId.TryGetValue(e.TypeId, out var typeOfElement)
                 && typeOfElement.NativeIsSymbol == true && e.CanTakeTypeFrom(typeOfElement) ? e.TypeId : -1;
             bool needsVote = typeById > 0 && state!.PickedTypes.Contains((uint)e.Id)
                 && e.NativeHeaderCategoryId is null or Compact.CompactHeaderCategory.NullCategory;
             int chosen = typeById > 0 && !needsVote ? typeById : votes.Choose(e);
-            if (needsVote && chosen != typeById) continue;
+            if (needsVote && chosen > 0) chosen = typeById;
             if (chosen < 0) continue;
             chosen = TypeOfGuess(e, SymbolBeforeViewport(e, chosen, byId, state));
             if (chosen <= 0) continue;

@@ -162,6 +162,36 @@ public class FramedElementTypesTests
         Assert.Equal(expected, fixture.TypeOf(10));
     }
 
+    /// <summary>A bar whose type was picked among its references, a neighbour's one, has the parameters and the name of that type. They follow
+    /// the stored type; a name of its own stands, as does a parameter that names something else.</summary>
+    [Theory]
+    [InlineData(true, false, 20, "Stored")]
+    [InlineData(true, true, 20, "Picked")]
+    [InlineData(false, false, 21, "Picked")]
+    public void TheParametersAndTheNameOfAPickedTypeFollowTheStoredOne(bool picked, bool ownName, int parameter, string name)
+    {
+        var fixture = new Fixture();
+        fixture.Add("Rebar", 10, w =>
+        {
+            fixture.Pointer(w, "RebarInstance");
+            fixture.Pointer(w, "RebarInstance");
+            fixture.Id(w, 21);
+            fixture.Id(w, 20);
+        });
+        fixture.Add("RebarBarType", 20);
+        fixture.Add("RebarBarType", 21);
+        var bar = new Element { Id = 10, TypeId = 21, Name = "Picked", StoresOwnName = ownName };
+        foreach (var (id, value) in new[] { (BuiltInParameter.ELEM_TYPE_PARAM, 21), (BuiltInParameter.ELEM_FAMILY_AND_TYPE_PARAM, 21),
+            (BuiltInParameter.SYMBOL_ID_PARAM, 21), (BuiltInParameter.ELEM_FAMILY_PARAM, 77) })
+            bar.Parameters.Add(BipHelpers.MakeBipParam((int)id, id.ToString(), StorageType.ElementId, value));
+
+        fixture.ApplyTo([bar, new Element { Id = 20, Name = "Stored" }, new Element { Id = 21, Name = "Picked" }], ownLayout: true, picked ? [10] : []);
+
+        Assert.Equal(20, bar.TypeId);
+        Assert.Equal([parameter, parameter, parameter, 77], bar.Parameters.Select(p => (int)p.Value!));
+        Assert.Equal(name, bar.Name);
+    }
+
     [Theory]
     [InlineData(20, 20)]
     [InlineData(21, 99)]
@@ -630,12 +660,13 @@ public class FramedElementTypesTests
             return element.TypeId;
         }
 
-        internal void ApplyTo(IReadOnlyList<Element> elements, bool ownLayout)
+        internal void ApplyTo(IReadOnlyList<Element> elements, bool ownLayout, params uint[] picked)
         {
             var state = new ParsingState
             {
                 ElemTable = new(_ids.ToDictionary(id => (uint)id, _ => 0u)), WideSchema = ownLayout ? new FileSchema(_schema) : null, R22View = true,
             };
+            state.PickedTypes.UnionWith(picked);
             FramedElementTypes.Apply(_schema, new Dictionary<Guid, SchemaField[]?>(), _frames, state, elements);
         }
 

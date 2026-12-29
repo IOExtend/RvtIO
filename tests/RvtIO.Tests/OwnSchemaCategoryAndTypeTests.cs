@@ -87,13 +87,13 @@ public class OwnSchemaCategoryAndTypeTests
     /// <summary>A run refers to its own type and to the type of its support, which another run has as its type parameter: where the file names
     /// the type of the run, its parameters name that one. So do they with a type that was
     /// picked among the references, for the element is named by that one. Where the header stores no category, as for an element that watches
-    /// a link, the vote has to find the same type.</summary>
+    /// a link, the vote has to find a type as well.</summary>
     [Theory]
     [InlineData(true, false, true, 1004)]
     [InlineData(false, false, true, 1004)]
     [InlineData(true, true, true, 1004)]
     [InlineData(false, true, true, 1004)]
-    [InlineData(true, true, false, null)]
+    [InlineData(true, true, false, 1004)]
     [InlineData(false, true, false, null)]
     public void TheTypeParametersNameTheTypeTheElementIsKnownBy(bool support, bool picked, bool headerCategory, int? expected)
     {
