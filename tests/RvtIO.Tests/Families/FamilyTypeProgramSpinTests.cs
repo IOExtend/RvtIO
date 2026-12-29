@@ -99,6 +99,201 @@ public partial class FamilyTypeProgramTests
         return (prepared, held);
     }
 
+    private const long StandEnd = 420;
+
+    // An instance of the file that stands off the axis of the revolution it is on, on the cap of a turn the file runs from a quarter
+    // turn down to none: the stored shape turns about the axis with the cap, as the page computes it, or the type is refused.
+    [SkippableFact]
+    public void AnInstanceOffTheAxisOfARevolutionIsTurnedAboutItAsInCSharp()
+    {
+        double[][] basis = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+        // The origin (0.5, 0, 1) and the axis, which stands at (0, 0) across the two axes of the turn, are all held as stored.
+        var model = new FamilyModel([new(0.5, true), new(0, true), new(1, true), new(0, true), new(0, true)], [], [])
+        {
+            Placements =
+            [
+                new FamilyPlacement(80, 61, 61, [0, 1, 2], basis, Visible)
+                {
+                    Turn = new FamilyStandTurn(5, null, Math.PI / 2, StandEnd, 0, true, 0, 1, -1) { Frame = new(0, 1, 3, 4) },
+                },
+            ],
+        };
+        var held = FamilyNested.Place(basis, [0.5, 0, 1], [0, 0, 1], [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], null);
+        held.RenderStyleId = 7;
+        var prepared = new FamilyPreparation(model, new Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>(), [80], null)
+        {
+            Carried = new Dictionary<int, CarriedInstance>
+            {
+                [80] = new([held], new Dictionary<long, double?> { [Width] = 1 }, new("unsupported-construct", "nested family 5: forms that a parameter hides")),
+            },
+        };
+
+        var codes = AssertSame(prepared, [(Width, 1), (Visible, 1), (StandEnd, 0)], [(Width, 1), (Visible, 1), (StandEnd, -0.5)],
+            [(Width, 1), (Visible, 1), (StandEnd, 0.3)], [(Width, 1), (Visible, 1), (StandEnd, 2)], [(Width, 1), (Visible, 1)]);
+
+        Assert.Equal(["", "", "", "unsupported-construct", "underdetermined"], codes);
+        // At the end angle -0.5 the corners are where the family stands turned about the axis by the change of the angle.
+        var turn = model.Placements.Single().Turn!;
+        double angle = turn.Factor * -0.5;
+        var expected = FamilyNested.Place(FamilyBasisTurn.About(basis, 0, 1, angle), FamilyBasisTurn.Point([0.5, 0, 1], 0, 0, 0, 1, angle),
+            [0, 0, 1], [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], null).OuterVertices!;
+        var drawn = Corners(prepared, [(Width, 1), (Visible, 1), (StandEnd, -0.5)]);
+        Assert.Equal(4, drawn.Count);
+        Assert.All(expected, corner => Assert.Contains(drawn, point => Enumerable.Range(0, 3).All(k => Math.Abs(point[k] - corner[k]) <= 1e-9)));
+        // The origin has turned: the quad no longer starts at (0.5, 0) but at the height of 0.5 turned by half a radian.
+        Assert.InRange(drawn.Min(point => point[1]), 0.5 * Math.Sin(0.5) - 1e-9, 0.5 * Math.Sin(0.5) + 1e-9);
+    }
+
+    [SkippableTheory]
+    [InlineData(4, -0.5)]
+    [InlineData(200_000, -5e-10)]
+    [InlineData(200_000, -2e-9)]
+    [InlineData(200_000, -Math.PI / 2 + 5e-10)]
+    public void OffAxisStandContactVerticesFollowTheGeneratedCap(double radius, double end)
+    {
+        var at = new double[] { radius / 2, 0, 0.5 };
+        var (model, refusal) = FamilyModelBuilder.Build(FamilyStandTurnTests.OffAxis(at, radius));
+        Assert.Null(refusal);
+        var placement = Assert.Single(model!.Placements);
+        var form = Assert.Single(model.Revolutions);
+        // Two radially separated contact edges check both the rotation of the origin and the rotation of the basis.
+        var contact = FamilyNested.Place(placement.Basis, at, [0, 1, 0],
+            [[0, 0, 0], [radius / 4, 0, 0], [radius / 4, 0, 1], [0, 0, 1]], null);
+        var prepared = Prepared(model) with
+        {
+            Elements = [form.ElementId, placement.ElementId],
+            Carried = new Dictionary<int, CarriedInstance>
+            {
+                [placement.ElementId] = new([contact], new Dictionary<long, double?>(), new("unsupported-construct", "stored contact face")),
+            },
+        };
+        var values = new Dictionary<long, double> { [100] = radius, [101] = 2, [placement.Turn!.EndParameterId!.Value] = end };
+        var (turned, why) = form.TurnedBy(values);
+        Assert.Null(why);
+        var faces = FamilyRevolutionBuilder.Faces(turned!, [.. model.Variables.Select(v => v.Stored)],
+            key => key.Kind == FamilyFaceKind.EndCap ? 1 : 0);
+        var cap = Assert.Single(faces, face => face.RenderStyleId == 1);
+
+        var shape = ElementMeshes.ComputeShape(prepared, null, values, MaterialOf, ElementMeshes.SmoothFacets);
+        var (data, _) = FamilyTypeProgram.Describe(prepared, null, [values], MaterialOf, IsMaterial, Scale, ElementMeshes.SmoothFacets);
+        var page = Assert.Single(Run(data));
+        Assert.Null(shape.Refusal);
+        Assert.Null(page.Refusal);
+        var nested = Assert.Single(shape.Elements!, element => element.ElementId == placement.ElementId);
+        var pageNested = Assert.Single(page.Elements!, element => element.Id == placement.ElementId);
+        Assert.All(new[]
+        {
+            (Engine: "C#", Vertices: Assert.Single(nested.Meshes).Positions, Scale: 1.0),
+            (Engine: "page", Vertices: Assert.Single(pageNested.Meshes).Positions, Scale),
+        }, result =>
+        {
+            Assert.Equal(12, result.Vertices.Length);
+            for (int i = 0; i < result.Vertices.Length; i += 3)
+            {
+                double gap = Enumerable.Range(0, 3).Sum(k => (result.Vertices[i + k] / result.Scale - cap.Origin[k]) * cap.Normal[k]);
+                Assert.True(Math.Abs(gap) <= 1e-6, $"{result.Engine} contact vertex {i / 3} is {gap:R} ft from the cap plane");
+            }
+        });
+    }
+
+    private const long LineLabel = 430;
+
+    private static FamilyPreparation OffAxisWithLine(double lineStart)
+    {
+        double[][] basis = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+        // 0, 1, 2: origin; 3, 4: axis across and along the sketch normal; 5, 6: where the line starts.
+        var model = new FamilyModel([new(0.5, true), new(0, true), new(1, true), new(0, true), new(0, true), new(lineStart, true), new(0, true)], [], [])
+        {
+            Placements =
+            [
+                new FamilyPlacement(80, 61, 61, [0, 1, 2], basis, Visible)
+                {
+                    Turn = new FamilyStandTurn(5, null, Math.PI / 2, StandEnd, 0, true, 0, 1, 1)
+                    { Frame = new(0, 1, 3, 4), LineParameterId = LineLabel, LineStored = 0, LineStart = (5, 6), ImageTag = 3 },
+                },
+            ],
+        };
+        var held = FamilyNested.Place(basis, [0.5, 0, 1], [0, 0, 1], [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], null);
+        held.RenderStyleId = 7;
+        var prepared = new FamilyPreparation(model, new Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>(), [80], null)
+        {
+            Carried = new Dictionary<int, CarriedInstance>
+            {
+                [80] = new([held], new Dictionary<long, double?> { [Width] = 1 }, new("unsupported-construct", "nested family 5: forms that a parameter hides")),
+            },
+        };
+        return prepared;
+    }
+
+    [SkippableFact]
+    public void TheLineThatTurnsWithTheCapIsCheckedAsInCSharp()
+    {
+        var prepared = OffAxisWithLine(0);
+        var codes = AssertSame(prepared,
+            [(Width, 1), (Visible, 1), (StandEnd, -0.5), (LineLabel, 0.5)],  // holds
+            [(Width, 1), (Visible, 1), (StandEnd, -0.5), (LineLabel, 0.4)],   // the label does not follow
+            [(Width, 1), (Visible, 1), (StandEnd, -0.5)],                      // no label
+            [(Width, 1), (Visible, 1), (StandEnd, 0), (LineLabel, 0)],
+            [(Width, 1), (Visible, 1), (StandEnd, 0.5), (LineLabel, -0.5)]);  // a label below zero
+        Assert.Equal(["", "unsupported-construct", "underdetermined", "", "unsupported-construct"], codes);
+    }
+
+    [SkippableTheory]
+    [InlineData(0, 0, "")]
+    [InlineData(0, 5e-7, "unsupported-construct")]
+    [InlineData(-5e-7, 5e-7, "")]
+    [InlineData(5e-7, -5e-7, "unsupported-construct")]
+    [InlineData(2e-6, -2e-6, "unsupported-construct")]
+    [InlineData(-0.5, 0.5, "")]
+    [InlineData(-0.5, 0.5000000000000001, "")]
+    [InlineData(-0.5, 0.5000005, "unsupported-construct")]
+    [InlineData(-0.5, 0.500002, "unsupported-construct")]
+    public void TheLineAndCapTurnsMustMatchToRoundoffAsInCSharp(double end, double label, string code)
+    {
+        var codes = AssertSame(OffAxisWithLine(0), [(Width, 1), (Visible, 1), (StandEnd, end), (LineLabel, label)]);
+        Assert.Equal(code, Assert.Single(codes));
+    }
+
+    [SkippableTheory]
+    [InlineData(1000, "unsupported-construct")]
+    [InlineData(0, "")]
+    public void TheLinePivotIsCheckedForSmallTurnsAsInCSharp(double lineStart, string turnedCode)
+    {
+        var prepared = OffAxisWithLine(lineStart);
+        var codes = AssertSame(prepared,
+            [(Width, 1), (Visible, 1), (StandEnd, -2e-6), (LineLabel, 2e-6)],
+            [(Width, 1), (Visible, 1), (StandEnd, -5e-7), (LineLabel, 5e-7)],
+            [(Width, 1), (Visible, 1), (StandEnd, 0), (LineLabel, 0)]);
+        Assert.Equal([turnedCode, turnedCode, ""], codes);
+    }
+
+    // Of the revolution an instance off the axis stands on, only what the frame names may move (with the instance): a type that moves
+    // its profile is refused, as in C#.
+    [SkippableFact]
+    public void ATypeThatMovesTheProfileUnderAnInstanceOffTheAxisIsRefusedAsInCSharp()
+    {
+        const long Aside = 431, Grown = 432;
+        var prepared = OffAxisWithLine(0);
+        var turn = prepared.Model!.Placements[0].Turn!;
+        // The axis (3) and the instance (0) move together by a number of the type; the profile (7) by another one.
+        prepared = prepared with
+        {
+            Model = prepared.Model with
+            {
+                Variables = [new(0.5, false), new(0, true), new(1, true), new(0, false), new(0, true), new(0, false), new(0, true), new(1, false)],
+                Equations = [new([new(0, 1), new(3, -1)], null, 1, 0.5, 1), new([new(3, 1)], Aside, 1, 0, 2), new([new(5, 1)], Aside, 1, 0, 4), new([new(7, 1)], Grown, 1, 0, 3)],
+                Placements = [prepared.Model.Placements[0] with { Turn = turn with { Fixed = [3, 4, 7] } }],
+            },
+        };
+
+        var codes = AssertSame(prepared,
+            [(Width, 1), (Grown, 1), (Visible, 1), (StandEnd, -0.5), (LineLabel, 0.5), (Aside, 0)],
+            [(Width, 1), (Grown, 1), (Visible, 1), (StandEnd, -0.5), (LineLabel, 0.5), (Aside, 0.25)],
+            [(Width, 1), (Grown, 1.5), (Visible, 1), (StandEnd, -0.5), (LineLabel, 0.5), (Aside, 0)]);
+
+        Assert.Equal(["", "", "unsupported-construct"], codes);
+    }
+
     // The corners the instance is drawn with, as the distinct points of its meshes.
     private static List<double[]> Corners(FamilyPreparation prepared, IEnumerable<(long, double)> type)
     {

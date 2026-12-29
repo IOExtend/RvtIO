@@ -12,11 +12,28 @@ API between minor releases.
   stored for every type:
   - An unlocked alignment between an arc of a filled region and an older arc of a form relates nothing: the region is a drawing that
     follows the form, where no parameter holds a line of it (before, such a family kept the stored shape).
+  - A bend that a label turns, whose arc no constraint holds at an end, is read where locks hold an end of the arc level with its
+    centre across the leg it meets (before, such a bend was refused unless its leg lay on a reference line).
+  - A profile drawn on a leg along no axis that an arc rounds stands where the leg starts, not at the corner of the path there; a
+    dimension to the edge a cap of a sweep ends at a leg is read as that end of the leg; two sweeps along one path read its arc once
+    (before, such a family was refused or kept the stored shape).
   - A variable that no relation places stays where the file stores it: a type is computed when every relation holds with the free
     variables at their stored values (before, such a type was refused as underdetermined or kept the stored shape), and the form
     that has such a variable has every other place as stored too, or placed whole by the relations. A form whose other places the
     type moves, an instance of a loaded family with a free place and a relation that yielded with a free place in it stay refused,
     and so do the end of an arc, a path with an arc and an ellipse unless what they depend on is placed or exactly as stored.
+  - A circle that the sketch of a revolution holds as one closed arc is turned as its two half arcs, as it is in the profile of
+    an extrusion or a sweep (before, such a revolution was refused as a profile that does not read), and an instance in the sketch plane
+    but off the axis of a revolution, on the end cap of a turn the file runs down to an end angle of zero, turns about the axis with
+    the cap, its origin as well as its basis (before, only an instance on the axis did, and the other was refused).
+  - What stands on a planar face of such an instance off the axis (the clamps on the end of a bend), whose loaded family builds that
+    face for the type, stands where that face is: it is the face the loaded family builds with the normal the file stores, turned
+    and moved with the instance, and its other two coordinates must stay where the file has them or the type is refused (before, such
+    a type was refused). A plane of the instance may be aligned to a line that a label turns with the cap: which way the label turns
+    it is read from the sector its angle is drawn in, and a type that turns the two apart is refused. A family where something
+    stands on a work plane that follows that line or its sketch stays refused.
+  - A sweep of a loaded family that has no stored face of its own takes its style from the stored sweeps that store the same
+    category and material, a stored none included (before, only a category that names a record counted, and the type was refused).
   - A curved side of a sweep whose flat facets the file stores as more faces along one leg of the path than along another, because
     other geometry cuts a facet into pieces in its plane: the pieces count as one facet, so the sides agree on how many facets cut
     the curve (before, such a sweep was refused with the facets of its curve).

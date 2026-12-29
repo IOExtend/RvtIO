@@ -62,7 +62,7 @@ public partial class FamilyTypeProgramTests
     // A verified stay refuses no type, so the page is told of the others only.
     [InlineData(typeof(FamilyStay), "ElementId Variables Verified")]
     // The lines of the legs along no axis (Slants) are written as "slants" and read by the page.
-    [InlineData(typeof(FamilySweep), "Arcs Bends CapEdgeCaps CapsTurned Closed ElementId Gaps Lean Loops MaterialParameterId MaxSegment Normal On Path RingsByRule Slants Steps Swing Turn VisibilityParameterId")]
+    [InlineData(typeof(FamilySweep), "Arcs Bends CapEdgeCaps CapsTurned Closed ElementId Gaps Lean Loops MaterialParameterId MaxSegment Normal On Path ProfileAt RingsByRule Slants Steps Swing Turn VisibilityParameterId")]
     [InlineData(typeof(FamilySlant), "From HeldEnd HeldStart Own Tangent To")]
     [InlineData(typeof(FamilySlantTangent), "Centre Radius Side")]
     [InlineData(typeof(FamilyTurn), "Angle Centre Mid Radius")]
@@ -87,7 +87,7 @@ public partial class FamilyTypeProgramTests
     [InlineData(typeof(FamilyAngleTurn), "Across Factor Normal ParameterId Stored")]
     // The page turns an instance on a leg by what a type gives it; the equations that place it, the planes it is held by and the sign of its far plane are read in C# only.
     [InlineData(typeof(FamilyLegTurn), "Across Along Back Factor LengthParameterId MarkerSign Normal OffLegParameterId OnLegEquation OnMarkerEquation ParameterId RunParameterId Stored")]
-    [InlineData(typeof(FamilyStandTurn), "Across AtEnd EndParameterId EndStored Factor Fixed Normal RevolutionId StartParameterId StartStored")]
+    [InlineData(typeof(FamilyStandTurn), "Across AtEnd EndParameterId EndStored Factor Fixed Frame ImageTag LineParameterId LineStart LineStored Normal RevolutionId StartParameterId StartStored Used")]
     // Whether a type refuses an array for its count is decided in C#, which writes that refusal for each type; the page hides
     // the members beyond the count. The radius of a radial array (RadiusParameterId) is refused the same way.
     [InlineData(typeof(FamilyArrayPlace), "ArrayId CountParameterId Cutter Index LastHeld RadiusParameterId Stored")]
@@ -1432,6 +1432,24 @@ public partial class FamilyTypeProgramTests
         var ring = AssertSame(Prepared(SyntheticSweep.Built(FamilyRingSweepTests.Ring())),
             [(Width, 2), (Depth, 0.2)], [(Width, 3), (Depth, 0.2)], [(Width, 3), (Depth, 0.5)]);
         Assert.Equal(["", "", ""], ring);
+    }
+
+    // A profile that stands where its leg starts, not at the corner of the path there, is drawn there in the page as in C#.
+    [SkippableFact]
+    public void AProfileStandingWhereItsLegStartsIsDrawnThereAsInCSharp()
+    {
+        var model = SyntheticSweep.Built(SyntheticSweep.Pi());
+        var sweep = Assert.Single(model.Sweeps);
+        int across = 3 - sweep.Normal - sweep.Steps[sweep.On].Axis;
+        int At(FamilyVertex corner) => across == 0 ? corner.X : across == 1 ? corner.Y : corner.Z;
+        // A corner of the path that stands elsewhere across the leg.
+        int at = sweep.Path.Select(At).First(variable => model.Variables[variable].Stored != model.Variables[At(sweep.Path[sweep.On])].Stored);
+        var moved = model with { Sweeps = [sweep with { ProfileAt = at }] };
+        AssertSame(Prepared(moved), [(Width, 3), (Height, 4), (Depth, 0.3)], [(Width, 2), (Height, 2), (Depth, 0.2)]);
+        // The profile is where the variable puts it, which is not where the corner does.
+        var types = new[] { (Width, 3.0), (Height, 4.0), (Depth, 0.3) }.ToDictionary(item => item.Item1, item => item.Item2);
+        Assert.NotEqual(ElementMeshes.ComputeShape(Prepared(model), null, types, MaterialOf, ElementMeshes.SmoothFacets).Elements!.Sum(e => e.Meshes.Sum(m => m.Positions.Sum())),
+            ElementMeshes.ComputeShape(Prepared(moved), null, types, MaterialOf, ElementMeshes.SmoothFacets).Elements!.Sum(e => e.Meshes.Sum(m => m.Positions.Sum())));
     }
 
     // The forms of a leaning branch are built in its turned frame and turned back, in the page as in C#.
