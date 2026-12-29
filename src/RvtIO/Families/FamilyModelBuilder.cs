@@ -6790,11 +6790,15 @@ internal static class FamilyModelBuilder
             var leg = lines.Single(line => line.Id != stub.Id);
             if (sweep != null && (sweep.Path.Count != 1 || sweep.Path[0].LineId != leg.Id)) return;
             int u = (normal + 1) % 3, v = (normal + 2) % 3;
-            // The two lines start at one point, and no other join holds them.
-            var joins = records.Joints.Where(j => j.LineId == leg.Id && j.OtherLineId == stub.Id).ToList();
+            // The two lines start at one point, and no other join holds them. Either endpoint may record the join.
+            var ids = new HashSet<int> { leg.Id, stub.Id };
+            var joins = records.Joints.Where(j => ids.Contains(j.LineId) || ids.Contains(j.OtherLineId))
+                .Select(j => (j.LineId, j.End).CompareTo((j.OtherLineId, j.OtherEnd)) <= 0
+                    ? j : new FamilySketchJoint(j.OtherLineId, j.OtherEnd, j.LineId, j.End))
+                .Distinct().ToList();
             if (joins is not [{ End: 0 or 1, OtherEnd: 0 or 1 } join]
-                || records.Joints.Count(j => j.LineId == stub.Id || j.OtherLineId == stub.Id || j.LineId == leg.Id || j.OtherLineId == leg.Id) != 2) return;
-            int p = join.End, q = join.OtherEnd;
+                || join.LineId != Math.Min(leg.Id, stub.Id) || join.OtherLineId != Math.Max(leg.Id, stub.Id)) return;
+            var (p, q) = join.LineId == leg.Id ? (join.End, join.OtherEnd) : (join.OtherEnd, join.End);
             double[] pivot = p == 0 ? leg.Start : leg.End, far = p == 0 ? leg.End : leg.Start;
             double[] tip = q == 0 ? stub.End : stub.Start;
             if ((q == 0 ? stub.Start : stub.End).Zip(pivot).Any(pair => Math.Abs(pair.First - pair.Second) > Tolerance)) return;
@@ -6806,7 +6810,6 @@ internal static class FamilyModelBuilder
                 || !(Math.Abs(stubHeld - stubLength) <= Tolerance)) return;
             double[] legDirection = [.. legRun.Select(c => c / legLength)], stubDirection = [.. stubRun.Select(c => c / stubLength)];
 
-            var ids = new HashSet<int> { leg.Id, stub.Id };
             var named = records.Dimensions.Where(dimension => dimension.References.Any(reference => ids.Contains(reference.ElementId))).ToList();
             // The start: two locked alignments of it to planes across the two axes of the sketch.
             var starts = new List<(FamilyDimensionRecord Dimension, FamilyReference Plane, int Axis)>();
@@ -6815,9 +6818,11 @@ internal static class FamilyModelBuilder
                 if (!dimension.HasKnownFlags || dimension is not { SegmentFlags: [FamilyRules.LockedSegmentFlag], ParameterIds: [-1], References.Count: 2, DrivenSegments.Count: 0 }
                     || !(dimension.SegmentValues is [var gap] && Math.Abs(gap) <= Tolerance))
                     return;
-                var at = dimension.References.SingleOrDefault(reference => ids.Contains(reference.ElementId));
-                var plane = dimension.References.SingleOrDefault(reference => !ids.Contains(reference.ElementId));
-                if (at is not { GeometryTag: 0 } || at.SubTag != (at.ElementId == leg.Id ? p : q) || plane is not { GeometryTag: 0, SubTag: -1 }
+                var at = dimension.References[0];
+                var plane = dimension.References[1];
+                if (ids.Contains(plane.ElementId)) (at, plane) = (plane, at);
+                if (!ids.Contains(at.ElementId) || ids.Contains(plane.ElementId)
+                    || at.GeometryTag != 0 || at.SubTag != (at.ElementId == leg.Id ? p : q) || plane is not { GeometryTag: 0, SubTag: -1 }
                     || !_planes.TryGetValue(plane.ElementId, out var datum) || datum.Origin.Length != 3 || AxisOf(datum.Normal) is not int axis || axis == normal
                     || !(Math.Abs(datum.Origin[axis] - pivot[axis]) <= Tolerance))
                     return;
@@ -6828,6 +6833,7 @@ internal static class FamilyModelBuilder
             var lengths = named.Where(dimension => !dimension.IsAlignment).ToList();
             if (lengths is not [{ ParameterIds: [var lengthLabel], SegmentValues: [var drawn], DrivenSegments.Count: 0, References.Count: 2 } measuring]
                 || lengthLabel == -1 || Math.Abs(drawn - legLength) > Tolerance || !FamilyRules.IsKnownDimensionFlags(false, measuring.Flags)
+                || !KnownSegments(measuring)
                 || !measuring.References.Contains(new(leg.Id, 0, 0)) || !measuring.References.Contains(new(leg.Id, 0, 1))) return;
             // The two angles: the stub to a plane, locked and unlabelled, and the leg to the stub, by a label.
             var namedAngles = Angles.Where(angle => angle.References.Any(reference => ids.Contains(reference.ElementId))).ToList();

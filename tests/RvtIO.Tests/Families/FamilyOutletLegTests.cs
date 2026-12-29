@@ -128,6 +128,17 @@ public class FamilyOutletLegTests
         Assert.Equal(start[2] + length * run[1], end[2], 9);
     }
 
+    [Theory]
+    [InlineData(Leg)]
+    [InlineData(Stub)]
+    public void OneDirectionOfTheStartJoinIsEnough(int from)
+    {
+        var model = Built(Records(r => r with { Joints = [.. r.Joints.Where(joint => joint.LineId < 0 || joint.LineId == from)] }));
+        var (start, end) = Placed(model, Type(1.4));
+        Assert.Equal(start[0] + Reach * Run(1.4)[0], end[0], 9);
+        Assert.Equal(start[2] + Reach * Run(1.4)[1], end[2], 9);
+    }
+
     // The profile goes with the leg: every corner of the pipe is a radius from its axis.
     [Theory]
     [InlineData(1.0, 1.2)]
@@ -260,6 +271,7 @@ public class FamilyOutletLegTests
         "a held angle to the plane of the sketch", "another angle on the plane", "an angle a turn more than drawn", "three rays",
         "an angle that only its cosine shows", "an angle that only its sine shows", "rays too short to show a side", "a leg along the stub",
         "a copy of the leg as an edge", "a leg drawn along an axis", "a pipe turned with its sketch", "a profile a loaded family draws",
+        "a lock between the joined endpoints", "a length segment of unknown flags", "two distinct start joins",
     };
 
     private static FamilyRecords Dimension(FamilyRecords records, int id, Func<FamilyDimensionRecord, FamilyDimensionRecord> change) =>
@@ -336,6 +348,16 @@ public class FamilyOutletLegTests
             "two locks across one axis" => Dimension(r, LockStartZ, d => d with { Axis = [1, 0, 0], References = [new(Leg, 0, 0), new(StartX, 0, -1)] }),
             "a length not as drawn" => Dimension(r, LegLength, d => d with { SegmentValues = [Reach + 0.1] }),
             "a length of unknown flags" => Dimension(r, LegLength, d => d with { Flags = 1 << 20 }),
+            "a length segment of unknown flags" => Dimension(r, LegLength, d => d with { SegmentFlags = [1 << 20] }),
+            "a lock between the joined endpoints" => r with
+            {
+                Dimensions = [.. r.Dimensions, SyntheticFamily.Alignment(45, 0, (Leg, 0, 0), (Stub, 0, 0))
+                    with { SegmentFlags = [FamilyRules.LockedSegmentFlag] }],
+            },
+            "two distinct start joins" => r with
+            {
+                Joints = [.. r.Joints.Where(joint => joint.LineId != Stub), new(Stub, 1, Leg, 0)],
+            },
             "a stub not at its angle" => Turned(r, Holding, angle => angle with { Value = 2 * Slope }),
             "a held angle that is labelled" => Turned(r, Holding, angle => angle with { ParameterId = 150 }),
             "an angle of unknown flags" => Turned(r, Turning, angle => angle with { Flags = 1 << 20 }),
