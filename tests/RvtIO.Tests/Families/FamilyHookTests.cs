@@ -1,3 +1,4 @@
+using RvtIO.BuiltIns;
 using RvtIO.Families;
 using Xunit;
 
@@ -141,6 +142,37 @@ public class FamilyHookTests
     {
         var plain = WithDrawing(FamilySlantedLegRecordTests.Records(), 9);
         AssertRefused(plain, "unrecognized-reference", "VarSketchTangentJoinConstrObj of sketch 95");
+    }
+
+    // The same sketch with points held on an arc. A parameter that only shows or hides its
+    // lines moves nothing (CheckAssociations reads it so); one that gives a line anything else is no drawing.
+    private static FamilyRecords PointsOnAnArc(long? property)
+    {
+        var drawn = WithDrawing(Records(), 9);
+        const string Tangent = "VarSketchTangentJoinConstrObj";
+        return drawn with
+        {
+            Constraints = [.. drawn.Constraints.Select(c => c.SketchId == 95 && c.ClassName == Tangent ? c with { ClassName = "VarSketchPtOnArcConstrObj" } : c)],
+            Associations = [.. drawn.Associations, .. property is long own ? new[] { new FamilyAssociation(200, own, 231) } : []],
+        };
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData((long)BuiltInParameter.IS_VISIBLE_PARAM)]
+    public void ADrawingOfPointsOnAnArcIsSetAsideWhereAParameterOnlyShowsItsLines(long? property)
+    {
+        var (model, refusal) = Built(PointsOnAnArc(property));
+        Assert.True(refusal is null, $"{refusal?.Code}: {refusal?.Detail}");
+        Assert.NotNull(model);
+    }
+
+    [Fact]
+    public void ADrawingOfPointsOnAnArcWhoseLineAParameterMovesIsRefused()
+    {
+        var (model, refusal) = Built(PointsOnAnArc((long)BuiltInParameter.MATERIAL_ID_PARAM));
+        Assert.Null(model);
+        Assert.NotNull(refusal);
     }
 
     // A plane that is moved by nothing but a value that is only shown, or one that is reported, is not held: the label of the

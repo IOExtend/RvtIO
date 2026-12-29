@@ -52,21 +52,23 @@ public partial class FamilyTypeProgramTests
     // instances and the profiles of sweeps held as saved are checked in C#, which writes the refusal of each type that moves one;
     // the formulas of loaded profile families are calculated in C#, which gives each type the lengths they give it (ComputedValues). Where the planes of a model are (Places) is read in C#
     // only, for the model of a loaded family (FamilyHeldPlaces). The parameters that give the faces of a combination a material
-    // (FaceMaterialParameters) are checked in C#, which writes the refusal of each type that stores a material for one.
+    // (FaceMaterialParameters) are checked in C#, which writes the refusal of each type that stores a material for one. The places a
+    // type holds where they are stored (HoldOrder) are found in C#, which writes them as "holds"; the page anchors them.
     [InlineData(typeof(FamilyModel),
-        "ArcEnds Combinations CutForms Equations Extrusions FaceMaterialParameters Guides HeldPlanes Meetings Placements Places ProfileFormulas Revolutions Stays Sweeps UnseenExtrusions UnseenRevolutions UnseenSweeps Variables VoidCutParameters")]
+        "Apart ArcEnds Combinations CutForms Equations Extrusions FaceMaterialParameters Guides HeldPlanes HoldOrder Meetings Placements Places ProfileFormulas Revolutions Stays Sweeps UnseenExtrusions UnseenRevolutions UnseenSweeps Variables VoidCutParameters")]
     [InlineData(typeof(FamilyArcEnd), "Angle CenterU CenterV Radius SourceElementId Span U V")]
     // The angle that measures an arc is a variable the page is given, which puts the ends from the way the arc is drawn (Base).
     [InlineData(typeof(FamilyArcSpan), "Base Factor Variable")]
     // A verified stay refuses no type, so the page is told of the others only.
     [InlineData(typeof(FamilyStay), "ElementId Variables Verified")]
     // The lines of the legs along no axis (Slants) are written as "slants" and read by the page.
-    [InlineData(typeof(FamilySweep), "Arcs Bends CapEdgeCaps CapsTurned Closed ElementId Gaps Lean Loops MaterialParameterId MaxSegment Normal On Path RingsByRule Slants Steps Turn VisibilityParameterId")]
+    [InlineData(typeof(FamilySweep), "Arcs Bends CapEdgeCaps CapsTurned Closed ElementId Gaps Lean Loops MaterialParameterId MaxSegment Normal On Path RingsByRule Slants Steps Swing Turn VisibilityParameterId")]
     [InlineData(typeof(FamilySlant), "From HeldEnd HeldStart Own Tangent To")]
     [InlineData(typeof(FamilySlantTangent), "Centre Radius Side")]
     [InlineData(typeof(FamilyTurn), "Angle Centre Mid Radius")]
     [InlineData(typeof(FamilyStep), "Axis Way")]
     [InlineData(typeof(FamilyGap), "First Second")]
+    [InlineData(typeof(FamilyApart), "First Second SourceElementId")]
     [InlineData(typeof(FamilyVariable), "Anchored Stored")]
     [InlineData(typeof(FamilyEquation), "Constant IsOffset IsWeak KeepsShape Level MustHold ParameterId Sign SlopeFunction SlopeObtuse SlopeParameterId SourceElementId Terms TrigParameterId TrigSine WorkPlane")]
     [InlineData(typeof(FamilySlopeFunction), "Cosine Sine Tangent")]
@@ -422,8 +424,9 @@ public partial class FamilyTypeProgramTests
         Assert.Equal(["", "unverified-anchor"], codes);
     }
 
-    // An end of an arc that only a side whose slope a label gives holds is refused by the page as by C#, at any angle; held at its
-    // slope by an unlabelled angle, the side puts the end where it meets the circle in both.
+    // An end of an arc that only a side whose slope a label gives holds is refused by the page as by C# at an angle other than the
+    // saved one, where the end stays where it is stored; held at its slope by an unlabelled angle, the side puts the end where it
+    // meets the circle in both.
     [SkippableFact]
     public void AnEndOfAnArcOnASideWhoseSlopeALabelGivesIsRefusedAsInCSharp()
     {
@@ -435,12 +438,12 @@ public partial class FamilyTypeProgramTests
             [(Width, 3), (Height, 2), (Radius, 1.7), (Tilt, saved + 0.05)]);
         var held = AssertSame(Prepared(Model(kept)), [(Width, 3), (Height, 2), (Radius, 1.6)], [(Width, 3), (Height, 2), (Radius, 1.7)]);
 
-        Assert.Equal(["underdetermined", "underdetermined"], turning);
+        Assert.Equal(["", "underdetermined"], turning);
         Assert.Equal(["", ""], held);
     }
 
-    // The same where the end of the arc is a fixed offset from the end of the labelled side: the page refuses every type of it as
-    // C# does, and puts the end where the side keeps its slope.
+    // The same where the end of the arc is a fixed offset from the end of the labelled side: the page refuses every type that turns
+    // the side as C# does, and puts the end where the side keeps its slope.
     [SkippableFact]
     public void AnEndOfAnArcAnOffsetFromASideWhoseSlopeALabelGivesIsRefusedAsInCSharp()
     {
@@ -452,7 +455,7 @@ public partial class FamilyTypeProgramTests
             [(Width, 3), (Height, 2), (Radius, 1.6), (Tilt, saved)], [(Width, 3), (Height, 2), (Radius, 1.6), (Tilt, saved + 0.02)]);
         var held = AssertSame(Prepared(Model(kept)), [(Width, 3), (Height, 2), (Radius, 1.6)], [(Width, 3), (Height, 2), (Radius, 1.7)]);
 
-        Assert.Equal(["underdetermined", "underdetermined", "underdetermined"], turning);
+        Assert.Equal(["underdetermined", "", "underdetermined"], turning);
         Assert.Equal(["", ""], held);
     }
 
@@ -533,6 +536,17 @@ public partial class FamilyTypeProgramTests
 
         Assert.Equal(["", "", "degenerate-geometry"], codes);
     }
+    // The point a dimension keeps on a plane moves with the plane across it, so a side measured from it follows a plane that a
+    // type moves: the page eliminates it as C# does.
+    [SkippableFact]
+    public void ASideMeasuredFromAPlaneThatMovesIsComputedAsInCSharp()
+    {
+        (long, double)[] Type(double width) => [(FamilySlantedDimensionTests.Width, width), (FamilySlantedDimensionTests.Height, 2),
+            (FamilySlantedDimensionTests.Depth, 1), (FamilySlantedDimensionTests.Distance, 0.5 / FamilySlantedDimensionTests.Root5)];
+        var codes = AssertSame(Prepared(Model(FamilySlantedDimensionTests.FromThePlaneOfTheRightEdge())), Type(3), Type(4), Type(2));
+
+        Assert.Equal(["", "", ""], codes);
+    }
     // A weak angle that yields to the places of the ends of a side a dimension measures to is checked by the page as by C#: the
     // type that turns the side is refused.
     [SkippableFact]
@@ -585,6 +599,23 @@ public partial class FamilyTypeProgramTests
         Assert.Equal(["", "", "inconsistent"], half);
         Assert.Equal(["", "degenerate-geometry"], bulge);
         Assert.Equal(["", "unverified-anchor"], top);
+    }
+
+    // A profile that runs to the middle of its ring touches itself as the file has it in the page as in C#, and a type that overlaps
+    // the legs or brings them together where the file keeps them apart is refused there too.
+    [SkippableFact]
+    public void LegsThatTouchWhereTheFileHasThemTouchAreComputedAsInCSharp()
+    {
+        var touching = AssertSame(Prepared(SyntheticSweep.Built(FamilyGroupedSweepTests.Touching())),
+            [(SyntheticSweep.Width, 0.4), (SyntheticSweep.Height, 2), (SyntheticSweep.Depth, 0.2)],
+            [(SyntheticSweep.Width, 0.5), (SyntheticSweep.Height, 2), (SyntheticSweep.Depth, 0.2)],
+            [(SyntheticSweep.Width, 0.4), (SyntheticSweep.Height, 2), (SyntheticSweep.Depth, 0.25)]);
+        var apart = AssertSame(Prepared(SyntheticSweep.Built(SyntheticSweep.Frame())),
+            [(SyntheticSweep.Width, 3), (SyntheticSweep.Height, 4), (SyntheticSweep.Depth, 0.3)],
+            [(SyntheticSweep.Width, 0.6), (SyntheticSweep.Height, 4), (SyntheticSweep.Depth, 0.3)]);
+
+        Assert.Equal(["", "", "degenerate-geometry"], touching);
+        Assert.Equal(["", "degenerate-geometry"], apart);
     }
 
     // An arc of a path cut into segments is two legs in the page as in C#, and a type that turns it past the largest angle is refused there too.
@@ -1211,7 +1242,7 @@ public partial class FamilyTypeProgramTests
         var alongAxis = AssertSame(Prepared(Model(SyntheticArcs.LeftArcLeaf())),
             [(Width, 3), (Height, 2), (front, 2 - 2 * Math.Cos(Math.PI / 6))]);
 
-        Assert.Equal(["underdetermined"], placedByNothing);
+        Assert.Equal([""], placedByNothing);
         Assert.Equal([""], uneven);
         Assert.Equal([""], alongAxis);
         Assert.Equal(["", "", ""], both);
@@ -1615,8 +1646,10 @@ public partial class FamilyTypeProgramTests
         var angle = AssertSame(Prepared(Without(turn.Angle)), Angled(Math.PI / 4));
         var both = AssertSame(Prepared(model), Angled(Math.PI / 4));
 
+        // A type that gives the angle another number moves the far end of an arc whose radius nothing gives: refused. An angle
+        // that nothing gives breaks no relation by the number a type has for it, and the arc stays as drawn.
         Assert.Equal(["underdetermined"], radius);
-        Assert.Equal(["underdetermined"], angle);
+        Assert.Equal([""], angle);
         Assert.Equal([""], both);
     }
 
@@ -2185,9 +2218,10 @@ public partial class FamilyTypeProgramTests
 
         var codes = AssertSame(prepared, [(Visible, 1), (Height, 2)], [(Visible, 0), (Height, 2)], [(Visible, 0), (Height, 4)]);
 
-        Assert.Equal(["underdetermined", "", ""], codes);
-        Assert.Equal("52", ElementMeshes.ComputeShape(prepared, null,
-            new Dictionary<long, double> { [Visible] = 1, [Height] = 2 }, MaterialOf, 0).Refusal!.Detail);
+        Assert.Equal(["degenerate-geometry", "", ""], codes);
+        // The void no relation names stays where it is drawn, which is inside the plate: the cut leaves no outer face.
+        Assert.Equal("degenerate-geometry", ElementMeshes.ComputeShape(prepared, null,
+            new Dictionary<long, double> { [Visible] = 1, [Height] = 2 }, MaterialOf, 0).Refusal!.Code);
         Assert.Empty(Assert.Single(ElementMeshes.ComputeShape(prepared, null,
             new Dictionary<long, double> { [Visible] = 0, [Height] = 4 }, MaterialOf, 0).Elements!).Meshes);
     }
@@ -2237,7 +2271,7 @@ public partial class FamilyTypeProgramTests
             FamilyCombinationTests.CutRecords(constrainedVoid: false, savedHidden: false, voidBound: true),
             FamilyCombinationTests.CutTypes(1, (3, 0), (3, 1)), savedHidden: false);
 
-        foreach (var (document, expectedCodes) in new[] { (hiddenSaved, new[] { "", "" }), (shownSaved, new[] { "", "", "underdetermined" }) })
+        foreach (var (document, expectedCodes) in new[] { (hiddenSaved, new[] { "", "" }), (shownSaved, new[] { "", "", "" }) })
         {
             var indexes = Enumerable.Range(0, expectedCodes.Length).ToList();
             var expected = indexes.Select(index => ElementMeshes.ComputeFamilyType(document, index, smooth: true)).ToList();
@@ -2540,8 +2574,8 @@ public partial class FamilyTypeProgramTests
         // A type that shows what the saved type hides may be one the model cannot compute.
         Assert.True(Stored(FamilyCombinationTests.CutDocument(records, FamilyCombinationTests.CutTypes(0, (2, 1)),
             savedHidden: true), 2));
-        // The model cannot solve the saved type.
-        Assert.True(Stored(FamilyCombinationTests.CutDocument(
+        // A void no relation names stays as drawn: the saved type is computed, and no type needs the stored shape.
+        Assert.False(Stored(FamilyCombinationTests.CutDocument(
             FamilyCombinationTests.CutRecords(constrainedVoid: false, savedHidden: false), FamilyCombinationTests.CutTypes(1, (2, 1)),
             savedHidden: false), 2));
     }

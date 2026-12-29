@@ -125,7 +125,15 @@ internal sealed record FamilyAngularDimension(int Id, IReadOnlyList<FamilyRefere
     long Flags, long SegmentFlags, bool Driven)
 {
     public IReadOnlyList<double[]>? Rays { get; init; }
+
+    /// <summary>Where the dimension is drawn: the point its arc passes through and the centre of that arc, with the radius and the
+    /// normal of the plane the angle is drawn in; null where the file keeps no such place for it (the sector has not been set).
+    /// The point lies in the sector the angle opens to.</summary>
+    public AngleSector? Sector { get; init; }
 }
+
+/// <summary>The place an angular dimension is drawn at (see <see cref="FamilyAngularDimension.Sector"/>).</summary>
+internal sealed record AngleSector(double[] Origin, double[] Centre, double Radius, double[] Normal);
 
 /// <summary>A constraint of a sketch that holds the end <c>End</c> (0 or 1) of the arc curve <c>ArcLineId</c> at an
 /// angle of its own.</summary>
@@ -218,7 +226,9 @@ internal sealed record FamilyBlendRecord(int TopSketchId, bool BottomInward, boo
     public IReadOnlyList<FamilyBlendStep>? Steps { get; init; }
 }
 
-internal sealed record FamilySweptPath(int LineId, int StartEnd, IReadOnlyList<FamilyPlaneRecord> Planes);
+/// <summary>The line of the path of a swept blend, which end of it the bottom profile stands at, the planes along each profile
+/// (<c>Planes</c>) and the two planes the profiles are drawn on, which stand across the line at its ends (<c>Stands</c>, by key).</summary>
+internal sealed record FamilySweptPath(int LineId, int StartEnd, IReadOnlyList<FamilyPlaneRecord> Planes, IReadOnlyList<int> Stands);
 
 /// <summary>A revolution: its start and end angles (from the sketch plane, about the axis), what the sketch plane follows
 /// (null when nothing), the closed loops of lines and arcs that are its profile (each curve a sketch line, with the way it is
@@ -489,6 +499,10 @@ internal sealed record FamilyRecords(IReadOnlyList<FamilyDimensionRecord> Dimens
 
     /// <summary>The locked alignments of two arcs.</summary>
     public IReadOnlyList<FamilyArcAlignment> ArcAlignments { get; init; } = [];
+
+    /// <summary>The unlocked alignments of two arcs. One is read only where it makes a filled region follow a form; any other is
+    /// refused where it takes part.</summary>
+    public IReadOnlyList<FamilyArcAlignment> UnlockedArcAlignments { get; init; } = [];
 
     /// <summary>Whether an element of the family has paint on a face: it stays whatever material a parameter gives.</summary>
     public bool HasPaint { get; init; }

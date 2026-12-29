@@ -119,7 +119,7 @@ public class FamilyTurnedFrameTests
             Extrusions = [blend.Extrusions[0] with
             {
                 PlaneNormal = Leaned([0, 0, 1]), PlaneHost = null,
-                Blend = blend.Extrusions[0].Blend! with { Swept = new FamilySweptPath(Path, 0, planes) },
+                Blend = blend.Extrusions[0].Blend! with { Swept = new FamilySweptPath(Path, 0, planes, []) },
             }],
             Referrers =
             [
