@@ -143,6 +143,37 @@ public class FamilyCutFormTests
         Assert.False(FamilyRecordReader.IsCutterFamily(CutterFamily(records: CutterWorld.Host(new CutterOptions()))));
     }
 
+    // An annotation symbol that only a view draws adds no solid and cuts nothing: it does not stop a family from being a cutter.
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public void AnInstanceOnlyAViewDrawsLeavesACutterFamilyOne(bool viewsOnly, bool cutter)
+    {
+        const int symbol = 9, instance = 8;
+        var records = SyntheticFamily.Leaf() with
+        {
+            Instances = [new FamilyInstanceRecord(instance, symbol, symbol, [0, 0, 0], [[1, 0, 0], [0, 1, 0], [0, 0, 1]], -1, Shown: false)],
+        };
+
+        var family = CutterFamily(items => [.. items, new FamilyElementFacts(instance, "FamilyInstance", true, false, false, true, false,
+            DrawnInViewsOnly: viewsOnly)], records: records);
+
+        Assert.Equal(cutter, FamilyRecordReader.IsCutterFamily(family));
+    }
+
+    // Records that were not read say nothing of its instances: a family without them is not taken to have none.
+    [Fact]
+    public void AFamilyWhoseRecordsAreNotReadIsNoCutterFamily()
+    {
+        var read = CutterFamily();
+
+        Assert.True(FamilyRecordReader.IsCutterFamily(read));
+        Assert.False(FamilyRecordReader.IsCutterFamily(new FamilyData
+        {
+            Elements = read.Elements, ElementRecordsRead = true, HostStandIn = CutterWorld.StandIn, Records = null,
+        }));
+    }
+
     private const int Voider = 2, Other = 3;
 
     private static FamilyRecordReader.ElementRecord Record(string className, bool byOwnStep = false, bool cutting = false,
@@ -163,7 +194,8 @@ public class FamilyCutFormTests
     [Theory]
     [InlineData("ExtrusionElem")]
     [InlineData("BlendElem")]
-    public void AnExtrusionOrABlendThatInstancesCutIsReadWholeWithThem(string className)
+    [InlineData("SweepElem")]
+    public void AnExtrusionABlendOrASweepThatInstancesCutIsReadWholeWithThem(string className)
     {
         var (cutBy, standsIn) = CutOutBy(Record(className, byOwnStep: true, cutters: [Voider]), Instance);
 
@@ -172,12 +204,11 @@ public class FamilyCutFormTests
         Assert.False(standsIn);
     }
 
-    // Any other element keeps the cut gap it has: its faces are stored cut, and nothing here cuts a revolution, a sweep or an instance.
+    // Any other element keeps the cut gap it has: its faces are stored cut, and nothing here cuts a revolution or an instance.
     [Theory]
     [InlineData("RevolutionElem")]
-    [InlineData("SweepElem")]
     [InlineData("FamilyInstance")]
-    public void AnElementThatIsNoExtrusionOrBlendKeepsItsCutGap(string className)
+    public void AnElementThatIsNoExtrusionBlendOrSweepKeepsItsCutGap(string className)
     {
         var form = Record(className, byOwnStep: true, cutters: [Voider]);
 

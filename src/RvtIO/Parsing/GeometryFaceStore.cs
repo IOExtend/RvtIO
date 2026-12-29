@@ -101,10 +101,15 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage, bool? c
         var chunk = storage.Add(nodeOutput.GetBuffer().AsSpan(0, checked((int)nodeOutput.Length)));
         return () =>
         {
-            byte[] encoded = storage.Read(chunk);
-            var geometry = new BrowserGRepWire(encoded, profiles, surfaces).ReadRecord(0, encoded.Length);
-            return geometry.MeshNodes is [var node] ? node.Faces
-                : throw new InvalidDataException("The stored faces of a mesh node did not read back.");
+            // The faces are decoded before another chunk is read, and the bytes of recent mesh-node records stay in the
+            // store's buffers so a replay after a collection reads them there again instead of from the scratch stream.
+            lock (pageLock)
+            {
+                var encoded = ReadRecentBytes(chunk);
+                var geometry = new BrowserGRepWire(encoded, profiles, surfaces).ReadRecord(0, encoded.Length);
+                return geometry.MeshNodes is [var node] ? node.Faces
+                    : throw new InvalidDataException("The stored faces of a mesh node did not read back.");
+            }
         };
     }
 
@@ -190,7 +195,7 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage, bool? c
         lock (pageLock)
         {
             if (ReferenceEquals(cachedPage, page) && ReferenceEquals(cachedPlacement, placement)) return cachedFaces!;
-            var reader = new ParameterArchiveReader(storage.Read(page.Block));
+            var reader = new ParameterArchiveReader(ReadRecentBytes(page.Block).Span);
             var faces = new GeoFace[page.End - page.First];
             for (int i = 0; i < faces.Length; i++) faces[i] = ReadFace(ref reader);
             if (reader.HasRemaining) throw new InvalidDataException("Trailing bytes in archived face page.");
@@ -212,6 +217,34 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage, bool? c
             }
             return faces;
         }
+    }
+
+    // The bytes of the face pages and mesh-node records read last, in buffers this store keeps. A page is larger than the
+    // runtime's large-object threshold, so reading each page into an array of its own made the collector run full collections
+    // again and again in the browser. The export reads the same pages again, so the buffers also keep the pages a cache of the
+    // storage would have kept. Mesh-node records share the topology of their faces only through weak references, so a replay
+    // after a collection reads them again as well and finds their bytes here. Short chunks stay on the exact-size cache of the
+    // storage so reading them allocates no slot of its own.
+    private const int RecentPages = 16;
+    private const int RecentPageBytes = 2 * PageBytes;
+    private const int SmallChunkBytes = 8 * 1024;
+    private readonly PartitionChunks.Chunk?[] recentChunks = new PartitionChunks.Chunk?[RecentPages];
+    private readonly byte[]?[] recentBytes = new byte[RecentPages][];
+    private int nextRecent;
+
+    // Callers keep pageLock until they are done with the bytes: the next read into the same buffer overwrites them.
+    private ReadOnlyMemory<byte> ReadRecentBytes(PartitionChunks.Chunk chunk)
+    {
+        if (chunk.Length > RecentPageBytes || chunk.Length <= SmallChunkBytes) return storage.Read(chunk);
+        for (int i = 0; i < RecentPages; i++)
+            if (ReferenceEquals(recentChunks[i], chunk)) return recentBytes[i].AsMemory(0, chunk.Length);
+        int slot = nextRecent;
+        nextRecent = (slot + 1) % RecentPages;
+        var buffer = recentBytes[slot] ??= new byte[RecentPageBytes];
+        recentChunks[slot] = null;
+        storage.ReadSlice(chunk, 0, buffer.AsSpan(0, chunk.Length));
+        recentChunks[slot] = chunk;
+        return buffer.AsMemory(0, chunk.Length);
     }
 
     // IFC groups regions of the same serialized face by shared source loop identity.

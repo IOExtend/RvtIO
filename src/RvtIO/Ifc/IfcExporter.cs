@@ -193,6 +193,18 @@ public partial class IfcExporter
     private readonly HashSet<int> _emittedAggregateParentElementIds = new();
     /// <summary>Elements the storey rule placed by a level that is not a project storey.</summary>
     private readonly HashSet<int> _offStoreyLevelElementIds = new();
+    // The type part of the Reference precedence of the products, kept per type: the products of one type would each read the type's
+    // parameters again, and in the browser decoding a type's parameters again for each of its products took several seconds of the
+    // export. The parameters of a type do not change while the document is written.
+    private readonly Dictionary<Element, ExactIfcStringParameterResult> _typeReferences = new(ReferenceEqualityComparer.Instance);
+    private Func<Element, ExactIfcStringParameterResult>? _keptTypeReference;
+
+    private ExactIfcStringParameterResult KeptTypeReference(Element type)
+    {
+        if (!_typeReferences.TryGetValue(type, out var result))
+            _typeReferences.Add(type, result = ExactIfcStringParameterResolver.ResolveTypeReference(type));
+        return result;
+    }
 
     /// <summary>
     /// The exact placement frame each wall's geometry was written in (centre, base z, axis
@@ -495,6 +507,7 @@ public partial class IfcExporter
             foreach (var (element, original) in lightSourceGeometry) element.Geometry = original;
             foreach (var (element, original) in computedSymbolGeometry) element.Geometry = original;
             _facetedPlans.Clear(); // plans nobody asked for must not outlive the export
+            _typeReferences.Clear(); // decoded type references must not outlive the export either
             _userParameters = null;
         }
     }
@@ -4844,19 +4857,15 @@ public partial class IfcExporter
             string? referenceValue = ResolveIfcReferenceValue(
                 elem, elemById, (CurrentProfile ? ResolveMepCurveTypeName(elem, elemById) : null)
                     ?? stairComponentType?.ValidatedStairComponentTypeName
-                    ?? elem.Name, stairComponentType);
+                    ?? elem.Name, stairComponentType, _keptTypeReference ??= KeptTypeReference, out var explicitReferenceState);
             if (ifcType == "IFCCURTAINWALL")
                 referenceValue = ResolveCurtainWallReference(
                     elem, elemById.GetValueOrDefault(elem.FamilyTypeId), referenceValue);
-            // Cheap, duplicate re-check of the same explicit-parameter precedence
-            // ResolveIfcReferenceValue already applied internally.
             Element? referenceElementType = elem.FamilyTypeId > 0
                 && elemById.TryGetValue(elem.FamilyTypeId, out Element? resolvedReferenceType)
                     ? resolvedReferenceType
                     : null;
-            bool referenceValueIsExplicit = ExactIfcStringParameterResolver
-                .ResolveReference(elem, stairComponentType ?? referenceElementType).State
-                == ExactIfcStringParameterState.Value;
+            bool referenceValueIsExplicit = explicitReferenceState == ExactIfcStringParameterState.Value;
             bool roofWithSlab = CurrentProfile && ifcType == "IFCROOF" && shapeId > 0 && RoofIsExportedWithSlabCurrent(elem);
             bool rampWithBody = rampLayout == RampLayout.Monolithic && shapeId > 0 && rampPartBodies == null;
             string shapeArg = shapeId > 0 && !roofWithSlab && !rampWithBody ? R(shapeId) : "$";
@@ -4987,7 +4996,8 @@ public partial class IfcExporter
                     elem, ifcType, referenceValue, CurrentProfile);
                 if (CurrentProfile && (quantityTakeOffReferenceValue != null
                         || ifcType == "IFCBEAM" && !elemTypeName.EndsWith($":Element {elem.Id}", StringComparison.Ordinal))
-                    && ResolveTypeNameReferenceCurrent(elem, ifcType, elemTypeName, referenceElementType) is { } typeNameReference)
+                    && ResolveTypeNameReferenceCurrent(elem, ifcType, elemTypeName, referenceElementType,
+                        stairComponentType == null ? explicitReferenceState : null, _keptTypeReference) is { } typeNameReference)
                     quantityTakeOffReferenceValue = typeNameReference;
                 if (!referenceValueIsExplicit
                     && !(ifcType == "IFCCURTAINWALL"
@@ -7567,7 +7577,16 @@ public partial class IfcExporter
     /// </summary>
     internal static string? ResolveIfcReferenceValue(
         Element element, IReadOnlyDictionary<int, Element> elementsById,
-        string? fallbackReferenceValue, Element? resolvedComponentType = null)
+        string? fallbackReferenceValue, Element? resolvedComponentType = null) =>
+        ResolveIfcReferenceValue(element, elementsById, fallbackReferenceValue, resolvedComponentType,
+            ExactIfcStringParameterResolver.ResolveTypeReference, out _);
+
+    /// <summary><see cref="ResolveIfcReferenceValue(Element, IReadOnlyDictionary{int, Element}, string?, Element?)"/>, with the type
+    /// part of the precedence from <paramref name="typeReference"/> and the state of the explicit Reference parameter.</summary>
+    internal static string? ResolveIfcReferenceValue(
+        Element element, IReadOnlyDictionary<int, Element> elementsById,
+        string? fallbackReferenceValue, Element? resolvedComponentType,
+        Func<Element, ExactIfcStringParameterResult> typeReference, out ExactIfcStringParameterState explicitState)
     {
         // A stair run or landing names its type through TypeId, so the caller passes the resolved one.
         Element? elementType = resolvedComponentType
@@ -7576,7 +7595,8 @@ public partial class IfcExporter
                 ? resolvedType
                 : null);
         ExactIfcStringParameterResult explicitReference =
-            ExactIfcStringParameterResolver.ResolveReference(element, elementType);
+            ExactIfcStringParameterResolver.ResolveReference(element, elementType, typeReference);
+        explicitState = explicitReference.State;
         return explicitReference.State switch
         {
             ExactIfcStringParameterState.Value => explicitReference.Value,

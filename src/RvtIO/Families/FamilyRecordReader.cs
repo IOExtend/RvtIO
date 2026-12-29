@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using OpenMcdf;
 using RvtIO.BuiltIns;
 using RvtIO.Lookup;
+using RvtIO.Meshes;
 using RvtIO.Model;
 using RvtIO.Parsing;
 using RvtIO.Writing;
@@ -17,13 +18,17 @@ internal static class FamilyRecordReader
         bool CutByOwnStep, long[] Members, long? VisibilityParameter = null, long[]? Cutters = null, int CutSteps = 0,
         IReadOnlyDictionary<long, long[]>? VoidsOfSolids = null);
 
+    /// <summary>How many levels of families loaded into one another are read: the family of the file, a family loaded into it and
+    /// the families loaded into that.</summary>
+    internal const int MaxNestedDepth = 2;
+
     /// <summary>The facts of the elements of the family <paramref name="ownerId"/> (its id in the file).
     /// <paramref name="currentCopies"/> names the partition of the current record of every element that several partitions hold.
     /// <paramref name="block"/> is the block of the partitions that holds the records: 0 for the family of the file, another for
     /// the document of a family loaded into it.
     /// A file whose records cannot be read gives facts without settings, which leaves the shape incomplete and says so.</summary>
     internal static FamilyData Read(RootStorage root, RevitFileInfo info, ElementIdMap? ids, long ownerId,
-        IReadOnlyDictionary<ulong, int>? currentCopies, int block = 0)
+        IReadOnlyDictionary<ulong, int>? currentCopies, int block = 0, int depth = 0)
     {
         var elements = new Dictionary<int, Element>();
         foreach (var element in info.ElementsWithLoadedFamilies)
@@ -87,6 +92,18 @@ internal static class FamilyRecordReader
         var relations = types is { Types.Count: > 0 }
             ? FamilyRelationReader.Read(root, elements, ids, ownerId, currentCopies, facts, block) : null;
         bool elementsRead = recordsRead && formsListed;
+        // An instance that no type shows is none of the shape; the relations that only place it are left out where nothing else
+        // stands on it (see FamilyEmptyContent.HideInstances).
+        if (types is { Types.Count: > 0 } && relations?.Instances != null
+            && FamilyEmptyContent.NeverShown(relations, types, facts.SelectMany(fact => fact.CutBy ?? []), depth) is { Count: > 0 } never)
+        {
+            var (hiding, hidden) = FamilyEmptyContent.HideInstances(relations, never);
+            if (hidden.Count > 0)
+            {
+                relations = hiding;
+                facts = facts.Select(fact => hidden.Contains(fact.ElementId) ? fact with { DrawsNothing = true } : fact).ToList();
+            }
+        }
         if (block == 0 && relations?.Instances != null)
         {
             var host = new FamilyData { Elements = facts, ElementRecordsRead = elementsRead, Types = types, Records = relations };
@@ -101,8 +118,9 @@ internal static class FamilyRecordReader
                 };
             }
         }
-        var (nested, nestedError) = block == 0 && relations?.Instances?.Any(instance => instance.Shown) == true
-            ? ReadNested(root, info, ids, ownerId, currentCopies, relations) : (null, null);
+        // A loaded family reads the families loaded into it too, down to MaxNestedDepth: deeper ones are refused where they are used.
+        var (nested, nestedError) = depth < MaxNestedDepth && relations?.Instances?.Any(instance => instance.Shown) == true
+            ? ReadNested(root, info, ids, ownerId, currentCopies, relations, block, depth, types) : (null, null);
         // An instance of a family that holds voids and the stand-in of its face and nothing else draws nothing: it cuts.
         if (nested != null && relations?.Symbols != null)
         {
@@ -154,7 +172,7 @@ internal static class FamilyRecordReader
         foreach (var link in wanted.Select(family => loaded.Where(item => item.HostFamilyId == family).ToList())
                      .Where(links => links.Count == 1).Select(links => links[0]))
         {
-            var data = Read(root, info, ids, link.OwnerId, currentCopies, link.Block);
+            var data = Read(root, info, ids, link.OwnerId, currentCopies, link.Block, MaxNestedDepth);
             var (formulas, _) = FamilyFormulas.Read(root, link.OwnerId, ids, currentCopies, link.Block);
             if (formulas != null) documents.Add(new(link, data, formulas));
         }
@@ -163,7 +181,7 @@ internal static class FamilyRecordReader
 
     /// <summary>The instances that cut a form out, by element key, when every cut-out step of the form names one that is an element of
     /// the document; and whether the form is the stand-in of the face a loaded family is placed on, cut by voids of its own.
-    /// Only an extrusion or a blend that is a solid and belongs to no combination takes its cut from instances: its faces are
+    /// Only an extrusion, a blend or a sweep that is a solid and belongs to no combination takes its cut from instances: its faces are
     /// stored cut and the model builds it whole and cuts it. The stand-in is read only in the document of a loaded family: the root
     /// document draws the form that stands for its face, and it holds the voids that cut it.</summary>
     internal static (int[]? CutBy, bool StandsIn) CutOutBy(ElementRecord record, int element, Dictionary<int, ElementRecord> own,
@@ -174,7 +192,7 @@ internal static class FamilyRecordReader
         if (!record.CutByOwnStep || cutters.Count == 0 || cutters.Count != record.CutSteps || cutters.Any(cutter => cutter == null))
             return (null, false);
         // Any other element, a loaded family's instance among them, keeps the cut gap it has: its cut is not computed.
-        if (record.ClassName is not ("ExtrusionElem" or "BlendElem") || record.IsMember || member) return (null, false);
+        if (record.ClassName is not ("ExtrusionElem" or "BlendElem" or "SweepElem") || record.IsMember || member) return (null, false);
         var keys = cutters.Select(cutter => cutter!.Value.Key).Distinct().ToArray();
         // The stand-in names the voids that cut it, so that they are read.
         if (block != 0 && standIn == element && cutters.All(cutter => cutter!.Value.Record.Cutting)) return (keys, true);
@@ -182,9 +200,11 @@ internal static class FamilyRecordReader
             ? (keys, false) : (null, false);
     }
 
-    /// <summary>Whether a document holds voids, the stand-in of the face it is placed on (cut by them) and nothing that draws.</summary>
+    /// <summary>Whether a document holds voids, the stand-in of the face it is placed on (cut by them) and nothing that draws (but views).</summary>
     internal static bool IsCutterFamily(FamilyData data) =>
-        data is { ElementRecordsRead: true, HostStandIn: int standIn, Records.Instances: null or { Count: 0 } }
+        data is { ElementRecordsRead: true, HostStandIn: int standIn, Records: { } records }
+        // An instance only a view draws (an annotation symbol) adds no solid and cuts nothing.
+        && (records.Instances ?? []).All(instance => data.Elements.Any(fact => fact.ElementId == instance.Id && fact.DrawnInViewsOnly))
         && data.Elements.Any(fact => fact.ElementId == standIn && fact.DrawsNothing)
         && data.Elements.Any(fact => fact is { IsForm: true, Cutting: true })
         && data.Elements.All(fact => fact.Cutting || FamilyContent.Classify(fact).Kind == FamilyContentKind.Excluded);
@@ -209,7 +229,7 @@ internal static class FamilyRecordReader
             links ??= NestedFamilies.Read(root, currentCopies, ownerId, block).Families;
             if (links.Where(link => link.HostFamilyId == family).ToList() is not [var link]) return null;
             if (!read.TryGetValue((link.Block, link.OwnerId), out var loaded))
-                read.Add((link.Block, link.OwnerId), loaded = Read(root, info, ids, link.OwnerId, currentCopies, link.Block));
+                read.Add((link.Block, link.OwnerId), loaded = Read(root, info, ids, link.OwnerId, currentCopies, link.Block, MaxNestedDepth));
             return Documents(root, info, ids, currentCopies, loaded, link.OwnerId, link.Block, read);
         });
     }
@@ -217,7 +237,8 @@ internal static class FamilyRecordReader
     /// <summary>The documents of the families that the shown instances of the family are of, read as families themselves; or why
     /// one of them cannot be. A family loaded into a nested one is not read: it is refused when the nested one is computed.</summary>
     private static (IReadOnlyList<NestedFamilyData>? Nested, string? Error) ReadNested(RootStorage root, RevitFileInfo info,
-        ElementIdMap? ids, long ownerId, IReadOnlyDictionary<ulong, int>? currentCopies, FamilyRecords relations)
+        ElementIdMap? ids, long ownerId, IReadOnlyDictionary<ulong, int>? currentCopies, FamilyRecords relations, int block, int depth,
+        RvtFamilyTypes? types)
     {
         var symbols = (relations.Symbols ?? []).ToDictionary(symbol => symbol.Id);
         var wanted = new SortedSet<long>();
@@ -227,18 +248,35 @@ internal static class FamilyRecordReader
                 if (!symbols.TryGetValue(id, out var symbol)) return (null, $"symbol {id} of the instance {instance.Id} is not read");
                 wanted.Add(symbol.FamilyId);
             }
-        var (loaded, error) = NestedFamilies.Read(root, currentCopies, ownerId);
+        // A parameter that chooses the type of an instance can give it a symbol of another family: that family is read too, where it
+        // can be, and an instance that is given it in a type the family is not read for is refused there.
+        var chosen = new SortedSet<long>();
+        foreach (var association in relations.Associations.Where(a => a.ElementPropertyId == -1
+                     && relations.Instances!.Any(instance => instance.Shown && instance.Id == a.ElementId)))
+            foreach (var type in types?.Types ?? [])
+                if (type.Parameters.FirstOrDefault(p => p.Id == association.FamilyParameterId)?.Value is int symbolId
+                        && symbols.TryGetValue(symbolId, out var other) && !wanted.Contains(other.FamilyId))
+                    chosen.Add(other.FamilyId);
+        var (loaded, error) = NestedFamilies.Read(root, currentCopies, ownerId, block);
         if (error != null) return (null, "the families loaded into the family are not read: " + error);
 
         var nested = new List<NestedFamilyData>();
-        foreach (long family in wanted)
+        foreach (long family in wanted.Concat(chosen))
         {
             var links = loaded.Where(link => link.HostFamilyId == family).ToList();
-            if (links.Count != 1) return (null, $"the family {family} has no document of its own in the file");
+            if (links.Count != 1)
+            {
+                if (chosen.Contains(family)) continue;
+                return (null, $"the family {family} has no document of its own in the file");
+            }
             var link = links[0];
-            var data = Read(root, info, ids, link.OwnerId, currentCopies, link.Block);
+            var data = Read(root, info, ids, link.OwnerId, currentCopies, link.Block, depth + 1);
             var (formulas, formulaError) = FamilyFormulas.Read(root, link.OwnerId, ids, currentCopies, link.Block);
-            if (formulas == null) return (null, $"the formulas of the family {family} are not read: {formulaError}");
+            if (formulas == null)
+            {
+                if (chosen.Contains(family)) continue;
+                return (null, $"the formulas of the family {family} are not read: {formulaError}");
+            }
             nested.Add(new(link, data, formulas));
         }
         return (nested, null);

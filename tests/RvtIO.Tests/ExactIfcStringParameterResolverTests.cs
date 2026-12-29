@@ -33,6 +33,29 @@ public class ExactIfcStringParameterResolverTests
     }
 
     [Fact]
+    public void ResolveReference_AsksForTheTypePartOnlyWhenTheInstanceHasNone()
+    {
+        var withValue = ElementWithParameter("Reference", StorageType.String, "Instance value");
+        var empty = ElementWithParameter("Reference", StorageType.String, "");
+        var type = ElementWithParameter("Reference [Type]", StorageType.String, "Type suffix");
+        var asked = new List<Element>();
+        ExactIfcStringParameterResult TypePart(Element element)
+        {
+            asked.Add(element);
+            return ExactIfcStringParameterResolver.ResolveTypeReference(element);
+        }
+
+        Assert.Equal("Instance value", ExactIfcStringParameterResolver.ResolveReference(withValue, type, TypePart).Value);
+        Assert.Empty(asked);
+        Assert.Equal("Type suffix", ExactIfcStringParameterResolver.ResolveReference(empty, type, TypePart).Value);
+        Assert.Same(type, Assert.Single(asked));
+        Assert.Equal(ExactIfcStringParameterState.Absent, ExactIfcStringParameterResolver.ResolveReference(empty, null, TypePart).State);
+        Assert.Single(asked);
+        Assert.Equal(ExactIfcStringParameterResolver.ResolveReference(empty, type),
+            ExactIfcStringParameterResolver.ResolveReference(empty, type, TypePart));
+    }
+
+    [Fact]
     public void ResolveReference_LeavesInstanceAndTypeParametersInScratch()
     {
         using var stream = new MemoryStream();

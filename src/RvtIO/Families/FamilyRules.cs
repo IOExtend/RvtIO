@@ -26,9 +26,9 @@ internal static class FamilyRules
     internal const string ImportSymbolClass = "MasterImportSymbol";
 
     /// <summary>The fields of the record of an imported drawing that tie it to no place: its own id, its family, the level it
-    /// is listed at, the drawing it places and the parameter that drives it.</summary>
+    /// is listed at, its subcategory, the drawing it places and the parameter that drives it.</summary>
     internal static bool TiesNoImport(string field) => field is "Element.m_id" or "Element.m_famId" or "Element.m_assocLevelId"
-        or "InstanceInfo.InstInfoBase.m_symbolId" or "FamilyParametrizedElemParamsCell.ParamIdPair.m_famParamId";
+        or "ImportInstance.m_subcategoryId" or "InstanceInfo.InstInfoBase.m_symbolId" or "FamilyParametrizedElemParamsCell.ParamIdPair.m_famParamId";
 
     /// <summary>A nested instance of a category that is not a physical object (annotations, detail items), or a drawing
     /// imported into one view: a 3D view does not draw it.</summary>

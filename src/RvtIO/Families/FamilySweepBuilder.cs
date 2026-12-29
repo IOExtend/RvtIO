@@ -55,9 +55,11 @@ internal static class FamilySweepBuilder
                 sweeps.Add(sweep);
                 continue;
             }
-            var (cut, refusal) = Cut(sweep, positions, faces);
+            // A sweep that instances cut is stored cut: it says where the arc is divided, not how its ends are turned.
+            bool cutBy = model.CutForms.ContainsKey(sweep.ElementId);
+            var (cut, refusal) = Cut(sweep, positions, faces, cutBy);
             if (cut == null) return (null, refusal);
-            sweeps.Add(WithCaps(WithFacets(cut, positions, faces), positions, faces));
+            sweeps.Add(cutBy ? cut : WithCaps(WithFacets(cut, positions, faces), positions, faces));
         }
         return (sweeps.Zip(model.Sweeps).All(pair => ReferenceEquals(pair.First, pair.Second)) ? model : model with { Sweeps = sweeps }, null);
     }
@@ -66,20 +68,36 @@ internal static class FamilySweepBuilder
     /// arc of the path on an arc of the profile between the lines of the divisions of both its edges (see
     /// <see cref="ArcDivisions"/>) and the circle of the profile in the same facets round every arc: the faces have corners on each of
     /// those lines, and each arc of the profile has as many faces on it as it has facets for every division. A sweep with no arc on
-    /// its path is as it was.</summary>
+    /// its path is as it was. The faces of a sweep that voids cut (<paramref name="cutBy"/>) are split where the voids cut them, so
+    /// neither their count nor their corners say where the arcs are divided: the sweep is read when its profile has no arc and every
+    /// curved face of the file lies on the surface of a line of it.</summary>
     internal static (FamilySweep? Sweep, RvtFamilyRefusal? Refusal) Cut(FamilySweep sweep, IReadOnlyList<double> positions,
-        IReadOnlyList<GeoFace> stored)
+        IReadOnlyList<GeoFace> stored, bool cutBy = false)
     {
+        // A path cut into segments has no arc: its legs are straight.
+        if (sweep.MaxSegment > 0 && sweep.Turn != null) return (sweep, null);
         var rings = Rings(sweep, positions).ToList();
         if (rings.Count == 0) return (sweep, null);
         (FamilySweep?, RvtFamilyRefusal?) Refused() => (null, new("unsupported-construct", $"cut of an arc of sweep {sweep.ElementId}"));
+        if (cutBy && sweep.Arcs != null) return Refused();
         var curved = stored.Where(face => face.Surface != null).ToList();
         var facets = new Dictionary<(int Loop, int Arc), int>();
-        foreach (var piece in Pieces(sweep, positions).Where(piece => piece.Ring >= 0))
+        var rounds = Pieces(sweep, positions).Where(piece => piece.Ring >= 0).ToList();
+        foreach (var piece in rounds)
         {
             if (piece.Lines is not { Length: > 1 } lines) return Refused();
             var faces = curved.Where(piece.Takes).ToList();
+            // Two arcs of a path on one circle share its faces: each goes to the arc whose cut lines its corners are nearer to.
+            faces.RemoveAll(face => rounds.Any(other => other.Ring != piece.Ring && other.Lines is { Length: > 1 } && other.Takes(face)
+                && Off(rings, other, face) + 2 * Tolerance / rings[piece.Ring].Radius < Off(rings, piece, face)));
             if (faces.Count == 0) continue;
+            // The voids split the faces of the file, so where it divides the arc is not seen in them: they lie on the surface of the
+            // line, and that is the whole of what is read (checked below for every curved face).
+            if (cutBy)
+            {
+                facets[(piece.Loop, piece.Arc)] = 1;
+                continue;
+            }
             var ring = rings[piece.Ring];
             var corners = faces.SelectMany(face => face.OuterVertices!).Select(ring.Locate).ToList();
             double slack = Tolerance / corners.Min(corner => corner.Radial);
@@ -92,12 +110,15 @@ internal static class FamilySweepBuilder
             if (faces.Count % divisions != 0 || facets.GetValueOrDefault((piece.Loop, piece.Arc), count) != count) return Refused();
             facets[(piece.Loop, piece.Arc)] = count;
         }
+        if (cutBy && curved.Any(face => !rounds.Any(piece => piece.Takes(face)))) return Refused();
         FamilyArcSegment? Faceted(int loop, int arc) => sweep.Arcs![loop][arc] is { } own && facets.TryGetValue((loop, arc), out int count)
             ? own with { Facets = count } : sweep.Arcs[loop][arc];
         return (sweep with
         {
             RingsByRule = facets.Count > 0,
-            Arcs = [.. sweep.Arcs!.Select((loop, l) => (IReadOnlyList<FamilyArcSegment?>)[.. Enumerable.Range(0, loop.Count).Select(arc => Faceted(l, arc))])],
+            // A profile of straight lines only has no arcs to cut.
+            Arcs = sweep.Arcs == null ? null
+                : [.. sweep.Arcs.Select((loop, l) => (IReadOnlyList<FamilyArcSegment?>)[.. Enumerable.Range(0, loop.Count).Select(arc => Faceted(l, arc))])],
         }, null);
     }
 
@@ -111,7 +132,8 @@ internal static class FamilySweepBuilder
             Match(WithCaps(own, positions, stored), positions, stored, null, shapeOnly: true, ownEnds: ownEnds) != null;
         if (sweep.Arcs == null || Matches(sweep, ownEnds: true)) return sweep;
         var curved = stored.Where(face => face.Surface != null).ToList();
-        var facets = Pieces(sweep, positions).Where(piece => piece.Ring < 0)
+        var (legs, legged) = Legs(sweep, positions);
+        var facets = Pieces(legs, legged).Where(piece => piece.Ring < 0)
             .GroupBy(piece => (piece.Loop, piece.Arc), piece => curved.Count(piece.Takes))
             .ToDictionary(arc => arc.Key, arc => arc.Distinct().ToList());
         var read = sweep with
@@ -160,6 +182,24 @@ internal static class FamilySweepBuilder
     private static double[] Point(IReadOnlyList<double> positions, FamilyVertex vertex) =>
         [positions[vertex.X], positions[vertex.Y], positions[vertex.Z]];
 
+    /// <summary>Two points of the line a slanted leg lies on. For a leg tangent to a circle (<see cref="FamilySlant.Tangent"/>) the
+    /// second is where the tangent from the corner the leg starts at touches the circle, on the side the file draws it: from the corner
+    /// <c>w</c> from the centre, the point is the centre plus <c>r²/|w|²</c> of <c>w</c> plus the side times <c>r·√(|w|²−r²)/|w|²</c> of
+    /// <c>w</c> turned a quarter. It is not a number where the corner is not outside the circle (no tangent, and the checks refuse it).</summary>
+    private static (double[] From, double[] To) LineOf(FamilySweep sweep, IReadOnlyList<double> positions, FamilySlant slant)
+    {
+        double[] from = Point(positions, slant.From);
+        if (slant.Tangent is not { } tangent) return (from, Point(positions, slant.To));
+        int u = (sweep.Normal + 1) % 3, v = (sweep.Normal + 2) % 3;
+        double[] centre = Point(positions, tangent.Centre), to = [.. from];
+        double radius = positions[tangent.Radius], wu = from[u] - centre[u], wv = from[v] - centre[v];
+        double far = wu * wu + wv * wv, reach = far - radius * radius;
+        double root = reach > Tolerance ? Math.Sqrt(reach) : double.NaN;
+        to[u] = centre[u] + radius * radius / far * wu - tangent.Side * radius * root / far * wv;
+        to[v] = centre[v] + radius * radius / far * wv + tangent.Side * radius * root / far * wu;
+        return (from, to);
+    }
+
     /// <summary>A corner of the path. Where a leg that runs along no axis starts or stops, one coordinate is the variable of the
     /// corner and the other is where the line of the leg is at it; the vertex has no variable for that one (-1).</summary>
     private static double[] Corner(FamilySweep sweep, IReadOnlyList<double> positions, int corner)
@@ -171,9 +211,10 @@ internal static class FamilySweepBuilder
         double[] at = [At(vertex.X), At(vertex.Y), At(vertex.Z)];
         var (slant, held) = SlantOf(sweep, corner) is { } starting ? (starting, starting.HeldStart)
             : SlantOf(sweep, corner - 1) is { } ending ? (ending, ending.HeldEnd) : (null, -1);
-        if (slant == null) return at;
+        // The end of a leg a label turns has both its coordinates.
+        if (slant == null || held < 0) return at;
         int free = 3 - sweep.Normal - held;
-        double[] from = Point(positions, slant.From), to = Point(positions, slant.To);
+        var (from, to) = LineOf(sweep, positions, slant);
         at[free] = from[free] + (at[held] - from[held]) * (to[free] - from[free]) / (to[held] - from[held]);
         return at;
     }
@@ -235,13 +276,13 @@ internal static class FamilySweepBuilder
         bool Mitred(int corner) => sweep.Bends.Count == 0 || sweep.Bends[corner] < 0;
         for (int corner = sweep.Closed ? 0 : 1; corner < sweep.Steps.Count; corner++)
             if (LeansAt(sweep, corner) && Mitred(corner)
-                && (SlantOf(sweep, corner - 1) is { Own: false } || SlantOf(sweep, corner) is { Own: false })) return false;
+                && (SlantOf(sweep, corner - 1) is { Own: false, Tangent: null } || SlantOf(sweep, corner) is { Own: false, Tangent: null })) return false;
         for (int segment = 0; segment < sweep.Steps.Count; segment++)
         {
             if (SlantOf(sweep, segment) is not { } slant) continue;
             // Each corner is a place on the line from the one coordinate that holds it, so the line must not run along that one.
-            double[] from = Point(positions, slant.From), to = Point(positions, slant.To);
-            foreach (int held in new[] { slant.HeldStart, slant.HeldEnd })
+            var (from, to) = LineOf(sweep, positions, slant);
+            foreach (int held in new[] { slant.HeldStart, slant.HeldEnd }.Where(held => held >= 0))
                 if (!(Math.Abs(to[held] - from[held]) > Tolerance)) return false;
             var run = Run(sweep, positions, segment);
             if (!run.All(double.IsFinite) || !(Length(sweep, stored, segment) > Tolerance)) return false;
@@ -266,8 +307,68 @@ internal static class FamilySweepBuilder
     /// <see cref="FamilyContourChecks.Between"/>).</summary>
     public static List<GeoFace> Faces(FamilySweep sweep, IReadOnlyList<double> positions, int facetsPerTurn = 0)
     {
+        (sweep, positions) = Legs(sweep, positions);
         var (flat, curved) = Build(sweep, positions, facetsPerTurn);
-        return [.. flat, .. curved];
+        return Swung(sweep, positions, FamilyTurnedFrame.Back([.. flat, .. curved], sweep.Lean));
+    }
+
+    /// <summary>The faces of <see cref="Faces"/>, each with whether it is flat: an end face, or a face of a plane that lines of the
+    /// profile sweep, and not a facet of a curved side.</summary>
+    internal static (List<GeoFace> Faces, List<bool> Flat) FlatFaces(FamilySweep sweep, IReadOnlyList<double> positions, int facetsPerTurn = 0)
+    {
+        (sweep, positions) = Legs(sweep, positions);
+        var (flat, curved) = Build(sweep, positions, facetsPerTurn);
+        return (Swung(sweep, positions, FamilyTurnedFrame.Back([.. flat, .. curved], sweep.Lean)), [.. flat.Select(_ => true), .. curved.Select(_ => false)]);
+    }
+
+    /// <summary>The faces turned rigidly about the start of the path by what its <see cref="FamilySweep.Swing"/> asks, as they are
+    /// where it has none. The sine and cosine are the page's too, so that the two turn alike.</summary>
+    private static List<GeoFace> Swung(FamilySweep sweep, IReadOnlyList<double> positions, List<GeoFace> faces)
+    {
+        if (sweep.Swing is not { } swing) return faces;
+        double angle = swing.Factor * (positions[swing.Angle] - swing.Stored);
+        if (angle == 0) return faces;
+        var (cos, sin) = FamilyContourChecks.CosSin(angle);
+        double[] start = Corner(sweep, positions, 0);
+        int u = (swing.Axis + 1) % 3, v = (swing.Axis + 2) % 3;
+        double[] Turn(double[] p, double[] about)
+        {
+            double[] turned = [.. p];
+            double a = p[u] - about[u], b = p[v] - about[v];
+            (turned[u], turned[v]) = (about[u] + cos * a - sin * b, about[v] + sin * a + cos * b);
+            return turned;
+        }
+        double[] origin = [0, 0, 0];
+        return [.. faces.Select(face =>
+        {
+            var turned = face.Copy();
+            turned.Origin = Turn(face.Origin, start);
+            turned.Normal = Turn(face.Normal, origin);
+            turned.OuterVertices = face.OuterVertices?.Select(p => Turn(p, start)).ToList();
+            turned.InnerVertices = face.InnerVertices?.Select(hole => hole.Select(p => Turn(p, start)).ToList()).ToList();
+            return turned;
+        })];
+    }
+
+    /// <summary>Whether a point lies on a curved side of the sweep, or on the chord of a facet of it that the divisions of an arc
+    /// of the path make: where a cut leaves a corner of a face of the file.</summary>
+    internal static bool OnCurvedSide(FamilySweep sweep, IReadOnlyList<double> positions, double[] point)
+    {
+        (sweep, positions) = Legs(sweep, positions);
+        return Pieces(sweep, positions).Any(piece => piece.Reaches(point));
+    }
+
+    /// <summary>The faces of <see cref="Faces"/>, each with what it comes from: the end it caps and the loop of the profile, or the
+    /// loop and line of the profile it is swept from, the leg of the path (or, past the legs, the arc of the path) it is swept
+    /// along. A plane that several lines and legs sweep is one face, which has the first of them. It names the same face in another
+    /// type, where the faces before it may be other ones (see <see cref="FamilyFaceKey.Leg"/>).</summary>
+    internal static (List<GeoFace> Faces, List<FamilyFaceKey> Keys) KeyedFaces(FamilySweep sweep, IReadOnlyList<double> positions,
+        int facetsPerTurn = 0)
+    {
+        (sweep, positions) = Legs(sweep, positions);
+        List<FamilyFaceKey> flatKeys = [], curvedKeys = [];
+        var (flat, curved) = Build(sweep, positions, facetsPerTurn, flatKeys, curvedKeys);
+        return (Swung(sweep, positions, FamilyTurnedFrame.Back([.. flat, .. curved], sweep.Lean)), [.. flatKeys, .. curvedKeys]);
     }
 
     /// <summary>Whether the sweep is still one for these positions: its profile as an extrusion keeps one, the corners no join
@@ -275,8 +376,23 @@ internal static class FamilySweepBuilder
     /// not follow each other within reach of one another.</summary>
     internal static bool Holds(FamilySweep sweep, IReadOnlyList<double> positions, double[] stored)
     {
+        if (sweep.MaxSegment > 0 && sweep.Turn is { } turn)
+        {
+            // The arc is cut into the two legs only up to the angle the file gives; where the corner is the middle of the arc, or
+            // the angle is more, how the pieces lie is not known.
+            if (turn.Mid || !(positions[turn.Angle] > Tolerance && positions[turn.Angle] <= sweep.MaxSegment + Tolerance)
+                || !(positions[turn.Radius] > Tolerance && double.IsFinite(positions[turn.Radius]))) return false;
+            var whole = sweep;
+            (sweep, positions) = Legs(whole, positions);
+            stored = [.. Legs(whole, stored).Positions];
+        }
         foreach (var arc in (sweep.Arcs ?? []).SelectMany(loop => loop).OfType<FamilyArcSegment>())
-            if (!(positions[arc.Radius] > Tolerance && double.IsFinite(positions[arc.Radius]))) return false;
+            if (!(positions[arc.Radius] > Tolerance && double.IsFinite(positions[arc.Radius]))
+                || arc.RadiusV is int other && !(positions[other] > Tolerance && double.IsFinite(positions[other]))) return false;
+        // A swing turns a leg between none and a quarter, about a start that stays where the file has it.
+        if (sweep.Swing is { } swing && !(positions[swing.Angle] >= -Tolerance && positions[swing.Angle] <= Math.PI / 2 + Tolerance
+                && Corner(sweep, positions, 0).Zip(Corner(sweep, stored, 0)).All(pair => Math.Abs(pair.First - pair.Second) <= Tolerance)))
+            return false;
         int along = sweep.Steps[sweep.On].Axis;
         if (sweep.Slants.Count > 0 && !SlantsHold(sweep, positions, stored)) return false;
         foreach (var gap in sweep.Gaps)
@@ -302,45 +418,64 @@ internal static class FamilySweepBuilder
                 || points.Any(point => !(ring.Radius - ring.Q * point.U > Tolerance)
                     || sweep.RingsByRule && ArcDivisions(ring.Angle, ring.Radius - ring.Q * point.U) > MaxDivisions))
                 return false;
+        if (Rings(sweep, positions).Any() && !LineKinds(sweep, positions).SequenceEqual(LineKinds(sweep, stored))) return false;
         // The path of an arc that is all of it has no legs.
         if (sweep.Turn != null) return true;
-        var boxes = new List<(int Segment, double[] Box)>();
-        for (int segment = 0; segment < sweep.Steps.Count; segment++)
+        // The box each segment's profile sweeps, in the order of the axes of the plane of the path, the same for every segment; null
+        // where a segment has no length or a point of the profile does not run forward along it.
+        List<(int Segment, double[] Box)>? BoxesAt(IReadOnlyList<double> at, List<(double U, double V)> reach, List<(double U, double V)> savedReach)
         {
-            var step = sweep.Steps[segment];
-            var (side, _) = Side(sweep.Normal, step);
-            int next = (segment + 1) % sweep.Path.Count;
-            bool leans = SlantOf(sweep, segment) != null;
-            double[] run = leans ? Run(sweep, positions, segment) : [];
-            bool Goes(double[] from, double[] to) => leans
-                ? (to[0] - from[0]) * run[0] + (to[1] - from[1]) * run[1] + (to[2] - from[2]) * run[2] > Tolerance
-                : (to[step.Axis] - from[step.Axis]) * step.Way > Tolerance;
-            // A leg that no line of the file is, the rest of the way to the corner of an arc, stays as long as the arc leaves it.
-            double length = Length(sweep, positions, segment);
-            if (sweep.Bends.Count > 0 && Math.Abs(Length(sweep, stored, segment)) <= Tolerance)
+            var boxes = new List<(int Segment, double[] Box)>();
+            for (int segment = 0; segment < sweep.Steps.Count; segment++)
             {
-                if (!(Math.Abs(length) <= Tolerance)) return false;
-                continue;
-            }
-            // The path itself too: past its mitres a profile to one side reaches forward along a segment turned round.
-            if (!(length > Tolerance)) return false;
-            double[] box = [double.MaxValue, double.MaxValue, double.MinValue, double.MinValue];
-            foreach (var point in points)
-            {
-                var from = End(sweep, positions, segment, true, point);
-                var to = End(sweep, positions, segment, false, point);
-                if (!Goes(from, to)) return false;
-                foreach (var end in new[] { from, to })
+                var step = sweep.Steps[segment];
+                var (side, _) = Side(sweep.Normal, step);
+                bool leans = SlantOf(sweep, segment) != null;
+                double[] run = leans ? Run(sweep, at, segment) : [];
+                double[] savedRun = leans ? Run(sweep, stored, segment) : [];
+                double Advance(double[] from, double[] to, double[] along) => leans
+                    ? (to[0] - from[0]) * along[0] + (to[1] - from[1]) * along[1] + (to[2] - from[2]) * along[2]
+                    : (to[step.Axis] - from[step.Axis]) * step.Way;
+                // A leg that no line of the file is, the rest of the way to the corner of an arc, stays as long as the arc leaves it.
+                double length = Length(sweep, at, segment);
+                if (sweep.Bends.Count > 0 && Math.Abs(Length(sweep, stored, segment)) <= Tolerance)
                 {
-                    // A leg that leans has its box in the axes of the plane of the path themselves.
-                    int first = leans ? (sweep.Normal + 1) % 3 : step.Axis, second = leans ? (sweep.Normal + 2) % 3 : side;
-                    box = [Math.Min(box[0], end[first]), Math.Min(box[1], end[second]),
-                        Math.Max(box[2], end[first]), Math.Max(box[3], end[second])];
+                    if (!(Math.Abs(length) <= Tolerance)) return null;
+                    continue;
                 }
+                // The path itself too: past its mitres a profile to one side reaches forward along a segment turned round.
+                if (!(length > Tolerance)) return null;
+                double[] box = [double.MaxValue, double.MaxValue, double.MinValue, double.MinValue];
+                for (int index = 0; index < reach.Count; index++)
+                {
+                    var point = reach[index];
+                    var from = End(sweep, at, segment, true, point);
+                    var to = End(sweep, at, segment, false, point);
+                    double forward = Advance(from, to, run);
+                    // A point that leaves the leg no length stays so where the saved type has it so: a profile that runs to the
+                    // middle of a ring meets the mitres there, and past that the leg is turned round.
+                    if (!(forward > Tolerance)
+                        && !(Math.Abs(forward) <= Tolerance && index < savedReach.Count
+                            && Math.Abs(Advance(End(sweep, stored, segment, true, savedReach[index]), End(sweep, stored, segment, false, savedReach[index]), savedRun)) <= Tolerance))
+                        return null;
+                    foreach (var end in new[] { from, to })
+                    {
+                        // A leg that leans has its box in the axes of the plane of the path themselves.
+                        int first = leans ? (sweep.Normal + 1) % 3 : step.Axis, second = leans ? (sweep.Normal + 2) % 3 : side;
+                        box = [Math.Min(box[0], end[first]), Math.Min(box[1], end[second]),
+                            Math.Max(box[2], end[first]), Math.Max(box[3], end[second])];
+                    }
+                }
+                boxes.Add((segment, leans || step.Axis == (sweep.Normal + 1) % 3 ? box : [box[1], box[0], box[3], box[2]]));
             }
-            // In the order of the axes of the plane of the path, the same for every segment.
-            boxes.Add((segment, leans || step.Axis == (sweep.Normal + 1) % 3 ? box : [box[1], box[0], box[3], box[2]]));
+            return boxes;
         }
+        // Whether two boxes share a point, with <slack> as much room again round them: a negative one asks for a shared volume.
+        static bool Meet(double[] a, double[] b, double slack) =>
+            a[0] <= b[2] + slack && b[0] <= a[2] + slack && a[1] <= b[3] + slack && b[1] <= a[3] + slack;
+        var savedPoints = Profile(quartered, stored, 0).SelectMany(outline => outline.Points).Concat(Extremes(sweep, stored)).ToList();
+        if (BoxesAt(positions, points, savedPoints) is not { } boxes) return false;
+        List<(int Segment, double[] Box)>? saved = null;
         // shortcut: the boxes of the segments, not their shapes, and none of the arcs between them; a path that winds within the
         // reach of its profile is refused where its legs come that close. Upgrade when a family whose arcs reach a leg is met.
         // Two legs are neighbours only when no leg lies between them, the ones of no length that arcs leave out not counting.
@@ -350,8 +485,16 @@ internal static class FamilySweepBuilder
                 if (boxes[second].Segment - boxes[first].Segment < 2) continue;
                 if (sweep.Closed && boxes[first].Segment == 0 && boxes[second].Segment == sweep.Steps.Count - 1) continue;
                 var (a, b) = (boxes[first].Box, boxes[second].Box);
-                if (a[0] <= b[2] + Tolerance && b[0] <= a[2] + Tolerance && a[1] <= b[3] + Tolerance && b[1] <= a[3] + Tolerance)
-                    return false;
+                if (!Meet(a, b, Tolerance)) continue;
+                // Profiles that only touch share no volume, and may do so where the saved type has them touch the same way: a
+                // profile that runs to the middle of a ring, from every leg.
+                if (!Meet(a, b, -Tolerance))
+                {
+                    saved ??= BoxesAt(stored, savedPoints, savedPoints) ?? [];
+                    var (was, then) = (saved.FindIndex(box => box.Segment == boxes[first].Segment), saved.FindIndex(box => box.Segment == boxes[second].Segment));
+                    if (was >= 0 && then >= 0 && Meet(saved[was].Box, saved[then].Box, Tolerance) && !Meet(saved[was].Box, saved[then].Box, -Tolerance)) continue;
+                }
+                return false;
             }
         return true;
     }
@@ -368,6 +511,9 @@ internal static class FamilySweepBuilder
         bool insideOut = false, bool shapeOnly = false, bool ownEnds = false)
     {
         if (stored.Count == 0) return null;
+        (sweep, positions) = Legs(sweep, positions);
+        // The faces are built in the frame of a leaning branch: the stored ones are turned into it to be compared.
+        if (sweep.Lean != 0) stored = FamilyTurnedFrame.Back([.. stored], -sweep.Lean);
         // No material is stored as nothing or as an id that is not one.
         static int Material(int? style) => Math.Max(style ?? 0, 0);
         var one = stored[0];
@@ -398,19 +544,33 @@ internal static class FamilySweepBuilder
             foreach (var face in Build(sweep, positions, 0).Curved)
             {
                 int found = rest.FindIndex(candidate => FamilySavedState.SameCorners(face, candidate));
-                if (found < 0) return null;
-                rest.RemoveAt(found);
+                if (found >= 0)
+                {
+                    rest.RemoveAt(found);
+                    continue;
+                }
+                // A facet of a leg that ends at a mitre across the leg is stored as strips of it (see Tiled).
+                if (Tiled(face, rest) is not { } strips) return null;
+                foreach (int strip in strips.OrderDescending()) rest.RemoveAt(strip);
             }
             if (rest.Count > 0) return null;
         }
 
         // The file stores a curved side as faces of its own on the surface, so each is placed on the piece of the sweep it is of.
         var pieces = Pieces(sweep, positions).ToList();
+        var rounds = Rings(sweep, positions).ToList();
         var corners = pieces.Select(_ => new List<double[]>()).ToList();
         var taken = new int[pieces.Count];
         foreach (var face in stored.Where(face => face.Surface != null))
         {
-            var fits = Enumerable.Range(0, pieces.Count).Where(piece => pieces[piece].Takes(face)).ToList();
+            var fits = Enumerable.Range(0, pieces.Count).Where(piece => pieces[piece].TakesTurned(face, sweep.Lean)).ToList();
+            // A face on a circle two arcs of the path share is of the one whose cut lines it is nearer to (see Cut).
+            if (fits.Count > 1 && fits.All(piece => pieces[piece].Lines is { Length: > 1 }))
+            {
+                var near = fits.OrderBy(piece => Off(rounds, pieces[piece], face)).ToList();
+                if (Off(rounds, pieces[near[0]], face) + 2 * Tolerance / rounds[pieces[near[0]].Ring].Radius < Off(rounds, pieces[near[1]], face))
+                    fits = [near[0]];
+            }
             if (fits is not [int only]) return null;
             corners[only].AddRange(face.OuterVertices!);
             taken[only]++;
@@ -423,6 +583,81 @@ internal static class FamilySweepBuilder
             return null;
         return Enumerable.Range(0, pieces.Count).All(piece => pieces[piece].Corners.All(corner =>
             corners[piece].Any(held => Close(held, corner)))) ? one : null;
+    }
+
+    /// <summary>The stored faces that are the pieces of one flat facet <paramref name="face"/> of the sweep: more than one, each in
+    /// its plane and inside it, together as large as it, and every edge of one that is not on the boundary of the facet shared with
+    /// another. They then tile it exactly. The file cuts a facet of a leg that ends at a mitre across the leg into strips; none of them
+    /// is the facet. Null where they do not.</summary>
+    internal static List<int>? Tiled(GeoFace face, List<GeoFace> rest)
+    {
+        if (face.OuterVertices is not { Count: >= 3 } outline || face.InnerVertices is { Count: > 0 } || face.Normal.Length != 3) return null;
+        double[] normal = face.Normal;
+        bool InPlane(double[] point) => Math.Abs(Dot(normal, Difference(point, outline[0]))) <= Tolerance;
+        // Of a segment a point is on, to the distance of the tolerance.
+        static double Away(double[] point, double[] a, double[] b)
+        {
+            double[] along = Difference(b, a), across = Difference(point, a);
+            double at = Math.Clamp(Dot(across, along) / Math.Max(Dot(along, along), double.Epsilon), 0, 1);
+            return Norm(Difference(across, [along[0] * at, along[1] * at, along[2] * at]));
+        }
+        bool OnBoundary(double[] point) => Enumerable.Range(0, outline.Count).Any(i => Away(point, outline[i], outline[(i + 1) % outline.Count]) <= Tolerance);
+        // A point of the plane is inside the outline when it is on it, or the segments to it from a point crossing the outline an odd
+        // number of times in the plane of the facet (the coordinates without the axis the normal runs most along).
+        int drop = Enumerable.Range(0, 3).MaxBy(i => Math.Abs(normal[i]));
+        int a = (drop + 1) % 3, b = (drop + 2) % 3;
+        bool Inside(double[] point)
+        {
+            if (OnBoundary(point)) return true;
+            bool inside = false;
+            for (int i = 0, j = outline.Count - 1; i < outline.Count; j = i++)
+                if ((outline[i][b] > point[b]) != (outline[j][b] > point[b])
+                    && point[a] < (outline[j][a] - outline[i][a]) * (point[b] - outline[i][b]) / (outline[j][b] - outline[i][b]) + outline[i][a])
+                    inside = !inside;
+            return inside;
+        }
+        // The area of a ring along the normal of the facet: positive where the ring runs the way the facet does.
+        double Signed(IReadOnlyList<double[]> ring)
+        {
+            double[] sum = [0, 0, 0];
+            for (int i = 0; i < ring.Count; i++)
+            {
+                var cross = Cross(ring[i], ring[(i + 1) % ring.Count]);
+                for (int axis = 0; axis < 3; axis++) sum[axis] += cross[axis];
+            }
+            return Dot(sum, normal) / 2;
+        }
+        double Area(IReadOnlyList<double[]> ring) => Math.Abs(Signed(ring));
+        var tiles = new List<int>();
+        for (int i = 0; i < rest.Count; i++)
+            if (rest[i].OuterVertices is { Count: >= 3 } ring && rest[i].InnerVertices is not { Count: > 0 } && ring.All(point => point.Length == 3 && InPlane(point) && Inside(point)))
+                tiles.Add(i);
+        if (tiles.Count < 2) return null;
+        double perimeter = Enumerable.Range(0, outline.Count).Sum(i => Norm(Difference(outline[(i + 1) % outline.Count], outline[i])));
+        if (!(Math.Abs(tiles.Sum(i => Area(rest[i].OuterVertices!)) - Area(outline)) <= Tolerance * perimeter)) return null;
+        // Every edge between two tiles is an edge of both, with the tiles on its two sides: two tiles on one side of an edge lie over
+        // each other there (the same strip stored twice has all its edges in pairs and covers half of the facet).
+        string Key(double[] point) => string.Join(",", point.Select(x => Math.Round(x / Tolerance).ToString("R", System.Globalization.CultureInfo.InvariantCulture)));
+        var edges = new Dictionary<(string, string), List<int>>();
+        foreach (int tile in tiles)
+        {
+            var ring = rest[tile].OuterVertices!;
+            // The interior of a simple ring is on the left of its edges where it runs the way of the normal.
+            int turn = Math.Sign(Signed(ring));
+            for (int i = 0; i < ring.Count; i++)
+            {
+                double[] from = ring[i], to = ring[(i + 1) % ring.Count];
+                if (Enumerable.Range(0, outline.Count).Any(k => Away(from, outline[k], outline[(k + 1) % outline.Count]) <= Tolerance
+                        && Away(to, outline[k], outline[(k + 1) % outline.Count]) <= Tolerance))
+                    continue;
+                var (first, second) = (Key(from), Key(to));
+                bool forward = string.CompareOrdinal(first, second) <= 0;
+                var edge = forward ? (first, second) : (second, first);
+                if (!edges.TryGetValue(edge, out var sides)) edges[edge] = sides = [];
+                sides.Add(forward ? turn : -turn);
+            }
+        }
+        return edges.Values.All(sides => sides is [var one, var other] && one != 0 && one == -other) ? tiles : null;
     }
 
     // The sweep with each arc of its profile cut into fewer facets where the end faces the file stores cut it coarser than it is:
@@ -482,14 +717,23 @@ internal static class FamilySweepBuilder
         };
     }
 
+    // How far the corners of a face are from the cut lines of a piece round an arc, the furthest of them.
+    private static double Off(IReadOnlyList<Ring> rings, Piece piece, GeoFace face) =>
+        face.OuterVertices!.Max(corner => piece.Lines!.Min(line => Math.Abs(rings[piece.Ring].Locate(corner).Theta - line)));
+
     // An arc of the profile (the arc Arc of the loop Loop) along a segment, or round the arc of the path that is Ring in the order of
     // Rings (-1 for a segment): the points that pin its surface, its corners among them, and whether a point of that surface lies on
     // this part of it. Round an arc, Lines are the angles the file cuts it at.
     private sealed record Piece(double[][] Corners, double[][] Samples, Func<double[], bool> Reaches, int Loop, int Arc, int Ring = -1,
         double[]? Lines = null)
     {
-        public bool Takes(GeoFace face) => face.OuterVertices is { Count: >= 3 } corners && corners.All(corner => corner.Length == 3 && Reaches(corner))
-            && Samples.All(sample => face.Surface!.TryLocate(sample, out var nearest, out _, out _, out _) && Close(nearest, sample));
+        // The surface of a face is in the frame of the family; with a lean, the samples are in the turned frame of the branch.
+        public bool Takes(GeoFace face) => TakesTurned(face, 0);
+
+        public bool TakesTurned(GeoFace face, double lean) => face.OuterVertices is { Count: >= 3 } corners
+            && corners.All(corner => corner.Length == 3 && Reaches(corner))
+            && Samples.All(sample => FamilyTurnedFrame.Back(sample, lean) is var back
+                && face.Surface!.TryLocate(back, out var nearest, out _, out _, out _) && Close(nearest, back));
     }
 
     /// <summary>The angle an arc of no whole quarters starts at and how far it turns: it runs from the corner of its loop before it
@@ -530,9 +774,37 @@ internal static class FamilySweepBuilder
             }
     }
 
+    /// <summary>The ends of the line of the profile that runs from corner <paramref name="i"/> of the loop to the next, in A and B.</summary>
+    private static ((double A, double B) First, (double A, double B) Last) Ends(FamilySweep sweep, IReadOnlyList<double> positions, int loop, int i)
+    {
+        int along = sweep.Steps[sweep.On].Axis, across = 3 - sweep.Normal - along, u = (along + 1) % 3, v = (along + 2) % 3;
+        var (_, way) = Side(sweep.Normal, sweep.Steps[sweep.On]);
+        double origin = Corner(sweep, positions, sweep.On)[across];
+        (double A, double B) At(FamilyVertex corner)
+        {
+            var (m, b) = (along + 1) % 3 == across ? (positions[Component(corner, u)], positions[Component(corner, v)])
+                : (positions[Component(corner, v)], positions[Component(corner, u)]);
+            return (way * (m - origin), b);
+        }
+        return (At(sweep.Loops[loop][i]), At(sweep.Loops[loop][(i + 1) % sweep.Loops[loop].Count]));
+    }
+
+    /// <summary>Where each line of the profile that is carried round an arc is: square to the axis of the arc (0, a ring in a plane),
+    /// parallel to it (1, a cylinder) or neither (2, a cone). A type that gives a line another kind than the saved one changes
+    /// which faces the sweep has, so it is not a type of this sweep.</summary>
+    private static IEnumerable<int> LineKinds(FamilySweep sweep, IReadOnlyList<double> positions)
+    {
+        for (int loop = 0; loop < sweep.Loops.Count; loop++)
+            for (int i = 0; i < sweep.Loops[loop].Count; i++)
+            {
+                if (sweep.Arcs?[loop][i] != null) continue;
+                var (first, last) = Ends(sweep, positions, loop, i);
+                yield return Math.Abs(last.B - first.B) <= Tolerance ? 0 : Math.Abs(last.A - first.A) <= Tolerance ? 1 : 2;
+            }
+    }
+
     private static IEnumerable<Piece> Pieces(FamilySweep sweep, IReadOnlyList<double> positions)
     {
-        if (sweep.Arcs == null) yield break;
         int along = sweep.Steps[sweep.On].Axis, across = 3 - sweep.Normal - along;
         bool sideFirst = (along + 1) % 3 == across;
         var (_, onWay) = Side(sweep.Normal, sweep.Steps[sweep.On]);
@@ -540,31 +812,46 @@ internal static class FamilySweepBuilder
         for (int loop = 0; loop < sweep.Loops.Count; loop++)
             for (int i = 0; i < sweep.Loops[loop].Count; i++)
             {
-                if (sweep.Arcs[loop][i] is not { } arc) continue;
-                double centreU = positions[arc.CenterU], centreV = positions[arc.CenterV], radius = positions[arc.Radius];
-                var (start, turn) = arc.Quarters == 0 ? TurnOf(sweep, positions, loop, i, arc)
+                // An ellipse stores no surface its faces are on: its facets are among the flat faces.
+                if (sweep.Arcs?[loop][i] is { RadiusV: not null }) continue;
+                FamilyArcSegment arc = sweep.Arcs?[loop][i] ?? default;
+                bool isArc = sweep.Arcs?[loop][i] != null;
+                var (first, last) = !isArc ? Ends(sweep, positions, loop, i) : default;
+                // A line square to the axis of the arc sweeps a ring in a plane, which is a face of the plane of the legs.
+                if (!isArc && Math.Abs(last.B - first.B) <= Tolerance) continue;
+                double centreU = !isArc ? 0 : positions[arc.CenterU], centreV = !isArc ? 0 : positions[arc.CenterV];
+                double radius = !isArc ? 0 : positions[arc.Radius];
+                var (start, turn) = !isArc ? (0.0, 0.0) : arc.Quarters == 0 ? TurnOf(sweep, positions, loop, i, arc)
                     : (Math.PI / 2 * arc.StartQuarter, Math.PI / 2 * arc.Quarters);
                 (double A, double B) Point(double part)
                 {
+                    if (!isArc) return (first.A + (last.A - first.A) * part, first.B + (last.B - first.B) * part);
                     double angle = start + arc.Way * turn * part;
-                    double u = centreU + radius * Math.Cos(angle), v = centreV + radius * Math.Sin(angle);
-                    var (m, b) = sideFirst ? (u, v) : (v, u);
+                    double pu = centreU + radius * Math.Cos(angle), pv = centreV + radius * Math.Sin(angle);
+                    var (m, b) = sideFirst ? (pu, pv) : (pv, pu);
                     return (onWay * (m - origin), b);
                 }
-                // Whether the point of the profile (a to the side, b along the normal) is on this arc.
+                // Whether the point of the profile (a to the side, b along the normal) is on this arc, or on this line.
                 bool OnArc(double a, double b)
                 {
+                    if (!isArc)
+                    {
+                        double a0 = last.A - first.A, b0 = last.B - first.B, size = a0 * a0 + b0 * b0;
+                        double at = Math.Clamp(((a - first.A) * a0 + (b - first.B) * b0) / size, 0, 1);
+                        return Math.Sqrt(Math.Pow(a - first.A - at * a0, 2) + Math.Pow(b - first.B - at * b0, 2)) <= Tolerance;
+                    }
                     var (m, n) = (origin + onWay * a, b);
-                    var (u, v) = sideFirst ? (m, n) : (n, m);
+                    var (pu, pv) = sideFirst ? (m, n) : (n, m);
                     // On the circle, or inside it as far as the middle of one of three chords to the quarter.
-                    double distance = Math.Sqrt((u - centreU) * (u - centreU) + (v - centreV) * (v - centreV));
+                    double distance = Math.Sqrt((pu - centreU) * (pu - centreU) + (pv - centreV) * (pv - centreV));
                     if (!(distance >= radius * Math.Cos(Math.PI / 12) - Tolerance && distance <= radius + Tolerance)) return false;
-                    double angle = (arc.Way * (Math.Atan2(v - centreV, u - centreU) - start)) % (2 * Math.PI);
+                    double angle = (arc.Way * (Math.Atan2(pv - centreV, pu - centreU) - start)) % (2 * Math.PI);
                     if (angle < 0) angle += 2 * Math.PI;
                     double slack = Tolerance / radius;
                     return angle <= turn + slack || angle >= 2 * Math.PI - slack;
                 }
-                for (int segment = 0; segment < sweep.Steps.Count; segment++)
+                // Along the legs only an arc of the profile is a face of its own: a line is a face of a plane.
+                for (int segment = 0; isArc && segment < sweep.Steps.Count; segment++)
                 {
                     if (Empty(sweep, positions, segment)) continue;
                     int leg = segment;
@@ -594,7 +881,7 @@ internal static class FamilySweepBuilder
                     }, loop, i);
                 }
                 // Round each corner an arc of the path rounds the arc of the profile lies on a torus, from where the arc starts to
-                // where it stops.
+                // where it stops, and a line on a cylinder or a cone.
                 foreach (var (ring, index) in Rings(sweep, positions).Select((ring, index) => (ring, index)))
                 {
                     double[][] ends = [ring.At(0, Point(0)), ring.At(0, Point(1)),
@@ -612,15 +899,42 @@ internal static class FamilySweepBuilder
                         // A chord is inside its edge by as much as its middle is.
                         bool OnChord((double A, double B) edge)
                         {
-                            double radius = ring.Radius - ring.Q * edge.A;
-                            return Math.Abs(point[sweep.Normal] - edge.B) <= Tolerance && radial <= radius + Tolerance
-                                && radial >= radius * Math.Cos(ring.Angle / (2 * Cut(edge))) - Tolerance;
+                            double chord = ring.Radius - ring.Q * edge.A;
+                            return Math.Abs(point[sweep.Normal] - edge.B) <= Tolerance && radial <= chord + Tolerance
+                                && radial >= chord * Math.Cos(ring.Angle / (2.0 * Cut(edge))) - Tolerance;
                         }
                         return radial > Tolerance && turned >= -slack && turned <= ring.Angle + slack
                             && (OnArc(ring.Q * (ring.Radius - radial), point[sweep.Normal]) || edges.Any(OnChord));
                     }, loop, i, index, Lines(ring.Angle, Cut(edges[0]), Cut(edges[1])));
                 }
             }
+    }
+
+    /// <summary>The sweep a path cut into segments makes of an arc that is the whole of it (<see cref="FamilySweep.MaxSegment"/>), as
+    /// its legs and the positions they are at; any other sweep as it is. An arc that turns no more than the largest angle is cut
+    /// once, where the tangents at its ends meet: the profile stands where the arc starts and the leg it stands on runs on to that
+    /// corner, a mitre, from which the leg to the end of the arc runs (as long as the first, for the tangents are). The corner and
+    /// the end are appended to <paramref name="positions"/>, which are then those of the legs. Proven on the two types of a family
+    /// Revit cut so (corners, rings and volume of the dumps); a larger angle is not known and is refused by <see cref="Holds"/>.</summary>
+    private static (FamilySweep Sweep, IReadOnlyList<double> Positions) Legs(FamilySweep sweep, IReadOnlyList<double> positions)
+    {
+        if (!(sweep.MaxSegment > 0) || sweep.Turn is null || TurnRing(sweep, positions) is not { } ring) return (sweep, positions);
+        double[] Radial(double theta) => [.. Enumerable.Range(0, 3).Select(axis => Math.Cos(theta) * ring.Start[axis] + Math.Sin(theta) * ring.Stop[axis])];
+        double[] Place(double theta, double scale) => [.. Radial(theta).Select((component, axis) => ring.Centre[axis] + scale * component)];
+        double half = ring.Angle / 2;
+        double[] corner = Place(half, ring.Radius / Math.Cos(half)), end = Place(ring.Angle, ring.Radius), run = ring.Tangent(ring.Angle);
+        // The first axis the run goes furthest along; a tie (an arc of 45 degrees) is read the same by the page.
+        double furthest = Enumerable.Range(0, 3).Where(axis => axis != sweep.Normal).Max(axis => Math.Abs(run[axis]));
+        int axisOf = Enumerable.Range(0, 3).First(axis => axis != sweep.Normal && Math.Abs(run[axis]) >= furthest - 1e-9);
+        int at = positions.Count;
+        var legs = sweep with
+        {
+            Turn = null,
+            Path = [sweep.Path[0], new(at, at + 1, at + 2), new(at + 3, at + 4, at + 5)],
+            Steps = [sweep.Steps[0], new(axisOf, Math.Sign(run[axisOf]))],
+            Slants = [null, new FamilySlant(new(at, at + 1, at + 2), new(at + 3, at + 4, at + 5), axisOf, axisOf, Own: true)],
+        };
+        return (legs, [.. positions, .. corner, .. end]);
     }
 
     /// <summary>The arc of the path of a sweep, as the circle its centre line is on: a quarter that rounds a corner, where the legs
@@ -698,7 +1012,7 @@ internal static class FamilySweepBuilder
             double[] middle = [.. Enumerable.Range(0, 3).Select(axis => meet[axis] - first[axis] * setback + toward[axis] * radius)];
             return new(sweep.Normal, middle, radius, [.. toward.Select(component => -component)], first, Math.Sign(turning), Math.Atan2(size, dot));
         }
-        var (before, after) = (sweep.Steps[corner - 1], sweep.Steps[corner]);
+        var (before, after) = (sweep.Steps[(corner + sweep.Steps.Count - 1) % sweep.Steps.Count], sweep.Steps[corner]);
         double[] centre = [positions[vertex.X], positions[vertex.Y], positions[vertex.Z]], start = new double[3], stop = new double[3];
         centre[before.Axis] -= before.Way * radius;
         centre[after.Axis] += after.Way * radius;
@@ -718,6 +1032,12 @@ internal static class FamilySweepBuilder
         centre[turn.Centre.Axis] += turn.Centre.Way * radius;
         start[turn.Centre.Axis] = -turn.Centre.Way;
         stop[leaves.Axis] = leaves.Way;
+        if (turn.Mid)
+        {
+            // The corner is the middle of the arc: it starts half the angle back, which turns both directions by that much.
+            double half = positions[turn.Angle] / 2, cos = Math.Cos(half), sin = Math.Sin(half);
+            (start, stop) = ([.. start.Select((m, axis) => cos * m - sin * stop[axis])], [.. start.Select((m, axis) => sin * m + cos * stop[axis])]);
+        }
         return new(sweep.Normal, centre, radius, start, stop, Side(sweep.Normal, leaves).Way * turn.Centre.Way, positions[turn.Angle]);
     }
 
@@ -754,7 +1074,8 @@ internal static class FamilySweepBuilder
     private static bool Empty(FamilySweep sweep, IReadOnlyList<double> positions, int segment) =>
         sweep.Turn != null || sweep.Bends.Count > 0 && Math.Abs(Length(sweep, positions, segment)) <= Tolerance;
 
-    private static (List<GeoFace> Flat, List<GeoFace> Curved) Build(FamilySweep sweep, IReadOnlyList<double> positions, int facetsPerTurn)
+    private static (List<GeoFace> Flat, List<GeoFace> Curved) Build(FamilySweep sweep, IReadOnlyList<double> positions, int facetsPerTurn,
+        List<FamilyFaceKey>? flatKeys = null, List<FamilyFaceKey>? curvedKeys = null)
     {
         var outlines = Profile(sweep, positions, facetsPerTurn);
         var inside = FamilyContourChecks.Nesting([.. outlines.Select(outline => outline.Points)]);
@@ -782,20 +1103,24 @@ internal static class FamilySweepBuilder
                 var normal = new double[3];
                 if (SlantOf(sweep, segment) != null) normal = [.. Run(sweep, positions, segment).Select(component => way * component)];
                 else normal[sweep.Steps[segment].Axis] = way * sweep.Steps[segment].Way;
-                if (turned != null && way > 0) normal = turned.Tangent(turned.Angle);
+                // The cap at the stop of the ring; at its start too where the corner is the middle of the arc.
+                bool ringed = turned != null && (way > 0 || sweep.Turn!.Value.Mid);
+                if (ringed && way > 0) normal = turned!.Tangent(turned.Angle);
+                else if (ringed) normal = [.. turned!.Tangent(0).Select(component => -component)];
                 for (int loop = 0; loop < outlines.Count; loop++)
                 {
                     if (depth[loop] % 2 != 0) continue;
                     List<double[]> Ring(int of)
                     {
-                        var ring = outlines[of].Points.Select(point => turned != null && way > 0
-                            ? turned.At(turned.Angle, point) : At(sweep, positions, corner, point)).ToList();
+                        var ring = outlines[of].Points.Select(point => ringed
+                            ? turned!.At(way > 0 ? turned.Angle : 0, point) : At(sweep, positions, corner, point)).ToList();
                         if (way < 0) ring.Reverse();
                         return ring;
                     }
                     var holes = Enumerable.Range(0, outlines.Count)
                         .Where(hole => inside[loop, hole] && depth[hole] == depth[loop] + 1).Select(Ring).ToList();
                     var outer = Ring(loop);
+                    flatKeys?.Add(new(way < 0 ? FamilyFaceKind.StartCap : FamilyFaceKind.EndCap, loop));
                     if (!sweep.CapsTurned.HasFlag(way < 0 ? FamilyEnds.Start : FamilyEnds.End))
                         flat.Add(Face(outer, (double[])normal.Clone(), holes));
                     else
@@ -808,7 +1133,7 @@ internal static class FamilySweepBuilder
                 }
             }
 
-        var planes = new List<(double[] Normal, double At, List<List<double[]>> Pieces)>();
+        var planes = new List<(double[] Normal, double At, List<List<double[]>> Pieces, List<FamilyFaceKey> Keys)>();
         for (int segment = 0; segment < steps; segment++)
         {
             var (side, way) = Side(sweep.Normal, sweep.Steps[segment]);
@@ -832,9 +1157,12 @@ internal static class FamilySweepBuilder
                     }
                     else if (b != 0) normal[side] = way * b / length;
                     if (a != 0) normal[sweep.Normal] = -a / length;
-                    if (sweep.Arcs?[loop][segments[i]] != null)
+                    var origin = new FamilyFaceKey(FamilyFaceKind.Side, loop, segments[i], segment);
+                    if (sweep.Arcs?[loop][segments[i]] is { } arcSide)
                     {
-                        curved.Add(Face(quad, normal, []));
+                        // The file stores the facets of an ellipse as flat faces, with no surface they lie on.
+                        (arcSide.RadiusV == null ? curved : flat).Add(Face(quad, normal, []));
+                        (arcSide.RadiusV == null ? curvedKeys : flatKeys)?.Add(origin);
                         continue;
                     }
                     // A line of the profile sweeps a plane along each leg: the one it sweeps level with the plane of the path is
@@ -844,9 +1172,10 @@ internal static class FamilySweepBuilder
                     if (found < 0)
                     {
                         found = planes.Count;
-                        planes.Add((normal, at, []));
+                        planes.Add((normal, at, [], []));
                     }
                     planes[found].Pieces.Add(quad);
+                    planes[found].Keys.Add(origin);
                 }
             }
         }
@@ -855,14 +1184,14 @@ internal static class FamilySweepBuilder
         // every corner is on the surface and all the arcs have the divisions of the finest edge: corners on chords beside them
         // would show as grooves along the edges. Shown, no division turns more than the faces of the file are smoothed to.
         bool chords = sweep.RingsByRule && facetsPerTurn == 0;
+        int ringAt = steps - 1;
         foreach (var ring in Rings(sweep, positions))
         {
+            ringAt++;
             // The edge swept from a corner of the profile is cut by its radius.
             int Edge((double U, double V) point) => ArcDivisions(ring.Angle, ring.Radius - ring.Q * point.U);
-            int divisions = sweep.RingsByRule && !chords
-                ? Math.Max((int)Math.Ceiling(ring.Angle / SurfaceRefinement.MaxAngle - 1e-9),
-                    outlines.SelectMany(outline => Joints(outline.Segments).Select(corner => Edge(outline.Points[corner]))).Max())
-                : ring.Divisions;
+            int divisions = sweep.RingsByRule && !chords ? SmoothDivisions(ring.Angle, [.. outlines.SelectMany(outline =>
+                    Joints(outline.Segments).Select(corner => Edge(outline.Points[corner]))).Distinct()]) : ring.Divisions;
             if (divisions > MaxDivisions) return ([], []);
             var even = Enumerable.Range(0, divisions + 1).Select(division => ring.Angle * division / divisions).ToArray();
             for (int loop = 0; loop < outlines.Count; loop++)
@@ -880,8 +1209,9 @@ internal static class FamilySweepBuilder
                     int next = (i + 1) % count;
                     var (p, q) = (points[i], points[next]);
                     double a = q.U - p.U, b = q.V - p.V, length = Math.Sqrt(a * a + b * b);
-                    // Only the arcs of a profile are carried round an arc: a plane would have to bend with the path.
-                    if (sweep.Arcs?[loop][segments[i]] == null) throw new InvalidOperationException("A line of a profile along an arc.");
+                    // A line of the profile carried round an arc sweeps a ring in a plane (it is square to the axis of the arc), a
+                    // cylinder (parallel to it) or a cone; the ring is a face of the plane its legs sweep, the others are facets.
+                    bool ringed = sweep.Arcs?[loop][segments[i]] == null && a != 0 && Math.Abs(b) <= Tolerance;
                     var lines = chords ? cuts[segments[i]] : even;
                     for (int division = 0; division + 1 < lines.Length; division++)
                     {
@@ -893,13 +1223,49 @@ internal static class FamilySweepBuilder
                         var outward = ring.Outward((from + to) / 2, b / length, -a / length);
                         double sign = Math.Sign(across[0] * outward[0] + across[1] * outward[1] + across[2] * outward[2]);
                         double size = Math.Sqrt(across[0] * across[0] + across[1] * across[1] + across[2] * across[2]);
-                        curved.Add(Face(quad, [.. across.Select(component => sign * component / size)], []));
+                        double[] facing = [.. across.Select(component => sign * component / size)];
+                        var origin = new FamilyFaceKey(FamilyFaceKind.Side, loop, segments[i], ringAt);
+                        if (!ringed)
+                        {
+                            curved.Add(Face(quad, facing, []));
+                            curvedKeys?.Add(origin);
+                            continue;
+                        }
+                        // Square to the axis, the normal is the axis exactly.
+                        facing = new double[3];
+                        facing[sweep.Normal] = Math.Sign(across[sweep.Normal]) * sign;
+                        double at = facing[sweep.Normal] * quad[0][sweep.Normal];
+                        int found = planes.FindIndex(plane => Close(plane.Normal, facing) && Math.Abs(plane.At - at) <= Tolerance);
+                        if (found < 0)
+                        {
+                            found = planes.Count;
+                            planes.Add((facing, at, [], []));
+                        }
+                        planes[found].Pieces.Add(quad);
+                        planes[found].Keys.Add(origin);
                     }
                 }
             }
         }
-        foreach (var (normal, _, pieces) in planes) flat.AddRange(Joined(pieces, normal));
+        foreach (var (normal, _, pieces, keys) in planes)
+        {
+            var made = Joined(pieces, normal).ToList();
+            flat.AddRange(made);
+            flatKeys?.AddRange(made.Select(_ => keys[0]));
+        }
         return (flat, curved);
+    }
+
+    // The divisions of a ring cut smooth, no division turning more than the faces of the file are smoothed to. Where every edge is
+    // cut in the same number of divisions, the corners of the file stay corners: the divisions are a multiple of that number, so
+    // that no corner of the file is off the surface between two of ours. Edges cut differently have no division in common that
+    // is worth its faces (the least common multiple is a multiple of the finest), so the finest edge's divisions are refined alone.
+    private static int SmoothDivisions(double angle, IReadOnlyList<int> edges)
+    {
+        int needed = (int)Math.Ceiling(angle / SurfaceRefinement.MaxAngle - 1e-9);
+        if (edges.Count != 1) return Math.Max(needed, edges.Max());
+        int own = edges[0], multiple = (needed + own - 1) / own * own;
+        return multiple <= MaxDivisions ? multiple : Math.Max(needed, own);
     }
 
     // The corners of a loop where one arc of the profile ends and the next starts, which are swept into edges.
@@ -924,6 +1290,8 @@ internal static class FamilySweepBuilder
             for (int i = 0; i < piece.Count; i++)
             {
                 var (from, to) = (piece[i], piece[(i + 1) % piece.Count]);
+                // A side of no length is no side: a piece squeezed to a line (a profile that runs to where the legs meet) has two.
+                if (Close(from, to)) continue;
                 int back = sides.FindIndex(side => Close(side.From, to) && Close(side.To, from));
                 if (back >= 0) sides.RemoveAt(back);
                 else sides.Add((from, to));
@@ -995,7 +1363,7 @@ internal static class FamilySweepBuilder
         {
             // A leg along no axis ends the path here, or meets the next at a mitre: the point is point.A from both, so it is on
             // the sum of the two sides over one more than the cosine between them (the sides turn as the legs do).
-            if (meeting.Count == 2 && meeting.All(segment => SlantOf(sweep, (segment + count) % count) is not { Own: false }))
+            if (meeting.Count == 2 && meeting.All(segment => SlantOf(sweep, (segment + count) % count) is not { Own: false, Tangent: null }))
             {
                 var (one, other) = (SideOf(sweep, positions, meeting[0]), SideOf(sweep, positions, meeting[1]));
                 double scale = point.A / (1 + Dot(one, other));

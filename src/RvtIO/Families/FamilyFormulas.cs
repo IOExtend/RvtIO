@@ -31,7 +31,11 @@ internal sealed class FamilyFormulas
     /// the row; the lookup keys of a formula are matched against the columns after it.</summary>
     internal sealed record SizeTable(string Name, IReadOnlyList<string> Columns, IReadOnlyList<IReadOnlyList<object>> Rows);
 
-    internal sealed record Row(long Id, StorageType Storage, int? Formula, bool Reporting, Val Stored);
+    internal sealed record Row(long Id, StorageType Storage, int? Formula, bool Reporting, Val Stored)
+    {
+        /// <summary>The parameter is one of the instance, whose value an instance keeps when its type changes.</summary>
+        internal bool Instance { get; init; } = true;
+    }
 
     internal readonly record struct Val(double Number = 0, string? Text = null);
 
@@ -56,8 +60,14 @@ internal sealed class FamilyFormulas
     /// <summary>Whether the document has the parameter.</summary>
     internal bool Defines(long id) => _rows.ContainsKey(id);
 
+    /// <summary>Whether <paramref name="id"/> is a parameter of the instance: unknown parameters count as such.</summary>
+    internal bool IsInstance(long id) => !_rows.TryGetValue(id, out var row) || row.Instance;
+
     /// <summary>Whether the family holds a real number for <paramref name="id"/>: a length, an angle, a plain number.</summary>
     internal bool IsReal(long id) => _rows.TryGetValue(id, out var row) && row.Storage == StorageType.Double;
+
+    /// <summary>Whether the family holds a whole number for <paramref name="id"/>: a yes/no, a count.</summary>
+    internal bool IsWhole(long id) => _rows.TryGetValue(id, out var row) && row.Storage == StorageType.Integer;
 
     /// <summary>Whether the family holds a text for <paramref name="id"/>.</summary>
     internal bool IsText(long id) => _rows.TryGetValue(id, out var row) && row.Storage == StorageType.String;
@@ -116,7 +126,7 @@ internal sealed class FamilyFormulas
                     StorageType.String => new Val(Text: named.Fields[0].Text ?? ""),
                     _ => default,
                 };
-                if (!rows.TryAdd(named.Id, new(named.Id, storage, formula, named.Fields[7].Integer != 0, stored)))
+                if (!rows.TryAdd(named.Id, new(named.Id, storage, formula, named.Fields[7].Integer != 0, stored) { Instance = named.Instance != 0 }))
                     throw ParameterWriter.Unverified($"The family stores parameter {named.Id} twice.");
             }
             return (new FamilyFormulas(walker, family, rows, ReadTables(family)), null);
@@ -250,9 +260,14 @@ internal sealed class FamilyFormulas
             if (row.Formula is int slot)
             {
                 value = Visit(slot);
-                // A whole-number parameter is rounded by Revit, how is not known here: a fraction is not guessed at.
-                if (row.Storage == StorageType.Integer && value.Text == null && !Close(value.Number, Math.Round(value.Number)))
-                    throw Unsupported($"the whole-number parameter {Text(id)} is given a fraction ({value.Number:R}) by its formula");
+                // A whole-number parameter is rounded by Revit, how is not known here: a fraction is not guessed at. What the arithmetic
+                // leaves of a whole number past its last digits is that number.
+                if (row.Storage == StorageType.Integer && value.Text == null)
+                {
+                    if (!Close(value.Number, Math.Round(value.Number)))
+                        throw Unsupported($"the whole-number parameter {Text(id)} is given a fraction ({value.Number:R}) by its formula");
+                    value = new(Math.Round(value.Number));
+                }
             }
             else if (text?.Invoke(id) is string givenText)
                 value = row.Storage == StorageType.String ? new(Text: givenText) : throw Unsupported("a text where a number is");
@@ -351,10 +366,19 @@ internal sealed class FamilyFormulas
             int column = IndexOf(table.Columns, columnName);
             Val[] keys = [.. Enumerable.Range(3, count - 3).Select(index => argument(index))];
             if (keys.Length >= table.Columns.Count) throw Unsupported("size_lookup keys");
-            // Only a row that has every key is the row; no row is no value, as the default Revit gives is not a size of the family.
-            var rows = RowsOf(table, keys) ?? throw Unsupported("size_lookup text of another case");
+            // Only a row that has every key is the row.
+            var rows = RowsOf(table, keys, column) ?? throw Unsupported("size_lookup text of another case");
             string Keys() => string.Join(", ", keys.Select(key => key.Text ?? key.Number.ToString("R", CultureInfo.InvariantCulture)));
-            if (rows is not [var found]) throw new Refused("underdetermined", $"row of {tableName} for {Keys()}");
+            // No row is the default the formula gives for that case (the third argument), as the Revit documentation says.
+            if (rows is { Count: 0 })
+            {
+                if (!KeysFit(table, keys)) throw Unsupported("size_lookup keys of another kind than their columns");
+                // The tolerance is relative, so rounding takes a key of zero off its row: the default is not the answer there.
+                if (HasNear(table, keys)) throw Unsupported("size_lookup keys within rounding of a row");
+                return argument(2);
+            }
+            if (!Agree(rows, column)) throw new Refused("underdetermined", $"row of {tableName} for {Keys()}");
+            var found = rows[0];
             return found[column] is double result
                 ? double.IsNaN(result) ? throw Unsupported("size table column " + columnName + " in a unit that is not known") : new(result)
                 : throw new Refused("underdetermined", $"row of {tableName} for {Keys()}");
@@ -369,17 +393,36 @@ internal sealed class FamilyFormulas
                 : throw Unsupported("expression field " + key);
     }
 
+    /// <summary>Whether no row can be missed for a reason other than the keys: every cell of a key's column is of the kind the key is
+    /// (a text, or a number in a unit that is known), so that a key no row has is a size the table has none of and the default is
+    /// the answer.</summary>
+    internal static bool KeysFit(SizeTable table, IReadOnlyList<Val> keys) =>
+        table.Rows.All(row => keys.Select((key, index) => key.Text != null ? row[index + 1] is string
+            : row[index + 1] is double number && !double.IsNaN(number)).All(fits => fits));
+
+    /// <summary>Whether a row of <paramref name="table"/> has the <paramref name="keys"/> but for a rounding of its numbers that the
+    /// relative tolerance does not cover, as that of a zero.</summary>
+    internal static bool HasNear(SizeTable table, IReadOnlyList<Val> keys) =>
+        table.Rows.Any(row => keys.Select((key, index) => key.Text != null ? row[index + 1] is string cell && cell == key.Text
+            : row[index + 1] is double number && (Close(number, key.Number) || Math.Abs(number - key.Number) <= Tolerance)).All(match => match));
+
     /// <summary>The rows of <paramref name="table"/> whose columns after the first are <paramref name="keys"/>, in order: a text key
     /// is the same text, a number key a number that is close. Null when a text key would pick other rows if the case of a text
-    /// did not matter: whether Revit tells it apart is not known.</summary>
-    internal static IReadOnlyList<IReadOnlyList<object>>? RowsOf(SizeTable table, IReadOnlyList<Val> keys)
+    /// did not matter: whether Revit tells it apart is not known, unless the rows that would be added give the <paramref name="column"/>
+    /// the same value as the exact ones do (and there is an exact one): every way of telling them apart then gives that value.</summary>
+    internal static IReadOnlyList<IReadOnlyList<object>>? RowsOf(SizeTable table, IReadOnlyList<Val> keys, int column = -1)
     {
         bool Has(IReadOnlyList<object> row, StringComparison comparison) => keys.Select((key, index) => key.Text != null
             ? row[index + 1] is string cell && string.Equals(cell, key.Text, comparison)
             : row[index + 1] is double number && Close(number, key.Number)).All(match => match);
         var rows = table.Rows.Where(row => Has(row, StringComparison.Ordinal)).ToArray();
-        return table.Rows.Count(row => Has(row, StringComparison.OrdinalIgnoreCase)) == rows.Length ? rows : null;
+        var anyCase = table.Rows.Where(row => Has(row, StringComparison.OrdinalIgnoreCase)).ToArray();
+        return anyCase.Length == rows.Length || column >= 0 && rows.Length > 0 && anyCase.All(row => Equals(row[column], rows[0][column])) ? rows : null;
     }
+
+    /// <summary>Whether the rows that have the keys all give <paramref name="column"/> the same value: a table may repeat a row (a
+    /// size listed twice), and every one of them then gives the value of the formula.</summary>
+    internal static bool Agree(IReadOnlyList<IReadOnlyList<object>> rows, int column) => rows.All(row => Equals(row[column], rows[0][column]));
 
     private static int IndexOf(IReadOnlyList<string> columns, string name)
     {

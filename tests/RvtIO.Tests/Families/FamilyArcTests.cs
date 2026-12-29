@@ -160,6 +160,62 @@ public class FamilyArcTests
             "unsupported-construct", "sketch plane of curve 166");
     }
 
+    // A filled region is a drawing of one view: an unlocked alignment of its younger arc to the arc of a form, or a length to an
+    // older plane that no parameter gives, makes the region follow and holds nothing of the form.
+    [Fact]
+    public void AnUnlockedAlignmentOfAnArcOfAFilledRegionHoldsNothing()
+    {
+        foreach (var (diameter, reach) in new[] { (2, 1), (3, 1), (2, 4) })
+        {
+            var (model, positions) = Solve(WithRegionArc(), (Diameter, diameter), (Reach, reach));
+            Assert.DoesNotContain(model.Equations, equation => equation.SourceElementId == 195);
+            Assert.All(model.Extrusions[0].Arcs![0], arc => Assert.Equal((diameter / 2.0, 0),
+                (positions[arc!.Value.Radius], Math.Round(positions[arc.Value.CenterU], 9))));
+        }
+    }
+
+    // Anything else is not shown to leave the form alone: a sketch that is no filled region, a region older than the form, flags
+    // that are not known, and a region that a parameter or anything but such a relation holds.
+    [Theory]
+    [InlineData("no region")]
+    [InlineData("older")]
+    [InlineData("flags")]
+    [InlineData("label")]
+    [InlineData("driven")]
+    [InlineData("angle")]
+    public void AnUnlockedAlignmentOfArcsThatMayMoveTheFormIsRefused(string fault)
+    {
+        var region = WithRegionArc();
+        AssertRefused(fault switch
+        {
+            "no region" => region with { Referrers = [.. region.Referrers.Where(r => r.ClassName != "FilledRegion")] },
+            "older" => region with { SourceIds = new Dictionary<int, long> { [166] = 1 } },
+            "flags" => region with { UnlockedArcAlignments = [region.UnlockedArcAlignments[0] with { Flags = 1 }] },
+            "label" => region with { Dimensions = [.. region.Dimensions.Select(d => d.Id == 198 ? d with { ParameterIds = [Reach] } : d)] },
+            "driven" => region with { Dimensions = [.. region.Dimensions.Select(d => d.Id == 198 ? d with { DrivenSegments = new HashSet<int> { 0 } } : d)] },
+            _ => region with { Referrers = [.. region.Referrers, new(199, "AngularDim", "GeomSegInPlaneRef.GeomRef.m_elemId", 166)] },
+        }, "unrecognized-reference", "ArcAlignment 195");
+    }
+
+    /// <summary>The disc with the quarter arc 166 of a filled region: an unlocked alignment ties it to the half 41 of the disc, and an
+    /// unlocked length its centre to the plane 3, which the parameter 104 moves.</summary>
+    private static FamilyRecords WithRegionArc()
+    {
+        var disc = SyntheticArcs.Disc();
+        return disc with
+        {
+            Lines = [.. disc.Lines, SyntheticArcs.Arc(166, 160, [0, 0, 0], 1, 0, Math.PI / 2)],
+            Planes = [.. disc.Planes, new(3, "RefPlane", 12, [1, 0, 0], [1, 0, 0])],
+            Dimensions = [.. disc.Dimensions, SyntheticFamily.Linear(197, 0, 8, [(1, 0, -1), (3, 0, -1)], [0], [Reach], [1]),
+                SyntheticFamily.Linear(198, 0, 28, [(3, 0, -1), (166, 1, -1)], [FamilyRules.UnlockedSegmentFlag], [-1], [1])],
+            UnlockedArcAlignments = [new(195, new(166, 0, -1), new(41, 0, -1), 14)],
+            Referrers = [.. disc.Referrers,
+                new(195, "ArcAlignment", "ArcRef.GeomRef.m_elemId", 41), new(195, "ArcAlignment", "ArcRef.GeomRef.m_elemId", 166),
+                new(198, "LinearDimString", "GeomSegInPlaneRef.GeomRef.m_elemId", 166),
+                new(99, "FilledRegion", "SketchedRegion.m_sketchId", 160)],
+        };
+    }
+
     /// <summary>The disc with the quarter arcs 166 and 176 of a sketch of their own, aligned in a row to its half 41; the only
     /// radius label is on 176.</summary>
     private static FamilyRecords Chain()
@@ -243,6 +299,30 @@ public class FamilyArcTests
             var computed = ElementMeshes.ComputeFamilyType(document, type);
             Assert.True(computed.Elements is { Count: > 0 }, $"type {type}: {computed.Refusal?.Code} {computed.Refusal?.Detail}");
         }
+    }
+
+    // The round side of an extrusion that a combination joins is named by the face of the combination: it is measured as the arc the side
+    // is drawn from, as the arc itself is. A face that no member gives is no arc, and refuses.
+    [Theory]
+    [InlineData(50, true)]
+    [InlineData(51, false)]
+    public void ADiameterToTheRoundSideOfAJoinedExtrusionIsThatOfItsArc(int tag, bool named)
+    {
+        var disc = SyntheticArcs.Disc();
+        var records = disc with
+        {
+            Combinations = [new FamilyCombinationRecord(60, [SyntheticFamily.Extrusion],
+                new Dictionary<int, FamilyFaceOrigin> { [50] = new(SyntheticFamily.Extrusion, 2) })],
+            RadialDimensions = [disc.RadialDimensions![0] with { Arc = new(60, tag, -1) }],
+            Referrers = [.. disc.Referrers.Where(r => r.ClassName != "RadialDim"), new(25, "RadialDim", "ArcRef.GeomRef.m_elemId", 60)],
+        };
+
+        if (named)
+        {
+            var (_, positions) = Solve(records, (Diameter, 3));
+            Assert.Equal(1.5, positions[Model(records).Extrusions[0].Arcs![0][0]!.Value.Radius], 1e-12);
+        }
+        else AssertRefused(records, "unrecognized-reference", "60");
     }
 
     // The diameter of the radial dimension is twice the radius of both halves, which meet where the circle ends.
@@ -1541,6 +1621,36 @@ public class FamilyArcTests
         Assert.Null(model);
         Assert.Equal("unrecognized-reference", refusal!.Code);
         Assert.Contains("AngularDim 62", refusal.Detail);
+    }
+
+    // A length with no lock and no label only shows a distance. Between the centre and a plane that stays where it is, at zero as
+    // saved, it is read as a hold of the centre on that plane; a plane a type may move would carry the centre along as a lock does,
+    // where an unlocked length leaves the centre where it is, so no angle is read there.
+    [Theory]
+    [InlineData(4, true)]
+    [InlineData(12, false)]
+    public void AnUnlockedLengthFromTheCentreToAPlaneHoldsItOnlyWhereThePlaneStays(long referenceName, bool read)
+    {
+        var span = SyntheticArcs.SpanLeaf();
+        var shown = span with
+        {
+            Dimensions = [.. span.Dimensions.Where(dimension => dimension.Id != 36),
+                SyntheticFamily.Linear(36, 1, 12, [(42, 1, -1), (4, 0, -1)], [FamilyRules.UnlockedSegmentFlag], [-1], [0])],
+            Planes = [.. span.Planes.Select(plane => plane.ElementId == 4 ? plane with { ReferenceName = referenceName } : plane)],
+        };
+
+        var (model, refusal) = FamilyModelBuilder.Build(shown);
+
+        if (read)
+        {
+            Assert.NotNull(model);
+            Assert.Contains(model.Equations, equation => equation.SourceElementId == 36 && !equation.IsWeak);
+        }
+        else
+        {
+            Assert.Null(model);
+            Assert.Contains("AngularDim 62", refusal!.Detail);
+        }
     }
 
     // Without the equality nothing puts the ends in step with the angle, so it is no mirror image of one angle.
