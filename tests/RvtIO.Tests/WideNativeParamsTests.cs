@@ -277,6 +277,9 @@ public class WideNativeParamsTests
     [Theory]
     [InlineData(RectMullionProfileId, 0, -3)]
     [InlineData(RectMullionProfileId, 1, -2)]
+    // a byte that names neither position
+    [InlineData(RectMullionProfileId, 2, null)]
+    [InlineData(RectMullionProfileId, 255, null)]
     [InlineData(CornerMullionProfileId, 0, null)]
     public void Build_KeepsTheOwnedProfilePointerAndItsPositionIsSetOnlyForANonCornerMullion(int profileClass, int stored, int? position)
     {
