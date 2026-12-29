@@ -637,6 +637,12 @@ internal static class FamilyRecordReader
             }
             var walk = walker.Run(data, 0, data.Length, cls);
             long? Value(string name) => walk.Captures.Where(c => c.Key == name).Select(c => (long?)c.Integer).FirstOrDefault();
+            // A copy a type keeps is no element of the family, whether or not the element list names its owner.
+            if (walk.Exact && walk.Captures.Any(c => c.AtRoot && c.Key == "Element.m_unplacedOwnerId" && c.Integer > 0))
+            {
+                elements.Remove(key);
+                return;
+            }
             records.Add(key, new(walker.Class(cls)?.Name ?? "?", form, walker.IsA(cls, "GeomCombination"), walk.Exact,
                 Value("Element.m_famId"), Value("GenSweep.m_cutting") is not (null or 0),
                 Value("FamElemVisibility.m_flags"),

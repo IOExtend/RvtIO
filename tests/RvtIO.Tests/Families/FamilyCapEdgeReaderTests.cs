@@ -109,18 +109,20 @@ public class FamilyCapEdgeReaderTests
     }
 
     // A type keeps a copy of what it places (a group type, its members), whose records name the family but not its elements: the
-    // copy is no form or line of the family, and leaves its content known.
+    // copy is no form or line of the family, and leaves its content known. The record alone may name its owner where the
+    // element list does not.
     [Theory]
-    [InlineData(-1, true)]
-    [InlineData(500, false)]
-    public void WhatATypeKeepsUnplacedIsNoElementOfTheFamily(int unplacedOwner, bool read)
+    [InlineData(-1, -1, true)]
+    [InlineData(500, 500, false)]
+    [InlineData(-1, 500, false)]
+    public void WhatATypeKeepsUnplacedIsNoElementOfTheFamily(int listedOwner, long recordOwner, bool read)
     {
         string path = TestFiles.Scratch($"cap-edge-reader-{Guid.NewGuid():N}.rfa");
         try
         {
-            SyntheticFamilyFile.Write(path, false, 61, 65, ProfileLineId, unplacedOwner: unplacedOwner);
+            SyntheticFamilyFile.Write(path, false, 61, 65, ProfileLineId, unplacedOwner: recordOwner);
             using var root = RootStorage.OpenRead(path);
-            var elements = new[] { SweepId, 65 }.ToDictionary(id => id, id => new Element { Id = id, SerializedUnplacedOwnerId = unplacedOwner });
+            var elements = new[] { SweepId, 65 }.ToDictionary(id => id, id => new Element { Id = id, SerializedUnplacedOwnerId = listedOwner });
             var info = new RevitFileInfo { Elements = [.. elements.Values] };
 
             var family = FamilyRecordReader.Read(root, info, new ElementIdMap([]), OwnerId, null);
