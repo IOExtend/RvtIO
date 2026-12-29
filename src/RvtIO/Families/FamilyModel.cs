@@ -414,6 +414,9 @@ internal static class FamilyBasisTurn
 /// </summary>
 internal sealed record FamilyAngleTurn(long ParameterId, double Stored, int Across, int Normal, int Factor)
 {
+    /// <summary>Whether the instance follows a ray with a known direction rather than the nearest turn of a line.</summary>
+    public bool Directed { get; init; }
+
     /// <summary>The basis of the instance in the type whose values are given, or why the type has none: an
     /// angle that is no angle between two lines, or one the nearest turn of which is not the one Revit takes.</summary>
     internal (double[][]? Basis, RvtFamilyRefusal? Refusal) Turned(double[][] basis, IReadOnlyDictionary<long, double> values)
@@ -421,7 +424,7 @@ internal sealed record FamilyAngleTurn(long ParameterId, double Stored, int Acro
         if (!values.TryGetValue(ParameterId, out double value)) return (null, new("underdetermined", ParameterId.ToString(CultureInfo.InvariantCulture)));
         double angle = Factor * (value - Stored);
         // A line has no way: the angle turns the plane by the nearest turn only while it is within a quarter turn of the saved one.
-        if (!(value > 0 && value < Math.PI && Math.Abs(angle) < Math.PI / 2 - 1e-6))
+        if (!(value > 0 && value < Math.PI && (Directed || Math.Abs(angle) < Math.PI / 2 - 1e-6)))
             return (null, new("unsupported-construct", $"angle {ParameterId.ToString(CultureInfo.InvariantCulture)} that turns an instance"));
         return (FamilyBasisTurn.About(basis, Across, Normal, angle), null);
     }

@@ -888,6 +888,7 @@ internal static class FamilyTypeProgram
                         json.WriteNumber("across", spin.Across);
                         json.WriteNumber("normal", spin.Normal);
                         json.WriteNumber("factor", spin.Factor);
+                        if (spin.Directed) json.WriteBoolean("directed", true);
                         json.WriteEndObject();
                     }
                     json.WriteEndObject();

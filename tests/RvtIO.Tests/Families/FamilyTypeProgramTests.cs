@@ -85,7 +85,7 @@ public partial class FamilyTypeProgramTests
     // The symbols of a placement are read in C#, which calculates the formulas of the loaded family.
     [InlineData(typeof(FamilyPlacement), "Array Basis ElementId Flex Leg MasterSymbolId Origin Spin SymbolId Turn VisibilityParameterId")]
     // The turn of an instance by a labelled angle: the page turns the basis as C# does (spunBasis).
-    [InlineData(typeof(FamilyAngleTurn), "Across Factor Normal ParameterId Stored")]
+    [InlineData(typeof(FamilyAngleTurn), "Across Directed Factor Normal ParameterId Stored")]
     // The page turns an instance on a leg by what a type gives it; the equations that place it, the planes it is held by and the sign of its far plane are read in C# only.
     [InlineData(typeof(FamilyLegTurn), "Across Along Back Factor LengthParameterId MarkerSign Normal OffLegParameterId OnLegEquation OnMarkerEquation ParameterId RunParameterId Stored")]
     [InlineData(typeof(FamilyStandTurn), "Across AtEnd EndParameterId EndStored Factor Fixed Frame ImageTag LineParameterId LineStart LineStored Normal RevolutionId StartParameterId StartStored Used")]

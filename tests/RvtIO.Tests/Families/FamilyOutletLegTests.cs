@@ -117,6 +117,7 @@ public class FamilyOutletLegTests
     [InlineData(1.4, 0.8, 2)]
     [InlineData(1.3, 1.5, 3)]
     [InlineData(1.7453292519943295, 1.0, 2)]
+    [InlineData(2.6, 1.2, 2)]
     public void TheLegTurnsAboutItsStartByTheLabel(double angle, double length, double width)
     {
         var (start, end) = Placed(Built(Records()), Type(angle, length, width));
@@ -143,6 +144,7 @@ public class FamilyOutletLegTests
     [Theory]
     [InlineData(1.0, 1.2)]
     [InlineData(0.5, 0.9)]
+    [InlineData(2.6, 1.2)]
     public void ThePipeIsRoundTheLeg(double angle, double length)
     {
         var model = Built(Records());
@@ -161,29 +163,33 @@ public class FamilyOutletLegTests
             }
     }
 
-    [Fact]
-    public void ThePageComputesTheLegAsCSharpDoes()
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ThePageComputesTheLegAsCSharpDoes(bool cuff)
     {
         // The cuff is a face its family stores, stood where the model stands it, turned with the leg.
         var face = new RvtIO.Model.GeoFace([0, 0, 0], [0, 0, 1])
         {
             OuterVertices = [[0, 0, 0], [0.1, 0, 0], [0, 0.2, 0.3]],
         };
-        var prepared = FamilyTypeProgramTests.Prepared(Built(Records(cuff: true))) with
+        var prepared = FamilyTypeProgramTests.Prepared(Built(Records(cuff: cuff))) with
         {
-            Carried = new Dictionary<int, CarriedInstance>
+            Carried = cuff ? new Dictionary<int, CarriedInstance>
             {
                 [Instance] = new([face], new Dictionary<long, double?>(), new("unsupported-construct", "cuff")),
-            },
+            } : null,
         };
         var codes = FamilyTypeProgramTests.AssertSame(prepared,
             [(SyntheticSweep.Width, 2), (SyntheticSweep.Height, 2), (SyntheticSweep.Depth, 0.2), (Angle, 1.0), (Length, 1.2)],
             [(SyntheticSweep.Width, 3), (SyntheticSweep.Height, 2), (SyntheticSweep.Depth, 0.2), (Angle, 0.6), (Length, 0.8)],
             [(SyntheticSweep.Width, 2), (SyntheticSweep.Height, 2), (SyntheticSweep.Depth, 0.2), (Angle, 1.7453292519943295), (Length, 1.0)],
+            [(SyntheticSweep.Width, 2), (SyntheticSweep.Height, 2), (SyntheticSweep.Depth, 0.2), (Angle, 2.5), (Length, 1.2)],
+            [(SyntheticSweep.Width, 2), (SyntheticSweep.Height, 2), (SyntheticSweep.Depth, 0.2), (Angle, 2.6), (Length, 1.2)],
             [(SyntheticSweep.Width, 2), (SyntheticSweep.Height, 2), (SyntheticSweep.Depth, 0.2), (Angle, 3.5), (Length, 1.0)],
             [(SyntheticSweep.Width, 2), (SyntheticSweep.Height, 2), (SyntheticSweep.Depth, 0.2), (Angle, 1.0), (Length, -1.0)]);
 
-        Assert.Equal(["", "", "", "unsupported-construct", "unsupported-construct"], codes);
+        Assert.Equal(["", "", "", "", "", "unsupported-construct", "unsupported-construct"], codes);
     }
 
     // Two legs may turn by one label, each as long as a label of its own says: each length is looked at.
@@ -214,6 +220,7 @@ public class FamilyOutletLegTests
     [InlineData(1.0, 2)]
     [InlineData(0.6, 3)]
     [InlineData(1.7453292519943295, 2)]
+    [InlineData(2.6, 2)]
     public void TheCuffGoesWithTheStartAndTurnsWithTheLeg(double angle, double width)
     {
         var model = Built(Records(cuff: true));

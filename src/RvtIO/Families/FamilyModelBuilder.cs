@@ -6912,7 +6912,7 @@ internal static class FamilyModelBuilder
             foreach (var instance in standing)
             {
                 _outletCuffs.Add(instance.Id, (leg, p, normal, sweep));
-                _spins.Add(instance.Id, new FamilyAngleTurn(labelled.ParameterId, labelled.Value, u, v, side));
+                _spins.Add(instance.Id, new FamilyAngleTurn(labelled.ParameterId, labelled.Value, u, v, side) { Directed = true });
             }
         }
 

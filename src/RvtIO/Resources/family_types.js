@@ -152,13 +152,13 @@
   };
 
   // The basis of an instance turned by a labelled angle to a line (FamilyAngleTurn.Turned): it turns in the plane it stands on by
-  // the change of the label from the angle the file stores, within a quarter turn of it.
+  // the change of the label from the angle the file stores, within a quarter turn unless it follows a directed ray.
   const spunBasis = (placement, values) => {
     const { spin } = placement;
     if (!values.has(spin.parameter)) return refusal('underdetermined', spin.parameter);
     const value = values.get(spin.parameter);
     const angle = spin.factor * (value - spin.stored);
-    if (!(value > 0 && value < Math.PI && Math.abs(angle) < Math.PI / 2 - 1e-6)) {
+    if (!(value > 0 && value < Math.PI && (spin.directed || Math.abs(angle) < Math.PI / 2 - 1e-6))) {
       return refusal('unsupported-construct', `angle ${spin.parameter} that turns an instance`);
     }
     return { basis: turnedAbout(placement.basis, spin.across, spin.normal, angle) };
@@ -1401,7 +1401,8 @@
       for (const held of [slant[1], slant[2]]) if (held >= 0 && !(Math.abs(to[held] - from[held]) > TOLERANCE)) return false;
       const run = sweepRun(sweep, positions, segment);
       if (!run.every(Number.isFinite) || !(sweepLength(sweep, stored, segment) > TOLERANCE)) return false;
-      if (!(dotOf(run, sweepRun(sweep, stored, segment)) > TOLERANCE)) return false;
+      // Two point-held ends give a labelled leg its direction, even outside the saved half-plane.
+      if (!(slant[3] === true && slant[1] === -1 && slant[2] === -1) && !(dotOf(run, sweepRun(sweep, stored, segment)) > TOLERANCE)) return false;
     }
     for (let corner = sweep.closed ? 0 : 1; corner < count; corner++) {
       if (!leansAt(sweep, corner)) continue;
