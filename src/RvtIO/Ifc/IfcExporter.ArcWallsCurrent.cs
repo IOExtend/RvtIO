@@ -33,6 +33,11 @@ public partial class IfcExporter
         opening = legacyBox = default;
         profileOffsetFt = thicknessFt = 0;
         if (bbox.Length < 6) return false;
+        // General host references can include neighbours. Only a serialized primary host
+        // or a decoded cutout step on this wall authorizes a synthesized cut here.
+        if (insert.SerializedHostId != wall.Id && wall.CuttingElementIds?.Contains(insert.Id) != true
+            && wall.OwnWallCutoutInstanceIds?.Contains(insert.Id) != true)
+            return false;
         var insertType = LinkedFamilyType(insert, elements);
         double width = GetStoredPositiveDimension(insert, insertType, -1001301, -1001305);
         double height = GetStoredPositiveDimension(insert, insertType, -1001300, -1001304);
@@ -45,7 +50,8 @@ public partial class IfcExporter
             || wall.Geometry?.BrepSolids is not [{ IsClosed: true }]
             || FirstSolidFacesCurrent(wall) is not { Count: 6 } faces
             || faces.Any(face => face.InnerVertices is { Count: > 0 })
-            || WallExtrusion.FindAxisExtrusion(faces, [0, 0, 1], out _) is not { Loops: [var ring], Arcs: [var first, var second] })
+            || WallExtrusion.FindAxisExtrusion(faces, [0, 0, 1], out _) is not
+                { Loops: [var ring], Arcs: [var first, var second] } wallSection)
             return false;
 
         // Prove a gross concentric wall section. A cut or non-concentric body must keep the old routing.
@@ -69,7 +75,11 @@ public partial class IfcExporter
         // run even farther inward on a chord, so also clip both polygonal outlines to
         // the full tangent span, including intersections at the two cutter edges.
         var box = opening with { CentreXFt = insertionX, CentreYFt = insertionY };
-        if (!TryGetCentredInsertSectionCurrent(insert, box, gapFt, out _)) return false;
+        if (!TryGetCentredInsertSectionCurrent(insert, box, gapFt, out var insertSection)) return false;
+        double bottom = Math.Max(wallSection.StartParameterFeet, Math.Max(box.BaseZFt, insertSection.Base));
+        double top = Math.Min(wallSection.StartParameterFeet + wallSection.LengthFeet,
+            Math.Min(box.BaseZFt + box.HeightFt, insertSection.Top));
+        if (!(top - bottom > gapFt)) return false;
         double u = tangent[0], v = tangent[1], halfWidth = box.WidthFt / 2;
         double radius = (box.CentreXFt - centre[0]) * v - (box.CentreYFt - centre[1]) * u;
         double inner = Math.Min(first.Radius, second.Radius), outer = Math.Max(first.Radius, second.Radius);
@@ -80,6 +90,28 @@ public partial class IfcExporter
             double x = p[0] - box.CentreXFt, y = p[1] - box.CentreYFt;
             return (x * u + y * v, x * v - y * u);
         }
+
+        // Require an interior overlap on the insertion ray before extending the profile.
+        // Intersect the analytic annulus as well as the written outline: chord sagitta
+        // alone can otherwise turn radial contact into an apparent overlap.
+        double overlapNear = Math.Max(inner - radius, insertSection.Near);
+        double overlapFar = Math.Min(outer - radius, insertSection.Far);
+        if (!(overlapFar - overlapNear > gapFt)) return false;
+        var crossings = new List<double>();
+        var from = Local(sampled[^1]);
+        foreach (var point in sampled)
+        {
+            var to = Local(point);
+            if ((from.Along > 0) != (to.Along > 0))
+                crossings.Add(from.Radial + (to.Radial - from.Radial) * (-from.Along / (to.Along - from.Along)));
+            from = to;
+        }
+        crossings.Sort();
+        bool hasRadialOverlap = false;
+        for (int i = 1; i < crossings.Count; i += 2)
+            hasRadialOverlap |= Math.Min(overlapFar, crossings[i]) - Math.Max(overlapNear, crossings[i - 1]) > gapFt;
+        if (!hasRadialOverlap) return false;
+
         bool overlaps = false;
         void Include(double radial)
         {

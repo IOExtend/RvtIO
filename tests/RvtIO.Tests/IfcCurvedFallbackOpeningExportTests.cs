@@ -229,6 +229,75 @@ public class IfcCurvedFallbackOpeningExportTests
         Assert.DoesNotContain("IFCOPENINGELEMENT(", output.ToString());
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, 13.5, 0, false, false)]
+    [InlineData(IfcSchema.Ifc4, 13.5, 0, false, false)]
+    [InlineData(IfcSchema.Ifc2x3, 13.5, 0, true, false)]
+    [InlineData(IfcSchema.Ifc4, 13.5, 0, true, false)]
+    [InlineData(IfcSchema.Ifc2x3, 10.25, 8, true, false)]
+    [InlineData(IfcSchema.Ifc4, 10.25, 8, true, false)]
+    [InlineData(IfcSchema.Ifc2x3, 10.75, 0, true, false)]
+    [InlineData(IfcSchema.Ifc4, 10.75, 0, true, false)]
+    [InlineData(IfcSchema.Ifc2x3, 10.25, 0, false, false)]
+    [InlineData(IfcSchema.Ifc4, 10.25, 0, false, false)]
+    [InlineData(IfcSchema.Ifc2x3, 10.25, 0, true, true)]
+    [InlineData(IfcSchema.Ifc4, 10.25, 0, true, true)]
+    public void CurvedFallback_SecondaryWallRequiresCutEvidenceAndPositiveOverlap(
+        IfcSchema schema, double radius, double baseZ, bool hasCutEvidence, bool expectCut)
+    {
+        var info = Model();
+        AddSecondaryWall(info, radius, baseZ, hasCutEvidence);
+        using var output = new StringWriter(CultureInfo.InvariantCulture);
+        new IfcExporter { Schema = schema, LengthUnit = IfcUnitFamily.Metre }.Export(info, output);
+        var w = ReadStep(output.ToString());
+        var entities = Enumerable.Range(0, w.EntityCount).Select(w.EntityAt).ToArray();
+        var walls = entities.Where(e => e.Type is "IFCWALL" or "IFCWALLSTANDARDCASE")
+            .ToDictionary(e => IfcExporter.SplitStepArguments(e.Args)[7], e => $"#{e.Id}");
+        Assert.Equal(2, walls.Count);
+        var voids = entities.Where(e => e.Type == "IFCRELVOIDSELEMENT").Select(e => IfcExporter.SplitStepArguments(e.Args)).ToArray();
+        var primary = Assert.Single(voids, a => a[4] == walls["'40'"]);
+        var fill = Assert.Single(entities, e => e.Type == "IFCRELFILLSELEMENT");
+        Assert.Equal(primary[5], IfcExporter.SplitStepArguments(fill.Args)[4]);
+        string secondary = walls["'50'"];
+        Assert.Equal(expectCut, voids.Any(a => a[4] == secondary));
+        var quantities = entities.Where(e => e.Type == "IFCELEMENTQUANTITY").ToDictionary(e => $"#{e.Id}");
+        var quantityRefs = entities.Where(e => e.Type == "IFCRELDEFINESBYPROPERTIES")
+            .Select(e => IfcExporter.SplitStepArguments(e.Args))
+            .Where(a => a[4] == $"({secondary})" && quantities.ContainsKey(a[5]))
+            .SelectMany(a => IfcExporter.SplitStepArguments(IfcExporter.SplitStepArguments(quantities[a[5]].Args)[5][1..^1]))
+            .ToHashSet();
+        Assert.Equal(!expectCut, entities.Any(e => quantityRefs.Contains($"#{e.Id}")
+            && e.Type == "IFCQUANTITYVOLUME" && IfcExporter.SplitStepArguments(e.Args)[0] == "'NetVolume'"));
+    }
+
+    private static void AddSecondaryWall(RevitFileInfo info, double radius, double baseZ, bool hasCutEvidence)
+    {
+        var (geometry, wall) = IfcExporterCurrentArcWallTests.ArcWall(radius, 1, 10);
+        double[] Raise(double[] p) => [p[0], p[1], p[2] + baseZ];
+        foreach (var face in geometry.Faces)
+        {
+            face.Origin = Raise(face.Origin);
+            face.OuterVertices = face.OuterVertices!.Select(Raise).ToList();
+            if (face.MeshArcs != null)
+                face.MeshArcs = face.MeshArcs.Select(a => a.Transformed(Raise, p => p, 1)).ToList();
+            if (face.AnalyticCylinderOrigin != null) face.AnalyticCylinderOrigin = Raise(face.AnalyticCylinderOrigin);
+        }
+        wall.Location!.ArcCenter = Raise(wall.Location.ArcCenter!);
+        wall.Location.StartPoint = Raise(wall.Location.StartPoint);
+        wall.Location.EndPoint = Raise(wall.Location.EndPoint);
+        geometry.BoundingBox = [0, -0.01, baseZ, radius + 0.5, radius + 0.5, baseZ + 10];
+        geometry.BrepSolids = [new GeoBrepSolid { IsClosed = true, FaceIndices = [0, 1, 2, 3, 4, 5] }];
+        wall.Id = 50;
+        wall.BoundingBox = geometry.BoundingBox;
+        wall.IsDiscovered = true;
+        wall.CategoryId = -2000011;
+        wall.Category = "OST_Walls";
+        wall.References = [41, 99];
+        wall.Parameters = info.Elements.Single(e => e.Id == 40).Parameters.ToList();
+        if (hasCutEvidence) wall.CuttingElementIds = [41];
+        info.Elements.Add(wall);
+    }
+
     private static StepWriter ReadStep(string text)
     {
         var w = new StepWriter();
