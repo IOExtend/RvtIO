@@ -298,6 +298,29 @@ public class OwnSchemaRecordHeaderTests
         Assert.Equal([4321u, 77u], state.Records[7].References);
     }
 
+    /// <summary>The size repeated behind a record is no identifier: a list that lost its last bytes ends without that reference, and the
+    /// references ahead of it stay. Bytes behind whole lists change nothing.</summary>
+    [Theory]
+    [InlineData(4, 0, false, new uint[] { 4321, 7654 })]
+    [InlineData(4, 3, false, new uint[] { 4321, 7654 })]
+    [InlineData(4, 0, true, new uint[] { 4321 })]
+    [InlineData(8, 0, false, new uint[] { 4321, 7654 })]
+    [InlineData(8, 3, false, new uint[] { 4321, 7654 })]
+    [InlineData(8, 0, true, new uint[] { 4321 })]
+    public void TheRepeatedSizeIsNoParentReference(int width, int behind, bool cut, uint[] expected)
+    {
+        byte[] Id(long id) => width == 8 ? I64(id) : U32((uint)id);
+        byte[] lists = Bytes(U32(1), Id(4321), Filled(24, 0), U32(1), Id(7654), Filled(1, 0));
+        // Without the flag and the last two bytes of the identifier, two bytes of the size complete it.
+        if (cut) lists = lists[..^3];
+        byte[] whole = WholeBody(width, -1, [], []);
+        byte[] body = Bytes(whole[..^5], lists, Filled(behind, 0x33));
+        byte[] chunk = Bytes(U32(7), U32((uint)body.Length + 4), U16(OwnLayoutScaffold.ElementHeader), U16(0), body, U32((uint)body.Length + 4));
+        var state = new ParsingState();
+        using (TfBlockDeserializer.UseFile(OwnLayoutScaffold.Same(width), null)) RecordParser.ParseChunk(chunk, state);
+        Assert.Equal(expected, state.Records[7].References);
+    }
+
     /// <summary>A file that does not have the class ElementParents has no marker to find: the Revit 2022 number is not looked for in it.</summary>
     [Fact]
     public void AFileWithoutElementParentsHasNoParentLists()

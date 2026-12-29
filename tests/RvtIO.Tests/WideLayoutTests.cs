@@ -101,9 +101,9 @@ public class WideLayoutTests
         const int tag = 0x0582, family = 0x058210;
         var shipped = Shipped();
         var own = new SchemaDocument { Classes = [new(tag, shipped.Classes.First(c => c.Id == 1352).Name, 0, 1, [], [])] };
-        // [high half of the count][category][family][owner view][design option][outline][tag][count][two ids]
+        // [high half of the count][category][family][owner view][design option][outline][tag][count][two ids][repeated size]
         byte[] body = Bytes(Filled(2, 0), Filled(4, 0xFF), U32(family), Filled(8, 0xFF), Filled(48, 0),
-            BitConverter.GetBytes((ushort)tag), U32(2), U32(1003), U32(1004));
+            BitConverter.GetBytes((ushort)tag), U32(2), U32(1003), U32(1004), Filled(4, 0));
         var record = new ElementRecord { ElemId = family + 8, Body = body, Subclass = 0 };
         using (TfBlockDeserializer.UseFile(new FileLayout(own, shipped, 4), null))
         {

@@ -349,6 +349,9 @@ internal static class RecordParser
             if (refStart < 0) return;
         }
 
+        // The body of a file read by its own layout ends with its repeated size, which is no part of the lists. The Revit 2022 walk has
+        // always gone to the end of the body.
+        if (TfBlockDeserializer.FileViewActive) body = body[..Math.Max(0, body.Length - sizeof(uint))];
         if (refStart + 4 > body.Length) return;
         int count = BitConverter.ToInt32(body.Slice(refStart));
         // The Revit 2022 walk reads every list as 32-bit identifiers, also the third, which holds two-byte class tags.
@@ -363,8 +366,8 @@ internal static class RecordParser
         // Where the pointers give the start, bytes behind the lists do not matter.
         int filledFrom = parts == null ? -1
             : outline is bool behindOutline ? ParentsEnd(body, refStart + (behindOutline ? 48 : 0), parts) >= 0 ? refStart + (behindOutline ? 48 : 0) : -1
-            : ParentsEnd(body, refStart, parts) == body.Length - 4 ? refStart
-            : ParentsEnd(body, refStart + 48, parts) == body.Length - 4 ? refStart + 48 : -1;
+            : ParentsEnd(body, refStart, parts) == body.Length ? refStart
+            : ParentsEnd(body, refStart + 48, parts) == body.Length ? refStart + 48 : -1;
         // Where the outline stands does not depend on its numbers, whatever count the first one reads as.
         rec.ReferencesBehindDoubles = outline == true || filledFrom > refStart;
         if (filledFrom >= 0) refStart = filledFrom;
@@ -393,8 +396,8 @@ internal static class RecordParser
         }
     }
 
-    /// <summary>The end of the fields of ElementParents read from <paramref name="at"/>, or -1 where they do not fit into the record.
-    /// They fill the record when they end right before the repeated size that closes it.</summary>
+    /// <summary>The end of the fields of ElementParents read from <paramref name="at"/>, or -1 where they do not fit into
+    /// <paramref name="body"/>, the record without the repeated size that closes it. They fill the record when they end with it.</summary>
     private static int ParentsEnd(ReadOnlySpan<byte> body, int at, TfBlockDeserializer.ParentPart[] parts)
     {
         foreach (var part in parts)

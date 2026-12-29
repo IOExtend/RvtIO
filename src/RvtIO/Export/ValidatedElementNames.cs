@@ -121,7 +121,8 @@ internal static class ValidatedElementNames
             yield return new(roofOrRailing.Name!, "roof-railing-type");
         if (state.FamilySymbolNames.TryGetValue(id, out var symbol) && symbol.BlockCount == 1 && Named(symbol.Name))
             yield return new(symbol.Name!, "family-symbol");
-        if (state.ElementNameTable.TryGetValue(id, out string? tableName) && Named(tableName))
+        // A viewport stores no name: that of its type is its name, not a string the table has for it.
+        if (state.ElementNameTable.TryGetValue(id, out string? tableName) && Named(tableName) && !(element.ReadByOwnSchema && element.IsViewport))
             yield return new(tableName, "name-table");
         if (state.StoresOf(id).LevelName is { } levelName && Named(levelName))
             yield return new(levelName, "level");

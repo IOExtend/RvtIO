@@ -491,7 +491,11 @@ public class OwnSchemaCategoryAndTypeTests
         };
         var info = new RevitFileInfo();
         var viewport = Of(1002, category, ["Viewport"], 1009, 1008);
-        if (typed) viewport.Name = "Title";
+        if (typed)
+        {
+            viewport.TypeId = 1010;
+            info.Elements.Add(new Element { Id = 1010, TypeId = -1, CategoryId = category, Name = "Title", NativeRootClassName = "ViewportType", NativeIsSymbol = true, ReadByOwnSchema = true });
+        }
         info.Elements.AddRange([viewport, Of(1008, -2000279, ["DBViewSection", "DBView"]), Of(1009, -2000279, ["DBViewSection", "DBView"])]);
         var state = OwnState();
         var record = new TfBlockDeserializer.NativeParams();
@@ -508,6 +512,156 @@ public class OwnSchemaCategoryAndTypeTests
         ElementBuilder.PostProcess(info, state);
 
         Assert.Equal((expectedName, expected), (viewport.Name, viewport.ParameterById(-1005112)?.Value as string));
+    }
+
+    /// <summary>A name another source has for a viewport is not its name: a viewport has that of its type, and without a type that of the view it
+    /// shows, in the reader, the document and the JSON.</summary>
+    [Theory]
+    [InlineData("A101", null, "North", "North")]
+    [InlineData(null, null, "North", "North")]
+    [InlineData("A101", null, "", null)]
+    [InlineData("A101", null, null, null)]
+    [InlineData("A101", "Title", "North", "Title")]
+    [InlineData(null, "Title", "North", "Title")]
+    public void AViewportIsNamedByItsTypeOrByItsView(string? alias, string? typeName, string? viewName, string? expected)
+    {
+        var viewport = new Element
+        {
+            Id = 1002, TypeId = -1, CategoryId = -2000510, Name = alias, NativeRootClassName = "Viewport", NativeRootClassChain = ["Viewport"],
+            NativeIsSymbol = false, ReadByOwnSchema = true, References = [1008],
+        };
+        var info = new RevitFileInfo();
+        info.Elements.AddRange([viewport, ViewElement(1008, -2000279, "DBViewSection")]);
+        var state = OwnState();
+        state.NativeParams[1002] = ViewportRecord(1008);
+        if (viewName != null) state.NativeParams[1008] = ReadView(viewName);
+        if (alias != null) state.ElementNameTable[1002] = alias;
+        if (typeName != null)
+        {
+            viewport.TypeId = 1010;
+            viewport.Parameters.Add(BipHelpers.MakeBipParam(-1002050, "ELEM_TYPE_PARAM", StorageType.ElementId, 1010));
+            info.Elements.Add(new Element
+            {
+                Id = 1010, TypeId = -1, CategoryId = -2000510, Name = typeName, NativeRootClassName = "ViewportType",
+                NativeIsSymbol = true, ReadByOwnSchema = true,
+            });
+        }
+
+        ElementBuilder.PostProcess(info, state);
+
+        var byId = info.Elements.ToDictionary(e => e.Id);
+        var counts = byId.Keys.ToDictionary(id => id, _ => 1);
+        // The name of a type is validated through the name of its family, which has no part here.
+        if (typeName != null) byId[1010].ValidatedIfcTypeOwnName = typeName;
+        Assert.Equal(expected, viewport.Name);
+        Assert.Equal(string.IsNullOrEmpty(viewName) ? null : viewName, viewport.ParameterById(-1005112)?.Value as string);
+        Assert.Equal(expected, RvtIO.Export.ValidatedElementNames.Resolve(viewport, byId, counts, state)?.Name);
+        Assert.Equal(expected, RvtDocument.FromInfo(info).Elements.Single(e => e.Id == 1002).Name);
+    }
+
+    /// <summary>A viewport stores its sheet and its view. The view it shows and the viewer of that view stand on the sheet with it, not another
+    /// view it refers to.</summary>
+    [Theory]
+    [InlineData(-2000510, false)]
+    [InlineData(-2000510, true)]
+    [InlineData(-2000515, false)]
+    public void AViewIsPlacedOnTheSheetOfItsViewport(int category, bool owned)
+    {
+        var (info, state) = Sheets(("A101", 1006));
+        var viewport = Viewport(1002, category, view: 1008, state, 1009, 1008, 1006);
+        if (owned) (viewport.SerializedOwnerDbViewId, viewport.References) = (1006, [1009, 1008]);
+        var viewer = ViewElement(1007, -2000278, "Section", "Viewer");
+        var record = new TfBlockDeserializer.NativeParams();
+        record.Fields[WideNativeParams.ViewerViewKey] = 1008;
+        state.NativeParams[1007] = record;
+        info.Elements.AddRange([viewport, viewer, ViewElement(1008, -2000279, "DBViewSection"), ViewElement(1009, -2000279, "DBViewSection")]);
+
+        ElementBuilder.PostProcess(info, state);
+
+        Assert.Equal(["A101", "A101", "A101", "A101", "---"], new[] { 1006, 1002, 1007, 1008, 1009 }.Select(id => SheetNumberOf(info, id)));
+        Assert.Equal([null, "-"], new[] { 1008, 1009 }.Select(id => info.Elements.Single(e => e.Id == id).ParameterById(-1006602)?.Value as string));
+    }
+
+    /// <summary>A viewport that stands on no sheet places nothing: every view has one, also a sheet, whose own viewport refers to it, and a stored
+    /// owner that is no sheet comes before a sheet the viewport only refers to.</summary>
+    [Fact]
+    public void AViewportOnNoSheetPlacesNothing()
+    {
+        var (info, state) = Sheets(("A101", 1006));
+        var unplaced = Viewport(1003, -2000510, view: 1009, state, 1006, 1009);
+        unplaced.SerializedOwnerDbViewId = -1;
+        info.Elements.AddRange([Viewport(1002, -2000510, view: 1006, state, 1006), unplaced, Viewport(1004, -2000510, view: 1008, state, 1008),
+            ViewElement(1008, -2000279, "DBViewSection"), ViewElement(1009, -2000279, "DBViewSection")]);
+
+        ElementBuilder.PostProcess(info, state);
+
+        Assert.Equal(["A101", null, null, null, "---", "---"], new[] { 1006, 1002, 1003, 1004, 1008, 1009 }.Select(id => SheetNumberOf(info, id)));
+    }
+
+    /// <summary>A view on two sheets has two viewports. Each reports its own sheet, and the view the first of them.</summary>
+    [Fact]
+    public void AViewOnTwoSheetsReportsTheFirst()
+    {
+        var (info, state) = Sheets(("A101", 1005), ("A102", 1006));
+        info.Elements.AddRange([Viewport(1002, -2000510, view: 1008, state, 1008, 1005), Viewport(1003, -2000510, view: 1008, state, 1008, 1006),
+            ViewElement(1008, -2000279, "DBViewSection")]);
+
+        ElementBuilder.PostProcess(info, state);
+
+        Assert.Equal(["A101", "A102", "A101"], new[] { 1002, 1003, 1008 }.Select(id => SheetNumberOf(info, id)));
+    }
+
+    /// <summary>The number a sheet stores counts, not the string found in its block, which misses a number that is not ASCII.</summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData("12")]
+    public void ThePlacementTakesTheStoredNumberOfTheSheet(string? found)
+    {
+        var (info, state) = Sheets(("АР-1", 1006));
+        state.SheetInfo.Clear();
+        if (found != null) state.SheetInfo[1006] = (found, null);
+        info.Elements[0].Parameters.Add(BipHelpers.MakeBipParam(-1007401, "SHEET_NUMBER", StorageType.String, "АР-1"));
+        info.Elements.AddRange([Viewport(1002, -2000510, view: 1008, state, 1008, 1006), ViewElement(1008, -2000279, "DBViewSection")]);
+
+        ElementBuilder.PostProcess(info, state);
+
+        Assert.Equal(["АР-1", "АР-1", "АР-1"], new[] { 1006, 1002, 1008 }.Select(id => SheetNumberOf(info, id)));
+    }
+
+    private static string? SheetNumberOf(RevitFileInfo info, int id) => info.Elements.Single(e => e.Id == id).ParameterById(-1006601)?.Value as string;
+
+    private static Element ViewElement(int id, int category, string className, string parent = "DBView") => new()
+    {
+        Id = id, TypeId = -1, CategoryId = category, NativeRootClassName = className, NativeRootClassChain = [className, parent], NativeIsSymbol = false,
+        ReadByOwnSchema = true,
+    };
+
+    private static (RevitFileInfo Info, ParsingState State) Sheets(params (string Number, int Id)[] sheets)
+    {
+        var (info, state) = (new RevitFileInfo(), OwnState());
+        foreach (var (number, id) in sheets)
+        {
+            info.Elements.Add(ViewElement(id, -2003100, "DBViewDrafting"));
+            state.SheetInfo[(uint)id] = (number, null);
+        }
+        return (info, state);
+    }
+
+    private static TfBlockDeserializer.NativeParams ViewportRecord(int view)
+    {
+        var record = new TfBlockDeserializer.NativeParams();
+        record.Fields["1990:m_dbViewId"] = view;
+        return record;
+    }
+
+    private static Element Viewport(int id, int category, int view, ParsingState state, params int[] references)
+    {
+        state.NativeParams[(uint)id] = ViewportRecord(view);
+        return new Element
+        {
+            Id = id, TypeId = -1, CategoryId = category, NativeRootClassName = "Viewport", NativeRootClassChain = ["Viewport"], NativeIsSymbol = false,
+            ReadByOwnSchema = true, References = [.. references],
+        };
     }
 
     /// <summary>The record of a view with this name, as the reader of a file with its own schema builds it from the block.</summary>

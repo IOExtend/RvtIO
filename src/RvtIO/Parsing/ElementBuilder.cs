@@ -2329,15 +2329,19 @@ internal static partial class ElementBuilder
     }
 
     /// <summary>The name of a view, for the view and for what stands for it: the one its record stores (DBView.m_viewName), else that of the
-    /// name table.</summary>
+    /// name table. The record is asked as well: the name of a view is not always among the names collected from the blocks.</summary>
     private static string? NameOfView(uint viewId, ParsingState state) =>
         state.WideNames.GetValueOrDefault(viewId) is { } stored && !string.IsNullOrWhiteSpace(stored) ? stored
+        : ViewNameOfRecord(viewId, state) is { } recorded && !string.IsNullOrWhiteSpace(recorded) ? recorded
         : state.ElementNameTable.GetValueOrDefault(viewId) is { } listed && !string.IsNullOrWhiteSpace(listed) ? listed : null;
 
     /// <summary>The record of the view stores a blank name, so a string found for the view is not its name either.</summary>
     private static bool StoresBlankViewName(uint viewId, ParsingState state) =>
-        NameOfView(viewId, state) == null && state.NativeParams.TryGetValue(viewId, out var record)
-        && record.CapturedStringFields?.TryGetValue(WideNativeParams.ViewNameKey, out string? name) == true && string.IsNullOrWhiteSpace(name);
+        NameOfView(viewId, state) == null && ViewNameOfRecord(viewId, state) != null;
+
+    /// <summary>DBView.m_viewName as the record of a view stores it, blank or not; null where the record has none.</summary>
+    private static string? ViewNameOfRecord(uint viewId, ParsingState state) =>
+        state.NativeParams.TryGetValue(viewId, out var record) ? record.CapturedStringFields?.GetValueOrDefault(WideNativeParams.ViewNameKey) : null;
 
     /// <summary>The name in the element's own record: SymbolInfo.m_name of a Symbol (106), Font.m_name of a FontElem (1926).
     /// Another class holds a symbol info or a font as a value, whose name is not the name of the element.</summary>
@@ -4753,19 +4757,65 @@ internal static partial class ElementBuilder
 
         // 1. Sheets: number + issue date; the sheet's own "placement" is its number.
         var sheetNumbers = new Dictionary<int, string>();
+        // The number a sheet stores comes before the one found in its block, which can only be a short ASCII string.
+        if (state.ReadsOwnLayout)
+            foreach (var e in info.Elements)
+                if (e.CategoryId == -2003100 && e.ParameterById(-1007401)?.Value is string stored && !string.IsNullOrWhiteSpace(stored))
+                    sheetNumbers[e.Id] = stored;
         foreach (var (eid, si) in state.SheetInfo)
         {
             if (!byId.TryGetValue((int)eid, out var e) || e.CategoryId != -2003100) continue;
-            sheetNumbers[e.Id] = si.Number;
+            sheetNumbers.TryAdd(e.Id, si.Number);
             Add(e, -1007401, "SHEET_NUMBER", si.Number);
             if (!string.IsNullOrEmpty(si.IssueDate))
                 Add(e, -1006322, "SHEET_ISSUE_DATE", si.IssueDate);
-            Add(e, -1006601, "VIEWER_SHEET_NUMBER", si.Number);
+            Add(e, -1006601, "VIEWER_SHEET_NUMBER", sheetNumbers[e.Id]);
             archiveParameters?.Invoke(e);
         }
 
-        // 2. Views referenced directly BY a sheet are placed on it (e.g. ImageViews).
         var placed = new HashSet<int>();
+        // Read by its own schema a viewport stores its sheet and its view, so these links go before the references below: the view it shows
+        // stands on the sheet, not every view it refers to.
+        var linkedViewports = new HashSet<int>();
+        if (state.ReadsOwnLayout)
+        {
+            foreach (var (id, number) in sheetNumbers)
+                if (!state.SheetInfo.ContainsKey((uint)id)) Place(byId[id], number);
+            var numberOfView = new Dictionary<uint, string>();
+            foreach (var e in info.Elements)
+            {
+                if (ViewOfViewport(e, state) is not uint view) continue;
+                linkedViewports.Add(e.Id);
+                if (SheetOfViewport(e, view) is not int sheet || !sheetNumbers.TryGetValue(sheet, out var number)) continue;
+                Place(e, number);
+                // A view on several sheets (a legend) reports the first of them.
+                if (view <= int.MaxValue && byId.TryGetValue((int)view, out var shown) && shown.CategoryId != -2003100
+                    && numberOfView.TryAdd(view, number)) Place(shown, number);
+            }
+            if (numberOfView.Count > 0)
+                foreach (var e in info.Elements)
+                    if (e.CategoryId is int c && c != -2003100 && ViewCategories.Contains(c) && !placed.Contains(e.Id)
+                        && ViewOf(e, state) is uint view && numberOfView.TryGetValue(view, out var number)) Place(e, number);
+        }
+
+        void Place(Element e, string number)
+        {
+            placed.Add(e.Id);
+            Add(e, -1006601, "VIEWER_SHEET_NUMBER", number);
+            archiveParameters?.Invoke(e);
+        }
+
+        // The sheet that owns the viewport; without a stored owner the one it refers to. Every view has a viewport, also a sheet, which is
+        // not placed on itself.
+        int? SheetOfViewport(Element viewport, uint view)
+        {
+            if (viewport.SerializedOwnerDbViewId is int owner) return owner > 0 && owner != view ? owner : null;
+            foreach (int r in viewport.ReadReferences ?? [])
+                if (r != view && sheetNumbers.ContainsKey(r)) return r;
+            return null;
+        }
+
+        // 2. Views referenced directly BY a sheet are placed on it (e.g. ImageViews).
         foreach (var e in info.Elements)
         {
             if (e.CategoryId != -2003100 || e.ReadReferences == null) continue;
@@ -4787,7 +4837,7 @@ internal static partial class ElementBuilder
         // 3. Viewports -> sheet number; views shown by the viewport inherit it.
         foreach (var e in info.Elements)
         {
-            if (e.CategoryId != -2000515 || e.ReadReferences == null) continue; // OST_Viewports
+            if (e.CategoryId != -2000515 || e.ReadReferences == null || linkedViewports.Contains(e.Id)) continue; // OST_Viewports
             string? num = null;
             foreach (var r in e.ReadReferences)
                 if (sheetNumbers.TryGetValue(r, out var n)) { num = n; break; }
@@ -4839,13 +4889,23 @@ internal static partial class ElementBuilder
                     { nm = re.StoredViewName ?? shown; break; }
             }
             // The string of a block and the order of the references are guesses: the view a viewport stores and the name the file stores for
-            // a view come before them. A viewport that no guess names keeps the name of its type.
-            bool keepsName = nm == null && !string.IsNullOrEmpty(e.Name);
-            if (state.ReadsOwnLayout && (ViewOfViewport(e, state) ?? (nm != null ? ViewOf(e, state) : null)) is uint view)
+            // a view come before them.
+            uint? shownView = state.ReadsOwnLayout ? ViewOfViewport(e, state) : null;
+            if (state.ReadsOwnLayout && (shownView ?? (nm != null ? ViewOf(e, state) : null)) is uint view)
                 nm = NameOfView(view, state) ?? (StoresBlankViewName(view, state) ? null : state.ViewNames.GetValueOrDefault(view));
+            if (shownView is uint named)
+            {
+                // A viewport has the name of its type. One without a named type is called like its view, as a viewer is, whatever name another
+                // source has for it. The type is asked, because not every read has passed its name on by now.
+                string? typeName = e.TypeId > 0 && byId.GetValueOrDefault(e.TypeId) is { NativeIsSymbol: not false } type
+                    && !string.IsNullOrWhiteSpace(type.Name) ? type.Name : null;
+                e.StandsForAView = typeName == null;
+                e.StoredViewName = typeName == null ? NameOfView(named, state) : null;
+                e.Name = typeName ?? nm;
+            }
             if (nm == null) continue;
             Add(e, -1005112, "VIEW_NAME", nm);
-            if (!keepsName) e.Name = nm;
+            if (shownView == null) e.Name = nm;
             archiveParameters?.Invoke(e);
         }
     }
