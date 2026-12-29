@@ -5579,7 +5579,7 @@ internal static partial class ElementBuilder
             {
                 if (OtherStore(pid, StorageType.Double)) continue;
                 if (!sceneOnly) storeIds.Add(pid);
-                if (pid != -1002053) Apply(pid, StorageType.Double, v, noRevitValue: !double.IsFinite(v) || Math.Abs(v) >= 1e29);
+                if (pid != -1002053) Apply(pid, StorageType.Double, v, noRevitValue: !Parameter.IsSetDouble(v));
             }
             foreach (var (pid, v) in np.Ints)
             {
@@ -5715,6 +5715,9 @@ internal static partial class ElementBuilder
                     }
                     continue;
                 }
+                // An instance Fire Rating default must not replace the type's stored rating.
+                if (isSymbolRecord && named.Instance && named.ParamId == (int)BuiltIns.BuiltInParameter.FIRE_RATING)
+                    continue;
                 bool namedUnset = (isSymbolRecord && named.Instance)
                     || (symbolAnalyticNone && named.ParamId is -1005430 or -1005432 or -1005433)
                     || namedStorage switch
