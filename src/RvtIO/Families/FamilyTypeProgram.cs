@@ -56,7 +56,7 @@ internal static class FamilyTypeProgram
             .Concat(forms.SelectMany(form => new[] { form.MaterialParameterId, form.VisibilityParameterId }))
             .Concat(model.Placements.SelectMany(placement => new[]
             {
-                placement.VisibilityParameterId, placement.Array?.CountParameterId, placement.Turn?.StartParameterId, placement.Turn?.EndParameterId, placement.Leg?.ParameterId, placement.Leg?.LengthParameterId, placement.Leg?.RunParameterId, placement.Leg?.OffLegParameterId, placement.Spin?.ParameterId,
+                placement.VisibilityParameterId, placement.Array?.CountParameterId, placement.Turn?.StartParameterId, placement.Turn?.EndParameterId, placement.Turn?.LineParameterId, placement.Leg?.ParameterId, placement.Leg?.LengthParameterId, placement.Leg?.RunParameterId, placement.Leg?.OffLegParameterId, placement.Spin?.ParameterId,
             }))
             .Concat(model.Revolutions.SelectMany(revolution => new[] { revolution.StartAngleParameterId, revolution.EndAngleParameterId }))
             .OfType<long>().Concat(model.VoidCutParameters.Values).Concat(finishing).Distinct().Order().ToList();
@@ -663,6 +663,7 @@ internal static class FamilyTypeProgram
                     json.WriteBoolean("ringsByRule", sweep.RingsByRule);
                     json.WriteNumber("capsTurned", (int)sweep.CapsTurned);
                     if (sweep.Lean != 0) Number("lean", sweep.Lean);
+                    if (sweep.ProfileAt >= 0) json.WriteNumber("profileAt", sweep.ProfileAt);
                     if (sweep.Swing is { } swing)
                     {
                         json.WriteStartObject("swing");
@@ -786,6 +787,14 @@ internal static class FamilyTypeProgram
                         json.WriteNumber("normal", turn.Normal);
                         json.WriteNumber("factor", turn.Factor);
                         Integers("fixed", turn.Fixed.Select(variable => (long)variable));
+                        // An instance off the axis: where it, the axis and the sketch plane stand, and the line that turns with the cap.
+                        if (turn.Frame is { } frame) Integers("frame", frame.Variables.Select(variable => (long)variable));
+                        if (turn.LineParameterId is long lineParameter)
+                        {
+                            json.WriteNumber("lineParameter", lineParameter);
+                            Number("lineStored", turn.LineStored);
+                        }
+                        if (turn.LineStart is { } lineStart) Integers("lineStart", [lineStart.Across, lineStart.Normal]);
                         json.WriteEndObject();
                     }
                     // An instance turned by a labelled angle to a line (FamilyAngleTurn).

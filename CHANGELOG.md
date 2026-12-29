@@ -12,11 +12,28 @@ API between minor releases.
   stored for every type:
   - An unlocked alignment between an arc of a filled region and an older arc of a form relates nothing: the region is a drawing that
     follows the form, where no parameter holds a line of it (before, such a family kept the stored shape).
+  - A bend that a label turns, whose arc no constraint holds at an end, is read where locks hold an end of the arc level with its
+    centre across the leg it meets (before, such a bend was refused unless its leg lay on a reference line).
+  - A profile drawn on a leg along no axis that an arc rounds stands where the leg starts, not at the corner of the path there; a
+    dimension to the edge a cap of a sweep ends at a leg is read as that end of the leg; two sweeps along one path read its arc once
+    (before, such a family was refused or kept the stored shape).
   - A variable that no relation places stays where the file stores it: a type is computed when every relation holds with the free
     variables at their stored values (before, such a type was refused as underdetermined or kept the stored shape), and the form
     that has such a variable has every other place as stored too, or placed whole by the relations. A form whose other places the
     type moves, an instance of a loaded family with a free place and a relation that yielded with a free place in it stay refused,
     and so do the end of an arc, a path with an arc and an ellipse unless what they depend on is placed or exactly as stored.
+  - A circle that the sketch of a revolution holds as one closed arc is turned as its two half arcs, as it is in the profile of
+    an extrusion or a sweep (before, such a revolution was refused as a profile that does not read), and an instance in the sketch plane
+    but off the axis of a revolution, on the end cap of a turn the file runs down to an end angle of zero, turns about the axis with
+    the cap, its origin as well as its basis (before, only an instance on the axis did, and the other was refused).
+  - What stands on a planar face of such an instance off the axis (the clamps on the end of a bend), whose loaded family builds that
+    face for the type, stands where that face is: it is the face the loaded family builds with the normal the file stores, turned
+    and moved with the instance, and its other two coordinates must stay where the file has them or the type is refused (before, such
+    a type was refused). A plane of the instance may be aligned to a line that a label turns with the cap: which way the label turns
+    it is read from the sector its angle is drawn in, and a type that turns the two apart is refused. A family where something
+    stands on a work plane that follows that line or its sketch stays refused.
+  - A sweep of a loaded family that has no stored face of its own takes its style from the stored sweeps that store the same
+    category and material, a stored none included (before, only a category that names a record counted, and the type was refused).
   - A curved side of a sweep whose flat facets the file stores as more faces along one leg of the path than along another, because
     other geometry cuts a facet into pieces in its plane: the pieces count as one facet, so the sides agree on how many facets cut
     the curve (before, such a sweep was refused with the facets of its curve).
@@ -444,6 +461,12 @@ API between minor releases.
   member list, as in the same read: a member is also known by the group it names, and a topography by the group type that owns it.
 - Faces that Revit hides by the visibility bits of their flags are no longer drawn in scenes, GLB and shaded or elevation views:
   the sheets in the plane of a curtain wall and the covered ends of its mullions, also in a nested family.
+- The IFC width, height and depth of a hosted opening describe the cut in the frame of its wall in two more cases. In a wall
+  written without an IFC axis the direction of the wall was turned twice. In a curved wall the sides of the opening were measured
+  along the model axes; they are now measured along the wall, vertically and across it. A door or window in a plain curved wall
+  whose family gives no opening now cuts it when it has a stored width: before, the wall stayed whole there. The depth of such an
+  opening is the thickness of the wall. The host keeps its gross quantities and omits net volume and net side area when the
+  new cut is not measured in the source solid. `--ifc-opening-legacy-axes` keeps the earlier choice of sides (#6).
 - A crafted file of a few kilobytes no longer ends the process with a stack overflow or keeps the reader busy without end. A class
   table that nests its templates, inline definitions or classes held by value deeper than 64, or in which a class holds itself or more
   than 100,000 parts by value, is refused like a damaged one, and a walk over a payload stops at a step budget set by its size, so
@@ -475,6 +498,17 @@ API between minor releases.
   when that was the face of the solid Revit does not take, the meshes and the IFC of the current profile left it out with that
   solid, so the visible one had a hole there, as an anchor bolt without the top of its shank. The face of the visible solid is
   kept beside it now.
+- `set-parameter` and `edit-parameters` write the Mark of a door to the door number that its instance keeps in an object of its own.
+  Before, the edit was reported as saved, but the value went to a new row of the parameter store, which is not read for such a door, so
+  the Mark did not change. A door that has both, as in a file written by an earlier version, is refused with
+  `unverified-parameter-storage`. Doors without that object, windows and other instances are written as before.
+- Fire Rating of a door type whose value comes from the loaded family is read. Before, it was read as empty, also after an edit that had
+  written it. JSON, IFC (`FireRating` in `Pset_DoorCommon`) and other outputs of such files now have the value. The family itself shows
+  it too where it holds one, as it does its other parameters.
+- `set-parameter` and `edit-parameters` on a project check the written file before it gets its name: it must hold every edited record,
+  and the text, Cost and image values of built-in parameters must be where the reader takes them from. Otherwise the whole edit is
+  refused with `unverified-parameter-storage`, no output is left, and nothing is reported as saved. A refusal names the element and the
+  parameter, so it says which edit of a batch failed.
 - A file saved in several increments: an element that neither the increment of its last modification nor the increment
   `Global/DocumentIncrementTable` names for it still holds is now read from the latest partition that holds it, when that partition is
   of a later save and its increment still counts elements. Before, the move also had to be recorded in the version histories, and in a
