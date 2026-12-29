@@ -28,12 +28,14 @@ public partial class IfcExporter
 
     private static bool TryResolveCurvedFallbackOpeningCurrent(Element insert, double[] bbox, Element wall,
         IReadOnlyDictionary<int, Element> elements, out HostedOpeningGeometry opening, out HostedOpeningGeometry legacyBox,
-        out double profileOffsetFt)
+        out double profileOffsetFt, out double thicknessFt)
     {
         opening = legacyBox = default;
-        profileOffsetFt = 0;
+        profileOffsetFt = thicknessFt = 0;
         if (wall.Location is not { ArcCenter: { Length: 3 } centre }
             || HorizontalArcTangentAtCurrent(wall.Location, (bbox[0] + bbox[3]) / 2, (bbox[1] + bbox[4]) / 2) is not { } tangent
+            // Without a stored width the box of the insert would give one, and it is too wide along a slanted tangent.
+            || GetSerializedPositiveDimension(insert, LinkedFamilyType(insert, elements), -1001301, -1001305) <= 0
             || wall.Geometry?.BrepSolids is not [{ IsClosed: true }]
             || FirstSolidFacesCurrent(wall) is not { Count: 6 } faces
             || faces.Any(face => face.InnerVertices is { Count: > 0 })
@@ -91,6 +93,7 @@ public partial class IfcExporter
         // at the insert and move only the profile along local Y (which points inward).
         if (!overlaps || !(near + radius > gapFt) || !double.IsFinite(far)) return false;
         profileOffsetFt = -(near + far) / 2;
+        thicknessFt = outer - inner;
         opening = box with { DepthFt = far - near + 2 * gapFt };
         return true;
     }

@@ -587,7 +587,7 @@ public partial class IfcExporter
         _recessOpeningEntityIds.Clear();
         _ownCutPairOpeningQuantitiesCurrent.Clear();
         _openingsWithFormerDepthClearanceCurrent.Clear();
-        _legacyCurvedFallbackBoxes.Clear();
+        _curvedFallbackOpenings.Clear();
         LengthRuleRunsCurrent.Clear();
         _bodyItemOrigins.Clear();
         _spaceBodyGeometry.Clear();
@@ -5966,13 +5966,13 @@ public partial class IfcExporter
 
             if (allowCurvedFallback && hostedOpening == default
                 && TryResolveCurvedFallbackOpeningCurrent(hostedElem, hostedBbox, wallElem, elemById,
-                    out var curvedOpening, out var legacyBox, out double profileOffsetFt))
+                    out var curvedOpening, out var legacyBox, out double profileOffsetFt, out double thicknessFt))
             {
                 int openingId = CreateHostedOpeningSweptBox(w, hostedElem, hostedIfcId, wallElem, wallInfo.entityId,
                     bldgLocalPlacementId, ownerHistId, bodySubCtxId, wallStoreyList, elemById,
                     TryRegisterHostedOpeningFillRelationship(hostedElem, hostedIfcId, hostWallId, filledHostedElementIds),
                     propertySingleValueIds, curvedOpening, profileOffsetFt: profileOffsetFt);
-                if (OpeningQuantitiesSwapped) _legacyCurvedFallbackBoxes[openingId] = legacyBox;
+                _curvedFallbackOpenings[openingId] = (legacyBox, thicknessFt);
                 continue;
             }
             if (suppressOpening) continue;

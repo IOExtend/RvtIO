@@ -754,7 +754,9 @@ public partial class IfcExporter
     /// metres.</summary>
     private const double FormerDepthClearanceM = 2.0e-4;
 
-    private readonly Dictionary<int, HostedOpeningGeometry> _legacyCurvedFallbackBoxes = new();
+    /// <summary>Per opening of the curved fallback: the box of the legacy quantities and the thickness of the wall. The cutter is
+    /// deeper than the wall to pass through its chords, so its own depth is no quantity.</summary>
+    private readonly Dictionary<int, (HostedOpeningGeometry LegacyBox, double ThicknessFt)> _curvedFallbackOpenings = new();
 
     /// <summary>The quantities of an opening. Unfilled wall openings and openings filled by a door or window are measured
     /// along the wall, across it and vertically by default when their host frame and cut can be resolved.
@@ -765,11 +767,14 @@ public partial class IfcExporter
         QuantityContextCurrent context, int openingId, string[] openingArguments, ProfileExtrusion body)
     {
         // Preserve the old model-axis quantities without reverting the cutter geometry.
-        if (!context.OpeningsInHostAxes && _legacyCurvedFallbackBoxes.TryGetValue(openingId, out var legacyBox))
+        if (!context.OpeningsInHostAxes && _curvedFallbackOpenings.TryGetValue(openingId, out var fallback))
+        {
+            var legacyBox = fallback.LegacyBox;
             return OpeningQuantitiesCurrent(legacyBox.HeightFt * FeetToMetres,
                 [[0, 0, 0],
                  [(legacyBox.AxisX == 1 ? legacyBox.WidthFt : legacyBox.DepthFt) * FeetToMetres,
                   (legacyBox.AxisY == 1 ? legacyBox.WidthFt : legacyBox.DepthFt) * FeetToMetres, 0]]);
+        }
         var placement = PlacementFrameCurrent(context.W, context.IndexById, openingArguments[5], context: context) ?? FrameCurrent.Identity;
         double depth = body.Depth;
         IReadOnlyList<double[]> loop = body.Loop?.Select(placement.Apply).ToList() ?? [];
@@ -804,7 +809,9 @@ public partial class IfcExporter
         else if (context.OpeningsInHostAxes
             && (!context.FilledOpenings.Contains(openingId) || FilledByDoorOrWindowCurrent(context, openingId))
             && ArcWallOpeningQuantitiesCurrent(context, openingId, openingArguments[5], body) is { } alongTheArc)
-            return alongTheArc;
+            return _curvedFallbackOpenings.TryGetValue(openingId, out var curved)
+                ? alongTheArc.ConvertAll(q => q.Name == "Depth" ? q with { Value = curved.ThicknessFt * FeetToMetres } : q)
+                : alongTheArc;
         return OpeningQuantitiesCurrent(depth, loop);
     }
 

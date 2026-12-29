@@ -100,13 +100,26 @@ public class IfcCurvedFallbackOpeningExportTests
         var q = Quantities(opRef);
         Assert.Equal(3, q["Width"], 6);
         Assert.Equal(legacyAxes ? 1 : 7, q["Height"], 6);
-        Assert.Equal(legacyAxes ? 7 : box.ExtentY / MmPerFoot, q["Depth"], 6);
+        Assert.True(box.ExtentY / MmPerFoot > 1);
+        Assert.Equal(legacyAxes ? 7 : 1, q["Depth"], 6); // the thickness of the wall, not of the deeper cutter
         Assert.Equal(4, Quantities(doorRef)["Width"], 6);
         string type = Relation("IFCRELDEFINESBYTYPE", a => Lists(a[4]).Contains(doorRef))[5];
         Assert.Equal("IFCDOORSTYLE", w.EntityAt(index[Id(type)]).Type);
         Assert.Equal("'Four foot leaf'", Args(type)[2]);
         string material = Relation("IFCRELASSOCIATESMATERIAL", a => Lists(a[4]).Contains(type))[5];
         Assert.Equal("'Test timber'", Args(material)[0]);
+    }
+
+    [Fact]
+    public void CurvedFallback_WithoutAStoredWidthWritesNoOpening()
+    {
+        var info = Model();
+        var door = info.Elements.Single(e => e.CategoryId == -2000023 && e.Geometry != null);
+        door.Parameters = [.. door.Parameters.Where(p => p.Id != -1001301)];
+        using var output = new StringWriter(CultureInfo.InvariantCulture);
+        new IfcExporter { LengthUnit = IfcUnitFamily.Millimetre }.Export(info, output);
+        Assert.Contains("IFCDOOR(", output.ToString());
+        Assert.DoesNotContain("IFCOPENINGELEMENT(", output.ToString());
     }
 
     private static RevitFileInfo Model()
