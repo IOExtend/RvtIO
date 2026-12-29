@@ -109,6 +109,7 @@ internal static class FamilySolver
         // The relations alone: what the forms and instances need is asked of them, as Solve does.
         var relations = model with { Extrusions = [], Revolutions = [], Sweeps = [], Placements = [] };
         var needed = model.Extrusions.SelectMany(UsedBy).Concat(model.Revolutions.SelectMany(UsedBy)).Concat(model.Sweeps.SelectMany(UsedBy))
+            .Concat(UsedByStored(model))
             .Concat(model.Placements.SelectMany(placement => placement.Origin.Concat(placement.Flex is { } flex ? [flex.Variable] : [])))
             .Distinct().ToList();
         var any = model.Equations.SelectMany(equation => new[] { equation.ParameterId, equation.TrigParameterId }).OfType<long>().Distinct()
@@ -164,6 +165,33 @@ internal static class FamilySolver
         if (!model.Equations.Any(ConflictingShape)) return solution;
         var relaxed = Attempt(model with { Equations = [.. model.Equations.Where(equation => !ConflictingShape(equation))] }, values, false, asked, exact: false);
         return relaxed.Refusal == null ? relaxed : solution;
+    }
+
+    /// <summary>Whether a guide is tied, through places the relations leave free, to a place a form or an instance uses. A place
+    /// the relations determine passes nothing on: whatever a guide says, it stands where they put it.</summary>
+    internal static bool GuidesReachForms(FamilyModel model)
+    {
+        var any = model.Equations.SelectMany(equation => new[] { equation.ParameterId, equation.TrigParameterId }).OfType<long>().Distinct()
+            .ToDictionary(id => id, _ => 0.0);
+        var relations = model with
+        {
+            Extrusions = [], Revolutions = [], Sweeps = [], Placements = [], Stored = new Dictionary<int, FamilyStoredPlaces>(),
+        };
+        var determined = Determined(relations, any, [.. Enumerable.Range(0, model.Variables.Count)]);
+        bool Free(int variable) => !determined.Contains(variable);
+        var ties = model.Equations.Select(equation => equation.Terms.Select(term => term.Variable).ToArray())
+            .Concat(model.ArcEnds.Select(end => new[] { end.U, end.V, end.CenterU, end.CenterV, end.Radius, end.Span?.Variable ?? end.U }))
+            .Select(tie => tie.Where(Free).ToArray()).Where(tie => tie.Length > 1).ToList();
+        var reached = model.Guides.SelectMany(guide => guide.Terms.Select(term => term.Variable)).Where(Free).ToHashSet();
+        for (int count = -1; count != reached.Count;)
+        {
+            count = reached.Count;
+            foreach (var tie in ties.Where(tie => tie.Any(reached.Contains))) reached.UnionWith(tie);
+        }
+        return reached.Overlaps(model.Extrusions.SelectMany(UsedBy).Concat(model.Revolutions.SelectMany(UsedBy))
+            .Concat(model.Sweeps.SelectMany(UsedBy)).Concat(UsedByStored(model))
+            .Concat(model.Placements.SelectMany(placement => placement.Origin.Concat(placement.Turn?.Used ?? [])
+                .Concat(placement.Flex is { } flex ? [flex.Variable] : []))));
     }
 
     private static FamilySolution Attempt(FamilyModel model, IReadOnlyDictionary<long, double> values, bool structureOnly,
@@ -338,6 +366,12 @@ internal static class FamilySolver
         var targets = new double[model.Equations.Count];
         // The tangent a slope takes in this type, where a label gives it; null where the saved coefficients stand.
         var tangents = new double?[model.Equations.Count];
+        // A leg that a label turns runs nowhere the file shows at an angle or a length that no leg has.
+        foreach (var (angle, length) in structureOnly ? [] : model.TurnedLegs)
+        {
+            if (values.TryGetValue(angle, out double turned) && !(turned > 0 && turned < Math.PI)) return Refused("unsupported-construct", [angle]);
+            if (values.TryGetValue(length, out double reach) && !(reach > 0)) return Refused("unsupported-construct", [length]);
+        }
         for (int e = 0; e < model.Equations.Count; e++)
         {
             var equation = model.Equations[e];
@@ -693,11 +727,13 @@ internal static class FamilySolver
                     || Math.Abs(model.Equations[e].Terms.Select((term, t) => Coefficient(term, t, tangents[e]) * at[term.Variable]).Sum() - targets[e]) <= Tolerance)
                 && model.ArcEnds.All(end => OnCircle(end, at) && (new[] { end.U, end.V, end.CenterU, end.CenterV, end.Radius }.All(Determined) || Untouched(end)))
                 && model.Extrusions.All(form => Whole(UsedBy(form))) && model.Revolutions.All(form => Whole(UsedBy(form)))
-                && model.Sweeps.All(form => Whole(UsedBy(form)))
+                && model.Sweeps.All(form => Whole(UsedBy(form))) && model.Stored.Values.All(form => Whole(form.Variables))
                 // Where an instance of a loaded family stands with a free place, the host that moves it was not shown.
                 && model.Placements.All(placement => placement.Origin.Concat(placement.Flex is { } flex ? [flex.Variable] : []).All(Determined))
-                // What Revit does with a semi-axis the relations leave free was not shown (see KeepLooseEllipses).
-                && Ellipses(model).All(arc => new[] { arc.CenterU, arc.CenterV, arc.Radius, arc.RadiusV!.Value }.All(Determined));
+                // What Revit does with a semi-axis the relations leave free was not shown (see KeepLooseEllipses). A family with a form
+                // kept as stored is the exception: there an ellipse none of whose places moved also stays.
+                && Ellipses(model).All(arc => { int[] places = [arc.CenterU, arc.CenterV, arc.Radius, arc.RadiusV!.Value];
+                    return places.All(Determined) || model.Stored.Count > 0 && places.All(Unmoved); });
         }
         if (yielded != null) yielded.AddRange(all.Where(yielding.Contains));
         if (PlaceArcEnds(true) is { } weakMiss) return weakMiss;
@@ -713,6 +749,7 @@ internal static class FamilySolver
             .Select(extrusion => (long)extrusion.ElementId)
             .Concat(model.Revolutions.Where(revolution => !UsedBy(revolution).All(Determined)).Select(revolution => (long)revolution.ElementId))
             .Concat(model.Sweeps.Where(sweep => !UsedBy(sweep).All(Determined)).Select(sweep => (long)sweep.ElementId))
+            .Concat(model.Stored.Where(form => !form.Value.Variables.All(Determined)).Select(form => (long)form.Key))
             .Concat(model.Placements.Where(placement => !placement.Origin.Concat(placement.Flex is { } flex ? [flex.Variable] : []).All(Determined))
                 .Select(placement => (long)placement.ElementId))
             .Concat((asked ?? []).Where(variable => !Determined(variable)).Select(variable => (long)variable))
@@ -767,6 +804,7 @@ internal static class FamilySolver
         // A place a form uses that the relations leave free stays where it is stored: no guide may be met by moving it.
         var kept = undetermined.Count == 0 ? null
             : model.Extrusions.SelectMany(UsedBy).Concat(model.Revolutions.SelectMany(UsedBy)).Concat(model.Sweeps.SelectMany(UsedBy))
+                .Concat(UsedByStored(model))
                 .Concat(model.Placements.SelectMany(placement => placement.Origin.Concat(placement.Flex is { } flex ? [flex.Variable] : [])))
                 .Concat(asked ?? []).Where(variable => !Determined(variable)).ToHashSet();
         return guides && UnmetGuide(model, pivots, positions, kept) is { } unmet
@@ -870,6 +908,7 @@ internal static class FamilySolver
         foreach (var extrusion in model.Extrusions) used.UnionWith(UsedBy(extrusion));
         foreach (var revolution in model.Revolutions) used.UnionWith(UsedBy(revolution));
         foreach (var sweep in model.Sweeps) used.UnionWith(UsedBy(sweep));
+        used.UnionWith(UsedByStored(model));
         foreach (var placement in model.Placements)
             used.UnionWith(placement.Origin.Concat(placement.Turn?.Used ?? []).Concat(placement.Flex is { } flex ? [flex.Variable] : []));
         foreach (var end in model.ArcEnds) used.UnionWith([end.U, end.V, end.CenterU, end.CenterV, end.Radius, end.Span?.Variable ?? end.U]);
@@ -897,6 +936,9 @@ internal static class FamilySolver
             positions[pivot] = row.Right - row.Coefficients.Where(term => term.Key != pivot).Sum(term => term.Value.Value * model.Variables[term.Key].Stored);
         return positions;
     }
+
+    /// <summary>The places of the forms kept as the file stores them: each is read like the places a form is built from.</summary>
+    internal static IEnumerable<int> UsedByStored(FamilyModel model) => model.Stored.Values.SelectMany(form => form.Variables);
 
     internal static IEnumerable<int> UsedBy(FamilyExtrusion extrusion)
     {

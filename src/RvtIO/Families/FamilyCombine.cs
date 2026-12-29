@@ -120,6 +120,9 @@ internal static class FamilyCombine
     /// a sweep the faces that come from one place, share one.</summary>
     internal static List<(FamilyFaceKey Key, GeoFace Face)> KeyedShape(FamilyModel model, int form, IReadOnlyList<double> positions, int facetsPerTurn)
     {
+        // A member the file stores whole has its stored faces; each is a face of its own.
+        if (model.Frozen.TryGetValue(form, out var frozen))
+            return [.. frozen.Select((face, number) => (new FamilyFaceKey(FamilyFaceKind.Side, number), face))];
         var keys = new List<FamilyFaceKey>();
         int Ask(FamilyFaceKey key)
         {
@@ -168,6 +171,49 @@ internal static class FamilyCombine
                     if (!AddPieces(bodies, own, face, finely, materialOf, result)) return null;
             return result;
         }
+    }
+
+    /// <summary>The faces a file stores for a member, each looking out of the shape (a void is stored inside out), and the corners
+    /// of faces that meet taken as one; null where they are not one closed shape: a face with no area, a normal that is none, or
+    /// sides that no other face runs back, which a shape with a face that looks the wrong way leaves.</summary>
+    internal static List<GeoFace>? Outward(IReadOnlyList<GeoFace> stored)
+    {
+        var faces = new List<GeoFace>();
+        double volume = 0;
+        foreach (var held in stored)
+        {
+            if (held.OuterVertices is not { Count: >= 3 } outer || held.InnerVertices?.Any(ring => ring.Count < 3) == true) return null;
+            var across = Newell(outer);
+            double length = Math.Sqrt(Dot(across, across));
+            // A sliver has no area and is no part of the shape, as Read leaves it.
+            if (!(length > 0) || !held.Normal.All(double.IsFinite)) continue;
+            // The face looks the way its normal says, and its holes run against its outline.
+            bool turned = Dot(across, held.Normal) < 0;
+            var face = held.Copy();
+            face.OuterVertices = turned ? [.. outer.AsEnumerable().Reverse()] : [.. outer];
+            var normal = turned ? [-across[0] / length, -across[1] / length, -across[2] / length] : new[] { across[0] / length, across[1] / length, across[2] / length };
+            double area = length / 2;
+            face.InnerVertices = null;
+            foreach (var hole in held.InnerVertices ?? [])
+            {
+                var around = Newell(hole);
+                area -= Math.Sqrt(Dot(around, around)) / 2;
+                (face.InnerVertices ??= []).Add(Dot(around, normal) > 0 ? [.. hole.AsEnumerable().Reverse()] : [.. hole]);
+            }
+            face.Normal = normal;
+            volume += area * Dot(normal, outer[0]) / 3;
+            faces.Add(face);
+        }
+        if (faces.Count == 0 || !Closed(faces)) return null;
+        // A shape that the faces look into is turned over.
+        if (volume < 0)
+            foreach (var face in faces)
+            {
+                face.Normal = [-face.Normal[0], -face.Normal[1], -face.Normal[2]];
+                face.OuterVertices!.Reverse();
+                foreach (var hole in face.InnerVertices ?? []) hole.Reverse();
+            }
+        return faces;
     }
 
     // The side of a blend between outlines that are not alike is a quad whose four corners lie in no plane: Read would lay it in

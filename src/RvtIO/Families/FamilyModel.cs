@@ -1,4 +1,5 @@
 using System.Globalization;
+using RvtIO.Model;
 
 namespace RvtIO.Families;
 
@@ -711,6 +712,16 @@ internal sealed record FamilyModel(IReadOnlyList<FamilyVariable> Variables, IRea
 
     public IReadOnlyList<FamilyCombination> Combinations { get; init; } = [];
 
+    /// <summary>The members of combinations that no type moves, which no relation reads and the file stores whole: each is the
+    /// faces the file holds for it, looking out of it, in every type (empty until the saved state is checked). Their shape is
+    /// whatever the file says, curves this does not build included.</summary>
+    public IReadOnlyDictionary<int, IReadOnlyList<GeoFace>> Frozen { get; init; } = new Dictionary<int, IReadOnlyList<GeoFace>>();
+
+    /// <summary>The places of the members of <see cref="Frozen"/> that are read as forms (<see cref="FamilyRecords.StoredForms"/>), by
+    /// member: the member is the faces the file stores in a type that leaves all of them where they are stored, and the type is refused
+    /// for the reason the form was not built where it moves any.</summary>
+    public IReadOnlyDictionary<int, FamilyStoredPlaces> Stored { get; init; } = new Dictionary<int, FamilyStoredPlaces>();
+
     /// <summary>The forms that are cut by instances of loaded families, with the elements of those instances. The file stores such
     /// a form cut; it is computed whole and cut by the voids of the instances (FamilyCutForms), in the page as well.</summary>
     public IReadOnlyDictionary<int, IReadOnlyList<int>> CutForms { get; init; } = new Dictionary<int, IReadOnlyList<int>>();
@@ -724,6 +735,10 @@ internal sealed record FamilyModel(IReadOnlyList<FamilyVariable> Variables, IRea
     /// <summary>The parameters that give faces of combinations their material: a type that stores a material for one is not
     /// read, as which faces get it is not.</summary>
     public IReadOnlyList<long> FaceMaterialParameters { get; init; } = [];
+
+    /// <summary>The labels of each leg that a label turns about its start: its angle to the stub, which a type gives between
+    /// nothing and a half turn, and its length, which is more than none. A type that gives either anything else is refused.</summary>
+    public IReadOnlyList<(long Angle, long Length)> TurnedLegs { get; init; } = [];
 
     /// <summary>The ends of arcs that lie on their circles where the relations alone do not put them (see <see cref="FamilyArcEnd"/>).</summary>
     public IReadOnlyList<FamilyArcEnd> ArcEnds { get; init; } = [];
@@ -767,4 +782,13 @@ internal sealed record FamilySolution(double[]? Positions, RvtFamilyRefusal? Ref
     /// <summary>The variables whose place depends on which of the weak relations that contradict each other Revit lets go: nothing
     /// the family draws or places reads them (<see cref="FamilySolver"/>), and a host that reads a place of it must not.</summary>
     public IReadOnlySet<int> Unsettled { get; init; } = new HashSet<int>();
+}
+
+/// <summary>The variables a form kept as the file stores it stands on, the reason a type that moves one is refused with, and the
+/// parameters that show it and give it its material (null for none): a type that gives either another value than the saved type
+/// is refused too, as what the form looks like then was not read.</summary>
+internal sealed record FamilyStoredPlaces(IReadOnlyList<int> Variables, RvtFamilyRefusal Why, long? VisibilityParameterId = null,
+    long? MaterialParameterId = null)
+{
+    public IEnumerable<long> Parameters => new[] { VisibilityParameterId, MaterialParameterId }.OfType<long>();
 }

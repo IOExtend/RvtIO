@@ -56,6 +56,8 @@
     const visible = new Set();
     for (const form of [...model.extrusions, ...model.revolutions, ...model.sweeps])
       if (isShown(form.visibility, values)) visible.add(form.id);
+    // A member the file stores whole shows with its combination (data written before there were any has none).
+    for (const id of Object.keys(model.frozen ?? {})) visible.add(Number(id));
     const combinations = model.combinations ?? [];
     const cutters = new Set(combinations.flatMap((combination) => combination.voids ?? []));
     const required = new Set();
@@ -270,6 +272,9 @@
     return used;
   };
   // The path whole, the corners of the profile but for the coordinate along the segment it is drawn on.
+  // The places of the forms kept as the file stores them (FamilySolver.UsedByStored); data written before there were any has none.
+  const usedByKept = (model) => (model.kept ?? []).flatMap((form) => form.variables);
+
   const usedBySweep = (sweep) => {
     const used = sweep.path.flat();
     for (const radius of sweep.bends ?? []) if (radius >= 0) used.push(radius);
@@ -412,6 +417,11 @@
     const targets = [];
     // The tangent a slope takes in this type, where a label gives it; null where the coefficients stand.
     const tangents = [];
+    // A leg that a label turns runs nowhere the file shows at an angle or a length that no leg has.
+    for (const [angle, length] of model.turnedLegs ?? []) {
+      if (values.has(angle) && !(values.get(angle) > 0 && values.get(angle) < Math.PI)) return refusalOfIds('unsupported-construct', [angle]);
+      if (values.has(length) && !(values.get(length) > 0)) return refusalOfIds('unsupported-construct', [length]);
+    }
     for (const equation of model.equations) {
       // A relation along a line a label turns has its right side times the cosine or the sine of that label.
       let scale = 1;
@@ -750,6 +760,7 @@
       for (const extrusion of model.extrusions) usedByExtrusion(extrusion).forEach((variable) => used.add(variable));
       for (const revolution of model.revolutions) usedByRevolution(revolution).forEach((variable) => used.add(variable));
       for (const sweep of model.sweeps) usedBySweep(sweep).forEach((variable) => used.add(variable));
+      for (const variable of usedByKept(model)) used.add(variable);
       for (const placement of model.placements) [...placement.origin, ...(placement.turn?.fixed ?? []), ...(placement.turn?.frame ?? []), ...(placement.turn?.lineStart ?? []), ...(placement.flex ? [placement.flex.variable] : [])].forEach((variable) => used.add(variable));
       for (const end of arcEnds) [...end.slice(0, 5), ...(end[7] ? [end[7][0]] : [])].forEach((variable) => used.add(variable));
       // The groups that stay, verified or not, and what C# alone reads (FamilySolver.UsedUnseen).
@@ -791,6 +802,7 @@
       ...model.extrusions.filter((extrusion) => !usedByExtrusion(extrusion).every(determined)),
       ...model.revolutions.filter((revolution) => !usedByRevolution(revolution).every(determined)),
       ...model.sweeps.filter((sweep) => !usedBySweep(sweep).every(determined)),
+      ...(model.kept ?? []).filter((form) => !form.variables.every(determined)),
       ...model.placements.filter((placement) => !placement.origin.every(determined) || (placement.flex !== undefined && !determined(placement.flex.variable))),
     ].map((item) => item.id)
       // The variables a loaded family that cuts what it stands on has to determine for its voids.
@@ -798,20 +810,26 @@
     // Revit moves an element only when a relation is broken: a variable the relations do not place stays where it is stored when
     // every relation holds with it there (FamilySolver.HoldsWhereStored), and the type asks nothing of it.
     const holdsWhereStored = () => {
-      // What Revit does with a semi-axis the relations leave free was not shown (see KeepLooseEllipses).
+      const at = model.stored.map((stored, variable) => (determined(variable) ? valueOf(variable) : stored));
+      const unmoved = (variable) => Math.abs(at[variable] - model.stored[variable]) <= ROUNDING;
+      // What Revit does with a semi-axis the relations leave free was not shown (see KeepLooseEllipses). A family with a form kept
+      // as stored is the exception: there an ellipse none of whose places moved also stays.
       const ellipses = [
         ...model.extrusions.flatMap((extrusion) => [...(extrusion.arcs ?? []), ...(extrusion.blend?.arcs ?? [])]),
         ...model.revolutions.flatMap((revolution) => revolution.arcs ?? []),
         ...model.sweeps.flatMap((sweep) => sweep.arcs ?? []),
       ].flat().filter((arc) => arc !== null && arc.length > 7);
-      if (!ellipses.every((arc) => [arc[0], arc[1], arc[2], arc[7]].every(determined))) return false;
-      const at = model.stored.map((stored, variable) => (determined(variable) ? valueOf(variable) : stored));
-      const unmoved = (variable) => Math.abs(at[variable] - model.stored[variable]) <= ROUNDING;
+      const kept = (model.kept ?? []).length > 0;
+      if (!ellipses.every((arc) => {
+        const places = [arc[0], arc[1], arc[2], arc[7]];
+        return places.every(determined) || (kept && places.every(unmoved));
+      })) return false;
       // A form with a place no relation gives stays whole as stored or is placed whole by the relations (FamilySolver.HoldsWhereStored).
       const whole = (used) => used.every(determined) || used.every(unmoved);
       if (!model.extrusions.every((extrusion) => whole(usedByExtrusion(extrusion)))
         || !model.revolutions.every((revolution) => whole(usedByRevolution(revolution)))
-        || !model.sweeps.every((sweep) => whole(usedBySweep(sweep)))) return false;
+        || !model.sweeps.every((sweep) => whole(usedBySweep(sweep)))
+        || !(model.kept ?? []).every((form) => whole(form.variables))) return false;
       // Where an instance of a loaded family stands with a free place, the host that moves it was not shown.
       if (!model.placements.every((placement) => placement.origin.every(determined)
         && (placement.flex === undefined || determined(placement.flex.variable)))) return false;
@@ -896,6 +914,7 @@
     // A place a form uses that the relations leave free stays where it is stored: no guide may be met by moving it.
     const kept = undetermined.length === 0 ? [] : [
       ...model.extrusions.flatMap(usedByExtrusion), ...model.revolutions.flatMap(usedByRevolution), ...model.sweeps.flatMap(usedBySweep),
+      ...usedByKept(model),
       ...model.placements.flatMap((placement) => [...placement.origin, ...(placement.flex !== undefined ? [placement.flex.variable] : [])]),
       ...(model.asked ?? []),
     ].filter((variable) => !determined(variable));
@@ -4500,16 +4519,25 @@
       // The combinations without the voids this type lets cut nothing with.
       const combinations = new Map(shown.combinations.map((combination) => [combination.id, combination]));
       const revolutions = new Map(shown.revolutions.map((revolution) => [revolution.id, revolution]));
+      for (const form of shown.kept ?? []) {
+        for (const [parameter] of form.held) if (!values.has(parameter)) return refusal('underdetermined', parameter);
+      }
       for (const { material } of [...shown.extrusions, ...shown.revolutions, ...shown.sweeps]) {
         if (material !== null && !values.has(material)) return refusal('underdetermined', material);
       }
       const solution = solve(shown, values, true);
       if (solution.refusal) return solution;
       const { positions } = solution;
+      // A form kept as the file stores it is drawn so only where none of its places has moved and its parameters are as saved.
+      for (const form of shown.kept ?? []) {
+        if (!form.variables.every((variable) => Math.abs(positions[variable] - shown.stored[variable]) <= 1e-6)
+          || !form.held.every(([parameter, saved]) => values.get(parameter) === saved)) return refusal(form.code, form.detail);
+      }
       const degenerate = check(shown, positions, values);
       if (degenerate !== null) return degenerate;
 
       const shownIds = new Set([...shown.extrusions, ...shown.revolutions, ...shown.sweeps].map((form) => form.id));
+      for (const id of Object.keys(shown.frozen ?? {})) shownIds.add(Number(id));
       const elements = [];
       for (const id of data.elements) {
         const instance = data.nested[id];
@@ -4611,6 +4639,8 @@
         const voids = combination?.voids ?? [];
         const join = combination !== undefined && withVoids.has(id);
         const shapeOf = (part, outward) => {
+          // A member the file stores whole is those faces, whichever way it is asked for.
+          if (model.frozen?.[part] !== undefined) return [null, model.frozen[part]];
           const extrusion = extrusions.get(part);
           if (extrusion !== undefined) return [extrusion, extrusionFaces(extrusion, positions, facets, outward)];
           const sweep = sweeps.get(part);
@@ -4623,6 +4653,10 @@
           const solids = [];
           for (const part of combination === undefined ? [id] : combination.members) {
             if (voids.includes(part)) continue;
+            if (model.frozen?.[part] !== undefined) {
+              solids.push(model.frozen[part]);
+              continue;
+            }
             const [form, built] = shapeOf(part, outward);
             for (const face of built) {
               const stored = data.faces[part]?.[face.key];

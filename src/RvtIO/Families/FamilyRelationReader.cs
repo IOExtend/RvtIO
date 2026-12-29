@@ -764,6 +764,7 @@ internal static class FamilyRelationReader
             var revolutions = new List<FamilyRevolutionRecord>();
             var sweeps = new List<FamilySweepRecord>();
             var loadedBlends = new List<FamilyLoadedBlend>();
+            var unreadMembers = new Dictionary<int, string>();
             // The sweeps are read last, as the path of one may be picked from an edge of an extrusion; the order is otherwise kept.
             var toRead = FormsToRead(facts, dimensions, cuts, instances.Where(instance => instance.Shown).Select(instance => instance.Host?.ElementId ?? 0))
                 .OrderBy(fact => fact.ClassName == "SweepElem").ToList();
@@ -821,7 +822,11 @@ internal static class FamilyRelationReader
                 catch (Unread unread)
                 {
                     if (IsRecomputed(fact) || cuts.Contains(fact.ElementId) || standInVoids.Contains(fact.ElementId))
+                    {
                         _unsupported.Add(unread.Message);
+                        // The model may take such a member as the file stores it (FamilyModelBuilder.FindFrozen), then this is no refusal.
+                        if (combinations.Any(combination => combination.Members.Contains(fact.ElementId))) unreadMembers[fact.ElementId] = unread.Message;
+                    }
                 }
             }
 
@@ -876,6 +881,7 @@ internal static class FamilyRelationReader
                 SweepEdges = _sweepEdges,
                 PathPicks = undrawn.Count == 0 ? new Dictionary<int, IReadOnlySet<int>>() : ReadPathPicks(referrers, byId),
                 LoadedBlends = loadedBlends,
+                UnreadMembers = unreadMembers,
             };
         }
 
@@ -1726,6 +1732,9 @@ internal static class FamilyRelationReader
                     tags.Add(tag);
                     if (!numbers.TryGetValue(tag, out long number) || !elementsByNumber.TryGetValue(number, out int lineId)
                         || !lines.TryGetValue(lineId, out var line)) continue;
+                    // The profile may hold a spline where the curve of the sketch holds its chord: that is no straight line.
+                    if (line.IsStraight && record.SlotClass(curve) is "GHermiteSpline" or "GNurbSpline")
+                        all[all.FindIndex(other => other.Id == lineId)] = lines[lineId] = line = line with { IsStraight = false };
                     // A curve that is none of a straight line, an arc and an ellipse is refused by what builds the model.
                     bool reversed = line.IsStraight && record.SlotClass(curve) == "GLine"
                         && Reversed(Ends(record, curve), line, normal, key)

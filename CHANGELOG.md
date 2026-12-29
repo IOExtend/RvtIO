@@ -10,6 +10,14 @@ API between minor releases.
 
 - The types of a family are now computed, in C# and in the page, in these further cases; before, such a family kept the shape
   stored for every type:
+  - A member of a combination that is not read and that nothing can move is joined by the faces the file stores for it.
+  - A form with a side that is not built (a spline, an ellipse or an arc copied from the edge of a cap) is kept as the file stores
+    it: a type is drawn only where none of its places moves and its visibility and material are as saved.
+  - A guide sketch no longer stops a family with places the relations leave free, where no guide is tied to such a place of a form.
+  - A leg that a label turns about its start by its angle to a short stub, which a locked angle and a length constraint hold, is
+    read with the cuff on the cap at its start, which turns with it; a type that gives the label no angle between nothing and a half
+    turn, or the leg no length, or that moves the plane of a leg with a cuff, is refused. Two such lines that no form stands on
+    are read as no relations.
   - An unlocked alignment between an arc of a filled region and an older arc of a form relates nothing: the region is a drawing that
     follows the form, where no parameter holds a line of it (before, such a family kept the stored shape).
   - A bend that a label turns, whose arc no constraint holds at an end, is read where locks hold an end of the arc level with its
