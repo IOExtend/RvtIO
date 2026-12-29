@@ -32,12 +32,14 @@ public partial class IfcExporter
     {
         opening = legacyBox = default;
         profileOffsetFt = thicknessFt = 0;
+        if (bbox.Length < 6) return false;
         var insertType = LinkedFamilyType(insert, elements);
         double width = GetStoredPositiveDimension(insert, insertType, -1001301, -1001305);
         double height = GetStoredPositiveDimension(insert, insertType, -1001300, -1001304);
         var dimensions = (width, height > 0 ? height : bbox[5] - bbox[2]);
         if (wall.Location is not { ArcCenter: { Length: 3 } centre }
-            || HorizontalArcTangentAtCurrent(wall.Location, (bbox[0] + bbox[3]) / 2, (bbox[1] + bbox[4]) / 2) is not { } tangent
+            || !TryGetSerializedInsertionOrigin(insert, out double insertionX, out double insertionY)
+            || HorizontalArcTangentAtCurrent(wall.Location, insertionX, insertionY) is not { } tangent
             // Without a stored width the box of the insert would give one, and it is too wide along a slanted tangent.
             || width <= 0
             || wall.Geometry?.BrepSolids is not [{ IsClosed: true }]
@@ -66,7 +68,8 @@ public partial class IfcExporter
         // Circle radii bound the analytic faces. The inner face of the emitted wall can
         // run even farther inward on a chord, so also clip both polygonal outlines to
         // the full tangent span, including intersections at the two cutter edges.
-        var box = opening;
+        var box = opening with { CentreXFt = insertionX, CentreYFt = insertionY };
+        if (!TryGetCentredInsertSectionCurrent(insert, box, gapFt, out _)) return false;
         double u = tangent[0], v = tangent[1], halfWidth = box.WidthFt / 2;
         double radius = (box.CentreXFt - centre[0]) * v - (box.CentreYFt - centre[1]) * u;
         double inner = Math.Min(first.Radius, second.Radius), outer = Math.Max(first.Radius, second.Radius);
@@ -104,6 +107,40 @@ public partial class IfcExporter
         thicknessFt = outer - inner;
         opening = box with { DepthFt = far - near + 2 * gapFt };
         return true;
+    }
+
+    // A full-width prism can corroborate the jambs at the stored insertion. The whole
+    // insert's bounding box cannot: it can include independent trim or hardware.
+    private static bool TryGetCentredInsertSectionCurrent(Element insert, HostedOpeningGeometry box, double gapFt,
+        out (double Near, double Far, double Base, double Top) section)
+    {
+        section = default;
+        if (insert.Geometry is not { BrepSolids: { } solids } geometry) return false;
+        bool found = false;
+        foreach (var solid in solids)
+        {
+            if (!solid.IsClosed || solid.FaceIndices.Count != 6
+                || solid.FaceIndices.Any(i => (uint)i >= (uint)geometry.Faces.Count)
+                || solid.FaceIndices.Distinct().Count() != 6)
+                continue;
+            var prism = new GeometryData
+            {
+                Faces = solid.FaceIndices.Select(i => geometry.Faces[i]).ToList(),
+                BrepSolids = [new GeoBrepSolid { IsClosed = true, FaceIndices = [0, 1, 2, 3, 4, 5] }],
+            };
+            if (!TryGetExactVerticalRectangularPrismPlan(prism, out var plan, out double z, out double height))
+                continue;
+            var along = plan.Select(p => (p[0] - box.CentreXFt) * box.AxisX + (p[1] - box.CentreYFt) * box.AxisY).ToArray();
+            double halfWidth = box.WidthFt / 2;
+            if (along.Count(a => Math.Abs(a + halfWidth) <= gapFt) != 2
+                || along.Count(a => Math.Abs(a - halfWidth) <= gapFt) != 2)
+                continue;
+            var radial = plan.Select(p => (p[0] - box.CentreXFt) * box.AxisY - (p[1] - box.CentreYFt) * box.AxisX).ToArray();
+            if (found) return false;
+            found = true;
+            section = (radial.Min(), radial.Max(), z, z + height);
+        }
+        return found;
     }
 
     /// <summary>Rewrites the arc wall of the finished writer. Returns false, leaving the writer as it was, when the wall is not the

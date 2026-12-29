@@ -16,12 +16,14 @@ public class IfcCurvedFallbackOpeningExportTests
     [InlineData(IfcSchema.Ifc4, false, 3.0)]
     [InlineData(IfcSchema.Ifc2x3, false, 3.01)]
     [InlineData(IfcSchema.Ifc4, false, 3.01)]
+    [InlineData(IfcSchema.Ifc2x3, false, 3.0, true)]
+    [InlineData(IfcSchema.Ifc4, false, 3.0, true)]
     public void CurvedFallback_ExportsAThroughOpeningWithItsPlacementQuantitiesAndAssociations(
-        IfcSchema schema, bool legacyAxes, double hardwareHeight)
+        IfcSchema schema, bool legacyAxes, double hardwareHeight, bool trim = false)
     {
         using var output = new StringWriter(CultureInfo.InvariantCulture);
         new IfcExporter { Schema = schema, OpeningQuantitiesSwapped = legacyAxes, LengthUnit = IfcUnitFamily.Millimetre }
-            .Export(Model(hardwareHeight), output);
+            .Export(Model(hardwareHeight, trim), output);
         var w = ReadStep(output.ToString());
         var entities = Enumerable.Range(0, w.EntityCount).Select(w.EntityAt).ToArray();
         var index = Enumerable.Range(0, w.EntityCount).ToDictionary(i => w.EntityAt(i).Id);
@@ -109,6 +111,11 @@ public class IfcCurvedFallbackOpeningExportTests
         Assert.Equal(schema == IfcSchema.Ifc4 ? "IFCDOORTYPE" : "IFCDOORSTYLE", w.EntityAt(index[Id(type)]).Type);
         Assert.Equal("'Four foot leaf'", Args(type)[2]);
         string material = Relation("IFCRELASSOCIATESMATERIAL", a => Lists(a[4]).Contains(type))[5];
+        if (trim)
+        {
+            Assert.Equal("IFCMATERIALLIST", w.EntityAt(index[Id(material)]).Type);
+            material = Assert.Single(Lists(Args(material)[0]).Distinct());
+        }
         Assert.Equal("'Test timber'", Args(material)[0]);
     }
 
@@ -203,6 +210,25 @@ public class IfcCurvedFallbackOpeningExportTests
         Assert.Equal(7, double.Parse(height[3], CultureInfo.InvariantCulture) / MmPerFoot, 6);
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    public void CurvedFallback_WithoutAVerifiedCentreWritesNoOpening(IfcSchema schema, bool offCentre)
+    {
+        var info = Model();
+        var door = info.Elements.Single(e => e.CategoryId == -2000023 && e.Geometry != null);
+        if (offCentre)
+            door.Transform!.Origin = [6.4, 7.7, 1]; // same leaf, with the insertion 0.5 ft along its width
+        else
+            door.Transform = null;
+        using var output = new StringWriter(CultureInfo.InvariantCulture);
+        new IfcExporter { Schema = schema, LengthUnit = IfcUnitFamily.Millimetre }.Export(info, output);
+        Assert.Contains("IFCDOOR(", output.ToString());
+        Assert.DoesNotContain("IFCOPENINGELEMENT(", output.ToString());
+    }
+
     private static StepWriter ReadStep(string text)
     {
         var w = new StepWriter();
@@ -211,7 +237,7 @@ public class IfcCurvedFallbackOpeningExportTests
         return w;
     }
 
-    private static RevitFileInfo Model(double hardwareHeight = 3.0)
+    private static RevitFileInfo Model(double hardwareHeight = 3.0, bool trim = false)
     {
         const int phaseId = 99, typeId = 42, materialId = 43;
         var (geometry, wall) = IfcExporterCurrentArcWallTests.ArcWall(radius: 10, thickness: 1, height: 10);
@@ -224,6 +250,12 @@ public class IfcCurvedFallbackOpeningExportTests
         wall.References = [phaseId];
         wall.Parameters = [Ref(-1012100, phaseId), Length(-1001000, 1)];
         var doorGeometry = IfcExporterOpeningElementCommonPropertySetTests.BoxGeometry(-2, -0.25, 0, 2, 0.25, 7);
+        if (trim)
+        {
+            var trimGeometry = IfcExporterOpeningElementCommonPropertySetTests.BoxGeometry(2.1, -0.1, 0, 3, 0.1, 7);
+            doorGeometry.BrepSolids!.Add(new GeoBrepSolid { IsClosed = true, FaceIndices = [6, 7, 8, 9, 10, 11] });
+            doorGeometry.Faces.AddRange(trimGeometry.Faces);
+        }
         // X is tangent, Y is outward radial, so the rotated basis has determinant -1.
         double[] Place(double[] p) => [6 - 0.8 * p[0] + 0.6 * p[1], 8 + 0.6 * p[0] + 0.8 * p[1], 1 + p[2]];
         foreach (var face in doorGeometry.Faces)
@@ -231,7 +263,7 @@ public class IfcCurvedFallbackOpeningExportTests
             face.OuterVertices = face.OuterVertices!.Select(Place).Reverse().ToList();
             face.RenderStyleId = materialId;
         }
-        doorGeometry.BoundingBox = [4.25, 6.6, 1, 7.75, 9.4, 8];
+        doorGeometry.BoundingBox = trim ? [3.54, 6.6, 1, 7.75, 9.88, 8] : [4.25, 6.6, 1, 7.75, 9.4, 8];
         var door = new Element
         {
             Id = 41, TypeId = typeId, NativeMasterSymbolId = typeId, HostId = wall.Id, SerializedHostId = wall.Id,
