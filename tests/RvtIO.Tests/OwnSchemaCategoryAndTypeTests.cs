@@ -471,12 +471,18 @@ public class OwnSchemaCategoryAndTypeTests
     /// <summary>A viewport reports the view it stores, not the first one it refers to, also where no string was found in a block. It takes the
     /// name of that view as before, unless only its type names it.</summary>
     [Theory]
-    [InlineData("North", true, false, "North", "North")]
-    [InlineData("North", false, false, "North", "North")]
-    [InlineData("North", false, true, "North", "Title")]
-    [InlineData(null, true, false, "North Alias", "North Alias")]
-    [InlineData(null, false, false, null, null)]
-    public void AViewportReportsTheViewItStores(string? stored, bool blockNames, bool typed, string? expected, string? expectedName)
+    [InlineData(-2000515, "North", true, false, "North", "North")]
+    [InlineData(-2000515, "North", false, false, "North", "North")]
+    [InlineData(-2000515, "North", false, true, "North", "Title")]
+    [InlineData(-2000515, null, true, false, "North Alias", "North Alias")]
+    [InlineData(-2000515, null, false, false, null, null)]
+    [InlineData(-2000515, "", true, false, null, null)]
+    [InlineData(-2000510, "North", true, false, "North", "North")]
+    [InlineData(-2000510, "North", true, true, "North", "Title")]
+    [InlineData(-2000510, "North", false, true, "North", "Title")]
+    [InlineData(-2000510, null, false, true, null, "Title")]
+    [InlineData(-2000510, "", true, true, null, "Title")]
+    public void AViewportReportsTheViewItStores(int category, string? stored, bool blockNames, bool typed, string? expected, string? expectedName)
     {
         static Element Of(int id, int category, string[] chain, params int[] references) => new()
         {
@@ -484,20 +490,49 @@ public class OwnSchemaCategoryAndTypeTests
             ReadByOwnSchema = true, References = [.. references],
         };
         var info = new RevitFileInfo();
-        var viewport = Of(1002, -2000515, ["Viewport"], 1009, 1008);
+        var viewport = Of(1002, category, ["Viewport"], 1009, 1008);
         if (typed) viewport.Name = "Title";
         info.Elements.AddRange([viewport, Of(1008, -2000279, ["DBViewSection", "DBView"]), Of(1009, -2000279, ["DBViewSection", "DBView"])]);
         var state = OwnState();
         var record = new TfBlockDeserializer.NativeParams();
         record.Fields["1990:m_dbViewId"] = 1008;
         state.NativeParams[1002] = record;
-        if (stored != null) state.WideNames[1008] = stored;
+        if (stored != null)
+        {
+            state.WideNames[1008] = stored;
+            state.NativeParams[1008] = new TfBlockDeserializer.NativeParams { StringFields = { ["m_viewName"] = stored } };
+        }
         state.WideNames[1009] = "South";
         if (blockNames) (state.ViewNames[1008], state.ViewNames[1009]) = ("North Alias", "South Alias");
 
         ElementBuilder.PostProcess(info, state);
 
         Assert.Equal((expectedName, expected), (viewport.Name, viewport.ParameterById(-1005112)?.Value as string));
+    }
+
+    /// <summary>A view whose record stores a blank name has none: neither a string found in its block nor the name of its type is one.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AViewThatStoresABlankNameHasNone(bool blockName)
+    {
+        var type = new Element { Id = 1005, TypeId = -1, CategoryId = -2003100, Name = "Sheet", NativeRootClassName = "DBViewType", NativeIsSymbol = true, ReadByOwnSchema = true };
+        var sheet = new Element
+        {
+            Id = 1006, TypeId = 1005, CategoryId = -2003100, Name = "Drawn by", NativeRootClassName = "DBViewDrafting",
+            NativeRootClassChain = ["DBViewDrafting", "DBView"], NativeIsSymbol = false, ReadByOwnSchema = true, References = [1005],
+        };
+        var info = new RevitFileInfo();
+        info.Elements.AddRange([type, sheet]);
+        var state = OwnState();
+        state.WideNames[1006] = "";
+        state.NativeParams[1006] = new TfBlockDeserializer.NativeParams { Fields = { ["m_dbViewTypeId"] = 1005 }, StringFields = { ["m_viewName"] = "" } };
+        if (blockName) state.ViewNames[1006] = "Scan Alias";
+
+        ElementBuilder.PostProcess(info, state);
+
+        foreach (var element in new[] { sheet, RvtDocument.FromInfo(info).Elements.Single(e => e.Id == 1006) })
+            Assert.Equal((1005, null), (element.TypeElementId, element.Name));
     }
 
     /// <summary>A drawing whose view has no name keeps its type, and the JSON does not give it the name of the type.</summary>

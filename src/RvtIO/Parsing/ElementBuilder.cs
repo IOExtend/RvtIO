@@ -2334,6 +2334,11 @@ internal static partial class ElementBuilder
         state.WideNames.GetValueOrDefault(viewId) is { } stored && !string.IsNullOrWhiteSpace(stored) ? stored
         : state.ElementNameTable.GetValueOrDefault(viewId) is { } listed && !string.IsNullOrWhiteSpace(listed) ? listed : null;
 
+    /// <summary>The record of the view stores a blank name, so a string found for the view is not its name either.</summary>
+    private static bool StoresBlankViewName(uint viewId, ParsingState state) =>
+        NameOfView(viewId, state) == null && state.NativeParams.TryGetValue(viewId, out var record)
+        && record.CapturedStringFields?.TryGetValue("m_viewName", out string? name) == true && string.IsNullOrWhiteSpace(name);
+
     /// <summary>The name in the element's own record: SymbolInfo.m_name of a Symbol (106), Font.m_name of a FontElem (1926).
     /// Another class holds a symbol info or a font as a value, whose name is not the name of the element.</summary>
     private static string? StoredRecordName(uint eid, ParsingState state)
@@ -4819,9 +4824,12 @@ internal static partial class ElementBuilder
         // name of the view they display (first view-cat ref with a name).
         foreach (var e in info.Elements)
         {
-            if (e.CategoryId is not int c || !ViewCategories.Contains(c)) continue;
+            if (e.CategoryId is not int c) continue;
+            // Read by its own schema a viewport has the category of viewports, not that of their labels, and the name of its type.
+            bool viewport = c == -2000510 && state.ReadsOwnLayout;
+            if (!viewport && !ViewCategories.Contains(c)) continue;
             string? nm = null;
-            if (state.ViewNames.TryGetValue((uint)e.Id, out var own)) nm = own;
+            if (!viewport && state.ViewNames.TryGetValue((uint)e.Id, out var own)) nm = own;
             else if (c == -2000515 && e.ReadReferences != null)
             {
                 foreach (var r in e.ReadReferences)
@@ -4834,7 +4842,7 @@ internal static partial class ElementBuilder
             // a view come before them. A viewport that no guess names keeps the name of its type.
             bool keepsName = nm == null && !string.IsNullOrEmpty(e.Name);
             if (state.ReadsOwnLayout && (ViewOfViewport(e, state) ?? (nm != null ? ViewOf(e, state) : null)) is uint view)
-                nm = NameOfView(view, state) ?? state.ViewNames.GetValueOrDefault(view);
+                nm = NameOfView(view, state) ?? (StoresBlankViewName(view, state) ? null : state.ViewNames.GetValueOrDefault(view));
             if (nm == null) continue;
             Add(e, -1005112, "VIEW_NAME", nm);
             if (!keepsName) e.Name = nm;
@@ -8946,7 +8954,7 @@ internal static partial class ElementBuilder
             e.StandsForAView = view != null;
             e.StoredViewName = view is uint shown ? NameOfView(shown, state) : null;
             if (view == null) continue;
-            if (e.StoredViewName != null || view != (uint)e.Id) e.Name = e.StoredViewName;
+            if (e.StoredViewName != null || view != (uint)e.Id || StoresBlankViewName((uint)e.Id, state)) e.Name = e.StoredViewName;
             e.StoresOwnName = true;
         }
 
