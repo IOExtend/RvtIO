@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -97,10 +98,13 @@ internal static class BrowserRecordScan
         internal byte[] Scan(ReadOnlySpan<byte> chunk) => Findings.Of(chunk, knownIds).Write();
     }
 
-    /// <summary>Hands the next chunks to the workers ahead of the reader, which takes the answers in order.</summary>
-    internal sealed class Pipeline(PartitionChunks chunks, int first, BrowserNameScan.IQueue queue)
+    /// <summary>Hands the next chunks to the workers ahead of the reader, which takes the answers in order. The submitted bytes
+    /// stay in the slot of their ticket until the reader has applied its answer, so each chunk is read from scratch once.</summary>
+    internal sealed class Pipeline(PartitionChunks chunks, int first, BrowserNameScan.IQueue queue) : IDisposable
     {
         private readonly int[] tickets = new int[Math.Max(queue.Capacity, 0)];
+        private readonly byte[]?[] buffers = new byte[]?[Math.Max(queue.Capacity, 0)];
+        private readonly ReadOnlyMemory<byte>?[] payloads = new ReadOnlyMemory<byte>?[Math.Max(queue.Capacity, 0)];
         private int submitted = first;
 
         /// <summary>The answer for a chunk. Null when the reader has to scan it itself.</summary>
@@ -109,12 +113,72 @@ internal static class BrowserRecordScan
             if (tickets.Length == 0) return null;
             for (; submitted < chunks.Count && submitted - index < tickets.Length; submitted++)
             {
-                tickets[submitted % tickets.Length] = -1;
+                int slot = submitted % tickets.Length;
+                ReleaseSlot(slot);
+                tickets[slot] = -1;
                 if (chunks.Reference(submitted).Length <= BrowserNameScan.InputLimit)
-                    chunks.ScanChunk(submitted, (i, data) => tickets[i % tickets.Length] = queue.Submit(data.Span));
+                    Submit(submitted, slot);
             }
             int ticket = tickets[index % tickets.Length];
             return ticket < 0 ? null : Findings.TryRead(queue.Collect(ticket), chunks.Reference(index).Length);
+        }
+
+        /// <summary>The bytes submitted for a chunk, kept until the reader has applied its answer.</summary>
+        internal ReadOnlyMemory<byte>? Bytes(int index) => tickets.Length == 0 ? null : payloads[index % tickets.Length];
+
+        /// <summary>Lets go of the buffer kept for a chunk once the reader has applied its answer.</summary>
+        internal void Release(int index)
+        {
+            if (tickets.Length != 0) ReleaseSlot(index % tickets.Length);
+        }
+
+        private void Submit(int index, int slot)
+        {
+            var chunk = chunks.Reference(index);
+            if (chunk.Length == 0)
+            {
+                tickets[slot] = queue.Submit(ReadOnlySpan<byte>.Empty);
+                if (tickets[slot] >= 0) payloads[slot] = ReadOnlyMemory<byte>.Empty;
+                return;
+            }
+            if (chunk.Memory is { } resident)
+            {
+                var bytes = resident.AsMemory(0, chunk.Length);
+                tickets[slot] = queue.Submit(bytes.Span);
+                if (tickets[slot] >= 0) payloads[slot] = bytes;
+                return;
+            }
+            byte[] buffer = ArrayPool<byte>.Shared.Rent(chunk.Length);
+            chunks.Store!.ReadSlice(chunk, 0, buffer.AsSpan(0, chunk.Length));
+            try
+            {
+                tickets[slot] = queue.Submit(buffer.AsSpan(0, chunk.Length));
+            }
+            catch
+            {
+                ArrayPool<byte>.Shared.Return(buffer);
+                throw;
+            }
+            if (tickets[slot] < 0)
+            {
+                ArrayPool<byte>.Shared.Return(buffer);
+                return;
+            }
+            buffers[slot] = buffer;
+            payloads[slot] = buffer.AsMemory(0, chunk.Length);
+        }
+
+        private void ReleaseSlot(int slot)
+        {
+            payloads[slot] = null;
+            if (buffers[slot] is not { } buffer) return;
+            buffers[slot] = null;
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+
+        public void Dispose()
+        {
+            for (int slot = 0; slot < tickets.Length; slot++) ReleaseSlot(slot);
         }
     }
 }

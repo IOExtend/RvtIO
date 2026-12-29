@@ -3118,12 +3118,13 @@ public partial class RvtFileReader
             return offset >= 0 ? (offset, false) : (RecordParser.FindAnchoredR25Record(chunk, knownIds), true);
         }
 
-        internal bool Advance(BrowserRecordScan.Findings? found = null)
+        internal bool Advance(BrowserRecordScan.Findings? found = null, ReadOnlyMemory<byte>? workerBytes = null)
         {
             if (next == chunks.Count) return false;
             int i = next++;
             // A chunk without records and tables needs no second read.
             if (found is { Anchor: < 0, Tables: BrowserRecordScan.Tables.None }) ParseRecordChunk(i, default, found);
+            else if (found != null && workerBytes is { } ready) ParseRecordChunk(i, ready, found);
             else if (found != null) chunks.ScanChunk(i, (index, chunk) => ParseRecordChunk(index, chunk, found));
             else if (reuseReadBuffer || scanBlocks) chunks.ScanChunk(i, scan);
             else ParseRecordChunk(i, chunks[i], found: null);
@@ -3174,8 +3175,14 @@ public partial class RvtFileReader
                 using var queue = openQueue(BrowserNameScan.PackIndex(state.AllKnownIds, null));
                 if (queue != null)
                 {
-                    var pipeline = new BrowserRecordScan.Pipeline(chunks, next, queue);
-                    while (next < chunks.Count) Advance(pipeline.Take(next));
+                    using var pipeline = new BrowserRecordScan.Pipeline(chunks, next, queue);
+                    while (next < chunks.Count)
+                    {
+                        int index = next;
+                        var found = pipeline.Take(index);
+                        Advance(found, pipeline.Bytes(index));
+                        pipeline.Release(index);
+                    }
                 }
             }
             while (next < chunks.Count) Advance();

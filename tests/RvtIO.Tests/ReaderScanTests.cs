@@ -374,11 +374,37 @@ public class ReaderScanTests
         var chunks = new PartitionChunks();
         foreach (byte[] chunk in data) chunks.Add(chunk);
         using var queue = new RecordQueue(BrowserNameScan.PackIndex([101], []), int.MaxValue);
-        var pipeline = new BrowserRecordScan.Pipeline(chunks, 0, queue);
+        using var pipeline = new BrowserRecordScan.Pipeline(chunks, 0, queue);
 
         for (int index = 0; index < data.Length; index++)
             Assert.Equal(data[index].Length > limit ? null : BrowserRecordScan.Findings.Of(data[index], new HashSet<uint> { 101 }),
                 pipeline.Take(index));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RecordWorkersReadEachScratchChunkOnceWhenTheyFindItsRecord(bool workers)
+    {
+        using var scratch = new CountingScratch();
+        var chunks = new PartitionChunks(new PartitionChunks.Backing(scratch));
+        var known = new HashSet<uint>();
+        for (uint id = 500; id < 516; id++)
+        {
+            known.Add(id);
+            byte[] chunk = new byte[16];
+            BinaryPrimitives.WriteUInt32LittleEndian(chunk, id);
+            BinaryPrimitives.WriteUInt32LittleEndian(chunk.AsSpan(4), 4);
+            BinaryPrimitives.WriteUInt16LittleEndian(chunk.AsSpan(8), 0x053C);
+            chunks.Add(chunk);
+        }
+        var state = new ParsingState { Chunks = chunks, CollectPrintGraphics = false, AllKnownIds = known };
+        var scan = new RvtFileReader.RecordScan(chunks, state, null);
+
+        scan.Finish(null, workers ? index => new RecordQueue(index, int.MaxValue) : null);
+
+        Assert.Equal(chunks.Count, scratch.Reads);
+        Assert.Equal(known.Order(), state.Records.Keys.Order());
     }
 
     // The scan skips by the last padding byte that is not zero, wherever it is.
