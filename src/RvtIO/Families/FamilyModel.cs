@@ -557,7 +557,7 @@ internal sealed record FamilyStandTurn(int RevolutionId, long? StartParameterId,
             double scale = Math.Max(Math.Max(Math.Abs(label), Math.Abs(LineStored)), Math.Max(Math.Abs(cap), Math.Abs(capStored)));
             // A small angular mismatch can open a large gap at the far end of the line. Allow only roundoff in the angle differences.
             double roundoff = 4 * (Math.BitIncrement(1.0) - 1.0) * scale;
-            if (!(double.IsFinite(label) && label >= -Tolerance && Math.Abs(label - LineStored + angle) <= roundoff))
+            if (!(double.IsFinite(label) && label >= 0 && Math.Abs(label - LineStored + angle) <= roundoff))
                 return (null, null, new("unsupported-construct", $"angle {line.ToString(CultureInfo.InvariantCulture)} that turns a line of an instance"));
         }
         // A line that is turned about its start is turned with the cap only where it starts at the axis.
