@@ -353,6 +353,45 @@ public class OwnSchemaCategoryAndTypeTests
         }
     }
 
+    /// <summary>A drawing is named by the view its viewport shows, whether it refers to the type that view stores alone, to another view type first,
+    /// to a symbol others have as their type, only to such a symbol, or to none.</summary>
+    [Theory]
+    [InlineData(1005, 1005)]
+    [InlineData(1005, 1004, 1005)]
+    [InlineData(1005, 1005, 1004)]
+    [InlineData(1005, 1003, 1005)]
+    [InlineData(1003, 1003)]
+    [InlineData(-1)]
+    public void ADrawingIsNamedByTheViewItShowsWhateverItRefersTo(int expected, params int[] references)
+    {
+        static Element Of(int id, string name, int category, bool symbol, params int[] refs) => new()
+        {
+            Id = id, TypeId = -1, CategoryId = category, NativeRootClassName = name, NativeIsSymbol = symbol, References = [.. refs],
+            NativeHeaderCategoryId = category, ReadByOwnSchema = true, Name = symbol ? $"Type {id}" : null,
+        };
+        var drawing = Of(1006, "DBDrawing", -2000510, false, references);
+        var next = Of(1007, "DBDrawing", -2000510, false, 1003);
+        next.Parameters.Add(BipHelpers.MakeBipParam(-1002050, "ELEM_TYPE_PARAM", StorageType.ElementId, 1003));
+        var info = new RevitFileInfo();
+        info.Elements.AddRange([Of(1003, "FamilySymbol", -2000510, true), Of(1004, "DBViewType", -2000510, true),
+            Of(1005, "DBViewType", references.Length == 1 ? -2000279 : -2000510, true), drawing, next]);
+        var state = OwnState();
+        var (viewport, view) = (new TfBlockDeserializer.NativeParams(), new TfBlockDeserializer.NativeParams());
+        viewport.Fields["1990:m_dbDrawingId"] = 1006;
+        viewport.Fields["1990:m_dbViewId"] = 1008;
+        view.Fields["m_dbViewTypeId"] = 1005;
+        (state.NativeParams[1002], state.NativeParams[1008]) = (viewport, view);
+        state.WideNames[1008] = "North";
+
+        ElementBuilder.PostProcess(info, state);
+
+        foreach (var element in new[] { drawing, RvtDocument.FromInfo(info).Elements.Single(e => e.Id == 1006) })
+        {
+            Assert.Equal((expected, "North", "North"), (element.TypeElementId, element.Name, element.StoredViewName));
+            Assert.Equal(expected > 0 ? expected : null, element.ParameterById(-1002050)?.Value as int?);
+        }
+    }
+
     /// <summary>A view keeps the name it has when it takes the view type it stores, whether it refers to nothing of its category or to a graphic
     /// style, which is no type.</summary>
     [Theory]

@@ -2699,27 +2699,24 @@ internal static partial class ElementBuilder
         bool categoryOfFamily = false)
     {
         if (state?.ReadsOwnLayout != true || byId.GetValueOrDefault(guess) is not { } target) return guess;
-        if ((target.NativeRootClassName == "Viewport" || IsViewType(target)) && ReferencedViewType(e, byId, state) is int stored) return stored;
-        if (target.NativeRootClassName != "Viewport"
+        if ((target.IsViewport || target.IsViewType) && ReferencedViewType(e, byId, state) is int stored) return stored;
+        if (!target.IsViewport
             && !(categoryOfFamily && e.NativeRootClassName == "Viewer" && target.NativeIsSymbol == false)) return guess;
         int found = guess;
         foreach (int r in e.ReadReferences ?? [])
         {
             if (r == e.Id || byId.GetValueOrDefault(r) is not { NativeIsSymbol: true } symbol || !e.CanTakeTypeFrom(symbol)
                 || !categoryOfFamily && e.CategoryId.HasValue && symbol.CategoryId.HasValue && symbol.CategoryId != e.CategoryId) continue;
-            if (IsViewType(symbol)) return r;
+            if (symbol.IsViewType) return r;
             if (found == guess) found = r;
         }
         return found;
     }
 
-    private static bool IsViewType(Element symbol) =>
-        symbol.NativeRootClassName == "DBViewType" || symbol.NativeRootClassChain?.Contains("DBViewType") == true;
-
     /// <summary>The view type the file stores for an element or for its view (<see cref="StoredViewType"/>), where it is one the element can
     /// have and refers to. Null otherwise.</summary>
     private static int? ReferencedViewType(Element e, IReadOnlyDictionary<int, Element> byId, ParsingState state) =>
-        StoredViewType(e, state) is int stored && byId.GetValueOrDefault(stored) is { NativeIsSymbol: true } type && IsViewType(type)
+        StoredViewType(e, state) is int stored && byId.GetValueOrDefault(stored) is { NativeIsSymbol: true } type && type.IsViewType
         && e.CanTakeTypeFrom(type) && e.ReadReferences?.Contains(stored) == true ? stored : null;
 
     /// <summary>The type the file stores for an element, where the element refers to it: its view type (<see cref="ReferencedViewType"/>), or
@@ -2728,6 +2725,19 @@ internal static partial class ElementBuilder
         ReferencedViewType(e, byId, state) ?? (state.SystemOccurrenceTypeIds.TryGetValue((uint)e.Id, out var own)
             && own is { BlockCount: 1, TypeId: > 0 } && byId.GetValueOrDefault(own.TypeId.Value) is { NativeIsSymbol: true } type
             && e.CanTakeTypeFrom(type) && e.ReadReferences?.Contains(own.TypeId.Value) == true ? own.TypeId : null);
+
+    /// <summary>The stored name of a view itself, of the view of a viewer or of the view a drawing shows. Null where the link or the name is
+    /// not stored.</summary>
+    private static string? NameOfItsView(Element e, ParsingState state)
+    {
+        uint id = (uint)e.Id;
+        if (e.NativeRootClassName == "DBDrawing")
+            return ViewportsOfDrawings(state).TryGetValue(id, out uint viewport) ? StoredViewName(id, viewport, "1990:m_dbViewId", state) : null;
+        if (!state.NativeParams.TryGetValue(id, out var record)) return null;
+        if (!record.Fields.ContainsKey("m_dbViewTypeId")) return StoredViewName(id, id, WideNativeParams.ViewerViewKey, state);
+        string? own = state.ElementNameTable.GetValueOrDefault(id) ?? state.WideNames.GetValueOrDefault(id);
+        return string.IsNullOrWhiteSpace(own) ? null : own;
+    }
 
     /// <summary>The view type a view stores, or the one stored by the view of a viewer or by the view a drawing shows: the viewport of the
     /// drawing names both.</summary>
@@ -2753,7 +2763,7 @@ internal static partial class ElementBuilder
     /// <summary>In a file read by its own schema: a viewport or the drawing of its view, with an element that is no symbol guessed as its
     /// type. The two refer to each other and to their view, and none of these is a type.</summary>
     private static bool IsViewportWithoutType(Element e, int guess, IReadOnlyDictionary<int, Element> byId, ParsingState? state) =>
-        state?.ReadsOwnLayout == true && e.NativeRootClassName is "Viewport" or "DBDrawing"
+        state?.ReadsOwnLayout == true && (e.IsViewport || e.NativeRootClassName == "DBDrawing")
         && byId.GetValueOrDefault(guess)?.NativeIsSymbol == false;
 
     /// <summary>The vote for the type of an element that names none: which of the elements it refers to the others of its category refer to
@@ -8796,8 +8806,7 @@ internal static partial class ElementBuilder
         ComputeWallSolids(rvtInfo.Elements);
 
         var picked = new List<Element>();
-        var viewersOfGuessedViews = new HashSet<int>();   // their type is the view type that SymbolBeforeViewport put in place of the view
-        var typedByRecord = new HashSet<int>();           // the file stores their type and nothing else would have given one
+        var typedByRecord = new HashSet<int>();   // the file stores their type and nothing else would have given one
         // Resolve TypeId independently: ElemTable contains no type element id. The parameters are tried in the order of
         // the direct type links above.
         foreach (var e in rvtInfo.Elements)
@@ -8848,7 +8857,6 @@ internal static partial class ElementBuilder
             }
             int guess = resolved.Value;
             resolved = SymbolBeforeViewport(e, guess, elemByIdLookup, state, fromFamily.Contains(e.Id));
-            if (resolved != guess && elemByIdLookup[guess].NativeRootClassName != "Viewport") viewersOfGuessedViews.Add(e.Id);
             bool noType = NoType(resolved.Value) || IsViewportWithoutType(e, resolved.Value, elemByIdLookup, state);
             if (stored.HasValue)
             {
@@ -8916,13 +8924,12 @@ internal static partial class ElementBuilder
                 || state.ReadsOwnLayout && !string.IsNullOrWhiteSpace(state.WideNames.GetValueOrDefault((uint)e.Id))
                     && (e.NativeRootClassChain?.Contains("DBView") == true || state.NativeRootClassNames.GetValueOrDefault((uint)e.Id) == "GeoLocation"
                         || (elemByIdLookup.GetValueOrDefault(e.TypeId)?.NativeIsSymbol ?? false) == false));
-            // such a viewer is still named by its view, not by the view type
-            if (state != null && viewersOfGuessedViews.Contains(e.Id)
-                && StoredViewName((uint)e.Id, (uint)e.Id, WideNativeParams.ViewerViewKey, state) is { } viewName)
-                (e.Name, e.StoresOwnName) = (viewName, true);
-            // so is an element that has the stored type of its view, and a view is named by itself: neither is named by the view type
-            if (typedByRecord.Contains(e.Id) && ReferencedViewType(e, elemByIdLookup, state!) == e.TypeId)
-                (e.Name, e.StoresOwnName) = (StoredViewName((uint)e.Id, (uint)e.Id, WideNativeParams.ViewerViewKey, state!) ?? e.Name, true);
+            if (state?.ReadsOwnLayout != true) continue;
+            // A view is named by itself, and a viewer and a drawing by their view, not by their type and whatever that was taken from.
+            e.StoredViewName = NameOfItsView(e, state);
+            if (e.StoredViewName is { } viewName) (e.Name, e.StoresOwnName) = (viewName, true);
+            // Without a stored name, one that has a type only because its view stores it keeps the name it had.
+            else if (typedByRecord.Contains(e.Id) && ReferencedViewType(e, elemByIdLookup, state) == e.TypeId) e.StoresOwnName = true;
         }
 
         // Type name propagation: instances get their Name from their type element

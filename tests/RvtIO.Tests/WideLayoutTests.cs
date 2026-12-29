@@ -399,28 +399,31 @@ public class WideLayoutTests
         Assert.Equal(wide[at..], narrowed[^(wide.Length - at)..]);
     }
 
-    /// <summary>A body can be of any size down to none, as in the exact framing: an element without geometry can have a block of no bytes, also in a
-    /// section without records. The section goes on to its separator. An owner of zeros with nothing in it is no item.</summary>
+    /// <summary>An element without geometry can have a block of no bytes in the last part of a section, also in a section without records: the
+    /// section goes on to its separator. A header or a root has the tag of its class at least, and a body of one byte is none anywhere: the
+    /// stream is reported as stopped there. An owner of zeros with nothing in it is no item.</summary>
     [Theory]
-    [InlineData(0, 10, 10)]
-    [InlineData(1, 1, 1)]
-    [InlineData(10, 0, 0)]
-    [InlineData(10, 9_000_000, 10)]
-    public void AnItemOfAnySizeIsPartOfItsSection(int geometry, int record, int root)
+    [InlineData(8, 10, 10, 0, true)]
+    [InlineData(8, 2, 2, 2, true)]
+    [InlineData(8, 9_000_000, 10, 10, true)]
+    [InlineData(0, 10, 10, 0, false)]
+    [InlineData(8, 0, 10, 10, false)]
+    [InlineData(8, 1, 10, 10, false)]
+    [InlineData(8, 10, 0, 10, false)]
+    [InlineData(8, 10, 1, 10, false)]
+    [InlineData(8, 10, 10, 1, false)]
+    public void OnlyAGeometryBlockCanBeEmpty(long owner, int record, int root, int geometry, bool whole)
     {
-        byte[] Section(int width, long owner) => Bytes(Record(width, owner, record, 0x11), Separator(width, false, 0),
+        byte[] Section(int width) => Bytes(Record(width, owner, record, 0x11), Separator(width, false, 0),
             Block(width, owner, root, 0x21), Separator(width, true, 1), Block(width, owner, geometry, 0x31), Separator(width, true, 1),
             Separator(width, false, 0), Separator(width, true, 0), Block(width, owner, geometry, 0x31), Separator(width, true, 1));
         var narrower = new WideHeaderNarrower(8, null);
 
-        byte[] wide = Bytes(Section(8, 8), Stream(8));
-        Assert.True(Bytes([.. narrower.Stream([wide])]).AsSpan().SequenceEqual(Bytes(Section(4, 8), Stream(4))));
-        Assert.Null(narrower.StoppedEarly);
-        Assert.Null(narrower.CheckSections([wide]));
+        byte[] wide = Bytes(Section(8), Stream(8)), narrowed = Bytes([.. narrower.Stream([wide])]);
 
-        if (geometry > 1 && root > 1) return;
-        narrower.Stream([Section(8, 0)]);
-        Assert.Equal(geometry == 1, narrower.StoppedEarly == null);
+        Assert.Equal(whole, narrower.StoppedEarly == null);
+        Assert.Equal(narrower.StoppedEarly, narrower.CheckSections([wide]));
+        if (whole) Assert.True(narrowed.AsSpan().SequenceEqual(Bytes(Section(4), Stream(4))));
     }
 
     [Fact]

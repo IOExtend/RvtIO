@@ -461,6 +461,7 @@ namespace RvtIO.Model
             internal List<int>? CuttingElementIds;
             internal List<(ushort ClassId, int ElementId, bool Cutout)>? CutOutSteps;
             internal ReplacedCategory? Replaced;
+            internal string? StoredViewName;
 
             internal SparseData ShallowCopy() => (SparseData)MemberwiseClone();
         }
@@ -3089,6 +3090,24 @@ namespace RvtIO.Model
                 if (value != null || _sparse != null) SparseDataForWrite().Replaced = value;
             }
         }
+
+        /// <summary>In a file read by its own schema: the stored name of a view, or of the view a viewer belongs to or a drawing shows. Null
+        /// where the file stores none.</summary>
+        [JsonIgnore]
+        internal string? StoredViewName
+        {
+            get => _sparse?.StoredViewName;
+            set
+            {
+                if (value != null || _sparse != null) SparseDataForWrite().StoredViewName = value;
+            }
+        }
+
+        /// <summary>A view type or a class derived from it (that of an area plan).</summary>
+        internal bool IsViewType => NativeRootClassName == "DBViewType" || NativeRootClassChain?.Contains("DBViewType") == true;
+
+        /// <summary>A viewport or an element of a class derived from it.</summary>
+        internal bool IsViewport => NativeRootClassName == "Viewport" || NativeRootClassChain?.Contains("Viewport") == true;
 
         /// <summary>The category the passes that guess types and names compare, see <see cref="Replaced"/>.</summary>
         internal int? GuessCategoryId => Replaced is { } before ? before.Id : CategoryId;

@@ -129,15 +129,21 @@ public class ValidatedElementNamesTests
         Assert.Equal("Single-Flush:800 x 2100", ifc);
     }
 
-    /// <summary>The name of a view type is not the name of a view or a viewer that has it, in a file read by its own schema.</summary>
+    /// <summary>The name of a view type, also of a class derived from it, is not the name of a view, a viewer or a drawing that has it, in a file
+    /// read by its own schema: that is the stored name of the view.</summary>
     [Theory]
-    [InlineData("DBViewType", true, null)]
-    [InlineData("FamilySymbol", true, "Floor Plan")]
-    [InlineData("DBViewType", false, "Floor Plan")]
-    public void AViewDoesNotTakeTheNameOfItsViewType(string typeClass, bool ownSchema, string? expected)
+    [InlineData("DBViewType", true, null, null)]
+    [InlineData("DBViewType", true, "North", "North")]
+    [InlineData("DBViewTypeAreaPlan", true, null, null)]
+    [InlineData("DBViewTypeAreaPlan", true, "North", "North")]
+    [InlineData("FamilySymbol", true, null, "Floor Plan")]
+    [InlineData("FamilySymbol", true, "North", "North")]
+    [InlineData("DBViewType", false, null, "Floor Plan")]
+    public void AViewDoesNotTakeTheNameOfItsViewType(string typeClass, bool ownSchema, string? viewName, string? expected)
     {
         var type = new Element { Id = 500, Name = "Floor Plan", NativeRootClassName = typeClass, ValidatedIfcTypeOwnName = "Floor Plan" };
-        var viewer = new Element { Id = 100, Name = "Level 1", TypeId = 500, ReadByOwnSchema = ownSchema };
+        var viewer = new Element { Id = 100, Name = "Level 1", TypeId = 500, ReadByOwnSchema = ownSchema, StoredViewName = viewName };
+        if (typeClass == "DBViewTypeAreaPlan") type.NativeRootClassChain = ["DBViewTypeAreaPlan", "DBViewType"];
         viewer.Parameters.Add(TypeLink(500));
         Assert.Equal(expected, Name(viewer, new ParsingState(), type));
     }

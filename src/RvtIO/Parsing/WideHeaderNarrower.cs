@@ -103,21 +103,27 @@ internal sealed class WideHeaderNarrower(int sourceWidth, ElementIdMap? ids)
         bool IsZero(long at) => input.Span(at, 8).IndexOfAnyExcept((byte)0) < 0;
         // A separator stores an empty item: its two size words, after the owner and the count where it has one, are zero.
         bool IsWholeSeparator(long at, int sizes) => at + sizes + 8 <= n && IsSeparator(at) && IsZero(at + sizes);
-        // [id:W][u32 size][size bytes][u32 size], a block with a u32 before the size. The size can be zero, as in the exact framing (an
-        // element without geometry). Bytes that are no items can look like one here, as nothing bounds the sections: an owner of zeros with an
-        // empty body is none (a run of zeros), nor is a body larger than any an element has.
+        // [id:W][u32 size][size bytes][u32 size], a block with a u32 before the size. A body starts with the tag of its class, so it has two
+        // bytes at least; one larger than any an element has is no body either, as nothing bounds the sections here.
         bool TryItem(long at, int head, out int length)
         {
             length = 0;
             if (at + head + 8 > n) return false;
             uint size = input.UInt32(at + head);
-            if (size > 64_000_000 || at + head + 8 + size > n || input.UInt32(at + head + 4 + size) != size
-                || size == 0 && input.Span(at, w).IndexOfAnyExcept((byte)0) < 0) return false;
+            if (size < 2 || size > 64_000_000 || at + head + 8 + size > n || input.UInt32(at + head + 4 + size) != size) return false;
             length = head + 8 + (int)size;
             return true;
         }
         bool TryRecord(long at, out int length) => TryItem(at, w, out length);
         bool TryBlock(long at, out int length) => TryItem(at, w + 4, out length);
+        // An element without geometry can have an empty block in the last part of a section. Its owner is not zero: that is a run of zeros.
+        bool TryGeometry(long at, out int length)
+        {
+            if (TryBlock(at, out length)) return true;
+            if (at + w + 12 > n || !IsZero(at + w + 4) || input.Span(at, w).IndexOfAnyExcept((byte)0) < 0) return false;
+            length = w + 12;
+            return true;
+        }
         bool HasRecordlessSectionAhead(long at)
         {
             if (at + w + 8 > n || !IsSeparator(at) || !IsZero(at + w)) return false;
@@ -125,7 +131,7 @@ internal sealed class WideHeaderNarrower(int sourceWidth, ElementIdMap? ids)
             while (q + w + 12 <= n && !IsSeparator(q) && TryBlock(q, out int len)) q += len;
             if (q + w + 12 > n || !IsSeparator(q) || !IsZero(q + w + 4)) return false;
             q += w + 12;
-            while (q + w + 12 <= n && !IsSeparator(q) && TryBlock(q, out int len)) q += len;
+            while (q + w + 12 <= n && !IsSeparator(q) && TryGeometry(q, out int len)) q += len;
             return q + w + 12 <= n && IsSeparator(q) && IsZero(q + w + 4);
         }
         while (p < n)
@@ -140,7 +146,7 @@ internal sealed class WideHeaderNarrower(int sourceWidth, ElementIdMap? ids)
             if (!IsWholeSeparator(p, w + 4)) return (p, false);
             Separator(w + 12, true);
             // second blocks (one per record: placeholders and geometry)
-            while (p + w + 12 <= n && !IsSeparator(p) && TryBlock(p, out int length)) Item(length, block: true);
+            while (p + w + 12 <= n && !IsSeparator(p) && TryGeometry(p, out int length)) Item(length, block: true);
             if (!IsWholeSeparator(p, w + 4)) return (p, false);
             Separator(w + 12, true);
             endSection?.Invoke();
