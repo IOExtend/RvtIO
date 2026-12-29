@@ -497,6 +497,51 @@ public class SceneParametersTests
     }
 
     [Theory]
+    [InlineData("resolved", "Level 1")]
+    [InlineData("missing", "New Construction")]
+    [InlineData("no value", "New Construction")]
+    public void ColumnFamilyLevelIsKeptUnlessTheAssociationLevelIsListed(string association, string expected)
+    {
+        var level = Reference(BuiltInParameter.LEVEL_PARAM, association == "missing" ? 999 : Level);
+        if (association == "no value") level.HasNoRevitValue = true;
+        var element = new Element
+        {
+            Id = 1, CategoryId = (int)BuiltInCategory.OST_Columns,
+            Parameters = [level, Reference(BuiltInParameter.FAMILY_LEVEL_PARAM, Phase)],
+        };
+        Assert.Equal([("Level", expected)], Read(element));
+    }
+
+    [Theory]
+    // no references: the offset flag is not consulted
+    [InlineData(0, 897, 1, true)]
+    // an ordinary reference: the offset follows the stored flag
+    [InlineData(1, 897, 0, true)]
+    [InlineData(1, 897, 1, false)]
+    // an adaptive component: FlexGeomInstFamRef as the first reference
+    [InlineData(1, 1903, 0, false)]
+    public void OffsetFromHostFollowsTheReferencesAndTheOffsetFlagOfTheInstance(int references, int firstReference, int useOffsetPosition, bool listed)
+    {
+        var state = new ParsingState();
+        var native = state.NativeParams[102] = new TfBlockDeserializer.NativeParams();
+        native.Fields["1794:m_pCurveDriver"] = 0;
+        native.Fields["1794:m_refs#"] = references;
+        native.Fields["1794:m_refs@0"] = firstReference;
+        native.Fields["1794:m_useOffsetPos"] = useOffsetPosition;
+        var instance = new Element { Id = 102, CategoryId = (int)BuiltInCategory.OST_Furniture, NativeHeaderCategoryId = (int)BuiltInCategory.OST_Furniture };
+        ElementBuilder.ApplyNativeParams(new RevitFileInfo { Elements = [instance] }, state, sceneOnly: true);
+        instance.Parameters.AddRange(
+        [
+            Stored(BuiltInParameter.INSTANCE_FREE_HOST_OFFSET_PARAM, 2.0),
+            Reference(BuiltInParameter.ELEM_TYPE_PARAM, 3),
+        ]);
+        var family = new Element { Id = 4, FamilyInstancesHaveHostOffset = true };
+        var info = new RevitFileInfo { Elements = [instance, new Element { Id = 3, SymbolFamilyId = 4 }, family] };
+        var names = new SceneParameters(RvtDocument.FromInfo(info)).Read(instance, isType: false).Select(property => property.Name).ToList();
+        Assert.Equal(listed, names.Contains("Offset from Host"));
+    }
+
+    [Theory]
     [InlineData(0, "No")]
     [InlineData(1, "Yes")]
     public void WallThatIsNotStructuralHasNoAnalyticalModel(int structural, string expected)

@@ -65,12 +65,15 @@ internal sealed class SceneParameters
         bool hasPhase = parameters.Exists(parameter => parameter is { Id: (int)BuiltInParameter.PHASE_CREATED, HasRevitValue: true } && IsStored(parameter));
         // Independent justification has a value at each end; Revit then hides the common ones, which the record keeps.
         bool endsJustified = parameters.Exists(parameter => parameter is { Id: (int)BuiltInParameter.YZ_JUSTIFICATION, Value: 1 } && IsStored(parameter));
+        // A column's stored FAMILY_LEVEL_PARAM is suppressed only when the associated level actually lists a Level.
+        bool hasListedLevel = parameters.Exists(parameter => parameter is { Id: (int)BuiltInParameter.LEVEL_PARAM, Value: int level } && level > 0
+            && ProducesLevel(element, parameter, recordClass, parameters, isType, hasPhase));
         foreach (var parameter in parameters)
         {
             if (endsJustified && parameter.Id is (int)BuiltInParameter.Y_JUSTIFICATION or (int)BuiltInParameter.Z_JUSTIFICATION) continue;
             if (IsIfcParameter(parameter.Id) && parameter.Value is not string)
                 continue;
-            if (!IsListed(element, parameter.Id) || Caption(parameter) is not { } caption) continue;
+            if (!IsListed(element, parameter.Id, hasListedLevel) || Caption(parameter) is not { } caption) continue;
             bool isExact = IsStored(parameter) || !isType && parameters.Count(other => other.Id == parameter.Id) == 1 && IsDerived(element, recordClass, parameter.Id);
             // A wall that is not structural has no analytical model, whatever its own flag stores.
             bool noModel = recordClass == "SWall" && parameter.Id == (int)BuiltInParameter.STRUCTURAL_ANALYTICAL_MODEL && IsStored(parameter)
@@ -93,8 +96,16 @@ internal sealed class SceneParameters
         return properties;
     }
 
+    /// <summary>Whether a column's associated LEVEL_PARAM would list a Level property.</summary>
+    private bool ProducesLevel(Element element, Parameter parameter, string? recordClass, List<Parameter> parameters, bool isType, bool hasPhase)
+    {
+        if (Caption(parameter) is null) return false;
+        bool isExact = IsStored(parameter) || !isType && parameters.Count(other => other.Id == parameter.Id) == 1 && IsDerived(element, recordClass, parameter.Id);
+        return BuiltInText(element, parameter, isType, hasPhase, isExact) is not null;
+    }
+
     /// <summary>Whether Revit lists a parameter that the reader fills for more elements than have it.</summary>
-    private bool IsListed(Element element, int id) => id switch
+    private bool IsListed(Element element, int id, bool hasListedLevel) => id switch
     {
         (int)BuiltInParameter.INSTANCE_SILL_HEIGHT_PARAM =>
             (CompactHeaderCategory.Of(element) ?? element.CategoryId) is (int)BuiltInCategory.OST_Doors or (int)BuiltInCategory.OST_Windows
@@ -102,13 +113,15 @@ internal sealed class SceneParameters
         (int)BuiltInParameter.INSTANCE_FREE_HOST_OFFSET_PARAM =>
             element.FamilyCurveDriver == FamilyCurveDriverKind.Generic
             || element.FamilyCurveDriver == FamilyCurveDriverKind.None && FamilyOf(element)?.FamilyInstancesHaveHostOffset == true
+                && element.InstanceIsAdaptiveComponent != true
+                && !(element.InstanceReferenceCount is > 0 && element.InstanceUsesOffsetPosition == true)
                 && CompactHeaderCategory.Of(element) != (int)BuiltInCategory.OST_StructuralFoundation,
         // Listed with a symbolic representation of the family (CompactFramingUserData), but not for a brace.
         (int)BuiltInParameter.STRUCTURAL_STICK_SYMBOL_LOCATION =>
             element.NativeStructuralType != 2 && FamilyOf(element)?.FamilySymbolicRepresentation is not (null or 0),
         // A column has a base and a top level; a second "Level" beside the one it is associated with can be either.
         (int)BuiltInParameter.FAMILY_LEVEL_PARAM => element.CategoryId is not ((int)BuiltInCategory.OST_Columns or (int)BuiltInCategory.OST_StructuralColumns)
-            || !element.ReadParameters.Any(other => other is { Id: (int)BuiltInParameter.LEVEL_PARAM, Value: int level } && level > 0),
+            || !hasListedLevel,
         _ => true,
     };
 

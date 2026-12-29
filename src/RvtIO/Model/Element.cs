@@ -207,6 +207,8 @@ namespace RvtIO.Model
             internal (double X, double Y)? InstanceOriginXY;
             internal double? InstanceOriginZ;
             internal bool? InstanceUsesOffsetPosition;
+            internal int? InstanceReferenceCount;
+            internal bool? InstanceIsAdaptiveComponent;
             internal bool? InstanceIsVertical;
             internal int? NativeStructuralType;
             internal (int BaseLevel, double BaseOffset, int TopLevel, double TopOffset)? FamilyLevelRefs;
@@ -906,6 +908,28 @@ namespace RvtIO.Model
             set
             {
                 if (value != null || _familyPlacement != null) (_familyPlacement ??= new()).InstanceUsesOffsetPosition = value;
+            }
+        }
+
+        /// <summary>FamilyInstance.m_refs# as stored: the number of references of the instance.</summary>
+        [JsonIgnore]
+        internal int? InstanceReferenceCount
+        {
+            get => _familyPlacement?.InstanceReferenceCount;
+            set
+            {
+                if (value != null || _familyPlacement != null) (_familyPlacement ??= new()).InstanceReferenceCount = value;
+            }
+        }
+
+        /// <summary>Whether the first FamilyInstance.m_refs entry is a FlexGeomInstFamRef, as stored.</summary>
+        [JsonIgnore]
+        internal bool? InstanceIsAdaptiveComponent
+        {
+            get => _familyPlacement?.InstanceIsAdaptiveComponent;
+            set
+            {
+                if (value != null || _familyPlacement != null) (_familyPlacement ??= new()).InstanceIsAdaptiveComponent = value;
             }
         }
 

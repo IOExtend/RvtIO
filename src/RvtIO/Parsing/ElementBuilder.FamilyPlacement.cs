@@ -15,6 +15,13 @@ internal static partial class ElementBuilder
             element.FamilyCurveDriver = driver == GenericInstanceCurveDriver
                 && (np.Fields.GetValueOrDefault("1794:m_refs#") == 0 || np.Fields.GetValueOrDefault("1794:m_useOffsetPos") == 0)
                     ? FamilyCurveDriverKind.Generic : FamilyCurveDriverKind.Other;
+        if (np.Fields.TryGetValue("1794:m_refs#", out int referenceCount))
+        {
+            element.InstanceReferenceCount = referenceCount;
+            if (referenceCount == 0) element.InstanceIsAdaptiveComponent = false;
+            else if (np.Fields.TryGetValue("1794:m_refs@0", out int firstReference))
+                element.InstanceIsAdaptiveComponent = firstReference == TfClassNames.IdOf("FlexGeomInstFamRef");
+        }
 
         if (np.Fields.TryGetValue("1773:m_eSymbolicRepType", out int representation)) element.FamilySymbolicRepresentation = representation;
         if (np.Fields.TryGetValue("1773:m_eStructMaterialType", out int material)) element.FamilyStructuralMaterialType = material;
