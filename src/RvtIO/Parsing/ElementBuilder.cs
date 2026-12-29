@@ -5210,7 +5210,7 @@ internal static partial class ElementBuilder
             foreach (var (pid, v) in np.Doubles)
             {
                 if (!sceneOnly) storeIds.Add(pid);
-                if (pid != -1002053) Apply(pid, StorageType.Double, v, noRevitValue: !double.IsFinite(v) || Math.Abs(v) >= 1e29);
+                if (pid != -1002053) Apply(pid, StorageType.Double, v, noRevitValue: !Parameter.IsSetDouble(v));
             }
             foreach (var (pid, v) in np.Ints)
             {

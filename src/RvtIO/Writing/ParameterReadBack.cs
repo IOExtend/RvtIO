@@ -73,7 +73,11 @@ internal static class ParameterReadBack
         var (storage, matches) = Expected(edit);
         var values = new List<WideBlockWalker.Capture>();
         if (ParameterWriter.FindValue(walker, walk, edit, storage) is { } row)
+        {
+            if (row.Id.QueueIndex >= WideNativeParams.LeadingParameterStoreCount(walker, walk))
+                return false;
             values.Add(row.Value);
+        }
         if (NativeTextField.Find(walker, walk, edit.ParameterId, walker.Class(tag)?.Name, category) is { } field)
             values.Add(field);
         // The reader takes a built-in value from the family store only for the parameters in this list.
@@ -90,7 +94,7 @@ internal static class ParameterReadBack
         if (edit.Parameter == BuiltInParameter.ALL_MODEL_COST)
         {
             double cost = BinaryPrimitives.ReadDoubleLittleEndian(ParameterWriter.EncodeCost(edit.Value!));
-            return (StorageType.Double, value => value.Real == cost);
+            return (StorageType.Double, value => value.Real == cost && Parameter.IsSetDouble(value.Real));
         }
         if (edit.Parameter is BuiltInParameter.ALL_MODEL_IMAGE or BuiltInParameter.ALL_MODEL_TYPE_IMAGE)
         {
