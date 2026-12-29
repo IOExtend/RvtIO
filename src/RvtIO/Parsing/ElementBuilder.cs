@@ -5330,6 +5330,9 @@ internal static partial class ElementBuilder
             {
                 if (named.ParamId >= 0 || !NativeNamedParameters.VerifiedIds.Contains(named.ParamId)
                     || !ApiParameterDefinitions.TryGetStorage(named.ParamId, out var namedStorage)) continue;
+                // An instance Fire Rating default must not replace the type's stored rating.
+                if (isSymbolRecord && named.Instance && named.ParamId == (int)BuiltIns.BuiltInParameter.FIRE_RATING)
+                    continue;
                 bool namedUnset = (isSymbolRecord && named.Instance)
                     || (symbolAnalyticNone && named.ParamId is -1005430 or -1005432 or -1005433)
                     || namedStorage switch

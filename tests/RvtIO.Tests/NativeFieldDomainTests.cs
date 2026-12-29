@@ -70,6 +70,26 @@ public class NativeFieldDomainTests
         Assert.Null(scene.NativeCellClasses);
     }
 
+    [Theory]
+    [InlineData(true, "60 MIN")]
+    [InlineData(false, "45 MIN")]
+    public void SymbolFireRatingUsesOnlyTypeScopedNamedRows(bool instance, string expected)
+    {
+        const int rating = -1001206;
+        var state = new ParsingState();
+        state.ElemClassIdx[10] = 1829;
+        var native = state.NativeParams[10] = new TfBlockDeserializer.NativeParams();
+        native.Strings.Add((rating, "60 MIN"));
+        native.NamedParams.Add(new(rating, "45 MIN", 0, 0, 0, instance, false));
+        var symbol = new Element { Id = 10 };
+
+        ElementBuilder.ApplyNativeParams(new RevitFileInfo { Elements = [symbol] }, state);
+
+        var parameter = Assert.Single(symbol.ReadParameters, p => p.Id == rating);
+        Assert.Equal(expected, parameter.Value);
+        Assert.True(parameter.HasRevitValue);
+    }
+
     [Fact]
     public void NativeHostsKeepSeparateNumericallyOrderedListsWithSparseIndices()
     {
