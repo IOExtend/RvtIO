@@ -64,7 +64,7 @@ public class WideStairComponentTests
         Assert.Equal(100, stair.OwnerId);
         Assert.Equal([200, 250], stair.RunsAndLandings);
         Assert.Equal([300], stair.Supports);
-        Assert.Equal([12, 11], stair.MultistoryCopyLevelIds);
+        Assert.Equal([12, 11], stair.MultistoryCopyLevelIds!);
         Assert.Null(Read(0, Stair, (Helper, [200, 300]))!.MultistoryCopyLevelIds);
     }
 
