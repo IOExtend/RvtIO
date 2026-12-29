@@ -444,6 +444,8 @@ API between minor releases.
 
 ### Changed
 
+- Full JSON dumps (`--json-full` and `--full-json`) omit indentation by default. Add `--json-indent` for the previous formatting; JSON values and order are unchanged (#491).
+
 - PDF printing no longer reads the fonts installed on the machine or measures text with Windows, so a print has the same text
   layout on Windows, Linux and macOS. It embeds the bundled Liberation Sans and Liberation Mono for Arial and Courier New.
   Arial Narrow is drawn with Liberation Sans at 82% of its width and Arial Black with its bold face at 115%, which keeps their
