@@ -69,6 +69,21 @@ public class OwnSchemaCategoryAndTypeTests
         Assert.Equal(expected, element.CanTakeTypeFrom(other));
     }
 
+    /// <summary>The view of the project browser refers to the browser organizations of the file, which are symbols but no view types.</summary>
+    [Theory]
+    [InlineData("DBViewProject", "BrowserOrganization", false)]
+    [InlineData("DBViewProject", "DBViewType", true)]
+    [InlineData("DBViewProject", "DBViewTypeAreaPlan", true)]
+    [InlineData("Wall", "BrowserOrganization", true)]
+    public void OnlyAViewTypeIsTheTypeOfAView(string elementClass, string typeClass, bool expected)
+    {
+        var element = new Element { Id = 1, NativeRootClassName = elementClass, NativeIsSymbol = false,
+            NativeRootClassChain = elementClass == "DBViewProject" ? ["DBViewProject", "DBView", "Element"] : [elementClass, "Element"] };
+        var type = new Element { Id = 2, NativeRootClassName = typeClass, NativeIsSymbol = true,
+            NativeRootClassChain = typeClass == "DBViewTypeAreaPlan" ? [typeClass, "DBViewType", "Symbol"] : [typeClass, "Symbol"] };
+        Assert.Equal(expected, element.CanTakeTypeFrom(type));
+    }
+
     /// <summary>A bar refers to its own type and to the type of its hook, which another bar has as its type parameter: the parameters of
     /// the bar name the type it is known by, and also where no other element votes for that.</summary>
     [Theory]
