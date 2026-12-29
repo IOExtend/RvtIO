@@ -736,6 +736,8 @@ internal static partial class ElementBuilder
                     for (int index = 0; index < oldIndex; index++) oldToNew[index] = index;
                 }
             }
+            // As in the build of one block: the face kept stands for a repeated one that is drawn.
+            if (exists && !face.VoidForm && !face.EarlierState) uniqueFaces![newIndex].VoidForm = false;
             if (oldToNew != null) oldToNew[oldIndex] = newIndex;
         }
         if (uniqueFaces == null) return;
@@ -1154,6 +1156,7 @@ internal static partial class ElementBuilder
                 GeometryStyle = f.GeometryStyle,
                 MeshMarker = f.SourceFace != 0 ? f.SourceFace : f.MeshMarker,
                 PlacedFromRetired = f.Retired || f.PlacedFromRetired,
+                VoidForm = f.VoidForm,
                 MeshArcs = rigid ? f.MeshArcs?.Select(arc => arc.Transformed(Map, MapAxis, 1) with { Edge = arc.Edge }).ToArray() : null,
                 QuadratureArea = rigid ? f.QuadratureArea : null,
             });
@@ -1438,6 +1441,7 @@ internal static partial class ElementBuilder
                     GeometryStyle = face.GeometryStyle,
                     MeshMarker = face.SourceFace != 0 ? face.SourceFace : face.MeshMarker,
                     PlacedFromRetired = face.Retired || face.PlacedFromRetired,
+                    VoidForm = face.VoidForm,
                 });
             }
             if (oldToNew != null) oldToNew[oldIndex] = newIndex + 1;
@@ -1720,6 +1724,13 @@ internal static partial class ElementBuilder
         bool Supersedes(GRepFace face, int existing) => geo.Faces[existing].Retired
             && (face.GInfoFlags is not uint flags || (flags & DrawnBodyFace) == DrawnBodyFace);
 
+        // The face of a void form can have the outline of a face of the solid it cuts, and then stands for that one.
+        void StandsForDrawnFace(GRepFace face, int existing)
+        {
+            if (!ProductRules.IsVoidFormFace(face) && (face.GInfoFlags is not uint flags || (flags & ProductRules.FaceActiveFlag) != 0))
+                geo.Faces[existing].VoidForm = false;
+        }
+
         bool preserveSourceFaces = grep.PreserveSourceFaceIdentity;
         int lastEnvelope = -1;
         if (preserveSourceFaces)
@@ -1753,6 +1764,7 @@ internal static partial class ElementBuilder
                     if (!preserveSourceFaces && exists)
                     {
                         RecordDuplicate(grepFaceIndex, index);
+                        StandsForDrawnFace(fp, index);
                         if (!Supersedes(fp, index)) continue;
                         replaced = index;
                     }
@@ -1792,6 +1804,7 @@ internal static partial class ElementBuilder
                     GeometryStyle = fp.GeometryStyle,
                     GInfoFlags = fp.GInfoFlags,
                     GInfoTag = fp.GInfoTag ?? 0,
+                    VoidForm = ProductRules.IsVoidFormFace(fp),
                 };
                 if (replaced >= 0) geo.Faces[replaced] = gf;
                 else
@@ -1812,6 +1825,7 @@ internal static partial class ElementBuilder
                 if (exists)
                 {
                     RecordDuplicate(grepFaceIndex, index);
+                    StandsForDrawnFace(fp, index);
                     if (!Supersedes(fp, index)) continue;
                     replacedByCorners = index;
                 }
@@ -1836,6 +1850,7 @@ internal static partial class ElementBuilder
                 GeometryStyle = fp.GeometryStyle,
                 GInfoFlags = fp.GInfoFlags,
                 GInfoTag = fp.GInfoTag ?? 0,
+                VoidForm = ProductRules.IsVoidFormFace(fp),
             };
             if (fp.Envelope is { Length: 4 } env2)
             {

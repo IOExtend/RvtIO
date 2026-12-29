@@ -647,6 +647,10 @@ namespace RvtIO.Model
         /// Revit draws it.</summary>
         internal bool EarlierState => Retired || PlacedFromRetired;
 
+        /// <summary>Whether the face belongs to a void form alone (see <see cref="ProductRules.IsVoidFormFace"/>) and is not to be drawn. A
+        /// placed copy keeps it, having neither the flags nor the style of its own.</summary>
+        internal bool VoidForm { get; set; }
+
         /// <summary>The material of a face that was placed here from a nested symbol (GInstance); RenderStyleId is
         /// left unset for such faces. The solids of nested instances are collected like the instance's own.</summary>
         internal int? NestedRenderStyleId { get; set; }

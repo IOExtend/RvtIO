@@ -133,6 +133,7 @@ public static class ElementMeshes
             return placements.Count > 0 ? (placements, failed, untriangulatedInSymbols, ghosts) : null;
         }
 
+        var stairCopies = StairCopyRises(document);
         var elements = new List<ElementMesh>();
         var clock = progress == null ? null : System.Diagnostics.Stopwatch.StartNew();
         progress?.Report((0, drawable.Count));
@@ -187,6 +188,17 @@ public static class ElementMeshes
                     placedSymbols.TryAdd(placement.SymbolId, symbolCache[placement.SymbolId]!.Meshes);
                 int ownUntriangulated = Math.Max(0, body.UntriangulatedFaces - untriangulatedInSymbols);
                 int totalFailed = failedInSymbols + ownUntriangulated;
+                if (stairCopies.TryGetValue(element.Id, out var storeys))
+                {
+                    totalFailed *= storeys.Length + 1;
+                    placements.AddRange([.. storeys.SelectMany(rise => placements.Select(placement => placement with
+                    {
+                        Transform = placement.Transform with
+                        {
+                            Origin = placement.Transform.Origin with { Z = placement.Transform.Origin.Z + rise },
+                        },
+                    }))]);
+                }
                 elements.Add(new ElementMesh
                 {
                     ElementId = element.Id,
@@ -199,9 +211,14 @@ public static class ElementMeshes
             var (meshes, failed) = Draw(body, element.RootClassName != FamilyRules.ImportClass);
             // A face left out of the reader's triangulation of its trim loops (see GeometryData.UntriangulatedFaces).
             failed += body.UntriangulatedFaces;
-            // A body with nothing but earlier states (a curtain wall) has nothing to draw: it is not missing geometry.
+            if (stairCopies.TryGetValue(element.Id, out var rises))
+            {
+                failed *= rises.Length + 1;
+                meshes.AddRange([.. rises.SelectMany(rise => meshes.Select(mesh => Moved(mesh, [], [], [0, 0, rise])))]);
+            }
+            // A body with nothing but earlier states (a curtain wall) or voids has nothing to draw: it is not missing geometry.
             var bodyFaces = body.ReadFaces;
-            bool nothingToDraw = bodyFaces.Count > 0 && bodyFaces.All(face => face.EarlierState);
+            bool nothingToDraw = bodyFaces.Count > 0 && bodyFaces.All(face => face.EarlierState || face.VoidForm);
             elements.Add(new ElementMesh
             {
                 ElementId = element.Id,
@@ -232,6 +249,27 @@ public static class ElementMeshes
             GeometryUndecoded = info.WideLayoutNotRewritten && !info.SourceSchemaSceneGeometry,
             FamilyGaps = familyShape?.Gaps ?? (info.IsStandaloneFamily ? ["owner"] : []),
         };
+    }
+
+    /// <summary>How far above (feet) the runs, landings and supports of a stair stand again on each level a multistory stair repeats
+    /// it on, by element id. The file stores their geometry at the base level only. Railings are elements of their own, stored on
+    /// every level. A level without an elevation repeats nothing.</summary>
+    private static Dictionary<int, double[]> StairCopyRises(RvtDocument document)
+    {
+        var rises = new Dictionary<int, double[]>();
+        foreach (var stair in document.RawData.Elements)
+        {
+            if (stair.SerializedStairCopyLevelIds is not { Length: > 0 } levels || stair.SerializedStairCore is not { } core
+                || Elevation(stair.LookupParameter(BuiltInParameter.STAIRS_BASE_LEVEL_PARAM)?.Value) is not double bottom) continue;
+            double[] ofStair = [.. levels.Select(level => Elevation(level) - bottom).OfType<double>().Where(rise => rise != 0)];
+            if (ofStair.Length == 0) continue;
+            rises[stair.Id] = ofStair;
+            foreach (var component in core) rises[component.Id] = ofStair;
+        }
+        return rises;
+
+        double? Elevation(object? level) => level is int id && document.GetElement(id) is { CategoryId: (int)BuiltInCategory.OST_Levels } element
+            && element.LookupParameter(BuiltInParameter.LEVEL_ELEV)?.Value is double feet && double.IsFinite(feet) ? feet : null;
     }
 
     /// <summary>The material of a face: its own, else that of the symbol face it was placed from, else that of the graphics
@@ -1743,7 +1781,7 @@ public static class ElementMeshes
         int failed = 0;
         foreach (var face in faces)
         {
-            if (dropUntakenNodes && face.GeometryNode < 0 || face.EarlierState) continue;
+            if (dropUntakenNodes && face.GeometryNode < 0 || face.EarlierState || face.VoidForm) continue;
             int material = materialOf(face);
             if (first == null)
             {

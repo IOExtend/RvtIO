@@ -1892,6 +1892,7 @@ public partial class RvtFileReader
         public int? SystemOccurrenceType { get; init; }
         public List<CompoundLayer>? Layers { get; init; }
         public WideNativeParams.SceneMetadata SceneMetadata { get; init; }
+        public TfBlockDeserializer.StairComponentIds? StairComponents { get; init; }
         public WideNativeParams.HostCuts? HostCuts { get; init; }
         public WideNativeParams.SymbolCuts? SymbolCuts { get; init; }
         public FamilyInstanceData? IfcInstancePlacement { get; init; }
@@ -2048,6 +2049,8 @@ public partial class RvtFileReader
                     SystemDiscriminator = systemDiscriminator,
                     Layers = layers,
                     SceneMetadata = readSceneGeometry && own ? fields.ReadSceneMetadata(walk, cls) : default,
+                    // Only a scene draws the repeated storeys from here: the IFC export of this layout has its own stair sources.
+                    StairComponents = readSceneGeometry && sceneOnly && own ? fields.ReadStairComponents(walk, cls, owner) : null,
                     HostCuts = captureIfcHosts && own ? fields.IfcHostCuts(walk, cls) : null,
                     SymbolCuts = captureIfcHosts && own ? fields.IfcSymbolCuts(walk, cls) : null,
                     IfcInstancePlacement = placement,
@@ -2141,6 +2144,7 @@ public partial class RvtFileReader
                     state.MaterialAppearances[id] = material;
                     state.MaterialNames[id] = (1, material.Name);
                 }
+                if (source.StairComponents is { } stair) state.StairMembershipRoots[id] = new(1, stair);
                 if (source.HostCuts is { } cuts)
                 {
                     state.HostCuttingElementIds[id] = cuts.Cutters;

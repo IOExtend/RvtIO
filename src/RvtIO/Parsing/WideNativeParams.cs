@@ -131,6 +131,7 @@ internal sealed partial class WideNativeParams
     private string? ExtraKey(SchemaClass declaring, SchemaField field)
     {
         if (_captureSceneMetadata && SceneMetadataKey(declaring, field) is { } sceneMetadataKey) return sceneMetadataKey;
+        if (_captureSceneMetadata && StairComponentKey(declaring, field) is { } stairComponentKey) return stairComponentKey;
         if (_captureIfcHostMetadata && IfcHostKey(declaring, field) is { } ifcHostKey) return ifcHostKey;
         if (_captureIfcHostMetadata && IfcSymbolKey(declaring, field) is { } ifcSymbolKey) return ifcSymbolKey;
         if (_captureCurveLengths && (declaring.Name, field.Name) is

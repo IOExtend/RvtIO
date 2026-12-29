@@ -54,7 +54,7 @@ public class WideElementRecordsTests
     private sealed record Ids(int Identifier, int ElementId, int ElemRec, int ElemTable, int Header, int Element, int Wall, int Other, int Level);
 
     private static (byte[] Stream, Ids Ids) BuildSchema(
-        string originalClassName = "OriginalElementId", bool model = false, bool routedRoots = false)
+        string originalClassName = "OriginalElementId", bool model = false, bool routedRoots = false, bool stair = false)
     {
         var w = new SchemaWriter();
         int identifier = w.Add("Identifier", 0, Scalar("m_id64", 11));
@@ -88,6 +88,12 @@ public class WideElementRecordsTests
             w.Add("AllProjectPhases", element, Array("m_phaseIds", elementId));
             int member = w.Add("std::pair< int, ElementId >", 0, Scalar("first", 4), Ref("second", elementId));
             w.Add("GridChain", element, ("commonText", 8, 96, 0), Array("m_curveTagToGridsInChain", member));
+        }
+        if (stair)
+        {
+            w.Add("StairsElement", element, Pointer("m_cellList"));
+            w.Add("CellList", 0, ("m_cells", 0x0E, 0x51, 0));
+            w.Add("StairsElementGroupHelper", 0, Array("m_runAndLandings", elementId), Array("m_supports", elementId));
         }
         return (w.ToArray(), new Ids(identifier, elementId, rec, table, header, element, wall, other, level));
     }
@@ -620,6 +626,38 @@ public class WideElementRecordsTests
                 .. BitConverter.GetBytes(2), .. BitConverter.GetBytes(phase), .. BitConverter.GetBytes(0L)]);
             return new([header, block], [new(101, 1, 0, header.Length), new(102, 1, header.Length, block.Length)], 8, partition);
         }
+    }
+
+    // The IFC export of this layout takes the parts of a stair from sources of its own.
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void OnlyASceneReadsThePartsOfAStair(bool readSceneGeometry, bool sceneOnly)
+    {
+        var (stream, ids) = BuildSchema(model: true, stair: true);
+        var schema = FileSchema.Parse(stream)!;
+        ushort Id(string name) => (ushort)schema.ByName(name)!.Id;
+        var header = Record(ids, 1, [], -2000120);
+        var block = Frame(1, 0, [.. BitConverter.GetBytes(Id("StairsElement")), .. BitConverter.GetBytes(1L),
+            .. BitConverter.GetBytes(22), .. BitConverter.GetBytes(Id("CellList")),
+            .. BitConverter.GetBytes(1), .. BitConverter.GetBytes(23), .. BitConverter.GetBytes(Id("StairsElementGroupHelper")),
+            .. BitConverter.GetBytes(1), .. BitConverter.GetBytes(200L), .. BitConverter.GetBytes(1), .. BitConverter.GetBytes(300L)]);
+        var part = new PartitionFraming.Framed([header, block],
+            [new(101, 1, 0, header.Length), new(102, 1, header.Length, block.Length)], 8, 1);
+        var state = new ParsingState { AllKnownIds = [1] };
+        using var container = new MemoryStream();
+        using var root = OpenMcdf.RootStorage.Create(container, OpenMcdf.Version.V3);
+
+        RvtFileReader.ReadWideElementIndex(root, state, [part.Segments], [part], schema, null, readSceneGeometry, sceneOnly);
+
+        if (readSceneGeometry && sceneOnly)
+        {
+            var stair = Assert.Single(state.StairMembershipRoots).Value.Value!;
+            Assert.Equal([200], stair.RunsAndLandings);
+            Assert.Equal([300], stair.Supports);
+        }
+        else Assert.Empty(state.StairMembershipRoots);
     }
 
     [Theory]

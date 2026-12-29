@@ -126,6 +126,38 @@ public class ElementParameterArchiveTests
         Assert.Equal("cm", element.ReadParameters[7].UnitSymbol);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void AnArchivedParameterKeepsWhetherItsValueIsTheOneOfTheFile(bool equals, bool replaces)
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        // Metadata keeps a built-in out of the short references, which hold every mark.
+        Parameter Make(int id) => new()
+        {
+            Id = id, StorageType = StorageType.Double, Value = 1.5, UnitSymbol = "mm",
+            EqualsNativeFields = equals, ReplacesNativeFields = replaces,
+        };
+        var element = new Element { Parameters = [Make(-1001105), Make(12), new() { Id = 13, Value = "tail" }] };
+        archive.Archive(element);
+
+        var missing = new HashSet<int> { 12, 13, 14 };
+        element.RemovePresentPositiveParameterIds(missing);
+        Assert.Equal([14], missing);
+        foreach (var restored in element.ReadParameters.Take(2))
+        {
+            Assert.Equal(1.5, restored.Value);
+            Assert.Equal("mm", restored.UnitSymbol);
+            Assert.False(restored.FromNativeFields);
+            Assert.Equal(equals, restored.EqualsNativeFields);
+            Assert.Equal(replaces, restored.ReplacesNativeFields);
+        }
+        Assert.Equal("tail", element.ReadParameters[2].Value);
+    }
+
     [Fact]
     public void AnUnassignedBuiltInReferenceFailsBothArchiveReaders()
     {

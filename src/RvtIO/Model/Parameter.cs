@@ -324,7 +324,7 @@ namespace RvtIO.Model
         [System.Text.Json.Serialization.JsonIgnore]
         internal bool FromNativeFields { get => Has(NativeFieldsFlag); set => Set(NativeFieldsFlag, value); }
 
-        /// <summary>The value was there before <c>ApplyNativeParams</c>, which found the same one in the file. An archived list does not keep this mark.</summary>
+        /// <summary>The value was there before <c>ApplyNativeParams</c>, which found the same one in the file.</summary>
         internal bool EqualsNativeFields { get => Has(NativeValueFlag); set => Set(NativeValueFlag, value); }
 
         /// <summary>A later rule of the reader put its own value in place of the one the file stores.</summary>

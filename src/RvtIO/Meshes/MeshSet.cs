@@ -32,7 +32,8 @@ public sealed class ElementMesh
     /// <summary>The id of the element.</summary>
     public int ElementId { get; init; }
 
-    /// <summary>The triangles of the element itself, one mesh per material, in the coordinates of the document.</summary>
+    /// <summary>The triangles of the element itself, one mesh per material, in the coordinates of the document. A part of a multistory
+    /// stair has them once for every level the stair stands on.</summary>
     public IReadOnlyList<TriangleMesh> Meshes { get; init; } = [];
 
     /// <summary>Symbols (<see cref="MeshSet.Symbols"/>) that make up the rest of the element, each drawn by its transform. A placement

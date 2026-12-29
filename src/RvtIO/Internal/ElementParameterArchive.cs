@@ -32,6 +32,8 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         ReadOnly = 1, Approximate = 2, Missing = 4, ResolvedZero = 8, Native = 16, Metadata = 32, SharedMetadata = 64,
     }
 
+    private const int StorageTypeMask = 7, EqualsNativeMark = 8, ReplacesNativeMark = 16;
+
     private readonly record struct FamilyLevel(int Index, int Id, bool Edited = false);
 
     private enum DimensionValue : byte { Absent, Other, Double }
@@ -418,7 +420,9 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         if (metadataIndex >= 0) flags |= ParameterFlags.SharedMetadata;
         writer.Write((byte)flags);
         writer.Write(parameter.Id);
-        writer.Write7BitEncodedInt((int)parameter.StorageType);
+        // The flag byte is full: two marks go above the storage type.
+        writer.Write7BitEncodedInt((int)parameter.StorageType | (parameter.EqualsNativeFields ? EqualsNativeMark : 0)
+            | (parameter.ReplacesNativeFields ? ReplacesNativeMark : 0));
         WriteValue(writer, parameter.Value);
         WriteDefinition(writer, parameter.DefinitionFields);
         if (metadata == null) return;
@@ -515,7 +519,8 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
                 }
                 var flags = (ParameterFlags)header;
                 int id = reader.ReadInt32();
-                StorageType storageType = (StorageType)reader.Read7BitEncodedInt();
+                int typeAndMarks = reader.Read7BitEncodedInt();
+                var storageType = (StorageType)(typeAndMarks & StorageTypeMask);
                 object? value = ReadValue(ref reader);
                 var parameter = ReadParameter(ref reader);
                 parameter.Id = id;
@@ -526,6 +531,8 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
                 parameter.HasNoRevitValue = (flags & ParameterFlags.Missing) != 0;
                 parameter.HasResolvedZeroElementId = (flags & ParameterFlags.ResolvedZero) != 0;
                 parameter.FromNativeFields = (flags & ParameterFlags.Native) != 0;
+                parameter.EqualsNativeFields = (typeAndMarks & EqualsNativeMark) != 0;
+                parameter.ReplacesNativeFields = (typeAndMarks & ReplacesNativeMark) != 0;
                 parameters[i] = parameter;
                 if ((flags & ParameterFlags.Metadata) != 0)
                     parameter.RestoreSupplementalMetadata((flags & ParameterFlags.SharedMetadata) != 0

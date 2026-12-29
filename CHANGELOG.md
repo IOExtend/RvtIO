@@ -451,6 +451,14 @@ API between minor releases.
   (`MULLION_POSITION`), in the scene and in the full JSON. In files of Revit 2023 and later it has its material too, also in the
   compact JSON; before, only a file of Revit 2022 had it. A position other than `Perpendicular to Face` is in the full JSON only,
   because the text Revit shows for it is not known.
+- A scene read with `RvtSceneOptions.ReadSourceSceneGeometry` and `CreatePartitionScratch`, as in the browser, lists the values the
+  reader has both from its own rules and from the file: the base offset, unconnected height and top offset of a wall, the offset of
+  a sill, widths and thicknesses. The scratch storage of the parameters dropped the mark that tells such a value from a default.
+- The runs, landings and supports of a multistory stair are drawn on every level it is repeated on (`ElementMeshes`, and so the
+  scene and GLB): the file stores them at the base level only. Its railings are stored on every level and stay as they are. The
+  source geometry read of a scene now takes the levels from the class schema of the file too.
+- The unfilled faces of a void form (the cut of a roof window or a sink) are no longer drawn as a box around the solid geometry
+  beside it (`ElementMeshes`, and so the scene and GLB).
 - A crafted file of a few kilobytes no longer ends the process with a stack overflow or keeps the reader busy without end. A class
   table that nests its templates, inline definitions or classes held by value deeper than 64, or in which a class holds itself or more
   than 100,000 parts by value, is refused like a damaged one, and a walk over a payload stops at a step budget set by its size, so
