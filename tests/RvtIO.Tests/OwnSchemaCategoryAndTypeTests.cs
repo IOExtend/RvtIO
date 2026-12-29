@@ -85,13 +85,15 @@ public class OwnSchemaCategoryAndTypeTests
     }
 
     /// <summary>A run refers to its own type and to the type of its support, which another run has as its type parameter: where the file names
-    /// the type of the run, its parameters name that one. A type picked among the references gives way to the vote, and stands in where
-    /// there is none for an element whose header stores a category. An element that watches a link stores none and has no type.</summary>
+    /// the type of the run, its parameters name that one. So do they with a type that was
+    /// picked among the references, for the element is named by that one. Where the header stores no category, as for an element that watches
+    /// a link, the vote has to find the same type.</summary>
     [Theory]
     [InlineData(true, false, true, 1004)]
     [InlineData(false, false, true, 1004)]
-    [InlineData(true, true, true, 1005)]
+    [InlineData(true, true, true, 1004)]
     [InlineData(false, true, true, 1004)]
+    [InlineData(true, true, false, null)]
     [InlineData(false, true, false, null)]
     public void TheTypeParametersNameTheTypeTheElementIsKnownBy(bool support, bool picked, bool headerCategory, int? expected)
     {
@@ -114,6 +116,73 @@ public class OwnSchemaCategoryAndTypeTests
         foreach (int id in new[] { -1002050, -1002052, -1002000 }) Assert.Equal(expected, run.ParameterById(id)?.Value as int?);
     }
 
+    /// <summary>A run that names no type refers to two symbols of its category, and another run stores the second one. The vote decides once: the
+    /// type id, the type parameters and the name follow the same symbol, also in the document made of the elements.</summary>
+    [Theory]
+    [InlineData(true, 1005)]
+    [InlineData(false, 1004)]
+    public void APickedTypeIsTheOneOfTheParametersAndTheName(bool voted, int expected)
+    {
+        static Element Of(int id, string name, bool symbol, params int[] references) => new()
+        {
+            Id = id, TypeId = -1, CategoryId = -2000920, NativeRootClassName = name, NativeIsSymbol = symbol, References = [.. references],
+            NativeHeaderCategoryId = -2000920, ReadByOwnSchema = true,
+        };
+        var (first, second) = (Of(1004, "StairsRunType", true), Of(1005, "StairsRunType", true));
+        (first.Name, second.Name) = ("First", "Second");
+        var run = Of(1006, "StairsRun", false, 1004, 1005);
+        var other = Of(1007, "StairsRun", false, 1005);
+        if (voted)
+        {
+            other.TypeId = 1005;
+            other.Parameters.Add(BipHelpers.MakeBipParam(-1002050, "ELEM_TYPE_PARAM", StorageType.ElementId, 1005));
+        }
+        else other.References = [];
+        var info = new RevitFileInfo();
+        info.Elements.AddRange([first, second, run, other]);
+
+        ElementBuilder.PostProcess(info, OwnState());
+
+        foreach (var element in new[] { run, RvtDocument.FromInfo(info).Elements.Single(e => e.Id == 1006) })
+        {
+            Assert.Equal(expected, element.TypeElementId);
+            foreach (int id in new[] { -1002050, -1002052, -1002000 }) Assert.Equal(expected, element.ParameterById(id)?.Value);
+            Assert.Equal(expected == 1005 ? "Second" : "First", element.Name);
+        }
+    }
+
+    /// <summary>A viewport names its drawing and the view it shows, and that view stores its type: the drawing takes that one of the view types
+    /// it refers to, in any order, and whether the viewport or another view type has the lowest id. It takes no view type it does not refer to.</summary>
+    [Theory]
+    [InlineData(1002, true, true, 1005)]
+    [InlineData(1002, false, true, 1005)]
+    [InlineData(1009, true, true, 1005)]
+    [InlineData(1009, false, true, 1005)]
+    [InlineData(1002, true, false, -1)]
+    public void ADrawingTakesTheTypeOfTheViewItsViewportShows(int viewportId, bool otherFirst, bool refersToTypes, int expected)
+    {
+        static Element Of(int id, string name, bool symbol, params int[] references) => new()
+        {
+            Id = id, TypeId = -1, CategoryId = -2000510, NativeRootClassName = name, NativeIsSymbol = symbol, References = [.. references],
+            NativeHeaderCategoryId = -2000510, ReadByOwnSchema = true,
+        };
+        int[] types = !refersToTypes ? [] : otherFirst ? [1004, 1005] : [1005, 1004];
+        var drawing = Of(1006, "DBDrawing", false, [viewportId, .. types]);
+        var info = new RevitFileInfo();
+        info.Elements.AddRange([Of(viewportId, "Viewport", false), Of(1004, "DBViewType", true), Of(1005, "DBViewType", true), drawing]);
+        var state = OwnState();
+        var (viewport, view) = (new TfBlockDeserializer.NativeParams(), new TfBlockDeserializer.NativeParams());
+        viewport.Fields["1990:m_dbDrawingId"] = 1006;
+        viewport.Fields["1990:m_dbViewId"] = 1008;
+        view.Fields["m_dbViewTypeId"] = 1005;
+        (state.NativeParams[(uint)viewportId], state.NativeParams[1008]) = (viewport, view);
+
+        ElementBuilder.PostProcess(info, state);
+
+        Assert.Equal(expected, drawing.TypeElementId);
+        Assert.Equal(expected > 0 ? expected : null, drawing.ParameterById(-1002050)?.Value as int?);
+    }
+
     /// <summary>The type of a bar is a bar type, also where its type was picked among its references and several bars refer to the hook, one of
     /// which has it as its type parameter: the vote finds the bar type, and the hook has no part in it.</summary>
     [Theory]
@@ -127,17 +196,15 @@ public class OwnSchemaCategoryAndTypeTests
             Id = id, TypeId = -1, CategoryId = -2009000, NativeRootClassName = name, NativeIsSymbol = symbol, References = [.. references],
         };
         var bar = Of(1006, rootClass, false, 1005, 1004);
-        bar.TypeId = 1004;
         bar.NativeHeaderCategoryId = -2009000;
         var hooked = Of(1007, rootClass, false, 1005);
         hooked.Parameters.Add(BipHelpers.MakeBipParam(-1002050, "ELEM_TYPE_PARAM", StorageType.ElementId, 1005));
         var info = new RevitFileInfo();
         info.Elements.AddRange([Of(1004, "RebarBarType", true), Of(1005, "RebarHookType", true), bar, hooked, Of(1008, rootClass, false, 1005)]);
-        var state = OwnState();
-        state.PickedTypes.Add(1006);
 
-        ElementBuilder.ResolveTypeParams(info, info.Elements.ToDictionary(e => e.Id), state);
+        ElementBuilder.PostProcess(info, OwnState());
 
+        Assert.Equal(expected, bar.TypeElementId);
         foreach (int id in new[] { -1002050, -1002052, -1002000 }) Assert.Equal(expected, bar.ParameterById(id)?.Value);
     }
 
@@ -291,7 +358,7 @@ public class OwnSchemaCategoryAndTypeTests
         static Element Of(int id, string rootClass, bool symbol) =>
             new() { Id = id, CategoryId = -2000279, NativeRootClassName = rootClass, NativeIsSymbol = symbol };
         var element = Of(1006, ofViewer ? "Viewer" : "DBDrawing", false);
-        element.References = [1002, 1004];
+        element.References = [1002, 1004, 1003, 1005];
         var state = OwnState();
         var native = new TfBlockDeserializer.NativeParams();
         state.NativeParams[1006] = native;

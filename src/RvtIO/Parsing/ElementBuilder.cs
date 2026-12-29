@@ -2307,19 +2307,18 @@ internal static partial class ElementBuilder
     private static string? ShownViewName(uint eid, ParsingState state)
     {
         uint viewportId = eid;
-        if (state.NativeRootClassNames.GetValueOrDefault(eid) == "DBDrawing")
-        {
-            var owners = DrawingViewports.GetValue(state, s =>
-            {
-                var map = new Dictionary<uint, uint>();
-                foreach (var (id, record) in s.NativeParams)
-                    if (record.Fields.TryGetValue("1990:m_dbDrawingId", out int drawing) && drawing > 0) map.TryAdd((uint)drawing, id);
-                return map;
-            });
-            if (!owners.TryGetValue(eid, out viewportId)) return null;
-        }
+        if (state.NativeRootClassNames.GetValueOrDefault(eid) == "DBDrawing" && !ViewportsOfDrawings(state).TryGetValue(eid, out viewportId)) return null;
         return StoredViewName(eid, viewportId, "1990:m_dbViewId", state);
     }
+
+    /// <summary>The viewport that names each drawing in Viewport.m_dbDrawingId.</summary>
+    private static Dictionary<uint, uint> ViewportsOfDrawings(ParsingState state) => DrawingViewports.GetValue(state, s =>
+    {
+        var map = new Dictionary<uint, uint>();
+        foreach (var (id, record) in s.NativeParams)
+            if (record.Fields.TryGetValue("1990:m_dbDrawingId", out int drawing) && drawing > 0) map.TryAdd((uint)drawing, id);
+        return map;
+    });
 
     /// <summary>The stored name of the view whose identifier <paramref name="field"/> of <paramref name="holder"/> holds.</summary>
     private static string? StoredViewName(uint eid, uint holder, string field, ParsingState state)
@@ -2692,17 +2691,19 @@ internal static partial class ElementBuilder
 
     /// <summary>In a file read by its own schema, the symbol an element refers to where its type was guessed to be a viewport, which is no
     /// type; the guess itself where it refers to none. A viewer refers to its viewport and to the view type. The same holds for a viewer whose
-    /// own category was only guessed from its family (<paramref name="categoryOfFamily"/>) and whose type was guessed to be a view by it. The
-    /// view type stored for the element or for its view comes first, then a view type it refers to, then another symbol; a symbol of another
-    /// category is none of them, for the element refers to the types of its texts and lines too.</summary>
+    /// own category was only guessed from its family (<paramref name="categoryOfFamily"/>) and whose type was guessed to be a view by it. Of
+    /// the symbols it refers to, the view type stored for the element or for its view comes first, also before a guessed view type, then any
+    /// view type, then another symbol. A symbol of another category is none of them: the element refers to the types of its texts and lines
+    /// too. A view type it does not refer to is no type of it either (a drawing has none).</summary>
     internal static int SymbolBeforeViewport(Element e, int guess, IReadOnlyDictionary<int, Element> byId, ParsingState? state,
         bool categoryOfFamily = false)
     {
         if (state?.ReadsOwnLayout != true || byId.GetValueOrDefault(guess) is not { } target) return guess;
+        if ((target.NativeRootClassName == "Viewport" || IsViewType(target)) && StoredViewType(e, state) is int stored
+            && byId.GetValueOrDefault(stored) is { NativeIsSymbol: true } type && IsViewType(type) && e.CanTakeTypeFrom(type)
+            && e.ReadReferences?.Contains(stored) == true) return stored;
         if (target.NativeRootClassName != "Viewport"
             && !(categoryOfFamily && e.NativeRootClassName == "Viewer" && target.NativeIsSymbol == false)) return guess;
-        if (StoredViewType(e, state) is int stored && byId.GetValueOrDefault(stored) is { NativeIsSymbol: true } type
-            && IsViewType(type) && e.CanTakeTypeFrom(type)) return stored;
         int found = guess;
         foreach (int r in e.ReadReferences ?? [])
         {
@@ -2717,14 +2718,19 @@ internal static partial class ElementBuilder
             symbol.NativeRootClassName == "DBViewType" || symbol.NativeRootClassChain?.Contains("DBViewType") == true;
     }
 
-    /// <summary>The view type a view stores, or the one the view of a viewer stores.</summary>
+    /// <summary>The view type a view stores, or the one stored by the view of a viewer or by the view a drawing shows: the viewport of the
+    /// drawing names both.</summary>
     private static int? StoredViewType(Element e, ParsingState state)
     {
-        const string viewType = "m_dbViewTypeId";
-        if (state.NativeParams.GetValueOrDefault((uint)e.Id)?.Fields is not { } fields) return null;
-        if (fields.TryGetValue(viewType, out int own) && own > 0) return own;
-        return fields.TryGetValue(WideNativeParams.ViewerViewKey, out int view) && view > 0
-            && state.NativeParams.GetValueOrDefault((uint)view)?.Fields.TryGetValue(viewType, out int ofView) == true && ofView > 0 ? ofView : null;
+        uint id = (uint)e.Id;
+        if (Stored(id, "m_dbViewTypeId") is int own) return own;
+        int? view = e.NativeRootClassName == "DBDrawing"
+            ? ViewportsOfDrawings(state).TryGetValue(id, out uint viewport) ? Stored(viewport, "1990:m_dbViewId") : null
+            : Stored(id, WideNativeParams.ViewerViewKey);
+        return view is int shown ? Stored((uint)shown, "m_dbViewTypeId") : null;
+
+        int? Stored(uint holder, string field) =>
+            state.NativeParams.TryGetValue(holder, out var record) && record.Fields.TryGetValue(field, out int value) && value > 0 ? value : null;
     }
 
     /// <summary>The element can take its type from the other one: it is a type for it, or it stands for the symbol the element refers to
@@ -2738,6 +2744,77 @@ internal static partial class ElementBuilder
     private static bool IsViewportWithoutType(Element e, int guess, IReadOnlyDictionary<int, Element> byId, ParsingState? state) =>
         state?.ReadsOwnLayout == true && e.NativeRootClassName is "Viewport" or "DBDrawing"
         && byId.GetValueOrDefault(guess)?.NativeIsSymbol == false;
+
+    /// <summary>The vote for the type of an element that names none: which of the elements it refers to the others of its category refer to
+    /// as well, or have as their type.</summary>
+    private sealed class TypeVotes
+    {
+        private readonly IReadOnlyDictionary<int, Element> _byId;
+        private readonly ParsingState? _state;
+        // Type element ids that some element already carries (from the binary body).
+        private readonly HashSet<int> _seed = new();
+        // For each candidate id, how many distinct elements of each category reference it. A type
+        // element is referenced predominantly by its instances (one category).
+        private readonly Dictionary<int, (int Category, int Count, int Total)> _refCat = new();
+        private readonly Dictionary<(int Reference, int Category), int> _otherCategories = new();
+
+        internal TypeVotes(RevitFileInfo info, IReadOnlyDictionary<int, Element> byId, ParsingState? state)
+        {
+            (_byId, _state) = (byId, state);
+            var seenRefs = new HashSet<int>();
+            foreach (var e in CollectionsMarshal.AsSpan(info.Elements))
+            {
+                int t = e.FirstTypeVote;
+                if (t > 0) _seed.Add(t);
+                if (e.TypeGuessOnNoType > 1000) _seed.Add(e.TypeGuessOnNoType);
+                // Symbol definitions reference other symbols without being occurrences of them.
+                if (e.SymbolFamilyId.HasValue || e.ReadReferences is not { Count: > 0 } || e.CategoryId is not int c) continue;
+                seenRefs.Clear();
+                foreach (var r in e.ReadReferences)
+                {
+                    if (r <= 1000 || !seenRefs.Add(r) || byId.TryGetValue(r, out var target) && !e.CanInferTypeFrom(target)) continue;
+                    ref var votes = ref CollectionsMarshal.GetValueRefOrAddDefault(_refCat, r, out bool exists);
+                    if (!exists) votes.Category = c;
+                    votes.Total++;
+                    if (votes.Category == c) votes.Count++;
+                    else CollectionsMarshal.GetValueRefOrAddDefault(_otherCategories, (r, c), out _)++;
+                }
+            }
+        }
+
+        /// <summary>The element the vote takes for the type, or -1.</summary>
+        internal int Choose(Element e)
+        {
+            int chosen = -1;
+            if (e.ReadReferences is not { } references) return chosen;
+            if (e.CategoryId is not int category)
+            {
+                // No category to disambiguate by - only trust a referenced known type.
+                foreach (var r in references)
+                    if (r > 1000 && r != e.Id && _seed.Contains(r) && (!_byId.TryGetValue(r, out var known) || LeadsToType(e, known, _byId, _state))) return r;
+                return chosen;
+            }
+            int bestScore = -1;
+            // Votes are fixed. A repeated candidate has the same score and cannot win a tie.
+            foreach (var r in references)
+            {
+                if (r <= 1000 || r == e.Id) continue;
+                // candidate's own category must be compatible (null or same) - excludes
+                // levels/phases.
+                if (_byId.TryGetValue(r, out var re) && (!LeadsToType(e, re, _byId, _state) || re.CategoryId.HasValue && re.CategoryId != category)) continue;
+
+                _refCat.TryGetValue(r, out var votes);
+                int n = votes.Category == category ? votes.Count : _otherCategories.GetValueOrDefault((r, category));
+                bool knownType = _seed.Contains(r);
+                bool qualifies = (n >= 2 && votes.Total > 0 && (double)n / votes.Total >= 0.6) || knownType;
+                if (!qualifies) continue;
+
+                int score = n + (knownType ? 100 : 0);
+                if (score > bestScore) { bestScore = score; chosen = r; }
+            }
+            return chosen;
+        }
+    }
 
     /// <summary>
     /// Resolve ELEM_TYPE_PARAM / ELEM_FAMILY_AND_TYPE_PARAM / SYMBOL_ID_PARAM to the real type
@@ -2793,78 +2870,24 @@ internal static partial class ElementBuilder
             AddMissingTypeParameters(e, t, includeFamily: true);
         }
 
-        // Seed: type element ids that some element already carries (from the binary body).
-        var seed = new HashSet<int>();
-        // For each candidate id, how many distinct elements of each category reference it. A type
-        // element is referenced predominantly by its instances (one category).
+        var votes = new TypeVotes(info, byId, state);
         var unresolved = new List<Element>();
-        var refCat = new Dictionary<int, (int Category, int Count, int Total)>();
-        var otherCategories = new Dictionary<(int Reference, int Category), int>();
-        var seenRefs = new HashSet<int>();
         foreach (var e in CollectionsMarshal.AsSpan(info.Elements))
-        {
-            int t = e.FirstTypeVote;
-            if (t > 0) seed.Add(t);
-            if (e.TypeGuessOnNoType > 1000) seed.Add(e.TypeGuessOnNoType);
-            // Symbol definitions reference other symbols without being occurrences of them.
-            if (e.SymbolFamilyId.HasValue || e.ReadReferences is not { Count: > 0 }) continue;
-            if (t <= 0 && e.TypeGuessOnNoType == 0 && state?.HasNoType((uint)e.Id) != true) unresolved.Add(e); // a style or a category element has no type
-            if (e.CategoryId is not int c) continue;
-            seenRefs.Clear();
-            foreach (var r in e.ReadReferences)
-            {
-                if (r <= 1000 || !seenRefs.Add(r) || Excluded(e, r)) continue;
-                ref var votes = ref System.Runtime.InteropServices.CollectionsMarshal.GetValueRefOrAddDefault(refCat, r, out bool exists);
-                if (!exists) votes.Category = c;
-                votes.Total++;
-                if (votes.Category == c) votes.Count++;
-                else
-                    System.Runtime.InteropServices.CollectionsMarshal.GetValueRefOrAddDefault(otherCategories, (r, c), out _)++;
-            }
-        }
+            if (e.FirstTypeVote <= 0 && !e.SymbolFamilyId.HasValue && e.ReadReferences is { Count: > 0 }
+                && e.TypeGuessOnNoType == 0 && state?.HasNoType((uint)e.Id) != true) unresolved.Add(e); // a style or a category element has no type
 
         foreach (var e in ElementsWithParameterEdits(unresolved, archiveParameters))
         {
-            if (e.ReadReferences is not { } references) continue;
-            int chosen = -1;
-            // The element can be known by a type already. Where the file names it, the parameters name that one, not another symbol the
-            // element refers to (the hook of a bar); a type that was itself picked among the references is only taken when the vote finds none.
+            if (e.ReadReferences is null) continue;
+            // The element can be known by a type already: the parameters name that one, not another symbol the element refers to (the hook
+            // of a bar). An element whose header stores no category (a font, a warning) is none that has a type: one that was only picked
+            // among its references needs the vote for it.
             int typeById = state?.ReadsOwnLayout == true && e.TypeId > 0 && byId.TryGetValue(e.TypeId, out var typeOfElement)
                 && typeOfElement.NativeIsSymbol == true && e.CanTakeTypeFrom(typeOfElement) ? e.TypeId : -1;
-            bool pickedType = state?.PickedTypes.Contains((uint)e.Id) == true;
-            if (typeById > 0 && !pickedType) chosen = typeById;
-            else if (!e.CategoryId.HasValue)
-            {
-                // No category to disambiguate by - only trust a referenced known type.
-                foreach (var r in references)
-                    if (r > 1000 && r != e.Id && seed.Contains(r) && (!byId.TryGetValue(r, out var known) || LeadsToType(e, known, byId, state))) { chosen = r; break; }
-            }
-            else
-            {
-                int C = e.CategoryId.Value;
-                int bestScore = -1;
-                // Votes are fixed. A repeated candidate has the same score and cannot win a tie.
-                foreach (var r in references)
-                {
-                    if (r <= 1000 || r == e.Id) continue;
-                    // candidate's own category must be compatible (null or same) - excludes
-                    // levels/phases.
-                    if (byId.TryGetValue(r, out var re) && (!LeadsToType(e, re, byId, state) || re.CategoryId.HasValue && re.CategoryId != C)) continue;
-
-                    refCat.TryGetValue(r, out var votes);
-                    int n = votes.Category == C ? votes.Count : otherCategories.GetValueOrDefault((r, C));
-                    bool knownType = seed.Contains(r);
-                    bool qualifies = (n >= 2 && votes.Total > 0 && (double)n / votes.Total >= 0.6) || knownType;
-                    if (!qualifies) continue;
-
-                    int score = n + (knownType ? 100 : 0);
-                    if (score > bestScore) { bestScore = score; chosen = r; }
-                }
-            }
-
-            // An element whose header stores no category (a font, a warning) is none that has a type.
-            if (chosen < 0 && pickedType && e.NativeHeaderCategoryId is int stored && stored != Compact.CompactHeaderCategory.NullCategory)
-                chosen = typeById;
+            bool needsVote = typeById > 0 && state!.PickedTypes.Contains((uint)e.Id)
+                && e.NativeHeaderCategoryId is null or Compact.CompactHeaderCategory.NullCategory;
+            int chosen = typeById > 0 && !needsVote ? typeById : votes.Choose(e);
+            if (needsVote && chosen != typeById) continue;
             if (chosen < 0) continue;
             chosen = TypeOfGuess(e, SymbolBeforeViewport(e, chosen, byId, state));
             if (chosen <= 0) continue;
@@ -8761,6 +8784,7 @@ internal static partial class ElementBuilder
 
         ComputeWallSolids(rvtInfo.Elements);
 
+        var picked = new List<Element>();
         var viewersOfGuessedViews = new HashSet<int>();   // their type is the view type that SymbolBeforeViewport put in place of the view
         // Resolve TypeId independently: ElemTable contains no type element id. The parameters are tried in the order of
         // the direct type links above.
@@ -8776,12 +8800,13 @@ internal static partial class ElementBuilder
             if (currentValid) continue;
 
             int? resolved = null;
+            bool named = false;
             foreach (var paramId in typeParamIds)
             {
                 int v = e.ReadTypeParameterReference(paramId).TargetId;
                 if (v > 0 && elemByIdLookup.TryGetValue(v, out var paramTarget)
                     && (paramTarget.CategoryId == e.CategoryId || !e.CategoryId.HasValue))
-                { resolved = v; break; }
+                { resolved = v; named = true; break; }
             }
             // Room separation lines reference other boundaries, but have no Revit type.
             if (resolved == null && !e.SymbolFamilyId.HasValue && e.ReadReferences != null && e.CategoryId.HasValue
@@ -8806,7 +8831,7 @@ internal static partial class ElementBuilder
             if (!NoType(resolved.Value) && !IsViewportWithoutType(e, resolved.Value, elemByIdLookup, state))
             {
                 e.TypeId = resolved.Value;
-                state?.PickedTypes.Add((uint)e.Id);
+                if (!named && state?.ReadsOwnLayout == true) picked.Add(e);
                 continue;
             }
             // A graphic style or a category element is no type: the element keeps no type id. The parameters that hold no element
@@ -8817,6 +8842,20 @@ internal static partial class ElementBuilder
                 var reference = e.ReadTypeParameterReference(paramId);
                 if (reference.IsPresent && !(reference.TargetId > 0 && elemByIdLookup.ContainsKey(reference.TargetId)))
                     e.TypeGuessOnNoType = resolved.Value;
+            }
+        }
+        // The lowest id is a weak guess where an element refers to several symbols of its category: the vote goes before it. This is decided
+        // once, before the type gives its name and its parameters, so that everything follows the same type.
+        if (picked.Count > 0)
+        {
+            var votes = new TypeVotes(rvtInfo, elemByIdLookup, state);
+            foreach (var e in picked)
+            {
+                state!.PickedTypes.Add((uint)e.Id);
+                int voted = votes.Choose(e);
+                if (voted > 0) voted = SymbolBeforeViewport(e, voted, elemByIdLookup, state, fromFamily.Contains(e.Id));
+                if (voted > 0 && elemByIdLookup.GetValueOrDefault(voted) is { NativeIsSymbol: true } type && e.CanTakeTypeFrom(type) && !NoType(voted))
+                    e.TypeId = voted;
             }
         }
         // Also overwrite ELEM_TYPE_PARAM / SYMBOL_ID_PARAM / ELEM_FAMILY_AND_TYPE_PARAM values when
