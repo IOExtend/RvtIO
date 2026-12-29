@@ -183,6 +183,66 @@ public class OwnSchemaCategoryAndTypeTests
         Assert.Equal(expected > 0 ? expected : null, drawing.ParameterById(-1002050)?.Value as int?);
     }
 
+    /// <summary>The stored view type of a drawing needs no vote, whatever category its header stores: the type, the parameters and the name are
+    /// that one, also in the document made of the elements, which makes no guess of its own.</summary>
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData(null, false)]
+    [InlineData(-1, true)]
+    [InlineData(-1, false)]
+    [InlineData(-2000510, true)]
+    public void TheStoredViewTypeOfADrawingIsTheOneOfItsParametersAndName(int? headerCategory, bool otherFirst)
+    {
+        static Element Of(int id, string name, bool symbol, params int[] references) => new()
+        {
+            Id = id, TypeId = -1, CategoryId = -2000510, NativeRootClassName = name, NativeIsSymbol = symbol, References = [.. references],
+            NativeHeaderCategoryId = -2000510, ReadByOwnSchema = true,
+        };
+        var drawing = Of(1006, "DBDrawing", false, otherFirst ? [1002, 1004, 1005] : [1002, 1005, 1004]);
+        drawing.NativeHeaderCategoryId = headerCategory;
+        var (other, shown) = (Of(1004, "DBViewType", true), Of(1005, "DBViewType", true));
+        (other.Name, shown.Name) = ("Other", "Shown");
+        var info = new RevitFileInfo();
+        info.Elements.AddRange([Of(1002, "Viewport", false), other, shown, drawing]);
+        var state = OwnState();
+        var (viewport, view) = (new TfBlockDeserializer.NativeParams(), new TfBlockDeserializer.NativeParams());
+        viewport.Fields["1990:m_dbDrawingId"] = 1006;
+        viewport.Fields["1990:m_dbViewId"] = 1008;
+        view.Fields["m_dbViewTypeId"] = 1005;
+        (state.NativeParams[1002], state.NativeParams[1008]) = (viewport, view);
+
+        ElementBuilder.PostProcess(info, state);
+
+        foreach (var element in new[] { drawing, RvtDocument.FromInfo(info).Elements.Single(e => e.Id == 1006) })
+        {
+            Assert.Equal(1005, element.TypeElementId);
+            foreach (int id in new[] { -1002050, -1002052, -1002000 }) Assert.Equal(1005, element.ParameterById(id)?.Value);
+            Assert.Equal("Shown", element.Name);
+        }
+    }
+
+    /// <summary>A picked type the vote does not confirm gives an element without a header category no parameters in the reader. The document
+    /// adds the parameter, and names the type the element is known by there, not another symbol it refers to first.</summary>
+    [Fact]
+    public void TheDocumentTakesTheTypeTheReaderKnowsNotASecondGuess()
+    {
+        static Element Of(int id, string name, bool symbol, params int[] references) => new()
+        {
+            Id = id, TypeId = -1, CategoryId = -2000920, NativeRootClassName = name, NativeIsSymbol = symbol, References = [.. references],
+            ReadByOwnSchema = true, Name = symbol ? $"Type {id}" : null,
+        };
+        var run = Of(1006, "StairsRun", false, 1005, 1004);
+        var info = new RevitFileInfo();
+        info.Elements.AddRange([Of(1004, "StairsRunType", true), Of(1005, "StairsRunType", true), run]);
+
+        ElementBuilder.PostProcess(info, OwnState());
+        var copy = RvtDocument.FromInfo(info).Elements.Single(e => e.Id == 1006);
+
+        Assert.Equal(1004, run.TypeElementId);
+        Assert.Null(run.ParameterById(-1002050));
+        Assert.Equal((1004, 1004, "Type 1004"), (copy.TypeElementId, copy.ParameterById(-1002050)?.Value as int?, copy.Name));
+    }
+
     /// <summary>The type of a bar is a bar type, also where its type was picked among its references and several bars refer to the hook, one of
     /// which has it as its type parameter: the vote finds the bar type, and the hook has no part in it.</summary>
     [Theory]

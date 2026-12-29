@@ -19,7 +19,8 @@ internal sealed class WideHeaderNarrower(int sourceWidth, ElementIdMap? ids)
 
     private readonly int _w = sourceWidth;
 
-    /// <summary>Where and at which bytes the last <see cref="Stream"/> stopped before the end of its input; null when it reached it.</summary>
+    /// <summary>Where and at which bytes the last <see cref="Stream"/> stopped before the end of its input or inside a section; null when it
+    /// reached the end after a whole one.</summary>
     internal string? StoppedEarly { get; private set; }
 
     /// <summary>The chunks of one partition stream with narrowed owners, cut at item boundaries. <paramref name="placed"/>, when given,
@@ -56,8 +57,8 @@ internal sealed class WideHeaderNarrower(int sourceWidth, ElementIdMap? ids)
             if (counted) BinaryPrimitives.WriteUInt32LittleEndian(sep.AsSpan(4), input.UInt32(p + _w));
             output.Write(sep);
         }
-        long at = WalkSections(input, Item, Separator, () => Flush(true));
-        StoppedEarly = StopDetail(input, at);
+        var (at, complete) = WalkSections(input, Item, Separator, () => Flush(true));
+        StoppedEarly = complete ? null : StopDetail(input, at);
         if (at < input.Length && input.Length - at > TfStreamWalker.MaxResidentChunk - output.Length)
         {
             // The tail cannot be read as one array: it keeps its own chunks.
@@ -73,14 +74,18 @@ internal sealed class WideHeaderNarrower(int sourceWidth, ElementIdMap? ids)
     internal string? CheckSections(IReadOnlyList<byte[]> chunks)
     {
         var input = new ChunkedInput(chunks);
-        return StopDetail(input, WalkSections(input, null, null, null));
+        var (at, complete) = WalkSections(input, null, null, null);
+        return complete ? null : StopDetail(input, at);
     }
 
-    private static string? StopDetail(ChunkedInput input, long at) => at == input.Length ? null :
-        string.Create(CultureInfo.InvariantCulture,
+    private static string StopDetail(ChunkedInput input, long at) => at == input.Length
+        ? string.Create(CultureInfo.InvariantCulture, $"the data ends inside a section, after {at:N0} decoded bytes")
+        : string.Create(CultureInfo.InvariantCulture,
             $"the sections end at {at:N0} of {input.Length:N0} decoded bytes, at bytes {Convert.ToHexString(input.Span(at, (int)Math.Min(16, input.Length - at)))}; what follows was only searched for blocks");
 
-    private long WalkSections(ChunkedInput input, Action<long, int, bool>? item, Action<long, bool>? separator, Action? endSection)
+    /// <summary>Walks the sections of a stream. Gives where the walk ended, and whether that is the end of the input after a whole section:
+    /// input that ends after an item, before the separator that has to follow, is cut off although no byte is left.</summary>
+    private (long At, bool Complete) WalkSections(ChunkedInput input, Action<long, int, bool>? item, Action<long, bool>? separator, Action? endSection)
     {
         int w = _w;
         long n = input.Length, p = 0;
@@ -131,19 +136,19 @@ internal sealed class WideHeaderNarrower(int sourceWidth, ElementIdMap? ids)
             // section: records
             long recordsAt = p;
             while (p + w + 8 <= n && !IsSeparator(p) && TryRecord(p, out int length)) Item(length, block: false);
-            if (!IsSeparator(p) || p + w + 8 > n || (p == recordsAt && !HasRecordlessSectionAhead(p))) break;
+            if (!IsSeparator(p) || p + w + 8 > n || (p == recordsAt && !HasRecordlessSectionAhead(p))) return (p, false);
             Separator(w + 8, false);
             // root blocks
             while (p + w + 12 <= n && !IsSeparator(p) && TryBlock(p, out int length)) Item(length, block: true);
-            if (!IsSeparator(p) || p + w + 12 > n) break;
+            if (!IsSeparator(p) || p + w + 12 > n) return (p, false);
             Separator(w + 12, true);
             // second blocks (one per record: placeholders and geometry)
             while (p + w + 12 <= n && !IsSeparator(p) && TryBlock(p, out int length)) Item(length, block: true);
-            if (!IsSeparator(p) || p + w + 12 > n) break;
+            if (!IsSeparator(p) || p + w + 12 > n) return (p, false);
             Separator(w + 12, true);
             endSection?.Invoke();
         }
-        return p;
+        return (p, true);
     }
 
     /// <summary>The item at <paramref name="p"/> of <paramref name="length"/> bytes with its owner narrowed: the key of the owner, then

@@ -8851,11 +8851,12 @@ internal static partial class ElementBuilder
             var votes = new TypeVotes(rvtInfo, elemByIdLookup, state);
             foreach (var e in picked)
             {
-                state!.PickedTypes.Add((uint)e.Id);
                 int voted = votes.Choose(e);
                 if (voted > 0) voted = SymbolBeforeViewport(e, voted, elemByIdLookup, state, fromFamily.Contains(e.Id));
                 if (voted > 0 && elemByIdLookup.GetValueOrDefault(voted) is { NativeIsSymbol: true } type && e.CanTakeTypeFrom(type) && !NoType(voted))
                     e.TypeId = voted;
+                // The view type the file stores for the element or for its view is no pick: it needs no vote to be the type.
+                if (StoredViewType(e, state!) != e.TypeId) state!.PickedTypes.Add((uint)e.Id);
             }
         }
         // Also overwrite ELEM_TYPE_PARAM / SYMBOL_ID_PARAM / ELEM_FAMILY_AND_TYPE_PARAM values when

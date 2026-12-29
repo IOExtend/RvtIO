@@ -350,6 +350,28 @@ public class WideLayoutTests
         Assert.Null(narrower.StoppedEarly);
     }
 
+    /// <summary>A stream that ends after an item, before the separator that has to follow it, is cut off although no byte is left: it is
+    /// reported, also after a whole section, and what is there is still narrowed. A stream of whole sections and an empty one are not.</summary>
+    [Fact]
+    public void AStreamThatEndsInsideASectionIsReported()
+    {
+        static byte[][] Parts(int width) =>
+        [
+            Record(width, 7, 6, 0x11), Separator(width, false, 0), Block(width, 7, 20, 0x21), Separator(width, true, 1),
+            Block(width, 7, 10, 0x31), Separator(width, true, 1),
+        ];
+        var narrower = new WideHeaderNarrower(8, null);
+        foreach (int before in new[] { 0, 1 })
+            for (int count = 0; count <= 6; count++)
+            {
+                byte[] Cut(int width) => Bytes([.. Enumerable.Repeat(Stream(width), before), .. Parts(width).Take(count)]);
+                byte[] wide = Cut(8);
+                Assert.Equal(Cut(4), Bytes([.. narrower.Stream([wide])]));
+                Assert.Equal(count is 0 or 6, narrower.StoppedEarly == null);
+                Assert.Equal(narrower.StoppedEarly, narrower.CheckSections([wide]));
+            }
+    }
+
     [Fact]
     public void AnOwnerIsNarrowedToItsKeyAndASplitStreamIsCutAtItemBoundaries()
     {

@@ -201,6 +201,12 @@ public class RvtDocument
                     }
                 }
 
+                // The reader knows the element by a type already: that one, not a second guess, so that the type, the parameter and the
+                // name stay the same.
+                if (candidateTypeId.HasValue && elem.ReadByOwnSchema && elem.TypeId > 0
+                    && _elemById.TryGetValue(elem.TypeId, out var known) && known.NativeIsSymbol == true && elem.CanTakeTypeFrom(known))
+                    candidateTypeId = elem.TypeId;
+
                 // The best guess is a graphic style or a category element: that is no type, and no other element is put in its place.
                 if (candidateTypeId.HasValue && _elemById[candidateTypeId.Value].NativeRecordClass is 2050 or 632)
                 {
