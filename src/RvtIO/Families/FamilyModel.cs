@@ -551,7 +551,7 @@ internal sealed record FamilyStandTurn(int RevolutionId, long? StartParameterId,
         if (LineParameterId is long line && !(values[line] >= -Tolerance && Math.Abs(values[line] - LineStored + angle) <= Tolerance))
             return (null, null, new("unsupported-construct", $"angle {line.ToString(CultureInfo.InvariantCulture)} that turns a line of an instance"));
         // A line that is turned about its start is turned with the cap only where it starts at the axis.
-        if (LineStart is { } at && Math.Abs(angle) > Tolerance
+        if (LineStart is { } at && angle != 0
             && !(Math.Abs(positions[at.Across] - positions[frame.AxisAcross]) <= Tolerance && Math.Abs(positions[at.Normal] - positions[frame.AxisNormal]) <= Tolerance))
             return (null, null, new("unsupported-construct", $"turn of revolution {RevolutionId} that holds an instance"));
         // The instance keeps its place from the axis and from the plane of the sketch as the file has it, however far the revolution

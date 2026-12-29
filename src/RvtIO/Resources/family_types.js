@@ -124,7 +124,7 @@
       && Math.abs(values.get(turn.lineParameter) - turn.lineStored + angle) <= TOLERANCE)) {
       return refusal('unsupported-construct', `angle ${turn.lineParameter} that turns a line of an instance`);
     }
-    if (turn.lineStart !== undefined && Math.abs(angle) > TOLERANCE
+    if (turn.lineStart !== undefined && angle !== 0
       && !(Math.abs(positions[turn.lineStart[0]] - positions[axisAcross]) <= TOLERANCE
         && Math.abs(positions[turn.lineStart[1]] - positions[axisNormal]) <= TOLERANCE)) {
       return refusal('unsupported-construct', `turn of revolution ${turn.revolution} that holds an instance`);

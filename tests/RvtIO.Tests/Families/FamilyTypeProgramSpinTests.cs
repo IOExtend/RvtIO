@@ -198,11 +198,11 @@ public partial class FamilyTypeProgramTests
 
     private const long LineLabel = 430;
 
-    private static FamilyPreparation OffAxisWithLine(bool lineOffAxis)
+    private static FamilyPreparation OffAxisWithLine(double lineStart)
     {
         double[][] basis = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
         // 0, 1, 2: origin; 3, 4: axis across and along the sketch normal; 5, 6: where the line starts.
-        var model = new FamilyModel([new(0.5, true), new(0, true), new(1, true), new(0, true), new(0, true), new(lineOffAxis ? 0.25 : 0, true), new(0, true)], [], [])
+        var model = new FamilyModel([new(0.5, true), new(0, true), new(1, true), new(0, true), new(0, true), new(lineStart, true), new(0, true)], [], [])
         {
             Placements =
             [
@@ -228,7 +228,7 @@ public partial class FamilyTypeProgramTests
     [SkippableFact]
     public void TheLineThatTurnsWithTheCapIsCheckedAsInCSharp()
     {
-        var prepared = OffAxisWithLine(false);
+        var prepared = OffAxisWithLine(0);
         var codes = AssertSame(prepared,
             [(Width, 1), (Visible, 1), (StandEnd, -0.5), (LineLabel, 0.5)],  // holds
             [(Width, 1), (Visible, 1), (StandEnd, -0.5), (LineLabel, 0.4)],   // the label does not follow
@@ -238,14 +238,17 @@ public partial class FamilyTypeProgramTests
         Assert.Equal(["", "unsupported-construct", "underdetermined", "", "unsupported-construct"], codes);
     }
 
-    [SkippableFact]
-    public void ALineThatStartsOffTheAxisIsCheckedAsInCSharp()
+    [SkippableTheory]
+    [InlineData(1000, "unsupported-construct")]
+    [InlineData(0, "")]
+    public void TheLinePivotIsCheckedForSmallTurnsAsInCSharp(double lineStart, string turnedCode)
     {
-        var prepared = OffAxisWithLine(true);
+        var prepared = OffAxisWithLine(lineStart);
         var codes = AssertSame(prepared,
-            [(Width, 1), (Visible, 1), (StandEnd, -0.5), (LineLabel, 0.5)],
+            [(Width, 1), (Visible, 1), (StandEnd, -2e-6), (LineLabel, 2e-6)],
+            [(Width, 1), (Visible, 1), (StandEnd, -5e-7), (LineLabel, 5e-7)],
             [(Width, 1), (Visible, 1), (StandEnd, 0), (LineLabel, 0)]);
-        Assert.Equal(["unsupported-construct", ""], codes);
+        Assert.Equal([turnedCode, turnedCode, ""], codes);
     }
 
     // Of the revolution an instance off the axis stands on, only what the frame names may move (with the instance): a type that moves
@@ -254,7 +257,7 @@ public partial class FamilyTypeProgramTests
     public void ATypeThatMovesTheProfileUnderAnInstanceOffTheAxisIsRefusedAsInCSharp()
     {
         const long Aside = 431, Grown = 432;
-        var prepared = OffAxisWithLine(false);
+        var prepared = OffAxisWithLine(0);
         var turn = prepared.Model!.Placements[0].Turn!;
         // The axis (3) and the instance (0) move together by a number of the type; the profile (7) by another one.
         prepared = prepared with
