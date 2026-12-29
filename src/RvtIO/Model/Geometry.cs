@@ -1,3 +1,5 @@
+using RvtIO.Parsing;
+
 namespace RvtIO.Model
 {
     /// <summary>
@@ -639,13 +641,15 @@ namespace RvtIO.Model
         /// False for a face whose flags are not known.</summary>
         internal bool Retired => GInfoFlags is uint flags && (flags & ProductRules.FaceActiveFlag) == 0;
 
-        /// <summary>Set on a face placed from a symbol whose Face is <see cref="Retired"/>: a placed copy has no
+        /// <summary>Set on a face placed from a symbol whose Face is not drawn (see <see cref="EarlierState"/>): a placed copy has no
         /// <see cref="GInfoFlags"/> of its own.</summary>
         internal bool PlacedFromRetired { get; set; }
 
-        /// <summary>Whether the face is what a cut left of an earlier state of its solid, or a placed copy of it: no view of
-        /// Revit draws it.</summary>
-        internal bool EarlierState => Retired || PlacedFromRetired;
+        /// <summary>Whether the face is what a cut left of an earlier state of its solid, is hidden by the visibility bits of its flags
+        /// (the body of a curtain wall, the covered ends of its mullions), or is a placed copy of such a face: no view of Revit
+        /// draws it.</summary>
+        internal bool EarlierState => Retired || PlacedFromRetired
+            || GInfoFlags is uint flags && GRepParserV2.IsHiddenInstanceVariant(flags);
 
         /// <summary>The material of a face that was placed here from a nested symbol (GInstance); RenderStyleId is
         /// left unset for such faces. The solids of nested instances are collected like the instance's own.</summary>

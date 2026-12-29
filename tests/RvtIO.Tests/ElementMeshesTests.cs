@@ -137,18 +137,23 @@ public class ElementMeshesTests
     // ---- faces of an earlier state of a solid ----
 
     // The GInfo flags of a Face of the solid as it is, and of one a cut left behind: it lacks the bit of a live face.
-    private const uint LiveFlags = 0x00088204, RetiredFlags = 0x00008204;
+    private const uint LiveFlags = 0x00088204, RetiredFlags = 0x00008204, HiddenFlags = 0x000882E4;
 
-    [Fact]
-    public void AFaceOfAnEarlierStateOfTheSolidIsNotDrawn()
+    // All three visibility bits (0xE0) hide a face; one of them alone does not.
+    [Theory]
+    [InlineData(RetiredFlags, 1)]
+    [InlineData(HiddenFlags, 1)]
+    [InlineData(LiveFlags | 0x20u, 10)]
+    [InlineData(LiveFlags | 0x60u, 10)]
+    public void AFaceOfAnEarlierStateOfTheSolidOrAHiddenOneIsNotDrawn(uint flags, double area)
     {
         var live = Face([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [0, 0, 1]);
-        var retired = Face([[0, 0, 1], [3, 0, 1], [3, 3, 1], [0, 3, 1]], [0, 0, 1]);
-        (live.GInfoFlags, retired.GInfoFlags) = (LiveFlags, RetiredFlags);
+        var other = Face([[0, 0, 1], [3, 0, 1], [3, 3, 1], [0, 3, 1]], [0, 0, 1]);
+        (live.GInfoFlags, other.GInfoFlags) = (LiveFlags, flags);
 
-        var element = Assert.Single(ElementMeshes.Extract(Document(Product(1, new GeometryData { Faces = [live, retired] }))).Elements);
+        var element = Assert.Single(ElementMeshes.Extract(Document(Product(1, new GeometryData { Faces = [live, other] }))).Elements);
 
-        Assert.Equal(1, Area(element.Meshes), 9);
+        Assert.Equal(area, Area(element.Meshes), 9);
         Assert.Equal(MeshCoverage.Complete, element.Coverage);
     }
 
@@ -185,9 +190,11 @@ public class ElementMeshesTests
         Assert.Equal(MeshCoverage.Complete, element.Coverage);
     }
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void AnEarlierFaceOfAPlacedSymbolIsNotDrawn(bool useSymbolPlacements)
+    [InlineData(true, RetiredFlags)]
+    [InlineData(false, RetiredFlags)]
+    [InlineData(true, HiddenFlags)]
+    [InlineData(false, HiddenFlags)]
+    public void AnEarlierOrHiddenFaceOfAPlacedSymbolIsNotDrawn(bool useSymbolPlacements, uint flags)
     {
         var state = new ParsingState();
         var symbol = BoxBlock([0, 0, 0], [1, 2, 3]);
@@ -195,7 +202,7 @@ public class ElementMeshesTests
         symbol.Faces.Add(new GRepFace
         {
             Vertices = [[0, 0, 3], [1, 0, 3], [1, 1, 3], [0, 1, 3]], Origin = [0, 0, 3], XVector = [0, 0, 1],
-            GeometryNode = 1, GInfoFlags = RetiredFlags,
+            GeometryNode = 1, GInfoFlags = flags,
         });
         state.GrepBlocks[SymbolId] = symbol;
         state.GrepBlocks[InstanceId] = new GRepData
@@ -1160,6 +1167,28 @@ public class ElementMeshesTests
         var groupType = new Element { Id = 4, CategoryId = (int)BuiltInCategory.OST_IOSModelGroups };
 
         var set = ElementMeshes.Extract(Document(placed, groupTerrain, groupMember, groupType));
+
+        Assert.Equal([1, 3], set.Elements.Select(element => element.ElementId));
+    }
+
+    // A scene read of the source records keeps no references: the owner of the definition tells it from a placed copy.
+    [Fact]
+    public void TopographyOwnedByAGroupType_IsExcludedWithoutReferences()
+    {
+        static Element Terrain(int id, int owner)
+        {
+            var terrain = Product(id, new GeometryData { Faces = [Face([[0, 0, 0], [1, 0, 0], [1, 1, 0]], [0, 0, 1])] });
+            terrain.CategoryId = (int)BuiltInCategory.OST_Topography;
+            terrain.SerializedOwningElementId = owner;
+            return terrain;
+        }
+        static Element Group(int id, string rootClass) => new()
+        {
+            Id = id, CategoryId = (int)BuiltInCategory.OST_IOSModelGroups, NativeRootClassName = rootClass, NativeRootClassChain = [rootClass],
+        };
+
+        var set = ElementMeshes.Extract(Document(Terrain(1, -1), Terrain(2, 4), Terrain(3, 5),
+            Group(4, "ElementGroupType"), Group(5, "ElementGroup")));
 
         Assert.Equal([1, 3], set.Elements.Select(element => element.ElementId));
     }

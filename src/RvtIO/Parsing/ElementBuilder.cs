@@ -687,7 +687,7 @@ internal static partial class ElementBuilder
     /// <summary>
     /// Removes only bit-identical polygon faces after nested GInstance expansion. RVT can serialize
     /// the resolved face beside the same face from its symbol; retaining both creates coincident
-    /// IFC shells. See <see cref="StandingFace"/> for the exception.
+    /// IFC shells. See <see cref="StandingFace"/> for the exception. A drawn face takes the place of one that is not drawn.
     /// </summary>
     internal static void DeduplicateExactFaces(GeometryData geometry)
     {
@@ -736,6 +736,9 @@ internal static partial class ElementBuilder
                     for (int index = 0; index < oldIndex; index++) oldToNew[index] = index;
                 }
             }
+            // Not for a node Revit does not take: the solid would lose the face with it.
+            if (exists && uniqueFaces![newIndex].EarlierState && !face.EarlierState
+                && (face.GeometryNode >= 0 || uniqueFaces[newIndex].GeometryNode < 0)) uniqueFaces[newIndex] = face;
             if (oldToNew != null) oldToNew[oldIndex] = newIndex;
         }
         if (uniqueFaces == null) return;
@@ -1153,7 +1156,7 @@ internal static partial class ElementBuilder
                 NodeOrder = f.NodeOrder,
                 GeometryStyle = f.GeometryStyle,
                 MeshMarker = f.SourceFace != 0 ? f.SourceFace : f.MeshMarker,
-                PlacedFromRetired = f.Retired || f.PlacedFromRetired,
+                PlacedFromRetired = f.EarlierState,
                 MeshArcs = rigid ? f.MeshArcs?.Select(arc => arc.Transformed(Map, MapAxis, 1) with { Edge = arc.Edge }).ToArray() : null,
                 QuadratureArea = rigid ? f.QuadratureArea : null,
             });
@@ -1437,7 +1440,7 @@ internal static partial class ElementBuilder
                     NodeOrder = face.NodeOrder,
                     GeometryStyle = face.GeometryStyle,
                     MeshMarker = face.SourceFace != 0 ? face.SourceFace : face.MeshMarker,
-                    PlacedFromRetired = face.Retired || face.PlacedFromRetired,
+                    PlacedFromRetired = face.EarlierState,
                 });
             }
             if (oldToNew != null) oldToNew[oldIndex] = newIndex + 1;
@@ -1714,11 +1717,12 @@ internal static partial class ElementBuilder
             grepFaceToGeoFace[source] = target;
         }
 
-        // An earlier state of a face, which is not drawn, can have the outline of the face the solid has now, and that one
-        // takes its place when it is a filled face of the body (not the unfilled box a curtain wall keeps of its body).
+        // An earlier state of a face or a hidden one, which is not drawn, can have the outline of the face the solid has now, and
+        // that one takes its place when it is a drawn, filled face of the body (not the unfilled box a curtain wall keeps of its body).
         const uint DrawnBodyFace = ProductRules.FaceActiveFlag | ProductRules.FaceFillFlag;
-        bool Supersedes(GRepFace face, int existing) => geo.Faces[existing].Retired
-            && (face.GInfoFlags is not uint flags || (flags & DrawnBodyFace) == DrawnBodyFace);
+        bool Supersedes(GRepFace face, int existing) => geo.Faces[existing].EarlierState
+            && (face.GInfoFlags is not uint flags
+                || (flags & DrawnBodyFace) == DrawnBodyFace && !GRepParserV2.IsHiddenInstanceVariant(flags));
 
         bool preserveSourceFaces = grep.PreserveSourceFaceIdentity;
         int lastEnvelope = -1;
@@ -5080,6 +5084,9 @@ internal static partial class ElementBuilder
             // would be exported as a group holding the instances.
             if (e.SerializedGroupId == null && StoredGroupMembership(recordClass, np) is int groupId)
                 e.SerializedGroupId = groupId;
+            // A scene read of the source records has no member list of the group: the member itself names it.
+            if (e.SerializedGroupId is int definition && templateIds.Contains(definition))
+                e.IsGroupTemplate = true;
             if (np.Fields.TryGetValue("1080:m_mainDesignOption", out int primaryOption)) e.NativePrimaryDesignOptionId = primaryOption;
             if (np.Fields.TryGetValue("1074:m_DesignOptionSetId", out int optionSet)) e.NativeDesignOptionSetId = optionSet;
             if (stringFields.TryGetValue("1080:m_strName", out string? setName) || stringFields.TryGetValue("1074:m_strName", out setName))

@@ -612,17 +612,56 @@ public class ElementBuilderGeometryTests
         Assert.True(face.Retired);
     }
 
-    [Fact]
-    public void ACutCopyOfAnEarlierFaceIsStillAnEarlierFace()
+    // The drawn face of the two is kept, whichever comes first.
+    [Theory]
+    [InlineData(0x000882E4, 0x00088204)]
+    [InlineData(0x00088204, 0x000882E4)]
+    public void AHiddenFaceDoesNotTakeThePlaceOfTheDrawnFaceWithItsOutline(uint first, uint second)
+    {
+        List<double[]> outline = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]];
+        GRepFace Face(uint flags) => new() { XVector = [0, 0, 1], Vertices = outline, GInfoFlags = flags };
+        var grep = new GRepData { BoundingBox = [0, 0, 0, 1, 1, 0], Faces = [Face(first), Face(second)] };
+
+        var face = Assert.Single(ElementBuilder.BuildGeometryData(grep)!.Faces);
+
+        Assert.Equal(0x00088204u, face.GInfoFlags);
+    }
+
+    [Theory]
+    [InlineData(true, false, 0)]
+    [InlineData(false, true, 0)]
+    [InlineData(true, false, -3)]
+    public void DeduplicateExactFaces_KeepsTheDrawnFaceOfAPlacedPair(bool firstHidden, bool secondHidden, int secondNode)
+    {
+        static GeoFace Placed(bool hidden, int node) => new()
+        {
+            OuterVertices = [[0, 0, 0], [1, 0, 0], [0, 1, 0]], PlacedFromRetired = hidden, GeometryNode = node,
+        };
+        var geometry = new GeometryData { Faces = [Placed(firstHidden, 0), Placed(secondHidden, secondNode)] };
+
+        ElementBuilder.DeduplicateExactFaces(geometry);
+
+        var face = Assert.Single(geometry.Faces);
+        // A drawn face of a node Revit does not take is left out with its node, so it does not stand for the pair.
+        Assert.Equal(secondNode < 0, face.EarlierState);
+    }
+
+    [Theory]
+    [InlineData(0x00008204, true)]
+    [InlineData(0x000882E4, true)]
+    [InlineData(0x00088204, false)]
+    public void ACutOrPlacedCopyOfAFaceThatIsNotDrawnIsNotDrawnEither(uint flags, bool undrawn)
     {
         var source = new GeometryData
         {
-            Faces = [new GeoFace { OuterVertices = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], GInfoFlags = 0x00008204 }],
+            Faces = [new GeoFace { OuterVertices = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], GInfoFlags = flags }],
         };
 
         var clipped = ElementBuilder.ClipGeometryToBounds(source, [-5, -5, -5, 5, 5, 5])!;
+        var placed = ElementBuilder.TransformGeometry(source, [1, 0, 0, 0, 1, 0, 0, 0, 1, 5, 0, 0])!;
 
-        Assert.True(Assert.Single(clipped.Faces).PlacedFromRetired);
+        Assert.Equal(undrawn, Assert.Single(clipped.Faces).EarlierState);
+        Assert.Equal(undrawn, Assert.Single(placed.Faces).EarlierState);
     }
 
     [Fact]
