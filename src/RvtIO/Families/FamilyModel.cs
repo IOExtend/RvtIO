@@ -548,8 +548,18 @@ internal sealed record FamilyStandTurn(int RevolutionId, long? StartParameterId,
         if (Frame is not { } frame) return (FamilyBasisTurn.About(basis, Across, Normal, angle), null, null);
         // The line the instance is aligned to turns with the cap: by the change of its label, against the turn of the basis (the
         // line is turned the way the angle between it and its plane grows). Where a label below zero would turn it is not known.
-        if (LineParameterId is long line && !(values[line] >= -Tolerance && Math.Abs(values[line] - LineStored + angle) <= Tolerance))
-            return (null, null, new("unsupported-construct", $"angle {line.ToString(CultureInfo.InvariantCulture)} that turns a line of an instance"));
+        if (LineParameterId is long line)
+        {
+            double label = values[line];
+            double capStored = AtEnd ? EndStored : StartStored;
+            long? capParameter = AtEnd ? EndParameterId : StartParameterId;
+            double cap = capParameter is long parameter ? values[parameter] : capStored;
+            double scale = Math.Max(Math.Max(Math.Abs(label), Math.Abs(LineStored)), Math.Max(Math.Abs(cap), Math.Abs(capStored)));
+            // A small angular mismatch can open a large gap at the far end of the line. Allow only roundoff in the angle differences.
+            double roundoff = 4 * (Math.BitIncrement(1.0) - 1.0) * scale;
+            if (!(double.IsFinite(label) && label >= -Tolerance && Math.Abs(label - LineStored + angle) <= roundoff))
+                return (null, null, new("unsupported-construct", $"angle {line.ToString(CultureInfo.InvariantCulture)} that turns a line of an instance"));
+        }
         // A line that is turned about its start is turned with the cap only where it starts at the axis.
         if (LineStart is { } at && angle != 0
             && !(Math.Abs(positions[at.Across] - positions[frame.AxisAcross]) <= Tolerance && Math.Abs(positions[at.Normal] - positions[frame.AxisNormal]) <= Tolerance))

@@ -424,7 +424,12 @@ public class FamilyStandTurnTests
     // The line the instance is aligned to is turned by its label, against the turn of the cap: any other label would turn the
     // instance off the cap through the alignment.
     [Theory]
+    [InlineData(0, 0, true)]
+    [InlineData(0, 5e-7, false)]
     [InlineData(-0.5, 0.5, true)]
+    [InlineData(-0.5, 0.5000000000000001, true)]
+    [InlineData(-0.5, 0.5000005, false)]
+    [InlineData(-0.5, 0.500002, false)]
     [InlineData(-0.5, 0.4, false)]
     [InlineData(-0.5, 0.0, false)]
     [InlineData(0.5, -0.5, false)]

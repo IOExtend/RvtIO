@@ -120,9 +120,15 @@
     if (turn.frame === undefined) return { basis: turnedAbout(placement.basis, turn.across, turn.normal, angle) };
     const [originAcross, originNormal, axisAcross, axisNormal] = turn.frame;
     // The label of the line the instance is aligned to turns against the basis (FamilyStandTurn.Turned).
-    if (turn.lineParameter !== undefined && !(values.get(turn.lineParameter) >= -TOLERANCE
-      && Math.abs(values.get(turn.lineParameter) - turn.lineStored + angle) <= TOLERANCE)) {
-      return refusal('unsupported-construct', `angle ${turn.lineParameter} that turns a line of an instance`);
+    if (turn.lineParameter !== undefined) {
+      const label = values.get(turn.lineParameter);
+      const cap = turn.atEnd ? end : start;
+      const capStored = turn.atEnd ? turn.endStored : turn.startStored;
+      // Allow only roundoff in the angle differences: a small mismatch can open a large gap along the line.
+      const roundoff = 4 * Number.EPSILON * Math.max(Math.abs(label), Math.abs(turn.lineStored), Math.abs(cap), Math.abs(capStored));
+      if (!(Number.isFinite(label) && label >= -TOLERANCE && Math.abs(label - turn.lineStored + angle) <= roundoff)) {
+        return refusal('unsupported-construct', `angle ${turn.lineParameter} that turns a line of an instance`);
+      }
     }
     if (turn.lineStart !== undefined && angle !== 0
       && !(Math.abs(positions[turn.lineStart[0]] - positions[axisAcross]) <= TOLERANCE

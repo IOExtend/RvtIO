@@ -239,6 +239,19 @@ public partial class FamilyTypeProgramTests
     }
 
     [SkippableTheory]
+    [InlineData(0, 0, "")]
+    [InlineData(0, 5e-7, "unsupported-construct")]
+    [InlineData(-0.5, 0.5, "")]
+    [InlineData(-0.5, 0.5000000000000001, "")]
+    [InlineData(-0.5, 0.5000005, "unsupported-construct")]
+    [InlineData(-0.5, 0.500002, "unsupported-construct")]
+    public void TheLineAndCapTurnsMustMatchToRoundoffAsInCSharp(double end, double label, string code)
+    {
+        var codes = AssertSame(OffAxisWithLine(0), [(Width, 1), (Visible, 1), (StandEnd, end), (LineLabel, label)]);
+        Assert.Equal(code, Assert.Single(codes));
+    }
+
+    [SkippableTheory]
     [InlineData(1000, "unsupported-construct")]
     [InlineData(0, "")]
     public void TheLinePivotIsCheckedForSmallTurnsAsInCSharp(double lineStart, string turnedCode)
