@@ -3124,7 +3124,8 @@ public partial class RvtFileReader
             int i = next++;
             // A chunk without records and tables needs no second read.
             if (found is { Anchor: < 0, Tables: BrowserRecordScan.Tables.None }) ParseRecordChunk(i, default, found);
-            else if (found != null && workerBytes is { } ready) ParseRecordChunk(i, ready, found);
+            // Without an answer of a worker, the bytes read for it are scanned here.
+            else if (workerBytes is { } ready) ParseRecordChunk(i, ready, found);
             else if (found != null) chunks.ScanChunk(i, (index, chunk) => ParseRecordChunk(index, chunk, found));
             else if (reuseReadBuffer || scanBlocks) chunks.ScanChunk(i, scan);
             else ParseRecordChunk(i, chunks[i], found: null);

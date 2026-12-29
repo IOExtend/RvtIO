@@ -159,7 +159,7 @@ public class ReaderScanTests
     [InlineData(1, 2)]
     public void ScratchSceneScansKeepChunkPriorityAndWaitForAllRecordOwners(int earlyChunks, int? workerReplies = null)
     {
-        using var storage = new MemoryStream();
+        using var storage = new CountingScratch();
         var chunks = new PartitionChunks(new PartitionChunks.Backing(storage));
         chunks.Add(Table(102, 31, withRecord: true));
         chunks.Add(Table(102, 42, withRecord: false));
@@ -175,6 +175,8 @@ public class ReaderScanTests
         Assert.Empty(state.HvacScheduleRefs);
         RecordQueue? queue = null;
         var (_, isOther, scanned) = scan.Finish(null, workerReplies is { } replies ? index => queue = new(index, replies) : null);
+        // Workers that refuse a chunk or stop answering cost no second read of it.
+        Assert.Equal(chunks.Count, storage.Reads);
         Assert.Equal(workerReplies == null || earlyChunks == chunks.Count, queue == null);
         Assert.NotEqual(false, queue?.Closed);
         Assert.False(scan.Advance());
