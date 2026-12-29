@@ -1746,23 +1746,24 @@ internal static partial class ElementBuilder
         static bool IsUndrawn(GRepFace face) => face.GInfoFlags is uint flags
             && ((flags & ProductRules.FaceActiveFlag) == 0 || GRepParserV2.IsHiddenInstanceVariant(flags));
 
-        bool CanDrawInstead(GRepFace face, int index)
+        bool CanKeepSuccessor(GRepFace face, int index)
         {
             var existing = geo.Faces[index].DisplayFace;
             // An untaken variant cannot draw the outline of a taken node.
-            // Only replacing a retired face requires fill, to exclude the unfilled box of a curtain wall.
-            return existing.EarlierState && (face.GeometryNode >= 0 || existing.GeometryNode < 0)
-                && !IsUndrawn(face) && (!existing.Retired || face.GInfoFlags is not uint flags
-                    || (flags & ProductRules.FaceFillFlag) != 0);
+            if (!existing.EarlierState || face.GeometryNode < 0 && existing.GeometryNode >= 0) return false;
+            if (face.GInfoFlags is not uint flags) return true;
+            if ((flags & ProductRules.FaceActiveFlag) == 0) return false;
+            // A filled successor replaces a retired solid boundary even if no view draws it.
+            return existing.Retired ? (flags & ProductRules.FaceFillFlag) != 0 : !GRepParserV2.IsHiddenInstanceVariant(flags);
         }
 
-        void KeepDrawnCopy(int index, GeoFace drawn)
+        void KeepSuccessor(int index, GeoFace successor)
         {
             // A filled successor replaces a retired state, as before. A still-active hidden face
             // remains the solid's boundary, even if a different face draws the same outline.
             var existing = geo.Faces[index];
-            if (existing.Retired) geo.Faces[index] = drawn;
-            else existing.DrawnDuplicate = drawn;
+            if (existing.Retired) geo.Faces[index] = successor;
+            else existing.DrawnDuplicate = successor;
         }
 
         bool preserveSourceFaces = grep.PreserveSourceFaceIdentity;
@@ -1798,7 +1799,7 @@ internal static partial class ElementBuilder
                     if (!preserveSourceFaces && exists)
                     {
                         RecordDuplicate(grepFaceIndex, index);
-                        if (!CanDrawInstead(fp, index)) continue;
+                        if (!CanKeepSuccessor(fp, index)) continue;
                         replaced = index;
                     }
                     else index = geo.Faces.Count;
@@ -1838,7 +1839,7 @@ internal static partial class ElementBuilder
                     GInfoFlags = fp.GInfoFlags,
                     GInfoTag = fp.GInfoTag ?? 0,
                 };
-                if (replaced >= 0) KeepDrawnCopy(replaced, gf);
+                if (replaced >= 0) KeepSuccessor(replaced, gf);
                 else
                 {
                     if (grepFaceToGeoFace != null) grepFaceToGeoFace[grepFaceIndex] = geo.Faces.Count;
@@ -1857,7 +1858,7 @@ internal static partial class ElementBuilder
                 if (exists)
                 {
                     RecordDuplicate(grepFaceIndex, index);
-                    if (!CanDrawInstead(fp, index)) continue;
+                    if (!CanKeepSuccessor(fp, index)) continue;
                     replacedByCorners = index;
                 }
                 else index = geo.Faces.Count;
@@ -1921,7 +1922,7 @@ internal static partial class ElementBuilder
 
             if (replacedByCorners >= 0)
             {
-                KeepDrawnCopy(replacedByCorners, geoFace);
+                KeepSuccessor(replacedByCorners, geoFace);
                 continue;
             }
             if (grepFaceToGeoFace != null) grepFaceToGeoFace[grepFaceIndex] = geo.Faces.Count;

@@ -662,6 +662,46 @@ public class IfcExporterOthersExtrusionCurrentTests
         Assert.Equal(control.Compact, withCopy.Compact);
     }
 
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void AHiddenFilledSuccessorKeepsTheIfcSolid(IfcSchema schema)
+    {
+        var box = Box(1, 1, 1);
+        (string Ifc, byte[] Full, byte[] Compact, GeoFace Cap) ExportCap(bool retired, bool hidden)
+        {
+            var faces = box.Faces.Select((face, i) => new GRepFace
+            {
+                Origin = face.OuterVertices![0], Vertices = face.OuterVertices,
+                XVector = i == 0 ? [0, 0, -1] : i == 1 ? [0, 0, 1] : [0, 0, 0],
+                GeometryNode = 1, GInfoFlags = i == 0 ? (hidden ? 0x000882E4u : 0x00088204u) : 0x00088004u,
+            }).ToList();
+            if (retired) faces.Insert(0, faces[0] with { GInfoFlags = 0x00008004u });
+            var geometry = ElementBuilder.BuildGeometryData(new GRepData
+            {
+                BoundingBox = box.BoundingBox, Faces = faces,
+                Solids = [new() { FaceIndices = Enumerable.Range(0, faces.Count).ToList(), IsClosed = true }],
+            })!;
+            var info = new RevitFileInfo();
+            info.Elements.Add(Floor(geometry));
+            using var output = new StringWriter();
+            using var compact = new MemoryStream();
+            new IfcExporter { Profile = IfcProfile.Current, Schema = schema, Timestamp = DateTimeOffset.UnixEpoch }.Export(info, output);
+            CompactJsonExporter.Export(info, compact);
+            return (output.ToString(), JsonSerializer.SerializeToUtf8Bytes(info), compact.ToArray(), geometry.Faces[0].DisplayFace);
+        }
+
+        var visible = ExportCap(retired: true, hidden: false);
+        var hidden = ExportCap(retired: true, hidden: true);
+        var control = ExportCap(retired: false, hidden: true);
+        Assert.Contains("'Body','SweptSolid'", visible.Ifc);
+        Assert.Equal(visible.Ifc, hidden.Ifc);
+        Assert.Equal(control.Ifc, hidden.Ifc);
+        Assert.Equal(control.Full, hidden.Full);
+        Assert.Equal(control.Compact, hidden.Compact);
+        Assert.True(hidden.Cap.EarlierState);
+    }
+
     [Fact]
     public void MappedPlate_ExtrudesAlongXInTheFrameOfTheLoop()
     {
