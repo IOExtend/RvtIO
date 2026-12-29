@@ -186,8 +186,11 @@ internal sealed partial class WideBlockWalker
     internal bool ReadsEntities => _entityLayoutOf != null && !_passUnknownEntities;
 
     /// <summary>The most objects and scalars one walk reads (the error is "step budget" beyond it), so that a misaligned walk does not
-    /// loop over millions of items without bytes.</summary>
+    /// loop over millions of items without bytes. A walk without a budget of its own gets <see cref="StepsFor"/> its payload.</summary>
     internal long StepBudget { get; set; } = long.MaxValue;
+
+    /// <summary>More objects and scalars than a payload of this many bytes holds in a real file: only items without bytes take more.</summary>
+    internal static long StepsFor(int size) => 16L * size + 65536;
     internal bool ValidateLargeNumericArrays { get; init; }
 
     /// <param name="keyOf">The capture key of a scalar field (null: not captured); a fixed array adds "@index".</param>
@@ -298,7 +301,8 @@ internal sealed partial class WideBlockWalker
         else walk.ArchiveKeys = null;
         if (traceArchiveReferences) walk.ArchiveReferences ??= [];
         else walk.ArchiveReferences = null;
-        var ctx = new Context(data, offset + 2, offset + size, walk, recordQueueBoundaries || tailValid != null);
+        var ctx = new Context(data, offset + 2, offset + size, walk, recordQueueBoundaries || tailValid != null)
+            { StepLimit = StepBudget == long.MaxValue ? StepsFor(size) : StepBudget };
         int failedAt = -1;
         try
         {
@@ -353,6 +357,9 @@ internal sealed partial class WideBlockWalker
     /// it are read to the end of the payload, when there is exactly one.</summary>
     private const int ResumeScanWindow = 1 << 16;
 
+    /// <summary>The steps the scan may take per position on average: a wrong start of a real shape stops within a few dozen.</summary>
+    private const long ResumeStepsPerPosition = 256;
+
     private bool Resume(Context ctx, int failed, Func<Walk, int, bool> tailValid)
     {
         var walk = ctx.Walk;
@@ -390,6 +397,8 @@ internal sealed partial class WideBlockWalker
                 return false;
             }
         }
+        long steps = ctx.Steps;
+        ctx.StepLimit += steps + ResumeStepsPerPosition * Math.Min(ctx.End - failPos, ResumeScanWindow);
         var found = new List<int>();
         // the objects behind a blob start within one payload of a shape: a bounded window, and the scan stops at the second match (the result is ambiguous then)
         for (int position = failPos; position < ctx.End && position - failPos < ResumeScanWindow && found.Count < 2; position++)
@@ -398,11 +407,13 @@ internal sealed partial class WideBlockWalker
             Rollback();
             if (ok) found.Add(position);
         }
-        if (found.Count != 1)
+        // a scan that ran out of steps has not seen every start
+        if (found.Count != 1 || ctx.Steps > ctx.StepLimit)
         {
             ctx.Pos = failPos;
             return false;
         }
+        ctx.Steps = steps;
         TryAt(found[0]);
         // what lies behind the last object is not read
         return true;
@@ -421,6 +432,7 @@ internal sealed partial class WideBlockWalker
         public SchemaClass? Declaring;
         public SchemaField? Field;
         public long Steps;
+        public long StepLimit;
     }
 
     private static int Take(Context c, int n)
@@ -436,7 +448,7 @@ internal sealed partial class WideBlockWalker
     private void ReadObject(Context c, int classId, int depth, EntityFields? entityFields = null)
     {
         if (depth > 40) throw new Fail("depth");
-        if (++c.Steps > StepBudget) throw new Fail("step budget");
+        if (++c.Steps > c.StepLimit) throw new Fail("step budget");
         if (classId < 0) { ReadEntityPayload(c, classId, depth); return; }
         bool entityCell = _publicEntityNames is { Count: > 0 } && depth == 1 && _classes[classId].Name == "ESEntityCell";
         Dictionary<string, object?>? record = entityCell ? new EntityFields() : entityFields;
@@ -584,7 +596,7 @@ internal sealed partial class WideBlockWalker
     private void Scalar(Context c, SchemaClass declaring, SchemaField f, string? key, int depth, Dictionary<string, object?>? record, object? unused)
     {
         var walk = c.Walk;
-        if (++c.Steps > StepBudget) throw new Fail("step budget");
+        if (++c.Steps > c.StepLimit) throw new Fail("step budget");
         void Note(CaptureKind kind, long i, double d, string? s, int valueOffset = -1)
         {
             if (key != null) walk.Captures.Add(new(key, kind, i, d, s, c.AtRoot && depth == 0, c.QueueIndex, declaring.Name, f.Name, valueOffset));

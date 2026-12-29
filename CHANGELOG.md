@@ -38,7 +38,8 @@ API between minor releases.
     face for the type, stands where that face is: it is the face the loaded family builds with the normal the file stores, turned
     and moved with the instance, and its other two coordinates must stay where the file has them or the type is refused (before, such
     a type was refused). A plane of the instance may be aligned to a line that a label turns with the cap: which way the label turns
-    it is read from the sector its angle is drawn in, and a type that turns the two apart is refused.
+    it is read from the sector its angle is drawn in, and a type that turns the two apart is refused. A family where something
+    stands on a work plane that follows that line or its sketch stays refused.
   - A sweep of a loaded family that has no stored face of its own takes its style from the stored sweeps that store the same
     category and material, a stored none included (before, only a category that names a record counted, and the type was refused).
   - A curved side of a sweep whose flat facets the file stores as more faces along one leg of the path than along another, because
@@ -462,6 +463,10 @@ API between minor releases.
 
 ### Fixed
 
+- A crafted file of a few kilobytes no longer ends the process with a stack overflow or keeps the reader busy without end. A class
+  table that nests its templates, inline definitions or classes held by value deeper than 64, or in which a class holds itself or more
+  than 100,000 parts by value, is refused like a damaged one, and a walk over a payload stops at a step budget set by its size, so
+  arrays of items without bytes end it. New tests: `CraftedFileTests`.
 - A family whose alignment or angle names one line twice no longer fails with an unhandled exception where the reader looks for
   the plane on its other side: such a relation holds nothing there, and the family is read by its other relations or refused.
 - A computed type of a family is no longer refused when a face of the file with a hair of warp and no stored surface is a facet
@@ -489,6 +494,17 @@ API between minor releases.
   when that was the face of the solid Revit does not take, the meshes and the IFC of the current profile left it out with that
   solid, so the visible one had a hole there, as an anchor bolt without the top of its shank. The face of the visible solid is
   kept beside it now.
+- `set-parameter` and `edit-parameters` write the Mark of a door to the door number that its instance keeps in an object of its own.
+  Before, the edit was reported as saved, but the value went to a new row of the parameter store, which is not read for such a door, so
+  the Mark did not change. A door that has both, as in a file written by an earlier version, is refused with
+  `unverified-parameter-storage`. Doors without that object, windows and other instances are written as before.
+- Fire Rating of a door type whose value comes from the loaded family is read. Before, it was read as empty, also after an edit that had
+  written it. JSON, IFC (`FireRating` in `Pset_DoorCommon`) and other outputs of such files now have the value. The family itself shows
+  it too where it holds one, as it does its other parameters.
+- `set-parameter` and `edit-parameters` on a project check the written file before it gets its name: it must hold every edited record,
+  and the text, Cost and image values of built-in parameters must be where the reader takes them from. Otherwise the whole edit is
+  refused with `unverified-parameter-storage`, no output is left, and nothing is reported as saved. A refusal names the element and the
+  parameter, so it says which edit of a batch failed.
 - A file saved in several increments: an element that neither the increment of its last modification nor the increment
   `Global/DocumentIncrementTable` names for it still holds is now read from the latest partition that holds it, when that partition is
   of a later save and its increment still counts elements. Before, the move also had to be recorded in the version histories, and in a
