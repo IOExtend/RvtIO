@@ -24,6 +24,7 @@ internal static partial class Program
           --full-json <file.json>           write the full JSON dump to the specified path
           --json <file.json>                write JSON to the specified path (compact by default, full if --json-full)
           --json-full                       write the full JSON dump (every parameter and the geometry) instead of the compact JSON
+          --json-indent                     indent the full JSON dump (requires full JSON output)
           --compact-json                    write the compact JSON, which is the default for a JSON output
           --json-class-prefix <text>        text put in front of the class names in the compact JSON "name" field
           --ifc-profile <legacy|current>    IFC output profile (default: current)
@@ -163,7 +164,7 @@ internal static partial class Program
 
     private static readonly HashSet<string> SwitchOptions =
     [
-        "--json-full", "--compact-json", "--ifc-revit-parameters", "--ifc-revit-parameter-groups", "--ifc-no-base-quantities",
+        "--json-full", "--json-indent", "--compact-json", "--ifc-revit-parameters", "--ifc-revit-parameter-groups", "--ifc-no-base-quantities",
         RvtIO.Cli.IfcConfigurationOptions.NoSpacesOption, RvtIO.Cli.IfcConfigurationOptions.SplitRebarSetsOption,
         RvtIO.Cli.IfcConfigurationOptions.BracesAsBeamsOption,
         RvtIO.Cli.IfcConfigurationOptions.CapabilitiesOption,
@@ -318,6 +319,12 @@ internal static partial class Program
         {
             if (jsonFull) fullJsonPath = "output.json";
             else compactJsonPath = "output.json";
+        }
+
+        if (args.Contains("--json-indent") && fullJsonPath == null)
+        {
+            Console.Error.WriteLine("--json-indent requires full JSON output (--json-full or --full-json).");
+            return 1;
         }
 
         string? externalDumpPath = null;

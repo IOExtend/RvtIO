@@ -421,7 +421,7 @@ internal static partial class Program
         {
             var jsonOpts = new JsonSerializerOptions
             {
-                WriteIndented = true,
+                WriteIndented = args.Contains("--json-indent"),
                 DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
                 NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals,
                 Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
