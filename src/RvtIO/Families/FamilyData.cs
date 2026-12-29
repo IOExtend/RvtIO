@@ -53,6 +53,21 @@ internal sealed record NestedPlacementState(NestedShape Shape,
     /// <summary>The parameters of the loaded family that parameters of the host give the instance.</summary>
     public IReadOnlySet<long> Given { get; init; } = new HashSet<long>();
 
+    /// <summary>What an instance is where a parameter that chooses its type gives it a symbol of another loaded family, by that
+    /// symbol: an imported drawing, which its document alone says (<see cref="NestedShape.Imports"/>).</summary>
+    internal IReadOnlyDictionary<int, NestedPlacementState> Variants { get; init; } = new Dictionary<int, NestedPlacementState>();
+
+    /// <summary>The state the instance has for the values of its host: itself, or the variant of the family its chooser gives it a
+    /// symbol of. The placement of that variant stands on the symbol chosen.</summary>
+    internal (NestedPlacementState State, FamilyPlacement Placement) For(FamilyPlacement placement, FamilyRecords host,
+        IReadOnlyDictionary<long, double> values)
+    {
+        if (Variants.Count == 0) return (this, placement);
+        int chosen = FamilyNested.Chosen(placement, host, values);
+        return Variants.TryGetValue(chosen, out var variant) ? (variant, placement with { SymbolId = chosen, MasterSymbolId = chosen })
+            : (this, placement);
+    }
+
     /// <summary>The parameter whose value gives a face of the instance its material in each type: one the host gives. The value
     /// of any other names an element of the loaded family's document, so the face keeps the material the file stores for
     /// it.</summary>
@@ -113,6 +128,9 @@ internal sealed record FamilyPreparation(FamilyModel? Model,
     /// saved.</summary>
     public Lazy<FamilyPreparation?>? StoredShape { get; init; }
 
+    /// <summary>The holds whose offsets are calculated (<see cref="FamilyHeldPlaces"/>), with what calculates them.</summary>
+    public IReadOnlyList<FamilyHeldPlaces.HeldCalc> HeldCalcs { get; init; } = [];
+
     /// <summary>The plane held as saved (<see cref="FamilyHeldPlane"/>) that the values of a type move, as the refusal of the
     /// type; null when they move none.</summary>
     public RvtFamilyRefusal? MovedPlane(IReadOnlyDictionary<long, double> values)
@@ -151,8 +169,16 @@ internal sealed record FamilyPreparation(FamilyModel? Model,
 /// <param name="PlacesOwnFormsOnly">All its geometry places other forms of the family, as a model group places its
 /// members.</param>
 /// <param name="Members">The forms a combination joins, by element key; null for an element that is no combination.</param>
-/// <param name="DrawsNothing">An instance without geometry of a loaded family that draws nothing in any type.</param>
+/// <param name="DrawsNothing">An instance without geometry of a loaded family that draws nothing in any type, or the form that
+/// stands for the face a loaded family is placed on, when that family cuts it with voids of its own.</param>
+/// <param name="CutBy">The instances that cut the form out (its cut-out steps, one for each), for an extrusion or a blend that
+/// records no other cut and is no member of a combination; its faces are stored cut and it is then no <paramref name="CutByOwnStep"/>.
+/// Null for any other element.</param>
+/// <param name="OnlyCuts">An instance of a loaded family that has voids and the stand-in of the face it is placed on, and nothing
+/// else: it draws nothing, it only cuts what it is placed on.</param>
+/// <param name="Spared">The solids of a combination with a void of it that does not cut them, by element key.</param>
 internal readonly record struct FamilyElementFacts(int ElementId, string ClassName, bool IsForm, bool HasGeometry,
     bool Cutting, bool? ShownInFine, bool? HiddenBySavedType, bool CombinationMember = false, bool MemberShownAlways = false,
     bool CutByOwnStep = false, bool DrawnInViewsOnly = false, bool PlacesOwnFormsOnly = false,
-    IReadOnlyList<int>? Members = null, bool DrawsNothing = false);
+    IReadOnlyList<int>? Members = null, bool DrawsNothing = false, IReadOnlyList<int>? CutBy = null, bool OnlyCuts = false,
+    IReadOnlyList<(int Solid, int Void)>? Spared = null);

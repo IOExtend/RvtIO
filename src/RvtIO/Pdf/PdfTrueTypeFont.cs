@@ -11,9 +11,10 @@ namespace RvtIO.Pdf;
 public sealed class PdfTrueTypeFont
 {
     private readonly byte[] _file;
-    private readonly Dictionary<int, int> _glyphByCode = new();
+    private readonly Dictionary<int, int> _glyphByCode;
     private readonly int[] _advances;
     private readonly int _unitsPerEm;
+    private readonly PdfTrueTypeFont? _source;
 
     /// <summary>Parses a TrueType font file.</summary>
     /// <param name="path">The path of a .ttf file.</param>
@@ -29,6 +30,7 @@ public sealed class PdfTrueTypeFont
     {
         ArgumentNullException.ThrowIfNull(file);
         _file = file;
+        _glyphByCode = new();
         Name = string.IsNullOrWhiteSpace(name) ? "RvtIOFont" : name;
         try
         {
@@ -78,6 +80,9 @@ public sealed class PdfTrueTypeFont
                 UnderlinePosition = BinaryPrimitives.ReadInt16BigEndian(file.AsSpan(post.Offset + 8));
                 UnderlineThickness = BinaryPrimitives.ReadInt16BigEndian(file.AsSpan(post.Offset + 10));
             }
+            // The substitutes draw their underlines at other heights than Arial and Courier New do.
+            if (_unitsPerEm == 2048 && IsArialMetricClone(Name)) UnderlinePosition = ArialUnderlinePosition;
+            else if (_unitsPerEm == 2048 && IsCourierNewMetricClone(Name)) UnderlinePosition = CourierNewUnderlinePosition;
             Ascent = BinaryPrimitives.ReadInt16BigEndian(file.AsSpan(hhea.Offset + 4));
             Descent = BinaryPrimitives.ReadInt16BigEndian(file.AsSpan(hhea.Offset + 6));
             LineGap = BinaryPrimitives.ReadInt16BigEndian(file.AsSpan(hhea.Offset + 8));
@@ -103,6 +108,46 @@ public sealed class PdfTrueTypeFont
         }
     }
 
+    /// <summary>The same font file drawn at another width and under other line metrics.</summary>
+    private PdfTrueTypeFont(PdfTrueTypeFont source, double widthScale, int ascent, int descent, int lineGap, int capHeight)
+    {
+        _source = source;
+        _file = source._file;
+        _glyphByCode = source._glyphByCode;
+        _advances = source._advances;
+        _unitsPerEm = source._unitsPerEm;
+        Name = source.Name;
+        (XMin, YMin, XMax, YMax) = (source.XMin, source.YMin, source.XMax, source.YMax);
+        (UnderlinePosition, UnderlineThickness) = (source.UnderlinePosition, source.UnderlineThickness);
+        WidthScale = widthScale;
+        (Ascent, Descent, LineGap, CapHeight) = (ascent, descent, lineGap, capHeight);
+    }
+
+    /// <summary>A copy over the same file that is drawn <paramref name="widthScale"/> times as wide and laid out by the
+    /// given line metrics. <see cref="AdvanceOf"/> of the copy stays unscaled.</summary>
+    internal PdfTrueTypeFont WithLayout(double widthScale, int ascent, int descent, int lineGap, int capHeight) =>
+        new(Embedded, widthScale, ascent, descent, lineGap, capHeight);
+
+    /// <summary>The font whose file and metrics are written into the PDF: this font, or the one a copy was made
+    /// from.</summary>
+    internal PdfTrueTypeFont Embedded => _source ?? this;
+
+    /// <summary>Whether this is a copy with a width of its own.</summary>
+    internal bool IsScaled => _source != null;
+
+    /// <summary>How wide the glyphs are drawn against their advances; 1 unless the font is a scaled copy.</summary>
+    internal double WidthScale { get; } = 1;
+
+    /// <summary>Whether two fonts can share one font object of a PDF: the same file under the same name.</summary>
+    internal bool HasSameFile(PdfTrueTypeFont other) =>
+        string.Equals(Name, other.Name, StringComparison.Ordinal) && _file.AsSpan().SequenceEqual(other._file);
+
+    /// <summary>The underline position of Arial, in its 2048 units per em.</summary>
+    internal const int ArialUnderlinePosition = -217;
+
+    /// <summary>The underline position of Courier New, in its 2048 units per em.</summary>
+    internal const int CourierNewUnderlinePosition = -477;
+
     /// <summary>The OS/2 cap height of regular Arial in its 2048 units per em (bold and italic store 1466, bold
     /// italic 1465).</summary>
     internal const int ArialCapHeight = 1467;
@@ -123,10 +168,15 @@ public sealed class PdfTrueTypeFont
         name.StartsWith("LiberationMono", StringComparison.OrdinalIgnoreCase)
         || name.StartsWith("Cousine", StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>Whether the font lays text out as regular Arial does: Arial itself, or Liberation Sans or Arimo,
-    /// which keep its advance widths and vertical metrics.</summary>
-    internal bool HasArialMetrics => string.Equals(Name, "Arial", StringComparison.OrdinalIgnoreCase)
-        || _unitsPerEm == 2048 && IsArialMetricClone(Name);
+    /// <summary>Whether the font lays text out as Arial of its style does: Arial itself, or Liberation Sans or Arimo,
+    /// which keep its advance widths and vertical metrics. A narrow or scaled font does not.</summary>
+    internal bool HasArialMetrics => !IsScaled && (IsArialFile(Name)
+        || _unitsPerEm == 2048 && IsArialMetricClone(Name)
+            && !Name.StartsWith("LiberationSansNarrow", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>Whether a font file name is one that Windows or macOS gives Arial in any of its four styles.</summary>
+    private static bool IsArialFile(string name) => name.ToUpperInvariant() is "ARIAL"
+        or "ARIALBD" or "ARIAL BOLD" or "ARIALI" or "ARIAL ITALIC" or "ARIALBI" or "ARIAL BOLD ITALIC";
 
     /// <summary>Requires <c>[offset, offset + length)</c> to lie inside the file.</summary>
     /// <exception cref="NotSupportedException">The font is truncated: the table does not fit.</exception>

@@ -262,10 +262,96 @@ public class FamilyReferenceSketchSlantTests
     public void TheSidesOfTwoTailsAtDifferentSlopesAreNotAlignedWithoutBeingRead() =>
         AssertRefused(WithSecondTail(rise: 0.25), "unrecognized-reference", $"CurveElem {Tail}");
 
-    // Without a length along no axis the tail is no place something reads: the angle that turns it is an angle of a line that
-    // nothing holds, as before, and the sketch is not read.
+    // Without a length along no axis the tail is still a line that an angle turns, so it is read all the same: nothing holds
+    // its end, which nothing of the box needs either.
     [Fact]
-    public void ASketchWithoutASlantedDimensionIsReadAsBefore() =>
-        AssertRefused(WithTail() with { Dimensions = [.. WithTail().Dimensions.Where(d => d.Id != Length)] },
-            "unrecognized-reference", $"AngularDim {Turn}");
+    public void ASketchWithoutASlantedDimensionIsReadByTheAngleThatTurnsItsLine() =>
+        Assert.Equal([(-2, -0.5), (2, -0.5), (2, 0.5), (-2, 0.5)],
+            Corners(WithTail() with { Dimensions = [.. WithTail().Dimensions.Where(d => d.Id != Length)] }, 4));
+
+    // An angle that is none of the file's stays refused where nothing else reads the sketch.
+    [Fact]
+    public void ASketchWhoseAngleIsNotTheOneTheFileDrawsIsRefused() =>
+        AssertRefused(WithTail() with
+        {
+            Dimensions = [.. WithTail().Dimensions.Where(d => d.Id != Length)],
+            AngularDimensions = [.. WithTail().AngularDimensions.Select(a => a with { Value = Math.PI / 3 })],
+        }, "unrecognized-reference", $"AngularDim {Turn}");
+
+    private const int Copies = 900, Pattern = 96, Run1 = 97, Run2 = 98;
+    private const string Member = "ElementIdIndexPairSet.ElementIdPlusIndex.m_elementId";
+
+    /// <summary><see cref="WithTail"/> and a second reference sketch of two joined lines, one along x and one at 45 degrees, that
+    /// nothing outside it refers to but its sketch plane and a group of drawings that copies them (an array of model lines).</summary>
+    private static FamilyRecords WithCopiedLines()
+    {
+        var records = WithTail();
+        return records with
+        {
+            Lines = [.. records.Lines, new(Run1, Pattern, true, [0, 2, 0], [1, 2, 0]), new(Run2, Pattern, true, [1, 2, 0], [1.5, 2.5, 0])],
+            Joints = [.. records.Joints, new(Run1, 1, Run2, 0)],
+            Constraints = [.. records.Constraints, new(Pattern, "VarSketchPPConstrObj"), new(Pattern, "VarSketchHorVerConstrObj", Run1)],
+            SketchPlanes = new Dictionary<int, FamilySketchPlane>(records.SketchPlanes!) { [Pattern] = new([0, 0, 1], new(7, -1, -1)) },
+            Referrers =
+            [
+                .. records.Referrers,
+                new(Run1, "CurveElem", "CurveElemDriver.EndInfo.m_elemId", Run2),
+                new(Pattern, "VarSketch", "ElementIdIndexPairSet.ElementIdPlusIndex.m_elementId", Run1),
+                new(Pattern, "VarSketch", "ElementIdIndexPairSet.ElementIdPlusIndex.m_elementId", Run2),
+                new(Copies, "ElementGroup", Member, Run1), new(Copies, "ElementGroup", Member, Run2),
+            ],
+        };
+    }
+
+    // The lines of a sketch that nothing but a group of copies refers to are no part of the model, whatever their slopes: the
+    // group that copies them is not a record the model must hold.
+    [Fact]
+    public void ASketchOnlyAGroupOfDrawingsCopiesPlacesNothingAndIsNotRead() =>
+        Assert.Equal([(-2, -0.5), (2, -0.5), (2, 0.5), (-2, 0.5)], Corners(WithCopiedLines(), 4));
+
+    // A dimension to one of them makes the sketch part of the model, and then the group that copies it is not known.
+    [Fact]
+    public void AGroupOfDrawingsCopyingASketchADimensionMeasuresIsRefused()
+    {
+        var records = WithCopiedLines();
+
+        AssertRefused(records with
+        {
+            Dimensions =
+            [
+                .. records.Dimensions,
+                SyntheticFamily.Linear(Spare + 1, 0, 12, [(Run2, 0, 0), (Run2, 0, 1)], [FamilyRules.LockedSegmentFlag], [-1],
+                    [0.5 * Math.Sqrt(2)]) with { Axis = [Diagonal, Diagonal, 0] },
+            ],
+            Referrers = [.. records.Referrers, new(Spare + 1, "LinearDimString", "GeomSegInPlaneRef.GeomRef.m_elemId", Run2)],
+        }, "unrecognized-reference", $"ElementGroup {Copies}");
+    }
+
+    // A constraint that holds the length of the tail at the length the file draws (beside the dimension that reads the tail): the
+    // end follows the start along the run the slope gives, as the dimension has it.
+    private static FamilyRecords WithHeldTail(double length) => WithTail() with
+    {
+        Constraints = [.. WithTail().Constraints, new(Sketch, "VarSketchDistConstrObj", Tail, Distance: length)],
+    };
+
+    [Fact]
+    public void ALengthHeldByAConstraintAtTheDrawnLengthIsRead()
+    {
+        var (model, refusal) = FamilyModelBuilder.Build(WithHeldTail(Run * Math.Sqrt(2)));
+
+        Assert.True(refusal is null, $"{refusal?.Code}: {refusal?.Detail}");
+        Assert.Contains(model!.Equations, e => e.SourceElementId == Tail && e.Terms.Count == 2 && Math.Abs(e.Constant - Run) < 1e-9);
+    }
+
+    [Fact]
+    public void ALengthHeldByAConstraintAtAnotherLengthIsRefused() =>
+        AssertRefused(WithHeldTail(1), "unrecognized-reference", "VarSketchDistConstrObj of sketch 90");
+
+    // The slope is the angle's, so an angle that yields leaves the run to turn: the constraint holds no run then.
+    [Fact]
+    public void ALengthOfATailWhoseAngleYieldsIsRefused() =>
+        AssertRefused(WithHeldTail(Run * Math.Sqrt(2)) with
+        {
+            AngularDimensions = [.. WithTail().AngularDimensions.Select(a => a with { SegmentFlags = FamilyRules.UnlockedSegmentFlag })],
+        }, "unrecognized-reference", $"VarSketchDistConstrObj of sketch {Sketch}");
 }

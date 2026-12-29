@@ -15,6 +15,10 @@ internal static class FamilyCombine
 {
     private const double Same = 1e-7;   // feet: points and planes nearer than this are one
     private const double Aside = 1e-6;  // feet: how far off a face its two sides are asked about
+    // Feet: no wall of a form is this thin. The facets of one round cut from another start are nearer, up to a radius of ten feet.
+    private const double Skin = 1e-4;
+    // Feet: corners of the sides a join leaves open are one when nearer than this, a tenth of the thinnest wall of a form.
+    private const double Weld = Skin / 10;
     private const double OnSide = 1e-9; // of a triangle: a ray this near a side of one does not count its crossings
 
     // Directions no face of a form runs along or looks across, tried in turn.
@@ -35,6 +39,7 @@ internal static class FamilyCombine
     private sealed class Body
     {
         public bool Void;
+        public HashSet<int>? SparedBy; // the numbers of the voids that do not cut this solid; null where all do
         public GeoFace? Style; // a face of the material all faces of the form have; null where they differ
         public readonly List<Polygon> Faces = [];
         public readonly List<(double[] A, double[] B, double[] C)> Triangles = []; // of the faces
@@ -109,33 +114,142 @@ internal static class FamilyCombine
 
     /// <summary>The faces of one form of a model, looking out of it, without styles.</summary>
     internal static List<GeoFace> Shape(FamilyModel model, int form, IReadOnlyList<double> positions, int facetsPerTurn) =>
-        model.Extrusions.FirstOrDefault(extrusion => extrusion.ElementId == form) is { } extruded
-            ? FamilyExtrusionBuilder.Faces(extruded, positions, _ => 0, facetsPerTurn, allOut: true)
-            : model.Revolutions.FirstOrDefault(revolution => revolution.ElementId == form) is { } turned
-                ? FamilyRevolutionBuilder.Faces(turned, positions, _ => 0, facetsPerTurn)
-                : FamilySweepBuilder.Faces(model.Sweeps.Single(sweep => sweep.ElementId == form) with { CapsTurned = FamilyEnds.None },
-                    positions, facetsPerTurn);
+        [.. KeyedShape(model, form, positions, facetsPerTurn).Select(item => item.Face)];
+
+    /// <summary>The faces of <see cref="Shape"/> each with the key of the side it is a facet of: the facets of a curved side, and for
+    /// a sweep the faces that come from one place, share one.</summary>
+    internal static List<(FamilyFaceKey Key, GeoFace Face)> KeyedShape(FamilyModel model, int form, IReadOnlyList<double> positions, int facetsPerTurn)
+    {
+        var keys = new List<FamilyFaceKey>();
+        int Ask(FamilyFaceKey key)
+        {
+            keys.Add(key);
+            return 0;
+        }
+        if (model.Extrusions.FirstOrDefault(extrusion => extrusion.ElementId == form) is { } extruded)
+            return [.. keys.Zip(FamilyExtrusionBuilder.Faces(extruded, positions, Ask, facetsPerTurn, allOut: true)).ToList()];
+        if (model.Revolutions.FirstOrDefault(revolution => revolution.ElementId == form) is { } turned)
+            return [.. keys.Zip(FamilyRevolutionBuilder.Faces(turned, positions, Ask, facetsPerTurn)).ToList()];
+        var (made, identities) = FamilySweepBuilder.KeyedFaces(model.Sweeps.Single(sweep => sweep.ElementId == form) with { CapsTurned = FamilyEnds.None },
+            positions, facetsPerTurn);
+        return [.. identities.Zip(made)];
+    }
 
     /// <summary>The faces of the union of <paramref name="solids"/> less the union of <paramref name="voids"/>. A piece of a face of
     /// a solid that bounds that solid has the styles of the face; a wall of a cut that is a face of another form has those of the
     /// solid it bounds, as the file stores it. Faces are alike when <paramref name="materialOf"/> gives them one material: that is all
     /// a mesh keeps of a style, and all the twin in a page knows of one. Null where a side of a piece cannot be told, where the solids
-    /// a wall bounds are not of one material, or where what is kept is not closed.</summary>
+    /// a wall bounds are not of one material, or where what is kept is not closed. A void is not taken off the solids
+    /// <paramref name="spared"/> pairs with it, by their numbers in the two lists.</summary>
     internal static List<GeoFace>? Join(IReadOnlyList<IReadOnlyList<GeoFace>> solids, IReadOnlyList<IReadOnlyList<GeoFace>> voids,
-        Func<GeoFace, int> materialOf)
+        Func<GeoFace, int> materialOf, IReadOnlyCollection<(int Solid, int Void)>? spared = null)
     {
-        var bodies = solids.Select(faces => Read(faces, false, materialOf)).Concat(voids.Select(faces => Read(faces, true, materialOf)))
+        var bodies = solids.Select(faces => Read(Flat(faces), false, materialOf)).Concat(voids.Select(faces => Read(Flat(faces), true, materialOf)))
             .ToList();
-        var result = new List<GeoFace>();
-        for (int own = 0; own < bodies.Count; own++)
-            foreach (var face in bodies[own].Faces)
-                if (!AddPieces(bodies, own, face, materialOf, result)) return null;
-        return Closed(result) ? result : null;
+        foreach (var (solid, hole) in spared ?? []) (bodies[solid].SparedBy ??= []).Add(solids.Count + hole);
+        // Faces meant to be one lie up to the distance the sides are asked at apart, and the fine facets of rounds of one radius do
+        // so where these meet. So nearer sides are told apart only where the shape is not closed otherwise, and a shape in which two
+        // faces meant to be one were told apart is not taken.
+        var plain = Pieces(false);
+        if (plain != null && Closed(plain)) return plain;
+        var finer = Pieces(true);
+        if (finer != null && Closed(finer) && !HasSkin(finer)) return finer;
+        // Where a piece thinner than the distance the sides are asked at is lost along a facet of a round, the pieces next to it
+        // run to corners that differ by less than a wall can be thick: those corners are one.
+        foreach (var open in new[] { plain, finer })
+            if (open != null && Welded(open) is { } sealedShape && !HasSkin(sealedShape)) return sealedShape;
+        return null;
+
+        List<GeoFace>? Pieces(bool finely)
+        {
+            var result = new List<GeoFace>();
+            for (int own = 0; own < bodies.Count; own++)
+                foreach (var face in bodies[own].Faces)
+                    if (!AddPieces(bodies, own, face, finely, materialOf, result)) return null;
+            return result;
+        }
     }
 
-    // Whether every side of a face is run back by another: a shape that is not closed has lost a piece. Facets nearer another form
-    // than its two sides are asked at are lost so, and not drawn.
-    private static bool Closed(List<GeoFace> faces)
+    // The side of a blend between outlines that are not alike is a quad whose four corners lie in no plane: Read would lay it in
+    // one, off the corners the faces next to it share. It is two triangles along its shorter diagonal, each in a plane.
+    internal static IReadOnlyList<GeoFace> Flat(IReadOnlyList<GeoFace> faces)
+    {
+        if (!faces.Any(Warped)) return faces;
+        var flat = new List<GeoFace>();
+        foreach (var face in faces)
+        {
+            if (!Warped(face))
+            {
+                flat.Add(face);
+                continue;
+            }
+            var c = face.OuterVertices!;
+            // The diagonal that is shorter, from the corner it starts at; where that one lies outside a quad that is concave in
+            // projection (a triangle of it then runs the wrong way) or leaves a triangle without area, the other one is taken.
+            int shorter = Dot(Minus(c[2], c[0]), Minus(c[2], c[0])) <= Dot(Minus(c[3], c[1]), Minus(c[3], c[1])) ? 0 : 1;
+            if ((Halves(c, shorter) ?? Halves(c, 1 - shorter)) is not { } halves)
+            {
+                flat.Add(face);
+                continue;
+            }
+            foreach (var corners in halves)
+            {
+                var normal = Unit(Newell(corners));
+                if (Dot(normal, face.Normal) < 0) normal = [-normal[0], -normal[1], -normal[2]];
+                flat.Add(new GeoFace(corners[0], normal)
+                {
+                    OuterVertices = [.. corners], RenderStyleId = face.RenderStyleId, GeometryStyle = face.GeometryStyle,
+                    NestedRenderStyleId = face.NestedRenderStyleId,
+                });
+            }
+        }
+        return flat;
+    }
+
+    // The two triangles of a quad along the diagonal that starts at corner <paramref name="at"/>, or null when either has no area or
+    // looks away from the quad.
+    private static double[][][]? Halves(List<double[]> c, int at)
+    {
+        double[][][] halves = [[c[at], c[at + 1], c[at + 2]], [c[at], c[at + 2], c[(at + 3) % 4]]];
+        var whole = Newell(c);
+        return halves.All(corners => Newell(corners) is var n && Dot(n, n) > 0 && Dot(n, whole) > 0) ? halves : null;
+    }
+
+    // A quad with no holes whose fourth corner is off the plane of the other three by more than a wall can be thin.
+    private static bool Warped(GeoFace face)
+    {
+        if (face.OuterVertices is not { Count: 4 } c || face.InnerVertices is { Count: > 0 }) return false;
+        var normal = Cross(Minus(c[1], c[0]), Minus(c[2], c[0]));
+        double length = Math.Sqrt(Dot(normal, normal));
+        return length > 0 && Math.Abs(Dot(Minus(c[3], c[0]), normal)) / length > Skin;
+    }
+
+    // Whether two faces of a shape look away from one another with next to nothing between them, or at one another with next to
+    // nothing open.
+    private static bool HasSkin(List<GeoFace> faces)
+    {
+        var shape = Read(faces, false, _ => 0);
+        return shape.Faces.Exists(face =>
+        {
+            var corners = face.Flat.SelectMany(ring => ring).ToList();
+            return Triangles(face.Flat).Exists(triangle =>
+            {
+                var (a, b, c) = (corners[triangle.A], corners[triangle.B], corners[triangle.C]);
+                var at = Space(face, ((a.X + b.X + c.X) / 3, (a.Y + b.Y + c.Y) / 3));
+                return shape.FaceBoxes.Find((low, high) => Enumerable.Range(0, 3).All(axis => low[axis] <= at[axis] + Skin && high[axis] >= at[axis] - Skin))
+                    .Exists(number => shape.Faces[number] is var other && Dot(face.Normal, other.Normal) < -0.999
+                        && Math.Abs(Dot(Minus(at, other.Origin), other.Normal)) <= Skin && GeTess.InsideEvenOdd(Project(other, at), other.Flat));
+            });
+        });
+    }
+
+    // Whether every side of a face is run back by another: a shape that is not closed has lost a piece. Facets so near another form
+    // that the two count as one are lost so, and not drawn.
+    private static bool Closed(List<GeoFace> faces) => Sides(faces).Open.Count == 0;
+
+    // The corners of the faces and, of the sides that none run back (cut at the corners that lie along them), how many times each
+    // is run from its first corner, less the times it is run back.
+    private static (List<double[]> Corners, Func<double[], int> CornerOf, Dictionary<(int, int), int> Open) Sides(List<GeoFace> faces)
     {
         var corners = new List<double[]>();
         var cells = new Dictionary<(long, long, long), List<int>>();
@@ -173,7 +287,7 @@ internal static class FamilyCombine
                 for (int i = 0; i < numbers.Count; i++) Run(sides, numbers[i], numbers[(i + 1) % numbers.Count], 1);
             }
         var left = sides.Where(side => side.Value != 0).ToList();
-        if (left.Count == 0) return true;
+        if (left.Count == 0) return (corners, Corner, []);
         // A side may be run back by shorter ones: cut those left at the corners that lie along them.
         var ends = left.SelectMany(side => new[] { side.Key.Item1, side.Key.Item2 }).Distinct().ToList();
         var parts = new Dictionary<(int, int), int>();
@@ -196,9 +310,55 @@ internal static class FamilyCombine
             }
             Run(parts, previous, b, times);
         }
-        return parts.Values.All(times => times == 0);
+        return (corners, Corner, parts.Where(side => side.Value != 0).ToDictionary(side => side.Key, side => side.Value));
     }
 
+    // The faces with the corners of the sides left open that lie within Weld of one another made one, when that closes the shape;
+    // null when it does not. A face left with fewer than three corners is gone.
+    private static List<GeoFace>? Welded(List<GeoFace> faces)
+    {
+        var (corners, cornerOf, open) = Sides(faces);
+        if (open.Count == 0) return null;
+        var ends = open.Keys.SelectMany(side => new[] { side.Item1, side.Item2 }).Distinct().Order().ToList();
+        var root = ends.ToDictionary(end => end, end => end);
+        int Find(int end)
+        {
+            while (root[end] != end) end = root[end] = root[root[end]];
+            return end;
+        }
+        for (int i = 0; i < ends.Count; i++)
+            for (int j = i + 1; j < ends.Count; j++)
+            {
+                var apart = Minus(corners[ends[i]], corners[ends[j]]);
+                if (Dot(apart, apart) <= Weld * Weld) root[Find(ends[j])] = Find(ends[i]);
+            }
+        if (ends.All(end => Find(end) == end)) return null;
+        // The corner each corner is welded to: the first of those in reach of one another.
+        int Welding(double[] point) => cornerOf(point) is var corner && root.ContainsKey(corner) ? Find(corner) : corner;
+        List<double[]>? Ring(List<double[]> ring)
+        {
+            var kept = new List<(int Corner, double[] Point)>();
+            foreach (var point in ring)
+            {
+                int corner = Welding(point);
+                if (kept.Count == 0 || kept[^1].Corner != corner) kept.Add((corner, root.ContainsKey(corner) ? corners[corner] : point));
+            }
+            if (kept.Count > 1 && kept[0].Corner == kept[^1].Corner) kept.RemoveAt(kept.Count - 1);
+            return kept.Count < 3 ? null : [.. kept.Select(item => (double[])item.Point.Clone())];
+        }
+        var welded = new List<GeoFace>();
+        foreach (var face in faces)
+        {
+            if (Ring(face.OuterVertices!) is not { } outer) continue;
+            var holes = (face.InnerVertices ?? []).Select(Ring).OfType<List<double[]>>().ToList();
+            welded.Add(new GeoFace(outer[0], (double[])face.Normal.Clone())
+            {
+                OuterVertices = outer, InnerVertices = holes.Count > 0 ? holes : null, RenderStyleId = face.RenderStyleId,
+                GeometryStyle = face.GeometryStyle, NestedRenderStyleId = face.NestedRenderStyleId,
+            });
+        }
+        return Closed(welded) ? welded : null;
+    }
     private static Body Read(IReadOnlyList<GeoFace> faces, bool isVoid, Func<GeoFace, int> materialOf)
     {
         var body = new Body { Void = isVoid };
@@ -274,15 +434,30 @@ internal static class FamilyCombine
     private static GeoFace? StyleAt(List<Body> bodies, double[] point, Func<GeoFace, int> materialOf)
     {
         GeoFace? style = null;
+        bool partly = bodies.Exists(body => body.SparedBy != null);
         foreach (var body in bodies)
         {
             if (body.Void) continue;
             if (Inside(body, point) is not bool inside) return null;
             if (!inside) continue;
+            // Where some void cuts not every solid, one that holds the point may be cut away there while another is not.
+            if (partly)
+            {
+                if (CutAway(bodies, body, hole => Inside(bodies[hole], point)) is not bool gone) return null;
+                if (gone) continue;
+            }
             if (body.Style == null || style != null && materialOf(style) != materialOf(body.Style)) return null;
             style = body.Style;
         }
         return style;
+    }
+
+    // Whether a void that cuts the solid is there; null where that cannot be told.
+    private static bool? CutAway(List<Body> bodies, Body solid, Func<int, bool?> there)
+    {
+        for (int hole = 0; hole < bodies.Count; hole++)
+            if (bodies[hole].Void && solid.SparedBy?.Contains(hole) != true && there(hole) is var cut && cut != false) return cut;
+        return false;
     }
 
     private static List<(int A, int B, int C)> Triangles(IReadOnlyList<(double X, double Y)>[] loops)
@@ -294,19 +469,21 @@ internal static class FamilyCombine
             numbers.Add([.. Enumerable.Range(points.Count, ring.Count)]);
             points.AddRange(ring);
         }
-        return GeTess.TriangulateProfile(points, numbers, [.. Enumerable.Range(0, loops.Length).Select(ring => ring == 0)]);
+        return GeTess.TriangulateFace([.. points], numbers);
     }
 
     // How the corners of a triangle are weighed for a point inside it: its middle, then points off the lines through the middle.
     private static readonly (int A, int B, int C)[] Weights = [(1, 1, 1), (6, 3, 1), (1, 6, 3), (3, 1, 6)];
 
-    /// <summary>A point well inside a piece that <paramref name="takes"/> accepts, in the largest triangle that has one; the middle
-    /// of the largest triangle where it accepts none in the sixteen largest. Null for a piece without area.</summary>
+    /// <summary>A point well inside a piece, in the largest triangle that has one with all the <paramref name="room"/> asked for
+    /// (1); where none in the sixteen largest has, the one with the most, the middle of the largest triangle where none has any (0).
+    /// Null for a piece without area.</summary>
     internal static (double X, double Y)? Inner(IReadOnlyList<(double X, double Y)>[] loops,
-        Func<(double X, double Y), bool>? takes = null)
+        Func<(double X, double Y), double>? room = null)
     {
         var points = loops.SelectMany(ring => ring).ToList();
-        (double X, double Y)? first = null;
+        (double X, double Y)? best = null;
+        double most = 0;
         foreach (var (p, q, r, _) in Triangles(loops)
                      .Select(triangle => (P: points[triangle.A], Q: points[triangle.B], R: points[triangle.C]))
                      .Select(t => (t.P, t.Q, t.R, Area: Math.Abs((t.Q.X - t.P.X) * (t.R.Y - t.P.Y) - (t.Q.Y - t.P.Y) * (t.R.X - t.P.X))))
@@ -314,22 +491,27 @@ internal static class FamilyCombine
             foreach (var (a, b, c) in Weights)
             {
                 var at = ((a * p.X + b * q.X + c * r.X) / (a + b + c), (a * p.Y + b * q.Y + c * r.Y) / (a + b + c));
-                first ??= at;
-                if (takes == null || takes(at)) return at;
+                double has = room?.Invoke(at) ?? 1;
+                if (has >= 1) return at;
+                if (best != null && !(has > most)) continue;
+                (best, most) = (at, has);
             }
-        return first;
+        return best;
     }
 
-    // Whether the point is farther from the face than the sides of a piece are asked about.
-    private static bool Clear(Polygon face, double[] point)
+    // How far the face is from the point, at least; no more than twice as far as the sides of a piece are asked about.
+    private static double Gap(Polygon face, double[] point)
     {
-        if (Math.Abs(Dot(Minus(point, face.Origin), face.Normal)) > 2 * Aside) return true;
+        double gap = Math.Abs(Dot(Minus(point, face.Origin), face.Normal));
+        if (gap >= 2 * Aside) return 2 * Aside;
         var at = Project(face, point);
-        return !GeTess.InsideEvenOdd(at, face.Flat) && face.Flat.All(ring => Enumerable.Range(0, ring.Count)
-            .All(k => Distance(at, ring[k], ring[(k + 1) % ring.Count]) > 2 * Aside));
+        if (GeTess.InsideEvenOdd(at, face.Flat)) return gap;
+        double beside = face.Flat.Min(ring => Enumerable.Range(0, ring.Count).Min(k => Distance(at, ring[k], ring[(k + 1) % ring.Count])));
+        return Math.Min(Math.Max(gap, beside), 2 * Aside);
     }
 
-    private static bool AddPieces(List<Body> bodies, int own, Polygon face, Func<GeoFace, int> materialOf, List<GeoFace> result)
+    private static bool AddPieces(List<Body> bodies, int own, Polygon face, bool finely, Func<GeoFace, int> materialOf,
+        List<GeoFace> result)
     {
         var near = new List<(int Body, Polygon Face)>();
         for (int other = 0; other < bodies.Count; other++)
@@ -339,16 +521,21 @@ internal static class FamilyCombine
                 near.Add((other, bodies[other].Faces[candidate]));
         }
         // The face whose styles a piece takes that looks to a side from a point of the face.
-        GeoFace? Style(double[] point, int side) => !bodies[own].Void && side > 0 ? face.Source : StyleAt(bodies,
-            [point[0] - side * Aside * face.Normal[0], point[1] - side * Aside * face.Normal[1], point[2] - side * Aside * face.Normal[2]],
-            materialOf);
+        // One that a void cuts away there gives none: a solid the void spares bounds the shape in the same plane.
+        bool partly = bodies.Exists(body => body.SparedBy != null);
+        GeoFace? Style(double[] point, int side, double aside)
+        {
+            double[] within = [point[0] - side * aside * face.Normal[0], point[1] - side * aside * face.Normal[1], point[2] - side * aside * face.Normal[2]];
+            return !bodies[own].Void && side > 0 && (!partly || CutAway(bodies, bodies[own], hole => Inside(bodies[hole], within)) == false)
+                ? face.Source : StyleAt(bodies, within, materialOf);
+        }
         if (near.Count == 0)
         {
             if (Inner(face.Flat) is not { } middle) return true;
             var at = Space(face, middle);
-            if (Facing(bodies, own, face, at) is not int whole) return false;
+            if (Facing(bodies, own, face, at, Aside) is not int whole) return false;
             if (whole == 0) return true;
-            if (Style(at, whole) is not { } of) return false;
+            if (Style(at, whole, Aside) is not { } of) return false;
             result.Add(Piece(face, face.Loops[0], face.Loops.Skip(1), whole, of));
             return true;
         }
@@ -367,11 +554,14 @@ internal static class FamilyCombine
             else offPlane.Add(candidate);
         // A form may touch a face in a point, or along a line that parts no piece off it: asked there, the answer would be
         // that of the touch and not of the piece. So a piece is asked about at a point that no face off its plane comes to,
-        // where one of the points tried is such.
-        bool Untouched((double X, double Y) at)
+        // where one of the points tried is such; finely, else at the one farthest from them.
+        double Free((double X, double Y) at)
         {
             var point = Space(face, at);
-            return offPlane.TrueForAll(other => Clear(other, point));
+            double free = 2 * Aside;
+            foreach (var other in offPlane)
+                if (!((free = Math.Min(free, Gap(other, point))) > 0)) break;
+            return finely || free >= 2 * Aside ? free : 0;
         }
 
         var graph = new Arrangement(segments);
@@ -383,14 +573,16 @@ internal static class FamilyCombine
             if (graph.Region[cycle] != cycle) continue;
             var loops = graph.Loops(cycle);
             // The triangles of a sliver may reach out of it, so a point is also looked up in the loops of the piece.
-            if (Inner(loops, at => GeTess.InsideEvenOdd(at, loops) && Untouched(at)) is not { } middle) continue;
+            if (Inner(loops, at => GeTess.InsideEvenOdd(at, loops) ? Free(at) / (2 * Aside) : 0) is not { } middle) continue;
             if (!GeTess.InsideEvenOdd(middle, face.Flat)) continue;
             var point = Space(face, middle);
             // Faces that lie in one another give a piece once: the form listed first does.
             if (coplanar.Any(held => held.Body < own && GeTess.InsideEvenOdd(Project(held.Face, point), held.Face.Flat))) continue;
-            if (Facing(bodies, own, face, point) is not int side) return false;
+            // The sides are asked about before the next face, unless that is so near that the two count as one.
+            double free = Free(middle), aside = free > 2 * Same ? free / 2 : Aside;
+            if (Facing(bodies, own, face, point, aside) is not int side) return false;
             if (side == 0) continue;
-            if (Style(point, side) is not { } style) return false;
+            if (Style(point, side, aside) is not { } style) return false;
             int known = kinds.FindIndex(held => held.Side == side && materialOf(held.Style) == materialOf(style));
             if (known < 0)
             {
@@ -448,22 +640,22 @@ internal static class FamilyCombine
 
     /// <summary>1 where the shape is behind the point of the face and not before it, so the piece looks as the face does; -1 the
     /// other way round; 0 where the shape is on both sides or on neither; null where a side cannot be told.</summary>
-    private static int? Facing(List<Body> bodies, int own, Polygon face, double[] point)
+    private static int? Facing(List<Body> bodies, int own, Polygon face, double[] point, double aside)
     {
         var n = face.Normal;
-        double[] behind = [point[0] - Aside * n[0], point[1] - Aside * n[1], point[2] - Aside * n[2]];
-        double[] before = [point[0] + Aside * n[0], point[1] + Aside * n[1], point[2] + Aside * n[2]];
-        bool solidBehind = false, solidBefore = false, voidBehind = false, voidBefore = false;
+        double[] behind = [point[0] - aside * n[0], point[1] - aside * n[1], point[2] - aside * n[2]];
+        double[] before = [point[0] + aside * n[0], point[1] + aside * n[1], point[2] + aside * n[2]];
+        var (inBehind, inBefore) = (new bool[bodies.Count], new bool[bodies.Count]);
         for (int other = 0; other < bodies.Count; other++)
         {
-            var body = bodies[other];
             // The form of the face is behind it and not before it.
-            bool? first = other == own ? true : Inside(body, behind), second = other == own ? false : Inside(body, before);
+            bool? first = other == own ? true : Inside(bodies[other], behind), second = other == own ? false : Inside(bodies[other], before);
             if (first == null || second == null) return null;
-            if (body.Void) (voidBehind, voidBefore) = (voidBehind || first.Value, voidBefore || second.Value);
-            else (solidBehind, solidBefore) = (solidBehind || first.Value, solidBefore || second.Value);
+            (inBehind[other], inBefore[other]) = (first.Value, second.Value);
         }
-        bool back = solidBehind && !voidBehind, front = solidBefore && !voidBefore;
+        bool Holds(bool[] inside) => Enumerable.Range(0, bodies.Count).Any(solid => inside[solid] && !bodies[solid].Void
+            && CutAway(bodies, bodies[solid], hole => inside[hole]) == false);
+        bool back = Holds(inBehind), front = Holds(inBefore);
         return back == front ? 0 : back ? 1 : -1;
     }
 

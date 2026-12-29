@@ -313,7 +313,7 @@ internal static partial class ElementBuilder
     /// geometry, with the state of the symbol's GRep block (absent, or its face and nested-instance
     /// counts).
     /// </summary>
-    private static readonly string? SymbolDiagPath =
+    internal static readonly string? SymbolDiagPath =
         Environment.GetEnvironmentVariable("RVTIO_SYMBOL_DIAG") is { Length: > 0 } symbolDiag ? symbolDiag : null;
 
     private static void LogUnresolvedSymbol(Element elem, int symbolId, string reason, ParsingState state)
@@ -673,10 +673,21 @@ internal static partial class ElementBuilder
         geometry.BoundingBox = found ? [minX, minY, minZ, maxX, maxY, maxZ] : null;
     }
 
+    /// <summary>The index of the face that stands for a repeated one: <paramref name="index"/>, the first with the outline, unless
+    /// that one is of a node Revit does not take (a negative id) and the repeated one is of a node it takes. The first is then left
+    /// out with its node, and the solid would lose the cap it shares with a hidden one, so the first repeat of a taken node is kept
+    /// as well (<paramref name="exists"/> is cleared) and stands for the later ones of taken nodes.</summary>
+    private static ref int StandingFace(ref int index, scoped ref bool exists, int node, List<GeoFace> faces,
+        scoped ref Dictionary<int, int>? takenFaces)
+    {
+        if (!exists || node <= 0 || faces[index].GeometryNode >= 0) return ref index;
+        return ref CollectionsMarshal.GetValueRefOrAddDefault(takenFaces ??= [], index, out exists);
+    }
+
     /// <summary>
     /// Removes only bit-identical polygon faces after nested GInstance expansion. RVT can serialize
     /// the resolved face beside the same face from its symbol; retaining both creates coincident
-    /// IFC shells.
+    /// IFC shells. See <see cref="StandingFace"/> for the exception.
     /// </summary>
     internal static void DeduplicateExactFaces(GeometryData geometry)
     {
@@ -686,15 +697,29 @@ internal static partial class ElementBuilder
         // Nested placements can repeat a small set of polygons many times. Bound the
         // initial reservation, then let the dictionary grow with distinct faces only.
         const int MaxInitialFaces = 65_536;
-        var faceByKey = new Dictionary<GeoFace, int>(Math.Min(sourceFaces.Count, MaxInitialFaces), ExactFaceComparer.Instance);
+        var faceByKey = SpareDictionary<GeoFace, int>.Take(Math.Min(sourceFaces.Count, MaxInitialFaces), ExactFaceComparer.Instance);
+        try
+        {
+            DeduplicateExactFaces(geometry, sourceFaces, faceByKey);
+        }
+        finally
+        {
+            SpareDictionary<GeoFace, int>.Give(faceByKey);
+        }
+    }
+
+    private static void DeduplicateExactFaces(GeometryData geometry, List<GeoFace> sourceFaces, Dictionary<GeoFace, int> faceByKey)
+    {
         var solids = geometry.BrepSolids;
         int[]? oldToNew = null;
         List<GeoFace>? uniqueFaces = null;
+        Dictionary<int, int>? takenFaces = null;
         for (int oldIndex = 0; oldIndex < sourceFaces.Count; oldIndex++)
         {
             var face = sourceFaces[oldIndex];
             ref int newIndex = ref System.Runtime.InteropServices.CollectionsMarshal.GetValueRefOrAddDefault(
                 faceByKey, face, out bool exists);
+            newIndex = ref StandingFace(ref newIndex, ref exists, face.GeometryNode, uniqueFaces ?? sourceFaces, ref takenFaces);
             if (!exists)
             {
                 newIndex = uniqueFaces?.Count ?? oldIndex;
@@ -1662,11 +1687,12 @@ internal static partial class ElementBuilder
         // Rings stay unchanged during this loop. Only matching hashes need a sorted key.
         Dictionary<List<double[]>, int>? seenFaces = null;
         Dictionary<string, int>? seenFacesWithOpenings = null;
+        Dictionary<int, int>? takenFaces = null;
         ref int FaceIndex(List<double[]> ring, List<List<double[]>>? openings, out bool exists)
         {
             if (openings is not { Count: > 0 })
                 return ref CollectionsMarshal.GetValueRefOrAddDefault(
-                    seenFaces ??= new(FaceCornerComparer.Instance), ring, out exists);
+                    seenFaces ??= SpareDictionary<List<double[]>, int>.Take(faces.Count, FaceCornerComparer.Instance), ring, out exists);
 
             // A compound key needs separators outside the ring alphabet.
             var key = FaceCornerKey(ring, base64: true) + "#" + string.Join("|",
@@ -1723,6 +1749,7 @@ internal static partial class ElementBuilder
                 if (!preserveSourceFaces || (grepFaceIndex < lastEnvelope && poly.Count == 4 && openings is not { Count: > 0 }))
                 {
                     ref int index = ref FaceIndex(poly, openings, out bool exists);
+                    index = ref StandingFace(ref index, ref exists, fp.GeometryNode, geo.Faces, ref takenFaces);
                     if (!preserveSourceFaces && exists)
                     {
                         RecordDuplicate(grepFaceIndex, index);
@@ -1781,6 +1808,7 @@ internal static partial class ElementBuilder
             {
                 corners = EnvelopeToCorners(envK, fp.Origin, fp.XVector, fp.YVector);
                 ref int index = ref FaceIndex(corners, null, out bool exists);
+                index = ref StandingFace(ref index, ref exists, fp.GeometryNode, geo.Faces, ref takenFaces);
                 if (exists)
                 {
                     RecordDuplicate(grepFaceIndex, index);
@@ -1924,6 +1952,7 @@ internal static partial class ElementBuilder
         if (geo.Vertices is { Count: 0 }) geo.Vertices = null;
         if (geo.Edges is { Count: 0 }) geo.Edges = null;
 
+        SpareDictionary<List<double[]>, int>.Give(seenFaces);
         return geo;
     }
 
@@ -7689,17 +7718,46 @@ internal static partial class ElementBuilder
     /// Repairs only the invalid integer -1 inherited from the legacy body-entry fallback when the
     /// unique own BasicWallType root confirms the actual function.
     /// </summary>
+    private const int BasicWallFunctionParamId = -1001006;
+
+    private static bool HasWallFunctionBodyFallback(ElementRecord record)
+    {
+        int count = 0;
+        bool fallback = false;
+        foreach (var entry in record.BipParams)
+            if (entry.BipId == BasicWallFunctionParamId)
+            {
+                count++;
+                fallback = entry is { FieldType: 4, Value: -1 };
+            }
+        return count == 1 && fallback;
+    }
+
+    private static bool HasWallFunctionBodyFallback(ParsingState state, uint id) =>
+        state.WallFunctionBodyFallbacks?.Contains(id)
+            ?? (state.Records.TryGetValue(id, out var record) && HasWallFunctionBodyFallback(record));
+
+    /// <summary>The records whose body holds the function of a basic wall type once, as the fallback -1: what
+    /// <see cref="RepairBasicWallTypeFunctionBodyFallbacks"/> reads from the records.</summary>
+    internal static HashSet<uint> WallFunctionBodyFallbacks(ParsingState state)
+    {
+        var ids = new HashSet<uint>();
+        foreach (var (id, record) in state.Records)
+            if (HasWallFunctionBodyFallback(record)) ids.Add(id);
+        return ids;
+    }
+
     internal static void RepairBasicWallTypeFunctionBodyFallbacks(
         IEnumerable<Element> elements, ParsingState state)
     {
-        const int functionParamId = -1001006;
+        const int functionParamId = BasicWallFunctionParamId;
         foreach (var element in elements)
         {
             if (element.Id <= 0 || element.CategoryId != -2000011
                 || element.SerializedBasicWallTypeFunction is not (>= 0 and <= 5)
                 || !state.BasicWallTypeFunctions.TryGetValue((uint)element.Id, out var validation)
                 || validation.BlockCount != 1 || validation.Function != element.SerializedBasicWallTypeFunction
-                || !state.Records.TryGetValue((uint)element.Id, out var record)
+                || !HasWallFunctionBodyFallback(state, (uint)element.Id)
                 || !state.NativeParams.TryGetValue((uint)element.Id, out var native)
                 || !native.RootParameterStoresComplete
                 || !native.Fields.TryGetValue("m_id", out int owner) || owner != element.Id
@@ -7709,10 +7767,8 @@ internal static partial class ElementBuilder
                 || native.Strings.Any(p => p.ParamId == functionParamId)
                 || native.ElementIds.Any(p => p.ParamId == functionParamId))
                 continue;
-            var bodyEntries = record.BipParams.Where(p => p.BipId == functionParamId).ToList();
             var parameters = element.Parameters.Where(p => p.Id == functionParamId).ToList();
-            if (bodyEntries.Count != 1 || bodyEntries[0] is not { FieldType: 4, Value: -1 }
-                || parameters.Count != 1 || parameters[0].IsApproximate
+            if (parameters.Count != 1 || parameters[0].IsApproximate
                 || parameters[0].StorageType != StorageType.Integer
                 || parameters[0].Value is not int value || value != -1)
                 continue;

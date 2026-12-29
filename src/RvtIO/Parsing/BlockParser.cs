@@ -250,7 +250,8 @@ internal static class BlockParser
     internal const uint MaxBlockSize = 1_000_000;
 
     public static bool ParseChunk(byte[] chunk, ParsingState state, bool collectBlockOnlyIds = false,
-        List<PendingGRep>? deferred = null)
+        List<PendingGRep>? deferred = null, bool recoverPartitionBlocks = true,
+        IReadOnlyList<(int Start, int End)>? recordRanges = null)
     {
         // Block format: [elemId:4][hash:4][dataSize:4][classIdx:4][data: dataSize bytes]
         int pos = 0;
@@ -296,10 +297,15 @@ internal static class BlockParser
             // Skip zero-elemId entries (padding/terminators) in 4-byte strides
             if (eid == 0) { pos += 4; continue; }
             if (dataSize == 0) { pos++; continue; }
-            // Hard stop if block would exceed chunk (format broken at this point)
-            if (pos + 16 + (int)dataSize > chunk.Length)
+            if (dataSize > chunk.Length - pos - 16)
             {
-                if (state.StaleCopiesRemoved && !state.AllKnownIds.Contains(eid)) { pos++; continue; }
+                bool listed = state.AllKnownIds.Contains(eid);
+                if (!listed && !recoverPartitionBlocks && state.StaleCopiesRemoved) { pos++; continue; }
+                // A listed owner's block may genuinely continue in the next chunk.
+                // Don't treat its payload as more frames. An unlisted overrun has
+                // neither owner nor footer evidence: recover only framed blocks.
+                if (recoverPartitionBlocks && !listed)
+                    blockCount += RecoverFramedBlocks(chunk, pos + 1, state, collectBlockOnlyIds, pendingAll, recordRanges);
                 break;
             }
 
@@ -317,6 +323,80 @@ internal static class BlockParser
         }
         if (deferred == null) ApplyPendingGReps(state, pendingAll);
         return blockCount > 0;
+    }
+
+    private static int RecoverFramedBlocks(byte[] chunk, int start, ParsingState state,
+        bool collectBlockOnlyIds, List<PendingGRep> pending, IReadOnlyList<(int Start, int End)>? recordRanges)
+    {
+        // A complete frame corroborates the next boundary. Require a listed owner
+        // again if the walk loses alignment.
+        int count = 0;
+        bool atBoundary = false;
+        int recordIndex = 0;
+        for (int pos = start; pos <= chunk.Length - 20;)
+        {
+            int limit = chunk.Length;
+            if (recordRanges != null)
+            {
+                while (recordIndex < recordRanges.Count && recordRanges[recordIndex].End <= pos) recordIndex++;
+                if (recordIndex < recordRanges.Count)
+                {
+                    var record = recordRanges[recordIndex];
+                    // Only extents accepted by the separate record walk can exclude bytes.
+                    if (pos >= record.Start)
+                    {
+                        pos = record.End;
+                        atBoundary = true;
+                        continue;
+                    }
+                    limit = record.Start;
+                }
+            }
+            uint owner = LittleEndianBytes.U32(chunk, pos);
+            if (atBoundary && owner == 0 && limit - pos >= 4)
+            {
+                pos += 4;
+                continue;
+            }
+            uint size = LittleEndianBytes.U32(chunk, pos + 8);
+            int remaining = chunk.Length - pos - 16;
+            // Without a boundary, require a known class as well as a listed owner
+            // before treating the rest of the chunk as a split block's payload.
+            if (limit - pos >= 16 && size <= MaxBlockSize && size > remaining
+                && state.AllKnownIds.Contains(owner))
+            {
+                ushort cls = LittleEndianBytes.U16(chunk, pos + 12);
+                if (atBoundary || cls != 0 && TfBlockDeserializer.HasClass(cls))
+                    break;
+            }
+            if (limit - pos >= 16 && size is >= 4 and <= MaxBlockSize && size <= remaining
+                && LittleEndianBytes.U32(chunk, pos + 12 + (int)size) == size)
+            {
+                int end = pos + 16 + (int)size;
+                ushort cls = LittleEndianBytes.U16(chunk, pos + 12);
+                bool knownOwner = state.AllKnownIds.Contains(owner);
+                bool knownClass = cls != 0 && TfBlockDeserializer.HasClass(cls);
+                if (ElementIdEncoding.IsSupported(owner) && cls != 0 && (atBoundary || knownOwner && knownClass))
+                {
+                    // A record starting in this frame's body is a lookalike, even if
+                    // its size extends past the frame. Do not use its end as a stride.
+                    while (recordRanges != null && recordIndex < recordRanges.Count
+                        && recordRanges[recordIndex].Start < end)
+                        recordIndex++;
+                    // A frame accepted here is read whatever its class, as the main loop reads it: the owner and the category of a frame
+                    // at an established boundary do not depend on a schema for its body. Unaligned bytes still need a known class
+                    // (the enclosing condition).
+                    if (ParseBlock(chunk, pos, owner, size, knownOwner, state, collectBlockOnlyIds, pending))
+                        count++;
+                    pos = end;
+                    atBoundary = true;
+                    continue;
+                }
+            }
+            atBoundary = false;
+            pos++;
+        }
+        return count;
     }
 
     /// <summary>Reads one block [elemId:4][hash:4][dataSize:4][classIdx:4][data] whose header the caller accepted: the block inventory, the

@@ -59,6 +59,7 @@ public partial class IfcExporter
         var indexById = new Dictionary<int, int>(w.EntityCount);
         for (int i = 0; i < w.EntityCount; i++) indexById[w.EntityAt(i).Id] = i;
         var fillingByOpening = new Dictionary<int, int>();
+        var linkedFillers = new HashSet<int>();
         var hostByOpening = new Dictionary<int, int>();
         var psetByProduct = new Dictionary<int, int>();
         for (int i = 0; i < w.EntityCount; i++)
@@ -68,7 +69,10 @@ public partial class IfcExporter
             var attributes = SplitStepArguments(args);
             if (attributes.Length < 6) continue;
             if (type == "IFCRELFILLSELEMENT" && TryEntityId(attributes[4], out int first) && TryEntityId(attributes[5], out int second))
+            {
                 fillingByOpening[first] = second;
+                linkedFillers.Add(second);
+            }
             else if (type == "IFCRELVOIDSELEMENT" && TryEntityId(attributes[4], out int voidHost) && TryEntityId(attributes[5], out int voidOp))
                 hostByOpening[voidOp] = voidHost;
             else if (type == "IFCRELDEFINESBYPROPERTIES" && TryEntityId(attributes[5], out int psetId))
@@ -82,6 +86,8 @@ public partial class IfcExporter
 
         var globals = new GlobalsCurrent(w);
         var detached = new List<int>();
+        // the doors and windows whose overall size is that of their decoded cut
+        var measured = new HashSet<int>();
         int rewritten = 0, fromParameter = 0, deepened = 0;
         var reasons = new SortedDictionary<string, int>(StringComparer.Ordinal);
         void Skip(string reason) => reasons[reason] = reasons.GetValueOrDefault(reason) + 1;
@@ -203,29 +209,112 @@ public partial class IfcExporter
                 return qName == "Depth" ? built.Depth : null;
             });
 
-            // OverallHeight and OverallWidth (millimetres) of the door or window are the vertical and the along-the-wall extent of the
-            // cut loop, which can be larger than the nominal size; the openings that are not rewritten here keep the nominal size.
-            if (indexById.TryGetValue(fillingId, out int fillerAttributeIndex) && w.EntityAt(fillerAttributeIndex).Type is "IFCDOOR" or "IFCWINDOW"
-                && SplitStepArguments(w.EntityAt(fillerAttributeIndex).Args) is { Length: 10 } fillerAttributes)
+            if (indexById.TryGetValue(fillingId, out int fillerAttributeIndex))
             {
-                // (a nominal size that is the cut size up to rounding noise keeps its written text)
-                bool changed = false;
-                foreach (var (slot, cutMetres) in new[] { (8, built.HostHeight), (9, built.HostWidth) })
-                    if (cutMetres is { } cut && !SameSizeCurrent(fillerAttributes[slot], cut * 1000))
-                    {
-                        fillerAttributes[slot] = StepWriter.Real(cut * 1000);
-                        changed = true;
-                    }
-                if (changed) w.ReplaceArgs(fillerAttributeIndex, string.Join(",", fillerAttributes));
+                WriteDoorWindowOverallSize(w, fillerAttributeIndex, built.HostHeight, built.HostWidth);
+                measured.Add(fillingId);
             }
 
             rewritten++;
             if (built.WidthFromParameter) fromParameter++;
         }
+        ApplyUnlinkedDoorWindowOverallSizes(w, elementsById, productElementIdByEntity, indexById, linkedFillers, measured);
+        ApplyUnmeasuredDoorWindowOverallSizes(w, elementsById, productElementIdByEntity, indexById, measured);
         if (detached.Count > 0) RemoveDetachedCurrent(w, detached);
         _diag?.WriteLine($"The current profile door and window openings of {fillingByOpening.Count} filled: {rewritten} rewritten ({fromParameter} with the wall width parameter, its layers or body being stale: wall-width-conflict), {deepened} of the others given the depth of the wall; left as they were: "
             + string.Join(", ", reasons.Select(pair => $"{pair.Key}={pair.Value}")));
         return rewritten;
+    }
+
+    // A native cut can be in the wall body without a separate IFC fill relation. Measure the same cut in the same
+    // frame, without adding voids or changing opening or filler quantities.
+    private static void ApplyUnlinkedDoorWindowOverallSizes(StepWriter w, IReadOnlyDictionary<int, Element> elementsById,
+        IReadOnlyDictionary<int, int> productElementIdByEntity, Dictionary<int, int> indexById, HashSet<int> linkedFillers,
+        HashSet<int> measured)
+    {
+        var candidates = new List<(int Entity, int Index, Element Filler, Element Wall)>();
+        foreach (var (entityId, elementId) in productElementIdByEntity)
+            if (!linkedFillers.Contains(entityId) && elementsById.TryGetValue(elementId, out var filler)
+                && filler.OwnSingleFamilyCutout is { Transform.Length: 12 } cut && cut.Transform.All(double.IsFinite)
+                && cut.HostId == filler.SerializedHostId
+                && elementsById.TryGetValue(cut.HostId, out var wall) && wall.Location is { CurveType: "Line", ArcRadius: null }
+                && indexById.TryGetValue(entityId, out int index) && w.EntityAt(index).Type is "IFCDOOR" or "IFCWINDOW")
+                candidates.Add((entityId, index, filler, wall));
+        if (candidates.Count == 0) return;
+
+        var hostIds = candidates.Select(candidate => candidate.Wall.Id).ToHashSet();
+        var wallIndices = productElementIdByEntity.Where(pair => hostIds.Contains(pair.Value))
+            .Select(pair => (pair.Value, Index: indexById.GetValueOrDefault(pair.Key, -1)))
+            .Where(pair => pair.Index >= 0 && w.EntityAt(pair.Index).Type is "IFCWALL" or "IFCWALLSTANDARDCASE")
+            .ToLookup(pair => pair.Value, pair => pair.Index);
+
+        foreach (var (entity, index, filler, wall) in candidates)
+            if (wallIndices[wall.Id].Take(2).ToArray() is [int wallIndex]
+                && SplitStepArguments(w.EntityAt(wallIndex).Args) is { Length: >= 8 } wallAttributes
+                && TryDoorWindowOpeningCurrent(w, indexById, elementsById, filler, wall, wallAttributes, out var built, out _))
+            {
+                WriteDoorWindowOverallSize(w, index, built.HostHeight, built.HostWidth);
+                measured.Add(entity);
+            }
+    }
+
+    // The nominal parameters of a door or window whose cut was not measured can still disagree with the model:
+    // - its family cuts the wall with a stored profile that was not read: the instance's own Rough Height and Rough Width
+    //   are the size of that cut (those of a type are no measure of it, and without a profile the reference keeps the
+    //   nominal size). The BaseQuantities stay nominal, as for a cut that was read.
+    // - it holds no Height or Width parameter: the attribute is the extent the BaseQuantities give.
+    private static void ApplyUnmeasuredDoorWindowOverallSizes(StepWriter w, IReadOnlyDictionary<int, Element> elementsById,
+        IReadOnlyDictionary<int, int> productElementIdByEntity, Dictionary<int, int> indexById, HashSet<int> measured)
+    {
+        var hostClasses = new Dictionary<int, string>();
+        foreach (var (entityId, elementId) in productElementIdByEntity)
+            if (indexById.TryGetValue(entityId, out int index)
+                && w.EntityAt(index).Type is "IFCWALL" or "IFCWALLSTANDARDCASE" or "IFCCURTAINWALL")
+                hostClasses[elementId] = w.EntityAt(index).Type;
+
+        foreach (var (entityId, elementId) in productElementIdByEntity)
+        {
+            if (measured.Contains(entityId) || !indexById.TryGetValue(entityId, out int index)
+                || w.EntityAt(index).Type is not ("IFCDOOR" or "IFCWINDOW")
+                || !elementsById.TryGetValue(elementId, out var element))
+                continue;
+            int hostId = element.SerializedHostId ?? 0;
+            string? hostClass = hostClasses.GetValueOrDefault(hostId);
+            bool inCurtainWall = hostClass == "IFCCURTAINWALL"
+                && !(elementsById.TryGetValue(hostId, out var host) && IsCurtainPanelWall(host, hostClass));
+            var size = DoorWindowSizeCurrent(element, elementsById, inCurtainWall);
+            Element? type = TypeOfCurrent(element, elementsById);
+            double? height = DoorWindowHeightParameterFeetCurrent(element, type) == null ? size.Height : null;
+            double? width = DoorWindowWidthParameterFeetCurrent(element, type) == null ? size.Width : null;
+            if (hostClass != null && !inCurtainWall
+                && element.OwnSingleFamilyCutout == null
+                && !LinkedFamilyCutTypes(element, elementsById).Any(cutType => cutType.FamilyCutLoops is { Count: > 0 })
+                && LinkedFamilyType(element, elementsById)?.SerializedCutLoopCount is > 0)
+            {
+                height = ExactParameterFeetCurrent(element, null, RoughHeightParameterId) * FeetToMetres ?? height;
+                width = ExactParameterFeetCurrent(element, null, RoughWidthParameterId) * FeetToMetres ?? width;
+            }
+            WriteDoorWindowOverallSize(w, index, height, width);
+        }
+    }
+
+    private const int RoughHeightParameterId = -1001304, RoughWidthParameterId = -1001305;
+
+    private static void WriteDoorWindowOverallSize(StepWriter w, int index, double? heightMetres, double? widthMetres)
+    {
+        var (_, type, args) = w.EntityAt(index);
+        if (type is not ("IFCDOOR" or "IFCWINDOW") || SplitStepArguments(args) is not { Length: 10 } attributes) return;
+        bool changed = false;
+        Write(8, heightMetres);
+        Write(9, widthMetres);
+        if (changed) w.ReplaceArgs(index, string.Join(",", attributes));
+
+        void Write(int slot, double? extentMetres)
+        {
+            if (extentMetres is not { } extent || !(extent > 0) || !double.IsFinite(extent) || SameSizeCurrent(attributes[slot], extent * 1000)) return;
+            attributes[slot] = StepWriter.Real(extent * 1000);
+            changed = true;
+        }
     }
 
     /// <summary>The opening placement, authored profile in its plane, extrusion axis and depth.</summary>

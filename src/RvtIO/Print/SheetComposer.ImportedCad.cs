@@ -160,7 +160,7 @@ public static partial class SheetComposer
                             page.DrawTextRotated(line, x, y, size, angle,
                                 savedWidth > 0 ? PdfTextAlignment.Left : alignment, 0, color, namedFont);
                             include(x, y, Math.Max(size, line.Sum(ch => font.AdvanceOf(font.GlyphOf(ch)))
-                                * size / font.UnitsPerEm));
+                                * font.WidthScale * size / font.UnitsPerEm));
                             shift += pitch;
                         }
                         break;

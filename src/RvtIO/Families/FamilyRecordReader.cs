@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using OpenMcdf;
 using RvtIO.BuiltIns;
 using RvtIO.Lookup;
+using RvtIO.Meshes;
 using RvtIO.Model;
 using RvtIO.Parsing;
 using RvtIO.Writing;
@@ -14,7 +15,12 @@ internal static class FamilyRecordReader
 {
     internal sealed record ElementRecord(string ClassName, bool IsForm, bool IsCombination, bool Exact, long? FamilyId,
         bool Cutting, long? VisibilityFlags, bool VisibilityDriven, long? GroupId, bool IsMember, bool MemberShownAlways,
-        bool CutByOwnStep, long[] Members, long? VisibilityParameter = null);
+        bool CutByOwnStep, long[] Members, long? VisibilityParameter = null, long[]? Cutters = null, int CutSteps = 0,
+        IReadOnlyDictionary<long, long[]>? VoidsOfSolids = null);
+
+    /// <summary>How many levels of families loaded into one another are read: the family of the file, a family loaded into it and
+    /// the families loaded into that.</summary>
+    internal const int MaxNestedDepth = 2;
 
     /// <summary>The facts of the elements of the family <paramref name="ownerId"/> (its id in the file).
     /// <paramref name="currentCopies"/> names the partition of the current record of every element that several partitions hold.
@@ -22,7 +28,7 @@ internal static class FamilyRecordReader
     /// the document of a family loaded into it.
     /// A file whose records cannot be read gives facts without settings, which leaves the shape incomplete and says so.</summary>
     internal static FamilyData Read(RootStorage root, RevitFileInfo info, ElementIdMap? ids, long ownerId,
-        IReadOnlyDictionary<ulong, int>? currentCopies, int block = 0)
+        IReadOnlyDictionary<ulong, int>? currentCopies, int block = 0, int depth = 0)
     {
         var elements = new Dictionary<int, Element>();
         foreach (var element in info.ElementsWithLoadedFamilies)
@@ -59,12 +65,16 @@ internal static class FamilyRecordReader
                 if (record.IsMember && !member) shown = null;
                 // A combination that lists a member this file has no element for joins more than its members say.
                 if (record.IsCombination && record.Members.Any(id => Key(ids, id) is null)) shown = null;
+                // Which void cuts which solid is not known where a combination with voids does not say so for each solid.
+                var spared = record.IsCombination ? Spared(record, membersOf[element.Id].ToList(), own, ids) : [];
+                if (spared == null && shown == true) shown = null;
+                var (cutBy, standsIn) = CutOutBy(record, element.Id, own, ids, member, standIn, block);
                 facts.Add(new(element.Id, record.ClassName, record.IsForm, hasGeometry, record.Cutting, shown, hidden,
-                    member, member && record.MemberShownAlways, record.CutByOwnStep,
+                    member, member && record.MemberShownAlways, record.CutByOwnStep && cutBy == null && !standsIn,
                     FamilyRules.IsDrawnInViewsOnly(record.ClassName, element.Category, element.OwnerViewId),
                     FamilyRules.PlacesOnlyForms(element.Id, Body(element),
                         id => own.TryGetValue(id, out var placed) && placed.IsForm),
-                    record.IsCombination ? membersOf[element.Id].ToArray() : null));
+                    record.IsCombination ? membersOf[element.Id].ToArray() : null, standsIn, cutBy, Spared: spared));
                 continue;
             }
             // The content of a nested family names that family: it is not content of this one.
@@ -82,6 +92,18 @@ internal static class FamilyRecordReader
         var relations = types is { Types.Count: > 0 }
             ? FamilyRelationReader.Read(root, elements, ids, ownerId, currentCopies, facts, block) : null;
         bool elementsRead = recordsRead && formsListed;
+        // An instance that no type shows is none of the shape; the relations that only place it are left out where nothing else
+        // stands on it (see FamilyEmptyContent.HideInstances).
+        if (types is { Types.Count: > 0 } && relations?.Instances != null
+            && FamilyEmptyContent.NeverShown(relations, types, facts.SelectMany(fact => fact.CutBy ?? []), depth) is { Count: > 0 } never)
+        {
+            var (hiding, hidden) = FamilyEmptyContent.HideInstances(relations, never);
+            if (hidden.Count > 0)
+            {
+                relations = hiding;
+                facts = facts.Select(fact => hidden.Contains(fact.ElementId) ? fact with { DrawsNothing = true } : fact).ToList();
+            }
+        }
         if (block == 0 && relations?.Instances != null)
         {
             var host = new FamilyData { Elements = facts, ElementRecordsRead = elementsRead, Types = types, Records = relations };
@@ -92,12 +114,25 @@ internal static class FamilyRecordReader
                 relations = relations with
                 {
                     Instances = relations.Instances.Select(instance => empty.Contains(instance.Id)
-                        ? instance with { Shown = false } : instance).ToList(),
+                        ? instance with { Shown = false, DrawsNothing = true } : instance).ToList(),
                 };
             }
         }
-        var (nested, nestedError) = block == 0 && relations?.Instances?.Any(instance => instance.Shown) == true
-            ? ReadNested(root, info, ids, ownerId, currentCopies, relations) : (null, null);
+        // A loaded family reads the families loaded into it too, down to MaxNestedDepth: deeper ones are refused where they are used.
+        var (nested, nestedError) = depth < MaxNestedDepth && relations?.Instances?.Any(instance => instance.Shown) == true
+            ? ReadNested(root, info, ids, ownerId, currentCopies, relations, block, depth, types) : (null, null);
+        // An instance of a family that holds voids and the stand-in of its face and nothing else draws nothing: it cuts.
+        if (nested != null && relations?.Symbols != null)
+        {
+            var cutting = nested.Where(item => IsCutterFamily(item.Data)).Select(item => item.Link.HostFamilyId).ToHashSet();
+            var symbolFamilies = relations.Symbols.ToDictionary(symbol => symbol.Id, symbol => symbol.FamilyId);
+            var onlyCut = relations.Instances!.Where(instance => instance.Shown
+                    && symbolFamilies.TryGetValue(instance.SymbolId, out long family) && cutting.Contains(family)
+                    && symbolFamilies.TryGetValue(instance.MasterSymbolId, out long master) && cutting.Contains(master))
+                .Select(instance => instance.Id).ToHashSet();
+            if (onlyCut.Count > 0)
+                facts = facts.Select(fact => onlyCut.Contains(fact.ElementId) ? fact with { OnlyCuts = true } : fact).ToList();
+        }
         var unshown = block == 0 && relations?.Instances != null
             ? ReadUnshown(root, info, ids, ownerId, currentCopies, relations, nested) : null;
         if (types != null && (nested != null || unshown != null))
@@ -137,12 +172,42 @@ internal static class FamilyRecordReader
         foreach (var link in wanted.Select(family => loaded.Where(item => item.HostFamilyId == family).ToList())
                      .Where(links => links.Count == 1).Select(links => links[0]))
         {
-            var data = Read(root, info, ids, link.OwnerId, currentCopies, link.Block);
+            var data = Read(root, info, ids, link.OwnerId, currentCopies, link.Block, MaxNestedDepth);
             var (formulas, _) = FamilyFormulas.Read(root, link.OwnerId, ids, currentCopies, link.Block);
             if (formulas != null) documents.Add(new(link, data, formulas));
         }
         return documents;
     }
+
+    /// <summary>The instances that cut a form out, by element key, when every cut-out step of the form names one that is an element of
+    /// the document; and whether the form is the stand-in of the face a loaded family is placed on, cut by voids of its own.
+    /// Only an extrusion, a blend or a sweep that is a solid and belongs to no combination takes its cut from instances: its faces are
+    /// stored cut and the model builds it whole and cuts it. The stand-in is read only in the document of a loaded family: the root
+    /// document draws the form that stands for its face, and it holds the voids that cut it.</summary>
+    internal static (int[]? CutBy, bool StandsIn) CutOutBy(ElementRecord record, int element, Dictionary<int, ElementRecord> own,
+        ElementIdMap? ids, bool member, int? standIn, int block)
+    {
+        var cutters = (record.Cutters ?? []).Select(id => Key(ids, id) is int key && own.TryGetValue(key, out var cutter)
+            ? ((int Key, ElementRecord Record)?)(key, cutter) : null).ToList();
+        if (!record.CutByOwnStep || cutters.Count == 0 || cutters.Count != record.CutSteps || cutters.Any(cutter => cutter == null))
+            return (null, false);
+        // Any other element, a loaded family's instance among them, keeps the cut gap it has: its cut is not computed.
+        if (record.ClassName is not ("ExtrusionElem" or "BlendElem" or "SweepElem") || record.IsMember || member) return (null, false);
+        var keys = cutters.Select(cutter => cutter!.Value.Key).Distinct().ToArray();
+        // The stand-in names the voids that cut it, so that they are read.
+        if (block != 0 && standIn == element && cutters.All(cutter => cutter!.Value.Record.Cutting)) return (keys, true);
+        return !record.Cutting && cutters.All(cutter => TfClassNames.IsSubclassOf(cutter!.Value.Record.ClassName, "FamilyInstance"))
+            ? (keys, false) : (null, false);
+    }
+
+    /// <summary>Whether a document holds voids, the stand-in of the face it is placed on (cut by them) and nothing that draws (but views).</summary>
+    internal static bool IsCutterFamily(FamilyData data) =>
+        data is { ElementRecordsRead: true, HostStandIn: int standIn, Records: { } records }
+        // An instance only a view draws (an annotation symbol) adds no solid and cuts nothing.
+        && (records.Instances ?? []).All(instance => data.Elements.Any(fact => fact.ElementId == instance.Id && fact.DrawnInViewsOnly))
+        && data.Elements.Any(fact => fact.ElementId == standIn && fact.DrawsNothing)
+        && data.Elements.Any(fact => fact is { IsForm: true, Cutting: true })
+        && data.Elements.All(fact => fact.Cutting || FamilyContent.Classify(fact).Kind == FamilyContentKind.Excluded);
 
     /// <summary>The shown instances without geometry whose loaded families draw nothing in any type.</summary>
     private static HashSet<int> EmptyInstances(FamilyDocumentTree host)
@@ -164,7 +229,7 @@ internal static class FamilyRecordReader
             links ??= NestedFamilies.Read(root, currentCopies, ownerId, block).Families;
             if (links.Where(link => link.HostFamilyId == family).ToList() is not [var link]) return null;
             if (!read.TryGetValue((link.Block, link.OwnerId), out var loaded))
-                read.Add((link.Block, link.OwnerId), loaded = Read(root, info, ids, link.OwnerId, currentCopies, link.Block));
+                read.Add((link.Block, link.OwnerId), loaded = Read(root, info, ids, link.OwnerId, currentCopies, link.Block, MaxNestedDepth));
             return Documents(root, info, ids, currentCopies, loaded, link.OwnerId, link.Block, read);
         });
     }
@@ -172,7 +237,8 @@ internal static class FamilyRecordReader
     /// <summary>The documents of the families that the shown instances of the family are of, read as families themselves; or why
     /// one of them cannot be. A family loaded into a nested one is not read: it is refused when the nested one is computed.</summary>
     private static (IReadOnlyList<NestedFamilyData>? Nested, string? Error) ReadNested(RootStorage root, RevitFileInfo info,
-        ElementIdMap? ids, long ownerId, IReadOnlyDictionary<ulong, int>? currentCopies, FamilyRecords relations)
+        ElementIdMap? ids, long ownerId, IReadOnlyDictionary<ulong, int>? currentCopies, FamilyRecords relations, int block, int depth,
+        RvtFamilyTypes? types)
     {
         var symbols = (relations.Symbols ?? []).ToDictionary(symbol => symbol.Id);
         var wanted = new SortedSet<long>();
@@ -182,18 +248,35 @@ internal static class FamilyRecordReader
                 if (!symbols.TryGetValue(id, out var symbol)) return (null, $"symbol {id} of the instance {instance.Id} is not read");
                 wanted.Add(symbol.FamilyId);
             }
-        var (loaded, error) = NestedFamilies.Read(root, currentCopies, ownerId);
+        // A parameter that chooses the type of an instance can give it a symbol of another family: that family is read too, where it
+        // can be, and an instance that is given it in a type the family is not read for is refused there.
+        var chosen = new SortedSet<long>();
+        foreach (var association in relations.Associations.Where(a => a.ElementPropertyId == -1
+                     && relations.Instances!.Any(instance => instance.Shown && instance.Id == a.ElementId)))
+            foreach (var type in types?.Types ?? [])
+                if (type.Parameters.FirstOrDefault(p => p.Id == association.FamilyParameterId)?.Value is int symbolId
+                        && symbols.TryGetValue(symbolId, out var other) && !wanted.Contains(other.FamilyId))
+                    chosen.Add(other.FamilyId);
+        var (loaded, error) = NestedFamilies.Read(root, currentCopies, ownerId, block);
         if (error != null) return (null, "the families loaded into the family are not read: " + error);
 
         var nested = new List<NestedFamilyData>();
-        foreach (long family in wanted)
+        foreach (long family in wanted.Concat(chosen))
         {
             var links = loaded.Where(link => link.HostFamilyId == family).ToList();
-            if (links.Count != 1) return (null, $"the family {family} has no document of its own in the file");
+            if (links.Count != 1)
+            {
+                if (chosen.Contains(family)) continue;
+                return (null, $"the family {family} has no document of its own in the file");
+            }
             var link = links[0];
-            var data = Read(root, info, ids, link.OwnerId, currentCopies, link.Block);
+            var data = Read(root, info, ids, link.OwnerId, currentCopies, link.Block, depth + 1);
             var (formulas, formulaError) = FamilyFormulas.Read(root, link.OwnerId, ids, currentCopies, link.Block);
-            if (formulas == null) return (null, $"the formulas of the family {family} are not read: {formulaError}");
+            if (formulas == null)
+            {
+                if (chosen.Contains(family)) continue;
+                return (null, $"the formulas of the family {family} are not read: {formulaError}");
+            }
             nested.Add(new(link, data, formulas));
         }
         return (nested, null);
@@ -310,18 +393,9 @@ internal static class FamilyRecordReader
         {
             if (id < int.MinValue) throw ParameterWriter.Unverified($"A family type refers to the unknown parameter {id}.");
             string? builtIn = BipNames.Lookup.GetValueOrDefault((int)id);
-            var storage = (BuiltInParameter)(int)id switch
-            {
-                BuiltInParameter.FAMILY_WIDTH_PARAM or BuiltInParameter.FAMILY_HEIGHT_PARAM or BuiltInParameter.FAMILY_THICKNESS_PARAM
-                    or BuiltInParameter.FAMILY_ROUGH_WIDTH_PARAM or BuiltInParameter.FAMILY_ROUGH_HEIGHT_PARAM
-                    // The length of the instance of a beam or of a line-based family: each type stores one in m_value.
-                    or BuiltInParameter.INSTANCE_LENGTH_PARAM or BuiltInParameter.FAMILY_LINE_LENGTH_PARAM => StorageType.Double,
-                // The material forms may take from the type.
-                BuiltInParameter.STRUCTURAL_MATERIAL_PARAM => StorageType.ElementId,
-                _ => StandaloneFamilyParameterWriter.VerifiedStorage(id) ?? StorageType.None,
-            };
+            var storage = BuiltInKind((int)id);
             return new((int)id, new Definition { Id = (int)id, Name = builtIn, BuiltInParameter = builtIn }, storage,
-                storage == StorageType.Double ? RvtFileReader.DisplayUnits(null, builtIn) : null);
+                storage == StorageType.Double ? BuiltInUnits((int)id) : null);
         }
 
         int key = Key(ids, id) ?? throw ParameterWriter.Unverified($"A family type refers to parameter {id}, which has no element key.");
@@ -353,6 +427,29 @@ internal static class FamilyRecordReader
         return new(key, new Definition { Id = key, Name = caption }, kind,
             kind == StorageType.Double && spec != null ? RvtFileReader.DisplayUnits(spec, null) : null);
     }
+
+    /// <summary>The kind of value a type holds for a built-in parameter, none where it is not established.</summary>
+    internal static StorageType BuiltInKind(int id) => EstablishedKind(id) is var kind and not StorageType.None ? kind
+        // A number a dimension of the family may be labelled with, such as the thickness of a cable tray.
+        : ApiParameterDefinitions.TryGetStorage(id, out var known) && known == StorageType.Double ? known : StorageType.None;
+
+    /// <summary>The display unit of a built-in number: of the quantity Revit is known to measure with it where that is what tells its
+    /// kind, else by the words of its name.</summary>
+    internal static Parameter.Metadata? BuiltInUnits(int id) => EstablishedKind(id) != StorageType.None
+        ? RvtFileReader.DisplayUnits(null, BipNames.Lookup.GetValueOrDefault(id))
+        : ApiParameterDefinitions.TryGet(id, out _, out _, out string quantity) && quantity.Length > 0
+            ? RvtFileReader.DisplayUnits(quantity, null) : null;
+
+    private static StorageType EstablishedKind(int id) => (BuiltInParameter)id switch
+    {
+        BuiltInParameter.FAMILY_WIDTH_PARAM or BuiltInParameter.FAMILY_HEIGHT_PARAM or BuiltInParameter.FAMILY_THICKNESS_PARAM
+            or BuiltInParameter.FAMILY_ROUGH_WIDTH_PARAM or BuiltInParameter.FAMILY_ROUGH_HEIGHT_PARAM
+            // The length of the instance of a beam or of a line-based family: each type stores one in m_value.
+            or BuiltInParameter.INSTANCE_LENGTH_PARAM or BuiltInParameter.FAMILY_LINE_LENGTH_PARAM => StorageType.Double,
+        // The material forms may take from the type.
+        BuiltInParameter.STRUCTURAL_MATERIAL_PARAM => StorageType.ElementId,
+        _ => StandaloneFamilyParameterWriter.VerifiedStorage(id) ?? StorageType.None,
+    };
 
     private static bool LegacyQuantity(WideBlockWalker.Walk walk, int slot) =>
         walk.Captures.Any(c => c.QueueIndex == slot && c.Key == "ParamDefValue.m_unitType");
@@ -396,6 +493,38 @@ internal static class FamilyRecordReader
         return [.. memberships.Where(pair => Cuts(pair.Member) ? pair.Listed || !listed.Contains(pair.Member) : held.Add(pair.Member))
             .Select(pair => (pair.Member, pair.Combination)).Distinct()];
     }
+
+    /// <summary>The solids of a combination each with a void of it that does not cut them; null where its record does not name the
+    /// voids of each solid.</summary>
+    internal static List<(int Solid, int Void)>? Spared(ElementRecord combination, List<int> members, Dictionary<int, ElementRecord> own,
+        ElementIdMap? ids)
+    {
+        var voids = members.Where(member => own.TryGetValue(member, out var form) && form.Cutting).ToList();
+        if (voids.Count == 0) return [];
+        var cutBy = new Dictionary<int, HashSet<int>>();
+        foreach (var (solid, cutters) in combination.VoidsOfSolids ?? new Dictionary<long, long[]>())
+            if (Key(ids, solid) is int key) cutBy[key] = [.. cutters.Select(id => Key(ids, id)).OfType<int>()];
+        var spared = new List<(int Solid, int Void)>();
+        foreach (int solid in members.Except(voids))
+        {
+            if (!cutBy.TryGetValue(solid, out var cutters)) return null;
+            spared.AddRange(voids.Where(cutter => !cutters.Contains(cutter)).Select(cutter => (solid, cutter)));
+        }
+        return spared;
+    }
+
+    // The voids that cut each solid of a combination, from the pairs of its map as they follow one another in the record.
+    internal static Dictionary<long, long[]> VoidsOfSolids(IReadOnlyList<WideBlockWalker.Capture> captures)
+    {
+        var pairs = new List<(long Solid, List<long> Voids)>();
+        foreach (var capture in captures)
+            if (capture.Key == SolidOfPair) pairs.Add((capture.Integer, []));
+            else if (capture.Key.StartsWith(VoidOfPair, StringComparison.Ordinal) && pairs.Count > 0) pairs[^1].Voids.Add(capture.Integer);
+        return pairs.GroupBy(pair => pair.Solid).ToDictionary(group => group.Key, group => group.SelectMany(pair => pair.Voids).ToArray());
+    }
+
+    internal const string SolidOfPair = "std::pair< ElementId, ElementIdSetWrapper >.first",
+        VoidOfPair = WideBlockWalker.AllItemsKeyPrefix + "ElementIdSetWrapper.m_set@";
 
     private const int MaxCombinationDepth = 64;
 
@@ -512,7 +641,12 @@ internal static class FamilyRecordReader
                 walk.Captures.Any(c => c.Key is "GeomStepList.m_bRepCutOutGList#" or "GeomStepList.m_bRepPostCutOutGList#"
                     && c.Integer > 0),
                 walk.Captures.Where(c => c.Key == "AddGeomToCombinationGStep.m_memberId").Select(c => c.Integer).ToArray(),
-                VisibilityParameter(walk.Captures)));
+                VisibilityParameter(walk.Captures),
+                walk.Captures.Where(c => c.Key is "WallCutoutGStepBase.m_instId" or "AddGeomToHostInFamEnvGStep.m_memberId")
+                    .Select(c => c.Integer).ToArray(),
+                walk.Captures.Where(c => c.Key is "GeomStepList.m_bRepCutOutGList#" or "GeomStepList.m_bRepPostCutOutGList#")
+                    .Sum(c => (int)c.Integer),
+                walker.IsA(cls, "GeomCombination") ? VoidsOfSolids(walk.Captures) : null));
         }, new ParameterWriter.Pending());
 
         int? standIn = null;
@@ -559,10 +693,15 @@ internal static class FamilyRecordReader
         // Every item of these: a family record with more than one reference names no face.
         ("Family", "m_refTypeIds" or "m_refs") => WideBlockWalker.AllItemsKeyPrefix + declaring.Name + "." + field.Name,
         ("FamilyElemRef", "m_elemId") => declaring.Name + "." + field.Name,
+        // Which voids cut which solid of a combination.
+        ("ElementIdSetWrapper", "m_set") => WideBlockWalker.AllItemsKeyPrefix + declaring.Name + "." + field.Name,
+        ("std::pair< ElementId, ElementIdSetWrapper >", "first") => declaring.Name + "." + field.Name,
         ("Element", "m_famId") or ("GenSweep", "m_cutting") or ("FamElemVisibility", "m_flags") or
         ("ParamIdPair", "m_famParamId") or ("ParamIdPair", "m_elemPropId") or ("GroupMembership", "m_groupId") or
         ("GeomCombinationMembership", "m_alwaysVisible") or ("AddGeomToCombinationGStep", "m_memberId") or
         ("GeomStepList", "m_bRepCutOutGList" or "m_bRepPostCutOutGList") => declaring.Name + "." + field.Name,
+        // The cutter of each cut-out step of a form, and the voids a face-hosted family cuts its stand-in with.
+        ("WallCutoutGStepBase", "m_instId") or ("AddGeomToHostInFamEnvGStep", "m_memberId") => declaring.Name + "." + field.Name,
         _ => null,
     };
 }

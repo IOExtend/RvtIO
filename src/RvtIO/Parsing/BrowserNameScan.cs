@@ -83,6 +83,8 @@ internal static class BrowserNameScan
         private readonly Dictionary<uint, List<string>>?[] results =
             new Dictionary<uint, List<string>>?[paged ? Math.Min(16, chunks.Count) : chunks.Count];
         private readonly Dictionary<uint, HashSet<string>> seen = new();
+        // One copy of each name across the chunks; let go once the scan is complete.
+        private Dictionary<string, string>? sharedStrings = new(StringComparer.Ordinal);
         internal int Completed { get; private set; }
 
         internal bool Advance()
@@ -137,8 +139,10 @@ internal static class BrowserNameScan
 
         private void Merge(int count)
         {
-            RvtFileReader.MergeElemScanStringsInChunkOrder(results, destination, namesAndCaptionsOnly, seen);
+            RvtFileReader.MergeElemScanStringsInChunkOrder(results, destination, namesAndCaptionsOnly, seen,
+                sharedStrings ??= new(StringComparer.Ordinal));
             Completed += count;
+            if (Completed == chunks.Count) sharedStrings = null;
         }
     }
 

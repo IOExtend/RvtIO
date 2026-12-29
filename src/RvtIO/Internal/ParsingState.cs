@@ -209,7 +209,11 @@ internal class ParsingState : JsonReadFacts
         return null;
     }
 
-    /// <summary>ElementHeader.m_categroryId of the element records the continuous walk accepted (see <see cref="ElementHeaderCategory"/>);
+    /// <summary>The ids whose element header was read by the framing of the partition streams; the continuous walk leaves them alone.
+    /// Empty once the walk is done.</summary>
+    internal HashSet<uint> FramedHeaderOwners { get; } = [];
+
+    /// <summary>ElementHeader.m_categroryId of the element records read by the framing or accepted by the continuous walk (see <see cref="ElementHeaderCategory"/>);
     /// a null value marks an id whose records disagree or whose header could not be read.</summary>
     public Dictionary<uint, int?> HeaderCategories { get; private set; } = new();
 
@@ -248,6 +252,12 @@ internal class ParsingState : JsonReadFacts
     /// <summary>For multi-partition files whose partition headers and increment table decode: maps each multi-partition
     /// element id to the partition number that holds its current copy (populated even when stale-copy pruning is disabled).</summary>
     public IReadOnlyDictionary<ulong, int>? IncrementRoutedPartitions { get; set; }
+
+    /// <summary>For multi-partition files whose element table and document increment table decode: the partition each element
+    /// row's last modification routes to. Unlike <see cref="IncrementRoutedPartitions"/>, this map is also filled when a
+    /// partition stream cannot be framed and the record census is unavailable; it can prove a framed copy current, and
+    /// leaves a framed copy whose partition it does not name unproven.</summary>
+    public IReadOnlyDictionary<ulong, int>? TableRoutedPartitions { get; set; }
 
     /// <summary>How many of the first <see cref="Chunks"/> are the chunks of the partition streams (the chunks of Formats and Global follow).</summary>
     public int PartitionChunkCount { get; set; }
@@ -312,6 +322,25 @@ internal class ParsingState : JsonReadFacts
 
     internal bool TryReadParamStrings(uint owner, [NotNullWhen(true)] out Dictionary<uint, string>? values) =>
         storedParamStrings != null ? storedParamStrings.TryGetValue(owner, out values) : ElemParamStrings.TryGetValue(owner, out values);
+
+    /// <summary>The ids of the records whose body holds the function of a basic wall type once, as the integer fallback -1,
+    /// noted when <see cref="ReleaseRecordWalkTables"/> drops the records. Null while the records are kept.</summary>
+    internal HashSet<uint>? WallFunctionBodyFallbacks { get; private set; }
+
+    /// <summary>Drops the tables of the record walk that the finalization does not read: the strings of the records, the
+    /// records themselves, and the ids and routes the walk used to choose what to read. The names of the parameter definitions
+    /// and the one fact the finalization reads from the records are kept. Only for a read that keeps no state after it returns,
+    /// once every element is built and when no second finalization follows.</summary>
+    internal void ReleaseRecordWalkTables()
+    {
+        SceneParameterNames ??= Parsing.ElementBuilder.CollectParameterDefinitionNames(this);
+        WallFunctionBodyFallbacks = Parsing.ElementBuilder.WallFunctionBodyFallbacks(this);
+        ElemStrings = new();
+        ElemScanStrings = new();
+        Records = new();
+        if (RecordsNotReferredTo != null) RecordsNotReferredTo = new();
+        TableRoutedPartitions = null;
+    }
 
     internal void ReleaseElementBuildInputs()
     {
@@ -436,6 +465,7 @@ internal class ParsingState : JsonReadFacts
     public IReadOnlyList<byte[]> Chunks { get; set; } = [];
     public IReadOnlyList<byte[]> RecordChunks { get; set; } = [];
     public IReadOnlyList<byte[]> NonRecordChunks { get; set; } = [];
+    internal Dictionary<PartitionChunks.Chunk, List<(int Start, int End)>>? LegacyRecordRanges { get; set; }
     internal PartitionChunks.Backing? PartitionScratch => (Chunks as PartitionChunks)?.Store;
     public Dictionary<uint, double> WallTypeWidths { get; set; } = new();
 
@@ -753,13 +783,11 @@ internal class ParsingState : JsonReadFacts
     public Dictionary<uint, StairComponentSource.MembershipRoot> StairMembershipRoots { get; } = new();
     public Dictionary<uint, StairComponentSource.ElementClassRoot> OwnedElementClassRoots { get; } = new();
 
-    /// <summary>The same root count as <see cref="OwnedElementClassRoots"/>, taken from the counted roots alone (the records of the project's
-    /// block, or the stream walk when a stream is not read by its framing). A file with its own class schema is seeded in
-    /// <see cref="OwnedElementClassRoots"/> by the schema index; read by the walk, the walk then counts the same block a second time, so
-    /// every id there reads as a duplicate; the stair source reads this table instead.</summary>
+    /// <summary>Root counts taken only from framed records in the project's own block.
+    /// Unlike <see cref="OwnedElementClassRoots"/>, this table does not contain seeds from the native schema index.</summary>
     public Dictionary<uint, StairComponentSource.ElementClassRoot> WalkedElementClassRoots { get; } = new();
 
-    /// <summary>The root count of the stair source: the stream walk's own count when the walk saw the element, else the seeded one.</summary>
+    /// <summary>The framed root count when available, otherwise the native schema seed.</summary>
     internal StairComponentSource.ElementClassRoot? StairClassRoot(uint id) =>
         WalkedElementClassRoots.TryGetValue(id, out var walked) ? walked
         : OwnedElementClassRoots.TryGetValue(id, out var seeded) ? seeded : null;

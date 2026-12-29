@@ -27,6 +27,80 @@ internal static class FamilyRevolutionBuilder
 
     private static int Component(FamilyVertex vertex, int axis) => axis == 0 ? vertex.X : axis == 1 ? vertex.Y : vertex.Z;
 
+    /// <summary>A revolution about a leaning axis as one about an axis along <see cref="FamilyRevolution.Axis"/>: every corner and
+    /// arc centre is turned about the point of the axis by the lean, into new variables after those of <paramref name="positions"/>,
+    /// with the axis at 0. The revolution is returned as it is where its axis is along an axis.</summary>
+    private static (FamilyRevolution Flat, IReadOnlyList<double> Positions) Flatten(FamilyRevolution revolution,
+        IReadOnlyList<double> positions)
+    {
+        if (revolution.Lean == 0) return (revolution, positions);
+        int axis = revolution.Axis, normal = revolution.Normal, across = 3 - axis - normal;
+        double cos = Math.Cos(revolution.Lean), sin = Math.Sin(revolution.Lean);
+        double u0 = positions[revolution.AxisPosition], v0 = positions[revolution.AxisAlong];
+        var turned = positions.ToList();
+        int Add(double value)
+        {
+            turned.Add(value);
+            return turned.Count - 1;
+        }
+        // The distance from the axis and the place along it, as the two corners of the turned frame.
+        (int D, int S) Turn(double u, double v) =>
+            (Add((u - u0) * cos - (v - v0) * sin), Add((u - u0) * sin + (v - v0) * cos));
+        FamilyVertex Corner(FamilyVertex vertex)
+        {
+            var (d, s) = Turn(positions[Component(vertex, across)], positions[Component(vertex, axis)]);
+            int[] nodes = [Component(vertex, 0), Component(vertex, 1), Component(vertex, 2)];
+            (nodes[across], nodes[axis]) = (d, s);
+            return new(nodes[0], nodes[1], nodes[2]);
+        }
+        int first = (normal + 1) % 3;
+        FamilyArcSegment? Arc(FamilyArcSegment? segment)
+        {
+            if (segment is not { } arc) return null;
+            // The centre is given in the two axes that follow the normal; its place in them is that of the turned frame.
+            double cu = positions[arc.CenterU], cv = positions[arc.CenterV];
+            var (d, s) = first == across ? Turn(cu, cv) : Turn(cv, cu);
+            return arc with { CenterU = first == across ? d : s, CenterV = first == across ? s : d };
+        }
+        var flat = revolution with
+        {
+            Loops = [.. revolution.Loops.Select(loop => (IReadOnlyList<FamilyVertex>)[.. loop.Select(Corner)])],
+            Arcs = revolution.Arcs == null ? null : [.. revolution.Arcs.Select(loop => (IReadOnlyList<FamilyArcSegment?>)[.. loop.Select(Arc)])],
+            AxisPosition = Add(0), Lean = 0, AxisAlong = -1,
+        };
+        return (flat, turned);
+    }
+
+    // A point of the family as a point of the frame of a leaning revolution (see Flatten) or the other way; a direction is turned
+    // alone (<paramref name="point"/> is then no place).
+    private static double[] Carry(FamilyRevolution revolution, IReadOnlyList<double> positions, double[] point, bool toFlat, bool place = true)
+    {
+        int axis = revolution.Axis, across = 3 - axis - revolution.Normal;
+        double cos = Math.Cos(revolution.Lean), sin = Math.Sin(revolution.Lean);
+        double u0 = place ? positions[revolution.AxisPosition] : 0, v0 = place ? positions[revolution.AxisAlong] : 0;
+        var result = (double[])point.Clone();
+        if (toFlat)
+        {
+            double du = point[across] - u0, dv = point[axis] - v0;
+            (result[across], result[axis]) = (du * cos - dv * sin, du * sin + dv * cos);
+        }
+        else
+            (result[across], result[axis]) = (u0 + point[across] * cos + point[axis] * sin, v0 - point[across] * sin + point[axis] * cos);
+        return result;
+    }
+
+    // The faces as they are in the frame of a leaning revolution, or turned back out of it.
+    private static List<GeoFace> CarryFaces(FamilyRevolution revolution, IReadOnlyList<double> positions, IEnumerable<GeoFace> faces,
+        bool toFlat) => [.. faces.Select(face =>
+    {
+        var carried = face.Copy();
+        carried.Origin = Carry(revolution, positions, face.Origin, toFlat);
+        carried.Normal = Carry(revolution, positions, face.Normal, toFlat, place: false);
+        carried.OuterVertices = face.OuterVertices?.Select(corner => Carry(revolution, positions, corner, toFlat)).ToList();
+        carried.InnerVertices = face.InnerVertices?.Select(hole => hole.Select(corner => Carry(revolution, positions, corner, toFlat)).ToList()).ToList();
+        return carried;
+    })];
+
     /// <summary>The corners of each loop as (distance from the axis along the in-plane axis across it, signed; position along
     /// the axis).</summary>
     internal static List<(double D, double V)[]> Profiles(FamilyRevolution revolution, IReadOnlyList<double> positions)
@@ -107,10 +181,20 @@ internal static class FamilyRevolutionBuilder
     /// lies inside what.</summary>
     internal static bool Holds(FamilyRevolution revolution, IReadOnlyList<double> positions, IReadOnlyList<double> stored)
     {
+        if (revolution.Lean != 0)
+        {
+            var (flat, now) = Flatten(revolution, positions);
+            return Holds(flat, now, Flatten(revolution, stored).Positions);
+        }
         // A radius that is not above zero is no arc, nor a semi-axis an ellipse.
         foreach (var arc in (revolution.Arcs ?? []).SelectMany(loop => loop).OfType<FamilyArcSegment>())
             foreach (int radius in arc.RadiusV is int across ? [arc.Radius, across] : new[] { arc.Radius })
                 if (!(positions[radius] > Tolerance && double.IsFinite(positions[radius]))) return false;
+        // The curves of a corner no join makes end together.
+        foreach (var gap in revolution.Gaps)
+            for (int axis = 0; axis < 3; axis++)
+                if (axis != revolution.Normal && !(Math.Abs(positions[Component(gap.First, axis)] - positions[Component(gap.Second, axis)]) <= Tolerance))
+                    return false;
         var loops = Outlines(revolution, positions).Select(outline => outline.Points).ToList();
         var saved = Outlines(revolution, stored).Select(outline => outline.Points).ToList();
         // Every comparison is false for a position that is not a number.
@@ -213,6 +297,11 @@ internal static class FamilyRevolutionBuilder
     public static List<GeoFace> Faces(FamilyRevolution revolution, IReadOnlyList<double> positions, Func<FamilyFaceKey, int> material,
         int facetsPerTurn = 0)
     {
+        if (revolution.Lean != 0)
+        {
+            var (flat, now) = Flatten(revolution, positions);
+            return CarryFaces(revolution, positions, Faces(flat, now, material, facetsPerTurn), toFlat: false);
+        }
         int axis = revolution.Axis, normal = revolution.Normal, across = 3 - axis - normal;
         double centre = positions[revolution.AxisPosition], plane = positions[revolution.PlanePosition];
         int facets = Math.Max(Facets, facetsPerTurn);
@@ -342,13 +431,24 @@ internal static class FamilyRevolutionBuilder
     /// sections of a polygon inscribed in it, and where the sections of two surfaces meet, a corner lies on a side of that polygon,
     /// between two neighbouring corners that are on the circle, or between two corners of the regular polygon those define where
     /// the file leaves a corner out (see <see cref="Circles"/> and <see cref="OnChord"/>). The way a stored face faces is not
-    /// compared: the file stores the caps of a circle facing inward and one half of the side of a cone facing into the solid, so
-    /// the way the solid goes is held by the loops (<see cref="Holds"/>). With <paramref name="shapeOnly"/> the materials are
+    /// compared: the file stores one half of the side of a cone facing into the solid, so the way the solid goes is held by the
+    /// loops (<see cref="Holds"/>). With <paramref name="shapeOnly"/> the materials are
     /// not compared. <paramref name="patch"/> checks each face against its key and whether the surface is flat.</summary>
     internal static Dictionary<FamilyFaceKey, GeoFace>? Match(FamilyRevolution revolution, IReadOnlyList<double> positions,
         IReadOnlyList<GeoFace> stored, int? material = null, bool shapeOnly = false, Func<GeoFace, int>? styled = null,
         Func<FamilyFaceKey, GeoFace, bool, bool>? patch = null)
     {
+        if (revolution.Lean != 0)
+        {
+            // The stored faces are looked at in the frame of the revolution, and are given back as they were.
+            var (flat, now) = Flatten(revolution, positions);
+            var turned = CarryFaces(revolution, positions, stored, toFlat: true);
+            var original = new Dictionary<GeoFace, GeoFace>(ReferenceEqualityComparer.Instance);
+            for (int i = 0; i < turned.Count; i++) original[turned[i]] = stored[i];
+            var found = Match(flat, now, turned, material, shapeOnly, styled == null ? null : face => styled(original[face]),
+                patch == null ? null : (key, face, flatFace) => patch(key, original[face], flatFace));
+            return found?.ToDictionary(pair => pair.Key, pair => original[pair.Value]);
+        }
         int axis = revolution.Axis, normal = revolution.Normal, across = 3 - axis - normal;
         double centre = positions[revolution.AxisPosition], plane = positions[revolution.PlanePosition];
         var surfaces = Surfaces(revolution, positions);
@@ -365,8 +465,10 @@ internal static class FamilyRevolutionBuilder
                 return (Math.Sqrt(x * x + y * y), corner[axis], Math.Atan2(y, x));
             })]);
         }
+        // Of a part turn, the angles each surface reaches at the ends of the turn, and the loops that are no hole.
+        var turn = revolution.IsWholeTurn ? null : new PartTurn(revolution, positions);
         var circles = surfaces.ToDictionary(surface => surface.Key,
-            surface => Circles(polars.SelectMany(polar => polar), surface.Holds));
+            surface => Circles(polars.SelectMany(polar => polar), surface.Holds, turn));
 
         var reached = surfaces.ToDictionary(surface => surface.Key, _ => new List<(double R, double V)>());
         var matched = new Dictionary<FamilyFaceKey, GeoFace>();
@@ -380,8 +482,6 @@ internal static class FamilyRevolutionBuilder
             return Math.Max(first.RenderStyleId ?? 0, 0) == own
                 && (styled == null || (own > 0 && revolution.MaterialParameterId == null) || styled(first) == styled(face));
         }
-        // Of a part turn, the angles each surface reaches at the ends of the turn, and the loops that are no hole.
-        var turn = revolution.IsWholeTurn ? null : new PartTurn(revolution, positions);
         var ends = surfaces.ToDictionary(surface => surface.Key, _ => (Start: false, End: false));
         for (int f = 0; f < stored.Count; f++)
         {
@@ -427,6 +527,40 @@ internal static class FamilyRevolutionBuilder
         return matched;
     }
 
+    /// <summary>For each stored face, whether every one of its corners lies on a surface of the whole turn of the revolution, as
+    /// <see cref="Match"/> takes it: the faces among those of several revolutions that are the revolution's to match. Null for a part
+    /// turn, which tells its faces apart by the ends of the turn.</summary>
+    internal static bool[]? Belongs(FamilyRevolution revolution, IReadOnlyList<double> positions, IReadOnlyList<GeoFace> stored)
+    {
+        if (revolution.Lean != 0)
+        {
+            var (flat, now) = Flatten(revolution, positions);
+            return Belongs(flat, now, CarryFaces(revolution, positions, stored, toFlat: true));
+        }
+        if (!revolution.IsWholeTurn) return null;
+        int axis = revolution.Axis, normal = revolution.Normal, across = 3 - axis - normal;
+        double centre = positions[revolution.AxisPosition], plane = positions[revolution.PlanePosition];
+        var surfaces = Surfaces(revolution, positions);
+        var polars = new List<List<(double R, double V, double Angle)>>();
+        foreach (var face in stored)
+        {
+            var corners = (face.OuterVertices ?? []).Concat(face.InnerVertices?.SelectMany(hole => hole) ?? []).ToList();
+            if (corners.Count == 0 || corners.Any(corner => corner.Length != 3)) return null;
+            polars.Add([.. corners.Select(corner =>
+            {
+                double x = corner[across] - centre, y = corner[normal] - plane;
+                return (Math.Sqrt(x * x + y * y), corner[axis], Math.Atan2(y, x));
+            })]);
+        }
+        var circles = surfaces.ToDictionary(surface => surface.Key, surface => Circles(polars.SelectMany(polar => polar), surface.Holds, null));
+        return [.. polars.Select(polar =>
+        {
+            double reach = polar.Max(point => point.V) - polar.Min(point => point.V);
+            return surfaces.Any(surface => polar.All(point => surface.Holds((point.R, point.V)) || OnChord(point, circles[surface.Key]))
+                && (surface.Flat || reach > Tolerance));
+        })];
+    }
+
     /// <summary>The ends of a part turn as the corners of stored faces tell them: <c>From</c> and <c>To</c> are the angles of
     /// <see cref="Turn"/> as those of a corner about the axis from the axis across (the angle of a point of a profile on the
     /// negative side is half a turn on), and <c>Outer</c> the loops that are no hole.</summary>
@@ -455,13 +589,14 @@ internal static class FamilyRevolutionBuilder
 
         public int[] Outer { get; }
 
-        /// <summary>Whether a corner at the angle and the distance from the axis is in the turn, to the tolerance.</summary>
-        public bool Holds(double angle, double r)
+        public double Unwrap(double angle, double r)
         {
-            double slack = Tolerance / r, turn = angle - _low;
-            turn -= 2 * Math.PI * Math.Floor((turn + slack) / (2 * Math.PI));
-            return turn <= _high - _low + slack;
+            double fromStart = angle - _low;
+            return angle - 2 * Math.PI * Math.Floor((fromStart + Tolerance / r) / (2 * Math.PI));
         }
+
+        /// <summary>Whether a corner at the angle and the distance from the axis is in the turn, to the tolerance.</summary>
+        public bool Holds(double angle, double r) => Unwrap(angle, r) <= _high + Tolerance / r;
 
         /// <summary>Whether a corner at the angle and the distance from the axis is at the end at <paramref name="end"/>.</summary>
         public bool At(double angle, double r, double end) =>
@@ -491,8 +626,11 @@ internal static class FamilyRevolutionBuilder
     private sealed record Surface(FamilyFaceKey Key, (double R, double V) Start, (double R, double V) End,
         Func<(double R, double V), bool> Holds, bool Flat);
 
-    internal static IEnumerable<FamilyFaceKey> CurvedKeys(FamilyRevolution revolution, IReadOnlyList<double> positions) =>
-        Surfaces(revolution, positions).Where(surface => !surface.Flat).Select(surface => surface.Key);
+    internal static IEnumerable<FamilyFaceKey> CurvedKeys(FamilyRevolution revolution, IReadOnlyList<double> positions)
+    {
+        var (flat, now) = Flatten(revolution, positions);
+        return Surfaces(flat, now).Where(surface => !surface.Flat).Select(surface => surface.Key);
+    }
 
     private static List<Surface> Surfaces(FamilyRevolution revolution, IReadOnlyList<double> positions)
     {
@@ -550,21 +688,26 @@ internal static class FamilyRevolutionBuilder
     /// holds the axis, and says nothing of the surface. The file cuts a circle into the sections of a regular polygon and leaves a
     /// corner of it out where another form trims it away: when every corner of a circle is on the grid of the regular polygon whose
     /// step is the smallest gap between them (a whole number of sections to the turn), that polygon is the circle's
-    /// (<c>Grid</c> is its step, otherwise 0 and the polygon is the corners there are).</summary>
-    private static List<(double R, double V, double[] Angles, double Grid)> Circles(IEnumerable<(double R, double V, double Angle)> points,
-        Func<(double R, double V), bool> on)
+    /// (<c>Grid</c> is its step, otherwise 0 and the polygon is the corners there are). The corners of a circle of a part turn
+    /// (<paramref name="turn"/>) lie between the ends of the turn: its polygon is open, with no side across the part that is not
+    /// turned, and two corners are enough.</summary>
+    private static List<(double R, double V, double[] Angles, double Grid, bool Open)> Circles(IEnumerable<(double R, double V, double Angle)> points,
+        Func<(double R, double V), bool> on, PartTurn? turn)
     {
+        bool open = turn != null;
         var found = new List<(double R, double V, List<double> Angles)>();
         foreach (var (r, v, angle) in points)
         {
             // A corner on the axis is on no circle.
             if (r <= Tolerance || !on((r, v))) continue;
+            // Cut the angular range at the sector's start, not where Atan2 wraps within it.
+            double placed = turn?.Unwrap(angle, r) ?? angle;
             int at = found.FindIndex(circle => Math.Abs(circle.R - r) <= Tolerance && Math.Abs(circle.V - v) <= Tolerance);
-            if (at < 0) found.Add((r, v, [angle]));
-            else found[at].Angles.Add(angle);
+            if (at < 0) found.Add((r, v, [placed]));
+            else found[at].Angles.Add(placed);
         }
 
-        var circles = new List<(double R, double V, double[] Angles, double Grid)>();
+        var circles = new List<(double R, double V, double[] Angles, double Grid, bool Open)>();
         foreach (var (r, v, all) in found)
         {
             IntegerSort.Sort(all);
@@ -573,31 +716,32 @@ internal static class FamilyRevolutionBuilder
             var angles = new List<double>();
             foreach (var angle in all)
                 if (angles.Count == 0 || angle - angles[^1] > same) angles.Add(angle);
-            if (angles.Count > 1 && angles[0] + 2 * Math.PI - angles[^1] <= same) angles.RemoveAt(angles.Count - 1);
+            if (!open && angles.Count > 1 && angles[0] + 2 * Math.PI - angles[^1] <= same) angles.RemoveAt(angles.Count - 1);
             double Gap(int i) => i + 1 < angles.Count ? angles[i + 1] - angles[i] : angles[0] + 2 * Math.PI - angles[i];
-            if (angles.Count < 3 || !Enumerable.Range(0, angles.Count).All(i => Gap(i) < Math.PI - same)) continue;
+            var gaps = Enumerable.Range(0, open ? angles.Count - 1 : angles.Count).ToList();
+            if (angles.Count < (open ? 2 : 3) || !gaps.All(i => Gap(i) < Math.PI - same)) continue;
 
-            int sections = (int)Math.Round(2 * Math.PI / Enumerable.Range(0, angles.Count).Min(Gap));
+            int sections = (int)Math.Round(2 * Math.PI / gaps.Min(Gap));
             double unit = 2 * Math.PI / sections;
             bool regular = sections >= 3 && angles.All(angle =>
             {
                 double steps = (angle - angles[0]) / unit;
                 return Math.Abs(steps - Math.Round(steps)) * unit <= 2 * same;
             });
-            circles.Add((r, v, [.. angles], regular ? unit : 0));
+            circles.Add((r, v, [.. angles], regular ? unit : 0, open));
         }
         return circles;
     }
 
     // The corner lies on a side of the polygon of one of the circles, to the tolerance: a chord between two neighbouring corners of
     // the circle, or between two corners of its regular polygon where the file leaves some of them out.
-    private static bool OnChord((double R, double V, double Angle) point, List<(double R, double V, double[] Angles, double Grid)> circles)
+    private static bool OnChord((double R, double V, double Angle) point, List<(double R, double V, double[] Angles, double Grid, bool Open)> circles)
     {
         double x = point.R * Math.Cos(point.Angle), y = point.R * Math.Sin(point.Angle);
-        foreach (var (radius, v, angles, grid) in circles)
+        foreach (var (radius, v, angles, grid, open) in circles)
         {
             if (Math.Abs(v - point.V) > Tolerance) continue;
-            for (int i = 0; i < angles.Length; i++)
+            for (int i = 0; i < (open ? angles.Length - 1 : angles.Length); i++)
             {
                 double from = angles[i], gap = (i + 1 < angles.Length ? angles[i + 1] : angles[0] + 2 * Math.PI) - from;
                 // The angle of the corner, counted from the first corner of the pair: only the sides between the two are its.

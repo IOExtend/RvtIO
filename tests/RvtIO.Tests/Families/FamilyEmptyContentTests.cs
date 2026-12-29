@@ -227,17 +227,344 @@ public class FamilyEmptyContentTests
         {
             UndrawnForms = new HashSet<int> { 80 },
             Lines = [.. leaf.Lines, new(83, 81, true, [0, 0, 0], [0, 1, 0])],
-            Dimensions = [.. leaf.Dimensions, SyntheticFamily.Linear(84, 0, 8, [(82, 0, -1), (83, 0, -1)], [0], [-1], [1]), .. dimensions],
+            Dimensions = [.. leaf.Dimensions, SyntheticFamily.Linear(84, 0, 8, [(82, 0, -1), (83, 0, -1)], [1], [-1], [1]), .. dimensions],
             Referrers = [.. leaf.Referrers, new(81, "VarSketch", "SketchBase.m_userId", 80), Member(82, "ProfileRefPlane", "Sketch"),
                 Member(83, "CurveElem", "Sketch"), Member(84, "LinearDimString", "Sketch"), new(80, "SweepElem", "ProfileData.m_thirdRefPlaneId", 82),
                 new(87, "SketchPlane", "SketchPlane.m_userId", 81), new(81, "VarSketch", "Sketch.m_sketchPlaneId", 87)],
         };
     }
 
+    // A form no type draws, 80, whose face holds the plane of the path of the drawn sweep: the plane follows the form, so the form
+    // is computed with it, and without that host it is dropped as any other.
+    [Fact]
+    public void AFormNoTypeDrawsThatHoldsThePlaneOfADrawnFormStays()
+    {
+        var pi = SyntheticSweep.Pi();
+        var host = SyntheticFamily.Leaf().Extrusions[0] with { Id = 80 };
+        var records = pi with
+        {
+            Extrusions = [.. pi.Extrusions, host],
+            UndrawnForms = new HashSet<int> { 80 },
+            Sweeps = [pi.Sweeps![0] with { PathHost = new FamilyReference(80, 0, -1) }],
+        };
+
+        Assert.Contains(FamilyEmptyContent.Prune(records).Extrusions, form => form.Id == 80);
+        Assert.DoesNotContain(FamilyEmptyContent.Prune(records with { Sweeps = pi.Sweeps }).Extrusions, form => form.Id == 80);
+    }
+
+    // A void that cuts the stand-in of a family is the shape of that family: no dimension need name it for it to stay.
+    [Fact]
+    public void AVoidThatCutsAStandInStaysWithoutADimensionThatNamesIt()
+    {
+        var pi = SyntheticSweep.Pi();
+        var host = SyntheticFamily.Leaf().Extrusions[0] with { Id = 80 };
+        var records = pi with { Extrusions = [.. pi.Extrusions, host], UndrawnForms = new HashSet<int> { 80 } };
+
+        Assert.DoesNotContain(FamilyEmptyContent.Prune(records).Extrusions, form => form.Id == 80);
+        Assert.Contains(FamilyEmptyContent.Prune(records with { StandInVoids = new HashSet<int> { 80 } }).Extrusions, form => form.Id == 80);
+    }
+
     [Fact]
     public void ASketchOfAFormNoTypeDrawsMovesNothing() => AssertBuilt(Undrawn(
         // A lock of what is in it to a plane that stays moves nothing either.
         SyntheticFamily.Alignment(85, 0, (1, 0, -1), (83, 0, -1))));
+
+    // The dimension manager computes this distance from other constraints, whatever the sketch is tied to.
+    [Fact]
+    public void ADrivenLengthToThePlaneOfAnUndrawnProfileMovesNothing()
+    {
+        var records = Undrawn(SyntheticFamily.Alignment(85, 0, (3, 0, -1), (83, 0, -1)));
+        records = records with
+        {
+            Dimensions = [.. records.Dimensions.Where(d => d.Id != 84),
+                SyntheticFamily.Linear(84, 0, 8, [(82, 0, -1), (83, 0, -1)], [0], [-1], [1])
+                    with { DrivenSegments = new HashSet<int> { 0 } }],
+        };
+
+        AssertBuilt(records);
+        // Drawn, the form is not read, and the length to its plane is.
+        AssertRefused(records with { UndrawnForms = new HashSet<int>() }, "84");
+    }
+
+    // The circle 83 of the profile sketch of the undrawn form, and an unlocked, unlabelled distance 84 from its centre to the
+    // plane 82 the profile stands on, which the dimension manager does not compute from others.
+    private static FamilyRecords UndrawnCircle()
+    {
+        // The centre is held along another axis to a plane that moves, so that the sketch reaches out of the form.
+        var records = Undrawn(SyntheticFamily.Alignment(85, 1, (6, 0, -1), (83, 1, -1)))
+            .Add(new FamilyReferrer(80, "SweepElem", "ProfileData.m_profileSketchId", 81));
+        return records with
+        {
+            Lines = [.. records.Lines.Where(line => line.Id != 83),
+                new(83, 81, false, [1, 0, 0], [1, 0, 0], new FamilyArc([0, 0, 0], [1, 0, 0], [0, 1, 0], 1, 0, 2 * Math.PI))],
+            Dimensions = [.. records.Dimensions.Where(d => d.Id != 84), CentreToPlane(84, 0)],
+        };
+    }
+
+    private static FamilyDimensionRecord CentreToPlane(int id, int axis) =>
+        SyntheticFamily.Linear(id, axis, 28, [(82, 0, -1), (83, 1, -1)], [0], [-1], [0]);
+
+    [Fact]
+    public void AnUnlockedDistanceFromTheCentreOfACircleOfAnUndrawnProfileToItsPlaneMovesNothing()
+    {
+        var records = UndrawnCircle();
+
+        AssertBuilt(records);
+        // Drawn, the form is read, and the distance to its plane with it.
+        AssertRefused(records with { UndrawnForms = new HashSet<int>() }, "84");
+    }
+
+    [Theory]
+    // another distance along the axis holds the centre; one across it does not
+    [InlineData(0, false)]
+    [InlineData(1, true)]
+    public void ADistanceFromTheCentreOfACircleIsLeftOutOnlyWhenNothingElseHoldsTheCentreAlongTheAxis(int axis, bool left)
+    {
+        var records = UndrawnCircle();
+        records = records with { Dimensions = [.. records.Dimensions,
+            SyntheticFamily.Linear(86, axis, 28, [(axis == 0 ? 3 : 5, 0, -1), (83, 1, -1)], [0], [-1], [0])] };
+
+        if (left) AssertBuilt(records);
+        else AssertRefused(records, "84");
+    }
+
+    [Fact]
+    public void ADistanceFromTheCentreOfACircleOfAnotherSketchIsRead()
+    {
+        var records = UndrawnCircle();
+        records = records with { Lines = [.. records.Lines.Select(line => line.Id == 83 ? line with { SketchId = 90 } : line)] };
+
+        AssertRefused(records, "84");
+    }
+
+    // A locked or a labelled distance holds the centre.
+    [Theory]
+    [InlineData(1, -1)]
+    [InlineData(0, 100)]
+    public void ALockedOrLabelledDistanceFromTheCentreOfACircleIsRead(long segmentFlag, long parameter)
+    {
+        var records = UndrawnCircle();
+        records = records with { Dimensions = [.. records.Dimensions.Where(d => d.Id != 84),
+            SyntheticFamily.Linear(84, 0, 28, [(82, 0, -1), (83, 1, -1)], [segmentFlag], [parameter], [0])] };
+
+        AssertRefused(records, "84");
+    }
+
+    // A distance that is read anyway is no candidate to leave out, and the family needs no look at its other records for it:
+    // refusing it costs about what it does with the form drawn, however many other distances the family holds.
+    [Fact]
+    public void ADistanceThatIsReadAnywayIndexesNoDimensionOfTheFamily()
+    {
+        var records = UndrawnCircle();
+        records = records with
+        {
+            Dimensions = [.. records.Dimensions.Where(d => d.Id != 84),
+                SyntheticFamily.Linear(84, 0, 28, [(82, 0, -1), (83, 1, -1)], [1], [-1], [0]),
+                .. Enumerable.Range(1000, 10_000).Select(id => SyntheticFamily.Linear(id, 0, 8, [(2, 0, -1), (3, 0, -1)], [0], [-1], [3]))],
+        };
+
+        long Allocated(FamilyRecords family)
+        {
+            FamilyModelBuilder.Build(family);
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            var (model, refusal) = FamilyModelBuilder.Build(family);
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            Assert.Null(model);
+            Assert.Contains("84", refusal!.Detail);
+            return allocated;
+        }
+
+        long drawn = Allocated(records with { UndrawnForms = new HashSet<int>() });
+        long undrawn = Allocated(records);
+
+        Assert.True(undrawn < drawn * 1.25, $"{undrawn} bytes with the form undrawn, {drawn} with it drawn");
+    }
+
+    // The records are indexed once for all the distances that get that far, not once for each.
+    [Fact]
+    public void ManyDistancesFromCirclesOfAnUndrawnProfileIndexTheDimensionsOfTheFamilyOnce()
+    {
+        const int Circles = 500;
+        var records = UndrawnCircle();
+        records = records with
+        {
+            Lines = [.. records.Lines, .. Enumerable.Range(0, Circles).Select(i =>
+                new FamilySketchLine(3000 + i, 81, false, [1, 0, 0], [1, 0, 0], new FamilyArc([0, 0, 0], [1, 0, 0], [0, 1, 0], 1, 0, 2 * Math.PI)))],
+            Dimensions = [.. records.Dimensions,
+                .. Enumerable.Range(0, Circles).Select(i => SyntheticFamily.Linear(2000 + i, 0, 28, [(82, 0, -1), (3000 + i, 1, -1)], [0], [-1], [0])),
+                .. Enumerable.Range(10_000, 5_000).Select(id => SyntheticFamily.Linear(id, 0, 8, [(2, 0, -1), (3, 0, -1)], [0], [-1], [3]))],
+        };
+
+        FamilyModelBuilder.Build(records);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var (model, refusal) = FamilyModelBuilder.Build(records);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Null(refusal);
+        Assert.NotNull(model);
+        Assert.True(allocated < 50_000_000, $"{allocated} bytes");
+    }
+
+    // Each of these would tie the centre of the circle to something besides the plane, so the distance is read with it.
+    public static TheoryData<string> WhatElseHoldsTheCentre() =>
+        ["chain", "line", "end", "alignment", "slanted", "angle", "arc", "arc-second", "joint", "joint-other", "constraint", "sweep"];
+
+    [Theory]
+    [MemberData(nameof(WhatElseHoldsTheCentre))]
+    public void ADistanceFromTheCentreOfACircleIsReadWhenSomethingElseHoldsTheCircle(string holder)
+    {
+        var records = UndrawnCircle();
+        FamilyDimensionRecord Centre(params (int, int, int)[] references) => SyntheticFamily.Linear(84, 0, 28, references,
+            [.. references.Skip(1).Select(_ => 0L)], [.. references.Skip(1).Select(_ => -1L)], [.. references.Skip(1).Select(_ => 0.0)]);
+        records = holder switch
+        {
+            "chain" => Swap(records, Centre((82, 0, -1), (83, 1, -1), (3, 0, -1))),
+            "line" => Swap(records, Centre((82, 0, -1), (83, 0, -1))),
+            "end" => Swap(records, Centre((82, 0, -1), (83, 1, 0))),
+            "alignment" => records with { Dimensions = [.. records.Dimensions, SyntheticFamily.Alignment(86, 0, (3, 0, -1), (83, 1, -1))] },
+            "slanted" => records with { Dimensions = [.. records.Dimensions,
+                SyntheticFamily.Linear(86, 0, 28, [(3, 0, -1), (83, 1, -1)], [0], [-1], [0]) with { Axis = [0.6, 0.8, 0] }] },
+            "angle" => records with { AngularDimensions = [new(86, [new(83, 0, -1), new(3, 0, -1)], -1, 0, 0, 0, false)] },
+            "arc" => records with { ArcAlignments = [new(86, new(83, 0, -1), new(3, 0, -1), 14)] },
+            "arc-second" => records with { ArcAlignments = [new(86, new(3, 0, -1), new(83, 0, -1), 14)] },
+            "joint" => records with { Joints = [new(83, 0, 90, 0)] },
+            "joint-other" => records with { Joints = [new(90, 0, 83, 0)] },
+            "constraint" => records with { Constraints = [new(81, "HorVer")] },
+            "sweep" => records.Add(new FamilyReferrer(89, "SweepElem", "ProfileData.m_profileRefPlaneId", 82)),
+            _ => throw new ArgumentException(holder),
+        };
+
+        AssertRefused(records, "84");
+    }
+
+    private static FamilyRecords Swap(FamilyRecords records, FamilyDimensionRecord dimension) =>
+        records with { Dimensions = [.. records.Dimensions.Where(d => d.Id != dimension.Id), dimension] };
+
+    // Which end of the dimension the plane is at does not matter.
+    [Fact]
+    public void ADistanceFromTheCentreOfACircleToThePlaneIsLeftOutWhicheverEndTheCentreIsAt()
+    {
+        var records = Swap(UndrawnCircle(), SyntheticFamily.Linear(84, 0, 28, [(83, 1, -1), (82, 0, -1)], [0], [-1], [0]));
+
+        AssertBuilt(records);
+    }
+
+    // A dimension of no segment measures nothing to leave out.
+    [Fact]
+    public void ADimensionOfNoSegmentToAnUndrawnProfilePlaneIsRead()
+    {
+        var records = Swap(UndrawnCircle(), SyntheticFamily.Linear(84, 0, 28, [(82, 0, -1)], [], [], []));
+
+        AssertRefused(records, "84");
+    }
+
+    [Theory]
+    [InlineData(0.5)]
+    [InlineData(1.5)]
+    public void AnUnlockedChainKeepsTheDepthOfTheDrawnForm(double frontOffset)
+    {
+        const long FrontOffset = 102;
+        var leaf = SyntheticFamily.Leaf();
+        var records = (leaf with
+        {
+            UndrawnForms = new HashSet<int> { 80 },
+            Dimensions = [.. leaf.Dimensions.Where(d => d.Id is not (22 or 23)),
+                SyntheticFamily.Linear(85, 1, 8, [(5, 0, -1), (4, 0, -1)], [0], [FrontOffset], [0.5]),
+                SyntheticFamily.Linear(86, 1, 8, [(5, 0, -1), (6, 0, -1), (82, 0, -1)], [0, 0], [-1, -1], [1, 1])
+                    with { DrivenSegments = new HashSet<int> { 1 } }],
+        }).Add(new FamilyReferrer(80, "SweepElem", "ProfileData.m_thirdRefPlaneId", 82));
+
+        var (model, refusal) = FamilyModelBuilder.Build(records);
+        Assert.Null(refusal);
+        var solution = FamilySolver.Solve(model!, new Dictionary<long, double> { [100] = 3, [101] = 2, [FrontOffset] = frontOffset });
+        Assert.Null(solution.Refusal);
+        var corners = Assert.Single(Assert.Single(model!.Extrusions).Loops).Select(v => solution.Positions![v.Y]).ToArray();
+        Assert.Equal(-frontOffset, corners.Min(), 1e-9);
+        Assert.Equal(1, corners.Max() - corners.Min(), 1e-9);
+
+        // A driven neighbor does not make the segment to the unread plane safe to drop.
+        AssertRefused(records with
+        {
+            Dimensions = [.. records.Dimensions.Select(d => d.Id == 86 ? d with { DrivenSegments = new HashSet<int> { 0 } } : d)],
+        }, "reference of 86 to element 82");
+    }
+
+    [Fact]
+    public void AnUnreadProfilePlaneCannotSilentlyDropTheDepthOfTheDrawnForm()
+    {
+        const long FrontOffset = 102;
+        var leaf = SyntheticFamily.Leaf();
+        var records = leaf with
+        {
+            UndrawnForms = new HashSet<int> { 80 },
+            Dimensions = [.. leaf.Dimensions.Where(d => d.Id is not (22 or 23)),
+                SyntheticFamily.Linear(85, 1, 8, [(5, 0, -1), (4, 0, -1)], [0], [FrontOffset], [0.5])],
+            Referrers = [.. leaf.Referrers, new(80, "SweepElem", "ProfileData.m_thirdRefPlaneId", 82),
+                new(80, "SweepElem", "ProfileData.m_profileRefPlaneId", 81), new(80, "SweepElem", "SweepElem.m_path3dId", 90),
+                new(82, "ProfileRefPlane", "ProfileRefPlane.m_masterPlaneId", 81),
+                new(81, "ProfileRefPlane", "ProfileRefPlane.m_curveElemId", 91),
+                new(91, "CurveElem", "EdgeRefCurveData.GeomRef.m_elemId", 41)],
+        };
+        // The sweep picks the front line. Measuring directly from it moves the back with the front.
+        var depth = SyntheticFamily.Linear(86, 1, 8, [(41, 0, -1), (6, 0, -1)], [0], [-1], [1]);
+        void AssertDepth(FamilyModel model)
+        {
+            var solution = FamilySolver.Solve(model, new Dictionary<long, double> { [100] = 3, [101] = 2, [FrontOffset] = 1.5 });
+            Assert.Null(solution.Refusal);
+            var corners = Assert.Single(Assert.Single(model.Extrusions).Loops).Select(v => solution.Positions![v.Y]).ToArray();
+            Assert.Equal(-1.5, corners.Min(), 1e-9);
+            Assert.Equal(1, corners.Max() - corners.Min(), 1e-9);
+        }
+        var (model, refusal) = FamilyModelBuilder.Build(records.Add(depth));
+        Assert.Null(refusal);
+        AssertDepth(model!);
+
+        // The same distance through the unread profile must either hold the depth or refuse the solve.
+        var (viaPlane, why) = FamilyModelBuilder.Build(records.Add(depth with { References = [new(82, 0, -1), depth.References[1]] }));
+        if (viaPlane is not null) AssertDepth(viaPlane);
+        else Assert.Equal("reference of 86 to element 82", why?.Detail);
+    }
+
+    // Only the planes the profile of a sweep stands on are of a form that nothing draws: another record that names the plane, or
+    // the same record by another field, may hold what the length shows.
+    [Theory]
+    [InlineData("SweepElem", "ProfileData.m_profileRefPlaneId", true)]
+    [InlineData("SweepElem", "ProfileData.m_thirdRefPlaneId", true)]
+    [InlineData("SweepElem", "ProfileData.m_fourthRefPlaneId", true)]
+    [InlineData("SweepElem", "ProfileData.m_pathRefPlaneId", false)]
+    [InlineData("ExtrusionElem", "ProfileData.m_thirdRefPlaneId", false)]
+    public void ADrivenLengthToAPlaneIsLeftOutOnlyWhenTheProfileOfAnUndrawnSweepStandsOnIt(string className, string field, bool left)
+    {
+        var records = Undrawn(SyntheticFamily.Alignment(85, 0, (3, 0, -1), (83, 0, -1)));
+        records = records with
+        {
+            Dimensions = [.. records.Dimensions.Where(d => d.Id != 84),
+                SyntheticFamily.Linear(84, 0, 8, [(82, 0, -1), (83, 0, -1)], [0], [-1], [1])
+                    with { DrivenSegments = new HashSet<int> { 0 } }],
+            Referrers = [.. records.Referrers.Where(r => r.RecordId != 80), new FamilyReferrer(80, className, field, 82)],
+        };
+
+        if (left) AssertBuilt(records);
+        else AssertRefused(records, "84");
+    }
+
+    [Fact]
+    public void UnresolvedReferencesDoNotIdentifyAnUndrawnSweepsProfilePlane()
+    {
+        // Different unmapped source IDs reach the builder with the same unresolved key.
+        const int Unresolved = int.MinValue;
+        var records = SyntheticFamily.Leaf() with { UndrawnForms = new HashSet<int> { 80 } };
+        var distance = SyntheticFamily.Linear(85, 0, 8, [(2, 0, -1), (82, 0, -1)], [0], [-1], [1])
+            with { DrivenSegments = new HashSet<int> { 0 } };
+        AssertBuilt(records.Add(new FamilyReferrer(80, "SweepElem", "ProfileData.m_thirdRefPlaneId", 82)).Add(distance));
+
+        var (model, refusal) = FamilyModelBuilder.Build(records
+            .Add(new FamilyReferrer(80, "SweepElem", "ProfileData.m_thirdRefPlaneId", Unresolved))
+            .Add(distance with { References = [distance.References[0], new(Unresolved, 0, -1)] }));
+        Assert.Null(model);
+        Assert.Equal("unrecognized-reference", refusal?.Code);
+        Assert.Equal($"reference of 85 to element {Unresolved}", refusal?.Detail);
+    }
 
     [Fact]
     public void ASketchOfADrawnFormIsRead() => AssertRefused(Undrawn() with { UndrawnForms = new HashSet<int>() }, "84");

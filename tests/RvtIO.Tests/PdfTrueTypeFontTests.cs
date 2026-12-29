@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using RvtIO.Pdf;
 using RvtIO.Print;
@@ -6,13 +7,13 @@ using Xunit;
 namespace RvtIO.Tests;
 
 /// <summary>The embedded TrueType font (src/RvtIO/Pdf/PdfTrueTypeFont): cmap lookup, advances and the Type0 objects
-/// written into the PDF. The tests need a TrueType font on the machine and are skipped otherwise.</summary>
+/// written into the PDF.</summary>
 public class PdfTrueTypeFontTests
 {
     private static PdfTrueTypeFont Font() =>
-        PdfFonts.TryFind(out _) ?? throw new SkipException("No TrueType font was found on this machine.");
+        PdfFonts.TryFind(_ => null, out _);
 
-    [SkippableFact]
+    [Fact]
     public void Font_ParsesTheMetrics()
     {
         PdfTrueTypeFont font = Font();
@@ -24,7 +25,7 @@ public class PdfTrueTypeFontTests
         Assert.False(string.IsNullOrWhiteSpace(font.Name));
     }
 
-    [SkippableFact]
+    [Fact]
     public void Document_EmbedsTheFontAndWritesCyrillicAsGlyphIds()
     {
         PdfTrueTypeFont font = Font();
@@ -45,7 +46,7 @@ public class PdfTrueTypeFontTests
         Assert.Matches("<[0-9A-F]{24}> Tj", pdf);
     }
 
-    [SkippableFact]
+    [Fact]
     public void Document_ScalesTheFontInPoints()
     {
         var document = new PdfDocument { Font = Font() };
@@ -58,10 +59,10 @@ public class PdfTrueTypeFontTests
         Assert.Contains("BT /F2 28.3465 Tf", pdf);
     }
 
-    [SkippableFact]
+    [Fact]
     public void Document_EmbedsBoldTextWithItsOwnCharacterMap()
     {
-        var bold = PdfFonts.TryFindBold() ?? throw new SkipException("No bold TrueType font was found on this machine.");
+        var bold = PdfFonts.TryFindNamed("Arial", bold: true)!;
         var document = new PdfDocument { Font = Font(), BoldFont = bold };
         var page = document.AddPage(PdfPageSize.A4);
         page.DrawText("A", 10, 10);
@@ -77,7 +78,7 @@ public class PdfTrueTypeFontTests
         Assert.Contains($"<{bold.GlyphOf('?'):X4}> <003F>", pdf);
     }
 
-    [SkippableFact]
+    [Fact]
     public void Document_EscapesEmbeddedFontNamesInAllFontDictionaries()
     {
         var font = new PdfTrueTypeFont(Font().File_, "Arial Bold/#é");
@@ -93,7 +94,7 @@ public class PdfTrueTypeFontTests
         Assert.Contains($"/Type /FontDescriptor /FontName {name} /Flags", pdf);
     }
 
-    [SkippableFact]
+    [Fact]
     public void Document_WiresTheEmbeddedFontsThroughThePageResourcesAndTheCrossReference()
     {
         byte[] file = Font().File_;
@@ -150,19 +151,9 @@ public class PdfTrueTypeFontTests
     public void IsArialMetricClone_KnowsTheArialSubstitutes(string name, bool clone) =>
         Assert.Equal(clone, PdfTrueTypeFont.IsArialMetricClone(name));
 
-    private static readonly string[] LiberationSansFiles =
-    [
-        "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-        "/usr/share/fonts/TTF/LiberationSans-Regular.ttf",
-    ];
+    private static PdfTrueTypeFont LiberationSans() => PdfFonts.LoadBundled("LiberationSans-Regular");
 
-    private static PdfTrueTypeFont LiberationSans() =>
-        LiberationSansFiles.FirstOrDefault(File.Exists) is { } path
-            ? new PdfTrueTypeFont(path)
-            : throw new SkipException("Liberation Sans is not installed on this machine.");
-
-    [SkippableFact]
+    [Fact]
     public void LiberationSans_TakesTheCapHeightOfArial()
     {
         PdfTrueTypeFont font = LiberationSans();
@@ -171,7 +162,7 @@ public class PdfTrueTypeFontTests
         Assert.Equal(PdfTrueTypeFont.ArialCapHeight, font.CapHeight);
     }
 
-    [SkippableFact]
+    [Fact]
     public void LiberationSans_SetsALabelAtTheHalfPointSizeRevitWritesWithArial()
     {
         // rst_basic S202: Revit exports the sheet name label in ArialMT at 31.5 pt. Its stored cap height is the cap
@@ -185,52 +176,160 @@ public class PdfTrueTypeFontTests
         Assert.Equal(31.5, sizeMm / PtToMm, 6);
     }
 
-    [Theory]
-    [InlineData("Courier New", true, true, "LiberationMono-BoldItalic.ttf")]
-    [InlineData("courier new", false, false, "LiberationMono-Regular.ttf")]
-    [InlineData("Arial", false, true, "LiberationSans-Italic.ttf")]
-    [InlineData("Arial Narrow", true, false, "LiberationSansNarrow-Bold.ttf")]
-    public void MetricSubstitutes_NameTheCloneInTheSameStyle(string name, bool bold, bool italic, string file) =>
-        Assert.Contains(PdfFonts.MetricSubstitutes(name, bold, italic), path => Path.GetFileName(path) == file);
-
-    [Theory]
-    [InlineData("Arial Black")]
-    [InlineData("Times New Roman")]
-    public void MetricSubstitutes_NameNoneForFontsWithoutAClone(string name) =>
-        Assert.Empty(PdfFonts.MetricSubstitutes(name, false, false));
-
-    [SkippableFact]
+    [Fact]
     public void LiberationMono_StandsInForCourierNewAtItsPrintedSize()
     {
         // rst_advanced S-2.x: Revit prints the Courier New Bold Italic schedule titles of 2.4 mm caps at 12 pt.
-        string path = new[]
-        {
-            "/usr/share/fonts/truetype/liberation2/LiberationMono-Regular.ttf",
-            "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
-            "/usr/share/fonts/TTF/LiberationMono-Regular.ttf",
-        }.FirstOrDefault(File.Exists) ?? throw new SkipException("Liberation Mono is not installed on this machine.");
-        var font = new PdfTrueTypeFont(path);
+        var font = PdfFonts.LoadBundled("LiberationMono-Regular");
 
         Assert.Equal(PdfTrueTypeFont.CourierNewCapHeight, font.CapHeight);
         Assert.Equal(12 * 25.4 / 72, SheetComposer.NamedFontSize(2.4, font.UnitsPerEm, font.CapHeight), 9);
     }
 
-    [SkippableFact]
+    [Fact]
     public void LiberationSans_LaysTextOutAsArial()
     {
         // rme_advanced M701: the schedule's Arial header cells wrap only under fonts with the layout of Arial.
         Assert.True(LiberationSans().HasArialMetrics);
     }
 
-    [SkippableFact]
-    public void OtherFonts_KeepTheirOwnCapHeight()
-    {
-        const string path = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
-        if (!File.Exists(path)) throw new SkipException("DejaVu Sans is not installed on this machine.");
-        var font = new PdfTrueTypeFont(path);
+    [Theory]
+    [InlineData("arial", true)]
+    [InlineData("arialbd", true)]
+    [InlineData("Arial Bold Italic", true)]
+    [InlineData("Arimo-Bold", true)]
+    [InlineData("LiberationSansNarrow-Regular", false)]
+    [InlineData("LiberationMono-Regular", false)]
+    [InlineData("DejaVuSans", false)]
+    [InlineData("ARIALN", false)]
+    [InlineData("ariblk", false)]
+    public void HasArialMetrics_GoesByTheFileName(string name, bool expected) =>
+        Assert.Equal(expected, new PdfTrueTypeFont(LiberationSans().File_, name).HasArialMetrics);
 
-        Assert.NotEqual(PdfTrueTypeFont.ArialCapHeight, font.CapHeight);
-        Assert.False(font.HasArialMetrics);
+    [Fact]
+    public void OtherFonts_KeepTheirOwnCapHeightAndUnderline()
+    {
+        var font = new PdfTrueTypeFont(LiberationSans().File_, "DejaVuSans");
+
+        Assert.Equal(1409, font.CapHeight);
+        Assert.NotEqual(PdfTrueTypeFont.ArialUnderlinePosition, font.UnderlinePosition);
+    }
+
+    [Theory]
+    [InlineData("LiberationSans-Regular", -217)]
+    [InlineData("LiberationSans-BoldItalic", -217)]
+    [InlineData("LiberationMono-Regular", -477)]
+    public void BundledFonts_UnderlineWhereTheFontsTheyStandInForDo(string name, int position) =>
+        Assert.Equal(position, PdfFonts.LoadBundled(name).UnderlinePosition);
+
+    [Fact]
+    public void ScaledCopy_KeepsTheAdvancesAndIsNotLaidOutAsArial()
+    {
+        var narrow = PdfFonts.FindBundled("Arial Narrow")!;
+        var regular = LiberationSans();
+
+        Assert.False(narrow.HasArialMetrics);
+        Assert.Equal(regular.AdvanceOf(regular.GlyphOf('W')), narrow.AdvanceOf(narrow.GlyphOf('W')));
+        Assert.Same(regular, narrow.Embedded);
+    }
+
+    [Fact]
+    public void FindNamedFont_KeepsTheWidthOfArialNarrowBesideTheSameFile()
+    {
+        var document = new PdfDocument { Font = LiberationSans() };
+
+        Assert.Same(document.Font, document.FindNamedFont("Arial"));
+        Assert.Equal(0.82, document.FindNamedFont("Arial Narrow")!.WidthScale);
+    }
+
+    [Theory]
+    [InlineData("Arial Narrow", PdfTextAlignment.Left, 0)]
+    [InlineData("Arial Narrow", PdfTextAlignment.Center, 0.82 / 2)]
+    [InlineData("Arial Narrow", PdfTextAlignment.Right, 0.82)]
+    [InlineData("Arial Black", PdfTextAlignment.Right, 1.15)]
+    public void ScaledText_IsAlignedByItsScaledWidthAndSetsTheScaleBack(string name, PdfTextAlignment alignment, double share)
+    {
+        var document = new PdfDocument { Font = LiberationSans() };
+        var page = document.AddPage(PdfPageSize.A4);
+        var font = document.FindNamedFont(name)!;
+        page.DrawTextRotated("WW", 100, 50, 10, 0, alignment, 0, null, font);
+
+        double width = 2 * font.AdvanceOf(font.GlyphOf('W')) * 10.0 / 2048;
+        string glyph = font.GlyphOf('W').ToString("X4", CultureInfo.InvariantCulture);
+        string x = ((100 - share * width) * 72 / 25.4).ToString("0.####", CultureInfo.InvariantCulture);
+        string scale = name == "Arial Black" ? "115" : "82";
+        Assert.Contains($" {x} 141.7323 Tm {scale} Tz <{glyph}{glyph}> Tj 100 Tz ET\n", page.Content);
+    }
+
+    [Fact]
+    public void UnscaledText_WritesNoScale()
+    {
+        var document = new PdfDocument { Font = LiberationSans() };
+        var page = document.AddPage(PdfPageSize.A4);
+        page.DrawTextRotated("A", 10, 10, 5, 0, PdfTextAlignment.Left, 0, null, document.FindNamedFont("Courier New"));
+        page.DrawTextRotated("A", 10, 10, 5, 90);
+
+        Assert.DoesNotContain("Tz", page.Content);
+    }
+
+    [Fact]
+    public void Document_WritesEachFontFileOnceForAllTheFacesDrawnWithIt()
+    {
+        var document = new PdfDocument { Font = LiberationSans() };
+        var page = document.AddPage(PdfPageSize.A4);
+        page.DrawText("A", 10, 10);
+        page.DrawTextRotated("B", 10, 20, 5, 0, PdfTextAlignment.Left, 0, null, document.FindNamedFont("Arial Narrow"));
+        // Arial Black takes the bold file before the document has a bold font.
+        page.DrawTextRotated("C", 10, 30, 5, 0, PdfTextAlignment.Left, 0, null, document.FindNamedFont("Arial Black"));
+        document.BoldFont = PdfFonts.TryFindNamed("Arial", bold: true, getEnv: _ => null);
+        page.DrawStyledText("D", 10, 40, 5, PdfTextAlignment.Left, 0, true);
+
+        var objects = PdfObjects.Write(document);
+
+        string pageObject = objects[objects.IdOf("/Type /Page /Parent")];
+        int regular = objects.Reference(pageObject, "/F2 "), bold = objects.Reference(pageObject, "/F3 ");
+        Assert.NotEqual(regular, bold);
+        Assert.Equal(regular, objects.Reference(pageObject, "/F4 "));
+        Assert.Equal(bold, objects.Reference(pageObject, "/F5 "));
+        foreach (var (id, font, characters) in new[] { (regular, document.Font!, "AB"), (bold, document.BoldFont!, "CD") })
+        {
+            string cid = objects[objects.Reference(objects[id], "/DescendantFonts ")];
+            string toUnicode = objects[objects.Reference(objects[id], "/ToUnicode ")];
+            foreach (char character in characters)
+            {
+                Assert.Contains($"<{font.GlyphOf(character):X4}> <{(int)character:X4}>", toUnicode);
+                Assert.Contains($" {font.GlyphOf(character)} [ ", cid);
+            }
+            // The descriptor describes the file, not the face that was drawn with it.
+            Assert.Contains("/Ascent 905.2734 /Descent -211.9141 ", objects[objects.Reference(cid, "/FontDescriptor ")]);
+        }
+        using var stream = new MemoryStream();
+        document.Save(stream);
+        Assert.Equal(2, Encoding.ASCII.GetString(stream.ToArray()).Split("/Type /FontDescriptor").Length - 1);
+    }
+
+    [Fact]
+    public void Document_ReportsEachMissingGlyphAndFontOnce()
+    {
+        using var output = new StringWriter();
+        using (DiagnosticSink.Use(output))
+        {
+            var document = new PdfDocument { Font = LiberationSans() };
+            var page = document.AddPage(PdfPageSize.A4);
+            page.DrawText("A\u20BD\u20BD", 10, 10);
+            page.DrawTextRotated("\u20BD\u2300", 10, 10, 5, 90);
+            Assert.Null(document.FindNamedFont("Times New Roman"));
+            Assert.Null(document.FindNamedFont("Times New Roman", bold: true));
+            Assert.NotNull(document.FindNamedFont("Arial Black"));
+            // A missing character is drawn as the empty box of the font, its glyph 0.
+            Assert.Contains("00000000> Tj", page.Content);
+        }
+
+        string[] lines = output.ToString().Split(output.NewLine, StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(3, lines.Length);
+        Assert.Contains("'LiberationSans-Regular' has no glyph for U+20BD", lines[0]);
+        Assert.Contains("U+2300", lines[1]);
+        Assert.Contains("'Times New Roman' is not bundled", lines[2]);
     }
 
     [Fact]

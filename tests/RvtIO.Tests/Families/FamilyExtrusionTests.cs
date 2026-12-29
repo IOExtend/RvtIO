@@ -170,6 +170,96 @@ public class FamilyExtrusionTests
             face.Normal[i] * (face.OuterVertices!.Average(corner => corner[i]) - (i == 2 ? 1.5 : 0))) > 0));
     }
 
+    /// <summary>A blend along Z from 1 to 2 of a square of side 4 about the origin to a circle of radius 1 in four quarters of
+    /// <paramref name="facets"/> facets each, whose corners the file joins by pairs: each side of the square to the circle corner
+    /// nearest it, and each corner of the square to the quarter of the circle nearest it. Both run the other way round when
+    /// <paramref name="clockwise"/>, mirrored across y.</summary>
+    internal static (FamilyModel Model, double[] Positions) Funnel(int facets, bool clockwise = false)
+    {
+        int y = clockwise ? -1 : 1;
+        var (model, positions) = Blend([(2, 2 * y), (-2, 2 * y), (-2, -2 * y), (2, -2 * y)], [(1, 0), (0, y), (-1, 0), (0, -y)]);
+        var stored = positions.ToList();
+        int Add(double value)
+        {
+            stored.Add(value);
+            return stored.Count - 1;
+        }
+        int centre = Add(0), radius = Add(1);
+        var arcs = Enumerable.Range(0, 4).Select(quarter => (FamilyArcSegment?)new FamilyArcSegment(centre, centre, radius, y,
+            clockwise ? (4 - quarter) % 4 : quarter, 1, facets)).ToList();
+        var blend = model.Extrusions[0].Blend! with
+        {
+            Arcs = arcs,
+            Steps = [new(false, 0, 0), new(true, 0, 1), new(false, 1, 1), new(true, 1, 2), new(false, 2, 2), new(true, 2, 3), new(false, 3, 3), new(true, 3, 0)],
+        };
+        return (model with { Variables = [.. stored.Select(value => new FamilyVariable(value, false))],
+            Extrusions = [model.Extrusions[0] with { Blend = blend }] }, [.. stored]);
+    }
+
+    // Where the corners are joined by pairs, a side runs from a segment of one profile to a corner of the other: the square's sides
+    // are triangles, its corners fan out to the quarters of the circle, and what they bound is the hull of the two profiles, 8 + π/3
+    // for a height of 1.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TheSidesOfABlendJoinedByPairsFanFromCornerToSegment(bool clockwise)
+    {
+        var faces = Build(Funnel(90, clockwise));
+
+        Assert.Equal(2 + 4 + 4 * 90, faces.Count);
+        var (volume, failed) = Measure(faces);
+        Assert.Equal(0, failed);
+        Assert.Equal(8 + Math.PI / 3, volume, 1e-3);
+        Assert.All(faces, face => Assert.True(Enumerable.Range(0, 3).Sum(i =>
+            face.Normal[i] * (face.OuterVertices!.Average(corner => corner[i]) - (i == 2 ? 1.5 : 0))) > 0));
+        // The side of the square at y = 2 reaches the circle at its corner (0, 1), where the circle is nearest to it.
+        Assert.Contains(faces, face => face.OuterVertices!.Count == 3 && face.OuterVertices.Any(corner => corner is [0, 1, 2])
+            && face.OuterVertices.Count(corner => corner[2] == 1) == 2 && face.OuterVertices.All(corner => corner[2] == 2 || corner[1] == 2));
+        // Its corner (2, 2) is the apex of the fan over the quarter of the circle from (1, 0) to (0, 1).
+        Assert.Equal(90, faces.Count(face => face.OuterVertices!.Count == 3 && face.OuterVertices.Any(corner => corner is [2, 2, 1])
+            && face.OuterVertices.Count(corner => corner[2] == 2) == 2));
+    }
+
+    // A blend drawn from the upper profile down to the lower one is the same solid as drawn upward, and a plain extrusion
+    // that ends below its start is still refused.
+    [Fact]
+    public void ABlendDrawnDownwardIsTheSameSolid()
+    {
+        var up = Blend(Rectangle(0, 0, 2, 2), Rectangle(0.5, 0.5, 1.5, 1.5));
+        var (model, positions) = (up.Model, up.Positions);
+        var down = positions.ToArray();
+        (down[model.Extrusions[0].Start], down[model.Extrusions[0].End]) = (positions[model.Extrusions[0].End], positions[model.Extrusions[0].Start]);
+
+        Assert.Null(FamilyContourChecks.Check(model, down, new Dictionary<long, double>()));
+        var faces = FamilyExtrusionBuilder.Faces(model.Extrusions[0], down, _ => 0);
+        Assert.Equal(6, faces.Count);
+        var (volume, failed) = Measure(faces);
+        Assert.Equal(0, failed);
+        // The wide square is now the upper profile of a solid that narrows downward: its volume is that of the frustum.
+        Assert.Equal((4 + 1 + 2) / 3.0, volume, 1e-9);
+        var plain = Prism(2, 1, Rectangle(0, 0, 2, 2));
+        var turned = plain.Positions.ToArray();
+        (turned[plain.Model.Extrusions[0].Start], turned[plain.Model.Extrusions[0].End]) = (plain.Positions[plain.Model.Extrusions[0].End], plain.Positions[plain.Model.Extrusions[0].Start]);
+        Assert.Equal("degenerate-geometry", FamilyContourChecks.Check(plain.Model, turned, new Dictionary<long, double>())?.Code);
+    }
+
+    // Which end of a blend the file stores looking into the solid is known only for the way the saved type draws it: a type that
+    // draws the blend the other way round is refused, where the saved type is drawn that way it is computed.
+    [Fact]
+    public void ABlendWithAnInwardEndIsComputedOnlyAsDrawnInTheSavedType()
+    {
+        var up = Blend(Rectangle(0, 0, 2, 2), Rectangle(0.5, 0.5, 1.5, 1.5), startInward: true);
+        var extrusion = up.Model.Extrusions[0];
+        var down = up.Positions.ToArray();
+        (down[extrusion.Start], down[extrusion.End]) = (up.Positions[extrusion.End], up.Positions[extrusion.Start]);
+        var savedDown = up.Model with { Variables = [.. down.Select(value => new FamilyVariable(value, false))] };
+
+        Assert.Null(FamilyContourChecks.Check(up.Model, up.Positions, new Dictionary<long, double>()));
+        Assert.Equal("degenerate-geometry", FamilyContourChecks.Check(up.Model, down, new Dictionary<long, double>())?.Code);
+        Assert.Null(FamilyContourChecks.Check(savedDown, down, new Dictionary<long, double>()));
+        Assert.Equal("degenerate-geometry", FamilyContourChecks.Check(savedDown, up.Positions, new Dictionary<long, double>())?.Code);
+    }
+
     // The file stores the end faces of some blends looking into the solid, which a blend is built with.
     [Fact]
     public void AnEndOfABlendStoredInwardLooksIntoTheSolid()

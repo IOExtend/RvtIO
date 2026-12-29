@@ -81,71 +81,8 @@ public class FamilySmoothTests
         Assert.Equal(2 * Math.PI, Math.Abs(volume), 2 * Math.PI * 2e-5);
     }
 
-    // The volume of what is drawn. The file stores the caps of a circle facing inward, so the triangles of a mesh do not all wind
-    // the same way: they are turned to one side by walking over the edges that two of them share, and each closed piece counts
-    // for its own volume. A piece with an open edge is not a solid.
-    private static double DrawnVolume(ElementMesh element)
-    {
-        double total = 0;
-        foreach (var mesh in element.Meshes)
-        {
-            var p = mesh.Positions;
-            int triangles = mesh.Indices.Length / 3;
-            long Key(int vertex) => (long)Math.Round(p[vertex * 3] / Millimetre * 100) * 1000003L * 1000003L
-                + (long)Math.Round(p[vertex * 3 + 1] / Millimetre * 100) * 1000003L + (long)Math.Round(p[vertex * 3 + 2] / Millimetre * 100);
-            var corner = new long[triangles, 3];
-            var edges = new Dictionary<(long, long), List<int>>();
-            double Signed(int t, bool flip)
-            {
-                int i = mesh.Indices[t * 3] * 3, j = mesh.Indices[t * 3 + 1] * 3, k = mesh.Indices[t * 3 + 2] * 3;
-                if (flip) (j, k) = (k, j);
-                return (p[i] * (p[j + 1] * p[k + 2] - p[j + 2] * p[k + 1]) - p[i + 1] * (p[j] * p[k + 2] - p[j + 2] * p[k])
-                    + p[i + 2] * (p[j] * p[k + 1] - p[j + 1] * p[k])) / 6;
-            }
-            for (int t = 0; t < triangles; t++)
-                for (int c = 0; c < 3; c++)
-                {
-                    corner[t, c] = Key(mesh.Indices[t * 3 + c]);
-                    long a = corner[t, c], b = Key(mesh.Indices[t * 3 + (c + 1) % 3]);
-                    var edge = a < b ? (a, b) : (b, a);
-                    if (!edges.TryGetValue(edge, out var list)) edges[edge] = list = [];
-                    list.Add(t);
-                }
-            var turned = new int[triangles];
-            Array.Fill(turned, -1);
-            for (int start = 0; start < triangles; start++)
-            {
-                if (turned[start] != -1) continue;
-                turned[start] = 0;
-                var queue = new Queue<int>([start]);
-                double piece = 0;
-                while (queue.Count > 0)
-                {
-                    int t = queue.Dequeue();
-                    piece += Signed(t, turned[t] == 1);
-                    for (int c = 0; c < 3; c++)
-                    {
-                        long a = corner[t, c], b = corner[t, (c + 1) % 3];
-                        if (turned[t] == 1) (a, b) = (b, a);
-                        var list = edges[a < b ? (a, b) : (b, a)];
-                        Assert.True(list.Count >= 2, $"element {element.ElementId} has an open edge");
-                        if (list.Count > 2) continue;
-                        int other = list[0] == t ? list[1] : list[0];
-                        int at = Enumerable.Range(0, 3).First(n => corner[other, n] == a && corner[other, (n + 1) % 3] == b
-                            || corner[other, n] == b && corner[other, (n + 1) % 3] == a);
-                        if (turned[other] == -1)
-                        {
-                            // The neighbour must walk the shared edge the other way round.
-                            turned[other] = corner[other, at] == a ? 1 : 0;
-                            queue.Enqueue(other);
-                        }
-                    }
-                }
-                total += Math.Abs(piece);
-            }
-        }
-        return total / Math.Pow(Millimetre, 3);
-    }
+    // The volume of what is drawn: it is closed, and its triangles wind so that it has its own volume (see ClosedSolid).
+    private static double DrawnVolume(ElementMesh element) => ClosedSolid.Volume(element.Meshes, Millimetre / 100) / Math.Pow(Millimetre, 3);
 
     // The box of what is shown of an element, in mm.
     private static (double[] Min, double[] Max) BoxOf(ElementMesh element)

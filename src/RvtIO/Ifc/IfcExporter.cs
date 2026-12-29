@@ -193,6 +193,18 @@ public partial class IfcExporter
     private readonly HashSet<int> _emittedAggregateParentElementIds = new();
     /// <summary>Elements the storey rule placed by a level that is not a project storey.</summary>
     private readonly HashSet<int> _offStoreyLevelElementIds = new();
+    // The type part of the Reference precedence of the products, kept per type: the products of one type would each read the type's
+    // parameters again, and in the browser decoding a type's parameters again for each of its products took several seconds of the
+    // export. The parameters of a type do not change while the document is written.
+    private readonly Dictionary<Element, ExactIfcStringParameterResult> _typeReferences = new(ReferenceEqualityComparer.Instance);
+    private Func<Element, ExactIfcStringParameterResult>? _keptTypeReference;
+
+    private ExactIfcStringParameterResult KeptTypeReference(Element type)
+    {
+        if (!_typeReferences.TryGetValue(type, out var result))
+            _typeReferences.Add(type, result = ExactIfcStringParameterResolver.ResolveTypeReference(type));
+        return result;
+    }
 
     /// <summary>
     /// The exact placement frame each wall's geometry was written in (centre, base z, axis
@@ -495,6 +507,7 @@ public partial class IfcExporter
             foreach (var (element, original) in lightSourceGeometry) element.Geometry = original;
             foreach (var (element, original) in computedSymbolGeometry) element.Geometry = original;
             _facetedPlans.Clear(); // plans nobody asked for must not outlive the export
+            _typeReferences.Clear(); // decoded type references must not outlive the export either
             _userParameters = null;
         }
     }
@@ -917,7 +930,7 @@ public partial class IfcExporter
         _axisExtrusionBodyCurrent.Clear();
         // The elements that the writers outside the product loop may write: the product loop leaves out the ones whose export flags say No
         // (ExportFlagIsNo), and so must they. The whole list stays the source of lookups (hosts, types, levels).
-        var exportableElements = info.Elements.Where(element => !ExportFlagIsNo(element, elemById)).ToList();
+        var exportableElements = info.Elements.Where(element => !ExportFlagIsNo(element, elemById, CurrentProfile)).ToList();
         var writtenGridElementIds = CurrentProfile
             ? CreateCurrentGrids(w, ownerHistId, footPrintSubCtxId, axisId, exportableElements, info.ElemTableIsExact,
                 storeyIfcIds, storeyPlacements, storeyContents)
@@ -1882,7 +1895,7 @@ public partial class IfcExporter
                     _diag?.WriteLine($"Timing: product loop visited {processedProducts} records and wrote {exportedCount} products at {exportClock.Elapsed.TotalSeconds:F1}s");
                 }
             }
-            if (ExportFlagIsNo(elem, elemById)) { Skip(elem, "export-to-ifc-flag-no"); continue; }
+            if (ExportFlagIsNo(elem, elemById, CurrentProfile)) { Skip(elem, "export-to-ifc-flag-no"); continue; }
             if (spatialTerrainElementIds.Contains(elem.Id)
                 || groupDefinitionTopographyIds.Contains(elem.Id))
             { Skip(elem, "terrain-or-group-topography"); continue; }
@@ -1974,7 +1987,7 @@ public partial class IfcExporter
                     ? "IFCWALL"
                 : CurrentProfile && elem.CategoryId == RampCategoryId
                     ? "IFCRAMP"
-                : CurrentProfile && elem.CategoryId == VerticalCirculationCategoryId
+                : CurrentProfile && IsTransportElementCurrent(elem, elemById)
                     ? "IFCTRANSPORTELEMENT"
                 : MapCategoryToIfcTypeForSchema(elem.CategoryId, _resolvedConfig.Schema)
                     ?? (elem.CategoryId == null && elem.Transform != null && elem.TypeId > 0
@@ -4845,19 +4858,15 @@ public partial class IfcExporter
             string? referenceValue = ResolveIfcReferenceValue(
                 elem, elemById, (CurrentProfile ? ResolveMepCurveTypeName(elem, elemById) : null)
                     ?? stairComponentType?.ValidatedStairComponentTypeName
-                    ?? elem.Name, stairComponentType);
+                    ?? elem.Name, stairComponentType, _keptTypeReference ??= KeptTypeReference, out var explicitReferenceState);
             if (ifcType == "IFCCURTAINWALL")
                 referenceValue = ResolveCurtainWallReference(
                     elem, elemById.GetValueOrDefault(elem.FamilyTypeId), referenceValue);
-            // Cheap, duplicate re-check of the same explicit-parameter precedence
-            // ResolveIfcReferenceValue already applied internally.
             Element? referenceElementType = elem.FamilyTypeId > 0
                 && elemById.TryGetValue(elem.FamilyTypeId, out Element? resolvedReferenceType)
                     ? resolvedReferenceType
                     : null;
-            bool referenceValueIsExplicit = ExactIfcStringParameterResolver
-                .ResolveReference(elem, stairComponentType ?? referenceElementType).State
-                == ExactIfcStringParameterState.Value;
+            bool referenceValueIsExplicit = explicitReferenceState == ExactIfcStringParameterState.Value;
             bool roofWithSlab = CurrentProfile && ifcType == "IFCROOF" && shapeId > 0 && RoofIsExportedWithSlabCurrent(elem);
             bool rampWithBody = rampLayout == RampLayout.Monolithic && shapeId > 0 && rampPartBodies == null;
             string shapeArg = shapeId > 0 && !roofWithSlab && !rampWithBody ? R(shapeId) : "$";
@@ -4895,7 +4904,7 @@ public partial class IfcExporter
                 "IFCRAMP" =>
                     $"{S(productGlobalId)},{R(ownerHistId)},{S(elemName)},$,{S(elemTypeName)},{R(elemPlacementId)},{shapeArg},{S(elem.Id.ToString())},.NOTDEFINED.",
                 "IFCTRANSPORTELEMENT" =>
-                    $"{S(productGlobalId)},{R(ownerHistId)},{S(elemName)},$,{S(elemTypeName)},{R(elemPlacementId)},{shapeArg},{S(elem.Id.ToString())},$,$,$",
+                    $"{S(productGlobalId)},{R(ownerHistId)},{S(elemName)},$,{S(elemTypeName)},{R(elemPlacementId)},{shapeArg},{S(elem.Id.ToString())},{TransportOperationArgument(ResolveTransportElementTypeCurrent(elem, elemById))},$,$",
                 "IFCSTAIRFLIGHT" =>
                     $"{S(productGlobalId)},{R(ownerHistId)},{S(elemName)},$,{S(elemTypeName)},{R(elemPlacementId)},{shapeArg},{S(elem.Id.ToString())},{(CurrentProfile ? StairFlightAttributes(elem, elemById, stairRuns) : "$,$,$,$")}",
                 "IFCCOLUMN" or "IFCBEAM" or "IFCMEMBER" or "IFCPLATE"
@@ -4988,7 +4997,8 @@ public partial class IfcExporter
                     elem, ifcType, referenceValue, CurrentProfile);
                 if (CurrentProfile && (quantityTakeOffReferenceValue != null
                         || ifcType == "IFCBEAM" && !elemTypeName.EndsWith($":Element {elem.Id}", StringComparison.Ordinal))
-                    && ResolveTypeNameReferenceCurrent(elem, ifcType, elemTypeName, referenceElementType) is { } typeNameReference)
+                    && ResolveTypeNameReferenceCurrent(elem, ifcType, elemTypeName, referenceElementType,
+                        stairComponentType == null ? explicitReferenceState : null, _keptTypeReference) is { } typeNameReference)
                     quantityTakeOffReferenceValue = typeNameReference;
                 if (!referenceValueIsExplicit
                     && !(ifcType == "IFCCURTAINWALL"
@@ -5373,6 +5383,13 @@ public partial class IfcExporter
         }
 
         _diag?.WriteLine($"Timing: product loop took {exportClock.Elapsed.TotalSeconds:F1}s");
+        // The loop has read the faces of nearly every element whole, and a read takes them out of the archive the reader left them
+        // in and holds them. The passes after it read few of them, so they go back to the archive: those passes and the writing of
+        // the file run with that much less memory held, which in the browser keeps them clear of its 4 GB limit. The faces are
+        // written to the archive again, after the pages the reader wrote, which stay, so the scratch archive grows in exchange
+        // for the memory held.
+        if (info.ExportGeometryArchive is { } archiveGeometry)
+            foreach (var element in info.Elements) archiveGeometry(element);
         HashSet<int> exportedOccurrenceCommonIds = pendingMemberPlatePropertySets
             .Select(item => item.Element.Id)
             .Concat(pendingColumnCommonPropertySets.Select(item => item.Element.Id))
@@ -7579,7 +7596,16 @@ public partial class IfcExporter
     /// </summary>
     internal static string? ResolveIfcReferenceValue(
         Element element, IReadOnlyDictionary<int, Element> elementsById,
-        string? fallbackReferenceValue, Element? resolvedComponentType = null)
+        string? fallbackReferenceValue, Element? resolvedComponentType = null) =>
+        ResolveIfcReferenceValue(element, elementsById, fallbackReferenceValue, resolvedComponentType,
+            ExactIfcStringParameterResolver.ResolveTypeReference, out _);
+
+    /// <summary><see cref="ResolveIfcReferenceValue(Element, IReadOnlyDictionary{int, Element}, string?, Element?)"/>, with the type
+    /// part of the precedence from <paramref name="typeReference"/> and the state of the explicit Reference parameter.</summary>
+    internal static string? ResolveIfcReferenceValue(
+        Element element, IReadOnlyDictionary<int, Element> elementsById,
+        string? fallbackReferenceValue, Element? resolvedComponentType,
+        Func<Element, ExactIfcStringParameterResult> typeReference, out ExactIfcStringParameterState explicitState)
     {
         // A stair run or landing names its type through TypeId, so the caller passes the resolved one.
         Element? elementType = resolvedComponentType
@@ -7588,7 +7614,8 @@ public partial class IfcExporter
                 ? resolvedType
                 : null);
         ExactIfcStringParameterResult explicitReference =
-            ExactIfcStringParameterResolver.ResolveReference(element, elementType);
+            ExactIfcStringParameterResolver.ResolveReference(element, elementType, typeReference);
+        explicitState = explicitReference.State;
         return explicitReference.State switch
         {
             ExactIfcStringParameterState.Value => explicitReference.Value,
@@ -7650,8 +7677,8 @@ public partial class IfcExporter
         }
 
         // Reused verbatim by Pset_BuildingElementProxyCommon.Reference
-        // (ExportBuildingElementProxyCommonPropertySet).
-        if (ifcType == "IFCBUILDINGELEMENTPROXY")
+        // (ExportBuildingElementProxyCommonPropertySet). A transport element of a proxy category keeps it.
+        if (ifcType is "IFCBUILDINGELEMENTPROXY" or "IFCTRANSPORTELEMENT")
         {
             if (element.ValidatedProxyTypeReferenceIsBlocked)
                 return null;
@@ -7782,8 +7809,7 @@ public partial class IfcExporter
         double wallAxisY = wallDy / wallAxisLength;
 
         var owners = sketchOwners
-            .Where(owner => owner.Id != wall.Id
-                && owner.References?.Count(id => id == wall.Id) == 1
+            .Where(owner => owner.References?.Count(id => id == wall.Id) == 1
                 && sketchLinesByOwner.ContainsKey(owner.Id))
             .ToList();
         if (owners.Count == 0)
@@ -9298,8 +9324,8 @@ public partial class IfcExporter
                     : new PreparedFaceCurrent(face, 0, null)).ToList();
         }
 
-        // One IfcFace per serialized Face of a planar solid (the current profile), the other faces
-        // as they are.
+        // The regions of one serialized Face of a planar solid one after another, each an IfcFace of
+        // its own (the current profile), the other faces as they are.
         List<int> WriteFaces(IReadOnlyList<PreparedFaceCurrent> prepared)
         {
             var ids = new List<int>();
@@ -9316,11 +9342,14 @@ public partial class IfcExporter
                         if (!done[other] && prepared[other].SourceFace == first.SourceFace
                             && ReferenceEquals(prepared[other].SourceLoops, first.SourceLoops))
                             group.Add(other);
-                    if (FaceBoundsCurrent(group.Select(member => prepared[member].Face).ToList(), first.SourceLoops) is { } bounds
-                        && CreateBoundedFaceEntity(bounds) is > 0 and int boundedId)
+                    if (FaceBoundsCurrent(group.Select(member => prepared[member].Face).ToList(), first.SourceLoops) is { } regionBounds)
                     {
                         foreach (int member in group) done[member] = true;
-                        ids.Add(boundedId);
+                        foreach (var bounds in regionBounds)
+                        {
+                            int regionId = CreateBoundedFaceEntity(bounds);
+                            if (regionId > 0) ids.Add(regionId);
+                        }
                         continue;
                     }
                 }
@@ -9332,19 +9361,19 @@ public partial class IfcExporter
 
         int CreateBoundedFaceEntity(IReadOnlyList<(List<double[]> Ring, bool IsOuter)> bounds)
         {
-            var loops = new List<List<double[]>>();
-            foreach (var (ring, _) in bounds)
+            var loops = new List<(List<double[]> Ring, bool IsOuter)>();
+            foreach (var (ring, isOuter) in bounds)
             {
-                if (ring.Any(vertex => !SaneVertex(vertex))) return 0;
-                var clean = CleanLoop(ring);
-                if (!NonDegenerate(clean)) return 0;
-                loops.Add(clean);
+                // as in CreateFaceEntity: a hole that cannot be written is left out, an outline takes its face with it
+                var clean = ring.All(SaneVertex) ? CleanLoop(ring) : null;
+                if (clean != null && NonDegenerate(clean)) loops.Add((clean, isOuter));
+                else if (isOuter) return 0;
             }
             var boundIds = new List<int>();
-            for (int index = 0; index < loops.Count; index++)
+            foreach (var (ring, isOuter) in loops)
             {
-                int loopId = WritePolyLoop(loops[index]);
-                boundIds.Add(w.Add(bounds[index].IsOuter ? "IFCFACEOUTERBOUND" : "IFCFACEBOUND", $"#{loopId},.T."));
+                int loopId = WritePolyLoop(ring);
+                boundIds.Add(w.Add(isOuter ? "IFCFACEOUTERBOUND" : "IFCFACEBOUND", $"#{loopId},.T."));
             }
             return w.Add("IFCFACE", StepWriter.RefList(boundIds, static id => id));
         }
@@ -63607,13 +63636,18 @@ public partial class IfcExporter
         && hasMaterializedHostedOpeningOperand;
 
     /// <summary>Whether the "Export to IFC" flags keep an element out of the file: the instance flag (-1019012) is read first, 2 is No and 1 is Yes, which beats a No on
-    /// the type; any other value defers to the "Export Type to IFC" flag (-1019013) of the type of the element.</summary>
-    internal static bool ExportFlagIsNo(Element element, IReadOnlyDictionary<int, Element> elementsById)
+    /// the type; any other value defers to the "Export Type to IFC" flag (-1019013) of the type of the element, found by its TypeId. In
+    /// the current profile, a transport mapping category whose TypeId names no element falls back to the type lookup of mapping
+    /// (the native master, then the type parameter), regardless of the selected IFC class.</summary>
+    internal static bool ExportFlagIsNo(Element element, IReadOnlyDictionary<int, Element> elementsById, bool currentProfile = false)
     {
         int? own = element.FirstProductParameterInteger(Element.ProductParameter.ExportToIfc);
         if (own is 1 or 2) return own == 2;
-        return element.TypeId > 0 && elementsById.TryGetValue(element.TypeId, out var flagType)
-            && flagType.FirstProductParameterInteger(Element.ProductParameter.ExportTypeToIfc) == 2;
+        Element? flagType = null;
+        if (element.TypeId > 0) elementsById.TryGetValue(element.TypeId, out flagType);
+        if (flagType == null && currentProfile && IsTransportMappingCategory(element.CategoryId))
+            flagType = TransportElementTypeElement(element, elementsById);
+        return flagType?.FirstProductParameterInteger(Element.ProductParameter.ExportTypeToIfc) == 2;
     }
 
     /// <summary>Exact product-role authority recovered from Element.m_unplacedOwnerId.</summary>
@@ -67835,6 +67869,10 @@ public partial class IfcExporter
                 continue;
 
             int typeElemId = ResolveTypeObjectElementId(instElem, elemById, currentProfile);
+            if (currentProfile && product.ifcType == "IFCTRANSPORTELEMENT"
+                && (typeElemId <= 0 || typeElemId == instElem.Id || !elemById.ContainsKey(typeElemId))
+                && TransportElementTypeElement(instElem, elemById) is { } transportType)
+                typeElemId = transportType.Id;
             if (typeElemId <= 0 || !elemById.TryGetValue(typeElemId, out var canonicalType))
                 continue;
 
@@ -67933,6 +67971,7 @@ public partial class IfcExporter
             // The slot of a door style holds its OperationType; doors that disagree leave it NOTDEFINED below.
             string predefinedType = currentProfile && typeClass == "IFCSTAIRFLIGHTTYPE" ? StairFlightTypePredefinedTypeCurrent(instElem)
                 : currentProfile && typeClass == "IFCDOORSTYLE" ? DoorStyleOperationCurrent(canonicalType, instElem)
+                : typeClass == "IFCTRANSPORTELEMENTTYPE" ? ResolveTransportElementTypeCurrent(instElem, elemById)
                 : ResolveNativeTypePredefinedType(canonicalType, instElem, typeClass, currentProfile);
             if (!typeGroups.TryGetValue(key, out var members))
             {
@@ -68307,7 +68346,7 @@ public partial class IfcExporter
         if (ifcType == "IFCWINDOW" && element.CategoryId == -2000014)
             return Own(element.ValidatedWindowTypeReferenceName, element.ValidatedWindowTypeReferenceIsExplicit,
                 element.ValidatedWindowTypeReferenceIsBlocked);
-        if (ifcType == "IFCBUILDINGELEMENTPROXY")
+        if (ifcType is "IFCBUILDINGELEMENTPROXY" or "IFCTRANSPORTELEMENT")
             return Own(element.ValidatedProxyTypeReferenceName, element.ValidatedProxyTypeReferenceIsExplicit,
                 element.ValidatedProxyTypeReferenceIsBlocked);
         if ((ifcType == "IFCROOF" && element.CategoryId == -2000035)
@@ -68782,11 +68821,12 @@ public partial class IfcExporter
             string? longName = elem.Name ?? (_geometryUndecoded ? RoomStringParam(elem, RoomNameParam) : null);
             if (number == null || string.IsNullOrEmpty(longName))
                 continue;
-            // Revit exports a placed room whose number was explicitly cleared using its name and element ID.
+            // Revit exports a placed room whose number was explicitly cleared using its element name and ID: that name is "<name> <number>",
+            // so the space before the missing number stays.
             bool emptyNumber = number.Length == 0;
             if (emptyNumber && (!CurrentProfile || elem.CategoryId != RoomCategoryId || elem.SerializedRoomIsLocationless != false))
                 continue;
-            string spaceName = emptyNumber ? $"{longName}:{elem.ElementId.ToString(CultureInfo.InvariantCulture)}" : number;
+            string spaceName = emptyNumber ? $"{longName} :{elem.ElementId.ToString(CultureInfo.InvariantCulture)}" : number;
 
             int storeyPlacementId = storeyPlacements[storeyId];
             int originPointId = w.Add("IFCCARTESIANPOINT", StepWriter.List(D(0), D(0), D(0)));
@@ -68873,7 +68913,7 @@ public partial class IfcExporter
                 schemeSpaces.Add(spaceEntityId);
             }
 
-            string referenceText = emptyNumber ? longName : $"{longName} {number}";
+            string referenceText = $"{longName} {number}";
             int referenceValueId = GetOrAddPropertySingleValue(
                 w, propertySingleValueIds, "Reference", $"IFCIDENTIFIER({S(referenceText)})");
             var commonValueIds = new List<int> { referenceValueId };
@@ -69203,7 +69243,7 @@ public partial class IfcExporter
     {
         if (Environment.GetEnvironmentVariable("RVTIO_WALL_DIAG") is { Length: > 0 } diagPath) AppendWallDiag(diagPath, elem);
         if (elem.Location is not { CurveType: "Line" or "Arc" }) return true;
-        if (currentProfile && HasSeparatedFullHeightWallPieces(elem)) return true;
+        if (currentProfile && WritesWallPiecesCurrent(elem)) return true;
         // The current profile writes IfcWallStandardCase only for a body it can reproduce as a
         // vertical extrusion; a body it cannot judge (no decoded BRep) keeps the earlier rule
         // below.

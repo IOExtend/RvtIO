@@ -33,7 +33,8 @@ internal static class FamilyContent
     /// element can leave the shape incomplete too.</summary>
     internal static (FamilyContentKind Kind, string? Gap) Classify(in FamilyElementFacts facts)
     {
-        if (facts.DrawsNothing || facts.DrawnInViewsOnly || FamilyRules.IsNeverShown(facts.ClassName))
+        // An instance that only cuts what it is placed on is no part of the shape: the form it cuts holds the cut.
+        if (facts.DrawsNothing || facts.OnlyCuts || facts.DrawnInViewsOnly || FamilyRules.IsNeverShown(facts.ClassName))
             return (FamilyContentKind.Excluded, null);
         // An element that only places forms adds nothing: each of those is classified itself. An imported drawing and a model text
         // are geometry of their own, shown and hidden as a form is.
@@ -50,7 +51,7 @@ internal static class FamilyContent
         if (!facts.HasGeometry) return (FamilyContentKind.Gap, MissingGeometryGap);
         // The recorded faces of these classes include a cut of the element's own: they have every point of the faces Revit gives
         // for it, over the same area. Whether those of another class do is not established.
-        bool unknownCut = facts.CutByOwnStep && facts.ClassName is not ("ExtrusionElem" or "BlendElem" or "SweepElem" or "FamilyInstance");
+        bool unknownCut = facts.CutByOwnStep && facts.ClassName is not ("ExtrusionElem" or "BlendElem" or "SweptBlendElem" or "SweepElem" or "FamilyInstance");
         return (FamilyContentKind.Shown, unknownCut ? VoidGap : null);
     }
 }

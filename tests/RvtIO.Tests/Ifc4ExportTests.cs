@@ -513,4 +513,47 @@ public class Ifc4ExportTests
         Assert.DoesNotContain("IFCPOLYGONALFACESET(", dtvStep);
         Assert.DoesNotContain("IFCTRIANGULATEDFACESET(", dtvStep);
     }
+
+    [Fact]
+    public void Ifc4Tessellation_PartialBrepRepresentation_KeepsItemsStylesAndLeavesNoOrphans()
+    {
+        var w = new StepWriter();
+        int p0 = w.Add("IFCCARTESIANPOINT", "(0.,0.,0.)");
+        int p1 = w.Add("IFCCARTESIANPOINT", "(1.,0.,0.)");
+        int p2 = w.Add("IFCCARTESIANPOINT", "(0.,1.,0.)");
+        int loop = w.Add("IFCPOLYLOOP", $"(#{p0},#{p1},#{p2})");
+        int bound = w.Add("IFCFACEOUTERBOUND", $"#{loop},.T.");
+        int face = w.Add("IFCFACE", $"(#{bound})");
+        int shell = w.Add("IFCCLOSEDSHELL", $"(#{face})");
+        int facetedBrep = w.Add("IFCFACETEDBREP", $"#{shell}");
+        int advancedBrep = w.Add("IFCADVANCEDBREP", $"#{shell}");
+        int surfaceStyle = w.Add("IFCSURFACESTYLE", "'Mat',.BOTH.,()");
+        int styledItemIndex = w.EntityCount;
+        w.Add("IFCSTYLEDITEM", $"#{facetedBrep},(#{surfaceStyle}),$");
+        int repIndex = w.EntityCount;
+        w.Add("IFCSHAPEREPRESENTATION", $"#1,'Body','Brep',(#{facetedBrep},#{advancedBrep})");
+
+        string repBefore = w.EntityAt(repIndex).Args;
+        string styledBefore = w.EntityAt(styledItemIndex).Args;
+        int entityCountBefore = w.EntityCount;
+
+        var exporter = new IfcExporter();
+        var config = IfcExportConfiguration.FromPreset(IfcExportPresetKind.Ifc4ReferenceView12).Resolve();
+        int updated = exporter.ApplyIfc4SchemaAndMvdCompliance(w, config, out var summary);
+
+        Assert.Equal(0, summary.TessellatedItems);
+        Assert.Equal(0, updated);
+        Assert.Equal(repBefore, w.EntityAt(repIndex).Args);
+        Assert.Equal(styledBefore, w.EntityAt(styledItemIndex).Args);
+        Assert.Equal(entityCountBefore, w.EntityCount);
+        for (int i = 0; i < w.EntityCount; i++)
+        {
+            string type = w.EntityAt(i).Type;
+            Assert.DoesNotContain("TRIANGULATEDFACESET", type);
+            Assert.DoesNotContain("POLYGONALFACESET", type);
+            Assert.NotEqual("IFCCARTESIANPOINTLIST3D", type);
+            Assert.NotEqual("IFCINDEXEDPOLYGONALFACE", type);
+            Assert.NotEqual("IFCINDEXEDPOLYGONALFACEWITHVOIDS", type);
+        }
+    }
 }

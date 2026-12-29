@@ -36,7 +36,7 @@ public partial class IfcExporter
 
     /// <summary>The Body of a room whose cache is read literally (<see cref="Element.SerializedLiteralSpaceBoundary"/>): the extrusion along z when the
     /// extrusion calculator finds one for the solid, else a planar Brep, one IfcFace per
-    /// serialized Face with a bound for every loop, the polygons exactly as the coedges give them. False, with nothing written, when neither can be
+    /// connected region of a serialized Face, the polygons exactly as the coedges give them. False, with nothing written, when neither can be
     /// written.</summary>
     private bool TryWriteLiteralSpaceBodyCurrent(StepWriter w, GeometryData boundary, int subCtxId, double offZ, out int shapeId)
     {
@@ -52,18 +52,18 @@ public partial class IfcExporter
         var faceIds = new List<int>();
         foreach (var face in boundary.Faces)
         {
-            var loops = face.SourceLoops!;
-            int outer = 0;
-            for (int index = 1; index < loops.Count; index++)
-                if (!Enumerable.Range(0, index).Any(earlier => GeometryValidation.AllVerticesStrictlyInside(loops[index], loops[earlier]))) outer = index;
-            var bounds = new List<int>();
-            for (int index = 0; index < loops.Count; index++)
+            var loops = face.SourceLoops!.Where(loop => loop.Count >= 3).ToList();
+            foreach (var (outer, holes) in GeometryValidation.CoplanarRegions(loops))
             {
-                if (loops[index].Count < 3) continue;
-                int loopId = w.Add("IFCPOLYLOOP", StepWriter.List(loops[index].Select(vertex => R(pointId(vertex)))));
-                bounds.Add(w.Add(index == outer ? "IFCFACEOUTERBOUND" : "IFCFACEBOUND", $"{R(loopId)},.T."));
+                // the bounds of a region keep the order the file lists its loops in
+                var bounds = new List<int>();
+                foreach (int index in holes.Append(outer).Order())
+                {
+                    int loopId = w.Add("IFCPOLYLOOP", StepWriter.List(loops[index].Select(vertex => R(pointId(vertex)))));
+                    bounds.Add(w.Add(index == outer ? "IFCFACEOUTERBOUND" : "IFCFACEBOUND", $"{R(loopId)},.T."));
+                }
+                faceIds.Add(w.Add("IFCFACE", StepWriter.List(bounds.Select(R))));
             }
-            if (bounds.Count > 0) faceIds.Add(w.Add("IFCFACE", StepWriter.List(bounds.Select(R))));
         }
         if (faceIds.Count == 0)
         {

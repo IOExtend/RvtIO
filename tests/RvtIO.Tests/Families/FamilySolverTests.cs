@@ -9,7 +9,7 @@ public class FamilySolverTests
 
     // 0: the centre plane, anchored; 1: the left side; 2: the right side; 3-6: anchored depth and extrusion ends.
     // v2 - 2·v0 + v1 = 0 keeps the sides equally far from the centre, v2 - v1 = the width.
-    private static FamilyModel Model(double centre = 0, int sign = 1, FamilyVariable[]? moreVariables = null,
+    internal static FamilyModel Model(double centre = 0, int sign = 1, FamilyVariable[]? moreVariables = null,
         params FamilyEquation[] more)
     {
         FamilyVariable[] variables =
@@ -65,6 +65,71 @@ public class FamilySolverTests
     public void AWholeNumberPastTheLargestDoubleIsInfinite() =>
         Assert.Equal(double.NegativeInfinity, FamilySolver.Nearest(-(System.Numerics.BigInteger.One << 1024)));
 
+    // Two relations whose coefficients differ in the last bits leave the pivot of the second nearly 0: with the right sides as
+    // doubles their difference is rounding noise made large, and a third relation that the exact numbers satisfy is found broken.
+    [Fact]
+    public void RelationsThatHoldExactlyAreNotRefusedForTheRoundingOfTheirRightSides()
+    {
+        double nearly = 1 + Math.ScaleB(1, -40);
+        FamilyVariable[] variables = [new(0.1, false), new(0.3, false), new(0.2, true)];
+        FamilyEquation[] equations =
+        [
+            new([new(0, 1), new(1, 1), new(2, 1)], null, 1, 0.7, 10),
+            new([new(0, 1), new(1, nearly), new(2, 1)], null, 1, 0.7 + Math.ScaleB(0.375, -40), 11),
+            new([new(1, 1)], null, 1, 0.375, 12),
+        ];
+
+        var solution = FamilySolver.Solve(new FamilyModel(variables, equations, []), new Dictionary<long, double>());
+
+        Assert.Null(solution.Refusal);
+        Assert.Equal(0.375, solution.Positions![1], 1e-12);
+        Assert.Equal(0.7 - 0.2 - 0.375, solution.Positions[0], 1e-12);
+    }
+
+    // A relation is implied when it follows whatever value the parameter has, not only at the stored one.
+    [Fact]
+    public void ARelationIsImpliedByOthersWhateverTheValuesOfTheirParameters()
+    {
+        FamilyVariable[] variables = [new(0, true), new(1, false), new(1, false), new(0, false)];
+        FamilyEquation[] equations =
+        [
+            new([new(1, 1)], Width, 1, 0, 10), // v1 is the width
+            new([new(2, 1)], Width, 1, 0, 11), // so is v2
+            Constant(0, 12, (1, 1), (2, -1)), // v1 is v2: follows
+            Constant(0, 13, (1, 1), (3, 1)), // v1 is minus v3: does not
+            Constant(0, 14, (1, 1), (0, -1)), // v1 is the anchored v0: only at the stored width
+        ];
+        var model = new FamilyModel(variables, equations, []);
+
+        Assert.Null(FamilySolver.FirstNotImplied(model, [0, 1], [2]));
+        Assert.Equal(3, FamilySolver.FirstNotImplied(model, [0, 1], [2, 3, 4]));
+        Assert.Equal(4, FamilySolver.FirstNotImplied(model, [0, 1], [4]));
+        Assert.Equal(2, FamilySolver.FirstNotImplied(model, [0], [2]));
+    }
+
+    // A slope that a label gives has the coefficients of a type: the run v2 - v1 against v4 - v3 at the saved tangent 1 makes
+    // relation 3 a sum of the others, but at another label it is not. So the slope implies nothing and is not implied.
+    [Fact]
+    public void ASlopeALabelGivesImpliesNothing()
+    {
+        const long Angle = 300;
+        FamilyVariable[] variables = [new(0, false), new(1, false), new(0, false), new(1, false), new(0, false)];
+        FamilyEquation[] equations =
+        [
+            Constant(0, 10, (1, 1)), // v1 is 0
+            Constant(0, 11, (3, 1)), // v3 is 0
+            new([new(2, 1), new(1, -1), new(4, -1), new(3, 1)], null, 1, 0, 12, SlopeParameterId: Angle), // v2 - v1 = t·(v4 - v3)
+            Constant(0, 13, (2, 1), (4, -1)), // v2 is v4: only where t is 1
+        ];
+        var model = new FamilyModel(variables, equations, []);
+
+        Assert.Equal(3, FamilySolver.FirstNotImplied(model, [0, 1, 2], [3]));
+        Assert.Equal(2, FamilySolver.FirstNotImplied(model, [0, 1, 3], [2]));
+        // Without the label the same coefficients are those of the family, and imply it.
+        var unlabelled = model with { Equations = [.. equations.Select(e => e with { SlopeParameterId = null })] };
+        Assert.Null(FamilySolver.FirstNotImplied(unlabelled, [0, 1, 2], [3]));
+    }
+
     [Fact]
     public void WithoutTheEqualityItIsUnderdetermined()
     {
@@ -108,7 +173,42 @@ public class FamilySolverTests
         Assert.Equal(3, solution.Positions[7], 1e-12); // follows it
     }
 
-    private static FamilyEquation Unlocked(double value, int source, params (int Variable, int Coefficient)[] terms) =>
+    // Two weak relations on one free variable disagree: which of them Revit lets go is not known, so the type is computed only where
+    // nothing a form stands on is tied to it.
+    [Fact]
+    public void WeakRelationsThatDisagreeAreAllowedWhereNothingShownIsTiedToThem()
+    {
+        var solution = FamilySolver.Solve(Disagreeing(), Values(4));
+
+        Assert.Null(solution.Refusal);
+        Assert.Contains(7, solution.Unsettled);
+        Assert.DoesNotContain(1, solution.Unsettled);
+    }
+
+    [Fact]
+    public void WeakRelationsThatDisagreeAreRefusedWhereAFormStandsOnThem()
+    {
+        var model = Disagreeing();
+        var loop = model.Extrusions[0].Loops;
+        var second = new FamilyExtrusion(21, loop, 2, 7, 6, new Dictionary<FamilyFaceKey, int>(), null, null);
+
+        var solution = FamilySolver.Solve(model with { Extrusions = [model.Extrusions[0], second] }, Values(4));
+
+        Assert.Equal("inconsistent", solution.Refusal?.Code);
+    }
+
+    [Fact]
+    public void ThreeWeakRelationsThatDisagreeAreRefused()
+    {
+        var model = Model(moreVariables: [new(0, false)], more: [Unlocked(1, 13, (7, 1)), Unlocked(2, 14, (7, 1)), Unlocked(3, 15, (7, 1))]);
+
+        Assert.Equal("inconsistent", FamilySolver.Solve(model, Values(4)).Refusal?.Code);
+    }
+
+    internal static FamilyModel Disagreeing() =>
+        Model(moreVariables: [new(0, false)], more: [Unlocked(1, 13, (7, 1)), Unlocked(2, 14, (7, 1))]);
+
+    internal static FamilyEquation Unlocked(double value, int source, params (int Variable, int Coefficient)[] terms) =>
         Constant(value, source, terms) with { IsWeak = true };
 
     // The right side is the width from the centre; the left side has no other strong relation.
@@ -420,5 +520,97 @@ public class FamilySolverTests
 
         Assert.Null(solution.Refusal);
         Assert.Equal(-2, solution.Positions![1], 1e-12);
+    }
+
+    // Two segments of one unlocked dimension hang a plane (variable 7) from the left side (1) and from the right one (2). The
+    // width places the sides from the one that is pinned (stored width 3), so only the other moves when a type changes it.
+    internal static FamilyModel TwoSegments(bool pinRight = true, bool mustHold = false, bool third = false, bool loose = false,
+        bool otherPlace = false)
+    {
+        FamilyEquation[] weak =
+        [
+            .. otherPlace ? new FamilyEquation[] { new([new(7, 1), new(0, -1)], null, 1, 0, 31, IsWeak: true) } : [],
+            new([new(7, 1), new(1, -1)], null, 1, 1.5, 30, IsWeak: true),
+            new([new(2, 1), new(7, -1)], null, 1, 1.5, 30, IsWeak: true, MustHold: mustHold),
+            .. third ? new FamilyEquation[] { new([new(2, 1), new(1, -1)], null, 1, 3, 30, IsWeak: true) } : [],
+        ];
+        var model = Model(moreVariables: [new(0, false)], more: weak);
+        FamilyEquation[] strong = [model.Equations[1], new([new(pinRight ? 2 : 1, 1)], null, 1, pinRight ? 1.5 : -1.5, 40)];
+        // The first strong relation of the model keeps the sides symmetric: left out, only the pinned side stays.
+        var equations = strong.Concat(model.Equations.Skip(2)).ToArray();
+        if (loose) equations = equations.Where(e => e.SourceElementId != 40).ToArray();
+        return model with { Equations = equations };
+    }
+
+    [Fact]
+    public void TheSecondSegmentOfAnUnlockedDimensionYieldsWhereOnlyTheFirstReferenceMoves()
+    {
+        // The right side is pinned, the left one follows the width and moves; the plane goes with it, as the first segment measures.
+        var solution = FamilySolver.Solve(TwoSegments(), Values(4));
+
+        Assert.Null(solution.Refusal);
+        Assert.Equal(-2.5, solution.Positions![1], 1e-12);
+        Assert.Equal(-1.0, solution.Positions[7], 1e-12);
+        Assert.Null(FamilySolver.Solve(TwoSegments(), Values(3)).Refusal);
+    }
+
+    [Fact]
+    public void TheSecondSegmentKeepsItsContradictionWhereTheLastReferenceMovesOrBothDo()
+    {
+        // Only the right side moves: Revit's side that moved is the last one, which the first segment does not follow.
+        Assert.Equal("inconsistent", FamilySolver.Solve(TwoSegments(pinRight: false), Values(4), asked: [7]).Refusal!.Code);
+        // Both references are placed from the centre, and both move.
+        Assert.Equal("inconsistent", FamilySolver.Solve(Model(moreVariables: [new(0, false)], more:
+        [
+            new([new(7, 1), new(1, -1)], null, 1, 1.5, 30, IsWeak: true), new([new(2, 1), new(7, -1)], null, 1, 1.5, 30, IsWeak: true),
+        ]), Values(4), asked: [7]).Refusal!.Code);
+    }
+
+    [Fact]
+    public void ASegmentThatMustHoldOrAThirdOneKeepsTheTypeRefused()
+    {
+        Assert.Equal("inconsistent", FamilySolver.Solve(TwoSegments(mustHold: true), Values(4)).Refusal!.Code);
+        Assert.Equal("inconsistent", FamilySolver.Solve(TwoSegments(third: true), Values(4), asked: [7]).Refusal!.Code);
+    }
+
+    [Fact]
+    public void TheSecondSegmentKeepsItsContradictionWhereTheFirstReferenceIsNotPlacedAloneOrAnotherPlacesThePlane()
+    {
+        // Nothing but the width places the left side: it is not known to be the one that moves.
+        Assert.NotNull(FamilySolver.Solve(TwoSegments(loose: true), Values(4), asked: [7]).Refusal);
+        // Another unlocked relation places the plane before the first segment can.
+        Assert.Equal("inconsistent", FamilySolver.Solve(TwoSegments(otherPlace: true), Values(4), asked: [7]).Refusal!.Code);
+    }
+    // The wish of a free side to stay level comes after every other weak relation and is let go where those contradict it.
+    [Fact]
+    public void TheWishToStayLevelYieldsToTheOtherRelationsAndNothingElseDoes()
+    {
+        FamilyEquation[] relations =
+        [
+            Constant(1, 40, (7, 1), (0, -1)),
+            new([new(8, 1), new(0, -1)], null, 1, 2, 41, IsWeak: true),
+        ];
+        FamilyEquation Level(bool level) => new([new(8, 1), new(7, -1)], null, 1, 0, 42, IsWeak: true, Level: level);
+        var moreVariables = new FamilyVariable[] { new(0, false), new(0, false) };
+
+        var solution = FamilySolver.Solve(Model(moreVariables: moreVariables, more: [.. relations, Level(true)]), Values(4), asked: [7, 8]);
+
+        Assert.Null(solution.Refusal);
+        Assert.Equal((1, 2), (solution.Positions![7], solution.Positions[8]));
+        Assert.Equal("inconsistent",
+            FamilySolver.Solve(Model(moreVariables: moreVariables, more: [.. relations, Level(false)]), Values(4), asked: [7, 8]).Refusal!.Code);
+    }
+
+    [Fact]
+    public void TwoWishesToStayLevelThatOnlyOneAnotherContradictsKeepTheTypeRefused()
+    {
+        var moreVariables = new FamilyVariable[] { new(0, false) };
+        FamilyEquation[] levels =
+        [
+            new([new(7, 1), new(0, -1)], null, 1, 0, 43, IsWeak: true, Level: true),
+            new([new(7, 1), new(4, -1)], null, 1, 0, 44, IsWeak: true, Level: true),
+        ];
+
+        Assert.Equal("inconsistent", FamilySolver.Solve(Model(moreVariables: moreVariables, more: levels), Values(4), asked: [7]).Refusal!.Code);
     }
 }

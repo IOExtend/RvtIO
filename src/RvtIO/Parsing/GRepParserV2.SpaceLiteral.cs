@@ -27,8 +27,8 @@ internal static partial class GRepParserV2
                 if (LiteralRing(c, handle, index, edges) is not { Count: >= 3 } ring) return null;
                 rings.Add(ring);
             }
-            // the one IfcFaceOuterBound is the last loop that lies inside no earlier one
-            //
+            // the outline is the last loop that lies inside no earlier one; the others may be holes or regions of their own,
+            // which the IFC export tells apart from SourceLoops
             int outer = 0;
             for (int index = 1; index < rings.Count; index++)
                 if (!Enumerable.Range(0, index).Any(earlier => GeometryValidation.AllVerticesStrictlyInside(rings[index], rings[earlier]))) outer = index;

@@ -223,7 +223,8 @@ public class FamilyPlacementTests
     [Fact]
     public void AnInputOfAHeldPlaneThatEveryTypeGivesATextIsToldApartByIt()
     {
-        var model = Built(Held());
+        var records = Held();
+        var model = Built(records);
         RvtFamilyTypes Texts(int saved, params string?[] texts) => new(saved, [.. texts.Select((text, i) => text == null
             ? Type($"type {i}", (104, StorageType.Double, 1.0))
             : Type($"type {i}", (103, StorageType.String, text), (104, StorageType.Double, 1.0)))]);
@@ -232,10 +233,10 @@ public class FamilyPlacementTests
         Assert.Null(RvtIO.Meshes.ElementMeshes.UntoldHeldPlane(model, Texts(1, "size A", "size A", "size B")));
         Assert.NotNull(RvtIO.Meshes.ElementMeshes.UntoldHeldPlane(model, Texts(0, "size A", null)));
         Assert.Equal(["", "", "unsupported-construct plane 2 of instance 60 measured by 62"],
-            RvtIO.Meshes.ElementMeshes.MovedTexts(model, Texts(1, "size A", "size A", "size B")).Select(Show));
+            RvtIO.Meshes.ElementMeshes.MovedTexts(model, Texts(1, "size A", "size A", "size B"), records, false).Select(Show));
         Assert.Equal(["unsupported-construct plane 2 of instance 60 measured by 62", "", ""],
-            RvtIO.Meshes.ElementMeshes.MovedTexts(model, Texts(2, "size A", "size B", "size B")).Select(Show));
-        Assert.Equal(["", ""], RvtIO.Meshes.ElementMeshes.MovedTexts(model, Texts(0, "size A", "size A")).Select(Show));
+            RvtIO.Meshes.ElementMeshes.MovedTexts(model, Texts(2, "size A", "size B", "size B"), records, false).Select(Show));
+        Assert.Equal(["", ""], RvtIO.Meshes.ElementMeshes.MovedTexts(model, Texts(0, "size A", "size A"), records, false).Select(Show));
     }
 
     // A type that stores no text for the input is the text it was saved with: the same as the empty text of the saved type, where
@@ -243,12 +244,13 @@ public class FamilyPlacementTests
     [Fact]
     public void AMissingTextIsTheEmptyTextForTheTypesThatMoveIt()
     {
-        var model = Built(Held());
+        var records = Held();
+        var model = Built(records);
         var types = new RvtFamilyTypes(0, [Type("saved", (103, StorageType.String, null), (104, StorageType.Double, 1.0)),
             Type("same", (103, StorageType.String, ""), (104, StorageType.Double, 1.0)),
             Type("other", (103, StorageType.String, "x"), (104, StorageType.Double, 1.0))]);
 
-        var moved = RvtIO.Meshes.ElementMeshes.MovedTexts(model, types);
+        var moved = RvtIO.Meshes.ElementMeshes.MovedTexts(model, types, records, false);
 
         Assert.Equal([false, false, true], moved.Select(refusal => refusal != null));
     }
@@ -471,6 +473,26 @@ public class FamilyPlacementTests
         }, "unsupported-construct", "group 71 of array 80");
     }
 
+    // Measured from the last group to the first, a dimension spaces them as well: the equal spacing is the same relation.
+    [Fact]
+    public void ADimensionOfAnArrayThatSpacesItsGroupsInReverseIsRead()
+    {
+        var aligned = new[] { SyntheticFamily.Alignment(62, 0, (1, 0, -1), (Instance, 1, -1)),
+            SyntheticFamily.Alignment(65, 0, (3, 0, -1), (63, 1, -1)) };
+        var records = Arrayed([0, 1.5, 3], false, aligned);
+        var reversed = records with
+        {
+            Dimensions = [.. records.Dimensions.Select(dimension => dimension.Id == 81
+                ? dimension with { References = [.. dimension.References.Reverse()] } : dimension)],
+        };
+
+        var model = Built(reversed);
+
+        var positions = Solved(model, width: 8);
+        Assert.Equal(new double[] { 0, 4, 8 },
+            Members.Select(id => Math.Round(positions[model.Placements.Single(placement => placement.ElementId == id).Origin[0]], 9)));
+    }
+
     [Fact]
     public void ADimensionOfAnArrayThatDoesNotSpaceItsGroupsInOrderIsRefused()
     {
@@ -478,7 +500,7 @@ public class FamilyPlacementTests
         AssertRefused(records with
         {
             Dimensions = [.. records.Dimensions.Select(dimension => dimension.Id == 82
-                ? dimension with { References = [.. dimension.References.Reverse()] } : dimension)],
+                ? dimension with { References = [dimension.References[0], dimension.References[2], dimension.References[1]] } : dimension)],
         }, "unrecognized-reference", "dimensions of array 80");
     }
 
@@ -488,5 +510,37 @@ public class FamilyPlacementTests
         var records = Arrayed([0, 1.5, 3], false, SyntheticFamily.Alignment(62, 0, (1, 0, -1), (Instance, 1, -1)));
         AssertRefused(records with { Referrers = [.. records.Referrers, new FamilyReferrer(91, "ElementGroup", "Unknown.m_elemId", Groups[2])] },
             "unrecognized-reference", "ElementGroup 91");
+    }
+
+    // An end of a reference line of the symbol away from the origin of the symbol, which the saved type has on the plane through
+    // that point, is there only as long as the instance is given what the saved type gives it: another input may move the end.
+    [Fact]
+    public void AnEndOfALineAwayFromTheOriginIsHeldAsSaved()
+    {
+        const int Leaning = 24;
+        var records = Held(tag: 1, stored: 1.5) with
+        {
+            Symbols = [Planes() with
+            {
+                Associations = [new(Symbol, 556, 104)],
+                Lines = new Dictionary<int, FamilyLocalLine> { [Leaning] = new([0.5, 0.2, 0], [-1, 0, 0], 0, 0.5) },
+            }],
+        };
+        records = records with
+        {
+            Dimensions = [.. records.Dimensions.Where(dimension => dimension.Id != 62), SyntheticFamily.Alignment(62, 0, (3, 0, -1), (Instance, Leaning, 1))],
+        };
+
+        var model = Built(records);
+
+        Assert.Equal(2.5, Solved(model, width: 5)[Assert.Single(model.Placements).Origin[0]], 1e-9);
+        var held = Assert.Single(model.HeldPlanes);
+        Assert.Equal([103L, 104L], held.Inputs);
+        Assert.Equal($"end of line {Leaning} of instance 60 measured by 62", held.Detail);
+        // It is the end that is held, which is not taken for the place of the whole line.
+        Assert.Equal((Leaning, 0, 0.0, 1), Assert.Single(held.Offsets) is var offset ? (offset.Tag, offset.Axis, offset.Offset, offset.End) : default);
+        var prepared = new FamilyPreparation(model, null, [], null) { SavedValues = new Dictionary<long, double> { [103] = 1, [104] = 2 } };
+        Assert.Null(prepared.MovedPlane(new Dictionary<long, double> { [103] = 1, [104] = 2 }));
+        Assert.Equal(held.Detail, prepared.MovedPlane(new Dictionary<long, double> { [103] = 1.5, [104] = 2 })?.Detail);
     }
 }

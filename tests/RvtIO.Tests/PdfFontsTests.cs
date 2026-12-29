@@ -3,43 +3,99 @@ using Xunit;
 
 namespace RvtIO.Tests;
 
-/// <summary>The font search of the print pipeline: metric-compatible substitutes and extra folders.</summary>
+/// <summary>The fonts of the print pipeline: the folders of <c>RVTIO_FONTS</c>, then the bundled fonts, and never a font
+/// installed on the machine.</summary>
 public class PdfFontsTests
 {
-    [Fact]
-    public void CandidateFiles_ListsSubstitutesBeforeDejaVu()
-    {
-        var files = PdfFonts.CandidateFiles(_ => null).ToList();
+    private static string? NoFolders(string name) => null;
 
-        int liberation = files.FindIndex(f => f.Contains("LiberationSans-Regular", StringComparison.Ordinal));
-        int arimo = files.FindIndex(f => f.Contains("Arimo-Regular", StringComparison.Ordinal));
-        int dejavu = files.FindIndex(f => f.Contains("DejaVuSans", StringComparison.Ordinal));
-        Assert.True(liberation >= 0 && arimo >= 0 && dejavu >= 0);
-        Assert.True(liberation < dejavu && arimo < dejavu);
-        // Debian Bookworm's fonts-liberation2 path, ahead of the older liberation path.
-        Assert.Contains("/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf", files);
+    [Fact]
+    public void WithoutExtraFolders_NoFileOfTheMachineIsTried()
+    {
+        Assert.Empty(PdfFonts.DocumentFiles(NoFolders));
+        Assert.Empty(PdfFonts.DocumentFiles(_ => "  "));
+        foreach (string name in new[] { "Arial", "Courier New", "Arial Narrow", "Arial Black", "Times New Roman" })
+            foreach (bool bold in new[] { false, true })
+                foreach (bool italic in new[] { false, true })
+                    Assert.Empty(PdfFonts.NamedFiles(name, bold, italic, NoFolders));
     }
 
     [Fact]
-    public void CandidateFiles_ExtraFoldersComeFirst()
+    public void DocumentFiles_ListTheExtraFoldersInOrderAndNothingElse()
     {
         string extra = string.Join(Path.PathSeparator, ["/fonts/a", "/fonts/b"]);
-        var files = PdfFonts.CandidateFiles(name => name == PdfFonts.FontsEnvVar ? extra : null).ToList();
+        var files = PdfFonts.DocumentFiles(name => name == PdfFonts.FontsEnvVar ? extra : null);
 
-        Assert.StartsWith("/fonts/a", files[0]);
-        Assert.StartsWith("/fonts/b", files[5]);
-        Assert.True(files.Count > 10);
-        int systemFirst = files.FindIndex(f => !f.StartsWith("/fonts/", StringComparison.Ordinal));
-        Assert.Equal(10, systemFirst);
+        Assert.Equal(10, files.Count);
+        Assert.All(files.Take(5), file => Assert.StartsWith("/fonts/a", file));
+        Assert.All(files.Skip(5), file => Assert.StartsWith("/fonts/b", file));
+        Assert.Equal(["arial.ttf", "Arial.ttf", "LiberationSans-Regular.ttf", "Arimo-Regular.ttf", "DejaVuSans.ttf"],
+            files.Take(5).Select(file => Path.GetFileName(file)));
+    }
+
+    [Theory]
+    [InlineData("Courier New", true, true, "courbi.ttf", "LiberationMono-BoldItalic.ttf")]
+    [InlineData("courier new", false, false, "cour.ttf", "LiberationMono-Regular.ttf")]
+    [InlineData("Arial", false, true, "ariali.ttf", "LiberationSans-Italic.ttf")]
+    [InlineData("Arial Narrow", false, false, "ARIALN.TTF", "LiberationSansNarrow-Regular.ttf")]
+    public void NamedFiles_ListTheFaceBeforeItsSubstituteInTheSameStyle(string name, bool bold, bool italic,
+        string face, string substitute)
+    {
+        var files = PdfFonts.NamedFiles(name, bold, italic, _ => "/fonts/a").Select(file => Path.GetFileName(file)).ToList();
+
+        Assert.Equal(face, files[0]);
+        Assert.True(files.IndexOf(substitute) > 0);
     }
 
     [Fact]
-    public void CandidateFiles_EmptyEnvGivesMachineCandidatesOnly()
+    public void TryFind_WithoutExtraFoldersReturnsTheBundledFontAndNoPath()
     {
-        var files = PdfFonts.CandidateFiles(_ => "  ");
+        var font = PdfFonts.TryFind(NoFolders, out string? path);
 
-        Assert.DoesNotContain(files, f => f.StartsWith("/fonts/", StringComparison.Ordinal));
-        Assert.Contains(files, f => f.Contains("DejaVuSans", StringComparison.Ordinal));
+        Assert.Null(path);
+        Assert.Equal("LiberationSans-Regular", font.Name);
+        Assert.Same(font, PdfFonts.TryFind(NoFolders, out _));
+    }
+
+    [Theory]
+    [InlineData("Arial", false, false, "LiberationSans-Regular", 1, 1854, -434, 67, 1467)]
+    [InlineData("arial", true, false, "LiberationSans-Bold", 1, 1854, -434, 67, 1467)]
+    [InlineData("Arial", false, true, "LiberationSans-Italic", 1, 1854, -434, 67, 1467)]
+    [InlineData("Arial", true, true, "LiberationSans-BoldItalic", 1, 1854, -434, 67, 1467)]
+    [InlineData("Courier New", false, false, "LiberationMono-Regular", 1, 1705, -615, 0, 1170)]
+    [InlineData("Courier New", true, false, "LiberationMono-Bold", 1, 1705, -615, 0, 1170)]
+    [InlineData("Courier New", false, true, "LiberationMono-Italic", 1, 1705, -615, 0, 1170)]
+    [InlineData("Courier New", true, true, "LiberationMono-BoldItalic", 1, 1705, -615, 0, 1170)]
+    [InlineData("Arial Narrow", false, false, "LiberationSans-Regular", 0.82, 1916, -434, 0, 1467)]
+    [InlineData("Arial Narrow", true, false, "LiberationSans-Bold", 0.82, 1916, -434, 0, 1467)]
+    [InlineData("Arial Narrow", true, true, "LiberationSans-BoldItalic", 0.82, 1916, -434, 0, 1467)]
+    [InlineData("Arial Black", false, false, "LiberationSans-Bold", 1.15, 2254, -634, 0, 1466)]
+    [InlineData("Arial Black", true, false, "LiberationSans-Bold", 1.15, 2254, -634, 0, 1466)]
+    [InlineData("ARIAL BLACK", false, true, "LiberationSans-BoldItalic", 1.15, 2254, -634, 0, 1466)]
+    public void TryFindNamed_DrawsTheKnownFacesWithABundledFont(string name, bool bold, bool italic, string file,
+        double widthScale, int ascent, int descent, int lineGap, int capHeight)
+    {
+        var font = PdfFonts.TryFindNamed(name, bold, italic, NoFolders);
+
+        Assert.NotNull(font);
+        Assert.Equal(file, font.Name);
+        Assert.Equal(widthScale, font.WidthScale);
+        Assert.Equal((ascent, descent, lineGap, capHeight), (font.Ascent, font.Descent, font.LineGap, font.CapHeight));
+    }
+
+    [Theory]
+    [InlineData("Times New Roman")]
+    [InlineData("Segoe UI")]
+    [InlineData("")]
+    public void TryFindNamed_OtherFacesAreMissing(string name) =>
+        Assert.Null(PdfFonts.TryFindNamed(name, getEnv: NoFolders));
+
+    [Fact]
+    public void LoadBundled_NamesAMissingResource()
+    {
+        var error = Assert.Throws<InvalidOperationException>(() => PdfFonts.LoadBundled("LiberationSerif-Regular"));
+
+        Assert.Contains("RvtIO.Fonts.LiberationSerif-Regular.ttf", error.Message);
     }
 
     [Fact]
@@ -47,64 +103,69 @@ public class PdfFontsTests
     {
         // The review's repro: a 16-byte file with a valid magic and one declared
         // but truncated table directory entry.
-        byte[] truncated = new byte[16];
-        truncated[1] = 1;
-        truncated[5] = 1;
-
-        var error = Assert.Throws<NotSupportedException>(() => new PdfTrueTypeFont(truncated, "bad"));
+        var error = Assert.Throws<NotSupportedException>(() => new PdfTrueTypeFont(Truncated(), "bad"));
         Assert.Contains("runcated", error.Message, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
-    public void TryFind_InvalidPreferredFontFallsThroughWithoutThrowing()
+    public void ExtraFolders_AnInvalidFontFallsThroughToTheBundledOne() => InFolder(folder =>
     {
-        string folder = Path.Combine(Path.GetTempPath(), "rvtio-bad-font-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(folder);
-        try
-        {
-            byte[] truncated = new byte[16];
-            truncated[1] = 1;
-            truncated[5] = 1;
-            File.WriteAllBytes(Path.Combine(folder, "arial.ttf"), truncated);
+        File.WriteAllBytes(Path.Combine(folder, "arial.ttf"), Truncated());
 
-            // Must not throw: a corrupt preferred font is skipped like an unsupported one.
-            PdfFonts.TryFind(_ => folder, out string? _);
-        }
-        finally
-        {
-            Directory.Delete(folder, true);
-        }
-    }
+        var font = PdfFonts.TryFind(_ => folder, out string? path);
 
-    // Arial Narrow has no installed file of its own for these faces, so only a substitute can answer.
-    [SkippableTheory]
+        Assert.Null(path);
+        Assert.Equal("LiberationSans-Regular", font.Name);
+        Assert.Equal("LiberationSans-Regular", PdfFonts.TryFindNamed("Arial", getEnv: _ => folder)?.Name);
+    });
+
+    [Fact]
+    public void ExtraFolders_ReplaceTheBundledFonts() => InFolder(folder =>
+    {
+        string regular = Path.Combine(folder, "arial.ttf");
+        File.WriteAllBytes(regular, PdfFonts.LoadBundled("LiberationMono-Regular").File_);
+        File.WriteAllBytes(Path.Combine(folder, "arialbd.ttf"), PdfFonts.LoadBundled("LiberationMono-Bold").File_);
+
+        Assert.Equal("arial", PdfFonts.TryFind(_ => folder, out string? path).Name);
+        Assert.Equal(regular, path);
+        Assert.Equal("arialbd", PdfFonts.TryFindNamed("Arial", bold: true, getEnv: _ => folder)?.Name);
+        // A face the folder does not hold still has its bundled font.
+        Assert.Equal("LiberationSans-Italic", PdfFonts.TryFindNamed("Arial", italic: true, getEnv: _ => folder)?.Name);
+    });
+
+    [Theory]
     [InlineData(true, false, "LiberationSansNarrow-Bold")]
     [InlineData(false, true, "LiberationSansNarrow-Italic")]
     [InlineData(true, true, "LiberationSansNarrow-BoldItalic")]
-    public void TryFindNamed_ArialNarrowBoldAndItalicTakeTheSubstituteOfTheirStyle(bool bold, bool italic, string name)
+    public void ExtraFolders_ArialNarrowTakesTheSubstituteOfItsStyle(bool bold, bool italic, string name) => InFolder(folder =>
     {
-        PdfFonts.TryFind(out string? source);
-        if (source == null) throw new SkipException("A PDF font is required.");
-        string folder = Path.Combine(Path.GetTempPath(), "rvtio-narrow-" + Guid.NewGuid().ToString("N"));
+        File.WriteAllBytes(Path.Combine(folder, name + ".ttf"), PdfFonts.LoadBundled("LiberationSans-Regular").File_);
+
+        var font = PdfFonts.TryFindNamed("Arial Narrow", bold, italic, _ => folder);
+
+        Assert.Equal(name, font?.Name);
+        Assert.Equal(1, font?.WidthScale);
+    });
+
+    private static byte[] Truncated()
+    {
+        byte[] file = new byte[16];
+        file[1] = 1;
+        file[5] = 1;
+        return file;
+    }
+
+    private static void InFolder(Action<string> test)
+    {
+        string folder = Path.Combine(Path.GetTempPath(), "rvtio-fonts-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
         try
         {
-            File.Copy(source, Path.Combine(folder, name + ".ttf"));
-
-            var font = PdfFonts.TryFindNamed("Arial Narrow", bold, italic, _ => folder);
-
-            Assert.NotNull(font);
-            Assert.Equal(name, font.Name);
+            test(folder);
         }
         finally
         {
             Directory.Delete(folder, true);
         }
     }
-
-    [Theory]
-    [InlineData("Arial Black", true)]
-    [InlineData("Times New Roman", false)]
-    public void TryFindNamed_FacesWithoutAFileOrASubstituteStayMissing(string name, bool italic) =>
-        Assert.Null(PdfFonts.TryFindNamed(name, false, italic, _ => null));
 }

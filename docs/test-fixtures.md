@@ -15,6 +15,7 @@ A file may lie directly in the folder or in one level of subfolders (`2020`, `20
 |---|---|
 | `2022/TESTFILE.rvt` | the main project file of the integration tests |
 | `2020/Test_2020.rvt`, `2022/Test_2022.rvt`, `2025/Test_2025.rvt` | schema, element table and name tests of three Revit versions |
+| `Snowdon Towers Sample Architectural.rvt` | ramp and elevator classes, `IfcVerticalCirculationSampleTests` (the Autodesk sample installed with Revit 2024 or 2025) |
 | `bim_dump.txt` | the dump of an independent BIM reader for `TESTFILE.rvt`, read by `ReferenceApiTests` |
 | `formats_latest_decompressed.bin` | the decompressed `Formats/Latest` stream, read by `FormatsLatestAnalysisTests` |
 | `TestData/*.bin` | class blocks captured from project files (38 files, below) |
@@ -48,6 +49,12 @@ skipped; xunit 2.9.3 has no runtime skip of its own. `TestFiles.Find`, `FindRela
 needs no code of its own to skip. Tests that write diagnostic dumps write them to `rvtio-tests/<process id>-<guid>` in the
 system temporary folder (`TestFiles.Scratch`), one folder per test process, so concurrent runs (both target frameworks of one
 `dotnet test`, or runs from other checkouts) never share a file; no test uses a fixed absolute path.
+
+`BlockParserResynchronizationTests` replays partition chunks from the original Autodesk Revit 2020–2023 sample files.
+Use the files from the matching release's `Samples` folder (including the Japanese samples), or the corresponding
+[Autodesk sample downloads](https://help.autodesk.com/cloudhelp/2021/ENU/Revit-GetStarted/files/GUID-61EF2F22-3A1F-4317-B925-1E85F138BE88.htm).
+Place them under their release year in `RVTIO_TEST_FILES`, without opening and resaving them. The synthetic cases
+run without the samples.
 
 ## Native short pages
 
@@ -116,6 +123,18 @@ the stream prefix. `NativePartitionTailBoundary_MatchesTheExpectedLayout` measur
 terminal marker. Both tests compare the native and re-encoded parity layouts. Changing one parity bit must report
 a bad tail while gzip decoding or partition framing still succeeds.
 
+## Door and window overall sizes
+
+`IfcDoorWindowOverallSizeSampleTests` exercises the current IFC2X3 profile with local samples:
+
+- `RVTIO_DOOR_WINDOW_ARCH25_RVT`: the Revit 2025 architecture model (`Snowdon Towers Sample Architectural.rvt`).
+- `RVTIO_DOOR_WINDOW_ARCH25_IFC`: its matching reference IFC2X3 in the same native length units.
+- `RVTIO_DOOR_WINDOW_DACH24_RVT`: the metric Autodesk Revit 2024 DACH sample project (`DACHsampleproject.rvt`).
+- `RVTIO_DOOR_WINDOW_DACH24_IFC`: its matching reference IFC2X3 in the same native length units.
+
+Each test compares OverallHeight, OverallWidth and the Height quantity of every door and window with the reference. The
+DACH test lists the elements whose values are known to differ.
+
 ## Format corpus regression check
 
 Set `RVTIO_FORMAT_CORPUS` to a local JSON manifest and run the format corpus test.
@@ -132,6 +151,26 @@ A configured manifest must be readable and contain at least one file.
 
 The test verifies the source hash, every partition boundary, paged stream inflation, exact walks,
 record checksums, and the number of rows used by the production element table reader.
+
+## Current copies of shared-work files
+
+`CurrentCopiesCorpusTests` compares chosen values of files saved in several increments with their reference IFC2X3 exports. Set
+`RVTIO_CURRENT_COPIES_CORPUS` to a local JSON manifest; without it the test skips.
+
+```json
+[{ "path": "model.rvt", "reference": "model.ifc",
+   "restored": [{ "id": "<GlobalId>", "fact": "host" }],
+   "gained": [{ "id": "<GlobalId>", "fact": "type" }],
+   "json": [{ "object": "<element id>", "property": "<group>/<name>", "value": "<text>" }] }]
+```
+
+Paths are absolute or relative to the manifest. `fact` is `class` (the IFC entity, for a product that was missing), `name`, `type`,
+`container`, `host` (the element an opening voids), `fills`, or `q:` and the name of a base quantity (`q:Height`). `restored` lists
+values that the default reading once lost and every copy held; `gained` lists values that only the default reading gets right, which the
+test checks by reading the file a second time with `ResolveCurrentCopies = false`. `json` (optional per file) lists values of the compact
+JSON that the default reading once lost; `property` is the group and the name of the property. The manifest must pin at least one value
+and the `type` of an IfcSpace, one opening host, one other restored value, one gain and one JSON value. The test also fails on any
+opening without an IfcRelVoidsElement.
 
 ## What runs without the private files
 

@@ -622,6 +622,39 @@ public class WideElementRecordsTests
         }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void TheHeaderOfALoadedFamilyLeavesTheOwnHeaderOfARewrittenFileAlone(bool framed)
+    {
+        var (stream, ids) = BuildSchema(model: true, routedRoots: true);
+        var schema = FileSchema.Parse(stream)!;
+        byte[] own = Record(ids, 1, [], -2000011);
+        var source = new PartitionFraming.Framed([own], [new(101, 1, 0, own.Length)], 8);
+        // In the rewritten stream the family header repeats the id of the element. The rewritten frame lists no headers.
+        var family = new byte[40];
+        BitConverter.GetBytes(1u).CopyTo(family, 0);
+        BitConverter.GetBytes(28u).CopyTo(family, 4);
+        BitConverter.GetBytes((ushort)0x053C).CopyTo(family, 8);
+        BitConverter.GetBytes(-2000035).CopyTo(family, 14);
+        BitConverter.GetBytes(28u).CopyTo(family, 36);
+        var state = new ParsingState
+        {
+            AllKnownIds = [1], R22View = true, Chunks = [family],
+            FramedPartitions = [framed ? new PartitionFraming.Framed([family], [], 4) : null],
+        };
+        using var container = new MemoryStream();
+        using var root = OpenMcdf.RootStorage.Create(container, OpenMcdf.Version.V3);
+
+        RvtFileReader.ReadWideElementIndex(root, state, [source.Segments], [source], schema, null);
+        Assert.Equal(-2000011, state.HeaderCategories[1]);
+        RvtFileReader.RunTfStreamWalk(state);
+
+        // without the framing nothing tells the two headers apart
+        Assert.Equal(framed ? -2000011 : null, state.HeaderCategories[1]);
+        Assert.Empty(state.FramedHeaderOwners);
+    }
+
     [Fact]
     public void DeferredGridChainKeepsItsOwnBytesWhenTheScanBufferAdvances()
     {

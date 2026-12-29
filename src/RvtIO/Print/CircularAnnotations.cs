@@ -55,7 +55,7 @@ internal static class CircularAnnotations
     {
         if (document == null || items.Count == 0) return;
         var regular = page.Owner.Font;
-        if (regular != null && items.Any(item => item.Style.Bold)) page.Owner.BoldFont ??= PdfFonts.TryFindBold();
+        if (regular != null && items.Any(item => item.Style.Bold)) page.Owner.BoldFont ??= PdfFonts.TryFindNamed("Arial", bold: true);
         foreach (var (originX, originY, factor, style) in items)
         {
             double unit = FeetToMillimetres * factor / scale;
@@ -85,9 +85,8 @@ internal static class CircularAnnotations
             double size = style.FontPoints * PointsToMillimetres * factor / scale;
             double ascent = size * font.Ascent / font.UnitsPerEm;
             double pitch = size * (font.Ascent - font.Descent) / font.UnitsPerEm;
-            string arialName = style.Bold ? "arialbd" : "Arial";
-            if (style.UsesArialLayout && string.Equals(font.Name, arialName, StringComparison.OrdinalIgnoreCase)
-                && WindowsArialLayout.TryMeasureAtSize(style.Value, size, out _, out double nativeAscent,
+            if (style.UsesArialLayout && font.HasArialMetrics
+                && ArialLayout.TryMeasureAtSize(font, style.Value, size, out _, out double nativeAscent,
                     out double nativePitch, style.Bold))
                 (ascent, pitch) = (nativeAscent, nativePitch);
 

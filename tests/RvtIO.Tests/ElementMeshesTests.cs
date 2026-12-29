@@ -329,6 +329,132 @@ public class ElementMeshesTests
         AssertWindingFollowsNormals(meshes);
     }
 
+    /// <summary>A hole may run along the outline: whether its points on that edge count as inside is rounding noise, so the face
+    /// says which rings are holes. Each edge of the outline, either turn and side of the rings, and every start point.</summary>
+    [Theory]
+    [InlineData(4, 0, 6, 2)]
+    [InlineData(8, 4, 10, 6)]
+    [InlineData(4, 8, 6, 10)]
+    [InlineData(0, 4, 2, 6)]
+    [InlineData(4, 1, 6, 3)]
+    public void HoleAlongTheOutline_StaysOpen(double left, double bottom, double right, double top)
+    {
+        double[][] outline = [[0, 0, 5], [10, 0, 5], [10, 10, 5], [0, 10, 5]];
+        double[][] hole = [[left, bottom, 5], [left, top, 5], [right, top, 5], [right, bottom, 5]];
+        for (int variant = 0; variant < 128; variant++)
+        {
+            double[][] outer = [.. outline.Skip(variant & 3), .. outline.Take(variant & 3)];
+            double[][] inner = [.. hole.Skip(variant >> 2 & 3), .. hole.Take(variant >> 2 & 3)];
+            if ((variant & 16) != 0) Array.Reverse(outer);
+            if ((variant & 32) != 0) Array.Reverse(inner);
+            var face = Face(outer, [0, 0, (variant & 64) != 0 ? -1 : 1]);
+            face.InnerVertices = [[.. inner]];
+
+            var (meshes, failed) = ElementMeshes.Triangulate([face], _ => 0);
+
+            Assert.True(failed == 0 && Math.Abs(Area(meshes) - 96) < 1e-9, $"variant {variant}: {failed} failed, area {Area(meshes)}");
+            Assert.All(meshes.SelectMany(Triangles), t =>
+            {
+                double x = (t.A[0] + t.B[0] + t.C[0]) / 3, y = (t.A[1] + t.B[1] + t.C[1]) / 3;
+                Assert.False(x > left && x < right && y > bottom && y < top, $"variant {variant}: a triangle lies in the hole");
+            });
+            AssertWindingFollowsNormals(meshes);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TiltedNotch_StaysOpenForEveryOutlineStart(bool splitSharedEdge)
+    {
+        static double[] P(double x, double y) => [7 * x + 3 * y, 11 * x + 4 * y, 13 * x + 5 * y];
+        double[][] outline = splitSharedEdge
+            ? [P(0, 0), P(5, 0), P(10, 0), P(10, 10), P(0, 10)]
+            : [P(0, 0), P(10, 0), P(10, 10), P(0, 10)];
+        double[] normal = [3, 4, -5], inNotch = P(5, 1);
+        for (int start = 0; start < outline.Length; start++)
+        {
+            var face = Face([.. outline.Skip(start), .. outline.Take(start)], normal);
+            face.InnerVertices = [[P(4, 0), P(4, 2), P(6, 2), P(6, 0)]];
+
+            var (meshes, failed) = ElementMeshes.Triangulate([face], _ => 0);
+
+            Assert.True(failed == 0 && Math.Abs(Area(meshes) - 96 * Math.Sqrt(50)) < 1e-9,
+                $"start {start}: {failed} failed, area {Area(meshes)}");
+            Assert.DoesNotContain(meshes.SelectMany(Triangles), t => Dot(Cross(t.A, t.B, inNotch), normal) >= 0
+                && Dot(Cross(t.B, t.C, inNotch), normal) >= 0 && Dot(Cross(t.C, t.A, inNotch), normal) >= 0);
+            AssertWindingFollowsNormals(meshes);
+        }
+    }
+
+    [Fact]
+    public void ThinRingCrossingTheOutline_DoesNotExportOutsideTheFace()
+    {
+        var face = Face([[0, 0, 0], [10, 0, 0], [10, 10, 0], [0, 10, 0]], [0, 0, 1]);
+        face.InnerVertices = [[[9, 4, 0], [9, 4.00001, 0], [11, 4.00001, 0], [11, 4, 0]]];
+
+        var (meshes, failed) = ElementMeshes.Triangulate([face], _ => 0);
+
+        Assert.All(meshes, mesh => Assert.All(mesh.Indices, index => Assert.InRange(mesh.Positions[3 * index], 0, 10)));
+        Assert.Equal(100, Area(meshes), 9);
+        Assert.Equal(1, failed);
+    }
+
+    [Theory]
+    [InlineData(100000, 0)]
+    [InlineData(10000, 0)]
+    [InlineData(100000, -0.000001)]
+    public void WideTiltedNotch_DistinguishesBoundaryContactFromCrossing(double width, double bottom)
+    {
+        static double[] P(double x, double y) => [7 * x + 3 * y, 11 * x + 4 * y, 13 * x + 5 * y];
+        var face = Face([P(0, 10), P(0, 0), P(width, 0), P(width, 10)], [3, 4, -5]);
+        face.InnerVertices = [[P(.49 * width, bottom), P(.49 * width, 2), P(.51 * width, 2), P(.51 * width, bottom)]];
+
+        var (meshes, failed) = ElementMeshes.Triangulate([face], _ => 0);
+
+        double expected = (bottom == 0 ? 9.96 : 10) * width;
+        double area = Area(meshes) / Math.Sqrt(50);
+        Assert.True(failed == (bottom == 0 ? 0 : 1) && Math.Abs(area - expected) < 1e-4,
+            $"{failed} failed, area {area}, expected {expected}");
+        AssertWindingFollowsNormals(meshes);
+    }
+
+    [Theory]
+    [InlineData(1e9, 10, -3e-7, 2, 1, 1e10)]
+    [InlineData(1e9, 10, 0, 2, 0, 9.6e9)]
+    [InlineData(1e3, 10, -3e-7, 2, 1, 1e4)]
+    [InlineData(1e9, 1e-5, 3e-7, 9.7e-6, 0, 8120)]
+    public void WideFace_PreservesPerpendicularTrimSeparation(double width, double height, double bottom,
+        double top, int expectedFailures, double expectedArea)
+    {
+        var face = Face([[0, 0, 0], [width, 0, 0], [width, height, 0], [0, height, 0]], [0, 0, 1]);
+        double left = .4 * width, right = .6 * width;
+        face.InnerVertices = [[[left, bottom, 0], [left, top, 0], [right, top, 0], [right, bottom, 0]]];
+
+        var (meshes, failed) = ElementMeshes.Triangulate([face], _ => 0);
+
+        Assert.Equal(expectedFailures, failed);
+        Assert.InRange(Area(meshes), expectedArea - 1e-4, expectedArea + 1e-4);
+        Assert.All(meshes.SelectMany(Triangles), t =>
+        {
+            foreach (var p in new[] { t.A, t.B, t.C }) Assert.InRange(p[1], 0, height);
+        });
+    }
+
+    [Fact]
+    public void InteriorTrimVertices_DoNotHideAnEdgeCrossingAConcavity()
+    {
+        var face = Face([[0, 0, 0], [10, 0, 0], [10, 10, 0], [3, 10, 0], [3, 4, 0],
+            [2, 4, 0], [2, 10, 0], [0, 10, 0]], [0, 0, 1]);
+        // All four corners and edge midpoints lie inside, but both horizontal edges cross the notch.
+        face.InnerVertices = [[[1, 5, 0], [1, 6, 0], [8, 6, 0], [8, 5, 0]]];
+
+        var (meshes, failed) = ElementMeshes.Triangulate([face], _ => 0);
+
+        Assert.Equal(1, failed);
+        Assert.Equal(94, Area(meshes), 9);
+    }
+
     [Fact]
     public void RingAgainstItsNormal_IsWoundAroundTheNormal()
     {
@@ -341,6 +467,32 @@ public class ElementMeshesTests
         Assert.Equal(1, Area(meshes), 12);
         AssertWindingFollowsNormals(meshes);
         Assert.All(meshes[0].Normals.Chunk(3), normal => Assert.Equal([0, 0, 1], normal));
+    }
+
+    [Theory]
+    [InlineData(true, false, false, 64)]
+    [InlineData(true, true, false, 64)]
+    [InlineData(false, false, false, 68)]
+    [InlineData(true, false, true, 62)]
+    public void StripAcrossNotchedFace_PreservesBothRegions(bool through, bool stripFirst, bool interiorHoles, double expected)
+    {
+        var face = Face([[0, 0, 0], [10, 0, 0], [10, 10, 0], [0, 10, 0]], [0, 0, 1]);
+        static List<double[]> Rect(double left, double bottom, double right, double top) =>
+            [[left, bottom, 0], [left, top, 0], [right, top, 0], [right, bottom, 0]];
+        var notch = Rect(6, 4, 10, 8);
+        var strip = Rect(2, through ? 0 : 1, 4, through ? 10 : 9);
+        face.InnerVertices = stripFirst ? [strip, notch] : [notch, strip];
+        if (interiorHoles)
+            face.InnerVertices.InsertRange(0, [Rect(.5, 2, 1.5, 3), Rect(7, 1, 8, 2)]);
+
+        var (meshes, failed) = ElementMeshes.Triangulate([face], _ => 0);
+
+        double area = Area(meshes);
+        Assert.True(failed == 0 && Math.Abs(area - expected) < 1e-9, $"{failed} failed, area {area}, expected {expected}");
+        if (through)
+            Assert.All(meshes.SelectMany(Triangles), t =>
+                Assert.True(Math.Max(t.A[0], Math.Max(t.B[0], t.C[0])) <= 2 || Math.Min(t.A[0], Math.Min(t.B[0], t.C[0])) >= 4));
+        AssertWindingFollowsNormals(meshes);
     }
 
     [Fact]

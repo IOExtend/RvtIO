@@ -5005,6 +5005,25 @@ public class IfcExporterWallGeometryTests
         Assert.Equal(expectedTagId, Assert.Single(tags));
     }
 
+    [Fact]
+    public void SourceOwnedWallOpeningTagSelector_AcceptsASketchTheWallItselfHolds()
+    {
+        var wall = new Element
+        {
+            Id = 1201,
+            Location = new LocationCurve { CurveType = "Line", StartPoint = [0, 0, 0], EndPoint = [4, 0, 0] },
+        };
+        var (owner, lines) = ExactSourceOwnedRectangularOpeningSketch(wall);
+        wall.SketchLoops = owner.SketchLoops;
+        wall.References = owner.References;
+        foreach (var line in lines) line.HostId = wall.Id;
+
+        var tags = IfcExporter.SelectExactSourceOwnedWallOpeningTags(
+            wall, [ExactSourceOwnedRectangularOpening()], lines.Append(wall).ToDictionary(element => element.Id), fallbackTagId: wall.Id);
+
+        Assert.Equal(9100, Assert.Single(tags));
+    }
+
     [Theory]
     [InlineData(0, 0, 0, 4)]
     [InlineData(4, 0, 0, 0)]

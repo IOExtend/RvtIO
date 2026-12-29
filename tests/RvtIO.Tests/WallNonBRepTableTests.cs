@@ -28,6 +28,105 @@ public class WallNonBRepTableTests
     }
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void WallLocationComesFromItsProjectRecordEvenWhenAnotherPartitionCannotBeFramed(
+        bool damaged, bool nullProjectPath)
+    {
+        byte[] project = Block(nullPath: nullProjectPath, pathValues: [0, 4, 17, -29, 40, 1, 0, 0]);
+        byte[] family = Block(pathValues: [0, 4, 700, -29, 40, 1, 0, 0]);
+        var header = CoverageCensusTests.R(100, [0x3c, 0x05, 0, 0, 0, 0, 0, 0, 0, 0]);
+        var geometry = CoverageCensusTests.R(100, [1, 0, 0]);
+        byte[] raw = CoverageCensusTests.Partition(
+            (false, [[header], [CoverageCensusTests.R(100, project[12..^4])], [geometry]]),
+            (true, [[header], [CoverageCensusTests.R(100, family[12..^4])], [geometry]]));
+        byte[] other = CoverageCensusTests.Partition(CoverageCensusTests.Block(false,
+            CoverageCensusTests.R(200, [1, 0, 0])));
+        if (damaged) other[^1] = 0;
+        var framing = (PartitionFraming.TagsOf(new FormatsSchema(CoverageCensusTests.Schema))!.Value, 4);
+        var decompressor = new ChunkDecompressor();
+        var chunks = RvtFileReader.CutPartition(raw, framing, decompressor, out _, out var failure, out var frame);
+        Assert.Null(failure);
+        frame = frame! with { Partition = 0 };
+        var otherChunks = RvtFileReader.CutPartition(other, framing, decompressor, out _, out _, out var otherFrame);
+        Assert.Equal(damaged, otherFrame == null);
+        var state = new ParsingState
+        {
+            AllKnownIds = [100],
+            ElemRecOwningElementIds = new() { [100] = -1 },
+            Chunks = [.. chunks, .. otherChunks],
+            FramedPartitions = [frame, otherFrame],
+            TableRoutedPartitions = new Dictionary<ulong, int> { [100] = 0 },
+        };
+
+        RvtFileReader.RunTfStreamWalk(state);
+        var model = new RevitFileInfo();
+        ElementBuilder.BuildElemTableElement(100, 0, state, model);
+        var location = Assert.Single(model.Elements).Location;
+        if (nullProjectPath) Assert.Null(location);
+        else Assert.Equal(new double[] { 17, -29, 40 }, Assert.IsType<LocationCurve>(location).StartPoint);
+    }
+
+    [Fact]
+    public void AStaleFramedWallCannotSupplyTheLocationOfAnUnframedCurrentCopy()
+    {
+        byte[] stale = Block(pathValues: [0, 4, 700, -29, 40, 1, 0, 0]);
+        byte[] current = Block(pathValues: [0, 4, 17, -29, 40, 1, 0, 0]);
+        var header = CoverageCensusTests.R(100, [0x3c, 0x05, 0, 0, 0, 0, 0, 0, 0, 0]);
+        var geometry = CoverageCensusTests.R(100, [1, 0, 0]);
+        // Partition 1 is framed and holds a superseded copy. Partition 2 holds the current copy and cannot be framed.
+        byte[] stalePartition = CoverageCensusTests.Partition(
+            (false, [[header], [CoverageCensusTests.R(100, stale[12..^4])], [geometry]]));
+        byte[] currentPartition = CoverageCensusTests.Partition(
+            (false, [[header], [CoverageCensusTests.R(100, current[12..^4])], [geometry]]));
+        currentPartition[^1] = 0;
+        var framing = (PartitionFraming.TagsOf(new FormatsSchema(CoverageCensusTests.Schema))!.Value, 4);
+        var decompressor = new ChunkDecompressor();
+        var staleChunks = RvtFileReader.CutPartition(stalePartition, framing, decompressor, out _, out var failure, out var staleFrame);
+        Assert.Null(failure);
+        staleFrame = staleFrame! with { Partition = 1 };
+        var currentChunks = RvtFileReader.CutPartition(currentPartition, framing, decompressor, out _, out _, out var currentFrame);
+        Assert.Null(currentFrame);
+        var state = new ParsingState
+        {
+            AllKnownIds = [100],
+            ElemRecOwningElementIds = new() { [100] = -1 },
+            Chunks = [.. staleChunks, .. currentChunks],
+            FramedPartitions = [staleFrame, null],
+            TableRoutedPartitions = new Dictionary<ulong, int> { [100] = 2 },
+        };
+
+        RvtFileReader.RunTfStreamWalk(state);
+        var model = new RevitFileInfo();
+        ElementBuilder.BuildElemTableElement(100, 0, state, model);
+
+        Assert.Empty(state.OwnWallLocationLines);
+        // The own class can still come from the framed record.
+        Assert.Equal(new StairComponentSource.ElementClassRoot(1, 3524), state.WalkedElementClassRoots[100]);
+        Assert.Null(Assert.Single(model.Elements).Location);
+    }
+
+    [Fact]
+    public void AnOwnClassSeedDoesNotLetUnframedBytesSupplyAWallLine()
+    {
+        var state = new ParsingState
+        {
+            WideSchema = new FileSchema(new SchemaDocument()),
+            R22View = true,
+            AllKnownIds = [100],
+            ElemRecOwningElementIds = new() { [100] = -1 },
+            Chunks = [Block(pathValues: [0, 4, 700, -29, 40, 1, 0, 0])],
+            FramedPartitions = [null],
+        };
+        state.OwnedElementClassRoots[100] = new(1, 3524);
+
+        RvtFileReader.RunTfStreamWalk(state);
+
+        Assert.Empty(state.OwnWallLocationLines);
+    }
+
+    [Theory]
     [InlineData("control")] [InlineData("null")] [InlineData("external")] [InlineData("arc")]
     [InlineData("footer")] [InlineData("nan")] [InlineData("infinity")]
     [InlineData("empty")] [InlineData("zero-direction")] [InlineData("overflow")]

@@ -89,6 +89,32 @@ public class IfcExporterCircularSegmentTests
     }
 
     [Fact]
+    public void FacesTakenOutOfTheArchive_GoBackToItBeforeTheFileIsWritten()
+    {
+        string Run(bool archiveAgain, out GeometryData tube)
+        {
+            tube = Tube(0.25, hollowRadius: 0, provenance: false);
+            using var scratch = new MemoryStream();
+            var store = new GeometryFaceStore(new PartitionChunks.Backing(scratch));
+            store.ArchiveForExport(new Element { Geometry = tube });
+            Assert.IsNotType<List<GeoFace>>(tube.ReadFaces);
+            // A read of the whole list, as most products of a model have by the end of the product loop, takes it out of the archive.
+            Assert.IsType<List<GeoFace>>(tube.Faces);
+            return Export(tube, PipeCategory, IfcProfile.Current, archiveAgain ? store.ArchiveForExport : null);
+        }
+
+        string held = Run(archiveAgain: false, out var heldTube);
+        Assert.IsType<List<GeoFace>>(heldTube.ReadFaces);
+
+        string archived = Run(archiveAgain: true, out var archivedTube);
+        Assert.IsNotType<List<GeoFace>>(archivedTube.ReadFaces);
+        Assert.Equal(heldTube.Faces.Count, archivedTube.ReadFaces.Count);
+        Assert.Contains("=IFCFACETEDBREP(", archived);
+        Assert.Equal(Regex.Replace(held, "^FILE_NAME.*$", "", RegexOptions.Multiline),
+            Regex.Replace(archived, "^FILE_NAME.*$", "", RegexOptions.Multiline));
+    }
+
+    [Fact]
     public void HollowTube_WithoutProvenanceOrInTheLegacyProfile_StaysAFacetedBrep()
     {
         Assert.False(IfcExporter.TryGetExactCircularExtrusion(Tube(0.25, 0.2, provenance: false), out _));
@@ -296,9 +322,9 @@ public class IfcExporterCircularSegmentTests
                     if (index != axisIndex) vertex[index] *= factor;
     }
 
-    private static string Export(GeometryData geometry, int category, IfcProfile profile)
+    private static string Export(GeometryData geometry, int category, IfcProfile profile, Action<Element>? archive = null)
     {
-        var info = new RevitFileInfo();
+        var info = new RevitFileInfo { ExportGeometryArchive = archive };
         info.Elements.Add(new Element
         {
             Id = 502,

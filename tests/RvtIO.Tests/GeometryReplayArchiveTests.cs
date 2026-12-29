@@ -807,6 +807,32 @@ public class GeometryReplayArchiveTests
     }
 
     [Fact]
+    public void TheQuantityViewOfABlockNoLongerHeldIsDecodedFromItsBytesAlone()
+    {
+        using var scratch = new MemoryStream();
+        var store = new GRepBlockStore(new GeometryReplayArchive(new PartitionChunks.Backing(scratch)));
+        // The bytes are too short for a geometry block: decoding the block at its own detail level again would fail.
+        StoreWithDeferredQuantities(store, new PartitionChunks.Block(new byte[8], 0, 8, null));
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+
+        var replayed = store[1];
+
+        Assert.Equal(73, replayed.GStyleElemId);
+        Assert.Null(replayed.CoarseQuantityAvailability);
+        Assert.Null(replayed.CoarseQuantities);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void StoreWithDeferredQuantities(GRepBlockStore store, PartitionChunks.Block block)
+    {
+        var source = new GRepData { GStyleElemId = 73 };
+        source.SetCoarseQuantityFactory(() => new GRepData());
+        store.Set(1, source, block);
+    }
+
+    [Fact]
     public void TheArchiveLeavesNestedDeferredQuantitiesOnTheOriginalPath()
     {
         using var scratch = new MemoryStream();

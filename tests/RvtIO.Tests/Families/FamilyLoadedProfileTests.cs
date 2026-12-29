@@ -40,7 +40,16 @@ public class FamilyLoadedProfileTests
     {
         var rectangle = Rectangle();
         var width = SyntheticFamily.Linear(38, 0, 8, [(44, 0, -1), (42, 0, -1)], [0], [-1], [0.25]);
-        var profile = rectangle with { Records = rectangle.Records with { Dimensions = [.. rectangle.Records.Dimensions, width] } };
+        // Its sides are kept along their axis: an end that nothing keeps is one Revit may turn to meet such a dimension.
+        var kept = rectangle.Records.Lines.Where(line => line.Id is 42 or 44)
+            .Select(line => new FamilySketchConstraint(line.SketchId, "VarSketchHorVerConstrObj", line.Id));
+        var profile = rectangle with
+        {
+            Records = rectangle.Records with
+            {
+                Dimensions = [.. rectangle.Records.Dimensions, width], Constraints = [.. rectangle.Records.Constraints, .. kept],
+            },
+        };
         var stored = new Dictionary<int, IReadOnlyList<GeoFace>> { [Sweep] = Faces(Pi(), (Width, 2), (Height, 2), (Depth, 0.2)) };
 
         var refusal = FamilySavedState.Check(Built(Swept(profile)),
@@ -170,8 +179,9 @@ public class FamilyLoadedProfileTests
         var moved = FamilyProfileSlide.Apply(slid with { Lines = [.. slid.Lines, loose] }, out _);
         Assert.NotEqual(slid.Sweeps![0].ProfileOrigin, moved.Sweeps![0].ProfileOrigin);
         Assert.Same(loose, moved.Lines[^1]);
-        AssertRefused(held with { Sweeps = [held.Sweeps![0] with { Loaded = Rectangle() with { Origin = sweep.ProfileOrigin } }] },
-            "unsupported-construct", "profile of 50 along an arc");
+        // The lines of a rectangle are carried round the arc too: rings in planes and cylinders.
+        Assert.True(SyntheticSweep.Volume(SyntheticSweep.Faces(
+            held with { Sweeps = [held.Sweeps![0] with { Loaded = Rectangle() with { Origin = sweep.ProfileOrigin } }] }, 48, values)) > 0);
     }
 
     // A group of the profile that nothing of a checked kind holds stays where the host's saved type has it: a host type that
@@ -270,16 +280,48 @@ public class FamilyLoadedProfileTests
 
         var model = Built(placed);
 
-        AssertSameFaces(Faces(records, (Width, 3), (Height, 4), (Depth, 0.3)), Faces(placed, (Width, 3), (Height, 4), (Depth, 0.3)));
+        // The offsets of the profile of a loaded family are laid as the parameters that give them: a type that gives them none is refused.
+        (long, double)[] offsets = loaded ? [(301, 0), (302, 0)] : [];
+        AssertSameFaces(Faces(records, (Width, 3), (Height, 4), (Depth, 0.3)), Faces(placed, [(Width, 3), (Height, 4), (Depth, 0.3), .. offsets]));
         var held = Assert.Single(model.HeldPlanes);
         Assert.Equal(Sweep, held.ElementId);
-        Assert.Equal([301L, 302L, 303L, 304L], held.Inputs);
+        Assert.Equal(loaded ? [303L, 304L] : [301L, 302L, 303L, 304L], held.Inputs);
         Assert.Equal("profile of sweep 50", held.Detail);
-        Dictionary<long, double> Given(double offset) => new() { [301] = offset, [302] = 0, [303] = 0, [304] = 0, [Width] = 3 };
+        // Of a loaded profile family the offsets move the profile by themselves, so the angle is what a type may not move.
+        Dictionary<long, double> Given(double moved) => new() { [301] = loaded ? 0 : moved, [302] = 0, [303] = loaded ? moved : 0, [304] = 0, [Width] = 3 };
         var prepared = new FamilyPreparation(model, null, [], null) { SavedValues = Given(0) };
         Assert.Null(prepared.MovedPlane(Given(0)));
         Assert.Equal("unsupported-construct profile of sweep 50", prepared.MovedPlane(Given(0.1)) is { } moved
             ? $"{moved.Code} {moved.Detail}" : "");
+    }
+
+    // An offset is signed: a parameter that moves a profile one way in one type moves it the other way in another, and no length
+    // is below zero for it.
+    [Fact]
+    public void AParameterThatOffsetsAProfileMayBeBelowZero()
+    {
+        var records = Swept(Rectangle());
+        var placed = records with { Associations = [.. records.Associations, new(Sweep, (long)BuiltIns.BuiltInParameter.PROFILE_OFFSET_X, 301)] };
+        double[] Lowest(List<GeoFace> faces) => [.. Enumerable.Range(0, 3).Select(axis => faces.SelectMany(face => face.OuterVertices!).Min(p => p[axis]))];
+
+        var back = Lowest(Faces(placed, (Width, 3), (Height, 4), (Depth, 0.3), (301, -0.1), (302, 0)));
+        var forward = Lowest(Faces(placed, (Width, 3), (Height, 4), (Depth, 0.3), (301, 0.1), (302, 0)));
+
+        Assert.Equal(0.2, back.Zip(forward).Sum(pair => Math.Abs(pair.First - pair.Second)), 9);
+    }
+
+    // No file shows which way a parameter moves a mirrored profile, so a mirrored profile that a parameter offsets is refused.
+    [Fact]
+    public void AMirroredProfileThatAParameterOffsetsIsRefused()
+    {
+        var records = Swept(Rectangle(), flipped: true);
+        var placed = records with
+        {
+            Associations = [.. records.Associations, new(Sweep, (long)BuiltIns.BuiltInParameter.PROFILE_OFFSET_X, 301)],
+        };
+
+        Assert.NotEmpty(Faces(records, (Width, 3), (Height, 4), (Depth, 0.3)));
+        AssertRefused(placed, "unsupported-construct", "offset of the mirrored profile of 50");
     }
 
     // What else of a sweep a parameter gives, such as the type of the profile family it draws, is not read.
@@ -443,9 +485,10 @@ public class FamilyLoadedProfileTests
 
         var held = Assert.Single(Built(records).HeldPlanes);
 
-        Assert.Equal([.. new long[] { Depth, 301 }.Order()], held.Inputs);
-        // The offset parameter and the formula are one hold, and its refusal names the sweep.
-        Assert.Equal("profile of sweep 50", held.Detail);
+        // The offset parameter moves the profile of a loaded family by itself; the formula alone is what is held.
+        Assert.Equal([Depth], held.Inputs);
+        // Its refusal names the formula of the profile.
+        Assert.Equal("formula of the profile of 50", held.Detail);
     }
 
     // A sweep whose profile has no formula that matters holds nothing as saved.
@@ -562,10 +605,10 @@ public class FamilyLoadedProfileTests
             "unsupported-construct", "profile planes of 50");
     }
 
-    // The host takes the places and relations of a loaded profile, not the ends of its arcs on their circles, and sweeps arcs of
-    // quarters only: an arc of any turn in it is refused as before.
+    // The host takes the places and relations of a loaded profile with the ends of its arcs of any turn, which stand on their circles
+    // there as in the family; where a type moves them off the circle, the type is refused.
     [Fact]
-    public void AnArcOfAnyTurnInALoadedProfileIsRefused()
+    public void AnArcOfAnyTurnInALoadedProfileHasItsEndsOnItsCircleInTheHost()
     {
         var rounded = RoundedRectangle();
         // The same corner, from (0.2, 0.15) to (0.1, 0.25), on a circle of radius 0.2 about a centre off both sides.
@@ -582,7 +625,16 @@ public class FamilyLoadedProfileTests
             },
         };
 
-        AssertRefused(Swept(chamfered), "unsupported-construct", "curve 45");
+        var (model, refusal) = FamilyModelBuilder.Build(Swept(chamfered));
+
+        Assert.Null(refusal);
+        var ends = model!.ArcEnds.Where(end => end.SourceElementId == 50).ToList();
+        Assert.Equal(2, ends.Count);
+        // Each end is on the circle of its arc at the positions the file stores: the centre and the radius are the family's own.
+        double[] stored = [.. model.Variables.Select(variable => variable.Stored)];
+        Assert.All(ends, end => Assert.Equal(stored[end.Radius], Math.Sqrt(Math.Pow(stored[end.U] - stored[end.CenterU], 2)
+            + Math.Pow(stored[end.V] - stored[end.CenterV], 2)), 1e-9));
+        Assert.Null(FamilySolver.Solve(model, new Dictionary<long, double> { [Width] = 2, [Height] = 2, [Depth] = 0.2 }).Refusal);
     }
 
     // Laying a profile turns it, which would swap the semi-axes of a part of an ellipse: one in a loaded profile is refused.
@@ -611,6 +663,196 @@ public class FamilyLoadedProfileTests
         };
 
         AssertRefused(Swept(elliptic), "unsupported-construct", "ellipse in the profile of 50");
+    }
+
+    // A side of the profile that an angle holds at its slope is laid with the profile; the label of that angle would have to be a
+    // parameter the host gives, which is not read: the sweep is refused, not laid at the slope the family was saved with.
+    [Theory]
+    [InlineData(-1L, null, null)]
+    [InlineData(203L, "unsupported-construct", "angle of 37 in the profile of 50")]
+    public void ALabelOfAnAngleOfALoadedProfileIsRefused(long label, string? code, string? detail)
+    {
+        var (model, refusal) = FamilyModelBuilder.Build(Swept(Leaning(label)));
+
+        Assert.Equal((code, detail), (refusal?.Code, refusal?.Detail));
+        Assert.Equal(code == null, model != null);
+    }
+
+    // A profile no dimension drives or holds keeps the shape it was saved with: its relations check it, nothing moves it.
+    [Fact]
+    public void AProfileNothingGivesAnythingKeepsItsSavedShape()
+    {
+        var rectangle = Rectangle();
+        var bare = rectangle with { Records = rectangle.Records with { Dimensions = [] } };
+
+        var faces = Faces(Swept(bare), (Width, 2), (Height, 2), (Depth, 0.2));
+
+        // The cap where the path starts has the drawing as it was saved: 0.25 wide and 0.3 high.
+        AssertCorners(Assert.Single(faces, face => face.Normal[2] < -0.5 && face.OuterVertices!.All(p => Math.Abs(p[2]) < 1e-9 && p[0] < 0)), 0, 1,
+            [(-1.1, 0), (-0.85, 0), (-0.85, 0.3), (-1.1, 0.3)]);
+    }
+
+    // The side faces 1 to 4 of the bare rectangle on the left, upper and right segment of the path, by its inner side (42), and on the
+    // left one by its top (43), which is level with the plane of the path.
+    private static FamilyLoadedProfile WithSides(FamilyLoadedProfile profile) => profile with
+    {
+        Sides = new Dictionary<int, FamilySideFace> { [1] = new(42, 61), [2] = new(42, 62), [3] = new(42, 63), [4] = new(43, 61) },
+    };
+
+    private static FamilyLoadedProfile Bare() => WithSides(Rectangle() with { Records = Rectangle().Records with { Dimensions = [] } });
+
+    // The inner side is 0.15 inside the path in every type: a segment held by that face where its own line was held to a plane
+    // stands where it did.
+    [Theory]
+    [InlineData(30, 1, 2, 0, false)]
+    [InlineData(32, 2, 8, 2, true)]
+    [InlineData(31, 3, 3, 0, true)]
+    public void ASideFaceOfALoadedProfileStandsAtItsDistanceFromThePath(int alignment, int tag, int plane, int axis, bool faceFirst)
+    {
+        (int, int, int) face = (Sweep, tag, -1), datum = (plane, 0, -1);
+        var held = Swept(Bare()).Without(alignment).Add(SyntheticFamily.Linear(alignment, axis, 12,
+            faceFirst ? [face, datum] : [datum, face], [1], [-1], [0.15]));
+
+        AssertSameFaces(Faces(Swept(Bare()), (Width, 3), (Height, 4), (Depth, 0.2)), Faces(held, (Width, 3), (Height, 4), (Depth, 0.2)));
+    }
+
+    // The top is 0.3 from the plane of the path, which stays: a type that moves a plane held to it is refused.
+    [Theory]
+    [InlineData(0.3, null)]
+    [InlineData(0.5, "inconsistent")]
+    public void AFaceLevelWithThePathStandsAtItsDistanceFromItsPlane(double offset, string? code)
+    {
+        var records = Swept(Bare());
+        records = (records with { Planes = [.. records.Planes, new(9, "RefPlane", 12, [0, 0.3, 0], [0, 1, 0])] })
+            .Add(SyntheticFamily.Linear(40, 1, 8, [(4, 0, -1), (9, 0, -1)], [0], [Offset], [0.3]))
+            .Add(SyntheticFamily.Alignment(41, 1, (9, 0, -1), (Sweep, 4, -1)));
+
+        Assert.Equal(code, Compute(records, (Width, 2), (Height, 2), (Depth, 0.2), (Offset, offset)).Refusal?.Code);
+    }
+
+    // A face the history does not name is not read.
+    [Fact]
+    public void AFaceOfALoadedProfileTheHistoryDoesNotNameIsUnrecognized() =>
+        AssertRefused(Swept(Bare()).Add(SyntheticFamily.Linear(40, 0, 12, [(2, 0, -1), (Sweep, 9, -1)], [1], [-1], [0.15])),
+            "unrecognized-reference", "tag 9 of element 50");
+
+    // Where the host drives the profile, its inner side stands at the 0.2 the host gives it, not at the 0.15 it was saved at: a
+    // plane held at the saved distance from that face is refused, one held at the given distance is not.
+    [Theory]
+    [InlineData(0.2, null)]
+    [InlineData(0.15, "inconsistent")]
+    public void AFaceOfAProfileTheHostDrivesStandsWhereTheHostPutsIt(double distance, string? code)
+    {
+        var records = Swept(WithSides(Rectangle())).Add(SyntheticFamily.Linear(40, 0, 12, [(2, 0, -1), (Sweep, 1, -1)], [1], [-1], [distance]));
+
+        Assert.Equal(code, Compute(records, (Width, 2), (Height, 2), (Depth, 0.2)).Refusal?.Code);
+    }
+
+    // So do its sides on the other legs, and its top: a plane aligned to the face and held by a parameter is accepted only where the
+    // drawn faces have it. The type gives the profile another depth than the saved one, so that a wrong way shows.
+    [Theory]
+    [InlineData(1, 0)]
+    [InlineData(2, 2)]
+    [InlineData(3, 0)]
+    [InlineData(4, 1)]
+    public void AFaceOfAProfileTheHostDrivesIsWhereItIsDrawnOnEachLeg(int tag, int axis)
+    {
+        const double saved = 0.2, depth = 0.25;
+        var driven = Swept(WithSides(Rectangle()));
+        double At(double inside) => tag switch { 1 => -1 + inside, 2 => 2 - inside, 3 => 1 - inside, _ => 0.25 };
+        double[] origin = [0, 0, 0], normal = [0, 0, 0];
+        (origin[axis], normal[axis]) = (At(saved), 1);
+        var datum = axis switch { 0 => (3, 0, -1), 1 => (4, 0, -1), _ => (7, 0, -1) };
+        double stands = driven.Planes.Single(plane => plane.ElementId == datum.Item1).Origin[axis];
+        double From(double place) => Math.Abs(place - stands);
+        var records = (driven with { Planes = [.. driven.Planes, new(9, "RefPlane", 12, origin, normal)] })
+            .Add(SyntheticFamily.Linear(40, axis, 8, [datum, (9, 0, -1)], [0], [Offset], [From(At(saved))]))
+            .Add(SyntheticFamily.Alignment(41, axis, (9, 0, -1), (Sweep, tag, -1)));
+        (long, double)[] type = [(Width, 2), (Height, 2), (Depth, depth)];
+
+        var drawn = Faces(records, [.. type, (Offset, From(At(depth)))]);
+
+        Assert.Contains(drawn, face => Math.Abs(Math.Abs(face.Normal[axis]) - 1) < 1e-9 && face.OuterVertices!.All(p => Math.Abs(p[axis] - At(depth)) < 1e-9));
+        if (tag != 4) Assert.Equal("inconsistent", Compute(records, [.. type, (Offset, From(At(saved)))]).Refusal?.Code);
+    }
+
+    // The left side of the path is held by nothing but the face of the profile, which the sweep owns and which the profile lays
+    // where the host's depth puts it: no checked element holds the group, so it does not stay where it is stored.
+    [Fact]
+    public void AFaceOfAProfileTheHostDrivesIsNotHeldByTheSweepThatOwnsIt()
+    {
+        var driven = Swept(WithSides(Rectangle())).Without(30).Add(SyntheticFamily.Alignment(41, 0, (61, 0, -1), (Sweep, 1, -1)));
+
+        Assert.DoesNotContain(Built(driven).Stays, stay => !stay.Verified && stay.ElementId == Sweep);
+    }
+
+    // Where an older element than the sweep, a line of its path here, is what the group stays by, nothing shows that it gives way to
+    // the profile: the group keeps its stay.
+    [Fact]
+    public void AFaceOfAProfileHeldByAnOlderUncheckedElementKeepsItsStay()
+    {
+        var driven = Swept(WithSides(Rectangle())).Without(30).Add(SyntheticFamily.Alignment(41, 0, (61, 0, -1), (Sweep, 1, -1)))
+            with { SourceIds = new Dictionary<int, long> { [61] = 10 } };
+
+        Assert.Contains(Built(driven).Stays, stay => !stay.Verified && stay.ElementId == 61);
+    }
+
+    // A plane aligned to the face of a profile the host drives is placed by the profile, not held where it is stored; an equality
+    // that centres a connector of a form no type draws between that plane and another is left out only where the planes stand where
+    // the family puts them, which the profile does not say: the dimension may be what moves the plane, so it is refused as before.
+    [Fact]
+    public void AnEqualityThatCentresAConnectorBetweenAPlaneOfAProfileFaceIsRefused()
+    {
+        const int plane = 55, connector = 90;
+        var driven = Swept(WithSides(Rectangle())).Without(30).Add(SyntheticFamily.Alignment(41, 0, (61, 0, -1), (Sweep, 1, -1)));
+        driven = (driven with { Planes = [.. driven.Planes, new(plane, "RefPlane", 12, [-1, 0, 0], [1, 0, 0])] })
+            .Add(SyntheticFamily.Alignment(42, 0, (plane, 0, -1), (Sweep, 1, -1)));
+        driven = driven with
+        {
+            UndrawnForms = new HashSet<int> { 85 },
+            Connectors = new Dictionary<int, FamilyConnectorRecord>
+            {
+                [connector] = new(85, new Dictionary<int, double[]> { [1] = [1, 0, 0], [2] = [0, 1, 0] }, false, true),
+            },
+        };
+
+        Assert.Null(Built(driven).Stays.FirstOrDefault(stay => !stay.Verified && stay.ElementId == Sweep));
+        AssertRefused(driven.Add(SyntheticFamily.Linear(37, 0, 136, [(plane, 0, -1), (connector, 1, -1), (3, 0, -1)], [2, 2], [-1, -1], [1, 1])),
+            "unrecognized-reference", $"element {connector}");
+    }
+
+    // Corners that no join of the sketch makes are closed by where the lines end; where a parameter could move one line and not
+    // the other, the type is refused.
+    [Fact]
+    public void ACornerNoJoinMakesIsRefusedWhereAParameterDrivesTheProfile()
+    {
+        var rectangle = Rectangle();
+
+        AssertRefused(Swept(rectangle with { UnjoinedCorners = 1 }), "unsupported-construct", "corners of the profile of 50 no join makes");
+    }
+
+    [Fact]
+    public void LinesThatEndTogetherAreJoinedWhereEachEndMeetsOneOther()
+    {
+        FamilySketchLine Line(int id, double x1, double y1, double x2, double y2) => new(id, 40, true, [x1, y1, 0], [x2, y2, 0]);
+        FamilyProfileCurve Curve(int id) => new(id, false);
+        var lines = new[] { Line(1, 0, 0, 1, 0), Line(2, 1, 0, 1, 1), Line(3, 1, 1, 0, 1), Line(4, 0, 1, 0, 0) };
+        (IReadOnlyList<FamilyProfileCurve>, bool)[] open = [.. lines.Select(line => ((IReadOnlyList<FamilyProfileCurve>)[Curve(line.Id)], false))];
+
+        var joined = FamilyRelationReader.JoinByEnds(lines, open)!;
+
+        Assert.Equal([new FamilySketchJoint(1, 0, 4, 1), new(1, 1, 2, 0), new(2, 1, 3, 0), new(3, 1, 4, 0)],
+            joined.OrderBy(join => join.LineId).ThenBy(join => join.End));
+    }
+
+    [Fact]
+    public void AnEndThatMeetsTwoOthersIsNotJoined()
+    {
+        FamilySketchLine Line(int id, double x1, double y1, double x2, double y2) => new(id, 40, true, [x1, y1, 0], [x2, y2, 0]);
+        var lines = new[] { Line(1, 0, 0, 1, 0), Line(2, 1, 0, 1, 1), Line(3, 1, 0, 2, 0) };
+        (IReadOnlyList<FamilyProfileCurve>, bool)[] open = [.. lines.Select(line => ((IReadOnlyList<FamilyProfileCurve>)[new FamilyProfileCurve(line.Id, false)], false))];
+
+        Assert.Null(FamilyRelationReader.JoinByEnds(lines, open));
     }
 
     private static void AssertSameFaces(IReadOnlyList<GeoFace> expected, IReadOnlyList<GeoFace> actual)
@@ -673,6 +915,44 @@ internal static class SyntheticLoadedProfile
         ],
         [(41, false), (42, false), (43, false), (44, false)],
         new() { [Inside] = 0.2, [Thickness] = 0.25 });
+
+    /// <summary>The rectangle with its right side leaning, from 0.15 at the bottom to 0.05 at the top, held at that slope by a
+    /// locked angle to the lower plane; <paramref name="label"/> labels the angle, or is -1 for none.</summary>
+    public static FamilyLoadedProfile Leaning(long label)
+    {
+        var rectangle = Rectangle();
+        var records = rectangle.Records;
+        var values = new Dictionary<long, double>(rectangle.Values);
+        if (label != -1) values[label] = Math.Atan(3);
+        return rectangle with
+        {
+            Records = records with
+            {
+                Lines = [.. records.Lines.Select(line => line.Id switch
+                {
+                    42 => line with { End = [0.05, 0.3, 0] },
+                    43 => line with { Start = [0.05, 0.3, 0] },
+                    _ => line,
+                })],
+                Constraints =
+                [
+                    new(40, "VarSketchPPConstrObj"),
+                    .. new[] { 41, 43, 44 }.Select(id => new FamilySketchConstraint(40, "VarSketchHorVerConstrObj", id)),
+                ],
+                Dimensions =
+                [
+                    .. records.Dimensions.Where(dimension => dimension.Id != 32),
+                    SyntheticFamily.Linear(32, 0, 8, [(1, 0, -1), (42, 0, 0)], [0], [Inside], [0.15]),
+                ],
+                AngularDimensions =
+                [
+                    new(37, [new(42, 0, -1), new(4, 0, -1)], label, Math.Atan(3), 12, FamilyRules.LockedSegmentFlag, false),
+                ],
+                Referrers = [.. records.Referrers, new(37, "AngularDim", "GeomSegInPlaneRef.GeomRef.m_elemId", 42)],
+            },
+            Values = values,
+        };
+    }
 
     /// <summary>Formulas that give <see cref="Thickness"/> as five fourths of <see cref="Inside"/>: 0.25 where the drawing reaches
     /// 0.2, as it was saved. What they are given is <paramref name="seen"/>, by parameter.</summary>

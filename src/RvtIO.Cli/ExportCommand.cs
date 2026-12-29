@@ -68,6 +68,9 @@ internal static partial class Program
         {
             options.R22Layout = false;
             options.ReadSourceSceneGeometry = true;
+            // Like the scene, the IFC takes only the elements of the project. The content of the loaded families' documents and the
+            // records no longer in the document are most of the records of a large file; the IFC does not read them.
+            options.ProjectElementsOnly = true;
             options.Progress = progress;
             configureScratch?.Invoke(options);
         });

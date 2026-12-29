@@ -45,6 +45,29 @@ internal sealed class ExactSurface
         return new((double[])origin.Clone(), (double[])x.Clone(), (double[])y.Clone(), (double[])z.Clone(), radial, height, along, up, radius);
     }
 
+    internal const int MatchCoordinateCount = 17;
+    internal const double MatchTolerance = 1e-9;
+
+    /// <summary>The frame, profile and radius used to compare surfaces.</summary>
+    internal void CopyMatchCoordinates(Span<double> to)
+    {
+        _origin.AsSpan(0, 3).CopyTo(to);
+        _x.AsSpan(0, 3).CopyTo(to[3..]);
+        _y.AsSpan(0, 3).CopyTo(to[6..]);
+        _z.AsSpan(0, 3).CopyTo(to[9..]);
+        (to[12], to[13], to[14], to[15], to[16]) = (_radial, _height, _along, _up, _radius);
+    }
+
+    /// <summary>Whether both are the one surface: the same frame, profile and radius, within a billionth.</summary>
+    internal bool SameAs(ExactSurface other)
+    {
+        static bool Close(double a, double b) => Math.Abs(a - b) <= MatchTolerance;
+        static bool Close3(double[] a, double[] b) => Close(a[0], b[0]) && Close(a[1], b[1]) && Close(a[2], b[2]);
+        return Close3(_origin, other._origin) && Close3(_x, other._x) && Close3(_y, other._y) && Close3(_z, other._z)
+            && Close(_radial, other._radial) && Close(_height, other._height) && Close(_along, other._along) && Close(_up, other._up)
+            && Close(_radius, other._radius);
+    }
+
     /// <summary>The surface moved by a rigid placement of twelve values (see <c>GeoInstance.Transform</c>).</summary>
     internal ExactSurface Placed(double[] t)
     {
@@ -126,6 +149,32 @@ internal sealed class ExactSurface
         turn = rho < 1e-6 ? double.NaN : Math.Atan2(side * sin, side * cos);
         // A point of the axis has no direction off it, so only a point of the surface there is one.
         return double.IsFinite(best) && (!onAxis || best < 1e-14);
+    }
+
+    /// <summary>Whether the profile is a circle (a torus, a sphere), whose place along it is an angle that goes round.</summary>
+    internal bool ProfileIsCircle => _radius != 0;
+
+    /// <summary>Where a point stands on the surface in its own coordinates: the angle about the axis and the place along the
+    /// profile (the length along a line, the angle on a circle). False where the point has no such place.</summary>
+    internal bool TryParameters(double[] point, out double turn, out double along)
+    {
+        if (!TryLocate(point, out var nearest, out _, out turn, out along) || double.IsNaN(turn)) return false;
+        if (_radius == 0)
+        {
+            double[] d = [nearest[0] - _origin[0], nearest[1] - _origin[1], nearest[2] - _origin[2]];
+            double radial = Dot(d, _x) * Math.Cos(turn) + Dot(d, _y) * Math.Sin(turn);
+            along = (radial - _radial) * _along + (Dot(d, _z) - _height) * _up;
+        }
+        return true;
+    }
+
+    /// <summary>The point of the surface at an angle about the axis and a place on the profile (see <see cref="TryParameters"/>).</summary>
+    internal double[] PointAt(double turn, double along)
+    {
+        var (r, h) = _radius == 0 ? (_radial + along * _along, _height + along * _up)
+            : (_radial + _radius * Math.Cos(along), _height + _radius * Math.Sin(along));
+        double cos = Math.Cos(turn), sin = Math.Sin(turn);
+        return [.. Enumerable.Range(0, 3).Select(k => _origin[k] + r * (cos * _x[k] + sin * _y[k]) + h * _z[k])];
     }
 
     /// <summary>The point of the surface halfway between two points of it in its own coordinates, the angle about the axis and the

@@ -45,6 +45,22 @@ Within IFC4 exports, RvtIO applies the following schema rules automatically and 
 - **Quantities and Properties**: Renames `Current`-profile `"BaseQuantities"` sets to IFC4 `Qto_*BaseQuantities` names, adds optional `Formula` slots on `IfcQuantity*`, deduplicates `HasPropertySets` on `IfcTypeObject`, and preserves per-element `GlobalId` uniqueness across shared segment types.
 - **Coordinates, Units, and 2D Datum Curves**: Scales `IfcCartesianPointList3D` coordinates alongside all lengths/areas/volumes (`mm`, `m`, `ft`), pairs missing `Axis`/`RefDirection` attributes on `IfcAxis2Placement3D`, and keeps `IfcGridAxis` and `'Axis'` `'Curve2D'` curves strictly 2D (or `'Curve3D'` when an axis has non-zero Z elevation).
 
+### Ramps and Transport Elements (`Current` profile)
+
+A ramp is an `IfcRamp`. A ramp made of flights and landings aggregates them as `IfcRampFlight` and `IfcSlab` (`LANDING`); a monolithic one aggregates an `IfcRamp` that holds the body.
+
+These elements are written as `IfcTransportElement`, with an `IfcTransportElementType` and `Pset_TransportElementCommon`:
+
+- every element of the Vertical Circulation category;
+- an element of Specialty Equipment or Generic Models whose family is named as an elevator or escalator: the name ends with `Elevator`, `Escalator` or `Passenger Lift`, optionally followed by a number or by a hyphen and a drive or use variant (`Elevator-Hydraulic`). A name with `door`, `for`, `of`, `to` or `at` in it, or an accessory descriptor such as `Call Button` or `Handrail`, does not count, and neither does one with a spaced hyphen before the noun, which names a component (`Balustrade - Escalator`). `Elevator Door-Center`, `Call Button - Elevator`, `Escalator - Handrail`, `Elevator Pit Ladder` and `Scissor Lift` stay proxies. Family names in other languages are not recognized;
+- an element of those two categories that names `IfcTransportElement` in `IfcExportAs` (or the built-in "Export to IFC As" when "Export to IFC" is not `By Type`; `By Type` uses the settings of the type). Another class named there keeps the element from being reclassified by its family name.
+
+The type is `OperationType` on an IFC2X3 occurrence, `PredefinedType` on an IFC4 occurrence and on the type object: `ELEVATOR`, `ESCALATOR` or `MOVINGWALKWAY` as set in `IfcExportAs` (`IfcTransportElement.ESCALATOR`), `IfcExportType` or "IFC Predefined Type", where a value of the instance wins over one of the type; otherwise `ELEVATOR` or `ESCALATOR` by the family name; otherwise not defined (unset on an IFC2X3 occurrence). The `Legacy` profile writes ramps and transport elements as `IfcBuildingElementProxy`, as before.
+
+An instance that overrides a different IFC class on its Revit type does not inherit that class's predefined type, whether stored as a suffix or in a separate field.
+
+In these categories, `By Type` honors the type's `Export Type to IFC` flag even when the type maps to a proxy or is linked only by the native master symbol. The type is the one the occurrence's type id names, as in every other category; only when that names no element does the type found for mapping (the native master symbol, then the type parameter) stand in for it. An instance `Yes` or `No` overrides that flag.
+
 ---
 
 ## Unified Export Configuration (`IfcExportConfiguration`)

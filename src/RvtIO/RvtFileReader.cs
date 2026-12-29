@@ -43,6 +43,8 @@ public partial class RvtFileReader
 
     // Extract the export facts while scratch is still open, without retaining the parsing state.
     internal Action<ParsingState>? CaptureScratchExportFacts { get; init; }
+    /// <summary>Called once every element is built, before the finalization, while the tables of the record walk are kept.</summary>
+    internal Action<ParsingState>? CaptureRecordWalk { get; init; }
 
     // Tests lower it: a partition that reaches the real limit holds gigabytes.
     internal long MaxPartitionScanBytes { get; init; } = WideElementRecords.MaxScanBytes;
@@ -283,7 +285,8 @@ public partial class RvtFileReader
         Dictionary<string, TfClassRegistry.TfClassDef>? tfSchemas,
         Dictionary<uint, OwnPartitionParts.WallParts>? ownPartitionWallParts,
         bool staleCopiesRemoved,
-        (IReadOnlyDictionary<ulong, int>? Current, IReadOnlyDictionary<ulong, int>? UnroutedTypePartitions) routing,
+        (IReadOnlyDictionary<ulong, int>? Current, IReadOnlyDictionary<ulong, int>? UnroutedTypePartitions,
+            IReadOnlyDictionary<ulong, int>? Table) routing,
         bool elemTableIsExact,
         string? previewBase64,
         string? previewMime,
@@ -341,6 +344,7 @@ public partial class RvtFileReader
             StaleCopiesRemoved = staleCopiesRemoved,
             FramedPartitions = readFrames,
             IncrementRoutedPartitions = LocalPartitionRoutes(routing.Current, ids),
+            TableRoutedPartitions = LocalPartitionRoutes(routing.Table, ids),
             PartitionChunkCount = partitionChunkCount,
         };
         if (chunks.Store is { } geometryBacking)
@@ -1042,6 +1046,7 @@ public partial class RvtFileReader
             foreach (var record in state.Records.Values) record.Body = default;
             state.RecordChunks = [];
             state.NonRecordChunks = [];
+            state.LegacyRecordRanges = null;
             chunks.Clear();
             ReleaseStreams(partitionStreams, framedStreams);
             // After a rewrite these are the frames of the rewritten streams, a list of their own.
@@ -1059,6 +1064,7 @@ public partial class RvtFileReader
         {
             ElemTableIsExact = elemTableIsExact,
             GeometryUndecoded = state.WideSchema != null,
+            ExportGeometryArchive = _options.ArchiveExportGeometry,
             WideLayoutNotRewritten = state.WideSchema != null && !state.R22View,
             SourceSchemaSceneGeometry = state.ReadSourceSceneGeometry && state.GrepBlocks.Count != 0,
             Metadata = new FileMetadata
@@ -1352,6 +1358,18 @@ public partial class RvtFileReader
             state.ReleaseElementBuildInputs();
             releaseBuildInputs = false;
         }
+        // Every element is built. A read in scratch keeps no state after it returns, so the tables of the record walk go now,
+        // instead of living through the finalization: the project location, the one later reader of the records, is read first.
+        bool releaseRecordWalkTables = state.PartitionScratch != null && rvtInfo.LoadedFamilyElements == null
+            && ElementBuilder.SymbolDiagPath == null;
+        using var recordLocationLog = releaseRecordWalkTables && !releasePartitions && diag != null
+            ? new StringWriter(diag.FormatProvider) : null;
+        CaptureRecordWalk?.Invoke(state);
+        if (releaseRecordWalkTables)
+        {
+            if (!releasePartitions) earlyLocation = ReadLocation(recordLocationLog);
+            state.ReleaseRecordWalkTables();
+        }
         const int finalizationPasses = 7;
         int completedFinalizationPasses = 0;
         progress?.Report(new("finalize-model", completedFinalizationPasses, finalizationPasses));
@@ -1499,12 +1517,13 @@ public partial class RvtFileReader
         // axis-aligned but exported (by Revit) rotated+offset into shared coords. The exact
         // source is the active project location; the survey-point / rotation-vote search
         // stays only as the fallback for files whose active location cannot be read.
-        if (locationLog != null)
+        foreach (var log in new[] { locationLog, recordLocationLog })
         {
-            using var lines = new StringReader(locationLog.ToString());
+            if (log == null) continue;
+            using var lines = new StringReader(log.ToString());
             while (lines.ReadLine() is { } line) diag!.WriteLine(line);
         }
-        var (projectLocation, sharedTransform) = releasePartitions ? earlyLocation : ReadLocation(diag);
+        var (projectLocation, sharedTransform) = releasePartitions || releaseRecordWalkTables ? earlyLocation : ReadLocation(diag);
         rvtInfo.SharedTransform = sharedTransform;
         if (projectLocation != null)
         {
@@ -1610,11 +1629,13 @@ public partial class RvtFileReader
 
     internal static void MergeElemScanStringsInChunkOrder(
         Dictionary<uint, List<string>>?[] partialResults,
-        Dictionary<uint, List<string>> elemScanStrings, bool namesAndCaptionsOnly = false, Dictionary<uint, HashSet<string>>? mergeSeen = null)
+        Dictionary<uint, List<string>> elemScanStrings, bool namesAndCaptionsOnly = false, Dictionary<uint, HashSet<string>>? mergeSeen = null,
+        Dictionary<string, string>? sharedStrings = null)
     {
         // HashSet-backed dedupe: rebar-heavy models attribute thousands of strings per
         // element, and List.Contains per insert made this merge quadratic.
         mergeSeen ??= new();
+        sharedStrings ??= new(StringComparer.Ordinal);
         for (int chunkIndex = 0; chunkIndex < partialResults.Length; chunkIndex++)
         {
             var partial = partialResults[chunkIndex];
@@ -1622,7 +1643,7 @@ public partial class RvtFileReader
             if (partial == null) continue;
 
             foreach (var (eid, strings) in partial)
-                MergeOwnerStrings(eid, strings, elemScanStrings, namesAndCaptionsOnly, mergeSeen);
+                MergeOwnerStrings(eid, strings, elemScanStrings, namesAndCaptionsOnly, mergeSeen, sharedStrings);
         }
     }
 
@@ -1631,6 +1652,7 @@ public partial class RvtFileReader
         Dictionary<uint, List<string>> elemScanStrings, bool namesAndCaptionsOnly = false)
     {
         var mergeSeen = new Dictionary<uint, HashSet<string>>();
+        var sharedStrings = new Dictionary<string, string>(StringComparer.Ordinal);
         for (int chunkIndex = 0; chunkIndex < partialResults.Length; chunkIndex++)
         {
             var partial = partialResults[chunkIndex];
@@ -1638,24 +1660,38 @@ public partial class RvtFileReader
             if (partial == null) continue;
 
             foreach (var (eid, strings) in partial)
-                MergeOwnerStrings(eid, strings, elemScanStrings, namesAndCaptionsOnly, mergeSeen);
+                MergeOwnerStrings(eid, strings, elemScanStrings, namesAndCaptionsOnly, mergeSeen, sharedStrings);
         }
     }
 
     private static void MergeOwnerStrings(uint eid, List<string> strings, Dictionary<uint, List<string>> elemScanStrings,
-        bool namesAndCaptionsOnly, Dictionary<uint, HashSet<string>> mergeSeen)
+        bool namesAndCaptionsOnly, Dictionary<uint, HashSet<string>> mergeSeen, Dictionary<string, string> sharedStrings)
     {
         // ScanChunk has already deduplicated each local list. Transfer the first
         // one; only owners seen in another chunk need a cross-chunk membership set.
-        if (elemScanStrings.TryAdd(eid, strings)) return;
+        if (elemScanStrings.TryAdd(eid, strings))
+        {
+            // Every record of a large model has a list here, most hold one name, and the records of a type share it: keep one
+            // copy of each name, and no spare slots, for the rest of the read.
+            for (int i = 0; i < strings.Count; i++) strings[i] = SharedString(strings[i], sharedStrings);
+            strings.TrimExcess();
+            return;
+        }
         var list = elemScanStrings[eid];
         mergeSeen.TryGetValue(eid, out var seen);
         foreach (var s in strings)
         {
             if (namesAndCaptionsOnly && list.Count > 0 && !StringScanner.UsedForParameterCaption(s)) continue;
             if (seen == null) mergeSeen[eid] = seen = new HashSet<string>(list);
-            if (seen.Add(s)) list.Add(s);
+            if (seen.Add(s)) list.Add(SharedString(s, sharedStrings));
         }
+    }
+
+    private static string SharedString(string value, Dictionary<string, string> sharedStrings)
+    {
+        ref string? shared = ref System.Runtime.InteropServices.CollectionsMarshal.GetValueRefOrAddDefault(sharedStrings, value, out bool known);
+        if (!known) shared = value;
+        return shared!;
     }
 
     /// <summary>Read and parse a Revit file, returning both the structured data and internal parsing state.</summary>
@@ -1718,6 +1754,7 @@ public partial class RvtFileReader
             StaleCopiesRemoved = staleCopiesRemoved,
             FramedPartitions = readFrames,
             IncrementRoutedPartitions = LocalPartitionRoutes(routing.Current, ids),
+            TableRoutedPartitions = LocalPartitionRoutes(routing.Table, ids),
             PartitionChunkCount = partitionChunkCount,
         };
         ReadWideElementIndex(root, state, partitionStreams, framedStreams, wideSchema, diag);
@@ -2042,7 +2079,14 @@ public partial class RvtFileReader
             // A read that keeps the wide layout as well comes here twice.
             if (diagnostics != null && !diagnostics.LimitHits.Contains(hit)) diagnostics.LimitHits.Add(hit);
         }
-        foreach (var (id, category) in index.HeaderCategories) state.HeaderCategories[Key(id)] = category;
+        // The rewritten frames list no headers: these, read from the streams of the file, are the project's own.
+        bool ownHeaders = state.R22View && state.ReadsFramedRecords;
+        foreach (var (id, category) in index.HeaderCategories)
+        {
+            uint key = Key(id);
+            state.HeaderCategories[key] = category;
+            if (ownHeaders) state.FramedHeaderOwners.Add(key);
+        }
         foreach (var (id, option) in index.HeaderDesignOptions)
             state.HeaderDesignOptions[Key(id)] = option is long value && ids != null ? ids.Key(value)
                 : option is >= int.MinValue and <= int.MaxValue ? (int)option : null;
@@ -2392,7 +2436,8 @@ public partial class RvtFileReader
         out Dictionary<uint, OwnPartitionParts.WallParts>? ownPartitionWallParts,
         out List<IReadOnlyList<byte[]>> partitionStreams, out List<PartitionFraming.Framed?> framedStreams,
         out bool staleCopiesRemoved,
-        out (IReadOnlyDictionary<ulong, int>? Current, IReadOnlyDictionary<ulong, int>? UnroutedTypePartitions) routes,
+        out (IReadOnlyDictionary<ulong, int>? Current, IReadOnlyDictionary<ulong, int>? UnroutedTypePartitions,
+            IReadOnlyDictionary<ulong, int>? Table) routes,
         bool collectFamilyStorage = false, IProgress<RvtReadProgress>? progress = null, PartitionChunks.Backing? backing = null,
         IReadOnlyDictionary<string, (long Raw, long Payload)>? partitionPageLengths = null, bool collectWallParts = true)
     {
@@ -2512,9 +2557,21 @@ public partial class RvtFileReader
                 allChunks.AddRange(chunks);
             }
         }
-        routes = (routing?.Current, routing?.UnroutedTypePartitions);
+        routes = (routing?.Current, routing?.UnroutedTypePartitions, TableRoutes(routingInputs));
         diag?.WriteLine($"Total chunks: {allChunks.Count} decompressed");
         return allChunks;
+    }
+
+    /// <summary>The partition the element table and document increment table name for each row whose last modification routes to one
+    /// (<see cref="DocumentIncrementTable.Route"/>), or null when those tables did not decode.</summary>
+    private static Dictionary<ulong, int>? TableRoutes(RoutingInputs? inputs)
+    {
+        if (inputs == null) return null;
+        var routes = new Dictionary<ulong, int>();
+        foreach (var row in inputs.Rows)
+            if (row.LastModificationDate is int episode && DocumentIncrementTable.Route(inputs.Table, episode) is int partition)
+                routes[(ulong)row.Id] = partition;
+        return routes;
     }
 
     private static PartitionChunks PruneRoutedPartition(PartitionChunks chunks, ref PartitionFraming.Framed? framed,
@@ -3011,6 +3068,7 @@ public partial class RvtFileReader
         private readonly bool[] isNonRecordChunk;
         private readonly ElementRecordFieldStore? fields;
         private readonly (int Offset, bool IsR25)[]? anchors;
+        private readonly int partitionRecordRangeCount;
         private readonly bool reuseReadBuffer, scanBlocks;
         private readonly ParsingState? recordScans, otherScans;
         private readonly PartitionChunks.ChunkMemoryScan scan;
@@ -3028,6 +3086,7 @@ public partial class RvtFileReader
             records = new PartitionChunks(chunks.Store);
             other = new PartitionChunks(chunks.Store);
             isNonRecordChunk = new bool[chunks.Count];
+            partitionRecordRangeCount = state.ReadsFramedRecords ? 0 : state.PartitionChunkCount;
             fields = chunks.Store is { } backing ? new ElementRecordFieldStore(backing) : null;
             clock = progress == null ? null : Stopwatch.StartNew();
             if (chunks.Count > 0) progress?.Report(new("element-records", 0, chunks.Count));
@@ -3073,11 +3132,15 @@ public partial class RvtFileReader
             var (offset, isR25) = anchors == null ? FindAnchor(chunk.Span) : anchors[index];
             if (offset >= 0)
             {
-                records.Add(chunks.Reference(index));
+                var reference = chunks.Reference(index);
+                records.Add(reference);
+                List<(int Start, int End)>? accepted = index < partitionRecordRangeCount ? [] : null;
                 if (isR25)
-                    RecordParser.ParseChunkR25(chunk, state, chunks, index, fields, offset);
+                    RecordParser.ParseChunkR25(chunk, state, chunks, index, fields, offset, accepted);
                 else
-                    RecordParser.ParseChunk(chunk, state, chunks, index, fields, offset);
+                    RecordParser.ParseChunk(chunk, state, chunks, index, fields, offset, accepted);
+                if (accepted is { Count: > 0 })
+                    (state.LegacyRecordRanges ??= new(ReferenceEqualityComparer.Instance))[reference] = accepted;
             }
             else
             {
@@ -4009,27 +4072,67 @@ public partial class RvtFileReader
     /// of loaded families and byte runs inside other items, and each one counted as a second root of the element. The location line of a
     /// wall (<see cref="RecordWallLocationLine"/>) is read from its root record once every root is counted.</summary>
     internal static void RecordFramedRoots(ParsingState state,
-        List<(PartitionFraming.Framed Frame, PartitionFraming.ProjectItem Item, ushort Class, uint Owner)>? unanchoredTypeRoots = null)
+        List<(PartitionFraming.Framed Frame, PartitionFraming.ProjectItem Item, ushort Class, uint Owner)>? unanchoredTypeRoots = null,
+        bool classAndOwnPayloadsOnly = false)
     {
+        // When a partition stream cannot be framed the census routing is unavailable, so a framed root of an element whose
+        // current copy is held by another partition would be the only counted one. Payloads therefore require the element
+        // table and increment table to name this root's partition; the own class may still come from the framed record.
+        bool partlyFramed = classAndOwnPayloadsOnly && state.FramedPartitions!.Any(frame => frame is not { IdWidth: 4 });
+        bool IsCurrentRoot(PartitionFraming.Framed frame, uint owner) =>
+            !partlyFramed || frame.Partition is int partition
+                && state.TableRoutedPartitions?.TryGetValue(owner, out int routed) == true && partition == routed;
         var roots = new List<(PartitionFraming.Framed Frame, PartitionFraming.ProjectItem Item, ushort Class, uint Owner)>();
         foreach (var frame in state.FramedPartitions!)
-            foreach (var record in frame!.Items)
+        {
+            if (frame is not { IdWidth: 4 }) continue;
+            foreach (var record in frame.Items)
             {
                 if (record.Channel != 102 || record.Length < 18 || record.Owner > uint.MaxValue) continue;
                 uint owner = (uint)record.Owner;
                 if (owner == 0 && !state.AllKnownIds.Contains(0)) continue;
+                if (classAndOwnPayloadsOnly && state.StaleCopiesRemoved
+                    && state.IncrementRoutedPartitions?.TryGetValue(owner, out int routed) == true
+                    && frame.Partition != routed) continue;
                 // the item [owner:4][checksum:4][size:4][class:2 ...][size:4] is the block layout the walk hands over
                 ushort classId = frame.ReadBodyClass(record);
-                if (!state.ElemClassIdx.ContainsKey(owner)) state.ElemClassIdx[owner] = classId;
+                // A fully framed file seeds the class hint from the first project record of an id, as the walk did before the partial
+                // framing path existed; where a partition cannot be framed, only a verified root publishes it (below).
+                if (!classAndOwnPayloadsOnly && !state.ElemClassIdx.ContainsKey(owner)) state.ElemClassIdx[owner] = classId;
                 if (classId != R22Transcoder.UnknownTag) roots.Add((frame, record, classId, owner));
             }
+        }
         // a file with its own class schema has the roots of its element index seeded already (ReadWideElementIndex): the record replaces
         // the seed where it is counted; a root the count leaves out, such as one whose rewrite failed (unknown tag), keeps it
         if (state.WideSchema != null)
             foreach (var (_, _, classId, owner) in roots)
                 if (StairComponentSource.CountsClassRoot(state, classId, owner)) state.OwnedElementClassRoots.Remove(owner);
+        HashSet<uint>? ownersWithCurrentRoot = partlyFramed ? [] : null;
+        if (ownersWithCurrentRoot != null)
+            foreach (var (frame, _, _, owner) in roots)
+                if (IsCurrentRoot(frame, owner)) ownersWithCurrentRoot.Add(owner);
         foreach (var (frame, record, classId, owner) in roots)
         {
+            if (classAndOwnPayloadsOnly)
+            {
+                if (partlyFramed && !IsCurrentRoot(frame, owner))
+                {
+                    // A superseded framed copy cannot supply payloads; a current framed copy of the same owner wins, and otherwise
+                    // only the own class is kept from the framed record.
+                    if (!ownersWithCurrentRoot!.Contains(owner))
+                    {
+                        var (classData, classStart) = frame.ReadItem(record);
+                        StairComponentSource.RecordClassRoot(state, classData, classStart, (uint)(record.Length - 16), classId, owner);
+                    }
+                    continue;
+                }
+                if (StairComponentSource.NeedsRecord(state, classId, owner))
+                {
+                    var (bytes, offset) = frame.ReadItem(record);
+                    StairComponentSource.Record(state, bytes, offset, (uint)(record.Length - 16), classId, owner);
+                }
+                continue;
+            }
             int? partition = frame.Partition;
             if (classId == 1012 && state.WideSchema == null
                 || state.StaleCopiesRemoved && (classId is 2335 or 3971
@@ -4064,14 +4167,32 @@ public partial class RvtFileReader
                     || part == currentPartition))
                 RecordProjectPhaseOrderSource(state, data, start, size, classId, owner);
         }
+        // Category and native-field recovery use this map too. A frame tag alone
+        // cannot seed it: the Element identity must agree and the root must be unique.
+        foreach (var (owner, root) in state.WalkedElementClassRoots)
+            if (root is { BlockCount: 1, ClassId: ushort classId } && !state.ElemClassIdx.ContainsKey(owner))
+                state.ElemClassIdx[owner] = classId;
+
         foreach (var (frame, record, classId, owner) in roots)
+        {
+            if (partlyFramed && !IsCurrentRoot(frame, owner)) continue;
             if (classId is 3524 or 361)
             {
                 var (data, start, _) = frame.Bytes(record);
                 RecordWallLocationLine(state, data, start, (uint)(record.Length - 16), classId, owner);
             }
+            else if (classId is 485 or 492
+                && state.WalkedElementClassRoots.GetValueOrDefault(owner) is { BlockCount: 1, ClassId: ushort ownClass }
+                && ownClass == classId)
+            {
+                // Both length and plan loops must come from the root that proved the class.
+                var (data, start) = frame.ReadItem(record);
+                state.RailingQuantityInputs[owner] = (1,
+                    TfBlockDeserializer.ExtractOwnRailingQuantityInput(data, start, (uint)(record.Length - 16), classId));
+            }
+        }
 
-        if (!state.StaleCopiesRemoved) return;
+        if (classAndOwnPayloadsOnly || !state.StaleCopiesRemoved) return;
         foreach (var frame in state.FramedPartitions)
             foreach (var record in frame!.Items)
             {
@@ -4093,7 +4214,8 @@ public partial class RvtFileReader
             }
         if (unanchoredTypeRoots != null)
             foreach (var (frame, record, classId, owner) in roots)
-                if (classId == 1794 && state.CurrentFramedCategories.GetValueOrDefault(owner) == -2000150
+                // Every family instance but a detail item, whose symbol is left to the other passes.
+                if (classId == 1794 && state.CurrentFramedCategories.GetValueOrDefault(owner) != -2002000
                     && (state.IncrementRoutedPartitions?.TryGetValue(owner, out int currentPartition) != true
                         || frame.Partition == currentPartition))
                     unanchoredTypeRoots.Add((frame, record, classId, owner));
@@ -4102,7 +4224,8 @@ public partial class RvtFileReader
     /// <summary>Hands <see cref="BlockParser.ParseBlock"/> the channel-102 and 103 records of the project's own block (the root objects and the
     /// geometry of the elements, in their current copy) instead of the blocks a scan of the partition chunks finds: the scan also takes the blocks
     /// of the documents of loaded families, whose ids repeat project ids, and it stops or jumps at a header-like byte run and at a block that runs
-    /// into the next chunk.</summary>
+    /// into the next chunk. The first pass also reads the element headers (channel 101, <see cref="ElementHeaderCategory"/>), in the same pass over
+    /// the segments.</summary>
     internal static void ParseFramedBlocks(ParsingState state, bool collectBlockOnlyIds, List<BlockParser.PendingGRep> pending,
         bool repeatOfFirstPass = false)
     {
@@ -4126,7 +4249,12 @@ public partial class RvtFileReader
         foreach (var frame in state.FramedPartitions!)
             foreach (var record in frame!.Items)
             {
-                if (record.Channel == 101 || record.Length < 18 || record.Owner > uint.MaxValue || record.Owner == 0 && !state.AllKnownIds.Contains(0)) continue;
+                if (record.Channel == 101)
+                {
+                    if (!repeatOfFirstPass) RecordFramedHeader(frame, record);
+                    continue;
+                }
+                if (record.Length < 18 || record.Owner > uint.MaxValue || record.Owner == 0 && !state.AllKnownIds.Contains(0)) continue;
                 uint eid = (uint)record.Owner;
                 // The same byte ranges have already supplied text, defaults and placements
                 // for the original owners. Only the block-only owners have just become known.
@@ -4159,6 +4287,18 @@ public partial class RvtFileReader
                         pending[i] = job with { Chunk = [], Stored = stored };
                     }
             }
+
+        // The stream walk can miss a header at the start of a chunk: the end of the chunk before it and the header together also have the
+        // shape of a block. Removing superseded copies moves other records to that place.
+        void RecordFramedHeader(PartitionFraming.Framed frame, PartitionFraming.ProjectItem record)
+        {
+            // Another id is left to the walk, as is a header the rewrite into the 2022 layout did not produce.
+            if (record.Length < 14 || record.Owner is 0 or > uint.MaxValue || !state.AllKnownIds.Contains((uint)record.Owner)
+                || frame.ReadBodyClass(record) is not (0x053C or 0x04F8)) return;
+            var (data, start, _) = frame.Bytes(record, out _, boundUncachedRead: true, buffer: buffer);
+            ElementHeaderCategory.Record(state, data, start, (uint)record.Owner);
+            state.FramedHeaderOwners.Add((uint)record.Owner);
+        }
     }
     private static void RecoverFramedScheduleTypes(ParsingState state,
         List<(PartitionFraming.Framed Frame, PartitionFraming.ProjectItem Item, ushort Class, uint Owner)> roots)
@@ -4168,12 +4308,13 @@ public partial class RvtFileReader
         {
             uint owner = schedule.Key;
             state.NativeParams.TryGetValue(owner, out var native);
-            if (state.ElemClassIdx.GetValueOrDefault(owner) != 1012
+            if ((state.ElemClassIdx.TryGetValue(owner, out ushort classHint) && classHint != 1012)
                 || (native?.Fields.GetValueOrDefault(typeField) ?? 0) > 0
                 || state.WalkedElementClassRoots.GetValueOrDefault(owner)?.BlockCount != schedule.Count())
                 continue;
 
-            // Without pruning, the remaining project copies must agree on the stored reference.
+            // Copies cannot seed a unique class hint, but they can each prove the
+            // schedule's ownership and agree on the stored reference.
             int typeId = 0;
             foreach (var (frame, item, classId, _) in schedule)
             {
@@ -4199,6 +4340,16 @@ public partial class RvtFileReader
         }
     }
 
+    /// <summary>The root blocks (channel 102) of the known project elements in a file read by its framing.</summary>
+    private static IEnumerable<(PartitionFraming.Framed Frame, PartitionFraming.ProjectItem Item, ushort Class, uint Owner)> FramedRootsOf(ParsingState state)
+    {
+        foreach (var frame in state.FramedPartitions!)
+            foreach (var item in frame!.Items)
+                if (item.Channel == 102 && item.Length >= 18 && item.Owner is not 0 and <= uint.MaxValue && state.AllKnownIds.Contains((uint)item.Owner)
+                    && frame.ReadBodyClass(item) is var classId && TfBlockDeserializer.HasClass(classId))
+                    yield return (frame, item, classId, (uint)item.Owner);
+    }
+
     /// <summary>Continuous-stream anchored block walk (see TfStreamWalker): native param
     /// stores + full-coverage re-run of block-driven signals (curve owners, node owners,
     /// registry categories, sketch/detail curves).</summary>
@@ -4220,23 +4371,38 @@ public partial class RvtFileReader
         using var parameterQueue = paged && !TfBlockDeserializer.CaptureAllFields
             ? BrowserParameterQueueFactory?.Invoke() : null;
         var nativeBlocks = new TfNativeBlocks(state, segmentSources, parameterQueue);
-        // the roots the class and stair sources count: the records of the project's block when every stream is read by its framing
+        // Class identity and its dependent payloads come from the same framed project roots,
+        // even if another partition cannot be framed. The scan may see a same-ID family copy.
         bool framedRoots = state.ReadsFramedRecords;
         List<(PartitionFraming.Framed Frame, PartitionFraming.ProjectItem Item, ushort Class, uint Owner)>? unanchoredTypeRoots =
             framedRoots ? [] : null;
         bool traceParameters = OperatingSystem.IsBrowser() && (parameterQueue != null || BrowserDecodeParameterBatches != null);
         long framedStart = traceParameters ? Environment.TickCount64 : 0;
-        if (framedRoots) RecordFramedRoots(state, unanchoredTypeRoots);
+        // The project elements whose root block (channel 102) the walk has not met yet. Several copies leave the element ambiguous.
+        // A block of a loaded family with the id and class of the element counts as met: the walk does not tell the two apart.
+        var rootsNotWalked = framedRoots ? new Dictionary<uint, ushort>() : null;
+        if (framedRoots)
+        {
+            RecordFramedRoots(state, unanchoredTypeRoots);
+            foreach (var (_, _, classId, owner) in FramedRootsOf(state))
+                if (!rootsNotWalked!.TryAdd(owner, classId)) rootsNotWalked[owner] = R22Transcoder.UnknownTag;
+        }
+        else if (state.FramedPartitions != null) RecordFramedRoots(state, classAndOwnPayloadsOnly: true);
         long walkStart = traceParameters ? Environment.TickCount64 : 0;
         Action<long, long>? reportPosition = progress is null ? null
             : (completed, total) => progress.Report(new("parameter-stream", completed, total));
-        void VisitResident(byte[] seg, int bs, uint ds, ushort cls, uint id) => VisitBlock(seg, bs, ds, cls, id, null);
+        void VisitResident(byte[] seg, int bs, uint ds, ushort cls, uint id) => VisitWalked(seg, bs, ds, cls, id, null);
+        void VisitWalked(byte[] seg, int bs, uint ds, ushort cls, uint id, PartitionChunks.Block? location)
+        {
+            if (rootsNotWalked != null && rootsNotWalked.TryGetValue(id, out ushort root) && root == cls) rootsNotWalked.Remove(id);
+            VisitBlock(seg, bs, ds, cls, id, location);
+        }
         bool indexDuringWalk = OperatingSystem.IsBrowser() && paged && state.RecordsNotReferredTo is { Count: > 0 }
             && dumpGrepEids.Count == 0 && !GRepParserV2.IsDecodeTracingEnabled();
         TfStreamWalker.TargetLocationIndex? targetLocations = null;
         if (paged)
             targetLocations = TfStreamWalker.WalkLocated(state.Chunks, state.AllKnownIds,
-                (seg, bs, ds, cls, id, block) => VisitBlock(seg, bs, ds, cls, id, block), VisitRecord, reportPosition,
+                (seg, bs, ds, cls, id, block) => VisitWalked(seg, bs, ds, cls, id, block), VisitRecord, reportPosition,
                 maxIndexedHits: indexDuringWalk ? TfStreamWalker.MaxScratchTargetLocations : 0);
         else if (dumpGrepEids.Count == 0 && !TfBlockDeserializer.CaptureAllFields)
             TfStreamWalker.WalkBounded(state.Chunks, state.AllKnownIds,
@@ -4246,13 +4412,35 @@ public partial class RvtFileReader
             TfStreamWalker.Walk(state.Chunks, state.AllKnownIds, VisitResident, VisitRecord, reportPosition, sources: segmentSources);
         if (indexDuringWalk && progress != null)
             Console.WriteLine($"IOExtend geometry target index: {targetLocations?.Count ?? 0} cached locations during walk");
+        // The walk cannot anchor on a block at the start of a chunk when nothing it can read follows, nor reach one behind a misread item.
+        // Removing superseded copies leaves current blocks there, so the framing hands over those the walk did not meet. The classes left
+        // out are recovered below, where their type has to be proved first.
+        segmentSources.Clear();
+        if (rootsNotWalked is { Count: > 0 })
+            foreach (var (frame, item, classId, owner) in FramedRootsOf(state))
+                if (classId is not (1005 or 1012 or 1794 or 2335 or 3524 or 3971)
+                    && rootsNotWalked.TryGetValue(owner, out ushort missed) && missed == classId
+                    && (state.IncrementRoutedPartitions?.TryGetValue(owner, out int routed) != true || frame.Partition == routed))
+                {
+                    var (data, start) = frame.ReadItem(item);
+                    VisitBlock(data, start, (uint)(item.Length - 16), classId, owner, null);
+                }
+        // Neither is read again, and geometry recovery, the peak of the read, comes next.
+        rootsNotWalked?.Clear();
+        rootsNotWalked?.TrimExcess();
+        state.FramedHeaderOwners.Clear();
+        state.FramedHeaderOwners.TrimExcess();
         long drainStart = traceParameters ? Environment.TickCount64 : 0;
         nativeBlocks.Flush();
         if (traceParameters)
             Console.WriteLine($"IOExtend parameter stream: framing {walkStart - framedStart} ms, "
                 + $"walk {drainStart - walkStart} ms, drain {Environment.TickCount64 - drainStart} ms, {nativeBlocks.Timing}");
 
-        void VisitRecord(byte[] segment, int start, uint id) => ElementHeaderCategory.Record(state, segment, start, id);
+        // A header read by the framing is the project's own; the walk also meets those of loaded families, whose ids repeat project ids.
+        void VisitRecord(byte[] segment, int start, uint id)
+        {
+            if (!state.FramedHeaderOwners.Contains(id)) ElementHeaderCategory.Record(state, segment, start, id);
+        }
 
         void VisitBlock(byte[] seg, int bs, uint ds, ushort cls, uint eid, PartitionChunks.Block? location)
         {
@@ -4281,16 +4469,8 @@ public partial class RvtFileReader
                 }
             }
             if (!state.ElemClassIdx.ContainsKey(eid)) state.ElemClassIdx[eid] = cls;
-            if (!framedRoots) StairComponentSource.Record(state, seg, bs, (uint)ds, cls, eid);
-            if (cls is 485 or 492)
-            {
-                var prior = state.RailingQuantityInputs.GetValueOrDefault(eid);
-                state.RailingQuantityInputs[eid] = (prior.BlockCount + 1,
-                    TfBlockDeserializer.ExtractOwnRailingQuantityInput(seg, bs, (uint)ds, cls));
-            }
             var completeWall = TfBlockDeserializer.IsSubclassOf(cls, 362)
                 ? new TfBlockDeserializer.WallCompleteInputRead(seg, bs, ds, cls) : null;
-            if (!framedRoots) RecordWallLocationLine(state, seg, bs, ds, cls, eid, completeWall);
             RecordCurtainPanelOrder(state, seg, bs, ds, cls, eid, completeWall);
             bool shareInstanceRoot = cls == 1794 && parameterQueue != null;
             if (!shareInstanceRoot && TfBlockDeserializer.IsSubclassOf(cls, 1794))
@@ -4476,6 +4656,13 @@ public partial class RvtFileReader
             blockGeometry.GetAwaiter().GetResult();
             DiagnosticSink.WriteLine($"GRep blocks: {state.GrepBlocks.Count} elements");
         }
+        // The walk has filled the tables it keeps for every record, and the block geometry that read them alongside it is done.
+        // Each grew by doubling, so up to half of it is empty slots; give those back before geometry recovery, the peak of the read.
+        state.HeaderCategories.TrimExcess();
+        state.HeaderDesignOptions.TrimExcess();
+        state.HeaderBoundingBoxes.TrimExcess();
+        state.ComputedSymbolTargetClasses.TrimExcess();
+        state.NativeParams.TrimExcess();
         // A record that nothing refers to yet (ProjectElementsOnly) has no geometry decoded: see the waves below.
         var workers = OperatingSystem.IsBrowser() && paged && state.ReadSourceSceneGeometry
             && !state.FineCircularEdges && !state.KeepSurfaces && !state.CollectPrintGraphics && !DiagnosticSink.IsActive
@@ -5037,17 +5224,22 @@ public partial class RvtFileReader
         bool framedBlocks = state.ReadsFramedRecords;
         bool skipPartitionScan = framedBlocks
             || (!state.R22View && state.WideSchema != null && WideElementRecords.IdWidth(state.WideSchema) == 8);
+        var partitionSegments = (state.Chunks as PartitionChunks);
+        var partitionRefs = partitionSegments == null ? null : Enumerable.Range(0, state.PartitionChunkCount)
+            .Select(partitionSegments.Reference).ToHashSet(ReferenceEqualityComparer.Instance);
+        var partitionArrays = partitionSegments != null ? null : state.Chunks.Take(state.PartitionChunkCount)
+            .ToHashSet(ReferenceEqualityComparer.Instance);
+
+        bool IsPartitionChunk(IReadOnlyList<byte[]> list, int index) =>
+            list is PartitionChunks segments && partitionRefs != null
+                ? partitionRefs.Contains(segments.Reference(index)) : partitionArrays?.Contains(list[index]) == true;
+
         IReadOnlyList<byte[]> GetLegacyScanChunks(IReadOnlyList<byte[]> list)
         {
             if (!skipPartitionScan) return list;
-            if (state.Chunks is PartitionChunks { Store: not null } stored && list is PartitionChunks selected)
-            {
-                var excluded = Enumerable.Range(0, state.PartitionChunkCount).Select(stored.Reference)
-                    .ToHashSet(ReferenceEqualityComparer.Instance);
-                return selected.Select(Enumerable.Range(0, selected.Count).Where(i => !excluded.Contains(selected.Reference(i))));
-            }
-            var partitionChunks = state.Chunks.Take(state.PartitionChunkCount).ToHashSet(ReferenceEqualityComparer.Instance);
-            return list.Where(chunk => !partitionChunks.Contains(chunk)).ToArray();
+            if (list is PartitionChunks selected)
+                return selected.Select(Enumerable.Range(0, selected.Count).Where(i => !IsPartitionChunk(list, i)));
+            return list.Where((_, i) => !IsPartitionChunk(list, i)).ToArray();
         }
         var nonRecordScan = GetLegacyScanChunks(state.NonRecordChunks);
         var recordScan = GetLegacyScanChunks(state.RecordChunks);
@@ -5104,7 +5296,12 @@ public partial class RvtFileReader
                 for (int i = 0; i < chunks.Count; i++)
                 {
                     int first = pending.Count;
-                    BlockParser.ParseChunk(chunks[i], state, collectBlockOnlyIds, pending);
+                    // Global and Formats streams use other layouts: scanning beyond
+                    // their old stop can mistake schema metadata for element blocks.
+                    bool recover = !skipPartitionScan && IsPartitionChunk(chunks, i);
+                    BlockParser.ParseChunk(chunks[i], state, collectBlockOnlyIds, pending,
+                        recoverPartitionBlocks: recover, recordRanges: recover && segments != null
+                            ? state.LegacyRecordRanges?.GetValueOrDefault(segments.Reference(i)) : null);
                     if (segments?.Store == null) continue;
                     for (int j = first; j < pending.Count; j++)
                     {

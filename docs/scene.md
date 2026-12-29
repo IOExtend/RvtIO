@@ -133,7 +133,10 @@ dimension may measure it; a length along a direction that runs along no axis, be
 that holds its slope in every type (one whose unlocked angle lets it turn is refused), and reference planes across an axis,
 is the difference of their coordinates along that direction, the
 plane taken as the point the file stores for the dimension, held where the plane is, so that a type that moves the plane is
-refused) and
+refused; a line of a sketch that no form uses, such as a guide triangle, is solved in the same way when such a length measures
+it or, in a family not loaded into another one, a locked angle holds it, where the other relations place every form without the
+angle; such a line is checked once, on the places the other relations give, so that it never changes them, and a type in which it
+would move an arc or a group that stays is refused) and
 arcs whose centre and radius the family fixes and whose ends lie on the axes through their centre, a whole number of quarter
 turns apart, or, in the profile of an extrusion that is not a blend and of a revolution, anywhere on their circle: at the
 angle the sketch holds an end at, else where the line that meets the end cuts the circle, on the side of the centre where
@@ -141,17 +144,27 @@ the file has it (a circle is two such arcs, or one closed arc),
 and of revolutions whose profile is closed loops of straight lines and such arcs about a line of the sketch along an axis of
 its plane (each surface is cut into 18 facets; a part of a turn turns between the angles the file stores, or those family
 parameters give a type),
-and of combinations of such forms (without voids, drawn as the faces of their members, whole, and the trimmed faces the file
-stores for the joined shape compared by their box only; with voids, drawn as the solid members joined less the void members,
-and their flat faces and openings compared with the stored ones), and of instances of a family loaded into it (each solved from the document of the loaded
-family with the values its associations take from the type, and placed by the origin and basis of the instance; a reference
+and of combinations of such forms (drawn as the solid members joined, each less the void members the file says cut it; without voids, the faces the file
+stores for the joined shape are compared by their box only, and where the join gives no closed shape or the members differ in material they are drawn whole;
+with voids, their flat faces and openings are compared with the stored ones; if the saved type disables any void, the built and stored
+boundaries must cover the same regions on each facet plane, but coplanar subdivisions are allowed), and of instances of a family
+loaded into it (each solved from the document of the loaded family with the values its associations take from the type, and
+placed by the origin and basis of the instance; a reference
 plane of an instance that a dimension measures and that misses its origin, and a flat face of the shape the file stores for its
 symbol or a reference line of it across the dimension that a dimension measures, stays as far from it as in the saved type, so
 a type that gives the instance other values is not computed),
+and of an extrusion or a blend that the file stores cut by instances of a loaded family that holds only voids and the form that
+stands for the face it is placed on (the form is built whole and cut by the voids of the instances a type shows, as a combination
+with voids is; the members of an array of such instances beyond the members the file stores stand along the line of its first
+two, which the output of Revit for this kind of file shows and the file does not say; the cut of the saved type must be the one
+the file stores, in the same planes with as many faces in each, with each instance cutting something, and an instance that a
+parameter hides, a void further than any model reaches, an array of more than 100 members, and voids that leave nothing of the
+form are refused),
 placed by reference planes (one drawn in the sketch of a form among them when it stands across the plane of that sketch, which
 is not the sketch of the profile of a sweep), dimensions (the one labelled with the built-in length of the instance of a beam or
 a line-based family among them, which takes the value each type stores), radius and diameter dimensions, alignments and joined sketch lines the
-reader recognizes, with no cuts but those of a combination, and no formula on a parameter that moves the shape, and only when what
+reader recognizes, with no cuts but those of a combination and of instances of loaded families, and no formula on a parameter that
+moves the shape, and only when what
 is computed for the saved type is what the file stores for it. A control icon (the arrow that flips a form) of the family
 is not a relation; a dimension to it that no parameter labels is ignored. The code of a refusal says what stands in the way:
 

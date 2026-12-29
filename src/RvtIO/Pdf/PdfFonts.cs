@@ -1,16 +1,22 @@
+using System.Collections.Concurrent;
+
 namespace RvtIO.Pdf;
 
-/// <summary>Where the print pipeline finds a TrueType font to embed.</summary>
+/// <summary>The TrueType fonts the print pipeline embeds: the Liberation fonts bundled with the library, which have the
+/// advance widths of Arial and Courier New. The fonts installed on the machine are never read, so a print is the same on
+/// every system; only the folders of <see cref="FontsEnvVar"/> are searched before the bundled fonts.</summary>
 public static class PdfFonts
 {
-    /// <summary>Environment variable with extra folders of font files, searched first.
-    /// Several folders are separated by <c>:</c> on Linux/macOS and <c>;</c> on Windows,
+    /// <summary>Environment variable with folders of font files that replace the bundled fonts, for example to print a
+    /// script they do not cover. Several folders are separated by <c>:</c> on Linux/macOS and <c>;</c> on Windows,
     /// as in rvt-prt's <c>RVT_PRT_FONTS</c>.</summary>
     public const string FontsEnvVar = "RVTIO_FONTS";
 
-    /// <summary>File names tried in each extra folder first: Arial and its metric-compatible
-    /// substitutes (Liberation Sans, Arimo), which wrap and fit text as Arial does.</summary>
-    private static readonly string[] ExtraFileNames =
+    private const string ResourcePrefix = "RvtIO.Fonts.";
+
+    /// <summary>File names tried in each folder of <see cref="FontsEnvVar"/>: Arial and its metric-compatible
+    /// substitutes (Liberation Sans, Arimo), which wrap and fit text as Arial does, then DejaVu Sans.</summary>
+    private static readonly string[] DocumentFileNames =
     [
         "arial.ttf",
         "Arial.ttf",
@@ -19,52 +25,82 @@ public static class PdfFonts
         "DejaVuSans.ttf",
     ];
 
-    /// <summary>The font files tried in order: Arial and its metric-compatible substitutes
-    /// (Liberation Sans, Arimo) on Linux, Arial on macOS and Windows, then Segoe UI and Tahoma
-    /// on Windows, DejaVu Sans and Helvetica Neue. A substitute keeps the widths of Arial,
-    /// so a title wraps the same on every machine.</summary>
-    private static readonly string[] Candidates =
-    [
-        // Debian Bookworm and later ship Liberation Sans in fonts-liberation2.
-        "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-        "/usr/share/fonts/TTF/LiberationSans-Regular.ttf",
-        "/usr/share/fonts/truetype/arimo/Arimo-Regular.ttf",
-        "/usr/share/fonts/TTF/Arimo-Regular.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        "/usr/share/fonts/TTF/DejaVuSans.ttf",
-        "/System/Library/Fonts/Supplemental/Arial.ttf",
-        "/System/Library/Fonts/Helvetica.ttc",
-        @"C:\Windows\Fonts\arial.ttf",
-        @"C:\Windows\Fonts\segoeui.ttf",
-        @"C:\Windows\Fonts\tahoma.ttf",
-    ];
+    // Parsed fonts are immutable, so every document of the process shares them.
+    private static readonly ConcurrentDictionary<string, Lazy<PdfTrueTypeFont>> Bundled = new(StringComparer.Ordinal);
 
-    /// <summary>Loads the first font file of <see cref="Candidates"/> that exists and parses,
-    /// after the folders of <see cref="FontsEnvVar"/>.</summary>
-    /// <param name="path">The file that was used, or null when none exists.</param>
-    /// <returns>The font, or null when no candidate is a TrueType font this reader supports.</returns>
+    /// <summary>Loads the font for the text of a document: the first supported font file in the folders of
+    /// <see cref="FontsEnvVar"/>, or else the bundled Liberation Sans.</summary>
+    /// <param name="path">The file that was used, or null when the font is the bundled one.</param>
+    /// <returns>The font; never null.</returns>
     public static PdfTrueTypeFont? TryFind(out string? path) =>
         TryFind(Environment.GetEnvironmentVariable, out path);
 
-    internal static PdfTrueTypeFont? TryFind(Func<string, string?> getEnv, out string? path) =>
-        TryFind(CandidateFiles(getEnv), out path);
+    internal static PdfTrueTypeFont TryFind(Func<string, string?> getEnv, out string? path) =>
+        TryFind(DocumentFiles(getEnv), out path) ?? FindBundled("Arial")!;
 
-    internal static PdfTrueTypeFont? TryFindBold() => TryFind(
-        [
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-            "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
-            "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
-            @"C:\Windows\Fonts\arialbd.ttf",
-            @"C:\Windows\Fonts\segoeuib.ttf",
-            @"C:\Windows\Fonts\tahomabd.ttf"
-        ], out _);
-
+    /// <summary>The font a named face is drawn with, or null when the face is neither in the folders of
+    /// <see cref="FontsEnvVar"/> nor has a bundled font that stands in for it.</summary>
     internal static PdfTrueTypeFont? TryFindNamed(string name, bool bold = false, bool italic = false,
-        Func<string, string?>? getEnv = null)
+        Func<string, string?>? getEnv = null) =>
+        TryFind(NamedFiles(name, bold, italic, getEnv ?? Environment.GetEnvironmentVariable), out _)
+            ?? FindBundled(name, bold, italic);
+
+    /// <summary>The bundled font that stands in for a face, or null when there is none. Liberation Sans and Liberation
+    /// Mono have the advance widths of Arial and Courier New. Arial Narrow and Arial Black have no free font with their
+    /// widths that could be bundled, so Liberation Sans is drawn narrower or wider under their line metrics.</summary>
+    internal static PdfTrueTypeFont? FindBundled(string name, bool bold = false, bool italic = false) =>
+        name.ToUpperInvariant() switch
+        {
+            "ARIAL" => LoadBundled("LiberationSans-" + Style(bold, italic)),
+            "COURIER NEW" => LoadBundled("LiberationMono-" + Style(bold, italic)),
+            "ARIAL NARROW" => LoadBundled("LiberationSans-" + Style(bold, italic))
+                .WithLayout(widthScale: 0.82, ascent: 1916, descent: -434, lineGap: 0, capHeight: 1467),
+            "ARIAL BLACK" => LoadBundled("LiberationSans-" + Style(bold: true, italic))
+                .WithLayout(widthScale: 1.15, ascent: 2254, descent: -634, lineGap: 0, capHeight: 1466),
+            _ => null,
+        };
+
+    /// <summary>A bundled font by its file name without the extension, parsed once per process.</summary>
+    /// <exception cref="InvalidOperationException">The library was built without the font or with a damaged one.</exception>
+    internal static PdfTrueTypeFont LoadBundled(string name) =>
+        Bundled.GetOrAdd(name, static key => new(() => ReadBundled(key))).Value;
+
+    private static PdfTrueTypeFont ReadBundled(string name)
     {
-        getEnv ??= Environment.GetEnvironmentVariable;
-        string[] files = (name.ToUpperInvariant(), bold, italic) switch
+        string resource = ResourcePrefix + name + ".ttf";
+        using var stream = typeof(PdfFonts).Assembly.GetManifestResourceStream(resource)
+            ?? throw new InvalidOperationException($"The font resource '{resource}' is missing from the RvtIO assembly.");
+        try
+        {
+            byte[] file = new byte[stream.Length];
+            stream.ReadExactly(file);
+            return new PdfTrueTypeFont(file, name);
+        }
+        catch (Exception exception) when (exception is NotSupportedException or IOException)
+        {
+            throw new InvalidOperationException($"The font resource '{resource}' of the RvtIO assembly cannot be read.", exception);
+        }
+    }
+
+    private static string Style(bool bold, bool italic) => (bold, italic) switch
+    {
+        (false, false) => "Regular",
+        (true, false) => "Bold",
+        (false, true) => "Italic",
+        _ => "BoldItalic",
+    };
+
+    /// <summary>The files tried for the document font, in order and without touching the disk. Empty when
+    /// <see cref="FontsEnvVar"/> is not set.</summary>
+    internal static IReadOnlyList<string> DocumentFiles(Func<string, string?> getEnv) =>
+        [.. ExtraDirectories(getEnv).SelectMany(folder => DocumentFileNames.Select(name => Path.Combine(folder, name)))];
+
+    /// <summary>The files tried for a named face, in order and without touching the disk: the face itself, then the
+    /// free fonts with its advance widths in the same style. Empty when <see cref="FontsEnvVar"/> is not set.</summary>
+    internal static IReadOnlyList<string> NamedFiles(string name, bool bold, bool italic, Func<string, string?> getEnv)
+    {
+        string face = name.ToUpperInvariant();
+        string[] files = (face, bold, italic) switch
         {
             ("ARIAL NARROW", false, false) => ["ARIALN.TTF", "arialn.ttf", "Arial Narrow.ttf"],
             ("ARIAL BLACK", _, false) => ["ariblk.ttf", "Arial Black.ttf"],
@@ -78,46 +114,20 @@ public static class PdfFonts
             ("COURIER NEW", true, true) => ["courbi.ttf", "Courier New Bold Italic.ttf"],
             _ => [],
         };
-        // A face with no installed file of its own (bold or italic Arial Narrow) can still have a substitute.
-        string[] folders = [.. ExtraDirectories(getEnv),
-            @"C:\Windows\Fonts", "/System/Library/Fonts/Supplemental", "/usr/share/fonts/truetype/msttcorefonts"];
-        return TryFind(folders.SelectMany(folder => files.Select(file => Path.Combine(folder, file))), out _)
-            ?? TryFind(MetricSubstitutes(name, bold, italic, getEnv), out _);
-    }
-
-    /// <summary>The files of the free fonts that keep the advance widths and vertical metrics of a named font, tried
-    /// when the font itself is missing (most Linux machines): Liberation Sans or Arimo for Arial, Liberation Mono or
-    /// Cousine for Courier New, Liberation Sans Narrow for Arial Narrow, in the same style. Arial Black has none.</summary>
-    internal static IEnumerable<string> MetricSubstitutes(string name, bool bold, bool italic,
-        Func<string, string?>? getEnv = null)
-    {
-        string style = (bold, italic) switch
-        {
-            (false, false) => "Regular",
-            (true, false) => "Bold",
-            (false, true) => "Italic",
-            _ => "BoldItalic",
-        };
-        string[] families = name.ToUpperInvariant() switch
+        string[] substitutes = face switch
         {
             "ARIAL" => ["LiberationSans", "Arimo"],
             "COURIER NEW" => ["LiberationMono", "Cousine"],
             "ARIAL NARROW" => ["LiberationSansNarrow"],
             _ => [],
         };
-        string[] folders =
-        [
-            .. ExtraDirectories(getEnv ?? Environment.GetEnvironmentVariable),
-            // Debian Bookworm and later ship Liberation in fonts-liberation2, older releases in fonts-liberation.
-            "/usr/share/fonts/truetype/liberation2", "/usr/share/fonts/truetype/liberation",
-            "/usr/share/fonts/truetype/croscore", "/usr/share/fonts/truetype/arimo", "/usr/share/fonts/truetype/cousine",
-            "/usr/share/fonts/TTF", "/usr/share/fonts/liberation-sans", "/usr/share/fonts/liberation-mono",
-        ];
-        return families.SelectMany(family => folders.Select(folder => Path.Combine(folder, $"{family}-{style}.ttf")));
+        string[] folders = ExtraDirectories(getEnv);
+        return [.. folders.SelectMany(folder => files.Select(file => Path.Combine(folder, file))),
+            .. substitutes.SelectMany(family => folders.Select(folder =>
+                Path.Combine(folder, $"{family}-{Style(bold, italic)}.ttf")))];
     }
 
     private static PdfTrueTypeFont? TryFind(IEnumerable<string> candidates, out string? path)
-
     {
         path = null;
         foreach (string candidate in candidates)
@@ -140,14 +150,6 @@ public static class PdfFonts
         return null;
     }
 
-    /// <summary>Every font file tried in order, without touching the disk: the files of the
-    /// <see cref="FontsEnvVar"/> folders first, then <see cref="Candidates"/>.</summary>
-    internal static IReadOnlyList<string> CandidateFiles(Func<string, string?> getEnv)
-    {
-        return [.. ExtraDirectories(getEnv).SelectMany(folder => ExtraFileNames.Select(name => Path.Combine(folder, name))),
-            .. Candidates];
-    }
-
     private static string[] ExtraDirectories(Func<string, string?> getEnv)
     {
         string? extra = null;
@@ -157,7 +159,7 @@ public static class PdfFonts
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            // No extra folders then; the machine candidates still stand.
+            // No extra folders then; the bundled fonts still stand.
         }
         return extra?.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) ?? [];
     }

@@ -184,7 +184,7 @@ public class RecordRoutingTests
     }
 
     [Fact]
-    public void WithoutATakerTheTableIsFollowedOnlyWhereItNamesTheLatestHolderOrTheCopiesAreIdentical()
+    public void WhereTheNamedIncrementHoldsTheElementTheTableIsFollowedOnlyToTheLatestHolderOrIdenticalCopies()
     {
         var schema = FormatsSchema.TryParse(Schema())!;
         var table = Parse(Table(Rows));   // episodes 827 to 846 route to increment 2, 847 to increment 3
@@ -197,7 +197,7 @@ public class RecordRoutingTests
             census.Digests[(owner, partition)] = [digest];
         }
         Holder(1, 0, 1); Holder(1, 2, 2);   // differing copies, route 2 holds one: 2
-        Holder(2, 0, 1); Holder(2, 3, 2);   // differing copies, route 2 holds none: not proven, every copy stays
+        Holder(2, 0, 1); Holder(2, 3, 2);   // differing copies, route 2 holds none: 3 was written after the last modification
         Holder(6, 0, 1); Holder(6, 2, 2); Holder(6, 3, 3);   // differing copies, route 2 holds one but is not the latest: every copy stays
         Holder(7, 0, 1); Holder(7, 2, 5); Holder(7, 3, 5);   // route 2 holds the bytes of the latest copy: the latest, 3
         Holder(3, 2, 7); Holder(3, 3, 7);   // identical copies, route 3: the copy in the longer stream, 2
@@ -208,7 +208,7 @@ public class RecordRoutingTests
             new(1, 1, 0, 0, -1, 830), new(2, 2, 0, 0, -1, 830), new(3, 3, 0, 0, -1, 847), new(4, 4, 0, 0, -1, 847), new(6, 6, 0, 0, -1, 830), new(7, 7, 0, 0, -1, 830),
         };
         var current = RecordRouting.Current(census, rows, table);
-        Assert.Equal(new Dictionary<ulong, int> { [1] = 2, [3] = 2, [7] = 3 }, current);
+        Assert.Equal(new Dictionary<ulong, int> { [1] = 2, [2] = 3, [3] = 2, [7] = 3 }, current);
     }
 
     // later saves took elements out of earlier increments: the counts left are what those partition streams still hold
@@ -225,7 +225,7 @@ public class RecordRoutingTests
     ];
 
     [Fact]
-    public void AnElementItsIncrementNoLongerHoldsIsReadFromTheLatestHolderTheHistoriesLeadTo()
+    public void AnElementItsIncrementNoLongerHoldsIsReadFromTheLatestHolderWrittenAfterIt()
     {
         var table = Parse(Table(TakenRows));
         var census = new RecordRouting.Census
@@ -246,44 +246,37 @@ public class RecordRoutingTests
         Element(1, 3, 0, 4);    // 3 gave it away to 4
         Element(2, 3, 0, 3);    // 3 still holds it: the table names the latest holder
         Element(3, 3, 0, 2);    // the only holders are older than the modification: every copy stays
-        Element(4, 3, 0, 6);    // no history leads from 3 to 6: every copy stays
+        Element(4, 3, 0, 6);    // 6 was written after 3, though no history leads there
         Element(5, 1, 0, 4);    // taken three times: 1 to 2 to 3 to 4
         Element(6, 5, 0, 6);    // the emptied 5 is routed on to 7, yet 6 took from 5 as well
         Element(7, 1, 0, 3, 4); // the table names 3, which holds it, and 4 differs: every copy stays, as before
         Element(8, 5, 5, 6);    // the emptied 5 still holds it, against its own row: every copy stays
 
-        Assert.Equal(new Dictionary<ulong, int> { [1] = 4, [2] = 3, [5] = 4, [6] = 6 }, RecordRouting.Current(census, rows, table));
+        Assert.Equal(new Dictionary<ulong, int> { [1] = 4, [2] = 3, [4] = 6, [5] = 4, [6] = 6 }, RecordRouting.Current(census, rows, table));
         // a permutation of the episodes is not interpreted: only what the table names directly is taken
         Assert.Equal(new Dictionary<ulong, int> { [2] = 3 }, RecordRouting.Current(census, rows, table with { Permutation = [(1L, 2L)] }));
     }
 
     [Fact]
-    public void AnIncrementsTakersAreTheSavesItsHistoryLeadsTo()
+    public void AnEpisodeBelongsToTheIncrementWhoseRangeHoldsIt()
     {
         var table = Parse(Table(TakenRows));
-        Assert.Equal([2, 3, 4], DocumentIncrementTable.Takers(table, 1).Order());
-        Assert.Equal([6, 7], DocumentIncrementTable.Takers(table, 5).Order());
-        Assert.Empty(DocumentIncrementTable.Takers(table, 4));
-        // a save that left the count as it was took nothing, and a save the table does not have is no holder
-        Assert.Equal([2], DocumentIncrementTable.Takers(Parse(Table([(0, 3, [(-1, 5), (1, 5), (2, 3)]), (1, 2, [(-1, 2)]), (2, 2, [(-1, 2)])])), 0));
-        Assert.Empty(DocumentIncrementTable.Takers(Parse(Table([(0, 0, [(-1, 5), (9, 0)])])), 0));
-        // a history whose count rises, or does not end at the increment's count, leads nowhere
-        Assert.Empty(DocumentIncrementTable.Takers(Parse(Table([(0, 9, [(-1, 5), (1, 9)]), (1, 2, [(-1, 2)])])), 0));
-        Assert.Empty(DocumentIncrementTable.Takers(Parse(Table([(0, 3, [(-1, 5), (1, 2)]), (1, 2, [(-1, 2)])])), 0));
         Assert.Equal(1, DocumentIncrementTable.IncrementOf(table, 1));
         Assert.Equal(-1, DocumentIncrementTable.IncrementOf(table, 8));
     }
 
     [Fact]
-    public void TheFirstRecordedCountIsABaselineSoAHistoryWithoutADropTakesNothing()
+    public void TheMoveNeedNotBeRecordedInAVersionHistory()
     {
-        // an increment that still has one element, with and without a baseline: neither history records a decrease
-        var withoutBaseline = Parse(Table([(0, 5, [(-1, 5)]), (10, 1, [(2, 1)]), (20, 5, [(-1, 5)])]));
-        var withBaseline = Parse(Table([(0, 5, [(-1, 5)]), (10, 1, [(-1, 1), (2, 1)]), (20, 5, [(-1, 5)])]));
-        Assert.Empty(DocumentIncrementTable.Takers(withoutBaseline, 1));
-        Assert.Empty(DocumentIncrementTable.Takers(withBaseline, 1));
-        foreach (var table in new[] { withoutBaseline, withBaseline })
-            Assert.Empty(CurrentFor(table, 5, 0, 2));
+        // increment 1 still counts an element and records no decrease; its stream no longer holds element 10
+        foreach (var versions in new (int, int)[][] { [(2, 1)], [(-1, 1), (2, 1)], [(-1, 1)] })
+        {
+            var table = Parse(Table([(0, 5, [(-1, 5)]), (10, 1, versions), (20, 5, [(-1, 5)])]));
+            // episode 5 is of increment 1: the copy of 2 was written after it, the copy of 0 before it
+            Assert.Equal(new Dictionary<ulong, int> { [10] = 2 }, CurrentFor(table, 5, 0, 2));
+            Assert.Empty(CurrentFor(table, 5, 0, 1, 2));   // 1 still holds it, and its copy differs from the latest
+            Assert.Empty(CurrentFor(table, 15, 0, 1));     // episode 15 is of increment 2: both copies are older
+        }
     }
 
     [Fact]
@@ -297,20 +290,18 @@ public class RecordRoutingTests
             (30, 8, [(-1, 8)]),
         ]));
         // 2 is still a consistent intermediate, but its own row says its partition holds nothing
-        Assert.Equal([2, 3], DocumentIncrementTable.Takers(emptied, 1).Order());
         Assert.Empty(CurrentFor(emptied, 5, 0, 2));
         Assert.Equal(new Dictionary<ulong, int> { [10] = 3 }, CurrentFor(emptied, 5, 0, 3));
 
-        // increment 2's terminal count (4) disagrees with its row (5): its history leads nowhere and blocks the chain to 3
+        // increment 2's terminal count (4) disagrees with its row (5): it is no destination, and 3 still is
         var inconsistent = Parse(Table([
             (0, 5, [(-1, 5)]),
             (10, 5, [(-1, 10), (2, 5)]),
             (20, 5, [(-1, 9), (3, 4)]),
             (30, 7, [(-1, 7)]),
         ]));
-        Assert.Empty(DocumentIncrementTable.Takers(inconsistent, 1));
         Assert.Empty(CurrentFor(inconsistent, 5, 0, 2));
-        Assert.Empty(CurrentFor(inconsistent, 5, 0, 3));
+        Assert.Equal(new Dictionary<ulong, int> { [10] = 3 }, CurrentFor(inconsistent, 5, 0, 3));
     }
 
     private static RecordRouting.Census Census(ulong owner, int[] partitions)
@@ -348,7 +339,7 @@ public class RecordRoutingTests
     }
 
     [Fact]
-    public void CurrentFollowsAMigrationChainToASharedHolderWithOneReverseWalk()
+    public void ALongChainOfIncrementsIsRoutedToASharedHolderInLinearSpace()
     {
         const int increments = 4096;
         var table = ChainTable(increments);
@@ -380,7 +371,7 @@ public class RecordRoutingTests
     }
 
     [Fact]
-    public void CurrentStopsAtItsRoutingBudgetAndRetainsTheRemainingCopies()
+    public void ALongChainOfIncrementsIsRoutedForEveryHolder()
     {
         const int increments = 1024;
         var table = ChainTable(increments);
@@ -401,8 +392,8 @@ public class RecordRoutingTests
 
         var current = RecordRouting.Current(census, rows, table);
 
-        // the destinations do not share their predecessor walks, so the budget keeps the copies after a while
-        Assert.InRange(current.Count, 1, rows.Count - 1);
+        // every element has another latest holder; none is left out for the size of the table
+        Assert.Equal(rows.Count, current.Count);
         Assert.All(current, pair => Assert.Equal(census.Holders[pair.Key].Max(), pair.Value));
     }
 

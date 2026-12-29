@@ -1225,7 +1225,7 @@ public static partial class SheetComposer
         }
         bool IsRegularArial(TfBlockDeserializer.ScheduleTextStyle style) =>
             style.Flags == 1 && string.Equals(style.FontName, "Arial", StringComparison.OrdinalIgnoreCase)
-            && string.Equals(page.Owner.Font?.Name, style.FontName, StringComparison.OrdinalIgnoreCase);
+            && page.Owner.Font?.HasArialMetrics == true;
 
         void DrawCellText(IReadOnlyList<string> lines, double height, double size,
             TfBlockDeserializer.ScheduleTextStyle style, double left, double right)
@@ -1237,7 +1237,7 @@ public static partial class SheetComposer
             double baseline;
             if (IsRegularArial(style))
             {
-                if (WindowsArialLayout.TryMeasureAtSize(" ", size, out _, out double nativeAscent, out double nativePitch))
+                if (ArialLayout.TryMeasureAtSize(font, " ", size, out _, out double nativeAscent, out double nativePitch))
                     (ascent, linePitch) = (nativeAscent, nativePitch);
 
                 // The cell positions the text block using its saved size, then each PDF line uses the Arial layout pitch.
@@ -1378,7 +1378,7 @@ public static partial class SheetComposer
                                 page.DrawText(lines[0], edges[i] + revisionHeaderCapMm * 0.3, baseline, nativeSize);
                             else
                             {
-                                double width = WindowsArialLayout.MeasureRevisionHeading(lines[0], revisionHeaderCapMm)
+                                double width = ArialLayout.MeasureRevisionHeading(page.Owner.Font!, lines[0], revisionHeaderCapMm)
                                     ?? page.MeasureText(lines[0], nativeSize);
                                 page.DrawText(lines[0], (edges[i] + edges[i + 1] - width) / 2, baseline, nativeSize);
                             }
@@ -1516,8 +1516,7 @@ public static partial class SheetComposer
             page.DrawLine(line.X0 * FeetToMillimetres - originX, line.Y0 * FeetToMillimetres - originY,
                 line.X1 * FeetToMillimetres - originX, line.Y1 * FeetToMillimetres - originY, widthMillimetres);
         }
-        bool canMeasureArial = OperatingSystem.IsWindows() && page.Owner.Font is { } arialFont
-            && string.Equals(arialFont.Name, "Arial", StringComparison.OrdinalIgnoreCase);
+        bool canMeasureArial = page.Owner.Font?.HasArialMetrics == true;
         if (texts != null)
             DrawFamilyTexts(page, texts, -originX, -originY);
         if (labels != null && page.Owner.Font is { } font)
@@ -1542,7 +1541,7 @@ public static partial class SheetComposer
                     useArialLayout: useArialLayout, allowOtherArialSizes: true);
 
                 double Measure(string text) => useArialLayout
-                    && WindowsArialLayout.TryMeasureAtSize(text, sizeMm, out double measured, out _)
+                    && ArialLayout.TryMeasureAtSize(page.Owner.Font!, text, sizeMm, out double measured, out _)
                     ? measured : page.MeasureText(text, sizeMm);
             }
         }
@@ -1552,8 +1551,7 @@ public static partial class SheetComposer
     private static void DrawFamilyTexts(PdfPage page, IReadOnlyList<TfBlockDeserializer.TitleBlockText> texts,
         double x, double y)
     {
-        bool canMeasureArial = OperatingSystem.IsWindows() && page.Owner.Font is { } arialFont
-            && string.Equals(arialFont.Name, "Arial", StringComparison.OrdinalIgnoreCase);
+        bool canMeasureArial = page.Owner.Font?.HasArialMetrics == true;
         foreach (var text in texts)
         {
             var parsed = Parsing.RtfText.Parse(text.Rtf, 0, text.Rtf.Length, out _, out bool italic);
@@ -1604,11 +1602,11 @@ public static partial class SheetComposer
             if (face != null) page.DrawTextRotated(parts[i], lineX, lineY, sizeMm, angle, alignment, 0, null, face);
             else if (Math.Abs(angle) < 1e-6)
             {
-                if (useArialLayout && WindowsArialLayout.TryMeasure(parts[i], sizeMm, out double layoutWidth,
+                if (useArialLayout && font.HasArialMetrics && ArialLayout.TryMeasure(font, parts[i], sizeMm, out double layoutWidth,
                     out double layoutAscent, allowOtherArialSizes))
                 {
                     // The system layout sets a centred text half a pixel to the left of its centre.
-                    double left = TextLeft(lineX, layoutWidth, WindowsArialLayout.HalfPixelMillimetres);
+                    double left = TextLeft(lineX, layoutWidth, ArialLayout.HalfPixelMillimetres);
                     lineY += ascent - layoutAscent;
                     if (opaque) page.DrawRectangle(left, lineY + layoutAscent - spacing, layoutWidth, spacing, 0, 1);
                     page.DrawText(parts[i], left, lineY, sizeMm);

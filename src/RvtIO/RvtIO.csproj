@@ -53,6 +53,14 @@
     <EmbeddedResource Include="Resources\compact_label_overrides.tsv" Condition="'$(BuildNativeCoreOnly)' != 'true'" />
   </ItemGroup>
 
+  <!-- Fonts for PDF printing, so that its output does not depend on the fonts of the machine. The OFL reserves their
+       names, so the files stay byte-identical to the upstream release. A native-core build has no printing.
+       Upstream's LICENSE is stored as LICENSE.txt: NuGet renames a packed file only between names with one extension. -->
+  <ItemGroup Condition="'$(BuildNativeCoreOnly)' != 'true'">
+    <EmbeddedResource Include="Resources\Fonts\*.ttf" LogicalName="RvtIO.Fonts.%(Filename)%(Extension)" />
+    <None Include="Resources\Fonts\LICENSE.txt" Pack="true" PackagePath="licenses\Liberation-Fonts-OFL-1.1.txt" />
+  </ItemGroup>
+
   <ItemGroup>
     <PackageReference Include="BouncyCastle.Cryptography" />
     <PackageReference Include="OpenMcdf" />

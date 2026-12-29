@@ -71,5 +71,33 @@ internal sealed record FamilyPickedPath(IReadOnlyList<FamilyProfileCurve> Curves
         return new(path, closed, sketch!.Value);
     }
 
+    /// <summary>The plane a path of drawn curves lies in, which no sketch gives it: the one plane across an axis that holds all the
+    /// ends of its <paramref name="curves"/> (a point on it and its unit normal). Null with <paramref name="why"/> when no such plane
+    /// or more than one holds them: a path that runs in one line leaves its plane open.</summary>
+    internal static (double[] Origin, double[] Normal)? Plane(IReadOnlyList<(int Tag, double[] Start, double[] End)> curves, out string? why)
+    {
+        why = null;
+        var points = curves.SelectMany(curve => new[] { curve.Start, curve.End }).ToList();
+        var flat = Enumerable.Range(0, 3).Where(axis => points.All(point => Math.Abs(point[axis] - points[0][axis]) <= Tolerance)).ToList();
+        if (flat.Count != 1)
+        {
+            why = flat.Count == 0 ? "the drawn curves lie in no plane across an axis" : "the drawn curves lie in more than one plane";
+            return null;
+        }
+        return ([.. Enumerable.Range(0, 3).Select(axis => axis == flat[0] ? points[0][axis] : 0)],
+            [.. Enumerable.Range(0, 3).Select(axis => axis == flat[0] ? 1.0 : 0)]);
+    }
+
+    /// <summary>The joins of consecutive <paramref name="path"/> curves (the last and the first, when it closes), which the path
+    /// itself holds as one chain of curves that end where the next one starts.</summary>
+    internal static List<FamilySketchJoint> Joins(IReadOnlyList<FamilyProfileCurve> path, bool closed) =>
+    [
+        .. Enumerable.Range(0, path.Count - (closed ? 0 : 1)).Select(i =>
+        {
+            var (before, after) = (path[i], path[(i + 1) % path.Count]);
+            return new FamilySketchJoint(before.LineId, before.Reversed ? 0 : 1, after.LineId, after.Reversed ? 1 : 0);
+        }),
+    ];
+
     private static bool Meet(double[] a, double[] b) => Enumerable.Range(0, 3).All(i => Math.Abs(a[i] - b[i]) <= Tolerance);
 }

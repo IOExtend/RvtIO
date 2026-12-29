@@ -4,6 +4,17 @@ namespace RvtIO.Ifc;
 
 public partial class IfcExporter
 {
+    /// <summary>Whether a straight wall is written as an IfcWall with one body item per piece, on its full axis.</summary>
+    private static bool WritesWallPiecesCurrent(Element wall) => HasSplitProfile(wall) || HasSeparatedFullHeightWallPieces(wall);
+
+    /// <summary>Whether the edited profile of a straight wall has several outlines, so that the wall stands in separate pieces. The body
+    /// does not tell: Revit stores the pieces as disjoint shells of one solid, as it does for a wall that a full-height opening cuts in
+    /// two, but it exports only the latter as an IfcWallStandardCase (the whole wall with an IfcOpeningElement).</summary>
+    private static bool HasSplitProfile(Element wall) =>
+        wall.OwnWallHelper is { Present: true, Complete: true, OutlineCount: > 1 }
+        && wall.Location is { CurveType: "Line", ArcRadius: null }
+        && wall.Geometry?.BrepSolids is { Count: > 0 } solids && solids.All(solid => solid.IsClosed);
+
     /// <summary>Closed pieces along a straight wall's authored line with full-height gaps between them.</summary>
     private static bool HasSeparatedFullHeightWallPieces(Element wall)
     {
@@ -72,7 +83,7 @@ public partial class IfcExporter
             return false;
         var checkpoint = w.CreateCheckpoint();
         var decoded = CreateFacetedBrepWithOutcome(w, geometry, subCtxId, preserveValidatedPlanarFaces: true,
-            keepClosedComponentsSeparate: HasSeparatedFullHeightWallPieces(elem));
+            keepClosedComponentsSeparate: WritesWallPiecesCurrent(elem) && !geometry.Faces.Any(face => face.CurvedSurface));
         if (decoded.ShapeId != 0 && decoded.Outcome is { HasSurfaceModel: false, HasClosedBrepOrSweptSolidBody: true })
         {
             shapeId = decoded.ShapeId;

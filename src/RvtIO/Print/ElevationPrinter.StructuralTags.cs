@@ -41,13 +41,13 @@ public static partial class ElevationPrinter
             double pitch = size * (font.Ascent - font.Descent + Math.Max(0, font.LineGap)) / font.UnitsPerEm;
             double width = label.Width * FeetToMillimetres;
             bool arial = false;
-            if (style.RegularArial
-                && WindowsArialLayout.TryMeasureAtSize(" ", size, out _, out double nativeAscent, out double nativePitch))
+            if (style.RegularArial && font.HasArialMetrics
+                && ArialLayout.TryMeasureAtSize(font, " ", size, out _, out double nativeAscent, out double nativePitch))
             {
                 arial = true;
                 ascent = nativeAscent;
                 pitch = nativePitch;
-                width = WindowsArialLayout.SnapWidth(width);
+                width = ArialLayout.SnapWidth(width);
             }
             var lines = label.Wrap ? PlanPrinter.WrapDraftingNoteText(text, width, Measure) : text.Split('\n');
             var widths = lines.Select(Measure).ToArray();
@@ -81,7 +81,7 @@ public static partial class ElevationPrinter
 
             Point InSymbol(double x, double y, Point origin) =>
                 tag.Vertical ? (origin.X - y, origin.Y + x) : (origin.X + x, origin.Y + y);
-            double Measure(string line) => arial && WindowsArialLayout.TryMeasureAtSize(line, size, out double measured, out _)
+            double Measure(string line) => arial && ArialLayout.TryMeasureAtSize(font, line, size, out double measured, out _)
                 ? measured : page.MeasureText(line, size);
             void DrawLeader(Point end, Point? bend, double textWidth)
             {

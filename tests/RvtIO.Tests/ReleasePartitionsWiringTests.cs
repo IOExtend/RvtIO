@@ -31,19 +31,18 @@ public class ReleasePartitionsWiringTests
             using var archive = new MemoryStream();
             int? wallFunction = null;
             int? chunkCount = null;
+            bool scannedNames = false;
+            Action<Model.Element>? archiveGeometry = archiveExport ? new GeometryFaceStore(new PartitionChunks.Backing(archive)).ArchiveForExport : null;
             var reader = new RvtFileReader(new RvtReaderOptions
             {
                 ReleasePartitions = releasePartitions,
                 CreatePartitionScratch = useScratch ? () => new MemoryStream() : null,
                 ReadSourceSceneGeometry = archiveExport,
-                ArchiveExportGeometry = archiveExport ? new GeometryFaceStore(new PartitionChunks.Backing(archive)).ArchiveForExport : null,
+                ArchiveExportGeometry = archiveGeometry,
             })
             {
-                CaptureScratchExportFacts = state =>
+                CaptureRecordWalk = state =>
                 {
-                    Assert.Equal(!archiveExport, state.CollectPrintGraphics);
-                    Assert.True(state.KeepExportProvenance);
-                    Assert.False(state.GrepBlocks.SceneMeshFactsOnly);
                     if (releasePartitions) Assert.Empty(state.ElemScanStrings);
                     else
                     {
@@ -54,13 +53,29 @@ public class ReleasePartitionsWiringTests
                         if (useScratch && archiveExport) Assert.DoesNotContain("Later Name", names);
                         else Assert.Contains("Later Name", names);
                     }
+                    scannedNames = true;
+                },
+                CaptureScratchExportFacts = state =>
+                {
+                    Assert.Equal(!archiveExport, state.CollectPrintGraphics);
+                    Assert.True(state.KeepExportProvenance);
+                    Assert.False(state.GrepBlocks.SceneMeshFactsOnly);
+                    // A read in scratch keeps no state after it returns: the tables of the record walk go before the finalization.
+                    if (useScratch)
+                    {
+                        Assert.Empty(state.ElemScanStrings);
+                        Assert.Empty(state.Records);
+                    }
                     if (state.WallTypeFunctions.TryGetValue(WallTypeId, out int function)) wallFunction = function;
                     chunkCount = state.Chunks.Count;
                 },
             };
             var info = reader.Read(path);
 
+            // The exporter puts the faces it takes out of the archive back with the same archive.
+            Assert.Same(archiveGeometry, info.ExportGeometryArchive);
             Assert.NotNull(chunkCount);
+            Assert.True(scannedNames);
             Assert.Equal(releasePartitions, chunkCount == 0);
             Assert.True(info.SharedTransformIsActiveLocation);
             Assert.Equal(0.9730210579868378, info.SiteLatitudeRadians);

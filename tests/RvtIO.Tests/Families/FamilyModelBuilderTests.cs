@@ -77,6 +77,89 @@ public class FamilyModelBuilderTests
         Assert.Equal(("unrecognized-reference", "reference of 74 to tag 3 of element 50"), (refusal!.Code, refusal.Detail));
     }
 
+    // The right plane of the profile at a cap of the blend (the bottom is 3 wide, the top 2 wide), aligned to the edge of the right side
+    // on that cap: the history numbers the top profile 0 and the bottom one 1, whichever offset is the larger.
+    private static readonly FamilyBlendStep[] Pairs =
+        [new(false, 0, 0), new(true, 0, 1), new(false, 1, 1), new(true, 1, 2), new(false, 2, 2), new(true, 2, 3), new(false, 3, 3), new(true, 3, 0)];
+
+    private static FamilyRecords BlendEdge(double planeX, int[] edge, int axis = 0, int sub = -1, int start = 0, int end = 2, int held = 10,
+        FamilyBlendStep[]? pairs = null)
+    {
+        var blend = SyntheticFamily.Blend().WithExtrusion(e => e with
+        {
+            Start = start, End = end, EdgeHistory = new Dictionary<int, int[]> { [7] = edge },
+            Blend = e.Blend! with { Steps = pairs },
+        });
+        // The top plane of the leaf is held to the end cap, which a swapped pair of offsets would move.
+        if (start > end) blend = blend.Without(34);
+        double[] origin = [axis == 0 ? planeX : 0, 0, axis == 2 ? planeX : 0], normal = [axis == 0 ? 1 : 0, 0, axis == 2 ? 1 : 0];
+        return (blend with { Planes = [.. blend.Planes, new(11, "RefPlane", 12, origin, normal)] })
+            .Add(SyntheticFamily.Alignment(75, axis, (11, 0, -1), (SyntheticFamily.Extrusion, 7, sub)))
+            // And to the plane that holds the right side of the cap the edge is meant to be on: the top one is 10, the bottom one 3.
+            .Add(SyntheticFamily.Alignment(76, axis, (11, 0, -1), (held, 0, -1)));
+    }
+
+    [Theory]
+    [InlineData(0, 1, 0, 2)]
+    [InlineData(1, 1.5, 0, 2)]
+    [InlineData(0, 1, 3, 1)]
+    [InlineData(1, 1.5, 3, 1)]
+    public void TheEdgeOfASideOfABlendOnACapIsTheEdgeOfTheProfileCurveThere(int cap, double planeX, int start, int end)
+    {
+        var records = BlendEdge(planeX, [13, 1, cap], start: start, end: end, held: cap == 0 ? 10 : 3);
+
+        // The plane follows the right side of its profile: the bottom one moves with the width, the top one is held by planes.
+        Assert.Null(Solve(records).Refusal);
+        Assert.Null(Solve(records, 4).Refusal);
+
+        // On the other cap the side is elsewhere, and what holds the plane there does not hold the edge.
+        var other = BlendEdge(planeX, [13, 1, 1 - cap], start: start, end: end, held: cap == 0 ? 10 : 3);
+        Assert.NotNull(Solve(other, 4).Refusal);
+    }
+
+    // The faces of a blend joined by pairs are not each a segment and the segment it is joined to: the edge of a side on a cap is
+    // a corner there, not the edge of a profile curve.
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void TheEdgeOfASideOfABlendJoinedByPairsIsRefused(int cap) =>
+        AssertRefused(BlendEdge(1, [13, 1, cap], pairs: Pairs), "unrecognized-reference", "tag 7");
+
+    // The model has the faces in the order the start of the blend gives them: a blend whose end is below its start runs the other way.
+    [Theory]
+    [InlineData(0, 2, false)]
+    [InlineData(3, 1, true)]
+    public void ABlendJoinedByPairsKeepsItsFacesWhereTheStartIs(int start, int end, bool swapped)
+    {
+        var records = SyntheticFamily.Blend().WithExtrusion(e => e with { Start = start, End = end, Blend = e.Blend! with { Steps = Pairs } });
+        if (swapped) records = records.Without(34);
+
+        // A material of the side on the second segment of the bottom goes with that segment.
+        int side = records.Extrusions[0].FaceHistory.Single(face => face.Value is [3, 1]).Key;
+        records = records.WithExtrusion(e => e with { FaceMaterials = new Dictionary<int, int> { [side] = 7 } });
+
+        var model = Model(records);
+        var extrusion = Assert.Single(model.Extrusions);
+
+        Assert.Equal(Pairs.Select(step => step with { OnStart = step.OnStart != swapped }), extrusion.Blend!.Steps);
+        var positions = model.Variables.Select(variable => variable.Stored).ToArray();
+        var painted = FamilyExtrusionBuilder.Faces(extrusion, positions, key => extrusion.Materials.GetValueOrDefault(key), allOut: true)
+            .Where(face => face.RenderStyleId == 7).ToList();
+        // One triangle, two of whose corners are at the bottom of the blend.
+        var corners = Assert.Single(painted).OuterVertices!;
+        Assert.Equal(2, corners.Count(corner => Math.Abs(corner[2] - start) < 1e-9));
+    }
+
+    // What of a blend edge is not read is refused: the end of an edge, an edge along the blend, along its axis, and the edges between sides.
+    [Theory]
+    [InlineData(new[] { 13, 1, 0 }, 0, 0)] // an end of the edge
+    [InlineData(new[] { 13, 1, 0 }, 2, -1)] // along the blend
+    [InlineData(new[] { 13, 9, 0 }, 0, -1)] // a curve the blend has no side for
+    [InlineData(new[] { 13, 1, 2 }, 0, -1)] // no cap
+    [InlineData(new[] { 14, 1, 1 }, 0, -1)] // an edge where two sides meet
+    public void ABlendEdgeThatIsNotAnEdgeOfASideOnACapAcrossTheAxisIsRefused(int[] edge, int axis, int sub) =>
+        AssertRefused(BlendEdge(1, edge, axis, sub), "unrecognized-reference", "tag 7");
+
     [Fact]
     public void TheStoredValuesGiveTheStoredShape()
     {
@@ -207,6 +290,71 @@ public class FamilyModelBuilderTests
         Assert.Null(Solve(aligned, 4).Refusal);
     }
 
+    // The history numbers the caps by their offsets, the larger one 0; which cap the number names was not read from the file for a
+    // dimension where the start is not below the end, so a reference that depends on the number is not read there, but for the end of
+    // a curve that the point the dimension keeps for it tells (below). The edge of a curve across the axis of the dimension is where
+    // the curve is on either cap.
+    [Theory]
+    [InlineData(3, 2)] // the start above the end
+    [InlineData(2, 2)] // no depth
+    public void AnEdgeOfAnExtrusionWhoseStartIsNotBelowItsEndIsOnlyReadAcrossTheDimension(double start, double end)
+    {
+        var leaf = SyntheticFamily.Leaf().WithExtrusion(e => e with
+        {
+            Start = start, End = end, EdgeHistory = new Dictionary<int, int[]> { [6] = [1, 0, 0] },
+        });
+
+        // Along the extrusion, and along the curve at its end.
+        AssertRefused(leaf.Add(SyntheticFamily.Alignment(35, 2, (8, 0, -1), (SyntheticFamily.Extrusion, 6, -1))),
+            "unrecognized-reference", "tag 6");
+        AssertRefused(leaf.Add(SyntheticFamily.Alignment(35, 0, (3, 0, -1), (SyntheticFamily.Extrusion, 6, 1))),
+            "unrecognized-reference", "tag 6");
+        // Across the curve, which the line of the profile places whichever cap the edge is on.
+        Assert.Null(Solve(leaf.Add(SyntheticFamily.Alignment(35, 1, (5, 0, -1), (SyntheticFamily.Extrusion, 6, -1)))).Refusal);
+    }
+
+    [Fact]
+    public void AnEdgeOfAnExtrusionWhoseStartIsBelowItsEndIsReadAlongTheExtrusionToo()
+    {
+        var leaf = SyntheticFamily.Leaf().WithExtrusion(e => e with { EdgeHistory = new Dictionary<int, int[]> { [6] = [1, 0, 0] } });
+
+        Assert.Null(Solve(leaf.Add(SyntheticFamily.Alignment(35, 2, (8, 0, -1), (SyntheticFamily.Extrusion, 6, -1)))).Refusal);
+    }
+
+    // Where the start is above the end, the right plane is aligned to the right end of the edge of the front curve on the cap with
+    // the larger offset (the start cap, number 0), as the point the dimension keeps for the edge says: it is the end of the line of
+    // that curve on that cap, whichever end the number of the end of the edge names.
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void AnEdgeEndOfAnExtrusionWhoseStartIsAboveItsEndIsTheOneThePointOfTheDimensionLiesAt(int sub)
+    {
+        var leaf = SyntheticFamily.Leaf().Without(31).WithExtrusion(e => e with
+        {
+            Start = 3, End = 2, EdgeHistory = new Dictionary<int, int[]> { [6] = [1, 0, 0] },
+        });
+        FamilyRecords Aligned(double[] point) => leaf.Add(SyntheticFamily.Alignment(31, 0, (3, 0, -1), (SyntheticFamily.Extrusion, 6, sub))
+            with { RefPoints = [[1.5, 0, 0], point] });
+
+        // The right end of the front curve, on the plane of the start cap: the width moves it and the caps stay (the model has the
+        // lower one first).
+        var (corners, low, high) = Shape(Aligned([1.5, -0.5, 3]), 4);
+        Assert.Equal([(-2, -0.5), (2, -0.5), (2, 0.5), (-2, 0.5)], corners);
+        Assert.Equal(2, low, 1e-12);
+        Assert.Equal(3, high, 1e-12);
+
+        // The left end is another place: the right plane would be held to it, and the width could not move it.
+        Assert.NotNull(Solve(Aligned([-1.5, -0.5, 3]), 4).Refusal);
+        // A point that is at neither end of the line on that cap (on the other cap, between the ends, off the curve), a point with
+        // no coordinates for the axes and a dimension that keeps no points name no end.
+        foreach (double[] point in new double[][] { [1.5, -0.5, 2], [0, -0.5, 3], [1.5, 0.5, 3], [1.5, -0.5] })
+            AssertRefused(Aligned(point), "unrecognized-reference", "tag 6");
+        AssertRefused(leaf.Add(SyntheticFamily.Alignment(31, 0, (3, 0, -1), (SyntheticFamily.Extrusion, 6, sub))), "unrecognized-reference", "tag 6");
+        // The same reference twice in one dimension has two points, and none is taken.
+        AssertRefused(leaf.Add(SyntheticFamily.Alignment(31, 0, (SyntheticFamily.Extrusion, 6, sub), (SyntheticFamily.Extrusion, 6, sub))
+            with { RefPoints = [[1.5, -0.5, 3], [1.5, -0.5, 3]] }), "unrecognized-reference", "tag 6");
+    }
+
     [Fact]
     public void AWholeCapEdgeAlongTheExtrusionIsItsCap()
     {
@@ -269,6 +417,84 @@ public class FamilyModelBuilderTests
             "unrecognized-reference", $"{name} of sketch 40");
     }
 
+    // The leaf as a triangle: its front is the base, held at its ends by the left and right planes, and its two other sides rise to
+    // the apex at a right angle, which is the only thing that places the apex.
+    internal static FamilyRecords RightAngleRoof(bool rightAngle = true)
+    {
+        var leaf = SyntheticFamily.Leaf().Without(31).Without(32).Without(33);
+        var extrusion = leaf.Extrusions[0];
+        return leaf.Add(SyntheticFamily.Alignment(35, 0, (3, 0, -1), (41, 0, 1))).Add(SyntheticFamily.Alignment(36, 0, (2, 0, -1), (41, 0, 0))) with
+        {
+            Lines = [.. leaf.Lines.Where(line => line.Id != 44).Select(line => line.Id == 42 ? line with { End = [0, 1, 0] }
+                : line.Id == 43 ? line with { Start = [0, 1, 0], End = [-1.5, -0.5, 0] } : line)],
+            Joints = [new(41, 1, 42, 0), new(42, 1, 43, 0), new(43, 1, 41, 0)],
+            Extrusions = [extrusion with
+            {
+                Loops = [[0, 1, 2]],
+                ProfileCurves = extrusion.ProfileCurves.Where(pair => pair.Key < 3).ToDictionary(pair => pair.Key, pair => pair.Value),
+                FaceHistory = extrusion.FaceHistory.Where(pair => pair.Key < 5).ToDictionary(pair => pair.Key, pair => pair.Value),
+            }],
+            Constraints =
+            [
+                new(40, "VarSketchPPConstrObj"), new(40, "VarSketchHorVerConstrObj", 41),
+                .. rightAngle ? new FamilySketchConstraint[] { new(40, "VarSketchLSegPerpToLSegConstrObj", 42, 43) } : [],
+            ],
+        };
+    }
+
+    // The roof whose base is a locked length from the right plane: the width moves the whole of it.
+    internal static FamilyRecords RigidRoof() => RightAngleRoof().Without(36)
+        .Add(SyntheticFamily.Linear(36, 0, 12, [(41, 0, 0), (41, 0, 1)], [FamilyRules.LockedSegmentFlag], [-1], [3]));
+
+    // Each side of a right angle between two slanted sides keeps the direction it is drawn at, so they move as they are with the base.
+    [Theory]
+    [InlineData(3, 0)]
+    [InlineData(4, 0.5)]
+    [InlineData(1, -1)]
+    public void ARightAngleBetweenSlantedSidesHoldsTheDirectionOfEach(double width, double moved)
+    {
+        var (corners, _, _) = Shape(RigidRoof(), width, 2);
+
+        Assert.Equal([(-1.5 + moved, -0.5), (1.5 + moved, -0.5), (moved, 1)], corners);
+    }
+
+    // A wider base leaves the two sides more ways to stay at a right angle than one, and none is known to be the one Revit takes.
+    [Theory]
+    [InlineData(3, null)]
+    [InlineData(4, "unverified-anchor")]
+    [InlineData(1, "unverified-anchor")]
+    public void ARightAngleBetweenSlantedSidesOfOtherLengthsIsRefused(double width, string? code) =>
+        Assert.Equal(code, Solve(RightAngleRoof(), width).Refusal?.Code);
+
+    // A side whose slope a label gives turns with it, and the right angle would turn the other side too, which no relation of the model
+    // does: the family is refused, though a locked angle holds the other side as well.
+    [Fact]
+    public void ARightAngleOfASideThatALabelTurnsIsRefused()
+    {
+        var roof = RightAngleRoof();
+        roof = roof with
+        {
+            Lines = [.. roof.Lines.Select(line => line.Id == 42 ? line with { End = [0.9, 0.7, 0] } : line.Id == 43 ? line with { Start = [0.9, 0.7, 0] } : line)],
+            AngularDimensions =
+            [
+                new(37, [new(43, 0, -1), new(5, 0, -1)], AngleParameter, Math.Atan(0.5), 12, FamilyRules.LockedSegmentFlag, false),
+                new(38, [new(42, 0, -1), new(5, 0, -1)], -1, Math.Atan(2), 12, FamilyRules.LockedSegmentFlag, false),
+            ],
+            Referrers =
+            [
+                .. roof.Referrers, new(37, "AngularDim", "GeomSegInPlaneRef.GeomRef.m_elemId", 43), new(38, "AngularDim", "GeomSegInPlaneRef.GeomRef.m_elemId", 42),
+            ],
+        };
+
+        AssertRefused(roof, "unrecognized-reference", "VarSketchLSegPerpToLSegConstrObj of sketch 40");
+        // Without the right angle the two angles place the apex.
+        Assert.Null(FamilyModelBuilder.Build(roof with { Constraints = [.. roof.Constraints.Where(c => c.OtherCurveId == null)] }).Refusal);
+    }
+
+    [Fact]
+    public void ASlantedApexNothingHoldsButARightAngleIsUnderdetermined() =>
+        Assert.Equal("underdetermined", Solve(RightAngleRoof(rightAngle: false)).Refusal?.Code);
+
     [Fact]
     public void ALineThatLeavesThePlaneOfTheSketchIsUnsupported() =>
         AssertRefused(SyntheticFamily.Leaf().WithLine(42, line => line with { End = [1.5, 0.5, 0.2] }),
@@ -276,8 +502,8 @@ public class FamilyModelBuilderTests
 
     // The leaf with its back side shorter at the right: the end of the lower side stays on the right plane, and the end of the
     // upper side is half a foot from it, so the side between them is slanted.
-    internal static FamilyRecords Trapezoid() => SyntheticFamily.Leaf().Without(31)
-        .WithLine(42, line => line with { End = [1.0, 0.5, 0] }).WithLine(43, line => line with { Start = [1.0, 0.5, 0] })
+    internal static FamilyRecords Trapezoid(double upper = 1.0) => SyntheticFamily.Leaf().Without(31)
+        .WithLine(42, line => line with { End = [upper, 0.5, 0] }).WithLine(43, line => line with { Start = [upper, 0.5, 0] })
         .Add(SyntheticFamily.Alignment(35, 0, (3, 0, -1), (41, 0, 1)))
         .Add(SyntheticFamily.Linear(36, 0, 12, [(43, 0, 0), (3, 0, -1)], [1], [-1], [0.5])) with
         {
@@ -290,11 +516,13 @@ public class FamilyModelBuilderTests
     /// in place of the length from the right plane to its upper end (or as well as it, with <paramref name="length"/>). The
     /// side runs half a foot to the left for each foot to the back: the file draws it at atan 2 from the front plane and the
     /// front side, and at atan 0.5 from the right plane and the left side. A <paramref name="second"/> angle to another of
-    /// them holds it as well; <paramref name="reversed"/> draws the side from its upper end.</summary>
+    /// them holds it as well; <paramref name="reversed"/> draws the side from its upper end; with <paramref name="upper"/> of 2
+    /// it leans to the right (half a foot) instead.</summary>
     internal static FamilyRecords SlopedTrapezoid(long depth, long segmentFlags, int plane = 5, double? value = null,
-        bool length = false, long parameter = -1, int? second = null, bool reversed = false, long? secondFlags = null)
+        bool length = false, long parameter = -1, int? second = null, bool reversed = false, long? secondFlags = null,
+        double upper = 1.0)
     {
-        var records = (length ? Trapezoid() : Trapezoid().Without(36)).Without(23)
+        var records = (length ? Trapezoid(upper) : Trapezoid(upper).Without(36)).Without(23)
             .Add(SyntheticFamily.Linear(23, 1, 8, [(5, 0, -1), (6, 0, -1)], [0], [depth], [1]));
         if (reversed) records = Reversed(records, 42);
         FamilyAngularDimension Angle(int id, int other, double? angle, long flags) =>
@@ -397,16 +625,385 @@ public class FamilyModelBuilderTests
             FamilySolver.Solve(model, new Dictionary<long, double> { [Width] = 4, [Height] = 2, [Depth] = 2 }).Refusal?.Code);
     }
 
-    // A label would turn the side by the value of a type, which no relation of the model follows; an angle the file does not
-    // draw the side at measures something else; the level the sketch is drawn on is no plane the side leans from.
+    // A label on an angle to the front plane turns the side by the value of a type: the depth puts both its ends across the
+    // plane (a foot apart at the saved depth), so the angle puts the end that nothing else puts, along the plane; the side leans
+    // the way the file draws it.
     [Theory]
-    [InlineData(5, null, AngleParameter)]
+    [InlineData(1.0, 1.0)]
+    [InlineData(2.0, 1.0)]
+    [InlineData(1.0, 3.0)]
+    public void ALabelledAngleOfASlantedSideTurnsItFromThePlane(double depth, double tangent)
+    {
+        var records = SlopedTrapezoid(Depth, FamilyRules.LockedSegmentFlag, 5, parameter: AngleParameter);
+        double angle = Math.Atan(tangent);
+
+        var model = Model(records);
+        var solution = FamilySolver.Solve(model,
+            new Dictionary<long, double> { [Width] = 3, [Height] = 2, [Depth] = depth, [AngleParameter] = angle });
+        Assert.Null(solution.Refusal);
+        var corners = Assert.Single(model.Extrusions).Loops[0]
+            .Select(v => (Math.Round(solution.Positions![v.X], 9), Math.Round(solution.Positions[v.Y], 9))).ToList();
+        // The side runs from the right front corner back: depth along y, a depth over the tangent along x, to the left.
+        Assert.Equal((Math.Round(1.5 - depth / tangent, 9), Math.Round(depth / 2, 9)), corners[2]);
+        Assert.Equal((1.5, -Math.Round(depth / 2, 9)), corners[1]);
+    }
+
+    // From the right plane the side runs the other way round: a depth along the plane puts the end across it by the tangent.
+    [Theory]
+    [InlineData(1.0, 0.5)]
+    [InlineData(2.0, 0.25)]
+    [InlineData(1.0, 2.0)]
+    public void ALabelledAngleToAPlaneAlongTheDepthPutsTheEndAcrossIt(double depth, double tangent)
+    {
+        var model = Model(SlopedTrapezoid(Depth, FamilyRules.LockedSegmentFlag, 3, parameter: AngleParameter));
+        var solution = FamilySolver.Solve(model,
+            new Dictionary<long, double> { [Width] = 3, [Height] = 2, [Depth] = depth, [AngleParameter] = Math.Atan(tangent) });
+
+        Assert.Null(solution.Refusal);
+        var corner = Assert.Single(model.Extrusions).Loops[0][2];
+        Assert.Equal((Math.Round(1.5 - depth * tangent, 9), Math.Round(depth / 2, 9)),
+            (Math.Round(solution.Positions![corner.X], 9), Math.Round(solution.Positions[corner.Y], 9)));
+    }
+
+    // The side leans the way the file draws it, to the left or to the right, whichever end it is drawn from, and from either
+    // plane: the sign of its two runs in the file is the way each type turns it.
+    [Theory]
+    [InlineData(5, false, false)]
+    [InlineData(5, true, false)]
+    [InlineData(5, false, true)]
+    [InlineData(5, true, true)]
+    [InlineData(3, false, false)]
+    [InlineData(3, true, false)]
+    [InlineData(3, false, true)]
+    [InlineData(3, true, true)]
+    public void ALabelledAngleOfASlantedSideLeansTheWayTheFileDrawsIt(int plane, bool right, bool reversed)
+    {
+        var model = Model(SlopedTrapezoid(Depth, FamilyRules.LockedSegmentFlag, plane, parameter: AngleParameter, reversed: reversed,
+            upper: right ? 2.0 : 1.0));
+        // Twice as deep as saved, and the angle turned so that the side runs one along for each across (from the front plane) or
+        // each along for one across (from the right plane).
+        var solution = FamilySolver.Solve(model,
+            new Dictionary<long, double> { [Width] = 3, [Height] = 2, [Depth] = 2, [AngleParameter] = Math.PI / 4 });
+
+        Assert.Null(solution.Refusal);
+        var corner = Assert.Single(model.Extrusions).Loops[0][2];
+        double lean = right ? 1 : -1;
+        Assert.Equal((Math.Round(1.5 + lean * 2, 9), 1.0),
+            (Math.Round(solution.Positions![corner.X], 9), Math.Round(solution.Positions[corner.Y], 9)));
+    }
+
+    // A right angle runs the side across the plane with no run along it. Where the relations put the run along and one end across,
+    // no end across is where the angle puts it; where they put both ends across and one end along, the side would run no way along
+    // whatever the ends across are, which the angle then does not hold: both are refused. A hair off a right angle is no right
+    // angle (the tangent is large, and the type is computed or not by its shape).
+    [Theory]
+    [InlineData(3, Math.PI / 2, "inconsistent")]
+    [InlineData(3, -Math.PI / 2, "inconsistent")]
+    [InlineData(3, double.NaN, "inconsistent")]
+    [InlineData(3, Math.PI / 2 + 1e-12, "inconsistent")]
+    [InlineData(5, Math.PI / 2, "inconsistent")]
+    [InlineData(5, Math.PI / 2 + 1e-12, "inconsistent")]
+    [InlineData(5, Math.PI / 2 - 1e-6, null)]
+    public void ALabelledRightAngleOfASlantedSideIsRefused(int plane, double angle, string? code)
+    {
+        var model = Model(SlopedTrapezoid(Depth, FamilyRules.LockedSegmentFlag, plane, parameter: AngleParameter));
+        var solution = FamilySolver.Solve(model,
+            new Dictionary<long, double> { [Width] = 3, [Height] = 2, [Depth] = 1, [AngleParameter] = angle });
+
+        Assert.Equal(code, solution.Refusal?.Code);
+    }
+
+    // With the ends across the plane level there is no run across for a right angle to tell apart from one along it: the side
+    // would have no length, and the right angle is refused as it is with them apart.
+    [Theory]
+    [InlineData(5)]
+    [InlineData(3)]
+    public void ALabelledRightAngleOfALevelSideIsRefused(int plane)
+    {
+        var model = Model(SlopedTrapezoid(Depth, FamilyRules.LockedSegmentFlag, plane, parameter: AngleParameter));
+
+        var refusal = FamilySolver.Solve(model,
+            new Dictionary<long, double> { [Width] = 3, [Height] = 2, [Depth] = 0, [AngleParameter] = Math.PI / 2 }).Refusal;
+
+        Assert.Equal("inconsistent", refusal?.Code);
+    }
+
+    // An angle of none is no slope Revit was shown to give the side: refused, with the ends across the plane apart or level.
+    [Theory]
+    [InlineData(1.0, "inconsistent")]
+    [InlineData(0.0, "inconsistent")]
+    public void ALabelledAngleOfNoneOfASlantedSideLeavesNoWayAlong(double depth, string code)
+    {
+        var model = Model(SlopedTrapezoid(Depth, FamilyRules.LockedSegmentFlag, 5, parameter: AngleParameter));
+
+        var refusal = FamilySolver.Solve(model,
+            new Dictionary<long, double> { [Width] = 3, [Height] = 2, [Depth] = depth, [AngleParameter] = 0 }).Refusal;
+
+        Assert.Equal(code, refusal?.Code);
+        Assert.Equal("37", refusal!.Detail);
+    }
+
+    // What the relations determine does not depend on the values: the check of the structure gives every label the value 0, an
+    // angle that turns the side along the plane and so puts nothing from it, and still finds the model determined.
+    [Theory]
+    [InlineData(5)]
+    [InlineData(3)]
+    public void TheStructureOfALabelledAngleOfASlantedSideDoesNotDependOnItsValue(int plane)
+    {
+        var model = Model(SlopedTrapezoid(Depth, FamilyRules.LockedSegmentFlag, plane, parameter: AngleParameter));
+        var zero = model.Equations.Select(equation => equation.ParameterId).OfType<long>().Distinct().ToDictionary(id => id, _ => 0.0);
+
+        Assert.NotEqual("underdetermined", FamilySolver.Solve(model, zero, structureOnly: true).Refusal?.Code);
+    }
+
+    // The upper end of the side stays where the angle puts it only if the relations leave it free: with its length from the
+    // right plane held as well, the angle has to agree with that length (a type that turns the side otherwise contradicts it).
+    [Fact]
+    public void ALabelledAngleOfASlantedSideHeldByALengthToItsEndHasToAgreeWithIt()
+    {
+        var model = Model(SlopedTrapezoid(Depth, FamilyRules.LockedSegmentFlag, 5, length: true, parameter: AngleParameter));
+        var values = new Dictionary<long, double> { [Width] = 4, [Height] = 2, [Depth] = 1, [AngleParameter] = Math.Atan(2) };
+
+        Assert.Null(FamilySolver.Solve(model, values).Refusal);
+        values[AngleParameter] = Math.Atan(1);
+        Assert.Equal("inconsistent", FamilySolver.Solve(model, values).Refusal?.Code);
+    }
+
+    // An angle the file does not draw the side at measures something else, labelled or not; the level the sketch is drawn on is no
+    // plane the side leans from.
+    [Theory]
     [InlineData(5, 1.0, -1L)]
+    [InlineData(5, 1.0, AngleParameter)]
     [InlineData(3, 1.0, -1L)]
     [InlineData(7, null, -1L)]
+    [InlineData(7, null, AngleParameter)]
     public void AnyOtherAngleOfASlantedSideIsRefused(int plane, double? value, long parameter) =>
         AssertRefused(SlopedTrapezoid(Depth, FamilyRules.LockedSegmentFlag, plane, value, parameter: parameter),
             "unrecognized-reference", "AngularDim 37");
+
+    private static List<(double X, double Y)> LabelledCorners(FamilyRecords records, double width, double depth, double angle)
+    {
+        var model = Model(records);
+        var solution = FamilySolver.Solve(model, new Dictionary<long, double>
+            { [Width] = width, [Height] = 2, [Depth] = depth, [AngleParameter] = angle });
+        Assert.Null(solution.Refusal);
+        return [.. Assert.Single(model.Extrusions).Loops[0]
+            .Select(v => (Math.Round(solution.Positions![v.X], 9), Math.Round(solution.Positions[v.Y], 9)))];
+    }
+
+    /// <summary>The <see cref="SlopedTrapezoid"/> whose angle to the front plane is labelled, saved on the acute side of a right
+    /// angle or on the obtuse one.</summary>
+    private static FamilyRecords Labelled(bool obtuse) => SlopedTrapezoid(Depth, FamilyRules.LockedSegmentFlag,
+        value: obtuse ? Math.PI - DrawnAngle(5) : DrawnAngle(5), parameter: AngleParameter);
+
+    // The label of an angle turns the side by the value a type gives it, leaning the way the file draws it: the side runs as far
+    // along the plane as its depth over the tangent of the label, with the label on the side of a right angle that it was saved on.
+    [Theory]
+    [InlineData(4, 2, 2.0, false, 1.0)]
+    [InlineData(4, 2, 4.0, false, 1.5)]
+    [InlineData(4, 2, 4.0, true, 1.5)]
+    [InlineData(3, 1, 0.5, false, -0.5)]
+    [InlineData(3, 1, 0.5, true, -0.5)]
+    public void TheLabelOfAnAngleOfASlantedSideGivesItsSlopeInEachType(double width, double depth, double tangent, bool obtuse,
+        double upperRight)
+    {
+        double angle = Math.Atan(tangent);
+
+        Assert.Equal([(-width / 2, -depth / 2), (width / 2, -depth / 2), (upperRight, depth / 2), (-width / 2, depth / 2)],
+            LabelledCorners(Labelled(obtuse), width, depth, obtuse ? Math.PI - angle : angle));
+    }
+
+    // A label the file never saw the side at is no slope Revit was shown to give it: the other side of a right angle than the one
+    // the label was saved on, no angle at all (negative, none, a half turn or more) and the right angle itself refuse the type.
+    [Theory]
+    [InlineData(false, 2.0)]
+    [InlineData(false, Math.PI - 0.5)]
+    [InlineData(false, -0.5)]
+    [InlineData(false, -2.0)]
+    [InlineData(false, 0.0)]
+    [InlineData(false, Math.PI)]
+    [InlineData(false, 4.0)]
+    [InlineData(true, 1.0)]
+    [InlineData(true, 0.5)]
+    [InlineData(true, -2.0)]
+    [InlineData(true, 0.0)]
+    [InlineData(true, Math.PI)]
+    [InlineData(true, 4.0)]
+    public void ALabelBeyondTheRangeItWasSavedInRefusesTheType(bool obtuse, double angle)
+    {
+        var values = new Dictionary<long, double> { [Width] = 4, [Height] = 2, [Depth] = 2, [AngleParameter] = angle };
+
+        var refusal = FamilySolver.Solve(Model(Labelled(obtuse)), values).Refusal;
+
+        Assert.Equal(("inconsistent", "37"), (refusal?.Code, refusal?.Detail));
+    }
+
+    // The angle of a side that the file draws at 45 degrees to a plane is the angle to the plane across the other axis as well, so
+    // what the file saves proves nothing of which of them the label measures: refused. Unlabelled, one slope is all it keeps.
+    [Theory]
+    [InlineData(5, AngleParameter, false)]
+    [InlineData(3, AngleParameter, false)]
+    [InlineData(5, -1L, true)]
+    [InlineData(3, -1L, true)]
+    public void AnAngleOfASideDrawnAt45DegreesIsReadOnlyWithoutALabel(int plane, long parameter, bool read)
+    {
+        var records = SlopedTrapezoid(Depth, FamilyRules.LockedSegmentFlag, plane, Math.PI / 4, parameter: parameter)
+            .WithLine(42, line => line with { End = [0.5, 0.5, 0] }).WithLine(43, line => line with { Start = [0.5, 0.5, 0] });
+
+        if (read) Assert.Null(FamilyModelBuilder.Build(records).Refusal);
+        else AssertRefused(records, "unrecognized-reference", "AngularDim 37");
+    }
+
+    // The label sets the angle the side keeps from the plane the angle is measured to: to the plane across the other axis the side
+    // runs along the depth by the tangent, not the other way round.
+    [Fact]
+    public void TheLabelOfAnAngleToAnotherPlaneGivesItsSlopeFromThatPlane() =>
+        Assert.Equal([(-2, -1), (2, -1), (1.5, 1), (-2, 1)],
+            LabelledCorners(SlopedTrapezoid(Depth, FamilyRules.LockedSegmentFlag, 3, parameter: AngleParameter), 4, 2, Math.Atan(0.25)));
+
+    // A side straight up has no slope to run along the plane, and a label that is no angle none either; a type that gives no label
+    // leaves it open.
+    [Theory]
+    [InlineData(Math.PI / 2, "inconsistent", "37")]
+    [InlineData(double.NaN, "inconsistent", "37")]
+    [InlineData(null, "underdetermined", "103")]
+    public void ALabelThatGivesASlantedSideNoSlopeRefusesTheType(double? angle, string code, string detail)
+    {
+        var values = new Dictionary<long, double> { [Width] = 4, [Height] = 2, [Depth] = 2 };
+        if (angle is double given) values[AngleParameter] = given;
+
+        var refusal = FamilySolver.Solve(Model(SlopedTrapezoid(Depth, FamilyRules.LockedSegmentFlag, parameter: AngleParameter)),
+            values).Refusal;
+
+        Assert.Equal((code, detail), (refusal?.Code, refusal?.Detail));
+    }
+
+    // The slope of the saved type is the tangent of the label it saves, not the slope the file draws: a label that gives another
+    // slope, or none, does not reproduce the stored state, however well the drawing agrees with itself.
+    [Theory]
+    [InlineData(false, 0.0, true)]
+    [InlineData(false, 1e-9, true)]
+    [InlineData(false, 1e-3, false)]
+    [InlineData(false, -0.3, false)]
+    [InlineData(true, 0.0, true)]
+    [InlineData(true, 1e-3, false)]
+    public void TheSavedStateHoldsTheSlopeItsLabelGives(bool obtuse, double off, bool reproduced)
+    {
+        var model = Model(Labelled(obtuse));
+        double drawn = obtuse ? Math.PI - DrawnAngle(5) : DrawnAngle(5);
+        var stored = new Dictionary<int, IReadOnlyList<GeoFace>>
+        {
+            [model.Extrusions[0].ElementId] = FamilyExtrusionBuilder.Faces(model.Extrusions[0],
+                [.. model.Variables.Select(variable => variable.Stored)], _ => 40),
+        };
+        var values = new Dictionary<long, double> { [Width] = 3, [Height] = 2, [Depth] = 1, [AngleParameter] = drawn + off };
+
+        var refusal = FamilySavedState.Check(model, values, (_, _) => 40, stored);
+
+        (string?, string?) expected = reproduced ? (null, null) : ("saved-state-mismatch", "relation of 37");
+        Assert.Equal(expected, (refusal?.Code, refusal?.Detail));
+    }
+
+    // A label saved on the other side of a right angle than the drawing leans, or no angle at all, is no slope the saved type has.
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void TheSavedStateRefusesALabelOnTheOtherSideOfARightAngle(bool obtuse, bool otherSide)
+    {
+        var model = Model(Labelled(obtuse));
+        double drawn = obtuse ? Math.PI - DrawnAngle(5) : DrawnAngle(5);
+        var stored = new Dictionary<int, IReadOnlyList<GeoFace>>
+        {
+            [model.Extrusions[0].ElementId] = FamilyExtrusionBuilder.Faces(model.Extrusions[0],
+                [.. model.Variables.Select(variable => variable.Stored)], _ => 40),
+        };
+        foreach (double label in new[] { otherSide ? Math.PI - drawn : drawn + 1, double.NaN, Math.PI / 2 })
+        {
+            var values = new Dictionary<long, double> { [Width] = 3, [Height] = 2, [Depth] = 1, [AngleParameter] = label };
+
+            var refusal = FamilySavedState.Check(model, values, (_, _) => 40, stored);
+
+            Assert.Equal(("saved-state-mismatch", "relation of 37"), (refusal?.Code, refusal?.Detail));
+        }
+    }
+
+    // A side whose slope a label gives may be the oldest element of a group nothing else holds (here the depth of the box, which no
+    // plane holds any more): the group stays where the file has it, but a side that turns cannot stay. Which of its runs, or its
+    // length, Revit then keeps was not established, so a type that turns the side is refused; the saved slope is computed.
+    [Fact]
+    public void ASideWhoseSlopeALabelGivesIsNoElementThatHoldsAGroupWhereItTurns()
+    {
+        var records = SlopedTrapezoid(Depth, FamilyRules.LockedSegmentFlag, 5, parameter: AngleParameter).Without(30).Without(32).Without(23);
+        // The side was drawn before the other sides, after the planes.
+        records = records with { SourceIds = new Dictionary<int, long> { [42] = 10 } };
+        var model = Model(records);
+        Dictionary<long, double> Type(double tangent) =>
+            new() { [Width] = 3, [Height] = 2, [Depth] = 1, [AngleParameter] = Math.Atan(tangent) };
+
+        Assert.Null(FamilySolver.Solve(model, Type(2)).Refusal);
+        var turned = FamilySolver.Solve(model, Type(1)).Refusal;
+        Assert.Equal(("unverified-anchor", "42"), (turned?.Code, turned?.Detail));
+    }
+
+    // A second angle of the side holds it only as the same relation: the same label to a plane across the same axis. An unlabelled
+    // one, or another label, would hold the slope the file draws, which the label turns.
+    [Theory]
+    [InlineData(3, AngleParameter)]
+    [InlineData(3, -1L)]
+    [InlineData(3, 104L)]
+    [InlineData(41, -1L)]
+    [InlineData(41, 104L)]
+    [InlineData(5, -1L)]
+    [InlineData(5, 104L)]
+    public void AnotherAngleOfASideWhoseLabelGivesItsSlopeIsRefusedUnlessItIsTheSameRelation(int second, long parameter)
+    {
+        var records = SlopedTrapezoid(Depth, FamilyRules.LockedSegmentFlag, parameter: AngleParameter, second: second);
+        records = records with
+        {
+            AngularDimensions = [.. records.AngularDimensions!.Select(angle => angle.Id == 38 ? angle with { ParameterId = parameter } : angle)],
+        };
+
+        AssertRefused(records, "unrecognized-reference", "AngularDim 38");
+    }
+
+    // The same label to the plane or to the side along the same axis is the relation it holds. A label holds one value, so a second
+    // angle saved on the other side of a right angle than the first is no relation of it.
+    [Theory]
+    [InlineData(5, false)]
+    [InlineData(41, false)]
+    [InlineData(5, true)]
+    [InlineData(41, true)]
+    public void AnotherAngleToAPlaneAcrossTheSameAxisHoldsTheSameLabelledSlopeOnTheSameSideOnly(int second, bool otherSide)
+    {
+        var records = SlopedTrapezoid(Depth, FamilyRules.LockedSegmentFlag, parameter: AngleParameter, second: second);
+        records = records with
+        {
+            AngularDimensions = [.. records.AngularDimensions!.Select(angle => angle.Id == 38 && otherSide
+                ? angle with { Value = Math.PI - angle.Value } : angle)],
+        };
+
+        if (otherSide) AssertRefused(records, "unrecognized-reference", "AngularDim 38");
+        else Assert.Equal([(-2, -1), (2, -1), (1.5, 1), (-2, 1)], LabelledCorners(records, 4, 2, Math.Atan(4)));
+    }
+
+    // An unlabelled angle of the side that comes first holds the slope the file draws, which a label after it would turn: refused
+    // as it is when the label comes first (AnotherAngleOfASideWhoseLabelGivesItsSlopeIsRefusedUnlessItIsTheSameRelation), also
+    // where it is the same plane.
+    [Theory]
+    [InlineData(3)]
+    [InlineData(5)]
+    [InlineData(41)]
+    public void AnUnlabelledAngleOfASideBeforeALabelledOneIsRefusedAsAfterIt(int first)
+    {
+        var records = SlopedTrapezoid(Depth, FamilyRules.LockedSegmentFlag, first, second: 5);
+        records = records with
+        {
+            AngularDimensions = [.. records.AngularDimensions!.Select(angle => angle.Id == 38
+                ? angle with { ParameterId = AngleParameter } : angle)],
+        };
+
+        AssertRefused(records, "unrecognized-reference", "AngularDim 38");
+    }
 
     [Fact]
     public void ASlantedDimensionIsUnsupported()
@@ -439,7 +1036,7 @@ public class FamilyModelBuilderTests
             "unsupported-construct", "FamilyInstance 70");
 
     [Theory]
-    [InlineData(false, 4)]
+    [InlineData(false, 2)]
     [InlineData(false, 14)]
     [InlineData(true, 8)]
     public void UnknownDimensionFlagsRefuse(bool alignment, long flags)
@@ -450,6 +1047,32 @@ public class FamilyModelBuilderTests
         {
             Dimensions = leaf.Dimensions.Select(d => d.Id == id ? d with { Flags = flags } : d).ToList(),
         }, "unrecognized-reference", id.ToString());
+    }
+
+    // The flags 4 of a length and the flags 6 of an alignment are read, and hold what the dimension holds with the flags it has.
+    [Theory]
+    [InlineData(false, 4)]
+    [InlineData(true, 6)]
+    public void TheFlags4OfALengthAndTheFlags6OfAnAlignmentAreRead(bool alignment, long flags)
+    {
+        var leaf = SyntheticFamily.Leaf();
+        int id = alignment ? 30 : 21;
+
+        var (corners, start, end) = Shape(leaf with
+        {
+            Dimensions = leaf.Dimensions.Select(d => d.Id == id ? d with { Flags = flags, SegmentFlags = [FamilyRules.LockedSegmentFlag] } : d).ToList(),
+        });
+
+        var (savedCorners, savedStart, savedEnd) = Shape(leaf);
+        Assert.Equal(savedCorners, corners);
+        Assert.Equal((savedStart, savedEnd), (start, end));
+
+        // Only a locked one was seen, so an unlocked one, or an angle with such flags, stays unknown.
+        AssertRefused(leaf with
+        {
+            Dimensions = leaf.Dimensions.Select(d => d.Id == id ? d with { Flags = flags, SegmentFlags = [FamilyRules.UnlockedSegmentFlag] } : d).ToList(),
+        }, "unrecognized-reference", $"{id}");
+        Assert.False(FamilyRules.IsKnownDimensionFlags(alignment, flags));
     }
 
     // Revit marks an unlocked alignment as not locked, and what it holds is not known: both its sides stay where the file has
@@ -471,6 +1094,70 @@ public class FamilyModelBuilderTests
         Assert.Null(Solve(records).Refusal);
         var refusal = Solve(records, width: 4).Refusal;
         Assert.Equal(("unverified-anchor", "31"), (refusal?.Code, refusal?.Detail));
+    }
+
+    private const int RegionSketch = 90, RegionLine = 91, RegionDimension = 95;
+
+    /// <summary>The leaf with a filled region (the sketch 90 of a FilledRegion, a line of it) and a locked alignment of that line to
+    /// <paramref name="other"/> along the first axis; <paramref name="labelled"/> adds a length that names the line too.</summary>
+    private static FamilyRecords WithRegionAlignedTo(int other, bool labelled = false)
+    {
+        var leaf = SyntheticFamily.Leaf();
+        var records = leaf with
+        {
+            Planes = other < 100 ? leaf.Planes : [.. leaf.Planes, new(other, "RefPlane", 12, [1.5, 0, 0], [1, 0, 0])],
+            Lines = [.. leaf.Lines, new(RegionLine, RegionSketch, true, [1.5, -3, 0], [1.5, -2, 0])],
+            Dimensions = [.. leaf.Dimensions, SyntheticFamily.Alignment(RegionDimension, 0, (other, 0, -1), (RegionLine, 0, -1))],
+            Referrers =
+            [
+                .. leaf.Referrers,
+                new(RegionDimension, "Alignment", "GeomSegInPlaneRef.GeomRef.m_elemId", other),
+                new(RegionDimension, "Alignment", "GeomSegInPlaneRef.GeomRef.m_elemId", RegionLine),
+                new(RegionSketch, "VarSketch", "ElementIdIndexPairSet.ElementIdPlusIndex.m_elementId", RegionLine),
+                new(99, "FilledRegion", "SketchedRegion.m_sketchId", RegionSketch),
+            ],
+        };
+        return labelled
+            ? records.Add(SyntheticFamily.Linear(96, 0, 12, [(1, 0, -1), (RegionLine, 0, -1)], [FamilyRules.LockedSegmentFlag], [-1], [1.5]))
+                .Add(new FamilyReferrer(96, "LinearDimString", "GeomSegInPlaneRef.GeomRef.m_elemId", RegionLine))
+            : records;
+    }
+
+    // A filled region is a drawing of one view that no solid depends on: a locked alignment of its line to an older plane drags the
+    // region after the plane and holds nothing of the shape.
+    [Fact]
+    public void ALockedAlignmentThatOnlyDragsAFilledRegionAfterAnOlderPlaneHoldsNothing()
+    {
+        var model = Model(WithRegionAlignedTo(3));
+
+        Assert.DoesNotContain(model.Equations, equation => equation.SourceElementId == RegionDimension);
+    }
+
+    // Where the plane is younger than the region line, the alignment moves the plane (the older stays), which is not read; and a
+    // length that names the line as well holds the region by itself: the alignment is read as any other then, and is not dropped.
+    [Theory]
+    [InlineData(120, false)]
+    [InlineData(3, true)]
+    public void AnAlignmentToAFilledRegionThatIsNotJustDraggedIsNotDropped(int other, bool labelled)
+    {
+        var (model, refusal) = FamilyModelBuilder.Build(WithRegionAlignedTo(other, labelled));
+
+        Assert.True(refusal != null || model!.Equations.Any(equation => equation.SourceElementId == RegionDimension),
+            "the alignment of the region line is neither read nor refused");
+    }
+
+    // A right side that nothing keeps along its axis, whose place a locked length gives and an unlocked length to the right plane
+    // asks to follow that plane: Revit may turn the side to meet it, which the model does not follow, so the width that moves the
+    // plane is refused. With the side kept by a lock to the plane the unlocked length is implied and moves nothing.
+    [Fact]
+    public void AnUnlockedLengthToAnEndOfALineNothingKeepsAlongItsAxisHasToHold()
+    {
+        var records = SyntheticFamily.Leaf().Without(31)
+            .Add(SyntheticFamily.Linear(36, 0, 8, [(1, 0, -1), (42, 0, 1)], [FamilyRules.LockedSegmentFlag], [-1], [1.5]))
+            .Add(SyntheticFamily.Linear(37, 0, 8, [(3, 0, -1), (42, 0, 1)], [FamilyRules.UnlockedSegmentFlag], [-1], [0]));
+
+        Assert.Null(Solve(records).Refusal);
+        Assert.Equal("inconsistent", Solve(records, width: 4).Refusal?.Code);
     }
 
     private static FamilyRecords Unlocked(int alignment)
@@ -598,6 +1285,27 @@ public class FamilyModelBuilderTests
         };
         var drawn = (records with { Planes = [.. records.Planes, new(19, "RefPlane", 14, [0.5, 0.2, 1], [x, y, z])] })
             .Add(new FamilyReferrer(19, "RefPlane", "SketchMembership.GroupMembership.m_groupId", sketch));
+
+        if (read) Model(drawn);
+        else AssertRefused(drawn, "unrecognized-reference", "RefPlane 19");
+    }
+
+    // The profile of a sweep slides along its path and across it, both in the plane of the path: a plane drawn in its sketch as the
+    // normal of that plane moves only with it, so it moves nothing where that is a pinned plane or a level.
+    [Theory]
+    [InlineData(true, 0, 1, 0, true)]
+    [InlineData(true, 0, -1, 0, true)]
+    [InlineData(true, 1, 0, 0, false)]
+    [InlineData(true, 0, 0, 1, false)]
+    [InlineData(false, 0, 1, 0, false)]
+    public void AReferencePlaneInTheProfileOfASweepMovesNothingAlongAPathPlaneThatStays(bool pinned, double x, double y, double z, bool read)
+    {
+        var sweep = SyntheticSweep.Pi();
+        var drawn = (sweep with
+        {
+            Planes = [.. sweep.Planes.Select(plane => plane.ElementId == 4 ? plane with { Pinned = pinned } : plane),
+                new(19, "RefPlane", 14, [0.5, 0.2, 1], [x, y, z])],
+        }).Add(new FamilyReferrer(19, "RefPlane", "SketchMembership.GroupMembership.m_groupId", 70));
 
         if (read) Model(drawn);
         else AssertRefused(drawn, "unrecognized-reference", "RefPlane 19");
@@ -766,12 +1474,46 @@ public class FamilyModelBuilderTests
     public void WideElementIdsKeepTheCentrePlaneAsTheOldest()
     {
         var leaf = Unanchored();
-        var ids = new Parsing.ElementIdMap([]);
         // Allocate descending keys for the sketch lines, then the three planes in source order.
-        var keys = new[] { 41, 42, 43, 44, 1, 2, 3 }.ToDictionary(id => id, id => ids.Key((long)int.MaxValue + id));
+        var wide = RemapToWideElementIds(leaf, 41, 42, 43, 44, 1, 2, 3);
+
+        Assert.Equal(Shape(leaf, 4).Corners, Shape(wide, 4).Corners);
+    }
+
+    [Theory]
+    [InlineData(39)]
+    [InlineData(Connector)]
+    public void WideElementIdsKeepSketchLineConnectorCreationOrder(int connectorId)
+    {
+        const int measuredLine = 42;
+        var leaf = OnLine(SyntheticFamily.Alignment(37, 0, (measuredLine, 0, -1), (connectorId, 1, -1)));
+        leaf = leaf with
+        {
+            Connectors = new Dictionary<int, FamilyConnectorRecord> { [connectorId] = leaf.Connectors![Connector] },
+        };
+        var wide = RemapToWideElementIds(leaf, Math.Min(connectorId, measuredLine), Math.Max(connectorId, measuredLine));
+        if (connectorId < measuredLine)
+        {
+            Assert.Equal("unrecognized-reference", FamilyModelBuilder.Build(leaf).Refusal?.Code);
+            Assert.Equal("unrecognized-reference", FamilyModelBuilder.Build(wide).Refusal?.Code);
+        }
+        else
+        {
+            var (corners, start, end) = Shape(wide, 4, 3);
+            Assert.Equal(Shape(leaf, 4, 3).Corners, corners);
+            Assert.Equal([(-2, -0.5), (2, -0.5), (2, 0.5), (-2, 0.5)], corners);
+            Assert.Equal(0, start, 1e-12);
+            Assert.Equal(3, end, 1e-12);
+        }
+    }
+
+    private static FamilyRecords RemapToWideElementIds(FamilyRecords leaf, params int[] elementIds)
+    {
+        var ids = new Parsing.ElementIdMap([]);
+        var keys = elementIds.ToDictionary(id => id, id => ids.Key((long)int.MaxValue + id));
         int Key(int id) => keys.GetValueOrDefault(id, id);
         var form = Assert.Single(leaf.Extrusions);
-        var wide = leaf with
+        return leaf with
         {
             SourceIds = keys.Values.ToDictionary(key => key, ids.SourceId),
             Planes = [.. leaf.Planes.Select(p => p with { ElementId = Key(p.ElementId) })],
@@ -784,9 +1526,8 @@ public class FamilyModelBuilderTests
             Extrusions = [form with { ProfileCurves = form.ProfileCurves.ToDictionary(p => p.Key,
                 p => p.Value with { LineId = Key(p.Value.LineId) }) }],
             Referrers = [.. leaf.Referrers.Select(r => r with { RecordId = Key(r.RecordId), TargetId = Key(r.TargetId) })],
+            Connectors = leaf.Connectors?.ToDictionary(pair => Key(pair.Key), pair => pair.Value with { Host = Key(pair.Value.Host) }),
         };
-
-        Assert.Equal(Shape(leaf, 4).Corners, Shape(wide, 4).Corners);
     }
 
     // The oldest element is a line of a sketch that holds no form (a model line), aligned with the right side: it holds the
@@ -816,6 +1557,168 @@ public class FamilyModelBuilderTests
         var refusal = Solve(records, 4).Refusal;
 
         Assert.Equal(("unverified-anchor", $"{line}"), (refusal?.Code, refusal?.Detail));
+    }
+
+    // The line of the model line family is one of the sketch of a sweep no type draws (80, which is not read): Revit was not
+    // seen to hold a group by such a line, so a type that moves the group is refused. The sketch names the sweep as its user,
+    // or names the path 61 of the sweep, which names the sweep.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ALineOfTheSketchOfAFormNoTypeDrawsDoesNotHoldItsGroup(bool throughPath)
+    {
+        var records = SyntheticFamily.HeldByModelLine();
+        records = records with
+        {
+            UndrawnForms = new HashSet<int> { 80 },
+            Referrers =
+            [
+                .. records.Referrers,
+                .. throughPath
+                    ? [new(60, "VarSketch", "SketchBase.m_userId", 61), new FamilyReferrer(61, "Path3d", "SketchBase.m_userId", 80)]
+                    : new[] { new FamilyReferrer(60, "VarSketch", "SketchBase.m_userId", 80) },
+            ],
+        };
+
+        Assert.Null(Solve(records).Refusal);
+        var refusal = Solve(records, 4).Refusal;
+
+        Assert.Equal(("unverified-anchor", "-5"), (refusal?.Code, refusal?.Detail));
+    }
+
+    // The path 61 names its sweep, or the sweep or swept blend names its path: either makes it the path of the form.
+    private static FamilyReferrer PathOfForm(string field) => field == "SketchBase.m_userId"
+        ? new(61, "Path3d", field, 80)
+        : new(80, field[..field.IndexOf('.')], field, 61);
+
+    // The path of the sweep was picked from the line: its member 62 names the line, and no sketch names the sweep.
+    [Theory]
+    [InlineData("SketchBase.m_userId")]
+    [InlineData("SweepElem.m_path3dId")]
+    [InlineData("SweptBlendElem.m_path3dId")]
+    public void ALinePickedForThePathOfASweepNoTypeDrawsDoesNotHoldItsGroup(string link)
+    {
+        var records = SyntheticFamily.HeldByModelLine();
+        records = records with
+        {
+            UndrawnForms = new HashSet<int> { 80 },
+            PathPicks = new Dictionary<int, IReadOnlySet<int>> { [61] = new HashSet<int> { -5 } },
+            Referrers =
+            [
+                .. records.Referrers,
+                PathOfForm(link),
+                new(62, "CurveElem", "Path3dMembership.GroupMembership.m_groupId", 61),
+                new(62, "CurveElem", "EdgeRefCurveData.GeomRef.m_elemId", -5),
+            ],
+        };
+
+        Assert.Null(Solve(records).Refusal);
+        var refusal = Solve(records, 4).Refusal;
+
+        Assert.Equal(("unverified-anchor", "-5"), (refusal?.Code, refusal?.Detail));
+    }
+
+    // The line of the model line family is one of a sketch that no sketch names a form for, but the form no type draws names the
+    // sketch itself: its lines hold no group, so a type that moves the group is refused.
+    [Theory]
+    [InlineData("SweepElem", "ProfileData.m_profileSketchId")]
+    [InlineData("SweepElem", "SweepElem.m_pathSketchId")]
+    [InlineData("RevolutionElem", "RevolutionElem.m_sketchId")]
+    [InlineData("ExtrusionElem", "ExtrusionElemExtrusionHelper.ExtrusionHelper.m_sketchId")]
+    [InlineData("BlendElem", "BlendElem.m_sketchIds")]
+    public void ALineOfASketchNamedOnlyByAFormNoTypeDrawsDoesNotHoldItsGroup(string form, string field)
+    {
+        var records = SyntheticFamily.HeldByModelLine();
+        records = records with
+        {
+            UndrawnForms = new HashSet<int> { 80 },
+            Referrers = [.. records.Referrers, new(80, form, field, 60)],
+        };
+
+        Assert.Null(Solve(records).Refusal);
+        var refusal = Solve(records, 4).Refusal;
+
+        Assert.Equal(("unverified-anchor", "-5"), (refusal?.Code, refusal?.Detail));
+    }
+
+    // The path of the sweep was picked from another line of the sketch: the model line is still a line of a sketch of its own
+    // and holds its group.
+    [Theory]
+    [InlineData("SketchBase.m_userId")]
+    [InlineData("SweepElem.m_path3dId")]
+    [InlineData("SweptBlendElem.m_path3dId")]
+    public void ASiblingOfALinePickedForThePathOfASweepNoTypeDrawsHoldsItsGroup(string link)
+    {
+        var records = SyntheticFamily.HeldByModelLine();
+        records = records with
+        {
+            UndrawnForms = new HashSet<int> { 80 },
+            PathPicks = new Dictionary<int, IReadOnlySet<int>> { [61] = new HashSet<int> { -6 } },
+            Lines = [.. records.Lines, new(-6, 60, true, [0, 1, 0], [1.5, 1, 0])],
+            Referrers =
+            [
+                .. records.Referrers,
+                PathOfForm(link),
+                new(62, "CurveElem", "Path3dMembership.GroupMembership.m_groupId", 61),
+                new(62, "CurveElem", "EdgeRefCurveData.GeomRef.m_elemId", -6),
+            ],
+        };
+
+        Assert.Null(Solve(records).Refusal);
+        var (corners, _, _) = Shape(records, 4);
+
+        Assert.Equal([(-2.5, -0.5), (1.5, -0.5), (1.5, 0.5), (-2.5, 0.5)], corners);
+    }
+
+    // Two ids that no element has are both read as int.MinValue (FamilyCapEdgeReaderTests): the sketch the sweep names by one
+    // is not the user an unrelated path names by the other, so the line picked for that path still holds its group.
+    [Fact]
+    public void UnresolvedReferencesDoNotJoinAPathToASweepNoTypeDraws()
+    {
+        var records = SyntheticFamily.HeldByModelLine();
+        records = records with
+        {
+            UndrawnForms = new HashSet<int> { 80 },
+            PathPicks = new Dictionary<int, IReadOnlySet<int>> { [61] = new HashSet<int> { -5 } },
+            Referrers =
+            [
+                .. records.Referrers,
+                new(80, "SweepElem", "ProfileData.m_profileSketchId", int.MinValue),
+                new(61, "Path3d", "SketchBase.m_userId", int.MinValue),
+                new(62, "CurveElem", "Path3dMembership.GroupMembership.m_groupId", 61),
+                new(62, "CurveElem", "EdgeRefCurveData.GeomRef.m_elemId", -5),
+            ],
+        };
+
+        Assert.Null(Solve(records).Refusal);
+        var (corners, _, _) = Shape(records, 4);
+
+        Assert.Equal([(-2.5, -0.5), (1.5, -0.5), (1.5, 0.5), (-2.5, 0.5)], corners);
+    }
+
+    // Picking the line that holds the group still takes it out of the lines of its own sketch.
+    [Fact]
+    public void APickedLineWithAnUnpickedSiblingInItsSketchDoesNotHoldItsGroup()
+    {
+        var records = SyntheticFamily.HeldByModelLine();
+        records = records with
+        {
+            UndrawnForms = new HashSet<int> { 80 },
+            PathPicks = new Dictionary<int, IReadOnlySet<int>> { [61] = new HashSet<int> { -5 } },
+            Lines = [.. records.Lines, new(-6, 60, true, [0, 1, 0], [1.5, 1, 0])],
+            Referrers =
+            [
+                .. records.Referrers,
+                new(61, "Path3d", "SketchBase.m_userId", 80),
+                new(62, "CurveElem", "Path3dMembership.GroupMembership.m_groupId", 61),
+                new(62, "CurveElem", "EdgeRefCurveData.GeomRef.m_elemId", -5),
+            ],
+        };
+
+        Assert.Null(Solve(records).Refusal);
+        var refusal = Solve(records, 4).Refusal;
+
+        Assert.Equal(("unverified-anchor", "-5"), (refusal?.Code, refusal?.Detail));
     }
 
     [Fact]
@@ -925,6 +1828,26 @@ public class FamilyModelBuilderTests
 
         AssertRefused(records, "unrecognized-reference", "flags 137 of dimension 24");
     }
+
+    // Revit 2022 writes the flags 13 on some unlocked lengths without a label, which it shows as it does those of flags 12: such a
+    // length yields to a label.
+    [Fact]
+    public void AnUnlockedUnlabelledLengthWithTheFlags13YieldsToALabel()
+    {
+        var records = SyntheticFamily.Leaf().Add(SyntheticFamily.Linear(36, 2, 13, [(7, 0, -1), (8, 0, -1)], [0], [-1], [2]));
+
+        var (_, start, end) = Shape(records, 3, 5);
+
+        Assert.Equal((0, 5), (start, end));
+    }
+
+    [Theory]
+    [InlineData(0, Height)]
+    [InlineData(1, Height)]
+    [InlineData(1, -1)]
+    public void ALabelledOrLockedLengthWithTheFlags13Refuses(long segment, long parameter) =>
+        AssertRefused(SyntheticFamily.Leaf().Add(SyntheticFamily.Linear(36, 2, 13, [(7, 0, -1), (8, 0, -1)], [segment], [parameter], [2])),
+            "unrecognized-reference", "flags 13 of dimension 36");
 
     // Revit 2022 writes the flags 140 on some unlocked labelled lengths of one segment too: no equality either.
     [Fact]
@@ -1042,10 +1965,41 @@ public class FamilyModelBuilderTests
         Assert.Equal((lengthStart, lengthEnd), (start, end));
     }
 
+    // The flags 141 (140 with the bit 0x1) of one unlocked unlabelled segment are read as the flags 140 are; no other 141 is known.
+    [Theory]
+    [InlineData(0, -1, false, true)]
+    [InlineData(0, Height, false, false)]
+    [InlineData(1, -1, false, false)]
+    [InlineData(0, -1, true, false)]
+    public void TheFlags141OfOneUnlabelledSegmentAreALengthAndNoOtherIs(long segmentFlags, long parameter, bool driven, bool known)
+    {
+        var leaf = SyntheticFamily.Leaf();
+        var dimension = leaf.Dimensions.Single(d => d.Id == 24) with
+        {
+            Flags = 141, SegmentFlags = [segmentFlags], ParameterIds = [parameter], DrivenSegments = driven ? new HashSet<int> { 0 } : new HashSet<int>(),
+        };
+
+        Assert.Equal(known, dimension.HasKnownFlags);
+        Assert.False(dimension.IsEquality && known);
+    }
+
+    // Flags 136 on one unlocked labelled length of two references that nothing computes: a length as any other, as Revit 2022 placed it.
+    [Fact]
+    public void AnUnlockedLabelledLengthWithTheEqualityBitIsALength()
+    {
+        var dimension = SyntheticFamily.Leaf().Dimensions.Single(d => d.Id == 24) with
+        {
+            Flags = 136, SegmentFlags = [0], ParameterIds = [Height], DrivenSegments = new HashSet<int>(),
+        };
+
+        Assert.True(dimension.HasKnownFlags);
+        Assert.False(dimension.IsEquality);
+    }
+
     [Theory]
     [InlineData(140, 1, Height, false)]
     [InlineData(140, 0, Height, true)]
-    [InlineData(136, 0, Height, false)]
+    [InlineData(136, 0, Height, true)]
     public void AnyOtherLengthWithTheEqualityBitRefuses(long flags, long segment, long parameter, bool driven)
     {
         var leaf = SyntheticFamily.Leaf();
@@ -1087,6 +2041,21 @@ public class FamilyModelBuilderTests
         var (_, start, end) = Shape(Hosted(hostFirst, 0, 10), 3, 5);
 
         Assert.Equal((0, 5), (start, end));
+    }
+
+    [Fact]
+    public void AChainToAnUndrawnProfilePlaneDoesNotPlaceAHostFace()
+    {
+        var hosted = Hosted(true, 0, 10);
+        var records = (hosted with
+        {
+            UndrawnForms = new HashSet<int> { 80 },
+            Dimensions = [.. hosted.Dimensions.Where(d => d.Id != 24),
+                SyntheticFamily.Linear(24, 2, 8, [(60, 1, -1), (8, 0, -1), (82, 0, -1)], [0, 0], [-1, -1], [2, 1])
+                    with { DrivenSegments = new HashSet<int> { 1 } }],
+        }).Add(new FamilyReferrer(80, "SweepElem", "ProfileData.m_thirdRefPlaneId", 82));
+
+        AssertRefused(records, "unrecognized-reference", "host face measured by 24");
     }
 
     // The face referred to must be stored there, and be the first or the last along the axis: one inside the host can be
@@ -1205,6 +2174,23 @@ public class FamilyModelBuilderTests
     // along an axis of that plane, alone, holds nothing of the shape.
     private const int Text = 60;
 
+    // A model text is read only on a work plane across an axis, and for the property that shows it: what else a parameter drives of
+    // it (its words, its size) is not known.
+    private static FamilyRecords WithModelText(double[] normal, params FamilyAssociation[] associations) =>
+        SyntheticFamily.Leaf() with
+        {
+            Texts = [new FamilyInstanceRecord(Text, -1, -1, [0, 0, 0], [[1, 0, 0], [0, 1, 0], [0, 0, 1]], -1, null, normal)],
+            Associations = [.. SyntheticFamily.Leaf().Associations, .. associations],
+        };
+
+    [Fact]
+    public void AModelTextOnAWorkPlaneAcrossNoAxisIsUnsupported() =>
+        AssertRefused(WithModelText([1, 1, 0]), "unsupported-construct", $"work plane of model text {Text}");
+
+    [Fact]
+    public void AModelTextWhoseWordsAParameterDrivesIsUnrecognized() =>
+        AssertRefused(WithModelText([0, 0, 1], new FamilyAssociation(Text, 123, 200)), "unrecognized-reference", $"association 123 of element {Text}");
+
     private static FamilyRecords WithHiddenText(params FamilyDimensionRecord[] dimensions) => WithHiddenText(false, dimensions);
 
     private static FamilyRecords WithHiddenText(bool pinned, params FamilyDimensionRecord[] dimensions) =>
@@ -1248,6 +2234,104 @@ public class FamilyModelBuilderTests
             "to a line" => WithHiddenText(SyntheticFamily.Alignment(37, 0, (41, 0, 0), (Text, 92, -1))),
             _ => SyntheticFamily.Leaf().Add(SyntheticFamily.Alignment(37, 0, (2, 0, -1), (Text, 92, -1))),
         }, "unrecognized-reference", $"element {Text}");
+
+    // An instance of a loaded family that draws nothing in any type, unshown, unpinned and standing on nothing, moves freely: what
+    // only places it holds nothing of the shape, as for a hidden text.
+    private const int Free = 63;
+
+    private static FamilyRecords WithInstance(FamilyInstanceRecord instance, params FamilyDimensionRecord[] dimensions) =>
+        dimensions.Aggregate(SyntheticFamily.Leaf() with { Instances = [instance], Symbols = [new(70, 999, [], new Dictionary<int, FamilyLocalPlane>())],
+            // A parameter reaches it, so a dimension that places it is not left out as one of an instance no type changes.
+            Associations = [new(Free, 100, Width)] },
+            (records, dimension) => records.Add(dimension));
+
+    private static FamilyInstanceRecord Instance(int host = -1) =>
+        new(Free, 70, 70, [0, 0, 0], [[1, 0, 0], [0, 1, 0], [0, 0, 1]], host, HostNormal: host > 0 ? [0, 0, 1] : null) { DrawsNothing = true };
+
+    [Fact]
+    public void ADimensionThatOnlyPlacesAFreeInstanceChangesNothing()
+    {
+        var (corners, start, end) = Shape(WithInstance(Instance(), SyntheticFamily.Alignment(37, 0, (2, 0, -1), (Free, 9, -1)),
+            SyntheticFamily.Alignment(38, 1, (Free, 9, -1), (5, 0, -1))), 4, 3);
+
+        Assert.Equal([(-2, -0.5), (2, -0.5), (2, 0.5), (-2, 0.5)], corners);
+        Assert.Equal(0, start, 1e-12);
+        Assert.Equal(3, end, 1e-12);
+    }
+
+    // What stands on a plane of the instance goes with it: the dimension that places the instance places that too.
+    [Fact]
+    public void AnInstanceThatStandsOnAFreeInstanceFollowsIt()
+    {
+        var records = WithInstance(Instance() with { Origin = [1.5, 0, 0] }, SyntheticFamily.Alignment(37, 0, (3, 0, -1), (Free, 9, -1)));
+        records = records with
+        {
+            Instances = [.. records.Instances!, new(64, 70, 70, [1.5, 0, 0], [[1, 0, 0], [0, 1, 0], [0, 0, 1]], 77,
+                new FamilyReference(Free, 9, -1), [1, 0, 0]) { Shown = true }],
+            Symbols = [new(70, 999, [], new Dictionary<int, FamilyLocalPlane> { [9] = new([0, 0, 0], [1, 0, 0]) })],
+            Associations = [.. records.Associations, new(64, 100, Width)],
+        };
+        var model = FamilyModelBuilder.Build(records).Model!;
+
+        var positions = FamilySolver.Solve(model, new Dictionary<long, double> { [Width] = 5, [Height] = 2 }).Positions!;
+
+        Assert.Equal(2.5, positions[Assert.Single(model.Placements!).Origin[0]], 1e-9);
+    }
+
+    [Fact]
+    public void ADimensionToAFreeInstanceThatASketchPlaneStandsOnIsNotDropped() =>
+        AssertRefused(WithInstance(Instance(), SyntheticFamily.Alignment(37, 0, (2, 0, -1), (Free, 9, -1)))
+            .Add(new FamilyReferrer(77, "SketchPlane", "SketchPlane.m_hostId", Free)), "unrecognized-reference", $"{Free}");
+
+    [Theory]
+    // The family may draw something, or cut: it is not known to draw nothing.
+    [InlineData("draws")]
+    [InlineData("shown")]
+    [InlineData("pinned")]
+    [InlineData("hosted")]
+    // Two along one axis hold the planes they measure from a distance apart.
+    [InlineData("two along one axis")]
+    // A label sets a parameter.
+    [InlineData("labelled")]
+    public void ADimensionThatDoesMoreThanPlaceAFreeInstanceIsUnrecognized(string placing)
+    {
+        var instance = placing switch
+        {
+            "draws" => Instance() with { DrawsNothing = false },
+            "shown" => Instance() with { Shown = true },
+            "pinned" => Instance() with { Pinned = true },
+            "hosted" => Instance(host: 8),
+            _ => Instance(),
+        };
+        FamilyDimensionRecord[] dimensions = placing switch
+        {
+            "two along one axis" => [SyntheticFamily.Alignment(37, 0, (2, 0, -1), (Free, 9, -1)),
+                SyntheticFamily.Alignment(38, 0, (Free, 9, -1), (3, 0, -1))],
+            "labelled" => [SyntheticFamily.Linear(37, 0, 8, [(2, 0, -1), (Free, 9, -1)], [0], [Width], [3])],
+            _ => [SyntheticFamily.Alignment(37, 0, (2, 0, -1), (Free, 9, -1))],
+        };
+
+        AssertRefused(WithInstance(instance, dimensions), "unrecognized-reference", $"{Free}");
+    }
+
+    // Two unlocked segments none of which is equal to the other are two lengths of the flags 140: the weak ones a plane that
+    // another length holds does not keep. A segment marked equal makes a real equality, which this does not know.
+    private static FamilyRecords WithChain(long[] segments)
+    {
+        var leaf = SyntheticFamily.Leaf();
+        return (leaf with { Planes = [.. leaf.Planes, new(9, "RefPlane", 12, [0, 0, 1], [0, 0, 1])] })
+            .Add(SyntheticFamily.Linear(25, 2, 140, [(7, 0, -1), (9, 0, -1), (8, 0, -1)], segments, [-1, -1], [1, 1]));
+    }
+
+    [Fact]
+    public void ALengthChainOfUnlockedSegmentsWithTheFlags140IsOrdinaryLengths() =>
+        Assert.Null(Solve(WithChain([0, 0]), 3, 2).Refusal);
+
+    [Theory]
+    [InlineData(0L, 2L)]
+    [InlineData(1L, 0L)]
+    public void ALengthChainWithTheFlags140WhoseSegmentsAreNotAllUnlockedRefuses(long first, long second) =>
+        AssertRefused(WithChain([first, second]), "unrecognized-reference", "segments of dimension 25");
 
     // A connector on the top plane (normal along z) with its own planes 1 and 2 through its centre, facing x and y. Free in the
     // plane it stands on, it follows what it is locked to there and moves nothing else.
@@ -1333,6 +2417,26 @@ public class FamilyModelBuilderTests
         Assert.Equal(3, end, 1e-12);
     }
 
+    // A connector that stands on a straight line slides along that line only: line 41 runs along x.
+    private static FamilyRecords OnLine(params FamilyDimensionRecord[] dimensions) => WithConnector(
+        new FamilyConnectorRecord(41, new Dictionary<int, double[]> { [1] = [1, 0, 0], [2] = [0, -1, 0] }, false), dimensions);
+
+    [Fact]
+    public void ADimensionThatOnlyPlacesAConnectorAlongTheLineItStandsOnChangesNothing()
+    {
+        var (corners, start, end) = Shape(OnLine(SyntheticFamily.Alignment(37, 0, (3, 0, -1), (Connector, 1, -1))), 4, 3);
+
+        Assert.Equal([(-2, -0.5), (2, -0.5), (2, 0.5), (-2, 0.5)], corners);
+        Assert.Equal(0, start, 1e-12);
+        Assert.Equal(3, end, 1e-12);
+    }
+
+    // Across its line it does not move, so a dimension across it holds what it stands on.
+    [Fact]
+    public void ADimensionThatPlacesAConnectorAcrossTheLineItStandsOnIsUnrecognized() =>
+        AssertRefused(OnLine(SyntheticFamily.Alignment(37, 1, (5, 0, -1), (Connector, 2, -1))), "unrecognized-reference",
+            $"element {Connector}");
+
     private static FamilyRecords OnHost(FamilyRecords records) => records with
     {
         Planes = [.. records.Planes, new FamilyPlaneRecord(60, "SWall", 0, [], [], Faces: [new FamilyHostFace(1, [1.5, 0, 0], [1, 0, 0])])],
@@ -1373,6 +2477,255 @@ public class FamilyModelBuilderTests
         var refusal = Solve(records.Add(SyntheticFamily.Alignment(37, 0, (2, 0, -1), (older, 1, -1))), 4).Refusal;
 
         Assert.Equal(("unverified-anchor", $"{older}"), (refusal?.Code, refusal?.Detail));
+    }
+
+    // An equality keeps a connector on a face of a form no type draws (80) midway between the sides of the box, which the width
+    // and the centre plane place: the connector gives way, and the box is as without it.
+    private static FamilyRecords Centred(FamilyRecords records, long flags = 136, long parameter = -1, bool pinned = false, bool onLoop = true,
+        bool drawn = false, int middleTag = 1, int connector = LoopConnector) => (records with
+        {
+            UndrawnForms = drawn ? new HashSet<int>() : new HashSet<int> { 80 },
+            Connectors = new Dictionary<int, FamilyConnectorRecord>
+            {
+                [connector] = new(80, new Dictionary<int, double[]> { [1] = [1, 0, 0], [2] = [0, 1, 0] }, pinned, onLoop),
+            },
+        }).Add(SyntheticFamily.Linear(37, 0, flags, [(2, 0, -1), (connector, middleTag, -1), (3, 0, -1)], [2, 2], [parameter, -1], [1.5, 1.5]));
+
+    [Theory]
+    [InlineData(3)]
+    [InlineData(4)]
+    public void AnEqualityThatCentresAConnectorOfAnUndrawnFormHoldsNothing(double width)
+    {
+        var (corners, start, end) = Shape(Centred(SyntheticFamily.Leaf()), width, 3);
+
+        Assert.Equal([(-width / 2, -0.5), (width / 2, -0.5), (width / 2, 0.5), (-width / 2, 0.5)], corners);
+        Assert.Equal((0, 3), (Math.Round(start, 12), Math.Round(end, 12)));
+    }
+
+    [Theory]
+    [InlineData("labelled")]
+    [InlineData("pinned")]
+    [InlineData("on a plane")]
+    // The form is drawn, so where its face is matters.
+    [InlineData("of a drawn form")]
+    [InlineData("by a plane it does not face")]
+    // The older element stays, which would be the connector.
+    [InlineData("older than the planes")]
+    [InlineData("measured twice")]
+    // The sides stand where the file has them for want of anything that holds them, so the dimension may be what does.
+    [InlineData("planes that only stay")]
+    // Nothing else holds one of the planes.
+    [InlineData("plane held by nothing else")]
+    public void AnEqualityThatDoesMoreThanCentreAConnectorIsUnrecognized(string change)
+    {
+        var leaf = SyntheticFamily.Leaf();
+        const int older = -62;
+        AssertRefused(change switch
+        {
+            "labelled" => Centred(leaf, parameter: 500),
+            "pinned" => Centred(leaf, pinned: true),
+            "on a plane" => Centred(leaf, onLoop: false),
+            "of a drawn form" => Centred(leaf, drawn: true),
+            "by a plane it does not face" => Centred(leaf, middleTag: 2),
+            "older than the planes" => Centred(leaf, connector: older),
+            "measured twice" => Centred(leaf).Add(SyntheticFamily.Alignment(39, 1, (4, 0, -1), (LoopConnector, 2, -1))),
+            "planes that only stay" => Centred(SyntheticFamily.HeldByModelLine()),
+            "plane held by nothing else" => Centred(leaf.Without(20).Without(21).Without(31)
+                .Add(SyntheticFamily.Linear(21, 0, 12, [(2, 0, -1), (1, 0, -1)], [1], [-1], [1.5]))),
+            _ => throw new ArgumentOutOfRangeException(nameof(change)),
+        }, "unrecognized-reference", change switch
+        {
+            "labelled" => "dimension 37", "older than the planes" => $"element {older}", _ => $"element {LoopConnector}",
+        });
+    }
+
+    // A connector bound to the loop of edges of the face it stands on (the end of the box, here) is placed by that face. Line 70
+    // is a reference line of a sketch of its own that runs along x across z, drawn after the connector: what a dimension along y
+    // to it drags after the connector, as nothing else of the family places it along y. Like any line of a family, it names the
+    // family that owns it, the level it is listed at and the sketch plane it is drawn on, which is the plane its sketch stands on.
+    private const int LoopConnector = 38, FreeLine = 70, FreeSketch = 71, FreePlane = 73, Owner = 9;
+
+    private static FamilyRecords WithLoopConnector(FamilyDimensionRecord dimension, int line = FreeLine, bool pinned = false,
+        double[]? sketchNormal = null, bool sketchPlane = true, params FamilyDimensionRecord[] others)
+    {
+        var leaf = SyntheticFamily.Leaf();
+        var records = leaf with
+        {
+            Connectors = new Dictionary<int, FamilyConnectorRecord>
+            {
+                [LoopConnector] = new(SyntheticFamily.Extrusion, new Dictionary<int, double[]> { [1] = [0, 1, 0], [2] = [0, 0, 1] }, pinned, true),
+            },
+            Lines = [.. leaf.Lines, new(line, FreeSketch, true, [0, 0, 0], [1, 0, 0])],
+            SketchPlanes = sketchPlane
+                ? new Dictionary<int, FamilySketchPlane> { [FreeSketch] = new(sketchNormal ?? [0, 0, 1], null) }
+                : new Dictionary<int, FamilySketchPlane>(),
+            Constraints = [.. leaf.Constraints, new(FreeSketch, "VarSketchHorVerConstrObj", line)],
+            Referrers =
+            [
+                .. leaf.Referrers, new(FreeSketch, "VarSketch", "ElementIdIndexPairSet.ElementIdPlusIndex.m_elementId", line),
+                new(dimension.Id, "Alignment", "GeomSegInPlaneRef.GeomRef.m_elemId", line),
+                new(line, "CurveElem", "Element.m_famId", Owner), new(line, "CurveElem", "Element.m_assocLevelId", 7),
+                new(line, "CurveElem", "SketchMembership.GroupMembership.m_groupId", FreeSketch),
+                new(line, "CurveElem", "CurveElem.m_sketchPlaneId", FreePlane),
+                new(FreeSketch, "VarSketch", "Sketch.m_sketchPlaneId", FreePlane),
+            ],
+        };
+        return others.Prepend(dimension).Aggregate(records, (all, next) => all.Add(next));
+    }
+
+    private static FamilyRecords OfLine(FamilySketchLine line) =>
+        WithLoopConnector(SyntheticFamily.Alignment(37, 1, (LoopConnector, 1, -1), (FreeLine, 0, -1))) with
+        {
+            Lines = [.. SyntheticFamily.Leaf().Lines, line],
+        };
+
+    // The line is drawn on a work plane other than the one its sketch stands on.
+    private static FamilyRecords OnAnotherWorkPlane(FamilyRecords records) => records with
+    {
+        Referrers = [.. records.Referrers.Select(referrer => referrer.Field == "CurveElem.m_sketchPlaneId"
+            ? referrer with { TargetId = FreePlane + 1 } : referrer)],
+    };
+
+    [Fact]
+    public void ADimensionThatOnlyDragsALineAfterAConnectorOnALoopChangesNothing()
+    {
+        var (corners, start, end) = Shape(WithLoopConnector(SyntheticFamily.Alignment(37, 1, (LoopConnector, 1, -1), (FreeLine, 0, -1))), 4, 3);
+
+        Assert.Equal([(-2, -0.5), (2, -0.5), (2, 0.5), (-2, 0.5)], corners);
+        Assert.Equal(0, start, 1e-12);
+        Assert.Equal(3, end, 1e-12);
+    }
+
+    // A line style is no place the line is held at: a line that names one is dragged as any other.
+    [Fact]
+    public void ALineThatNamesALineStyleIsStillOnlyDraggedAfterAConnectorOnALoop()
+    {
+        var records = WithLoopConnector(SyntheticFamily.Alignment(37, 1, (LoopConnector, 1, -1), (FreeLine, 0, -1)));
+        var (corners, start, end) = Shape(records.Add(new FamilyReferrer(FreeLine, "CurveElem", "CurveElem.m_categoryId", 834))
+            .Add(new FamilyReferrer(FreeLine, "CurveElem", "GLine.GInfo.m_categoryId", 834)), 4, 3);
+
+        Assert.Equal([(-2, -0.5), (2, -0.5), (2, 0.5), (-2, 0.5)], corners);
+        Assert.Equal(0, start, 1e-12);
+        Assert.Equal(3, end, 1e-12);
+    }
+
+    [Theory]
+    // The line stays and the connector would have to move off the face that places it.
+    [InlineData("older line")]
+    // Its own plane places a line along the normal of its sketch.
+    [InlineData("along the normal of its sketch")]
+    // Another dimension along the axis places the line.
+    [InlineData("line placed otherwise")]
+    // A line of a profile is placed by the form.
+    [InlineData("line of a form")]
+    // Another line may be joined to it.
+    [InlineData("two lines in the sketch")]
+    // Something other than a dimension may stand on it.
+    [InlineData("something stands on the line")]
+    // The plane of the sketch is not read.
+    [InlineData("unread sketch plane")]
+    // A pinned connector holds what is locked to it.
+    [InlineData("pinned")]
+    // Its plane that faces z is no place along y.
+    [InlineData("by a plane it does not face")]
+    // An end of a line names no whole line.
+    [InlineData("to the end of a line")]
+    // A plane is placed by what the face is.
+    [InlineData("to a plane")]
+    // The same, though the connector stands on a plane that would let it slide along y.
+    [InlineData("to a plane of a connector on a plane")]
+    // Only the centre of the connector, and only a whole line, are places.
+    [InlineData("by the end of the connector")]
+    [InlineData("to a line by another tag")]
+    // The line has to run across the axis, in a direction the model knows.
+    [InlineData("line along the axis")]
+    [InlineData("slanted line")]
+    // The line is the one that has to move, so a pinned one holds.
+    [InlineData("pinned line")]
+    // An angle holds the line, and so does a slanted dimension, and a second one places the connector.
+    [InlineData("angle on the line")]
+    [InlineData("slanted dimension to the line")]
+    [InlineData("second dimension to the connector")]
+    // A line of a face splitter is what a dimension to the splitter holds.
+    [InlineData("splitter line")]
+    // The line records a side alignment to a line that nothing else of the family holds.
+    [InlineData("side alignment of the line")]
+    // The sketch plane it names has to be the one its sketch stands on.
+    [InlineData("line on another work plane")]
+    public void ADimensionThatDoesMoreThanDragALineAfterAConnectorOnALoopIsUnrecognized(string placing) =>
+        AssertRefused(placing switch
+        {
+            "older line" => WithLoopConnector(SyntheticFamily.Alignment(37, 1, (LoopConnector, 1, -1), (36, 0, -1)), line: 36),
+            "along the normal of its sketch" => WithLoopConnector(SyntheticFamily.Alignment(37, 1, (LoopConnector, 1, -1), (FreeLine, 0, -1)),
+                sketchNormal: [0, 1, 0]),
+            "line placed otherwise" => WithLoopConnector(SyntheticFamily.Alignment(37, 1, (LoopConnector, 1, -1), (FreeLine, 0, -1)),
+                others: SyntheticFamily.Alignment(80, 1, (5, 0, -1), (FreeLine, 0, -1))),
+            "line of a form" => (SyntheticFamily.Leaf() with
+            {
+                Connectors = new Dictionary<int, FamilyConnectorRecord>
+                {
+                    [LoopConnector] = new(SyntheticFamily.Extrusion, new Dictionary<int, double[]> { [1] = [0, 1, 0], [2] = [0, 0, 1] }, false, true),
+                },
+            }).Add(SyntheticFamily.Alignment(37, 1, (LoopConnector, 1, -1), (41, 0, -1))),
+            "two lines in the sketch" => WithLoopConnector(SyntheticFamily.Alignment(37, 1, (LoopConnector, 1, -1), (FreeLine, 0, -1))) with
+            {
+                Lines = [.. SyntheticFamily.Leaf().Lines, new(FreeLine, FreeSketch, true, [0, 0, 0], [1, 0, 0]),
+                    new(72, FreeSketch, true, [1, 0, 0], [1, 1, 0])],
+            },
+            "something stands on the line" => WithLoopConnector(SyntheticFamily.Alignment(37, 1, (LoopConnector, 1, -1), (FreeLine, 0, -1))) with
+            {
+                Referrers = [.. WithLoopConnector(SyntheticFamily.Alignment(37, 1, (LoopConnector, 1, -1), (FreeLine, 0, -1))).Referrers,
+                    new(90, "SweepElem", "SweepElem.m_pathLineId", FreeLine)],
+            },
+            "unread sketch plane" => WithLoopConnector(SyntheticFamily.Alignment(37, 1, (LoopConnector, 1, -1), (FreeLine, 0, -1)),
+                sketchPlane: false),
+            "pinned" => WithLoopConnector(SyntheticFamily.Alignment(37, 1, (LoopConnector, 1, -1), (FreeLine, 0, -1)), pinned: true),
+            "by a plane it does not face" => WithLoopConnector(SyntheticFamily.Alignment(37, 1, (LoopConnector, 2, -1), (FreeLine, 0, -1))),
+            "to the end of a line" => WithLoopConnector(SyntheticFamily.Alignment(37, 1, (LoopConnector, 1, -1), (FreeLine, 0, 0))),
+            "to a plane" => WithLoopConnector(SyntheticFamily.Alignment(37, 1, (LoopConnector, 1, -1), (5, 0, -1))),
+            "to a plane of a connector on a plane" => WithLoopConnector(SyntheticFamily.Alignment(37, 1, (LoopConnector, 1, -1), (5, 0, -1))) with
+            {
+                Connectors = new Dictionary<int, FamilyConnectorRecord>
+                {
+                    [LoopConnector] = new(7, new Dictionary<int, double[]> { [1] = [0, 1, 0], [2] = [0, 0, 1] }, false, true),
+                },
+            },
+            "by the end of the connector" => WithLoopConnector(SyntheticFamily.Alignment(37, 1, (LoopConnector, 1, 0), (FreeLine, 0, -1))),
+            "to a line by another tag" => WithLoopConnector(SyntheticFamily.Alignment(37, 1, (LoopConnector, 1, -1), (FreeLine, 1, -1))),
+            "line along the axis" => OfLine(new(FreeLine, FreeSketch, true, [0, 0, 0], [0, 1, 0])),
+            "slanted line" => OfLine(new(FreeLine, FreeSketch, true, [0, 0, 0], [1, 1, 0])),
+            "pinned line" => OfLine(new(FreeLine, FreeSketch, true, [0, 0, 0], [1, 0, 0], Pinned: true)),
+            "angle on the line" => WithLoopConnector(SyntheticFamily.Alignment(37, 1, (LoopConnector, 1, -1), (FreeLine, 0, -1))) with
+            {
+                AngularDimensions = [new(80, [new(FreeLine, 0, -1), new(5, 0, -1)], -1, 0, 0, 0, false)],
+            },
+            "slanted dimension to the line" => WithLoopConnector(SyntheticFamily.Alignment(37, 1, (LoopConnector, 1, -1), (FreeLine, 0, -1)),
+                others: SyntheticFamily.Alignment(80, 1, (5, 0, -1), (FreeLine, 0, -1)) with { Axis = [0.6, 0.8, 0] }),
+            "second dimension to the connector" => WithLoopConnector(SyntheticFamily.Alignment(37, 1, (LoopConnector, 1, -1), (FreeLine, 0, -1)),
+                others: SyntheticFamily.Alignment(80, 1, (LoopConnector, 1, -1), (5, 0, -1))),
+            "splitter line" => WithLoopConnector(SyntheticFamily.Alignment(37, 2, (LoopConnector, 2, -1), (FreeLine, 0, -1)),
+                sketchNormal: [0, 1, 0], others: SyntheticFamily.Alignment(80, 2, (8, 0, -1), (90, 0, -1)))
+                .Add(new FamilyReferrer(90, "FaceSplitter", "FaceSplitter.m_sketchId", FreeSketch)) with
+            {
+                Planes = [.. SyntheticFamily.Leaf().Planes.Select(plane => plane.ElementId == 8
+                    ? plane with { Origin = [0, 0, 1], Pinned = true } : plane)],
+            },
+            "side alignment of the line" => WithLoopConnector(SyntheticFamily.Alignment(37, 1, (LoopConnector, 1, -1), (FreeLine, 0, -1)))
+                .Add(new FamilyReferrer(FreeLine, "CurveElem", "CurveElemDriver.std::pair< ElementId, SideAlignment >.first", 36)),
+            "line on another work plane" => OnAnotherWorkPlane(WithLoopConnector(SyntheticFamily.Alignment(37, 1, (LoopConnector, 1, -1), (FreeLine, 0, -1)))),
+            _ => throw new ArgumentOutOfRangeException(nameof(placing)),
+        }, "unrecognized-reference", $"element {LoopConnector}");
+
+    // The flags of the alignment say how its segment is held; one this does not read refuses the dimension rather than drop it.
+    [Fact]
+    public void ADimensionWhoDoesNotHoldItsOneSegmentAsReadIsRefused()
+    {
+        var records = WithLoopConnector(SyntheticFamily.Alignment(37, 1, (LoopConnector, 1, -1), (FreeLine, 0, -1)) with
+        {
+            SegmentFlags = [FamilyRules.EqualSegmentFlag],
+        });
+
+        AssertRefused(records, "unrecognized-reference", "segments of dimension 37");
     }
 
     [SkippableFact]

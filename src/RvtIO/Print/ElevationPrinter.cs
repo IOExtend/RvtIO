@@ -8085,7 +8085,7 @@ public static partial class ElevationPrinter
         var lines = PlanPrinter.WrapPlanNoteText(page, value, size, width, wrap);
         bool opaque = document.RawData.OpaqueSymbolLabelStyles?.Contains(label.AttrId) == true;
         bool useArialLayout = document.RawData.RegularArialSymbolLabelStyles?.Contains(label.AttrId) == true
-            && font.Name.Equals("Arial", StringComparison.OrdinalIgnoreCase);
+            && font.HasArialMetrics;
         SheetComposer.DrawTitleBlockText(page, lines, x + label.Ox * FeetToMillimetres,
             y + label.Oy * FeetToMillimetres, size, height * lines.Count, label.Flags,
             label.Bx, label.By, label.Hx, label.Hy, opaque, useArialLayout, allowOtherArialSizes);

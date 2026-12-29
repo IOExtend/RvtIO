@@ -35,6 +35,43 @@ public class FamilyRevolutionTests
     private static List<GeoFace> Faces(FamilyModel model, double[] positions) =>
         FamilyRevolutionBuilder.Faces(Assert.Single(model.Revolutions), positions, _ => 0);
 
+    private static double Area(GeoFace face) => RvtIO.Geometry.BrepMeasures.NetFaceArea(face) ?? 0;
+
+    private const int RingSplitter = 71, RingSketch = 70, RingLine = 72;
+
+    // A face splitter of one whole circle on a face of a revolution: a mark of a region of that face, which is not drawn. Its sketch
+    // and the revolution it picks are all it refers to; where the file paints faces, one of the regions may be painted.
+    private static FamilyRecords Ringed(string? unknown = null)
+    {
+        var cylinder = SyntheticRevolution.Cylinder();
+        var circle = new FamilyArc([0, 0, 1], [1, 0, 0], [0, 1, 0], 0.5, 0, 2 * Math.PI);
+        return cylinder with
+        {
+            Lines = [.. cylinder.Lines, new(RingLine, RingSketch, false, [0.5, 0, 1], [0.5, 0, 1], circle)],
+            Referrers =
+            [
+                .. cylinder.Referrers,
+                new(RingSplitter, "FaceSplitter", "FaceSplitter.m_sketchId", RingSketch),
+                new(RingSplitter, "FaceSplitter", "Pick.ElemPick.m_elemId", 50),
+                .. unknown == null ? [] : new[] { new FamilyReferrer(RingSplitter, "FaceSplitter", unknown, 50) },
+            ],
+        };
+    }
+
+    [Fact]
+    public void ARingThatSplitsAFaceOfARevolutionIsNotDrawn()
+    {
+        var (model, refusal) = FamilyModelBuilder.Build(Ringed());
+
+        Assert.Null(refusal?.Detail);
+        Assert.Single(model!.Revolutions);
+        // Nothing else of the splitter is read, and paint may be on one of the regions.
+        var (_, other) = FamilyModelBuilder.Build(Ringed("FaceSplitter.m_other"));
+        Assert.Equal("unrecognized-reference", other?.Code);
+        var (_, painted) = FamilyModelBuilder.Build(Ringed() with { HasPaint = true });
+        Assert.Equal("paint of the faces of a split combination", painted?.Detail);
+    }
+
     // The area of a regular polygon of Facets sides inscribed in a circle.
     private static double Polygon(double radius) =>
         FamilyRevolutionBuilder.Facets * Math.Sin(2 * Math.PI / FamilyRevolutionBuilder.Facets) / 2 * radius * radius;
@@ -175,6 +212,39 @@ public class FamilyRevolutionTests
         Assert.Equal((bottom + top + Math.Sqrt(bottom * top)) * 4 / 3, Volume(Faces(model, Solved(model, 3, 4, 1.5))), 1e-9);
     }
 
+    // A right angle between two sides of a profile is not modelled, and the constraint does not name the sides it holds: with two
+    // slanted sides it may hold them, as in the profile of an extrusion, whether a label gives the slope (it would turn the other
+    // side with the label in the types) or not. Such a sketch is refused. Without the right angle the sketch is read as before.
+    [Theory]
+    [InlineData(-1L, false, null)]
+    [InlineData(-1L, true, "VarSketchLSegPerpToLSegConstrObj of sketch 40")]
+    [InlineData(104L, false, null)]
+    [InlineData(104L, true, "VarSketchLSegPerpToLSegConstrObj of sketch 40")]
+    public void ARightAngleInAProfileWithASideWhoseSlopeALabelGivesIsRefused(long label, bool perpendicular, string? refused)
+    {
+        var (model, refusal) = FamilyModelBuilder.Build(SyntheticRevolution.SquareTopped(label, perpendicular));
+
+        (string?, string?) expected = refused == null ? (null, null) : ("unrecognized-reference", refused);
+        Assert.Equal(expected, (refusal?.Code, refusal?.Detail));
+        // The label gives the slope of the side where the sketch is read.
+        if (model != null) Assert.Equal(label != -1, model.Equations.Any(equation => equation.SlopeParameterId == label));
+    }
+
+    // A side square to a slanted one is slanted too: where only one side is slanted, the right angle is of sides along the axes,
+    // which keep them, and the profile is computed as without it.
+    [Fact]
+    public void ARightAngleBesideTheOnlySlantedSideChangesNothing()
+    {
+        var frustum = SyntheticRevolution.Frustum();
+
+        var model = Model(frustum with
+        {
+            Constraints = [.. frustum.Constraints, new FamilySketchConstraint(40, "VarSketchLSegPerpToLSegConstrObj")],
+        });
+
+        Assert.Equal(Solved(Model(frustum), 3, 4, 1.5), Solved(model, 3, 4, 1.5));
+    }
+
     // The radius of the cylinder, 1, measured from the centre plane to a rim: the circle that the start of the curve 43 turns
     // at the top, or the end of the curve 41 at the bottom, which the edge tag 28 names, at the point of the profile the file
     // keeps.
@@ -299,6 +369,96 @@ public class FamilyRevolutionTests
             RadialDimensions = [],
         };
     }
+    // The cylinder whose loop has one corner no join makes (side 44 to bottom 41): each of the two ends is placed by its own
+    // alignments, and the loop closes where they coincide.
+    internal static FamilyRecords Unjoined() => SyntheticRevolution.Cylinder() with
+    {
+        Joints = [new(41, 1, 42, 0), new(42, 1, 43, 0), new(43, 1, 44, 0)],
+        Dimensions =
+        [
+            .. SyntheticRevolution.Cylinder().Dimensions,
+            SyntheticFamily.Alignment(35, 0, (1, 0, -1), (41, 0, 0)), SyntheticFamily.Alignment(36, 0, (1, 0, -1), (44, 0, 1)),
+            SyntheticFamily.Alignment(37, 2, (4, 0, -1), (44, 0, 1)),
+        ],
+    };
+
+    [Fact]
+    public void ACornerNoJoinMakesIsClosedWhereTheTwoEndsCoincide()
+    {
+        var model = Model(Unjoined());
+        var joined = Model(SyntheticRevolution.Cylinder());
+        var gap = Assert.Single(Assert.Single(model.Revolutions).Gaps);
+
+        foreach (var (radius, height) in new[] { (1.0, 2.0), (1.5, 3.0), (3.0, 0.5) })
+        {
+            var positions = Solved(model, radius, height);
+            Assert.True(FamilyRevolutionBuilder.Holds(model.Revolutions[0], positions, Stored(model)));
+            Assert.Equal(Faces(joined, Solved(joined, radius, height)).Sum(Area), Faces(model, positions).Sum(Area), 1e-9);
+            // Moving one end off the other opens the loop: the type is no shape.
+            var apart = (double[])positions.Clone();
+            apart[gap.First.X] += 0.1;
+            Assert.False(FamilyRevolutionBuilder.Holds(model.Revolutions[0], apart, Stored(model)));
+        }
+    }
+
+    // Ends that are apart as saved are no closed loop: the file would be read as the shape it does not draw.
+    [Fact]
+    public void ACornerNoJoinMakesIsRefusedWhereTheEndsAreApartAsSaved()
+    {
+        var records = Unjoined().WithLine(41, line => line with { Start = [0.2, 0, 0] });
+
+        var (model, refusal) = FamilyModelBuilder.Build(records);
+
+        Assert.Null(model);
+        Assert.Equal("unsupported-construct", refusal!.Code);
+        Assert.Contains("profile of 50", refusal.Detail);
+    }
+
+    // The arc of Loose with its start held at its angle and not held up the side: the angle leaves the centre free along the side,
+    // so the arc keeps its shape and moves with its ends, as one whose ends nothing holds does.
+    [Fact]
+    public void AnArcOfARevolutionWithOneEndHeldAtItsAngleKeepsItsShapeAndGoesWithItsEnds()
+    {
+        var model = Model(HalfHeld(endOfTop: 2));
+        var positions = Solved(model, 3, 4);
+        var arc = Assert.IsType<FamilyArcSegment>(Assert.Single(Assert.Single(model.Revolutions).Arcs!)[2]);
+
+        Assert.Equal(3, positions[arc.CenterU], 1e-9);
+        Assert.Equal(2, positions[arc.CenterV], 1e-9);
+        Assert.Equal(Math.Sqrt(1.25), positions[arc.Radius], 1e-9);
+    }
+
+    // Where the ends move apart the arc keeps no shape that goes with both, and what Revit does then is not known.
+    [Fact]
+    public void AnArcOfARevolutionWithOneEndHeldWhoseEndsMoveApartIsRefused()
+    {
+        var model = Model(HalfHeld(endOfTop: 1));
+
+        Assert.Equal("inconsistent", FamilySolver.Solve(model, new Dictionary<long, double> { [Radius] = 3, [Height] = 2 }).Refusal?.Code);
+    }
+
+    // Where the relations place both ends themselves, they and the angle give the arc, as before: it keeps no shape of its own.
+    [Fact]
+    public void AnArcOfARevolutionWithOneEndHeldWhoseEndsAreBothPlacedFollowsThem()
+    {
+        var model = Model(HalfHeld(endOfTop: 1) with { Dimensions = Loose(1).Dimensions });
+
+        Assert.Equal([null, null, null], new[] { (2.0, 2.0), (2.5, 2.0), (2.0, 3.0) }.Select(type =>
+            FamilySolver.Solve(model, new Dictionary<long, double> { [Radius] = type.Item1, [Height] = type.Item2 }).Refusal?.Code));
+    }
+
+    internal static FamilyRecords HalfHeld(int endOfTop)
+    {
+        var loose = Loose(endOfTop);
+        return loose with
+        {
+            // Nothing holds the start of the arc up the side now, only the angle there.
+            Dimensions = [.. loose.Dimensions.Where(dimension => dimension.Id != 38)],
+            Constraints = [.. loose.Constraints, new(40, "VarSketchArcEndAngleConstrObj")],
+            ArcEndAngles = [new(40, 43, 0)],
+        };
+    }
+
     [Fact]
     public void ARevolutionWithoutItsSketchPlaneInTheWayOfItsAxisIsRefused()
     {
@@ -310,9 +470,12 @@ public class FamilyRevolutionTests
                 "sketch plane of 50"),
             (SyntheticRevolution.Cylinder() with { Revolutions = [SyntheticRevolution.Turn() with { PlaneOrigin = [0, 3, 0] }] },
                 "axis of 50"),
-            // An axis that runs along no axis of the plane of the sketch.
-            (SyntheticRevolution.Cylinder().WithLine(SyntheticRevolution.AxisLine, line => line with { End = [1, 0, 2] }),
+            // An axis that runs out of the plane of the sketch.
+            (SyntheticRevolution.Cylinder().WithLine(SyntheticRevolution.AxisLine, line => line with { End = [0, 1, 2] }),
                 "axis of 50"),
+            // One that leans in it is read, but nothing holds it at its slope here: its line is measured by a dimension along an axis.
+            (SyntheticRevolution.Cylinder().WithLine(SyntheticRevolution.AxisLine, line => line with { End = [1, 0, 2] }),
+                "line 45 measured by 31"),
         })
         {
             var (model, refusal) = FamilyModelBuilder.Build(records);
@@ -834,6 +997,40 @@ public class FamilyRevolutionTests
         Assert.Equal(0.9, wider[6], 1e-12);
     }
 
+    // The axis of a revolution may lean from the axis of the plane of its sketch: its solid is the upright one turned about the
+    // start of the axis by the lean, and what is stored on its surfaces is matched in the turned frame.
+    [Fact]
+    public void ARevolutionAboutALeaningAxisIsTheUprightOneTurnedAboutTheStartOfTheAxis()
+    {
+        const double lean = 0.6;
+        var upright = SyntheticRevolution.Leaning(0);
+        var leaning = SyntheticRevolution.Leaning(lean);
+        var (flat, tilted) = (Assert.Single(upright.Revolutions), Assert.Single(leaning.Revolutions));
+
+        var straight = FamilyRevolutionBuilder.Faces(flat, Stored(upright), _ => 0);
+        var turned = FamilyRevolutionBuilder.Faces(tilted, Stored(leaning), _ => 0);
+
+        Assert.Equal(straight.Count, turned.Count);
+        double[] Turn(double[] p) => [p[0] * Math.Cos(lean) + p[2] * Math.Sin(lean), p[1], -p[0] * Math.Sin(lean) + p[2] * Math.Cos(lean)];
+        foreach (var (before, after) in straight.Zip(turned))
+        {
+            Assert.Equal(before.OuterVertices!.Select(Turn), after.OuterVertices!, new CornerComparer());
+            Assert.Equal(Turn(before.Normal), after.Normal, new CornerComparer());
+        }
+        Assert.Equal(Volume(straight), Volume(turned), 1e-9);
+        // The turned faces are the surfaces of the leaning revolution, and the upright ones are not.
+        Assert.Equal(3, FamilyRevolutionBuilder.Match(tilted, Stored(leaning), turned)!.Count);
+        Assert.Null(FamilyRevolutionBuilder.Match(tilted, Stored(leaning), straight));
+        Assert.True(FamilyRevolutionBuilder.Holds(tilted, Stored(leaning), Stored(leaning)));
+    }
+
+    private sealed class CornerComparer : IEqualityComparer<double[]>
+    {
+        public bool Equals(double[]? a, double[]? b) => a != null && b != null && a.Zip(b).All(pair => Math.Abs(pair.First - pair.Second) <= 1e-12);
+
+        public int GetHashCode(double[] value) => 0;
+    }
+
     // An end the sketch holds at no angle leaves the arc anywhere the solver of Revit puts it once something moves: it is
     // where the file has it, and a type that would move it is refused.
     [Fact]
@@ -847,6 +1044,28 @@ public class FamilyRevolutionTests
         Assert.Equal(["inconsistent", "inconsistent", "inconsistent"], codes);
     }
 
+    // Where the other relations place a held end and the radius, the arc follows them and the line its free end is joined to must
+    // meet it there: a type whose numbers put that end elsewhere is refused as inconsistent, not held as drawn.
+    [Fact]
+    public void AnArcWhoseCentreTheOtherRelationsPlaceFollowsThemAndTheFreeEndMustFit()
+    {
+        var records = SyntheticRevolution.Rounded(heldEnds: 1);
+        // The held end stands the length TopHeight above the level.
+        var model = Model(records with
+        {
+            Dimensions = [.. records.Dimensions, SyntheticFamily.Linear(25, 2, 8, [(4, 0, -1), (43, 0, 0)], [0], [TopHeight], [1.5])],
+        });
+        double Solid(double top, double rise) => FamilySolver.Solve(model,
+            new Dictionary<long, double> { [Radius] = 2, [Height] = 2, [TopRadius] = top, [TopHeight] = rise }) is { Refusal: null } found
+                ? Volume(Faces(model, found.Positions!)) : double.NaN;
+
+        Assert.Equal(Turned(RoundedSide(2, 2, 0.5, 5)), Solid(0.5, 1.5), 1e-9);
+        Assert.Equal(Turned(RoundedSide(2, 2, 0.75, 5)), Solid(0.75, 1.25), 1e-9);
+        var refusal = FamilySolver.Solve(model,
+            new Dictionary<long, double> { [Radius] = 2, [Height] = 2, [TopRadius] = 0.75, [TopHeight] = 1.5 }).Refusal;
+        Assert.Equal("inconsistent", refusal?.Code);
+    }
+
     // Where locked alignments hold the centre on planes that something else places, the arc goes with them in the shape it is
     // drawn, as Revit 2022 moved it in every type of a family exported from it.
     [Fact]
@@ -855,6 +1074,39 @@ public class FamilyRevolutionTests
         var model = Model(Centred(placed: true));
 
         Assert.Equal(Turned(RoundedSide(3, 4, 0.5, 5)), Volume(Faces(model, Solved(model, 3, 4))), 1e-9);
+    }
+
+    // An arc that no radial dimension sizes and the sketch holds at no angle, whose ends the other relations place (a locked length
+    // puts the end on the top line a fixed way from the axis), follows its ends: its radius is what they leave, as Revit moved such
+    // an arc with its ends in every type of a family exported from it. Sized (the tests above) or with its centre aligned to a plane
+    // (the tests below), it stays as drawn.
+    [Fact]
+    public void AnArcNothingSizesFollowsTheEndsTheOtherRelationsPlace()
+    {
+        var rounded = SyntheticRevolution.Rounded(heldEnds: 0);
+        var model = Model(rounded with
+        {
+            RadialDimensions = [],
+            Dimensions = [.. rounded.Dimensions, SyntheticFamily.Linear(40, 0, 8, [(1, 0, -1), (44, 0, 0)], [FamilyRules.LockedSegmentFlag], [-1], [1.5])],
+        });
+
+        Assert.Equal(Turned(RoundedSide(2, 2, 0.5, 5)), Volume(Faces(model, Solved(model, 2, 2))), 1e-9);
+        Assert.Equal(Turned(RoundedSide(3, 4, 1.5, 5)), Volume(Faces(model, Solved(model, 3, 4))), 1e-9);
+    }
+
+    // An unlocked dimension holds nothing in Revit: it cannot be what makes an arc follow its ends.
+    [Fact]
+    public void AnArcThatOnlyAnUnlockedDimensionPlacesDoesNotFollowIt()
+    {
+        var rounded = SyntheticRevolution.Rounded(heldEnds: 0);
+        var model = Model(rounded with
+        {
+            RadialDimensions = [],
+            Dimensions = [.. rounded.Dimensions, SyntheticFamily.Linear(40, 0, 8, [(1, 0, -1), (44, 0, 0)], [FamilyRules.UnlockedSegmentFlag], [-1], [1.5])],
+        });
+
+        var solved = FamilySolver.Solve(model, new Dictionary<long, double> { [Radius] = 3, [Height] = 4, [TopRadius] = 0.5 });
+        Assert.True(solved.Refusal != null || Math.Abs(Volume(Faces(model, solved.Positions!)) - Turned(RoundedSide(3, 4, 1.5, 5))) > 1e-6, "arc followed an unlocked dimension");
     }
 
     // Planes that only the arc would place could stay as well, the arc taking another shape: which Revit does is not known.
@@ -966,6 +1218,34 @@ public class FamilyRevolutionTests
 
         Assert.Null(FamilySolver.Solve(model, new Dictionary<long, double> { [Radius] = 2 }).Refusal);
         Assert.Equal("inconsistent", FamilySolver.Solve(model, new Dictionary<long, double> { [Radius] = 4 }).Refusal?.Code);
+    }
+
+    // The line a revolution turns about may be named by no relation (only a horizontal or vertical constraint holds it): it stays
+    // where it is drawn in every type, and the ball is turned about it as it is with the line aligned to the centre plane.
+    [Fact]
+    public void AnAxisNoRelationNamesStaysWhereItIsDrawn()
+    {
+        var model = Model(SyntheticRevolution.Ball().Without(31));
+
+        foreach (double diameter in new[] { 2, 1.5, 4 })
+        {
+            var solution = FamilySolver.Solve(model, new Dictionary<long, double> { [Radius] = diameter });
+
+            Assert.Null(solution.Refusal);
+            Assert.Equal(Turned(BallSide(diameter / 2)), Volume(Faces(model, solution.Positions!)), 1e-9);
+        }
+    }
+
+    // The axis stays where it is drawn, so a type that moves the line closing the profile away from it contradicts the line held to
+    // the centre plane: it is refused, and no shape is turned about the moved line.
+    [Fact]
+    public void AProfileThatATypeMovesAwayFromAnAxisNoRelationNamesIsRefused()
+    {
+        var records = SyntheticRevolution.Ball().Without(31);
+        var model = Model(records.Without(30).Add(SyntheticFamily.Linear(30, 0, 8, [(1, 0, -1), (46, 0, -1)], [0], [TopRadius], [0])));
+
+        Assert.Equal("inconsistent", FamilySolver.Solve(model, new Dictionary<long, double> { [Radius] = 2, [TopRadius] = 0.3 }).Refusal?.Code);
+        Assert.Null(FamilySolver.Solve(model, new Dictionary<long, double> { [Radius] = 2, [TopRadius] = 0 }).Refusal);
     }
 
     // The side of the cylinder of the radius R and the height H whose top edge is a quarter of an ellipse of the semi-axis a
@@ -1135,6 +1415,47 @@ internal static class SyntheticRevolution
 
     public static FamilyRecords Frustum() => Records(1, 0.5);
 
+    /// <summary>The <see cref="Frustum"/> whose top is cut square to its slanted side 42: the side 46 runs from the top of 42, on
+    /// the plane of the height, down to the axis, at the right angle to 42, held at its slope by the locked angle 38 to the
+    /// level. The angle 37 to the level holds 42 at its slope, labelled by <paramref name="label"/> (-1 for none), in place of the
+    /// top radius; with <paramref name="perpendicular"/> the sketch also holds the right angle between 42 and 46.</summary>
+    public static FamilyRecords SquareTopped(long label, bool perpendicular)
+    {
+        var frustum = Frustum();
+        FamilyAngularDimension[] angles =
+        [
+            new(37, [new(42, 0, -1), new(4, 0, -1)], label, Math.Atan(4), 12, FamilyRules.LockedSegmentFlag, false),
+            new(38, [new(46, 0, -1), new(4, 0, -1)], -1, Math.Atan(0.25), 12, FamilyRules.LockedSegmentFlag, false),
+        ];
+        return frustum with
+        {
+            Planes = [.. frustum.Planes.Where(plane => plane.ElementId != 6)],
+            Lines =
+            [
+                .. frustum.Lines.Where(line => line.Id is 41 or 42 or AxisLine),
+                new(46, 40, true, [0.5, 0, 2], [0, 0, 1.875]), new(44, 40, true, [0, 0, 1.875], [0, 0, 0]),
+            ],
+            Joints = [new(41, 1, 42, 0), new(42, 1, 46, 0), new(46, 1, 44, 0), new(44, 1, 41, 0)],
+            Dimensions =
+            [
+                .. frustum.Dimensions.Where(dimension => dimension.Id is not (22 or 33 or 35)),
+                SyntheticFamily.Alignment(33, 2, (5, 0, -1), (42, 0, 1)),
+            ],
+            Constraints =
+            [
+                .. frustum.Constraints,
+                .. perpendicular ? new[] { new FamilySketchConstraint(40, "VarSketchLSegPerpToLSegConstrObj") } : [],
+            ],
+            AngularDimensions = angles,
+            Referrers =
+            [
+                .. frustum.Referrers, new(37, "AngularDim", "GeomSegInPlaneRef.GeomRef.m_elemId", 42),
+                new(38, "AngularDim", "GeomSegInPlaneRef.GeomRef.m_elemId", 46),
+            ],
+            Revolutions = [Turn() with { Loops = [[new(41, false), new(42, false), new(46, false), new(44, false)]] }],
+        };
+    }
+
     /// <summary>The cylinder of <see cref="Rounded"/> whose top edge is bevelled by the arc 43 about the origin of the radius 2.5
     /// that the parameter of the top radius labels, its centre held to the centre plane and the level: from (2, 1.5) on the side
     /// to (1.5, 2) on the top, no whole quarters, and no end held at its angle.</summary>
@@ -1202,6 +1523,28 @@ internal static class SyntheticRevolution
             Revolutions = [revolution],
             ArcEnds = [new(2, 3, 4, 1, 5, null, 60), new(6, 1, 4, 1, 5, null, 60)],
         };
+    }
+
+    /// <summary>A model of a cylinder of radius 1 and height 2 turned about an axis that starts at the origin and leans from the
+    /// vertical towards X by <paramref name="lean"/>: the corners are those of the upright profile turned about the start of the
+    /// axis. Variable 0 is the plane of the sketch (Y), 1 and 2 the start of the axis along X and Z.</summary>
+    public static FamilyModel Leaning(double lean)
+    {
+        double cos = Math.Cos(lean), sin = Math.Sin(lean);
+        (double D, double S)[] flat = [(0, 0), (1, 0), (1, 2), (0, 2)];
+        var variables = new List<FamilyVariable> { new(0, true), new(0, true), new(0, true) };
+        var corners = new List<FamilyVertex>();
+        foreach (var (d, s) in flat)
+        {
+            variables.Add(new(d * cos + s * sin, true));
+            variables.Add(new(-d * sin + s * cos, true));
+            corners.Add(new(variables.Count - 2, 0, variables.Count - 1));
+        }
+        var revolution = new FamilyRevolution(50, [corners], 2, 1, 1, 0, new Dictionary<FamilyFaceKey, int>(), null, null)
+        {
+            Lean = lean, AxisAlong = lean == 0 ? -1 : 2,
+        };
+        return new FamilyModel(variables, [], []) { Revolutions = [revolution] };
     }
 
     /// <summary>A cylinder of radius 2 and height 2 whose top edge is a quarter circle of radius 0.5, labelled by the radial

@@ -1120,6 +1120,13 @@ public partial class IfcExporter
     private static List<QuantityValue> FacetedWallQuantitiesCurrent(Element wall, IReadOnlyDictionary<int, Element> elements)
     {
         var result = new List<QuantityValue>();
+        // The pieces of a split profile are disjoint shells of one solid, so no single pair of caps bounds a prism; the
+        // volume of the stored solid still describes all of them.
+        if (HasSplitProfile(wall))
+        {
+            AddIfPositive(result, QuantityKind.Volume, "NetVolume", SolidTotalsCurrent(ShellsOfCurrent(wall.Geometry))?.Volume);
+            return result;
+        }
         if (wall is not { CategoryId: -2000011, RootClassName: "SWall", SerializedSystemTypeId: > 0 and int typeId }
             || !elements.TryGetValue(typeId, out var type) || type.SerializedSystemTypeClassId != 512) return result;
         if (wall.CuttingElementIds is { Count: > 0 } cutters)
@@ -1232,11 +1239,17 @@ public partial class IfcExporter
     /// other solids, closed or not, play no part. Metres.</summary>
     internal static double? OwnSimpleWallHeightCurrent(Element wall) => OwnWallHeightCurrent(wall, bodyRoute: false);
 
+    /// <summary>The bottom and the height of the solid <see cref="OwnSimpleWallHeightCurrent"/> measures, in metres. The two
+    /// belong together: a join or a cut can trim the solid at the bottom, and it then no longer starts at the base offset.</summary>
+    private static (double Bottom, double Height)? OwnSimpleWallZRangeCurrent(Element wall) => OwnWallZRangeCurrent(wall, bodyRoute: false);
+
     /// <summary>With <paramref name="bodyRoute"/> the height of a wall that is not simple rectangular as well (curved, leaning
     /// or edited walls): the generic body exporter writes it, and the quantities still take the Z range of the solid as Height
     /// (and the extrusion depth as Length), where the extrusion depth that is written first may come from the height
     /// parameter of the wall instead. A wall of several solids is measured on its first solid.</summary>
-    private static double? OwnWallHeightCurrent(Element wall, bool bodyRoute)
+    private static double? OwnWallHeightCurrent(Element wall, bool bodyRoute) => OwnWallZRangeCurrent(wall, bodyRoute)?.Height;
+
+    private static (double Bottom, double Height)? OwnWallZRangeCurrent(Element wall, bool bodyRoute)
     {
         // Inactive faces that make the wall not simple leave it to the body exporter (a tilted classifier face of the first solid).
         if (!bodyRoute && wall.Geometry?.InactiveFaces is { Count: > 0 } && PassesSimpleRectangularWallCurrent(wall) == false) return null;
@@ -1265,45 +1278,79 @@ public partial class IfcExporter
         body.BrepSolids![0].FaceIndices.All(index => (uint)index < (uint)body.Faces.Count)
             ? body.BrepSolids[0].FaceIndices.Select(index => body.Faces[index]).ToList() : null;
 
-    private static double? ZRangeMetresCurrent(IEnumerable<GeoFace> faces)
+    private static (double Bottom, double Height)? ZRangeMetresCurrent(IEnumerable<GeoFace> faces)
     {
         var points = faces.SelectMany(face => (face.OuterVertices ?? [])
             .Concat((face.InnerVertices ?? []).SelectMany(loop => loop))).ToList();
         if (points.Count < 8 || points.Any(point => point.Length != 3 || point.Any(value => !double.IsFinite(value))))
             return null;
-        double height = points.Max(point => point[2]) - points.Min(point => point[2]);
-        return height > 0 && double.IsFinite(height) ? height * FeetToMetres : null;
+        double bottom = points.Min(point => point[2]);
+        double height = points.Max(point => point[2]) - bottom;
+        return height > 0 && double.IsFinite(height) ? (bottom * FeetToMetres, height * FeetToMetres) : null;
     }
 
-    /// <summary>Height and Width are the parameters "Height" and "Width" of the instance, then of its type
-    /// (GENERIC_HEIGHT, GENERIC_WIDTH; a curtain panel keeps them as CURTAIN_WALL_PANELS_HEIGHT/WIDTH); Area is the
-    /// computed "Area" parameter of the element (half the surface of its solids) except for an insert of a curtain wall,
-    /// which holds none, and then Height times Width.</summary>
-    private List<QuantityValue> DoorWindowQuantitiesCurrent(QuantityContextCurrent context, Element element)
+    /// <summary>The Height parameter of a door or window, of the instance then of its type, feet; null when neither holds one
+    /// (a bounding-box estimate is none).</summary>
+    private static double? DoorWindowHeightParameterFeetCurrent(Element element, Element? type) =>
+        ExactNamedParameterFeetCurrent(element, type, "Height", true, -1001300, -1010300);
+
+    /// <summary>As <see cref="DoorWindowHeightParameterFeetCurrent"/>, for the Width.</summary>
+    private static double? DoorWindowWidthParameterFeetCurrent(Element element, Element? type) =>
+        ExactNamedParameterFeetCurrent(element, type, "Width", true, -1001301, -1010301);
+
+    /// <summary>The height in metres of an insert of a curtain wall that holds no height parameter: the extent of its solid
+    /// along the Z of its frame. A solid that keeps the same clearance below and above inside the box of an upright instance
+    /// (a leaf in its cell) is as high as that box; any other difference between the two says nothing about the height. Null
+    /// without a solid in the frame, where the stored boxes give both dimensions.</summary>
+    private static double? CurtainInsertHeightMetresCurrent(Element element)
     {
-        var result = new List<QuantityValue>();
-        Element? type = TypeOfCurrent(element, context.Elements);
-        bool inCurtainWall = element.SerializedHostId is { } hostId
-            && context.Products.TryGetValue(hostId, out var host) && host.ifcType == "IFCCURTAINWALL"
-            && !(context.Elements.TryGetValue(hostId, out var hostElement) && IsCurtainPanelWall(hostElement, host.ifcType));
-        double? height = ExactNamedParameterFeetCurrent(element, type, "Height", true, -1001300, -1010300) * FeetToMetres
-            ?? (inCurtainWall ? InstanceFrameExtentMetresCurrent(element, 2) : null);
+        if (InstanceFrameRangeCurrent(element, 2) is not { } range) return null;
+        double height = range.Max - range.Min;
+        if (range.Direction[2] > 1 - 1e-9 && (element.Geometry?.BoundingBox ?? element.DecodedBox) is { Length: >= 6 } box)
+        {
+            double below = range.Min - box[2], above = box[5] - range.Max;
+            if (below > 1e-6 && Math.Abs(below - above) <= 1e-6) height = box[5] - box[2];
+        }
+        return height * FeetToMetres;
+    }
+
+    /// <summary>Height and Width of a door or window in metres as its BaseQuantities give them: the parameters, and where
+    /// it holds none the extent measured from its geometry.</summary>
+    private static (double? Height, double? Width) DoorWindowSizeCurrent(
+        Element element, IReadOnlyDictionary<int, Element> elementsById, bool inCurtainWall)
+    {
+        Element? type = TypeOfCurrent(element, elementsById);
+        double? height = DoorWindowHeightParameterFeetCurrent(element, type) * FeetToMetres
+            ?? (inCurtainWall ? CurtainInsertHeightMetresCurrent(element) : null);
         // Without a parameter of its own (a panel of a curtain wall holds only a bounding-box estimate) the width is the extent of
         // the solid along the width of the instance frame.
-        double? width = ExactNamedParameterFeetCurrent(element, type, "Width", true, -1001301, -1010301) * FeetToMetres
+        double? width = DoorWindowWidthParameterFeetCurrent(element, type) * FeetToMetres
             ?? InstanceFrameExtentMetresCurrent(element, 0);
         // Without any dimension from a parameter, a frame or a curtain wall (a door of a storefront holds none) they are the stored
         // boxes: the height the extent of the box of the instance, the width the extent of the box of its family symbol along the
         // family width axis.
-        bool fromBoxes = false;
         if (height == null && width == null
             && (element.Geometry?.BoundingBox ?? element.DecodedBox) is { Length: >= 6 } instanceBox
             && Math.Abs(instanceBox[5] - instanceBox[2]) * FeetToMetres is > 0 and var boxHeight && double.IsFinite(boxHeight)
-            && SymbolBoxCurrent(LinkedFamilyType(element, context.Elements)) is { Length: >= 6 } symbolBox
+            && SymbolBoxCurrent(LinkedFamilyType(element, elementsById)) is { Length: >= 6 } symbolBox
             && Math.Abs(symbolBox[3] - symbolBox[0]) * FeetToMetres is > 0 and var boxWidth && double.IsFinite(boxWidth))
         {
-            (height, width, fromBoxes) = (boxHeight, boxWidth, true);
+            return (boxHeight, boxWidth);
         }
+        return (height, width);
+    }
+
+    /// <summary>Height and Width are the parameters "Height" and "Width" of the instance, then of its type
+    /// (GENERIC_HEIGHT, GENERIC_WIDTH; a curtain panel keeps them as CURTAIN_WALL_PANELS_HEIGHT/WIDTH), else measured
+    /// (<see cref="DoorWindowSizeCurrent"/>); Area is the computed "Area" parameter of the element (half the surface of its
+    /// solids) except for an insert of a curtain wall, which holds none, and then Height times Width.</summary>
+    private List<QuantityValue> DoorWindowQuantitiesCurrent(QuantityContextCurrent context, Element element)
+    {
+        var result = new List<QuantityValue>();
+        bool inCurtainWall = element.SerializedHostId is { } hostId
+            && context.Products.TryGetValue(hostId, out var host) && host.ifcType == "IFCCURTAINWALL"
+            && !(context.Elements.TryGetValue(hostId, out var hostElement) && IsCurtainPanelWall(hostElement, host.ifcType));
+        var (height, width) = DoorWindowSizeCurrent(element, context.Elements, inCurtainWall);
         if (height != null) result.Add(new(QuantityKind.Length, "Height", height.Value));
         if (width != null) result.Add(new(QuantityKind.Length, "Width", width.Value));
         // The "Area" of the instance is half the surface of the solids of its Coarse detail level (see
@@ -1384,7 +1431,12 @@ public partial class IfcExporter
 
     /// <summary>The extent in metres of the solid of an instance along one axis (0 X, 1 Y, 2 Z) of its instance frame, null without
     /// the frame or the solid. For a family instance the frame X runs along its width and Z up.</summary>
-    internal static double? InstanceFrameExtentMetresCurrent(Element element, int axis)
+    internal static double? InstanceFrameExtentMetresCurrent(Element element, int axis) =>
+        InstanceFrameRangeCurrent(element, axis) is { } range ? (range.Max - range.Min) * FeetToMetres : null;
+
+    /// <summary>The range in feet of the solid of an instance along one axis of its instance frame, and that axis in the
+    /// model; null without the frame or the solid.</summary>
+    private static (double Min, double Max, double[] Direction)? InstanceFrameRangeCurrent(Element element, int axis)
     {
         if (element.Transform is not { } transform
             || !TryMullionUnitVector(axis == 0 ? transform.BasisX : axis == 1 ? transform.BasisY : transform.BasisZ, out double[] direction)
@@ -1398,7 +1450,7 @@ public partial class IfcExporter
                 min = Math.Min(min, along);
                 max = Math.Max(max, along);
             }
-        return max > min ? (max - min) * FeetToMetres : null;
+        return max > min ? (min, max, direction) : null;
     }
 
     /// <summary>The extent in metres of the solid of a mullion along its axis (the Z of its instance frame).</summary>
