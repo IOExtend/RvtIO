@@ -5125,6 +5125,18 @@ public partial class RvtFileReader
         if (!framedStreams.Any(frame => frame is { Unsigned: true })) return;
         for (int index = 0; index < partitionStreams.Count; index++)
         {
+            if (framedStreams[index] is { Unsigned: true } projectFrame)
+            {
+                // A name holder can straddle segments. Only complete project items belong in this scan.
+                var buffer = new PartitionFraming.SegmentBuffer();
+                foreach (var item in projectFrame.Items)
+                {
+                    if (item.Length < 56) continue; // The second marker starts at byte 40 and needs at least 16 bytes.
+                    var (data, start, _) = projectFrame.Bytes(item, out _, boundUncachedRead: true, buffer: buffer);
+                    NameTableScanner.Scan(data.AsSpan(start, item.Length), state);
+                }
+                continue;
+            }
             var chunks = partitionStreams[index];
             var keyed = framedStreams[index] is { } frame ? KeyedSegments(frame).ToHashSet() : [];
             for (int i = 0; i < chunks.Count; i++)

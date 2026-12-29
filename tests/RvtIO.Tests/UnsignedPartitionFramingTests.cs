@@ -339,7 +339,7 @@ public class UnsignedPartitionFramingTests
         return stream.ToArray();
     }
 
-    private static void WriteCollidingFile(string path, byte[] projectBody, byte[] familyBody)
+    private static void WriteCollidingFile(string path, byte[] projectBody, byte[] familyBody, bool splitProject = false)
     {
         const uint project = 1001;
         var schema = Schema(elementTable: true);
@@ -350,7 +350,7 @@ public class UnsignedPartitionFramingTests
         WriteElemTable(root, schema, (int)project);
         using var partition = root.CreateStorage("Partitions").CreateStream("0");
         partition.Write(Stream(PartitionFraming.TagsOf(schema, allowUnsigned: true)!.Value, plusFour: true, signed: false, 100,
-            new Block(false, [new(project, projectBody)]),
+            new Block(false, [new(project, projectBody)], Split: splitProject),
             new Block(true, [new(project, familyBody)])));
     }
 
@@ -395,9 +395,11 @@ public class UnsignedPartitionFramingTests
     }
 
     [Theory]
-    [InlineData("--no-r22-layout")]
-    [InlineData("--r22-layout")]
-    public void AFullJsonExportOfAnUnsignedFile_NamesItsElementsFromItsProjectBlockOnly(string layout)
+    [InlineData("--no-r22-layout", false)]
+    [InlineData("--r22-layout", false)]
+    [InlineData("--no-r22-layout", true)]
+    [InlineData("--r22-layout", true)]
+    public void AFullJsonExportOfAnUnsignedFile_NamesItsElementsFromItsProjectBlockOnly(string layout, bool splitProject)
     {
         const uint project = 1001, holder = 5000;
         string? Name(byte[] projectBody, byte[] familyBody)
@@ -406,7 +408,7 @@ public class UnsignedPartitionFramingTests
             string json = path + ".json";
             try
             {
-                WriteCollidingFile(path, projectBody, familyBody);
+                WriteCollidingFile(path, projectBody, familyBody, splitProject);
                 Assert.Equal(0, global::Program.Main([path, "--json", json, "--json-full", layout]));
                 using var document = JsonDocument.Parse(File.ReadAllBytes(json));
                 var element = Assert.Single(document.RootElement.GetProperty("Elements").EnumerateArray(),
