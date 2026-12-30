@@ -103,8 +103,8 @@ namespace RvtIO.Model
         [System.Text.Json.Serialization.JsonIgnore]
         internal Action<Element>? ExportGeometryArchive { get; set; }
 
-        /// <summary>The file is of the 64-bit-id layout and was read without <see cref="RvtReaderOptions.R22Layout"/>, so no element
-        /// geometry was decoded. (<see cref="GeometryUndecoded"/> stays true for such a file read with the rewrite.)</summary>
+        /// <summary>The file has its own class schema that could not be read, so no element
+        /// geometry was decoded.</summary>
         [System.Text.Json.Serialization.JsonIgnore]
         internal bool WideLayoutNotRewritten { get; set; }
 
@@ -135,6 +135,10 @@ namespace RvtIO.Model
         /// 2 dot), for the patterns whose block decoded exactly once.</summary>
         [System.Text.Json.Serialization.JsonIgnore]
         internal IReadOnlyDictionary<int, (string Name, List<(double Data, int Type)> Segs)>? LinePatterns { get; set; }
+
+        /// <summary>How the file stores its image blocks, for a file read by its own class schema; null for a Revit 2022 file.</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        internal Parsing.ImageBlockLayout? ImageBlocks { get; set; }
 
         /// <summary>FamilySymbol id -> the linework of a title block family symbol in symbol feet, for the symbols
         /// whose block decoded exactly once.</summary>

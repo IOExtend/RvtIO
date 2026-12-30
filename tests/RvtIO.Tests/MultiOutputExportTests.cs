@@ -620,7 +620,7 @@ public class MultiOutputExportTests
             string rvt = Path.Combine(directory, "model.rvt");
             CliExitCodeTests.WriteSyntheticRvt(rvt);
 
-            var options = new RvtReaderOptions { R22Layout = true };
+            var options = new RvtReaderOptions();
             var reader = new RvtFileReader(options);
             var info = reader.Read(rvt);
             var state = reader.LastParsingState!;

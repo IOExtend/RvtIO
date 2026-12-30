@@ -36,8 +36,8 @@ public sealed class FamilyDocumentTests
     {
         foreach (string path in FamilyFiles.All())
         {
-            var narrow = RvtDocument.Open(path, new() { R22Layout = true, ProjectElementsOnly = true });
-            var whole = RvtDocument.Open(path, new() { R22Layout = true });
+            var narrow = RvtDocument.Open(path, new() { ProjectElementsOnly = true });
+            var whole = RvtDocument.Open(path, new());
             Assert.NotNull(narrow.FamilyOwnerId);
             Assert.Equal(whole.RawData.Elements.Count(e => e.Geometry != null),
                 narrow.RawData.Elements.Count(e => e.Geometry != null));

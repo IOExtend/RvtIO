@@ -536,7 +536,7 @@ public sealed class ExportReportGeometryQualityTests : IDisposable
         var info = new RevitFileInfo
         {
             ElemTableIsExact = true,
-            // Own-schema releases keep GeometryUndecoded=true even after R22Layout rewrites and decodes geometry.
+            // A file whose class schema cannot be read keeps GeometryUndecoded=true.
             GeometryUndecoded = true,
             WideLayoutNotRewritten = false,
             Elements =
@@ -631,7 +631,7 @@ public sealed class ExportReportGeometryQualityTests : IDisposable
     }
 
     [SkippableFact]
-    public void OwnSchemaSampleWithR22Rewrite_ClassifiesDecodedFacesInFullJsonReport()
+    public void OwnSchemaSample_ClassifiesDecodedFacesInFullJsonReport()
     {
         string? ownSchemaSample = EnumerateSampleFiles()
             .FirstOrDefault(path =>
@@ -649,20 +649,8 @@ public sealed class ExportReportGeometryQualityTests : IDisposable
         if (ownSchemaSample == null)
             throw new SkipException("No own-schema sample .rvt files found in RVTIO_TEST_FILES.");
 
-        var plainDiagnostics = new RvtReadDiagnostics();
-        var plainReader = new RvtFileReader(new RvtReaderOptions { Diagnostics = plainDiagnostics });
-        var plainInfo = plainReader.Read(ownSchemaSample);
-        Assert.True(plainInfo.GeometryUndecoded);
-        Assert.True(plainInfo.WideLayoutNotRewritten);
-
-        var plainReport = ExportReport.ForRead(Path.GetFileName(ownSchemaSample), new FileInfo(ownSchemaSample).Length,
-            plainDiagnostics, false, false, plainReader.LastParsingState?.ElemTable.Keys.ToList() ?? [], plainInfo);
-        plainReport.SetJsonExport(plainInfo, full: true);
-        AssertExportTotalsConsistent(plainReport.Export!);
-        Assert.Equal(plainReport.Export!.Exported, plainReport.Export.Geometry.None);
-
         var r22Diagnostics = new RvtReadDiagnostics();
-        var r22Reader = new RvtFileReader(new RvtReaderOptions { R22Layout = true, Diagnostics = r22Diagnostics });
+        var r22Reader = new RvtFileReader(new RvtReaderOptions { Diagnostics = r22Diagnostics });
         var r22Info = r22Reader.Read(ownSchemaSample);
         Assert.True(r22Info.GeometryUndecoded);
         Assert.False(r22Info.WideLayoutNotRewritten);
@@ -684,7 +672,7 @@ public sealed class ExportReportGeometryQualityTests : IDisposable
                 Assert.NotEqual("none", r22Report.Export.Elements[i].Quality);
             }
         }
-        Assert.True(elementsWithFaces > 0, "Expected at least one element with decoded faces after R22 rewrite.");
+        Assert.True(elementsWithFaces > 0, "Expected at least one element with decoded faces in the file read by its own layout.");
         Assert.True(r22Report.Export.Geometry.Exact + r22Report.Export.Geometry.Approximated + r22Report.Export.Geometry.BoxOnly >= elementsWithFaces);
     }
 }

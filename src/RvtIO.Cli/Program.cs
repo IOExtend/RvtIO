@@ -24,8 +24,10 @@ internal static partial class Program
           --full-json <file.json>           write the full JSON dump to the specified path
           --json <file.json>                write JSON to the specified path (compact by default, full if --json-full)
           --json-full                       write the full JSON dump (every parameter and the geometry) instead of the compact JSON
+          --json-indent                     indent the full JSON dump (requires full JSON output)
           --compact-json                    write the compact JSON, which is the default for a JSON output
           --json-class-prefix <text>        text put in front of the class names in the compact JSON "name" field
+                                            (--json-class-prefix=<text> also takes text that starts with "--")
           --ifc-profile <legacy|current>    IFC output profile (default: current)
           --ifc-revit-parameters            write the Revit parameters as IFC property sets
           --ifc-revit-parameter-groups      write them as one property set per parameter group (implies --ifc-revit-parameters)
@@ -54,8 +56,7 @@ internal static partial class Program
                                             unit), mm for the legacy profile (IFC only)
           --ifc-timestamp <timestamp>       UTC timestamp for the STEP FILE_NAME header (ISO-8601 or Unix epoch seconds; IFC only)
           --revit-localization <dir>        deprecated, ignored: the system family names are built in
-          --r22-layout                      read the Revit 2022 layout for a JSON export too (an IFC export does it by default)
-          --no-r22-layout                   keep the 64-bit schema path alone in an IFC export
+          --r22-layout, --no-r22-layout      deprecated, ignored: every release is read by the layout it stores
           --keep-all-copies                 decode every copy of an element that several partition streams hold, instead of only the current one
                                             (a file saved in several increments; the current copy is kept by default)
           --resolve-current-copies          the earlier opt-in for the default, accepted without effect
@@ -81,7 +82,7 @@ internal static partial class Program
                                             inspect metadata without reading geometry or Partitions (single file or recursive folder inventory)
           diff <left.rvt> <right.rvt> [output.json] [--json [path]] [--output <path>] [--category <name|id>] [--element <uniqueId|id>] [--redact]
                                             compare two Revit revisions (additions, removals, parameters, types, placement, geometry, links)
-          sheets <file.rvt|file.rfa> [output.json] [--r22-layout] [--where FILTER] [--params] [--csv] [--json]
+          sheets <file.rvt|file.rfa> [output.json] [--where FILTER] [--params] [--csv] [--json]
                                             write the sheet catalog (sheets, viewports, parameters, limits not decoded) as JSON
           print <file.rvt> <out.pdf|out.svg> [--level <id|name>] [--view <id|name>] [--sheet <id|number>] [--where FILTER] [--scale <n>]
                                             [--all-views] [--all-sheets] [--paper A4|A3|A2|A1|A0] [--export-dpi <n>]
@@ -163,7 +164,7 @@ internal static partial class Program
 
     private static readonly HashSet<string> SwitchOptions =
     [
-        "--json-full", "--compact-json", "--ifc-revit-parameters", "--ifc-revit-parameter-groups", "--ifc-no-base-quantities",
+        "--json-full", "--json-indent", "--compact-json", "--ifc-revit-parameters", "--ifc-revit-parameter-groups", "--ifc-no-base-quantities",
         RvtIO.Cli.IfcConfigurationOptions.NoSpacesOption, RvtIO.Cli.IfcConfigurationOptions.SplitRebarSetsOption,
         RvtIO.Cli.IfcConfigurationOptions.BracesAsBeamsOption,
         RvtIO.Cli.IfcConfigurationOptions.CapabilitiesOption,
@@ -198,6 +199,10 @@ internal static partial class Program
         // The library prints nothing by itself: the tool routes the diagnostics of every parser to standard error.
         using var diagnostics = DiagnosticSink.Use(Console.Error);
 
+        // Accepted for scripts written for the releases that had them; no read rewrites a file into another layout any more.
+        foreach (string obsolete in args.Where(arg => arg is "--r22-layout" or "--no-r22-layout").Distinct())
+            Console.Error.WriteLine($"warning: {obsolete} is obsolete and ignored: every release is read by the layout it stores.");
+
         // --schema-dump / --schema-check / --schema-diff: the class schema embedded in a Revit file (Formats/Latest), see TfSchemaTools.
         if (args[0].StartsWith("--schema-")) return RvtIO.Parsing.TfSchemaTools.Run(args, Console.Out, Console.Error);
         if (args[0] == "downgrade") return RvtIO.Cli.DowngradeCommand.Run(args[1..], Console.Out, Console.Error);
@@ -218,6 +223,18 @@ internal static partial class Program
         if (FindUnknownOption(args) is { } unknownOption)
         {
             Console.Error.WriteLine($"Unknown option: {unknownOption}. Run 'rvtio --help' for the list of options.");
+            return 1;
+        }
+
+        if (!RvtIO.Cli.JsonClassPrefixOption.TryParse(args, out string jsonClassPrefix, out string? jsonClassPrefixError, ValueCount))
+        {
+            Console.Error.WriteLine(jsonClassPrefixError);
+            return 1;
+        }
+        bool jsonIndent = HasSwitch(args, "--json-indent");
+        if (args[0] == "--json-indent")
+        {
+            Console.Error.WriteLine("--json-indent must follow the input file.");
             return 1;
         }
 
@@ -320,6 +337,13 @@ internal static partial class Program
             else compactJsonPath = "output.json";
         }
 
+        // A full-output switch used as another option's value does not request a dump.
+        if (jsonIndent && (fullJsonPath == null || !(HasSwitch(args, "--json-full") || HasSwitch(args, "--full-json"))))
+            return JsonIndentUsageError();
+
+        // Refuse indentation only when dispatch actually selects an operation in place of the export.
+        int RunInsteadOfExport(Func<int> run) => jsonIndent ? JsonIndentUsageError() : run();
+
         string? externalDumpPath = null;
         string? externalDumpClassPrefix = null;
         string? diagDumpIds = null;
@@ -366,11 +390,6 @@ internal static partial class Program
             }
             profile = args[i + 1] == "legacy" ? RvtIO.Ifc.IfcProfile.Legacy : RvtIO.Ifc.IfcProfile.Current;
         }
-        if (!RvtIO.Cli.JsonClassPrefixOption.TryParse(args, out string jsonClassPrefix, out string? jsonClassPrefixError))
-        {
-            Console.Error.WriteLine(jsonClassPrefixError);
-            return 1;
-        }
         if (!RvtIO.Cli.IfcTimestampOption.TryParse(args, out DateTimeOffset? ifcTimestamp, out string? ifcTimestampError))
         {
             Console.Error.WriteLine(ifcTimestampError);
@@ -388,6 +407,7 @@ internal static partial class Program
         }
         if (cliIfcOptions.ShowCapabilities)
         {
+            if (jsonIndent) return JsonIndentUsageError();
             RvtIO.Cli.IfcConfigurationOptions.WriteCapabilities(Console.Out);
             return 0;
         }
@@ -457,8 +477,8 @@ internal static partial class Program
             Console.Error.WriteLine(ifcConfigValidationError);
             return 1;
         }
-        if (cliIfcOptions.SaveConfigPath != null && !hasIfcOutput)
-            return RvtIO.Cli.IfcConfigurationOptions.SaveConfiguration(cliIfcOptions.SaveConfigPath, mergedIfcConfiguration) ? 0 : 1;
+        if (cliIfcOptions.SaveConfigPath is { } configOnlyPath && !hasIfcOutput)
+            return RunInsteadOfExport(() => RvtIO.Cli.IfcConfigurationOptions.SaveConfiguration(configOnlyPath, mergedIfcConfiguration) ? 0 : 1);
         for (int i = 0; i < args.Length - 1; i++)
         {
             if (args[i] == "--dev-external-dump") externalDumpPath = args[i + 1];
@@ -497,36 +517,42 @@ internal static partial class Program
             if (args[i] == "--list-category" && int.TryParse(args[i + 1], out int lcCat))
             { listCategoryId = lcCat; listCategoryOutPath = args[i + 2]; }
 
-        if (chunkDumpArg != null) return ChunkDump(rvtPath, chunkDumpArg);
-        if (args.Contains("--elemtable-diag")) return ElemTableDiag(args, rvtPath);
-        if (grepInspectIds != null) return GrepInspect(rvtPath, grepInspectIds);
-        if (classCensusPath != null) return ClassCensus(rvtPath, classCensusPath);
-        if (args.Contains("--tf-calibrate")) return TfCalibrate(rvtPath);
-        if (blockScanIds != null) return BlockScan(rvtPath, blockScanIds);
-        if (hexSearch != null) return HexSearch(rvtPath, hexSearch);
-        if (recDumpIds != null) return RecDump(rvtPath, recDumpIds);
-        if (episodeCheckIds != null) return EpisodeCheck(rvtPath, episodeCheckIds);
-        if (testDecodersFile != null) return TestDecoders(testDecodersFile);
-        if (dumpChunksDir != null) return DumpChunks(rvtPath, dumpChunksDir);
-        if (args.Contains("--name-scan")) return NameScan(rvtPath);
-        if (args.Contains("--typemap")) return TypeMap(rvtPath);
-        if (args.Contains("--block-map")) return BlockMap(rvtPath);
-        if (blockDumpArg != null) return BlockDump(rvtPath, blockDumpArg);
-        if (args.Contains("--decode-blocks")) return DecodeBlocks(rvtPath);
-        if (args.Contains("--decode-catc")) return DecodeCatc(rvtPath);
-        if (searchStream != null) return SearchGlobal(rvtPath, searchStream);
-        if (searchStr != null) return FindStr(rvtPath, searchStr);
-        if (inspectIds != null) return Inspect(rvtPath, externalDumpPath, externalDumpClassPrefix, inspectIds);
-        if (diagDumpIds != null) return DiagDumpIds(rvtPath, diagDumpIds);
-        if (apiDemo) return ApiDemo(rvtPath);
-        if (dumpStorageName != null && dumpStorageDir != null) return DumpStorage(rvtPath, dumpStorageName, dumpStorageDir);
-        if (sketchOwnerDumpPath != null) return SketchOwnerDump(rvtPath, sketchOwnerDumpPath);
-        if (inspectBatchIdsFile != null && inspectBatchOutPath != null) return InspectBatch(rvtPath, inspectBatchIdsFile, inspectBatchOutPath);
-        if (listCategoryOutPath != null) return ListCategory(rvtPath, listCategoryId, listCategoryOutPath);
+        if (chunkDumpArg != null) return RunInsteadOfExport(() => ChunkDump(rvtPath, chunkDumpArg));
+        if (args.Contains("--elemtable-diag")) return RunInsteadOfExport(() => ElemTableDiag(args, rvtPath));
+        if (grepInspectIds != null) return RunInsteadOfExport(() => GrepInspect(rvtPath, grepInspectIds));
+        if (classCensusPath != null) return RunInsteadOfExport(() => ClassCensus(rvtPath, classCensusPath));
+        if (args.Contains("--tf-calibrate")) return RunInsteadOfExport(() => TfCalibrate(rvtPath));
+        if (blockScanIds != null) return RunInsteadOfExport(() => BlockScan(rvtPath, blockScanIds));
+        if (hexSearch != null) return RunInsteadOfExport(() => HexSearch(rvtPath, hexSearch));
+        if (recDumpIds != null) return RunInsteadOfExport(() => RecDump(rvtPath, recDumpIds));
+        if (episodeCheckIds != null) return RunInsteadOfExport(() => EpisodeCheck(rvtPath, episodeCheckIds));
+        if (testDecodersFile != null) return RunInsteadOfExport(() => TestDecoders(testDecodersFile));
+        if (dumpChunksDir != null) return RunInsteadOfExport(() => DumpChunks(rvtPath, dumpChunksDir));
+        if (args.Contains("--name-scan")) return RunInsteadOfExport(() => NameScan(rvtPath));
+        if (args.Contains("--typemap")) return RunInsteadOfExport(() => TypeMap(rvtPath));
+        if (args.Contains("--block-map")) return RunInsteadOfExport(() => BlockMap(rvtPath));
+        if (blockDumpArg != null) return RunInsteadOfExport(() => BlockDump(rvtPath, blockDumpArg));
+        if (args.Contains("--decode-blocks")) return RunInsteadOfExport(() => DecodeBlocks(rvtPath));
+        if (args.Contains("--decode-catc")) return RunInsteadOfExport(() => DecodeCatc(rvtPath));
+        if (searchStream != null) return RunInsteadOfExport(() => SearchGlobal(rvtPath, searchStream));
+        if (searchStr != null) return RunInsteadOfExport(() => FindStr(rvtPath, searchStr));
+        if (inspectIds != null) return RunInsteadOfExport(() => Inspect(rvtPath, externalDumpPath, externalDumpClassPrefix, inspectIds));
+        if (diagDumpIds != null) return RunInsteadOfExport(() => DiagDumpIds(rvtPath, diagDumpIds));
+        if (apiDemo) return RunInsteadOfExport(() => ApiDemo(rvtPath));
+        if (dumpStorageName != null && dumpStorageDir != null)
+            return RunInsteadOfExport(() => DumpStorage(rvtPath, dumpStorageName, dumpStorageDir));
+        if (sketchOwnerDumpPath != null) return RunInsteadOfExport(() => SketchOwnerDump(rvtPath, sketchOwnerDumpPath));
+        if (inspectBatchIdsFile != null && inspectBatchOutPath != null)
+            return RunInsteadOfExport(() => InspectBatch(rvtPath, inspectBatchIdsFile, inspectBatchOutPath));
+        if (listCategoryOutPath != null) return RunInsteadOfExport(() => ListCategory(rvtPath, listCategoryId, listCategoryOutPath));
+
+        // A solids-only compact run stops before writing the full JSON dump.
+        if (jsonIndent && compactJsonPath != null && args.Contains("--dev-solids-only") && ValueOf(args, "--dev-solids") != null)
+            return JsonIndentUsageError();
 
         return Export(new ExportArguments(args, rvtPath, ifcPath, glbPath, csvPath, compactJsonPath, fullJsonPath, scenePath,
             externalDumpPath, externalDumpClassPrefix, resolvedIfcConfiguration.Profile,
-            jsonClassPrefix, mergedIfcConfiguration, cliIfcOptions.SaveConfigPath), configureReader);
+            jsonClassPrefix, jsonIndent, mergedIfcConfiguration, cliIfcOptions.SaveConfigPath), configureReader);
     }
 
     /// <summary>The value after the last occurrence of <paramref name="option"/>, null when the option is absent or ends the arguments.</summary>
@@ -536,6 +562,30 @@ internal static partial class Program
         for (int i = 0; i < args.Length - 1; i++)
             if (args[i] == option) value = args[i + 1];
         return value;
+    }
+
+    // How many arguments after args[i] are its values. A value may itself resemble an option (for example a diagnostic
+    // search string), so values are consumed before the class prefix and the indentation switch are recognized.
+    private static int ValueCount(string[] args, int i)
+    {
+        if (args[i] == "--compact-json")
+            return i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal) ? 1 : 0;
+        if (OneValueOptions.Contains(args[i])) return 1;
+        return TwoValueOptions.Contains(args[i]) ? 2 : 0;
+    }
+
+    // True when the switch stands where an option is read, not as the value of another option.
+    private static bool HasSwitch(string[] args, string name)
+    {
+        for (int i = 0; i < args.Length; i += 1 + ValueCount(args, i))
+            if (args[i] == name) return true;
+        return false;
+    }
+
+    private static int JsonIndentUsageError()
+    {
+        Console.Error.WriteLine("--json-indent requires full JSON output (--json-full or --full-json).");
+        return RvtExitCodes.Usage;
     }
 
     /// <summary>The first argument that starts with "--" and is neither a known option nor the value of one; null when there is none.</summary>
@@ -562,6 +612,8 @@ internal static partial class Program
                 if (i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal)) i += 1;
                 continue;
             }
+            // The --json-class-prefix=<text> form carries its value in the same argument.
+            if (arg.StartsWith(RvtIO.Cli.JsonClassPrefixOption.Name + "=", StringComparison.Ordinal)) continue;
             if (arg.StartsWith("--", StringComparison.Ordinal) && !SwitchOptions.Contains(arg)) return arg;
         }
         return null;

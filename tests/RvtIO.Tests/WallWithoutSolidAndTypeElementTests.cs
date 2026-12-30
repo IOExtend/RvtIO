@@ -81,32 +81,6 @@ public class WallWithoutSolidAndTypeElementTests
         Assert.All(walls, wall => Assert.Equal([0, 0, 0, 4, 3, 2], wall.BoundingBox));
     }
 
-    [SkippableFact]
-    public void WallsOfAFileReadWithoutTheR22Layout_AreExported()
-    {
-        // A 64-bit-id file read by the default reader decodes no geometry: no element has a body, so a wall without one is the rule.
-        var info = new RvtFileReader().Read(TestFiles.FindRelative(Path.Combine("2025", "Test_2025.rvt")));
-        Assert.True(info.GeometryUndecoded);
-        Assert.DoesNotContain(info.Elements, element => element.Geometry is { } geometry && (geometry.BrepSolids is { Count: > 0 } || geometry.Faces is { Count: > 0 }));
-        string path = Path.Combine(Path.GetTempPath(), $"rr-wall-undecoded-{Guid.NewGuid():N}.ifc");
-        try
-        {
-            new IfcExporter(TextWriter.Null) { Profile = IfcProfile.Current }.Export(info, path);
-            string exported = File.ReadAllText(path);
-            Assert.True(Walls(exported) > 0);
-
-            // The elements carry the outline of their header: the export is the one of the same elements without a box (a read that gave none).
-            var outlines = info.Elements.Where(element => element.BoundingBox != null).ToList();
-            Assert.NotEmpty(outlines);
-            var boxes = outlines.Select(element => element.BoundingBox).ToList();
-            foreach (var element in outlines) element.BoundingBox = null;
-            new IfcExporter(TextWriter.Null) { Profile = IfcProfile.Current }.Export(info, path);
-            Assert.Equal(DataOf(File.ReadAllText(path)), DataOf(exported));
-            for (int i = 0; i < outlines.Count; i++) outlines[i].BoundingBox = boxes[i];
-        }
-        finally { if (File.Exists(path)) File.Delete(path); }
-    }
-
     [Fact]
     public void WallWithASolidAndWithoutBounds_InAFileWithUndecodedGeometry_IsExported() =>
         Assert.Equal(1, Walls(Export(true, Wall(100, solid: true, box: false))));

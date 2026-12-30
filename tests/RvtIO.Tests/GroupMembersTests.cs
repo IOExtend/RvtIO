@@ -1,3 +1,5 @@
+using RvtIO.Internal;
+using RvtIO.Model;
 using RvtIO.Parsing;
 using RvtIO;
 using Xunit;
@@ -48,6 +50,23 @@ public class GroupMembersTests
         Assert.Null(TfBlockDeserializer.ExtractGroupMembers(data, 0, (uint)(data.Length - 16), 1333));
         BitConverter.GetBytes(1).CopyTo(data, data.Length - 4);
         Assert.Null(TfBlockDeserializer.ExtractGroupMembers(data, 0, (uint)(data.Length - 16), 1322));
+    }
+
+    // A scene read of the source records collects no member list: only the member names its group.
+    [Fact]
+    public void AMemberThatNamesTheDefiningInstanceIsATemplate_AndAMemberOfAPlacedGroupIsNot()
+    {
+        const int groupType = 10, defining = 11, placed = 12, ofDefinition = 21, ofPlaced = 22;
+        static TfBlockDeserializer.NativeParams Record(string field, int value) => new() { Fields = { [field] = value } };
+        var state = new ParsingState();
+        state.NativeParams[groupType] = Record(NativeParameterStore.DefiningGroupInstanceField, defining);
+        state.NativeParams[ofDefinition] = Record("422:m_groupId", defining);
+        state.NativeParams[ofPlaced] = Record("422:m_groupId", placed);
+        var info = new RevitFileInfo { Elements = [.. new[] { groupType, defining, placed, ofDefinition, ofPlaced }.Select(id => new Element { Id = id })] };
+
+        ElementBuilder.ApplyNativeParams(info, state);
+
+        Assert.Equal([defining, ofDefinition], info.Elements.Where(element => element.IsGroupTemplate).Select(element => element.Id));
     }
 }
 

@@ -7,7 +7,7 @@ using RvtIO.Sheets;
 namespace RvtIO.Cli;
 
 /// <summary>
-/// <c>rvtio sheets &lt;file.rvt|file.rfa&gt; [output.json] [--r22-layout] [--where FILTER] [--params] [--csv] [--json]</c>:
+/// <c>rvtio sheets &lt;file.rvt|file.rfa&gt; [output.json] [--where FILTER] [--params] [--csv] [--json]</c>:
 /// reads a file and writes the sheet catalog of <see cref="SheetCatalog"/> (the sheets, their viewports and what this
 /// release does not decode) as JSON to the output path, or to standard output when no path is given.
 /// <c>--where NAME=VALUE</c> (also <c>!=</c> and <c>~</c> for contains, <c>*</c> and <c>?</c> wildcards, repeatable)
@@ -28,16 +28,13 @@ internal static class SheetsCommand
     internal static int Run(string[] args, TextWriter output, TextWriter error)
     {
         string? file = null, outputPath = null;
-        bool r22Layout = false, showParams = false, csv = false;
+        bool showParams = false, csv = false;
         var whereTexts = new List<string>();
         for (int i = 0; i < args.Length; i++)
         {
             string arg = args[i];
-            if (arg == "--r22-layout")
-            {
-                r22Layout = true;
-                continue;
-            }
+            // Accepted for scripts written for the releases that had the option; it no longer changes the read.
+            if (arg is "--r22-layout" or "--no-r22-layout") continue;
             if (arg == "--params")
             {
                 showParams = true;
@@ -107,7 +104,7 @@ internal static class SheetsCommand
         SheetCatalog catalog;
         try
         {
-            catalog = SheetCatalog.Extract(RvtDocument.Open(file, new RvtReaderOptions { R22Layout = r22Layout }));
+            catalog = SheetCatalog.Extract(RvtDocument.Open(file, new RvtReaderOptions()));
         }
         catch (RvtInputException exception)
         {
@@ -214,5 +211,5 @@ internal static class SheetsCommand
     // Text from the file can start like a spreadsheet formula; the field guards it as the element CSV does.
     private static string EscapeCsv(string? field) => RvtIO.Internal.CsvField.Escape(field) ?? string.Empty;
 
-    private const string Usage = "Usage: rvtio sheets <file.rvt|file.rfa> [output.json] [--r22-layout] [--where FILTER] [--params] [--csv] [--json]";
+    private const string Usage = "Usage: rvtio sheets <file.rvt|file.rfa> [output.json] [--where FILTER] [--params] [--csv] [--json]";
 }

@@ -8,13 +8,14 @@ internal static partial class TfBlockDeserializer
     internal static RegionSketch? ReadFilledRegionSketch(byte[] data, int start, uint size)
     {
         const ushort varSketch = 4065;
-        if (size < 4 || (long)start + 16 + size > data.Length
+        var header = BlockHeader.Narrow;
+        if (size < 4 || (long)start + header.MinimumLength + size > data.Length
             || SerializationFields(varSketch) is not { } fields) return null;
 
-        int end = start + 16 + (int)size - 4;
+        int end = start + header.MinimumLength + (int)size - 4;
         if (BitConverter.ToUInt32(data, end) != size) return null;
         var queue = new List<(ushort Cls, uint Id)>();
-        var cur = new Cursor { D = data, Pos = start + 14, End = end, RootClassId = varSketch,
+        var cur = new Cursor { D = data, Pos = start + header.FieldsOffset, End = end, RootClassId = varSketch,
             TailWalk = true, RootQueue = queue };
         int owner = 0, lines = -1, count = 0, curveData = -1, styles = -1;
         try
@@ -23,9 +24,9 @@ internal static partial class TfBlockDeserializer
             {
                 int next = queue.Count, offset = cur.Pos;
                 ReadField(cur, field, queue, 0, null);
-                if (field is { Declaring: 1966, Name: "m_userId" } && cur.Pos == offset + 4)
+                if (field is { Declaring: 1966, Name: "m_userId" } && cur.Pos == offset + IdBytes)
                 {
-                    owner = BitConverter.ToInt32(data, offset);
+                    owner = ReadIdAt(data, offset);
                     if (owner <= 0) return null;
                 }
                 if (field is { Declaring: 1964, Name: "m_absorbedCurves", Type: 14, Mods: 81 })
@@ -65,8 +66,8 @@ internal static partial class TfBlockDeserializer
                 {
                     int offset = cur.Pos;
                     ReadField(cur, field, queue, 1, null);
-                    if (field is { Declaring: 1863, Name: "m_categoryId" } && cur.Pos == offset + 4)
-                        category = BitConverter.ToInt32(data, offset);
+                    if (field is { Declaring: 1863, Name: "m_categoryId" } && cur.Pos == offset + IdBytes)
+                        category = ReadIdAt(data, offset);
                 }
 
                 // Each CurveElemData owns one FilledRegionCurveData entry in the same order as the lines.

@@ -30,7 +30,7 @@ using RvtIO;
 using RvtIO.Gltf;
 using RvtIO.Meshes;
 
-var doc = RvtDocument.Open("project.rvt", new RvtReaderOptions { R22Layout = true });
+var doc = RvtDocument.Open("project.rvt", new RvtReaderOptions());
 var meshes = ElementMeshes.Extract(doc);
 var result = GlbExporter.Export(doc, meshes, "project.glb");
 ```

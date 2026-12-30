@@ -99,7 +99,7 @@ public class FamilySmoothTests
     }
 
     private static readonly Lazy<RvtDocument> Valve = new(() =>
-        RvtDocument.Open(TestFiles.FindRelative("families/gate-valve.rfa"), new RvtReaderOptions { R22Layout = true }));
+        RvtDocument.Open(TestFiles.FindRelative("families/gate-valve.rfa"), new RvtReaderOptions()));
 
     // Revit 2022 gave the volume of the body (10164308), the ring (10164267) and a flange of each family (10164284, the DIN flange,
     // and 10164298, the plain one) in each of the 14 types, mm3 (the same figures as in GateValveTests and GateValveFlangeTests).

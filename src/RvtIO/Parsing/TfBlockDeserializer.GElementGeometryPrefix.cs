@@ -23,17 +23,18 @@ internal static partial class TfBlockDeserializer
         byte[] data, int start, uint size, ushort classId, out string? failure)
     {
         failure = "frame";
-        if (classId != 2007 || start < 0 || start > data.Length - 16 || size < 4 || size > int.MaxValue
-            || (long)start + 16 + size > data.Length
-            || BitConverter.ToUInt32(data, start + 8) != size
-            || BitConverter.ToUInt16(data, start + 12) != classId
-            || BitConverter.ToUInt32(data, start + 12 + (int)size) != size) return null;
+        var header = BlockHeader.Narrow;
+        if (classId != 2007 || start < 0 || start > data.Length - header.MinimumLength || size < 4 || size > int.MaxValue
+            || header.End(start, size) > data.Length
+            || BitConverter.ToUInt32(data, start + header.SizeOffset) != size
+            || header.ClassTag(data, start) != classId
+            || BitConverter.ToUInt32(data, (int)header.FieldsEnd(start, size)) != size) return null;
         failure = "owner";
         int owner = BitConverter.ToInt32(data, start);
         if (owner <= 0) return null;
         failure = "schema";
         if (!HasGElementGeometryPrefixSchemas()) return null;
-        var c = new Cursor { D = data, Pos = start + 14, End = start + 12 + (int)size, RootClassId = classId };
+        var c = new Cursor { D = data, Pos = start + header.FieldsOffset, End = (int)header.FieldsEnd(start, size), RootClassId = classId };
         var queue = new List<(ushort Cls, uint Id)>();
         try
         {
@@ -104,7 +105,11 @@ internal static partial class TfBlockDeserializer
         GElementGInfo Info()
         {
             int first = c.Pos - start;
-            return new(ReadI32(c), ReadI32(c), ReadI32(c), ReadU32(c), first, c.Pos - start);
+            var shape = GInfoLayout;
+            if (!c.Take(shape.Size)) throw Fail;
+            int at = c.Pos - shape.Size;
+            return new(BitConverter.ToInt32(data, at + shape.Tag), BitConverter.ToInt32(data, at + shape.Control),
+                ReadIdAt(data, at + shape.Category), BitConverter.ToUInt32(data, at + shape.Flags), first, c.Pos - start);
         }
         long[] Box()
         {
@@ -118,7 +123,7 @@ internal static partial class TfBlockDeserializer
             ReadPtr(c, queue);
             if (queue.Count > 100_000) throw Fail;
             uint handle = BitConverter.ToUInt32(data, first);
-            ushort? pointerClass = handle == 0 ? null : BitConverter.ToUInt16(data, first + 4);
+            ushort? pointerClass = handle == 0 ? null : CanonicalTag(BitConverter.ToUInt16(data, first + 4));
             return new(handle, pointerClass, queue.Count == before ? null : before,
                 first - start, c.Pos - start);
         }

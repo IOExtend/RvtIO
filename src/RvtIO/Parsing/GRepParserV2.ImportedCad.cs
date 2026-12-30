@@ -50,14 +50,27 @@ internal static partial class GRepParserV2
         double multiLineHeight = c.F64();
         c.Take(40); // maximum width, height minus ascender, line widths and tab size
         double widthScale = c.F64();
-        int alignment = c.U32();
-        int fontId = c.U32();
-        int flags = c.U32();
-        int background = c.U32();
-        int fixedScreenSize = c.U32();
-        bool bold = ReadCadBoolean(c);
-        bool italic = ReadCadBoolean(c);
-        bool underline = ReadCadBoolean(c);
+        int alignment = 0, fontId = -1, flags = 0, background = 0, fixedScreenSize = 0;
+        bool bold = false, italic = false, underline = false;
+        // A later release stores the font before the alignment.
+        foreach (var field in (TfBlockDeserializer.SerializationFields(2056) ?? throw Stop)
+            .SkipWhile(field => field.Name != "m_widthScale").Skip(1))
+            switch (field.Name)
+            {
+                case "m_textAlign": alignment = c.U32(); break;
+                case "m_fontId":
+                    int at = c.Pos;
+                    c.Take(TfBlockDeserializer.IdWidthOfFile);
+                    fontId = TfBlockDeserializer.ReadIdAt(c.D, at);
+                    break;
+                case "m_flags": flags = c.U32(); break;
+                case "m_background": background = c.U32(); break;
+                case "m_textFixedScreenSize": fixedScreenSize = c.U32(); break;
+                case "m_bBold": bold = ReadCadBoolean(c); break;
+                case "m_bItalic": italic = ReadCadBoolean(c); break;
+                case "m_bUnderline": underline = ReadCadBoolean(c); break;
+                default: throw Stop;
+            }
         double lineHeight = count > 1 ? multiLineHeight / count : height;
         if (visible && lines.Length > 0 && lines.All(line => line.Length > 0 && !line.Contains('\n'))
             && (count == 1 || plainLines)
@@ -83,9 +96,9 @@ internal static partial class GRepParserV2
     {
         if (c.QueueLinks[qi].Field != "m_subNodes"
             || c.Queue[qi] is not (1736 or 1974, var handle)
-            || !c.Curves.TryGetValue((uint)handle, out var curve)
-            || IsHiddenInstanceVariant(BitConverter.ToUInt32(c.D, start + 12))) return;
-        int style = BitConverter.ToInt32(c.D, start + 8);
+            || !c.Curves.TryGetValue((uint)handle, out var curve)) return;
+        var (style, flags) = GInfoStyle(c.D, start);
+        if (IsHiddenInstanceVariant(flags)) return;
         if (!double.IsFinite(curve.T0) || !double.IsFinite(curve.T1)) return;
         if (c.Queue[qi].Cls == 1736)
         {
@@ -106,7 +119,7 @@ internal static partial class GRepParserV2
                 CurveType = "Arc", ArcCenter = curve.C, ArcRadius = curve.R,
                 ArcStartParameter = curve.T0, ArcEndParameter = curve.T1,
                 ArcXDirection = curve.X, ArcYDirection = curve.Y
-            }, c.D[start + 112] != 0));
+            }, c.D[start + 112 + GInfoExtra] != 0));
         }
     }
 
@@ -137,9 +150,10 @@ internal static partial class GRepParserV2
 
     private static int ReadCadStyle(Cur c, out bool visible)
     {
-        c.Take(8); // GInfo tag and control
-        int style = c.U32();
-        visible = !IsHiddenInstanceVariant((uint)c.U32());
+        int start = c.Pos;
+        c.Take(TfBlockDeserializer.GInfoLayout.Size);
+        var (style, flags) = GInfoStyle(c.D, start);
+        visible = !IsHiddenInstanceVariant(flags);
         return style;
     }
 

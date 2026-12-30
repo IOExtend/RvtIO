@@ -4,6 +4,7 @@ Example: python tools/benchmark-export.py model.rvt before/RvtIO.Cli.dll after/R
 Each process exports IFC, compact JSON, full JSON and Scene together. The temporary
 directory must have room for one set of outputs. Times exclude hashing and cleanup.
 Add --compare-separate to time four independent processes of the candidate build too.
+Use --candidate-json-indent when the baseline predates compact full JSON output.
 """
 import argparse
 import ctypes
@@ -29,7 +30,7 @@ def sha256(path):
 FILES = {"ifc": "model.ifc", "compact-json": "compact.json", "full-json": "full.json", "scene": "scene.json"}
 
 
-def run(cli, model, directory, formats):
+def run(cli, model, directory, formats, indent_full_json=False):
     outputs = {flag: FILES[flag] for flag in formats}
     outputs["report"] = "report.json"
     command = ["dotnet", str(cli), str(model)]
@@ -37,6 +38,8 @@ def run(cli, model, directory, formats):
         command.extend(["--ifc-timestamp", "2000-01-01T00:00:00Z"])
     for flag, name in outputs.items():
         command.extend(["--" + flag, str(directory / name)])
+    if indent_full_json and "full-json" in formats:
+        command.append("--json-indent")
     log = directory / "stderr.log"
     with log.open("wb") as stderr:
         start = time.perf_counter()
@@ -71,6 +74,8 @@ def main():
     ap.add_argument("--min-speedup", type=float, help="require this median improvement over the baseline batch")
     ap.add_argument("--temp-dir", type=Path, help="parent directory for temporary exports")
     ap.add_argument("--compare-separate", action="store_true", help="also compare the four separate candidate exports with its batch")
+    ap.add_argument("--candidate-json-indent", action="store_true",
+                    help="request the old full JSON byte format from the candidate only")
     args = ap.parse_args()
     if args.runs < 1:
         ap.error("--runs must be positive")
@@ -86,7 +91,8 @@ def main():
     for i in range(args.runs):
         for name in (list(builds) if i % 2 == 0 else list(reversed(builds))):
             with tempfile.TemporaryDirectory(dir=args.temp_dir) as tmp:
-                result = run(builds[name], args.model.resolve(), Path(tmp).resolve(), FILES)
+                result = run(builds[name], args.model.resolve(), Path(tmp).resolve(), FILES,
+                             indent_full_json=name == "candidate" and args.candidate_json_indent)
             print(json.dumps({"build": name, "run": i + 1, **result}), flush=True)
             if expected is None:
                 expected = result["outputs"]
@@ -98,7 +104,8 @@ def main():
             seconds = 0
             for fmt in FILES:
                 with tempfile.TemporaryDirectory(dir=args.temp_dir) as tmp:
-                    result = run(builds["candidate"], args.model.resolve(), Path(tmp).resolve(), [fmt])
+                    result = run(builds["candidate"], args.model.resolve(), Path(tmp).resolve(), [fmt],
+                                 indent_full_json=args.candidate_json_indent)
                 print(json.dumps({"build": "candidate", "run": i + 1, "format": fmt, **result}), flush=True)
                 if result["outputs"][fmt] != expected[fmt]:
                     raise SystemExit(f"Single export differs from batch: run {i + 1}, {fmt}")

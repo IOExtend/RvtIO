@@ -57,6 +57,31 @@ public class NoTypeElementLinkTests
         Assert.Equal(-1, byParameter.TypeId);
     }
 
+    /// <summary>The lines of an outline refer to each other and share a category. In a file read by its own schema
+    /// none of them becomes the type of another; a wall of the same file still gets its type from its references.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ALineGetsNoTypeFromTheLinesItRefersTo(bool ownSchema)
+    {
+        const int sketchLines = -2000045;
+        var first = WithCategory(new Element { Id = 1040, TypeId = -1, References = [1041, 1042] }, sketchLines, "OST_SketchLines");
+        var second = WithCategory(new Element { Id = 1041, TypeId = -1, References = [1040, 1042] }, sketchLines, "OST_SketchLines");
+        var type = WithCategory(new Element { Id = 1060, TypeId = -1 }, WallsCategory, "OST_Walls");
+        var wall = WithCategory(new Element { Id = 1061, TypeId = -1, References = [1060] }, WallsCategory, "OST_Walls");
+        var info = new RevitFileInfo();
+        info.Elements.AddRange([first, second, type, wall]);
+        var state = StateOf((1040, 838), (1041, 838));
+        if (ownSchema) (state.WideSchema, state.R22View) = (new FileSchema(new SchemaDocument()), true);
+        state.NativeParams[1040] = new TfBlockDeserializer.NativeParams(); // the class of an element is kept with its stored values
+
+        ElementBuilder.PostProcess(info, state);
+
+        Assert.Equal(ownSchema ? [-1, -1] : [1041, 1040], new[] { first.TypeId, second.TypeId });
+        Assert.Equal(1060, wall.TypeId);
+        Assert.Equal(ownSchema, first.HasNoType);
+    }
+
     [Fact]
     public void PostProcess_VotesTheTypeParametersOfAnElementWhoseTypeIdGuessWasAStyleOrCategoryElement()
     {
@@ -328,6 +353,27 @@ public class NoTypeElementLinkTests
 
         Assert.DoesNotContain(onlyCarrier.Parameters, parameter => parameter.Id == -1005500);
         Assert.Equal(21, withMaterial.Parameters.Single(parameter => parameter.Id == -1005500).Value);
+    }
+
+    /// <summary>A number the scan finds under the cover parameter, which holds an element, does not take the place of the cover type.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AddBipDoubles_LeavesAParameterThatHoldsAnElementToItsReference(bool ownLayout)
+    {
+        var cover = WithCategory(new Element { Id = 30, TypeId = -1 }, -2009014, "OST_CoverType");
+        var column = WithCategory(new Element { Id = 50, TypeId = -1, References = [30] }, -2001330, "OST_StructuralColumns");
+        var state = new ParsingState { WideSchema = ownLayout ? new FileSchema(new SchemaDocument()) : null, R22View = true };
+        state.ElemBipDoubles[50] = new() { [-1013437] = 0, [-1001105] = 10 };
+
+        ElementBuilder.AddBipDoubles(column, 50, state, []);
+        var info = new RevitFileInfo { Elements = [cover, column] };
+        ElementBuilder.EnrichTypeLevelBips(info, state, info.Elements.ToDictionary(element => element.Id));
+
+        var other = column.Parameters.Single(parameter => parameter.Id == -1013437);
+        Assert.Equal(30, other.Value);
+        Assert.Equal(ownLayout ? StorageType.ElementId : StorageType.Double, other.StorageType);
+        Assert.Equal(10.0, column.Parameters.Single(parameter => parameter.Id == -1001105).Value);
     }
 
     [Theory]

@@ -44,13 +44,22 @@ internal static class ElementHeaderCategory
     {
         if (recordStart < 0 || (long)recordStart + RegenCountOffset + 4 > buffer.Length) return null;
         ushort recordClass = LittleEndianBytes.U16(buffer, recordStart + 8);
-        if (recordClass is not (0x053C or 0x04F8)) return null;
+        if (!TfBlockDeserializer.IsRecordMagic(recordClass)) return null;
+        var (idWidth, entryLength) = HeaderWidths();
         long recordEnd = (long)recordStart + 12 + LittleEndianBytes.U32(buffer, recordStart + 4);
         long categoryOffset = (long)recordStart + RegenCountOffset + 4
-            + RegenEntryLength * (long)LittleEndianBytes.U32(buffer, recordStart + RegenCountOffset);
-        if (recordEnd > buffer.Length || categoryOffset + 4 > recordEnd) return null;
-        return LittleEndianBytes.I32(buffer, (int)categoryOffset);
+            + entryLength * (long)LittleEndianBytes.U32(buffer, recordStart + RegenCountOffset);
+        if (recordEnd > buffer.Length || categoryOffset + idWidth > recordEnd) return null;
+        if (idWidth == 4) return LittleEndianBytes.I32(buffer, (int)categoryOffset);
+        // a category that does not fit 32 bits is no category of the model
+        long wide = LittleEndianBytes.I64(buffer, (int)categoryOffset);
+        return wide is >= int.MinValue and <= int.MaxValue ? (int)wide : null;
     }
+
+    /// <summary>The width of the identifiers of the header and the length of an entry of m_regenHistory in the file being read: 4 and
+    /// 14 in the Revit 2022 layout, 8 and the size the file's own pair class has for a file of 64-bit identifiers.</summary>
+    private static (int IdWidth, int EntryLength) HeaderWidths() =>
+        TfBlockDeserializer.FileIdBytes == 8 && TfBlockDeserializer.FileRegenEntryLength() is int entry ? (8, entry) : (4, RegenEntryLength);
 
     /// <summary>
     /// Reads ElementHeader.m_designOptionId of the same record: the fields m_familyId and
@@ -59,10 +68,13 @@ internal static class ElementHeaderCategory
     public static int? ReadDesignOption(byte[] buffer, int recordStart)
     {
         if (Read(buffer, recordStart) is null) return null;
+        var (idWidth, entryLength) = HeaderWidths();
         long recordEnd = (long)recordStart + 12 + LittleEndianBytes.U32(buffer, recordStart + 4);
         long optionOffset = (long)recordStart + RegenCountOffset + 4
-            + RegenEntryLength * (long)LittleEndianBytes.U32(buffer, recordStart + RegenCountOffset) + 12;
-        return optionOffset + 4 <= recordEnd ? LittleEndianBytes.I32(buffer, (int)optionOffset) : null;
+            + entryLength * (long)LittleEndianBytes.U32(buffer, recordStart + RegenCountOffset) + 3L * idWidth;
+        if (optionOffset + idWidth > recordEnd) return null;
+        return idWidth == 4 ? LittleEndianBytes.I32(buffer, (int)optionOffset)
+            : TfBlockDeserializer.FileIdKey(LittleEndianBytes.I64(buffer, (int)optionOffset));
     }
 
     /// <summary>
@@ -72,10 +84,32 @@ internal static class ElementHeaderCategory
     public static ElementHeaderBox? ReadBoundingBox(byte[] buffer, int recordStart)
     {
         if (Read(buffer, recordStart) is null) return null;
+        var (idWidth, entryLength) = HeaderWidths();
         long recordEnd = (long)recordStart + 12 + LittleEndianBytes.U32(buffer, recordStart + 4);
         long categoryOffset = (long)recordStart + RegenCountOffset + 4
-            + RegenEntryLength * (long)LittleEndianBytes.U32(buffer, recordStart + RegenCountOffset);
-        return ReadOutline(buffer, categoryOffset, recordEnd, 4, OutlineTag.Value, ParentsTag.Value);
+            + entryLength * (long)LittleEndianBytes.U32(buffer, recordStart + RegenCountOffset);
+        // a file read by its own layout stores the tags of its own class numbers
+        return ReadOutline(buffer, categoryOffset, recordEnd, idWidth, TfBlockDeserializer.FileTagOf(OutlineTag.Value), TfBlockDeserializer.FileTagOf(ParentsTag.Value));
+    }
+
+    /// <summary>Where the object of m_parents starts in the bytes behind the size and the class tag of a record, and whether the six
+    /// doubles of the outline stand ahead of it, by the pointers of the header whose m_categroryId lies at <paramref name="categoryAt"/>;
+    /// null when the bytes do not have the structure. <c>TagAt</c> is the class tag of the m_parents pointer.</summary>
+    internal static (int TagAt, bool Outline)? FindParents(ReadOnlySpan<byte> body, long categoryAt, int idWidth)
+    {
+        long at = categoryAt + (long)IdFieldsBeforeViewRules * idWidth + ViewRulesLength + FlagsLength + ClassDefinitionLength;
+        if (at + 4 > body.Length) return null;
+        uint boxHandle = BitConverter.ToUInt32(body[(int)at..]);
+        at += 4;
+        bool outline = boxHandle != 0;
+        if (outline)
+        {
+            if (boxHandle != NewObjectHandle || at + 2 > body.Length
+                || BitConverter.ToUInt16(body[(int)at..]) != TfBlockDeserializer.FileTagOf(OutlineTag.Value)) return null;
+            at += 2;
+        }
+        return at + 6 <= body.Length && BitConverter.ToUInt32(body[(int)at..]) == NewObjectHandle
+            && BitConverter.ToUInt16(body[((int)at + 4)..]) == TfBlockDeserializer.FileTagOf(ParentsTag.Value) ? ((int)at + 4, outline) : null;
     }
 
     /// <summary>

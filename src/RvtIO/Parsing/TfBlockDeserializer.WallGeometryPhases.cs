@@ -27,11 +27,12 @@ internal static partial class TfBlockDeserializer
         deferred = null;
         geometryTablePointer = null;
         failure = "frame";
-        if (classId is not (3524 or 361) || start < 0 || start > data.Length - 16 || size < 4
-            || size > int.MaxValue || (long)start + 16 + size > data.Length
-            || BitConverter.ToUInt32(data, start + 8) != size
-            || BitConverter.ToUInt16(data, start + 12) != classId
-            || BitConverter.ToUInt32(data, start + 12 + (int)size) != size)
+        var header = BlockHeader.Narrow;
+        if (classId is not (3524 or 361) || start < 0 || start > data.Length - header.MinimumLength || size < 4
+            || size > int.MaxValue || header.End(start, size) > data.Length
+            || BitConverter.ToUInt32(data, start + header.SizeOffset) != size
+            || header.ClassTag(data, start) != classId
+            || BitConverter.ToUInt32(data, (int)header.FieldsEnd(start, size)) != size)
             return null;
         string[] names = ["m_nonBRepGList", "m_bRepFormGList", "m_bRepAdjustGList",
             "m_bRepCutOutGList", "m_bRepPostCutOutGList", "m_bRepTweakGList"];
@@ -55,8 +56,8 @@ internal static partial class TfBlockDeserializer
             || fields[12] is not { Declaring: 2086, Name: "m_idCounter", Type: 4, Mods: 0, Ref: null, Cnt: null }
             || fields[13] is not { Declaring: 2086, Name: "m_flags", Type: 2, Mods: 0, Ref: null, Cnt: null })
             return null;
-        var cursor = new Cursor { D = data, Pos = start + 14,
-            End = start + 12 + (int)size, RootClassId = classId };
+        var cursor = new Cursor { D = data, Pos = start + header.FieldsOffset,
+            End = (int)header.FieldsEnd(start, size), RootClassId = classId };
         var queue = new List<(ushort Cls, uint Id)>();
         int owner = 0;
         WallPhasePointer? list = null;
@@ -66,7 +67,7 @@ internal static partial class TfBlockDeserializer
             foreach (var field in rootFields)
             {
                 failure = $"root:{field.Declaring}.{field.Name}";
-                if (field.Declaring == 37 && field.Name == "m_id") owner = ReadI32(cursor);
+                if (field.Declaring == 37 && field.Name == "m_id") owner = ReadElementId(cursor);
                 else if (field.Declaring == 37 && field.Name == "m_docAccess")
                 { if (ReadU32(cursor) != 1) return null; }
                 else if (field.Declaring == 37 && field.Name == "m_geomSteps") list = Pointer();
@@ -130,7 +131,7 @@ internal static partial class TfBlockDeserializer
             ReadPtr(cursor, queue);
             if (queue.Count > 100_000) throw Fail;
             uint handle = BitConverter.ToUInt32(data, pointerStart);
-            ushort? pointerClass = handle == 0 ? null : BitConverter.ToUInt16(data, pointerStart + 4);
+            ushort? pointerClass = handle == 0 ? null : CanonicalTag(BitConverter.ToUInt16(data, pointerStart + 4));
             return new(handle, pointerClass, queue.Count == before ? null : before,
                 pointerStart - start, cursor.Pos - start);
         }

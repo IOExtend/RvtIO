@@ -124,7 +124,7 @@ public class StairComponentSampleTests
         string path = TestFiles.Find(sample);
         var info = new RvtFileReader(new RvtReaderOptions
         {
-            R22Layout = true, SystemFamilyNameLocale = "ENU", SeparateFacesWithDistinctOpenings = true,
+            SystemFamilyNameLocale = "ENU", SeparateFacesWithDistinctOpenings = true,
         }).Read(path);
         change?.Invoke(info);
         string output = Path.Combine(Path.GetTempPath(), $"rvtio-stair-sample-{Guid.NewGuid():N}.ifc");

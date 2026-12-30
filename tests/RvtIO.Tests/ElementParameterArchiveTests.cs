@@ -46,6 +46,29 @@ public class ElementParameterArchiveTests
         Assert.Equal(new byte[] { 77 }, actual.Written.ToArray());
     }
 
+    /// <summary>The second parameter does not match the template the first one made, so it is stored by its own row.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AValueMeasuredOnSolidsKeepsItsMark(bool measured)
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        static Parameter Volume(double value, bool measured) => new()
+        {
+            Id = -1012806, StorageType = StorageType.Double, Value = value, IsReadOnly = true, IsMeasuredOnSolids = measured,
+        };
+
+        var other = new Element { Parameters = [Volume(5, !measured)] };
+        var element = new Element { Parameters = [Volume(9, measured)] };
+        archive.Archive(other);
+        archive.Archive(element);
+
+        var restored = Assert.Single(element.ReadParameters);
+        Assert.Equal((9.0, StorageType.Double, measured), ((double)restored.Value!, restored.StorageType, restored.IsMeasuredOnSolids));
+        Assert.Equal(!measured, Assert.Single(other.ReadParameters).IsMeasuredOnSolids);
+    }
+
     [Fact]
     public void RepeatedBuiltInsUseShortReferencesAndRestoreIndependentParameters()
     {

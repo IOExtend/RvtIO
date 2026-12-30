@@ -544,6 +544,39 @@ public class DerivedInstanceParamsTests
         Assert.Equal(new object?[] { 2.0, "Type", "Default" }, type.ReadParameters.Select(p => p.Value));
     }
 
+    [Theory]
+    [InlineData(true, 1829, 30, 0.0, null, StorageType.Integer, 0)]
+    [InlineData(true, 1829, 30, 0.25, null, StorageType.Double, 0.25)]
+    [InlineData(true, 1829, 30, 0.0, -1, StorageType.Integer, -1)] // the instance itself states the -1
+    [InlineData(true, 1830, 30, 0.0, null, StorageType.Integer, -1)] // no family symbol
+    [InlineData(true, 1829, 20, 0.25, null, StorageType.Integer, -1)] // 30 is the symbol of another family
+    [InlineData(false, 1829, 30, 0.0, null, StorageType.Integer, -1)] // read in the Revit 2022 layout
+    public void AnUnsetBuiltInNumberTakesTheInstanceValueOfTheSymbolOfTheInstance(
+        bool ownSchema, int symbolClass, int ownSymbol, double stored, int? stated, StorageType storage, object expected)
+    {
+        const int id = -1152165;
+        static TfBlockDeserializer.NativeParams Named(double value, int number, bool instance)
+        {
+            var native = new TfBlockDeserializer.NativeParams();
+            native.NamedParams.Add(new(id, null, value, -1, number, instance, false));
+            return native;
+        }
+        var element = new Element { Id = 10, TypeId = 20, Parameters = [P(id, StorageType.Integer, -1)] };
+        element.SetReferences([20, 30], editable: false);
+        var state = ownSchema ? new ParsingState { WideSchema = new FileSchema(new SchemaDocument()), R22View = true } : new ParsingState();
+        state.ElemClassIdx[20] = 1829;
+        state.ElemClassIdx[30] = (ushort)symbolClass;
+        state.NativeParams[20] = Named(7, 0, true); // the shared type is no source
+        state.NativeParams[30] = Named(stored, 0, true);
+        state.NativeParams[10] = stated is int number ? Named(0, number, false) : new();
+        state.NativeParams[10].Fields["2237:m_symbolId"] = ownSymbol;
+
+        ElementBuilder.FillInstanceValuesOfOwnSymbols(new RevitFileInfo { Elements = [element] }, state);
+
+        var parameter = Assert.Single(element.ReadParameters);
+        Assert.Equal((storage, expected), (parameter.StorageType, parameter.Value));
+    }
+
     private sealed class CountingReferences(int[] values) : IReadOnlyList<int>
     {
         internal int Reads { get; private set; }
@@ -665,6 +698,9 @@ public class DerivedInstanceParamsTests
             Parameters = [P(100001, StorageType.Double, 0.0), P(100002, StorageType.Integer, 0)],
         };
         var state = new ParsingState();
+        var stored = new TfBlockDeserializer.NativeParams();
+        stored.NamedParams.Add(new(100001, null, 0.0, 0, 0, true, false));
+        state.NativeParams[10] = stored;
         state.FamilySymbolBlockDoubles[20] = new() { [100001] = 2.5 };
         state.FamilySymbolBlockInts[30] = new() { [100002] = 1 };
         var info = new RevitFileInfo { Elements = [instance] };

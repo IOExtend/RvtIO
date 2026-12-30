@@ -37,6 +37,16 @@ internal static class TestFiles
         return null;
     }
 
+    /// <summary>The nth project or family file of the fixture folders in name order, so that a test can take its inputs by position
+    /// without a file name in the repository; a <see cref="SkipException"/> when there are fewer files.</summary>
+    public static string Nth(int index)
+    {
+        var files = Roots().SelectMany(root => Directory.EnumerateFiles(root, "*.rvt", SearchOption.AllDirectories)
+                .Concat(Directory.EnumerateFiles(root, "*.rfa", SearchOption.AllDirectories)))
+            .Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToList();
+        return index < files.Count ? files[index] : throw Missing("fixture number " + index);
+    }
+
     /// <summary>The path of the fixture, or a <see cref="SkipException"/> when it is not available.</summary>
     public static string Find(string fileName) => TryFind(fileName) ?? throw Missing(fileName);
 

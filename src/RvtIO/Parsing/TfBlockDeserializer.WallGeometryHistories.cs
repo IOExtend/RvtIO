@@ -108,13 +108,20 @@ internal static partial class TfBlockDeserializer
                     failure = $"fifo:{index}:{cls}:GeomStep-base";
                     int generatorId = ReadI32(cursor), version = ReadI32(cursor), flags = ReadI32(cursor);
                     uint ownerReference = ReadU32(cursor);
+                    var fields = SerializationFields(cls) ?? throw Fail;
+                    // The own layout adds one owned pointer to the step base; the prefix ends behind it.
+                    int baseCount = 8;
+                    if (FileViewActive && fields.Count > 8 && IsOwnExtraDataField(fields[8]))
+                    {
+                        baseCount = 9;
+                        ReadField(cursor, fields[8], queue, 1, null);
+                    }
                     steps.Add(new(index, cls, handle, objectStart - start, cursor.Pos - start,
                         tables, generatorId, version, flags, ownerReference));
                     // A prefix needs no guess about the versioned fields of the last class.
                     if (index == target && !sixPhases) break;
                     failure = $"step-tail:{index}:{cls}";
-                    var fields = SerializationFields(cls) ?? throw Fail;
-                    if (fields.Count == 8) continue; // no own persisted fields in this concrete schema
+                    if (fields.Count == baseCount) continue; // no own persisted fields in this concrete schema
                     if (sixPhases && (cls is 4147 or 677 or 590 or 982))
                     {
                         if (!(cls == 590 ? HasWallGridOwnTailSchema()
@@ -176,7 +183,7 @@ internal static partial class TfBlockDeserializer
                     // not a polymorphic pointer. This correction stays local to this walk.
                     foreach (var field in SerializationFields(cls) ?? throw Fail)
                         if (field is { Declaring: 1246, Name: "m_GInfo", Type: 14, Mods: 0, Ref: null })
-                        { if (!cursor.Take(16)) throw Fail; }
+                        { if (!cursor.Take(GInfoLayout.Size)) throw Fail; }
                         else ReadField(cursor, field, queue, 1, null);
                     prior.Add(new(index, cls, handle, objectStart - start, cursor.Pos - start));
                 }
@@ -193,10 +200,21 @@ internal static partial class TfBlockDeserializer
             geometryTablePointer!, geometryTables);
     }
 
+    /// <summary>The owned pointer a step of a file with its own layout stores behind <c>m_pElem</c> (m_oExtraData, later m_oExtraDatas).</summary>
+    private static bool IsOwnExtraDataField(TfField field)
+        => field is { Declaring: 96, Type: 14, Mods: 1, Ref: null, Cnt: null } && field.Name is "~m_oExtraData" or "~m_oExtraDatas";
+
+    /// <summary>The number of fields of the GeomStep base (class 96): eight, or nine with the owned extra-data pointer of a file with its
+    /// own layout; zero for any other list.</summary>
+    private static int WallStepBaseCount(List<TfField>? inherited)
+        => inherited is { Count: 8 } ? 8
+            : FileViewActive && inherited is { Count: 9 } && IsOwnExtraDataField(inherited[8]) ? 9 : 0;
+
     private static bool HasCountedWallHistorySchema()
     {
         var fields = SerializationFields(96);
-        if (fields is not { Count: 8 }) return false;
+        // A file with its own layout stores an owned pointer to extra data behind the owner reference.
+        if (fields is not { Count: 8 } && !(FileViewActive && fields is { Count: 9 } && IsOwnExtraDataField(fields[8]))) return false;
         for (int index = 0; index < WallHistoryLayouts.Length; index++)
             if (fields[index] is not { Declaring: 97, Type: 14, Mods: 80, Cnt: null }
                 || fields[index].Name != WallHistoryLayouts[index].Name || fields[index].Ref != (index == 3 ? 102 : null))

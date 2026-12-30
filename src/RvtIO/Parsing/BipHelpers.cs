@@ -35,10 +35,12 @@ internal static class BipHelpers
         return parameter;
     }
 
-    internal static Parameter MakeStoredBipParam(int id, StorageType storage, object? value, bool hasNoRevitValue)
+    internal static Parameter MakeStoredBipParam(int id, StorageType storage, object? value, bool hasNoRevitValue, bool unnamedBuiltIn = false)
     {
         if (!Definitions.TryGetValue(id, out var cached))
-            return MakeBipParam(id, id.ToString(), storage, value, hasNoRevitValue);
+            // a built-in id without a name (negative) of a file read by its own schema has no name: the export writes it as Param_<id>,
+            // as a parameter read from the stream does; a Revit 2022 file keeps the number as the name
+            return MakeBipParam(id, unnamedBuiltIn && id < 0 ? null : id.ToString(), storage, value, hasNoRevitValue);
 
         return new Parameter(cached.Definition)
         {

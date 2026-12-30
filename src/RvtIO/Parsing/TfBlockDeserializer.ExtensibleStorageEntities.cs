@@ -39,14 +39,15 @@ internal static partial class TfBlockDeserializer
 
     private static bool IsFittingConnectorArray(byte[] data, int position, int end)
     {
-        const ushort ConnectorDataClass = 2366;
+        // the tag the file stores for the class (2366 in Revit 2022)
+        ushort connectorDataClass = FileTagOf(2366);
         if (position < 0 || position + 4 > end) return false;
         uint count = BitConverter.ToUInt32(data, position);
         if (count is 0 or > 64 || position + 4 + 6L * count > end) return false;
         for (int i = 0; i < count; i++)
         {
             int entry = position + 4 + 6 * i;
-            if (BitConverter.ToUInt32(data, entry) != 0xFFFFFFFF || BitConverter.ToUInt16(data, entry + 4) != ConnectorDataClass)
+            if (BitConverter.ToUInt32(data, entry) != 0xFFFFFFFF || BitConverter.ToUInt16(data, entry + 4) != connectorDataClass)
                 return false;
         }
         return true;

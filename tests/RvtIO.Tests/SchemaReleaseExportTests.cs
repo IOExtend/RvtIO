@@ -12,16 +12,15 @@ namespace RvtIO.Tests;
 public class SchemaReleaseExportTests
 {
     [SkippableTheory]
-    [InlineData("RVTIO_SCHEMA_SAMPLE_2022", 2022, 2025, false)]
-    [InlineData("RVTIO_SCHEMA_SAMPLE_2024", 2024, 2022, false)]
-    [InlineData("RVTIO_SCHEMA_SAMPLE_2024", 2024, 2022, true)]
-    public void ChangingTheSavingYearPreservesTheFullReadAndExports(string variable, int schemaYear, int savingYear, bool r22Layout)
+    [InlineData("RVTIO_SCHEMA_SAMPLE_2022", 2022, 2025)]
+    [InlineData("RVTIO_SCHEMA_SAMPLE_2024", 2024, 2022)]
+    public void ChangingTheSavingYearPreservesTheFullReadAndExports(string variable, int schemaYear, int savingYear)
     {
         string original = TestFiles.FileFromEnvironment(variable);
         string copy = SchemaReleaseTests.CopyWithSavedRelease(original, savingYear);
         try
         {
-            var options = new RvtReaderOptions { R22Layout = r22Layout, SystemFamilyNameLocale = "ENU" };
+            var options = new RvtReaderOptions { SystemFamilyNameLocale = "ENU" };
             var originalReader = new RvtFileReader(options);
             var expected = originalReader.Read(original);
             var copyReader = new RvtFileReader(options);

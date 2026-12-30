@@ -40,19 +40,33 @@ internal sealed partial class WideNativeParams
 
     internal const string GroupTypeKey = "301:m_groupTypeId";
 
+    /// <summary>The GUID of a shared parameter as text (ParamElemExternal.m_externalParamKey).</summary>
+    internal const string SharedParameterKey = "2873:m_externalParamKey";
+
     private const string ParamDefPointerKey = "2870:m_pParamDef.class";
 
     internal const string ViewerViewKey = "viewer:m_dbViewId";
 
+    /// <summary>The stored name of a view. Only integer fields are kept under their bare name as well.</summary>
+    internal const string ViewNameKey = "108:m_viewName";
+
     private static readonly string HostLayerPointer = TfClassNames.Key("HostObjAttr", "m_pCompoundStructure");
     private static readonly string HostLayerArray = TfClassNames.Key("CompoundStructure", "m_layers");
+    private const string HostStructureKeyPrefix = "hoststructure:";
     private const string TilePatternPointer = "tile:m_oTilePattern";
     private const string TilePatternId = "tile:m_revitPatternId";
     internal const string TilePatternName = "tile:m_name";
 
     private const string RailTopHeightKey = "490:m_topRailHeight";
 
+    // the stored length of a railing symbol and the railing it belongs to (the source of the railing Length quantity)
+    private const string RailApproxLengthKey = "492:m_approxLength";
+    private const string RailBaseIdKey = "492:m_baseRailingId";
+
     private const string PlaneOriginKey = "plane:m_origin";
+
+    private const string SketchTrfPointerKey = "sketchplane:m_oTrf";
+    private const string TrfOriginKey = "trf:m_or";
 
     private const string PartDividedKey = WideBlockWalker.AllItemsKeyPrefix + "partDivided";
 
@@ -100,14 +114,17 @@ internal sealed partial class WideNativeParams
         _bases = TfBlockDeserializer.CapturedKeys.Select(CaptureBase).ToHashSet(StringComparer.Ordinal);
         _bases.Add(GroupTypeKey);
         _bases.Add(ParamDefPointerKey);
+        _bases.Add(SharedParameterKey);
         _bases.Add(ViewerViewKey);
+        _bases.Add(RailApproxLengthKey);
+        _bases.Add(RailBaseIdKey);
         _bases.UnionWith(Revit2027ApiValues.RootFields);
         foreach (var c in schema.Classes) _toR22[c.Id] = _r22ByName.GetValueOrDefault(c.Name);
         _storeIds = schema.Classes.Where(c => StoreNames.Contains(c.Name)).Select(c => c.Id).ToHashSet();
         _namedParam = schema.Classes.FirstOrDefault(c => c.Name == "NamedParam")?.Id ?? -1;
         _walker = new WideBlockWalker(schema, KeyOf,
             ["ParamValueDouble", "ParamValueInt", "ParamValueAString", "ParamValueElementId", "NamedParam", "ForgeTypeId", "FormatOptions", "AUnits",
-                "CompoundStructureLayer", "CompoundStructure", "AnalyticalPropertiesCell", "Connector", "ConnectorId", "SegmentConnectorCalculation", "MEPFamilyConnectorCalculationHvac",
+                "CompoundStructureLayer", "CompoundStructure", "AnalyticalPropertiesCell", "GridSegment", "Connector", "ConnectorId", "SegmentConnectorCalculation", "MEPFamilyConnectorCalculationHvac",
                 "MEPFamilyConnectorCalculationPiping", "MEPFamilyConnectorCalculationElectrical", "SegmentConnectorPosition",
                 "DimSegInfo", "DimSegValue", "SpacingRuleInst", "SpacingRule", "HostFaceInfo",
                 .. (captureIfcHostMetadata ? new[] { "GridSegment" } : Array.Empty<string>()),
@@ -149,9 +166,16 @@ internal sealed partial class WideNativeParams
         if ((declaring.Name, field.Name) == ("DimensionStyle", "m_oLinFormatOptions")) return LinearFormatKey;
         // the border mullion types of a curtain wall type: a template field, keyed as the captured "key@entry/id"
         if (field.Name == "m_bordMullions" && _toR22.GetValueOrDefault(declaring.Id) == 513) return "513:m_bordMullions";
+        if (RoomPlanKeyOf(declaring, field) is { } roomPlanKey) return roomPlanKey;
         if (field.Type is 9 or 13) return null;
         if (declaring.Name == "HostObjAttr" && field.Name == "m_pCompoundStructure") return HostLayerPointer;
         if (declaring.Name == "CompoundStructure" && field.Name == "m_layers") return HostLayerArray;
+        // the own scalar fields of the compound structure a host type reads (HostTypeStructure), and the flag of a thick ceiling type
+        if (declaring.Name == "CompoundStructure" && field.Name is "m_variableLayerIdx" or "m_numShellLayersExt" or "m_numShellLayersInt"
+                or "m_oVertRegStructure"
+            || declaring.Name == "CompoundCeilingType" && field.Name == "m_isThick"
+            || declaring.Name == "VerticalRegionsStructure" && field.Name == "m_wallSweeps")
+            return HostStructureKeyPrefix + field.Name;
         if ((declaring.Name, field.Name) == ("TilePatternType", "m_oTilePattern")) return TilePatternPointer;
         if ((declaring.Name, field.Name) == ("TilePattern", "m_revitPatternId")) return TilePatternId;
         if ((declaring.Name, field.Name) == ("TilePattern", "m_name")) return TilePatternName;
@@ -164,11 +188,14 @@ internal sealed partial class WideNativeParams
         // BuiltInParameterGroup number of ParamDef.m_groupElemId; the kind of the owned ParamDef is the class its ParamElem queues
         if (declaring.Name == "ParamDef" && field.Name == "m_groupTypeId") return GroupTypeKey;
         if (declaring.Name == "ParamElem" && field.Name == "m_pParamDef") return ParamDefPointerKey;
+        if (declaring.Name == "ParamElemExternal" && field.Name == "m_externalParamKey") return SharedParameterKey;
         // the view a viewer (a section mark, ...) stands for
         if (declaring.Name == "Viewer" && field.Name == "m_dbViewId") return ViewerViewKey;
         // the top rail height of a railing type (BaseRailingAttr and its subclasses, by the file's own class names), which
         // ElementBuilder.ApplySerializedRailingData reads bare as the shipped 2022 walk stores it
         if (declaring.Name == "BaseRailingAttr" && field.Name == "m_topRailHeight") return RailTopHeightKey;
+        if (declaring.Name == "BaseRailingSym" && field.Name == "m_approxLength") return RailApproxLengthKey;
+        if (declaring.Name == "BaseRailingSym" && field.Name == "m_baseRailingId") return RailBaseIdKey;
         int r22 = _toR22.GetValueOrDefault(declaring.Id);
         string key = r22.ToString(CultureInfo.InvariantCulture) + ":" + field.Name;
         if (Revit2027ApiValues.RootFields.Contains(key)) return key;
@@ -178,12 +205,20 @@ internal sealed partial class WideNativeParams
         if (keyed || rootName || name) return key;
         // the origin of the plane a datum plane (a Level) stands on, read by LevelElevation
         if (declaring.Name == "Plane" && field.Name == "m_origin") return PlaneOriginKey;
+        // the transform of a sketch plane and its origin, read by SketchPlaneElevation
+        if ((declaring.Name, field.Name) == ("SketchPlane", "m_oTrf")) return SketchTrfPointerKey;
+        if ((declaring.Name, field.Name) == ("Trf", "m_or")) return TrfOriginKey;
         // the straight drive curve (AddDriveLine)
         if ((declaring.Name, field.Name) is ("GLine", "m_origin" or "m_dirVec") or ("GCurve", "m_endParams"))
             return LineKeyPrefix + field.Name;
         // the nodes of the Hermite spline that drives a flexible duct or pipe (AddFlexCurveNodes)
         if (declaring.Name == "SplineNode" && field.Name is "m_iParametr" or "m_iPoint" or "m_iTangent")
             return SplineNodeKeyPrefix + field.Name;
+        // the contours a toposurface caches (AddSiteContours)
+        if (declaring.Name == "std::pair< double, ContourWrapper >" && field.Name == "first") return ContourLevelKey;
+        if (declaring.Name == "ContourWrapper" && field.Name == "m_pData") return ContourDataKey;
+        if (declaring.Name == "ContourWrapper" && field.Name == "m_isPrimary") return ContourPrimaryKey;
+        if (declaring.Name == "ContourPolylineWrapper" && field.Name == "m_arrXYZ") return ContourPointsKey;
         // the phases of the project in their authored order and the phase of a room, read by ProjectPhaseOrder and RoomPhase
         if (declaring.Name == "AllProjectPhases" && field.Name == "m_phaseIds") return WideBlockWalker.AllItemsKeyPrefix + "phases";
         if (declaring.Name == "RoomElem" && field.Name == "m_phaseId") return RoomPhaseKey;
@@ -241,6 +276,73 @@ internal sealed partial class WideNativeParams
             record.GetValueOrDefault(name) is long value and >= int.MinValue and <= int.MaxValue ? (int)value : null;
     }
 
+    /// <summary>The compound structure of a host type as the Revit 2022 reader keeps it (TfBlockDeserializer.TryExtractHostTypeLayers):
+    /// every stored field of each layer, the shell layer counts, the variable layer and the ceiling's thick flag.
+    /// Null as <see cref="HostTypeLayers"/> is: the walk must be exact and the type's own structure unique.</summary>
+    internal HostStructure? HostTypeStructure(WideBlockWalker.Walk walk, int rootClassId)
+    {
+        if (HostTypeLayers(walk, rootClassId) is null) return null;
+        long pointer = walk.Captures.Single(c => c.AtRoot && c.Key == HostLayerPointer && c.Kind == WideBlockWalker.CaptureKind.PointerClass).Integer;
+        int index = Enumerable.Range(0, walk.QueueCountAtStart.FirstOrDefault()).Single(i => walk.Queue[i] == pointer);
+
+        var raw = new List<RawCompoundStructureLayer>();
+        foreach (var record in walk.Records)
+        {
+            if (record.QueueIndex != index || _walker.Class(record.ClassId)?.Name != "CompoundStructureLayer") continue;
+            var values = record.Values;
+            if (values.GetValueOrDefault("m_layerWidth") is not double width
+                || values.GetValueOrDefault("m_layerFunction") is not long function
+                || values.GetValueOrDefault("m_embeddingType") is not long embedding
+                || values.GetValueOrDefault("m_materialId") is not long material
+                || values.GetValueOrDefault("m_profileId") is not long profile
+                || values.GetValueOrDefault("m_layerId") is not long layerId
+                || values.GetValueOrDefault("m_layerCapFlag") is not long cap
+                || new[] { function, embedding, material, profile, layerId }.Any(v => v is < int.MinValue or > int.MaxValue)
+                || cap is < 0 or > byte.MaxValue)
+                return null;
+            raw.Add(new(BitConverter.DoubleToInt64Bits(width), (int)function, (int)embedding, (int)material, (int)profile, (int)layerId, (byte)cap));
+        }
+
+        // a field the structure's own record stores once; absent or repeated is not read
+        long? Own(string field) =>
+            walk.Captures.Where(c => c.QueueIndex == index && c.Key == HostStructureKeyPrefix + field).Take(2).ToArray() is [var only]
+                ? only.Integer : null;
+        int? variable = Own("m_variableLayerIdx") is long variableIndex && variableIndex >= 0 && variableIndex < raw.Count ? (int)variableIndex : null;
+        (int, int)? shell = Own("m_numShellLayersExt") is long exterior && Own("m_numShellLayersInt") is long interior
+            && exterior >= 0 && interior >= 0 && exterior + interior < raw.Count ? ((int)exterior, (int)interior) : null;
+        // the pointer of the vertical region structure is null (0) for a structure that is a plain sum of its layers
+        bool? verticalIsNull = Own("m_oVertRegStructure") is long vertical ? vertical == 0 : null;
+        bool? isThick = walk.Captures.Where(c => c.AtRoot && c.Key == HostStructureKeyPrefix + "m_isThick").Take(2).ToArray() is [var thick]
+            ? thick.Integer == 1 : null;
+        // the width of a wall type with a vertical region grid: the extent of the grid's segments of orientation 0 (across the wall)
+        double? gridWidth = null, gridWidthWhole = null;
+        bool gridHasSweeps = false;
+        if (walk.Captures.Where(c => c.QueueIndex == index && c.Key == HostStructureKeyPrefix + "m_oVertRegStructure").Take(2).ToArray()
+                is [{ TargetQueueIndex: int gridOwner }])
+        {
+            gridHasSweeps = walk.Captures.Any(c => c.QueueIndex == gridOwner && c.Key == HostStructureKeyPrefix + "m_wallSweeps#" && c.Integer > 0);
+            var across = new List<double>();
+            foreach (var record in walk.Records)
+            {
+                if (record.QueueIndex != gridOwner || _walker.Class(record.ClassId)?.Name != "GridSegment"
+                    || record.Values.GetValueOrDefault("m_orientation") is not long orientation || orientation != 0) continue;
+                if (record.Values.GetValueOrDefault("m_coordinate") is not double coordinate || !double.IsFinite(coordinate)) { across.Clear(); break; }
+                across.Add(coordinate);
+            }
+            // A grid with a boundary at coordinate 0 starts there, as the Revit 2022 read measures it: a boundary left of the origin bounds a
+            // region beside the layers (a sweep or a partial-height band). Without a boundary at 0 the layers themselves lie across it.
+            if (across.Count > 0) gridWidthWhole = across.Max() - across.Min();
+            if (across.Contains(0)) across.RemoveAll(coordinate => coordinate < 0);
+            if (across.Count > 0) gridWidth = across.Max() - across.Min();
+        }
+        return new(raw.ToArray(), variable, shell, verticalIsNull, isThick, gridWidth, gridWidthWhole, gridHasSweeps);
+    }
+
+    /// <summary>What <see cref="HostTypeStructure"/> reads of a host type.</summary>
+    internal readonly record struct HostStructure(RawCompoundStructureLayer[] Layers, int? VariableLayerIndex,
+        (int Exterior, int Interior)? ShellLayers, bool? VerticalRegionsAreNull, bool? IsThick,
+        double? VerticalGridWidthFeet, double? VerticalGridWidthWholeFeet, bool VerticalGridHasSweeps);
+
     /// <summary>The own name of the element: the first non-empty text at the first <see cref="NameFields"/> field the walk reached.</summary>
     internal string? OwnName(WideBlockWalker.Walk walk, int rootClassId)
     {
@@ -271,6 +373,25 @@ internal sealed partial class WideNativeParams
         if (!_walker.IsA(rootClassId, "Level")) return null;
         foreach (var c in walk.Captures)
             if (c.Key == PlaneOriginKey + "@2" && c.Kind == WideBlockWalker.CaptureKind.Real && double.IsFinite(c.Real)) return c.Real;
+        return null;
+    }
+
+    /// <summary>The Z of the origin of the transform a sketch plane stores (SketchPlane.m_oTrf, Trf.m_or): the elevation of the plane,
+    /// which the Revit 2022 reader takes from a fixed offset of the block. Null for another class or when the transform was not reached.</summary>
+    internal double? SketchPlaneElevation(WideBlockWalker.Walk walk, int rootClassId)
+    {
+        if (!_walker.IsA(rootClassId, "SketchPlane")) return null;
+        int? transform = null;
+        foreach (var c in walk.Captures)
+            if (c.AtRoot && c.Key == SketchTrfPointerKey && c.Kind == WideBlockWalker.CaptureKind.PointerClass && c.TargetQueueIndex is int target)
+            {
+                transform = target;
+                break;
+            }
+        if (transform == null) return null;
+        foreach (var c in walk.Captures)
+            if (c.QueueIndex == transform && c.Key == TrfOriginKey + "@2" && c.Kind == WideBlockWalker.CaptureKind.Real && double.IsFinite(c.Real))
+                return c.Real;
         return null;
     }
 
@@ -411,7 +532,14 @@ internal sealed partial class WideNativeParams
         // change which elements list their unset parameters (the reference output lists them).
         if (walk.EmptyEntityAt >= 0 && walk.EmptyEntityAt + 1 < walk.QueueCountAtStart.Count)
             rootQueued = Math.Min(rootQueued, walk.QueueCountAtStart[walk.EmptyEntityAt + 1]);
-        for (int i = leading; i < rootQueued; i++) laterStore |= _storeIds.Contains(walk.Queue[i]);
+        // The stores of a property set element hold its own parameters (its name, description, keywords and the values of its
+        // physical or thermal asset), queued behind the ParamSet of the asset; a material keeps its physical properties
+        // (PHY_MATERIAL_PARAM_*) in such later stores too. Both are read; a later store of a material is accepted by that id only,
+        // as its other ids belong to other parameters of the element.
+        bool propertySet = rootClassId >= 0 && _walker.IsA(rootClassId, "PropertySetElement");
+        bool material = rootClassId >= 0 && _walker.IsA(rootClassId, "MaterialElem");
+        if (!propertySet)
+            for (int i = leading; i < rootQueued; i++) laterStore |= _storeIds.Contains(walk.Queue[i]);
         int finished = walk.QueueEnd.Count;
         np.RootParameterStoresComplete = !laterStore && finished >= leading;
         foreach (var (classId, queueIndex, values) in walk.Records)
@@ -422,7 +550,7 @@ internal sealed partial class WideNativeParams
                 TfBlockDeserializer.KeepRebarCover(np, Int(values, "m_paramId", 0), Int(values, "m_setting", 0));
                 continue;
             }
-            if (queueIndex >= 0 && queueIndex < leading)
+            if (queueIndex >= 0 && (queueIndex < leading || IsOwnLaterStore(classId, values, propertySet, material)))
             {
                 string name = _walker.Class(classId)!.Name;
                 int id = Int(values, "m_paramId", int.MinValue);
@@ -437,12 +565,14 @@ internal sealed partial class WideNativeParams
             }
             // a NamedParam read inline from a field of the root (FamilySymbol.m_subInstData: the instance parameters of the components
             // nested in the family) is not a parameter of the element; the element's own ones are the items of its queued FamilyParams
-            else if (classId == _namedParam && !values.ContainsKey(WideBlockWalker.RootFieldKey))
+            else if (classId == _namedParam)
             {
-                np.NamedParams.Add(new TfBlockDeserializer.NamedParamRecord(
+                var record = new TfBlockDeserializer.NamedParamRecord(
                     Int(values, "m_paramId", -1), values.GetValueOrDefault("m_str") as string, Real(values, "m_value"),
                     Int(values, "m_elemId", -1), Int(values, "m_int", 0),
-                    Int(values, "m_instance", 0) != 0, Int(values, "m_reporting", 0) != 0));
+                    Int(values, "m_instance", 0) != 0, Int(values, "m_reporting", 0) != 0);
+                if (values.ContainsKey(WideBlockWalker.RootFieldKey)) np.InlineNamedParams.Add(record);
+                else np.NamedParams.Add(record);
             }
         }
 
@@ -454,6 +584,7 @@ internal sealed partial class WideNativeParams
         AddFlexCurveNodes(np, walk, rootClassId);
         AddSpotDimension(np, walk, rootClassId);
         AddLinearFormatDefault(np, walk, rootClassId);
+        AddSiteContours(np, walk, rootClassId);
         foreach (var c in walk.Captures)
             if (c.Kind == WideBlockWalker.CaptureKind.Integer && c.Integer is > 0 and <= int.MaxValue
                 && c.Key.StartsWith(PartDividedKey + "@", StringComparison.Ordinal))
@@ -483,6 +614,20 @@ internal sealed partial class WideNativeParams
         return np;
     }
 
+    private static readonly HashSet<int> PhysicalMaterialParameterIds = Enum.GetValues<BuiltIns.BuiltInParameter>()
+        .Where(parameter => parameter.ToString().StartsWith("PHY_MATERIAL_PARAM_", StringComparison.Ordinal))
+        .Select(parameter => (int)parameter).ToHashSet();
+
+    /// <summary>A parameter store of a property set element (any), or of a material when it stores a physical property, read
+    /// from behind the leading run of the queue.</summary>
+    private bool IsOwnLaterStore(int classId, Dictionary<string, object?> values, bool propertySet, bool material)
+    {
+        if (!propertySet && !material) return false;
+        if (_walker.Class(classId)?.Name is not ("ParamValueDouble" or "ParamValueInt" or "ParamValueAString" or "ParamValueElementId"))
+            return false;
+        return propertySet || PhysicalMaterialParameterIds.Contains(Int(values, "m_paramId", int.MinValue));
+    }
+
     private void ReadTilePatternName(TfBlockDeserializer.NativeParams np, WideBlockWalker.Walk walk)
     {
         if (!walk.Exact || walk.Captures.Where(c => c.AtRoot && c.Key == TilePatternPointer
@@ -508,13 +653,29 @@ internal sealed partial class WideNativeParams
     /// (an arc or a spline driver).</summary>
     private void AddDriveLine(TfBlockDeserializer.NativeParams np, WideBlockWalker.Walk walk, int rootClassId)
     {
-        if (rootClassId < 0 || R22Id(rootClassId) is not (3148 or 3210 or 3134 or 598 or 3524)) return;
+        if (rootClassId < 0) return;
+        // a framing family instance (beam, brace) owns a FamInstCurveDriver; its root R22 class is the FamilyInstance one
+        bool framing = _walker.IsA(rootClassId, "FamilyInstance");
+        if (!framing && R22Id(rootClassId) is not (3148 or 3210 or 3134 or 598 or 3524)) return;
         bool wall = R22Id(rootClassId) == 3524;
         int line = -1;
         for (int owner = 0; owner < walk.QueueEnd.Count; owner++)
         {
             if (!_walker.IsA(walk.Queue[owner], "CurveDriver")) continue;
+            // only the driver the instance itself queued (the 2022 walk reads the line of a FamInstCurveDriver of the root queue)
+            if (framing && (owner >= walk.QueueCountAtStart[0] || R22Id(walk.Queue[owner]) != 1708)) continue;
             if (wall && (owner >= walk.QueueCountAtStart[0] || _walker.Class(walk.Queue[owner])?.Name != "VWallDriver")) continue;
+            if (framing)
+            {
+                // the driver queues other lines too (a second GLine); its own curve is the target of CurveDriver.m_pCrv
+                if (walk.Captures.Where(c => c.QueueIndex == owner && c is { DeclaringClass: "CurveDriver", Field: "m_pCrv", TargetQueueIndex: not null })
+                        .Take(2).ToArray() is [{ TargetQueueIndex: int curve }] && _walker.Class(walk.Queue[curve])?.Name == "GLine")
+                {
+                    if (line >= 0) return;
+                    line = curve;
+                }
+                continue;
+            }
             for (int child = walk.QueueCountAtStart[owner]; child < walk.QueueEnd[owner]; child++)
             {
                 if (_walker.Class(walk.Queue[child])?.Name != "GLine") continue;
