@@ -638,7 +638,8 @@ internal static class FamilyRecordReader
             if (!bodies.TryAdd(key, data))
             {
                 if (!data.AsSpan().SequenceEqual(bodies[key])
-                    && !(placements[key].Owner > 0 && AgreeOnPlacement(placements[key], UnplacedOwner(walker.Run(data, 0, data.Length, cls)))))
+                    && !(placements[key] is { Exact: true, Owner: > 0 } first
+                        && BothUnplaced(first, UnplacedOwner(walker.Run(data, 0, data.Length, cls)))))
                     records[key] = null;
                 return;
             }
@@ -685,9 +686,9 @@ internal static class FamilyRecordReader
         (walk.Exact, walk.Captures.Where(c => c.AtRoot && c.Key.EndsWith("Element.m_unplacedOwnerId", StringComparison.Ordinal) && c.Integer > 0)
             .Select(c => c.Integer).FirstOrDefault());
 
-    /// <summary>Whether two copies of one element place it alike. Copies whose records are not exact do not agree.</summary>
-    internal static bool AgreeOnPlacement((bool Exact, long Owner) first, (bool Exact, long Owner) other) =>
-        first.Exact && other.Exact && first.Owner == other.Owner;
+    /// <summary>Whether both copies are known to be unplaced, regardless of which type keeps each copy.</summary>
+    internal static bool BothUnplaced((bool Exact, long Owner) first, (bool Exact, long Owner) other) =>
+        first is { Exact: true, Owner: > 0 } && other is { Exact: true, Owner: > 0 };
 
     // The family parameter paired with the "Visible" property of the element, null when none is.
     internal static long? VisibilityParameter(IReadOnlyList<WideBlockWalker.Capture> captures)

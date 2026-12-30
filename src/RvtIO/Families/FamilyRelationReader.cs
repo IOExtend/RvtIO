@@ -640,7 +640,7 @@ internal static class FamilyRelationReader
                     if (IsMaterial(first) && !(IsMaterial(record.Body.Span) && walker.Run(record.Body.ToArray(), 0, record.Body.Length,
                             BinaryPrimitives.ReadUInt16LittleEndian(record.Body.Span)).Exact))
                         doubtful.Add(key);
-                    if (!placementDiffers.Contains(key) && !FamilyRecordReader.AgreeOnPlacement(
+                    if (!placementDiffers.Contains(key) && !FamilyRecordReader.BothUnplaced(
                             FamilyRecordReader.UnplacedOwner(walker.Run(first, 0, first.Length, BinaryPrimitives.ReadUInt16LittleEndian(first))),
                             FamilyRecordReader.UnplacedOwner(walker.Run(record.Body.ToArray(), 0, record.Body.Length,
                                 BinaryPrimitives.ReadUInt16LittleEndian(record.Body.Span)))))

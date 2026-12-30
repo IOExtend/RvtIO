@@ -179,9 +179,11 @@ public class FamilyCapEdgeReaderTests
     }
 
     // Copies of an element that differ only in their payload are judged by their placement alone: a type keeps the element
-    // when every copy names the same owner. Copies that disagree on the owner, or name none, leave it unrecognised.
+    // when every copy names a positive owner. A copy that names none leaves the element unrecognised.
     [Theory]
     [InlineData(500, 500, false)]
+    [InlineData(500, 501, false)]
+    [InlineData(501, 500, false)]
     [InlineData(500, -1, true)]
     [InlineData(-1, -1, true)]
     public void CopiesThatDifferOnlyInPayloadAgreeOnWhatATypeKeeps(long first, long later, bool unrecognised)
