@@ -444,8 +444,6 @@ API between minor releases.
 
 ### Changed
 
-- Full JSON dumps (`--json-full` and `--full-json`) omit indentation by default. Add `--json-indent` for the previous formatting; JSON values and order are unchanged (#491).
-
 - PDF printing no longer reads the fonts installed on the machine or measures text with Windows, so a print has the same text
   layout on Windows, Linux and macOS. It embeds the bundled Liberation Sans and Liberation Mono for Arial and Courier New.
   Arial Narrow is drawn with Liberation Sans at 82% of its width and Arial Black with its bold face at 115%, which keeps their
@@ -454,6 +452,8 @@ API between minor releases.
   Arabic, now needs it. `PdfFonts.TryFind` always returns a font, and its `path` is null for the bundled one. `rvtio print`
   names the characters it has no glyph for and the named fonts it replaces. A font file is embedded once however many
   faces are drawn with it. `RvtIO` and `RvtIO.Cli` packages grow by about 3.1 MB (#469).
+
+- Full JSON dumps (`--json-full` and `--full-json`) omit indentation by default. Add `--json-indent` for the previous formatting; JSON values and order are unchanged (#491).
 
 ### Fixed
 

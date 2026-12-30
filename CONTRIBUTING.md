@@ -103,7 +103,9 @@ python tools/benchmark-export.py model.rvt before/RvtIO.Cli.dll after/RvtIO.Cli.
 The script alternates build order, fixes the IFC timestamp and checks SHA-256 of IFC,
 both JSON formats, Scene and the report after each run. It prints wall time, peak
 working set on Windows and median batch speedup. `--compare-separate` also times four
-independent candidate exports; their speedup from batching is reported separately.
+independent candidate exports; their speedup from batching is reported separately. When comparing a build
+from before the full JSON formatting change with a newer one, add `--candidate-json-indent` to
+request the old byte format from the candidate only; all output hashes are still checked strictly.
 
 ## Pull requests
 
