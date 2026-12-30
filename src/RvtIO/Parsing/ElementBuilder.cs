@@ -5986,7 +5986,7 @@ internal static partial class ElementBuilder
             foreach (var p in e.ReadParameters)
             {
                 if (p.Id == -1001107 && p.Value is int b && b > 0) baseId = b;
-                else if (p.Id == -1001108 && p.Value is double o1) { bo = o1; offsetRead = true; }
+                else if (p.Id == -1001108 && p.Value is double o1) { bo = o1; offsetRead = p.HasRevitValue; }
             }
             if (baseId <= 0) continue;
             if (!wallVotes.TryGetValue(baseId, out var list)) wallVotes[baseId] = list = new();
