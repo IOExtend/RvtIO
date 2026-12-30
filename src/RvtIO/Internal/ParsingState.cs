@@ -782,6 +782,9 @@ internal class ParsingState : JsonReadFacts
 
     public Dictionary<uint, int>? ElemRecOwningElementIds { get; set; }
     public Dictionary<uint, StairComponentSource.MembershipRoot> StairMembershipRoots { get; } = new();
+    /// <summary>Set when a partition could not be counted for stair roots, so a competing root may be missing and
+    /// the stairs keep no copies on their levels.</summary>
+    internal bool StairRootCountIncomplete { get; set; }
     public Dictionary<uint, StairComponentSource.ElementClassRoot> OwnedElementClassRoots { get; } = new();
     /// <summary>Stair membership roots and class roots the source-schema walk seeded, and the partition of the one root it read
     /// of each of those elements (null in a stream read without framing). The later framed walk counts that frame once; any other

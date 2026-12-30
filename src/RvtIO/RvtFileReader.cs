@@ -4390,7 +4390,13 @@ public partial class RvtFileReader
         var sourceFramesMet = new HashSet<uint>();
         foreach (var frame in state.FramedPartitions)
         {
-            if (frame?.IdWidth != width) continue;
+            // A partition that is not framed at this width may hold a competing root that is not counted here.
+            // Its uniqueness is then unknown, so the copies of the stairs are withheld.
+            if (frame?.IdWidth != width)
+            {
+                state.StairRootCountIncomplete = true;
+                continue;
+            }
             foreach (var item in frame.Items)
             {
                 if (item.Channel != 102 || item.Length < width + 14 || item.Owner > long.MaxValue) continue;
