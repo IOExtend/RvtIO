@@ -1217,4 +1217,82 @@ public class FamilyCombinationTests
         Assert.Equal("saved-state-mismatch", computed.Refusal!.Code);
         Assert.Equal("element 99999", computed.Refusal.Detail);
     }
+
+    private const int Unread = 90, UnreadSketch = 91, UnreadLine = 92, ShowDimension = 95;
+    private const string UnreadMessage = "curve of blend 90";
+
+    // A void of the combination that the reader could not read: drawn in a sketch of its own on the level, shown only by a dimension to
+    // a plane that moves. The file stores nothing else about it.
+    private static FamilyRecords WithUnreadVoid(Func<FamilyRecords, FamilyRecords>? change = null)
+    {
+        var leaf = SyntheticFamily.Leaf();
+        var records = leaf with
+        {
+            Dimensions = [.. leaf.Dimensions, SyntheticFamily.Linear(ShowDimension, 0, 28, [(2, 0, -1), (3, 0, -1)], [0], [-1], [1])],
+            Referrers = [.. leaf.Referrers,
+                new(Unread, "BlendElem", "Element.m_id", Unread), new(Unread, "BlendElem", "Element.m_famId", 1),
+                new(Unread, "BlendElem", "BlendElem.m_sketchIds", UnreadSketch),
+                new(UnreadSketch, "VarSketch", "SketchBase.m_userId", Unread),
+                new(UnreadSketch, "VarSketch", "std::pair< ElementId, int >.first", ShowDimension),
+                new(UnreadLine, "CurveElem", "SketchMembership.GroupMembership.m_groupId", UnreadSketch),
+                new(Combination, "FamilyGeomCombination", "FamilyGeomCombination.m_members", Unread),
+                new(ShowDimension, "LinearDimString", "GeomSegInPlaneRef.GeomRef.m_elemId", UnreadLine)],
+            SketchPlanes = new Dictionary<int, FamilySketchPlane> { [UnreadSketch] = new([0, 0, 1], new(7, -1, -1)) },
+            Combinations = [new(Combination, [Extrusion, Unread], Voids: [Unread])],
+            UnreadMembers = new Dictionary<int, string> { [Unread] = UnreadMessage },
+            UnsupportedContent = [UnreadMessage],
+        };
+        return change == null ? records : change(records);
+    }
+
+    [Fact]
+    public void AVoidNoRelationMovesIsTakenAsTheFileStoresIt()
+    {
+        var (model, refusal) = FamilyModelBuilder.Build(WithUnreadVoid());
+
+        Assert.Null(refusal);
+        Assert.Equal([Unread], model!.Frozen.Keys);
+        Assert.Equal([Extrusion, Unread], Assert.Single(model.Combinations).Members);
+    }
+
+    [Fact]
+    public void AMemberThatIsNoCombinationMemberStaysRefused() =>
+        AssertRefused(WithUnreadVoid(records => records with { Combinations = [], }), "unsupported-construct", UnreadMessage);
+
+    [Theory]
+    [InlineData("alignment")]
+    [InlineData("label")]
+    [InlineData("moving plane")]
+    [InlineData("parameter")]
+    [InlineData("pattern")]
+    [InlineData("unnamed field")]
+    [InlineData("no sketch")]
+    [InlineData("foreign sketch")]
+    [InlineData("picked edge")]
+    [InlineData("joined curve")]
+    [InlineData("paired curve")]
+    public void AMemberSomethingMayMoveStaysRefused(string what) => AssertRefused(WithUnreadVoid(records => what switch
+    {
+        // An equality to a form that moves.
+        "alignment" => records with { Referrers = [.. records.Referrers, new(30, "Alignment", "GeomSegInPlaneRef.GeomRef.m_elemId", UnreadLine)] },
+        // A dimension that a label drives.
+        "label" => records with
+        {
+            Dimensions = [.. records.Dimensions.Where(d => d.Id != ShowDimension),
+                SyntheticFamily.Linear(ShowDimension, 0, 8, [(2, 0, -1), (3, 0, -1)], [0], [SyntheticFamily.Width], [1])],
+        },
+        // A sketch on a plane that a label can move.
+        "moving plane" => records with { SketchPlanes = new Dictionary<int, FamilySketchPlane> { [UnreadSketch] = new([0, 0, 1], new(8, -1, -1)) } },
+        // A label that gives the member a visibility or a material.
+        "parameter" => records with { Associations = [.. records.Associations, new(Unread, 1, SyntheticFamily.Width)] },
+        "pattern" => records with { Referrers = [.. records.Referrers, new(70, "Pattern", "Pattern.m_elemId", Unread)] },
+        "unnamed field" => records with { Referrers = [.. records.Referrers, new(Unread, "BlendElem", "BlendElem.m_path", 41)] },
+        "no sketch" => records with { Referrers = [.. records.Referrers.Where(r => r.Field != "BlendElem.m_sketchIds")] },
+        // A curve of the sketch that goes with another form or with a curve of another sketch.
+        "picked edge" => records with { Referrers = [.. records.Referrers, new(UnreadLine, "CurveElem", "EdgeRefCurveData.GeomRef.m_elemId", Extrusion)] },
+        "joined curve" => records with { Referrers = [.. records.Referrers, new(UnreadLine, "CurveElem", "CurveElemDriver.EndInfo.m_elemId", 41)] },
+        // A pair of a sketch may name one of its dimensions, and nothing else.
+        "paired curve" => records with { Referrers = [.. records.Referrers, new(UnreadSketch, "VarSketch", "std::pair< ElementId, int >.first", 41)] },
+        _ => records with { Referrers = [.. records.Referrers, new(77, "VarSketch", "SketchBase.m_userId", Unread)] },
+    }), "unsupported-construct", UnreadMessage);
 }

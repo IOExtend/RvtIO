@@ -23,6 +23,29 @@ public class FamilyCapEdgeReaderTests
     private const int ProfileCurveTag = 0, PathCurveTag = 10, EdgeTag = 20;
     private const long Wide = (1L << 32);
 
+    // The sketch keeps the chord where the profile holds a spline: the line is no straight line of the shape.
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void ALineWhoseProfileCurveIsASplineIsNotStraight(bool spline, bool straight)
+    {
+        string path = TestFiles.Scratch($"cap-edge-reader-{Guid.NewGuid():N}.rfa");
+        try
+        {
+            SyntheticFamilyFile.Write(path, true, ProfileLineId, 65, ProfileLineId, spline: spline);
+            using var root = RootStorage.OpenRead(path);
+            var ids = new ElementIdMap([]);
+            long[] owners = [OwnerId, SketchPlaneId, Plane0, Plane1, Plane2, ProfileSketchId, ProfileLineId, SweepId, PathId, MemberId, 65, ExtrusionId];
+            var elements = owners.ToDictionary(id => (int)id, _ => new Element());
+
+            var records = FamilyRelationReader.Read(root, elements, ids, OwnerId, null,
+                [Form(ExtrusionId, "ExtrusionElem"), Form(SweepId, "SweepElem")])!;
+
+            Assert.Equal(straight, records.Lines.Single(line => line.Id == ProfileLineId).IsStraight);
+        }
+        finally { File.Delete(path); }
+    }
+
     [Theory]
     [InlineData(false, true, false)]  // ordinary path, wide key on the picked line
     [InlineData(false, false, true)]  // ordinary path, wide key on an unrelated line of another sketch
@@ -356,7 +379,7 @@ public class FamilyCapEdgeReaderTests
         internal static int ElementIdPlusIndex, ElementIdIndexPairSet;
         internal static int Plane, DatumPlane, RefPlaneBase, ProfileRefPlane, Sketch, SketchPlane;
         internal static int OneElementMovablePlaneRef, OnDBViewPlaneRef, DBViewPlan;
-        internal static int GeomRef, GeomOnPlaneRef, DummyPlaneRef, CurveElem, CurveDriver, GInfo, GCurve, GLine;
+        internal static int GeomRef, GeomOnPlaneRef, DummyPlaneRef, CurveElem, CurveDriver, GInfo, GCurve, GLine, GHermiteSpline;
         internal static int GroupMembership, SketchMembership, Path3dMembership, EdgeRefCurveData;
         internal static int ProfileData, FaceHist, FaceHistEntry, EdgeHist, EdgeHistEntry;
         internal static int GeomGenerator, GeomStep, GenSweepGStep, ExtrusionGStep;
@@ -430,6 +453,7 @@ public class FamilyCapEdgeReaderTests
         Ids.GInfo = Add("GInfo", null, I("m_tag"));
         Ids.GCurve = Add("GCurve", Ids.GInfo, Fixed("m_endParams", 7, 2));
         Ids.GLine = Add("GLine", Ids.GCurve, Fixed("m_origin", 7, 3), Fixed("m_dirVec", 7, 3));
+        Ids.GHermiteSpline = Add("GHermiteSpline", Ids.GCurve);
         Ids.CurveElem = Add("CurveElem", Ids.Element, Ptr("m_pCurveDriver"));
         Ids.GroupMembership = Add("GroupMembership", null, Ref("m_groupId", Ids.ElementId));
         Ids.SketchMembership = Add("SketchMembership", Ids.GroupMembership);
@@ -526,7 +550,7 @@ public class FamilyCapEdgeReaderTests
         internal static void Write(string path, bool capEdge, long pathLineSource, long otherLineSource, long profileLineSource,
             long sweepProfileSketch = ProfileSketchId, long pathUser = SweepId, bool anchorMember = false,
             bool anchorInTable = false, bool picksAnchor = false, PathDefect defect = PathDefect.None, double profileOffset = 0, bool drawn = false,
-            int sketchPlaneOn = 0, double? maxSegment = null)
+            int sketchPlaneOn = 0, double? maxSegment = null, bool spline = false)
         {
             byte[] schema = BuildSchema(defect == PathDefect.NoMemberTable);
             using var root = RootStorage.Create(path, OpenMcdf.Version.V4);
@@ -564,7 +588,7 @@ public class FamilyCapEdgeReaderTests
                 records.Add(((ulong)pathLineSource, (ushort)Ids.CurveElem, Line(pathLineSource, PathSketchId, 0, [0, 0, 0], [1, 0, 0])));
             }
             else
-                records.Add(((ulong)ExtrusionId, (ushort)Ids.ExtrusionElem, Extrusion()));
+                records.Add(((ulong)ExtrusionId, (ushort)Ids.ExtrusionElem, Extrusion(spline)));
             var block = PartitionStreamEditorTests.MakeStandardBlock(8, keyed: false, records.ToArray());
             using (var part = root.CreateStorage("Partitions").CreateStream("0"))
                 part.Write(PartitionStreamEditorTests.BuildPartitionStream(8, tags, block));
@@ -841,7 +865,7 @@ public class FamilyCapEdgeReaderTests
             b.Double(maxSegment ?? 0);
         });
 
-        private static byte[] Extrusion() => Body.Root(b =>
+        private static byte[] Extrusion(bool spline) => Body.Root(b =>
         {
             b.Pointer(Ids.ParamValueSetDouble, set => set.Inline(2, (s, i) =>
             {
@@ -855,10 +879,11 @@ public class FamilyCapEdgeReaderTests
                     helper.PointerArray((Ids.CurveLoop, loop =>
                     {
                         loop.Bool(false);
-                        loop.PointerArray((Ids.GLine, g =>
+                        loop.PointerArray((spline ? Ids.GHermiteSpline : Ids.GLine, g =>
                         {
                             g.Int(ProfileCurveTag);
                             g.Doubles(0, 1);
+                            if (spline) return;
                             g.Doubles(0, 0, 0);
                             g.Doubles(1, 0, 0);
                         }));

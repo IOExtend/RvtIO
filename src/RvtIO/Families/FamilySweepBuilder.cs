@@ -291,8 +291,8 @@ internal static class FamilySweepBuilder
                 if (!(Math.Abs(to[held] - from[held]) > Tolerance)) return false;
             var run = Run(sweep, positions, segment);
             if (!run.All(double.IsFinite) || !(Length(sweep, stored, segment) > Tolerance)) return false;
-            var saved = Run(sweep, stored, segment);
-            if (!(Dot(run, saved) > Tolerance)) return false;
+            // Two point-held ends give a labelled leg its direction; it need not point into the saved half-plane.
+            if (!(slant.Own && slant.HeldStart == -1 && slant.HeldEnd == -1) && !(Dot(run, Run(sweep, stored, segment)) > Tolerance)) return false;
         }
         for (int corner = sweep.Closed ? 0 : 1; corner < sweep.Steps.Count; corner++)
         {
