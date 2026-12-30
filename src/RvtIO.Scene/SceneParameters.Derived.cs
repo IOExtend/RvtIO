@@ -111,9 +111,9 @@ internal sealed partial class SceneParameters
         || (CompactHeaderCategory.Of(wall) ?? wall.CategoryId) == (int)BuiltInCategory.OST_CurtainWallPanels;
 
     /// <summary>An unhosted family on a work plane names the element of that plane "Work Plane", not "Host".</summary>
-    private bool HostIsWorkPlane(Element element) => element.Placement is { OnWorkPlane: true, HostId: > 0 } placement
+    private bool HostIsWorkPlane(Element element) => element.Placement is { OnWorkPlane: true, HostId: int host and > 0 }
         && FamilyOf(element)?.UnhostedFamilyIsInPlace == false
-        && _document.GetElement(placement.HostId) is { CategoryId: not (int)BuiltInCategory.OST_Levels };
+        && _document.GetElement(host) is { CategoryId: not (int)BuiltInCategory.OST_Levels };
 
     /// <summary>"Moves With Nearby Elements", "Offset from Host" and "Elevation from Level" of a family instance, where they follow
     /// from its stored placement.</summary>
@@ -147,25 +147,28 @@ internal sealed partial class SceneParameters
 
     private double? ElevationFromLevel(Element element, InstancePlacement placement, Element family)
     {
-        // The host decides first: an unresolved host gives nothing, and a host that is not a level keeps its own offset.
-        var host = placement.HostId > 0 ? _document.GetElement(placement.HostId) : null;
-        if (placement.HostId > 0 && host is null) return null;
+        // The host decides first: an unread or unresolved host gives nothing, and a host that is not a level keeps its own offset.
+        if (placement.HostId is not int hostId) return null;
+        var host = hostId > 0 ? _document.GetElement(hostId) : null;
+        if (hostId > 0 && host is null) return null;
+        // An unread level is not known to be none either.
+        if (placement.LevelId is not int levelId) return null;
         if (host is { CategoryId: not (int)BuiltInCategory.OST_Levels })
         {
-            if (placement.LevelId <= 0) return null;
+            if (levelId <= 0) return null;
             return RecordClass(host) switch
             {
                 // shortcut: a floor with its own stored height offset of zero shifts nothing; the offset and the level must both be stored.
                 "Floor" when host.ParameterById((int)BuiltInParameter.FLOOR_HEIGHTABOVELEVEL_PARAM) is { HasRevitValue: true, Value: 0.0 } offset && IsStored(offset)
                     && host.ParameterById((int)BuiltInParameter.LEVEL_PARAM) is { HasRevitValue: true, Value: int level } levelParameter && IsStored(levelParameter)
-                    && level == placement.LevelId => element.InstanceOriginZ,
+                    && level == levelId => element.InstanceOriginZ,
                 // An instance in a wall keeps its elevation above the level of the wall.
                 "SWall" when family.FamilyInstancesHaveSill == true => placement.Elevation,
                 _ => null,
             };
         }
         // Without a level it is the height of the origin, unless the schedule names one; with one, the origin is the height.
-        if (placement.LevelId <= 0) return placement.ScheduleLevelId <= 0 ? element.InstanceOriginZ : null;
+        if (levelId <= 0) return placement.ScheduleLevelId is <= 0 ? element.InstanceOriginZ : null;
         return element.InstanceOriginZ;
     }
 

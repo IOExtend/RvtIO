@@ -34,11 +34,13 @@ internal static partial class ElementBuilder
             && (placed != 0 || hostType == 0))
             element.UnhostedFamilyIsInPlace = placed != 0;
 
+        // An id that was not read stays null: it is not the -1 of an instance without a host or level.
+        int? Id(string field) => np.Fields.TryGetValue(field, out int id) ? id : null;
         if (np.Fields.ContainsKey("1794:m_masterSymbolId"))
             element.Placement = new Model.InstancePlacement(
                 np.CapturedDoubleFields?.TryGetValue("1795:m_elevation", out double elevation) == true && double.IsFinite(elevation) ? elevation : null,
-                np.Fields.GetValueOrDefault("m_assocLevelId", -1), np.Fields.GetValueOrDefault("m_scheduleOnlyLevelId", -1),
-                np.Fields.GetValueOrDefault("m_hostId", -1), np.Fields.GetValueOrDefault("1794:m_workPlaneBased") != 0);
+                Id("m_assocLevelId"), Id("m_scheduleOnlyLevelId"), Id("m_hostId"),
+                np.Fields.GetValueOrDefault("1794:m_workPlaneBased") != 0);
         if (np.Fields.TryGetValue("1773:m_lightSourceDefBits", out int light) && light != 0) element.FamilyLightSourceBits = light;
         element.FamilyElevationIsFixed = np.Fields.GetValueOrDefault("1772:m_elevationFixed") != 0 && np.Fields.GetValueOrDefault("1773:m_inPlace") == 0;
 

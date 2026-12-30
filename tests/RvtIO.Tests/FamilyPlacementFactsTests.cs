@@ -1,6 +1,8 @@
+using RvtIO.BuiltIns;
 using RvtIO.Internal;
 using RvtIO.Model;
 using RvtIO.Parsing;
+using RvtIO.Scene;
 using Xunit;
 
 namespace RvtIO.Tests;
@@ -30,6 +32,7 @@ public class FamilyPlacementFactsTests
         var native = new TfBlockDeserializer.NativeParams();
         native.Fields["1794:m_masterSymbolId"] = 20;
         native.Fields["m_assocLevelId"] = 30;
+        native.Fields["m_scheduleOnlyLevelId"] = -1;
         native.Fields["m_hostId"] = 40;
         native.DoubleFields["1795:m_elevation"] = 2;
         native.Fields["1772:m_refTypeIds@0"] = 0;
@@ -42,6 +45,41 @@ public class FamilyPlacementFactsTests
         Assert.False(element.UnhostedFamilyIsInPlace);
         Assert.True(element.FamilyElevationIsFixed);
         Assert.Equal(34, element.FamilyLightSourceBits);
+    }
+
+    // an id the record did not give is not "no host" or "no level": the height of the origin is not the elevation then
+    [Theory]
+    [InlineData(null, -1, -1, true)]
+    [InlineData("m_hostId", -1, -1, false)]
+    [InlineData("m_assocLevelId", -1, -1, false)]
+    [InlineData("m_scheduleOnlyLevelId", -1, -1, false)]
+    [InlineData(null, 5, -1, true)]
+    [InlineData("m_hostId", 5, -1, false)]
+    [InlineData("m_assocLevelId", 5, -1, false)]
+    public void ElevationFromTheOriginNeedsTheHostAndTheLevelsRead(string? unread, int level, int host, bool listed)
+    {
+        const int instance = 1, symbol = 2, family = 3;
+        var native = new TfBlockDeserializer.NativeParams();
+        native.Fields["1794:m_masterSymbolId"] = symbol;
+        native.Fields["m_assocLevelId"] = level;
+        native.Fields["m_scheduleOnlyLevelId"] = -1;
+        native.Fields["m_hostId"] = host;
+        if (unread != null) Assert.True(native.Fields.Remove(unread));
+        var element = new Element
+        {
+            Id = instance, TypeId = symbol, CategoryId = (int)BuiltInCategory.OST_Furniture, InstanceOriginZ = 1,
+            Parameters = [new Parameter
+            {
+                Id = (int)BuiltInParameter.ELEM_TYPE_PARAM, Value = symbol, StorageType = StorageType.ElementId,
+                Definition = new Definition { Id = (int)BuiltInParameter.ELEM_TYPE_PARAM, Name = "ELEM_TYPE_PARAM", BuiltInParameter = "ELEM_TYPE_PARAM" },
+            }],
+        };
+        ElementBuilder.ApplyFamilyPlacement(native, element);
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [element, new Element { Id = symbol, SymbolFamilyId = family }, new Element { Id = family, FamilyElevationIsFixed = true }],
+        });
+        Assert.Equal(listed, new SceneParameters(document).Read(element, false).Any(property => property.Name == "Elevation from Level"));
     }
 
     [Theory]
