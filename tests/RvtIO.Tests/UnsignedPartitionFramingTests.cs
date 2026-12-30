@@ -35,7 +35,8 @@ public class UnsignedPartitionFramingTests
 
     private sealed record Record(uint Owner, byte[] Body);
 
-    private sealed record Block(bool Keyed, Record[] Records, bool Split = false);
+    /// <summary><paramref name="Anchored"/>, when set, replaces the channel-101 records of the block.</summary>
+    private sealed record Block(bool Keyed, Record[] Records, bool Split = false, Record[]? Anchored = null);
 
     /// <summary>A partition stream. <paramref name="plusFour"/> declares each chain's size as its record sizes plus 4 per record;
     /// <paramref name="signed"/> writes the signature after every block's empty segment. A split block writes each chain as two
@@ -56,9 +57,10 @@ public class UnsignedPartitionFramingTests
             if (block.Keyed) writer.Write([(byte)(index + 1), .. new byte[15]]);
             for (uint channel = 101; channel <= 103; channel++)
             {
+                var records = channel == 101 ? block.Anchored ?? block.Records : block.Records;
                 using var items = new MemoryStream();
                 using (var item = new BinaryWriter(items, System.Text.Encoding.UTF8, leaveOpen: true))
-                    foreach (var record in block.Records)
+                    foreach (var record in records)
                     {
                         item.Write(record.Owner);
                         if (channel != 101) item.Write(0x55u);
@@ -67,8 +69,8 @@ public class UnsignedPartitionFramingTests
                         item.Write((uint)record.Body.Length);
                     }
                 byte[] chain = items.ToArray();
-                uint count = (uint)block.Records.Length;
-                uint size = (uint)block.Records.Sum(r => r.Body.Length) + (plusFour ? 4 * count : 0);
+                uint count = (uint)records.Length;
+                uint size = (uint)records.Sum(r => r.Body.Length) + (plusFour ? 4 * count : 0);
                 if (block.Split)
                 {
                     int half = chain.Length / 2;
@@ -437,6 +439,38 @@ public class UnsignedPartitionFramingTests
         byte[] plain = BlockBody(0x0725);
         Assert.Null(Name(plain, NameHolder(holder, project, "Family Name")));
         Assert.Equal("Project Name", Name(NameHolder(holder, project, "Project Name"), plain));
+    }
+
+    // The ordinary channel-102 block and the anchored channel-101 record name the same project element differently. The
+    // non-record block keeps its name whatever the saved order of the two items.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AReadOfAnUnsignedFile_KeepsTheNonRecordNameOverAnAnchoredRecordOfTheProject(bool r22Layout)
+    {
+        const uint project = 1001, holder = 5000;
+        string path = Path.Combine(Path.GetTempPath(), $"rvtio-unsigned-{Guid.NewGuid():N}.rvt");
+        try
+        {
+            var schema = Schema(elementTable: true);
+            using (var root = RootStorage.Create(path, OpenMcdf.Version.V3))
+            {
+                using (var info = root.CreateStream("BasicFileInfo")) info.Write(RvtWriterTests.BuildBasicFileInfoBytes(2016));
+                using (var projectInfo = root.CreateStream("ProjectInformation")) projectInfo.Write([1, 2, 3, 4]);
+                using (var latest = root.CreateStorage("Formats").CreateStream("Latest")) latest.Write(PagedStreamCodec.Encode([], SchemaBytes(elementTable: true)));
+                WriteElemTable(root, schema, (int)project);
+                using var partition = root.CreateStorage("Partitions").CreateStream("0");
+                partition.Write(Stream(PartitionFraming.TagsOf(schema, allowUnsigned: true)!.Value, plusFour: true, signed: false, 100,
+                    new Block(false, [new(project, NameHolder(holder, project, "Block Name"))],
+                        Anchored: [new(project, NameHolder(holder, project, "Old Record Name"))])));
+            }
+            var (_, state) = new RvtFileReader(new RvtReaderOptions { R22Layout = r22Layout }).ReadWithState(path);
+            Assert.Equal("Block Name", state.ElementNameTable[project]);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
     }
 
     [Fact]

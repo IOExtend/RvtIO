@@ -5176,22 +5176,13 @@ public partial class RvtFileReader
         IReadOnlyList<PartitionFraming.Framed?> framedStreams)
     {
         if (!framedStreams.Any(frame => frame is { Unsigned: true })) return;
+        // Blocks are scanned before the channel-101 records, so a record cannot take a name that a block of the
+        // project gives for the same element, whatever the saved order of the items.
         for (int index = 0; index < partitionStreams.Count; index++)
         {
             if (framedStreams[index] is { Unsigned: true } projectFrame)
             {
-                // A name holder can straddle segments. Only complete project items belong in this scan.
-                var buffer = new PartitionFraming.SegmentBuffer();
-                foreach (var item in projectFrame.Items)
-                {
-                    // Channel 101 is the element record, not the block layout read by the BIP collector.
-                    if (item.Channel == 101 && item.Length < 56) continue;
-                    var (data, start, _) = projectFrame.Bytes(item, out _, boundUncachedRead: true, buffer: buffer);
-                    var bytes = data.AsSpan(start, item.Length);
-                    NameTableScanner.Scan(bytes, state);
-                    if (item.Channel != 101 && projectFrame.IdWidth == sizeof(uint))
-                        BlockParser.CollectBipStrings(bytes, state);
-                }
+                ScanProjectItems(projectFrame, records: false);
                 continue;
             }
             var chunks = partitionStreams[index];
@@ -5199,6 +5190,8 @@ public partial class RvtFileReader
             for (int i = 0; i < chunks.Count; i++)
                 if (!keyed.Contains(i)) ScanUnframedChunk(chunks[i]);
         }
+        for (int index = 0; index < partitionStreams.Count; index++)
+            if (framedStreams[index] is { Unsigned: true } projectFrame) ScanProjectItems(projectFrame, records: true);
         // the Formats and Global streams, which follow the partition chunks
         for (int i = state.PartitionChunkCount; i < state.Chunks.Count; i++)
             ScanUnframedChunk(state.Chunks[i]);
@@ -5208,6 +5201,23 @@ public partial class RvtFileReader
         {
             NameTableScanner.Scan(bytes, state);
             BlockParser.CollectBipStrings(bytes, state);
+        }
+
+        void ScanProjectItems(PartitionFraming.Framed projectFrame, bool records)
+        {
+            // A name holder can straddle segments. Only complete project items belong in this scan.
+            var buffer = new PartitionFraming.SegmentBuffer();
+            foreach (var item in projectFrame.Items)
+            {
+                // Channel 101 is the element record, not the block layout read by the BIP collector.
+                if ((item.Channel == 101) != records) continue;
+                if (records && item.Length < 56) continue;
+                var (data, start, _) = projectFrame.Bytes(item, out _, boundUncachedRead: true, buffer: buffer);
+                var bytes = data.AsSpan(start, item.Length);
+                NameTableScanner.Scan(bytes, state);
+                if (!records && projectFrame.IdWidth == sizeof(uint))
+                    BlockParser.CollectBipStrings(bytes, state);
+            }
         }
     }
 
