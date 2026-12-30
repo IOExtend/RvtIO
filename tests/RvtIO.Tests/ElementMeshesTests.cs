@@ -535,20 +535,57 @@ public class ElementMeshesTests
 
     [Theory]
     [InlineData(null, false, false)]  // the offset is not read: the wall is taken to start at 42 ft, which the file does not store
-    [InlineData(19.5, false, true)]   // the wall's own offset gives the level 22.5 ft
-    [InlineData(0.0, false, true)]    // a stored zero is the wall's offset
+    [InlineData(19.5, false, false)]  // one wall with its offset read is not enough: its bottom may have moved from the offset
+    [InlineData(0.0, false, false)]   // a stored zero of one wall is not enough either
     [InlineData(0.0, true, false)]    // a zero the file has no value for is an assumed offset
     public void AStairIsRepeatedOnALevelOnlyWhenItsElevationIsStoredOrRead(double? offset, bool unavailable, bool copied)
     {
         var document = WallLevelledStair(offset, unavailable);
         var elements = ElementMeshes.Extract(document).Elements.ToDictionary(element => element.ElementId);
 
-        // The level reports the elevation the wall suggests either way; only the copy depends on the offset being read.
+        // The level reports the elevation the wall suggests either way; only the copy depends on the votes being trusted.
         double elevation = 42 - (offset ?? 0);
         Assert.Equal(elevation, document.GetElement(11)!.LookupParameter(BuiltInParameter.LEVEL_ELEV)!.Value);
         double[] bottoms = copied ? [10, elevation] : [10];
         Assert.Equal(bottoms, Bottoms(elements[2]));
         Assert.Equal(copied ? 2 : 1, elements[3].Placements.Count);
+    }
+
+    [Theory]
+    [InlineData(22.5, 22.5, true)]    // two walls with read offsets agree on the level
+    [InlineData(22.5, 45.5, false)]   // two votes that disagree place no copy
+    public void AStairIsRepeatedOnALevelOnlyWhenTheWallVotesAgree(double first, double second, bool copied)
+    {
+        var document = WallsLevelledStair(first, second);
+        var elements = ElementMeshes.Extract(document).Elements.ToDictionary(element => element.ElementId);
+
+        double[] bottoms = copied ? [10, first] : [10];
+        Assert.Equal(bottoms, Bottoms(elements[2]));
+        Assert.Equal(copied ? 2 : 1, elements[3].Placements.Count);
+    }
+
+    /// <summary>The stair of <see cref="MultistoryStair"/> on the levels 10 and 11, where level 11 has no stored elevation and one
+    /// wall based on it starts at each of <paramref name="bottoms"/>, with its base offset read as zero.</summary>
+    private static RvtDocument WallsLevelledStair(params double[] bottoms)
+    {
+        var document = MultistoryStair(10, 11);
+        var info = document.RawData;
+        info.Elements.Single(element => element.Id == 11).Parameters.Clear();
+        for (int i = 0; i < bottoms.Length; i++)
+        {
+            info.Elements.Add(new Element
+            {
+                Id = 6 + i, CategoryId = -2000011, Category = "OST_Walls",
+                Geometry = new GeometryData { BoundingBox = [0, 0, bottoms[i], 1, 1, bottoms[i] + 10] },
+                Parameters =
+                [
+                    new Parameter { Id = -1001107, Value = 11 },
+                    new Parameter { Id = -1001108, StorageType = StorageType.Double, Value = 0.0 },
+                ],
+            });
+        }
+        ElementBuilder.ApplyComputedHeights(info, null);
+        return document;
     }
 
     // ---- triangulation ----

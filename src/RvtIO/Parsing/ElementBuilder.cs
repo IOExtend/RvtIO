@@ -6020,6 +6020,9 @@ internal static partial class ElementBuilder
 
     internal static int WallHeightOverrides, WallHeightSkippedNoElev;
 
+    /// <summary>The largest spread, in feet, of the level elevations that the walls based on one level vote for, where they still agree.</summary>
+    private const double WallVoteAgreementFeet = 0.01;
+
     internal static void ApplyComputedHeights(RevitFileInfo info, ParsingState? state, bool sceneOnly = false)
     {
         // (1) level elevations - three sources in priority order: a) an already-decoded LEVEL_ELEV
@@ -6056,8 +6059,11 @@ internal static partial class ElementBuilder
             {
                 IntegerSort.Sort(vs);
                 cand = vs[vs.Count / 2];
-                // Not a level the file stores: stair placement must not use it.
-                if (assumedVoteLevels.Contains(e.Id)) info.InferredLevelElevationIds.Add(e.Id);
+                // Not a level the file stores: stair placement must not use it. A wall's base offset is read but its mesh
+                // bottom may have moved since, so one vote cannot place a copy; the votes must come from at least two walls
+                // with read offsets and agree.
+                if (assumedVoteLevels.Contains(e.Id) || vs.Count < 2 || vs[^1] - vs[0] > WallVoteAgreementFeet)
+                    info.InferredLevelElevationIds.Add(e.Id);
             }
             if (cand is double cv)
             {
