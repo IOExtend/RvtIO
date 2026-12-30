@@ -622,9 +622,10 @@ internal static class FamilyRecordReader
                     && !(element != null
                         && FamilyRules.IsDrawnInViewsOnly(walker.Class(cls)?.Name ?? "?", element.Category, element.OwnerViewId)))
                 {
-                    var captures = walker.Run(record.Body.ToArray(), 0, record.Body.Length, cls).Captures;
-                    formsListed = captures.FirstOrDefault(c => c.Key == "Element.m_famId") is { Integer: > 0 } named && named.Integer != ownerId
-                        || captures.FirstOrDefault(c => c.Key == "Element.m_unplacedOwnerId").Integer > 0;
+                    var unlisted = walker.Run(record.Body.ToArray(), 0, record.Body.Length, cls);
+                    formsListed = unlisted.Captures.FirstOrDefault(c => c.Key == "Element.m_famId") is { Integer: > 0 } named
+                        && named.Integer != ownerId
+                        || unlisted.Exact && unlisted.Captures.Any(c => c.AtRoot && c.Key == "Element.m_unplacedOwnerId" && c.Integer > 0);
                 }
                 return;
             }

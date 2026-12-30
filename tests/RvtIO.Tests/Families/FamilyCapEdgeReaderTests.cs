@@ -178,6 +178,28 @@ public class FamilyCapEdgeReaderTests
         }
     }
 
+    [Theory]
+    [InlineData(500, false, true)]
+    [InlineData(500, true, false)]
+    [InlineData(-1, true, false)]
+    public void UnlistedSweepRequiresACompleteRecordToBeExcluded(long owner, bool truncate, bool complete)
+    {
+        string path = TestFiles.Scratch($"cap-edge-reader-{Guid.NewGuid():N}.rfa");
+        try
+        {
+            SyntheticFamilyFile.Write(path, false, 61, 65, ProfileLineId, unplacedOwner: owner, truncateSweep: truncate);
+            using var root = RootStorage.OpenRead(path);
+            var family = FamilyRecordReader.Read(root, new RevitFileInfo { Elements = [] }, new ElementIdMap([]), OwnerId, null);
+
+            Assert.Equal(complete, family.ElementRecordsRead);
+            Assert.Empty(family.Elements);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
     // The offset a profile is placed with is float noise when it is none; a real offset, or one that is not a number, is not computed.
     [Theory]
     [InlineData(0, true)]
@@ -621,7 +643,8 @@ public class FamilyCapEdgeReaderTests
         internal static void Write(string path, bool capEdge, long pathLineSource, long otherLineSource, long profileLineSource,
             long sweepProfileSketch = ProfileSketchId, long pathUser = SweepId, bool anchorMember = false,
             bool anchorInTable = false, bool picksAnchor = false, PathDefect defect = PathDefect.None, double profileOffset = 0, bool drawn = false,
-            int sketchPlaneOn = 0, double? maxSegment = null, bool spline = false, long unplacedOwner = -1, long? laterUnplacedOwner = null)
+            int sketchPlaneOn = 0, double? maxSegment = null, bool spline = false, long unplacedOwner = -1,
+            long? laterUnplacedOwner = null, bool truncateSweep = false)
         {
             byte[] schema = BuildSchema(defect == PathDefect.NoMemberTable);
             using var root = RootStorage.Create(path, OpenMcdf.Version.V4);
@@ -629,6 +652,7 @@ public class FamilyCapEdgeReaderTests
                 formats.Write(PagedStreamCodec.Encode([], schema));
             var tags = new PartitionFraming.Tags((ushort)Ids.ContentMarker, (ushort)Ids.ContentKey, (ushort)Ids.SegmentMarker,
                 (ushort)Ids.SegmentCheckback, (ushort)Ids.SignatureMarker);
+            byte[] sweep = Sweep(sweepProfileSketch, profileOffset, maxSegment, unplacedOwner);
             var records = new List<(ulong Owner, ushort ClassTag, byte[] Payload)>
             {
                 ((ulong)OwnerId, (ushort)Ids.Family, Family()),
@@ -639,7 +663,7 @@ public class FamilyCapEdgeReaderTests
                 ((ulong)ProfileSketchId, (ushort)Ids.Sketch,
                     Sketch(ProfileSketchId, capEdge, capEdge ? [ProfileCurveTag] : [], capEdge ? [profileLineSource] : [])),
                 ((ulong)profileLineSource, (ushort)Ids.CurveElem, Line(profileLineSource, ProfileSketchId, ProfileCurveTag, [0, 0, 0], [1, 0, 0])),
-                ((ulong)SweepId, (ushort)Ids.SweepElem, Sweep(sweepProfileSketch, profileOffset, maxSegment, unplacedOwner)),
+                ((ulong)SweepId, (ushort)Ids.SweepElem, truncateSweep ? sweep[..^1] : sweep),
                 ((ulong)PathId, (ushort)Ids.Path3d,
                     Path(pathUser, capEdge ? [0, 0, 0.5] : picksAnchor ? [0, 1, 0] : [0, 0, 0],
                         capEdge ? [1, 0, 0.5] : picksAnchor ? [1.5, 1, 0] : [1, 0, 0], anchorInTable, picksAnchor, defect)),
