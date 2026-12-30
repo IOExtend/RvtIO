@@ -11,7 +11,7 @@ namespace RvtIO.Tests;
 /// <summary>The captions and texts of the parameters of a scene.</summary>
 public class SceneParametersTests
 {
-    private const int Level = 311, Oak = 312, Phase = 313, Other = 314;
+    private const int Level = 311, Oak = 312, Phase = 313, Other = 314, Profile = 315;
 
     private static Parameter Stored(BuiltInParameter id, object value) => new()
     {
@@ -39,6 +39,7 @@ public class SceneParametersTests
                 new Element { Id = Oak, Name = "Wood appearance", SerializedMaterialName = "Oak", CategoryId = (int)BuiltInCategory.OST_Materials },
                 new Element { Id = Phase, Name = "New Construction", CategoryId = (int)BuiltInCategory.OST_Phases },
                 new Element { Id = Other, Name = "Some view" },
+                new Element { Id = Profile, Name = "1:2 cap", ValidatedIfcTypeObjectName = "Cap Profile:1:2 cap", ValidatedIfcTypeOwnName = "1:2 cap" },
             ],
             UserParameters = definitions,
         };
@@ -150,6 +151,25 @@ public class SceneParametersTests
         };
         Assert.Equal([("Base Constraint", "Level 1"), ("Top Constraint", "Up to level: Level 1"), ("Structural Material", "Oak"),
             ("Phase Created", "New Construction"), ("Phase Demolished", "None")], Read(element));
+    }
+
+    [Theory]
+    [InlineData(-3, -3, "System Mullion Profile: Rectangular", "Perpendicular to Face")]
+    [InlineData(Profile, -3, "Cap Profile : 1:2 cap", "Perpendicular to Face")]
+    // the profile of a corner mullion, and a position whose text is not known
+    [InlineData(-1, -2, null, null)]
+    // an element without the names of a family type
+    [InlineData(Other, -2, null, null)]
+    public void MullionTypeHasTheProfileAndThePositionRevitShows(int profile, int position, string? profileText, string? positionText)
+    {
+        var profileParameter = Reference(BuiltInParameter.MULLION_PROFILE, profile);
+        profileParameter.HasNoRevitValue = profile == -1;
+        var positionParameter = Reference(BuiltInParameter.MULLION_POSITION, position);
+        positionParameter.HasNoRevitValue = false;
+        var read = Read(new Element { Id = 1, Parameters = [profileParameter, positionParameter, Reference(BuiltInParameter.MATERIAL_ID_PARAM, Oak)] }, isType: true);
+        Assert.Equal(profileText, read.SingleOrDefault(p => p.Name == "Profile").Text);
+        Assert.Equal(positionText, read.SingleOrDefault(p => p.Name == "Position").Text);
+        Assert.Contains(("Material", "Oak"), read);
     }
 
     [Fact]

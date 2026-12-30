@@ -6,8 +6,16 @@ API between minor releases.
 
 ## [Unreleased]
 
+### Changed
+
+- Full JSON dumps (`--json-full` and `--full-json`) omit indentation by default. Add `--json-indent` for the previous formatting; JSON values and order are unchanged (#491).
+
 ### Fixed
 
+- The type of a curtain wall mullion has its profile (`MULLION_PROFILE`) and, unless it is a corner mullion, its position
+  (`MULLION_POSITION`), in the scene and in the full JSON. In files of Revit 2023 and later it has its material too, also in the
+  compact JSON; before, only a file of Revit 2022 had it. A position other than `Perpendicular to Face` is in the full JSON only,
+  because the text Revit shows for it is not known.
 - Cut the partition streams of files saved before Revit 2018 by their exact framing, and recognise the class tables of Revit
   2016, 2017, 2018 and 2019 by their ContentMarker class. These streams start with 7 instead of 9, have no signature block, and
   their segment size counts 4 more bytes per record. Before, such a stream had no exact framing, so the records of the loaded
