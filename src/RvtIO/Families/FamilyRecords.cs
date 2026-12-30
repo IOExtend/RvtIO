@@ -388,6 +388,10 @@ internal sealed record FamilyInstanceRecord(int Id, int SymbolId, int MasterSymb
     public bool DrawsNothing { get; init; }
 }
 
+/// <summary>A face, or an edge, of a form of a loaded family: the number of the form in its family table and the tag of the face or
+/// edge in the form.</summary>
+internal readonly record struct FamilyFormPart(long Number, int Tag, bool Edge);
+
 /// <summary>A symbol of a loaded family: the id of its family in the file, the host parameters its parameters are associated
 /// with (<c>ElementPropertyId</c> is the id of the parameter in the file, <c>FamilyParameterId</c> the key of the host
 /// parameter), and its reference planes by geometry tag.</summary>
@@ -418,6 +422,10 @@ internal sealed record FamilySymbolRecord(int Id, long FamilyId, IReadOnlyList<F
     /// <summary>By geometry tag, the number that the family table of the loaded family gives the reference plane the symbol has
     /// there, as the history of the symbol says it (<see cref="FamilyRecords.Numbered"/>).</summary>
     public IReadOnlyDictionary<int, long> PlaneNumbers { get; init; } = new Dictionary<int, long>();
+
+    /// <summary>By geometry tag, a face or an edge of a form of the loaded family, as the history of the symbol says it. The symbol
+    /// stores none where its type hides the form.</summary>
+    public IReadOnlyDictionary<int, FamilyFormPart> FormParts { get; init; } = new Dictionary<int, FamilyFormPart>();
 
     /// <summary>As <see cref="PlaneNumbers"/>, for the elements whose curves the symbol has as reference lines.</summary>
     public IReadOnlyDictionary<int, long> LineNumbers { get; init; } = new Dictionary<int, long>();
@@ -517,6 +525,9 @@ internal sealed record FamilyRecords(IReadOnlyList<FamilyDimensionRecord> Dimens
 
     /// <summary>Whether an element of the family has paint on a face: it stays whatever material a parameter gives.</summary>
     public bool HasPaint { get; init; }
+
+    /// <summary>Whether no paint mark of the family names a face its element has, so the paint is not drawn anywhere.</summary>
+    public bool PaintIsDead { get; init; }
 
     /// <summary>The distinct texts the types of the family give each text parameter that a loaded family uses through an
     /// association, by the id of the parameter, in the order of the types. A type gives the instance the text it has by its place in

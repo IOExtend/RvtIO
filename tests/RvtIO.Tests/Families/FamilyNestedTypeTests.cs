@@ -166,7 +166,66 @@ public sealed class FamilyNestedTypeTests
         var (shape, refusal) = FamilyNested.Prepare(nested, null!);
 
         Assert.Null(shape);
-        Assert.Contains("a text it uses differs between its types", refusal!.Detail);
+        Assert.Contains("a text it passes on differs between its types", refusal!.Detail);
+    }
+
+    // A text that only a formula reads and the types give differently is that of the symbol; without it, it would be that of the
+    // document.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ATextThatDiffersBetweenTheTypesIsTakenFromTheSymbol(bool held)
+    {
+        var shape = Shape([(0.5, 3)]);
+        shape.TypedTexts = [Caption];
+        var host = Host((Saved, 0.5));
+        if (held) host = host with { Symbols = [host.Symbols![0] with { Texts = new Dictionary<long, string> { [HostCaption] = "b" } }] };
+
+        var (values, refusal) = Values(shape, host);
+
+        Assert.Equal(held, values != null);
+        if (!held) Assert.Contains("differs between the types of its family", refusal!.Detail);
+    }
+
+    // The default elevation only says where a new instance is put: types that differ in it are no different instances.
+    [Fact]
+    public void TypesThatDifferInTheDefaultElevationAloneAreOne()
+    {
+        const long Elevation = (long)RvtIO.BuiltIns.BuiltInParameter.FAMILY_WPB_DEFAULT_ELEVATION;
+        var shape = Shape([(0.5, 3)]);
+        IReadOnlyDictionary<long, double> Type(long id, double value) => new Dictionary<long, double> { [id] = value };
+        NestedShape With(long id) => new()
+        {
+            Link = shape.Link, Model = shape.Model, Formulas = shape.Formulas, TypeValues = shape.TypeValues,
+            Types = [Type(id, 3), Type(id, 4)],
+        };
+        var none = new Dictionary<long, double>();
+
+        Assert.NotNull(FamilyNested.Untyped(With(Elevation), none, none, saved: true));
+        Assert.Null(FamilyNested.Untyped(With(Depth), none, none, saved: true));
+    }
+
+    // Where a formula, a dimension or an instance inside is given the default elevation, a shape may follow it.
+    [Theory]
+    [InlineData("formula")]
+    [InlineData("dimension")]
+    [InlineData("instance")]
+    public void ADefaultElevationThatIsGivenOnTellsTypesApart(string use)
+    {
+        const long Elevation = (long)RvtIO.BuiltIns.BuiltInParameter.FAMILY_WPB_DEFAULT_ELEVATION;
+        var shape = Shape([(0.5, 3)]);
+        var walk = new WideBlockWalker.Walk();
+        if (use == "formula")
+            walk.Captures.Add(new("formula-reference", default, Elevation, 0, null, false, 0, "ParameterExpression", "formula-reference"));
+        var used = new NestedShape
+        {
+            Link = shape.Link, Formulas = Formulas(walk), TypeValues = shape.TypeValues,
+            Model = use == "dimension" ? new FamilyModel([new(0, true)], [new([new(0, 1)], Elevation, 1, 0, Solid)], []) : shape.Model,
+            Inner = use == "instance"
+                ? new NestedInner(null!, SyntheticFamily.Leaf() with { Associations = [new(Instance, HostWidth, Elevation)] }) : null,
+        };
+
+        Assert.False(FamilyNested.OnlyPlaces(used, Elevation));
     }
 
     // Two texts of the symbol that give one text differently are no more the one of the record order.

@@ -528,8 +528,23 @@ public class FamilyCombinationTests
     public void AFaceSplitterInAFileThatPaintsFacesIsRefused()
     {
         AssertRefused(Split() with { HasPaint = true }, "unsupported-construct", "paint of the faces of a split combination");
+        // Marks that name no face of their element paint nothing, so the regions stay the colour of their face.
+        Assert.Null(FamilyModelBuilder.Build(Split() with { HasPaint = true, PaintIsDead = true }).Refusal);
         // Paint with no splitter is read as before.
         Assert.Null(FamilyModelBuilder.Build(Leaf(Of(Extrusion)) with { HasPaint = true }).Refusal);
+    }
+
+    // A mark paints the face its tag is in the face history of; a history that is not there says nothing about it.
+    [Fact]
+    public void APaintMarkPaintsNothingOnlyWhereItsTagIsNotInTheFaceHistory()
+    {
+        var faces = new HashSet<long> { 0, 5, 405 };
+
+        Assert.True(FamilyRelationReader.PaintsNothing("FamilyGeomCombination", [187, 236], faces));
+        Assert.False(FamilyRelationReader.PaintsNothing("FamilyGeomCombination", [187, 405], faces));
+        Assert.False(FamilyRelationReader.PaintsNothing("FamilyGeomCombination", [187], new HashSet<long>()));
+        // The history of another element need not name its faces.
+        Assert.False(FamilyRelationReader.PaintsNothing("FamilyInstance", [187], faces));
     }
 
     // A parameter that gives a face of a combination its material (a property no built-in names) is carried, for the types that

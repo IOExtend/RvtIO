@@ -2191,6 +2191,20 @@ public class FamilyModelBuilderTests
     public void AModelTextWhoseWordsAParameterDrivesIsUnrecognized() =>
         AssertRefused(WithModelText([0, 0, 1], new FamilyAssociation(Text, 123, 200)), "unrecognized-reference", $"association 123 of element {Text}");
 
+    // Each of the two would be asked for its place by the other, without end.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AModelTextAlignedToAnotherOrToAnImportedDrawingIsRefused(bool import)
+    {
+        const int Other = Text + 1;
+        var records = WithModelText([0, 0, 1]).Add(SyntheticFamily.Alignment(37, 0, (Other, 9, -1), (Text, 9, -1)));
+        records = import ? records with { Imports = new HashSet<int> { Other } }
+            : records with { Texts = [records.Texts![0], records.Texts[0] with { Id = Other }] };
+
+        AssertRefused(records, "unrecognized-reference", "reference of 37 to tag 9 of element");
+    }
+
     private static FamilyRecords WithHiddenText(params FamilyDimensionRecord[] dimensions) => WithHiddenText(false, dimensions);
 
     private static FamilyRecords WithHiddenText(bool pinned, params FamilyDimensionRecord[] dimensions) =>
@@ -2276,6 +2290,77 @@ public class FamilyModelBuilderTests
         var positions = FamilySolver.Solve(model, new Dictionary<long, double> { [Width] = 5, [Height] = 2 }).Positions!;
 
         Assert.Equal(2.5, positions[Assert.Single(model.Placements!).Origin[0]], 1e-9);
+    }
+
+    // The symbol stores no face of a form its type hides: the locked alignment says where it is, and the instance goes with it.
+    private static FamilyRecords WithHiddenFace(FamilyDimensionRecord alignment, int tag = 9) =>
+        WithInstance(Instance() with { Origin = [1, 0, 0], Shown = true }, alignment) with
+        {
+            Symbols = [new(70, 999, [], new Dictionary<int, FamilyLocalPlane>())
+                { FormParts = new Dictionary<int, FamilyFormPart> { [tag] = new(1200, 5, false) } }],
+        };
+
+    [Fact]
+    public void TheHistoryOfASymbolNamesTheFacesAndEdgesOfForms()
+    {
+        var parts = FamilyRelationReader.FormParts([(4, false, [5, 3, 1200]), (5, true, [3, 7, 1200]),
+            // A reference plane, keys that are of neither, and a tag given two parts.
+            (6, false, [5, 0, 1300]), (7, false, [3, 1, 1200]), (8, true, [5, 1, 1200]), (9, false, [5, 1, 1200]),
+            (9, true, [3, 1, 1200]), (4, false, [5, 3, 1200])]);
+
+        Assert.Equal([4, 5], parts.Keys.Order());
+        Assert.Equal(new FamilyFormPart(1200, 3, false), parts[4]);
+        Assert.Equal(new FamilyFormPart(1200, 7, true), parts[5]);
+    }
+
+    [Fact]
+    public void AnInstanceFollowsAFaceThatItsTypeHides()
+    {
+        var model = FamilyModelBuilder.Build(WithHiddenFace(SyntheticFamily.Alignment(37, 0, (3, 0, -1), (Free, 9, -1)))).Model!;
+
+        var positions = FamilySolver.Solve(model, new Dictionary<long, double> { [Width] = 5, [Height] = 2 }).Positions!;
+
+        Assert.Equal(2, positions[Assert.Single(model.Placements!).Origin[0]], 1e-9);
+    }
+
+    [Theory]
+    // No history of the symbol names the tag.
+    [InlineData("unknown")]
+    // An unlocked alignment or one with a gap does not say where the face is.
+    [InlineData("unlocked")]
+    [InlineData("apart")]
+    public void AHiddenFaceThatNoLockedAlignmentPlacesIsUnrecognized(string placing)
+    {
+        var alignment = SyntheticFamily.Alignment(37, 0, (3, 0, -1), (Free, 9, -1));
+        var records = WithHiddenFace(placing switch
+        {
+            "unlocked" => alignment with { SegmentFlags = [0] },
+            "apart" => alignment with { SegmentValues = [0.5] },
+            _ => alignment,
+        }, placing == "unknown" ? 8 : 9);
+
+        AssertRefused(records, "unrecognized-reference", "reference of 37 to tag 9 of element 63");
+    }
+
+    // A partner that asks an alignment for its own place would ask for this one in turn; a face of the host has no saved place.
+    [Theory]
+    [InlineData("another instance", "unrecognized-reference")]
+    [InlineData("model text", "unrecognized-reference")]
+    [InlineData("imported drawing", "unrecognized-reference")]
+    [InlineData("host face", "unsupported-construct")]
+    public void AHiddenFaceWhosePartnerNamesNoPlaceIsRefused(string partner, string reason)
+    {
+        int other = partner switch { "another instance" => Free + 1, "model text" => Text, "imported drawing" => 61, _ => 60 };
+        var records = WithHiddenFace(SyntheticFamily.Alignment(37, 0, (other, 9, -1), (Free, 9, -1)));
+        records = partner switch
+        {
+            "another instance" => records with { Instances = [.. records.Instances!, records.Instances![0] with { Id = other }] },
+            "model text" => records with { Texts = [records.Instances![0] with { Id = other, SymbolId = -1, MasterSymbolId = -1, Host = null, HostNormal = [0, 0, 1] }] },
+            "imported drawing" => records with { Imports = new HashSet<int> { other } },
+            _ => records with { Planes = [.. records.Planes, new FamilyPlaneRecord(other, "SWall", 0, [], [])] },
+        };
+
+        AssertRefused(records, reason, partner == "host face" ? "form part 9 of instance 63" : "reference of 37 to tag 9 of element");
     }
 
     [Fact]

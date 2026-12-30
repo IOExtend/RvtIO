@@ -621,9 +621,8 @@ internal static class FamilyModelBuilder
                 else if (_lines.Values.Where(line => line.SketchId == splitter.TargetId).ToList() is [{ Arc: not null } ring]
                     && Enumerable.Range(0, 3).All(i => Math.Abs(ring.Start[i] - ring.End[i]) <= Tolerance))
                     _ringSplitters.Add(splitter.RecordId);
-            // A splitter cuts a face into regions, which this does not draw: a mark that paints a face may paint one of them,
-            // and which marks are live is not read.
-            if ((_splitters.Count > 0 || _ringSplitters.Count > 0) && records.HasPaint) throw Unsupported("paint of the faces of a split combination");
+            // A splitter cuts a face into regions, which this does not draw: a mark that paints a face may paint one of them.
+            if ((_splitters.Count > 0 || _ringSplitters.Count > 0) && records.HasPaint && !records.PaintIsDead) throw Unsupported("paint of the faces of a split combination");
             var axes =_extrusions.Values.ToDictionary(extrusion => extrusion.Id, extrusion => Checking(extrusion.Id, () => CheckProfile(extrusion)));
             foreach (var blendPath in _extrusions.Values.Select(extrusion => extrusion.Blend?.Swept).OfType<FamilySweptPath>())
             {
@@ -4025,10 +4024,10 @@ internal static class FamilyModelBuilder
         {
             var alignment = records.Dimensions.FirstOrDefault(dimension => dimension.Id == source);
             var others = alignment?.References.Where(other => other.ElementId != import).ToList();
-            // A partner that is an import itself would name no place, and asking for its place would ask for this one in turn.
+            // A partner that is an import or a model text itself would name no place, and asking for its place would ask for this one in turn.
             if (reference.SubTag != -1 || alignment is not { IsAlignment: true, SegmentFlags: [FamilyRules.LockedSegmentFlag] }
                     || alignment.SegmentValues is not [var gap] || Math.Abs(gap) > Tolerance || others is not [var partner]
-                    || records.Imports!.Contains(partner.ElementId))
+                    || records.Imports!.Contains(partner.ElementId) || _texts.ContainsKey(partner.ElementId))
                 throw Unrecognized($"reference of {source} to tag {reference.GeometryTag} of element {import}");
             int node = Resolve(partner, axis, source);
             if (double.IsNaN(_nodes[node].Stored)) throw Unsupported($"reference of {source} to tag {reference.GeometryTag} of element {import}");
@@ -4346,6 +4345,19 @@ internal static class FamilyModelBuilder
                 return Math.Abs(Turned(line.Direction)[axis]) <= Tolerance ? HeldNode(instance, tag, axis, Turned(line.Origin)[axis], what)
                     : throw Unsupported(what);
             }
+            // A face or an edge of a form that the type of the symbol hides is not stored: it lies where the other reference of the locked
+            // alignment that names it lies in the saved type. A type that gives the instance other numbers is refused (HoldSymbol).
+            // A partner that may be placed by an alignment itself could ask for this place in turn, without end: none is read.
+            if (symbol.FormParts.ContainsKey(tag) && records.Dimensions.FirstOrDefault(dimension => dimension.Id == source)
+                    is { IsAlignment: true, SegmentFlags: [FamilyRules.LockedSegmentFlag], SegmentValues: [var gap] } alignment
+                && Math.Abs(gap) <= Tolerance && alignment.References.Where(other => other.ElementId != instance.Id).ToList() is [var partner]
+                && !_instances.ContainsKey(partner.ElementId) && !_texts.ContainsKey(partner.ElementId)
+                && records.Imports?.Contains(partner.ElementId) != true)
+            {
+                double at = _nodes[Resolve(partner, axis, source)].Stored;
+                string what = $"form part {tag} of instance {instance.Id} measured by {source}";
+                return !double.IsNaN(at) ? HeldNode(instance, tag, axis, at - instance.Origin[axis], what) : throw Unsupported(what);
+            }
             throw Unrecognized($"reference of {source} to tag {tag} of element {instance.Id}");
         }
 
@@ -4359,7 +4371,8 @@ internal static class FamilyModelBuilder
             if (_keys.TryGetValue(key, out int known)) return Root(known);
             var others = alignment?.References.Where(other => other.ElementId != text.Id).ToList();
             if (reference.SubTag != -1 || alignment is not { IsAlignment: true, SegmentFlags: [FamilyRules.LockedSegmentFlag] }
-                    || alignment.SegmentValues is not [var gap] || Math.Abs(gap) > Tolerance || others is not [var partner])
+                    || alignment.SegmentValues is not [var gap] || Math.Abs(gap) > Tolerance || others is not [var partner]
+                    || _texts.ContainsKey(partner.ElementId)) // it would ask for this place in turn
                 throw Unrecognized($"reference of {source} to tag {reference.GeometryTag} of element {text.Id}");
             double at = _nodes[Resolve(partner, axis, source)].Stored;
             if (double.IsNaN(at)) throw Unsupported($"reference of {source} to tag {reference.GeometryTag} of element {text.Id}");
@@ -4834,7 +4847,8 @@ internal static class FamilyModelBuilder
 
         /// <summary>The coordinate along <paramref name="axis"/> of the point an instance stands at. An instance on a work plane
         /// stands as far from what the plane follows as it stood, unless an alignment moves it off; one on a plane that follows
-        /// nothing keeps its place, as does one that turns with a revolution (<see cref="FindStand"/>).</summary>
+        /// nothing keeps its place unless it is moved off the same way, which a pinned one is not. One that turns with a revolution keeps it too
+        /// (<see cref="FindStand"/>).</summary>
         private int OriginNode(FamilyInstanceRecord instance, int axis)
         {
             int node = Keyed(("origin", instance.Id, axis), instance.Origin[axis], instance.Id);
@@ -4873,7 +4887,9 @@ internal static class FamilyModelBuilder
                     _equations.Add(new([(node, 1), (followed, -1)], null, 1, instance.Origin[axis] - _nodes[followed].Stored,
                         instance.Id, true, WorkPlane: true));
                 }
-                else _nodes[Root(node)].Anchored = true;
+                // A pinned one is not moved by anything.
+                else if (instance.Pinned) _nodes[Root(node)].Anchored = true;
+                else _equations.Add(new([(node, 1)], null, 1, instance.Origin[axis], instance.Id, true, WorkPlane: true));
             }
             return Root(node);
         }

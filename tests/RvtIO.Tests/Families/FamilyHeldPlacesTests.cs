@@ -102,12 +102,12 @@ public sealed class FamilyHeldPlacesTests
         return change == null ? nested : change(nested);
     }
 
-    private static List<FamilyHeldPlaces.Source>? LineSources(FamilyRecords nested)
+    private static List<FamilyHeldPlaces.Source>? LineSources(FamilyRecords nested, bool planesOnly = false)
     {
         var (host, shape, placement) = Setup([[Math.Cos(Turn), Math.Sin(Turn), 0], [-Math.Sin(Turn), Math.Cos(Turn), 0], [0, 0, 1]], Stood);
         var (model, refusal) = FamilyModelBuilder.Build(nested);
         Assert.True(refusal is null, refusal?.Detail);
-        shape = new NestedShape { Link = shape.Link, Model = model!, Formulas = shape.Formulas, TypeValues = shape.TypeValues };
+        shape = new NestedShape { Link = shape.Link, Model = model!, Formulas = shape.Formulas, TypeValues = shape.TypeValues, PlanesOnly = planesOnly };
         host = host with
         {
             Symbols = [host.Symbols![0] with
@@ -129,6 +129,10 @@ public sealed class FamilyHeldPlacesTests
         Assert.Null(source.Variable);
         Assert.Equal(0, source.Stored);
     }
+
+    // A model of the planes alone names no line, so it does not say that the planes holding one stay.
+    [Fact]
+    public void TheStartOfALineIsNotPlacedByThePlanesAlone() => Assert.Null(LineSources(AtOrigin(), planesOnly: true));
 
     // A relation that names one line twice says nothing of a plane: the others still hold the line.
     [Theory]
@@ -304,6 +308,22 @@ public sealed class FamilyHeldPlacesTests
 
         Assert.NotNull(FamilyHeldPlaces.Sources(host, placement, held, shape, LoadedRecords()));
         Assert.Null(FamilyHeldPlaces.Sources(host, placement, held with { Offsets = [held.Offsets[0] with { End = 1 }] }, shape, LoadedRecords()));
+    }
+
+    // A plane the model gives no variable stays where it is only when every relation was read to say so.
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void APlaneThatTheRelationsAmongPlanesAloneDoNotPlaceIsNotFound(bool planesOnly, bool found)
+    {
+        var (host, shape, placement) = Setup(Stood, Stood);
+        var model = shape.Model with
+        {
+            Places = shape.Model.Places.Where(item => item.Key != (CentreFrontBack, 1)).ToDictionary(item => item.Key, item => item.Value),
+        };
+        shape = new NestedShape { Link = shape.Link, Model = model, Formulas = shape.Formulas, TypeValues = shape.TypeValues, PlanesOnly = planesOnly };
+
+        Assert.Equal(found, FamilyHeldPlaces.Sources(host, placement, Held(axis: 0), shape, LoadedRecords()) != null);
     }
 
     private static FamilyRecords LoadedRecords() => SyntheticFamily.Leaf();

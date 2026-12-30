@@ -1111,7 +1111,7 @@ public static class ElementMeshes
         // An instance no type shows is neither computed nor carried: its loaded family is read only for the planes of it that are held.
         foreach (var held in model.HeldPlanes.Where(plane => plane.Offsets.Count > 0 && model.Placements.All(item => item.ElementId != plane.ElementId)))
             if (FamilyHeldPlaces.UnshownDocument(family, records, held.ElementId) is { } hiddenData
-                && FamilyNested.Prepare(hiddenData, info, materialOf).Shape is { } hiddenShape)
+                && (FamilyNested.Prepare(hiddenData, info, materialOf).Shape ?? FamilyNested.PreparePlanes(hiddenData)) is { } hiddenShape)
                 unmatched[held.ElementId] = hiddenShape;
         prepared = prepared with { Nested = computed, Carried = carried };
         // A form cut by instances is stored cut: the cut they make must be the stored one.

@@ -293,6 +293,18 @@ public class FamilyFormulaTests
         Assert.False(FamilyFormulas.KeysFit(table, [new(Text: "z"), new(Text: "w")]));
     }
 
+    // A separator row with empty cells is no size a key other than zero could have been.
+    [Theory]
+    [InlineData("", 3.0, true)]
+    [InlineData("", 0.0, false)]
+    [InlineData("-", 3.0, false)]
+    public void AnEmptyCellOfANumberColumnIsNoRowOfAKey(string cell, double key, bool fits)
+    {
+        var table = new FamilyFormulas.SizeTable("sizes", ["", "outer"], [["a", 1.0], ["", cell]]);
+
+        Assert.Equal(fits, FamilyFormulas.KeysFit(table, [new(key)]));
+    }
+
     // The tolerance of a lookup is relative, so a key of zero with the noise of a sum is close to no zero: the row is there all the
     // same, and the default of the formula is not what the size gets.
     [Fact]
@@ -308,7 +320,7 @@ public class FamilyFormulaTests
         Assert.False(FamilyFormulas.HasNear(table, [new(Text: "x"), new(1e-6)]));
     }
 
-    // The unit of a column nobody asks for need not be known: a kilogram per metre is no length, but a table with such a column
+    // The unit of a column nobody asks for need not be known: a force per metre is no length, but a table with such a column
     // still gives the sizes. Its numbers are none; a column in a unit that is known is read as ever.
     [Fact]
     public void AColumnInAUnitThatIsNotKnownIsReadAndHasNoNumbers()
@@ -332,9 +344,9 @@ public class FamilyFormulaTests
                 cell, "DoubleParameterValue", "m_value"));
         }
         Field("size-table-columns#", 2);
-        foreach (string unit in new[] { "autodesk.unit.unit:millimeters-1.0.1", "autodesk.unit.unit:kilogramsPerMeter-1.0.1" })
+        foreach (string unit in new[] { "autodesk.unit.unit:millimeters-1.0.1", "autodesk.unit.unit:kilonewtonsPerMeter-1.0.1" })
         {
-            Field("size-table-column-name", text: unit.Contains("milli") ? "length" : "mass");
+            Field("size-table-column-name", text: unit.Contains("milli") ? "length" : "load");
             Field("size-table-column-unit", text: "");
             Field("size-table-column-unit", text: unit);
         }
@@ -342,7 +354,7 @@ public class FamilyFormulaTests
 
         var table = Assert.Single(FamilyFormulas.ReadTables(walk));
 
-        Assert.Equal(["length", "mass"], table.Columns);
+        Assert.Equal(["length", "load"], table.Columns);
         Assert.Equal(12 / 304.8, (double)table.Rows[0][0], 12);
         Assert.True(double.IsNaN((double)table.Rows[0][1]));
     }

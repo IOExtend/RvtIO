@@ -1433,10 +1433,12 @@ public class FamilyArcTests
         Assert.Equal("element 50", refusal?.Detail);
     }
 
-    // A loaded family whose saved type stores the caps of its circles looking out is prepared.
+    // A loaded family whose saved type stores the caps of its circles looking out is prepared. A text that a formula of it reads
+    // and its types give differently is then asked of each instance.
     [Fact]
     public void ALoadedFamilyWhoseCirclesLookOutIsPrepared()
     {
+        const long Caption = 7;
         var records = SyntheticArcs.Disc();
         var model = Model(records);
         var geometry = new GeometryData();
@@ -1447,23 +1449,28 @@ public class FamilyArcTests
         info.Family = new FamilyData
         {
             Elements = [new(50, "ExtrusionElem", true, true, false, true, false)],
-            Types = new(0,
-            [
-                new("saved",
-                [
-                    new Parameter { Id = (int)Height, StorageType = StorageType.Double, Value = 2.0 },
-                    new Parameter { Id = (int)Diameter, StorageType = StorageType.Double, Value = 2.0 },
-                ]),
-            ]),
+            Types = new(0, [Type("saved", "a"), Type("other", "b")]),
             Records = records,
         };
+        var walk = new RvtIO.Parsing.WideBlockWalker.Walk();
+        walk.Captures.Add(new("formula-reference", default, Caption, 0, null, false, 0, "ParameterExpression", "formula-reference"));
         var nested = new NestedFamilyData(new LoadedFamily(999, 1, 5, new Dictionary<long, long>()), info.Family,
-            new FamilyFormulas(null!, null!, new Dictionary<long, FamilyFormulas.Row>(), []));
+            new FamilyFormulas(null!, walk, new Dictionary<long, FamilyFormulas.Row>
+            {
+                [Caption] = new(Caption, StorageType.String, null, false, new(Text: "a")),
+            }, []));
 
         var (shape, refusal) = FamilyNested.Prepare(nested, info);
 
         Assert.True(refusal == null, refusal?.Detail);
-        Assert.NotNull(shape);
+        Assert.Equal([Caption], shape!.TypedTexts);
+
+        static RvtFamilyType Type(string name, string caption) => new(name,
+        [
+            new Parameter { Id = (int)Height, StorageType = StorageType.Double, Value = 2.0 },
+            new Parameter { Id = (int)Diameter, StorageType = StorageType.Double, Value = 2.0 },
+            new Parameter { Id = (int)Caption, StorageType = StorageType.String, Value = caption },
+        ]);
     }
 
     // The right side of the leaf bulges out as an arc about the origin of no whole quarters, whose ends the sketch holds at no

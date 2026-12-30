@@ -87,10 +87,16 @@ internal static class ParameterMeasurement
     }
 
     /// <summary>How many internal units (feet, square feet, radians, ...) one of the unit <paramref name="unitTypeId"/> is, for a
-    /// unit of the table above and for the general unit of a plain number; null for any other.</summary>
+    /// unit of the table above, for the general unit of a plain number and for kilograms per metre; null for any other.</summary>
     internal static double? InternalPerUnit(string unitTypeId) =>
         UnitSchemaEvaluator.DisplayNameKey(unitTypeId) is { } key && key.StartsWith(UnitPrefix, StringComparison.Ordinal)
-            ? key[UnitPrefix.Length..] == "general" ? 1 : Units.FirstOrDefault(unit => unit.Forge == key[UnitPrefix.Length..])?.ToInternal
+            ? key[UnitPrefix.Length..] switch
+            {
+                "general" => 1,
+                // A mass per length, which only size tables use: the internal units are kilograms and feet.
+                "kilogramsPerMeter" => MetresPerFoot,
+                var forge => Units.FirstOrDefault(unit => unit.Forge == forge)?.ToInternal,
+            }
             : null;
 
     internal static double? Parse(UnitType spec, string input)

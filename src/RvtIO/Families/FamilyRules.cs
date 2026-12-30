@@ -30,6 +30,12 @@ internal static class FamilyRules
     internal static bool TiesNoImport(string field) => field is "Element.m_id" or "Element.m_famId" or "Element.m_assocLevelId"
         or "ImportInstance.m_subcategoryId" or "InstanceInfo.InstInfoBase.m_symbolId" or "FamilyParametrizedElemParamsCell.ParamIdPair.m_famParamId";
 
+    /// <summary>Whether an imported drawing draws curves only: its own stored geometry places one symbol and does nothing else,
+    /// and every node of the symbol's geometry is a group or a curve.</summary>
+    internal static bool IsLineDrawing(IReadOnlyList<string> placement, IReadOnlyList<string> symbol) =>
+        placement is ["GInstance", "InstanceInfo"]
+        && symbol.All(node => node is "GGroup" or "GFilter" or "GArc" or "GLine" or "GEllipse" or "GNurbSpline" or "GPolyLine");
+
     /// <summary>A nested instance of a category that is not a physical object (annotations, detail items), or a drawing
     /// imported into one view: a 3D view does not draw it.</summary>
     internal static bool IsDrawnInViewsOnly(string className, string? category, int? ownerViewId = null) =>

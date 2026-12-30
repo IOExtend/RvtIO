@@ -452,10 +452,12 @@ internal sealed class FamilyFormulas
 
     /// <summary>Whether no row can be missed for a reason other than the keys: every cell of a key's column is of the kind the key is
     /// (a text, or a number in a unit that is known), so that a key no row has is a size the table has none of and the default is
-    /// the answer.</summary>
+    /// the answer. An empty cell of a number column is a row without that number: no key but a zero is it, whatever it is read
+    /// as.</summary>
     internal static bool KeysFit(SizeTable table, IReadOnlyList<Val> keys) =>
         table.Rows.All(row => keys.Select((key, index) => key.Text != null ? row[index + 1] is string
-            : row[index + 1] is double number && !double.IsNaN(number)).All(fits => fits));
+            : row[index + 1] is double number && !double.IsNaN(number)
+                || row[index + 1] is "" && Math.Abs(key.Number) > Tolerance).All(fits => fits));
 
     /// <summary>Whether a row of <paramref name="table"/> has the <paramref name="keys"/> but for a rounding of its numbers that the
     /// relative tolerance does not cover, as that of a zero.</summary>

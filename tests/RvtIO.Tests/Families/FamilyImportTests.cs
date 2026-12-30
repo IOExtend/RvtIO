@@ -172,4 +172,13 @@ public class FamilyImportTests
     [Fact]
     public void AnImportedDrawingWhoseSymbolIsNotWholeStaysABox() =>
         Assert.True(Body(ImportedFile([0.5, 0, 0, 0, 0.5, 0, 0, 0, 0.5, 0, 0, 0], symbolClipped: true)).PlacedSymbolBox);
+
+    [Theory]
+    [InlineData("GInstance InstanceInfo", "GGroup GFilter GArc GLine GEllipse GNurbSpline GPolyLine", true)]
+    [InlineData("GInstance InstanceInfo", "GGroup GArc Geometry Face", false)]
+    [InlineData("GInstance InstanceInfo", "GPolyMesh", false)]
+    [InlineData("GInstance InstanceInfo", "GInstance InstanceInfo", false)]
+    [InlineData("GInstance InstanceInfo GLine", "GLine", false)]
+    public void Only_a_drawing_that_places_curves_alone_has_no_shape(string placement, string symbol, bool expected) =>
+        Assert.Equal(expected, FamilyRules.IsLineDrawing(placement.Split(' '), symbol.Split(' ')));
 }

@@ -68,6 +68,23 @@ public class FamilyStandInFacesTests
         Assert.Null(FamilyNested.RevolvedFaces(both, Placement(), held, (_, _, _, _) => true, (_, _, _) => true));
     }
 
+    // Revit closes a tiny round shape with patches that repeat a corner, which opens no edge between them.
+    [Fact]
+    public void AHeldFaceThatRepeatsACornerIsStillClosed()
+    {
+        FamilyVariable[] variables = [new(0, true), new(1, true), new(-1, true), new(0, true)];
+        var cylinder = new FamilyRevolution(Turn, [[new(0, 0, 2), new(1, 0, 2), new(1, 0, 3), new(0, 0, 3)]], 2, 1, 0, 0,
+            new Dictionary<FamilyFaceKey, int>(), null, null);
+        double[] positions = [.. variables.Select(variable => variable.Stored)];
+        var held = FamilyRevolutionBuilder.Faces(cylinder, positions, _ => 0);
+        foreach (var face in held.Where(face => Math.Abs(face.Normal[2]) < 0.5))
+            face.Surface = RvtIO.Internal.ExactSurface.Cylinder([0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], 1);
+        held[0].OuterVertices!.Insert(1, held[0].OuterVertices![0]);
+        var solution = Solution(new FamilyModel(variables, [], []) { Revolutions = [cylinder] }) with { Positions = positions };
+
+        Assert.NotNull(FamilyNested.RevolvedFaces(solution, Placement(), held, (_, _, _, _) => true, (_, _, _) => true));
+    }
+
     // Several revolutions are told apart by the surfaces the held faces are on: a face on the surfaces of two of them is the face of
     // each, as two forms may share a surface, and a face on those of none is no face of the instance.
     [Fact]

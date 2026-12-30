@@ -30,11 +30,11 @@ internal static class FamilySavedState
     internal static (FamilyModel? Model, Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>? Faces, RvtFamilyRefusal? Refusal) Reproduce(
         FamilyModel model, IReadOnlyDictionary<long, double> values, Func<FamilyExtrusion, FamilyFaceKey, int> material,
         IReadOnlyDictionary<int, IReadOnlyList<GeoFace>> stored, Func<GeoFace, int>? styled = null,
-        List<(int ElementId, FamilyFaceKey Key, GeoFace Face)>? patches = null)
+        List<(int ElementId, FamilyFaceKey Key, GeoFace Face)>? patches = null, bool loaded = false)
     {
         var (cut, refusal) = FamilySweepBuilder.Cut(model, stored);
         if (cut == null) return (null, null, refusal);
-        var (faces, mismatch, read) = Match(cut, values, material, stored, styled, patches);
+        var (faces, mismatch, read) = Match(cut, values, material, stored, styled, patches, loaded);
         return faces == null ? (null, null, mismatch) : (read, faces, null);
     }
 
@@ -43,11 +43,13 @@ internal static class FamilySavedState
     /// those of the saved type, and <paramref name="material"/> gives the material of a face in it. A face that a form gives no
     /// material (a parameter that holds none) is drawn with the material its graphics style gives (<paramref name="styled"/>),
     /// which is then what the stored face must have; without <paramref name="styled"/>, none. For nested forms,
-    /// <paramref name="patches"/> collects every match before a shared key is reduced to one face.</summary>
+    /// <paramref name="patches"/> collects every match before a shared key is reduced to one face. In the document of a
+    /// <paramref name="loaded"/> family a face whose parameter holds no material may store any: an instance is drawn with what its
+    /// host gives the parameter, which is checked against the faces the host stores for it.</summary>
     internal static (Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>? Faces, RvtFamilyRefusal? Refusal, FamilyModel Model) Match(
         FamilyModel model, IReadOnlyDictionary<long, double> values, Func<FamilyExtrusion, FamilyFaceKey, int> material,
         IReadOnlyDictionary<int, IReadOnlyList<GeoFace>> stored, Func<GeoFace, int>? styled = null,
-        List<(int ElementId, FamilyFaceKey Key, GeoFace Face)>? patches = null)
+        List<(int ElementId, FamilyFaceKey Key, GeoFace Face)>? patches = null, bool loaded = false)
     {
         (Dictionary<(int, FamilyFaceKey), GeoFace>?, RvtFamilyRefusal?, FamilyModel) Mismatch(string detail) =>
             (null, new("saved-state-mismatch", detail), model);
@@ -98,6 +100,8 @@ internal static class FamilySavedState
             foreach (var (face, key) in built.Zip(keys))
             {
                 int found = left.FindIndex(candidate => Same(face, candidate, styled));
+                if (found < 0 && loaded && extrusion.MaterialParameterId != null && face.RenderStyleId is null or <= 0)
+                    found = left.FindIndex(candidate => SameShape(face, candidate));
                 if (found < 0) return Mismatch($"element {extrusion.ElementId}");
                 // A curved side keeps one style. A type can also clear a material set by the saved type.
                 var side = (extrusion.ElementId, key);
@@ -138,7 +142,7 @@ internal static class FamilySavedState
             if (sweep.MaterialParameterId is long parameter)
             {
                 if (!values.TryGetValue(parameter, out double chosen)) return Mismatch($"element {sweep.ElementId}");
-                finish = Chosen((int)chosen, sweep.ElementId);
+                if (!loaded || chosen > 0) finish = Chosen((int)chosen, sweep.ElementId);
             }
             if (!stored.TryGetValue(sweep.ElementId, out var faces)
                 || FamilySweepBuilder.Match(sweep, positions, faces, finish) is not { } style)

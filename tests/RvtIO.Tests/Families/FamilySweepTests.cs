@@ -939,6 +939,27 @@ public class FamilySweepTests
         Assert.NotNull(Matched([.. stored.Where(face => !Curved(face) || face.OuterVertices!.All(corner => corner[2] < 0.4))]));
     }
 
+    // In the document of a loaded family a sweep whose parameter holds no material may store the one the host gives.
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public void ASweepOfALoadedFamilyWithoutAMaterialMayStoreAny(bool loaded, bool reproduced)
+    {
+        var built = Built(Elbow());
+        var sweep = Assert.Single(built.Sweeps);
+        var model = built with { Sweeps = [sweep with { MaterialParameterId = 200 }] };
+        var stored = FamilySweepBuilder.Faces(sweep, [.. built.Variables.Select(variable => variable.Stored)]);
+        foreach (var face in stored.Where(Curved))
+            face.Surface = RvtIO.Internal.ExactSurface.RevolvedCircle([-0.5, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 1, 0], 0.5, 0, 0.1);
+        foreach (var face in stored) face.RenderStyleId = 7;
+
+        var refusal = FamilySavedState.Match(model,
+            new Dictionary<long, double> { [Width] = 2, [Height] = 2, [Depth] = 0.2, [Bend] = 0.5, [200] = -1 }, (_, _) => 0,
+            new Dictionary<int, IReadOnlyList<GeoFace>> { [Sweep] = stored }, loaded: loaded).Refusal;
+
+        Assert.Equal(reproduced, refusal == null);
+    }
+
     // The faces of a leaning branch are built in its turned frame and turned back: the stored ones, in the frame of the family,
     // are the faces of the sweep once turned back, and no others.
     [Fact]

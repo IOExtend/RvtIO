@@ -20,13 +20,57 @@ internal static class FamilyRelationReader
             || draws && association.ElementPropertyId == (long)BuiltInParameter.IS_VISIBLE_PARAM))
         .Select(group => group.Key).ToHashSet();
 
+    /// <summary>By geometry tag, the faces (<c>[5, face, number]</c>, the face tag not 0) and the edges (<c>[3, edge, number]</c>)
+    /// of forms among the histories of a symbol. A tag given two of them is given none.</summary>
+    internal static Dictionary<int, FamilyFormPart> FormParts(IEnumerable<(int Tag, bool Edge, IReadOnlyList<long> Keys)> history)
+    {
+        var parts = new Dictionary<int, FamilyFormPart>();
+        var twice = new HashSet<int>();
+        foreach (var (tag, edge, keys) in history)
+        {
+            if (keys.Count != 3 || (edge ? keys[0] != 3 : keys[0] != 5 || keys[1] == 0)) continue;
+            var part = new FamilyFormPart(keys[2], (int)keys[1], edge);
+            if (!parts.TryAdd(tag, part) && parts[tag] != part) twice.Add(tag);
+        }
+        foreach (int tag in twice) parts.Remove(tag);
+        return parts;
+    }
+
     /// <summary>The records of the family <paramref name="ownerId"/> (its id in the file) among
     /// <paramref name="elements"/>; null when the records of the file cannot be read.</summary>
     internal static FamilyRecords? Read(RootStorage root, IReadOnlyDictionary<int, Element> elements, ElementIdMap? ids,
         long ownerId, IReadOnlyDictionary<ulong, int>? currentCopies, IReadOnlyList<FamilyElementFacts> facts, int block = 0)
     {
-        try { return new Reader(root, elements, ids, ownerId, currentCopies, block).Read(facts); }
+        try
+        {
+            return new Reader(root, elements, ids, ownerId, currentCopies, block).Read(facts) is { } records
+                ? WithoutMeasuring(records, root, ids, ownerId, currentCopies, block) : null;
+        }
         catch (Exception ex) when (ex is RvtWriteRefusedException or Unread || MalformedInput.Is(ex)) { return null; }
+    }
+
+    /// <summary>The records without the dimensions that only measure: those labelled with reporting parameters. Such a dimension
+    /// holds nothing, and the number a type stores for its parameter is whatever was measured last. Kept where a formula or an
+    /// association reads the parameter, as that number then matters.</summary>
+    private static FamilyRecords WithoutMeasuring(FamilyRecords records, RootStorage root, ElementIdMap? ids, long ownerId,
+        IReadOnlyDictionary<ulong, int>? currentCopies, int block)
+    {
+        if (!records.Dimensions.Any(dimension => dimension.ParameterIds.Any(id => id != -1))) return records;
+        return FamilyFormulas.Read(root, ownerId, ids, currentCopies, block).Formulas is { } formulas
+            ? WithoutMeasuring(records, formulas) : records;
+    }
+
+    internal static FamilyRecords WithoutMeasuring(FamilyRecords records, FamilyFormulas formulas)
+    {
+        var given = records.Associations.Concat(records.Symbols?.SelectMany(symbol => symbol.Associations) ?? [])
+            .Select(association => association.FamilyParameterId).ToHashSet();
+        var measured = formulas.Reporting.Where(id => !given.Contains(id) && !formulas.Reads(id)).ToHashSet();
+        return measured.Count == 0 ? records : records with
+        {
+            Dimensions = [.. records.Dimensions.Where(dimension => !(dimension.ParameterIds.Count > 0
+                && dimension.ParameterIds.All(measured.Contains)
+                && dimension.SegmentFlags.All(flags => flags == FamilyRules.UnlockedSegmentFlag)))],
+        };
     }
 
     private sealed class Unread(string detail) : Exception(detail);
@@ -406,6 +450,13 @@ internal static class FamilyRelationReader
         "Trf.m_3x3", "Trf.m_or", "InstInfoBase.m_symbolId", "FamilyInstance.m_masterSymbolId", "InsertableInst.m_hostId",
         "FamilySymbol.m_familyId", "Face.m_pSurf", "GeomMaterialMarker.m_geomTag",
     ];
+
+    /// <summary>Whether paint marks on these tags paint nothing on an element whose face history holds <paramref name="faces"/>.
+    /// Revit names a face of a combination, or a piece a splitter cuts from one, by its id in that history, and leaves a mark on
+    /// any other tag undrawn. Without a history nothing is known, and neither is it of other elements: the faces of a placed
+    /// family, for one, are named by the history of its symbol.</summary>
+    internal static bool PaintsNothing(string className, IReadOnlyList<long> marks, IReadOnlySet<long> faces) =>
+        className == "FamilyGeomCombination" && faces.Count > 0 && !marks.Any(faces.Contains);
 
     /// <summary>The fields read of a sweep or a blend besides its references. A schema that lacks one refuses the forms that need
     /// it, so <see cref="MissingField"/> does not ask for them.</summary>
@@ -885,6 +936,7 @@ internal static class FamilyRelationReader
                 ArcAlignments = aligned,
                 UnlockedArcAlignments = unlockedArcs,
                 HasPaint = _own.Values.Any(record => record.Slots.Any(slot => record.SlotClass(slot) == "GeomMaterialMarker")),
+                PaintIsDead = _own.Values.All(PaintsNoFace),
                 EdgeCopies = _edgeCopies,
                 SweepEdges = _sweepEdges,
                 PathPicks = undrawn.Count == 0 ? new Dictionary<int, IReadOnlySet<int>>() : ReadPathPicks(referrers, byId),
@@ -1247,33 +1299,43 @@ internal static class FamilyRelationReader
                             && Math.Abs(Enumerable.Range(0, 3).Sum(i => first.Normal[i] * (face.Origin[i] - first.Origin[i]))) <= 1e-9))
                         faces.Add(tagged.Key, new(first.Origin, first.Normal));
                 }
-            var (planeNumbers, lineNumbers) = Numbers(record);
+            var (planeNumbers, lineNumbers, formParts) = Numbers(record);
             return SymbolPlanes(record) with
             {
-                Faces = faces, Lines = lines, PlaneNumbers = planeNumbers, LineNumbers = lineNumbers,
+                Faces = faces, Lines = lines, PlaneNumbers = planeNumbers, LineNumbers = lineNumbers, FormParts = formParts,
                 Name = elements.TryGetValue(record.Key, out var named) ? named.Name : null,
             };
         }
 
         /// <summary>By geometry tag, the number of the element of the loaded family that the history of a symbol names for a
         /// reference plane (a face, <c>[5, 0, number]</c>) and for a reference line (a curve, <c>[1, number]</c>). A tag given
-        /// two numbers of a kind is given none of it.</summary>
-        private static (Dictionary<int, long> Planes, Dictionary<int, long> Lines) Numbers(Record symbol)
+        /// two numbers of a kind is given none of it. A face <c>[5, face, number]</c> with another face tag than 0, and an edge
+        /// <c>[3, edge, number]</c>, is of a form.</summary>
+        private static (Dictionary<int, long> Planes, Dictionary<int, long> Lines, Dictionary<int, FamilyFormPart> Forms)
+            Numbers(Record symbol)
         {
             var (planes, lines) = (new Dictionary<int, long>(), new Dictionary<int, long>());
+            var parts = new List<(int Tag, bool Edge, IReadOnlyList<long> Keys)>();
             var twice = new HashSet<(bool Curve, int Tag)>();
             foreach (int slot in symbol.Slots)
             {
                 var entries = new List<(bool Curve, int Tag, List<long> Keys)>();
+                var edges = new List<(int Tag, List<long> Keys)>();
+                List<long>? current = null;
                 foreach (var (name, value) in symbol.In(slot))
                 {
                     if (name is "CurveHistEntry.m_id" or "FaceHistEntry.m_id")
-                        entries.Add((name[0] == 'C', (int)value.Integer, []));
-                    else if (entries.Count > 0 && value.Integer != -1
+                        entries.Add((name[0] == 'C', (int)value.Integer, current = []));
+                    else if (name == "EdgeHistEntry.m_id")
+                        edges.Add(((int)value.Integer, current = []));
+                    else if (value.Integer != -1
                         && (name.StartsWith("CurveHist.m_keys@", StringComparison.Ordinal)
-                            || name.StartsWith("FaceHist.m_keys@", StringComparison.Ordinal)))
-                        entries[^1].Keys.Add(value.Integer);
+                            || name.StartsWith("FaceHist.m_keys@", StringComparison.Ordinal)
+                            || name.StartsWith("EdgeHist.m_keys@", StringComparison.Ordinal)))
+                        current?.Add(value.Integer);
                 }
+                parts.AddRange(entries.Where(entry => !entry.Curve).Select(entry => (entry.Tag, false, (IReadOnlyList<long>)entry.Keys)));
+                parts.AddRange(edges.Select(entry => (entry.Tag, true, (IReadOnlyList<long>)entry.Keys)));
                 foreach (var (curve, tag, keys) in entries)
                 {
                     var numbers = curve ? lines : planes;
@@ -1282,7 +1344,7 @@ internal static class FamilyRelationReader
                 }
             }
             foreach (var (curve, tag) in twice) (curve ? lines : planes).Remove(tag);
-            return (planes, lines);
+            return (planes, lines, FormParts(parts));
         }
 
         private FamilySymbolRecord SymbolPlanes(Record record)
@@ -2232,6 +2294,14 @@ internal static class FamilyRelationReader
                 Blend = new(0, Inward(1, bottomAt, 1), Inward(2, topAt, -1)),
             };
             return (new(form, sweeps[0].Id, sweeps[1].Id, topCorners, line.Id, ends[0]), sweeps[0], sweeps[1]);
+        }
+
+        private static bool PaintsNoFace(Record record)
+        {
+            var marks = record.Slots.Where(slot => record.SlotClass(slot) == "GeomMaterialMarker")
+                .Select(mark => record.Integer("GeomMaterialMarker.m_geomTag", mark)).ToList();
+            return marks.Count == 0 || PaintsNothing(record.ClassName, marks, record.Slots.SelectMany(record.In)
+                .Where(field => field.Name == "FaceHistEntry.m_id").Select(field => field.Value.Integer).ToHashSet());
         }
 
         /// <summary>The material each paint mark of a form puts over a face, by the tag of the face; null when it has none.

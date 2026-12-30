@@ -600,10 +600,22 @@ internal static class FamilyRecordReader
         // The record of the family itself; copies that differ name no face.
         byte[]? family = null;
         bool familyCopiesDiffer = false;
+        // The imported drawings listed without faces, and the stored geometry of each drawing and symbol of one (null where
+        // copies differ).
+        var drawings = new List<int>();
+        var graphics = new Dictionary<int, byte[]?>();
         ParameterWriter.ScanPartitions(root, tags, idWidth, (partition, record) =>
         {
             if (currentCopies != null && currentCopies.TryGetValue(record.Owner, out int current) && current != partition) return;
-            if (record.Block != block || record.Channel != 102 || record.Body.Length < 2 || record.Owner > long.MaxValue) return;
+            if (record.Block != block || record.Body.Length < 2 || record.Owner > long.MaxValue) return;
+            if (record.Channel == 103 && Key(ids, (long)record.Owner) is int drawn
+                && elements.GetValueOrDefault(drawn)?.RootClassName is FamilyRules.ImportClass or FamilyRules.ImportSymbolClass)
+            {
+                if (!graphics.TryAdd(drawn, record.Body.ToArray()) && graphics[drawn] is { } held && !record.Body.Span.SequenceEqual(held))
+                    graphics[drawn] = null;
+                return;
+            }
+            if (record.Channel != 102) return;
             int cls = BinaryPrimitives.ReadUInt16LittleEndian(record.Body.Span);
             if ((long)record.Owner == ownerId && walker.Class(cls)?.Name == "Family")
             {
@@ -622,8 +634,10 @@ internal static class FamilyRecordReader
                         && FamilyRules.IsDrawnInViewsOnly(walker.Class(cls)?.Name ?? "?", element.Category, element.OwnerViewId)))
                 {
                     var captures = walker.Run(record.Body.ToArray(), 0, record.Body.Length, cls).Captures;
-                    formsListed = captures.FirstOrDefault(c => c.Key == "Element.m_famId") is { Integer: > 0 } named && named.Integer != ownerId
+                    bool elsewhere = captures.FirstOrDefault(c => c.Key == "Element.m_famId") is { Integer: > 0 } named && named.Integer != ownerId
                         || captures.FirstOrDefault(c => c.Key == "Element.m_unplacedOwnerId").Integer > 0;
+                    if (!elsewhere && element?.RootClassName == FamilyRules.ImportClass) drawings.Add(element.Id);
+                    else formsListed = elsewhere;
                 }
                 return;
             }
@@ -660,12 +674,35 @@ internal static class FamilyRecordReader
                 walker.IsA(cls, "GeomCombination") ? VoidsOfSolids(walk.Captures) : null));
         }, new ParameterWriter.Pending());
 
+        // A drawing of curves alone has no shape to list.
+        formsListed = formsListed && drawings.All(id => IsLineDrawing(schema, walker, graphics, ids, id));
+
         int? standIn = null;
         if (family != null && !familyCopiesDiffer
             && walker.Run(family, 0, family.Length, BinaryPrimitives.ReadUInt16LittleEndian(family)) is { Exact: true } walked
             && FaceHost(walked.Captures, tag => walker.IsA(tag, "FamilyElemRef")) is long named)
             standIn = Key(ids, named);
         return (true, formsListed, standIn);
+    }
+
+    // Whether the stored geometry of an imported drawing places one symbol whose own geometry has no face.
+    private static bool IsLineDrawing(SchemaDocument schema, WideBlockWalker walker, Dictionary<int, byte[]?> graphics,
+        ElementIdMap? ids, int drawing)
+    {
+        if (graphics.GetValueOrDefault(drawing) is not { } own
+            || new NativeGRepReader(schema).Read(own, 0, own.Length) is not { Instances: [var placed] }
+            || Key(ids, placed.SymbolId) is not int symbol || graphics.GetValueOrDefault(symbol) is not { } drawn) return false;
+        return NodeClasses(walker, own) is { } placement && NodeClasses(walker, drawn) is { } curves
+            && FamilyRules.IsLineDrawing(placement, curves);
+    }
+
+    // The classes of the nodes of a stored geometry, null when it is not read to its end.
+    private static string[]? NodeClasses(WideBlockWalker walker, byte[] body)
+    {
+        int root = BinaryPrimitives.ReadUInt16LittleEndian(body);
+        if (walker.Class(root)?.Name != "GElement") return null;
+        var walk = walker.Run(body, 0, body.Length, root);
+        return walk.Exact ? [.. walk.Queue.Select(cls => walker.Class(cls)?.Name ?? "?")] : null;
     }
 
     // The family parameter paired with the "Visible" property of the element, null when none is.
