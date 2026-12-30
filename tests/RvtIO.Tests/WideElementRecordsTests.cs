@@ -54,10 +54,11 @@ public class WideElementRecordsTests
     private sealed record Ids(int Identifier, int ElementId, int ElemRec, int ElemTable, int Header, int Element, int Wall, int Other, int Level);
 
     private static (byte[] Stream, Ids Ids) BuildSchema(
-        string originalClassName = "OriginalElementId", bool model = false, bool routedRoots = false, bool stair = false)
+        string originalClassName = "OriginalElementId", bool model = false, bool routedRoots = false, bool stair = false,
+        bool narrowStair = false)
     {
         var w = new SchemaWriter();
-        int identifier = w.Add("Identifier", 0, Scalar("m_id64", 11));
+        int identifier = w.Add("Identifier", 0, narrowStair ? Scalar("m_id", 4) : Scalar("m_id64", 11));
         int elementId = w.Add("ElementId", 0, Ref("m_id", identifier));
         int original = w.Add(originalClassName, 0, Scalar("m_id64", 11));
         int episode = w.Add("EpisodeId", 0, Scalar("m_id", 4));
@@ -72,7 +73,9 @@ public class WideElementRecordsTests
         int pair = w.Add("std::pair< ElementRegenerationInfo, EpisodeId >", 0, Ref("first", info), Ref("second", episode));
         int regen = w.Add("ElementRegenHistory", 0, Array("m_historyMap", pair));
         int header = w.Add("ElementHeader", 0, Ref("m_regenHistory", regen), Ref("m_categroryId", elementId));
-        int element = model ? w.Add("Element", 0, Ref("m_id", elementId)) : w.Add("Element", 0);
+        int docAccess = narrowStair ? w.Add("ControlledDocAccess", 0, Scalar("m_pDoc", 4)) : 0;
+        int element = narrowStair ? w.Add("Element", 0, Ref("m_id", elementId), Ref("m_docAccess", docAccess))
+            : model ? w.Add("Element", 0, Ref("m_id", elementId)) : w.Add("Element", 0);
         int wall = w.Add("Wall", element);
         int other = w.Add("Other", 0);
         int level = w.Add("Level", wall);
@@ -762,6 +765,148 @@ public class WideElementRecordsTests
         Assert.Equal([11, 12], parent.SerializedStairCopyLevelIds);
         Assert.Equal([new StairComponentSource.CoreComponent(200, 3708), new StairComponentSource.CoreComponent(300, 3727)],
             parent.SerializedStairCore!);
+    }
+
+    [Theory]
+    [InlineData(1, true)]
+    [InlineData(2, true)]
+    [InlineData(1, false)]
+    [InlineData(2, false)]
+    public void AForeignStairRunCannotProveStairMembership(int document, bool rewritten)
+    {
+        var state = ReadNarrowStair(document);
+        Assert.Equal(document, state.NativeParams[200].Fields["m_docAccess"]);
+        if (rewritten)
+        {
+            // The rewritten payload need not match the shipped field layout. It uses the source seed.
+            state.R22View = true;
+            state.FramedPartitions = [NarrowStairPartition(1,
+                (102, 1, RootIdentityBlock(1, 3681, 1)), (102, 200, RootIdentityBlock(200, 3708, document)))];
+        }
+
+        RvtFileReader.RunTfStreamWalk(state);
+        if (rewritten)
+            Assert.Equal(document == 1 ? (ushort?)3708 : null, state.WalkedElementClassRoots[200].ClassId);
+        var stair = ApplyNarrowStair(state);
+        if (document == 1) Assert.Equal(new[] { 300 }, stair.SerializedStairCopyLevelIds);
+        else Assert.Null(stair.SerializedStairCopyLevelIds);
+    }
+
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, false)]
+    public void SourceLayoutStairRejectsASecondProjectRoot(bool duplicate, bool secondHeader, bool duplicateFirst)
+    {
+        var state = ReadNarrowStair(1, duplicate, secondHeader, duplicateFirst);
+        Assert.False(state.R22View);
+
+        RvtFileReader.RunTfStreamWalk(state);
+        var stair = ApplyNarrowStair(state);
+
+        if (duplicate)
+        {
+            Assert.Null(stair.SerializedStairCopyLevelIds);
+            Assert.Null(stair.SerializedStairCore);
+            if (!secondHeader) Assert.Equal(2, state.StairMembershipRoots[1].BlockCount);
+        }
+        else Assert.Equal(new[] { 300 }, stair.SerializedStairCopyLevelIds);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SourceLayoutStairOnlyCountsSemanticRootsForAnOwnedRun(bool semantic)
+    {
+        var state = ReadNarrowStair(1, duplicate: true, repeatRunAs: semantic ? "StairsRun" : "Other");
+
+        RvtFileReader.RunTfStreamWalk(state);
+        var stair = ApplyNarrowStair(state);
+
+        Assert.Equal(1, state.StairMembershipRoots[1].BlockCount);
+        if (semantic) Assert.Null(stair.SerializedStairCopyLevelIds);
+        else Assert.Equal(new[] { 300 }, stair.SerializedStairCopyLevelIds);
+    }
+
+    private static Element ApplyNarrowStair(ParsingState state)
+    {
+        var stair = new Element { Id = 1, CategoryId = -2000120 };
+        StairComponentSource.Apply([stair, new Element { Id = 200 }], state);
+        return stair;
+    }
+
+    private static ParsingState ReadNarrowStair(int document, bool duplicate = false, bool secondHeader = false,
+        bool duplicateFirst = false, string? repeatRunAs = null)
+    {
+        var (stream, ids) = BuildSchema(model: true, stair: true, narrowStair: true);
+        var schema = FileSchema.Parse(stream)!;
+        ushort Id(string name) => (ushort)schema.ByName(name)!.Id;
+        byte[] Header(uint owner, int category) => NarrowFrame(owner, (ushort)ids.Header, false, writer =>
+        {
+            writer.Write(0); writer.Write(category); writer.Write(0L);
+        });
+        byte[] Stair(int level) => NarrowFrame(1, Id("StairsElement"), true, writer =>
+        {
+            writer.Write(1); writer.Write(1); // m_id, m_docAccess
+            writer.Write(22u); writer.Write(Id("CellList"));
+            writer.Write(2); writer.Write(23u); writer.Write(Id("StairsElementGroupHelper"));
+            writer.Write(24u); writer.Write(Id("MultistoryStairsDataCell"));
+            writer.Write(1); writer.Write(200); writer.Write(0); // runs, supports
+            writer.Write(1); writer.Write(level); writer.Write(0); // one copy level
+            writer.Write(-1); writer.Write(9);
+        });
+        var source = NarrowStairPartition(1, (101, 1, Header(1, -2000120)), (101, 200, Header(200, -2000919)),
+            (102, 1, Stair(300)), (102, 200, RootIdentityBlock(200, Id("StairsRun"), document)));
+        var other = repeatRunAs != null
+            ? NarrowStairPartition(2, (102, 200, RootIdentityBlock(200, Id(repeatRunAs), document)))
+            : secondHeader
+            ? NarrowStairPartition(2, (101, 1, Header(1, -2000120)), (102, 1, Stair(301)))
+            : NarrowStairPartition(2, (102, 1, Stair(301)));
+        PartitionFraming.Framed[] frames = !duplicate ? [source] : duplicateFirst ? [other, source] : [source, other];
+        var state = new ParsingState
+        {
+            AllKnownIds = [1, 200], ElemRecOwningElementIds = new() { [1] = -1, [200] = 1 }, FramedPartitions = frames,
+        };
+        using var container = new MemoryStream();
+        using var root = OpenMcdf.RootStorage.Create(container, OpenMcdf.Version.V3);
+        RvtFileReader.ReadWideElementIndex(root, state, [.. frames.Select(frame => frame.Segments)], frames, schema, null,
+            readSceneGeometry: true, sceneOnly: true);
+        return state;
+    }
+
+    private static byte[] RootIdentityBlock(uint owner, ushort cls, int document) => NarrowFrame(owner, cls, true, writer =>
+    {
+        writer.Write(owner); writer.Write(document);
+    });
+
+    private static byte[] NarrowFrame(uint owner, ushort cls, bool block, Action<BinaryWriter> fields)
+    {
+        using var bytes = new MemoryStream();
+        using var writer = new BinaryWriter(bytes);
+        writer.Write(owner);
+        if (block) writer.Write(0u);
+        long sizeAt = bytes.Position;
+        writer.Write(0);
+        writer.Write(cls);
+        fields(writer);
+        int size = (int)(bytes.Position - sizeAt - sizeof(int));
+        writer.Write(size);
+        bytes.Position = sizeAt;
+        writer.Write(size);
+        return bytes.ToArray();
+    }
+
+    private static PartitionFraming.Framed NarrowStairPartition(int partition, params (ushort Channel, uint Owner, byte[] Bytes)[] records)
+    {
+        using var stream = new MemoryStream();
+        var items = new List<PartitionFraming.ProjectItem>();
+        foreach (var (channel, owner, bytes) in records)
+        {
+            items.Add(new(channel, owner, stream.Length, bytes.Length));
+            stream.Write(bytes);
+        }
+        return new([stream.ToArray()], items, 4, partition);
     }
 
     [Theory]
