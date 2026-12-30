@@ -1022,6 +1022,11 @@ namespace RvtIO.Model
         [JsonIgnore]
         internal FamilyCurveDriverKind FamilyCurveDriver { get; set; }
 
+        /// <summary>The class name of the drive curve of a family instance (CurveDriver.m_pCrv) as the file names it; null when
+        /// the file does not store one that was read.</summary>
+        [JsonIgnore]
+        internal string? FamilyDriverCurveClass { get; set; }
+
         /// <summary>For a family instance that can list "Moves With Nearby Elements", which it has unlocked: whether it refers to no
         /// element; null otherwise. See <c>ApplyFamilyPlacement</c>.</summary>
         [JsonIgnore]

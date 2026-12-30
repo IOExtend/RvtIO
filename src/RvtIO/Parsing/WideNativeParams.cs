@@ -538,11 +538,18 @@ internal sealed partial class WideNativeParams
     {
         if (!_captureSceneMetadata) return;
         var ends = walk.Records.Where(r => _walker.Class(r.ClassId)!.Name == "FamilyLevelRef").Select(r => r.Values).ToList();
-        if (ends.Count != 2 || ends.Exists(end => Int(end, "m_attachedId", -1) > 0)) return;
+        if (ends.Count != 2) return;
+        // Each end must say whether it is attached: a field the schema did not decode is not an unattached end.
+        if (ends.Exists(end => !TryInt(end, "m_attachedId", out int attached) || attached > 0)) return;
+        // The level and the offset are stored only when decoded; a missing offset is not zero.
+        var levels = new int[2];
+        var offsets = new double[2];
+        for (int i = 0; i < 2; i++)
+            if (!TryInt(ends[i], "m_elemId", out levels[i]) || !TryReal(ends[i], "m_offset", out offsets[i]) || !double.IsFinite(offsets[i])) return;
         for (int i = 0; i < 2; i++)
         {
-            np.Fields[ColumnLevelKey + i + ".level"] = Int(ends[i], "m_elemId", -1);
-            np.DoubleFields[ColumnLevelKey + i + ".offset"] = Real(ends[i], "m_offset");
+            np.Fields[ColumnLevelKey + i + ".level"] = levels[i];
+            np.DoubleFields[ColumnLevelKey + i + ".offset"] = offsets[i];
         }
     }
 

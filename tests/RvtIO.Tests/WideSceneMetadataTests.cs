@@ -122,6 +122,45 @@ public class WideSceneMetadataTests
         Assert.Equal(kept ? (41, 0.5) : null, End(1));
     }
 
+    // an offset or an attachment the schema does not decode is not zero or unattached: no levels are kept
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void ColumnLevelsAreKeptOnlyWhereTheirOffsetAndAttachmentAreDecoded(bool offsetDecoded, bool attachmentDecoded)
+    {
+        var refFields = new List<SchemaField> { Field("m_elemId", 14, reference: 20) };
+        if (offsetDecoded) refFields.Add(Field("m_offset", 7));
+        if (attachmentDecoded) refFields.Add(Field("m_attachedId", 14, reference: 20));
+        var schema = new SchemaDocument
+        {
+            Classes =
+            [
+                Class(20, "ElementId"),
+                Class(21, "Identifier", Field("m_id64", 11)),
+                Class(61, "FamilyInstance", Field("m_base", 14, 1), Field("m_top", 14, 1)),
+                Class(62, "FamilyLevelRef", refFields.ToArray()),
+            ],
+        };
+        var reader = new WideNativeParams(schema, captureSceneMetadata: true);
+        using var payload = new MemoryStream();
+        using var writer = new BinaryWriter(payload);
+        writer.Write((ushort)61);
+        for (uint i = 0; i < 2; i++) { writer.Write(22 + i); writer.Write((ushort)62); }
+        for (int i = 0; i < 2; i++)
+        {
+            writer.Write(40L + i);
+            if (offsetDecoded) writer.Write(0.5 * i);
+            if (attachmentDecoded) writer.Write(-1L);
+        }
+        byte[] data = payload.ToArray();
+        var walk = reader.Walker.Run(data, 0, data.Length, 61);
+
+        Assert.True(walk.Exact, walk.Error);
+        var native = reader.Build(walk, 61);
+        Assert.False(native?.Fields.ContainsKey(WideNativeParams.ColumnLevelKey + "0.level") ?? false);
+        Assert.False(native?.Fields.ContainsKey(WideNativeParams.ColumnLevelKey + "1.level") ?? false);
+    }
+
     private static SchemaClass Class(int id, string name, params SchemaField[] fields) =>
         new(id, name, 0, 0, [.. fields], []);
 
