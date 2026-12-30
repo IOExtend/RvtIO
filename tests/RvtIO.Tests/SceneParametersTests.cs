@@ -249,13 +249,19 @@ public class SceneParametersTests
         Assert.Equal(sceneRead ? "No" : null, text);
     }
 
-    [Fact]
-    public void AnExportedArchivedValueIsStillReplacedByTheRule()
+    // fromFields: the value is one the file's fields gave the reader, else one that was there already and they agree with.
+    [Theory]
+    [InlineData(true, false, 0)]
+    [InlineData(false, false, 1)]
+    [InlineData(true, true, 0)]
+    [InlineData(false, true, 0)]
+    public void AnArchivedStoredValueIsReplacedOnlyWhereTheExportReplacedIt(bool fromFields, bool sceneOnly, int expected)
     {
         using var scratch = new MemoryStream();
         var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
         var flag = Stored(BuiltInParameter.WALL_ATTR_ROOM_BOUNDING, 0);
-        flag.EqualsNativeFields = true;
+        flag.FromNativeFields = fromFields;
+        flag.EqualsNativeFields = !fromFields;
         var wall = new Element
         {
             Id = 1, CategoryId = (int)BuiltInCategory.OST_Walls, NativeRootClassName = "SWall",
@@ -264,10 +270,9 @@ public class SceneParametersTests
         archive.Archive(wall);
 
         var state = new ParsingState { ArchiveSceneParameters = archive.Archive };
-        ElementBuilder.EnrichTypeLevelBips(new RevitFileInfo { Elements = [wall] }, state, new() { [1] = wall });
+        ElementBuilder.EnrichTypeLevelBips(new RevitFileInfo { Elements = [wall] }, state, new() { [1] = wall }, sceneOnly: sceneOnly);
 
-        // The scratch export uses the archive callback too; it is not a scene read.
-        Assert.Equal(1, wall.Parameters.Single(parameter => parameter.Id == (int)BuiltInParameter.WALL_ATTR_ROOM_BOUNDING).Value);
+        Assert.Equal(expected, wall.Parameters.Single(parameter => parameter.Id == (int)BuiltInParameter.WALL_ATTR_ROOM_BOUNDING).Value);
     }
 
     private static string Caption(int id)

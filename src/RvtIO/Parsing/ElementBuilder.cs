@@ -10723,11 +10723,12 @@ internal static partial class ElementBuilder
             state.ArchiveSceneParameters?.Invoke(element);
         }
 
-        // The exports take the value of the rule. A scene shows what the file stores, or nothing.
+        // A scene shows what the file stores, or nothing. The exports take the value of the rule, except that an export with
+        // scratch storage keeps one the file's fields gave the reader; a value they only agree with does not count there.
         void ReplaceStored(Parameter parameter, object value)
         {
             bool isStored = parameter.FromNativeFields || parameter.EqualsNativeFields;
-            if (isStored && sceneOnly) return;
+            if (sceneOnly ? isStored : parameter.FromNativeFields && state.ArchiveSceneParameters != null) return;
             parameter.Value = value;
             parameter.ReplacesNativeFields = isStored;
         }
