@@ -491,6 +491,27 @@ public class ElementMeshesTests
         Assert.Single(elements[3].Placements);
     }
 
+    [Theory]
+    [InlineData(11, 1e30, false)]   // a finite but unset destination sentinel
+    [InlineData(11, 22.5, true)]   // an unavailable destination elevation
+    [InlineData(10, 10.0, true)]   // an unavailable base elevation
+    [InlineData(1, null, true)]    // an unavailable base-level reference
+    public void AStairIsNotRepeatedUsingAnUnavailableRevitValue(int ownerId, double? feet, bool unavailable)
+    {
+        var document = MultistoryStair(10, 11);
+        var parameter = document.GetElement(ownerId)!.LookupParameter(feet == null
+            ? BuiltInParameter.STAIRS_BASE_LEVEL_PARAM : BuiltInParameter.LEVEL_ELEV)!;
+        if (feet is double elevation) parameter.Value = elevation;
+        parameter.HasNoRevitValue = unavailable;
+        Assert.False(parameter.HasRevitValue);
+
+        var elements = ElementMeshes.Extract(document).Elements.ToDictionary(element => element.ElementId);
+
+        Assert.Equal([10], Bottoms(elements[2]));
+        Assert.Equal(1, elements[2].UntriangulatedFaces);
+        Assert.Equal(new MeshVector(7, 0, 0), Assert.Single(elements[3].Placements).Transform.Origin);
+    }
+
     // ---- triangulation ----
 
     [Theory]

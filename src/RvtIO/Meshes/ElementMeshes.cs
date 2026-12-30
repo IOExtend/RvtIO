@@ -260,7 +260,9 @@ public static class ElementMeshes
         foreach (var stair in document.RawData.Elements)
         {
             if (stair.SerializedStairCopyLevelIds is not { Length: > 0 } levels || stair.SerializedStairCore is not { } core
-                || Elevation(stair.LookupParameter(BuiltInParameter.STAIRS_BASE_LEVEL_PARAM)?.Value) is not double bottom) continue;
+                || stair.LookupParameter(BuiltInParameter.STAIRS_BASE_LEVEL_PARAM) is not
+                    { StorageType: StorageType.ElementId, HasRevitValue: true, Value: int baseLevel }
+                || Elevation(baseLevel) is not double bottom) continue;
             double[] ofStair = [.. levels.Select(level => Elevation(level) - bottom).OfType<double>().Where(rise => rise != 0)];
             if (ofStair.Length == 0) continue;
             rises[stair.Id] = ofStair;
@@ -268,8 +270,9 @@ public static class ElementMeshes
         }
         return rises;
 
-        double? Elevation(object? level) => level is int id && document.GetElement(id) is { CategoryId: (int)BuiltInCategory.OST_Levels } element
-            && element.LookupParameter(BuiltInParameter.LEVEL_ELEV)?.Value is double feet && double.IsFinite(feet) ? feet : null;
+        double? Elevation(int id) => document.GetElement(id) is { CategoryId: (int)BuiltInCategory.OST_Levels } element
+            && element.LookupParameter(BuiltInParameter.LEVEL_ELEV) is
+                { StorageType: StorageType.Double, HasRevitValue: true, Value: double feet } ? feet : null;
     }
 
     /// <summary>The material of a face: its own, else that of the symbol face it was placed from, else that of the graphics
