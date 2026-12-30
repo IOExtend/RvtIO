@@ -268,6 +268,8 @@ internal sealed partial class SceneParameters
             return id == (int)BuiltInParameter.CURVE_ELEM_LENGTH || id == (int)BuiltInParameter.WALL_TOP_IS_ATTACHED && element.SerializedWallJoinedToTop != null
                 || id == (int)BuiltInParameter.WALL_BOTTOM_IS_ATTACHED && element.SerializedWallJoinedToBase != null
                 || IsGivenExactly(recordClass, id);
+        // A curved wall's base attachment is verified in the same record; its length is not derived, so only this flag is.
+        if (recordClass == "ArcWall" && id == (int)BuiltInParameter.WALL_BOTTOM_IS_ATTACHED && element.SerializedWallJoinedToBase != null) return true;
         if (!IsGivenExactly(recordClass, id)) return false;
         // The compact export takes these of a family instance from its solids and its stored fields; only the area of a system panel
         // is the one the reader holds.

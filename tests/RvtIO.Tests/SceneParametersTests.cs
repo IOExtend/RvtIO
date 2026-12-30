@@ -1070,6 +1070,29 @@ public class SceneParametersTests
         Assert.Equal(listed, names.Contains("Offset from Host"));
     }
 
+    // Revit lists a base attachment of a curved wall as of a straight one, and not for a fill of an opening.
+    [Theory]
+    [InlineData("SWall")]
+    [InlineData("ArcWall")]
+    public void AWallWithAVerifiedBaseAttachmentListsItWhateverItsClass(string recordClass)
+    {
+        var attached = Stored(BuiltInParameter.WALL_BOTTOM_IS_ATTACHED, 1);
+        attached.FromNativeFields = false;
+        var wall = new Element { Id = 1, NativeRootClassName = recordClass, SerializedWallJoinedToBase = true, Parameters = [attached] };
+        Assert.Contains(("Base is Attached", "Yes"), Read(wall));
+        wall.FillsRemovedOpening = true;
+        Assert.DoesNotContain(("Base is Attached", "Yes"), Read(wall));
+    }
+
+    [Fact]
+    public void ACurvedWallWithoutAVerifiedBaseAttachmentListsNone()
+    {
+        var attached = Stored(BuiltInParameter.WALL_BOTTOM_IS_ATTACHED, 1);
+        attached.FromNativeFields = false;
+        var wall = new Element { Id = 1, NativeRootClassName = "ArcWall", SerializedWallJoinedToBase = null, Parameters = [attached] };
+        Assert.DoesNotContain(("Base is Attached", "Yes"), Read(wall));
+    }
+
     [Theory]
     [InlineData(0, "No")]
     [InlineData(1, "Yes")]
