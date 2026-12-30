@@ -57,6 +57,22 @@ public class StructureSceneParametersTests
         Assert.Equal(names, string.Join(" ", Read(panel).Select(property => property.Name)));
     }
 
+    // the unset sentinel of a double is a finite number, and no side of a cell
+    [Theory]
+    [InlineData("898:m_width")]
+    [InlineData("898:m_height")]
+    public void ACellWithAnUnsetSideGivesNoSize(string unset)
+    {
+        var native = new TfBlockDeserializer.NativeParams();
+        native.Fields["898:m_isRect"] = 1;
+        native.DoubleFields["898:m_width"] = 4;
+        native.DoubleFields["898:m_height"] = 5;
+        native.DoubleFields[unset] = 1e30;
+        var panel = new Element { Id = 1, CategoryId = (int)BuiltInCategory.OST_CurtainWallPanels, InstanceSymbolId = 2 };
+        ElementBuilder.ApplyCurtainPanelCells([panel], new FastMap<uint, TfBlockDeserializer.NativeParams> { [2] = native });
+        Assert.Null(panel.CurtainCellSize);
+    }
+
     [Theory]
     [InlineData(3607, -1, 1, "Work Plane=<not associated>;Orientation=Horizontal")]
     [InlineData(3607, 7, 0, "Orientation=Normal")]

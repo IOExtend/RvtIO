@@ -50,8 +50,8 @@ internal static partial class ElementBuilder
         foreach (var element in elements)
             if (element.InstanceSymbolId is > 0 and int id && nativeParams.TryGetValue((uint)id, out var symbol)
                 && symbol.Fields.TryGetValue("898:m_isRect", out int rect) && rect == 1
-                && symbol.DoubleFields.TryGetValue("898:m_width", out double width) && double.IsFinite(width) && width > 0
-                && symbol.DoubleFields.TryGetValue("898:m_height", out double height) && double.IsFinite(height) && height > 0)
+                && symbol.DoubleFields.TryGetValue("898:m_width", out double width) && width is > 0 and < 1e29
+                && symbol.DoubleFields.TryGetValue("898:m_height", out double height) && height is > 0 and < 1e29)
                 element.CurtainCellSize = (width, height);
     }
 

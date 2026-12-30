@@ -154,6 +154,7 @@ public class NativeSceneFactsTests
         Assert.Equal([(-1013437, 7)], floor.RebarCovers!);
         Assert.Null(Apply(Floor, native => TfBlockDeserializer.KeepRebarCover(native, -1013437, 7)).RebarCovers); // not active
         Assert.Equal(0.1, Apply(880, native => native.DoubleFields["880:m_length"] = 0.1).RebarCoverDistance);
+        Assert.Null(Apply(880, native => native.DoubleFields["880:m_length"] = 1e30).RebarCoverDistance); // unset
     }
 
     [Theory]

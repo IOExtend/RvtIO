@@ -6169,7 +6169,8 @@ internal static partial class ElementBuilder
                 e.FloorAnalyticalModel = analytical != 0;
             if (np.Fields.GetValueOrDefault("877:m_active") != 0 && RebarCovers(np) is { } covers)
                 e.RebarCovers = covers;
-            if (doubleFields.TryGetValue("880:m_length", out double coverDistance) && double.IsFinite(coverDistance))
+            // The unset sentinel of a double, 1e30, is a finite number; the bound is that of the placement lengths of the scene.
+            if (doubleFields.TryGetValue("880:m_length", out double coverDistance) && Math.Abs(coverDistance) < 1e29)
                 e.RebarCoverDistance = coverDistance;
             if (recordClass == 3073 && np.Fields.TryGetValue("3073:m_propertySetType", out int propertySetType))
                 e.PropertySetType = propertySetType;
