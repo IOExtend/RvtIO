@@ -492,6 +492,16 @@ API between minor releases.
   table that nests its templates, inline definitions or classes held by value deeper than 64, or in which a class holds itself or more
   than 100,000 parts by value, is refused like a damaged one, and a walk over a payload stops at a step budget set by its size, so
   arrays of items without bytes end it. New tests: `CraftedFileTests`.
+- `Parameter.ConversionFactor`, `UnitSymbol` and `AsValueString` give the values of pressure, air and pipe flow, power, voltage, force,
+  energy, moment, velocity, illuminance, density and mass per length in the unit they name. The factor was 1, so the number was Revit's
+  internal one, which has feet in place of metres: 18 Pa read as `5.4864 Pa` and 57 L/s as `2.01294 m/s`. Flow is now in L/s and
+  apparent power in VA; a linear force is in N/m, an area force in N/m², a mass per length in kg/m and an area per length in m²/m.
+  A temperature is in K, the unit it is stored in, instead of the same number with °C. Roughness, distance, stationing, section
+  properties, section and reinforcement areas, site angles and rotations now have their unit. A scene still leaves their values out:
+  a document can label them as a station `1+024.555`, in degrees, minutes and seconds or in inches, which the scene does not
+  reproduce. A spec without a known conversion, such as viscosity, has a null `UnitSymbol` and `ConversionFactor` instead of an
+  empty symbol and 1, and `AsValueString` gives the stored number. Code that converted these values itself must stop doing so.
+  `Value` and the IFC export are unchanged (#549).
 - A family whose alignment or angle names one line twice no longer fails with an unhandled exception where the reader looks for
   the plane on its other side: such a relation holds nothing there, and the family is read by its other relations or refused.
 - A computed type of a family is no longer refused when a face of the file with a hair of warp and no stored surface is a facet

@@ -195,7 +195,7 @@ reader is left out. By storage type:
 | Storage | Text |
 |---|---|
 | String | The stored text, also an empty one. |
-| Double | The value converted from Revit's internal unit to the unit of its spec, six significant digits (whole from 100000 on), and the unit symbol (`3200.4 mm`). Units: mm, m², m³, °, V, A, W, L/s, kN, and a plain number without a unit. Left out: a value of any other unit. |
+| Double | The value converted from Revit's internal unit to the unit of its spec, six significant digits (whole from 100000 on), and the unit symbol (`3200.4 mm`). Units: mm, m², m³, °, V, A, W, L/s, kN, and a plain number without a unit. Left out: a value of any other unit, and a stationing, stationing interval, distance, roughness, section property, section area, reinforcement area, site angle or rotation, although the reader has a unit for it: its label follows the document's format of the spec, such as a station `1+024.555`, degrees, minutes and seconds, or inches. |
 | Integer | `Yes` or `No`; the number in decimal; for a built-in choice (`Location Line`, `Function`, ...) the text Revit shows, where it is known for the stored number. A parameter defined by the file whose definition is not read is the number. |
 | ElementId | The name of the referenced level, material or phase; `Up to level: <name>` or `Unconnected` for the `Top Constraint` of a wall; `None` for `Phase Demolished`; `<By Category>` for a material parameter of the file without a material. Any other reference is left out, except one whose id in the file does not fit 32 bits, which is that id in decimal. |
 

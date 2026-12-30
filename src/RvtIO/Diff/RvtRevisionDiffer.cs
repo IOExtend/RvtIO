@@ -844,7 +844,8 @@ public static partial class RvtRevisionDiffer
                     Key = key,
                     Name = rp.DefinitionName ?? lp.DefinitionName ?? key,
                     StorageType = rp.StorageType.ToString(),
-                    UnitSymbol = rp.UnitSymbol ?? lp.UnitSymbol,
+                    // A decoded spec without a known conversion must not inherit the old unit.
+                    UnitSymbol = rp.UnitSymbol ?? (rp.SpecType == null ? lp.UnitSymbol : null),
                     OldValue = CanonicalParamValue(lp, leftLookup),
                     NewValue = CanonicalParamValue(rp, rightLookup),
                     OldDisplayValue = options.IncludeDisplayFormattingDifferences ? lp.AsValueString() : null,

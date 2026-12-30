@@ -32,7 +32,8 @@ namespace RvtIO.Scene;
 /// a metric unit, and only where that text is known: a string is the stored text; a double is its value in the unit of the parameter's
 /// spec and the unit symbol (<c>3200.4 mm</c>); an integer is Yes or No, a number, or the text of a choice; a reference is the name of the
 /// level, material or phase. A built-in number, integer or reference that the reader only fills in, neither stored in the file nor derived exactly from
-/// it, is left out. Typed property values are not written.</para>
+/// it, is left out, and so is a stationing, distance, roughness, section property, section or reinforcement area, site angle or rotation,
+/// whose label follows the document's format. Typed property values are not written.</para>
 /// </remarks>
 public static class RvtSceneReader
 {
@@ -685,9 +686,9 @@ public static class RvtSceneReader
         StorageType.String => parameter.Value as string,
         // The unit form of AsValueString, with a unit resolved from the parameter's measurement spec. Without a spec (every
         // built-in double) the reader guesses the unit from the parameter name, as for the factor TEXT_WIDTH_SCALE: left out.
-        StorageType.Double when parameter.Value is double value && parameter.SpecType is { } spec && parameter.UnitSymbol is { } unit
+        StorageType.Double when parameter.Value is double value && parameter.SpecType is { } spec
+            && ListedSpecs.Contains(SpecName(spec)) && parameter.UnitSymbol is { } unit
             && ExactUnits.TryGetValue(unit, out double exact) && parameter.ConversionFactor == exact
-            && !spec.Contains(":surfaceAreaPerUnitLength-", StringComparison.Ordinal)
             => string.Create(CultureInfo.InvariantCulture, $"{value * exact:G6} {unit}"),
         // A user parameter that stores an integer is an Integer or a Yes/No, both shown by AsValueString as the number.
         StorageType.Integer when parameter.Id > 0 && parameter.Value is int value => value.ToString(CultureInfo.InvariantCulture),
@@ -696,9 +697,29 @@ public static class RvtSceneReader
         _ => null,
     };
 
+    /// <summary>The specs, by name, whose numbers are listed. The reader has one of the units below for other specs too, but
+    /// that is not enough to list them: their label follows the document's format of the spec, such as a station
+    /// 1+024.555, degrees, minutes and seconds for a site angle or inches for a roughness.</summary>
+    private static readonly HashSet<string> ListedSpecs = new(StringComparer.Ordinal)
+    {
+        "length", "sheetLength", "decimalSheetLength", "cableTraySize", "conduitSize", "wireDiameter", "ductSize",
+        "ductInsulationThickness", "ductLiningThickness", "pipeSize", "pipeDimension", "pipeInsulationThickness",
+        "barDiameter", "crackWidth", "reinforcementCover", "reinforcementLength", "reinforcementSpacing", "displacement",
+        "sectionDimension", "area", "crossSection", "volume", "reinforcementVolume", "angle", "current",
+    };
+
+    /// <summary>The name of a spec without its discipline and version, which a spec id may lack: "length" of
+    /// autodesk.spec.aec:length-2.0.0.</summary>
+    private static string SpecName(string spec)
+    {
+        string name = spec[(spec.LastIndexOf(':') + 1)..];
+        int dash = name.IndexOf('-');
+        return dash > 0 ? name[..dash] : name;
+    }
+
     /// <summary>The display units whose factor converts Revit's internal unit (foot, square foot, cubic foot, radian, ampere) to
-    /// them (the cubic one to ten digits, beyond the six the text shows). The reader gives other units (W, V, °C, Pa, ...) a
-    /// factor of 1, which is not Revit's conversion, and gives an area per unit length the unit m²: such values are left out.</summary>
+    /// them (the cubic one to ten digits, beyond the six the text shows). Values in the other units of the
+    /// reader (W, V, K, Pa, ...) are left out: Revit may show them in another unit, such as °C for K.</summary>
     private static readonly Dictionary<string, double> ExactUnits = new(StringComparer.Ordinal)
     {
         ["mm"] = 304.8, ["m²"] = 0.09290304, ["m³"] = 0.0283168466, ["°"] = 180.0 / Math.PI, ["A"] = 1.0,

@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Reflection;
 using IOScene;
 using RvtIO.BuiltIns;
+using RvtIO.Compact;
 using RvtIO.Meshes;
 using RvtIO.Model;
 using RvtIO.Parsing;
@@ -1886,9 +1887,108 @@ public class RvtSceneReaderTests
         perLength.UnitSymbol = "m\u00B2";
         perLength.ConversionFactor = 0.09290304;
         perLength.SpecType = "autodesk.spec.aec:surfaceAreaPerUnitLength-1.0.0";
-        var document = MapOne(new Element { Id = Wall, UniqueId = "w", Parameters = [angle, power, perLength] });
+        // A length is listed only with Revit's conversion of one of the listed units.
+        var unconverted = User(912, "Unconverted", 2.0);
+        unconverted.SpecType = "autodesk.spec.aec:length-2.0.0";
+        unconverted.UnitSymbol = "mm";
+        unconverted.ConversionFactor = 1;
+        var centimetres = User(913, "Centimetres", 2.0);
+        centimetres.SpecType = "autodesk.spec.aec:length-2.0.0";
+        centimetres.UnitSymbol = "cm";
+        centimetres.ConversionFactor = 30.48;
+        var document = MapOne(new Element
+        {
+            Id = Wall, UniqueId = "w", Parameters = [angle, power, perLength, unconverted, centimetres],
+        });
         Assert.Equal("45 \u00B0", Assert.Single(Texts(document)).Value);
         Assert.Empty(document.Validate());
+    }
+
+    [Theory]
+    [InlineData("aec:length", "304.8 mm")]
+    [InlineData("aec:sheetLength", "304.8 mm")]
+    [InlineData("aec:decimalSheetLength", "304.8 mm")]
+    [InlineData("aec.electrical:cableTraySize", "304.8 mm")]
+    [InlineData("aec.electrical:conduitSize", "304.8 mm")]
+    [InlineData("aec.electrical:wireDiameter", "304.8 mm")]
+    [InlineData("aec.hvac:ductSize", "304.8 mm")]
+    [InlineData("aec.hvac:ductInsulationThickness", "304.8 mm")]
+    [InlineData("aec.hvac:ductLiningThickness", "304.8 mm")]
+    [InlineData("aec.piping:pipeSize", "304.8 mm")]
+    [InlineData("aec.piping:pipeDimension", "304.8 mm")]
+    [InlineData("aec.piping:pipeInsulationThickness", "304.8 mm")]
+    [InlineData("aec.structural:barDiameter", "304.8 mm")]
+    [InlineData("aec.structural:crackWidth", "304.8 mm")]
+    [InlineData("aec.structural:reinforcementCover", "304.8 mm")]
+    [InlineData("aec.structural:reinforcementLength", "304.8 mm")]
+    [InlineData("aec.structural:reinforcementSpacing", "304.8 mm")]
+    [InlineData("aec.structural:displacement", "304.8 mm")]
+    [InlineData("aec.structural:sectionDimension", "304.8 mm")]
+    [InlineData("aec:area", "0.092903 m\u00B2")]
+    [InlineData("aec.hvac:crossSection", "0.092903 m\u00B2")]
+    [InlineData("aec:volume", "0.0283168 m\u00B3")]
+    [InlineData("aec.structural:reinforcementVolume", "0.0283168 m\u00B3")]
+    [InlineData("aec:angle", "57.2958 \u00B0")]
+    [InlineData("aec.electrical:current", "1 A")]
+    public void ASpecWhoseUnitTheSceneShowsIsListedWithAndWithoutAVersion(string spec, string shown)
+    {
+        foreach (string id in new[] { $"autodesk.spec.{spec}-2.0.0", $"autodesk.spec.{spec}" })
+            Assert.Equal(shown, Assert.Single(Texts(MapOne(WithUnitsOfSpec(id, 1.0, out _)))).Value);
+    }
+
+    [Theory]
+    [InlineData("aec:distance")]
+    [InlineData("aec.hvac:roughness")]
+    [InlineData("aec.piping:roughness")]
+    [InlineData("aec.structural:sectionProperty")]
+    [InlineData("aec.structural:sectionArea")]
+    [InlineData("aec.structural:reinforcementArea")]
+    [InlineData("aec:siteAngle")]
+    [InlineData("aec.structural:rotation")]
+    public void ASpecWhoseLabelFollowsTheDocumentFormatIsLeftOut(string spec)
+    {
+        foreach (string id in new[] { $"autodesk.spec.{spec}-2.0.0", $"autodesk.spec.{spec}" })
+        {
+            var document = MapOne(WithUnitsOfSpec(id, 0.5, out var parameter));
+
+            // The parameter API converts the value all the same.
+            Assert.NotNull(parameter.ConversionFactor);
+            Assert.Empty(Texts(document));
+            Assert.Empty(document.Validate());
+        }
+    }
+
+    [Theory]
+    [InlineData("autodesk.spec.aec.infrastructure:stationing-1.0.0")]
+    [InlineData("autodesk.spec.aec.infrastructure:stationing")]
+    [InlineData("autodesk.spec.aec.infrastructure:stationingInterval-1.0.0")]
+    [InlineData("autodesk.spec.aec.infrastructure:stationingInterval")]
+    public void StationingIsLeftOutBecauseItsLabelFollowsTheDocumentFormat(string spec)
+    {
+        // 1024.555 m stored in feet: the reader converts it to millimetres as a length, but a document with the
+        // stationingMeters format labels it 1+024.555.
+        double stored = 1024.555 / Foot;
+        var document = MapOne(WithUnitsOfSpec(spec, stored, out var stationing));
+
+        Assert.Equal(("mm", 304.8), (stationing.UnitSymbol, stationing.ConversionFactor));
+        Assert.Empty(Texts(document));
+        Assert.Empty(document.Validate());
+
+        var schema = new TfBlockDeserializer.DocumentSchemaMap(0, 0, []);
+        var sdk = UnitSchemaEvaluator.EvaluateDisplay(schema, out _)!;
+        var units = new TfBlockDeserializer.UnitsElemOptions(77, -1, 1, 10, 50, new TfBlockDeserializer.UnitOptions(
+            [new TfBlockDeserializer.UnitFormatOption(spec, "", "autodesk.unit.unit:stationingMeters-1.0.0", 0.001, 0, 0, 0, 0, 0, 0, 0)],
+            1, 0, 0, 2));
+        var settings = CompactFormatSettings.Create(units, sdk, (schema, schema))!;
+        Assert.Equal("1+024.555", RvtIO.Compact.CompactValueFormatter.Format(stored, spec, settings));
+    }
+
+    /// <summary>A wall with a user number that has the unit the reader takes from <paramref name="spec"/>.</summary>
+    private static Element WithUnitsOfSpec(string spec, double stored, out Parameter parameter)
+    {
+        parameter = User(911, "Value", stored);
+        parameter.SetDisplayUnits(RvtFileReader.DisplayUnits(spec, null)!);
+        return new Element { Id = Wall, UniqueId = "w", Parameters = [parameter] };
     }
 
     [Fact]
