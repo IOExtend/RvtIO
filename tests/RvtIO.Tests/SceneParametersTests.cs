@@ -825,9 +825,10 @@ public class SceneParametersTests
 
     [Theory]
     [InlineData(true, false, "3048 mm", 10.0)]
-    [InlineData(true, true, "3048 mm", 10.0)]
+    // between two levels Revit shows their distance, not the height the wall had without them
+    [InlineData(true, true, "3657.6 mm", 10.0)]
     [InlineData(false, false, null, 12.0)]
-    [InlineData(false, true, null, 12.0)]
+    [InlineData(false, true, "3657.6 mm", 12.0)]
     public void ComputedWallHeightDoesNotPassForTheStoredUnconnectedHeight(bool sceneOnly, bool constrained, string? text, double expected)
     {
         var wall = new Element
@@ -841,12 +842,55 @@ public class SceneParametersTests
         {
             wall.Parameters.Add(Reference(BuiltInParameter.WALL_BASE_CONSTRAINT, Level));
             wall.Parameters.Add(Reference(BuiltInParameter.WALL_HEIGHT_TYPE, Other));
+            wall.Parameters.Add(Stored(BuiltInParameter.WALL_BASE_OFFSET, 0.0));
+            wall.Parameters.Add(Stored(BuiltInParameter.WALL_TOP_OFFSET, 0.0));
         }
         var info = new RevitFileInfo { Elements = [wall, level, upper] };
         ElementBuilder.PostProcess(info, new ParsingState { SceneOnly = sceneOnly }, sceneOnly: sceneOnly);
 
         Assert.Equal(expected, wall.ParameterById((int)BuiltInParameter.WALL_USER_HEIGHT_PARAM)?.Value);
-        Assert.Equal(text, Read(wall).SingleOrDefault(property => property.Name == "Unconnected Height").Text);
+        Assert.Equal(text, new SceneParameters(RvtDocument.FromInfo(info)).Read(wall, isType: false)
+            .SingleOrDefault(property => property.Name == "Unconnected Height")?.Value.Text);
+    }
+
+    [Theory]
+    [InlineData(Level, Other, 1.0, 2.0, true, "3962.4 mm")]
+    // up to its own base level: the offsets alone
+    [InlineData(Level, Level, -1.0, 9.0, true, "3048 mm")]
+    // the top is not above the base
+    [InlineData(Other, Level, 0.0, 0.0, true, null)]
+    // an elevation the reader inferred is not the one of the file
+    [InlineData(Level, Other, 1.0, 2.0, false, null)]
+    // unconnected: the stored height is the one Revit shows
+    [InlineData(Level, -1, 1.0, 2.0, true, "3352.8 mm")]
+    // an opening stores the height between its edges
+    [InlineData(Level, Other, 1.0, 2.0, true, "3352.8 mm", "SWallRectOpening")]
+    public void HeightOfAWallUpToALevelFollowsTheLevels(int bottom, int top, double baseOffset, double topOffset, bool stored, string? expected,
+        string recordClass = "SWall")
+    {
+        var upper = Stored(BuiltInParameter.LEVEL_ELEV, 17.0);
+        upper.FromNativeFields = stored;
+        var wall = new Element
+        {
+            Id = 1, CategoryId = (int)BuiltInCategory.OST_Walls, NativeRootClassName = recordClass,
+            Parameters =
+            [
+                Stored(BuiltInParameter.WALL_USER_HEIGHT_PARAM, 11.0),
+                Reference(BuiltInParameter.WALL_BASE_CONSTRAINT, bottom), Stored(BuiltInParameter.WALL_BASE_OFFSET, baseOffset),
+                Reference(BuiltInParameter.WALL_HEIGHT_TYPE, top), Stored(BuiltInParameter.WALL_TOP_OFFSET, topOffset),
+            ],
+        };
+        var info = new RevitFileInfo
+        {
+            Elements =
+            [
+                wall,
+                new Element { Id = Level, CategoryId = (int)BuiltInCategory.OST_Levels, Parameters = [Stored(BuiltInParameter.LEVEL_ELEV, 5.0)] },
+                new Element { Id = Other, CategoryId = (int)BuiltInCategory.OST_Levels, Parameters = [upper] },
+            ],
+        };
+        Assert.Equal(expected, new SceneParameters(RvtDocument.FromInfo(info)).Read(wall, isType: false)
+            .SingleOrDefault(property => property.Name == "Unconnected Height")?.Value.Text);
     }
 
     [Theory]
