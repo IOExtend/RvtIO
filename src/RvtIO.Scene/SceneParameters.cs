@@ -57,33 +57,53 @@ internal sealed class SceneParameters
             Value = SceneValue.FromText(text),
         });
 
-        // Several built-in parameters share a caption: the level of an instance is stored under up to three of them.
-        var written = new HashSet<(string Name, string Text)>();
+        // Built-in parameters can share a caption and a text, and each has its own key. Only a repeated entry of one of them is left out.
+        var written = new HashSet<(int Id, string Text)>();
+        // The built-in entries written from the parameter list; the IFC entries repeat an authored operation.
+        HashSet<int>? writtenBuiltIns = null;
 
         string? recordClass = RecordClass(element);
         var parameters = element.ReadParameters.ToList();
         bool hasPhase = parameters.Exists(parameter => parameter is { Id: (int)BuiltInParameter.PHASE_CREATED, HasRevitValue: true } && IsStored(parameter));
+        Dictionary<int, int>? builtInCounts = null;
+        int BuiltInCount(int id)
+        {
+            if (builtInCounts == null)
+            {
+                builtInCounts = new();
+                foreach (var other in parameters)
+                    if (other.Id < 0) builtInCounts[other.Id] = builtInCounts.GetValueOrDefault(other.Id) + 1;
+            }
+            return builtInCounts.GetValueOrDefault(id);
+        }
+        // Only a number, integer or reference of the file uses IsExact; strings and unset values have a text of their own.
+        bool IsExact(Parameter parameter) => parameter.StorageType != StorageType.String
+            && !Parameter.IsTypeElementIdParameter(parameter.Id) && parameter.HasRevitValue && (IsStored(parameter)
+                || !isType && !parameter.ReplacesNativeFields && BuiltInCount(parameter.Id) == 1 && IsDerived(element, recordClass, parameter.Id));
         // Independent justification has a value at each end; Revit then hides the common ones, which the record keeps.
         bool endsJustified = parameters.Exists(parameter => parameter is { Id: (int)BuiltInParameter.YZ_JUSTIFICATION, Value: 1 } && IsStored(parameter));
         // A column's stored FAMILY_LEVEL_PARAM is suppressed only when the associated level actually lists a Level.
         bool hasListedLevel = parameters.Exists(parameter => parameter is { Id: (int)BuiltInParameter.LEVEL_PARAM, Value: int level } && level > 0
-            && ProducesLevel(element, parameter, recordClass, parameters, isType, hasPhase));
+            && Caption(parameter) != null && BuiltInText(element, parameter, isType, hasPhase, IsExact(parameter)) != null);
         foreach (var parameter in parameters)
         {
             if (endsJustified && parameter.Id is (int)BuiltInParameter.Y_JUSTIFICATION or (int)BuiltInParameter.Z_JUSTIFICATION) continue;
             if (IsIfcParameter(parameter.Id) && parameter.Value is not string)
                 continue;
             if (!IsListed(element, parameter.Id, hasListedLevel) || Caption(parameter) is not { } caption) continue;
-            bool isExact = IsStored(parameter) || !isType && parameters.Count(other => other.Id == parameter.Id) == 1 && IsDerived(element, recordClass, parameter.Id);
             // A wall that is not structural has no analytical model, whatever its own flag stores.
             bool noModel = recordClass == "SWall" && parameter.Id == (int)BuiltInParameter.STRUCTURAL_ANALYTICAL_MODEL && IsStored(parameter)
                 && parameters.Exists(other => other is { Id: (int)BuiltInParameter.WALL_STRUCTURAL_SIGNIFICANT, Value: 0 } && IsStored(other));
-            if ((noModel ? "No" : parameter.Id < 0 ? BuiltInText(element, parameter, isType, hasPhase, isExact) : UserText(parameter, isType)) is { } text
-                && (parameter.Id > 0 || parameter.StorageType == StorageType.String || IsOfCurtainGrid(parameter.Id) || written.Add((caption, text))))
+            string? text = noModel ? "No" : parameter.Id < 0 ? BuiltInText(element, parameter, isType, hasPhase, IsExact(parameter)) : UserText(parameter, isType);
+            if (text is { } && (parameter.Id > 0 || parameter.StorageType == StorageType.String || written.Add((parameter.Id, text))))
+            {
                 Add(parameter.Id, caption, text);
+                if (parameter.Id < 0) (writtenBuiltIns ??= []).Add(parameter.Id);
+            }
         }
         foreach (var (id, label, value) in IfcParameters(element))
         {
+            if (writtenBuiltIns?.Contains(id) == true) continue;
             string text = id switch
             {
                 // No entry where the file stores the choice of the user, whose text is not known.
@@ -94,14 +114,6 @@ internal sealed class SceneParameters
             if (text.Length > 0) Add(id, label, text);
         }
         return properties;
-    }
-
-    /// <summary>Whether a column's associated LEVEL_PARAM would list a Level property.</summary>
-    private bool ProducesLevel(Element element, Parameter parameter, string? recordClass, List<Parameter> parameters, bool isType, bool hasPhase)
-    {
-        if (Caption(parameter) is null) return false;
-        bool isExact = IsStored(parameter) || !isType && parameters.Count(other => other.Id == parameter.Id) == 1 && IsDerived(element, recordClass, parameter.Id);
-        return BuiltInText(element, parameter, isType, hasPhase, isExact) is not null;
     }
 
     /// <summary>Whether Revit lists a parameter that the reader fills for more elements than have it.</summary>
@@ -131,11 +143,6 @@ internal sealed class SceneParameters
     // and, with references, not one that keeps its offset position.
     private static bool PlacementAllowsHostHeights(Element element) => element.InstanceIsAdaptiveComponent != true
         && !(element.InstanceReferenceCount is > 0 && element.InstanceUsesOffsetPosition == true);
-
-    // The two grids of a curtain wall share their captions (Revit tells them apart by group), and their values are separate even
-    // when equal.
-    private static bool IsOfCurtainGrid(int id) =>
-        id is >= (int)BuiltInParameter.CURTAINGRID_USE_CURVE_DIST_HORIZ and <= (int)BuiltInParameter.SPACING_LAYOUT_VERT;
 
     /// <summary>The caption Revit shows, else the name the reader has; null for a parameter of the file whose name is not known.</summary>
     private string? Caption(Parameter parameter)
@@ -179,8 +186,8 @@ internal sealed class SceneParameters
     private string? BuiltInText(Element element, Parameter parameter, bool isType, bool hasPhase, bool isExact)
     {
         if (isType && parameter.Id == (int)BuiltInParameter.STRUCTURAL_MATERIAL_PARAM && element.InstancesHaveStructuralMaterial == true) return null;
-        // The reader marks a stored "<By Category>" whose value it replaced with a referenced material for the exports.
-        if (parameter is { Id: (int)BuiltInParameter.STRUCTURAL_MATERIAL_PARAM, ReplacesNativeFields: true }) return "<By Category>";
+        // The exports have a referenced material in place of a stored "<By Category>".
+        if (parameter.Id == (int)BuiltInParameter.STRUCTURAL_MATERIAL_PARAM && element.StoresMaterialByCategory) return "<By Category>";
         if (parameter.StorageType == StorageType.String) return parameter.HasRevitValue ? parameter.Value as string : null;
         // The file names its types and references by id; the names of the type are in the scene element.
         if (Parameter.IsTypeElementIdParameter(parameter.Id)) return parameter.SourceElementId;
@@ -222,6 +229,10 @@ internal sealed class SceneParameters
     private bool IsDerived(Element element, string? recordClass, int id)
     {
         if (recordClass == null) return false;
+        // The second reference and computed wall height are legacy fallbacks, not either authored constraint.
+        if (id is (int)BuiltInParameter.WALL_HEIGHT_TYPE or (int)BuiltInParameter.WALL_USER_HEIGHT_PARAM) return false;
+        if (element.SillLevelUnknown && id is (int)BuiltInParameter.INSTANCE_SILL_HEIGHT_PARAM
+            or (int)BuiltInParameter.INSTANCE_HEAD_HEIGHT_PARAM) return false;
         if (recordClass == "SWall")
             // An attachment is known only where the record that tells it was read; the reader's default is No.
             return id == (int)BuiltInParameter.CURVE_ELEM_LENGTH || id == (int)BuiltInParameter.WALL_TOP_IS_ATTACHED && element.SerializedWallJoinedToTop != null

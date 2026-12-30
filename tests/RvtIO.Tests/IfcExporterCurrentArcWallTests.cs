@@ -25,9 +25,10 @@ public class IfcExporterCurrentArcWallTests
     }
 
     /// <summary>The body in feet: an arc wall of 0..90 degrees about the origin, the bottom ring clockwise from above.</summary>
-    private static (GeometryData Geometry, Element Element) ArcWall()
+    internal static (GeometryData Geometry, Element Element) ArcWall(
+        double radius = 3 * Feet, double thickness = 0.2 * Feet, double height = 2.7 * Feet)
     {
-        double inner = 2.9 * Feet, outer = 3.1 * Feet, height = 2.7 * Feet;
+        double inner = radius - thickness / 2, outer = radius + thickness / 2;
         Arc ArcAt(double radius, double z) => new([0, 0, z], [1, 0, 0], [0, 1, 0], radius, 0, StoredQuarter);
         var bottomRing = Arc(inner, 0, 0, Math.PI / 2, 3).Concat(Arc(outer, 0, Math.PI / 2, 0, 3)).ToList();
         var topRing = bottomRing.Select(p => new[] { p[0], p[1], height }).AsEnumerable().Reverse().ToList();
@@ -44,13 +45,13 @@ public class IfcExporterCurrentArcWallTests
                 OuterVertices = [[0, outer, 0], [0, inner, 0], [0, inner, height], [0, outer, height]] },
         };
         // the cylinders, each one patch from end to end
-        foreach (var (radius, source) in new[] { (inner, 5u), (outer, 6u) })
+        foreach (var (sideRadius, source) in new[] { (inner, 5u), (outer, 6u) })
             faces.Add(new GeoFace
             {
-                Origin = [radius, 0, 0], Normal = [1, 0, 0], CurvedSurface = true, SourceFace = source,
-                OuterVertices = [[radius, 0, 0], [0, radius, 0], [0, radius, height], [radius, 0, height]],
+                Origin = [sideRadius, 0, 0], Normal = [1, 0, 0], CurvedSurface = true, SourceFace = source,
+                OuterVertices = [[sideRadius, 0, 0], [0, sideRadius, 0], [0, sideRadius, height], [sideRadius, 0, height]],
                 AnalyticCylinderOrigin = [0, 0, 0], AnalyticCylinderAxis = [0, 0, 1], AnalyticCylinderReferenceDirection = [1, 0, 0],
-                AnalyticCylinderRadius = radius,
+                AnalyticCylinderRadius = sideRadius,
             });
         var geometry = new GeometryData { Faces = faces };
         var element = new Element
@@ -58,7 +59,7 @@ public class IfcExporterCurrentArcWallTests
             Id = 40, Geometry = geometry,
             Location = new LocationCurve
             {
-                CurveType = "Arc", StartPoint = [3 * Feet, 0, 0], EndPoint = [0, 3 * Feet, 0], ArcCenter = [0, 0, 0], ArcRadius = 3 * Feet,
+                CurveType = "Arc", StartPoint = [radius, 0, 0], EndPoint = [0, radius, 0], ArcCenter = [0, 0, 0], ArcRadius = radius,
                 ArcXDirection = [1, 0, 0], ArcYDirection = [0, 1, 0], ArcStartParameter = 0, ArcEndParameter = StoredQuarter,
             },
         };

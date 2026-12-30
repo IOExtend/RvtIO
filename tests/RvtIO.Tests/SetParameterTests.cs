@@ -25,6 +25,7 @@ public sealed partial class SetParameterTests : IDisposable
     {
         2020 => new(779, 778, 780, 781, 782),
         2021 => new(801, 800, 802, 803, 804),
+        2023 => new(869, 868, 870, 871, 872),
         _ => new(817, 816, 818, 819, 820),
     };
     private readonly string _folder = Directory.CreateTempSubdirectory("rvtio-parameter-").FullName;
@@ -1172,6 +1173,40 @@ public sealed partial class SetParameterTests : IDisposable
     }
 
     [Theory]
+    [InlineData(false, "58.625", 58.625)]
+    [InlineData(true, "58.625", null)]
+    [InlineData(false, "1e29", null)]
+    [InlineData(false, "-1e29", null)]
+    public void ACostEditIsPublishedOnlyIfTheReaderHoldsTheValue(bool costAfterNonStore, string value, double? expected)
+    {
+        const BuiltInParameter cost = BuiltInParameter.ALL_MODEL_COST;
+        string source = CreateSource(release: 2023, builtIn: cost, builtInValue: "17.25", costAfterNonStore: costAfterNonStore);
+        var before = ReadCost(source);
+        Assert.Equal(!costAfterNonStore, before.HasRevitValue);
+        Assert.Equal(costAfterNonStore ? 0.0 : 17.25, before.Value);
+
+        var (exit, text, error) = RunCli((stdout, stderr) =>
+            SetParameterCommand.Run([source, Output, ProjectId.ToString(), nameof(BuiltInParameter.ALL_MODEL_COST), value], stdout, stderr));
+        if (expected is double held)
+        {
+            Assert.True(exit == RvtExitCodes.Success, error);
+            var after = ReadCost(Output);
+            Assert.Equal(held, after.Value);
+            Assert.True(after.HasRevitValue);
+        }
+        else
+        {
+            Assert.Equal(SaveAsCommand.Refused, exit);
+            Assert.Contains("unverified-parameter-storage", error);
+            Assert.DoesNotContain("Saved", text + error);
+            Assert.Equal([source], Directory.GetFiles(_folder, "*.rvt*"));
+        }
+
+        static RvtIO.Model.Parameter ReadCost(string path) => Assert.Single(
+            RvtDocument.Open(path).GetElement(ProjectId)!.ReadParameters, p => p.Id == (int)cost);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void RefusesACostChangeThatRevitMaySuppress(bool loadedFamily)
@@ -1667,7 +1702,7 @@ public sealed partial class SetParameterTests : IDisposable
         bool OnlyPrimary = false, StoredIdentity? Identity = null, string? InstanceComment = null,
         bool Formula = false, bool FormulaTrivial = true, string? InstanceFormulaCache = null, NumericFamilyFormula? NumericFormula = null,
         double? TypedCost = null, bool SharedBinding = true, NestedReference? Reference = null, OrdinaryTarget? ProjectTarget = null,
-        bool BoundFamilyType = false);
+        bool BoundFamilyType = false, DoorMark? Door = null);
     private sealed record NestedReference(int Value = -1, string TargetFamily = "Nested", BuiltInCategory TargetCategory = BuiltInCategory.OST_GenericModel,
         bool ReadOnly = false);
     private sealed record OrdinaryTarget(int MappedId = TargetMaterialId, int SavedReference = -1,
@@ -2586,7 +2621,7 @@ public sealed partial class SetParameterTests : IDisposable
         BuiltInParameter? builtIn = null, string? builtInValue = null, GlobalFixture? globalParameter = null,
         GlobalFormulaFixture? globalFormulas = null, ProjectAssociation? association = null, OrdinaryTarget? projectTarget = null,
         int? targetLevelDesignOption = null, ProjectImage? image = null, bool datumNames = false, bool omitDatumMemberLink = false,
-        IncrementalWindow? incrementalWindow = null)
+        IncrementalWindow? incrementalWindow = null, bool? costAfterNonStore = null)
     {
         var tags = Tags(release);
         bool material = user?.Kind is Kind.Material or Kind.FamilyType || family?.BoundFamilyType == true || image is not null;
@@ -2597,12 +2632,15 @@ public sealed partial class SetParameterTests : IDisposable
         Add("Identifier", new Fld("m_id", 4)); // 12
         Add("OriginalElementId", Reference("m_id", 12)); // 13
         Add("ElementId", Reference("m_id", 12)); // 14
-        Add("ElemHistory", Reference("m_originalElementId", 13), new("m_creationDate", 4), new("m_lastModificationDate", 4), new("m_lastUserModificationDate", 4)); // 15
+        Add(release == 2023 ? "ElementHistory" : "ElemHistory", Reference("m_originalElementId", 13), new("m_creationDate", 4),
+            new("m_lastModificationDate", 4), new("m_lastUserModificationDate", 4)); // 15
         Add("ElemRec", Reference("m_id", 14), Reference("m_history", 15), new("m_partitionId", 4), Reference("m_OwningElementId", 14)); // 16
         Add("ElemTable", Reference("m_elemArr", 16, 0x50)); // 17
         Add("ParamValueAString", new Fld("m_paramId", 4), new("m_value", 8)); // 18
         Add("ParamValueSetAString", Reference("m_paramSet", 18, 0x50)); // 19
         List<Fld> elementFields = [Reference("m_id", 14), new("m_pParamValueSetAString", 14, 1), new("m_pParamValueSetInt", 14, 1), new("m_pParamValueSetDouble", 14, 1)];
+        if (costAfterNonStore is bool early)
+            elementFields.Insert(early ? 3 : 4, new("m_pOther", 14, 1));
         if (material)
             elementFields.Add(new("m_pParamValueSetElementId", 14, 1));
         Add("Element", elementFields.ToArray()); // 20
@@ -2613,7 +2651,10 @@ public sealed partial class SetParameterTests : IDisposable
             ownerFields = [.. ownerFields, new("m_association", 14, 1)];
         schema.Top(new("SWall", new Back(20), 1, ownerFields, [])); // 22
         Add("GroupMembership"); // 23
-        Add(globalParameter is null ? "ParamElemGlobal" : "UnrelatedRecord"); // 24
+        if (costAfterNonStore.HasValue)
+            Add("RegenHistory", Reference("m_historyMap", 12, 0x50)); // 24
+        else
+            Add(globalParameter is null ? "ParamElemGlobal" : "UnrelatedRecord"); // 24
         Add("ParamDef", new Fld("m_paramElemId", 4), new("m_readOnly", 1)); // 25
         schema.Top(new("ParamDefString", new Back(25), 1, [], [])); // 26
         schema.Top(new("ParamDefInt", new Back(25), 1, [new("m_lowBound", 4), new("m_upBound", 4)], [])); // 27
@@ -2647,13 +2688,15 @@ public sealed partial class SetParameterTests : IDisposable
             symbolFields = [..symbolFields, new("m_active", 1)];
         if (association is not null && family is { Instance: true })
             instanceFields = [..instanceFields, new("m_association", 14, 1)];
+        if (family?.Door is not null)
+            instanceFields = [..instanceFields, new("m_oFamInstSpec", 14, 1)];
         if (association is not null && family is { Instance: false })
             symbolFields = [..symbolFields, new("m_association", 14, 1)];
         schema.Top(new("FamilyInstance", new Back(20), 1, instanceFields, [])); // 45
         schema.Top(new("FamilySymbol", new Back(20), 1, symbolFields, [])); // 46
         schema.Top(new("ParamElemFamily", new Back(31), 1, [new("m_instanceParam", 1)], [])); // 47
-        Add("ElementHeader", new Fld("m_regenHistoryCount", 4), Reference("m_categroryId", 14),
-            Reference("m_familyId", 14), Reference("m_ownerViewId", 14), Reference("m_designOptionId", 14)); // 48
+        Add("ElementHeader", costAfterNonStore.HasValue ? Reference("m_regenHistory", 24) : new Fld("m_regenHistoryCount", 4),
+            Reference("m_categroryId", 14), Reference("m_familyId", 14), Reference("m_ownerViewId", 14), Reference("m_designOptionId", 14)); // 48
         Add("Tail", new Fld("m_value", 4)); // 49
         schema.Top(new("BasicWallType", new Back(20), 1, ownerFields, [])); // 50
         schema.Top(new("RoomElem", new Back(20), 1, ownerFields, [])); // 51
@@ -2731,7 +2774,9 @@ public sealed partial class SetParameterTests : IDisposable
         const ushort incrementTableClass = 100;
         Add("DocumentIncrementTable", Reference("m_increments", 98, 0x50), Reference("m_localIncrements", 98, 0x50),
             Reference("m_permutation", 99, 0x50)); // 100
-        for (int i = incrementTableClass + 1; i < tags.ContentKey; i++)
+        Add("FamInstSpec", new Fld("m_pInst", 14, 3)); // 101
+        schema.Top(new("FamInstDoor", new Back(101), 1, [new("m_doorNumber", 8, 0x60)], [])); // 102
+        for (int i = DoorSpecClass + 1; i < tags.ContentKey; i++)
             Add("Filler" + i);
         foreach (string marker in new[] { "ContentKey", "ContentMarker", "SegmentMarker", "SegmentCheckback", "SignatureMarker" })
             Add(marker);
@@ -2819,7 +2864,7 @@ public sealed partial class SetParameterTests : IDisposable
                 { (ProjectId, ownerTag, user is null ? Body(wall ? xmlValue : "Owner", duplicate, wall, grouped, association)[2..] : UserBody(user, grouped: grouped, association: association)[2..]) };
             if (builtIn is BuiltInParameter builtInParameter)
             {
-                byte[] body = BuiltInBody(builtInParameter, builtInValue);
+                byte[] body = BuiltInBody(builtInParameter, builtInValue, costAfterNonStore);
                 records[0] = (ProjectId, BinaryPrimitives.ReadUInt16LittleEndian(body), body[2..]);
             }
             if (family is not null)
@@ -3027,7 +3072,9 @@ public sealed partial class SetParameterTests : IDisposable
                     byte[] oldHeader = block.Chains[0].Records[0].Body.ToArray();
                     BinaryPrimitives.WriteInt32LittleEndian(oldHeader.AsSpan(18), 123);
                     block.Chains[0].Records[0] = new(ProjectId, oldHeader);
-                    byte[] oldBody = InstanceBody("Old", BindStore.Value, "Historical", (int)BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS);
+                    byte[] oldBody = family?.Door is not null ? DoorBody(new("Historical"))
+                        : family?.Identity is { } identity ? SymbolBody(ProjectId, -1, "Old", identity: identity with { Value = "Historical" })
+                        : InstanceBody("Old", BindStore.Value, "Historical", (int)BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS);
                     block.Chains[1].Records[0] = new(ProjectId, oldBody);
                 }
             }
@@ -3050,7 +3097,7 @@ public sealed partial class SetParameterTests : IDisposable
         var records = new List<(ulong, ushort, byte[])>
         {
             (ProjectId, options.Instance ? (ushort)45 : (ushort)46,
-                options.Instance ? (options.InstanceComment is { } comment
+                options.Instance ? (options.Door is { } door ? DoorBody(door) : options.InstanceComment is { } comment
                     ? InstanceBody(options.Inherited ? null : "Old", BindStore.Value, comment, (int)BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)
                     : InstanceBody(options.Inherited ? null : "Old", bound,
                         formulaResult: options.Formula ? options.InstanceFormulaCache ?? "Old" : null, association: association,
@@ -3291,7 +3338,7 @@ public sealed partial class SetParameterTests : IDisposable
 
     private static byte[] InstanceBody(string? value, BindStore bound = BindStore.None, string boundText = "Bound value",
         int parameterId = BoundParameterId, string? formulaResult = null, ProjectAssociation? association = null,
-        int? reference = null, bool primary = false, bool referenceStore = false, int? boundReference = null) => Pack(writer =>
+        int? reference = null, bool primary = false, bool referenceStore = false, int? boundReference = null, DoorMark? door = null) => Pack(writer =>
     {
         writer.Write((ushort)45);
         WriteEmptyElement(writer, ProjectId, material: referenceStore, textStore: bound != BindStore.None,
@@ -3302,12 +3349,19 @@ public sealed partial class SetParameterTests : IDisposable
         writer.Write(-1);
         if (association is not null)
             WritePointer(writer, 68);
+        if (door is not null)
+            WritePointer(writer, door.Number is null ? 0 : DoorSpecClass);
         WriteBoundValue(writer, bound, boundText, parameterId);
         WriteBoundReference(writer, boundReference);
         WriteNamedStore(writer, value, formulaResult: formulaResult, reference: reference);
         writer.Write(primary ? MasterId : DerivedId);
         if (association is not null)
             WriteProjectAssociation(writer, association);
+        if (door?.Number is { } number)
+        {
+            writer.Write(1u); // m_pInst: back to the instance
+            WriteText(writer, number);
+        }
     });
 
     private static void WriteBoundReference(BinaryWriter writer, int? reference)
@@ -3414,7 +3468,7 @@ public sealed partial class SetParameterTests : IDisposable
         return stream.ToArray();
     }
 
-    private static byte[] BuiltInBody(BuiltInParameter parameter, string? value) => Pack(writer =>
+    private static byte[] BuiltInBody(BuiltInParameter parameter, string? value, bool? costAfterNonStore = null) => Pack(writer =>
     {
         bool instance = parameter is BuiltInParameter.ALL_MODEL_MARK or BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS;
         bool cost = parameter == BuiltInParameter.ALL_MODEL_COST;
@@ -3422,8 +3476,14 @@ public sealed partial class SetParameterTests : IDisposable
         writer.Write(ProjectId);
         WritePointer(writer, !cost && value is not null ? 19 : 0);
         WritePointer(writer, 0);
+        if (costAfterNonStore == true)
+            WritePointer(writer, 49);
         WritePointer(writer, cost && value is not null ? 38 : 0);
+        if (costAfterNonStore == false)
+            WritePointer(writer, 49);
         WritePointer(writer, 0);
+        if (costAfterNonStore == true)
+            writer.Write(42);
         if (value is not null)
         {
             writer.Write(1);
@@ -3433,6 +3493,8 @@ public sealed partial class SetParameterTests : IDisposable
             if (!cost)
                 WriteText(writer, value);
         }
+        if (costAfterNonStore == false)
+            writer.Write(42);
     });
 
     private static BuiltInParameter ImageParameter(OwnerKind owner) => owner == OwnerKind.WallType
