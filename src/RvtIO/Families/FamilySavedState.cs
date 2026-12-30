@@ -121,9 +121,9 @@ internal static class FamilySavedState
             if (revolution.MaterialParameterId is long parameter)
             {
                 if (!values.TryGetValue(parameter, out double chosen)) return Mismatch($"element {revolution.ElementId}");
-                // Without an explicit material each surface falls back to its own style.
+                // Without an explicit material each surface falls back to its own style, but for one of a loaded family.
                 if (chosen > 0) finish = (int)chosen;
-                else if (faces.Any(face => face.RenderStyleId is > 0 && face.RenderStyleId != styled?.Invoke(face)))
+                else if (!loaded && faces.Any(face => face.RenderStyleId is > 0 && face.RenderStyleId != styled?.Invoke(face)))
                     return Mismatch($"element {revolution.ElementId}");
             }
             bool Collect(FamilyFaceKey key, GeoFace face, bool flat)

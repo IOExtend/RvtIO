@@ -515,6 +515,28 @@ public class FamilyRevolutionTests
         Assert.Null(Check());
     }
 
+    // In the document of a loaded family a face whose parameter holds no material may store any; its shape and a material
+    // the parameter does choose are compared as elsewhere.
+    [Theory]
+    [InlineData(true, -1, 0, true)]
+    [InlineData(false, -1, 0, false)]
+    [InlineData(true, 7, 0, true)]
+    [InlineData(true, 8, 0, false)]
+    [InlineData(true, -1, 0.25, false)]
+    public void ARevolvedFaceOfALoadedFamilyWithoutAMaterialMayStoreAny(bool loaded, int chosen, double moved, bool reproduced)
+    {
+        var model = Model(SyntheticRevolution.Cylinder() with { Associations = [new(50, -1002107, 200)] });
+        var values = new Dictionary<long, double> { [Radius] = 1, [Height] = 2, [200] = chosen };
+        var faces = Faces(model, Stored(model));
+        foreach (var face in faces) face.RenderStyleId = 7;
+        foreach (var corner in faces[0].OuterVertices!) corner[0] += moved;
+
+        var refusal = FamilySavedState.Match(model, values, (_, _) => -1,
+            new Dictionary<int, IReadOnlyList<GeoFace>> { [50] = faces }, loaded: loaded).Refusal;
+
+        Assert.Equal(reproduced, refusal == null);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
