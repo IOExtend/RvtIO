@@ -326,6 +326,45 @@ public sealed class FamilyHeldPlacesTests
         Assert.Equal(found, FamilyHeldPlaces.Sources(host, placement, Held(axis: 0), shape, LoadedRecords()) != null);
     }
 
+    // A level stays where it is whether or not it is pinned, so the relations among the planes alone need not name it. A
+    // reference plane none of them names is taken only where it is pinned, though its name keeps it in every type.
+    [Theory]
+    [InlineData("Level", 0, false, true)]
+    [InlineData("RefPlane", 12, true, true)]
+    [InlineData("RefPlane", 1, false, false)]
+    public void APlaneNoRelationAmongPlanesNamesIsTakenOnlyWhereItCannotMove(string className, int name, bool pinned, bool taken)
+    {
+        const int Unnamed = 90, Tag = 20;
+        const long Number = 3002;
+        var nested = SyntheticFamily.Leaf();
+        nested = nested with
+        {
+            Planes = [.. nested.Planes, new(Unnamed, className, name, [0, 0, 1], [0, 0, 1], Pinned: pinned)],
+            Numbered = new Dictionary<long, int> { [Number] = Unnamed },
+        };
+        var (host, shape, placement) = Setup(Stood, Stood);
+        host = host with
+        {
+            Symbols = [host.Symbols![0] with
+            {
+                Planes = new Dictionary<int, FamilyLocalPlane> { [Tag] = new([0, 0, 1], [0, 0, 1]) },
+                PlaneNumbers = new Dictionary<int, long> { [Tag] = Number },
+            }],
+        };
+        var (model, refusal) = FamilyModelBuilder.Build(nested);
+        Assert.True(refusal is null, refusal?.Detail);
+        shape = new NestedShape { Link = shape.Link, Model = model!, Formulas = shape.Formulas, TypeValues = shape.TypeValues, PlanesOnly = true };
+        var held = new FamilyHeldPlane(Instance, [], $"plane {Tag} of instance {Instance} measured by 1") { Offsets = [new(Tag, 2, 0, 0)] };
+
+        var sources = FamilyHeldPlaces.Sources(host, placement, held, shape, nested);
+
+        Assert.Equal(taken, sources != null);
+        if (sources == null) return;
+        var source = Assert.Single(sources);
+        Assert.Equal(1, source.Stored);
+        Assert.Null(source.Variable);
+    }
+
     private static FamilyRecords LoadedRecords() => SyntheticFamily.Leaf();
 
     private static FamilyHeldPlane Held(int axis) =>

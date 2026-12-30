@@ -747,8 +747,9 @@ internal static class FamilyHeldPlaces
             if (shape == null && plane is not { Pinned: true }) return null;
             int? variable = shape != null && shape.Model.Places.TryGetValue((element, along), out int placed) ? placed : null;
             // Only what the relations of the loaded family name, or what cannot move, is known not to move unseen.
-            // Without all the relations, one of those left out may move a plane that no kept one names.
-            if (shape is { PlanesOnly: true } && variable == null && plane is not { Pinned: true }) return null;
+            // Without all the relations, one of those left out may move a plane that no kept one names. A level stays, pinned or not.
+            if (shape is { PlanesOnly: true } && variable == null && plane is not ({ Pinned: true } or { ClassName: "Level" }))
+                return null;
             if (shape != null && variable == null && !(plane is { Stays: true } || line != null && SketchStays(nested, shape.Model, line.SketchId, along)))
                 return null;
             sources.Add(new(variable, saved, Math.Sign(instance.Basis[along][offset.Axis]), Datum: plane));
