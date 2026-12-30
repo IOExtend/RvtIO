@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using RvtIO.BuiltIns;
 using RvtIO.Geometry.Meshing;
+using RvtIO.Gltf;
 using RvtIO.Ifc;
 using RvtIO.Internal;
 using RvtIO.Meshes;
@@ -730,6 +731,54 @@ public class ElementMeshesTests
         Assert.False(geometry.HasTakenFaceNode);
         Assert.True(geometry.HasUntakenFaceNode);
         Assert.False(ProductRules.HasOnlyUnfilledFaces(element));
+    }
+
+    [Theory]
+    [InlineData(0, false, false)]
+    [InlineData(0, true, false)]
+    [InlineData(0, false, true)]
+    [InlineData(0, true, true)]
+    [InlineData(2, false, true)]
+    public void ADrawnCopyDoesNotLoseTheTakenNode(int copyNode, bool archive, bool smooth)
+    {
+        using var scratch = new MemoryStream();
+        var faces = new List<GRepFace>
+        {
+            new() { Vertices = [[2, 0, 0], [0, 2, 0], [0, 2, 1], [2, 0, 1]], XVector = [1, 1, 0],
+                GeometryNode = 1, GInfoFlags = 0x000882E4u },
+        };
+        faces.Add(faces[0] with
+        {
+            GeometryNode = copyNode, GInfoFlags = 0x00088204u,
+            Surface = smooth ? ExactSurface.Cylinder([0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], 2) : null,
+        });
+
+        byte[] Glb(bool extraFace)
+        {
+            var body = ElementBuilder.BuildGeometryData(new GRepData
+            {
+                Faces = extraFace ? [.. faces, new GRepFace { Vertices = [[0, 0, 100], [1, 0, 100], [1, 1, 100], [0, 1, 100]],
+                    XVector = [0, 0, 1], GeometryNode = -3, GInfoFlags = 0x00088204u }] : faces,
+            })!;
+            var element = Product(1, body);
+            if (archive) new GeometryFaceStore(new PartitionChunks.Backing(scratch)).Archive(element);
+            var info = new RevitFileInfo { Elements = [element] };
+            if (smooth) info.Family = new RvtIO.Families.FamilyData
+            {
+                Elements = [new RvtIO.Families.FamilyElementFacts(1, "Extrusion", true, true, false, true, false)],
+            };
+            var document = RvtDocument.FromInfo(info);
+            var meshes = ElementMeshes.Extract(document, new ElementMeshOptions { SmoothFamilySurfaces = smooth });
+            var mesh = Assert.Single(Assert.Single(meshes.Elements).Meshes);
+            if (!extraFace)
+            {
+                if (smooth) Assert.True(mesh.Indices.Length > 6);
+                else Assert.Equal(6, mesh.Indices.Length);
+            }
+            return GlbExporter.ExportToBytes(document, meshes);
+        }
+
+        Assert.Equal(Glb(extraFace: false), Glb(extraFace: true));
     }
 
     private sealed class UnreadableFaces(int count) : IReadOnlyList<GeoFace>

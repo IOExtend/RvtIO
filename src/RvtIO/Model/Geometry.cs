@@ -157,7 +157,7 @@ namespace RvtIO.Model
             : storedFaceFacts.BoundaryCount;
 
         internal bool HasTakenFaceNode => storedFaces != null ? storedFaceFacts.Taken
-            : FacesOnDemand?.AnyTakenNode ?? ReadFaces.Any(face => face.DisplayFace.GeometryNode > 0);
+            : FacesOnDemand?.AnyTakenNode ?? ReadFaces.Any(face => face.HasTakenNode);
 
         internal bool HasUntakenFaceNode => storedFaces != null ? storedFaceFacts.Untaken
             : ReadFaces.Any(face => face.DisplayFace.GeometryNode < 0);
@@ -176,7 +176,7 @@ namespace RvtIO.Model
             {
                 if (HasOuterBoundary(face)) boundaries++;
                 if (face.AnalyticCylinderRadius > 0) cylinders++;
-                taken |= face.DisplayFace.GeometryNode > 0;
+                taken |= face.HasTakenNode;
                 untaken |= face.DisplayFace.GeometryNode < 0;
                 onlyUnfilled = onlyUnfilled && ProductRules.IsUnfilledFace(face);
             }
@@ -660,6 +660,8 @@ namespace RvtIO.Model
         }
 
         internal GeoFace DisplayFace => DrawnDuplicate ?? this;
+
+        internal bool HasTakenNode => GeometryNode > 0 || DisplayFace.GeometryNode > 0;
 
         /// <summary>The material of a face that was placed here from a nested symbol (GInstance); RenderStyleId is
         /// left unset for such faces. The solids of nested instances are collected like the instance's own.</summary>

@@ -81,8 +81,8 @@ public static class ElementMeshes
             // recorded and are not read twice from scratch storage.
             if (smooth && cut)
             {
-                var refined = SurfaceRefinement.Refine(faces);
-                return TriangulateCore(refined, MaterialOf, DropsUntakenNodes(refined, ghosts), smooth, firstBuilder);
+                var refined = SurfaceRefinement.Refine(faces, out bool hasTakenNode);
+                return TriangulateCore(refined, MaterialOf, !ghosts && hasTakenNode, smooth, firstBuilder);
             }
             return TriangulateCore(faces, MaterialOf, !ghosts && geometry.HasTakenFaceNode, smooth, firstBuilder);
         }
@@ -635,8 +635,10 @@ public static class ElementMeshes
     internal static (List<TriangleMesh> Meshes, int Failed) CarriedMeshes(CarriedInstance instance, Func<GeoFace, int> materialOf,
         bool smooth)
     {
-        var (meshes, failed) = Triangulate(smooth && instance.Cut ? SurfaceRefinement.Refine(instance.Faces) : instance.Faces,
-            materialOf, false, smooth);
+        bool refine = smooth && instance.Cut;
+        bool hasTakenNode = false;
+        var faces = refine ? SurfaceRefinement.Refine(instance.Faces, out hasTakenNode) : instance.Faces;
+        var (meshes, failed) = TriangulateCore(faces, materialOf, refine ? hasTakenNode : DropsUntakenNodes(faces, false), smooth);
         return (meshes.ConvertAll(Welded), failed);
     }
 
@@ -1594,7 +1596,7 @@ public static class ElementMeshes
     /// <summary>Whether the faces of untaken Geometry nodes are left out: when a face of a taken node is there and the geometry has
     /// no ghost node, the rule of the IFC export of the current profile.</summary>
     internal static bool DropsUntakenNodes(IReadOnlyList<GeoFace> faces, bool hasGhostNodes) =>
-        !hasGhostNodes && faces.Any(face => face.DisplayFace.GeometryNode > 0);
+        !hasGhostNodes && faces.Any(face => face.HasTakenNode);
 
     /// <summary>The drawable elements (see <see cref="ElementMeshes"/>) in document order, each with the geometry that is its body:
     /// the geometry of its computed symbol for a void helper that has one, its own geometry otherwise (null in a document whose
