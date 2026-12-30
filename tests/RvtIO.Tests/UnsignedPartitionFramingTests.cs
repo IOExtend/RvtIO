@@ -595,6 +595,38 @@ public class UnsignedPartitionFramingTests
         }
     }
 
+    // A name that only the keyed block of a family gives, on an element id the project reuses, is no name of the project element:
+    // Element.Name stays empty in memory and in partition scratch, and the project block's name wins when there is one.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AReadOfAnUnsignedFile_NamesTheReturnedElementOnlyFromItsProjectBlock(bool scratch)
+    {
+        const uint project = 1001, holder = 5000;
+        string? Name(byte[] projectBody, byte[] familyBody)
+        {
+            string path = Path.Combine(Path.GetTempPath(), $"rvtio-unsigned-{Guid.NewGuid():N}.rvt");
+            try
+            {
+                WriteCollidingFile(path, projectBody, familyBody);
+                var read = new RvtFileReader(new RvtReaderOptions
+                {
+                    CreatePartitionScratch = scratch ? () => new MemoryStream() : null,
+                }).Read(path);
+                return Assert.Single(read.Elements, e => e.Id == project).Name;
+            }
+            finally
+            {
+                File.Delete(path);
+            }
+        }
+
+        byte[] plain = BlockBody(0x0725);
+        Assert.Null(Name(plain, NameHolder(holder, project, "Family Name")));
+        Assert.Equal("Project Name", Name(NameHolder(holder, project, "Project Name"), NameHolder(holder, project, "Family Name")));
+        Assert.Equal("Project Name", Name(NameHolder(holder, project, "Project Name"), plain));
+    }
+
     // A file of several increments loses the copies that are not current before it is read.
     [Fact]
     public void AFramingPrunedOfStaleCopies_IsStillTheUnsignedOne()

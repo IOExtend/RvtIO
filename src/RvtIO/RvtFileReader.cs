@@ -453,9 +453,10 @@ public partial class RvtFileReader
         var captionMatches = captionKeys == null ? null
             : new BrowserNameScan.CaptionMatches(captionKeys, scanIndex, isNonRecordChunk);
         BrowserNameScan.OrderedScan? names = null;
+        var keyedNames = UnsignedKeyedChunks(chunks, state.FramedPartitions);
         BrowserNameScan.OrderedScan NameScan() => names ??= new(chunks, scanIndex, state.ElemScanStrings,
             namesAndCaptionsOnly, state.PartitionScratch != null,
-            scanAlongsideNames, captionMatches);
+            scanAlongsideNames, captionMatches, keyedNames);
         bool AdvanceNames() => NameScan().Advance();
         var stringScan = blockGeometry != null ? Task.Run(ScanElementStrings) : null;
         // The anchored walk reaches blocks spanning chunks and decodes the native parameter stores.
@@ -5290,6 +5291,30 @@ public partial class RvtFileReader
             if (!project) keyed.Add(s);
             start = end;
         }
+        return keyed;
+    }
+
+    /// <summary>The chunks of a verified unsigned partition framing that hold no record of the project's own block: the keyed blocks of
+    /// loaded family documents, whose element ids repeat those of the project. Null when there are none.</summary>
+    private static bool[]? UnsignedKeyedChunks(PartitionChunks chunks, IReadOnlyList<PartitionFraming.Framed?>? frames)
+    {
+        if (frames is null) return null;
+        var keyedRefs = new HashSet<PartitionChunks.Chunk>(ReferenceEqualityComparer.Instance);
+        var keyedArrays = new HashSet<byte[]>(ReferenceEqualityComparer.Instance);
+        foreach (var frame in frames)
+        {
+            if (frame is not { Unsigned: true } unsigned) continue;
+            foreach (int s in KeyedSegments(unsigned))
+            {
+                if (unsigned.Segments is PartitionChunks segments) keyedRefs.Add(segments.Reference(s));
+                else keyedArrays.Add(unsigned.Segments[s]);
+            }
+        }
+        if (keyedRefs.Count == 0 && keyedArrays.Count == 0) return null;
+        var keyed = new bool[chunks.Count];
+        for (int i = 0; i < keyed.Length; i++)
+            keyed[i] = keyedRefs.Count > 0 && keyedRefs.Contains(chunks.Reference(i))
+                || keyedArrays.Count > 0 && keyedArrays.Contains(chunks[i]);
         return keyed;
     }
 
