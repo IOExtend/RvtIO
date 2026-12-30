@@ -744,39 +744,62 @@ internal static class FamilyRecordReader
             || placed.Count != faces.Count) return null;
         // A face keeps its area where it is placed: rounding can squeeze a fill onto a line, and it then draws nothing.
         for (int i = 0; i < faces.Count; i++)
-            if (Area(faces[i].OuterVertices!) > 0 && Area(placed[i].OuterVertices!) <= Floor(placed[i].OuterVertices!)) return null;
+            if (Collapses(faces[i].OuterVertices!, placed[i].OuterVertices!, transform)) return null;
         return placed;
 
         static bool Meet(NativeGRepReader.Uv a, NativeGRepReader.Uv b) => Math.Abs(a.U - b.U) < 1e-9 && Math.Abs(a.V - b.V) < 1e-9;
 
-        // The area of a loop of points (Newell's method), which is zero for a loop on a line.
-        static double Area(IReadOnlyList<double[]> loop)
+        // Whether a loop with area keeps none once placed. The areas are measured from the first point of each loop, so that
+        // where the face stands does not count by itself: only what rounding its coordinates can add up to is no face.
+        static bool Collapses(IReadOnlyList<double[]> loop, IReadOnlyList<double[]> placed, double[] t)
         {
-            double x = 0, y = 0, z = 0;
+            if (!(Length(VectorArea(loop)) > 0)) return false;
+            // The loop turned and scaled as it is placed, but not moved: the face it should be.
+            var turned = new double[loop.Count][];
+            for (int i = 0; i < turned.Length; i++)
+            {
+                double x = loop[i][0] - loop[0][0], y = loop[i][1] - loop[0][1], z = loop[i][2] - loop[0][2];
+                turned[i] = [t[0] * x + t[1] * y + t[2] * z, t[3] * x + t[4] * y + t[5] * z, t[6] * x + t[7] * y + t[8] * z];
+            }
+            var square = VectorArea(turned);
+            double area = Length(square);
+            if (!(area > 0)) return true;
+            for (int k = 0; k < 3; k++) square[k] /= area;
+            // A coordinate is rounded as finely as the terms summed into it are large. A point moving changes the area by half
+            // the chord of its neighbours turned in the plane of the face, so a coordinate square to the face changes nothing.
+            double noise = 0;
             for (int i = 0; i < loop.Count; i++)
             {
-                var a = loop[i];
-                var b = loop[(i + 1) % loop.Count];
-                x += (a[1] - b[1]) * (a[2] + b[2]);
-                y += (a[2] - b[2]) * (a[0] + b[0]);
-                z += (a[0] - b[0]) * (a[1] + b[1]);
+                double[] p = loop[i], before = turned[(i + loop.Count - 1) % loop.Count], after = turned[(i + 1) % loop.Count];
+                for (int k = 0; k < 3; k++)
+                {
+                    int u = (k + 1) % 3, v = (k + 2) % 3;
+                    double change = (square[u] * (after[v] - before[v]) - square[v] * (after[u] - before[u])) / 2;
+                    double terms = Math.Abs(t[9 + k]) + Math.Abs(t[3 * k] * p[0]) + Math.Abs(t[3 * k + 1] * p[1])
+                        + Math.Abs(t[3 * k + 2] * p[2]);
+                    noise += Math.ScaleB(terms, -51) * Math.Abs(change);
+                }
             }
-            return Math.Sqrt(x * x + y * y + z * z) / 2;
+            var actual = VectorArea(placed);
+            return !(actual[0] * square[0] + actual[1] * square[1] + actual[2] * square[2] > noise);
         }
 
-        // The area that the rounding of the placed coordinates can leave: a smaller one is noise, not a face.
-        static double Floor(IReadOnlyList<double[]> loop)
+        // The area of a loop of points as a vector square to it, taken from its first point: zero for a loop on a line.
+        static double[] VectorArea(IReadOnlyList<double[]> loop)
         {
-            double largest = 1, perimeter = 0;
-            for (int i = 0; i < loop.Count; i++)
+            double x = 0, y = 0, z = 0;
+            for (int i = 1; i + 1 < loop.Count; i++)
             {
-                var a = loop[i];
-                var b = loop[(i + 1) % loop.Count];
-                largest = Math.Max(largest, Math.Max(Math.Abs(a[0]), Math.Max(Math.Abs(a[1]), Math.Abs(a[2]))));
-                perimeter += Math.Sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]));
+                double ax = loop[i][0] - loop[0][0], ay = loop[i][1] - loop[0][1], az = loop[i][2] - loop[0][2];
+                double bx = loop[i + 1][0] - loop[0][0], by = loop[i + 1][1] - loop[0][1], bz = loop[i + 1][2] - loop[0][2];
+                x += ay * bz - az * by;
+                y += az * bx - ax * bz;
+                z += ax * by - ay * bx;
             }
-            return 1e-12 * largest * perimeter;
+            return [x / 2, y / 2, z / 2];
         }
+
+        static double Length(double[] v) => Math.Sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
     }
 
     // The classes of the nodes of a stored geometry, null when it is not read to its end.

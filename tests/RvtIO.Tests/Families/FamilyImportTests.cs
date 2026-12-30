@@ -368,6 +368,18 @@ public class FamilyImportTests
         double[] scale = [0.001, 0, 0, 0, 0.001, 0, 0, 0, 0.001];
         Assert.Null(FamilyRecordReader.FilledFaces(Read(Triangle(4e-7, 4000)), 1, [.. scale, 4194304, 0, 0]));
         Assert.Single(FamilyRecordReader.FilledFaces(Read(Triangle(4e-7, 4000)), 1, [.. scale, 0, 0, 0])!);
+        Assert.Null(FamilyRecordReader.FilledFaces(Read(Triangle(4000, 4e-7)), 1, [.. scale, 0, 4194304, 0]));
+    }
+
+    // Moving a fill far, square to its face or along its long side, rounds nothing that its area hangs on: it is taken.
+    [Theory]
+    [InlineData(0, 4194304)]
+    [InlineData(4194304, 0)]
+    public void A_filled_face_that_keeps_its_area_where_it_is_placed_is_taken(double y, double z)
+    {
+        const double scale = 1.0 / 1024;
+        Assert.Single(FamilyRecordReader.FilledFaces(Read(Triangle(1.0 / 256, 4096)), 1,
+            [scale, 0, 0, 0, scale, 0, 0, 0, scale, 0, y, z])!);
     }
 
     // A drawing with filled faces is shown by the one saved type, as it is by two alike types.
