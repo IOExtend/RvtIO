@@ -637,7 +637,7 @@ internal static class FamilyRelationReader
                 var family = walk.Captures.FirstOrDefault(c => c.AtRoot && c.Key.EndsWith("Element.m_famId", StringComparison.Ordinal));
                 string className = walker.Class(cls)?.Name ?? "?";
                 // The copy a type keeps of what it places is no element of the family (see FamilyRecordReader.Read).
-                if (walk.Exact && walk.Captures.Any(c => c.AtRoot && c.Integer > 0
+                if (!differing.Contains(key) && walk.Exact && walk.Captures.Any(c => c.AtRoot && c.Integer > 0
                         && c.Key.EndsWith("Element.m_unplacedOwnerId", StringComparison.Ordinal))) continue;
                 if (className == "FamilySymbol" && (!walk.Exact || differing.Contains(key))
                     && (family.Key == null || family.Integer == -1 || family.Integer == ownerId)) _symbolUnread = true;

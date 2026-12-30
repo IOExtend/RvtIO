@@ -600,6 +600,8 @@ internal static class FamilyRecordReader
         // The record of the family itself; copies that differ name no face.
         byte[]? family = null;
         bool familyCopiesDiffer = false;
+        // The elements that the first copy of their record says a type keeps.
+        var typeCopies = new List<int>();
         ParameterWriter.ScanPartitions(root, tags, idWidth, (partition, record) =>
         {
             if (currentCopies != null && currentCopies.TryGetValue(record.Owner, out int current) && current != partition) return;
@@ -640,7 +642,7 @@ internal static class FamilyRecordReader
             // A copy a type keeps is no element of the family, whether or not the element list names its owner.
             if (walk.Exact && walk.Captures.Any(c => c.AtRoot && c.Key == "Element.m_unplacedOwnerId" && c.Integer > 0))
             {
-                elements.Remove(key);
+                typeCopies.Add(key);
                 return;
             }
             records.Add(key, new(walker.Class(cls)?.Name ?? "?", form, walker.IsA(cls, "GeomCombination"), walk.Exact,
@@ -659,6 +661,9 @@ internal static class FamilyRecordReader
                     .Sum(c => (int)c.Integer),
                 walker.IsA(cls, "GeomCombination") ? VoidsOfSolids(walk.Captures) : null));
         }, new ParameterWriter.Pending());
+        // Left out only once every copy is compared: copies that differ have a record here, and leave the element unrecognised.
+        foreach (int key in typeCopies)
+            if (!records.ContainsKey(key)) elements.Remove(key);
 
         int? standIn = null;
         if (family != null && !familyCopiesDiffer
