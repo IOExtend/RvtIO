@@ -370,6 +370,31 @@ public class FamilyImportTests
         Assert.Single(FamilyRecordReader.FilledFaces(Read(Triangle(4e-7, 4000)), 1, [.. scale, 0, 0, 0])!);
     }
 
+    // A drawing with filled faces is shown by the one saved type, as it is by two alike types.
+    [Fact]
+    public void A_drawing_with_filled_faces_is_shown_by_the_only_saved_type()
+    {
+        const int Drawing = 901;
+        var (info, read) = Stored(freeForm: true);
+        var face = info.Elements.Single(element => element.Id == Import).Geometry!.Faces[0];
+        info.Elements.Add(new Element { Id = Drawing, UniqueId = "drawing" });
+        var types = new RvtFamilyTypes(0, [Type("Saved", 3)])
+        {
+            StoredAlike = new HashSet<long> { 100, 101, 102 },
+            AlikeSaved = [new HashSet<long> { 100, 101, 102 }],
+        };
+        info.Family = new FamilyData
+        {
+            Elements = read.Elements, Types = types, Records = read.Records! with { Associations = [] },
+            DrawingFaces = new Dictionary<int, IReadOnlyList<GeoFace>> { [Drawing] = [face] },
+        };
+
+        var shape = ElementMeshes.ComputeFamilyType(RvtDocument.FromInfo(info), 0);
+
+        Assert.Null(shape.Refusal);
+        Assert.Contains(shape.Elements!, element => element.Meshes.Count > 0 && element.ElementId == Drawing);
+    }
+
     // Eligibility to be taken along does not depend on whether the faces are refined: only a drawing is kept out of it.
     [Theory]
     [InlineData(false, false, true)]

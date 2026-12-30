@@ -783,8 +783,9 @@ public static class ElementMeshes
     {
         // A drawing with filled faces counts as not read everywhere but here, where its faces are added as the file has them.
         if (!family.ElementRecordsRead && family.DrawingFaces.Count == 0 || family.Records is not { } records) return null;
-        // There have to be types to switch between; the saved type is not shaped as saved where what the family reads is unknown.
-        if (types.Types.Count < 2 || !ShapedAsSaved(types, records, types.CurrentIndex)) return null;
+        // There have to be types to switch between, unless a filled drawing is what the family shows: its faces are the same in the one
+        // saved type. The saved type is not shaped as saved where what the family reads is unknown.
+        if (types.Types.Count < 2 && family.DrawingFaces.Count == 0 || !ShapedAsSaved(types, records, types.CurrentIndex)) return null;
         var (listed, hidden, gaps) = FamilyElements(document.RawData, family);
         if (gaps.Length > 0) return null;
         if (Switches(records, types, family.Elements, listed.Select(item => item.Element.Id).ToHashSet(), hidden)
