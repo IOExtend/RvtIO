@@ -178,6 +178,23 @@ public class CliExitCodeTests
     }
 
     [Fact]
+    public void ClassPrefixEqualsForm_AcceptsATextThatLooksLikeASwitch()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "rvtio-cli-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            string rvt = Path.Combine(directory, "input.rvt");
+            WriteSyntheticRvt(rvt);
+            string compact = Path.Combine(directory, "compact.json");
+            var (exit, error) = RunWithOutput(rvt, "--compact-json", compact, "--json-class-prefix=--ifc-revit-parameters");
+            Assert.True(exit == RvtExitCodes.Success, error);
+            Assert.True(File.Exists(compact));
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    [Fact]
     public void ClassPrefixTokenUsedAsASearchValueIsNotTheOption()
     {
         string directory = Path.Combine(Path.GetTempPath(), "rvtio-cli-" + Guid.NewGuid().ToString("N"));

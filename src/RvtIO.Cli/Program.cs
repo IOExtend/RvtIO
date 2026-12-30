@@ -27,6 +27,7 @@ internal static partial class Program
           --json-indent                     indent the full JSON dump (requires full JSON output)
           --compact-json                    write the compact JSON, which is the default for a JSON output
           --json-class-prefix <text>        text put in front of the class names in the compact JSON "name" field
+                                            (--json-class-prefix=<text> also takes text that starts with "--")
           --ifc-profile <legacy|current>    IFC output profile (default: current)
           --ifc-revit-parameters            write the Revit parameters as IFC property sets
           --ifc-revit-parameter-groups      write them as one property set per parameter group (implies --ifc-revit-parameters)
@@ -588,6 +589,8 @@ internal static partial class Program
                 if (i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal)) i += 1;
                 continue;
             }
+            // The --json-class-prefix=<text> form carries its value in the same argument.
+            if (arg.StartsWith(RvtIO.Cli.JsonClassPrefixOption.Name + "=", StringComparison.Ordinal)) continue;
             if (arg.StartsWith("--", StringComparison.Ordinal) && !SwitchOptions.Contains(arg)) return arg;
         }
         return null;
