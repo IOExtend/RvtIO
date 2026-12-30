@@ -55,21 +55,46 @@ internal static class FamilyRelationReader
     private static FamilyRecords WithoutMeasuring(FamilyRecords records, RootStorage root, ElementIdMap? ids, long ownerId,
         IReadOnlyDictionary<ulong, int>? currentCopies, int block)
     {
-        if (!records.Dimensions.Any(dimension => dimension.ParameterIds.Any(id => id != -1))) return records;
+        bool labelled = records.Dimensions.Any(dimension => dimension.ParameterIds.Any(id => id != -1))
+            || records.RadialDimensions?.Any(radial => radial.ParameterId != -1) == true
+            || records.AngularDimensions?.Any(angular => angular.ParameterId != -1) == true;
+        if (!labelled) return records;
         return FamilyFormulas.Read(root, ownerId, ids, currentCopies, block).Formulas is { } formulas
-            ? WithoutMeasuring(records, formulas) : records;
+            ? WithoutMeasuring(records, formulas, id => LocalKey(ids, id)) : records;
     }
 
-    internal static FamilyRecords WithoutMeasuring(FamilyRecords records, FamilyFormulas formulas)
+    // The document-local key of a parameter id, as the labels and associations of the records hold it; null for an id
+    // with no key. Mirrors the key of a parameter in the reader (ParameterKey), but keeps unresolved ids apart.
+    private static long? LocalKey(ElementIdMap? ids, long id)
     {
+        if (id <= 0) return id;
+        if (ids != null) return ids.TryGetKey(id, out int key) ? key : null;
+        return id <= int.MaxValue ? id : null;
+    }
+
+    /// <param name="keyOf">The local key of a source parameter id, null when it has none. The reporting parameters and the
+    /// formula references are source ids, while the labels and associations hold local keys.</param>
+    internal static FamilyRecords WithoutMeasuring(FamilyRecords records, FamilyFormulas formulas, Func<long, long?>? keyOf = null)
+    {
+        keyOf ??= id => id;
         var given = records.Associations.Concat(records.Symbols?.SelectMany(symbol => symbol.Associations) ?? [])
             .Select(association => association.FamilyParameterId).ToHashSet();
-        var measured = formulas.Reporting.Where(id => !given.Contains(id) && !formulas.Reads(id)).ToHashSet();
-        return measured.Count == 0 ? records : records with
+        // Formulas are checked on source ids; the labels that are dropped are matched by their local keys.
+        var measured = formulas.Reporting.Where(id => !formulas.Reads(id))
+            .Select(id => keyOf(id)).OfType<long>().Where(key => !given.Contains(key)).ToHashSet();
+        if (measured.Count == 0) return records;
+        static bool Unlocked(long flags) => flags == FamilyRules.UnlockedSegmentFlag;
+        return records with
         {
             Dimensions = [.. records.Dimensions.Where(dimension => !(dimension.ParameterIds.Count > 0
                 && dimension.ParameterIds.All(measured.Contains)
-                && dimension.SegmentFlags.All(flags => flags == FamilyRules.UnlockedSegmentFlag)))],
+                && dimension.SegmentFlags.All(Unlocked)))],
+            RadialDimensions = records.RadialDimensions?.Where(radial => !(measured.Contains(radial.ParameterId)
+                && Unlocked(radial.SegmentFlags))).ToList(),
+            // A dimension of several segments is one record for each segment, all with its id: it is dropped whole.
+            AngularDimensions = records.AngularDimensions?.GroupBy(angular => angular.Id)
+                .Where(group => !group.All(angular => measured.Contains(angular.ParameterId) && Unlocked(angular.SegmentFlags)))
+                .SelectMany(group => group).ToList(),
         };
     }
 

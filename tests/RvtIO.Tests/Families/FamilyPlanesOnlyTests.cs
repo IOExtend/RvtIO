@@ -122,6 +122,92 @@ public class FamilyPlanesOnlyTests
         Assert.Contains(FamilyRelationReader.WithoutMeasuring(records, Formulas(reporting: true)).Dimensions, d => d.Id == 21);
     }
 
+    // The formula references are source ids, while the labels hold document-local keys: a reporting source id must be matched
+    // through its local key, whatever its width.
+    [Theory]
+    [InlineData(8589934592L, true)]
+    [InlineData(7L, false)]
+    public void AWideSourceIdReportingParameterMeasuresItsLocalKey(long source, bool mapped)
+    {
+        var walk = new WideBlockWalker.Walk();
+        var formulas = new FamilyFormulas(null!, walk, new Dictionary<long, FamilyFormulas.Row>
+        {
+            [source] = new(source, StorageType.Double, null, true, new(3)),
+        }, []);
+        var records = SyntheticFamily.Leaf() with
+        {
+            Dimensions = [.. SyntheticFamily.Leaf().Dimensions.Select(d => d.Id == 21 ? d with { ParameterIds = [Width] } : d)],
+        };
+
+        // Only a source id that maps to the label's local key measures it.
+        var kept = FamilyRelationReader.WithoutMeasuring(records, formulas, id => id == source && mapped ? Width : id);
+
+        Assert.Equal(!mapped, kept.Dimensions.Any(dimension => dimension.Id == 21));
+    }
+
+
+    [Fact]
+    public void AReportingParameterWithoutALocalKeyHoldsNothingToDrop()
+    {
+        var formulas = new FamilyFormulas(null!, new WideBlockWalker.Walk(), new Dictionary<long, FamilyFormulas.Row>
+        {
+            [8589934592L] = new(8589934592L, StorageType.Double, null, true, new(3)),
+        }, []);
+        var records = SyntheticFamily.Leaf();
+
+        var kept = FamilyRelationReader.WithoutMeasuring(records, formulas, _ => null);
+
+        Assert.Equal(records.Dimensions.Count, kept.Dimensions.Count);
+    }
+
+    [Theory]
+    [InlineData(FamilyRules.UnlockedSegmentFlag, true)]
+    [InlineData(FamilyRules.LockedSegmentFlag, false)]
+    public void AnUnlockedRadiusLabelledWithAReportingParameterHoldsNothing(long segmentFlags, bool dropped)
+    {
+        var records = SyntheticFamily.Leaf() with
+        {
+            RadialDimensions = [new(60, new(166, 0, 0), Width, 1.25, 0, segmentFlags, false, -1)],
+        };
+
+        var kept = FamilyRelationReader.WithoutMeasuring(records, Formulas(reporting: true));
+
+        Assert.Equal(dropped, kept.RadialDimensions!.Count == 0);
+    }
+
+    [Fact]
+    public void AnUnlockedRadiusLabelledWithAReadParameterIsKept()
+    {
+        var records = SyntheticFamily.Leaf() with
+        {
+            RadialDimensions = [new(60, new(166, 0, 0), Width, 1.25, 0, FamilyRules.UnlockedSegmentFlag, false, -1)],
+        };
+
+        var kept = FamilyRelationReader.WithoutMeasuring(records, Formulas(reporting: true, read: true));
+
+        Assert.Single(kept.RadialDimensions!);
+    }
+
+    [Fact]
+    public void AnAngularDimensionOfSeveralSegmentsIsDroppedOnlyWhenAllItsSegmentsHoldNothing()
+    {
+        var refs = new[] { new FamilyReference(166, 0, 0), new FamilyReference(166, 0, 1) };
+        var records = SyntheticFamily.Leaf() with
+        {
+            AngularDimensions =
+            [
+                new(193, refs, Width, Math.PI / 2, 12, FamilyRules.UnlockedSegmentFlag, false),
+                new(193, refs, Width, Math.PI / 2, 12, FamilyRules.UnlockedSegmentFlag, false),
+                new(194, refs, Width, Math.PI / 2, 12, FamilyRules.UnlockedSegmentFlag, false),
+                new(194, refs, -1, Math.PI / 2, 12, FamilyRules.UnlockedSegmentFlag, false),
+            ],
+        };
+
+        var kept = FamilyRelationReader.WithoutMeasuring(records, Formulas(reporting: true));
+
+        Assert.Equal(new[] { 194, 194 }, kept.AngularDimensions!.Select(angular => angular.Id).ToArray());
+    }
+
     // In the document of a loaded family a face whose parameter holds no material may store the one the host gives.
     [Theory]
     [InlineData(true, true)]
