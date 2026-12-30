@@ -7652,7 +7652,8 @@ internal static class FamilyModelBuilder
                 .ToLookup(r => r.RecordId, r => r.TargetId);
             // The type of each group of the family; null where it names none that is resolved: such a group could be of any type.
             var groupTypes = records.Referrers.Where(r => r.ClassName == "ElementGroup").Select(r => r.RecordId).Distinct()
-                .ToDictionary(id => id, id => named[id].Distinct().ToList() is [var type] && type != int.MinValue ? type : (int?)null);
+                .ToDictionary(id => id, id => named[id].Distinct().ToList() is [var type] && records.GroupTypeIds.Contains(type)
+                    ? type : (int?)null);
             bool typed = !groupTypes.ContainsValue(null);
             var placed = groupTypes.Values.ToLookup(type => type);
             foreach (var group in records.Referrers.Where(r => r is { ClassName: "ElementGroup", Field: FamilyEmptyContent.GroupMemberField }

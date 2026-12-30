@@ -894,6 +894,7 @@ internal static class FamilyRelationReader
                 Texts = texts,
                 HiddenTexts = HiddenTexts(facts, dimensions),
                 Connectors = Connectors(dimensions),
+                GroupTypeIds = _own.Values.Where(record => record.ClassName == "ElementGroupType").Select(record => record.Key).ToHashSet(),
                 Arrays = arrays,
                 RadialArrays = radialArrays,
                 Numbered = numbered,

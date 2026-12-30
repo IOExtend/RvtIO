@@ -285,6 +285,7 @@ public class FamilyGroupedSweepTests
         var records = Grouped().Add(OfType(Group));
         return (topAligned ? records : records.Without(34)) with
         {
+            GroupTypeIds = new HashSet<int> { Group + 1, Group + 3 },
             Associations = [new(SyntheticFamily.Extrusion, (long)BuiltInParameter.BLEND_END_PARAM, Offset)],
         };
     }
@@ -296,6 +297,9 @@ public class FamilyGroupedSweepTests
     [InlineData("of its type", false)]
     [InlineData("of no type", false)]
     [InlineData("of an unresolved type", false)]
+    [InlineData("of a missing type", false)]
+    [InlineData("of the wrong class", false)]
+    [InlineData("of two types", false)]
     public void AParameterGivesTheLengthOfTheFormOfTheOnlyGroupOfItsType(string peer, bool stretches)
     {
         var records = Long();
@@ -305,6 +309,9 @@ public class FamilyGroupedSweepTests
         if (peer == "of its type") records = records.Add(OfType(Group + 2));
         if (peer == "of another type") records = records.Add(OfType(Group + 2) with { TargetId = Group + 3 });
         if (peer == "of an unresolved type") records = records.Add(OfType(Group + 2) with { TargetId = int.MinValue });
+        if (peer == "of a missing type") records = records.Add(OfType(Group + 2) with { TargetId = Group + 4 });
+        if (peer == "of the wrong class") records = records.Add(OfType(Group + 2) with { TargetId = 999 });
+        if (peer == "of two types") records = records.Add(OfType(Group + 2)).Add(OfType(Group + 2) with { TargetId = Group + 3 });
         var model = Built(records);
 
         var solution = FamilySolver.Solve(model, new Dictionary<long, double> { [Width] = 4, [Height] = 2, [Offset] = 3 }, keepStored: true);
