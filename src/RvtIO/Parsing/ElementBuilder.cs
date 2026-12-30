@@ -1971,9 +1971,8 @@ internal static partial class ElementBuilder
         if (geo.Faces.Count != faces.Count)
         {
             var nodesWithPolygons = new HashSet<int>();
-            // A copy that draws an outline draws it for its own node and for the node of the face it stands for. A retired
-            // face keeps its node too: nothing is missing there, only a hidden face that no copy draws says nothing of it.
-            foreach (var source in geo.Faces.Where(face => face.Retired || !face.DisplayFace.EarlierState))
+            // Retained faces cover their nodes regardless of visibility. A drawn duplicate covers its own node too.
+            foreach (var source in geo.Faces)
             {
                 if (source.GeometryNode > 0) nodesWithPolygons.Add(source.GeometryNode);
                 if (source.DisplayFace.GeometryNode > 0) nodesWithPolygons.Add(source.DisplayFace.GeometryNode);
