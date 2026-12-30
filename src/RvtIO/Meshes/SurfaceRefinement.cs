@@ -22,7 +22,18 @@ internal static class SurfaceRefinement
     private const int MaxDepth = 12;
 
     internal static IReadOnlyList<GeoFace> Refine(IReadOnlyList<GeoFace> faces, double maxAngle = MaxAngle) =>
-        faces.Any(face => face.Surface != null) ? Cut(Settle(faces), maxAngle) : faces;
+        Refine(faces, out _, maxAngle);
+
+    internal static IReadOnlyList<GeoFace> Refine(IReadOnlyList<GeoFace> faces, out bool hasTakenNode, double maxAngle = MaxAngle)
+    {
+        if (!faces.Any(face => face.DisplayFace.Surface != null))
+        {
+            hasTakenNode = faces.Any(face => face.HasTakenNode);
+            return faces;
+        }
+        var drawn = faces.Any(face => face.DrawnDuplicate != null) ? faces.Select(face => face.DisplayFace).ToList() : faces;
+        return Cut(Settle(drawn), faces, maxAngle, out hasTakenNode);
+    }
 
     // What a corner or an edge lies on.
     private class Bounds
@@ -181,7 +192,7 @@ internal static class SurfaceRefinement
             ? WithRings(face, loops, points) : face).ToList();
     }
 
-    private static List<GeoFace> Cut(IReadOnlyList<GeoFace> faces, double maxAngle)
+    private static List<GeoFace> Cut(IReadOnlyList<GeoFace> faces, IReadOnlyList<GeoFace> source, double maxAngle, out bool hasTakenNode)
     {
         var weld = new Weld();
         var corners = weld.Points;
@@ -263,12 +274,15 @@ internal static class SurfaceRefinement
         }
 
         var result = new List<GeoFace>(faces.Count);
+        hasTakenNode = false;
         for (int index = 0; index < faces.Count; index++)
         {
             var face = faces[index];
-            if (rings[index] is not { } loops) { result.Add(face); continue; }
-            if (Gone(loops)) continue;
-            if (face.Surface is not { } surface || !Patch(face, surface, loops)) Outline(face, loops);
+            int before = result.Count;
+            if (rings[index] is not { } loops) result.Add(face);
+            else if (!Gone(loops) && (face.Surface is not { } surface || !Patch(face, surface, loops))) Outline(face, loops);
+            // Use both copies for node selection, but only if refinement kept the face.
+            if (!hasTakenNode && result.Count > before) hasTakenNode = source[index].HasTakenNode;
         }
         return result;
 

@@ -6,7 +6,7 @@ internal static partial class TfBlockDeserializer
         out (double X, double Y)? arcCenter)
     {
         arcCenter = null;
-        if (!cur.Take(16)) throw Fail; // Inline GInfo in the property segment's own curve.
+        if (!cur.Take(GInfoLayout.Size)) throw Fail; // Inline GInfo in the property segment's own curve.
         double start = ReadF64(cur), end = ReadF64(cur);
         if (!double.IsFinite(start) || !double.IsFinite(end) || start == end) throw Fail;
         if (classId == 1736)

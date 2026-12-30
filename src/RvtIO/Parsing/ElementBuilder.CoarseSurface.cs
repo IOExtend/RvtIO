@@ -20,7 +20,8 @@ internal static partial class ElementBuilder
                 candidates.Add(element);
 
         // The temporary decoded bodies are large. Bound the number built at the same time.
-        if (SymbolDiagPath != null || Environment.GetEnvironmentVariable("RVTIO_GREPV2_DBG") == "1"
+        if (TfBlockDeserializer.RequiresOrderedIdReads || SymbolDiagPath != null
+            || Environment.GetEnvironmentVariable("RVTIO_GREPV2_DBG") == "1"
             || Environment.GetEnvironmentVariable("RVTIO_GREPV2_DBG_ID") is { Length: > 0 }
             || Environment.GetEnvironmentVariable("RVTIO_TOPO") is { Length: > 0 }
             || Environment.GetEnvironmentVariable("RVTIO_MESH_DIAG") is { Length: > 0 })

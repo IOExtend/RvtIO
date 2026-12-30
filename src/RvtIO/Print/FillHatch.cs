@@ -30,13 +30,15 @@ internal static class FillHatch
             ? new PdfColor((bgr & 255) / 255d, ((bgr >> 8) & 255) / 255d, (bgr >> 16) / 255d) : null;
 
     /// <summary>The shading colour a Consistent Colors view paints a face of the material with; null for a material that
-    /// is transparent or takes its colour from a render appearance.</summary>
+    /// is transparent or takes its colour from a render appearance, unless the file was read by its own schema and stores the same
+    /// colour for that appearance.</summary>
     internal static PdfColor? ShadingColor(RvtDocument document, int? materialId)
     {
-        if (materialId is not (> 0 and int id) || document.GetElement(id) is not { SerializedMaterialUsesRenderAppearance: not true,
-                SerializedMaterialTransparency: not > 0 } material
+        if (materialId is not (> 0 and int id) || document.GetElement(id) is not { SerializedMaterialTransparency: not > 0 } material
             || material.LookupParameter(BuiltInParameter.MATERIAL_PARAM_COLOR)?.Value is not int rgb
-            || rgb is < 0 or > 0xffffff) return null;
+            || rgb is < 0 or > 0xffffff
+            || material.SerializedMaterialUsesRenderAppearance == true
+                && !(material.ReadByOwnSchema && material.SerializedMaterialAssetColor == rgb)) return null;
         return new PdfColor((rgb & 255) / 255d, ((rgb >> 8) & 255) / 255d, (rgb >> 16) / 255d);
     }
 

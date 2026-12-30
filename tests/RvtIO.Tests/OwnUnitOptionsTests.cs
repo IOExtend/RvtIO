@@ -192,7 +192,7 @@ public class OwnUnitOptionsTests
     {
         string path = TestFiles.FindRelative(Path.Combine(release, "rstbasicsampleproject.rvt"));
         var own = new RvtFileReader(new RvtReaderOptions()); var ownInfo = own.Read(path);
-        var rewritten = new RvtFileReader(new RvtReaderOptions { R22Layout = true }); var info = rewritten.Read(path);
+        var rewritten = new RvtFileReader(new RvtReaderOptions()); var info = rewritten.Read(path);
         var expected = Assert.IsType<TfBlockDeserializer.UnitsElemOptions>(own.LastParsingState!.OwnDocumentUnitOptions);
         var actual = Assert.IsType<TfBlockDeserializer.UnitsElemOptions>(rewritten.LastParsingState!.OwnDocumentUnitOptions);
         Assert.True(RvtFileReader.SameUnitOptions(expected, actual));

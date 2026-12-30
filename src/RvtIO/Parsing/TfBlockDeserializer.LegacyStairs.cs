@@ -33,9 +33,9 @@ internal static partial class TfBlockDeserializer
                 int offset = cursor.Pos;
                 ReadField(cursor, field, queue, 0, null);
                 if (queue.Count > 100_000) return null;
-                if (field is { Declaring: cls, Type: 14, Mods: 0, Ref: 20 } && cursor.Pos - offset == 4)
+                if (field is { Declaring: cls, Type: 14, Mods: 0, Ref: 20 } && cursor.Pos - offset == IdBytes)
                 {
-                    int id = BitConverter.ToInt32(data, offset);
+                    int id = ReadIdAt(data, offset);
                     if (field.Name == "m_bottomId") bottom = id;
                     else if (field.Name == "m_topId") top = id;
                     else if (field.Name == "m_stairsSymbolId") symbol = id;
@@ -86,12 +86,12 @@ internal static partial class TfBlockDeserializer
                 for (uint i = 0; i < count; i++)
                 {
                     double runPitch = ReadF64(cursor), runLength = ReadF64(cursor);
-                    int axisId = ReadI32(cursor);
-                    ReadI32(cursor);
-                    ReadI32(cursor);
-                    int runRisers = SkipIds();
-                    SkipIds();
-                    SkipIds();
+                    int axisId = ReadElementId(cursor);
+                    ReadElementId(cursor);
+                    ReadElementId(cursor);
+                    int runRisers = SkipRows(IdBytes);
+                    SkipRows(IdBytes);
+                    SkipRows(IdBytes); // center lines, none stored by the runs read here
                     if (i == 0) (pitch, length, risers, runId) = (runPitch, runLength, runRisers, axisId);
                 }
             }
@@ -109,7 +109,7 @@ internal static partial class TfBlockDeserializer
                 }
                 for (uint i = 0; i < count; i++)
                 {
-                    int id = ReadI32(cursor);
+                    int id = ReadElementId(cursor);
                     if (store.Kind == 'A')
                     {
                         string value = ReadString(cursor);
@@ -158,11 +158,11 @@ internal static partial class TfBlockDeserializer
         static string? Shown(int? on, (double X, double Y)? offset, string? value) =>
             on == 1 && offset != null && !string.IsNullOrWhiteSpace(value) && !value.Any(char.IsControl) ? value : null;
 
-        int SkipIds()
+        int SkipRows(int width)
         {
             uint count = ReadU32(cursor);
-            if (count > 100_000 || 4L * count > cursor.End - cursor.Pos) throw Fail;
-            cursor.Pos += 4 * (int)count;
+            if (count > 100_000 || (long)width * count > cursor.End - cursor.Pos) throw Fail;
+            cursor.Pos += width * (int)count;
             return (int)count;
         }
     }
@@ -184,8 +184,8 @@ internal static partial class TfBlockDeserializer
                 ReadField(cursor, field, queue, 0, null);
                 if (queue.Count > 100_000) return null;
                 if (field.Declaring != cls) continue;
-                if (field is { Name: "m_stairsId", Type: 14, Mods: 0, Ref: 20 } && cursor.Pos - offset == 4)
-                    stair = BitConverter.ToInt32(data, offset);
+                if (field is { Name: "m_stairsId", Type: 14, Mods: 0, Ref: 20 } && cursor.Pos - offset == IdBytes)
+                    stair = ReadIdAt(data, offset);
                 // The owning stair is checked for completeness before pairing. A saved symbol may
                 // still carry its incomplete flag even when its riser and boundary sources are valid.
                 if (field is { Name: "m_stairsBadRiserTread", Type: 1, Mods: 0 }

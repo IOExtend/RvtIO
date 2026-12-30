@@ -6,7 +6,6 @@ internal static partial class TfStreamWalker
 {
     private const int WindowStep = 16 * 1024 * 1024;
     private const int FullWalkWindow = WindowStep + 2 * MaxBlock + 16;
-    private static readonly byte[] TargetMarkers = [0xD7, 0xD6, 0x46];
 
     internal delegate void LocatedTargetVisitor(uint size, ushort classId, uint owner, PartitionChunks.Block block);
 
@@ -266,7 +265,8 @@ internal static partial class TfStreamWalker
     private static void ScanTargetSegment(PartitionChunks.WindowSource source, long start, int length, int limit,
         int maxBlock, HashSet<uint> targetIds, LocatedBlockVisitor visit)
     {
-        foreach (byte marker in TargetMarkers)
+        var markers = BlockMarkers.OfFile();
+        foreach (ushort marker in (ReadOnlySpan<ushort>)[markers.Current, markers.Earlier, markers.Curve])
             for (int position = 0; position < limit;)
             {
                 int stop = (int)Math.Min((long)position + WindowStep, limit);

@@ -21,7 +21,8 @@ public class ShadedViewportCylinderEdgeTests
     // A diamond column of four facets seen from the side: two facets face the viewer, meeting at x = 0, and the
     // silhouette runs at x = -1 and x = 1. The file keeps the facets without a mesh marker; their source face names
     // the cylinder half they came from.
-    private static (Element View, RvtDocument Document) Scene(bool markFacets, int surfaces, double sweep)
+    private static (Element View, RvtDocument Document) Scene(bool markFacets, int surfaces, double sweep,
+        bool? hiddenCopyFirst)
     {
         var view = new Element { Id = 300, CategoryId = (int)BuiltInCategory.OST_Views, NativeRecordClass = 1005 };
         Add(view, BuiltInParameter.VIEW_NAME, StorageType.String, "Pile");
@@ -52,6 +53,17 @@ public class ShadedViewportCylinderEdgeTests
                 OuterVertices = [ring(1)[i], ring(1)[next], ring(3)[next], ring(3)[i]],
             });
         }
+        if (hiddenCopyFirst is bool first)
+        {
+            var front = faces[4];
+            faces.Insert(first ? 4 : 5, new GeoFace
+            {
+                CurvedSurface = true, Normal = front.Normal, GeometryNode = front.GeometryNode,
+                RenderStyleId = front.RenderStyleId, SourceFace = front.SourceFace, AnalyticCylinderRadius = front.AnalyticCylinderRadius,
+                AnalyticCylinderAxis = front.AnalyticCylinderAxis, AnalyticCylinderOrigin = front.AnalyticCylinderOrigin,
+                OuterVertices = front.OuterVertices, GInfoFlags = 0x000882E4u,
+            });
+        }
         var pile = new Element
         {
             Id = 400, CategoryId = Category,
@@ -61,6 +73,7 @@ public class ShadedViewportCylinderEdgeTests
                 MeshNodes = [new GeometryNode(11, 0, [Half(11, 0, sweep), Half(12, Math.PI, sweep)], 1)],
             },
         };
+        if (hiddenCopyFirst.HasValue) ElementBuilder.DeduplicateExactFaces(pile.Geometry!);
         var concrete = new Element { Id = 502 };
         Add(concrete, BuiltInParameter.MATERIAL_PARAM_COLOR, StorageType.Integer, 0x808080);
         Add(concrete, BuiltInParameter.MATERIAL_PARAM_TRANSPARENCY, StorageType.Integer, 50);
@@ -86,9 +99,9 @@ public class ShadedViewportCylinderEdgeTests
         };
     }
 
-    private static PdfRasterImage Render(bool markFacets, int surfaces = 7, double sweep = Math.PI)
+    private static PdfRasterImage Render(bool markFacets, int surfaces = 7, double sweep = Math.PI, bool? hiddenCopyFirst = null)
     {
-        var (view, document) = Scene(markFacets, surfaces, sweep);
+        var (view, document) = Scene(markFacets, surfaces, sweep, hiddenCopyFirst);
         var page = new PdfDocument().AddPage(new PdfPageSize(200, 200));
         ShadedViewport.Render(page, document, view, 100, 100, 100);
         return Assert.IsType<PdfRasterImage>(Assert.Single(page.Images));
@@ -120,6 +133,16 @@ public class ShadedViewportCylinderEdgeTests
 
         var (red, green, blue) = Pixel(image, image.Width / 2, image.Height / 2);
         Assert.True(green > 100 && blue > 100, $"the joint is ({red}, {green}, {blue})");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AHiddenCopyDoesNotChangeTheCylinderOutline(bool hiddenCopyFirst)
+    {
+        var expected = Render(markFacets: true);
+        var actual = Render(markFacets: true, hiddenCopyFirst: hiddenCopyFirst);
+        Assert.Equal(expected.Rgb, actual.Rgb);
     }
 
     [Fact]

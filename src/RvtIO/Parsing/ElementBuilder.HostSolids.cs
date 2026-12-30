@@ -38,7 +38,9 @@ internal static partial class ElementBuilder
         {
             // Finalization assigns TypeId after archiving. The stored envelope need not equal the sum of vertically arranged layers.
             if (state.SystemOccurrenceTypeIds.GetValueOrDefault((uint)element.Id) is not { BlockCount: 1, TypeId: > 0 and int typeId }) return;
-            double? width = OwnBasicWallTypeWidth(state, (uint)typeId);
+            // The extent of a grid with sweeps counts only because WallArea needs two sides of the wall exactly that far apart.
+            double? width = OwnBasicWallTypeWidth(state, (uint)typeId)
+                ?? (state.WallTypeSweptGridWidthFeet.TryGetValue((uint)typeId, out double swept) ? swept : null);
             // A curtain wall type has neither a basic wall width nor layers, and Revit lists no Volume for its wall.
             if (width != null || (state.CompoundLayers.GetValueOrDefault((uint)typeId)?.Sum(layer => layer.ThicknessFt) > 0))
                 element.SolidSizes = new(volume, planar && width is double validatedWidth ? WallArea(faces, validatedWidth,

@@ -17,15 +17,16 @@ internal static partial class TfBlockDeserializer
 
     internal static DatumHead? ExtractDatumHead(byte[] data, int start, uint size, ushort classId)
     {
+        var header = BlockHeader.Narrow;
         if (classId is not (2109 or 2301) || start < 0 || size > int.MaxValue
-            || (long)start + 16 + size > data.Length || size < 6
-            || BitConverter.ToUInt32(data, start + 8) != size
-            || BitConverter.ToUInt16(data, start + 12) != classId) return null;
-        int end = start + 12 + (int)size;
+            || header.End(start, size) > data.Length || size < 6
+            || BitConverter.ToUInt32(data, start + header.SizeOffset) != size
+            || header.ClassTag(data, start) != classId) return null;
+        int end = (int)header.FieldsEnd(start, size);
         if (BitConverter.ToUInt32(data, end) != size) return null;
         var fields = SerializationFields(classId);
         if (fields == null || !HasExactSchemaField(fields, classId, "m_familyTagId", 14, 0, 20)) return null;
-        var cursor = new Cursor { D = data, Pos = start + 14, End = end, RootClassId = classId };
+        var cursor = new Cursor { D = data, Pos = start + header.FieldsOffset, End = end, RootClassId = classId };
         var queue = new List<(ushort Cls, uint Id)>();
         int owner = -1, symbol = -1, position = -1, levelLineCategory = 0;
         int? centerStyle = null;
@@ -35,16 +36,16 @@ internal static partial class TfBlockDeserializer
         {
             foreach (var field in fields)
             {
-                if (field is { Declaring: 37, Name: "m_id", Type: 14, Mods: 0, Ref: 20 }) owner = ReadI32(cursor);
+                if (field is { Declaring: 37, Name: "m_id", Type: 14, Mods: 0, Ref: 20 }) owner = ReadElementId(cursor);
                 else if (classId == 2301 && field is { Declaring: 624, Name: "m_lineAndTextAttr", Type: 14, Mods: 0, Ref: null })
                 {
                     // Inline LineAndTextAttr holds the projection category after its font ID.
-                    ReadI32(cursor);
-                    levelLineCategory = ReadI32(cursor);
+                    ReadElementId(cursor);
+                    levelLineCategory = ReadElementId(cursor);
                     if (!cursor.Take(7)) throw Fail;
                 }
                 else if (field.Declaring == classId && field is { Name: "m_familyTagId", Type: 14, Mods: 0, Ref: 20 })
-                    symbol = ReadI32(cursor);
+                    symbol = ReadElementId(cursor);
                 else if (field is { Declaring: 2109, Name: "m_bubbleLocInElev", Type: 4, Mods: 0 })
                     position = ReadI32(cursor);
                 else if (field is { Declaring: 2109, Name: "m_endSegmentsLength", Type: 7, Mods: 0 })
@@ -68,18 +69,19 @@ internal static partial class TfBlockDeserializer
     internal static ViewDatumExtents? ExtractViewDatumExtents(byte[] data, int start, uint size, ushort classId)
     {
         const ushort extentElement = 1471, datumRecord = 1054, leaderRecord = 622, sectionRecord = 886;
+        var header = BlockHeader.Narrow;
         if (classId != extentElement || start < 0 || size > int.MaxValue
-            || (long)start + 16 + size > data.Length || size < 6
-            || BitConverter.ToUInt32(data, start + 8) != size
-            || BitConverter.ToUInt16(data, start + 12) != classId) return null;
-        int end = start + 12 + (int)size;
+            || header.End(start, size) > data.Length || size < 6
+            || BitConverter.ToUInt32(data, start + header.SizeOffset) != size
+            || header.ClassTag(data, start) != classId) return null;
+        int end = (int)header.FieldsEnd(start, size);
         if (BitConverter.ToUInt32(data, end) != size) return null;
 
         var fields = SerializationFields(classId);
         if (fields == null || !HasExactSchemaField(fields, extentElement, "m_idExtents", 14, 80, null)
             || !HasExactSchemaField(fields, extentElement, "m_dbViewId", 14, 0, 20)
             || !HasExactSchemaField(fields, 37, "m_id", 14, 0, 20)) return null;
-        var cursor = new Cursor { D = data, Pos = start + 14, End = end, RootClassId = classId };
+        var cursor = new Cursor { D = data, Pos = start + header.FieldsOffset, End = end, RootClassId = classId };
         var queue = new List<(ushort Cls, uint Id)>();
         var datumIndices = new Dictionary<int, int>();
         var sectionIndices = new Dictionary<int, int>();
@@ -94,8 +96,8 @@ internal static partial class TfBlockDeserializer
         {
             foreach (var field in fields)
             {
-                if (field is { Declaring: 37, Name: "m_id" }) owner = ReadI32(cursor);
-                else if (field is { Declaring: extentElement, Name: "m_dbViewId" }) viewId = ReadI32(cursor);
+                if (field is { Declaring: 37, Name: "m_id" }) owner = ReadElementId(cursor);
+                else if (field is { Declaring: extentElement, Name: "m_dbViewId" }) viewId = ReadElementId(cursor);
                 else if (field is { Declaring: extentElement, Name: "m_dbViewNorm", Type: 7, Mods: 16, Cnt: 3 })
                     normal = ReadPoint();
                 else if (field is { Declaring: extentElement, Name: "m_idExtents" })
@@ -105,7 +107,7 @@ internal static partial class TfBlockDeserializer
                     emptyMap = count == 0;
                     for (int i = 0; i < count; i++)
                     {
-                        int datumId = ReadI32(cursor);
+                        int datumId = ReadElementId(cursor);
                         int index = queue.Count;
                         ReadPoly(cursor, queue);
                         if (queue.Count != index + 1) continue;
@@ -139,7 +141,7 @@ internal static partial class TfBlockDeserializer
                         else if (field is { Name: "m_bubbleEnd3d", Type: 7, Mods: 0 }) bubble3d = ReadF64(cursor);
                         else if (field is { Name: "m_endSegmentlengths", Type: 7, Mods: 16, Cnt: 2 })
                             endSegments = (ReadF64(cursor), ReadF64(cursor));
-                        else if (field is { Name: "m_dbViewId", Type: 14, Mods: 0, Ref: 20 }) recordViewId = ReadI32(cursor);
+                        else if (field is { Name: "m_dbViewId", Type: 14, Mods: 0, Ref: 20 }) recordViewId = ReadElementId(cursor);
                         else if (field is { Name: "m_endBubbleOverrides", Type: 2, Mods: 0 })
                         {
                             if (!cursor.Take(1)) throw Fail;

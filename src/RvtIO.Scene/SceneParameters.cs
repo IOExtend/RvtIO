@@ -87,6 +87,13 @@ internal sealed partial class SceneParameters
         bool hasListedLevel = parameters.Exists(parameter => parameter is { Id: (int)BuiltInParameter.LEVEL_PARAM, Value: int level } && level > 0
             && Caption(parameter) != null && BuiltInText(element, parameter, isType, hasPhase, IsExact(parameter)) != null);
         var derived = Derived(element, isType, recordClass, parameters).ToList();
+        // A displayable stored offset is the one Revit shows; the offset that follows from the placement is only its fallback.
+        const int freeHostOffset = (int)BuiltInParameter.INSTANCE_FREE_HOST_OFFSET_PARAM;
+        if (derived.Exists(value => value.Id == freeHostOffset)
+            && parameters.Find(parameter => parameter.Id == freeHostOffset) is { } storedOffset && IsStored(storedOffset)
+            && IsListed(element, freeHostOffset, hasListedLevel) && Caption(storedOffset) is not null
+            && BuiltInText(element, storedOffset, isType, hasPhase, IsExact(storedOffset)) is not null)
+            derived.RemoveAll(value => value.Id == freeHostOffset);
         bool hostIsWorkPlane = HostIsWorkPlane(element);
         // The host of a work plane as "Work Plane", and the place of that row; listed only where the element has no other.
         (int Index, string Name, string Text)? hostPlane = null;
@@ -268,6 +275,8 @@ internal sealed partial class SceneParameters
             return id == (int)BuiltInParameter.CURVE_ELEM_LENGTH || id == (int)BuiltInParameter.WALL_TOP_IS_ATTACHED && element.SerializedWallJoinedToTop != null
                 || id == (int)BuiltInParameter.WALL_BOTTOM_IS_ATTACHED && element.SerializedWallJoinedToBase != null
                 || IsGivenExactly(recordClass, id);
+        // A curved wall's base attachment is verified in the same record; its length is not derived, so only this flag is.
+        if (recordClass == "ArcWall" && id == (int)BuiltInParameter.WALL_BOTTOM_IS_ATTACHED && element.SerializedWallJoinedToBase != null) return true;
         if (!IsGivenExactly(recordClass, id)) return false;
         // The compact export takes these of a family instance from its solids and its stored fields; only the area of a system panel
         // is the one the reader holds.

@@ -324,7 +324,7 @@ internal static class RecordRouting
         for (int i = 0; i < chunks.Count; i++)
             if (PartitionChunks.LengthAt(chunks, i) != segmentLengths[i]) return null;
         var stored = chunks as PartitionChunks;
-        var result = new PartitionChunks(stored?.Store);
+        var result = new PartitionChunks(stored?.Store) { StreamName = stored?.StreamName };
         long chunkStart = 0;
         int next = 0;
         for (int i = 0; i < chunks.Count; i++)

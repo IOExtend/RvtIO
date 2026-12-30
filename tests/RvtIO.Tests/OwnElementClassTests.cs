@@ -794,6 +794,37 @@ public class OwnElementClassTests
         }
     }
 
+    // The same geometry takes more bytes in a file that stores its identifiers in eight bytes than in the layout of Revit 2022.
+    [Theory]
+    [InlineData(false, 1, 0, true)]
+    [InlineData(false, 1, 4, false)]
+    [InlineData(true, 1, 4, true)]
+    [InlineData(true, 2, 0, true)]
+    [InlineData(true, 2, 4, false)]
+    public void TheSizeLimitOfFramedGeometry_AllowsForTheIdentifiersOfAFileReadByItsOwnLayout(bool ownLayout, uint limits, uint over, bool decoded)
+    {
+        uint size = limits * BlockParser.MaxBlockSize + over;
+        byte[] block = new byte[16 + size];
+        BitConverter.GetBytes(789u).CopyTo(block, 0);
+        BitConverter.GetBytes(size).CopyTo(block, 8);
+        BitConverter.GetBytes((ushort)0x07D7).CopyTo(block, 12);
+        BitConverter.GetBytes(size).CopyTo(block, block.Length - 4);
+        var segments = new PartitionChunks(null);
+        segments.Add(block);
+        var state = new ParsingState
+        {
+            AllKnownIds = [789],
+            Chunks = segments,
+            FramedPartitions = [new PartitionFraming.Framed(segments, [new(103, 789, 0, block.Length)], 4)],
+        };
+        var pending = new List<BlockParser.PendingGRep>();
+
+        using (ownLayout ? OwnLayoutTestSupport.UseFile(OwnLayoutTestSupport.Shipped(), 8) : null)
+            RvtFileReader.ParseFramedBlocks(state, collectBlockOnlyIds: true, pending);
+
+        Assert.Equal(decoded ? [789u] : [], pending.Select(p => p.Eid));
+    }
+
     // TESTFILE.rvt is saved in five increments; reading it with and without the removal of the superseded copies changes the records around
     // the elements that one partition holds, but not their roots.
     [SkippableFact]

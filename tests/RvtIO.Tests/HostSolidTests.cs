@@ -106,6 +106,21 @@ public class HostSolidTests
         Assert.Null(sizes.Area);
     }
 
+    [Theory]
+    [InlineData(1, 80.0)]
+    [InlineData(1.5, null)] // the grid reaches past the sides of the wall: the extent is that of a sweep
+    public void WallOfATypeWithSweepsHasAnAreaOnlyWhenItsSidesAreAsFarApartAsTheGrid(double grid, double? area)
+    {
+        var wall = new Element { Id = 1, NativeRootClassName = "SWall", CategoryId = (int)BuiltInCategory.OST_Walls,
+            Geometry = Box(10, 1, 8, volume: 80), CutOutSteps = [] };
+        var state = new ParsingState();
+        state.SystemOccurrenceTypeIds[1] = (1, 3524, (int)Type);
+        state.WallTypeSweptGridWidthFeet[Type] = grid;
+        ElementBuilder.MeasureHostSolids(wall, state);
+        Assert.Equal(80, wall.SolidSizes!.Volume!.Value, 6);
+        Assert.Equal(area, wall.SolidSizes.Area is double value ? Math.Round(value, 6) : null);
+    }
+
     [Fact]
     public void GeometryOfAPlacedSymbolIsNotMeasured()
     {

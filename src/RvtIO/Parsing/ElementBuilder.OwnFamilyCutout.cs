@@ -84,6 +84,26 @@ internal static partial class ElementBuilder
             .Select(index => axis.OriginPoint[index] + parameter * axis.DirectionVector[index]).ToArray()).ToArray();
     }
 
+    /// <summary>A door or window of a file read by its own layout does not store the second host the Revit 2022 file stores: the other
+    /// walls it cuts are those whose through-cut step names it (the same for every door and window of a Revit 2022 file).</summary>
+    internal static void ApplyOwnExtraHosts(IReadOnlyList<Element> elements, ParsingState state)
+    {
+        if (!state.ReadsOwnLayout) return;
+        var wallsOfInsert = new Dictionary<int, SortedSet<int>>();
+        foreach (var wall in elements)
+            foreach (var step in wall.CutOutSteps ?? [])
+                if (step.ClassId == 4137 && step.Cutout)
+                {
+                    if (!wallsOfInsert.TryGetValue(step.ElementId, out var walls)) wallsOfInsert[step.ElementId] = walls = [];
+                    walls.Add(wall.Id);
+                }
+        foreach (var insert in elements)
+            if (insert is { Id: > 0, SerializedHostId: > 0, ExtraHostIds: null or { Count: 0 }, CategoryId: -2000023 or -2000014 }
+                && wallsOfInsert.TryGetValue(insert.Id, out var cut)
+                && cut.Where(id => id != insert.SerializedHostId).ToList() is { Count: > 0 } others)
+                insert.ExtraHostIds = others;
+    }
+
     /// <summary>Trimmed axis of a straight wall without a face-history trim: its location line bounded by the extreme parameters
     /// (along the curve driver) of the vertices of the vertical, non-parallel faces of its first solid.</summary>
     internal static void ApplySolidTrimmedAxis(IReadOnlyList<Element> elements)

@@ -77,14 +77,14 @@ public partial class RvtFileReader
                 if (item.Channel != 102 || item.Owner != (ulong)familyId) continue;
                 if (root != null) return null;
                 var (bytes, start, _) = frame.Bytes(item);
-                root = walker.Run(bytes, start + 12, item.Length - 16, BitConverter.ToUInt16(bytes, start + 12));
+                root = walker.Run(bytes, start + 12, item.Length - 16, BlockHeader.Narrow.ClassTag(bytes, start));
             }
             foreach (var (content, item) in items)
             {
                 if (content != key || !seen.Add(item.Owner)) continue;
                 var (bytes, start, _) = frame.Bytes(item);
                 int size = item.Length - 16;
-                ushort tag = BitConverter.ToUInt16(bytes, start + 12);
+                ushort tag = BlockHeader.Narrow.ClassTag(bytes, start);
                 ReadLegendRegionRecord(regions, bytes, start, (uint)size, tag, item.Owner, allowDefaultColor: true);
                 if (tag is not (838 or 1860)) continue;
                 var walk = walker.Run(bytes, start + 12, size, tag);

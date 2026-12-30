@@ -1412,7 +1412,7 @@ public class FamilyRevolutionTests
     [SkippableFact]
     public void EveryTypeOfACapWithAnEllipseInItsProfileIsComputed()
     {
-        var document = RvtDocument.Open(TestFiles.FindRelative("families/ellipse-revolution.rfa"), new RvtReaderOptions { R22Layout = true });
+        var document = RvtDocument.Open(TestFiles.FindRelative("families/ellipse-revolution.rfa"), new RvtReaderOptions());
         var family = document.RawData.Family!;
 
         var ellipse = Assert.Single(family.Records!.Lines, line => line.Ellipse != null).Ellipse!;

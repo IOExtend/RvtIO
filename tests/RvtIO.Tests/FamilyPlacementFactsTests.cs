@@ -18,12 +18,32 @@ public class FamilyPlacementFactsTests
     public void OnlyAFreeInstanceCanBeUnanchored(int references, int workPlane, int connectors, bool? unanchored)
     {
         var native = new TfBlockDeserializer.NativeParams();
+        native.Fields["1794:m_pCurveDriver"] = 0;
+        native.Fields["1794:m_useOffsetPos"] = 0;
         native.Fields["1794:m_refs#"] = references;
         native.Fields["1794:m_workPlaneBased"] = workPlane;
         native.Fields["1794:m_pConnectorManager"] = connectors;
         var element = new Element();
         ElementBuilder.ApplyFamilyPlacement(native, element);
         Assert.Equal(unanchored, element.InstanceIsUnanchored);
+    }
+
+    // A field that was not read is not a stored zero: the driver of an instance whose class has no mapping is not known to be none.
+    [Theory]
+    [InlineData("1794:m_pCurveDriver")]
+    [InlineData("1794:m_workPlaneBased")]
+    [InlineData("1794:m_useOffsetPos")]
+    [InlineData("1794:m_pConnectorManager")]
+    public void AnUnreadFieldOfTheGuardIsNotAStoredZero(string unread)
+    {
+        var native = new TfBlockDeserializer.NativeParams();
+        foreach (string field in new[] { "1794:m_pCurveDriver", "1794:m_workPlaneBased", "1794:m_useOffsetPos", "1794:m_pConnectorManager" })
+            native.Fields[field] = 0;
+        native.Fields["1794:m_refs#"] = 0;
+        Assert.True(native.Fields.Remove(unread));
+        var element = new Element();
+        ElementBuilder.ApplyFamilyPlacement(native, element);
+        Assert.Null(element.InstanceIsUnanchored);
     }
 
     [Fact]
