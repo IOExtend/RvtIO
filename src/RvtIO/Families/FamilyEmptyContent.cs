@@ -292,14 +292,18 @@ internal static class FamilyEmptyContent
         var symbols = (records.Symbols ?? []).ToDictionary(symbol => symbol.Id);
         var dropped = new HashSet<FamilyDimensionRecord>(ReferenceEqualityComparer.Instance);
         var left = new List<FamilyLeftOut>();
+        ILookup<int, FamilyDimensionRecord>? byWitness = null;
         foreach (var instance in instances.Where(instance => !instance.Shown && !instance.Pinned))
         {
             if (!symbols.TryGetValue(instance.SymbolId, out var own) || !symbols.TryGetValue(instance.MasterSymbolId, out var master))
                 continue;
-            var named = records.Dimensions.Where(d => d.References.Any(r => r.ElementId == instance.Id)).ToList();
+            // Index each dimension once per witness element; multiple tags of that element still name one dimension.
+            byWitness ??= records.Dimensions.SelectMany(d => d.References.Select(r => r.ElementId).Distinct(),
+                (dimension, id) => (dimension, id)).ToLookup(entry => entry.id, entry => entry.dimension);
+            if (!byWitness.Contains(instance.Id)) continue;
+            var named = byWitness[instance.Id];
             var ids = named.Select(d => d.Id).ToHashSet();
-            if (named.Count == 0
-                || !named.All(d => d is { IsAlignment: true, References: [var x, var y], SegmentFlags: [FamilyRules.LockedSegmentFlag],
+            if (!named.All(d => d is { IsAlignment: true, References: [var x, var y], SegmentFlags: [FamilyRules.LockedSegmentFlag],
                         SegmentValues: [var gap], DrivenSegments.Count: 0 } && d.HasKnownFlags && Math.Abs(gap) <= 1e-6
                     && d.ParameterIds.All(parameter => parameter == -1) && FamilyModelBuilder.AxisOf(d.Axis) != null
                     && x.SubTag == -1 && y.SubTag == -1 && (x.ElementId == instance.Id && planes.Contains(y.ElementId)
@@ -335,8 +339,8 @@ internal static class FamilyEmptyContent
                     && At(master, pair.second.Tag, pair.first.Axis) is double d && Math.Abs((a - b) - (c - d)) > 1e-6))
                 continue;
             // A label, a lock or an equality between planes drives them; an unlocked length does not.
-            if (!locks.All(held => standing.Contains(held.Plane) || records.Dimensions.Any(d => !d.OnlyShows && !ids.Contains(d.Id)
-                    && d.References.Any(r => r.ElementId == held.Plane) && d.References.All(r => planes.Contains(r.ElementId))
+            if (!locks.All(held => standing.Contains(held.Plane) || byWitness[held.Plane].Any(d => !d.OnlyShows && !ids.Contains(d.Id)
+                    && d.References.All(r => planes.Contains(r.ElementId))
                     && (d.IsEquality || d.ParameterIds.Any(parameter => parameter != -1)
                         || d.SegmentFlags.Contains(FamilyRules.LockedSegmentFlag)))))
                 continue;
