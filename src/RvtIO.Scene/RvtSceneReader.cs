@@ -133,6 +133,7 @@ public static class RvtSceneReader
         {
             R22Layout = options?.ReadSourceSceneGeometry != true,
             SceneOnly = true,
+            ReadSceneHostQuantities = true,
             ReadSourceSceneGeometry = options?.ReadSourceSceneGeometry == true,
             SystemFamilyNameLocale = "ENU",
             SeparateFacesWithDistinctOpenings = true,

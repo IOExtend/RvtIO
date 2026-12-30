@@ -1150,6 +1150,7 @@ public partial class RvtFileReader
         long elementsBuilt = 0;
         int archivedElements = 0;
         var archiveGeometry = _options.ArchiveSceneGeometry ?? _options.ArchiveExportGeometry;
+        bool measureHostSolids = _options.ReadSceneHostQuantities;
         var archiveParameters = _options.ArchiveSceneParameters;
         long geometryArchiveTicks = 0;
         long parameterArchiveTicks = 0;
@@ -1164,7 +1165,7 @@ public partial class RvtFileReader
         {
             long geometryStart = traceBuild ? Stopwatch.GetTimestamp() : 0;
             // The scene's quantities come from the faces, which are at hand until the element is archived.
-            if (_options.SceneOnly && archiveGeometry != null) ElementBuilder.MeasureHostSolids(element, state);
+            if (measureHostSolids && archiveGeometry != null) ElementBuilder.MeasureHostSolids(element, state);
             archiveGeometry?.Invoke(element);
             long parameterStart = traceBuild ? Stopwatch.GetTimestamp() : 0;
             if (archivedParameterReferences != null)
@@ -1385,7 +1386,7 @@ public partial class RvtFileReader
             releaseExportData: releasePartitions, releaseDecodedGeometry: releaseReaderState,
             detailLevelQuantities: _options.DetailLevelQuantities, passCompleted: finalizationProgress,
             sceneOnly: _options.SceneOnly);
-        if (_options.SceneOnly && archiveGeometry == null)
+        if (measureHostSolids && archiveGeometry == null)
             foreach (var element in rvtInfo.Elements) ElementBuilder.MeasureHostSolids(element, state);
         // The elements of the loaded families are processed among themselves, after the listed ones: they get what the family
         // types are computed from (whether a form is visible, say), and the rules over all elements do not see them with the rest.

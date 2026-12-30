@@ -131,6 +131,7 @@ internal static partial class Program
             SeparateFacesWithDistinctOpenings = profile == RvtIO.Ifc.IfcProfile.Current,
             // CSV uses the same element layout as GLB; --no-r22-layout keeps the 64-bit schema path alone.
             R22Layout = (needR22 && !noR22) || explicitR22,
+            ReadSceneHostQuantities = scenePath != null,
             PreserveWideLayout = (needIfcLayout || multiJson) && hasJsonOutput && !explicitR22 && !noR22,
             ResolveCurrentCopies = RvtIO.Cli.CurrentCopiesOption.Resolve(args),
         };
