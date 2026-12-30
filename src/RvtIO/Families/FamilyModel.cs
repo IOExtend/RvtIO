@@ -349,6 +349,12 @@ internal sealed record FamilyCombination(int ElementId, IReadOnlyList<int> Membe
 internal sealed record FamilyPlacement(int ElementId, int SymbolId, int MasterSymbolId, IReadOnlyList<int> Origin,
     double[][] Basis, long? VisibilityParameterId)
 {
+    /// <summary>The original placement has already selected this variant; its selectors are not forwarded.</summary>
+    internal bool SelectionResolved { get; init; }
+
+    internal FamilyPlacement WithSelectedSymbol(int symbol) => this with
+        { SymbolId = symbol, MasterSymbolId = symbol, SelectionResolved = true };
+
     /// <summary>Its place in an array of the family; null for an instance of none.</summary>
     public FamilyArrayPlace? Array { get; init; }
 

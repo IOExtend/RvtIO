@@ -82,8 +82,8 @@ public partial class FamilyTypeProgramTests
     [InlineData(typeof(FamilyRevolution), "Arcs Axis AxisAlong AxisPosition ElementId EndAngle EndAngleParameterId Gaps IsWholeTurn Lean Loops MaterialParameterId Materials Normal PlanePosition Sense StartAngle StartAngleParameterId VisibilityParameterId")]
     [InlineData(typeof(FamilyCombination), "ElementId Members Spared Voids")]
     [InlineData(typeof(FamilyStoredPlaces), "MaterialParameterId Parameters Variables VisibilityParameterId Why")]
-    // The symbols of a placement are read in C#, which calculates the formulas of the loaded family.
-    [InlineData(typeof(FamilyPlacement), "Array Basis ElementId Flex Leg MasterSymbolId Origin Spin SymbolId Turn VisibilityParameterId")]
+    // The symbols and the resolved selection are read in C#. The page gets the result for each type.
+    [InlineData(typeof(FamilyPlacement), "Array Basis ElementId Flex Leg MasterSymbolId Origin SelectionResolved Spin SymbolId Turn VisibilityParameterId")]
     // The turn of an instance by a labelled angle: the page turns the basis as C# does (spunBasis).
     [InlineData(typeof(FamilyAngleTurn), "Across Directed Factor Normal ParameterId Stored")]
     // The page turns an instance on a leg by what a type gives it; the equations that place it, the planes it is held by and the sign of its far plane are read in C# only.

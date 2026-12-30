@@ -309,7 +309,7 @@ public sealed class FamilyNestedTypeTests
             new FamilyData { Elements = [], Types = new(0, [savedType]), Records = SyntheticFamily.Leaf() with { Associations = [] } },
             new FamilyFormulas(null!, new WideBlockWalker.Walk(), new Dictionary<long, FamilyFormulas.Row>
             {
-                [Caption] = new(Caption, StorageType.String, null, false, new(Text: "saved")),
+                [Caption] = new(Caption, StorageType.String, null, false, new(Text: "saved")) { Name = "Caption" },
             }, []));
         var walk = new WideBlockWalker.Walk();
         if (chosenReads)
@@ -318,7 +318,7 @@ public sealed class FamilyNestedTypeTests
             new FamilyData { Elements = [], Types = new(0, [chosenType]), Records = SyntheticFamily.Leaf() with { Associations = [] } },
             new FamilyFormulas(null!, walk, new Dictionary<long, FamilyFormulas.Row>
             {
-                [ChosenCaption] = new(ChosenCaption, StorageType.String, null, false, new(Text: "chosen")),
+                [ChosenCaption] = new(ChosenCaption, StorageType.String, null, false, new(Text: "chosen")) { Name = "Caption" },
             }, []));
         var host = SyntheticFamily.Leaf() with
         {

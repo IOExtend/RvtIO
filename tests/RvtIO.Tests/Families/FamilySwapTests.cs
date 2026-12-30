@@ -1,5 +1,6 @@
 using RvtIO.Families;
 using RvtIO.Model;
+using RvtIO.Parsing;
 using Xunit;
 
 namespace RvtIO.Tests.Families;
@@ -9,50 +10,53 @@ namespace RvtIO.Tests.Families;
 public class FamilySwapTests
 {
     private const int Instance = 5, SavedSymbol = 30, ChosenSymbol = 40, Form = 3;
-    private const long HostWidth = 700, HostFinish = 701, SharedId = 800;
+    private const long HostWidth = 700, HostFinish = 701, HostChoice = 702, SharedId = 800;
+    private const int MasterSymbol = 31;
     // The ids the host has for the parameters of each family, and the ids each family has for them.
     private const long SavedWidth = 100, SavedDepth = 101, ChosenWidth = 200, ChosenDepth = 201, ChosenFinish = 202;
     private const long Width = 1, Depth = 2, Finish = 3, OtherWidth = 11, OtherDepth = 12, OtherFinish = 13;
 
-    private static NestedFamilyData Family(long hostFamily, Dictionary<long, long> pairs, params (long Id, string Name, StorageType Storage)[] parameters)
+    private static NestedFamilyData Family(long hostFamily, Dictionary<long, long> pairs,
+        (long Id, string Name, StorageType Storage)[] parameters, string? widthSpec = null)
     {
         var rows = parameters.ToDictionary(item => item.Id,
-            item => new FamilyFormulas.Row(item.Id, item.Storage, null, false, new(0)));
+            item => new FamilyFormulas.Row(item.Id, item.Storage, null, false, new(0))
+            { Name = item.Name, SpecType = item.Id == OtherWidth ? widthSpec : null });
         var type = new RvtFamilyType("", [.. parameters.Select(item =>
             new Parameter(new Definition { Id = (int)item.Id, Name = item.Name }) { Id = (int)item.Id, StorageType = item.Storage })]);
         return new(new(hostFamily, 1, hostFamily + 1, pairs), new FamilyData { Elements = [], Types = new(0, [type]) },
-            new FamilyFormulas(null!, null!, rows, []));
+            new FamilyFormulas(null!, new WideBlockWalker.Walk(), rows, []));
     }
 
     private static (NestedShape? Shape, NestedFamilyData Chosen) Swap(double savedDepth = 3, double? chosenDepth = 3,
         string widthName = "Width", bool twice = false, bool otherBinding = false, bool finished = false, bool finishGiven = false,
         bool turned = false, string other = "", bool shared = false, string? spec = null, bool driven = false, bool reporting = false,
-        int? ownMaterial = null, int style = -1, int hostStyleMaterial = 0, bool undefinedSelfPairs = false)
+        int? ownMaterial = null, int style = -1, int hostStyleMaterial = 0, bool undefinedSelfPairs = false,
+        bool omitFirstDepth = false, int selector = 0)
     {
         var saved = Family(900, new() { [SavedWidth] = Width, [SavedDepth] = Depth },
-            (Width, "Width", StorageType.Double), (Depth, "Depth", StorageType.Double));
+            [(Width, "Width", StorageType.Double), (Depth, "Depth", StorageType.Double)]);
         (long, string, StorageType)[] parameters = [(OtherWidth, widthName, StorageType.Double), (OtherDepth, "Depth", StorageType.Double),
             (OtherFinish, "Finish", StorageType.ElementId)];
         var chosen = Family(901, new() { [ChosenWidth] = OtherWidth, [ChosenDepth] = OtherDepth, [ChosenFinish] = OtherFinish },
-            twice ? [.. parameters, (14, widthName, StorageType.Double)] : parameters);
+            twice ? [.. parameters, (14, widthName, StorageType.Double)] : parameters, spec);
+        if (omitFirstDepth)
+        {
+            var full = chosen.Data.Types!.Types.Single();
+            chosen = chosen with { Data = new FamilyData { Elements = [], Types = new(1,
+                [full with { Parameters = [.. full.Parameters.Where(p => p.Id != OtherDepth)] }, full]) } };
+        }
         if (shared)
         {
             // One shared parameter both families hold under the same id, which the host's copy has too.
-            saved = Family(900, new() { [SharedId] = SharedId }, (SharedId, "Depth", StorageType.Double));
-            chosen = Family(901, new() { [SharedId] = SharedId }, (SharedId, "Depth", StorageType.Double));
+            saved = Family(900, new() { [SharedId] = SharedId }, [(SharedId, "Depth", StorageType.Double)]);
+            chosen = Family(901, new() { [SharedId] = SharedId }, [(SharedId, "Depth", StorageType.Double)]);
         }
-        if (spec != null) chosen.Data.Types!.Types[0].Parameters.Single(item => item.Id == OtherWidth).SpecType = spec;
         if (driven || reporting)
         {
-            var taken = Family(901, new(chosen.Link.HostToNested.ToDictionary()), (OtherWidth, "Width", StorageType.Double),
-                (OtherDepth, "Depth", StorageType.Double), (OtherFinish, "Finish", StorageType.ElementId));
-            var rows = new Dictionary<long, FamilyFormulas.Row>
-            {
-                [OtherWidth] = new(OtherWidth, StorageType.Double, driven ? 0 : null, reporting, new(0)),
-                [OtherDepth] = new(OtherDepth, StorageType.Double, null, false, new(0)),
-                [OtherFinish] = new(OtherFinish, StorageType.ElementId, null, false, new(0)),
-            };
-            chosen = taken with { Formulas = new FamilyFormulas(null!, null!, rows, []) };
+            var rows = chosen.Formulas.Declarations.ToDictionary();
+            rows[OtherWidth] = rows[OtherWidth] with { Formula = driven ? 0 : null, Reporting = reporting };
+            chosen = chosen with { Formulas = new FamilyFormulas(null!, new WideBlockWalker.Walk(), rows, []) };
         }
         if (undefinedSelfPairs)
             chosen = chosen with
@@ -91,15 +95,16 @@ public class FamilySwapTests
                 ? [new(Instance, SavedWidth, HostWidth), new(Instance, ChosenFinish, HostFinish)] : [new(Instance, SavedWidth, HostWidth)],
             Symbols =
             [
-                new FamilySymbolRecord(SavedSymbol, 900, [], new Dictionary<int, FamilyLocalPlane>())
+                new FamilySymbolRecord(SavedSymbol, 900, selector == 1 ? [new(SavedSymbol, -1, HostChoice)] : [], new Dictionary<int, FamilyLocalPlane>())
                 {
                     Values = shared ? new Dictionary<long, double> { [SharedId] = savedDepth }
                         : new Dictionary<long, double> { [SavedWidth] = 1, [SavedDepth] = savedDepth },
                 },
+                new FamilySymbolRecord(MasterSymbol, 900, selector == 2 ? [new(MasterSymbol, -1, HostChoice)] : [], new Dictionary<int, FamilyLocalPlane>()),
                 symbol,
             ],
         };
-        var placement = new FamilyPlacement(Instance, SavedSymbol, SavedSymbol, [], [[1, 0, 0], [0, 1, 0], [0, 0, 1]], null)
+        var placement = new FamilyPlacement(Instance, SavedSymbol, selector == 2 ? MasterSymbol : SavedSymbol, [], [[1, 0, 0], [0, 1, 0], [0, 0, 1]], null)
         {
             Spin = turned ? new(HostWidth, 0, 0, 1, 1) : null,
         };
@@ -109,8 +114,27 @@ public class FamilySwapTests
             Link = saved.Link, Model = new FamilyModel([], [], []), Formulas = saved.Formulas, TypeValues = new Dictionary<long, double>(),
             TurnedBy = other == "turned profile" ? SavedDepth : null,
         };
-        return (FamilyNested.Swapped(shape, was, saved, chosen, symbol, placement, host,
-            face => face.GeometryStyle > 0 ? hostStyleMaterial : 0), chosen);
+        var swapped = FamilyNested.Swapped(shape, was, saved, chosen, symbol, placement, host,
+            face => face.GeometryStyle > 0 ? hostStyleMaterial : 0);
+        if (selector != 0 && swapped != null)
+        {
+            // A selector of the newly chosen symbol is not a second choice for this placement.
+            var selected = symbol with { Associations = [new(ChosenSymbol, -1, HostFinish)] };
+            host = host with { Symbols = [.. host.Symbols!.Select(s => s.Id == ChosenSymbol ? selected : s)] };
+            var variant = new NestedPlacementState(swapped, new Dictionary<(int, FamilyFaceKey), GeoFace>());
+            var state = new NestedPlacementState(was, variant.Stored)
+            {
+                Variants = new Dictionary<int, NestedPlacementState> { [ChosenSymbol] = variant },
+            };
+            var values = new Dictionary<long, double> { [HostWidth] = 4, [HostChoice] = ChosenSymbol, [HostFinish] = SavedSymbol };
+            var (active, standing) = state.For(placement, host, values);
+            Assert.Same(variant, active);
+            var (resolved, refusal) = FamilyNested.Values(active.Shape, standing, host, values);
+            Assert.Null(refusal);
+            Assert.Equal(4, resolved![OtherWidth]);
+            Assert.Equal(3, resolved[OtherDepth]);
+        }
+        return (swapped, chosen);
     }
 
     [Fact]
@@ -143,6 +167,19 @@ public class FamilySwapTests
     [InlineData(3.0, null)]
     public void ANumberOfTheInstanceThatIsNotKnownIsRefused(double saved, double? chosen) =>
         Assert.Null(Swap(savedDepth: saved, chosenDepth: chosen).Shape);
+
+    [Theory]
+    [InlineData(3.0, true)]
+    [InlineData(9.0, false)]
+    [InlineData(null, false)]
+    public void AFirstTypeWithoutAnInstanceValueDoesNotRemoveItsDeclaration(double? chosen, bool taken) =>
+        Assert.Equal(taken, Swap(chosenDepth: chosen, omitFirstDepth: true).Shape != null);
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void ASelectorOnTheOriginalSymbolIsNotAForwardedBinding(int selector) =>
+        Assert.NotNull(Swap(selector: selector).Shape);
 
     // A shared parameter is paired by its id, not by its name; the instance keeps its number all the same.
     [Theory]

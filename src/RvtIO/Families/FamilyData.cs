@@ -67,7 +67,7 @@ internal sealed record NestedPlacementState(NestedShape Shape,
         // is cut with as the void it was read as, so a type that chooses another family for it is refused.
         if (Variants.Count == 0 || placement.Flex != null || Shape.IsCutter) return (this, placement);
         int chosen = FamilyNested.Chosen(placement, host, values);
-        return Variants.TryGetValue(chosen, out var variant) ? (variant, placement with { SymbolId = chosen, MasterSymbolId = chosen })
+        return Variants.TryGetValue(chosen, out var variant) ? (variant, placement.WithSelectedSymbol(chosen))
             : (this, placement);
     }
 

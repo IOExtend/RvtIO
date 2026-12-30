@@ -300,7 +300,7 @@ internal static class FamilyHeldPlaces
         var variants = new Dictionary<int, HeldCalc>();
         foreach (var (symbol, state) in prepared.Nested?.GetValueOrDefault(held.ElementId)?.Variants ?? new Dictionary<int, NestedPlacementState>())
         {
-            var standing = placement with { SymbolId = symbol, MasterSymbolId = symbol };
+            var standing = placement.WithSelectedSymbol(symbol);
             if (SameReferences(records, held, placement.SymbolId, symbol)
                 && Sources(records, standing, held, state.Shape, LoadedRecords(family, state.Shape)) is { } sources)
                 variants[symbol] = new HeldCalc(held, standing, state.Shape, sources, [], [.. sources.Select(source => source.Variable).OfType<int>()]);

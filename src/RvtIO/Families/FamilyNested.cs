@@ -123,8 +123,8 @@ internal static class FamilyNested
         HashSet<int>? Wanted(FamilyInstanceRecord instance)
         {
             var wanted = new HashSet<int> { instance.SymbolId, instance.MasterSymbolId };
-            var choices = choosing[instance.Id].Concat(wanted.SelectMany(id =>
-                symbols.TryGetValue(id, out var symbol) ? symbol.Associations.Where(a => a.ElementPropertyId == -1) : [])).ToList();
+            var choices = TypeSelectors(choosing[instance.Id], symbols.GetValueOrDefault(instance.SymbolId),
+                symbols.GetValueOrDefault(instance.MasterSymbolId));
             foreach (var chooser in choices)
                 foreach (var type in types.Types)
                     if (type.Parameters.FirstOrDefault(parameter => parameter.Id == chooser.FamilyParameterId)?.Value is int chosen)
@@ -441,34 +441,39 @@ internal static class FamilyNested
             || shape.Model.Combinations.Count > 0
             || was is not { Imports.Count: 0, Inner: null, IsCutter: false, TurnedBy: null }
             || placement is not { Array: null, Turn: null, Spin: null, Leg: null }
-            || saved.Data.Types is not { Types.Count: > 0 } || chosen.Data.Types is not { Types.Count: > 0 } types)
+            || saved.Data.Types is not { Types.Count: > 0 } || chosen.Data.Types is not { Types.Count: > 0 })
             return null;
         var pairs = SwappedPairs(saved, chosen);
         var swapped = shape.Relinked(chosen.Link with { HostToNested = pairs });
-        // The parameters the symbols themselves associate have to be the same ones.
+        // The selector belongs to the original placement, not to the bindings forwarded into the chosen family.
         var own = host.Symbols!.Single(item => item.Id == placement.SymbolId);
-        IEnumerable<(long, long)> Bound(IEnumerable<FamilyAssociation> associations) => Paired(associations.Select(association =>
-            association with { ElementPropertyId = pairs.GetValueOrDefault(association.ElementPropertyId, association.ElementPropertyId) }));
+        IEnumerable<(long, long)> Bound(IEnumerable<FamilyAssociation> associations) => Paired(associations
+            .Where(a => a.ElementPropertyId != -1).Select(a => a with
+            { ElementPropertyId = pairs.GetValueOrDefault(a.ElementPropertyId, a.ElementPropertyId) }));
         if (!Bound(symbol.Associations).SequenceEqual(Bound(SymbolAssociations(placement, host)))) return null;
         // An instance keeps its own numbers when its type changes, and which those are is not read: each number of the instance
         // that nothing gives must be one the chosen symbol holds, and the same where the saved family had it.
         var given = GivenByHost(swapped, placement with { SymbolId = symbol.Id, MasterSymbolId = symbol.Id }, host);
         var holds = Typed(swapped, symbol);
-        var had = Typed(swapped, own);
-        foreach (var parameter in types.Types[0].Parameters)
+        var had = Typed(was, own);
+        var former = saved.Link.HostToNested.Where(pair => pairs.ContainsKey(pair.Key) && saved.Formulas.Defines(pair.Value))
+            .ToLookup(pair => pairs[pair.Key], pair => pair.Value);
+        var savedByName = saved.Formulas.Declarations.Values.Where(row => !string.IsNullOrEmpty(row.Name)).ToLookup(row => row.Name);
+        foreach (var parameter in chosen.Formulas.Declarations.Values)
         {
             long id = parameter.Id;
-            // So is a text of the instance that a formula reads: it would take the one of the document.
-            if (parameter.StorageType == StorageType.String && chosen.Formulas.IsInstance(id) && chosen.Formulas.Reads(id)
-                && !given.Contains(id))
-                return null;
-            if (parameter.StorageType is not (StorageType.Double or StorageType.Integer) || !chosen.Formulas.IsInstance(id)
-                || given.Contains(id) || chosen.Formulas.Driven.Contains(id) || chosen.Formulas.Reporting.Contains(id))
+            if (!parameter.Instance || given.Contains(id) || parameter.Formula != null || parameter.Reporting)
                 continue;
+            if (parameter.Storage is not (StorageType.Double or StorageType.Integer))
+            {
+                // A formula reading an unbound text or element ID would take it from the document, not the instance.
+                if (chosen.Formulas.Reads(id)) return null;
+                continue;
+            }
             // The saved family has it too where one of its parameters is paired with it, by name or by being the same shared one.
-            if (!holds.TryGetValue(id, out double value)
-                || saved.Link.HostToNested.Keys.Any(key => pairs.GetValueOrDefault(key) == id)
-                    && !(had.TryGetValue(id, out double before) && before == value))
+            if (!holds.TryGetValue(id, out double value) || !double.IsFinite(value)
+                || former[id].Concat(savedByName[parameter.Name].Where(row => SameDeclaration(row, parameter)).Select(row => row.Id))
+                    .Any(old => !had.TryGetValue(old, out double before) || before != value))
                 return null;
         }
         // The material of a face that a parameter gives is that of the type of the document, unless the host gives it. One the face
@@ -487,19 +492,20 @@ internal static class FamilyNested
     {
         var pairs = chosen.Link.HostToNested.Where(pair => pair.Key != pair.Value || chosen.Formulas.Defines(pair.Value))
             .ToDictionary(pair => pair.Key, pair => pair.Value);
-        if (saved.Data.Types is not { Types.Count: > 0 } old || chosen.Data.Types is not { Types.Count: > 0 } types) return pairs;
-        var named = types.Types[0].Parameters.GroupBy(item => item.Definition.Name ?? "", StringComparer.Ordinal)
-            .Where(group => group.Key.Length > 0 && group.Count() == 1).ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
-        var former = old.Types[0].Parameters.DistinctBy(item => item.Id).ToDictionary(item => (long)item.Id);
+        var named = chosen.Formulas.Declarations.Values.Where(row => !string.IsNullOrEmpty(row.Name)).ToLookup(row => row.Name);
+        var former = saved.Formulas.Declarations;
         foreach (var (id, inner) in saved.Link.HostToNested)
-            if (!pairs.ContainsKey(id) && former.TryGetValue(inner, out var parameter) && named.TryGetValue(parameter.Definition.Name ?? "", out var same)
-                && same.StorageType == parameter.StorageType && same.SpecType == parameter.SpecType
-                && saved.Formulas.IsInstance(inner) == chosen.Formulas.IsInstance(same.Id)
+            if (!pairs.ContainsKey(id) && former.TryGetValue(inner, out var parameter) && named[parameter.Name].ToArray() is [var same]
+                && SameDeclaration(parameter, same)
                 // One the chosen family calculates or measures takes nothing from the host.
-                && !chosen.Formulas.Driven.Contains(same.Id) && !chosen.Formulas.Reporting.Contains(same.Id))
+                && same.Formula == null && !same.Reporting)
                 pairs.Add(id, same.Id);
         return pairs;
     }
+
+    private static bool SameDeclaration(FamilyFormulas.Row first, FamilyFormulas.Row second) =>
+        first.Storage != StorageType.None && first.Storage == second.Storage && first.SpecType == second.SpecType
+        && first.Instance == second.Instance;
 
     private static IEnumerable<(long, long)> Paired(IEnumerable<FamilyAssociation> associations) =>
         associations.Select(association => (association.ElementPropertyId, association.FamilyParameterId)).Distinct().Order();
@@ -607,6 +613,7 @@ internal static class FamilyNested
         long chooser = 0;
         foreach (var association in AssociationsOf(placement, host))
         {
+            if (placement.SelectionResolved && association.ElementPropertyId == -1) continue;
             string parameter = association.FamilyParameterId.ToString(CultureInfo.InvariantCulture);
             if (!hostValues.TryGetValue(association.FamilyParameterId, out double value)) return No("underdetermined", parameter);
             // A text of the host is the place of that text among those of the types (see FamilyRecords.HostTexts).
@@ -758,11 +765,25 @@ internal static class FamilyNested
     internal static int Chosen(FamilyPlacement placement, FamilyRecords host, IReadOnlyDictionary<long, double> values)
     {
         int chosen = placement.SymbolId;
-        foreach (var association in AssociationsOf(placement, host).Where(association => association.ElementPropertyId == -1))
-            if (values.TryGetValue(association.FamilyParameterId, out double value) && value != placement.SymbolId && value != placement.MasterSymbolId)
+        foreach (var association in TypeSelectors(placement, host))
+        {
+            // Leave an unresolved choice on the original placement, where Values reports the missing input.
+            if (!values.TryGetValue(association.FamilyParameterId, out double value)) return placement.SymbolId;
+            if (value != placement.SymbolId && value != placement.MasterSymbolId)
                 chosen = (int)value;
+        }
         return chosen;
     }
+
+    internal static IEnumerable<FamilyAssociation> TypeSelectors(FamilyPlacement placement, FamilyRecords host) =>
+        TypeSelectors(host.Associations.Where(a => a.ElementId == placement.ElementId),
+            host.Symbols?.FirstOrDefault(symbol => symbol.Id == placement.SymbolId),
+            host.Symbols?.FirstOrDefault(symbol => symbol.Id == placement.MasterSymbolId));
+
+    /// <summary>Selectors in evaluation order: the instance, its saved symbol and its master symbol.</summary>
+    internal static IEnumerable<FamilyAssociation> TypeSelectors(IEnumerable<FamilyAssociation> instance,
+        FamilySymbolRecord? saved, FamilySymbolRecord? master) => instance.Concat(saved?.Associations ?? [])
+        .Concat(saved?.Id == master?.Id ? [] : master?.Associations ?? []).Where(a => a.ElementPropertyId == -1).Distinct();
 
     /// <summary>The parameters of the loaded family that parameters of the host give the instance.</summary>
     internal static HashSet<long> GivenByHost(NestedShape shape, FamilyPlacement placement, FamilyRecords host) =>

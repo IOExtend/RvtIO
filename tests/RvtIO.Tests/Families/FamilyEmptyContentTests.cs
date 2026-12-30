@@ -90,6 +90,28 @@ public class FamilyEmptyContentTests
         Assert.Equal(nothing, FamilyEmptyContent.InstanceDrawsNothing(Tree(family, (999, Part()), (998, Solid())), Instance));
     }
 
+    [Theory]
+    [InlineData(false, 66, false)]
+    [InlineData(true, 66, false)]
+    [InlineData(false, 67, false)]
+    [InlineData(true, 67, false)]
+    [InlineData(false, Symbol, true)]
+    [InlineData(true, Symbol, true)]
+    public void ASelectorOnEitherSymbolParticipatesInTheEmptinessProof(bool master, int choice, bool empty)
+    {
+        const int Master = 62;
+        var association = new FamilyAssociation(master ? Master : Symbol, -1, Choice);
+        var records = Instances(Placed(Instance) with { MasterSymbolId = Master }) with
+        {
+            Symbols = [Symbols[0] with { Associations = master ? [] : [association] },
+                Symbols[0] with { Id = Master, Associations = master ? [association] : [] }, Symbols[1]],
+        };
+        RvtFamilyType Type(int symbol) => new("", [new Parameter { Id = Choice, StorageType = StorageType.ElementId, Value = symbol }]);
+        var types = new RvtFamilyTypes(0, [Type(Symbol), Type(choice)]);
+        var family = Document([Nested(Instance)], records, types: types);
+        Assert.Equal(empty, FamilyEmptyContent.DrawsNothing(Tree(family, (999, Part()), (998, Solid()))));
+    }
+
     // A loaded family that chooses the type of an instance of its own by a parameter can be given one that draws.
     [Theory]
     // a parameter the instance takes; one its symbol takes; only what shows the instance

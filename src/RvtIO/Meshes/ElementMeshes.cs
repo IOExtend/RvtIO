@@ -1135,7 +1135,7 @@ public static class ElementMeshes
         FamilyData family, long familyId, NestedShape? shape, RevitFileInfo info, Func<GeoFace, int> materialOf)
     {
         var variants = new Dictionary<int, NestedPlacementState>();
-        foreach (var association in FamilyNested.AssociationsOf(placement, records).Where(item => item.ElementPropertyId == -1))
+        foreach (var association in FamilyNested.TypeSelectors(placement, records))
             foreach (var type in types.Types)
                 if (type.Parameters.FirstOrDefault(item => item.Id == association.FamilyParameterId)?.Value is int symbolId
                     && !variants.ContainsKey(symbolId) && records.Symbols!.FirstOrDefault(item => item.Id == symbolId) is { } symbol

@@ -32,24 +32,26 @@ internal static class FamilyEmptyContent
     {
         if (family.Data.Records is not { } records || records.Instances?.FirstOrDefault(i => i.Id == instanceId) is not { } instance)
             return false;
+        var symbols = (records.Symbols ?? []).ToDictionary(symbol => symbol.Id);
         var wanted = new HashSet<int> { instance.SymbolId, instance.MasterSymbolId };
         // A parameter that chooses the type of the instance (property -1) can give it any symbol a type of the family holds.
-        foreach (var association in records.Associations.Where(a => a.ElementId == instanceId && a.ElementPropertyId == -1))
+        var own = records.Associations.Where(a => a.ElementId == instanceId);
+        foreach (var association in FamilyNested.TypeSelectors(own, symbols.GetValueOrDefault(instance.SymbolId),
+                     symbols.GetValueOrDefault(instance.MasterSymbolId)))
         {
-            if (family.Data.Types is not { } types) return false;
+            if (family.Data.Types is not { Types.Count: > 0 } types) return false;
             foreach (var type in types.Types)
             {
                 if (type.Parameters.FirstOrDefault(p => p.Id == association.FamilyParameterId)?.Value is not int chosen) return false;
                 wanted.Add(chosen);
             }
         }
-        var symbols = (records.Symbols ?? []).ToDictionary(symbol => symbol.Id);
         // What the instance hands to its family can there choose the type of an instance, one that draws.
-        bool hands = records.Associations.Any(a => a.ElementId == instanceId
-                && a.ElementPropertyId is not -1 and not (long)BuiltInParameter.IS_VISIBLE_PARAM)
-            || wanted.Any(id => symbols.TryGetValue(id, out var symbol) && symbol.Associations.Count > 0);
+        bool hands = own.Any(a => a.ElementPropertyId is not -1 and not (long)BuiltInParameter.IS_VISIBLE_PARAM)
+            || wanted.Any(id => symbols.TryGetValue(id, out var symbol) && symbol.Associations.Any(a => a.ElementPropertyId != -1));
         return wanted.All(id => symbols.TryGetValue(id, out var symbol) && family.Loaded(symbol.FamilyId) is { } loaded
-            && !(hands && loaded.Data.Records?.Associations.Any(a => a.ElementPropertyId == -1) == true)
+            && !(hands && loaded.Data.Records is { } child && (child.Associations.Any(a => a.ElementPropertyId == -1)
+                || (child.Symbols ?? []).Any(s => s.Associations.Any(a => a.ElementPropertyId == -1))))
             && DrawsNothing(loaded, depth + 1));
     }
 

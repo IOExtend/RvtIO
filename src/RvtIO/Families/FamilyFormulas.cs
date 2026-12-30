@@ -35,6 +35,9 @@ internal sealed class FamilyFormulas
     {
         /// <summary>The parameter is one of the instance, whose value an instance keeps when its type changes.</summary>
         internal bool Instance { get; init; } = true;
+
+        internal string? Name { get; init; }
+        internal string? SpecType { get; init; }
     }
 
     internal readonly record struct Val(double Number = 0, string? Text = null);
@@ -64,6 +67,9 @@ internal sealed class FamilyFormulas
 
     /// <summary>Whether the document has the parameter.</summary>
     internal bool Defines(long id) => _rows.ContainsKey(id);
+
+    /// <summary>The declarations of the family, even when a type omits a value for one of them.</summary>
+    internal IReadOnlyDictionary<long, Row> Declarations => _rows;
 
     /// <summary>Whether <paramref name="id"/> is a parameter of the instance: unknown parameters count as such.</summary>
     internal bool IsInstance(long id) => !_rows.TryGetValue(id, out var row) || row.Instance;
@@ -166,7 +172,8 @@ internal sealed class FamilyFormulas
             var rows = new Dictionary<long, Row>();
             foreach (var named in store.Rows)
             {
-                var storage = FamilyRecordReader.StorageOf(walker, bodies, ids, named.Id);
+                var parameter = FamilyRecordReader.Describe(walker, bodies, ids, named.Id);
+                var storage = parameter.Storage;
                 int? formula = named.Fields[1].Integer != 0 ? ParameterFormulaEvaluator.ChildSlot(named.Fields[1], family) : null;
                 var stored = storage switch
                 {
@@ -175,7 +182,8 @@ internal sealed class FamilyFormulas
                     StorageType.String => new Val(Text: named.Fields[0].Text ?? ""),
                     _ => default,
                 };
-                if (!rows.TryAdd(named.Id, new(named.Id, storage, formula, named.Fields[7].Integer != 0, stored) { Instance = named.Instance != 0 }))
+                if (!rows.TryAdd(named.Id, new(named.Id, storage, formula, named.Fields[7].Integer != 0, stored)
+                    { Instance = named.Instance != 0, Name = parameter.Definition.Name, SpecType = parameter.Units?.SpecType }))
                     throw ParameterWriter.Unverified($"The family stores parameter {named.Id} twice.");
             }
             return (new FamilyFormulas(walker, family, rows, ReadTables(family)), null);
