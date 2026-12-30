@@ -642,17 +642,17 @@ public static class ElementMeshes
         return result;
     }
 
-    /// <summary>The faces an instance taken from the file has: its curved ones refined where drawn smooth.</summary>
+    /// <summary>The faces an instance taken from the file has: its curved ones refined where drawn smooth and the instance is one
+    /// to cut finer (<see cref="CarriedInstance.Cut"/>).</summary>
     internal static IReadOnlyList<GeoFace> KeptFaces(CarriedInstance instance, bool smooth) =>
-        smooth ? SurfaceRefinement.Refine(instance.Faces) : instance.Faces;
+        smooth && instance.Cut ? SurfaceRefinement.Refine(instance.Faces) : instance.Faces;
 
     /// <summary>The triangles of an instance taken from the file, where the file has it; smooth as the saved shape of a family
     /// is drawn.</summary>
     internal static (List<TriangleMesh> Meshes, int Failed) CarriedMeshes(CarriedInstance instance, Func<GeoFace, int> materialOf,
         bool smooth)
     {
-        var (meshes, failed) = Triangulate(smooth && instance.Cut ? SurfaceRefinement.Refine(instance.Faces) : instance.Faces,
-            materialOf, false, smooth);
+        var (meshes, failed) = Triangulate(KeptFaces(instance, smooth), materialOf, false, smooth);
         return (meshes.ConvertAll(Welded), failed);
     }
 
