@@ -626,12 +626,12 @@ internal sealed record FamilyArrayPlace(int ArrayId, long? CountParameterId, int
 
     /// <summary>The refusal of a type whose count the file does not store the members for; null for one it does.</summary>
     /// <param name="values">The values of the type.</param>
-    /// <param name="unseen">Whether the members not stored for make no difference: the type shows none.</param>
-    public RvtFamilyRefusal? Refusal(IReadOnlyDictionary<long, double> values, bool unseen = false) =>
+    /// <param name="unseen">Checks whether the type hides all members of the given array, if its count would otherwise be refused.</param>
+    public RvtFamilyRefusal? Refusal(IReadOnlyDictionary<long, double> values, Func<int, bool>? unseen = null) =>
         RadiusParameterId is long radius && !(values.GetValueOrDefault(radius, double.NaN) > 1e-6) ? new("unsupported-construct", $"radius of array {ArrayId}")
         : Count(values) is int count && count >= 2
-            && (unseen || (count <= Stored || Cutter && !LastHeld && Stored >= 2 && count <= MaxCutterMembers)
-                && (!LastHeld || count == Stored)) ? null
+            && ((count <= Stored || Cutter && !LastHeld && Stored >= 2 && count <= MaxCutterMembers)
+                && (!LastHeld || count == Stored) || !BetweenRead && unseen?.Invoke(ArrayId) == true) ? null
         : new("unsupported-construct", $"count of array {ArrayId}");
 }
 

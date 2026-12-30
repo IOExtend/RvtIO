@@ -150,11 +150,22 @@ internal sealed record FamilyPreparation(FamilyModel? Model,
     public RvtFamilyRefusal? UnstoredCount(IReadOnlyDictionary<long, double> values)
     {
         if (Model is not { } model) return null;
-        bool Unseen(FamilyArrayPlace array) => !array.BetweenRead
-            && model.Placements.Where(member => member.Array?.ArrayId == array.ArrayId)
-                .All(member => !Meshes.ElementMeshes.IsShown(member.VisibilityParameterId, values));
-        return model.Placements.Select(placement => placement.Array is { } array ? array.Refusal(values, Unseen(array)) : null)
-            .FirstOrDefault(refusal => refusal != null);
+        // Most types need no hidden-array exception. Look up members only on the first eligible mismatch.
+        ILookup<int, FamilyPlacement>? members = null;
+        HashSet<int>? hidden = null;
+        bool Unseen(int arrayId)
+        {
+            hidden ??= [];
+            if (hidden.Contains(arrayId)) return true;
+            members ??= model.Placements.Where(member => member.Array != null).ToLookup(member => member.Array!.ArrayId);
+            // A visible array ends validation immediately, so only hidden arrays need caching.
+            return members[arrayId].All(member => !Meshes.ElementMeshes.IsShown(member.VisibilityParameterId, values))
+                && hidden.Add(arrayId);
+        }
+        Func<int, bool> unseen = Unseen;
+        foreach (var placement in model.Placements)
+            if (placement.Array?.Refusal(values, unseen) is { } refusal) return refusal;
+        return null;
     }
 
     /// <summary>The refusal of a type that gives a revolution no turn (<see cref="FamilyRevolution.TurnedBy"/>), whether it
