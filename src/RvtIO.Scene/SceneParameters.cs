@@ -109,12 +109,12 @@ internal sealed class SceneParameters
     {
         (int)BuiltInParameter.INSTANCE_SILL_HEIGHT_PARAM =>
             (CompactHeaderCategory.Of(element) ?? element.CategoryId) is (int)BuiltInCategory.OST_Doors or (int)BuiltInCategory.OST_Windows
-            && element.FamilyCurveDriver == FamilyCurveDriverKind.None && FamilyOf(element)?.FamilyInstancesHaveSill == true,
+            && element.FamilyCurveDriver == FamilyCurveDriverKind.None && FamilyOf(element)?.FamilyInstancesHaveSill == true
+            && PlacementAllowsHostHeights(element),
         (int)BuiltInParameter.INSTANCE_FREE_HOST_OFFSET_PARAM =>
             element.FamilyCurveDriver == FamilyCurveDriverKind.Generic
             || element.FamilyCurveDriver == FamilyCurveDriverKind.None && FamilyOf(element)?.FamilyInstancesHaveHostOffset == true
-                && element.InstanceIsAdaptiveComponent != true
-                && !(element.InstanceReferenceCount is > 0 && element.InstanceUsesOffsetPosition == true)
+                && PlacementAllowsHostHeights(element)
                 && CompactHeaderCategory.Of(element) != (int)BuiltInCategory.OST_StructuralFoundation,
         // Listed with a symbolic representation of the family (CompactFramingUserData), but not for a brace.
         (int)BuiltInParameter.STRUCTURAL_STICK_SYMBOL_LOCATION =>
@@ -126,6 +126,11 @@ internal sealed class SceneParameters
     };
 
     private Element? FamilyOf(Element element) => _document.GetTypeElement(element)?.SymbolFamilyId is int family ? _document.GetElement(family) : null;
+
+    // What the instance itself must be for its sill height and its offset from the host to be listed: not an adaptive component,
+    // and, with references, not one that keeps its offset position.
+    private static bool PlacementAllowsHostHeights(Element element) => element.InstanceIsAdaptiveComponent != true
+        && !(element.InstanceReferenceCount is > 0 && element.InstanceUsesOffsetPosition == true);
 
     // The two grids of a curtain wall share their captions (Revit tells them apart by group), and their values are separate even
     // when equal.

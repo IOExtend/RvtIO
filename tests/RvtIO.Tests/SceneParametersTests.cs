@@ -515,30 +515,34 @@ public class SceneParametersTests
     [Theory]
     // no references: the offset flag is not consulted
     [InlineData(0, 897, 1, true)]
-    // an ordinary reference: the offset follows the stored flag
+    // an ordinary reference: both follow the stored flag
     [InlineData(1, 897, 0, true)]
     [InlineData(1, 897, 1, false)]
     // an adaptive component: FlexGeomInstFamRef as the first reference
     [InlineData(1, 1903, 0, false)]
-    public void OffsetFromHostFollowsTheReferencesAndTheOffsetFlagOfTheInstance(int references, int firstReference, int useOffsetPosition, bool listed)
+    public void SillAndOffsetFromHostFollowTheReferencesAndTheOffsetFlagOfTheInstance(int references, int firstReference, int useOffsetPosition, bool listed)
     {
-        var state = new ParsingState();
-        var native = state.NativeParams[102] = new TfBlockDeserializer.NativeParams();
-        native.Fields["1794:m_pCurveDriver"] = 0;
-        native.Fields["1794:m_refs#"] = references;
-        native.Fields["1794:m_refs@0"] = firstReference;
-        native.Fields["1794:m_useOffsetPos"] = useOffsetPosition;
-        var instance = new Element { Id = 102, CategoryId = (int)BuiltInCategory.OST_Furniture, NativeHeaderCategoryId = (int)BuiltInCategory.OST_Furniture };
-        ElementBuilder.ApplyNativeParams(new RevitFileInfo { Elements = [instance] }, state, sceneOnly: true);
-        instance.Parameters.AddRange(
-        [
-            Stored(BuiltInParameter.INSTANCE_FREE_HOST_OFFSET_PARAM, 2.0),
-            Reference(BuiltInParameter.ELEM_TYPE_PARAM, 3),
-        ]);
-        var family = new Element { Id = 4, FamilyInstancesHaveHostOffset = true };
-        var info = new RevitFileInfo { Elements = [instance, new Element { Id = 3, SymbolFamilyId = 4 }, family] };
-        var names = new SceneParameters(RvtDocument.FromInfo(info)).Read(instance, isType: false).Select(property => property.Name).ToList();
-        Assert.Equal(listed, names.Contains("Offset from Host"));
+        foreach (var (category, parameter, caption, family) in new[]
+        {
+            (BuiltInCategory.OST_Doors, BuiltInParameter.INSTANCE_SILL_HEIGHT_PARAM, "Sill Height",
+                new Element { Id = 4, FamilyInstancesHaveSill = true }),
+            (BuiltInCategory.OST_Furniture, BuiltInParameter.INSTANCE_FREE_HOST_OFFSET_PARAM, "Offset from Host",
+                new Element { Id = 4, FamilyInstancesHaveHostOffset = true }),
+        })
+        {
+            var state = new ParsingState();
+            var native = state.NativeParams[102] = new TfBlockDeserializer.NativeParams();
+            native.Fields["1794:m_pCurveDriver"] = 0;
+            native.Fields["1794:m_refs#"] = references;
+            native.Fields["1794:m_refs@0"] = firstReference;
+            native.Fields["1794:m_useOffsetPos"] = useOffsetPosition;
+            var instance = new Element { Id = 102, CategoryId = (int)category, NativeHeaderCategoryId = (int)category };
+            ElementBuilder.ApplyNativeParams(new RevitFileInfo { Elements = [instance] }, state, sceneOnly: true);
+            instance.Parameters.AddRange([Stored(parameter, 2.0), Reference(BuiltInParameter.ELEM_TYPE_PARAM, 3)]);
+            var info = new RevitFileInfo { Elements = [instance, new Element { Id = 3, SymbolFamilyId = 4 }, family] };
+            var names = new SceneParameters(RvtDocument.FromInfo(info)).Read(instance, isType: false).Select(property => property.Name).ToList();
+            Assert.Equal(listed, names.Contains(caption));
+        }
     }
 
     [Theory]
