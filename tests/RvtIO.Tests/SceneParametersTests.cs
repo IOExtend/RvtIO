@@ -1011,9 +1011,43 @@ public class SceneParametersTests
             Parameters = [Stored(BuiltInParameter.INSTANCE_FREE_HOST_PARAM, "Basic Roof : Metal")],
         };
         Assert.Equal([("Work Plane", "Basic Roof : Metal")], ReadOfFamily(instance, new Element { UnhostedFamilyIsInPlace = false }));
-        // a face based family names the host
+        // the label of the element's own work plane is the one listed, not a second one from the host
         instance.Parameters.RemoveAll(parameter => parameter.DefinitionName == "ELEM_TYPE_PARAM");
+        instance.Parameters.Add(Stored(BuiltInParameter.SKETCH_PLANE_PARAM, "Level : Level 1"));
+        Assert.Equal([("Work Plane", "Level : Level 1")], ReadOfFamily(instance, new Element { UnhostedFamilyIsInPlace = false }));
+        // one that cannot be shown leaves the host's
+        instance.Parameters.RemoveAll(parameter => parameter.DefinitionName is "ELEM_TYPE_PARAM" or "SKETCH_PLANE_PARAM");
+        var unnamed = Reference(BuiltInParameter.SKETCH_PLANE_PARAM, 900);
+        unnamed.FromNativeFields = false;
+        instance.Parameters.Add(unnamed);
+        Assert.Equal([("Work Plane", "Basic Roof : Metal")], ReadOfFamily(instance, new Element { UnhostedFamilyIsInPlace = false }));
+        // a face based family names the host
+        instance.Parameters.RemoveAll(parameter => parameter.DefinitionName is "ELEM_TYPE_PARAM" or "SKETCH_PLANE_PARAM");
         Assert.Equal([("Host", "Basic Roof : Metal")], ReadOfFamily(instance, new Element()));
+    }
+
+    [Fact]
+    public void AFramingMemberWithAWorkPlaneHostListsThatPlaneOnly()
+    {
+        // its sketch plane is on no datum: without the host it would read "<not associated>"
+        var beam = new Element
+        {
+            Id = Instance, TypeId = Symbol, Placement = new InstancePlacement(null, -1, -1, Roof, true),
+            NativeRootClassName = "FamilyInstance", CategoryId = (int)BuiltInCategory.OST_StructuralFraming, AssocSketchPlaneId = 900,
+            Parameters = [Stored(BuiltInParameter.INSTANCE_FREE_HOST_PARAM, "Basic Roof : Metal")],
+        };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements =
+            [
+                beam, new Element { Id = Symbol, SymbolFamilyId = Family }, new Element { Id = Family, UnhostedFamilyIsInPlace = false },
+                new Element { Id = Roof, CategoryId = (int)BuiltInCategory.OST_Roofs },
+                new Element { Id = 900, NativeRootClassName = "SketchPlane", SketchPlaneDatumId = -1 },
+            ],
+        });
+        beam.Parameters.Add(Reference(BuiltInParameter.ELEM_TYPE_PARAM, Symbol));
+        var rows = new SceneParameters(document).Read(beam, false).Where(property => property.Name == "Work Plane");
+        Assert.Equal(["Basic Roof : Metal"], rows.Select(property => property.Value.Text));
     }
 
     [Fact]

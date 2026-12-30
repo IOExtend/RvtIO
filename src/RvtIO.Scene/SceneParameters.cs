@@ -50,12 +50,13 @@ internal sealed partial class SceneParameters
     internal List<SceneProperty> Read(Element element, bool isType)
     {
         var properties = new List<SceneProperty>();
-        void Add(int id, string name, string text) => properties.Add(new SceneProperty
+        static SceneProperty Property(int id, string name, string text) => new()
         {
             Name = name,
             Key = id < 0 ? "revit:bip:" + id.ToString(CultureInfo.InvariantCulture) : null,
             Value = SceneValue.FromText(text),
-        });
+        };
+        void Add(int id, string name, string text) => properties.Add(Property(id, name, text));
 
         // Several built-in parameters share a caption: the level of an instance is stored under up to three of them.
         var written = new HashSet<(string Name, string Text)>();
@@ -70,6 +71,8 @@ internal sealed partial class SceneParameters
             && ProducesLevel(element, parameter, recordClass, parameters, isType, hasPhase));
         var derived = Derived(element, isType, recordClass, parameters).ToList();
         bool hostIsWorkPlane = HostIsWorkPlane(element);
+        // The host of a work plane as "Work Plane", and the place of that row; listed only where the element has no other.
+        (int Index, string Name, string Text)? hostPlane = null;
         foreach (var parameter in parameters)
         {
             // Written below; what the reader holds under the same id is a default or an estimate.
@@ -82,12 +85,23 @@ internal sealed partial class SceneParameters
             if (hostIsWorkPlane && parameter.Id == (int)BuiltInParameter.INSTANCE_FREE_HOST_PARAM)
             {
                 if (Label((int)BuiltInParameter.SKETCH_PLANE_PARAM) is { } plane && BuiltInText(element, parameter, isType, hasPhase, isExact) is { } host)
-                    Add((int)BuiltInParameter.SKETCH_PLANE_PARAM, plane, host);
+                    hostPlane = (properties.Count, plane, host);
                 continue;
             }
             if ((parameter.Id < 0 ? BuiltInText(element, parameter, isType, hasPhase, isExact) : UserText(parameter, isType)) is { } text
                 && (parameter.Id > 0 || parameter.StorageType == StorageType.String || IsOfCurtainGrid(parameter.Id) || written.Add((caption, text))))
                 Add(parameter.Id, caption, text);
+        }
+        const int workPlane = (int)BuiltInParameter.SKETCH_PLANE_PARAM;
+        if (hostPlane is var (at, hostCaption, hostLabel))
+        {
+            var row = Property(workPlane, hostCaption, hostLabel);
+            if (!properties.Exists(property => property.Key == row.Key))
+            {
+                properties.Insert(at, row);
+                // The host is the work plane: the plane is not also "<not associated>".
+                derived.RemoveAll(value => value.Id == workPlane);
+            }
         }
         foreach (var (id, caption, text) in derived)
             if ((caption ?? Label(id)) is { Length: > 0 } name) Add(id, name, text);
