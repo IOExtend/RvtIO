@@ -134,10 +134,15 @@ internal sealed partial class SceneParameters
             (BuiltInParameter.STRUCTURAL_ELEVATION_AT_TOP, "Elevation at Top", recordClass == "Floor" ? sizes.Top : null, "autodesk.spec.aec:length"),
             (BuiltInParameter.STRUCTURAL_ELEVATION_AT_BOTTOM, "Elevation at Bottom", recordClass == "Floor" ? sizes.Bottom : null, "autodesk.spec.aec:length"),
         })
-            if (value is { } amount && !parameters.Exists(parameter => parameter.Id == (int)id
-                    && (IsStored(parameter) || IsDerived(element, recordClass, parameter.Id)))
+            if (value is { } amount && !parameters.Exists(parameter => parameter.Id == (int)id && HasExactQuantity(parameter))
                 && Measure(amount, spec) is { } text)
                 yield return ((int)id, caption, text);
+
+        // Match the ordinary mapper's exact-value gate for instance quantities, including its rule for derived values.
+        bool HasExactQuantity(Parameter parameter) => parameter is { StorageType: StorageType.Double, HasRevitValue: true }
+            && (IsStored(parameter) || !parameter.ReplacesNativeFields && IsDerived(element, recordClass, parameter.Id)
+                && parameters.Count(other => other.Id == parameter.Id) == 1)
+            && Caption(parameter) != null && BuiltInText(element, parameter, isType: false, hasPhase: false, isExact: true) != null;
     }
 
     // A member of an assembly lists the name of that assembly, which is the one of its type. Without the type the reader names the

@@ -341,13 +341,26 @@ internal class ParsingState : JsonReadFacts
     /// noted when <see cref="ReleaseRecordWalkTables"/> drops the records. Null while the records are kept.</summary>
     internal HashSet<uint>? WallFunctionBodyFallbacks { get; private set; }
 
+    private double? releasedProjectBasePointElevation;
+
+    /// <summary>The decoded internal Z of the project base point, or null when it is unknown.</summary>
+    internal double? ProjectBasePointElevation()
+    {
+        if (releasedProjectBasePointElevation is double elevation) return elevation;
+        foreach (var (id, point) in BasePointCoordinates)
+            if (Records.TryGetValue(id, out var record) && record.CategoryId == (int)BuiltIns.BuiltInCategory.OST_ProjectBasePoint)
+                return point.Internal is { Length: >= 3 } at && double.IsFinite(at[2]) ? at[2] : null;
+        return null;
+    }
+
     /// <summary>Drops the tables of the record walk that the finalization does not read: the strings of the records, the
     /// records themselves, and the ids and routes the walk used to choose what to read. The names of the parameter definitions
-    /// and the one fact the finalization reads from the records are kept. Only for a read that keeps no state after it returns,
+    /// and the facts the finalization reads from the records are kept. Only for a read that keeps no state after it returns,
     /// once every element is built and when no second finalization follows.</summary>
     internal void ReleaseRecordWalkTables()
     {
         SceneParameterNames ??= Parsing.ElementBuilder.CollectParameterDefinitionNames(this);
+        releasedProjectBasePointElevation = ProjectBasePointElevation();
         WallFunctionBodyFallbacks = Parsing.ElementBuilder.WallFunctionBodyFallbacks(this);
         ElemStrings = new();
         ElemScanStrings = new();

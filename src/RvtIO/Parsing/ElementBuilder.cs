@@ -7294,31 +7294,32 @@ internal static partial class ElementBuilder
         return applied;
     }
 
+    // The width a basic wall type decodes from its own record; null for any other element.
+    private static double? OwnBasicWallTypeWidth(ParsingState state, uint typeId)
+    {
+        if (!state.SystemTypeRoots.TryGetValue(typeId, out var root)
+            || root.BlockCount != 1 || root.ClassId != 512) return null;
+        if (!state.OwnSourceBasicWallWidths.TryGetValue(typeId, out double width))
+        {
+            if (!state.HostTypeCompoundStructures.TryGetValue(typeId, out var host)
+                || host.BlockCount != 1 || host.ClassId != 512
+                || !state.BasicWallTypeThicknessFeet.TryGetValue(typeId, out double? value)
+                || value is not double stored) return null;
+            width = stored;
+        }
+        return double.IsFinite(width) && width > 0 ? width : null;
+    }
+
     internal static int ApplyBasicWallTypeThickness(IReadOnlyList<Element> elements, ParsingState state,
         IReadOnlyDictionary<int, Element>? unique = null)
     {
         unique ??= BuildUniqueElementIndex(elements);
-        // The width a basic wall type decodes from its own record; null for any other element.
-        double? OwnWidth(int typeId)
-        {
-            if (!state.SystemTypeRoots.TryGetValue((uint)typeId, out var root)
-                || root.BlockCount != 1 || root.ClassId != 512) return null;
-            if (!state.OwnSourceBasicWallWidths.TryGetValue((uint)typeId, out double width))
-            {
-                if (!state.HostTypeCompoundStructures.TryGetValue((uint)typeId, out var host)
-                    || host.BlockCount != 1 || host.ClassId != 512
-                    || !state.BasicWallTypeThicknessFeet.TryGetValue((uint)typeId, out double? value)
-                    || value is not double stored) return null;
-                width = stored;
-            }
-            return double.IsFinite(width) && width > 0 ? width : null;
-        }
         foreach (var element in elements)
         {
             element.ValidatedWallTypeThicknessFeet = null;
             // The type keeps its width whether or not a wall is linked to it.
             element.ValidatedBasicWallTypeWidthFeet = element.Id > 0 && !element.IsBlockOnly && unique.ContainsKey(element.Id)
-                ? OwnWidth(element.Id) : null;
+                ? OwnBasicWallTypeWidth(state, (uint)element.Id) : null;
         }
         int applied = 0;
         foreach (var element in elements)
@@ -7326,7 +7327,7 @@ internal static partial class ElementBuilder
             if (element.Id <= 0 || !unique.ContainsKey(element.Id) || element.IsBlockOnly
                 || element.CategoryId != -2000011 || element.SerializedSystemTypeId is not int typeId
                 || !unique.ContainsKey(typeId)
-                || OwnWidth(typeId) is not double width) continue;
+                || OwnBasicWallTypeWidth(state, (uint)typeId) is not double width) continue;
             element.ValidatedWallTypeThicknessFeet = width;
             applied++;
         }

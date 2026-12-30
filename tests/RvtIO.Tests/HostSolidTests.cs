@@ -30,12 +30,26 @@ public class HostSolidTests
     }
 
     [Theory]
-    [InlineData(0, true)]
-    // the base point is off elevation zero: the elevations are not those Revit shows
-    [InlineData(3, false)]
-    public void FlatFloorHasItsSizes(double basePoint, bool elevations)
+    [InlineData(0.5, 1, 8d)]
+    [InlineData(0.5, 0.5, 8d)]
+    [InlineData(0, 1, null)]
+    public void WallAreaUsesValidatedEnvelopeNotLayerSum(double width, double layerSum, double? area)
     {
-        var floor = Measure("Floor", Box(10, 4, 1, volume: 40), basePoint: basePoint);
+        var wall = Measure("SWall", Box(1, 0.5, 8, volume: 4), width: width, layerSum: layerSum);
+        Assert.Equal(4, wall.SolidSizes!.Volume!.Value, 6);
+        Assert.Equal(area, wall.SolidSizes.Area);
+    }
+
+    [Theory]
+    [InlineData(0d, false, true)]
+    [InlineData(0d, true, true)]
+    // the base point is off elevation zero: the elevations are not those Revit shows
+    [InlineData(3d, false, false)]
+    [InlineData(3d, true, false)]
+    [InlineData(null, true, false)]
+    public void FlatFloorHasItsSizes(double? basePoint, bool releaseRecords, bool elevations)
+    {
+        var floor = Measure("Floor", Box(10, 4, 1, volume: 40), basePoint: basePoint, releaseRecords: releaseRecords);
         var sizes = floor.SolidSizes!;
         Assert.Equal((40d, 40d), Round(sizes.Volume, sizes.Area));
         Assert.Equal((28d, 1d), Round(sizes.Perimeter, sizes.Thickness));
@@ -107,16 +121,33 @@ public class HostSolidTests
         Assert.Null(Measure("FamilyInstance", clipped, category: BuiltInCategory.OST_StructuralFraming).SolidSizes);
     }
 
-    [Fact]
-    public void StoredVolumeIsKept()
+    [Theory]
+    [InlineData(1, "0.0283168 m³")]
+    [InlineData(1e30, "1.13267 m³")]
+    public void OnlyUsableStoredVolumeTakesPrecedence(double value, string expected)
     {
-        var wall = Measure("SWall", Box(10, 1, 8, volume: 80), width: 1);
-        wall.Parameters = [new Parameter
+        var floor = Measure("Floor", Box(10, 4, 1, volume: 40));
+        floor.Parameters = [new Parameter
         {
-            Id = (int)BuiltInParameter.HOST_VOLUME_COMPUTED, Value = 1d, FromNativeFields = true, StorageType = StorageType.Double,
+            Id = (int)BuiltInParameter.HOST_VOLUME_COMPUTED, Value = value, FromNativeFields = true, StorageType = StorageType.Double,
             Definition = new Definition { Id = (int)BuiltInParameter.HOST_VOLUME_COMPUTED, BuiltInParameter = "HOST_VOLUME_COMPUTED", Name = "Volume" },
         }];
-        Assert.Equal("0.0283168 m³", Properties(wall).Single(property => property.Name == "Volume").Text);
+        Assert.Equal(expected, Properties(floor).Single(property => property.Name == "Volume").Text);
+    }
+
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(0.025, false)]
+    public void ShallowSlopePreventsAllFlatFloorQuantities(double rise, bool flat)
+    {
+        var floor = Box(100, 4, 1, volume: 400);
+        foreach (var point in floor.Faces.SelectMany(face => face.OuterVertices!))
+            point[2] += point[0] * (rise / 100);
+        var element = Measure("Floor", floor);
+        if (flat)
+            Assert.Equal(new HostSolidSizes(400, 400, 208, 1, 1, 0), element.SolidSizes);
+        else
+            Assert.Null(element.SolidSizes);
     }
 
     [Fact]
@@ -144,16 +175,26 @@ public class HostSolidTests
 
     private static (double, double) Round(double? first, double? second) => (Math.Round(first!.Value, 6), Math.Round(second!.Value, 6));
 
-    private static Element Measure(string recordClass, GeometryData geometry, double width = 0, double basePoint = 0,
-        bool? cutout = false, BuiltInCategory category = BuiltInCategory.OST_Floors)
+    private static Element Measure(string recordClass, GeometryData geometry, double width = 0, double? basePoint = 0,
+        bool? cutout = false, BuiltInCategory category = BuiltInCategory.OST_Floors, double? layerSum = null, bool releaseRecords = false)
     {
         var element = new Element { Id = 1, NativeRootClassName = recordClass, CategoryId = (int)category, Geometry = geometry };
         if (cutout is { } cut) element.CutOutSteps = cut ? [(4137, 2, true)] : [];
         var state = new ParsingState();
         state.SystemOccurrenceTypeIds[1] = (1, 3524, (int)Type);
-        if (width > 0) state.CompoundLayers[Type] = [new CompoundLayer { ThicknessFt = width }];
-        state.Records[BasePoint] = new ElementRecord { ElemId = BasePoint, CategoryId = (int)BuiltInCategory.OST_ProjectBasePoint };
-        state.BasePointCoordinates[BasePoint] = ([0, 0, basePoint], [0, 0, 0]);
+        if ((layerSum ?? width) is > 0 and var thickness)
+            state.CompoundLayers[Type] = [new CompoundLayer { ThicknessFt = thickness }];
+        if (width > 0)
+        {
+            state.SystemTypeRoots[Type] = (1, 512, null);
+            state.OwnSourceBasicWallWidths[Type] = width;
+        }
+        if (basePoint is double z)
+        {
+            state.Records[BasePoint] = new ElementRecord { ElemId = BasePoint, CategoryId = (int)BuiltInCategory.OST_ProjectBasePoint };
+            state.BasePointCoordinates[BasePoint] = ([0, 0, z], [0, 0, 0]);
+        }
+        if (releaseRecords) state.ReleaseRecordWalkTables();
         ElementBuilder.MeasureHostSolids(element, state);
         return element;
     }
