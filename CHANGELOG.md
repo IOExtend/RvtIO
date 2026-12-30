@@ -23,8 +23,8 @@ API between minor releases.
     where a number or a material the instance then has is not known. A loaded family that stores no types is read as one type.
   - A type may give an instance of a loaded family another value of a parameter that nothing in the loaded family reads, nor what its
     formulas calculate from it, where a relation of the host measures to a plane of the instance.
-  - The one form of a model group is as long as the parameter tied to its start or end makes it, where no other group of that type is
-    placed (before, a type that gives that parameter another value was refused).
+  - The one form of a model group is as long as the parameter tied to its start or end makes it, where every group of the family
+    names its type and no other group of that type is placed (before, a type that gives that parameter another value was refused).
   - A form with a side that is not built (a spline, an ellipse or an arc copied from the edge of a cap) is kept as the file stores
     it: a type is drawn only where none of its places moves and its visibility and material are as saved.
   - A guide sketch no longer stops a family with places the relations leave free, where no guide is tied to such a place of a form.
