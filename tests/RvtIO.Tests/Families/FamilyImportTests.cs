@@ -351,6 +351,25 @@ public class FamilyImportTests
 
     private static readonly double[] Unmoved = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
 
+    // A closed triangle with the legs given, its edges following on as stored.
+    private static NativeGRepReader.PlanarFace Triangle(double across, double up)
+    {
+        NativeGRepReader.PlanarEdge Edge(NativeGRepReader.Uv from, NativeGRepReader.Uv to) =>
+            new(1, 0, 0, [from, to]);
+        var (a, b, c) = (new NativeGRepReader.Uv(0, 0), new NativeGRepReader.Uv(across, 0), new NativeGRepReader.Uv(0, up));
+        var loop = new NativeGRepReader.PlanarLoop(1, [Edge(a, b), Edge(b, c), Edge(c, a)]);
+        return new(1, 0, 1, 0, -1, new([0, 0, 0], [1, 0, 0], [0, 1, 0], [], 1), [loop]);
+    }
+
+    // A fill whose placed X values round to one value draws nothing, so the drawing is not taken; the same fill at the origin is.
+    [Fact]
+    public void A_filled_face_that_collapses_in_placement_is_not_taken()
+    {
+        double[] scale = [0.001, 0, 0, 0, 0.001, 0, 0, 0, 0.001];
+        Assert.Null(FamilyRecordReader.FilledFaces(Read(Triangle(4e-7, 4000)), 1, [.. scale, 4194304, 0, 0]));
+        Assert.Single(FamilyRecordReader.FilledFaces(Read(Triangle(4e-7, 4000)), 1, [.. scale, 0, 0, 0])!);
+    }
+
     // Eligibility to be taken along does not depend on whether the faces are refined: only a drawing is kept out of it.
     [Theory]
     [InlineData(false, false, true)]

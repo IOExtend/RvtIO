@@ -740,10 +740,43 @@ internal static class FamilyRecordReader
                 RenderStyleId = face.RenderStyleId is > 0 and <= int.MaxValue ? (int)face.RenderStyleId.Value : null,
             });
         }
-        return ElementBuilder.TransformGeometry(new GeometryData { Faces = faces }, transform)?.Faces is { } placed
-            && placed.Count == faces.Count ? placed : null;
+        if (ElementBuilder.TransformGeometry(new GeometryData { Faces = faces }, transform)?.Faces is not { } placed
+            || placed.Count != faces.Count) return null;
+        // A face keeps its area where it is placed: rounding can squeeze a fill onto a line, and it then draws nothing.
+        for (int i = 0; i < faces.Count; i++)
+            if (Area(faces[i].OuterVertices!) > 0 && Area(placed[i].OuterVertices!) <= Floor(placed[i].OuterVertices!)) return null;
+        return placed;
 
         static bool Meet(NativeGRepReader.Uv a, NativeGRepReader.Uv b) => Math.Abs(a.U - b.U) < 1e-9 && Math.Abs(a.V - b.V) < 1e-9;
+
+        // The area of a loop of points (Newell's method), which is zero for a loop on a line.
+        static double Area(IReadOnlyList<double[]> loop)
+        {
+            double x = 0, y = 0, z = 0;
+            for (int i = 0; i < loop.Count; i++)
+            {
+                var a = loop[i];
+                var b = loop[(i + 1) % loop.Count];
+                x += (a[1] - b[1]) * (a[2] + b[2]);
+                y += (a[2] - b[2]) * (a[0] + b[0]);
+                z += (a[0] - b[0]) * (a[1] + b[1]);
+            }
+            return Math.Sqrt(x * x + y * y + z * z) / 2;
+        }
+
+        // The area that the rounding of the placed coordinates can leave: a smaller one is noise, not a face.
+        static double Floor(IReadOnlyList<double[]> loop)
+        {
+            double largest = 1, perimeter = 0;
+            for (int i = 0; i < loop.Count; i++)
+            {
+                var a = loop[i];
+                var b = loop[(i + 1) % loop.Count];
+                largest = Math.Max(largest, Math.Max(Math.Abs(a[0]), Math.Max(Math.Abs(a[1]), Math.Abs(a[2]))));
+                perimeter += Math.Sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]));
+            }
+            return 1e-12 * largest * perimeter;
+        }
     }
 
     // The classes of the nodes of a stored geometry, null when it is not read to its end.
