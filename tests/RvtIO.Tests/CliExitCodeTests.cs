@@ -194,7 +194,12 @@ public class CliExitCodeTests
             if (indent) args = [..args, "--json-indent"];
             var (exit, error) = RunWithOutput(args);
             Assert.True(exit == RvtExitCodes.Success, error);
-            Assert.Contains("Cls", File.ReadAllText(compact));
+            // The minimal RVT has no compact class rows, so compare its actual compact output
+            // to the same export without the full JSON indentation switch.
+            string control = Path.Combine(directory, "control.json");
+            (exit, error) = RunWithOutput(rvt, "--compact-json", control, "--json-class-prefix", "Cls");
+            Assert.True(exit == RvtExitCodes.Success, error);
+            Assert.Equal(File.ReadAllText(control), File.ReadAllText(compact));
             Assert.Equal(indent, File.ReadAllText(full).Contains('\n'));
         }
         finally { Directory.Delete(directory, recursive: true); }
