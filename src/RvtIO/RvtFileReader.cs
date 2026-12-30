@@ -4151,6 +4151,8 @@ public partial class RvtFileReader
                     && frame.Partition != routed) continue;
                 // the item [owner:4][checksum:4][size:4][class:2 ...][size:4] is the block layout the walk hands over
                 ushort classId = frame.ReadBodyClass(record);
+                // A root of unknown class is not counted; it may compete with the root of a stair, so its owner keeps no copies.
+                if (classId == R22Transcoder.UnknownTag) state.UncountedRootOwners.Add(owner);
                 // A fully framed file seeds the class hint from the first project record of an id, as the walk did before the partial
                 // framing path existed; where a partition cannot be framed, only a verified root publishes it (below).
                 if (!classAndOwnPayloadsOnly && !state.ElemClassIdx.ContainsKey(owner)) state.ElemClassIdx[owner] = classId;
