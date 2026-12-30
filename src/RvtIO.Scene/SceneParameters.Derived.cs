@@ -229,12 +229,13 @@ internal sealed partial class SceneParameters
             // An asset the read does not hold may be the thermal one: the absence of a thermal asset is known only when every reference is read.
             var references = (material.References ?? []).Distinct().Select(_document.GetElement).ToList();
             if (references.Exists(asset => asset is null)) return null;
-            // Only a thermal asset has an emissivity.
+            // Only a thermal asset has an emissivity. A property set without one may still be it, its values unread, unless the file
+            // says it is of the structural kind.
             var assets = references.Where(asset =>
-                asset?.CategoryId == PropertySetCategory
-                && asset.ReadParameters.Any(p => p.Id == (int)BuiltInParameter.THERMAL_MATERIAL_PARAM_EMISSIVITY)).Take(2).ToList();
+                asset!.CategoryId == PropertySetCategory
+                && (asset.PropertySetType != StructuralPropertySet || HasEmissivity(asset))).Take(2).ToList();
             if (assets.Count == 0) continue;
-            if (assets.Count > 1) return null;
+            if (assets.Count > 1 || !HasEmissivity(assets[0]!)) return null;
             // A value counts only when Revit stores it: the unset sentinel of a double is a finite number too.
             double? Asset(BuiltInParameter parameter) =>
                 assets[0]!.ReadParameters.FirstOrDefault(p => p.Id == (int)parameter) is { HasRevitValue: true, Value: double v } && double.IsFinite(v) && v > 0 ? v : null;
@@ -250,4 +251,9 @@ internal sealed partial class SceneParameters
     }
 
     private const int PropertySetCategory = -2000924;
+    // PropertySetElement.m_propertySetType of a structural asset; a thermal one stores 2.
+    private const int StructuralPropertySet = 1;
+
+    private static bool HasEmissivity(Element asset) =>
+        asset.ReadParameters.Any(p => p.Id == (int)BuiltInParameter.THERMAL_MATERIAL_PARAM_EMISSIVITY);
 }

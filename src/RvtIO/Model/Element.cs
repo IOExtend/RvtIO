@@ -421,6 +421,7 @@ namespace RvtIO.Model
             internal (int ParamId, int TypeId)[]? RebarCovers;
             internal double? RebarCoverDistance;
             internal bool? FloorAnalyticalModel;
+            internal int? PropertySetType;
             internal int? NativePrimaryDesignOptionId;
             internal int? NativeDesignOptionSetId;
             internal string? NativeDesignOptionName;
@@ -2713,6 +2714,17 @@ namespace RvtIO.Model
             set
             {
                 if (value != null || _rare != null) RareDataForWrite().RebarCoverDistance = value;
+            }
+        }
+
+        /// <summary>PropertySetElement.m_propertySetType as stored: the kind of the asset; null when not read.</summary>
+        [JsonIgnore]
+        internal int? PropertySetType
+        {
+            get => _rare?.PropertySetType;
+            set
+            {
+                if (value != null || _rare != null) RareDataForWrite().PropertySetType = value;
             }
         }
 

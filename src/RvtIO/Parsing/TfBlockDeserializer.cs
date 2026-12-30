@@ -493,6 +493,8 @@ internal static partial class TfBlockDeserializer
         "2231:m_type", "485:m_stairsId",
         // Rebar cover: the CoverType of each face (CoverSettingsCell.m_stableFaceRefsMap) and the distance of a CoverType.
         "879:m_paramId", "879:m_setting", "880:m_length",
+        // The kind of a property set element, which tells a thermal asset from another whether or not its values were read.
+        "3073:m_propertySetType",
         // Curtain wall type grids: a null line spec is layout None; the specs that exist follow in this order.
         "513:m_oULineSpec", "513:m_oVLineSpec", "1169:m_layoutType", "1169:m_spacing", "1169:m_adjustBorder",
         "3789:m_connectionType@0", "3789:m_connectionType@1", "3775:m_connectionType@0", "3775:m_connectionType@1",

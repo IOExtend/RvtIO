@@ -131,6 +131,27 @@ public class SceneParametersTests
         Assert.DoesNotContain("Thermal Mass", listed);
     }
 
+    // a property set without an emissivity is another kind of asset only where the file says it is structural
+    [Theory]
+    [InlineData(1, true)]
+    [InlineData(2, false)] // the thermal asset, its values unread
+    [InlineData(null, false)]
+    public void APropertySetWithoutItsValuesIsNotTakenForNoThermalAsset(int? kind, bool none)
+    {
+        var fields = new HostTypeFields(-1, 0, 2, 1, -1) { Layers = [(0.5, 20)] };
+        var asset = ThermalAsset(30);
+        asset.PropertySetType = kind;
+        asset.Parameters.RemoveAt(0); // the emissivity row
+        var names = ReadType("CompoundCeilingType", fields, Material(20, "Wool", 30), asset).Select(p => p.Name).ToList();
+        Assert.Equal(none, names.Contains("Thermal Resistance (R)"));
+        Assert.Equal(none, names.Contains("Heat Transfer Coefficient (U)"));
+        Assert.Equal(none, names.Contains("Thermal Mass"));
+        // a structural asset beside the thermal one leaves the values of the thermal one
+        var structural = new Element { Id = 31, CategoryId = -2000924, PropertySetType = 1 };
+        var both = ReadType("CompoundCeilingType", fields, Material(20, "Wool", 30, 31), ThermalAsset(30), structural);
+        Assert.Contains(("Thermal Mass", "21.6408 kJ/(m\u00B2\u00B7K)"), both);
+    }
+
     [Fact]
     public void TypeOfAFamilyShowsTheOmniClassCodeOfTheFamily()
     {

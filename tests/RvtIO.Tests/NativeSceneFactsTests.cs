@@ -190,6 +190,13 @@ public class NativeSceneFactsTests
     }
 
     [Fact]
+    public void APropertySetKeepsItsKind()
+    {
+        Assert.Equal(2, Apply(3073, native => native.Fields["3073:m_propertySetType"] = 2, category: -2000924).PropertySetType);
+        Assert.Null(Apply(3073, _ => { }, category: -2000924).PropertySetType);
+    }
+
+    [Fact]
     public void AFamilyKeepsItsClassificationCode() =>
         Assert.Equal("23.30", Apply(1773, native => native.StringFields["1773:m_omniClassCode"] = "23.30").FamilyOmniClassCode);
 

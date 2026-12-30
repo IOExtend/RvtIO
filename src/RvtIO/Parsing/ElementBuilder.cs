@@ -5516,6 +5516,8 @@ internal static partial class ElementBuilder
                 e.RebarCovers = covers;
             if (doubleFields.TryGetValue("880:m_length", out double coverDistance) && double.IsFinite(coverDistance))
                 e.RebarCoverDistance = coverDistance;
+            if (recordClass == 3073 && np.Fields.TryGetValue("3073:m_propertySetType", out int propertySetType))
+                e.PropertySetType = propertySetType;
             if (recordClass == 2559)
                 foreach (var (horizontal, layout, spacing, adjust) in CurtainTypeGrids(np))
                 {
