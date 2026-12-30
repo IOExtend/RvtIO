@@ -291,7 +291,7 @@ internal static partial class ElementBuilder
 
     /// <summary>What a reader on the way to a scene asks of faces that are not there (see GeometryData.FaceFacts).</summary>
     private static GeometryData.FaceFacts FactsOf(GeometryData geometry, List<GeoFace> faces, bool measureShell = true) => new(
-        faces.Count, faces.Any(face => face.GeometryNode > 0),
+        faces.Count, faces.Any(face => face.HasTakenNode),
         faces.All(ProductRules.IsUnfilledFace),
         measureShell ? SolidQuantities.OfSingleClosedShell(geometry) : null) { ShellMeasured = measureShell };
 

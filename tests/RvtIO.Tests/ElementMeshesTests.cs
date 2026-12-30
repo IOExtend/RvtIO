@@ -7,6 +7,7 @@ using RvtIO.Internal;
 using RvtIO.Meshes;
 using RvtIO.Model;
 using RvtIO.Parsing;
+using RvtIO.Scene;
 using Xunit;
 
 namespace RvtIO.Tests;
@@ -343,6 +344,43 @@ public class ElementMeshesTests
         var meshes = element.Placements.Count > 0 ? set.Symbols[SymbolId] : element.Meshes;
         Assert.Equal(useSymbolPlacements, element.Placements.Count > 0);
         Assert.Equal(22, Area(meshes), 9);
+    }
+
+    [Fact]
+    public void DeferredPlacedFacesSelectTheSameNodesAsResidentFaces()
+    {
+        const int untakenSymbolId = 3;
+        RvtDocument Build(bool onDemand)
+        {
+            var state = new ParsingState { PlacedFaces = onDemand ? new() : null };
+            state.GrepBlocks[SymbolId] = new GRepData { Faces = [QuadAt(0, 0, HiddenFlags), QuadAt(0, 1, LiveFlags)] };
+            state.GrepBlocks[untakenSymbolId] = new GRepData { Faces = [QuadAt(100, -3, LiveFlags)] };
+            state.GrepBlocks[InstanceId] = new GRepData
+            {
+                Instances = [new GRepInstance { SymbolElemId = SymbolId, Transform = Identity },
+                    new GRepInstance { SymbolElemId = untakenSymbolId, Transform = Identity }],
+            };
+            var document = Built(state, SymbolId, untakenSymbolId);
+            state.PlacedFaces?.Detach(state);
+            state.ReleaseDecodedGeometry();
+            return document;
+        }
+
+        var deferred = Build(onDemand: true);
+        var geometry = deferred.GetElement(InstanceId)!.Geometry!;
+        Assert.NotNull(geometry.FacesOnDemand);
+
+        var options = new RvtSceneOptions { ModelKey = "model" };
+        var cold = RvtSceneReader.Read(deferred, options).Document;
+        _ = geometry.Faces;
+        var warm = RvtSceneReader.Read(deferred, options).Document;
+        var resident = RvtSceneReader.Read(Build(onDemand: false), options).Document;
+
+        var quad = Assert.Single(cold.Geometries);
+        Assert.Equal(4, quad.Vertices.Count);
+        Assert.All(quad.Vertices, vertex => Assert.Equal(0, vertex.Z));
+        Assert.Equal(IOScene.SceneJson.Write(resident), IOScene.SceneJson.Write(warm));
+        Assert.Equal(IOScene.SceneJson.Write(resident), IOScene.SceneJson.Write(cold));
     }
 
     // ---- triangulation ----
