@@ -1050,6 +1050,26 @@ public class SceneParametersTests
         }
     }
 
+    // The unset sentinel of a double is a finite number: it is no offset or elevation, in feet or in any other unit.
+    [Theory]
+    [InlineData(1e30, false)]
+    [InlineData(-1e30, false)]
+    [InlineData(double.NaN, false)]
+    [InlineData(1.0, true)]
+    public void AnUnsetPlacementLengthIsNotListedAsOffsetFromHost(double elevation, bool listed)
+    {
+        var instance = new Element
+        {
+            Id = 1, CategoryId = (int)BuiltInCategory.OST_Furniture, NativeHeaderCategoryId = (int)BuiltInCategory.OST_Furniture,
+            FamilyCurveDriver = FamilyCurveDriverKind.Generic, Placement = new InstancePlacement(elevation, null, null, null, false),
+            Parameters = [Reference(BuiltInParameter.ELEM_TYPE_PARAM, 3)],
+        };
+        var family = new Element { Id = 4, FamilyInstancesHaveHostOffset = true };
+        var info = new RevitFileInfo { Elements = [instance, new Element { Id = 3, SymbolFamilyId = 4 }, family] };
+        var names = new SceneParameters(RvtDocument.FromInfo(info)).Read(instance, isType: false).Select(property => property.Name).ToList();
+        Assert.Equal(listed, names.Contains("Offset from Host"));
+    }
+
     [Theory]
     [InlineData(0, "No")]
     [InlineData(1, "Yes")]

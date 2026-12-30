@@ -138,16 +138,20 @@ internal sealed partial class SceneParameters
                 or BuiltInCategory.OST_Entourage or BuiltInCategory.OST_Parking or BuiltInCategory.OST_Planting)
             && IsListed(element, (int)BuiltInParameter.INSTANCE_FREE_HOST_OFFSET_PARAM, hasListedLevel: false)
             && (element.FamilyCurveDriver == FamilyCurveDriverKind.Generic ? placement.Elevation : element.InstanceOriginZ) is { } own
-            && Length(own) is { } offset)
+            && IsSetLength(own) && Length(own) is { } offset)
             yield return ((int)BuiltInParameter.INSTANCE_FREE_HOST_OFFSET_PARAM, null, offset);
 
         // Listed for a family with a fixed elevation, else where an offset or a sill is possible. A value the instance stores stays.
         if (hasBoth && element.FamilyCurveDriver == FamilyCurveDriverKind.None && family.UnhostedFamilyIsInPlace != true
             && (family.FamilyElevationIsFixed || family.FamilyInstancesHaveHostOffset == true || family.FamilyInstancesHaveSill == true)
             && !parameters.Exists(parameter => parameter.Id == (int)BuiltInParameter.INSTANCE_ELEVATION_PARAM && IsStored(parameter))
-            && ElevationFromLevel(element, placement, family) is { } feet && Length(feet) is { } elevation)
+            && ElevationFromLevel(element, placement, family) is { } feet && IsSetLength(feet) && Length(feet) is { } elevation)
             yield return ((int)BuiltInParameter.INSTANCE_ELEVATION_PARAM, null, elevation);
     }
+
+    /// <summary>Whether a placement length is one Revit stores: the unset sentinel of a double is 1e30, a finite number, and a
+    /// non-finite value is no length either. The same bound as <c>Parameter.HasRevitValue</c>.</summary>
+    private static bool IsSetLength(double feet) => Math.Abs(feet) < 1e29;
 
     private double? ElevationFromLevel(Element element, InstancePlacement placement, Element family)
     {
