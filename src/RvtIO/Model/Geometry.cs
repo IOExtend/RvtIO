@@ -638,19 +638,26 @@ namespace RvtIO.Model
         /// <see cref="GInfoFlags"/>.</summary>
         internal int GInfoTag { get; set; }
 
-        /// <summary>Whether the serialized Face is an earlier state of its solid (see <see cref="ProductRules.FaceActiveFlag"/>).
-        /// False for a face whose flags are not known.</summary>
-        internal bool Retired => GInfoFlags is uint flags && (flags & ProductRules.FaceActiveFlag) == 0;
+        /// <summary>Whether the serialized Face is what a cut left of an earlier state of its solid (see
+        /// <see cref="ProductRules.FaceActiveFlag"/>), or the face is a placed copy of such a Face. False for a face whose flags are
+        /// not known.</summary>
+        internal bool Retired => PlacedFromRetired
+            || GInfoFlags is uint flags && (flags & ProductRules.FaceActiveFlag) == 0;
 
-        /// <summary>Set on a face placed from a symbol whose Face is not drawn (see <see cref="EarlierState"/>): a placed copy has no
+        /// <summary>Whether the visibility bits of its flags hide the face (the body of a curtain wall, the covered ends of its
+        /// mullions), or it is a placed copy of such a face.</summary>
+        internal bool HiddenByVisibility => PlacedFromHidden
+            || GInfoFlags is uint flags && GRepParserV2.IsHiddenInstanceVariant(flags);
+
+        /// <summary>Set on a face placed from a symbol whose Face is <see cref="Retired"/>: a placed copy has no
         /// <see cref="GInfoFlags"/> of its own.</summary>
         internal bool PlacedFromRetired { get; set; }
 
-        /// <summary>Whether the face is what a cut left of an earlier state of its solid, is hidden by the visibility bits of its flags
-        /// (the body of a curtain wall, the covered ends of its mullions), or is a placed copy of such a face: no view of Revit
-        /// draws it.</summary>
-        internal bool EarlierState => Retired || PlacedFromRetired
-            || GInfoFlags is uint flags && GRepParserV2.IsHiddenInstanceVariant(flags);
+        /// <summary>Set on a face placed from a symbol whose Face is <see cref="HiddenByVisibility"/>.</summary>
+        internal bool PlacedFromHidden { get; set; }
+
+        /// <summary>Whether the face is retired or hidden: no view of Revit draws it.</summary>
+        internal bool EarlierState => Retired || HiddenByVisibility;
 
         // This outline can be drawn by a different source face without changing the face referenced by a solid.
         internal GeoFace? DrawnDuplicate

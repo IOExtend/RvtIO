@@ -394,8 +394,9 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage, bool? c
         writer.Write(face.GeometryStyle);
         writer.Write(face.GInfoFlags.HasValue);
         if (face.GInfoFlags is { } gInfoFlags) writer.WriteUInt32(gInfoFlags);
-        // A placed copy of a retired face has no flags of its own and stays an earlier state.
+        // A placed copy of a retired or hidden face has no flags of its own and stays undrawn.
         writer.Write(face.PlacedFromRetired);
+        writer.Write(face.PlacedFromHidden);
         writer.Write(face.GInfoTag);
         writer.Write(face.NestedRenderStyleId.HasValue);
         if (face.NestedRenderStyleId is { } nestedRenderStyleId) writer.Write(nestedRenderStyleId);
@@ -454,6 +455,7 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage, bool? c
             GeometryStyle = reader.ReadInt32(),
             GInfoFlags = reader.ReadBoolean() ? reader.ReadUInt32() : null,
             PlacedFromRetired = reader.ReadBoolean(),
+            PlacedFromHidden = reader.ReadBoolean(),
             GInfoTag = reader.ReadInt32(),
             NestedRenderStyleId = reader.ReadBoolean() ? reader.ReadInt32() : null,
             EdgeIndices = (fields & FaceFields.EdgeIndices) != 0 ? ReadArray<int>(ref reader)?.ToList() : null,

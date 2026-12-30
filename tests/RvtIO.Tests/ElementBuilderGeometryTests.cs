@@ -638,7 +638,7 @@ public class ElementBuilderGeometryTests
     {
         static GeoFace Placed(bool hidden, int node) => new()
         {
-            OuterVertices = [[0, 0, 0], [1, 0, 0], [0, 1, 0]], PlacedFromRetired = hidden, GeometryNode = node,
+            OuterVertices = [[0, 0, 0], [1, 0, 0], [0, 1, 0]], PlacedFromHidden = hidden, GeometryNode = node,
         };
         var geometry = new GeometryData { Faces = [Placed(firstHidden, 0), Placed(secondHidden, secondNode)] };
 
@@ -648,6 +648,40 @@ public class ElementBuilderGeometryTests
         // A drawn face of a node Revit does not take is left out with its node, so it does not stand for the pair.
         Assert.Equal(firstHidden, face.EarlierState);
         Assert.Equal(secondNode < 0, face.DisplayFace.EarlierState);
+    }
+
+    // A placed symbol repeats the uncut faces of a cut solid without flags. It may draw a face the visibility bits hide,
+    // never one the cut retired, also when that face was placed, clipped or archived on the way.
+    [Theory]
+    [InlineData(0x00008204u, "direct", false)]
+    [InlineData(0x00008204u, "placed", false)]
+    [InlineData(0x00008204u, "clipped", false)]
+    [InlineData(0x00008204u, "archived", false)]
+    [InlineData(0x000082E4u, "placed", false)]
+    [InlineData(0x000882E4u, "direct", true)]
+    [InlineData(0x000882E4u, "placed", true)]
+    [InlineData(0x000882E4u, "clipped", true)]
+    [InlineData(0x000882E4u, "archived", true)]
+    public void DeduplicateExactFaces_DrawsACopyOfAHiddenFaceButNotOfARetiredOne(uint flags, string step, bool drawn)
+    {
+        var source = new GeometryData
+        {
+            Faces = [new GeoFace { OuterVertices = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], GInfoFlags = flags, GeometryNode = 1 }],
+        };
+        double[] identity = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
+        var own = step == "direct" ? source
+            : step == "clipped" ? ElementBuilder.ClipGeometryToBounds(source, [-5, -5, -5, 0.5, 5, 5])!
+            : ElementBuilder.TransformGeometry(source, identity)!;
+        using var scratch = new MemoryStream();
+        if (step == "archived")
+            new GeometryFaceStore(new PartitionChunks.Backing(scratch)).Archive(new Element { Geometry = own });
+        var face = Assert.Single(own.ReadFaces);
+        var copy = new GeoFace { OuterVertices = face.OuterVertices, GeometryNode = 2 };
+        var geometry = new GeometryData { Faces = [face, copy] };
+
+        ElementBuilder.DeduplicateExactFaces(geometry);
+
+        Assert.Equal(drawn, !Assert.Single(geometry.Faces).DisplayFace.EarlierState);
     }
 
     [Theory]
@@ -1571,12 +1605,17 @@ public class ElementBuilderGeometryTests
         placedCopy.GInfoFlags = null;
         placedCopy.PlacedFromRetired = true;
         placedCopy.GInfoTag = 5;
-        var element = new Element { Geometry = new GeometryData { Faces = [retired, live, placedCopy, plain] } };
+        var hiddenCopy = Triangle(4);
+        hiddenCopy.PlacedFromHidden = true;
+        var element = new Element { Geometry = new GeometryData { Faces = [retired, live, placedCopy, plain, hiddenCopy] } };
 
         store.Archive(element);
         var faces = element.Geometry!.ReadFaces;
 
-        Assert.Equal(4, faces.Count);
+        Assert.Equal(5, faces.Count);
+        Assert.True(faces[4].HiddenByVisibility);
+        Assert.False(faces[4].Retired);
+        Assert.False(faces[2].HiddenByVisibility);
         Assert.True(faces[0].Retired);
         Assert.Equal(retired.GInfoFlags, faces[0].GInfoFlags);
         Assert.Equal(-3, faces[0].GInfoTag);

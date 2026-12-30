@@ -736,7 +736,10 @@ internal static partial class ElementBuilder
                     for (int index = 0; index < oldIndex; index++) oldToNew[index] = index;
                 }
             }
-            if (exists && uniqueFaces![newIndex].DisplayFace.EarlierState && !face.DisplayFace.EarlierState
+            // A drawn copy stands in for a hidden face only. A placed symbol repeats the uncut faces of a cut solid too,
+            // and what the cut retired stays undrawn.
+            if (exists && !uniqueFaces![newIndex].Retired && uniqueFaces[newIndex].DisplayFace.EarlierState
+                && !face.DisplayFace.EarlierState
                 && (face.DisplayFace.GeometryNode >= 0 || uniqueFaces[newIndex].GeometryNode < 0))
             {
                 var retained = uniqueFaces[newIndex].Copy();
@@ -1187,7 +1190,8 @@ internal static partial class ElementBuilder
                 NodeOrder = f.NodeOrder,
                 GeometryStyle = f.GeometryStyle,
                 MeshMarker = f.SourceFace != 0 ? f.SourceFace : f.MeshMarker,
-                PlacedFromRetired = f.EarlierState,
+                PlacedFromRetired = f.Retired,
+                PlacedFromHidden = f.HiddenByVisibility,
                 MeshArcs = rigid ? PlaceArcs(f.MeshArcs) : null,
                 QuadratureArea = rigid ? f.QuadratureArea : null,
             };
@@ -1478,7 +1482,8 @@ internal static partial class ElementBuilder
                     NodeOrder = face.NodeOrder,
                     GeometryStyle = face.GeometryStyle,
                     MeshMarker = face.SourceFace != 0 ? face.SourceFace : face.MeshMarker,
-                    PlacedFromRetired = face.EarlierState,
+                    PlacedFromRetired = face.Retired,
+                    PlacedFromHidden = face.HiddenByVisibility,
                 });
             }
             if (oldToNew != null) oldToNew[oldIndex] = newIndex + 1;
