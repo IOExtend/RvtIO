@@ -21,12 +21,19 @@ internal static partial class TfBlockDeserializer
 
     private static void ReadStairRootField(Cursor cursor, TfField field, List<(ushort Cls, uint Id)> queue)
     {
-        if (field is { Declaring: 3687, Name: "m_compatibleCrvInfo", Type: 14, Mods: 0, Ref: null })
+        if (field is { Declaring: 3687, Name: "m_compatibleCrvInfo", Type: 14, Mods: 0, Ref: null, FileRef: int fileLayout }
+            && s_view.Value is { IdWidth: 8 })
+            // the file stores the layout as a class of its own, with 8-byte identifiers: read by that class
+            ReadField(cursor, field with { Ref = fileLayout, FileRef = null }, queue, 0, null);
+        else if (field is { Declaring: 3687, Name: "m_compatibleCrvInfo", Type: 14, Mods: 0, Ref: null })
         {
             if (!StairGraphLayout.TryLayoutInfo(cursor.D, cursor.Pos, cursor.End, out int finish, out _, out var additions)) throw Fail;
             cursor.Pos = finish;
             queue.AddRange(additions);
         }
+        else if (field is { Declaring: 3687, Name: "m_logicJoinInfo", Type: 14, Mods: 0, Ref: null, FileRef: int fileJoin }
+            && s_view.Value is { IdWidth: 8 })
+            ReadField(cursor, field with { Ref = fileJoin, FileRef = null }, queue, 0, null);
         else if (field is { Declaring: 3687, Name: "m_logicJoinInfo", Type: 14, Mods: 0, Ref: null })
         {
             uint count = ReadU32(cursor);
@@ -51,10 +58,10 @@ internal static partial class TfBlockDeserializer
             {
                 int position = cursor.Pos;
                 ReadStairRootField(cursor, field, queue);
-                if (field is { Declaring: 37, Type: 14, Name: "m_createdPhaseId" }) created = BitConverter.ToInt32(data, position);
-                if (field is { Declaring: 37, Type: 14, Name: "m_demolishedPhaseId" }) demolished = BitConverter.ToInt32(data, position);
+                if (field is { Declaring: 37, Type: 14, Name: "m_createdPhaseId" }) created = ReadIdAt(data, position);
+                if (field is { Declaring: 37, Type: 14, Name: "m_demolishedPhaseId" }) demolished = ReadIdAt(data, position);
                 if (field is { Declaring: 3687, Name: "m_stairsId", Type: 14, Mods: 0, Ref: 20 })
-                    stairId = BitConverter.ToInt32(data, position);
+                    stairId = ReadIdAt(data, position);
                 if (field is { Declaring: 3686, Name: "m_baseElevation", Type: 7, Mods: 0 })
                 {
                     double elevation = BitConverter.ToDouble(data, position);
@@ -94,8 +101,8 @@ internal static partial class TfBlockDeserializer
             {
                 int position = cursor.Pos, before = queue.Count;
                 ReadStairRootField(cursor, field, queue);
-                if (field is { Declaring: 37, Type: 14, Name: "m_createdPhaseId" }) created = BitConverter.ToInt32(data, position);
-                if (field is { Declaring: 37, Type: 14, Name: "m_demolishedPhaseId" }) demolished = BitConverter.ToInt32(data, position);
+                if (field is { Declaring: 37, Type: 14, Name: "m_createdPhaseId" }) created = ReadIdAt(data, position);
+                if (field is { Declaring: 37, Type: 14, Name: "m_demolishedPhaseId" }) demolished = ReadIdAt(data, position);
                 if (field is { Declaring: 3708, Type: 7, Mods: 0 } && cursor.Pos - position == 8)
                 {
                     double value = BitConverter.ToDouble(data, position);
@@ -121,13 +128,13 @@ internal static partial class TfBlockDeserializer
                     cellList = before;
                 }
                 if (field is { Declaring: 3687, Name: "m_stairsId", Type: 14, Mods: 0, Ref: 20 })
-                    stairId = BitConverter.ToInt32(data, position);
+                    stairId = ReadIdAt(data, position);
                 if (field is { Declaring: 3708, Name: "m_oRefCurvesArr", Type: 14, Mods: 81, Ref: null })
                 {
                     // Never substitute a later nonnull slot for the API's first slot.
                     if (cursor.Pos - position < 10 || BitConverter.ToUInt32(data, position) is 0 or uint.MaxValue
                         || BitConverter.ToUInt32(data, position + 4) == 0
-                        || BitConverter.ToUInt16(data, position + 8) != 938
+                        || CanonicalTag(BitConverter.ToUInt16(data, position + 8)) != 938
                         || queue.Count <= before || queue[before].Cls != 938) throw Fail;
                     cachedLoop = before;
                     // The two projected open side paths follow the ten path/riser reference groups.
@@ -155,18 +162,20 @@ internal static partial class TfBlockDeserializer
                 bool direct = step || cls is 653 or 3682 or 3712 or 938 || index == cell
                     || IsSubclassOf(cls, 1246) || IsSubclassOf(cls, 523) || IsSubclassOf(cls, 70);
                 if (!direct) { ReadDeferredObject(cursor, cls, queue); continue; }
-                if (step)
+                // a file with 8-byte identifiers stores the four history tables with its own records: they are read as fields
+                bool fileHistory = step && s_view.Value is { IdWidth: 8 };
+                if (step && !fileHistory)
                 {
                     if (!StairGraphLayout.TryCurrentHistoryEnd(data, cursor.Pos, cursor.End, out int finish)) throw Fail;
                     cursor.Pos = finish;
                 }
                 foreach (var sourceField in SerializationFields(cls) ?? throw Fail)
                 {
-                    if (step && sourceField.Declaring == 97 && sourceField.Name is "m_faceHistTable"
+                    if (step && !fileHistory && sourceField.Declaring == 97 && sourceField.Name is "m_faceHistTable"
                         or "m_curveHistTableSet" or "m_edgeHistTable" or "m_edgeHistTableReverse") continue;
                     var field = sourceField;
                     int position = cursor.Pos, before = queue.Count;
-                    if (field is { Declaring: 677, Name: "m_affectedEdgesTags", Type: 14, Mods: 80, Ref: null })
+                    if (!fileHistory && field is { Declaring: 677, Name: "m_affectedEdgesTags", Type: 14, Mods: 80, Ref: null })
                     {
                         if (!StairGraphLayout.TryAffectedTags(data, position, cursor.End, out int finish, out _)) throw Fail;
                         cursor.Pos = finish;
@@ -175,7 +184,7 @@ internal static partial class TfBlockDeserializer
                     {
                         if (field is { Declaring: 1246, Name: "m_GInfo", Type: 14, Mods: 0, Ref: null })
                         {
-                            if (position > cursor.End - 16) throw Fail;
+                            if (position > cursor.End - GInfoLayout.Size) throw Fail;
                             field = field with { Name = "stair_source_GInfo", Declaring = 0, Ref = 1247 };
                         }
                         else if (field is { Declaring: 523, Name: "m_Envelope", Type: 14, Mods: 0, Ref: null })

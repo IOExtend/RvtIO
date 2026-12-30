@@ -26,6 +26,9 @@ internal static class WallWidthExtractor
 
         var wallInstWidths = new Dictionary<uint, (double width, uint typeId)>(); // instanceId to (width, typeId)
         var blockGridWidths = new Dictionary<uint, (double Width, int Coordinates)>();
+        // A record of a file read by its own layout starts with the file's own class tag.
+        bool fileView = TfBlockDeserializer.FileViewActive;
+        ushort ownMagic = fileView ? TfBlockDeserializer.SignatureTag(1340) : (ushort)0x053C;
         if (wallIds.Count != 0)
         {
             PartitionChunks.ScanReadOnlyInOrder(state.NonRecordChunks, ScanChunk);
@@ -40,7 +43,7 @@ internal static class WallWidthExtractor
                 uint eid = BitConverter.ToUInt32(chunk[pos..]);
                 uint dsz = BitConverter.ToUInt32(chunk[(pos + 8)..]);
                 ushort rm = BitConverter.IsLittleEndian ? (ushort)dsz : (ushort)(dsz >> 16);
-                if (rm == 0x053C && ElementIdEncoding.IsSupported(eid))
+                if ((rm == 0x053C || fileView && TfBlockDeserializer.IsRecordMagic(rm)) && ElementIdEncoding.IsSupported(eid))
                 {
                     uint rbs = BitConverter.ToUInt32(chunk[(pos + 4)..]);
                     if (rbs > 0 && rbs < 500_000 && rbs <= chunk.Length - pos - 12)
@@ -51,7 +54,7 @@ internal static class WallWidthExtractor
                 }
                 if (dsz > 1_000_000)
                 {
-                    pos = NextPossibleBlock(chunk, pos + 1);
+                    pos = NextPossibleBlock(chunk, pos + 1, ownMagic, fileView);
                     continue;
                 }
                 if (eid == 0)
@@ -76,13 +79,19 @@ internal static class WallWidthExtractor
                     && !(elemBipDoubles.TryGetValue(eid, out var parameters) && parameters.ContainsKey(-1001105)))
                     CollectGridWidth(chunk, eid, dataStart, pos, blockGridWidths);
                 if ((BitConverter.ToUInt32(chunk[(dataStart - 4)..]) >> 16) != 0xFFFF || wallInstWidths.ContainsKey(eid)) continue;
+                // A file with its own schema has no block of the 2022 layout: the pattern below is read from the fields of the wall.
+                if (state.ReadsOwnLayout)
+                {
+                    if (state.NativeParams.TryGetValue(eid, out var native) && NativeHalfWidth(native) is { } found) wallInstWidths[eid] = found;
+                    continue;
+                }
                 if (FindInstanceWidth(chunk[dataStart..pos]) is { } width)
                     wallInstWidths[eid] = width;
             }
         }
         foreach (var (eid, (w, tid)) in wallInstWidths)
         {
-            wallTypeWidths.TryAdd(tid, w);
+            if (wallTypeWidths.TryAdd(tid, w)) state.WallTypeWidthsFromWalls.Add(tid);
             if (!elemBipDoubles.TryGetValue(eid, out var bd))
                 elemBipDoubles[eid] = bd = new Dictionary<int, double>();
             bd.TryAdd(-1001000, w); // WALL_ATTR_WIDTH_PARAM
@@ -127,7 +136,7 @@ internal static class WallWidthExtractor
         return null;
     }
 
-    private static int NextPossibleBlock(ReadOnlySpan<byte> chunk, int position)
+    private static int NextPossibleBlock(ReadOnlySpan<byte> chunk, int position, ushort ownMagic, bool fileView)
     {
         if (!BitConverter.IsLittleEndian || !Vector128.IsHardwareAccelerated) return position;
         ref byte first = ref MemoryMarshal.GetReference(chunk);
@@ -136,6 +145,11 @@ internal static class WallWidthExtractor
         var middleSizeLimit = Vector128.Create((byte)16);
         var recordLow = Vector128.Create((byte)0x3C);
         var recordHigh = Vector128.Create((byte)0x05);
+        var ownLow = Vector128.Create((byte)ownMagic);
+        var ownHigh = Vector128.Create((byte)(ownMagic >> 8));
+        // A read by the file's own layout also accepts the record tag of Revit 2020; otherwise this repeats the tag above.
+        var earlierLow = Vector128.Create((byte)(fileView ? 0xF8 : 0x3C));
+        var earlierHigh = Vector128.Create((byte)(fileView ? 0x04 : 0x05));
         for (; position <= limit - width; position += width)
         {
             var low = Vector128.LoadUnsafe(ref first, (nuint)(position + 8));
@@ -145,11 +159,31 @@ internal static class WallWidthExtractor
             // Blocks of at most 1,000,000 bytes fit in 20 bits. The scalar loop checks the exact limit.
             var block = Vector128.LessThan(middleSize, middleSizeLimit)
                 & Vector128.Equals(highSize, Vector128<byte>.Zero);
-            var record = Vector128.Equals(low, recordLow) & Vector128.Equals(high, recordHigh);
+            var record = Vector128.Equals(low, recordLow) & Vector128.Equals(high, recordHigh)
+                | Vector128.Equals(low, ownLow) & Vector128.Equals(high, ownHigh)
+                | Vector128.Equals(low, earlierLow) & Vector128.Equals(high, earlierHigh);
             uint candidates = (block | record).ExtractMostSignificantBits();
             if (candidates != 0) return position + BitOperations.TrailingZeroCount(candidates);
         }
         return position;
+    }
+
+    /// <summary>The width and type a wall gives by the fields the block scan matches: twice the key reference offset, when the wall names a
+    /// type and has no analytical surface or continuous footing of its own.</summary>
+    private static (double width, uint typeId)? NativeHalfWidth(TfBlockDeserializer.NativeParams wall)
+    {
+        var fields = wall.Fields;
+        if (!fields.TryGetValue("m_WallAttributesId", out int type) || type <= 0
+            || !fields.TryGetValue("m_upToLevelId", out int upToLevel) || upToLevel == 0
+            || !fields.TryGetValue("m_analyticalProjectionSurfaceId", out int surface)
+            || !fields.TryGetValue("m_analyticalTopPlane", out int top)
+            || !fields.TryGetValue("m_analyticalBottomPlane", out int bottom)
+            || !fields.TryGetValue("m_contFootingId", out int footing) || footing != -1) return null;
+        bool plain = surface == -9 && top is >= -100 and <= 0 && bottom is >= -100 and <= 0;
+        bool none = surface == -1 && top == -1 && bottom == -1;
+        if (!plain && !none) return null;
+        double half = wall.CapturedDoubleFields is { } doubles && doubles.TryGetValue("m_keyRefOffset", out double offset) ? offset : double.NaN;
+        return half > 0.001 && half < 50 ? (half * 2, (uint)type) : null;
     }
 
     /// <summary>Extract wall widths from CompoundStructure Grid patterns near PreviewElemId.</summary>
@@ -309,6 +343,9 @@ internal static class WallWidthExtractor
         {
             if (wallTypeWidths.ContainsKey(eid)) continue; // already have width
             if (state.ElemBipDoubles.TryGetValue(eid, out var bd) && bd.ContainsKey(-1001105)) continue; // WALL_USER_HEIGHT_PARAM means instance
+            // A file read by its own schema holds the instance parameters in native fields, not in ElemBipDoubles: a wall names its type in
+            // m_WallAttributesId, a wall type has no such field.
+            if (state.ReadsOwnLayout && state.NativeParams.TryGetValue(eid, out var nativeWall) && nativeWall.Fields.ContainsKey("m_WallAttributesId")) continue;
             wallTypeIds.Add(eid);
         }
         if (wallTypeIds.Count == 0) return;

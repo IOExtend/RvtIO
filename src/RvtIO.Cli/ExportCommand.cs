@@ -15,7 +15,7 @@ internal static partial class Program
     /// <summary>The values of the command line that decide the export.</summary>
     private sealed record ExportArguments(string[] Args, string RvtPath, string? IfcPath, string? GlbPath, string? CsvPath, string? CompactJsonPath, string? FullJsonPath, string? ScenePath,
         string? ExternalDumpPath, string? ExternalDumpClassPrefix,
-        IfcProfile Profile, string JsonClassPrefix,
+        IfcProfile Profile, string JsonClassPrefix, bool JsonIndent,
         IfcExportConfiguration MergedIfcConfiguration, string? SaveIfcConfigPath);
 
     private sealed record ExportInput(RevitFileInfo Geometry, RevitFileInfo Json, JsonReadFacts GeometryNames,
@@ -38,12 +38,10 @@ internal static partial class Program
         if (scratchNames is not null && scratchRows is not null)
             return new(model, model, scratchNames, scratchNames, null, scratchRows);
         var state = reader.LastParsingState ?? throw new InvalidOperationException("The reader kept no parsing state.");
-        var json = reader.WideModel ?? model;
-        var names = new JsonReadFacts(state, compact && reader.WideState == null, debugNative && reader.WideState == null);
+        var names = new JsonReadFacts(state, compact, debugNative);
         // The quantity pass may still need raw geometry. All other consumers read the model and named maps only.
-        var quantities = compact && (json.GeometryUndecoded || dumpSolids) && (state.R22View || !model.GeometryUndecoded)
-            ? state : null;
-        return new(model, json, names, reader.WideState is { } wide ? new JsonReadFacts(wide, compact, debugNative) : names, quantities, state.ElemTable.Keys);
+        var quantities = compact && dumpSolids && !model.GeometryUndecoded ? state : null;
+        return new(model, model, names, names, quantities, state.ElemTable.Keys);
     }
 
     // The caller owns the archive until the exporter has finished reading geometry and parameters from it.
@@ -66,7 +64,6 @@ internal static partial class Program
             throw new ArgumentException("Expected a Revit input and an IFC destination.", nameof(args));
         return Run(args, options =>
         {
-            options.R22Layout = false;
             options.ReadSourceSceneGeometry = true;
             // Like the scene, the IFC takes only the elements of the project. The content of the loaded families' documents and the
             // records no longer in the document are most of the records of a large file; the IFC does not read them.
@@ -79,7 +76,7 @@ internal static partial class Program
     // The export: reads the file and writes the requested formats (IFC, GLB, element CSV, scene JSON, compact JSON, full JSON).
     private static int Export(ExportArguments arguments, Action<RvtReaderOptions>? configureReader)
     {
-        var (args, rvtPath, ifcPath, glbPath, csvPath, compactJsonPath, fullJsonPath, scenePath, externalDumpPath, externalDumpClassPrefix, profile, jsonClassPrefix, mergedIfcConfig, saveIfcConfigPath) = arguments;
+        var (args, rvtPath, ifcPath, glbPath, csvPath, compactJsonPath, fullJsonPath, scenePath, externalDumpPath, externalDumpClassPrefix, profile, jsonClassPrefix, jsonIndent, mergedIfcConfig, saveIfcConfigPath) = arguments;
         WarnIfRevitLocalization(args);
 
         var exportOutputs = new List<(string Option, string Path)>();
@@ -116,12 +113,6 @@ internal static partial class Program
             }
         }
 
-        bool needIfcLayout = ifcPath != null || scenePath != null || glbPath != null || csvPath != null;
-        bool multiJson = compactJsonPath != null && fullJsonPath != null;
-        bool needR22 = needIfcLayout || multiJson;
-        bool hasJsonOutput = compactJsonPath != null || fullJsonPath != null;
-        bool explicitR22 = args.Contains("--r22-layout");
-        bool noR22 = args.Contains("--no-r22-layout");
         var options = new RvtReaderOptions
         {
             DiagnosticOutput = Console.Error,
@@ -129,9 +120,7 @@ internal static partial class Program
             ExternalDumpClassPrefix = externalDumpClassPrefix,
             SystemFamilyNameLocale = profile == RvtIO.Ifc.IfcProfile.Current ? "ENU" : null,
             SeparateFacesWithDistinctOpenings = profile == RvtIO.Ifc.IfcProfile.Current,
-            // CSV uses the same element layout as GLB; --no-r22-layout keeps the 64-bit schema path alone.
-            R22Layout = (needR22 && !noR22) || explicitR22,
-            PreserveWideLayout = (needIfcLayout || multiJson) && hasJsonOutput && !explicitR22 && !noR22,
+            ReadSceneHostQuantities = scenePath != null,
             ResolveCurrentCopies = RvtIO.Cli.CurrentCopiesOption.Resolve(args),
         };
         configureReader?.Invoke(options);
@@ -339,7 +328,6 @@ internal static partial class Program
                 if (args[i] == "--dev-fact-names") factNames = args[i + 1].Split(',');
                 if (args[i] == "--dev-solids") solidsPath = args[i + 1];
             }
-            // Wide JSON properties use the file's schema even when another output needs the Revit 2022 layout.
             var compactGate = RvtIO.Compact.CompactValueGate.ForLayout(jsonModel.GeometryUndecoded);
             CompactSolidQuantities? compactQuantities = null;
             if (jsonModel.GeometryUndecoded)
@@ -421,7 +409,7 @@ internal static partial class Program
         {
             var jsonOpts = new JsonSerializerOptions
             {
-                WriteIndented = true,
+                WriteIndented = jsonIndent,
                 DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
                 NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals,
                 Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,

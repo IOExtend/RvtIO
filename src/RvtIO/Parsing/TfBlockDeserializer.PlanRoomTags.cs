@@ -8,13 +8,14 @@ internal static partial class TfBlockDeserializer
         ReadFamilyAnnotationCurve(byte[] data, int start, uint size)
     {
         var fields = SerializationFields(838);
-        if (fields == null || size < 6 || start < 0 || (long)start + size + 16 > data.Length
-            || BitConverter.ToUInt16(data, start + 12) != 838
-            || BitConverter.ToUInt32(data, start + 12 + (int)size) != size) return null;
+        var header = BlockHeader.Narrow;
+        if (fields == null || size < 6 || start < 0 || header.End(start, size) > data.Length
+            || header.ClassTag(data, start) != 838
+            || BitConverter.ToUInt32(data, (int)header.FieldsEnd(start, size)) != size) return null;
         var queue = new List<(ushort Cls, uint Id)>();
         var cursor = new Cursor
         {
-            D = data, Pos = start + 14, End = start + 12 + (int)size, RootClassId = 838, TailWalk = true, RootQueue = queue
+            D = data, Pos = start + header.FieldsOffset, End = (int)header.FieldsEnd(start, size), RootClassId = 838, TailWalk = true, RootQueue = queue
         };
         int driver = -1, curve = -1, sketch = -1;
         try
@@ -49,7 +50,7 @@ internal static partial class TfBlockDeserializer
                 {
                     int next = queue.Count;
                     if (queue[i].Cls == 3606 && field is { Declaring: 422, Name: "m_groupId", Type: 14, Mods: 0, Ref: 20 })
-                        sketch = ReadI32(cursor);
+                        sketch = ReadElementId(cursor);
                     else ReadField(cursor, field, queue, 1, null);
                     if (i == driver && field is { Declaring: 87, Name: "m_pCrv" }
                         && queue.Count == next + 1 && queue[next].Cls is 1736 or 1974)
@@ -71,9 +72,9 @@ internal static partial class TfBlockDeserializer
             || fields[4] is not { Declaring: 1974, Name: "m_radius", Type: 7, Mods: 0 }
             || fields[5] is not { Declaring: 1974, Name: "m_center", Type: 7, Mods: 16, Cnt: 3 }
             || fields[6] is not { Declaring: 1974, Name: "m_bFilled", Type: 1, Mods: 0 }
-            || !cursor.Take(8)) return null;
-        int styleId = ReadI32(cursor);
-        uint flags = ReadU32(cursor);
+            || !cursor.Take(GInfoLayout.Size)) return null;
+        int styleId = ReadIdAt(cursor.D, cursor.Pos - GInfoLayout.Size + GInfoLayout.Category);
+        uint flags = BitConverter.ToUInt32(cursor.D, cursor.Pos - GInfoLayout.Size + GInfoLayout.Flags);
         double start = ReadF64(cursor), end = ReadF64(cursor);
         double xx = ReadF64(cursor), xy = ReadF64(cursor), xz = ReadF64(cursor);
         double yx = ReadF64(cursor), yy = ReadF64(cursor), yz = ReadF64(cursor);

@@ -23,9 +23,9 @@ internal static partial class TfBlockDeserializer
             byte[] bytes = lists[0].Bytes;
             if (bytes.Length < 4) return null;
             uint count = BitConverter.ToUInt32(bytes, 0);
-            if (count > 1_000_000 || bytes.Length != 4 + 4L * count) return null;
+            if (count > 1_000_000 || bytes.Length != 4 + (long)IdBytes * count) return null;
             ids ??= [];
-            for (int index = 0; index < count; index++) ids.Add(BitConverter.ToInt32(bytes, 4 + 4 * index));
+            for (int index = 0; index < count; index++) ids.Add(ReadIdAt(bytes, 4 + IdBytes * index));
         }
         return ids?.ToArray();
     }

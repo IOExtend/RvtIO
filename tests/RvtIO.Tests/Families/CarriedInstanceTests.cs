@@ -353,7 +353,7 @@ public class CarriedInstanceTests
     [InlineData(BuiltInParameter.FAMILY_WIDTH_PARAM, null, "mm")]
     [InlineData(BuiltInParameter.RBS_CABLETRAY_THICKNESS, "autodesk.spec.aec.electrical:cableTraySize", "mm")]
     [InlineData(BuiltInParameter.LEADER_ARROW_WIDTH, "autodesk.spec.aec:angle", "\u00B0")]
-    [InlineData(BuiltInParameter.STRUCTURAL_SECTION_COMMON_PERIMETER, "autodesk.spec.aec.structural:surfaceAreaPerUnitLength", "m\u00B2")]
+    [InlineData(BuiltInParameter.STRUCTURAL_SECTION_COMMON_PERIMETER, "autodesk.spec.aec.structural:surfaceAreaPerUnitLength", "m\u00B2/m")]
     public void ABuiltInNumberHasTheUnitOfItsQuantity(BuiltInParameter parameter, string? spec, string symbol)
     {
         var units = FamilyRecordReader.BuiltInUnits((int)parameter);

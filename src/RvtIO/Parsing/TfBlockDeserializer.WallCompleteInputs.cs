@@ -55,6 +55,8 @@ internal static partial class TfBlockDeserializer
             for (int index = histories.TargetQueueIndex + 1; index < queue!.Count; index++)
             {
                 var (cls, handle) = queue[index];
+                // A class a release added stores nothing when the file declares it with no fields: it only takes its place in the order.
+                if (FileViewActive && !IsCompleteWallInputClass(cls) && SerializationFields(cls) is { Count: 0 }) continue;
                 if (!IsCompleteWallInputClass(cls) || SerializationFields(cls) is not { } fields)
                 { failure = $"late:{index}:{cls}:schema"; return null; }
                 failedIndex = index;
@@ -113,7 +115,7 @@ internal static partial class TfBlockDeserializer
             return true;
         }
         if (f is { Declaring: 1246, Name: "m_GInfo", Type: 14, Mods: 0, Ref: null, Cnt: null })
-        { if (!c.Take(16)) throw Fail; return true; }
+        { if (!c.Take(GInfoLayout.Size)) throw Fail; return true; }
         if (f.Type != 14 || f.Ref != null || f.Cnt != null) return false;
         int target = (f.Declaring, f.Name, f.Mods) switch
         {

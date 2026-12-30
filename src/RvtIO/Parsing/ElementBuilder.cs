@@ -695,7 +695,7 @@ internal static partial class ElementBuilder
     /// <summary>
     /// Removes only bit-identical polygon faces after nested GInstance expansion. RVT can serialize
     /// the resolved face beside the same face from its symbol; retaining both creates coincident
-    /// IFC shells. See <see cref="StandingFace"/> for the exception.
+    /// IFC shells. See <see cref="StandingFace"/> for the exception. A drawn duplicate can represent the outline in a view.
     /// </summary>
     internal static void DeduplicateExactFaces(GeometryData geometry)
     {
@@ -744,11 +744,21 @@ internal static partial class ElementBuilder
                     for (int index = 0; index < oldIndex; index++) oldToNew[index] = index;
                 }
             }
-            // As in the build of one block: the face kept stands for a repeated one that is drawn.
-            if (exists && !face.EarlierState && uniqueFaces![newIndex] is { VoidForm: true } kept)
+            // As in the build of one block: a void form face that is kept stands for a repeated one that is drawn, and a drawn
+            // copy stands in for a hidden face only. A placed symbol repeats the uncut faces of a cut solid too, and what the
+            // cut retired stays undrawn.
+            var drawn = face.DisplayFace;
+            if (exists && !drawn.EarlierState && uniqueFaces![newIndex] is { VoidForm: true } kept)
             {
-                if (face.VoidForm) kept.VoidFormForUntakenNode |= face.VoidFormForUntakenNode;
-                else StandForRepeated(kept, face.GeometryNode);
+                if (drawn.VoidForm) kept.VoidFormForUntakenNode |= drawn.VoidFormForUntakenNode;
+                else StandForRepeated(kept, drawn.GeometryNode);
+            }
+            if (exists && !uniqueFaces![newIndex].Retired && uniqueFaces[newIndex].DisplayFace.EarlierState
+                && !drawn.EarlierState && !drawn.VoidForm && (drawn.GeometryNode >= 0 || uniqueFaces[newIndex].GeometryNode < 0))
+            {
+                var retained = uniqueFaces[newIndex].Copy();
+                retained.DrawnDuplicate = drawn;
+                uniqueFaces[newIndex] = retained;
             }
             if (oldToNew != null) oldToNew[oldIndex] = newIndex;
         }
@@ -846,6 +856,8 @@ internal static partial class ElementBuilder
         foreach (var face in faces)
         {
             faceOutside = false;
+            // The drawable copy can have different trim or placement evidence from the solid's face.
+            if (face.DrawnDuplicate != null) return null;
             if (face.OuterVertices is not { Count: >= 3 } outer || face.GeometryNode == int.MinValue || face.Normal.Length < 3) return null;
             if (face.ModelPattern is { } pattern && (pattern.Origin.Length < 2 || pattern.U.Length < 3 || pattern.V.Length < 3)) return null;
             if (face.MeshArcs != null)
@@ -1147,6 +1159,19 @@ internal static partial class ElementBuilder
                 verts.Add(w);
             }
             if (verts == null) { DropFace(sourceFaceIndex); continue; }
+            var placed = PlaceFace(f, verts);
+            if (f.DrawnDuplicate is { OuterVertices: { Count: >= 3 } outline } drawn)
+            {
+                var drawnVertices = outline.Select(Map).ToList();
+                if (drawnVertices.All(point => double.IsFinite(point[0]) && double.IsFinite(point[1]) && double.IsFinite(point[2])))
+                    placed.DrawnDuplicate = PlaceFace(drawn, drawnVertices);
+            }
+            placedFaces.Add(placed);
+            if (faceMap != null) faceMap[sourceFaceIndex] = placedFaces.Count;
+        }
+
+        GeoFace PlaceFace(GeoFace f, List<double[]> verts)
+        {
             double[] normal = [];
             double[] origin = [];
             if (!areaOnly)
@@ -1160,7 +1185,7 @@ internal static partial class ElementBuilder
                 inner = f.InnerVertices
                     .Select(loop => loop.Select(Map).ToList())
                     .Where(loop => loop.Count >= 3).ToList();
-            placedFaces.Add(new GeoFace(origin, normal, includePlaneAxes: !areaOnly)
+            return new GeoFace(origin, normal, includePlaneAxes: !areaOnly)
             {
                 OuterVertices = verts,
                 InnerVertices = inner is { Count: > 0 } ? inner : null,
@@ -1179,13 +1204,13 @@ internal static partial class ElementBuilder
                 NodeOrder = f.NodeOrder,
                 GeometryStyle = f.GeometryStyle,
                 MeshMarker = f.SourceFace != 0 ? f.SourceFace : f.MeshMarker,
-                PlacedFromRetired = f.Retired || f.PlacedFromRetired,
+                PlacedFromRetired = f.Retired,
+                PlacedFromHidden = f.HiddenByVisibility,
                 VoidForm = f.VoidForm,
                 VoidFormForUntakenNode = f.VoidFormForUntakenNode,
                 MeshArcs = rigid ? PlaceArcs(f.MeshArcs) : null,
                 QuadratureArea = rigid ? f.QuadratureArea : null,
-            });
-            if (faceMap != null) faceMap[sourceFaceIndex] = placedFaces.Count;
+            };
         }
         if (!topologyOnly && placedFaces.Count == 0) return null;
         // the Revit face meshes of the nodes are made in the frame of the symbol and placed
@@ -1427,6 +1452,12 @@ internal static partial class ElementBuilder
                 continue;
             }
 
+            GeoFace? drawnDuplicate = null;
+            if (face.DrawnDuplicate is { } drawn)
+            {
+                drawnDuplicate = ClipGeometryToBounds(new GeometryData { Faces = [drawn] }, bounds, out bool drawnChanged, ownsSource)?.Faces[0];
+                changed |= drawnChanged;
+            }
             int newIndex = result.Faces.Count;
             if (ownsSource)
             {
@@ -1434,6 +1465,7 @@ internal static partial class ElementBuilder
                 // and planar data, but discards the source envelope and quadrature area.
                 if (!ReferenceEquals(originalCorner, polygon[0])) face.Origin = (double[])polygon[0].Clone();
                 face.OuterVertices = polygon;
+                face.DrawnDuplicate = drawnDuplicate;
                 face.Envelope = null;
                 face.QuadratureArea = null;
                 // The corners a cut makes are on the box, not on the surface of the face.
@@ -1449,6 +1481,7 @@ internal static partial class ElementBuilder
                     YVector = (double[])face.YVector.Clone(),
                     Normal = (double[])face.Normal.Clone(),
                     OuterVertices = polygon,
+                    DrawnDuplicate = drawnDuplicate,
                     InnerVertices = face.InnerVertices?.Select(ring =>
                         ring.Select(point => (double[])point.Clone()).ToList()).ToList(),
                     Area = face.Area,
@@ -1465,7 +1498,8 @@ internal static partial class ElementBuilder
                     NodeOrder = face.NodeOrder,
                     GeometryStyle = face.GeometryStyle,
                     MeshMarker = face.SourceFace != 0 ? face.SourceFace : face.MeshMarker,
-                    PlacedFromRetired = face.Retired || face.PlacedFromRetired,
+                    PlacedFromRetired = face.Retired,
+                    PlacedFromHidden = face.HiddenByVisibility,
                     VoidForm = face.VoidForm,
                     VoidFormForUntakenNode = face.VoidFormForUntakenNode,
                 });
@@ -1744,17 +1778,54 @@ internal static partial class ElementBuilder
             grepFaceToGeoFace[source] = target;
         }
 
-        // An earlier state of a face, which is not drawn, can have the outline of the face the solid has now, and that one
-        // takes its place when it is a filled face of the body (not the unfilled box a curtain wall keeps of its body).
-        const uint DrawnBodyFace = ProductRules.FaceActiveFlag | ProductRules.FaceFillFlag;
-        bool Supersedes(GRepFace face, int existing) => geo.Faces[existing].Retired
-            && (face.GInfoFlags is not uint flags || (flags & DrawnBodyFace) == DrawnBodyFace);
+        static bool IsUndrawn(GRepFace face) => face.GInfoFlags is uint flags
+            && ((flags & ProductRules.FaceActiveFlag) == 0 || GRepParserV2.IsHiddenInstanceVariant(flags));
+
+        static bool ReplacesRetiredBoundary(uint? flags) => flags is not uint value
+            || (value & (ProductRules.FaceActiveFlag | ProductRules.FaceFillFlag))
+                == (ProductRules.FaceActiveFlag | ProductRules.FaceFillFlag);
+
+        Dictionary<int, (GeoFace? First, GeoFace? Nonnegative)>? pendingDrawn = null;
+        bool CanKeepSuccessor(GRepFace face, int index)
+        {
+            // The face of a void form draws nothing.
+            if (ProductRules.IsVoidFormFace(face)) return false;
+            var existing = geo.Faces[index];
+            // An active filled boundary can supersede a retired one even across nodes.
+            if (existing.Retired) return ReplacesRetiredBoundary(face.GInfoFlags) || !IsUndrawn(face);
+
+            // An untaken variant cannot draw the outline of a taken node.
+            return existing.DisplayFace.EarlierState && (face.GeometryNode >= 0 || existing.GeometryNode < 0)
+                && !IsUndrawn(face);
+        }
+
+        void KeepSuccessor(int index, GeoFace successor)
+        {
+            // A filled successor replaces a retired state, as before. A still-active hidden face
+            // remains the solid's boundary, even if a different face draws the same outline.
+            var existing = geo.Faces[index];
+            if (!existing.Retired)
+            {
+                existing.DrawnDuplicate = successor;
+                return;
+            }
+            if (!ReplacesRetiredBoundary(successor.GInfoFlags))
+            {
+                // An unfilled outline can draw a later active boundary, never the retired one.
+                ref var candidate = ref CollectionsMarshal.GetValueRefOrAddDefault(pendingDrawn ??= [], index, out _);
+                candidate.First ??= successor;
+                if (successor.GeometryNode >= 0) candidate.Nonnegative ??= successor;
+                return;
+            }
+            geo.Faces[index] = successor;
+            if (pendingDrawn != null && pendingDrawn.Remove(index, out var pending) && successor.EarlierState)
+                successor.DrawnDuplicate = successor.GeometryNode < 0 ? pending.First : pending.Nonnegative;
+        }
 
         // The face of a void form can have the outline of a face of the solid it cuts, and then stands for that one.
         void StandsForDrawnFace(GRepFace face, int existing)
         {
-            if (geo.Faces[existing] is { VoidForm: true } kept && !ProductRules.IsVoidFormFace(face)
-                && (face.GInfoFlags is not uint flags || (flags & ProductRules.FaceActiveFlag) != 0))
+            if (geo.Faces[existing] is { VoidForm: true } kept && !ProductRules.IsVoidFormFace(face) && !IsUndrawn(face))
                 StandForRepeated(kept, face.GeometryNode);
         }
 
@@ -1792,7 +1863,7 @@ internal static partial class ElementBuilder
                     {
                         RecordDuplicate(grepFaceIndex, index);
                         StandsForDrawnFace(fp, index);
-                        if (!Supersedes(fp, index)) continue;
+                        if (!CanKeepSuccessor(fp, index)) continue;
                         replaced = index;
                     }
                     else index = geo.Faces.Count;
@@ -1833,7 +1904,7 @@ internal static partial class ElementBuilder
                     GInfoTag = fp.GInfoTag ?? 0,
                     VoidForm = ProductRules.IsVoidFormFace(fp),
                 };
-                if (replaced >= 0) geo.Faces[replaced] = gf;
+                if (replaced >= 0) KeepSuccessor(replaced, gf);
                 else
                 {
                     if (grepFaceToGeoFace != null) grepFaceToGeoFace[grepFaceIndex] = geo.Faces.Count;
@@ -1853,7 +1924,7 @@ internal static partial class ElementBuilder
                 {
                     RecordDuplicate(grepFaceIndex, index);
                     StandsForDrawnFace(fp, index);
-                    if (!Supersedes(fp, index)) continue;
+                    if (!CanKeepSuccessor(fp, index)) continue;
                     replacedByCorners = index;
                 }
                 else index = geo.Faces.Count;
@@ -1892,7 +1963,9 @@ internal static partial class ElementBuilder
             {
                 geoFace.OuterVertices = corners;
 
-                var edgeIndices = includeEdgesAndInstances ? new List<int>() : null;
+                var edgeIndices = includeEdgesAndInstances && (replacedByCorners < 0
+                    || geo.Faces[replacedByCorners].Retired && ReplacesRetiredBoundary(fp.GInfoFlags))
+                    ? new List<int>() : null;
                 if (edgeIndices != null) AddPolygonEdges(corners, edgeIndices);
 
                 if (fp.InnerLoops.Count > 0)
@@ -1917,7 +1990,7 @@ internal static partial class ElementBuilder
 
             if (replacedByCorners >= 0)
             {
-                geo.Faces[replacedByCorners] = geoFace;
+                KeepSuccessor(replacedByCorners, geoFace);
                 continue;
             }
             if (grepFaceToGeoFace != null) grepFaceToGeoFace[grepFaceIndex] = geo.Faces.Count;
@@ -1929,9 +2002,14 @@ internal static partial class ElementBuilder
         if (geo.Faces.Count != faces.Count)
         {
             var nodesWithPolygons = new HashSet<int>();
-            foreach (var polygonFace in geo.Faces)
-                if (polygonFace.GeometryNode > 0) nodesWithPolygons.Add(polygonFace.GeometryNode);
-            ghostNodes = faces.Where(face => face.GeometryNode > 0 && !nodesWithPolygons.Contains(face.GeometryNode))
+            // Retained faces cover their nodes regardless of visibility. A drawn duplicate covers its own node too.
+            foreach (var source in geo.Faces)
+            {
+                if (source.GeometryNode > 0) nodesWithPolygons.Add(source.GeometryNode);
+                if (source.DisplayFace.GeometryNode > 0) nodesWithPolygons.Add(source.DisplayFace.GeometryNode);
+            }
+            // A hidden source handle does not represent a missing drawable face.
+            ghostNodes = faces.Where(face => face.GeometryNode > 0 && !IsUndrawn(face) && !nodesWithPolygons.Contains(face.GeometryNode))
                 .GroupBy(face => face.GeometryNode)
                 .Where(group => group.Select(face => face.SourceFace).Distinct().Count() >= GRepParserV2.MinSolidFaces)
                 .OrderBy(group => group.Key)
@@ -2227,6 +2305,8 @@ internal static partial class ElementBuilder
     /// </summary>
     internal static string? ResolveElementName(uint eid, ParsingState state)
     {
+        // The class declares no name in any release: whatever the tables below hold for it is a string of a neighbour
+        if (state.StoresNoName(eid)) return null;
         if (state.ElementNameTable.TryGetValue(eid, out var tableName))
             return tableName;
         // the class stores no name, so only the name table can have one for it
@@ -2234,16 +2314,53 @@ internal static partial class ElementBuilder
         // a category element has the name its Category stores
         if (state.CategoryNames.TryGetValue(eid, out var category) && category is { BlockCount: 1, Name: not null })
             return category.Name.Length > 0 ? category.Name : null;
-        // SymbolInfo.m_name is the type's name. The names below are the first string of a block, which for a system
-        // type can be its Type Comments or Keynote
-        if (StoredRecordName(eid, state) is { } stored)
-            return stored.StartsWith(WideNativeParams.InternalNamePrefix, StringComparison.Ordinal) ? null : stored;
+        // In a file read by its own schema the name the record stores comes before one taken from its block: that is a
+        // string of a type parameter or of a neighbour (a window symbol read as LowE1 instead of its stored AW4)
+        if (state.ReadsOwnLayout && state.WideNames.TryGetValue(eid, out var storedWideName) && !string.IsNullOrWhiteSpace(storedWideName))
+            return storedWideName;
+        // an area scheme is named by the AreaMeasureElem.m_areaElemName it stores (AREA_SCHEME_NAME); the description
+        // string in its block comes before the name and is not it
+        if (state.ReadsOwnLayout && state.NativeRootClassNames.GetValueOrDefault(eid) == "AreaMeasureElem"
+            && state.NativeParams.TryGetValue(eid, out var scheme)
+            && scheme.StringFields.GetValueOrDefault("388:m_areaElemName") is { } schemeName && !string.IsNullOrWhiteSpace(schemeName))
+            return schemeName;
+        // a sketch declares no name; the block bytes the native name is cut from are not a string of its own
+        if (state.ReadsOwnLayout && state.IsSketch(eid)) return null;
+        // a binding stores the parameter it binds and no name: a string found near its id is that of a sibling binding
+        if (state.ReadsOwnLayout && BoundParameterName(eid, state) is { } boundName) return boundName;
+        // a symbol, a dimension style and a font name themselves in the record they store; the names below are the first string of a
+        // block, which for a system type can be its Type Comments or Keynote, or a string found near the id
+        // (a name that the block strings below would give comes from them without its outer spaces, any other one as it is stored)
+        if (StoredRecordName(eid, state) is { } recordName)
+        {
+            if (recordName.StartsWith(WideNativeParams.InternalNamePrefix, StringComparison.Ordinal)) return null;
+            return state.ReadsOwnLayout && StringScanner.IsValidElementName(recordName.Trim()) ? recordName.Trim() : recordName;
+        }
         if (state.NativeElementNames.TryGetValue(eid, out var nativeName))
             return nativeName;
         if (state.WideNames.TryGetValue(eid, out var wideName) && !string.IsNullOrWhiteSpace(wideName))
             return wideName;
+        // A viewport and its drawing store no name: a string found near their id is the number of the sheet or a neighbour's
+        // string. In a file read by its own schema a drawing takes the stored name of the view its viewport shows; a viewport
+        // is named by its type (set later), so one without a stored type has no name.
+        if (state.ReadsOwnLayout && state.NativeRootClassNames.GetValueOrDefault(eid) is "Viewport" or "DBDrawing")
+            return state.NativeRootClassNames[eid] == "DBDrawing" ? ShownViewName(eid, state) : null;
+        // a 3D viewer stores no name either; it is named by the view it belongs to, which it stores (Viewer.m_dbViewId)
+        if (state.ReadsOwnLayout && state.NativeRootClassNames.GetValueOrDefault(eid) == "Viewer3d"
+            && StoredViewName(eid, eid, WideNativeParams.ViewerViewKey, state) is { } viewName)
+            return viewName;
         // what is left is a string found near the id of a category element: that of another element
         if (state.IsCategoryElement(eid)) return null;
+        // a sketch and the classes below declare no name in their schema; a string found near the id is another element's
+        if (state.IsSketch(eid)) return null;
+        if (state.ReadsOwnLayout && state.NativeRootClassNames.GetValueOrDefault(eid) is { } rootClass
+            && (ClassesWithoutName.Contains(rootClass)
+                || ClassesNamedByTheirRecord.Contains(rootClass) && StoredRecordName(eid, state) == null && !HasBlockName(eid, state)))
+            return null;
+        // a part is named by the type of the element it was cut from, which it stores; a string near its id is another element's
+        if (state.ReadsOwnLayout && state.NativeParams.TryGetValue(eid, out var part)
+            && part.CapturedStringFields?.GetValueOrDefault("1024:m_dPartOriginalTypeName") is { } partName && !string.IsNullOrWhiteSpace(partName))
+            return partName;
         if (state.SceneFallbackNames is { } sceneNames)
         {
             // the same order as the read that keeps the strings: block strings, then a string near the id
@@ -2258,19 +2375,106 @@ internal static partial class ElementBuilder
         // SketchPlane (3607) and VarSketch (4065) declare no name; outside the element table nothing else names such a
         // record, so a string near its id is another one's
         if (state.ElemClassIdx.GetValueOrDefault(eid) is 3607 or 4065 && !state.ElemTable.ContainsKey(eid)) return null;
-        return state.ElemScanStrings.TryGetValue(eid, out var scanStrs) ? scanStrs.FirstOrDefault(StringScanner.IsValidParamName) : null;
+        string? scanName = state.ElemScanStrings.TryGetValue(eid, out var scanStrs) ? ScanName(scanStrs, state) : null;
+        // a fill pattern stores its name in its own block, so a string that is not there is another element's
+        return scanName != null && state.ReadsOwnLayout && state.NativeRootClassNames.GetValueOrDefault(eid) == "FillPatternElem"
+            && blkStrs?.Contains(scanName) != true ? null : scanName;
     }
+
+    /// <summary>The first string found near the id of an element that can be a name. In a file read by its own schema the key of the color
+    /// fill data, which the record of a room or area holds, names a storage and no element, and neither do the strings of that storage after it.</summary>
+    private static string? ScanName(IEnumerable<string> strings, ParsingState state) =>
+        strings.FirstOrDefault(StringScanner.IsValidParamName) is { } name
+            && !(state.ReadsOwnLayout && name == "ColorFillSecondaryData") ? name : null;
+
+    /// <summary>Classes whose schema declares no name in any release from 2020 to 2027.</summary>
+    private static readonly HashSet<string> ClassesWithoutName = new(StringComparer.Ordinal)
+    {
+        "CurveElem", "Hub", "ReferencePoint", "AreaTypeElem", "TextNote", "SketchPlane", "VarSketch",
+        "CurtainGridLine", "AnalyticalMember", "AnalyticalModelBeam", "AnalyticalModelColumn", "AnalyticalModelIsolatedFoundation",
+        "ExtentElem", "SketchGrid", "PostedWarningElem", "WallSweep", "PenWidthTableElem", "PartMaker", "AllPlanTopologies",
+        "Path3d", "ContourSpacingElem", "PropertyLineSegment", "DaylightSourceIdSet", "StructSettingsElem", "AutoJoinTracker",
+        "CoordinateSystemDisplayElem", "AutoCamSettingsElem", "RvtLinkInstanceAppearanceParentElem", "RevisionCloudsOnSheetsTracker",
+        "ExternalParamLock", "EnergyDataSettings", "FabricationSettings", "BaseLevelTracker", "AnalyticalSetTracker",
+        "AnalyticalOctreeTracker", "AnalyticalSupportTracker", "GraphSchedColumnTable", "LightSchemeElement",
+        "ConnectorElem", "ExtrusionElem", "LegendComponent", "LegendComponentGRepHolder", "Alignment",
+        "BlendElem", "FormElem", "FreeFormElement", "RevolutionElem", "SweepElem", "SweptBlendElem", "FamilyGeomCombination",
+        "FaceSplitter", "AreaLoad", "LineLoad", "PointLoad", "ReactionsUpToDateElem",
+        "RebarShapeFamilyGraphicsElem", "AnalyticalPanel", "AnalyticalOpening",
+    };
+
+    /// <summary>Classes that store a name which may be empty; an element without one has no name.</summary>
+    private static readonly HashSet<string> ClassesNamedByTheirRecord = new(StringComparer.Ordinal)
+    {
+        "RefPlane", "SysMullionFamSym", "SysPanelFamSym", "ConceptualConstructionType", "ConceptualSurfaceType",
+        "HVACLoadBuildingTypeElem",
+    };
+
+    /// <summary>True when the block of a building type for loads holds its name: its reader does not keep that field, so the
+    /// name is taken from the strings of its own block.</summary>
+    private static bool HasBlockName(uint eid, ParsingState state) =>
+        state.NativeRootClassNames.GetValueOrDefault(eid) == "HVACLoadBuildingTypeElem"
+        && (state.SceneFallbackNames is { } sceneNames ? sceneNames.ContainsKey(eid)
+            : state.ElemStrings.TryGetValue(eid, out var strings) && strings.Any(StringScanner.IsValidElementName));
+
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ParsingState, Dictionary<uint, uint>> DrawingViewports = new();
+
+    /// <summary>The stored name of the view a viewport (Viewport.m_dbViewId) shows; a drawing (DBDrawing) belongs to the viewport that
+    /// names it in Viewport.m_dbDrawingId. Null when the link or the view's own name is not stored.</summary>
+    private static string? ShownViewName(uint eid, ParsingState state)
+    {
+        uint viewportId = eid;
+        if (state.NativeRootClassNames.GetValueOrDefault(eid) == "DBDrawing" && !ViewportsOfDrawings(state).TryGetValue(eid, out viewportId)) return null;
+        return StoredViewName(eid, viewportId, "1990:m_dbViewId", state);
+    }
+
+    /// <summary>The viewport that names each drawing in Viewport.m_dbDrawingId.</summary>
+    private static Dictionary<uint, uint> ViewportsOfDrawings(ParsingState state) => DrawingViewports.GetValue(state, s =>
+    {
+        var map = new Dictionary<uint, uint>();
+        foreach (var (id, record) in s.NativeParams.Having(NativeParameterStore.Features.ViewportDrawing))
+            if (record.Fields.TryGetValue("1990:m_dbDrawingId", out int drawing) && drawing > 0) map.TryAdd((uint)drawing, id);
+        return map;
+    });
+
+    /// <summary>The stored name of the view whose identifier <paramref name="field"/> of <paramref name="holder"/> holds.</summary>
+    private static string? StoredViewName(uint eid, uint holder, string field, ParsingState state)
+    {
+        if (!state.NativeParams.TryGetValue(holder, out var record)
+            || !record.Fields.TryGetValue(field, out int viewId) || viewId <= 0 || (uint)viewId == eid) return null;
+        return NameOfView((uint)viewId, state);
+    }
+
+    /// <summary>The name of a view, for the view and for what stands for it: the one its record stores (DBView.m_viewName), else that of the
+    /// name table. The record is asked as well: the name of a view is not always among the names collected from the blocks.</summary>
+    private static string? NameOfView(uint viewId, ParsingState state) =>
+        state.WideNames.GetValueOrDefault(viewId) is { } stored && !string.IsNullOrWhiteSpace(stored) ? stored
+        : ViewNameOfRecord(viewId, state) is { } recorded && !string.IsNullOrWhiteSpace(recorded) ? recorded
+        : state.ElementNameTable.GetValueOrDefault(viewId) is { } listed && !string.IsNullOrWhiteSpace(listed) ? listed : null;
+
+    /// <summary>The record of the view stores a blank name, so a string found for the view is not its name either.</summary>
+    private static bool StoresBlankViewName(uint viewId, ParsingState state) =>
+        NameOfView(viewId, state) == null && ViewNameOfRecord(viewId, state) != null;
+
+    /// <summary>DBView.m_viewName as the record of a view stores it, blank or not; null where the record has none.</summary>
+    private static string? ViewNameOfRecord(uint viewId, ParsingState state) =>
+        state.NativeParams.TryGetValue(viewId, out var record) ? record.CapturedStringFields?.GetValueOrDefault(WideNativeParams.ViewNameKey) : null;
 
     /// <summary>The name in the element's own record: SymbolInfo.m_name of a Symbol (106), Font.m_name of a FontElem (1926).
     /// Another class holds a symbol info or a font as a value, whose name is not the name of the element.</summary>
     private static string? StoredRecordName(uint eid, ParsingState state)
     {
         ushort recordClass = state.ElemClassIdx.GetValueOrDefault(eid);
+        string? rootClass = state.ReadsOwnLayout ? state.NativeRootClassNames.GetValueOrDefault(eid) : null;
+        // a dimension style of a file read by its own schema is a SymbolInfo as well; a string found near its id is a font or another element's text
         string? field = recordClass == 1926 ? "1923:m_name"
-            : TfBlockDeserializer.IsSubclassOf(recordClass, 106) ? "3905:m_name" : null;
-        // The class decides before the record is decoded: most elements are neither.
-        if (field == null || !state.NativeParams.TryGetValue(eid, out var record)) return null;
-        string? name = record.StringFields.GetValueOrDefault(field);
+            : TfBlockDeserializer.IsSubclassOf(recordClass, 106) || rootClass == "DimensionStyle" ? "3905:m_name" : null;
+        // The class decides before the record is decoded: most elements are none of these.
+        if (field == null && rootClass != "TilePatternType" || !state.NativeParams.TryGetValue(eid, out var record)) return null;
+        // a tile pattern type leaves its symbol info empty and is named by the pattern it holds (1/3 Step)
+        if (rootClass == "TilePatternType" && record.StringFields.GetValueOrDefault("tile:m_name") is { } pattern && !string.IsNullOrWhiteSpace(pattern))
+            return pattern;
+        string? name = field == null ? null : record.StringFields.GetValueOrDefault(field);
         return string.IsNullOrWhiteSpace(name) ? null : name;
     }
 
@@ -2326,7 +2530,7 @@ internal static partial class ElementBuilder
         state.ElemStrings = new();
         foreach (var (id, strings) in state.ElemScanStrings)
         {
-            if (!names.ContainsKey(id) && strings.FirstOrDefault(StringScanner.IsValidParamName) is { } name)
+            if (!names.ContainsKey(id) && ScanName(strings, state) is { } name)
                 scanNames.Add(id, name);
             state.ElemScanStrings.Remove(id);
         }
@@ -2347,6 +2551,17 @@ internal static partial class ElementBuilder
             if (!names.ContainsKey((int)id) && strings.FirstOrDefault(s => s.StartsWith('&') && s.Length > 1) is { } name)
                 names[(int)id] = name[1..];
         return names;
+    }
+
+    /// <summary>The caption of the parameter a binding (ParamBinding.m_paramId) binds, as the file stores it; null for another class or
+    /// when the parameter has no stored name.</summary>
+    private static string? BoundParameterName(uint eid, ParsingState state)
+    {
+        if (state.NativeRootClassNames.GetValueOrDefault(eid) != "ParamBinding"
+            || !state.NativeParams.TryGetValue(eid, out var binding)
+            || !binding.Fields.TryGetValue("m_paramId", out int parameterId) || parameterId <= 0)
+            return null;
+        return state.WideNames.TryGetValue((uint)parameterId, out string? caption) && !string.IsNullOrWhiteSpace(caption) ? caption : null;
     }
 
     public static void BuildElemTableElement(
@@ -2468,6 +2683,15 @@ internal static partial class ElementBuilder
         }
 
         elem.Name = ResolveElementName(elemId, state);
+        // a bar of a file with its own schema stores the bar type it is made of; the name is that of the type, which the
+        // type link gives later, not a string found near its id
+        if (state.ReadsOwnLayout && elem.NativeRootClassName is "Rebar" or "RebarInSystem"
+            && elem.RebarBars is { BarTypeId: > 0, IsFreeForm: false } schemaBars
+            && state.NativeRootClassNames.GetValueOrDefault((uint)schemaBars.BarTypeId) == "RebarBarType")
+        {
+            elem.TypeId = schemaBars.BarTypeId;
+            if (!state.ElementNameTable.ContainsKey(elemId) && !state.WideNames.ContainsKey(elemId)) elem.Name = null;
+        }
         parameterIds.Clear();
         if (timing != null) timing.Identity += TableElementTiming.Advance(ref started);
 
@@ -2484,6 +2708,7 @@ internal static partial class ElementBuilder
             if (rec.References.Count > 0)
             {
                 elem.SetReferences(SignedIds(rec.ReferenceIds), state.KeepExportProvenance);
+                elem.ReferencesBehindDoubles = rec.ReferencesBehindDoubles;
                 if (state.KeepExportProvenance)
                 {
                     var refStrings = new Dictionary<string, List<string>>();
@@ -2594,6 +2819,163 @@ internal static partial class ElementBuilder
         elem.NativeModelArc ??= state.CurveGeometry.GetValueOrDefault(id).Arc;
     }
 
+    /// <summary>In a file read by its own schema, the symbol an element refers to where its type was guessed to be a viewport, which is no
+    /// type; the guess itself where it refers to none. A viewer refers to its viewport and to the view type. The same holds for a viewer whose
+    /// own category was only guessed from its family (<paramref name="categoryOfFamily"/>) and whose type was guessed to be a view by it. Of
+    /// the symbols it refers to, the view type stored for the element or for its view comes first, also before a guessed view type, then any
+    /// view type, then another symbol. A symbol of another category is none of them: the element refers to the types of its texts and lines
+    /// too. A view type it does not refer to is no type of it either (a drawing has none).</summary>
+    internal static int SymbolBeforeViewport(Element e, int guess, IReadOnlyDictionary<int, Element> byId, ParsingState? state,
+        bool categoryOfFamily = false)
+    {
+        if (state?.ReadsOwnLayout != true || byId.GetValueOrDefault(guess) is not { } target) return guess;
+        if ((target.IsViewport || target.IsViewType) && ReferencedViewType(e, byId, state) is int stored) return stored;
+        if (!target.IsViewport
+            && !(categoryOfFamily && e.NativeRootClassName == "Viewer" && target.NativeIsSymbol == false)) return guess;
+        int found = guess;
+        foreach (int r in e.ReadReferences ?? [])
+        {
+            if (r == e.Id || byId.GetValueOrDefault(r) is not { NativeIsSymbol: true } symbol || !e.CanTakeTypeFrom(symbol)
+                || !categoryOfFamily && e.CategoryId.HasValue && symbol.CategoryId.HasValue && symbol.CategoryId != e.CategoryId) continue;
+            if (symbol.IsViewType) return r;
+            if (found == guess) found = r;
+        }
+        return found;
+    }
+
+    /// <summary>The view type the file stores for an element or for its view (<see cref="StoredViewType"/>), where it is one the element can
+    /// have and refers to. Null otherwise.</summary>
+    private static int? ReferencedViewType(Element e, IReadOnlyDictionary<int, Element> byId, ParsingState state) =>
+        StoredViewType(e, state) is int stored && byId.GetValueOrDefault(stored) is { NativeIsSymbol: true } type && type.IsViewType
+        && e.CanTakeTypeFrom(type) && e.ReadReferences?.Contains(stored) == true ? stored : null;
+
+    /// <summary>The type the file stores for an element, where the element refers to it: its view type (<see cref="ReferencedViewType"/>), or
+    /// the one its own record names (a wall, a floor, a duct). Null otherwise.</summary>
+    internal static int? StoredType(Element e, IReadOnlyDictionary<int, Element> byId, ParsingState state) =>
+        ReferencedViewType(e, byId, state) ?? (state.SystemOccurrenceTypeIds.TryGetValue((uint)e.Id, out var own)
+            && own is { BlockCount: 1, TypeId: > 0 } && byId.GetValueOrDefault(own.TypeId.Value) is { NativeIsSymbol: true } type
+            && e.CanTakeTypeFrom(type) && e.ReadReferences?.Contains(own.TypeId.Value) == true ? own.TypeId : null);
+
+    /// <summary>The view an element is or stands for: a view itself, the view a viewer belongs to, or the one shown by the viewport of a drawing.
+    /// Null for any other element and where the link is not stored.</summary>
+    internal static uint? ViewOf(Element e, ParsingState state)
+    {
+        uint id = (uint)e.Id;
+        // An element outside the element table is built without its class, which is known all the same.
+        string? className = e.NativeRootClassName ?? state.NativeRootClassNames.GetValueOrDefault(id);
+        if (className == null) return null;
+        if (className == "DBDrawing")
+            return ViewportsOfDrawings(state).TryGetValue(id, out uint viewport) ? Linked(viewport, "1990:m_dbViewId") : null;
+        var chain = e.NativeRootClassChain ?? state.WideSchema?.ChainOf(className);
+        if (className == "DBView" || chain?.Contains("DBView") == true) return id;
+        // The record of an element can lie in scratch storage: only that of a viewer is read.
+        return className == "Viewer" || chain?.Contains("Viewer") == true ? Linked(id, WideNativeParams.ViewerViewKey) : null;
+
+        uint? Linked(uint holder, string field) => state.NativeParams.TryGetValue(holder, out var record)
+            && record.Fields.TryGetValue(field, out int view) && view > 0 && (uint)view != id ? (uint)view : null;
+    }
+
+    /// <summary>The link of a viewport to the view it shows (Viewport.m_dbViewId), and whether the file stores one: an empty link says that the viewport shows no view, and
+    /// nothing else may stand in for it.</summary>
+    private static (bool Stored, uint? View) ViewLinkOfViewport(Element e, ParsingState state) =>
+        IsViewport(e, state) && state.NativeParams.TryGetValue((uint)e.Id, out var record) && record.Fields.TryGetValue("1990:m_dbViewId", out int view)
+            ? (true, view > 0 && view != e.Id ? (uint)view : null) : (false, null);
+
+    private static bool IsViewport(Element e, ParsingState state)
+    {
+        // An element outside the element table is built without its class, which is known all the same.
+        string? className = e.NativeRootClassName ?? state.NativeRootClassNames.GetValueOrDefault((uint)e.Id);
+        return className != null && (className == "Viewport" || (e.NativeRootClassChain ?? state.WideSchema?.ChainOf(className))?.Contains("Viewport") == true);
+    }
+
+    /// <summary>The view type stored by the view an element is or stands for (<see cref="ViewOf"/>).</summary>
+    private static int? StoredViewType(Element e, ParsingState state) =>
+        ViewOf(e, state) is uint view && state.NativeParams.TryGetValue(view, out var record)
+        && record.Fields.TryGetValue("m_dbViewTypeId", out int type) && type > 0 ? type : null;
+
+    /// <summary>The element can take its type from the other one: it is a type for it, or it stands for the symbol the element refers to
+    /// (<see cref="SymbolBeforeViewport"/>).</summary>
+    private static bool LeadsToType(Element e, Element other, IReadOnlyDictionary<int, Element> byId, ParsingState? state,
+        bool categoryOfFamily = false) => e.CanTakeTypeFrom(other)
+            || e.NativeIsSymbol != true && e.CanInferTypeFrom(other) && SymbolBeforeViewport(e, other.Id, byId, state, categoryOfFamily) != other.Id;
+
+    /// <summary>In a file read by its own schema: a viewport or the drawing of its view, with an element that is no symbol guessed as its
+    /// type. The two refer to each other and to their view, and none of these is a type.</summary>
+    private static bool IsViewportWithoutType(Element e, int guess, IReadOnlyDictionary<int, Element> byId, ParsingState? state) =>
+        state?.ReadsOwnLayout == true && (e.IsViewport || e.NativeRootClassName == "DBDrawing")
+        && byId.GetValueOrDefault(guess)?.NativeIsSymbol == false;
+
+    /// <summary>The vote for the type of an element that names none: which of the elements it refers to the others of its category refer to
+    /// as well, or have as their type.</summary>
+    private sealed class TypeVotes
+    {
+        private readonly IReadOnlyDictionary<int, Element> _byId;
+        private readonly ParsingState? _state;
+        // Type element ids that some element already carries (from the binary body).
+        private readonly HashSet<int> _seed = new();
+        // For each candidate id, how many distinct elements of each category reference it. A type
+        // element is referenced predominantly by its instances (one category).
+        private readonly Dictionary<int, (int Category, int Count, int Total)> _refCat = new();
+        private readonly Dictionary<(int Reference, int Category), int> _otherCategories = new();
+
+        internal TypeVotes(RevitFileInfo info, IReadOnlyDictionary<int, Element> byId, ParsingState? state)
+        {
+            (_byId, _state) = (byId, state);
+            var seenRefs = new HashSet<int>();
+            foreach (var e in CollectionsMarshal.AsSpan(info.Elements))
+            {
+                int t = e.FirstTypeVote;
+                if (t > 0) _seed.Add(t);
+                if (e.TypeGuessOnNoType > 1000) _seed.Add(e.TypeGuessOnNoType);
+                // Symbol definitions reference other symbols without being occurrences of them.
+                if (e.SymbolFamilyId.HasValue || e.ReadReferences is not { Count: > 0 } || e.CategoryId is not int c) continue;
+                seenRefs.Clear();
+                foreach (var r in e.ReadReferences)
+                {
+                    if (r <= 1000 || !seenRefs.Add(r) || byId.TryGetValue(r, out var target) && !e.CanInferTypeFrom(target)) continue;
+                    ref var votes = ref CollectionsMarshal.GetValueRefOrAddDefault(_refCat, r, out bool exists);
+                    if (!exists) votes.Category = c;
+                    votes.Total++;
+                    if (votes.Category == c) votes.Count++;
+                    else CollectionsMarshal.GetValueRefOrAddDefault(_otherCategories, (r, c), out _)++;
+                }
+            }
+        }
+
+        /// <summary>The element the vote takes for the type, or -1.</summary>
+        internal int Choose(Element e)
+        {
+            int chosen = -1;
+            if (e.ReadReferences is not { } references) return chosen;
+            if (e.CategoryId is not int category)
+            {
+                // No category to disambiguate by - only trust a referenced known type.
+                foreach (var r in references)
+                    if (r > 1000 && r != e.Id && _seed.Contains(r) && (!_byId.TryGetValue(r, out var known) || LeadsToType(e, known, _byId, _state))) return r;
+                return chosen;
+            }
+            int bestScore = -1;
+            // Votes are fixed. A repeated candidate has the same score and cannot win a tie.
+            foreach (var r in references)
+            {
+                if (r <= 1000 || r == e.Id) continue;
+                // candidate's own category must be compatible (null or same) - excludes
+                // levels/phases.
+                if (_byId.TryGetValue(r, out var re) && (!LeadsToType(e, re, _byId, _state) || re.CategoryId.HasValue && re.CategoryId != category)) continue;
+
+                _refCat.TryGetValue(r, out var votes);
+                int n = votes.Category == category ? votes.Count : _otherCategories.GetValueOrDefault((r, category));
+                bool knownType = _seed.Contains(r);
+                bool qualifies = (n >= 2 && votes.Total > 0 && (double)n / votes.Total >= 0.6) || knownType;
+                if (!qualifies) continue;
+
+                int score = n + (knownType ? 100 : 0);
+                if (score > bestScore) { bestScore = score; chosen = r; }
+            }
+            return chosen;
+        }
+    }
+
     /// <summary>
     /// Resolve ELEM_TYPE_PARAM / ELEM_FAMILY_AND_TYPE_PARAM / SYMBOL_ID_PARAM to the real type
     /// element id for instances whose binary body didn't carry it.
@@ -2608,7 +2990,7 @@ internal static partial class ElementBuilder
         bool Excluded(Element e, int id) => byId.TryGetValue(id, out var target) && !e.CanInferTypeFrom(target);
         int TypeOfGuess(Element e, int guess)
         {
-            if (!NoType(guess)) return guess;
+            if (!NoType(guess) && !IsViewportWithoutType(e, guess, byId, state)) return guess;
             if (e.TypeId > 0 && byId.TryGetValue(e.TypeId, out var typeOfId) && typeOfId.CategoryId == e.CategoryId
                 && byId.TryGetValue(guess, out var landedOn) && landedOn.CategoryId != e.CategoryId) return e.TypeId;
             e.TypeGuessOnNoType = guess;
@@ -2648,71 +3030,26 @@ internal static partial class ElementBuilder
             AddMissingTypeParameters(e, t, includeFamily: true);
         }
 
-        // Seed: type element ids that some element already carries (from the binary body).
-        var seed = new HashSet<int>();
-        // For each candidate id, how many distinct elements of each category reference it. A type
-        // element is referenced predominantly by its instances (one category).
+        var votes = new TypeVotes(info, byId, state);
         var unresolved = new List<Element>();
-        var refCat = new Dictionary<int, (int Category, int Count, int Total)>();
-        var otherCategories = new Dictionary<(int Reference, int Category), int>();
-        var seenRefs = new HashSet<int>();
         foreach (var e in CollectionsMarshal.AsSpan(info.Elements))
-        {
-            int t = e.FirstTypeVote;
-            if (t > 0) seed.Add(t);
-            if (e.TypeGuessOnNoType > 1000) seed.Add(e.TypeGuessOnNoType);
-            // Symbol definitions reference other symbols without being occurrences of them.
-            if (e.SymbolFamilyId.HasValue || e.ReadReferences is not { Count: > 0 }) continue;
-            if (t <= 0 && e.TypeGuessOnNoType == 0 && state?.HasNoType((uint)e.Id) != true) unresolved.Add(e); // a style or a category element has no type
-            if (e.CategoryId is not int c) continue;
-            seenRefs.Clear();
-            foreach (var r in e.ReadReferences)
-            {
-                if (r <= 1000 || !seenRefs.Add(r) || Excluded(e, r)) continue;
-                ref var votes = ref System.Runtime.InteropServices.CollectionsMarshal.GetValueRefOrAddDefault(refCat, r, out bool exists);
-                if (!exists) votes.Category = c;
-                votes.Total++;
-                if (votes.Category == c) votes.Count++;
-                else
-                    System.Runtime.InteropServices.CollectionsMarshal.GetValueRefOrAddDefault(otherCategories, (r, c), out _)++;
-            }
-        }
+            if (e.FirstTypeVote <= 0 && !e.SymbolFamilyId.HasValue && e.ReadReferences is { Count: > 0 }
+                && e.TypeGuessOnNoType == 0 && state?.HasNoType((uint)e.Id) != true) unresolved.Add(e); // a style or a category element has no type
 
         foreach (var e in ElementsWithParameterEdits(unresolved, archiveParameters))
         {
-            if (e.ReadReferences is not { } references) continue;
-            int chosen = -1;
-            if (!e.CategoryId.HasValue)
-            {
-                // No category to disambiguate by - only trust a referenced known type.
-                foreach (var r in references)
-                    if (r > 1000 && r != e.Id && seed.Contains(r) && !Excluded(e, r)) { chosen = r; break; }
-            }
-            else
-            {
-                int C = e.CategoryId.Value;
-                int bestScore = -1;
-                // Votes are fixed. A repeated candidate has the same score and cannot win a tie.
-                foreach (var r in references)
-                {
-                    if (r <= 1000 || r == e.Id) continue;
-                    // candidate's own category must be compatible (null or same) - excludes
-                    // levels/phases.
-                    if (byId.TryGetValue(r, out var re) && (!e.CanInferTypeFrom(re) || re.CategoryId.HasValue && re.CategoryId != C)) continue;
-
-                    refCat.TryGetValue(r, out var votes);
-                    int n = votes.Category == C ? votes.Count : otherCategories.GetValueOrDefault((r, C));
-                    bool knownType = seed.Contains(r);
-                    bool qualifies = (n >= 2 && votes.Total > 0 && (double)n / votes.Total >= 0.6) || knownType;
-                    if (!qualifies) continue;
-
-                    int score = n + (knownType ? 100 : 0);
-                    if (score > bestScore) { bestScore = score; chosen = r; }
-                }
-            }
-
+            if (e.ReadReferences is null) continue;
+            // The element can be known by a type already: the parameters name that one, not another symbol the element refers to (the hook
+            // of a bar). An element whose header stores no category (a font, a warning) is none that has a type: where that was only picked
+            // among its references, the vote has to find one as well, and the parameters still name the one the element is known by.
+            int typeById = state?.ReadsOwnLayout == true && e.TypeId > 0 && byId.TryGetValue(e.TypeId, out var typeOfElement)
+                && typeOfElement.NativeIsSymbol == true && e.CanTakeTypeFrom(typeOfElement) ? e.TypeId : -1;
+            bool needsVote = typeById > 0 && state!.PickedTypes.Contains((uint)e.Id)
+                && e.NativeHeaderCategoryId is null or Compact.CompactHeaderCategory.NullCategory;
+            int chosen = typeById > 0 && !needsVote ? typeById : votes.Choose(e);
+            if (needsVote && chosen > 0) chosen = typeById;
             if (chosen < 0) continue;
-            chosen = TypeOfGuess(e, chosen);
+            chosen = TypeOfGuess(e, SymbolBeforeViewport(e, chosen, byId, state));
             if (chosen <= 0) continue;
             AddMissingTypeParameters(e, chosen, includeFamily: false);
         }
@@ -2762,8 +3099,11 @@ internal static partial class ElementBuilder
     /// Storage type of a file-defined parameter from its data spec (None when the file has no
     /// spec).
     /// </summary>
-    private static StorageType FamilyParamStorageFromSpec(ParsingState state, int pid)
+    internal static StorageType FamilyParamStorageFromSpec(ParsingState state, int pid)
     {
+        // A file with its own schema stores the kind of every parameter it defines. The scan behind ForgeParamSpecs pairs a spec string
+        // with the wrong definition there (a Yes/No parameter gets a length spec), so the stored kind goes first.
+        if (state.ReadsOwnLayout && StoredDefinitionStorage(state, pid) is var stored && stored != StorageType.None) return stored;
         if (!state.ForgeParamDefs.TryGetValue((uint)pid, out var def)
             || !state.ForgeParamSpecs.TryGetValue(def.ForgeId, out var spec))
         {
@@ -2771,6 +3111,26 @@ internal static partial class ElementBuilder
             // (ParamElem.m_pParamDef).
             return state.NativeParams.FamilyParameterStorage((uint)pid);
         }
+        return StorageFromSpec(spec);
+    }
+
+    /// <summary>The storage kind a file with its own schema stores for a parameter it defines: the spec the definition object holds, else
+    /// the kind of its ParamDef class (text, URL, number, element id; a number needs the measurable spec). None when it stores neither.</summary>
+    private static StorageType StoredDefinitionStorage(ParsingState state, int pid)
+    {
+        if (!state.NativeParams.TryGetValue((uint)pid, out var definition)
+            || !definition.Fields.TryGetValue("2870:m_pParamDef.class", out int definitionClass)) return StorageType.None;
+        if (definition.StringFields.TryGetValue(definitionClass.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":m_specTypeId", out var ownSpec)
+            && ownSpec.Length > 0)
+            return StorageFromSpec(ownSpec);
+        bool measured = definition.StringFields.TryGetValue(TfClassNames.Key("ParamDefValue", "m_specTypeId"), out string? measuredSpec)
+            && measuredSpec.Length > 0
+            || UserParameterCatalog.NumbersByUnitType(state);
+        return UserParameterDefinition.StorageOf(definitionClass, measured);
+    }
+
+    private static StorageType StorageFromSpec(string spec)
+    {
         if (spec.Contains("bool") || spec.Contains("int")) return StorageType.Integer;
         if (spec.Contains("material") || spec.Contains("reference") || spec.Contains("category")) return StorageType.ElementId;
         if (spec.StartsWith("autodesk.spec.aec") || spec.Contains("number") || spec.Contains("length")
@@ -3506,12 +3866,27 @@ internal static partial class ElementBuilder
             DiagnosticSink.WriteLine($"TRACE {stage} id={e.Id} cat={e.CategoryId} phase={string.Join(",", e.Parameters.Where(p => p.Id == -1012100).Select(p => p.Value))} count={e.Parameters.Count}");
     }
 
+    // The classes of the walls the table rows were verified on (SWall) and of the arc walls (ArcWall): both derive from Wall.
+    private const ushort StraightWallClass = 3524, ArcWallClass = 361;
+
+    // The class of a family (Family) and the domain the table rows of its flags were verified on, where the references of the
+    // family's own document ended on a material.
+    private const ushort FamilyClass = 1772;
+    private const string FamilyRowsDomain = "1772/-2000700";
+
     /// <summary>Runs after categories are final.</summary>
+    /// <param name="ownSchema">A file read by its own schema: the rows verified for straight walls (SWall) also apply to arc
+    /// walls (ArcWall), whose record stores the same fields declared by their common base class Wall. A family has no
+    /// category of its own at this point, only the one its references led to, which depends on how the file stores them: the rows
+    /// verified on the category such references usually led to apply as well, so the flags of a family do not depend on that guess.</param>
+    /// <param name="withoutGuess">The category the file states for an element, null for none, where the one it has now can be a guess from
+    /// what it refers to: the rows verified for that category apply as well.</param>
     internal static void PruneNativeFieldTableOutsideDomains(RevitFileInfo info, IReadOnlyDictionary<uint, ushort>? classByElement,
-        Action<Element>? archiveParameters = null, NativeTableEffectsScratch? effectsScratch = null)
+        Action<Element>? archiveParameters = null, NativeTableEffectsScratch? effectsScratch = null, bool ownSchema = false,
+        Func<Element, int?>? withoutGuess = null)
     {
         if (classByElement == null) return;
-        var domains = new NativeTableDomains(classByElement);
+        var domains = new NativeTableDomains(classByElement, ownSchema, withoutGuess);
         effectsScratch?.Seal();
         foreach (var e in info.Elements)
         {
@@ -3523,7 +3898,8 @@ internal static partial class ElementBuilder
         }
     }
 
-    private sealed class NativeTableDomains(IReadOnlyDictionary<uint, ushort> classByElement)
+    private sealed class NativeTableDomains(IReadOnlyDictionary<uint, ushort> classByElement, bool ownSchema = false,
+        Func<Element, int?>? withoutGuess = null)
     {
         private readonly Dictionary<int, (int First, int Last, int Matching)> byParameter = new();
         private readonly Dictionary<(ushort? Class, int? Category), (string Root, string Domain)> domainNames = new();
@@ -3533,6 +3909,7 @@ internal static partial class ElementBuilder
         internal void Prune(Element e, ReadOnlySpan<NativeTableRow> added)
         {
             var domainKey = (Class: classByElement.TryGetValue((uint)e.Id, out var cls) ? (ushort?)cls : null, Category: e.CategoryId);
+            if (ownSchema && domainKey.Class == ArcWallClass) domainKey.Class = StraightWallClass;
             if (!domainNames.TryGetValue(domainKey, out var names))
             {
                 string root = domainKey.Class?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "None";
@@ -3540,6 +3917,9 @@ internal static partial class ElementBuilder
                 names = (root, root + "/" + category);
                 domainNames.Add(domainKey, names);
             }
+            string? finalDomain = withoutGuess != null && withoutGuess(e) is var final && final != e.CategoryId
+                ? names.Root + "/" + (final?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "None") : null;
+            string? familyDomain = ownSchema && domainKey.Class == FamilyClass && domainKey.Category != null ? FamilyRowsDomain : null;
             byParameter.Clear();
             removeIds.Clear();
             for (int i = 0; i < added.Length; i++)
@@ -3553,7 +3933,9 @@ internal static partial class ElementBuilder
                 // category (a project phase reference): a class-wide table row must not hand it to
                 // elements the legacy phase pass left without.
                 if ((row.ParamId != -1012100 || e.CategoryId != null)
-                    && (Array.IndexOf(row.Domains, names.Domain) >= 0 || Array.IndexOf(row.Domains, names.Root) >= 0))
+                    && (Array.IndexOf(row.Domains, names.Domain) >= 0 || Array.IndexOf(row.Domains, names.Root) >= 0
+                        || finalDomain != null && Array.IndexOf(row.Domains, finalDomain) >= 0
+                        || familyDomain != null && Array.IndexOf(row.Domains, familyDomain) >= 0))
                     indices.Matching = i;
             }
             for (int i = 0; i < added.Length; i++)
@@ -3958,6 +4340,16 @@ internal static partial class ElementBuilder
         e.BoundingBoxDimensionParamIds?.Remove(id);
     }
 
+    /// <summary>Gives a listed parameter that holds no stored value yet the value; a parameter with a value keeps it.</summary>
+    private static void FillPlaceholder(Element e, int id, StorageType storage, object value)
+    {
+        if (!e.ReadParameters.Any(p => p.Id == id && p.HasNoRevitValue && !p.FromNativeFields)) return;
+        var held = e.Parameters.First(p => p.Id == id && p.HasNoRevitValue && !p.FromNativeFields);
+        held.StorageType = storage;
+        held.Value = Parameter.BoxParsedValue(value);
+        held.HasNoRevitValue = false;
+    }
+
     private static IEnumerable<Element> ElementsWithParameterEdits(List<Element> elements, Action<Element>? archive)
     {
         return archive == null ? elements : StoreEach(elements, archive);
@@ -4021,6 +4413,20 @@ internal static partial class ElementBuilder
         [-2000550] = -1, // color fill legends
         [-2009636] = -1, // analytical columns
     };
+
+    /// <summary>A material stores that it has no family (m_famId = -1), so an ELEM_FAMILY_PARAM that holds another id, such
+    /// as its appearance asset, is emptied. The parameter is not added where the material has none.</summary>
+    private static void ClearMaterialFamilyLinks(List<Element> elements, ParsingState state)
+    {
+        foreach (var e in elements)
+            if (e.NativeRootClassName == "MaterialElem" && e.ParameterById(-1002051) is { Value: int id } parameter && id != -1
+                && state.NativeParams.GetValueOrDefault((uint)e.Id)?.Fields.TryGetValue("m_famId", out int family) == true
+                && family == -1)
+            {
+                parameter.Value = -1;
+                parameter.HasNoRevitValue = true;
+            }
+    }
 
     /// <summary>
     /// Post-resolution parameter fills: (1) elements with
@@ -4480,6 +4886,9 @@ internal static partial class ElementBuilder
                 : e.SerializedRoomPhaseId is int serializedPhase && serializedPhase >= 0 ? serializedPhase : -1;
             if (roomPhase >= 0)
             {
+                // a -1 of another storage type is no value the file stores for the phase
+                if (e.ReadByOwnSchema && e.Parameters.FirstOrDefault(p => p.Id == -1012113) is { Value: -1, StorageType: not StorageType.ElementId } unsetPhase)
+                { e.Parameters.Remove(unsetPhase); existing.Remove(-1012113); }
                 Add(-1012113, "ROOM_PHASE", StorageType.ElementId, roomPhase);
                 Add(-1012112, "ROOM_PHASE_ID", StorageType.ElementId, roomPhase);
             }
@@ -4508,34 +4917,93 @@ internal static partial class ElementBuilder
 
         void Add(Element e, int id, string name, object val)
         {
-            if (e.ReadParameters.Any(parameter => parameter.Id == id)) return;
+            if (e.ReadParameters.Any(parameter => parameter.Id == id))
+            {
+                // A file read by its own schema creates the parameters its category has before this runs, with no value yet: they take the number
+                if (state.ReadsOwnLayout) FillPlaceholder(e, id, StorageType.String, val);
+                return;
+            }
             e.Parameters.Add(BipHelpers.MakeBipParam(id, name, StorageType.String, val));
         }
 
         // 1. Sheets: number + issue date; the sheet's own "placement" is its number.
         var sheetNumbers = new Dictionary<int, string>();
+        // The number a sheet stores comes before the one found in its block, which can only be a short ASCII string.
+        if (state.ReadsOwnLayout)
+            foreach (var e in info.Elements)
+                if (e.CategoryId == -2003100 && e.ParameterById(-1007401)?.Value is string stored && !string.IsNullOrWhiteSpace(stored))
+                    sheetNumbers[e.Id] = stored;
         foreach (var (eid, si) in state.SheetInfo)
         {
             if (!byId.TryGetValue((int)eid, out var e) || e.CategoryId != -2003100) continue;
-            sheetNumbers[e.Id] = si.Number;
+            sheetNumbers.TryAdd(e.Id, si.Number);
             Add(e, -1007401, "SHEET_NUMBER", si.Number);
             if (!string.IsNullOrEmpty(si.IssueDate))
                 Add(e, -1006322, "SHEET_ISSUE_DATE", si.IssueDate);
-            Add(e, -1006601, "VIEWER_SHEET_NUMBER", si.Number);
+            Add(e, -1006601, "VIEWER_SHEET_NUMBER", sheetNumbers[e.Id]);
             archiveParameters?.Invoke(e);
         }
 
-        // 2. Views referenced directly BY a sheet are placed on it (e.g. ImageViews).
         var placed = new HashSet<int>();
+        // Read by its own schema a viewport stores its sheet and its view, so these links go before the references below: the view it shows
+        // stands on the sheet, not every view it refers to.
+        var linkedViewports = new HashSet<int>();
+        if (state.ReadsOwnLayout)
+        {
+            foreach (var (id, number) in sheetNumbers)
+                if (!state.SheetInfo.ContainsKey((uint)id)) Place(byId[id], number);
+            var numberOfView = new Dictionary<uint, string>();
+            foreach (var e in info.Elements)
+            {
+                if (!IsViewport(e, state)) continue;
+                var (stored, view) = ViewLinkOfViewport(e, state);
+                e.ViewportViewLink = (int?)view;
+                // A stored empty link, to the view or to the sheet, is an answer as well: the references do not overrule it.
+                if (stored || e.SerializedOwnerDbViewId is <= 0) linkedViewports.Add(e.Id);
+                // A viewport can store no view and stand on a sheet all the same.
+                if (SheetOfViewport(e, view) is not int sheet || !sheetNumbers.TryGetValue(sheet, out var number)) continue;
+                Place(e, number);
+                // A view on several sheets (a legend) reports the first of them.
+                if (view is <= int.MaxValue and uint shownId && byId.TryGetValue((int)shownId, out var shown) && shown.CategoryId != -2003100
+                    && numberOfView.TryAdd(shownId, number)) Place(shown, number);
+            }
+            if (numberOfView.Count > 0)
+                foreach (var e in info.Elements)
+                    if (e.CategoryId is int c && c != -2003100 && ViewCategories.Contains(c) && !placed.Contains(e.Id)
+                        && ViewOf(e, state) is uint view && numberOfView.TryGetValue(view, out var number)) Place(e, number);
+        }
+
+        void Place(Element e, string number)
+        {
+            placed.Add(e.Id);
+            Add(e, -1006601, "VIEWER_SHEET_NUMBER", number);
+            archiveParameters?.Invoke(e);
+        }
+
+        // The owner a viewport stores is its sheet, also where that is none or no sheet with a known number: no reference gives it another.
+        bool StoresOwner(Element e) => state.ReadsOwnLayout && e.SerializedOwnerDbViewId != null && IsViewport(e, state);
+
+        // The sheet that owns the viewport; without a stored owner the one it refers to. Every view has a viewport, also a sheet, which is
+        // not placed on itself.
+        int? SheetOfViewport(Element viewport, uint? view)
+        {
+            if (viewport.SerializedOwnerDbViewId is int owner) return owner > 0 && owner != view ? owner : null;
+            foreach (int r in view == null ? [] : viewport.ReadReferences ?? [])
+                if (r != view && sheetNumbers.ContainsKey(r)) return r;
+            return null;
+        }
+
+        // 2. Views referenced directly BY a sheet are placed on it (e.g. ImageViews).
         foreach (var e in info.Elements)
         {
             if (e.CategoryId != -2003100 || e.ReadReferences == null) continue;
             sheetNumbers.TryGetValue(e.Id, out var num);
             foreach (var r in e.ReadReferences)
                 if (r != e.Id && byId.TryGetValue(r, out var re)
-                    && re.CategoryId is int rc && ViewCategories.Contains(rc) && rc != -2003100)
+                    && re.CategoryId is int rc && ViewCategories.Contains(rc) && rc != -2003100 && !StoresOwner(re))
                 {
-                    placed.Add(r);
+                    // a sheet whose number is not known leaves the view as unplaced, as before the schema read
+                    if (num != null || !state.ReadsOwnLayout) placed.Add(r);
                     if (num != null)
                     {
                         Add(re, -1006601, "VIEWER_SHEET_NUMBER", num);
@@ -4547,15 +5015,17 @@ internal static partial class ElementBuilder
         // 3. Viewports -> sheet number; views shown by the viewport inherit it.
         foreach (var e in info.Elements)
         {
-            if (e.CategoryId != -2000515 || e.ReadReferences == null) continue; // OST_Viewports
+            if (e.CategoryId != -2000515 || e.ReadReferences == null || linkedViewports.Contains(e.Id)) continue; // OST_Viewports
             string? num = null;
-            foreach (var r in e.ReadReferences)
-                if (sheetNumbers.TryGetValue(r, out var n)) { num = n; break; }
+            if (StoresOwner(e)) num = sheetNumbers.GetValueOrDefault(e.SerializedOwnerDbViewId!.Value);
+            else
+                foreach (var r in e.ReadReferences)
+                    if (sheetNumbers.TryGetValue(r, out var n)) { num = n; break; }
             foreach (var r in e.ReadReferences)
                 if (r != e.Id && byId.TryGetValue(r, out var re)
-                    && re.CategoryId is int rc && ViewCategories.Contains(rc) && rc != -2003100)
+                    && re.CategoryId is int rc && ViewCategories.Contains(rc) && rc != -2003100 && !StoresOwner(re))
                 {
-                    placed.Add(r);
+                    if (num != null || !state.ReadsOwnLayout) placed.Add(r);
                     if (num != null)
                     {
                         Add(re, -1006601, "VIEWER_SHEET_NUMBER", num);
@@ -4567,7 +5037,7 @@ internal static partial class ElementBuilder
                 Add(e, -1006601, "VIEWER_SHEET_NUMBER", num);
                 archiveParameters?.Invoke(e);
             }
-            placed.Add(e.Id);
+            if (num != null || !state.ReadsOwnLayout) placed.Add(e.Id);
         }
 
         // 4.
@@ -4584,20 +5054,41 @@ internal static partial class ElementBuilder
         // name of the view they display (first view-cat ref with a name).
         foreach (var e in info.Elements)
         {
-            if (e.CategoryId is not int c || !ViewCategories.Contains(c)) continue;
+            if (e.CategoryId is not int c) continue;
+            // Read by its own schema a viewport has the category of viewports, not that of their labels, and the name of its type.
+            bool viewport = c == -2000510 && state.ReadsOwnLayout;
+            if (!viewport && !ViewCategories.Contains(c)) continue;
             string? nm = null;
-            if (state.ViewNames.TryGetValue((uint)e.Id, out var own)) nm = own;
+            if (!viewport && state.ViewNames.TryGetValue((uint)e.Id, out var own)) nm = own;
             else if (c == -2000515 && e.ReadReferences != null)
             {
                 foreach (var r in e.ReadReferences)
                     if (state.ViewNames.TryGetValue((uint)r, out var shown)
                         && byId.TryGetValue(r, out var re) && re.CategoryId is int rc
                         && ViewCategories.Contains(rc) && rc != -2003100) // not the sheet itself
-                    { nm = shown; break; }
+                    { nm = re.StoredViewName ?? shown; break; }
+            }
+            // The string of a block and the order of the references are guesses: the view a viewport stores and the name the file stores for
+            // a view come before them.
+            bool isViewport = state.ReadsOwnLayout && IsViewport(e, state);
+            var (storesLink, shownView) = isViewport ? ViewLinkOfViewport(e, state) : (false, null);
+            if (storesLink && shownView == null) nm = null;
+            else if (state.ReadsOwnLayout && (shownView ?? (nm != null ? ViewOf(e, state) : null)) is uint view)
+                nm = NameOfView(view, state) ?? (StoresBlankViewName(view, state) ? null : state.ViewNames.GetValueOrDefault(view));
+            if (isViewport)
+            {
+                // A viewport has the name of its type. One without a named type is called like its view, as a viewer is, whatever name another
+                // source has for it; a string found in the block of the view is a guess and gives VIEW_NAME alone, as in the JSON. The type is
+                // asked, because not every read has passed its name on by now.
+                string? typeName = e.TypeId > 0 && byId.GetValueOrDefault(e.TypeId) is { NativeIsSymbol: not false } type
+                    && !string.IsNullOrWhiteSpace(type.Name) ? type.Name : null;
+                e.StandsForAView = typeName == null;
+                e.StoredViewName = typeName == null && shownView is uint named ? NameOfView(named, state) : null;
+                e.Name = typeName ?? e.StoredViewName;
             }
             if (nm == null) continue;
             Add(e, -1005112, "VIEW_NAME", nm);
-            if (string.IsNullOrEmpty(e.Name) || e.Name != nm) e.Name = nm;
+            if (!isViewport) e.Name = nm;
             archiveParameters?.Invoke(e);
         }
     }
@@ -4605,10 +5096,11 @@ internal static partial class ElementBuilder
     /// <summary>The plane of a view decoded from its own block: origin and the three axes.</summary>
     private static void ApplyViewPlanes(RevitFileInfo info, ParsingState? state)
     {
-        if (state == null || state.ViewPlanes.Count == 0) return;
+        if (state == null || state.ViewPlanes.Count == 0 && state.SchemaViewPlanes.Count == 0) return;
         foreach (var element in info.Elements)
         {
-            if (!state.ViewPlanes.TryGetValue((uint)element.Id, out var plane)) continue;
+            if (!state.SchemaViewPlanes.TryGetValue((uint)element.Id, out var plane)
+                && !state.ViewPlanes.TryGetValue((uint)element.Id, out plane)) continue;
             element.ViewOrigin = plane.Origin;
             element.ViewHorizontalDirection = plane.Horiz;
             element.ViewVerticalDirection = plane.Vert;
@@ -4674,14 +5166,17 @@ internal static partial class ElementBuilder
     /// crop frame keeps drawing the whole model in its viewport, as before.</summary>
     internal static void ApplyViewCrops(RevitFileInfo info, ParsingState? state)
     {
-        if (state == null || (state.ViewCropBlocks.Count == 0 && state.SectionViews.Count == 0)) return;
+        if (state == null || (state.ViewCropBlocks.Count == 0 && state.FramedViewCrops.Count == 0 && state.SectionViews.Count == 0)) return;
         var views = new Dictionary<int, Element>(info.Elements.Count);
         foreach (var e in info.Elements)
         {
             views[e.Id] = e;
             e.SectionDisplay = state.SectionDisplays?.GetValueOrDefault((uint)e.Id);
         }
-        foreach (var (viewerId, crop) in state.ViewCropBlocks)
+        // The scan of the chunks can take text before a box for the header of its block. In a file read by its own schema a viewer
+        // the file does not have goes last: the first box of a view is kept, and so are the settings of its viewer.
+        foreach (var (viewerId, crop) in state.ViewCropBlocks.Concat(state.FramedViewCrops)
+            .OrderBy(entry => state.ReadsOwnLayout && !views.ContainsKey((int)entry.Key)))
         {
             if (state.SectionViews.GetValueOrDefault(viewerId).Viewdata?.ReferencedViewId != null) continue;
             // The stored viewed id is kept only when it names a real view: a wrong read offset degrades to no crop.
@@ -4855,9 +5350,27 @@ internal static partial class ElementBuilder
     // (Geometry.BoundingBox).
 
     /// <summary>
+    /// The scans for curve blocks also take bytes that only look like the header of one (the owner is then a small number: a phase, a
+    /// fill pattern, the table of line weights). A file read by its own schema states the class of the block of each element, and
+    /// a block with a curve is one of the class CurveElem.
+    /// </summary>
+    internal static void DropCurvesOfOtherClasses(ParsingState state)
+    {
+        if (!state.ReadsOwnLayout) return;
+        foreach (var (id, name) in state.NativeRootClassNames)
+        {
+            if (name == "CurveElem") continue;
+            if (state.SketchCurves.Remove(id) && state.IsSketch(id) && !state.DetailCurveStyles.ContainsKey(id)) state.DroppedSketchCurves.Add((int)id);
+            state.CurveGeometry.Remove(id);
+            state.DetailCurveStyles.Remove(id);
+            state.CurveBlockOwners.Remove(id);
+        }
+    }
+
+    /// <summary>
     /// Detail/model lines: 0x0346 curve blocks whose GStyleElemId is a real line style (not -1).
     /// </summary>
-    private static void ApplyDetailLines(RevitFileInfo info, ParsingState? state)
+    internal static void ApplyDetailLines(RevitFileInfo info, ParsingState? state)
     {
         if (state == null) return;
         bool applyLineMetadata = state.DetailCurveStyles.Count != 0 || state.CurveBlockOwners.Count != 0;
@@ -5059,9 +5572,14 @@ internal static partial class ElementBuilder
         bool hasZeroDimStyle = Parameter.HasZeroDimensionStyle(info, state);
         // Most elements of a class hold the same cell classes, parameter store ids and list fields: one array serves them all.
         var sharedArrays = new SharedArrays();
+        // In a file read by its own schema the definition of a parameter names the store of its values: a row of another store is none.
+        var definedStorages = state.ReadsOwnLayout ? new System.Collections.Concurrent.ConcurrentDictionary<int, StorageType>() : null;
+        bool OtherStore(int pid, StorageType store) => definedStorages != null && pid > 0
+            && definedStorages.GetOrAdd(pid, static (id, parsed) => UserParameterCatalog.DefinedStorage(parsed, id), state) is var defined
+            && defined != StorageType.None && defined != store;
         // With no host edits or zero-ID resolution before the domain check, an
         // element whose category is final needs no scratch copy of its table edits.
-        var earlyDomains = sceneOnly && deferZeroElementIds && effectsScratch != null
+        var earlyDomains = sceneOnly && !state.ReadsOwnLayout && deferZeroElementIds && effectsScratch != null
             && Environment.GetEnvironmentVariable("RVTIO_TRACE_ID") == null
             ? new NativeTableDomains(state.ElemClassIdx) : null;
         if (state.ArchiveSceneParameters != null || effectsScratch != null)
@@ -5109,6 +5627,7 @@ internal static partial class ElementBuilder
             e.NativeDesignOptionName = null;
             e.SerializedGroupId = groupOfMember.TryGetValue(e.Id, out int owningGroup) ? owningGroup : null;
             e.NativeRecordClass = state.ElemClassIdx.TryGetValue((uint)e.Id, out ushort recordClass) ? recordClass : null;
+            e.ReadByOwnSchema = state.ReadsOwnLayout;
             if (!state.NativeParams.TryGetValue((uint)e.Id, out var np)) return;
             rows.Clear();
             originals.Clear();
@@ -5172,6 +5691,9 @@ internal static partial class ElementBuilder
             // would be exported as a group holding the instances.
             if (e.SerializedGroupId == null && StoredGroupMembership(recordClass, np) is int groupId)
                 e.SerializedGroupId = groupId;
+            // A scene read of the source records has no member list of the group: the member itself names it.
+            if (e.SerializedGroupId is int namedGroup && templateIds.Contains(namedGroup))
+                e.IsGroupTemplate = true;
             if (np.Fields.TryGetValue("1080:m_mainDesignOption", out int primaryOption)) e.NativePrimaryDesignOptionId = primaryOption;
             if (np.Fields.TryGetValue("1074:m_DesignOptionSetId", out int optionSet)) e.NativeDesignOptionSetId = optionSet;
             if (stringFields.TryGetValue("1080:m_strName", out string? setName) || stringFields.TryGetValue("1074:m_strName", out setName))
@@ -5284,7 +5806,8 @@ internal static partial class ElementBuilder
                         || (existing.Value is int ei && ei == -1 && st != StorageType.ElementId);
                     // Native stored ids are authoritative - force over Revit-voting type
                     // heuristic.
-                    if (hollow || force)
+                    // In a file read by its own schema the stored value is exact: it replaces what an earlier rule only inferred.
+                    if (hollow || force || state.ReadsOwnLayout && !existing.FromNativeFields)
                     {
                         existing.Value = Parameter.BoxParsedValue(val);
                         existing.StorageType = st;
@@ -5296,7 +5819,7 @@ internal static partial class ElementBuilder
                         existing.EqualsNativeFields = true;
                     return;
                 }
-                var par = BipHelpers.MakeStoredBipParam(pid, st, Parameter.BoxParsedValue(val), noRevitValue);
+                var par = BipHelpers.MakeStoredBipParam(pid, st, Parameter.BoxParsedValue(val), noRevitValue, state.ReadsOwnLayout);
                 par.FromNativeFields = true;
                 e.Parameters.Add(par);
                 slot = par;
@@ -5315,21 +5838,25 @@ internal static partial class ElementBuilder
             storeIds.Clear();
             foreach (var (pid, v) in np.Doubles)
             {
+                if (OtherStore(pid, StorageType.Double)) continue;
                 if (!sceneOnly) storeIds.Add(pid);
                 if (pid != -1002053) Apply(pid, StorageType.Double, v, noRevitValue: !Parameter.IsSetDouble(v));
             }
             foreach (var (pid, v) in np.Ints)
             {
+                if (OtherStore(pid, StorageType.Integer)) continue;
                 if (!sceneOnly) storeIds.Add(pid);
                 if (pid != -1002053) Apply(pid, StorageType.Integer, v);
             }
             foreach (var (pid, v) in np.Strings)
             {
+                if (OtherStore(pid, StorageType.String)) continue;
                 if (!sceneOnly) storeIds.Add(pid);
                 Apply(pid, StorageType.String, v);
             }
             foreach (var (pid, v) in np.ElementIds)
             {
+                if (OtherStore(pid, StorageType.ElementId)) continue;
                 if (!sceneOnly) storeIds.Add(pid);
                 if (pid != -1002053)
                     Apply(pid, StorageType.ElementId, v, noRevitValue: !Parameter.IsSetElementId(pid, v, Parameter.IsValidZeroElementIdTarget(e, pid, hasZeroPhase, hasZeroDimStyle)));
@@ -5397,11 +5924,13 @@ internal static partial class ElementBuilder
             bool phaseZeroExists = state.WideSchema != null || state.ElemClassIdx.GetValueOrDefault(0u) == 3065;
             if (np.Fields.TryGetValue("m_createdPhaseId", out int phc) && (phc > 0 || phc == 0 && phaseZeroExists))
                 Apply(-1012100, StorageType.ElementId, phc); // PHASE_CREATED
+            bool wideIds = state.ReadsOwnLayout;
             // PHASE_DEMOLISHED: the null id (-1) of a file with 64-bit ids is the stored value
             // ("None"); the Revit 2022 pass below adds the same default for the other files
             if (np.Fields.TryGetValue("m_demolishedPhaseId", out int phd)
                 && (phd > 0 || phd == 0 && phaseZeroExists || phd == -1 && e.NativeRootClassName != null))
-                Apply(-1012101, StorageType.ElementId, phd, noRevitValue: phd < 0);
+                Apply(-1012101, StorageType.ElementId, phd, force: phd < 0 && wideIds,
+                    noRevitValue: phd < 0 && !wideIds);
             if (e.Id == 0 && e.CategoryId == -2000112 && string.IsNullOrWhiteSpace(e.Name)
                 && stringFields.TryGetValue("3065:m_name", out string? phaseZeroName)
                 && !string.IsNullOrWhiteSpace(phaseZeroName))
@@ -5411,7 +5940,7 @@ internal static partial class ElementBuilder
             if (np.Fields.TryGetValue("m_upToLevelId", out int upl))
                 Apply(-1001103, StorageType.ElementId, upl, noRevitValue: upl <= 0); // WALL_HEIGHT_TYPE (-1 = unconnected)
             if (np.Fields.TryGetValue("m_wallStructuralUsage", out int wsu))
-                Apply(-1001119, StorageType.Integer, wsu); // WALL_STRUCTURAL_USAGE_PARAM
+                Apply(-1001119, StorageType.Integer, wsu, force: state.ReadsOwnLayout); // WALL_STRUCTURAL_USAGE_PARAM, the stored value over the Revit 2022 vote
             if (np.Fields.TryGetValue("m_wallKeyRef", out int wkr))
                 Apply(-1001122, StorageType.Integer, wkr); // WALL_KEY_REF_PARAM
             if (np.Fields.TryGetValue("m_wallCrossSection", out int wcs))
@@ -5432,10 +5961,21 @@ internal static partial class ElementBuilder
             bool symbolAnalyticNone = isSymbolRecord
                 && np.NamedParams.FirstOrDefault(r => r.ParamId == -1005437)?.Str is string acStr
                 && acStr == "<None>";
+            HashSet<int>? namedStored = null, ownRowParams = null, fromSymbols = null;
             foreach (var named in np.NamedParams)
             {
-                if (named.ParamId >= 0 || !NativeNamedParameters.VerifiedIds.Contains(named.ParamId)
-                    || !ApiParameterDefinitions.TryGetStorage(named.ParamId, out var namedStorage)) continue;
+                if (named.ParamId >= 0 || !ApiParameterDefinitions.TryGetStorage(named.ParamId, out var namedStorage)) continue;
+                if (!NativeNamedParameters.VerifiedIds.Contains(named.ParamId))
+                {
+                    // the regeneration history of the header names the flag without an element (-1); the element stores its value
+                    if (state.ReadsOwnLayout && namedStorage == StorageType.Integer && named.Int is 0 or 1)
+                    {
+                        EnsureParameterIndex();
+                        if (byId.GetValueOrDefault(named.ParamId) is { FromNativeFields: false, Value: -1 })
+                            Apply(named.ParamId, StorageType.Integer, named.Int, force: true);
+                    }
+                    continue;
+                }
                 if (isSymbolRecord && named is { ParamId: -1005500, Instance: true }) e.InstancesHaveStructuralMaterial = true;
                 // An instance Fire Rating default must not replace the type's stored rating.
                 if (isSymbolRecord && named.Instance && named.ParamId == (int)BuiltIns.BuiltInParameter.FIRE_RATING)
@@ -5449,6 +5989,7 @@ internal static partial class ElementBuilder
                         StorageType.String => named.Str == null,
                         _ => false,
                     };
+                if (!namedUnset) (namedStored ??= []).Add(named.ParamId);
                 switch (namedStorage)
                 {
                     case StorageType.Double: Apply(named.ParamId, StorageType.Double, named.Value, force: true, noRevitValue: namedUnset); break;
@@ -5503,6 +6044,61 @@ internal static partial class ElementBuilder
                 e.Parameters.Add(parameter);
                 byId[named.ParamId] = parameter;
             }
+            // An element lists the values of the symbols it is made of too (FamilySymbol.m_pParams): its type and the symbol the
+            // instance names (m_symbolId). Its other references are joined, hosted or nested elements, whose symbols hold values of
+            // those elements. The ones it stores itself stand, a stored "none" included, and of the two symbols the first one found.
+            if (state.ReadsOwnLayout && state.WideSchema is { } wideSchema && WideElementRecords.IdWidth(wideSchema) == 8 && !isSymbolRecord)
+            {
+                int ownSymbolId = np.Fields.GetValueOrDefault("2237:m_symbolId") is int symbol && symbol > 0 ? symbol : 0;
+                int[] symbols = ownSymbolId > 0 && ownSymbolId != e.TypeId ? [e.TypeId, ownSymbolId] : [e.TypeId];
+                foreach (int symbolId in symbols)
+                {
+                    if (!state.NativeParams.TryGetValue((uint)symbolId, out var typeNative)
+                        || state.ElemClassIdx.GetValueOrDefault((uint)symbolId) != 1829) continue;
+                    foreach (var named in typeNative.NamedParams)
+                    {
+                        if (named.ParamId <= 0 || StoresNamedParameter(np, named.ParamId)) continue;
+                        byId.TryGetValue(named.ParamId, out var existing);
+                        if (existing is { HasNoRevitValue: false } || (existing != null && fromSymbols?.Contains(named.ParamId) == true)) continue;
+                        var namedStorage = FamilyParamStorageFromSpec(state, named.ParamId);
+                        if (namedStorage == StorageType.None) continue;
+                        // A number or integer the symbol stores as 0 is not listed on the instance as a value (the earlier reading printed none).
+                        bool namedUnset = namedStorage switch
+                        {
+                            StorageType.Double => !double.IsFinite(named.Value) || Math.Abs(named.Value) >= 1e29 || named.Value == 0,
+                            StorageType.Integer => named.Int == 0,
+                            StorageType.ElementId => !Parameter.IsSetElementId(named.ParamId, named.ElemId, Parameter.IsValidZeroElementIdTarget(e, named.ParamId, hasZeroPhase, hasZeroDimStyle)),
+                            StorageType.String => named.Str == null,
+                            _ => false,
+                        };
+                        object namedValue = namedStorage switch
+                        {
+                            StorageType.Double => named.Value == 0 ? "" : named.Value,
+                            StorageType.Integer => named.Int == 0 ? "" : named.Int,
+                            StorageType.ElementId => named.ElemId,
+                            _ => named.Str ?? "",
+                        };
+                        // An instance takes the number of its own symbol before that of its type, as the symbol-doubles pass does.
+                        if (namedStorage == StorageType.Double && !namedUnset && ownSymbolId > 0
+                            && StoredSymbolNumber(state, ownSymbolId, named.ParamId) is double number and not 0) namedValue = number;
+                        // The symbol the instance is made of states a flag even as 0, which then stands for the type's value that would
+                        // be listed.
+                        if (namedStorage == StorageType.Integer && !namedUnset && ownSymbolId > 0 && ownSymbolId != symbolId
+                            && state.NativeParams.TryGetValue((uint)ownSymbolId, out var ownSymbolNative)
+                            && ownSymbolNative.NamedParams.FirstOrDefault(r => r.ParamId == named.ParamId) is { } ownRow)
+                        {
+                            namedValue = ownRow.Int;
+                            namedUnset = false;
+                        }
+                        var parameter = existing ?? CreateUserParameter((uint)named.ParamId, state);
+                        parameter.StorageType = namedStorage;
+                        parameter.Value = namedValue;
+                        parameter.HasNoRevitValue = namedUnset;
+                        (fromSymbols ??= []).Add(named.ParamId);
+                        if (existing == null) { e.Parameters.Add(parameter); byId[named.ParamId] = parameter; }
+                    }
+                }
+            }
             // Parameters stored verbatim in a schema field.
             NativeFieldParameters.CollectPresentRows(np, nativeFieldRows, nativeFieldValues);
             foreach (int row in nativeFieldRows)
@@ -5513,6 +6109,16 @@ internal static partial class ElementBuilder
                 var tableValue = nativeFieldValues[row];
                 nativeFieldValues[row] = null;
                 if (tableValue == null || (np.RootParameterStoresComplete && entry.RequiresIncompleteStores)) continue;
+                // A file with its own schema: the element stores this parameter itself, or a row of its own category has set it, and a row
+                // verified for other categories of the class is no reason to replace what it stores
+                if (state.ReadsOwnLayout && entry.Domains.Length > 0)
+                {
+                    string classKey = recordClass.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    bool ownRow = Array.IndexOf(entry.Domains, classKey) >= 0
+                        || Array.IndexOf(entry.Domains, classKey + "/" + (e.CategoryId is int rowCategory ? rowCategory.ToString(System.Globalization.CultureInfo.InvariantCulture) : "None")) >= 0;
+                    if (ownRow) (ownRowParams ??= []).Add(entry.ParamId);
+                    else if (namedStored != null && namedStored.Contains(entry.ParamId) || ownRowParams != null && ownRowParams.Contains(entry.ParamId)) continue;
+                }
                 bool tableSet = entry.Storage switch
                 {
                     StorageType.Double => double.IsFinite((double)tableValue) && Math.Abs((double)tableValue) < 1e29,
@@ -5712,7 +6318,7 @@ internal static partial class ElementBuilder
                 if (doubleFields.TryGetValue("__levelElevation", out double levelElevation)
                     && double.IsFinite(levelElevation))
                     Apply(-1007102, StorageType.Double, levelElevation, force: true);
-                if (stringFields.TryGetValue("m_text", out string? levelName)
+                if (JsonReadFacts.StoredLevelName(stringFields, state.ReadsOwnLayout) is { } levelName
                     && !string.IsNullOrWhiteSpace(levelName))
                 {
                     // DatumPlane.m_text is the authoritative Level.Name. Generic block-string
@@ -6073,6 +6679,9 @@ internal static partial class ElementBuilder
 
     internal static int WallHeightOverrides, WallHeightSkippedNoElev;
 
+    /// <summary>The largest spread, in feet, of the level elevations that the walls based on one level vote for, where they still agree.</summary>
+    private const double WallVoteAgreementFeet = 0.01;
+
     internal static void ApplyComputedHeights(RevitFileInfo info, ParsingState? state, bool sceneOnly = false)
     {
         // (1) level elevations - three sources in priority order: a) an already-decoded LEVEL_ELEV
@@ -6109,8 +6718,11 @@ internal static partial class ElementBuilder
             {
                 IntegerSort.Sort(vs);
                 cand = vs[vs.Count / 2];
-                // Not a level the file stores: stair placement must not use it.
-                if (assumedVoteLevels.Contains(e.Id)) info.InferredLevelElevationIds.Add(e.Id);
+                // Not a level the file stores: stair placement must not use it. A wall's base offset is read but its mesh
+                // bottom may have moved since, so one vote cannot place a copy; the votes must come from at least two walls
+                // with read offsets and agree.
+                if (assumedVoteLevels.Contains(e.Id) || vs.Count < 2 || vs[^1] - vs[0] > WallVoteAgreementFeet)
+                    info.InferredLevelElevationIds.Add(e.Id);
             }
             if (cand is double cv)
             {
@@ -6186,6 +6798,12 @@ internal static partial class ElementBuilder
             // (4) structural elevations for floors / structural framing / columns / foundations
             if (e.CategoryId is -2000032 or -2001320 or -2001330 or -2001300)
             {
+                if (state?.ReadsOwnLayout == true)
+                {
+                    // the regeneration history of the header names both without an element (-1), which is no elevation
+                    foreach (var (id, elevation) in ((int, double)[])[(-1001598, bb[5]), (-1001561, bb[2])])
+                        if (e.ParameterById(id) is { FromNativeFields: false, Value: -1 }) SetParam(e, id, BipNames.Lookup[id], StorageType.Double, elevation);
+                }
                 Add(-1001598, "STRUCTURAL_ELEVATION_AT_TOP", bb[5]);
                 Add(-1001561, "STRUCTURAL_ELEVATION_AT_BOTTOM", bb[2]);
                 Add(-1001657, "STRUCTURAL_ELEVATION_AT_TOP_SURVEY", bb[5]);
@@ -6263,7 +6881,7 @@ internal static partial class ElementBuilder
     /// Constant/default parameters the Revit API reports on views, datums and dimensions, each
     /// constant for the whole file.
     /// </summary>
-    internal static void AddViewAndDatumDefaults(RevitFileInfo info, Action<Element>? archiveParameters)
+    internal static void AddViewAndDatumDefaults(RevitFileInfo info, Action<Element>? archiveParameters, ParsingState? state = null)
     {
         // VIEW_PHASE: views report the model's dominant phase - derive it as the most common
         // PHASE_CREATED value across all elements.
@@ -6288,7 +6906,10 @@ internal static partial class ElementBuilder
             additions.Clear();
             void Add(int id, string name, StorageType st, object val)
             {
-                if (!existing.ContainsKey(id)) additions.Add(BipHelpers.MakeBipParam(id, name, st, val));
+                if (!existing.ContainsKey(id)) { additions.Add(BipHelpers.MakeBipParam(id, name, st, val)); return; }
+                // A placeholder that a field table left (no stored value) takes the constant, as it did before the placeholder existed.
+                // Only for a file read by its own schema: a 2022 file keeps its earlier output.
+                if (state?.ReadsOwnLayout == true) FillPlaceholder(e, id, st, val);
             }
 
             if (view)
@@ -6430,7 +7051,10 @@ internal static partial class ElementBuilder
         }
 
         if (rec.References.Count > 0)
+        {
             elem.SetReferences(SignedIds(rec.ReferenceIds), state.KeepExportProvenance);
+            elem.ReferencesBehindDoubles = rec.ReferencesBehindDoubles;
+        }
 
         parameterIds.Clear();
         // Body BIP entries
@@ -7130,9 +7754,14 @@ internal static partial class ElementBuilder
                 || element.CategoryId != -2000011
                 || !unique.ContainsKey(element.Id)
                 || !state.WallJoinedToTop.TryGetValue((uint)element.Id, out var source)
-                || source.BlockCount != 1
-                || source.JoinedToTop is not bool joinedToTop)
+                || source.BlockCount != 1)
                 continue;
+            bool? read = source.JoinedToTop;
+            // The exact step reader works on the layout of Revit 2022 only: a file read by its own schema takes the answer from the
+            // fields its complete native walk stored (a JoinToRoofGStep with m_baseOrTop = 1 is the attachment of the top).
+            if (read == null && state.ReadsOwnLayout && state.NativeParams.TryGetValue((uint)element.Id, out var native) && native.TailWalkComplete)
+                read = native.Fields.GetValueOrDefault("2262:m_baseOrTop") == 1;
+            if (read is not bool joinedToTop) continue;
             element.SerializedWallJoinedToTop = joinedToTop;
             element.SerializedWallJoinedToBase = source.JoinedToBase;
             if (source.JoinedToBase == true)
@@ -7294,31 +7923,32 @@ internal static partial class ElementBuilder
         return applied;
     }
 
+    // The width a basic wall type decodes from its own record; null for any other element.
+    private static double? OwnBasicWallTypeWidth(ParsingState state, uint typeId)
+    {
+        if (!state.SystemTypeRoots.TryGetValue(typeId, out var root)
+            || root.BlockCount != 1 || root.ClassId != 512) return null;
+        if (!state.OwnSourceBasicWallWidths.TryGetValue(typeId, out double width))
+        {
+            if (!state.HostTypeCompoundStructures.TryGetValue(typeId, out var host)
+                || host.BlockCount != 1 || host.ClassId != 512
+                || !state.BasicWallTypeThicknessFeet.TryGetValue(typeId, out double? value)
+                || value is not double stored) return null;
+            width = stored;
+        }
+        return double.IsFinite(width) && width > 0 ? width : null;
+    }
+
     internal static int ApplyBasicWallTypeThickness(IReadOnlyList<Element> elements, ParsingState state,
         IReadOnlyDictionary<int, Element>? unique = null)
     {
         unique ??= BuildUniqueElementIndex(elements);
-        // The width a basic wall type decodes from its own record; null for any other element.
-        double? OwnWidth(int typeId)
-        {
-            if (!state.SystemTypeRoots.TryGetValue((uint)typeId, out var root)
-                || root.BlockCount != 1 || root.ClassId != 512) return null;
-            if (!state.OwnSourceBasicWallWidths.TryGetValue((uint)typeId, out double width))
-            {
-                if (!state.HostTypeCompoundStructures.TryGetValue((uint)typeId, out var host)
-                    || host.BlockCount != 1 || host.ClassId != 512
-                    || !state.BasicWallTypeThicknessFeet.TryGetValue((uint)typeId, out double? value)
-                    || value is not double stored) return null;
-                width = stored;
-            }
-            return double.IsFinite(width) && width > 0 ? width : null;
-        }
         foreach (var element in elements)
         {
             element.ValidatedWallTypeThicknessFeet = null;
             // The type keeps its width whether or not a wall is linked to it.
             element.ValidatedBasicWallTypeWidthFeet = element.Id > 0 && !element.IsBlockOnly && unique.ContainsKey(element.Id)
-                ? OwnWidth(element.Id) : null;
+                ? OwnBasicWallTypeWidth(state, (uint)element.Id) : null;
         }
         int applied = 0;
         foreach (var element in elements)
@@ -7326,7 +7956,7 @@ internal static partial class ElementBuilder
             if (element.Id <= 0 || !unique.ContainsKey(element.Id) || element.IsBlockOnly
                 || element.CategoryId != -2000011 || element.SerializedSystemTypeId is not int typeId
                 || !unique.ContainsKey(typeId)
-                || OwnWidth(typeId) is not double width) continue;
+                || OwnBasicWallTypeWidth(state, (uint)typeId) is not double width) continue;
             element.ValidatedWallTypeThicknessFeet = width;
             applied++;
         }
@@ -8595,6 +9225,8 @@ internal static partial class ElementBuilder
 
         ComputeWallSolids(rvtInfo.Elements);
 
+        var picked = new List<Element>();
+        var typedByRecord = new HashSet<int>();   // the file stores their type and nothing else would have given one
         // Resolve TypeId independently: ElemTable contains no type element id. The parameters are tried in the order of
         // the direct type links above.
         foreach (var e in rvtInfo.Elements)
@@ -8609,12 +9241,13 @@ internal static partial class ElementBuilder
             if (currentValid) continue;
 
             int? resolved = null;
+            bool named = false;
             foreach (var paramId in typeParamIds)
             {
                 int v = e.ReadTypeParameterReference(paramId).TargetId;
                 if (v > 0 && elemByIdLookup.TryGetValue(v, out var paramTarget)
                     && (paramTarget.CategoryId == e.CategoryId || !e.CategoryId.HasValue))
-                { resolved = v; break; }
+                { resolved = v; named = true; break; }
             }
             // Room separation lines reference other boundaries, but have no Revit type.
             if (resolved == null && !e.SymbolFamilyId.HasValue && e.ReadReferences != null && e.CategoryId.HasValue
@@ -8624,7 +9257,7 @@ internal static partial class ElementBuilder
                 {
                     if (refId == e.Id) continue;
                     if (!elemByIdLookup.TryGetValue(refId, out var refElem)) continue;
-                    if (refElem.CategoryId == e.CategoryId && e.CanInferTypeFrom(refElem))
+                    if (refElem.CategoryId == e.CategoryId && LeadsToType(e, refElem, elemByIdLookup, state, fromFamily.Contains(e.Id)))
                     {
                         // Prefer the lowest-ID candidate (types are typically created before
                         // instances)
@@ -8632,8 +9265,31 @@ internal static partial class ElementBuilder
                     }
                 }
             }
-            if (!resolved.HasValue) continue;
-            if (!NoType(resolved.Value)) { e.TypeId = resolved.Value; continue; }
+            // A type the file stores for the element needs no guess, and none replaces it: the type of a foundation slab is of another
+            // category than the slab, and other symbols of its own category are not its type, whatever their ids are.
+            int? stored = !named && state?.ReadsOwnLayout == true ? StoredType(e, elemByIdLookup, state) : null;
+            if (!resolved.HasValue)
+            {
+                if (!stored.HasValue) continue;
+                e.TypeId = stored.Value;
+                typedByRecord.Add(e.Id);
+                continue;
+            }
+            int guess = resolved.Value;
+            resolved = SymbolBeforeViewport(e, guess, elemByIdLookup, state, fromFamily.Contains(e.Id));
+            bool noType = NoType(resolved.Value) || IsViewportWithoutType(e, resolved.Value, elemByIdLookup, state);
+            if (stored.HasValue)
+            {
+                e.TypeId = stored.Value;
+                if (noType) typedByRecord.Add(e.Id);
+                continue;
+            }
+            if (!noType)
+            {
+                e.TypeId = resolved.Value;
+                if (!named && state?.ReadsOwnLayout == true) picked.Add(e);
+                continue;
+            }
             // A graphic style or a category element is no type: the element keeps no type id. The parameters that hold no element
             // would have taken it as their value below, which makes it a known type to the vote of the type parameters.
             e.TypeIdOnNoType = resolved.Value;
@@ -8642,6 +9298,20 @@ internal static partial class ElementBuilder
                 var reference = e.ReadTypeParameterReference(paramId);
                 if (reference.IsPresent && !(reference.TargetId > 0 && elemByIdLookup.ContainsKey(reference.TargetId)))
                     e.TypeGuessOnNoType = resolved.Value;
+            }
+        }
+        // The lowest id is a weak guess where an element refers to several symbols of its category: the vote goes before it. This is decided
+        // once, before the type gives its name and its parameters, so that everything follows the same type.
+        if (picked.Count > 0)
+        {
+            var votes = new TypeVotes(rvtInfo, elemByIdLookup, state);
+            foreach (var e in picked)
+            {
+                state!.PickedTypes.Add((uint)e.Id);
+                int voted = votes.Choose(e);
+                if (voted > 0) voted = SymbolBeforeViewport(e, voted, elemByIdLookup, state, fromFamily.Contains(e.Id));
+                if (voted > 0 && elemByIdLookup.GetValueOrDefault(voted) is { NativeIsSymbol: true } type && e.CanTakeTypeFrom(type) && !NoType(voted))
+                    e.TypeId = voted;
             }
         }
         // Also overwrite ELEM_TYPE_PARAM / SYMBOL_ID_PARAM / ELEM_FAMILY_AND_TYPE_PARAM values when
@@ -8656,6 +9326,10 @@ internal static partial class ElementBuilder
                 if (reference.TargetId > 0 && elemByIdLookup.ContainsKey(reference.TargetId)) continue;
                 e.Parameters[reference.Index].Value = e.TypeId;
             }
+            // The family parameter is filled with the rest of the parameters later, but not that of an element without a category.
+            if (typedByRecord.Contains(e.Id) && !e.CategoryId.HasValue
+                && e.ParameterById((int)BuiltIns.BuiltInParameter.ELEM_FAMILY_PARAM) is { Value: int and <= 0 })
+                e.ParameterByIdForEdit((int)BuiltIns.BuiltInParameter.ELEM_FAMILY_PARAM)!.Value = e.TypeId;
         }
         // Capture source names before instances start inheriting names in element order.
         var idToName = new Dictionary<int, string>();
@@ -8663,7 +9337,22 @@ internal static partial class ElementBuilder
         {
             if (!string.IsNullOrEmpty(e.Name))
                 idToName[e.Id] = e.Name;
-            e.StoresOwnName = state != null && StoredRecordName((uint)e.Id, state) != null;
+            // a view (DBView.m_viewName) and a location (GeoLocation) of a file read by its own schema store their name as well,
+            // and any other element keeps the name it stores when it has no type link (a filter of a view) or the link holds an
+            // element that is no type (a sheet set linked to a drawing)
+            e.StoresOwnName = state != null && (StoredRecordName((uint)e.Id, state) != null
+                || state.ReadsOwnLayout && !string.IsNullOrWhiteSpace(state.WideNames.GetValueOrDefault((uint)e.Id))
+                    && (e.NativeRootClassChain?.Contains("DBView") == true || state.NativeRootClassNames.GetValueOrDefault((uint)e.Id) == "GeoLocation"
+                        || (elemByIdLookup.GetValueOrDefault(e.TypeId)?.NativeIsSymbol ?? false) == false));
+            if (state?.ReadsOwnLayout != true) continue;
+            // A view is named by itself, and a viewer and a drawing by their view, not by their type and whatever that was taken from. Where
+            // the view stores no name, a string found for the viewer or the drawing is not one either.
+            uint? view = ViewOf(e, state);
+            e.StandsForAView = view != null;
+            e.StoredViewName = view is uint shown ? NameOfView(shown, state) : null;
+            if (view == null) continue;
+            if (e.StoredViewName != null || view != (uint)e.Id || StoresBlankViewName((uint)e.Id, state)) e.Name = e.StoredViewName;
+            e.StoresOwnName = true;
         }
 
         // Type name propagation: instances get their Name from their type element
@@ -8674,6 +9363,7 @@ internal static partial class ElementBuilder
             if (e.CategoryId is -2000700 or -2000220) continue;
             if (e.StoresOwnName) continue;
             if (state?.HasNoType((uint)e.Id) == true) continue; // it has no type
+            if (state?.StoresNoName((uint)e.Id) == true) continue;
             if (e.TypeId > 0 && idToName.TryGetValue(e.TypeId, out var typeName))
             {
                 // Instances always use type name; only keep existing name if no type available
@@ -8681,7 +9371,8 @@ internal static partial class ElementBuilder
             }
             else if (string.IsNullOrEmpty(e.Name))
             {
-                if (e.FirstBuiltInTypeParameterValue is int tpId && idToName.TryGetValue(tpId, out var tpName))
+                // an unset type link (-1) of a file read by its own schema is no element: id -1 is the file banner
+                if (e.FirstBuiltInTypeParameterValue is int tpId && (tpId > 0 || state?.ReadsOwnLayout != true) && idToName.TryGetValue(tpId, out var tpName))
                     e.Name = tpName;
             }
         }
@@ -8806,6 +9497,17 @@ internal static partial class ElementBuilder
             }
 
             int famId = e.FamilyNameReferenceId;
+            // A file read by its own schema has no ELEM_FAMILY_PARAM yet. A text, label or arrowhead type a family brought
+            // with it names that family in m_famId.
+            if (e.ParameterById(-1002051) == null && state.ReadsOwnLayout
+                && state.NativeRootClassNames.GetValueOrDefault((uint)e.Id) is "TextNoteAttributes" or "TagNoteAttributes" or "LeaderStyle"
+                && state.NativeParams.GetValueOrDefault((uint)e.Id)?.Fields.GetValueOrDefault("m_famId") is > 0 and int owner
+                && (state.ElementNameTable.TryGetValue((uint)owner, out var ownerName) || idToName.TryGetValue(owner, out ownerName)))
+            {
+                e.FamilyName = ownerName; viaFamilyParam++;
+                if (isReal) realViaFamilyParam++;
+                continue;
+            }
             if (famId > 0)
             {
                 if (state.ElementNameTable.TryGetValue((uint)famId, out var tblName))
@@ -8915,7 +9617,7 @@ internal static partial class ElementBuilder
         // reports its TYPE's name. Apply where the type name is table-backed.
         foreach (var e in rvtInfo.Elements)
         {
-            if (e.CategoryId == -2000220 || state.HasNoType((uint)e.Id)) continue;
+            if (e.CategoryId == -2000220 || state.HasNoType((uint)e.Id) || state.StoresNoName((uint)e.Id)) continue;
             if (e.StoresOwnName || state.ElementNameTable.ContainsKey((uint)e.Id)) continue; // has own name
             if (e.FirstBuiltInTypeParameterValue is int tid && tid > 0 && tid != e.Id
                 && state.ElementNameTable.TryGetValue((uint)tid, out var typeName))
@@ -9070,7 +9772,13 @@ internal static partial class ElementBuilder
         FixCategoryFromClassIdx(rvtInfo, state);
         PropagateInstanceCategoryFromType(rvtInfo, elemByIdLookup, materialGuesses, fromFamily, state, archiveParameters);
         TraceElement(rvtInfo, "before-prune");
-        PruneNativeFieldTableOutsideDomains(rvtInfo, state?.ElemClassIdx, archiveParameters, nativeTableScratch);
+        // the domains of the table are those verified on Revit 2022 projects; the schema of another release is not pruned by them
+        if (state?.ReadsOwnLayout != true)
+            PruneNativeFieldTableOutsideDomains(rvtInfo, state?.ElemClassIdx, archiveParameters, nativeTableScratch);
+        else
+            PruneNativeFieldTableOutsideDomains(rvtInfo, state!.ElemClassIdx, archiveParameters, nativeTableScratch, ownSchema: true,
+                withoutGuess: e => TookFamilyCategory(e, fromFamily, state) ? CategoryWithoutFamily(e, elemByIdLookup, state)
+                    : e.NativeHeaderCategoryId is int stated && stated != -1 ? stated : null);
         nativeTableScratch = null;
         TraceElement(rvtInfo, "after-prune");
         if (state != null)
@@ -9078,6 +9786,7 @@ internal static partial class ElementBuilder
             ApplySerializedSystemTypeIdentity(rvtInfo.Elements, state, elemByIdLookup);
             ApplyValidatedOriginalFamilySymbols(rvtInfo.Elements, state, elemByIdLookup);
             ApplyOwnFamilyCutoutInputs(rvtInfo.Elements, state, elemByIdLookup);
+            ApplyOwnExtraHosts(rvtInfo.Elements, state);
             if (state.CollectPrintGraphics)
             {
                 ApplyPlanFixtureGraphics(rvtInfo.Elements, state);
@@ -9154,7 +9863,7 @@ internal static partial class ElementBuilder
         ApplyViewCrops(rvtInfo, state);
         ApplyImageSizes(rvtInfo, state);
         ApplyViewportScales(rvtInfo, state);
-        AddViewAndDatumDefaults(rvtInfo, archiveParameters);
+        AddViewAndDatumDefaults(rvtInfo, archiveParameters, state);
         AddCurtainQuantities(rvtInfo, archiveParameters);
         // The browser and scene paths do not run the detached quantity pass concurrently.
         // Finish each enriched parameter list before writing it back to scratch.
@@ -9165,7 +9874,7 @@ internal static partial class ElementBuilder
             && SymbolDiagPath == null && !GRepParserV2.IsDecodeTracingEnabled()
             && Environment.GetEnvironmentVariable("RVTIO_MESH_LOG") != "1"
             && Environment.GetEnvironmentVariable("RVTIO_TRACE_ID") == null
-            && !TfBlockDeserializer.CaptureAllFields
+            && !TfBlockDeserializer.CaptureAllFields && !TfBlockDeserializer.RequiresOrderedIdReads
             ? Task.Run(() => ApplyCoarseDoorWindowSurfaces(rvtInfo, state)) : null;
         try { ApplyParameterAndSketchPasses(); }
         finally { quantities?.GetAwaiter().GetResult(); }
@@ -9275,8 +9984,9 @@ internal static partial class ElementBuilder
         ApplyHeaderBoundingBoxes(rvtInfo, state);
         if (!releaseExportData) Parameter.ResolveZeroElementIds(rvtInfo, state);
         // Last, so that the passes above do with these elements what they did before; only their category changes.
-        ApplyStoredFamilyCategories(rvtInfo.Elements, fromFamily, state);
-        WithdrawMaterialGuesses(materialGuesses, state);
+        ApplyStoredFamilyCategories(rvtInfo.Elements, fromFamily, elemByIdLookup, state);
+        WithdrawMaterialGuesses(materialGuesses, elemByIdLookup, state);
+        if (state?.ReadsOwnLayout == true) ClearMaterialFamilyLinks(rvtInfo.Elements, state);
         // NOTE: PropagateFamilyTypeValues remains disabled. The chain rule that works perfectly for
         // instance 0x0702 values (value of entry K belongs to chain[K] = next entry's binKey) does
         // NOT generalize to type-level 0x0725 values.
@@ -9343,7 +10053,23 @@ internal static partial class ElementBuilder
                     if (e.CategoryId == -2000011 && e.Location == null)
                         BuildLocationFromTailLine(e, (uint)e.Id, state);
             ComputeSketchQuantities(rvtInfo, state, elemByIdLookup);
+            if (state?.ReadsOwnLayout == true) MarkNestedComponentParameters(rvtInfo.Elements, state, elemByIdLookup);
             ReportPhaseTime("node status, category constants, wall centrelines and sketch quantities");
+        }
+    }
+
+    /// <summary>A family symbol stores the values of the components nested in it beside its own. The parameter definition names its family
+    /// (m_famId): one of another family than the symbol's is no parameter of the element, so a size looked up by name must pass it by.</summary>
+    internal static void MarkNestedComponentParameters(IReadOnlyList<Element> elements, ParsingState state, IReadOnlyDictionary<int, Element> byId)
+    {
+        foreach (var element in elements)
+        {
+            int? family = element.SymbolFamilyId ?? (element.FamilyTypeId > 0 && byId.TryGetValue(element.FamilyTypeId, out var type) ? type.SymbolFamilyId : null);
+            if (family is not > 0) continue;
+            foreach (var parameter in element.Parameters)
+                if (parameter.Id > 0 && state.NativeParams.GetValueOrDefault((uint)parameter.Id)?.Fields.TryGetValue("m_famId", out int owner) == true
+                    && owner > 0 && owner != family)
+                    (element.NestedComponentParamIds ??= []).Add(parameter.Id);
         }
     }
 
@@ -9373,7 +10099,7 @@ internal static partial class ElementBuilder
 
     // The source is freshly placed geometry. Its faces already own their coordinates.
     private static int LastFaceNode(List<GeoFace> faces) =>
-        faces.Count == 0 ? 0 : faces.Max(face => Math.Abs(face.GeometryNode));
+        faces.Count == 0 ? 0 : faces.Max(face => Math.Max(Math.Abs(face.GeometryNode), Math.Abs(face.DisplayFace.GeometryNode)));
 
     internal static void AppendPlacedGeometry(GeometryData target, GeometryData source, long? instanceOrder = null)
     {
@@ -9398,6 +10124,11 @@ internal static partial class ElementBuilder
             lastNode = Math.Max(lastNode, Math.Abs(face.GeometryNode));
             if (instanceOrder is { } and not 0 && face.NodeOrder != 0)
                 face.NodeOrder = GRepParserV2.NestOrderKey(instanceOrder.Value, face.NodeOrder);
+            if (face.DrawnDuplicate is not { } drawn) continue;
+            drawn.GeometryNode += Math.Sign(drawn.GeometryNode) * nodeOffset;
+            lastNode = Math.Max(lastNode, Math.Abs(drawn.GeometryNode));
+            if (instanceOrder is { } and not 0 && drawn.NodeOrder != 0)
+                drawn.NodeOrder = GRepParserV2.NestOrderKey(instanceOrder.Value, drawn.NodeOrder);
         }
         target.Faces.AddRange(source.Faces);
 
@@ -9575,12 +10306,12 @@ internal static partial class ElementBuilder
     /// definition), not a type or an instance of it: it keeps only what the file states, the category of its header or, for
     /// an instance, that of the family of its symbol.
     /// </summary>
-    private static void ApplyStoredFamilyCategories(List<Element> elements, HashSet<int> fromFamily, ParsingState? state)
+    private static void ApplyStoredFamilyCategories(List<Element> elements, HashSet<int> fromFamily,
+        IReadOnlyDictionary<int, Element> byId, ParsingState? state)
     {
         if (state == null) return;
         foreach (var e in elements)
         {
-            int? header = e.NativeHeaderCategoryId is int stated && stated != -1 ? stated : null;
             // placeholders added after propagation were not marked at the start
             e.IsFamilyDefinition |= StoresFamilyCategory(e.Id, state);
             if (StoresFamilyCategory(e.Id, state))
@@ -9593,13 +10324,31 @@ internal static partial class ElementBuilder
                 // a family restored like this reports both category parameters, empty where it had neither
                 SetFamilyCategoryParams(e, e.NativeHeaderCategoryId, addEmpty: e.FamilyCategoryToRestore.HasValue);
             }
-            else if (fromFamily.Contains(e.Id) && CategoryOfClass(e.Id, e.NativeHeaderCategoryId, state) == null)
-                ReplaceCategory(e, header
-                    // its appearance block makes it a material, see WithdrawMaterialGuesses
-                    ?? (state.MaterialAppearances.ContainsKey((uint)e.Id) ? (int)BuiltIns.BuiltInCategory.OST_Materials
-                        : CategoryOfSymbolFamily(e.Id, state)));
+            else if (TookFamilyCategory(e, fromFamily, state))
+                ReplaceCategory(e, CategoryWithoutFamily(e, byId, state));
         }
     }
+
+    /// <summary>Whether <see cref="ApplyStoredFamilyCategories"/> replaces the category of an element that is no family: it took it from
+    /// one, and its class has none.</summary>
+    private static bool TookFamilyCategory(Element e, HashSet<int> fromFamily, ParsingState state) =>
+        fromFamily.Contains(e.Id) && !StoresFamilyCategory(e.Id, state) && CategoryOfClass(e.Id, e.NativeHeaderCategoryId, state) == null;
+
+    /// <summary>The category the file states for an element that took a guess from a family.</summary>
+    private static int? CategoryWithoutFamily(Element e, IReadOnlyDictionary<int, Element> byId, ParsingState state)
+    {
+        if (e.NativeHeaderCategoryId is int stated && stated != -1) return stated;
+        // its appearance block makes it a material, see WithdrawMaterialGuesses
+        if (state.MaterialAppearances.ContainsKey((uint)e.Id)) return (int)BuiltIns.BuiltInCategory.OST_Materials;
+        return CategoryOfSymbolFamily(e.Id, state) ?? HeaderCategoryOfType(e, byId, state);
+    }
+
+    /// <summary>In a file read by its own schema: the category the header of an element's type states. A model text has none in its
+    /// own header, its type has. Null when the type is no symbol or states none, and for a sketch, which stores no type.</summary>
+    internal static int? HeaderCategoryOfType(Element e, IReadOnlyDictionary<int, Element> byId, ParsingState state) =>
+        state.ReadsOwnLayout && e.TypeId > 0 && !state.IsSketch((uint)e.Id)
+            && byId.GetValueOrDefault(e.TypeId) is { NativeIsSymbol: true, NativeHeaderCategoryId: int category } && category != -1
+            ? category : null;
 
     /// <summary>The stored category of the family of an instance's master or display symbol; null for any other element.</summary>
     private static int? CategoryOfSymbolFamily(int id, ParsingState state)
@@ -9656,25 +10405,34 @@ internal static partial class ElementBuilder
     {
         foreach (var p in e.Parameters)
             if (p.Id is -1140362 or -1140363) { p.Value = category ?? -1; p.HasNoRevitValue = category == null; }
+        // the category a guess gave kept the pass that marks elements without one from doing so
+        if (category != null || !e.ReadByOwnSchema) return;
+        foreach (var (id, name) in new[] { (-1140362, "ELEM_CATEGORY_PARAM"), (-1140363, "ELEM_CATEGORY_PARAM_MT") })
+            if (e.ParameterById(id) == null) e.Parameters.Add(BipHelpers.MakeBipParam(id, name, StorageType.ElementId, -1, hasNoRevitValue: true));
     }
 
     /// <summary>
     /// A material is a material because the file stores it as one (its class, or its appearance block). Styles and others
     /// refer to their materials without being one, so the Materials category such a reference or type link gave them is taken
-    /// back: the file states none for them. Families have their stored category by now.
+    /// back: the file states none for them, or another one in their header. Families have their stored category by now.
     /// </summary>
-    private static void WithdrawMaterialGuesses(List<Element> guesses, ParsingState? state)
+    private static void WithdrawMaterialGuesses(List<Element> guesses, IReadOnlyDictionary<int, Element> byId, ParsingState? state)
     {
         // Without the stored classes there is no telling a material from an element that refers to one.
         if (state == null || state.ElemClassIdx.Count == 0) return;
         const int materials = (int)BuiltIns.BuiltInCategory.OST_Materials;
         foreach (var e in guesses)
         {
-            if (e.CategoryId != materials || state.MaterialAppearances.ContainsKey((uint)e.Id)
-                || CategoryOfClass(e.Id, e.NativeHeaderCategoryId, state) == materials) continue;
-            ReplaceCategory(e, null);
+            if (e.CategoryId != materials || IsStoredMaterial(e, state)) continue;
+            // the header of a file read by its own schema states the category of the element itself, where it has one
+            ReplaceCategory(e, !state.ReadsOwnLayout ? null
+                : e.NativeHeaderCategoryId is int stated && stated != -1 ? stated : HeaderCategoryOfType(e, byId, state));
         }
     }
+
+    private static bool IsStoredMaterial(Element e, ParsingState state) =>
+        state.MaterialAppearances.ContainsKey((uint)e.Id)
+        || CategoryOfClass(e.Id, e.NativeHeaderCategoryId, state) == (int)BuiltIns.BuiltInCategory.OST_Materials;
 
     /// <summary>An instance's category equals its type's category.</summary>
     private static void PropagateInstanceCategoryFromType(RevitFileInfo info, IReadOnlyDictionary<int, Element> byId,
@@ -9720,16 +10478,17 @@ internal static partial class ElementBuilder
     /// Analytic geometry engine for Revit-computed quantities on sketch-based hosts (floors
     /// -2000032 / ceilings -2000038 / roofs -2000035).
     /// </summary>
-    private static void ComputeSketchQuantities(RevitFileInfo info, ParsingState? state,
+    internal static void ComputeSketchQuantities(RevitFileInfo info, ParsingState? state,
         IReadOnlyDictionary<int, Element> byId)
     {
         foreach (var e in info.Elements)
         {
             if (e.CategoryId is not (-2000032 or -2000038 or -2000035)) continue;
-            var sk = e.SketchLoops;
-            if (sk == null && e.ReadReferences != null)
-                foreach (var r in e.ReadReferences)
-                    if (byId.TryGetValue(r, out var re) && re.SketchLoops != null) { sk = re.SketchLoops; break; }
+            var sk = SketchLoopsOf(e, state, byId, out bool cutByShaft);
+            // The sketch does not have the opening of the shaft; the solid, where it is measured, does. The quantities of any other
+            // solid (a sloped top) stay unknown.
+            double? cutArea = null;
+            if (cutByShaft && (cutArea = ApplyShaftCutQuantities(e)) == null) continue;
             if (sk == null || sk.Count == 0)
             {
                 if (state is { StaleCopiesRemoved: true }
@@ -9739,32 +10498,8 @@ internal static partial class ElementBuilder
                 continue;
             }
 
-            double outerA = 0, sumA = 0, outerP = 0;
-            foreach (var loop in sk)
-            {
-                if (loop.Count < 3) continue;
-                double a = 0, perim = 0;
-                for (int i = 0; i < loop.Count; i++)
-                {
-                    var p1 = loop[i]; var p2 = loop[(i + 1) % loop.Count];
-                    if (p1.Length < 2 || p2.Length < 2) continue;
-                    a += p1[0] * p2[1] - p2[0] * p1[1];
-                    perim += Math.Sqrt((p2[0] - p1[0]) * (p2[0] - p1[0]) + (p2[1] - p1[1]) * (p2[1] - p1[1]));
-                }
-                a = Math.Abs(a) / 2; sumA += a;
-                if (a > outerA) { outerA = a; outerP = perim; }
-            }
-            double holes = sumA - outerA;
-            double net = outerA - holes;
-            if (net <= 0) continue;
-
-            // Plausibility: net must sit within [0.3, 1.05] of the bbox footprint (when known) -
-            // rejects wrong/partial sketches (drops half the bad cases at equal ok cost).
-            if (GeometryBox(e) is { Length: >= 6 } bb)
-            {
-                double foot = (bb[3] - bb[0]) * (bb[4] - bb[1]);
-                if (foot > 1e-6 && (net < 0.3 * foot || net > 1.05 * foot)) continue;
-            }
+            if (MeasureSketchLoops(e, sk) is not var (net, outerP)) continue;
+            net = cutArea ?? net;
 
             if (e.ReadParameters.All(p => p.Id != -1012805))
                 e.Parameters.Add(BipHelpers.MakeBipParam(-1012805, "HOST_AREA_COMPUTED", StorageType.Double, net));
@@ -9778,6 +10513,93 @@ internal static partial class ElementBuilder
                 double thick = layers.Sum(l => l.ThicknessFt);
                 if (thick > 0 && e.ReadParameters.All(p => p.Id != -1012806))
                     e.Parameters.Add(BipHelpers.MakeBipParam(-1012806, "HOST_VOLUME_COMPUTED", StorageType.Double, net * thick));
+            }
+        }
+    }
+
+    /// <summary>The loops of a floor, ceiling or roof sketch: its own, else those of the first element it references that has some and
+    /// is not the sketch of a shaft. <paramref name="cutByShaft"/> tells whether such a sketch came first.</summary>
+    private static List<List<double[]>>? SketchLoopsOf(Element e, ParsingState? state, IReadOnlyDictionary<int, Element> byId,
+        out bool cutByShaft)
+    {
+        cutByShaft = false;
+        var sk = e.SketchLoops;
+        if (sk == null && e.ReadReferences != null)
+            foreach (var r in e.ReadReferences)
+            {
+                if (!byId.TryGetValue(r, out var re) || re.SketchLoops == null) continue;
+                if (IsShaftSketch(r, state, byId)) { cutByShaft = true; continue; }
+                sk = re.SketchLoops;
+                break;
+            }
+        return sk;
+    }
+
+    /// <summary>Whether the sketch names a shaft opening as its user. A host cut by a shaft references the sketch of the shaft too, and
+    /// before its own sketch when the shaft is older.</summary>
+    private static bool IsShaftSketch(int sketchId, ParsingState? state, IReadOnlyDictionary<int, Element> byId) =>
+        sketchId > 0 && state != null && state.NativeParams.TryGetValue((uint)sketchId, out var sketch)
+        && sketch.Fields.TryGetValue(Revit2027ApiValues.SketchUser, out int user)
+        && byId.GetValueOrDefault(user)?.RootClassName == "ShaftOpening";
+
+    /// <summary>The area of the outer loop less the holes, and the perimeter of the outer loop, in feet; null when the sketch gives no
+    /// plausible area.</summary>
+    private static (double Net, double OuterPerimeter)? MeasureSketchLoops(Element e, List<List<double[]>> sk)
+    {
+        double outerA = 0, sumA = 0, outerP = 0;
+        foreach (var loop in sk)
+        {
+            if (loop.Count < 3) continue;
+            double a = 0, perim = 0;
+            for (int i = 0; i < loop.Count; i++)
+            {
+                var p1 = loop[i]; var p2 = loop[(i + 1) % loop.Count];
+                if (p1.Length < 2 || p2.Length < 2) continue;
+                a += p1[0] * p2[1] - p2[0] * p1[1];
+                perim += Math.Sqrt((p2[0] - p1[0]) * (p2[0] - p1[0]) + (p2[1] - p1[1]) * (p2[1] - p1[1]));
+            }
+            a = Math.Abs(a) / 2; sumA += a;
+            if (a > outerA) { outerA = a; outerP = perim; }
+        }
+        double holes = sumA - outerA;
+        double net = outerA - holes;
+        if (net <= 0) return null;
+
+        // Plausibility: net must sit within [0.3, 1.05] of the bbox footprint (when known) -
+        // rejects wrong/partial sketches (drops half the bad cases at equal ok cost).
+        if (GeometryBox(e) is { Length: >= 6 } bb)
+        {
+            double foot = (bb[3] - bb[0]) * (bb[4] - bb[1]);
+            if (foot > 1e-6 && (net < 0.3 * foot || net > 1.05 * foot)) return null;
+        }
+        return (net, outerP);
+    }
+
+    /// <summary>Whether <see cref="ComputeSketchQuantities"/> measures the area of a floor, ceiling or roof from its sketch.</summary>
+    internal static bool HasSketchHostArea(Element e, ParsingState state, IReadOnlyDictionary<int, Element> byId) =>
+        e.CategoryId is -2000032 or -2000038 or -2000035
+        && SketchLoopsOf(e, state, byId, out bool cutByShaft) is { Count: > 0 } sk && !cutByShaft
+        && MeasureSketchLoops(e, sk) != null;
+
+    /// <summary>Sets the area and outer perimeter of a host cut by a shaft from its solid. Returns the area, null when the solid is no
+    /// measured vertical prism.</summary>
+    private static double? ApplyShaftCutQuantities(Element host)
+    {
+        if (BrepMeasures.MeasuredPlanarPrism(host.Geometry) is not var (prism, _)) return null;
+
+        SetMissingQuantity(-1012805, "HOST_AREA_COMPUTED", prism.ProfileArea);
+        SetMissingQuantity(-1001953, "HOST_PERIMETER_COMPUTED", prism.OuterPerimeter);
+        return prism.ProfileArea;
+
+        void SetMissingQuantity(int id, string name, double value)
+        {
+            var existing = host.ParameterByIdForEdit(id);
+            if (existing == null) host.Parameters.Add(BipHelpers.MakeBipParam(id, name, StorageType.Double, value));
+            else if (existing.HasNoRevitValue || existing.Value == null)
+            {
+                existing.StorageType = StorageType.Double;
+                existing.Value = value;
+                existing.HasNoRevitValue = false;
             }
         }
     }
@@ -9837,7 +10659,7 @@ internal static partial class ElementBuilder
             foreach (var p in e.ReadParameters)
                 if (p.Id == -1140362) { if (p.Value is int cv) c = cv; break; }
             if (c == -1) continue;
-            string? val = DefaultEditedBy(c, user);
+            string? val = DefaultEditedBy(c, user) ?? (IsViewOwnedWeakDimension(e, c, state!) ? "" : null);
             if (val == null) continue;
             if (e.ReadParameters.All(p => p.Id != -1002067))
                 e.Parameters.Add(BipHelpers.MakeBipParam(-1002067, "EDITED_BY", StorageType.String, val));
@@ -9846,6 +10668,12 @@ internal static partial class ElementBuilder
 
     private static string? DefaultEditedBy(int category, string user) =>
         EditedByUserCats.Contains(category) ? user : EditedByEmptyCats.Contains(category) ? "" : null;
+
+    /// <summary>A weak dimension drawn in a view is an annotation of that view and reports an empty owner like the other
+    /// dimensions. Only a file read by its own schema states OST_WeakDims for it in the header.</summary>
+    internal static bool IsViewOwnedWeakDimension(Element e, int category, ParsingState state) =>
+        category == -2000261 && state.ReadsOwnLayout && e.RootClassIs("Dimension")
+        && state.NativeParams.GetValueOrDefault((uint)e.Id)?.Fields.TryGetValue("m_ownerDBViewId", out int view) == true && view > 0;
 
     /// <summary>Emit the captured curve line style as BUILDING_CURVE_GSTYLE / _PLUS_INVISIBLE.</summary>
     internal static void ApplyCapturedCurveStyles(RevitFileInfo info, ParsingState? state)
@@ -9861,6 +10689,9 @@ internal static partial class ElementBuilder
             if (state.CurveGeometry.TryGetValue(eid, out var cgl) && cgl.Length > 1e-9)
                 AddGeometryDefault(e, state.ArchiveSceneParameters, -1004005, "CURVE_ELEM_LENGTH", StorageType.Double, cgl.Length);
             if (sty <= 0) continue;
+            // The record of a curve can list the parameter with a -1 that is no id; the curve itself stores the style.
+            if (state.ReadsOwnLayout && e.ReadParameters.Any(p => p is { Id: -1006210, Value: -1, FromNativeFields: false, StorageType: StorageType.Integer }))
+                SetParam(e, -1006210, "BUILDING_CURVE_GSTYLE", StorageType.ElementId, sty);
             AddGeometryDefault(e, state.ArchiveSceneParameters, -1006210, "BUILDING_CURVE_GSTYLE", StorageType.ElementId, sty);
             AddGeometryDefault(e, state.ArchiveSceneParameters, -1006211, "BUILDING_CURVE_GSTYLE_PLUS_INVISIBLE", StorageType.ElementId, sty);
         }
@@ -9872,8 +10703,12 @@ internal static partial class ElementBuilder
         // Analytical model categories (surfaces/sticks), excluding nodes (-2009645) which don't
         // carry the param in the export.
         var analyticalCats = new HashSet<int> { -2009640, -2009641, -2009642, -2009643, -2009644, -2009646, -2009649 };
-        void AddIfMissing(Element e, int id, string name, int val) =>
+        void AddIfMissing(Element e, int id, string name, int val)
+        {
             AddGeometryDefault(e, state?.ArchiveSceneParameters, id, name, StorageType.Integer, val);
+            // RELATED_TO_MASS stays the placeholder it is added as: no record stores it, and a value would be written to IFC.
+            if (state?.ReadsOwnLayout == true && id != -1001713) FillPlaceholder(e, id, StorageType.Integer, val);
+        }
         foreach (var e in ElementsWithParameterEdits(info.Elements, state?.ArchiveSceneParameters))
         {
             bool curveOwner = state != null && e.Id > 0
@@ -9923,6 +10758,11 @@ internal static partial class ElementBuilder
                 AddStr(-1006478, "SPOT_ELEV_SINGLE_OR_UPPER_PREFIX");
                 AddStr(-1006481, "SPOT_ELEV_LOWER_SUFFIX");
                 AddStr(-1006480, "SPOT_ELEV_LOWER_PREFIX");
+            }
+            else if (c == -2000261 && e.NativeRootClassName != null && !e.RootClassIs("Dimension"))
+            {
+                // A record of another class (a style, a family, a font) that took this category from a reference has no dimension style:
+                // element 1412 is not in the file, and no field of the record names it.
             }
             else if (c == -2000261)
             {
@@ -10091,13 +10931,50 @@ internal static partial class ElementBuilder
         foreach (var e in CollectionsMarshal.AsSpan(info.Elements))
         {
             if (e.ReadReferences == null || sketchLineIds.Contains(e.Id)) continue;
-            HashSet<int>? set = null;
+            HashSet<int>? set = null, dropped = null;
             foreach (var r in e.ReadReferences)
                 if (sketchLineIds.Contains(r)) (set ??= new HashSet<int>()).Add(r);
-            if (set != null && set.Count >= 3) ownerLines[e.Id] = set;
+                // The Revit 2022 layout also takes a sketch for a curve, so that a family lists three with a sketch of two lines and is
+                // the host of both. The records of Revit 2024 and later do not show such a curve; any sketch of the family counts there.
+                else if (state.DroppedSketchCurves.Contains(r)
+                    || state.WideSchema?.Release >= 2024 && state.IsSketch((uint)r) && state.ElemClassIdx.GetValueOrDefault((uint)e.Id) == FamilyClass) (dropped ??= new HashSet<int>()).Add(r);
+            if (set != null && set.Count + (dropped?.Count ?? 0) >= 3) ownerLines[e.Id] = set;
         }
 
-        // Each line's owner = the candidate referencing the most sketch lines.
+        // The references of a file read by its own layout are every id found in the record, so an element with an id table
+        // names lines of other sketches. A line whose own record names another candidate and not this element belongs to
+        // that candidate only. A record whose parent lists were walked names its parents exactly and is left alone.
+        if (state.ReadsOwnLayout && state.ScannedReferenceIds.Count > 0)
+        {
+            // Decide on the unchanged sets, so the order of the candidates does not matter.
+            var trimmed = new Dictionary<int, HashSet<int>>();
+            foreach (var (owner, lines) in ownerLines)
+            {
+                // A floor, roof or ceiling lists the lines of its own sketch; only other records hold id tables.
+                if (!state.ScannedReferenceIds.Contains((uint)owner)) continue;
+                if (byId.TryGetValue(owner, out var candidate) && candidate.CategoryId is -2000032 or -2000035 or -2000038) continue;
+                var kept = new HashSet<int>(lines);
+                foreach (var ln in lines)
+                    if (byId.TryGetValue(ln, out var line) && line.ReadReferences is { Count: > 0 } own && !own.Contains(owner)
+                        && own.Any(r => r != owner && ownerLines.ContainsKey(r)))
+                        kept.Remove(ln);
+                if (kept.Count != lines.Count) trimmed[owner] = kept;
+            }
+            foreach (var (owner, kept) in trimmed)
+                if (kept.Count >= 3) ownerLines[owner] = kept;
+                else ownerLines.Remove(owner);
+        }
+
+        // A group whose members lie behind an outline (the Revit 2022 walk can stop inside it) lists the lines of the
+        // sketches it holds; each line belongs to its sketch.
+        if (state.ReadsOwnLayout)
+        {
+            var linesOfSketches = ownerLines.Where(entry => state.IsSketch((uint)entry.Key)).SelectMany(entry => entry.Value).ToHashSet();
+            foreach (var (owner, lines) in ownerLines)
+                if (byId.GetValueOrDefault(owner) is { NativeRootClassName: "ElementGroup", ReferencesBehindDoubles: true })
+                    lines.ExceptWith(linesOfSketches);
+        }
+
         var lineOwner = new Dictionary<int, int>();
         foreach (var (owner, lines) in ownerLines)
             foreach (var ln in lines)
@@ -10264,8 +11141,10 @@ internal static partial class ElementBuilder
         IReadOnlyDictionary<int, Element> elementsById)
     {
         // Real referencable element = has a meaningful Category. Param-def sentinels have Category
-        // == null. Materials have TypeId=523 too, so we filter by Category only.
-        bool IsRealElement(int id) => elementsById.TryGetValue(id, out var element) && !string.IsNullOrEmpty(element.Category);
+        // == null. Materials have TypeId=523 too, so we filter by Category only. In a file read by its own schema a
+        // definition can hold the category its family gave it; it is still no value of another parameter.
+        bool IsRealElement(int id) => elementsById.TryGetValue(id, out var element) && !string.IsNullOrEmpty(element.Category)
+            && (!state.ReadsOwnLayout || !state.IsParameterElement((uint)id));
 
         // Combine two sources of {projKey -> elementIdValue}: 1) FamilyParamMaps chain pairs where
         // binKey is itself a real element. 2) FamilySymbolBlockElemIds - direct pair scan of 0x0725
@@ -10298,6 +11177,47 @@ internal static partial class ElementBuilder
         return symToVals;
     }
 
+    // The family symbol scans pair bytes by position. An integer in the element's own parameter list, in a file read by
+    // its own schema, is what the file states, so no scan replaces it, whatever its value is.
+    internal static bool StoredIntegerStands(int elementId, Parameter parameter, ParsingState state)
+    {
+        return state.ReadsOwnLayout && parameter.StorageType == StorageType.Integer
+            && state.NativeParams.TryGetValue((uint)elementId, out var native) && StoresNamedParameter(native, parameter.Id);
+    }
+
+    private static bool StoresNamedParameter(TfBlockDeserializer.NativeParams native, int parameterId)
+    {
+        foreach (var named in native.NamedParams)
+            if (named.ParamId == parameterId) return true;
+        return false;
+    }
+
+    /// <summary>The list holds the parameter with the number or the element it has here, so the value is not another symbol's. An entry has a
+    /// slot for each kind of value and leaves zero in those the parameter does not use. So the kind of the parameter says which slot counts,
+    /// and where it is unknown a zero is only stored if no slot has a number.</summary>
+    private static bool StoresNumberOf(ParsingState state, TfBlockDeserializer.NativeParams native, Parameter parameter)
+    {
+        foreach (var named in native.NamedParams)
+        {
+            if (named.ParamId != parameter.Id) continue;
+            if (parameter.StorageType == StorageType.ElementId)
+            {
+                if (parameter.Value is int id && id == named.ElemId) return true;
+                continue;
+            }
+            if (parameter.Value is not (double or int)) continue;
+            double number = Convert.ToDouble(parameter.Value, System.Globalization.CultureInfo.InvariantCulture);
+            bool real = Math.Abs(number - named.Value) <= OwnSchemaZero, whole = Math.Abs(number - named.Int) <= OwnSchemaZero;
+            if (FamilyParamStorageFromSpec(state, parameter.Id) switch
+                {
+                    StorageType.Double => real,
+                    StorageType.Integer => whole,
+                    _ => Math.Abs(number) <= OwnSchemaZero ? real && whole : real || whole,
+                }) return true;
+        }
+        return false;
+    }
+
     private static Parameter? FindParameterById(List<Parameter> parameters, int id)
     {
         foreach (var parameter in CollectionsMarshal.AsSpan(parameters))
@@ -10318,6 +11238,7 @@ internal static partial class ElementBuilder
         PropagateChainPlaceholders(info, state, definitions, edits);
         PropagateTypeElementIdParams(info, state, elementsById, edits);
         PropagateFamilySymbolParameters(info, state, definitions, elementsById, edits, keepStored: state?.SceneOnly == true);
+        FillInstanceValuesOfOwnSymbols(info, state, edits);
         CoerceParamStorageByForge(info, state, edits);
         if (edits == null) return;
         if (enrichTypeLevels)
@@ -10405,6 +11326,16 @@ internal static partial class ElementBuilder
     internal static bool IsForgePlaceholder(object? value) =>
         value is null or "" or "-1" or 0 or -1 or 0.0;
 
+    private static double? StoredSymbolNumber(ParsingState state, int symbolId, int parameterId)
+    {
+        if (state.ElemClassIdx.GetValueOrDefault((uint)symbolId) != 1829
+            || !state.NativeParams.TryGetValue((uint)symbolId, out var symbol)) return null;
+        double? number = null;
+        foreach (var named in symbol.NamedParams)
+            if (named.ParamId == parameterId && double.IsFinite(named.Value) && Math.Abs(named.Value) < 1e29) number = named.Value;
+        return number;
+    }
+
     private static Parameter.DefinitionData FamilyDefinition(uint id, ParsingState state,
         Dictionary<uint, Parameter.DefinitionData> definitions)
     {
@@ -10414,9 +11345,43 @@ internal static partial class ElementBuilder
         return definition;
     }
 
+    /// <summary>
+    /// The numbers a family symbol stores for its family parameters, read from the stored parameter list of the symbol. The Revit 2022
+    /// layout keeps them in a raw block that is scanned; a file with its own schema has no such block, so the same table is built from the
+    /// symbol's NamedParam items, which is what that block holds.
+    /// </summary>
+    internal static Dictionary<uint, Dictionary<uint, double>> StoredSymbolDoubles(ParsingState state)
+    {
+        var bySymbol = new Dictionary<uint, Dictionary<uint, double>>();
+        foreach (var (id, np) in state.NativeParams)
+        {
+            if (state.ElemClassIdx.GetValueOrDefault(id) != 1829 || np.NamedParams.Count == 0 && np.InlineNamedParams.Count == 0) continue;
+            Dictionary<uint, double>? values = null;
+            foreach (var named in np.NamedParams)
+            {
+                if (named.ParamId <= 0 || !double.IsFinite(named.Value) || Math.Abs(named.Value) >= 1e29
+                    || FamilyParamStorageFromSpec(state, named.ParamId) != StorageType.Double) continue;
+                (values ??= [])[(uint)named.ParamId] = named.Value;
+            }
+            // The numbers of the nested components' parameters the symbol block holds too: the first one stored for a parameter stands, as
+            // the scan of the Revit 2022 block takes it.
+            foreach (var inline in np.InlineNamedParams)
+            {
+                if (inline.ParamId <= 0 || !double.IsFinite(inline.Value) || Math.Abs(inline.Value) >= 1e29
+                    || FamilyParamStorageFromSpec(state, inline.ParamId) != StorageType.Double) continue;
+                (values ??= []).TryAdd((uint)inline.ParamId, inline.Value);
+            }
+            if (values != null) bySymbol[id] = values;
+        }
+        return bySymbol;
+    }
+
+    /// <summary>Below this a stored family number counts as the zero of an unset slot (feet; the residue of a computed zero).</summary>
+    private const double OwnSchemaZero = 1e-9;
+
     // Family rules change values and append parameters, but never remove or reorder them.
     // Remember the first slot of each ID across lookups, including newly appended slots.
-    private sealed class FamilyParameterIndex
+    internal sealed class FamilyParameterIndex
     {
         private readonly Dictionary<int, int> first = new();
         private int scanned;
@@ -10466,6 +11431,7 @@ internal static partial class ElementBuilder
         List<Action<Element>>? edits = null, bool keepStored = false)
     {
         if (state == null) return;
+        if (state.ReadsOwnLayout) state.FamilySymbolBlockDoubles = StoredSymbolDoubles(state);
         var elementIds = CollectFamilyElementIdValues(state, elementsById);
         if (state.FamilySymbolBlockDoubles.Count == 0 && state.FamilySymbolBlockStrings.Count == 0
             && state.FamilySymbolBlockInts.Count == 0 && elementIds.Count == 0) return;
@@ -10522,6 +11488,12 @@ internal static partial class ElementBuilder
         {
             uint typeCandidate = CollectFamilySymbolCandidates(e);
             slots.Clear();
+            // Where a symbol stores a number itself, a zero as well, that is its value and not the one of its type. Its
+            // list may hold the number of a nested component, which no other reader gives it.
+            var ownDoubles = state.ReadsOwnLayout ? state.FamilySymbolBlockDoubles.GetValueOrDefault((uint)e.Id) : null;
+            // They need no other symbol that lists the same parameter. A zero is only kept from being filled in below.
+            foreach (var (projKey, own) in ownDoubles ?? [])
+                if (Math.Abs(own) >= OwnSchemaZero) FillDouble(projKey, own);
             foreach (var symId in doubleSymbols)
             {
                 if (!valuesBySymbol.TryGetValue(symId, out var values))
@@ -10532,38 +11504,8 @@ internal static partial class ElementBuilder
                         .Select(pair => (pair.Key, (object)pair.Value)).ToArray();
                     valuesBySymbol.Add(symId, values);
                 }
-                foreach (var (projKey, value) in values)
-                {
-                    int pid = (int)projKey;
-                    int index = slots.Find(e, pid);
-                    if (index < 0)
-                    {
-                        var definition = FamilyDefinition(projKey, state, definitions);
-                        e.Parameters.Add(new Parameter(definition)
-                        {
-                            Id = pid,
-                            StorageType = StorageType.Double,
-                            Value = value,
-                        });
-                    }
-                    else
-                    {
-                        // Only fill in true placeholders. Never crush real string/double values,
-                        // nor a zero the element itself stores.
-                        var p = e.ReadParameters[index];
-                        if (p.HasRevitValue && p.Value is 0 or 0.0) continue;
-                        bool isPlaceholder = p.Value == null
-                            || (p.Value is double d0 && d0 == 0.0)
-                            || (p.Value is int i0 && (i0 == 0 || i0 == -1))
-                            || (p.Value is string s0 && (string.IsNullOrEmpty(s0) || s0 == "-1"));
-                        if (isPlaceholder && p.StorageType != StorageType.String)
-                        {
-                            p = e.Parameters[index];
-                            p.Value = value;
-                            p.StorageType = StorageType.Double;
-                        }
-                    }
-                }
+                foreach (var (projKey, symbolValue) in values)
+                    FillDouble(projKey, ownDoubles?.TryGetValue(projKey, out double own) == true ? own : symbolValue);
             }
 
             foreach (var symId in stringSymbols)
@@ -10578,6 +11520,8 @@ internal static partial class ElementBuilder
                     int index = slots.Find(e, projKey);
                     if (index < 0) continue; // Only fill existing parameters.
                     var p = e.ReadParameters[index];
+                    if (state.ReadsOwnLayout && p.FromNativeFields) continue; // the stored value of the file's own schema stands
+                    if (StoredIntegerStands(e.Id, p, state)) continue;
                     if (p.StorageType != StorageType.Integer && p.StorageType != StorageType.None) continue;
                     if (p.HasRevitValue && p.Value is 0 or 0.0) continue; // a stored value wins over a symbol's
                     bool isPlaceholder = p.Value == null
@@ -10597,6 +11541,7 @@ internal static partial class ElementBuilder
                     if (index < 0) continue;
                     var existing = e.ReadParameters[index];
                     if (keepStored && existing.FromNativeFields) continue;
+                    if (StoredIntegerStands(e.Id, existing, state)) continue;
                     if (existing.Value == null || existing.Value is int iv && (iv == 0 || iv == -1)
                         || existing.Value is string s && (string.IsNullOrEmpty(s) || s == "-1"))
                     {
@@ -10606,19 +11551,95 @@ internal static partial class ElementBuilder
                     }
                 }
             }
+
+            void FillDouble(uint projKey, object value)
+            {
+                int pid = (int)projKey;
+                int index = slots.Find(e, pid);
+                if (index < 0)
+                {
+                    var definition = FamilyDefinition(projKey, state, definitions);
+                    e.Parameters.Add(new Parameter(definition)
+                    {
+                        Id = pid,
+                        StorageType = StorageType.Double,
+                        Value = value,
+                    });
+                }
+                else if (e.ReadParameters[index] is var p && (!state.ReadsOwnLayout || !p.FromNativeFields
+                    || p.Value is double { } storedZero && Math.Abs(storedZero) < OwnSchemaZero))
+                {
+                    // Only fill in true placeholders. Never crush real string/double values. A 0.0 of a native field is the placeholder
+                    // too: the symbol block of the type holds the value the field of a class-wide row stands in for. A file
+                    // with its own schema keeps the rounding residue of a computed zero (1e-13), which is no value either.
+                    bool isPlaceholder = p.Value == null
+                        || (p.Value is double d0 && (d0 == 0.0 || state.ReadsOwnLayout && Math.Abs(d0) < OwnSchemaZero))
+                        || (p.Value is int i0 && (i0 == 0 || i0 == -1))
+                        || (p.Value is string s0 && (string.IsNullOrEmpty(s0) || s0 == "-1"));
+                    // A zero in the element's own parameter list is its value, not a placeholder.
+                    if (isPlaceholder && p.HasRevitValue && state.NativeParams.TryGetValue((uint)e.Id, out var native)
+                        && StoresNamedParameter(native, pid)) return;
+                    if (isPlaceholder && p.StorageType != StorageType.String)
+                    {
+                        p = e.Parameters[index];
+                        p.Value = value;
+                        p.StorageType = StorageType.Double;
+                    }
+                }
+            }
         }
     }
 
-    private static void ApplyTypeStrings(Element e, FamilyParameterIndex slots, Dictionary<int, string> typeStrings,
+    /// <summary>
+    /// In a file read by its own schema, the instance values of built-in parameters that the symbol made for the instance stores
+    /// (NamedParam.m_isInstance), put where the instance has none. The scan of the Revit 2022 block finds only their integers.
+    /// </summary>
+    internal static void FillInstanceValuesOfOwnSymbols(RevitFileInfo info, ParsingState? state, List<Action<Element>>? edits = null)
+    {
+        if (state?.ReadsOwnLayout != true) return;
+        var slots = new FamilyParameterIndex();
+        if (edits != null) edits.Add(Apply);
+        else foreach (var e in ElementsWithParameterEdits(info.Elements, state.ArchiveSceneParameters)) Apply(e);
+
+        void Apply(Element e)
+        {
+            // Another family's symbol the instance refers to is no source, so the stored link to its own one is required.
+            if (e.ReadReferences == null || !state.NativeParams.TryGetValue((uint)e.Id, out var own)
+                || !own.Fields.TryGetValue("2237:m_symbolId", out int id) || id <= 0 || id == e.TypeId || !e.ReadReferences.Contains(id)
+                || state.ElemClassIdx.GetValueOrDefault((uint)id) != 1829 || !state.NativeParams.TryGetValue((uint)id, out var symbol)) return;
+            slots.Clear();
+            foreach (var named in symbol.NamedParams)
+            {
+                if (!named.Instance || named.ParamId >= 0 || named.ElemId > 0 || !string.IsNullOrEmpty(named.Str)
+                    || !double.IsFinite(named.Value) || Math.Abs(named.Value) >= 1e29) continue;
+                int index = slots.Find(e, named.ParamId);
+                if (index < 0 || e.ReadParameters[index] is not { StorageType: StorageType.Integer, FromNativeFields: false, Value: null or -1 }
+                    || own.NamedParams.Any(p => p.ParamId == named.ParamId && p.Int == -1)) continue; // the instance states the -1
+                var parameter = e.Parameters[index];
+                (parameter.StorageType, parameter.Value) = named.Value == 0
+                    ? (StorageType.Integer, (object)named.Int) : (StorageType.Double, named.Value);
+            }
+        }
+    }
+
+    internal static void ApplyTypeStrings(Element e, FamilyParameterIndex slots, Dictionary<int, string> typeStrings,
         ParsingState state, bool isInstanceSpecific)
     {
         foreach (var (projKey, value) in typeStrings)
         {
+            // The scan reads the spec identifier a parameter definition stores next to its key as a string value; under a negative number
+            // that is no built-in parameter it can only be that (the id of an element that is no parameter is refused below).
+            if (state.ReadsOwnLayout && projKey < 0 && !Lookup.BipNames.Lookup.ContainsKey(projKey)) continue;
             int index = slots.Find(e, projKey);
+            // The same identifier next to a positive key is the spec of the definition, never the value of a number or of an
+            // element it has not got.
+            if (state.ReadsOwnLayout && projKey > 0 && value.StartsWith("autodesk.spec", StringComparison.Ordinal)
+                && (index < 0 ? null : e.ReadParameters[index])?.StorageType != StorageType.String) continue;
             if (index < 0)
             {
                 if (projKey > 0)
                 {
+                    if (!IsStoredParameterKey((uint)projKey, state)) continue;
                     var parameter = CreateUserParameter((uint)projKey, state);
                     parameter.StorageType = StorageType.String;
                     parameter.Value = value;
@@ -10632,11 +11653,10 @@ internal static partial class ElementBuilder
                     e.Parameters.Add(parameter);
                 }
             }
-            else
+            else if (e.ReadParameters[index] is var p && (!state.ReadsOwnLayout || !p.FromNativeFields))
             {
                 // Override placeholder "" / -1 / null. Shadow (instance-specific) values also
                 // override non-placeholder type defaults.
-                var p = e.ReadParameters[index];
                 bool isPlaceholder = p.Value == null;
                 if (p.Value is string s) isPlaceholder = string.IsNullOrEmpty(s) || s == "-1";
                 if (p.Value is int iv) isPlaceholder = iv == -1;
@@ -10686,6 +11706,37 @@ internal static partial class ElementBuilder
             }
             if (definitions == null) return;
 
+            // A text placeholder of the type is not filled with a number or id the symbols list for the instance: the instance prints
+            // none, as the Revit 2022 layout reading does. A number the instance stores itself stands, and so does one its type stores
+            // where the references of the type lie behind an outline, inside which the Revit 2022 walk can stop.
+            // The surrogate of a loaded family's symbol is no instance: it keeps the numbers its symbol stores.
+            if (state.ReadsOwnLayout && state.ElemClassIdx.GetValueOrDefault((uint)e.Id) != 1829
+                && e.NativeRootClassName != "FamSymSurrogate" && state.ElemClassIdx.GetValueOrDefault((uint)e.TypeId) == 1829
+                && state.NativeParams.TryGetValue((uint)e.Id, out var instanceNative))
+            {
+                // An instance can name another symbol than the type it is listed with: the number that symbol stores is its own.
+                int ownSymbol = instanceNative.Fields.GetValueOrDefault("2237:m_symbolId") is int symbolOfInstance ? symbolOfInstance : 0;
+                if (ownSymbol == e.TypeId) ownSymbol = 0;
+                TfBlockDeserializer.NativeParams? typeNative = null;
+                if (typeElem.ReferencesBehindDoubles) state.NativeParams.TryGetValue((uint)e.TypeId, out typeNative);
+                foreach (var definition in definitions)
+                {
+                    if (definition.Storage != StorageType.String || !definition.Placeholder) continue;
+                    var listed = e.ParameterById(definition.Id);
+                    if (listed is not { StorageType: StorageType.Double or StorageType.Integer or StorageType.ElementId, HasNoRevitValue: false }
+                        || StoresNamedParameter(instanceNative, definition.Id)
+                        || (typeNative != null && StoresNumberOf(state, typeNative, listed))) continue;
+                    // an element the type names (a material) stays; the id of another parameter is a link of the definitions
+                    if (listed is { StorageType: StorageType.ElementId, Value: int target } && target > 0 && elemById.ContainsKey(target)
+                        && !state.IsParameterElement((uint)target)) continue;
+                    if (ownSymbol > 0 && listed.StorageType == StorageType.Double
+                        && StoredSymbolNumber(state, ownSymbol, definition.Id) is double ownNumber && ownNumber != 0
+                        && ownNumber != StoredSymbolNumber(state, e.TypeId, definition.Id)) continue;
+                    listed.StorageType = StorageType.String;
+                    listed.Value = definition.Value;
+                    listed.HasNoRevitValue = true;
+                }
+            }
             missing.Clear();
             foreach (var definition in definitions) missing.Add(definition.Id);
             e.RemovePresentPositiveParameterIds(missing);
@@ -10721,7 +11772,12 @@ internal static partial class ElementBuilder
                 ? binaryGuid : BipHelpers.ParseGuidFromForgeId(forgeId);
             StorageType storage;
             object value;
-            if (forgeId != null && state.ForgeParamSpecs.TryGetValue(forgeId, out var spec))
+            // A file with its own schema stores the kind of every parameter it defines; the scan behind ForgeParamSpecs pairs a spec with
+            // the wrong definition there (a Yes/No parameter gets a number spec and would print 0.0). Such a placeholder takes the
+            // kind a parameter without a spec has always had.
+            if (state.ReadsOwnLayout && StoredDefinitionStorage(state, id) != StorageType.None)
+                (storage, value) = InferTypeFromName(name);
+            else if (forgeId != null && state.ForgeParamSpecs.TryGetValue(forgeId, out var spec))
             {
                 if (spec.Contains("bool") || spec.Contains("int"))
                 { storage = StorageType.Integer; value = 0; }
@@ -10965,6 +12021,8 @@ internal static partial class ElementBuilder
                     break;
                 case -2009014: scan.CoverTypeId ??= rid; break; // OST_CoverType
                 case -2000240: // OST_Levels - first is base, second is top
+                    // A header that stores no category (-1) is no level: the level category was a guess that is taken back later.
+                    if (state.ReadsOwnLayout && refElem.NativeHeaderCategoryId == Compact.CompactHeaderCategory.NullCategory) break;
                     if (scan.FirstLevelId == -1) scan.FirstLevelId = rid;
                     else if (scan.SecondLevelId == null && rid != scan.FirstLevelId) scan.SecondLevelId = rid;
                     break;
@@ -11297,7 +12355,7 @@ internal static partial class ElementBuilder
 
             // Common string/scalar defaults Revit always returns. Unset String params read back
             // from Revit as an empty string "" (has_value=true), NOT a -1 sentinel.
-            if (archived != null && ReferenceEquals(archived, e.ReadParameters))
+            if (archived != null && !state.ReadsOwnLayout && ReferenceEquals(archived, e.ReadParameters))
             {
                 // The archive serializes these immediately. Only resident lists need fresh mutable parameters.
                 archiveDefaults ??= Array.ConvertAll(CommonTypeLevelDefaults, static item => item.Create());
@@ -11314,12 +12372,26 @@ internal static partial class ElementBuilder
             else
             {
                 foreach (var parameter in CommonTypeLevelDefaults)
-                    if (!firstIndex.ContainsKey(parameter.Id))
-                        pendingParameters.Add(parameter.Create());
+                {
+                    if (!firstIndex.ContainsKey(parameter.Id)) pendingParameters.Add(parameter.Create());
+                    else if (state.ReadsOwnLayout) TakeTypeLevelDefault(Find(e, parameter.Id)!, parameter.Create());
+                }
                 e.Parameters.AddRange(pendingParameters);
             }
             Finish(e);
         }
+    }
+
+    /// <summary>A placeholder that a field table left in a file with its own schema takes the constant it took before; so does a text
+    /// parameter that the regeneration history of the header names without an element (-1), which is no text.</summary>
+    internal static void TakeTypeLevelDefault(Parameter held, Parameter constant)
+    {
+        bool placeholder = held.HasNoRevitValue && !held.FromNativeFields;
+        bool unsetText = constant.StorageType == StorageType.String && held.Value is -1;
+        if (!placeholder && !unsetText) return;
+        held.StorageType = constant.StorageType;
+        held.Value = constant.Value;
+        held.HasNoRevitValue = constant.HasNoRevitValue;
     }
 
     /// <summary>
@@ -11744,6 +12816,12 @@ internal static partial class ElementBuilder
         state.ReaderParameterDefinitions?.TryGetValue(id, out var definition) == true
             ? definition : ReadDefinition(id, state);
 
+    /// <summary>In a file read by its own schema a positive key is a parameter only when it names a parameter element: the keys a
+    /// scan finds beside a string (control bytes, a neighbour's id) name no element and are not parameters. A file read by the
+    /// walk, or one whose element classes are not indexed, keeps every key.</summary>
+    internal static bool IsStoredParameterKey(uint id, ParsingState state) =>
+        !state.ReadsOwnLayout || state.OwnedElementClassRoots.Count == 0 || state.IsParameterElement(id);
+
     private static Parameter CreateUserParameter(uint id, ParsingState state) =>
         new(DefinitionOf(id, state)) { Id = (int)id };
 
@@ -11752,7 +12830,7 @@ internal static partial class ElementBuilder
         if (rec.BipParams.Count == 0) return;
         foreach (var b in rec.BipParams)
         {
-            if (b.BipId == 0 || !seenIds.Add(b.BipId)) continue;
+            if (b.BipId == 0 || b.BipId > 0 && !IsStoredParameterKey((uint)b.BipId, state) || !seenIds.Add(b.BipId)) continue;
             var param = b.BipId < 0 ? BipHelpers.MakeBipParam(b.BipId, b.BipName, null, null)
                 : CreateUserParameter((uint)b.BipId, state);
 
@@ -11812,6 +12890,7 @@ internal static partial class ElementBuilder
         if (!state.TryReadParamStrings(elemId, out var paramStrMap)) return;
         foreach (var (paramDefId, strVal) in paramStrMap)
         {
+            if (!IsStoredParameterKey(paramDefId, state)) continue;
             if (!existingIds.Add((int)paramDefId)) continue;
             var parameter = CreateUserParameter(paramDefId, state);
             parameter.StorageType = StorageType.String;
@@ -11821,11 +12900,14 @@ internal static partial class ElementBuilder
         }
     }
 
-    private static void AddBipDoubles(Element elem, uint elemId, ParsingState state, HashSet<int> existing)
+    internal static void AddBipDoubles(Element elem, uint elemId, ParsingState state, HashSet<int> existing)
     {
         if (!state.TryReadBipDoubles(elemId, out var bipDblMap)) return;
         foreach (var (bipKey, bipVal) in bipDblMap)
         {
+            // the scan of a block can take other bytes for a key: a parameter that holds an element has no number
+            if (state.ReadsOwnLayout && ApiParameterDefinitions.TryGetStorage(bipKey, out var apiStorage)
+                && apiStorage == StorageType.ElementId) continue;
             if (!existing.Add(bipKey)) continue;
             if (bipKey < 0)
             {
@@ -11874,8 +12956,12 @@ internal static partial class ElementBuilder
             elem.Parameters.Add(BipHelpers.MakeBipParam(-1012100, "PHASE_CREATED", StorageType.ElementId, bf.CreatedPhaseId));
         if (bf.DemolishedPhaseId > 0 && existing.Add(-1012101))
             elem.Parameters.Add(BipHelpers.MakeBipParam(-1012101, "PHASE_DEMOLISHED", StorageType.ElementId, bf.DemolishedPhaseId));
+        // In a file read by its own schema the fields are found by a pattern of the block: an option that is no element of the file
+        // is not one, and the element is in the main model.
+        int designOption = state.ReadsOwnLayout && bf.BaseDesignOptionId >= 0 && !state.ElemTable.ContainsKey((uint)bf.BaseDesignOptionId)
+            ? -1 : bf.BaseDesignOptionId;
         if (existing.Add(-1013201))
-            elem.Parameters.Add(BipHelpers.MakeBipParam(-1013201, "DESIGN_OPTION_ID", StorageType.ElementId, bf.BaseDesignOptionId));
+            elem.Parameters.Add(BipHelpers.MakeBipParam(-1013201, "DESIGN_OPTION_ID", StorageType.ElementId, designOption));
     }
 
     /// <summary>

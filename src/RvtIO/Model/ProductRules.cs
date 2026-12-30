@@ -115,8 +115,11 @@ internal static class ProductRules
     /// <summary>Topography stored with a model-group definition rather than placed on the site.</summary>
     internal static bool IsGroupDefinitionTopography(Element element, IReadOnlyDictionary<int, Element> elementsById) =>
         element.CategoryId == (int)BuiltInCategory.OST_Topography
-        && element.References?.Any(id => elementsById.TryGetValue(id, out var referenced)
-            && referenced.CategoryId == (int)BuiltInCategory.OST_IOSModelGroups) == true;
+        && (element.References?.Any(id => elementsById.TryGetValue(id, out var referenced)
+                && referenced.CategoryId == (int)BuiltInCategory.OST_IOSModelGroups) == true
+            // A scene read of the source records keeps no references; the group type still owns its definition.
+            || element.SerializedOwningElementId is int id && elementsById.TryGetValue(id, out var owner)
+                && owner.RootClassIs("ElementGroupType"));
 
     /// <summary>A StackedWall parent, whose member walls are the products; not its source record or children.</summary>
     internal static bool IsValidatedStackedWallContainer(

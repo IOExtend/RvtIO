@@ -171,6 +171,20 @@ public class CompactIfcParametersTests
         Assert.Equal("Export to IFC=0;Export to IFC As=;IFC Predefined Type=;IfcGUID=0LKJKCHUL1kBtnlFfddz6a", Text(properties));
     }
 
+    /// <summary>The -1 read for a label nobody set hides the listed label in a Revit 2022 file, as before, and stores nothing in a file
+    /// read by its own schema.</summary>
+    [Theory]
+    [InlineData(false, 3)]
+    [InlineData(true, 4)]
+    public void AnUnsetLabelReadAsMinusOne_HidesTheListedOne_OnlyInARevit2022File(bool ownSchema, int count)
+    {
+        Element wall = Wall(1);
+        wall.ReadByOwnSchema = ownSchema;
+        wall.Parameters.Add(new Parameter { Id = (int)BuiltInParameter.IFC_EXPORT_ELEMENT_AS, StorageType = StorageType.Integer, Value = -1 });
+
+        Assert.Equal(count, new CompactIfcParameters().GetProperties(wall).Count);
+    }
+
     [Theory]
     [InlineData(-2000011, 4)]   // Walls
     [InlineData(-2000170, 4)]   // Curtain Panels: a wall used as a curtain panel lists them as well

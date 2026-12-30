@@ -36,16 +36,18 @@ internal static partial class ElementBuilder
         double? volume = BrepMeasures.NodeSolidTotalsCurrent(geometry) is { } total ? total.Volume / BrepMeasures.CubicFeetToCubicMetres : null;
         if (wall)
         {
-            // TypeId is filled from the stored type only after the elements are archived.
-            double? width = state.SystemOccurrenceTypeIds.GetValueOrDefault((uint)element.Id) is { BlockCount: 1, TypeId: > 0 and int typeId }
-                && state.CompoundLayers.TryGetValue((uint)typeId, out var layers)
-                ? layers.Sum(layer => layer.ThicknessFt) : null;
-            // A curtain wall type has no layers, and Revit lists no Volume for its wall.
-            if (width > 0) element.SolidSizes = new(volume, planar ? WallArea(faces, width.Value,
-                evenSidesOnly: cuts == null || cuts.Exists(step => step.Cutout && step.ClassId == CutoutStepClassId)) : null);
+            // Finalization assigns TypeId after archiving. The stored envelope need not equal the sum of vertically arranged layers.
+            if (state.SystemOccurrenceTypeIds.GetValueOrDefault((uint)element.Id) is not { BlockCount: 1, TypeId: > 0 and int typeId }) return;
+            // The extent of a grid with sweeps counts only because WallArea needs two sides of the wall exactly that far apart.
+            double? width = OwnBasicWallTypeWidth(state, (uint)typeId)
+                ?? (state.WallTypeSweptGridWidthFeet.TryGetValue((uint)typeId, out double swept) ? swept : null);
+            // A curtain wall type has neither a basic wall width nor layers, and Revit lists no Volume for its wall.
+            if (width != null || (state.CompoundLayers.GetValueOrDefault((uint)typeId)?.Sum(layer => layer.ThicknessFt) > 0))
+                element.SolidSizes = new(volume, planar && width is double validatedWidth ? WallArea(faces, validatedWidth,
+                    evenSidesOnly: cuts == null || cuts.Exists(step => step.Cutout && step.ClassId == CutoutStepClassId)) : null);
         }
         else if (slab) element.SolidSizes = SlabSizes(faces, volume, uncut: cuts != null && !cuts.Exists(step => step.Cutout),
-            elevations: IsAtProjectElevation(state));
+            elevations: state.ProjectBasePointElevation() is double z && Math.Abs(z) <= 1e-9);
         // Curved roof surfaces and curved members are not reproduced by Revit's volume in every case.
         // A shell that does not orient as one polyhedron has no exact volume of its own.
         else if (planar && (member || SolidQuantities.OfAllSolids(geometry) != null)) element.SolidSizes = new(volume);
@@ -55,6 +57,7 @@ internal static partial class ElementBuilder
     {
         var top = new List<GeoFace>();
         var bottom = new List<GeoFace>();
+        const double levelTolerance = 1e-6;
         bool curved = false;
         foreach (var face in faces)
         {
@@ -65,7 +68,16 @@ internal static partial class ElementBuilder
                 continue;
             }
             if (BrepMeasures.FaceUnitNormal(face) is not { } normal) return null;
-            if (Math.Abs(normal[2]) > 1 - 1e-7) (normal[2] > 0 ? top : bottom).Add(face);
+            if (Math.Abs(normal[2]) > 1 - 1e-7)
+            {
+                // A long slab can have a near-vertical normal even though its cap rises appreciably.
+                double min = double.PositiveInfinity, max = double.NegativeInfinity;
+                ExtendZ(face.OuterVertices!, ref min, ref max);
+                if (face.InnerVertices is { } holes)
+                    foreach (var hole in holes) ExtendZ(hole, ref min, ref max);
+                if (!(max - min <= levelTolerance)) return null;
+                (normal[2] > 0 ? top : bottom).Add(face);
+            }
             // A slab with a tilted face is shaped or sloped: Revit measures some of those by their top face, not by their solid.
             else if (Math.Abs(normal[2]) > 1e-7) return null;
         }
@@ -95,9 +107,14 @@ internal static partial class ElementBuilder
         {
             double min = double.MaxValue, max = double.MinValue;
             foreach (var face in side)
-                foreach (var point in face.OuterVertices ?? [])
-                    (min, max) = (Math.Min(min, point[2]), Math.Max(max, point[2]));
-            return max - min <= 1e-6 ? max : null;
+                ExtendZ(face.OuterVertices!, ref min, ref max);
+            return max - min <= levelTolerance ? max : null;
+        }
+
+        static void ExtendZ(List<double[]> loop, ref double min, ref double max)
+        {
+            foreach (var point in loop)
+                (min, max) = (Math.Min(min, point[2]), Math.Max(max, point[2]));
         }
 
         static double? LoopLength(List<double[]>? loop)
@@ -151,15 +168,6 @@ internal static partial class ElementBuilder
         return Math.Abs(wall.High - wall.Low) <= 1e-6 || !evenSidesOnly ? Math.Max(wall.Low, wall.High) : null;
 
         static bool IsParallel(double[] a, double[] b) => Math.Abs(a[0] * b[0] + a[1] * b[1]) > 1 - 1e-6;
-    }
-
-    /// <summary>Whether the project base point is at elevation zero of the model, where an elevation measured from either is the same.</summary>
-    private static bool IsAtProjectElevation(ParsingState state)
-    {
-        foreach (var (id, point) in state.BasePointCoordinates)
-            if (state.Records.TryGetValue(id, out var record) && record.CategoryId == (int)BuiltInCategory.OST_ProjectBasePoint)
-                return point.Internal is { Length: >= 3 } at && Math.Abs(at[2]) <= 1e-9;
-        return false;
     }
 }
 

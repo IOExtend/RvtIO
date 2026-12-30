@@ -6,9 +6,10 @@ internal static partial class GRepParserV2
 {
     internal static IReadOnlyList<StyledModelLine>? ReadAnalyticalMemberGraphics(byte[] bytes, int start, uint size)
     {
-        if (start < 0 || (long)start + 16 + size > bytes.Length || size < 4
-            || BitConverter.ToUInt16(bytes, start + 12) != 2007
-            || BitConverter.ToUInt32(bytes, start + 12 + (int)size) != size) return null;
+        var header = BlockHeader.Narrow;
+        if (start < 0 || header.End(start, size) > bytes.Length || size < 4
+            || header.ClassTag(bytes, start) != 2007
+            || BitConverter.ToUInt32(bytes, start + header.ClassOffset + (int)size) != size) return null;
 
         IReadOnlyList<StyledModelLine>? result = null;
         ParseCore(bytes, start, size, nativeWallBody: false, requireCompleteWalk: true,
@@ -22,8 +23,7 @@ internal static partial class GRepParserV2
         // has flags 0x01088224 and is used for the model curve, not for print.
         const uint displaySegment = 0x01088004;
         if (c.Queue[index] is not (1736, var handle) || c.QueueLinks[index] != (0, "m_subNodes")
-            || BitConverter.ToUInt32(c.D, start + 12) != displaySegment
-            || BitConverter.ToInt32(c.D, start + 8) is not (> 0 and int style)
+            || GInfoStyle(c.D, start) is not (> 0 and int style, displaySegment)
             || !c.Curves.TryGetValue((uint)handle, out var curve)) return;
 
         var from = new double[3];

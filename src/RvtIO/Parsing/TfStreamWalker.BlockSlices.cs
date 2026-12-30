@@ -16,6 +16,7 @@ internal static partial class TfStreamWalker
         var currentGeometry = new List<BlockSlice>();
         var earlierGeometry = new List<BlockSlice>();
         var curves = new List<BlockSlice>();
+        var markers = BlockMarkers.OfFile();
         int next = 0;
         long carry = 0;
         while (next < chunks.Count)
@@ -38,8 +39,8 @@ internal static partial class TfStreamWalker
                 if (data.Length == 0) continue;
                 int localStart = (int)Math.Max(0, markerStart - offsets[chunkIndex]);
                 int localEnd = (int)Math.Min(data.Length, markerEnd - offsets[chunkIndex]);
-                ScanMarkers(data, localStart, Math.Min(localEnd, data.Length - 1), recordMarker);
-                if (localEnd == data.Length && IsBlockMarker(data[^1], chunks[ChunkAt(offsets[chunkIndex + 1])][0]))
+                ScanMarkers(data, localStart, Math.Min(localEnd, data.Length - 1), recordMarker, markers);
+                if (localEnd == data.Length && markers.IsMarker(data[^1], chunks[ChunkAt(offsets[chunkIndex + 1])][0]))
                     RecordMarker(data.Length - 1);
             }
 
@@ -66,13 +67,9 @@ internal static partial class TfStreamWalker
                 if (size < 20 || size >= MaxTargetBlock || blockStart + 16 + size > segmentEnd) return;
                 uint owner = BitConverter.ToUInt32(header);
                 if (!targetIds.Contains(owner)) return;
-                var matches = header[12] switch
-                {
-                    0xD7 => currentGeometry,
-                    0xD6 => earlierGeometry,
-                    _ => curves,
-                };
-                matches.Add(new(blockStart, source, size, BitConverter.ToUInt16(header[12..]), owner));
+                ushort markerTag = BitConverter.ToUInt16(header[12..]);
+                var matches = markerTag == markers.Current ? currentGeometry : markerTag == markers.Earlier ? earlierGeometry : curves;
+                matches.Add(new(blockStart, source, size, TfBlockDeserializer.CanonicalTag(markerTag), owner));
             }
         }
 

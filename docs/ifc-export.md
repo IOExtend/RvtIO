@@ -148,7 +148,7 @@ Calling `configuration.Validate()`, `configuration.Resolve()`, or running an exp
 using RvtIO;
 using RvtIO.Ifc;
 
-var info = new RvtFileReader(new RvtReaderOptions { R22Layout = true }).Read("model.rvt");
+var info = new RvtFileReader(new RvtReaderOptions()).Read("model.rvt");
 
 // 1. IFC4 Reference View 1.2 (Current profile) via preset
 var rvConfig = IfcExportConfiguration.FromPreset(IfcExportPresetKind.Ifc4ReferenceView12);

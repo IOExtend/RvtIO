@@ -11,7 +11,8 @@ internal static partial class GRepParserV2
     /// projected, or when it is not walked to its end.</summary>
     internal static DetailGraphics? ReadLegendHolderGraphics(byte[] bytes, int start, uint size)
     {
-        if (start < 0 || (long)start + 16 + size > bytes.Length || size < 4) return null;
+        var header = BlockHeader.Narrow;
+        if (start < 0 || header.End(start, size) > bytes.Length || size < 4) return null;
         DetailGraphics? result = null;
         ParseCore(bytes, start, size, nativeWallBody: false, requireCompleteWalk: true,
             collectLegendHolder: graphics => result = graphics);

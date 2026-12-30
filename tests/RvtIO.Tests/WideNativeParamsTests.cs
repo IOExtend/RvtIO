@@ -18,7 +18,7 @@ public class WideNativeParamsTests
         PlainPointId = 17, PlanePointId = 18, BaseRailingAttrId = 19, StairsRailingAttrId = 20, OtherAttrId = 21,
         SymbolId = 23, MullionTypeId = 24, SweepTypeId = 25, PanelTypeId = 26,
         SpacingInstanceId = 27, WallGridDriverId = 28, OtherGridDriverId = 29, SpacingRuleId = 30, DrivenId = 31, ArcWallGridDriverId = 32,
-        RectMullionProfileId = 33, CornerMullionProfileId = 34;
+        RectMullionProfileId = 33, CornerMullionProfileId = 34, BaseRailingSymId = 35;
 
     private static SchemaField Field(string name, byte type, byte mods = 0, int? reference = null, int? fixedCount = null) =>
         new(name, type, mods, 0, fixedCount, reference, null, null);
@@ -47,6 +47,7 @@ public class WideNativeParamsTests
             new(PlanePointId, "PlanePoint", 0, 1, [Field("m_position", 14, 0, PlaneId)], []),
             new(BaseRailingAttrId, "BaseRailingAttr", 0, 1, [Field("m_topRailHeight", 7)], []),
             new(StairsRailingAttrId, "StairsRailingAttr", BaseRailingAttrId, 1, [], []),
+            new(BaseRailingSymId, "BaseRailingSym", 0, 1, [Field("m_approxLength", 7), Field("m_baseRailingId", 14, 0, ElementIdId)], []),
             new(OtherAttrId, "OtherAttr", 0, 1, [Field("m_topRailHeight", 7)], []),
             new(SymbolId, "Symbol", 0, 1, [Field("m_renderStyleId", 14, 0, ElementIdId)], []),
             new(RectMullionProfileId, "SysRectMullionProfile", 0, 1, [], []),
@@ -234,6 +235,16 @@ public class WideNativeParamsTests
         Assert.Equal(9, Params.SystemDiscriminator(Walk(SubRootId, w => { w.Write(4); w.Write(9); }), SubRootId));
         // a class without a field of the set has no discriminator
         Assert.Null(Params.SystemDiscriminator(Walk(RoomId, w => w.Write(5L)), RoomId));
+    }
+
+    // The railing quantity reads the keyed names, the scene the bare ones that the Revit 2022 walk gives.
+    [Fact]
+    public void Build_KeepsTheLengthAndTheRailingOfARailingSymbolUnderBothNames()
+    {
+        var np = Params.Build(Walk(BaseRailingSymId, w => { w.Write(19.5); w.Write(700L); }), BaseRailingSymId);
+        Assert.NotNull(np);
+        Assert.Equal((19.5, 19.5), (np.DoubleFields["492:m_approxLength"], np.DoubleFields["m_approxLength"]));
+        Assert.Equal((700, 700), (np.Fields["492:m_baseRailingId"], np.Fields["m_baseRailingId"]));
     }
 
     [Fact]
@@ -470,11 +481,13 @@ public class WideParameterStoresTests
     public void AStoreQueuedByANestedObjectOfAMaterial_DoesNotMakeItsStoresIncomplete()
         => Assert.True(Params.Build(Walk(MaterialId), MaterialId)!.RootParameterStoresComplete);
 
-    [Theory]
-    [InlineData(PropertySetId)]   // its Class and Property Set Name are values of nested objects
-    [InlineData(-1)]              // the class of the root is not given
-    public void AStoreQueuedByANestedObjectOfAnotherClass_MakesItsStoresIncomplete(int rootClass)
-        => Assert.False(Params.Build(Walk(PropertySetId), rootClass)!.RootParameterStoresComplete);
+    [Fact]
+    public void AStoreQueuedByANestedObjectOfAnotherClass_MakesItsStoresIncomplete()
+        => Assert.False(Params.Build(Walk(PropertySetId), -1)!.RootParameterStoresComplete);   // the class of the root is not given
+
+    [Fact]
+    public void AStoreQueuedByANestedObjectOfAPropertySet_IsOneOfItsOwnStores()
+        => Assert.True(Params.Build(Walk(PropertySetId), PropertySetId)!.RootParameterStoresComplete);   // its asset values are read from those stores
 }
 
 /// <summary>The stored Phase Created / Phase Demolished pass (<see cref="ElementBuilder.ApplyStoredPhases"/>).</summary>

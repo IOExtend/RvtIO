@@ -75,9 +75,21 @@ public class WallTopAttachmentTests
         Assert.False(Extract(block));
     }
 
-    [Fact]
-    public void BaseAttachment_IsNotJoinedToTop()
+    // The block is one of Revit 2022: a file whose own schema is that one reads it through the field walk.
+    private static IDisposable? OwnSchema(bool own)
     {
+        if (!own) return null;
+        using var stream = typeof(RvtFileReader).Assembly.GetManifestResourceStream("RvtIO.Resources.r22_schemas.json")!;
+        var shipped = TfSchemaReader.ReadShipped2022(stream);
+        return TfBlockDeserializer.UseFile(new FileLayout(shipped, shipped, 4), null);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void BaseAttachment_IsNotJoinedToTop(bool ownSchema)
+    {
+        using var scope = OwnSchema(ownSchema);
         byte[] block = Convert.FromBase64String(TopAttachedWall);
         BitConverter.GetBytes(0).CopyTo(block, JoinToRoofBaseOrTopOffset);
         Assert.False(TfBlockDeserializer.ExtractWallJoinedToTop(block, 0, BitConverter.ToUInt32(block, 8),
@@ -87,10 +99,13 @@ public class WallTopAttachmentTests
     }
 
     [Theory]
-    [InlineData(-1)]
-    [InlineData(0)]
-    public void BaseAttachment_WithoutAValidTarget_IsUnknown(int target)
+    [InlineData(-1, false)]
+    [InlineData(0, false)]
+    [InlineData(-1, true)]
+    [InlineData(0, true)]
+    public void BaseAttachment_WithoutAValidTarget_IsUnknown(int target, bool ownSchema)
     {
+        using var scope = OwnSchema(ownSchema);
         byte[] block = Convert.FromBase64String(TopAttachedWall);
         BitConverter.GetBytes(0).CopyTo(block, JoinToRoofBaseOrTopOffset);
         // The one target of the step stands just before m_baseOrTop.

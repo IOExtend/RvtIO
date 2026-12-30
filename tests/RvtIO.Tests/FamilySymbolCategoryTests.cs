@@ -432,6 +432,47 @@ public class FamilySymbolCategoryTests
         Assert.Equal(-1, instance.ParameterById(-1140362)?.Value);
     }
 
+    /// <summary>The model text of a family refers to its material and states its own category in its header, which stands once the guess is
+    /// taken back in a file read by its own schema.</summary>
+    [Theory]
+    [InlineData(true, -2000151, -2000151)]
+    [InlineData(true, -1, null)]
+    [InlineData(false, -2000151, null)]
+    public void PostProcess_GivesAnElementThatOnlyRefersToAMaterialTheCategoryItsHeaderStates(bool ownSchema, int header, int? expected)
+    {
+        var text = new Element { Id = 701, TypeId = -1, References = [700], ReadByOwnSchema = ownSchema, NativeHeaderCategoryId = header };
+        var state = State(symbolFamily: null, familyCategory: null);
+        if (ownSchema) (state.WideSchema, state.R22View) = (new FileSchema(new SchemaDocument()), true);
+
+        ElementBuilder.PostProcess(Info(Material(700, "Material name"), text), state);
+
+        Assert.Equal(expected, text.CategoryId);
+        Assert.Equal(expected ?? -1, text.ParameterById(-1140362)?.Value ?? -1);
+    }
+
+    /// <summary>A model text whose header states no category has the one the header of its type states once the category guessed from a
+    /// family is taken back; in the Revit 2022 layout it has none.</summary>
+    [Theory]
+    [InlineData(true, -2000151, true, -2000151)]
+    [InlineData(true, -1, true, null)]
+    [InlineData(true, -2000151, false, null)]
+    [InlineData(false, -2000151, true, null)]
+    public void PostProcess_GivesAnInstanceWhoseGuessWasTakenBackTheCategoryTheHeaderOfItsTypeStates(bool ownSchema, int header, bool symbol, int? expected)
+    {
+        var type = new Element { Id = 702, TypeId = -1, NativeHeaderCategoryId = header, NativeIsSymbol = symbol };
+        var family = new Element { Id = 600, TypeId = -1, CategoryId = GenericAnnotation, Category = "OST_GenericAnnotation" };
+        var text = new Element { Id = 701, TypeId = 702, References = [600], ReadByOwnSchema = ownSchema };
+        var state = State(symbolFamily: null, familyCategory: GenericAnnotation);
+        var stored = new TfBlockDeserializer.NativeParams();
+        stored.Fields["1773:m_categoryId"] = GenericAnnotation;
+        state.NativeParams[600] = stored;
+        if (ownSchema) (state.WideSchema, state.R22View) = (new FileSchema(new SchemaDocument()), true);
+
+        ElementBuilder.PostProcess(Info(type, family, text), state);
+
+        Assert.Equal(expected, text.CategoryId);
+    }
+
     [Fact]
     public void PostProcess_KeepsTheStoredCategoryOfASymbol()
     {

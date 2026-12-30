@@ -17,7 +17,7 @@ namespace RvtIO.Export;
 /// <item>a type (or any named element) takes the name of its own root: the SymbolInfo name of a unique type root
 /// (<see cref="Element.ValidatedMepTypeName"/>, wall, host-object, roof and railing, stair component, cornice and
 /// family-symbol types), the name table entry, the <c>DatumPlane.m_text</c> of a level, <c>Material.m_name</c> of a
-/// material;</item>
+/// material, the stored name of a view, also for its viewer and its drawing;</item>
 /// <item>an occurrence takes the name of its type, as the IFC exporter names the type part of a product
 /// (<see cref="IfcExporter.ResolveProductFamilyAndTypeName"/>): the type of an MEP curve, the name table chain of a
 /// family instance whose two type links agree, the exact system type link of a host object, a wall's own type name,
@@ -90,7 +90,8 @@ internal static class ValidatedElementNames
             named = true;
             yield return validation;
         }
-        if (named || element.Id == 0 || state.SystemTypeRoots.ContainsKey((uint)element.Id)
+        // A viewer or a drawing whose view has no name keeps its type, but the name of the type is not that of the view.
+        if (named || element.StandsForAView || element.Id == 0 || state.SystemTypeRoots.ContainsKey((uint)element.Id)
             || state.StoresNoType((uint)element.Id)) yield break;
         foreach (Validation validation in TypeNames(element, byId, counts, state))
             yield return validation;
@@ -101,6 +102,12 @@ internal static class ValidatedElementNames
     private static IEnumerable<Validation> OwnNames(Element element, JsonReadFacts state)
     {
         uint id = (uint)element.Id;
+        // A string another source has for a view, its viewer or its drawing is not its name, also where the view has none.
+        if (element.StandsForAView)
+        {
+            if (Named(element.StoredViewName)) yield return new(element.StoredViewName!, "view");
+            yield break;
+        }
         if (state.WideNames.TryGetValue(id, out string? wideName) && Named(wideName)) yield return new(wideName, "wide-own-name");
         if (Named(element.ValidatedMepTypeName)) yield return new(element.ValidatedMepTypeName!, "mep-type");
         if (Named(element.ValidatedDuctTypeName)) yield return new(element.ValidatedDuctTypeName!, "duct-type");
@@ -114,7 +121,8 @@ internal static class ValidatedElementNames
             yield return new(roofOrRailing.Name!, "roof-railing-type");
         if (state.FamilySymbolNames.TryGetValue(id, out var symbol) && symbol.BlockCount == 1 && Named(symbol.Name))
             yield return new(symbol.Name!, "family-symbol");
-        if (state.ElementNameTable.TryGetValue(id, out string? tableName) && Named(tableName))
+        // A viewport stores no name: that of its type is its name, not a string the table has for it.
+        if (state.ElementNameTable.TryGetValue(id, out string? tableName) && Named(tableName) && !(element.ReadByOwnSchema && element.IsViewport))
             yield return new(tableName, "name-table");
         if (state.StoresOf(id).LevelName is { } levelName && Named(levelName))
             yield return new(levelName, "level");
@@ -128,10 +136,11 @@ internal static class ValidatedElementNames
         if (IfcExporter.ResolveMepCurveTypeName(element, byId) is { } mepName && Named(mepName))
             yield return new(mepName, "mep-curve-type");
         // Family instance: both type links agree, the type is unique and its name table entry has the parent family chain
-        // (IfcExporter.ResolveProductFamilyAndTypeName).
+        // (IfcExporter.ResolveProductFamilyAndTypeName). A view type names no view, viewer or drawing: these have the name of the view.
         if (element.FamilyTypeId > 0 && element.TypeId == element.FamilyTypeId && element.FamilyTypeId != element.Id
             && counts.GetValueOrDefault(element.FamilyTypeId) == 1
-            && byId.TryGetValue(element.FamilyTypeId, out Element? chainType) && Named(chainType.ValidatedIfcTypeOwnName))
+            && byId.TryGetValue(element.FamilyTypeId, out Element? chainType) && Named(chainType.ValidatedIfcTypeOwnName)
+            && !(element.ReadByOwnSchema && chainType.IsViewType))
             yield return new(chainType.ValidatedIfcTypeOwnName!, "name-table-chain");
         // A host object (wall, floor, ceiling, roof, building pad) reaches the own root of its type through the exact
         // own link on which both unique roots and their classes agree.

@@ -282,16 +282,22 @@ internal static partial class ElementBuilder
 
     // A method of its own: the delegate holds its arguments and nothing else, so not the state of the read.
     private static Func<GRepData?> BlockOf(byte[] bytes, uint size, bool shareEqualVertices, bool fineCircularEdges, bool keepSurfaces,
-        System.Runtime.CompilerServices.StrongBox<int> decodedAgain) => () =>
+        System.Runtime.CompilerServices.StrongBox<int> decodedAgain)
     {
-        Interlocked.Increment(ref decodedAgain.Value);
-        return GRepParserV2.Parse(bytes, 0, size, shareEqualVertices: shareEqualVertices, fineCircularEdges: fineCircularEdges,
-            keepSurfaces: keepSurfaces);
-    };
+        // The decode runs when the faces are asked for, after the file's own layout (if it is read by one) has gone out of scope.
+        var reenter = TfBlockDeserializer.CaptureView();
+        return () =>
+        {
+            using var view = reenter();
+            Interlocked.Increment(ref decodedAgain.Value);
+            return GRepParserV2.Parse(bytes, 0, size, shareEqualVertices: shareEqualVertices, fineCircularEdges: fineCircularEdges,
+                keepSurfaces: keepSurfaces);
+        };
+    }
 
     /// <summary>What a reader on the way to a scene asks of faces that are not there (see GeometryData.FaceFacts).</summary>
     private static GeometryData.FaceFacts FactsOf(GeometryData geometry, List<GeoFace> faces, bool measureShell = true) => new(
-        faces.Count, faces.Any(face => face.GeometryNode > 0),
+        faces.Count, faces.Any(face => face.HasTakenNode),
         faces.All(ProductRules.IsUnfilledFace),
         measureShell ? SolidQuantities.OfSingleClosedShell(geometry) : null) { ShellMeasured = measureShell };
 
@@ -334,13 +340,19 @@ internal static partial class ElementBuilder
     // A method of its own: the delegate holds its arguments and nothing else, so not the state of the read.
     private static Func<GeometryData?> GeometryOf(byte[] bytes, uint size, bool shareEqualVertices, bool fineCircularEdges,
         bool keepSurfaces, bool separateFacesWithDistinctOpenings,
-        System.Runtime.CompilerServices.StrongBox<int> rebuilt) => () =>
+        System.Runtime.CompilerServices.StrongBox<int> rebuilt)
     {
-        Interlocked.Increment(ref rebuilt.Value);
-        return GRepParserV2.Parse(bytes, 0, size, shareEqualVertices: shareEqualVertices, fineCircularEdges: fineCircularEdges,
-            keepSurfaces: keepSurfaces) is { } block
-            ? BuildGeometryData(block, separateFacesWithDistinctOpenings) : null;
-    };
+        // The decode runs when the faces are asked for, after the file's own layout (if it is read by one) has gone out of scope.
+        var reenter = TfBlockDeserializer.CaptureView();
+        return () =>
+        {
+            using var view = reenter();
+            Interlocked.Increment(ref rebuilt.Value);
+            return GRepParserV2.Parse(bytes, 0, size, shareEqualVertices: shareEqualVertices, fineCircularEdges: fineCircularEdges,
+                keepSurfaces: keepSurfaces) is { } block
+                ? BuildGeometryData(block, separateFacesWithDistinctOpenings) : null;
+        };
+    }
 
     /// <summary>After the finalization: how many of the geometries left to demand a pass of the read itself built again.</summary>
     internal static void ReportUndrawnFacesBuiltAgain(ParsingState state, TextWriter? diag)

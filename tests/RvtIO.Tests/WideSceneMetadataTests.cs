@@ -1,7 +1,9 @@
 using System.Text;
+using RvtIO.BuiltIns;
 using RvtIO.Internal;
 using RvtIO.Model;
 using RvtIO.Parsing;
+using RvtIO.Scene;
 using Xunit;
 
 namespace RvtIO.Tests;
@@ -201,6 +203,56 @@ public class WideSceneMetadataTests
         state.ElemClassIdx[10] = (ushort)r22;
         ElementBuilder.ApplyNativeParams(new RevitFileInfo { Elements = [element] }, state);
         Assert.Equal(related, element.ReadParameters.SingleOrDefault(parameter => parameter.Id == -1001713)?.Value);
+    }
+
+    // A framing member on an arc drive curve: the scene reader asks for the curve length without the curve-length option,
+    // so the radius of the stored GArc must still be kept for the System Length of the member.
+    [Theory]
+    [InlineData(true, "1219.2 mm")]
+    [InlineData(false, null)]
+    public void FramingOnAnArcKeepsTheLengthOfItsStoredDriveCurveForTheScene(bool scene, string? expectedLength)
+    {
+        var schema = new SchemaDocument
+        {
+            Classes =
+            [
+                Class(20, "ElementId"),
+                Class(21, "Identifier", Field("m_id64", 11)),
+                Class(61, "FamilyInstance", Field("m_pCurveDriver", 14, 1)),
+                new SchemaClass(62, "CurveDriver", 0, 1, [Field("m_pCrv", 14, 1)], []),
+                new SchemaClass(63, "GCurve", 0, 1, [new SchemaField("m_endParams", 7, 16, 0, 2, null, null, null)], []),
+                new SchemaClass(64, "GArc", 63, 1, [Field("m_radius", 7)], []),
+            ],
+        };
+        var reader = new WideNativeParams(schema, captureSceneMetadata: scene);
+        using var payload = new MemoryStream();
+        using var writer = new BinaryWriter(payload);
+        writer.Write((ushort)61);
+        Pointer(62);                    // m_pCurveDriver, queued
+        Pointer(64);                    // m_pCrv of the driver, queued
+        writer.Write(0d); writer.Write(1d);   // m_endParams of the arc: one radian
+        writer.Write(4d);               // m_radius: 4 ft
+        byte[] data = payload.ToArray();
+        var walk = reader.Walker.Run(data, 0, data.Length, 61, trackQueueLinks: true);
+
+        Assert.True(walk.Exact, walk.Error);
+        var native = reader.Build(walk, 61);
+        Assert.NotNull(native);
+        var beam = new Element { Id = 10, NativeRootClassName = "FamilyInstance", CategoryId = (int)BuiltInCategory.OST_StructuralFraming };
+        var state = new ParsingState();
+        state.NativeParams[10] = native;
+        state.ElemClassIdx[10] = 1794;
+        var model = new RevitFileInfo { Elements = [beam], Metadata = new() { RevitVersion = "2027" } };
+        ElementBuilder.ApplyNativeParams(model, state);
+        var lengths = new SceneParameters(RvtDocument.FromInfo(model)).Read(beam, isType: false)
+            .Where(property => property.Name == "System Length").Select(property => property.Value.Text);
+        Assert.Equal(expectedLength == null ? [] : [expectedLength], lengths);
+
+        void Pointer(ushort classId)
+        {
+            writer.Write(uint.MaxValue);
+            writer.Write(classId);
+        }
     }
 
     private static SchemaClass Class(int id, string name, params SchemaField[] fields) =>

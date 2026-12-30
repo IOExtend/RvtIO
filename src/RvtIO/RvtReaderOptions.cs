@@ -24,13 +24,13 @@ public class RvtReaderOptions
     /// are one rectangle with different holes. Off by default, which keeps the geometry the legacy profile export is built on.</summary>
     public bool SeparateFacesWithDistinctOpenings { get; set; }
 
-    /// <summary>Rewrite partition streams that have a source class schema into the Revit 2022 layout for consumers of the
-    /// Revit 2022 element and geometry readers (see <see cref="Parsing.R22Transcoder"/>). Off by default. The command-line IFC
-    /// export enables this compatibility path by default. The browser source-geometry path decodes the original partitions.</summary>
+    /// <summary>Has no effect. Every release is read by the class numbers and field lists its own file stores, with the 4-byte or the
+    /// 8-byte identifiers it uses; no stream is rewritten into the Revit 2022 layout any more.</summary>
+    [Obsolete("Has no effect: every file is read by the layout it stores.")]
     public bool R22Layout { get; set; }
 
-    /// <summary>When true and reading with R22Layout on a 64-bit wide-schema file, also decodes and preserves
-    /// the wide-schema model in <see cref="RvtFileReader.WideModel"/> for multi-output exports without a second file read.</summary>
+    /// <summary>Has no effect. A file is read once, by the layout it stores.</summary>
+    [Obsolete("Has no effect: every file is read by the layout it stores.")]
     public bool PreserveWideLayout { get; set; }
 
     /// <summary>When several partition streams hold a copy of the same element, keep the current copy named by the file's document
@@ -46,10 +46,8 @@ public class RvtReaderOptions
     /// <summary>Release the decompressed partition streams before the element model is built instead of keeping them to the end of
     /// the read, so that the model is built with less memory in use. For a caller that keeps only the result of the read, such as a
     /// document opened with <see cref="RvtDocument.Open"/>; the model that is read is the same. It applies to a file read in the
-    /// layout the reader ships (a file of Revit 2022 or of an unknown release) and to a file that <see cref="R22Layout"/> rewrote
-    /// into that layout; of a rewritten file the streams of the file itself go earlier, once its element records are read, and
-    /// the rewritten ones before the model is built. A file that is read by its own class schema without the rewrite keeps its
-    /// streams as without the option, and so does a read with <see cref="PreserveWideLayout"/>, whose wide model shares them.
+    /// layout the reader ships (a file of Revit 2022 or of an unknown release) and to a file that is read by the class schema it
+    /// stores; a file whose class schema cannot be read keeps its streams as without the option.
     /// With the option the reader also drops, for a file of any layout, the geometry blocks it decoded and its per-element
     /// tables as soon as the elements hold what was read from them. Where <see cref="ProjectElementsOnly"/> leaves records
     /// unbuilt, it drops what it holds for them as well. Off by default.</summary>
@@ -134,6 +132,8 @@ public class RvtReaderOptions
     public Func<Stream>? CreatePartitionScratch { get; set; }
 
     internal bool SceneOnly { get; set; }
+    // Scene quantities are also needed in shared reads that cannot use the scene-only shortcuts.
+    internal bool ReadSceneHostQuantities { get; set; }
 
     internal Func<int, int, RvtIO.Internal.GRepData, bool>? PreviewOwnGeometry { get; set; }
     internal bool ReadSourceSceneGeometry { get; set; }

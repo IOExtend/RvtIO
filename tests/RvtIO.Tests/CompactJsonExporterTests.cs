@@ -143,6 +143,15 @@ public class CompactJsonExporterTests
     }
 
     [Fact]
+    public void JsonClassNamePrefix_FromTheEqualsForm_IsWrittenLiterally_InTheClassNames()
+    {
+        // The CLI reads "--json-class-prefix=--ifc-revit-parameters" as the literal text, which must reach the class names.
+        Assert.True(RvtIO.Cli.JsonClassPrefixOption.TryParse(["input.rvt", "--compact-json", "--json-class-prefix=--ifc-revit-parameters"], out string prefix, out _));
+        Assert.Equal(new[] { "--ifc-revit-parametersFamily", "--ifc-revit-parametersFamilySymbol", "--ifc-revit-parametersBasicWallType", "--ifc-revit-parametersSWall", "--ifc-revit-parametersFamilyInstance", "" },
+            ElementNames(ExportBytes(new CompactJsonExportOptions { JsonClassNamePrefix = prefix })));
+    }
+
+    [Fact]
     public void JsonClassNamePrefix_RefusesNull()
         => Assert.Throws<ArgumentNullException>(() => new CompactJsonExportOptions { JsonClassNamePrefix = null! });
 

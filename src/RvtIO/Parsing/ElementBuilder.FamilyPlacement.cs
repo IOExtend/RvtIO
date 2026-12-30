@@ -26,9 +26,12 @@ internal static partial class ElementBuilder
         }
 
         // A driven, work plane based or connected instance has no "Moves With Nearby Elements"; the flag it shows is m_useOffsetPos.
-        if (np.Fields.TryGetValue("1794:m_refs#", out int references) && driver == 0
-            && np.Fields.GetValueOrDefault("1794:m_workPlaneBased") == 0 && np.Fields.GetValueOrDefault("1794:m_useOffsetPos") == 0
-            && np.Fields.GetValueOrDefault("1794:m_pConnectorManager") == 0)
+        // Only a decoded zero counts: a field that was not read is not known to be zero.
+        bool StoredZero(string field) => np.Fields.TryGetValue(field, out int value) && value == 0;
+        if (np.Fields.TryGetValue("1794:m_refs#", out int references)
+            && np.Fields.TryGetValue("1794:m_pCurveDriver", out int decodedDriver) && decodedDriver == 0
+            && StoredZero("1794:m_workPlaneBased") && StoredZero("1794:m_useOffsetPos")
+            && StoredZero("1794:m_pConnectorManager"))
             element.InstanceIsUnanchored = references == 0;
         if (np.Fields.TryGetValue("1773:m_inPlace", out int placed) && np.Fields.TryGetValue("1772:m_refTypeIds@0", out int hostType)
             && (placed != 0 || hostType == 0))

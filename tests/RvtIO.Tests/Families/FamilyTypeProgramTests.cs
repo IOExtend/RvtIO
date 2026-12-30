@@ -3091,7 +3091,7 @@ public partial class FamilyTypeProgramTests
         foreach (string file in FamilyFiles.All())
         {
             var document = RvtDocument.Open(file,
-                new RvtReaderOptions { R22Layout = true, FineCircularEdges = true, SeparateFacesWithDistinctOpenings = true });
+                new RvtReaderOptions { FineCircularEdges = true, SeparateFacesWithDistinctOpenings = true });
             if (document.FamilyTypes is not { Types.Count: > 0 } types) continue;
             var indexes = Enumerable.Range(0, types.Types.Count).ToList();
             var expected = indexes.Select(index => ElementMeshes.ComputeFamilyType(document, index, smooth: true)).ToList();

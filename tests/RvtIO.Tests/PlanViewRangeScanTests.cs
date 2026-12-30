@@ -58,6 +58,22 @@ public class PlanViewRangeScanTests
         Assert.Equal(new[] { 245423, 245423, 311, 311, -1 }, levelIds);
     }
 
+    /// <summary>A level whose identifier is above 32 bits is known by its local key; one the file does not name is no level.</summary>
+    [Theory]
+    [InlineData(4_294_967_419L, true)]
+    [InlineData(4_294_967_420L, false)]
+    public void Scan_FindsALevelWithAnIdentifierAbove32Bits(long level, bool found)
+    {
+        byte[] ids = [.. new[] { level, level, level, 311, -1 }.SelectMany(BitConverter.GetBytes)];
+        byte[] block = Block(Offsets, Enumerable.Range(0, 10).Select(i => BitConverter.ToInt32(ids, 4 * i)).ToArray());
+        var map = new ElementIdMap([new(4_294_967_419L, 4_294_967_419L, 0, 0, -1, 0)]);
+        using var scope = TfBlockDeserializer.UseFile(OwnLayoutScaffold.Same(8), map);
+
+        Assert.Equal(found, TfBlockDeserializer.TryScanPlanViewRange(block, 0, Size(block), out _, out var levelIds));
+
+        Assert.Equal(found ? [int.MaxValue, int.MaxValue, int.MaxValue, 311, -1] : [], levelIds);
+    }
+
     [Theory]
     [InlineData(5, 6, 7, 8, 9)]            // plausible ids with no structure
     [InlineData(-1, -1, 7, 7, -1)]         // a pair of "none" is no level to measure from

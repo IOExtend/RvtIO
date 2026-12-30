@@ -89,6 +89,8 @@ internal record ElementRecord
         get => Fields?.BipParams ?? (IReadOnlyList<BipEntry>)Array.Empty<BipEntry>();
         init => EditFields().BipParams = value.ToList();
     }
+    /// <summary>The references lie behind the six doubles of an outline.</summary>
+    public bool ReferencesBehindDoubles { get; set; }
     public int? CategoryId { get; set; }
     public ushort Subclass { get; set; }
     internal bool IsWritable(int parameterId) => Fields?.WritableParamIds.Contains(parameterId) == true;

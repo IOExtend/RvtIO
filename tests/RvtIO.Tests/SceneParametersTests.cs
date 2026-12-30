@@ -1126,6 +1126,69 @@ public class SceneParametersTests
         }
     }
 
+    // The stored offset is the one shown; the origin of the instance is only its fallback under the same key.
+    [Theory]
+    [InlineData(true, "152.4 mm")]
+    [InlineData(false, "609.6 mm")]
+    public void StoredOffsetFromHostWinsOverTheOriginOfTheInstance(bool stored, string expected)
+    {
+        var instance = new Element
+        {
+            Id = 1, CategoryId = (int)BuiltInCategory.OST_Furniture, NativeHeaderCategoryId = (int)BuiltInCategory.OST_Furniture,
+            InstanceOriginZ = 2.0, Placement = new InstancePlacement(null, null, null, null, false),
+            Parameters = [Reference(BuiltInParameter.ELEM_TYPE_PARAM, 3)],
+        };
+        if (stored) instance.Parameters.Add(Stored(BuiltInParameter.INSTANCE_FREE_HOST_OFFSET_PARAM, 0.5));
+        var family = new Element { Id = 4, FamilyInstancesHaveHostOffset = true };
+        var info = new RevitFileInfo { Elements = [instance, new Element { Id = 3, SymbolFamilyId = 4 }, family] };
+        var texts = new SceneParameters(RvtDocument.FromInfo(info)).Read(instance, isType: false)
+            .Where(property => property.Name == "Offset from Host").Select(property => property.Value.Text).ToList();
+        Assert.Equal([expected], texts);
+    }
+
+    // The unset sentinel of a double is a finite number: it is no offset or elevation, in feet or in any other unit.
+    [Theory]
+    [InlineData(1e30, false)]
+    [InlineData(-1e30, false)]
+    [InlineData(double.NaN, false)]
+    [InlineData(1.0, true)]
+    public void AnUnsetPlacementLengthIsNotListedAsOffsetFromHost(double elevation, bool listed)
+    {
+        var instance = new Element
+        {
+            Id = 1, CategoryId = (int)BuiltInCategory.OST_Furniture, NativeHeaderCategoryId = (int)BuiltInCategory.OST_Furniture,
+            FamilyCurveDriver = FamilyCurveDriverKind.Generic, Placement = new InstancePlacement(elevation, null, null, null, false),
+            Parameters = [Reference(BuiltInParameter.ELEM_TYPE_PARAM, 3)],
+        };
+        var family = new Element { Id = 4, FamilyInstancesHaveHostOffset = true };
+        var info = new RevitFileInfo { Elements = [instance, new Element { Id = 3, SymbolFamilyId = 4 }, family] };
+        var names = new SceneParameters(RvtDocument.FromInfo(info)).Read(instance, isType: false).Select(property => property.Name).ToList();
+        Assert.Equal(listed, names.Contains("Offset from Host"));
+    }
+
+    // Revit lists a base attachment of a curved wall as of a straight one, and not for a fill of an opening.
+    [Theory]
+    [InlineData("SWall")]
+    [InlineData("ArcWall")]
+    public void AWallWithAVerifiedBaseAttachmentListsItWhateverItsClass(string recordClass)
+    {
+        var attached = Stored(BuiltInParameter.WALL_BOTTOM_IS_ATTACHED, 1);
+        attached.FromNativeFields = false;
+        var wall = new Element { Id = 1, NativeRootClassName = recordClass, SerializedWallJoinedToBase = true, Parameters = [attached] };
+        Assert.Contains(("Base is Attached", "Yes"), Read(wall));
+        wall.FillsRemovedOpening = true;
+        Assert.DoesNotContain(("Base is Attached", "Yes"), Read(wall));
+    }
+
+    [Fact]
+    public void ACurvedWallWithoutAVerifiedBaseAttachmentListsNone()
+    {
+        var attached = Stored(BuiltInParameter.WALL_BOTTOM_IS_ATTACHED, 1);
+        attached.FromNativeFields = false;
+        var wall = new Element { Id = 1, NativeRootClassName = "ArcWall", SerializedWallJoinedToBase = null, Parameters = [attached] };
+        Assert.DoesNotContain(("Base is Attached", "Yes"), Read(wall));
+    }
+
     [Theory]
     [InlineData(0, "No")]
     [InlineData(1, "Yes")]

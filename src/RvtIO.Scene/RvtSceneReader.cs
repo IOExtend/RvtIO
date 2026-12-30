@@ -33,7 +33,8 @@ namespace RvtIO.Scene;
 /// a metric unit, and only where that text is known: a string is the stored text; a double is its value in the unit of the parameter's
 /// spec and the unit symbol (<c>3200.4 mm</c>); an integer is Yes or No, a number, or the text of a choice; a reference is the name of the
 /// level, material or phase. A built-in number, integer or reference that the reader only fills in, neither stored in the file nor derived exactly from
-/// it, is left out. Typed property values are not written.</para>
+/// it, is left out, and so is a stationing, distance, roughness of a duct, reinforcement area, site angle or rotation,
+/// whose label follows the document's format. Typed property values are not written.</para>
 /// </remarks>
 public static class RvtSceneReader
 {
@@ -46,7 +47,7 @@ public static class RvtSceneReader
     /// releases the partition streams (<see cref="RvtReaderOptions.ReleasePartitions"/>). The diagnostics also report the read:
     /// a stream a reader limit cut (<c>read-cut</c>) and the members of a stream that failed to decode, were rebuilt by
     /// structural recovery or decoded without a matching checksum (<c>failed-members</c>, <c>recovered-members</c>,
-    /// <c>unverified-members</c>).</summary>
+    /// <c>unverified-members</c>), and a partition stream whose structure ended early (<c>stopped-early</c>).</summary>
     /// <exception cref="ArgumentException"><paramref name="path"/> is empty, or <see cref="RvtSceneOptions.ModelKey"/> is empty.</exception>
     public static RvtSceneResult Read(string path, RvtSceneOptions? options = null)
     {
@@ -131,8 +132,8 @@ public static class RvtSceneReader
     internal static RvtReaderOptions ReaderOptions(RvtReadDiagnostics diagnostics, RvtSceneOptions? options)
         => new()
         {
-            R22Layout = options?.ReadSourceSceneGeometry != true,
             SceneOnly = true,
+            ReadSceneHostQuantities = true,
             ReadSourceSceneGeometry = options?.ReadSourceSceneGeometry == true,
             SystemFamilyNameLocale = "ENU",
             SeparateFacesWithDistinctOpenings = true,
@@ -214,7 +215,7 @@ public static class RvtSceneReader
 
     /// <summary>The scene diagnostics of a read: <c>read-cut</c> for each stream a reader limit cut, then for each stream read, in
     /// the order read, the members that failed to decode, were rebuilt by structural recovery or decoded without a matching
-    /// checksum, by the rules of the issues of the export report.</summary>
+    /// checksum, and where its structure ended early, by the rules of the issues of the export report.</summary>
     internal static IEnumerable<SceneDiagnostic> ReadDiagnostics(RvtReadDiagnostics diagnostics)
     {
         // A cut read is what the command line tool refuses to export; here the scene is made and the cut is an error.
@@ -235,14 +236,17 @@ public static class RvtSceneReader
             if (unverified > 0)
                 yield return new(SceneSeverity.Warning, "unverified-members",
                     $"The stream {stream.Name}: {unverified} of {stream.Members} member(s) decoded without a matching checksum. Elements may be incomplete or wrong.");
+            if (stream.StoppedEarly != null)
+                yield return new(SceneSeverity.Warning, "stopped-early",
+                    $"The stream {stream.Name}: {stream.StoppedEarly}. Elements may be missing.");
         }
     }
 
     /// <summary>Turns an opened document into a scene.</summary>
     /// <remarks>The path and stream reader methods report input diagnostics. A caller who opens the document reads them from
     /// <see cref="RvtReaderOptions.Diagnostics"/>.</remarks>
-    /// <param name="document">The document, opened by the caller; open a file of a release other than Revit 2022 with
-    /// <see cref="RvtReaderOptions.R22Layout"/>, or its elements have no geometry.</param>
+    /// <param name="document">The document, opened by the caller; a file whose class schema cannot be read has no
+    /// geometry in the scene.</param>
     /// <param name="options">The options; <see cref="RvtSceneOptions.ModelKey"/> is required, as a document has no file name.</param>
     /// <exception cref="ArgumentNullException"><paramref name="document"/> is null.</exception>
     /// <exception cref="ArgumentException"><see cref="RvtSceneOptions.ModelKey"/> is null or empty.</exception>
@@ -309,7 +313,7 @@ public static class RvtSceneReader
         var report = new List<SceneDiagnostic>(diagnostics ?? []);
         if (meshes.GeometryUndecoded)
             report.Add(new(SceneSeverity.Error, "geometry-undecoded",
-                "The geometry of the file was not decoded: open it with RvtReaderOptions.R22Layout = true. Its elements have no geometry in the scene."));
+                "The geometry of the file was not decoded. Its elements have no geometry in the scene."));
 
         var materials = new HashSet<int>();
         int? MaterialOf(int id)
@@ -704,9 +708,9 @@ public static class RvtSceneReader
         StorageType.String => parameter.Value as string,
         // The unit form of AsValueString, with a unit resolved from the parameter's measurement spec. Without a spec (every
         // built-in double) the reader guesses the unit from the parameter name, as for the factor TEXT_WIDTH_SCALE: left out.
-        StorageType.Double when parameter.Value is double value && parameter.SpecType is { } spec && parameter.UnitSymbol is { } unit
+        StorageType.Double when parameter.Value is double value && parameter.SpecType is { } spec
+            && ListedSpecs.Contains(SpecName(spec)) && parameter.UnitSymbol is { } unit
             && ExactUnits.TryGetValue(unit, out double exact) && parameter.ConversionFactor == exact
-            && !spec.Contains(":surfaceAreaPerUnitLength-", StringComparison.Ordinal)
             => string.Create(CultureInfo.InvariantCulture, $"{value * exact:G6} {unit}"),
         // A user parameter that stores an integer is an Integer or a Yes/No, both shown by AsValueString as the number.
         StorageType.Integer when parameter.Id > 0 && parameter.Value is int value => value.ToString(CultureInfo.InvariantCulture),
@@ -715,9 +719,29 @@ public static class RvtSceneReader
         _ => null,
     };
 
+    /// <summary>The specs, by name, whose numbers are listed. The reader has one of the units below for other specs too, but
+    /// that is not enough to list them: their label follows the document's format of the spec, such as a station
+    /// 1+024.555, degrees, minutes and seconds for a site angle or inches for a roughness.</summary>
+    private static readonly HashSet<string> ListedSpecs = new(StringComparer.Ordinal)
+    {
+        "length", "sheetLength", "decimalSheetLength", "cableTraySize", "conduitSize", "wireDiameter", "ductSize",
+        "ductInsulationThickness", "ductLiningThickness", "pipeSize", "pipeDimension", "pipeInsulationThickness",
+        "barDiameter", "crackWidth", "reinforcementCover", "reinforcementLength", "reinforcementSpacing", "displacement",
+        "sectionDimension", "area", "crossSection", "volume", "reinforcementVolume", "angle", "current",
+    };
+
+    /// <summary>The name of a spec without its discipline and version, which a spec id may lack: "length" of
+    /// autodesk.spec.aec:length-2.0.0.</summary>
+    private static string SpecName(string spec)
+    {
+        string name = spec[(spec.LastIndexOf(':') + 1)..];
+        int dash = name.IndexOf('-');
+        return dash > 0 ? name[..dash] : name;
+    }
+
     /// <summary>The display units whose factor converts Revit's internal unit (foot, square foot, cubic foot, radian, ampere) to
-    /// them (the cubic one to ten digits, beyond the six the text shows). The reader gives other units (W, V, °C, Pa, ...) a
-    /// factor of 1, which is not Revit's conversion, and gives an area per unit length the unit m²: such values are left out.</summary>
+    /// them (the cubic one to ten digits, beyond the six the text shows). Values in the other units of the
+    /// reader (W, V, K, Pa, ...) are left out: Revit may show them in another unit, such as °C for K.</summary>
     private static readonly Dictionary<string, double> ExactUnits = new(StringComparer.Ordinal)
     {
         ["mm"] = 304.8, ["m²"] = 0.09290304, ["m³"] = 0.0283168466, ["°"] = 180.0 / Math.PI, ["A"] = 1.0,

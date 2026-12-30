@@ -19,12 +19,13 @@ internal static partial class TfBlockDeserializer
     {
         var fields = SerializationFields(590);
         var inherited = SerializationFields(96);
-        if (fields is not { Count: 12 } || inherited is not { Count: 8 }
-            || !fields.Take(8).SequenceEqual(inherited)
-            || fields[8] is not { Declaring: 590, Name: "m_driverId", Type: 4, Mods: 0, Ref: null, Cnt: null }
-            || fields[9] is not { Declaring: 590, Name: "m_cellMap", Type: 14, Mods: 80, Ref: null, Cnt: null }
-            || fields[10] is not { Declaring: 590, Name: "m_edgeToOriginalEdgeMap", Type: 14, Mods: 80, Ref: 221, Cnt: null }
-            || fields[11] is not { Declaring: 590, Name: "m_originalToEdgeSegs", Type: 14, Mods: 80, Ref: null, Cnt: null })
+        int skip = WallStepBaseCount(inherited);
+        if (skip == 0 || fields?.Count != 4 + skip
+            || !fields.Take(skip).SequenceEqual(inherited!)
+            || fields[skip] is not { Declaring: 590, Name: "m_driverId", Type: 4, Mods: 0, Ref: null, Cnt: null }
+            || fields[skip + 1] is not { Declaring: 590, Name: "m_cellMap", Type: 14, Mods: 80, Ref: null, Cnt: null }
+            || fields[skip + 2] is not { Declaring: 590, Name: "m_edgeToOriginalEdgeMap", Type: 14, Mods: 80, Ref: 221, Cnt: null }
+            || fields[skip + 3] is not { Declaring: 590, Name: "m_originalToEdgeSegs", Type: 14, Mods: 80, Ref: null, Cnt: null })
             return false;
         var coords = SerializationFields(584);
         var contents = SerializationFields(583);
@@ -32,15 +33,20 @@ internal static partial class TfBlockDeserializer
         if (coords is not { Count: 2 } || contents is not { Count: 7 } || pair is not { Count: 2 }
             || coords[0] is not { Declaring: 584, Name: "m_u", Type: 4, Mods: 0, Ref: null, Cnt: null }
             || coords[1] is not { Declaring: 584, Name: "m_v", Type: 4, Mods: 0, Ref: null, Cnt: null }
-            || contents[0] is not { Declaring: 583, Name: "m_edgeTags", Type: 4, Mods: 80, Ref: null, Cnt: null }
-            || contents[1] is not { Declaring: 583, Name: "m_faceTag", Type: 4, Mods: 0, Ref: null, Cnt: null }
             || pair[0] is not { Declaring: 221, Name: "first", Type: 4, Mods: 0, Ref: null, Cnt: null }
             || pair[1] is not { Declaring: 221, Name: "second", Type: 4, Mods: 0, Ref: 221, Cnt: null }) return false;
-        string[] names = ["m_uGridline", "m_uGridline2", "m_vGridline", "m_vGridline2", "m_panelId"];
-        for (int i = 0; i < names.Length; i++)
-            if (contents[i + 2] is not { Declaring: 583, Type: 14, Mods: 0, Ref: 20, Cnt: null }
-                || contents[i + 2].Name != names[i]) return false;
-        return true;
+        // The cells are read in the order of the file: Revit 2022 stores the tags first, a release of 64-bit identifiers the identifiers.
+        string[] names = ["m_edgeTags", "m_faceTag", "m_uGridline", "m_uGridline2", "m_vGridline", "m_vGridline2", "m_panelId"];
+        if (!FileViewActive && !contents.Select(field => field.Name).SequenceEqual(names)) return false;
+        foreach (var field in contents)
+            if (field.Declaring != 583 || field.Cnt != null || !names.Contains(field.Name)
+                || !(field.Name switch
+                {
+                    "m_edgeTags" => field is { Type: 4, Mods: 80, Ref: null },
+                    "m_faceTag" => field is { Type: 4, Mods: 0, Ref: null },
+                    _ => field is { Type: 14, Mods: 0, Ref: 20 },
+                })) return false;
+        return contents.Select(field => field.Name).Distinct().Count() == names.Length;
     }
 
     private static WallGridOwnTail ReadWallGridOwnTail(Cursor c, int start, int index)
@@ -49,14 +55,27 @@ internal static partial class TfBlockDeserializer
         int driver = ReadI32(c), cellsStart = c.Pos;
         uint cellCount = ReadWallOwnCount(c, 36);
         var cells = new List<WallGridCell>();
+        var cellFields = SerializationFields(583) ?? throw Fail;
         if (cellCount != uint.MaxValue)
             for (uint i = 0; i < cellCount; i++)
             {
                 int rowStart = c.Pos;
                 int u = ReadI32(c), v = ReadI32(c);
-                var tags = ReadWallRawIntList(c, start);
-                cells.Add(new(u, v, tags, ReadI32(c), ReadI32(c), ReadI32(c), ReadI32(c),
-                    ReadI32(c), ReadI32(c), rowStart - start, c.Pos - start));
+                WallRawIntList? tags = null;
+                int face = 0, uLine = 0, uLine2 = 0, vLine = 0, vLine2 = 0, panel = 0;
+                foreach (var field in cellFields)
+                    switch (field.Name)
+                    {
+                        case "m_edgeTags": tags = ReadWallRawIntList(c, start); break;
+                        case "m_faceTag": face = ReadI32(c); break;
+                        case "m_uGridline": uLine = ReadElementId(c); break;
+                        case "m_uGridline2": uLine2 = ReadElementId(c); break;
+                        case "m_vGridline": vLine = ReadElementId(c); break;
+                        case "m_vGridline2": vLine2 = ReadElementId(c); break;
+                        case "m_panelId": panel = ReadElementId(c); break;
+                        default: throw Fail;
+                    }
+                cells.Add(new(u, v, tags ?? throw Fail, face, uLine, uLine2, vLine, vLine2, panel, rowStart - start, c.Pos - start));
             }
         var cellMap = new WallGridCellMap(cellCount, cellsStart - start, c.Pos - start, cells);
         int edgesStart = c.Pos;
