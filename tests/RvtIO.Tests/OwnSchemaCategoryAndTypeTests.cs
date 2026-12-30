@@ -441,8 +441,9 @@ public class OwnSchemaCategoryAndTypeTests
         }
     }
 
-    /// <summary>The string found in the block of a view does not replace the name the file stores for the view, neither in the view nor in what
-    /// shows it. Where the file stores none, it stays the name.</summary>
+    /// <summary>The string found in the block of a view does not replace the name the file stores for the view, neither in the view nor in its
+    /// viewer. Where the file stores none, it stays the name. A viewport whose link was not read reports the view it refers to, but is not named
+    /// by that guess.</summary>
     [Theory]
     [InlineData("North", "North")]
     [InlineData(null, "Scan Alias")]
@@ -465,7 +466,8 @@ public class OwnSchemaCategoryAndTypeTests
 
         ElementBuilder.PostProcess(info, state);
 
-        Assert.All(info.Elements, element => Assert.Equal((expected, expected), (element.Name, element.ParameterById(-1005112)?.Value as string)));
+        Assert.All(info.Elements, element => Assert.Equal((element.IsViewport ? null : expected, expected),
+            (element.Name, element.ParameterById(-1005112)?.Value as string)));
     }
 
     /// <summary>A viewport reports the view it stores, not the first one it refers to, also where no string was found in a block. It takes the
@@ -602,18 +604,30 @@ public class OwnSchemaCategoryAndTypeTests
         Assert.Equal(["A101", null, null, null, "---", "---"], new[] { 1006, 1002, 1003, 1004, 1008, 1009 }.Select(id => SheetNumberOf(info, id)));
     }
 
-    /// <summary>A viewport can store no view: it reports the sheet that owns it, and the views it refers to stay unplaced.</summary>
-    [Fact]
-    public void AViewportWithoutAViewReportsItsSheet()
+    /// <summary>A viewport can store that it shows no view: it reports the sheet that owns it, and the views it refers to neither stand on
+    /// that sheet nor name it. A link that was not read says nothing, and an owner stored as none places nothing.</summary>
+    [Theory]
+    [InlineData(-2000510, -1, 1006, "A101", "---", null)]
+    [InlineData(-2000510, -1, -1, null, "---", null)]
+    [InlineData(-2000515, -1, 1006, "A101", "---", null)]
+    [InlineData(-2000515, -1, -1, null, "---", null)]
+    [InlineData(-2000515, null, null, "A101", "A101", "North")]
+    [InlineData(-2000515, null, -1, null, "---", "North")]
+    public void AnEmptyLinkOfAViewportIsNotReplacedByItsReferences(int category, int? view, int? owner, string? sheet, string viewSheet, string? viewName)
     {
         var (info, state) = Sheets(("A101", 1006));
-        var viewport = Viewport(1002, -2000510, view: -1, state, 1006, 1008);
-        viewport.SerializedOwnerDbViewId = 1006;
-        info.Elements.AddRange([viewport, ViewElement(1008, -2000279, "DBViewSection")]);
+        var viewport = Viewport(1002, category, view ?? 0, state, 1006, 1008, 1009);
+        if (view == null) state.NativeParams[1002] = new TfBlockDeserializer.NativeParams();
+        viewport.SerializedOwnerDbViewId = owner;
+        viewport.Name = "Scan Alias";
+        info.Elements.AddRange([viewport, ViewElement(1008, -2000279, "DBViewSection"), ViewElement(1009, -2000279, "DBViewSection")]);
+        (state.ViewNames[1008], state.ViewNames[1009]) = ("North", "South");
 
         ElementBuilder.PostProcess(info, state);
 
-        Assert.Equal(["A101", "---"], new[] { 1002, 1008 }.Select(id => SheetNumberOf(info, id)));
+        Assert.Equal([sheet, viewSheet, viewSheet], new[] { 1002, 1008, 1009 }.Select(id => SheetNumberOf(info, id)));
+        var read = RvtDocument.FromInfo(info).Elements.Single(e => e.Id == 1002);
+        Assert.Equal((null, viewName), (read.Name, read.ParameterById(-1005112)?.Value as string));
     }
 
     /// <summary>A view on two sheets has two viewports. Each reports its own sheet, and the view the first of them.</summary>
