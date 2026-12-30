@@ -372,10 +372,16 @@ public class FamilyRingSweepTests
         Assert.Equal((0.8, 1.05), (Math.Round(heights.Min(), 9), Math.Round(heights.Max(), 9)));
     }
 
-    // An arc picked alone is a leg of an open path, whose ends nothing holds.
+    // An arc picked alone is a leg of an open path, whose shape is not built: the sweep is kept as the file stores it, with the places
+    // of the curve it copies.
     [Fact]
-    public void AnArcPickedFromTheEdgeOfACapIsNoPathByItself() =>
-        Assert.Equal("curve -1", FamilyModelBuilder.Build(OnCap(open: true)).Refusal?.Detail);
+    public void AnArcPickedFromTheEdgeOfACapIsNoPathByItself()
+    {
+        var model = FamilyModelBuilder.Build(OnCap(open: true)).Model!;
+
+        Assert.Empty(model.Sweeps);
+        Assert.Equal(new RvtFamilyRefusal("unsupported-construct", "curve -1"), Assert.Single(model.Stored).Value.Why);
+    }
 
     [Fact]
     public void AnArcOfTheCircleIsNoRing()

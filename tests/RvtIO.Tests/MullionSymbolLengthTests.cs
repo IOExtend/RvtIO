@@ -41,10 +41,9 @@ public class MullionSymbolLengthTests
     {
         const int typeId = 30, profile = 40, material = 50;
         var type = new Element { Id = typeId, CategoryId = -2000171 };
-        var native = new TfBlockDeserializer.NativeParams();
-        native.Fields["3910:m_sysProfile"] = profileClass == null ? 0 : TfClassNames.IdOf(profileClass);
-        native.Fields["3910:m_position"] = stored;
-        native.Fields["3910:m_profileId"] = profile;
+        // The profile, its ID and the position are decoded from the serialized symbol, not seeded.
+        var native = Extract(SymbolBlock(profileClass: profileClass, stored: (byte)stored, profileId: profile));
+        Assert.True(native.TailWalkComplete);
         native.Fields["106:m_renderStyleId"] = material;
         var state = new ParsingState();
         state.NativeParams[typeId] = native;
@@ -100,7 +99,12 @@ public class MullionSymbolLengthTests
         return result;
     }
 
-    private static byte[] SymbolBlock(bool missingAxis = false)
+    private static TfBlockDeserializer.NativeParams Extract(byte[] block) =>
+        TfBlockDeserializer.ExtractParams(block, 0, BitConverter.ToUInt32(block, 8), 3910)!;
+
+    // profileClass null writes a null profile pointer; otherwise the owned profile is written as a tag and its payload.
+    private static byte[] SymbolBlock(bool missingAxis = false, string? profileClass = "SysRectMullionProfile",
+        byte stored = 0, int profileId = 40)
     {
         using var stream = new MemoryStream();
         using var writer = new BinaryWriter(stream);
@@ -109,6 +113,10 @@ public class MullionSymbolLengthTests
         {
             if (field.Declaring == 1829 && field.Name == "m_refs")
             { writer.Write(1u); Pointer(2520); }
+            else if (field.Declaring == 3910 && field.Name == "m_sysProfile")
+            { if (profileClass == null) writer.Write(0u); else Pointer((ushort)TfClassNames.IdOf(profileClass)); }
+            else if (field.Declaring == 3910 && field.Name == "m_profileId") writer.Write(profileId);
+            else if (field.Declaring == 3910 && field.Name == "m_position") writer.Write(stored);
             else Default(field);
         }
         foreach (var field in TfBlockDeserializer.SerializationFields(2520)!)
@@ -117,6 +125,8 @@ public class MullionSymbolLengthTests
             else if (field.Name == "m_trimEnd0") Pointer(1736);
             else Default(field);
         }
+        if (profileClass != null)
+            foreach (var field in TfBlockDeserializer.SerializationFields(TfClassNames.IdOf(profileClass))!) Default(field);
         if (!missingAxis) Line(2, 12);
         Line(0, 99);
         writer.Write(0u);

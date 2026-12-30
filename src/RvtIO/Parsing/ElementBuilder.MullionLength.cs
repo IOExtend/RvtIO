@@ -4,12 +4,13 @@ namespace RvtIO.Parsing;
 
 internal static partial class ElementBuilder
 {
-    /// <summary>The id Revit gives the position of a mullion type: -3 perpendicular to the face, -2 the other one. Null for a corner
-    /// mullion, which has no position in Revit although its record holds the field.</summary>
+    /// <summary>The id Revit gives the position of a mullion type: -3 perpendicular to the face (stored 0), -2 the other one (stored
+    /// 1). Null for any other stored byte and for a corner mullion, which has no position in Revit although its record holds the
+    /// field.</summary>
     internal static int? MullionPosition(TfBlockDeserializer.NativeParams np) =>
         np.Fields.TryGetValue("3910:m_sysProfile", out int profile) && np.Fields.TryGetValue("3910:m_position", out int position)
             && TfClassNames.NameOf(profile) is "SysRectMullionProfile" or "SysCircMullionProfile" or "SysCustMullionProfile"
-            ? position == 0 ? -3 : -2
+            ? position switch { 0 => -3, 1 => -2, _ => null }
             : null;
 
     /// <summary>Whether a mullion type is a corner one, by the class of its system profile; null for a class not known.</summary>

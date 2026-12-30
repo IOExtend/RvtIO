@@ -326,6 +326,7 @@ public partial class RvtFileReader
             Chunks = chunks,
             NativeParams = new(chunks.Store),
             KeepExportProvenance = _options.ArchiveSceneGeometry == null,
+            SceneOnly = _options.SceneOnly,
             ArchiveSceneParameters = _options.ArchiveSceneParameters,
             OwnPartitionWallParts = ownPartitionWallParts,
             TfClassSchemas = tfSchemas ?? new(),
@@ -401,7 +402,7 @@ public partial class RvtFileReader
             ReleaseStreams(partitionStreams, framedStreams);
         }
         var (nonRecordChunks, isNonRecordChunk, scannedBlocks) =
-            (earlyRecords ?? new RecordScan(chunks, state, progress, earlyCaptions)).Finish(diag);
+            (earlyRecords ?? new RecordScan(chunks, state, progress, earlyCaptions)).Finish(diag, BrowserRecordScan.QueueFactory);
         earlyRecords = null;
         TraceSourceRecords("record classification and rebar");
         LogPhase("Records parsed");
@@ -2748,7 +2749,7 @@ public partial class RvtFileReader
             if (framed[index] == null)
             { diag?.WriteLine($"Record routing: not applied (framing of partition {names[index]}: {framingFailures[index]})"); return null; }
         }
-        if (!RecordRouting.TryCollectFramed(inputs.Census, framed, streamLengths))
+        if (!RecordRouting.TryCollectFramed(inputs.Census, inputs.Rows, framed, streamLengths))
             return PlanRecordRouting(inputs, partStor, names, diag, recoverTypeIds, streamInput);
         diag?.WriteLine("Record routing: census taken from the framed partition streams");
         return FinishRouting(inputs, diag, recoverTypeIds);
@@ -3073,7 +3074,13 @@ public partial class RvtFileReader
         {
             // Owner lookup needs the finished element index. A valid layout, even one with an
             // empty caption, may precede a marked layout at the same sentinel.
-            var found = ScanRawParameterCaptions(bytes, null, out _, out HasLayout[index]);
+            var found = ScanRawParameterCaptions(bytes, null, out _, out bool hasLayout);
+            Add(index, hasLayout, found);
+        }
+
+        internal void Add(int index, bool hasLayout, Dictionary<Guid, string>? found)
+        {
+            HasLayout[index] = hasLayout;
             if (found != null)
                 foreach (var (guid, caption) in found) Captions.TryAdd(guid, caption);
         }
@@ -3116,7 +3123,7 @@ public partial class RvtFileReader
             if (chunks.Store == null)
             {
                 anchors = new (int Offset, bool IsR25)[chunks.Count];
-                Parallel.For(0, chunks.Count, i => anchors[i] = FindAnchor(chunks[i]));
+                Parallel.For(0, chunks.Count, i => anchors[i] = FindAnchor(chunks[i], state.AllKnownIds));
             }
             reuseReadBuffer = fields != null && Environment.GetEnvironmentVariable("RVTIO_REUSE_RECORD_READ_BUFFER") == "1";
             // Preserve non-record chunk priority even when interleaved on disk.
@@ -3126,21 +3133,26 @@ public partial class RvtFileReader
                 recordScans = new ParsingState();
                 otherScans = new ParsingState();
             }
-            scan = ParseRecordChunk;
+            scan = (index, chunk) => ParseRecordChunk(index, chunk, found: null);
         }
 
-        private (int Offset, bool IsR25) FindAnchor(ReadOnlySpan<byte> chunk)
+        internal static (int Offset, bool IsR25) FindAnchor(ReadOnlySpan<byte> chunk, HashSet<uint> knownIds)
         {
-            int offset = RecordParser.FindAnchoredR22Record(chunk, state.AllKnownIds);
-            return offset >= 0 ? (offset, false) : (RecordParser.FindAnchoredR25Record(chunk, state.AllKnownIds), true);
+            int offset = RecordParser.FindAnchoredR22Record(chunk, knownIds);
+            return offset >= 0 ? (offset, false) : (RecordParser.FindAnchoredR25Record(chunk, knownIds), true);
         }
 
-        internal bool Advance()
+        internal bool Advance(BrowserRecordScan.Findings? found = null, ReadOnlyMemory<byte>? workerBytes = null)
         {
             if (next == chunks.Count) return false;
             int i = next++;
-            if (reuseReadBuffer || scanBlocks) chunks.ScanChunk(i, scan);
-            else ParseRecordChunk(i, chunks[i]);
+            // A chunk without records and tables needs no second read.
+            if (found is { Anchor: < 0, Tables: BrowserRecordScan.Tables.None }) ParseRecordChunk(i, default, found);
+            // Without an answer of a worker, the bytes read for it are scanned here.
+            else if (workerBytes is { } ready) ParseRecordChunk(i, ready, found);
+            else if (found != null) chunks.ScanChunk(i, (index, chunk) => ParseRecordChunk(index, chunk, found));
+            else if (reuseReadBuffer || scanBlocks) chunks.ScanChunk(i, scan);
+            else ParseRecordChunk(i, chunks[i], found: null);
             if (clock != null && (i + 1 == chunks.Count || clock.ElapsedMilliseconds >= 500))
             {
                 progress!.Report(new("element-records", i + 1, chunks.Count));
@@ -3149,10 +3161,12 @@ public partial class RvtFileReader
             return true;
         }
 
-        private void ParseRecordChunk(int index, ReadOnlyMemory<byte> chunk)
+        private void ParseRecordChunk(int index, ReadOnlyMemory<byte> chunk, BrowserRecordScan.Findings? found)
         {
-            captions?.Scan(index, chunk.Span);
-            var (offset, isR25) = anchors == null ? FindAnchor(chunk.Span) : anchors[index];
+            if (found == null) captions?.Scan(index, chunk.Span);
+            else captions?.Add(index, found.HasCaptionLayout, found.Captions);
+            var (offset, isR25) = found != null ? (found.Anchor, found.IsR25)
+                : anchors == null ? FindAnchor(chunk.Span, state.AllKnownIds) : anchors[index];
             if (offset >= 0)
             {
                 var reference = chunks.Reference(index);
@@ -3173,11 +3187,29 @@ public partial class RvtFileReader
             // The record keeps its scratch location. Finish the byte-only scans
             // before the same bounded read buffer is returned to the pool.
             if (scanBlocks)
-                ScanScratchChunk(chunk.Span, isNonRecordChunk[index] ? otherScans! : recordScans!, knownIds: null);
+                ScanScratchChunk(chunk.Span, isNonRecordChunk[index] ? otherScans! : recordScans!, knownIds: null,
+                    found?.Tables ?? BrowserRecordScan.Tables.All);
         }
 
-        internal (PartitionChunks NonRecords, bool[] IsNonRecordChunk, bool ScannedBlocks) Finish(TextWriter? diag)
+        internal (PartitionChunks NonRecords, bool[] IsNonRecordChunk, bool ScannedBlocks) Finish(TextWriter? diag,
+            Func<byte[], BrowserNameScan.IQueue?>? openQueue = null)
         {
+            // The known ids stay the same until every record is read, so the workers answer as the reader would.
+            if (scanBlocks && next < chunks.Count && openQueue != null)
+            {
+                using var queue = openQueue(BrowserNameScan.PackIndex(state.AllKnownIds, null));
+                if (queue != null)
+                {
+                    using var pipeline = new BrowserRecordScan.Pipeline(chunks, next, queue);
+                    while (next < chunks.Count)
+                    {
+                        int index = next;
+                        var found = pipeline.Take(index);
+                        Advance(found, pipeline.Bytes(index));
+                        pipeline.Release(index);
+                    }
+                }
+            }
             while (next < chunks.Count) Advance();
             fields?.Seal();
             if (scanBlocks)
@@ -4111,7 +4143,12 @@ public partial class RvtFileReader
         var roots = new List<(PartitionFraming.Framed Frame, PartitionFraming.ProjectItem Item, ushort Class, uint Owner)>();
         foreach (var frame in state.FramedPartitions!)
         {
-            if (frame is not { IdWidth: 4 }) continue;
+            if (frame is not { IdWidth: 4 })
+            {
+                // The skipped partition may hold a competing root of a stair, as in CountSourceStairRoots.
+                state.StairRootCountIncomplete = true;
+                continue;
+            }
             foreach (var record in frame.Items)
             {
                 if (record.Channel != 102 || record.Length < 18 || record.Owner > uint.MaxValue) continue;
@@ -4398,7 +4435,13 @@ public partial class RvtFileReader
         var sourceFramesMet = new HashSet<uint>();
         foreach (var frame in state.FramedPartitions)
         {
-            if (frame?.IdWidth != width) continue;
+            // A partition that is not framed at this width may hold a competing root that is not counted here.
+            // Its uniqueness is then unknown, so the copies of the stairs are withheld.
+            if (frame?.IdWidth != width)
+            {
+                state.StairRootCountIncomplete = true;
+                continue;
+            }
             foreach (var item in frame.Items)
             {
                 if (item.Channel != 102 || item.Length < width + 14 || item.Owner > long.MaxValue) continue;
@@ -4445,6 +4488,7 @@ public partial class RvtFileReader
         if (dumpGrepEnv != null)
             foreach (var part in dumpGrepEnv.Split(','))
                 if (uint.TryParse(part, out uint dge)) dumpGrepEids.Add(dge);
+        state.ReserveWalkTables();
         bool paged = state.PartitionScratch != null;
         if (paged) unreadable = null;
         var wallGReps = new List<OwnWallGRep>();
@@ -5153,13 +5197,30 @@ public partial class RvtFileReader
         PartitionChunks.Block? block = null, uint size = 0, GRepBlockStore.PendingBody encoded = default) =>
         geometry != null && state.GrepBlocks.TryAdd(eid, geometry, state.PartitionScratch != null ? block : null, size, encoded);
 
-    private static void ScanScratchChunk(ReadOnlySpan<byte> chunk, ParsingState state, HashSet<uint>? knownIds)
+    private static void ScanScratchChunk(ReadOnlySpan<byte> chunk, ParsingState state, HashSet<uint>? knownIds,
+        BrowserRecordScan.Tables tables = BrowserRecordScan.Tables.All)
     {
-        NameTableScanner.Scan(chunk, state);
-        BlockParser.CollectShadingEntries(chunk, state.ShadingEntries);
-        BlockParser.CollectHvacTables(chunk, knownIds, state.HvacSpaceTypeParams, state.HvacScheduleRefs);
-        BlockParser.CollectLevelElevationsAndBipStrings(chunk, state);
-        BlockParser.CollectTextNotes(chunk, state);
+        if ((tables & BrowserRecordScan.Tables.Names) != 0) NameTableScanner.Scan(chunk, state);
+        if ((tables & BrowserRecordScan.Tables.Shading) != 0) BlockParser.CollectShadingEntries(chunk, state.ShadingEntries);
+        if ((tables & BrowserRecordScan.Tables.Hvac) != 0)
+            BlockParser.CollectHvacTables(chunk, knownIds, state.HvacSpaceTypeParams, state.HvacScheduleRefs);
+        if ((tables & BrowserRecordScan.Tables.LevelsAndStrings) != 0) BlockParser.CollectLevelElevationsAndBipStrings(chunk, state);
+        if ((tables & BrowserRecordScan.Tables.TextNotes) != 0) BlockParser.CollectTextNotes(chunk, state);
+    }
+
+    /// <summary>The scans of <see cref="ScanScratchChunk"/> that find something in the chunk. What earlier chunks gave only makes a
+    /// scan skip an entry, so a scan that finds nothing here finds nothing in the reader either.</summary>
+    internal static BrowserRecordScan.Tables FindScratchTables(ReadOnlySpan<byte> chunk)
+    {
+        var state = new ParsingState();
+        ScanScratchChunk(chunk, state, knownIds: null);
+        var found = BrowserRecordScan.Tables.None;
+        if (state.ElementNameTable.Count + state.NameHolderTarget.Count > 0) found |= BrowserRecordScan.Tables.Names;
+        if (state.ShadingEntries.Count > 0) found |= BrowserRecordScan.Tables.Shading;
+        if (state.HvacSpaceTypeParams.Count + state.HvacScheduleRefs.Count > 0) found |= BrowserRecordScan.Tables.Hvac;
+        if (state.LevelElevCandidates.Count + state.BipKeyedStrings.Count > 0) found |= BrowserRecordScan.Tables.LevelsAndStrings;
+        if (state.TextNotes.Count > 0) found |= BrowserRecordScan.Tables.TextNotes;
+        return found;
     }
 
     private static void MergeSceneScans(ParsingState state, ParsingState scans)
@@ -5505,7 +5566,7 @@ public partial class RvtFileReader
         out Dictionary<uint, (Guid Guid, string Caption)>? ownedCaptions) =>
         ScanRawParameterCaptions(chunk, ownerLookup, out ownedCaptions, out _);
 
-    private static Dictionary<Guid, string>? ScanRawParameterCaptions(ReadOnlySpan<byte> chunk, ParsingState? ownerLookup,
+    internal static Dictionary<Guid, string>? ScanRawParameterCaptions(ReadOnlySpan<byte> chunk, ParsingState? ownerLookup,
         out Dictionary<uint, (Guid Guid, string Caption)>? ownedCaptions, out bool hasLayout)
     {
         hasLayout = false;

@@ -447,6 +447,54 @@ public class FamilyRevolutionTests
             FamilySolver.Solve(model, new Dictionary<long, double> { [Radius] = type.Item1, [Height] = type.Item2 }).Refusal?.Code));
     }
 
+    // A kept form whose places nothing else gives does not decide whether the relations of a rebuilt form place it: the arc
+    // still follows its ends, and a type that resizes it is not refused for the free places of the kept form.
+    [Fact]
+    public void AnArcWhoseEndsAreBothPlacedFollowsThemBesideADisjointKeptExtrusion()
+    {
+        var model = Model(BothEndsPlacedWithKeptExtrusion());
+        var values = new Dictionary<long, double> { [Radius] = 2.5, [Height] = 2 };
+
+        Assert.Equal([53], model.Stored.Keys);
+        Assert.DoesNotContain(model.Equations, equation => equation.KeepsShape && equation.SourceElementId == 43);
+        Assert.Equal([null, null, null], new[] { (2.0, 2.0), (2.5, 2.0), (2.0, 3.0) }.Select(type =>
+            FamilySolver.Solve(model, new Dictionary<long, double> { [Radius] = type.Item1, [Height] = type.Item2 },
+                keepStored: true).Refusal?.Code));
+        // The kept form still holds its stored places, and a type that does not hold them is refused as before.
+        var solved = FamilySolver.Solve(model, values, keepStored: true);
+        Assert.Null(solved.Refusal);
+        Assert.All(model.Stored[53].Variables, variable => Assert.Equal(model.Variables[variable].Stored, solved.Positions![variable], 1e-9));
+        Assert.Equal("underdetermined", FamilySolver.Solve(model, values).Refusal?.Code);
+    }
+
+    // The same family with a disjoint extrusion 53 kept as the file stores it: its side 148 is no straight line.
+    private static FamilyRecords BothEndsPlacedWithKeptExtrusion()
+    {
+        const int form = 53, sketch = 145, bent = 148;
+        var records = HalfHeld(endOfTop: 1) with { Dimensions = Loose(1).Dimensions };
+        FamilySketchLine[] lines =
+        [
+            new(146, sketch, true, [5, 0, 0], [6, 0, 0]), new(147, sketch, true, [6, 0, 0], [6, 1, 0]),
+            new(bent, sketch, false, [6, 1, 0], [5, 1, 0]), new(149, sketch, true, [5, 1, 0], [5, 0, 0]),
+        ];
+        var extrusion = new FamilyExtrusionRecord(form, sketch, 0, 1, [0, 0, 0], [0, 0, 1], new(4, 0, -1), [[0, 1, 2, 3]],
+            new Dictionary<int, FamilyProfileCurve>
+            {
+                [0] = new(146, false), [1] = new(147, false), [2] = new(bent, false), [3] = new(149, false),
+            },
+            new Dictionary<int, int[]>(), new Dictionary<int, int[]>(), new Dictionary<int, int>());
+        return records with
+        {
+            Lines = [.. records.Lines, .. lines],
+            Joints = [.. records.Joints, new(146, 1, 147, 0), new(147, 1, 148, 0), new(148, 1, 149, 0), new(149, 1, 146, 0)],
+            Constraints = [.. records.Constraints, new(sketch, "VarSketchPPConstrObj")],
+            Extrusions = [.. records.Extrusions, extrusion],
+            Referrers = [.. records.Referrers,
+                new(form, "ExtrusionElem", "ExtrusionElemExtrusionHelper.ExtrusionHelper.m_sketchId", sketch),
+                new(sketch, "VarSketch", "ElementIdIndexPairSet.ElementIdPlusIndex.m_elementId", 146)],
+        };
+    }
+
     internal static FamilyRecords HalfHeld(int endOfTop)
     {
         var loose = Loose(endOfTop);
@@ -1412,6 +1460,7 @@ internal static class SyntheticRevolution
         [[new(41, false), new(42, false), new(43, false), new(44, false)]], AxisLine);
 
     public static FamilyRecords Cylinder() => Records(1, 1);
+    public static FamilyRecords Cylinder(double radius) => Records(radius, radius);
 
     public static FamilyRecords Frustum() => Records(1, 0.5);
 

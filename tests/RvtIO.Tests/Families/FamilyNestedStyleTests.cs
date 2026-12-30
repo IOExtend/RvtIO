@@ -53,6 +53,36 @@ public class FamilyNestedStyleTests
         Assert.DoesNotContain((WithParameter, FamilySweepBuilder.SideKey), state.Stored.Keys);
     }
 
+    [Theory]
+    [InlineData(-1L, 3_000_000_001L, -1L, 3_000_000_002L, false)]
+    [InlineData(-1L, 3_000_000_001L, -1L, 3_000_000_001L, true)]
+    [InlineData(3_000_000_001L, -1L, 3_000_000_002L, -1L, false)]
+    [InlineData(3_000_000_001L, -1L, 3_000_000_001L, -1L, true)]
+    [InlineData(-1L, -1L, -1L, -1L, true)]
+    [InlineData(-1L, null, -1L, null, false)]
+    [InlineData(null, -1L, null, -1L, false)]
+    public void SweepStyleUsesSourceIdsRatherThanUnresolvedKeys(long? storedCategory, long? storedMaterial,
+        long? undrawnCategory, long? undrawnMaterial, bool matches)
+    {
+        static FamilySweepRecord SweepRecord(int form, long? category, long? material) =>
+            new(form, 0, [], [], null, [], false, 0, [], [], [], 0, [], new Dictionary<int, FamilySideFace>())
+            { CategoryId = category, MaterialId = material };
+
+        (int Form, string Field, int Target)[] references = [
+            .. new[] { (Stored, storedCategory, storedMaterial), (Undrawn, undrawnCategory, undrawnMaterial) }
+                .SelectMany(sweep => new[] { (sweep.Item1, "GenSweep.m_categoryId", sweep.Item2), (sweep.Item1, "GenSweep.m_materialId", sweep.Item3) })
+                .Where(reference => reference.Item3 != -1).Select(reference => (reference.Item1, reference.Item2, int.MinValue)),
+        ];
+        var records = Records(references) with
+        {
+            Sweeps = [SweepRecord(Stored, storedCategory, storedMaterial), SweepRecord(Undrawn, undrawnCategory, undrawnMaterial)],
+        };
+        var state = FamilyNested.WithStyleOfCategory(State((Stored, null), (Undrawn, null)), records);
+
+        if (matches) Assert.Equal(77, state.Stored[(Undrawn, FamilySweepBuilder.SideKey)].GeometryStyle);
+        else Assert.DoesNotContain((Undrawn, FamilySweepBuilder.SideKey), state.Stored.Keys);
+    }
+
     // Stored sweeps of one category that disagree leave the style of the others unknown.
     [Fact]
     public void StoredSweepsOfOneCategoryThatDisagreeGiveNoStyle()

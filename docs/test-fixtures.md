@@ -16,6 +16,7 @@ A file may lie directly in the folder or in one level of subfolders (`2020`, `20
 | `2022/TESTFILE.rvt` | the main project file of the integration tests |
 | `2020/Test_2020.rvt`, `2022/Test_2022.rvt`, `2025/Test_2025.rvt` | schema, element table and name tests of three Revit versions |
 | `Snowdon Towers Sample Architectural.rvt` | ramp and elevator classes, `IfcVerticalCirculationSampleTests` (the Autodesk sample installed with Revit 2024 or 2025) |
+| `2021/rac_advanced_sample_project.rvt`, `2025/Snowdon Towers Sample Architectural.rvt` | door Mark and Fire Rating edits read back by `SetParameterTests` (the Autodesk samples installed with those releases) |
 | `bim_dump.txt` | the dump of an independent BIM reader for `TESTFILE.rvt`, read by `ReferenceApiTests` |
 | `formats_latest_decompressed.bin` | the decompressed `Formats/Latest` stream, read by `FormatsLatestAnalysisTests` |
 | `TestData/*.bin` | class blocks captured from project files (38 files, below) |

@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Collections;
+using System.Runtime.InteropServices;
 
 namespace RvtIO.Parsing;
 
@@ -229,6 +230,7 @@ internal sealed class PartitionChunks(PartitionChunks.Backing? backing = null) :
             {
                 source = data;
                 this.start = start;
+                this.length = length;
             }
             else
             {
@@ -236,6 +238,21 @@ internal sealed class PartitionChunks(PartitionChunks.Backing? backing = null) :
                 stored = backing.Add(data.AsSpan(start, length));
             }
         }
+
+        private Block(ArraySegment<byte> resident)
+        {
+            source = resident.Array;
+            start = resident.Offset;
+            length = resident.Count;
+        }
+
+        /// <summary>A block of bytes that stay in memory.</summary>
+        internal static Block Resident(ReadOnlyMemory<byte> data) => data.IsEmpty ? default
+            : MemoryMarshal.TryGetArray(data, out var bytes) ? new(bytes) : new(new ArraySegment<byte>(data.ToArray()));
+
+        /// <summary>The bytes of a block made with its length, or none for the default block.</summary>
+        internal ReadOnlyMemory<byte> Data => source == null ? default
+            : source is byte[] resident ? resident.AsMemory((int)start, length) : Read().Data;
 
         internal Block(Backing backing, Chunk stored, int start, int length)
         {

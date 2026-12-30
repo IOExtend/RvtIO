@@ -149,7 +149,7 @@ internal sealed class FramedElementTypes
     /// <summary>For every element several partitions hold whose increment table route names a partition that does not hold it,
     /// the latest holder: the routed copy is absent and only the last holder can still carry the type.</summary>
     internal static Dictionary<ulong, int>? TypePartitionsWithoutRoutedCopy(
-        IReadOnlyDictionary<ulong, List<int>> holdersByOwner, IReadOnlyList<ElemTableLayout.Row> rows,
+        IReadOnlyDictionary<ulong, List<RecordRouting.Holder>> holdersByOwner, IReadOnlyList<ElemTableLayout.Row> rows,
         DocumentIncrementTable.Table increments)
     {
         if (increments.Permutation.Count != 0) return null;
@@ -159,8 +159,8 @@ internal sealed class FramedElementTypes
             ulong owner = (ulong)row.Id;
             if (!holdersByOwner.TryGetValue(owner, out var holders) || holders.Count < 2
                 || row.LastModificationDate is not int episode || DocumentIncrementTable.Route(increments, episode) is not int partition
-                || holders.Contains(partition)) continue;
-            int latest = holders.Max();
+                || RecordRouting.IndexOfPartition(holders, partition) >= 0) continue;
+            int latest = holders.Max(holder => holder.Partition);
             if ((uint)latest < (uint)increments.Increments.Count) partitions.Add(owner, latest);
         }
         return partitions;

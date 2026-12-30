@@ -117,6 +117,21 @@ public class StairComponentSourceTests
     }
 
     [Fact]
+    public void StairCopiesAreWithheldWhileAPartitionCannotCountItsStairRoots()
+    {
+        var (elements, state) = Fixture();
+        state.StairMembershipRoots[100] = new(1, new(100, [200], [], [400], -1, [11]));
+        StairComponentSource.Apply(elements, state);
+        Assert.Equal([11], elements[0].SerializedStairCopyLevelIds);
+
+        // A competing root may sit in a partition that was not framed, so the copies must not keep their level.
+        state.StairRootCountIncomplete = true;
+        StairComponentSource.Apply(elements, state);
+        Assert.Null(elements[0].SerializedStairCopyLevelIds);
+        Assert.Single(elements[0].SerializedStairCore!);
+    }
+
+    [Fact]
     public void CompleteRunInputNeedsReciprocalElemRecAndIsNotPublicJson()
     {
         var (elements, state) = Fixture();
