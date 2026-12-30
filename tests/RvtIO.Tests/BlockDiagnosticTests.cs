@@ -741,7 +741,6 @@ public class BlockDiagnosticTests
                 sb.AppendLine($"    BipParams: {rec.BipParams.Count}");
                 foreach (var bp in rec.BipParams.Take(10))
                     sb.AppendLine($"      BIP {bp.BipId} ({bp.BipName ?? "?"}) = {bp.Value} (FT={bp.FieldType})");
-                sb.AppendLine($"    Geometry: {(rec.Geometry != null ? $"[{string.Join(", ", rec.Geometry.Select(d => d.ToString("F3")))}]" : "NULL")}");
                 sb.AppendLine($"    CategoryId: {(rec.CategoryId.HasValue ? rec.CategoryId.Value.ToString() : "NULL")}");
             }
             else

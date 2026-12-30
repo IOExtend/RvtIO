@@ -338,6 +338,64 @@ public class BrowserParameterBatchTests
         Assert.Equal(1, state.NativeParams[1].Fields["308:m_enableAnalyticalModel"]);
     }
 
+    // An answer names the keys of a layout once; the rows that share it give its number.
+    [Fact]
+    public void RowsOfOneAnswerShareTheKeysOfTheirLayout()
+    {
+        string[][] keys =
+        [
+            ["b", "a"], ["b", "a"], ["a", "b"], [], [.. Enumerable.Range(0, NativeFieldLayouts.MaxKeys + 1).Select(i => $"k{i}")],
+            [.. Enumerable.Range(0, NativeFieldLayouts.MaxKeys).Select(i => $"k{i}")], [], ["a", "b"], ["b", "a"],
+        ];
+        var strings = new Dictionary<string, int>(StringComparer.Ordinal);
+        var layouts = new RvtFileReader.SentLayouts();
+        using var output = new MemoryStream();
+        using var writer = new BinaryWriter(output);
+        for (int row = 0; row < keys.Length; row++)
+        {
+            var values = new NativeParams { Ints = { (1, row) } };
+            for (int i = 0; i < keys[row].Length; i++) values.Fields.Add(keys[row][i], 1000 * row + i);
+            values.DoubleFields.Add("b", row);
+            long before = output.Length;
+            Assert.True(RvtFileReader.TryWriteBrowserParameterRow(writer, values, strings, row, true, false, 814, layouts));
+            if (row == 1) Assert.True(output.Length - before < before);
+        }
+
+        var state = ApplyReply(output.ToArray(), [.. Enumerable.Repeat((ushort)814, keys.Length)]);
+
+        for (int row = 0; row < keys.Length; row++)
+        {
+            var read = state.NativeParams[(uint)row + 1];
+            Assert.Equal(keys[row].Select((key, i) => new KeyValuePair<string, int>(key, 1000 * row + i)), read.Fields.ToArray());
+            Assert.Equal((1, row), Assert.Single(read.Ints));
+            Assert.Equal(row, read.DoubleFields["b"]);
+        }
+        Assert.Same(state.NativeParams[1].Fields.Layout, state.NativeParams[9].Fields.Layout);
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(-3)]
+    [InlineData(int.MaxValue)]
+    public void AnAnswerWithAnUnknownLayoutIsReplayed(int token)
+    {
+        var values = new NativeParams();
+        values.Fields.Add("worker", 1);
+        using var output = new MemoryStream();
+        using var writer = new BinaryWriter(output);
+        Assert.True(RvtFileReader.TryWriteBrowserParameterRow(writer, values, null, 0, true, false, 814));
+        byte[] body = output.ToArray();
+        // The count of fields stands before the only key, whose length is its own first number.
+        int at = body.AsSpan().IndexOf(System.Text.Encoding.Unicode.GetBytes("worker")) - 2 * sizeof(int);
+        Assert.Equal(1, BitConverter.ToInt32(body, at));
+        BitConverter.TryWriteBytes(body.AsSpan(at), token);
+
+        var fields = ApplyReply(body, 814).NativeParams[1].Fields;
+
+        Assert.False(fields.ContainsKey("worker"));
+        Assert.Equal(1, fields["308:m_enableAnalyticalModel"]);
+    }
+
     private const ushort TextNote = 3971;
 
     [Fact]
@@ -547,7 +605,8 @@ public class BrowserParameterBatchTests
                 BitConverter.TryWriteBytes(packet.AsSpan(start + WallTopAttachmentTests.JoinToRoofBaseOrTopOffset), 0);
             }
             var body = RvtFileReader.DecodeQueuedBrowserParameters(packet);
-            if (!hostRows) Assert.Equal(RvtFileReader.DecodeBrowserParameterBatch(packet), body);
+            // Only the queued reply names the keys of a repeated layout by its number, so it is never the longer one.
+            if (!hostRows) Assert.InRange(body.Length, 1, RvtFileReader.DecodeBrowserParameterBatch(packet).Length);
             if (editWall && ticket == 0 && mode == "short-host") body = body[..11];
             if (editWall && ticket == 0 && mode == "host-count")
                 BitConverter.TryWriteBytes(body.AsSpan(8), int.MaxValue);

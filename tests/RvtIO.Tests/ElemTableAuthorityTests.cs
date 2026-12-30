@@ -334,7 +334,7 @@ public class ElemTableAuthorityTests
     {
         var state = new ParsingState(); state.ElemTable[100] = 0;
         state.GrepBlocks[100] = new GRepData { BoundingBox = [1, 2, 3, 4, 5, 6] };
-        state.Records[100] = new ElementRecord { ElemId = 100, Geometry = [7, 8, 9, 10, 11, 12] };
+        state.Records[100] = new ElementRecord { ElemId = 100 };
         var info = new RevitFileInfo(); ElementBuilder.BuildElemTableElement(100, 0, state, info);
         var element = Assert.Single(info.Elements);
         // The tight box of the record lives on the geometry; the element box comes from the header

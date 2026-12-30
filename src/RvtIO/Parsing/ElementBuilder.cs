@@ -1083,6 +1083,18 @@ internal static partial class ElementBuilder
             axis[0] * t[3] + axis[1] * t[4] + axis[2] * t[5],
             axis[0] * t[6] + axis[1] * t[7] + axis[2] * t[8],
         ];
+        // Every face with arcs comes here once for each placement of its symbol: no delegates and no copies.
+        Arc[]? PlaceArcs(IReadOnlyList<Arc>? arcs)
+        {
+            if (arcs == null) return null;
+            var placed = new Arc[arcs.Count];
+            for (int i = 0; i < placed.Length; i++)
+            {
+                var (centre, x, y, radius, first, last, edge) = arcs[i];
+                placed[i] = new Arc(Map(centre), MapAxis(x), MapAxis(y), radius, first, last, edge);
+            }
+            return placed;
+        }
         var mappedOrigin = areaOnly ? [] : MapCoordinates(0, 0, 0);
         bool rigid = IsRigidPlacement(t);
         var outGeo = new GeometryData();
@@ -1154,7 +1166,7 @@ internal static partial class ElementBuilder
                 GeometryStyle = f.GeometryStyle,
                 MeshMarker = f.SourceFace != 0 ? f.SourceFace : f.MeshMarker,
                 PlacedFromRetired = f.Retired || f.PlacedFromRetired,
-                MeshArcs = rigid ? f.MeshArcs?.Select(arc => arc.Transformed(Map, MapAxis, 1) with { Edge = arc.Edge }).ToArray() : null,
+                MeshArcs = rigid ? PlaceArcs(f.MeshArcs) : null,
                 QuadratureArea = rigid ? f.QuadratureArea : null,
             });
             if (faceMap != null) faceMap[sourceFaceIndex] = placedFaces.Count;
@@ -2226,11 +2238,12 @@ internal static partial class ElementBuilder
     /// Another class holds a symbol info or a font as a value, whose name is not the name of the element.</summary>
     private static string? StoredRecordName(uint eid, ParsingState state)
     {
-        if (!state.NativeParams.TryGetValue(eid, out var record)) return null;
         ushort recordClass = state.ElemClassIdx.GetValueOrDefault(eid);
-        string? name = recordClass == 1926 ? record.StringFields.GetValueOrDefault("1923:m_name")
-            : TfBlockDeserializer.IsSubclassOf(recordClass, 106) ? record.StringFields.GetValueOrDefault("3905:m_name")
-            : null;
+        string? field = recordClass == 1926 ? "1923:m_name"
+            : TfBlockDeserializer.IsSubclassOf(recordClass, 106) ? "3905:m_name" : null;
+        // The class decides before the record is decoded: most elements are neither.
+        if (field == null || !state.NativeParams.TryGetValue(eid, out var record)) return null;
+        string? name = record.StringFields.GetValueOrDefault(field);
         return string.IsNullOrWhiteSpace(name) ? null : name;
     }
 
@@ -8151,7 +8164,8 @@ internal static partial class ElementBuilder
                 // Whatever category it has now, an element that stores one of a family is a family definition.
                 e.IsFamilyDefinition = StoresFamilyCategory(e.Id, state);
                 if (!e.CategoryId.HasValue) e.FamilyCategoryToRestore = StoredFamilyCategory(e.Id, state);
-                if (state.NativeParams.GetValueOrDefault((uint)e.Id)?.Fields.TryGetValue("1829:m_familyId", out int family) != true) continue;
+                if (!state.NativeParams.TryGetValueHaving((uint)e.Id, NativeParameterStore.Features.SymbolFamily, out var symbol)
+                    || !symbol.Fields.TryGetValue("1829:m_familyId", out int family)) continue;
                 e.SymbolFamilyId = family;
                 if (e.CategoryId.HasValue || StoredFamilyCategory(family, state) is not int stored) continue;
                 e.CategoryId = stored;
@@ -9302,13 +9316,13 @@ internal static partial class ElementBuilder
 
     /// <summary>Whether the file stores a category record of a family (FamilyBase.m_categoryId) for the element, whichever it is.</summary>
     private static bool StoresFamilyCategory(int id, ParsingState state) =>
-        id > 0 && state.NativeParams.GetValueOrDefault((uint)id)?.Fields.ContainsKey("1773:m_categoryId") == true;
+        DecodedFamilyCategory(id, state) != null;
 
     /// <summary>The category value the file stores for a family (FamilyBase.m_categoryId): -1 when the family stores
     /// none; null when the element is none or the field was not decoded.</summary>
     private static int? DecodedFamilyCategory(int id, ParsingState state) =>
-        id > 0 && state.NativeParams.GetValueOrDefault((uint)id)?.Fields.TryGetValue("1773:m_categoryId", out int category) == true
-            ? category : null;
+        id > 0 && state.NativeParams.TryGetValueHaving((uint)id, NativeParameterStore.Features.FamilyCategory, out var record)
+            && record.Fields.TryGetValue("1773:m_categoryId", out int category) ? category : null;
 
     /// <summary>The category the file stores for a family (FamilyBase.m_categoryId); null when the element is none,
     /// states none (-1), or the field was not decoded.</summary>

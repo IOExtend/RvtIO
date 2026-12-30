@@ -456,6 +456,16 @@ API between minor releases.
 
 ### Changed
 
+- A runtime without vector instructions, such as the WebAssembly of NativeAOT, searches the streams of a model eight bytes at a
+  time instead of one. The results are the same.
+- In the browser the scan of the element records can run in the workers of the reader. Without them, or when they fail, the reader
+  scans the records itself.
+- With parameter records kept in scratch storage, the passes over family categories, family symbols and record names no longer decode
+  the records that hold none of them.
+- Reading a model takes less memory at its peak: the tables that hold an entry for nearly every record get their size before they
+  are filled, instead of growing by doubling, and a record itself takes fewer fields.
+- Copies of an element in several partitions are hashed only where another copy has the same length; the copy that is read stays
+  the same.
 - PDF printing no longer reads the fonts installed on the machine or measures text with Windows, so a print has the same text
   layout on Windows, Linux and macOS. It embeds the bundled Liberation Sans and Liberation Mono for Arial and Courier New.
   Arial Narrow is drawn with Liberation Sans at 82% of its width and Arial Black with its bold face at 115%, which keeps their
@@ -469,6 +479,12 @@ API between minor releases.
 
 - A computed type of a family, and its saved one, no longer draws the copies of forms that a model group type keeps beside the groups
   placed: Revit shows none of them, and relations of such a copy no longer stop a type from being computed.
+- The IFC width, height and depth of a hosted opening describe the cut in the frame of its wall in two more cases. In a wall
+  written without an IFC axis the direction of the wall was turned twice. In a curved wall the sides of the opening were measured
+  along the model axes; they are now measured along the wall, vertically and across it. A door or window in a plain curved wall
+  whose family gives no opening now cuts it when it has a stored width: before, the wall stayed whole there. The depth of such an
+  opening is the thickness of the wall. The host keeps its gross quantities and omits net volume and net side area when the
+  new cut is not measured in the source solid. `--ifc-opening-legacy-axes` keeps the earlier choice of sides (#6).
 - A crafted file of a few kilobytes no longer ends the process with a stack overflow or keeps the reader busy without end. A class
   table that nests its templates, inline definitions or classes held by value deeper than 64, or in which a class holds itself or more
   than 100,000 parts by value, is refused like a damaged one, and a walk over a payload stops at a step budget set by its size, so
@@ -484,6 +500,8 @@ API between minor releases.
   with both its semi-axes, as C# does.
 - A type of a family whose dimension measures to an end of a whole circle of a profile is now refused. The dimension moved nothing of
   the circle, so a type with another value showed the shape of the saved one.
+- In the browser a trimmed curved face gets the same triangles with .NET 10 as with .NET 11. Before .NET 11 the comparison of its
+  points in decimal keeps 15 significant digits, so a few faces were cut into other, slightly coarser triangles.
 - A computed type of a family now draws a combination of forms without voids as the one solid its forms make, as Revit does, in C# and
   in the page. Before, each form was drawn whole, so the faces inside the solid were drawn too and counted in its area. Where the join
   gives no closed shape, or the forms differ in material, they are still drawn whole.
