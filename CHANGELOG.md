@@ -473,18 +473,18 @@ API between minor releases.
 
 ### Fixed
 
-- A scene read of the source records (`RvtSceneOptions.ReadSourceSceneGeometry`) no longer loses the whole shape of a Revit 2027
-  family with a surface along a spline profile: Revit 2027 stores the parameter of a spline node after its point and tangent.
-- The members of a group definition and its topography are no longer drawn beside the placed copies when the group has no
-  member list, as in the same read: a member is also known by the group it names, and a topography by the group type that owns it.
-- Faces that Revit hides by the visibility bits of their flags are no longer drawn in scenes, GLB and shaded or elevation views:
-  the sheets in the plane of a curtain wall and the covered ends of its mullions, also in a nested family.
 - The IFC width, height and depth of a hosted opening describe the cut in the frame of its wall in two more cases. In a wall
   written without an IFC axis the direction of the wall was turned twice. In a curved wall the sides of the opening were measured
   along the model axes; they are now measured along the wall, vertically and across it. A door or window in a plain curved wall
   whose family gives no opening now cuts it when it has a stored width: before, the wall stayed whole there. The depth of such an
   opening is the thickness of the wall. The host keeps its gross quantities and omits net volume and net side area when the
   new cut is not measured in the source solid. `--ifc-opening-legacy-axes` keeps the earlier choice of sides (#6).
+- A scene read of the source records (`RvtSceneOptions.ReadSourceSceneGeometry`) no longer loses the whole shape of a Revit 2027
+  family with a surface along a spline profile: Revit 2027 stores the parameter of a spline node after its point and tangent.
+- The members of a group definition and its topography are no longer drawn beside the placed copies when the group has no
+  member list, as in the same read: a member is also known by the group it names, and a topography by the group type that owns it.
+- Faces that Revit hides by the visibility bits of their flags are no longer drawn in scenes, GLB and shaded or elevation views:
+  the sheets in the plane of a curtain wall and the covered ends of its mullions, also in a nested family.
 - A crafted file of a few kilobytes no longer ends the process with a stack overflow or keeps the reader busy without end. A class
   table that nests its templates, inline definitions or classes held by value deeper than 64, or in which a class holds itself or more
   than 100,000 parts by value, is refused like a damaged one, and a walk over a payload stops at a step budget set by its size, so
