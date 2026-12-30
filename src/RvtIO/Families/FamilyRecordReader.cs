@@ -30,11 +30,10 @@ internal static class FamilyRecordReader
     internal static FamilyData Read(RootStorage root, RevitFileInfo info, ElementIdMap? ids, long ownerId,
         IReadOnlyDictionary<ulong, int>? currentCopies, int block = 0, int depth = 0)
     {
-        // What a type owns is not placed: a group type keeps a copy of its members, which Revit never shows.
+        // Keep inventory entries until the record scan can compare eligible copies and establish unplaced ownership.
         var elements = new Dictionary<int, Element>();
         foreach (var element in info.ElementsWithLoadedFamilies)
-            if (!element.IsBlockOnly && element.SerializedUnplacedOwnerId is not > 0
-                && !(info.ElemTableIsExact && element.IsDiscovered && block == 0))
+            if (!element.IsBlockOnly && !(info.ElemTableIsExact && element.IsDiscovered && block == 0))
                 elements.TryAdd(element.Id, element);
 
         var records = new Dictionary<int, ElementRecord?>();

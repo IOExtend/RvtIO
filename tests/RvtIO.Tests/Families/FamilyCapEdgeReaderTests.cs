@@ -141,10 +141,14 @@ public class FamilyCapEdgeReaderTests
     // Several partitions can hold an element with no route to its current record. Copies that disagree on whether a type keeps
     // it leave it unrecognised, whichever the scan meets first.
     [Theory]
-    [InlineData(500, -1, true)]
-    [InlineData(-1, 500, true)]
-    [InlineData(500, 500, false)]
-    public void CopiesThatDisagreeOnWhatATypeKeepsLeaveTheElementUnrecognised(long first, long later, bool unrecognised)
+    [InlineData(null, 500, -1, true)]
+    [InlineData(null, -1, 500, true)]
+    [InlineData(500, 500, -1, true)]
+    [InlineData(500, -1, 500, true)]
+    [InlineData(null, 500, 500, false)]
+    [InlineData(500, 500, 500, false)]
+    public void CopiesThatDisagreeOnWhatATypeKeepsLeaveTheElementUnrecognised(
+        int? listedOwner, long first, long later, bool unrecognised)
     {
         string path = TestFiles.Scratch($"cap-edge-reader-{Guid.NewGuid():N}.rfa");
         try
@@ -152,7 +156,11 @@ public class FamilyCapEdgeReaderTests
             SyntheticFamilyFile.Write(path, false, 61, 65, ProfileLineId, unplacedOwner: first, laterUnplacedOwner: later);
             using var root = RootStorage.OpenRead(path);
             var elements = new[] { SweepId, 65 }.ToDictionary(id => id,
-                id => new Element { Id = id, SerializedFamilyId = OwnerId, NativeRootClassName = id == SweepId ? "SweepElem" : "CurveElem" });
+                id => new Element
+                {
+                    Id = id, SerializedFamilyId = OwnerId, SerializedUnplacedOwnerId = listedOwner,
+                    NativeRootClassName = id == SweepId ? "SweepElem" : "CurveElem",
+                });
             var info = new RevitFileInfo { Elements = [.. elements.Values] };
 
             var family = FamilyRecordReader.Read(root, info, new ElementIdMap([]), OwnerId, null);
