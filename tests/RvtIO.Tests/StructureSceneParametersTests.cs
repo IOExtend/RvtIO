@@ -1,0 +1,101 @@
+using RvtIO.BuiltIns;
+using RvtIO.Internal;
+using RvtIO.Model;
+using RvtIO.Parsing;
+using RvtIO.Scene;
+using Xunit;
+
+namespace RvtIO.Tests;
+
+/// <summary>Scene values of mullions, curtain panels, framing members and columns.</summary>
+public class StructureSceneParametersTests
+{
+    [Theory]
+    [InlineData(0, 0, true)]
+    // a trimmed end makes Revit's Length differ from the axis
+    [InlineData(920, 0, false)]
+    [InlineData(0, 920, false)]
+    public void UntrimmedMullionHasTheLengthOfItsAxis(int start, int end, bool known)
+    {
+        var native = new TfBlockDeserializer.NativeParams();
+        native.Fields["2520:m_trimEnd0"] = start;
+        native.Fields["2520:m_trimEnd1"] = end;
+        native.DoubleFields["2520:m_pCurve.endParams@0"] = 2;
+        native.DoubleFields["2520:m_pCurve.endParams@1"] = 12;
+        for (int axis = 0; axis < 3; axis++) native.DoubleFields["2520:m_pCurve.dirVec@" + axis] = axis == 2 ? 1 : 0;
+        var mullion = new Element { Id = 1, CategoryId = (int)BuiltInCategory.OST_CurtainWallMullions, InstanceSymbolId = 2 };
+        ElementBuilder.ApplyMullionSymbolLength([mullion], new FastMap<uint, TfBlockDeserializer.NativeParams> { [2] = native });
+        Assert.Equal(known ? 10d : null, mullion.MullionAxisLength);
+        if (known) Assert.Contains(("Length", "3048 mm"), Read(mullion));
+    }
+
+    [Theory]
+    [InlineData("SysRectMullionProfile", false)]
+    [InlineData("SysLMullionProfile", true)]
+    [InlineData("SysQuadMullionProfile", true)]
+    [InlineData("FamilySymbol", null)]
+    public void ProfileClassTellsACornerMullion(string profile, bool? corner)
+    {
+        var native = new TfBlockDeserializer.NativeParams();
+        native.Fields["3910:m_sysProfile"] = TfClassNames.IdOf(profile);
+        Assert.Equal(corner, ElementBuilder.IsCornerMullion(native));
+    }
+
+    [Theory]
+    [InlineData((int)BuiltInCategory.OST_CurtainWallPanels, 1, "Width Height Area")]
+    // a door that fills a cell has no Area
+    [InlineData((int)BuiltInCategory.OST_Doors, 1, "Width Height")]
+    [InlineData((int)BuiltInCategory.OST_CurtainWallPanels, 0, "")]
+    public void RectangularCellGivesTheSizeOfItsPanel(int category, int rectangular, string names)
+    {
+        var native = new TfBlockDeserializer.NativeParams();
+        native.Fields["898:m_isRect"] = rectangular;
+        native.DoubleFields["898:m_width"] = 4;
+        native.DoubleFields["898:m_height"] = 5;
+        var panel = new Element { Id = 1, CategoryId = category, InstanceSymbolId = 2 };
+        ElementBuilder.ApplyCurtainPanelCells([panel], new FastMap<uint, TfBlockDeserializer.NativeParams> { [2] = native });
+        Assert.Equal(names, string.Join(" ", Read(panel).Select(property => property.Name)));
+    }
+
+    [Theory]
+    [InlineData(3607, -1, 1, "Work Plane=<not associated>;Orientation=Horizontal")]
+    [InlineData(3607, 7, 0, "Orientation=Normal")]
+    // a plane whose datum was not read
+    [InlineData(3607, null, 0, "Orientation=Normal")]
+    // no sketch plane
+    [InlineData(0, -1, 0, "")]
+    public void FramingOnASketchPlaneListsItsOrientation(int planeClass, int? datum, int orientation, string expected)
+    {
+        var beam = new Element
+        {
+            Id = 1, NativeRootClassName = "FamilyInstance", CategoryId = (int)BuiltInCategory.OST_StructuralFraming, AssocSketchPlaneId = 2,
+            Parameters = [Stored(BuiltInParameter.STRUCTURAL_BEAM_ORIENTATION, orientation)],
+        };
+        var plane = new Element { Id = 2, NativeRootClassName = planeClass == 0 ? "DatumPlane" : "SketchPlane", SketchPlaneDatumId = datum };
+        Assert.Equal(expected, string.Join(";", Read(beam, plane).Where(property => property.Name != "Export to IFC").Select(property => property.Name + "=" + property.Text)));
+    }
+
+    [Fact]
+    public void VerticalColumnListsItsStyleBaseOffsetAndLength()
+    {
+        var column = new Element { Id = 1, InstanceIsVertical = true, ColumnLevels = (2, 1, 3, -0.5) };
+        var levels = new[] { 0d, 12.5 }.Select((elevation, i) => new Element { Id = 2 + i, Parameters = [Stored(BuiltInParameter.LEVEL_ELEV, elevation)] });
+        List<(string, string)> ReadFor(string release) => new SceneParameters(RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [column, .. levels], Metadata = new() { RevitVersion = release },
+        })).Read(column, isType: false).Select(property => (property.Name, property.Value.Text)).ToList();
+        Assert.Equal([("Column Style", "Vertical"), ("Base Offset", "304.8 mm"), ("System Length", "3352.8 mm")], ReadFor("2027"));
+        // an older release names the length otherwise and lists it for some columns only
+        Assert.Equal([("Column Style", "Vertical"), ("Base Offset", "304.8 mm")], ReadFor("2022"));
+    }
+
+    private static Parameter Stored(BuiltInParameter id, object value) => new()
+    {
+        Id = (int)id, Value = value, FromNativeFields = true, StorageType = value is int ? StorageType.Integer : StorageType.Double,
+        Definition = new Definition { Id = (int)id, BuiltInParameter = id.ToString(), Name = id.ToString() },
+    };
+
+    private static List<(string Name, string Text)> Read(Element element, params Element[] others) =>
+        new SceneParameters(RvtDocument.FromInfo(new RevitFileInfo { Elements = [element, .. others] })).Read(element, isType: false)
+            .Select(property => (property.Name, property.Value.Text)).ToList();
+}

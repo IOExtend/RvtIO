@@ -23,6 +23,23 @@ internal static partial class ElementBuilder
                 element.InstanceIsAdaptiveComponent = firstReference == TfClassNames.IdOf("FlexGeomInstFamRef");
         }
 
+        // A driven, work plane based or connected instance has no "Moves With Nearby Elements"; the flag it shows is m_useOffsetPos.
+        if (np.Fields.TryGetValue("1794:m_refs#", out int references) && driver == 0
+            && np.Fields.GetValueOrDefault("1794:m_workPlaneBased") == 0 && np.Fields.GetValueOrDefault("1794:m_useOffsetPos") == 0
+            && np.Fields.GetValueOrDefault("1794:m_pConnectorManager") == 0)
+            element.InstanceIsUnanchored = references == 0;
+        if (np.Fields.TryGetValue("1773:m_inPlace", out int placed) && np.Fields.TryGetValue("1772:m_refTypeIds@0", out int hostType)
+            && (placed != 0 || hostType == 0))
+            element.UnhostedFamilyIsInPlace = placed != 0;
+
+        if (np.Fields.ContainsKey("1794:m_masterSymbolId"))
+            element.Placement = new Model.InstancePlacement(
+                np.CapturedDoubleFields?.TryGetValue("1795:m_elevation", out double elevation) == true && double.IsFinite(elevation) ? elevation : null,
+                np.Fields.GetValueOrDefault("m_assocLevelId", -1), np.Fields.GetValueOrDefault("m_scheduleOnlyLevelId", -1),
+                np.Fields.GetValueOrDefault("m_hostId", -1), np.Fields.GetValueOrDefault("1794:m_workPlaneBased") != 0);
+        if (np.Fields.TryGetValue("1773:m_lightSourceDefBits", out int light) && light != 0) element.FamilyLightSourceBits = light;
+        element.FamilyElevationIsFixed = np.Fields.GetValueOrDefault("1772:m_elevationFixed") != 0 && np.Fields.GetValueOrDefault("1773:m_inPlace") == 0;
+
         if (np.Fields.TryGetValue("1773:m_eSymbolicRepType", out int representation)) element.FamilySymbolicRepresentation = representation;
         if (np.Fields.TryGetValue("1773:m_eStructMaterialType", out int material)) element.FamilyStructuralMaterialType = material;
 

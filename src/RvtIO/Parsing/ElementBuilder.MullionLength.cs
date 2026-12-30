@@ -12,6 +12,15 @@ internal static partial class ElementBuilder
             ? position == 0 ? -3 : -2
             : null;
 
+    /// <summary>Whether a mullion type is a corner one, by the class of its system profile; null for a class not known.</summary>
+    internal static bool? IsCornerMullion(TfBlockDeserializer.NativeParams np) =>
+        !np.Fields.TryGetValue("3910:m_sysProfile", out int profile) ? null : TfClassNames.NameOf(profile) switch
+        {
+            "SysRectMullionProfile" or "SysCircMullionProfile" or "SysCustMullionProfile" => false,
+            "SysLMullionProfile" or "SysVMullionProfile" or "SysTrapMullionProfile" or "SysQuadMullionProfile" => true,
+            _ => null,
+        };
+
     // shortcut: curved axes retain the geometry fallback until their own symbol curve metrics are decoded.
     internal static void ApplyMullionSymbolLength(
         IReadOnlyList<Element> elements, IReadOnlyDictionary<uint, TfBlockDeserializer.NativeParams> nativeParams,
@@ -21,23 +30,42 @@ internal static partial class ElementBuilder
         {
             if (element.CategoryId != -2000171 || element.InstanceSymbolId is not > 0
                 || !nativeParams.TryGetValue((uint)element.InstanceSymbolId.Value, out var symbol)) continue;
-            var fields = symbol.DoubleFields;
-            const string prefix = "2520:m_pCurve";
-            if (!fields.TryGetValue(prefix + ".endParams@0", out double start)
-                || !fields.TryGetValue(prefix + ".endParams@1", out double end)) continue;
-            double normSquared = 0;
-            bool complete = true;
-            for (int axis = 0; axis < 3; axis++)
-            {
-                if (!fields.TryGetValue(prefix + ".dirVec@" + axis, out double direction)
-                    || !double.IsFinite(direction)) { complete = false; break; }
-                normSquared += direction * direction;
-            }
-            double length = Math.Abs(end - start) * Math.Sqrt(normSquared);
-            if (!complete || !double.IsFinite(length) || length <= 0) continue;
+            double? axisLength = LineLength(symbol, "2520:m_pCurve");
+            // The axis is the Length of Revit only where neither end is trimmed by a neighbour.
+            if (symbol.Fields.TryGetValue("2520:m_trimEnd0", out int trim0) && trim0 == 0
+                && symbol.Fields.TryGetValue("2520:m_trimEnd1", out int trim1) && trim1 == 0)
+                element.MullionAxisLength = axisLength ?? LineLength(symbol, WideNativeParams.MullionAxisKey);
+            if (axisLength is not { } length) continue;
             SetParam(element, -1004005, "CURVE_ELEM_LENGTH", StorageType.Double, length);
             element.Parameters.First(parameter => parameter.Id == -1004005).IsApproximate = false;
             archiveParameters?.Invoke(element);
         }
+    }
+
+    /// <summary>The size of a rectangular curtain panel: the cell that the panel's own symbol stores (CurtainCellSymFamRef).</summary>
+    internal static void ApplyCurtainPanelCells(
+        IReadOnlyList<Element> elements, IReadOnlyDictionary<uint, TfBlockDeserializer.NativeParams> nativeParams)
+    {
+        foreach (var element in elements)
+            if (element.InstanceSymbolId is > 0 and int id && nativeParams.TryGetValue((uint)id, out var symbol)
+                && symbol.Fields.TryGetValue("898:m_isRect", out int rect) && rect == 1
+                && symbol.DoubleFields.TryGetValue("898:m_width", out double width) && double.IsFinite(width) && width > 0
+                && symbol.DoubleFields.TryGetValue("898:m_height", out double height) && double.IsFinite(height) && height > 0)
+                element.CurtainCellSize = (width, height);
+    }
+
+    private static double? LineLength(TfBlockDeserializer.NativeParams symbol, string prefix)
+    {
+        var fields = symbol.DoubleFields;
+        if (!fields.TryGetValue(prefix + ".endParams@0", out double start)
+            || !fields.TryGetValue(prefix + ".endParams@1", out double end)) return null;
+        double normSquared = 0;
+        for (int axis = 0; axis < 3; axis++)
+        {
+            if (!fields.TryGetValue(prefix + ".dirVec@" + axis, out double direction) || !double.IsFinite(direction)) return null;
+            normSquared += direction * direction;
+        }
+        double length = Math.Abs(end - start) * Math.Sqrt(normSquared);
+        return double.IsFinite(length) && length > 0 ? length : null;
     }
 }

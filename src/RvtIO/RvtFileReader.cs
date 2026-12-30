@@ -1892,6 +1892,7 @@ public partial class RvtFileReader
         public int? SystemDiscriminator { get; init; }
         public int? SystemOccurrenceType { get; init; }
         public List<CompoundLayer>? Layers { get; init; }
+        public HostTypeFields? TypeFields { get; init; }
         public WideNativeParams.SceneMetadata SceneMetadata { get; init; }
         public TfBlockDeserializer.StairComponentIds? StairComponents { get; init; }
         public WideNativeParams.HostCuts? HostCuts { get; init; }
@@ -1998,7 +1999,8 @@ public partial class RvtFileReader
                 using var rental = fields.Walker.RentWalk(recycleRecordValues: !keepUnits);
                 var walk = fields.Walker.Run(data, offset, size, cls,
                     trackQueueLinks: curveElement || captureIfcHosts && (fields.Walker.IsA(cls, "HostObj")
-                        || fields.Walker.IsA(cls, "FamilySymbol") || fields.Walker.Class(cls)?.Name == "FamilyInstance"),
+                        || fields.Walker.IsA(cls, "FamilySymbol") || fields.Walker.Class(cls)?.Name == "FamilyInstance")
+                        || readSceneGeometry && fields.Walker.Class(cls)?.Name == "SysMullionFamSym",
                     reusable: rental.Value);
                 var phaseOrder = fields.ProjectPhaseOrder(walk, cls);
                 if (prior != null)
@@ -2038,6 +2040,7 @@ public partial class RvtFileReader
                         : fields.SystemDiscriminator(walk, cls);
                 var placement = captureIfcHosts && own ? fields.IfcInstancePlacement(walk, cls) : null;
                 var layers = !state.R22View && own ? fields.HostTypeLayers(walk, cls) : null;
+                var typeFields = readSceneGeometry && layers != null ? fields.HostTypeFields(walk, layers) : null;
                 roots.Add(id, new(cls, partition, phaseOrder)
                 {
                     HasParameters = true,
@@ -2051,6 +2054,7 @@ public partial class RvtFileReader
                     SystemOccurrenceType = systemOccurrenceType,
                     SystemDiscriminator = systemDiscriminator,
                     Layers = layers,
+                    TypeFields = typeFields,
                     SceneMetadata = readSceneGeometry && own ? fields.ReadSceneMetadata(walk, cls) : default,
                     // Only a scene draws the repeated storeys from here: the IFC export of this layout has its own stair sources.
                     StairComponents = readSceneGeometry && sceneOnly && own && !foreign ? fields.ReadStairComponents(walk, cls, owner) : null,
@@ -2141,6 +2145,7 @@ public partial class RvtFileReader
                         state.RoofOrRailingTypeNames[id] = (1, (ushort)symbolClass, symbolName);
                 }
                 if (source.Layers is { } layers) state.CompoundLayers[id] = layers;
+                if (source.TypeFields is { } typeFields) state.HostTypeFields[id] = typeFields;
                 if (source.SceneMetadata.Style is { } style) state.GraphicsStyles[id] = (1, style.Material, style.Category);
                 if (source.SceneMetadata.Material is { } material)
                 {
@@ -2156,7 +2161,7 @@ public partial class RvtFileReader
                 {
                     state.HostCuttingElementIds[id] = cuts.Cutters;
                     state.HostCutOutSteps[id] = cuts.Steps;
-                    if (cuts.JoinedToTop is bool top) state.WallJoinedToTop[id] = (1, top, cuts.TopAttachmentTargets);
+                    if (cuts.JoinedToTop is bool top) state.WallJoinedToTop[id] = (1, top, cuts.TopAttachmentTargets, cuts.JoinedToBase);
                 }
                 if (source.SymbolCuts is { } symbolCuts)
                 {
@@ -3686,15 +3691,15 @@ public partial class RvtFileReader
     {
         if (classId is not (3524 or 361)) return;
         int[]? targets = null;
-        bool? joinedToTop = null;
+        bool? joinedToTop = null, joinedToBase = null;
         if (start >= 0 && start <= data.Length - 4 && LittleEndianBytes.U32(data, start) == owner)
         {
-            if (host != null) (joinedToTop, targets) = (host.JoinedToTop, host.Targets);
-            else joinedToTop = TfBlockDeserializer.ExtractWallJoinedToTop(data, start, size, classId, out _, out targets);
+            if (host != null) (joinedToTop, targets, joinedToBase) = (host.JoinedToTop, host.Targets, host.JoinedToBase);
+            else joinedToTop = TfBlockDeserializer.ExtractWallJoinedToTop(data, start, size, classId, out _, out targets, out joinedToBase);
         }
         state.WallJoinedToTop[owner] = state.WallJoinedToTop.TryGetValue(owner, out var old)
-            ? (old.BlockCount + 1, null, null)
-            : (1, joinedToTop, targets);
+            ? (old.BlockCount + 1, null, null, null)
+            : (1, joinedToTop, targets, joinedToBase);
     }
 
     internal static void RecordWallEndJoins(
@@ -3846,11 +3851,11 @@ public partial class RvtFileReader
         string? name = null;
         int? variableLayerIndex = null;
         (int Exterior, int Interior)? shellLayers = null;
-        (int PatternId, int Color)? coarseFill = null;
+        HostTypeFields? typeFields = null;
         if (start >= 0 && start <= segment.Length - 16
             && LittleEndianBytes.U32(segment, start) == owner
             && TfBlockDeserializer.TryExtractHostTypeLayers(segment, start, size, classId, out var decoded,
-                out variableLayerIndex, out shellLayers, out coarseFill))
+                out variableLayerIndex, out shellLayers, out typeFields))
         {
             layers = decoded;
             name = TfBlockDeserializer.ExtractHostTypeOwnName(segment, start, size, classId);
@@ -3861,10 +3866,13 @@ public partial class RvtFileReader
             state.HostTypeShellLayers[owner] = shell;
         else
             state.HostTypeShellLayers.Remove(owner);
-        if (classId == 512 && state.HostTypeCompoundStructures[owner].BlockCount == 1 && coarseFill is { } fill)
-            state.HostTypeCoarseFills[owner] = fill;
+        if (state.HostTypeCompoundStructures[owner].BlockCount == 1 && typeFields is { } own)
+            state.HostTypeFields[owner] = own with
+            {
+                Layers = layers?.Select(layer => (BitConverter.Int64BitsToDouble(layer.LayerWidthBits), layer.RawMaterialId)).ToArray(),
+            };
         else
-            state.HostTypeCoarseFills.Remove(owner);
+            state.HostTypeFields.Remove(owner);
         if (classId is 3452 or 1915 && state.HostTypeCompoundStructures[owner].BlockCount == 1
             && variableLayerIndex is int index)
             state.HostTypeVariableLayerIndices[owner] = index;

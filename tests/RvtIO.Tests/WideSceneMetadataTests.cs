@@ -88,6 +88,40 @@ public class WideSceneMetadataTests
         }
     }
 
+    [Theory]
+    [InlineData(true, -1, true)]
+    [InlineData(true, 9, false)] // an end attached to another element
+    [InlineData(false, -1, false)] // the exports do not ask for it
+    public void ColumnKeepsItsBaseAndTopLevelInTheirOrder(bool scene, long attached, bool kept)
+    {
+        var schema = new SchemaDocument
+        {
+            Classes =
+            [
+                Class(20, "ElementId"),
+                Class(21, "Identifier", Field("m_id64", 11)),
+                Class(61, "FamilyInstance", Field("m_base", 14, 1), Field("m_top", 14, 1)),
+                Class(62, "FamilyLevelRef", Field("m_elemId", 14, reference: 20), Field("m_offset", 7), Field("m_attachedId", 14, reference: 20)),
+            ],
+        };
+        var reader = new WideNativeParams(schema, captureSceneMetadata: scene);
+        using var payload = new MemoryStream();
+        using var writer = new BinaryWriter(payload);
+        writer.Write((ushort)61);
+        for (uint i = 0; i < 2; i++) { writer.Write(22 + i); writer.Write((ushort)62); }
+        writer.Write(40L); writer.Write(0.0); writer.Write(-1L);
+        writer.Write(41L); writer.Write(0.5); writer.Write(attached);
+        byte[] data = payload.ToArray();
+        var walk = reader.Walker.Run(data, 0, data.Length, 61);
+
+        Assert.True(walk.Exact, walk.Error);
+        var native = reader.Build(walk, 61);
+        (int, double)? End(int i) => native?.Fields.TryGetValue(WideNativeParams.ColumnLevelKey + i + ".level", out int level) == true
+            ? (level, native.DoubleFields[WideNativeParams.ColumnLevelKey + i + ".offset"]) : null;
+        Assert.Equal(kept ? (40, 0.0) : null, End(0));
+        Assert.Equal(kept ? (41, 0.5) : null, End(1));
+    }
+
     private static SchemaClass Class(int id, string name, params SchemaField[] fields) =>
         new(id, name, 0, 0, [.. fields], []);
 

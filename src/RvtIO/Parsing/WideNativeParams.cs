@@ -107,10 +107,11 @@ internal sealed partial class WideNativeParams
         _namedParam = schema.Classes.FirstOrDefault(c => c.Name == "NamedParam")?.Id ?? -1;
         _walker = new WideBlockWalker(schema, KeyOf,
             ["ParamValueDouble", "ParamValueInt", "ParamValueAString", "ParamValueElementId", "NamedParam", "ForgeTypeId", "FormatOptions", "AUnits",
-                "CompoundStructureLayer", "Connector", "ConnectorId", "SegmentConnectorCalculation", "MEPFamilyConnectorCalculationHvac",
+                "CompoundStructureLayer", "CompoundStructure", "AnalyticalPropertiesCell", "Connector", "ConnectorId", "SegmentConnectorCalculation", "MEPFamilyConnectorCalculationHvac",
                 "MEPFamilyConnectorCalculationPiping", "MEPFamilyConnectorCalculationElectrical", "SegmentConnectorPosition",
-                "DimSegInfo", "DimSegValue", "SpacingRuleInst", "SpacingRule",
-                .. (captureIfcHostMetadata ? new[] { "GridSegment" } : Array.Empty<string>())], ids: ids);
+                "DimSegInfo", "DimSegValue", "SpacingRuleInst", "SpacingRule", "HostFaceInfo",
+                .. (captureIfcHostMetadata ? new[] { "GridSegment" } : Array.Empty<string>()),
+                .. (captureSceneMetadata ? new[] { "FamilyLevelRef" } : Array.Empty<string>())], ids: ids);
     }
 
     /// <summary>The class number of the Revit 2022 table for a class of the file, 0 when that class has none.</summary>
@@ -146,6 +147,8 @@ internal sealed partial class WideNativeParams
         // the point of a spot dimension and the length format of a dimension type (AddSpotDimension, AddLinearFormatDefault)
         if ((declaring.Name, field.Name) == ("Dimension", "m_refPnts")) return DimensionPointsKey;
         if ((declaring.Name, field.Name) == ("DimensionStyle", "m_oLinFormatOptions")) return LinearFormatKey;
+        // the border mullion types of a curtain wall type: a template field, keyed as the captured "key@entry/id"
+        if (field.Name == "m_bordMullions" && _toR22.GetValueOrDefault(declaring.Id) == 513) return "513:m_bordMullions";
         if (field.Type is 9 or 13) return null;
         if (declaring.Name == "HostObjAttr" && field.Name == "m_pCompoundStructure") return HostLayerPointer;
         if (declaring.Name == "CompoundStructure" && field.Name == "m_layers") return HostLayerArray;
@@ -215,6 +218,27 @@ internal sealed partial class WideNativeParams
             layers.Add(new() { ThicknessFt = width, Function = (int)function, MaterialId = (int)material, LayerIndex = layers.Count });
         }
         return layers.Count == count.Integer ? layers : null;
+    }
+
+    /// <summary>The fields of the type beside its layers, from its compound structure and its analytical properties.</summary>
+    internal HostTypeFields? HostTypeFields(WideBlockWalker.Walk walk, List<CompoundLayer> layers)
+    {
+        var structures = walk.Records.Where(r => _walker.Class(r.ClassId)?.Name == "CompoundStructure").Take(2).ToArray();
+        if (structures is not [{ Values: var values }] || Int(values, "m_coarseScaleFillPatternElemId") is not int pattern
+            || Int(values, "m_coarseScaleFillColor") is not int color)
+            return null;
+        var cells = walk.Records.Where(r => _walker.Class(r.ClassId)?.Name == "AnalyticalPropertiesCell").Take(2).ToArray();
+        double? absorptance = cells is [var cell] && cell.Values.GetValueOrDefault("m_absorptance") is double a and >= 0 and <= 1 ? a : null;
+        int? roughness = cells is [var other] && Int(other.Values, "m_roughness") is int r and >= 1 and <= 6 ? r : null;
+        return new(pattern, color, Int(values, "m_endCap"), Int(values, "m_openingWrapping"), Int(values, "m_structuralMaterialLayerIndex"))
+        {
+            Absorptance = absorptance,
+            Roughness = roughness,
+            Layers = layers.Select(l => (l.ThicknessFt, l.MaterialId)).ToArray(),
+        };
+
+        static int? Int(Dictionary<string, object?> record, string name) =>
+            record.GetValueOrDefault(name) is long value and >= int.MinValue and <= int.MaxValue ? (int)value : null;
     }
 
     /// <summary>The own name of the element: the first non-empty text at the first <see cref="NameFields"/> field the walk reached.</summary>
@@ -383,6 +407,12 @@ internal sealed partial class WideNativeParams
         np.RootParameterStoresComplete = !laterStore && finished >= leading;
         foreach (var (classId, queueIndex, values) in walk.Records)
         {
+            if (_walker.Class(classId)!.Name == "HostFaceInfo")
+            {
+                // the CoverType of one face (CoverSettingsCell.m_stableFaceRefsMap)
+                TfBlockDeserializer.KeepRebarCover(np, Int(values, "m_paramId", 0), Int(values, "m_setting", 0));
+                continue;
+            }
             if (queueIndex >= 0 && queueIndex < leading)
             {
                 string name = _walker.Class(classId)!.Name;
@@ -410,6 +440,8 @@ internal sealed partial class WideNativeParams
         AddConnectorRecords(np, walk);
         AddCurtainGridRecords(np, walk);
         AddDriveLine(np, walk, rootClassId);
+        AddMullionAxis(np, walk, rootClassId);
+        AddColumnLevels(np, walk);
         AddFlexCurveNodes(np, walk, rootClassId);
         AddSpotDimension(np, walk, rootClassId);
         AddLinearFormatDefault(np, walk, rootClassId);
@@ -496,6 +528,43 @@ internal sealed partial class WideNativeParams
         for (int part = 0; part < 3; part++)
             for (int i = 0; i < counts[part]; i++)
                 np.DoubleFields[$"87:m_pCrv.{targets[part]}@{i}"] = values[$"{sources[part]}@{i}"];
+    }
+
+    internal const string MullionAxisKey = "wide:m_pCurve";
+
+    /// <summary>The base and top level references of a column (FamilyInstance.m_refs, in that order), when neither end is
+    /// attached to another element. The plain keys above keep only the last of the two.</summary>
+    private void AddColumnLevels(TfBlockDeserializer.NativeParams np, WideBlockWalker.Walk walk)
+    {
+        if (!_captureSceneMetadata) return;
+        var ends = walk.Records.Where(r => _walker.Class(r.ClassId)!.Name == "FamilyLevelRef").Select(r => r.Values).ToList();
+        if (ends.Count != 2 || ends.Exists(end => Int(end, "m_attachedId", -1) > 0)) return;
+        for (int i = 0; i < 2; i++)
+        {
+            np.Fields[ColumnLevelKey + i + ".level"] = Int(ends[i], "m_elemId", -1);
+            np.DoubleFields[ColumnLevelKey + i + ".offset"] = Real(ends[i], "m_offset");
+        }
+    }
+
+    internal const string ColumnLevelKey = "wide:columnLevel";
+
+    /// <summary>The nominal axis of a mullion for the scene: the GLine of the first reference (MullionSymFamRef) of its own symbol.
+    /// Kept under a key of its own, which the parameter rules of the exports do not read.</summary>
+    private void AddMullionAxis(TfBlockDeserializer.NativeParams np, WideBlockWalker.Walk walk, int rootClassId)
+    {
+        if (!_captureSceneMetadata || rootClassId < 0 || _walker.Class(rootClassId)?.Name != "SysMullionFamSym"
+            || walk.QueueLinks is not { } links) return;
+        int reference = -1, line = -1;
+        for (int i = 0; i < links.Count && i < walk.Queue.Count; i++)
+        {
+            if (reference < 0 && links[i] is { Parent: -1, Field: "m_refs" }) reference = i;
+            else if (reference >= 0 && links[i].Parent == reference && links[i].Field == "m_pCurve") line = i;
+        }
+        if (line < 0 || _walker.Class(walk.Queue[reference])?.Name != "MullionSymFamRef" || _walker.Class(walk.Queue[line])?.Name != "GLine") return;
+        foreach (var c in walk.Captures)
+            if (c.QueueIndex == line && c.Kind == WideBlockWalker.CaptureKind.Real && c.Key.StartsWith(LineKeyPrefix, StringComparison.Ordinal)
+                && c.Key[LineKeyPrefix.Length..] is var part && (part.StartsWith("m_dirVec@", StringComparison.Ordinal) || part.StartsWith("m_endParams@", StringComparison.Ordinal)))
+                np.DoubleFields[MullionAxisKey + "." + part[2..]] = c.Real;
     }
 
     /// <summary>Length in feet of the curve owned by a CurveElem through its serialized driver.</summary>

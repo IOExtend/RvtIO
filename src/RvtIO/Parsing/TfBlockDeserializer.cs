@@ -475,6 +475,7 @@ internal static partial class TfBlockDeserializer
         "897:m_hostId", "2518:m_hostId", "1829:m_familyId", "1773:m_bIsHostBased",
         "1773:m_categoryId", "1773:m_isCurtainPanel", "1773:m_isCrvDriven",
         "1794:m_instOrigin@0", "1794:m_instOrigin@1", "1794:m_instOrigin@2", "1794:m_bVertical", "1794:m_useOffsetPos",
+        "1794:m_pConnectorManager",
         // The SiteSurface produced by a pad retains the pad and the terrain it constrains.
         "3595:m_boundaryElemId", "3595:m_constrainingSurfaceId",
         // VWall orientation flip: sense and offset of IfcMaterialLayerSetUsage follow it.
@@ -482,6 +483,16 @@ internal static partial class TfBlockDeserializer
         "2237:m_symbolId", "1419:m_buildingTypeId", "1709:m_rotation",
         "3795:m_SetBack", "3795:m_Length", "3795:m_StickSetBack", "3795:m_JoinCutback", "3795:m_Extension", "3795:m_endIdx",
         "369:m_angle", "369:m_origin", "369:m_belt", "369:m_fixedNum", "369:m_justify", "369:m_beltSet",
+        // Border mullion types of a curtain wall type: two entries of two ids.
+        "513:m_bordMullions@0/0", "513:m_bordMullions@0/1", "513:m_bordMullions@1/0", "513:m_bordMullions@1/1",
+        // The mass faces a host was made from: null for any other host.
+        "362:m_oDefiningFaceRefs", "1913:m_oDefiningFaceRefs", "1604:m_definingFaceRefs", "1623:m_definingFaceRefs",
+        // The analytical model switch of a floor or slab foundation (AnalyticalModel cell).
+        "308:m_enableAnalyticalModel",
+        // What a wall fills (InfillInfo), and the stair of a railing.
+        "2231:m_type", "485:m_stairsId",
+        // Rebar cover: the CoverType of each face (CoverSettingsCell.m_stableFaceRefsMap) and the distance of a CoverType.
+        "879:m_paramId", "879:m_setting", "880:m_length",
         // Curtain wall type grids: a null line spec is layout None; the specs that exist follow in this order.
         "513:m_oULineSpec", "513:m_oVLineSpec", "1169:m_layoutType", "1169:m_spacing", "1169:m_adjustBorder",
         "3789:m_connectionType@0", "3789:m_connectionType@1", "3775:m_connectionType@0", "3775:m_connectionType@1",
@@ -518,6 +529,10 @@ internal static partial class TfBlockDeserializer
         "602:m_idType",
         // Position of a mullion type (ElementBuilder.MullionPosition); its profile is a row of NativeFieldParameters.
         "3910:m_sysProfile", "3910:m_position",
+        // The trim of a mullion end (MullionSymFamRef), which makes its Length differ from its axis (ApplyMullionSymbolLength).
+        "2520:m_trimEnd0", "2520:m_trimEnd1",
+        // The cell of a curtain panel symbol (CurtainCellSymFamRef): the Width and Height of a rectangular panel.
+        "898:m_width", "898:m_height", "898:m_isRect",
         // Coped end of a structural framing member (ElementBuilder.ApplyFramingCutLength).
         "3789:m_copingDistance",
         // Parameter definitions (UserParameterCatalog): the owned ParamDef of every ParamElem, the instance flag of a
@@ -1566,6 +1581,15 @@ internal static partial class TfBlockDeserializer
             target.Fields[key] = Math.Max(before, now);
     }
 
+    internal const string RebarCoverKey = "877:cover@";
+
+    /// <summary>A cover parameter has one CoverType only where all of its faces name the same one; -1 otherwise.</summary>
+    internal static void KeepRebarCover(NativeParams target, int parameter, int type)
+    {
+        string key = RebarCoverKey + parameter.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        target.Fields[key] = !target.Fields.TryGetValue(key, out int seen) || seen == type ? type : -1;
+    }
+
     /// <summary>Key of the running count of connector calculations in the occurrence table of one walk.</summary>
     private const ushort CalculationCounterKey = ushort.MaxValue;
 
@@ -2258,25 +2282,24 @@ internal static partial class TfBlockDeserializer
         => TryExtractHostTypeLayers(d, blockStart, dataSize, classId, out layers, out variableLayerIndex,
             out shellLayers, out _);
 
-    /// <summary>As above, also returning the CompoundStructure's coarse-scale fill: the fill
-    /// pattern element id and the colour (BGR) a wall's cut is drawn with in a coarse view.</summary>
+    /// <summary>As above, also returning the other fields of the type that its parameters show.</summary>
     internal static bool TryExtractHostTypeLayers(
         byte[] d, int blockStart, uint dataSize, ushort classId,
         out RawCompoundStructureLayer[] layers, out int? variableLayerIndex, out (int Exterior, int Interior)? shellLayers,
-        out (int PatternId, int Color)? coarseFill)
+        out HostTypeFields? typeFields)
         => TryExtractHostTypeLayersCore(d, blockStart, dataSize, classId,
-            requireCompleteDeferredGraph: false, out layers, out variableLayerIndex, out shellLayers, out coarseFill);
+            requireCompleteDeferredGraph: false, out layers, out variableLayerIndex, out shellLayers, out typeFields);
 
     private static bool TryExtractHostTypeLayersCore(
         byte[] d, int blockStart, uint dataSize, ushort classId,
         bool requireCompleteDeferredGraph, out RawCompoundStructureLayer[] layers, out int? variableLayerIndex,
-        out (int Exterior, int Interior)? shellLayers, out (int PatternId, int Color)? coarseFill)
+        out (int Exterior, int Interior)? shellLayers, out HostTypeFields? typeFields)
     {
         const ushort compoundStructureClassId = 737;
         layers = [];
         variableLayerIndex = null;
         shellLayers = null;
-        coarseFill = null;
+        typeFields = null;
         if (classId is not (512 or 1915 or 646 or 3452 or 571)
             || blockStart < 0
             || blockStart > d.Length - 14
@@ -2331,7 +2354,7 @@ internal static partial class TfBlockDeserializer
             RawCompoundStructureLayer[]? decodedLayers = null;
             int? decodedVariableIndex = null;
             (int Exterior, int Interior)? decodedShellLayers = null;
-            (int PatternId, int Color)? decodedCoarseFill = null;
+            HostTypeFields? decodedFields = null;
             for (int queueIndex = 0; queueIndex < queue.Count; queueIndex++)
             {
                 var (queuedClass, _) = queue[queueIndex];
@@ -2340,14 +2363,14 @@ internal static partial class TfBlockDeserializer
                     if (queuedClass != compoundStructureClassId
                         || !TryReadNamedCompoundStructure(
                             cur, queue, out decodedLayers, out _, out _, out decodedVariableIndex, out decodedShellLayers,
-                            out decodedCoarseFill))
+                            out decodedFields))
                         return false;
                     if (!requireCompleteDeferredGraph && queueIndex + 1 < queue.Count)
                     {
                         layers = decodedLayers!;
                         variableLayerIndex = decodedVariableIndex;
                         shellLayers = decodedShellLayers;
-                        coarseFill = decodedCoarseFill;
+                        typeFields = WithAnalyticalProperties(cur, queue, queueIndex + 1, decodedFields);
                         return true;
                     }
                 }
@@ -2362,7 +2385,7 @@ internal static partial class TfBlockDeserializer
             layers = decodedLayers;
             variableLayerIndex = decodedVariableIndex;
             shellLayers = decodedShellLayers;
-            coarseFill = decodedCoarseFill;
+            typeFields = decodedFields;
             return true;
         }
         catch (DecodeFail)
@@ -2373,6 +2396,41 @@ internal static partial class TfBlockDeserializer
         {
             return false;
         }
+    }
+
+    /// <summary>The roughness and absorptance of the AnalyticalPropertiesCell queued after the compound structure; a queue that cannot
+    /// be walked to it leaves both unknown.</summary>
+    private static HostTypeFields? WithAnalyticalProperties(Cursor cur, List<(ushort Cls, uint Id)> queue, int from, HostTypeFields? fields)
+    {
+        var cell = SerializationFields(303);
+        if (fields is not { } known || cell == null || !HasExactSchemaField(cell, 303, "m_absorptance", 7, 0, null)
+            || !HasExactSchemaField(cell, 303, "m_roughness", 4, 0, null)) return fields;
+        try
+        {
+            for (int index = from; index < queue.Count; index++)
+            {
+                if (queue[index].Cls != 303)
+                {
+                    ReadDeferredObject(cur, queue[index].Cls, queue);
+                    continue;
+                }
+                double absorptance = double.NaN;
+                int roughness = 0;
+                foreach (var field in cell)
+                {
+                    int position = cur.Pos;
+                    ReadField(cur, field, queue, 1, null);
+                    if (field.Name == "m_absorptance" && cur.Pos - position == 8) absorptance = BitConverter.ToDouble(cur.D, position);
+                    if (field.Name == "m_roughness" && cur.Pos - position == 4) roughness = BitConverter.ToInt32(cur.D, position);
+                }
+                // Revit's roughness runs from 1 (very rough) to 6 (very smooth).
+                return double.IsFinite(absorptance) && absorptance is >= 0 and <= 1 && roughness is >= 1 and <= 6
+                    ? known with { Absorptance = absorptance, Roughness = roughness } : fields;
+            }
+        }
+        catch (DecodeFail) { }
+        catch (OverflowException) { }
+        return fields;
     }
 
     internal static string? ExtractHostTypeOwnName(byte[] data, int start, uint size, ushort classId)
@@ -2407,12 +2465,12 @@ internal static partial class TfBlockDeserializer
         Cursor cur, List<(ushort Cls, uint Id)> queue,
         out RawCompoundStructureLayer[]? layers, out int verticalQueueIndex,
         out bool? verticalStructureIsNull, out int? variableLayerIndex, out (int Exterior, int Interior)? shellLayers,
-        out (int PatternId, int Color)? coarseFill, bool allowNullLayerContainer = false)
+        out HostTypeFields? typeFields, bool allowNullLayerContainer = false)
     {
         layers = null;
         variableLayerIndex = null;
         shellLayers = null;
-        coarseFill = null;
+        typeFields = null;
         verticalQueueIndex = -1;
         verticalStructureIsNull = null;
         var fields = SerializationFields(737);
@@ -2440,7 +2498,7 @@ internal static partial class TfBlockDeserializer
         int variableFieldCount = 0;
         int variableIndex = -1;
         int exteriorCount = -1, interiorCount = -1;
-        int? coarsePatternId = null, coarseColor = null;
+        int? coarsePatternId = null, coarseColor = null, endCap = null, openingWrapping = null, structuralIndex = null;
         foreach (var field in fields)
         {
             if (field.Declaring != 737 || field.Name != "m_layers")
@@ -2464,6 +2522,9 @@ internal static partial class TfBlockDeserializer
                 {
                     if (field.Name == "m_numShellLayersExt") exteriorCount = BitConverter.ToInt32(cur.D, position);
                     if (field.Name == "m_numShellLayersInt") interiorCount = BitConverter.ToInt32(cur.D, position);
+                    if (field.Name == "m_endCap" && cur.Pos - position == 4) endCap = BitConverter.ToInt32(cur.D, position);
+                    if (field.Name == "m_openingWrapping" && cur.Pos - position == 4) openingWrapping = BitConverter.ToInt32(cur.D, position);
+                    if (field.Name == "m_structuralMaterialLayerIndex" && cur.Pos - position == 4) structuralIndex = BitConverter.ToInt32(cur.D, position);
                 }
                 // Preserve the existing layer/vertical-region reader's queue-index contract.
                 if (field.Declaring == 737 && field.Name == "m_oVertRegStructure"
@@ -2516,7 +2577,7 @@ internal static partial class TfBlockDeserializer
         if (exteriorCount >= 0 && interiorCount >= 0 && (long)exteriorCount + interiorCount < layers.Length)
             shellLayers = (exteriorCount, interiorCount);
         if (coarsePatternId is int patternId && coarseColor is int color)
-            coarseFill = (patternId, color);
+            typeFields = new(patternId, color, endCap, openingWrapping, structuralIndex);
         return true;
     }
 
@@ -4057,7 +4118,7 @@ internal static partial class TfBlockDeserializer
                 {
                     failure = $"step {queuedClass}";
                     if (!TryReadExactWallGeomStep(cur, queuedClass,
-                            out uint stepOwner, out _, out string? stepFailure, out _))
+                            out uint stepOwner, out _, out string? stepFailure, out _, out _))
                     {
                         failure = $"step {queuedClass} {stepFailure}";
                         return null;
@@ -4110,12 +4171,13 @@ internal static partial class TfBlockDeserializer
     /// <param name="failure">Why no value was produced, for diagnostics.</param>
     internal static bool? ExtractWallJoinedToTop(
         byte[] d, int blockStart, uint dataSize, ushort classId, out string? failure)
-        => ExtractWallJoinedToTop(d, blockStart, dataSize, classId, out failure, out _);
+        => ExtractWallJoinedToTop(d, blockStart, dataSize, classId, out failure, out _, out _);
 
     internal static bool? ExtractWallJoinedToTop(byte[] d, int blockStart, uint dataSize, ushort classId,
-        out string? failure, out int[]? topTargetIds)
+        out string? failure, out int[]? topTargetIds, out bool? joinedToBase)
     {
         topTargetIds = null;
+        joinedToBase = null;
         failure = "framing";
         if (classId is not (3524 or 361)
             || blockStart < 0
@@ -4142,7 +4204,7 @@ internal static partial class TfBlockDeserializer
         HashSet<int>? stepIndices = null;
         var decodedSteps = new HashSet<int>();
         uint? owner = null;
-        bool joinedToTop = false;
+        bool joinedToTop = false, attachedBelow = false;
         List<int>? topTargets = null;
         try
         {
@@ -4197,7 +4259,7 @@ internal static partial class TfBlockDeserializer
                             stepIndices.Add(index);
                         }
                     }
-                    if (stepIndices.Count == 0) { failure = null; return false; }
+                    if (stepIndices.Count == 0) { failure = null; joinedToBase = false; return false; }
                     continue;
                 }
 
@@ -4207,7 +4269,7 @@ internal static partial class TfBlockDeserializer
                     failure = $"step {queuedClass} @{stepStart}";
                     if (!TryReadExactWallGeomStep(cur, queuedClass,
                             out uint stepOwner, out bool stepJoinsTop, out string? stepFailure, out var targets,
-                            anyVersion: true))
+                            out bool stepJoinsBase, anyVersion: true))
                     {
                         failure = $"step {queuedClass} {stepFailure} @{stepStart}";
                         return null;
@@ -4219,6 +4281,7 @@ internal static partial class TfBlockDeserializer
                     }
                     owner = stepOwner;
                     joinedToTop |= stepJoinsTop;
+                    attachedBelow |= stepJoinsBase;
                     if (stepJoinsTop && stepIndices?.Contains(queueIndex) == true)
                     {
                         topTargets ??= [];
@@ -4231,6 +4294,7 @@ internal static partial class TfBlockDeserializer
                         if (topTargets?.All(id => id > 0) == true)
                             topTargetIds = topTargets.Distinct().ToArray();
                         failure = null;
+                        joinedToBase = attachedBelow;
                         return joinedToTop;
                     }
                     continue;
@@ -6944,8 +7008,9 @@ internal static partial class TfBlockDeserializer
     /// face entry an int key plus a counted int set.</summary>
     private static bool TryReadExactWallGeomStep(
         Cursor c, ushort classId, out uint owner, out bool joinsTop, out string? failure,
-        out (int Offset, uint Count) topTargets, bool anyVersion = false)
+        out (int Offset, uint Count) topTargets, out bool joinsBase, bool anyVersion = false)
     {
+        joinsBase = false;
         topTargets = default;
         owner = 0;
         joinsTop = false;
@@ -7011,6 +7076,7 @@ internal static partial class TfBlockDeserializer
                 ReadI32(c);
                 if (targets == 0 || baseOrTop is not (0 or 1)) { failure = "join to roof"; return false; }
                 joinsTop = baseOrTop == 1;
+                joinsBase = baseOrTop == 0;
                 if (joinsTop) topTargets = (targetsOffset, targets);
                 break;
             }
@@ -8155,6 +8221,17 @@ internal static partial class TfBlockDeserializer
                     capture.Fields[$"{f.Name}@{index}"] = ReadI32(c);
                 return;
             }
+            if (capture != null && f is { Declaring: 877, Name: "m_stableFaceRefsMap", Ref: 878 })
+            {
+                for (uint i = 0; i < n; i++)
+                {
+                    var face = new NativeParams();
+                    ReadInlineStruct(c, 878, queue, depth, face);
+                    if (face.Fields.TryGetValue("879:m_paramId", out int cover) && face.Fields.TryGetValue("879:m_setting", out int type))
+                        KeepRebarCover(capture, cover, type);
+                }
+                return;
+            }
             for (uint i = 0; i < n; i++) ReadScalar(c, f, queue, depth, null);
             return;
         }
@@ -9045,6 +9122,11 @@ internal static partial class TfBlockDeserializer
                 && f.Mods == 0x10 && f.Cnt == 2:
             case (908, "m_bordMullions") when f.Type == 0x0D
                 && f.Mods == 0x10 && f.Cnt == 2:
+                if (capture != null && f.Declaring == 513)
+                {
+                    for (int i = 0; i < 4; i++) capture.Fields[$"513:m_bordMullions@{i / 2}/{i % 2}"] = ReadI32(c);
+                    return true;
+                }
                 if (!c.Take(2 * 8)) throw Fail;
                 return true;
             // R22 leaves the current CompoundStructure segment-reference vector's

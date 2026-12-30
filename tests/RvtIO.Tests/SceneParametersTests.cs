@@ -46,6 +46,127 @@ public class SceneParametersTests
         return new SceneParameters(RvtDocument.FromInfo(info)).Read(element, isType).Select(property => (property.Name, property.Value.Text)).ToList();
     }
 
+    private static Element Material(int id, string name, params int[] assets) => new()
+    {
+        Id = id, SerializedMaterialName = name, CategoryId = (int)BuiltInCategory.OST_Materials, References = [.. assets],
+    };
+
+    private static Element ThermalAsset(int id) => new()
+    {
+        Id = id, CategoryId = -2000924,
+        Parameters =
+        [
+            Stored(BuiltInParameter.THERMAL_MATERIAL_PARAM_EMISSIVITY, 0.9),
+            Stored(BuiltInParameter.PHY_MATERIAL_PARAM_THERMAL_CONDUCTIVITY, 0.034 / 0.3048),
+            Stored(BuiltInParameter.PHY_MATERIAL_PARAM_STRUCTURAL_DENSITY, 200 * 0.3048 * 0.3048 * 0.3048),
+            Stored(BuiltInParameter.PHY_MATERIAL_PARAM_STRUCTURAL_SPECIFIC_HEAT, 710 / (0.3048 * 0.3048)),
+        ],
+    };
+
+    private static List<(string Name, string Text)> ReadType(string recordClass, HostTypeFields fields, params Element[] others)
+    {
+        var type = new Element
+        {
+            Id = 1, NativeRootClassName = recordClass, SerializedHostTypeFields = fields,
+            // the reader's estimate, which the stored structure replaces
+            Parameters = [new Parameter { Id = (int)BuiltInParameter.ANALYTICAL_ROUGHNESS, Value = 3, IsApproximate = true, StorageType = StorageType.Integer }],
+        };
+        var info = new RevitFileInfo { Elements = [type, .. others], Metadata = new() { RevitVersion = "2022" } };
+        info.FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)> { [12] = ("Solid", []) };
+        return new SceneParameters(RvtDocument.FromInfo(info)).Read(type, isType: true).Select(property => (property.Name, property.Value.Text)).ToList();
+    }
+
+    [Fact]
+    public void WallTypeShowsItsStructureAndTheThermalValuesOfItsLayers()
+    {
+        var fields = new HostTypeFields(12, 33023, 1, 3, 0) { Absorptance = 0.1, Roughness = 1, Layers = [(0.1 / 0.3048, 20)] };
+        Assert.Equal(
+        [
+            ("Width", "100 mm"), ("Coarse Scale Fill Color", "33023"), ("Coarse Scale Fill Pattern", "<Solid fill>"),
+            ("Wrapping at Ends", "Exterior"), ("Wrapping at Inserts", "Both"), ("Structural Material", "Wool"),
+            ("Absorptance", "0.1"), ("Roughness", "1"), ("Thermal Resistance (R)", "2.94118 (m\u00B2\u00B7K)/W"),
+            ("Heat Transfer Coefficient (U)", "0.34 W/(m\u00B2\u00B7K)"), ("Thermal Mass", "14.2 kJ/(m\u00B2\u00B7K)"),
+        ], ReadType("BasicWallType", fields, Material(20, "Wool", 30), ThermalAsset(30)));
+    }
+
+    [Fact]
+    public void ThermalValuesAreZeroWithoutAssetsAndAbsentWhereTheyCannotBeTold()
+    {
+        // unseen wrapping numbers have no text, and a ceiling shows no structural material
+        var fields = new HostTypeFields(-1, 0, 2, 1, -1) { Layers = [(0.5, 20)] };
+        var none = ReadType("CompoundCeilingType", fields, Material(20, "Wool"));
+        Assert.Equal(["Thickness", "Coarse Scale Fill Color", "Thermal Resistance (R)", "Heat Transfer Coefficient (U)", "Thermal Mass"], none.Select(p => p.Name));
+        Assert.Equal("0 W/(m\u00B2\u00B7K)", none[3].Text);
+        var two = ReadType("CompoundCeilingType", fields, Material(20, "Wool", 30, 31), ThermalAsset(30), ThermalAsset(31));
+        Assert.Equal(["Thickness", "Coarse Scale Fill Color"], two.Select(p => p.Name));
+    }
+
+    [Fact]
+    public void TypeOfAFamilyShowsTheOmniClassCodeOfTheFamily()
+    {
+        var type = new Element { Id = 1, SymbolFamilyId = 2 };
+        var info = new RevitFileInfo { Elements = [type, new Element { Id = 2, FamilyOmniClassCode = "23.30.10.00" }], Metadata = new() { RevitVersion = "2022" } };
+        var property = Assert.Single(new SceneParameters(RvtDocument.FromInfo(info)).Read(type, isType: true));
+        Assert.Equal(("OmniClass Number", "23.30.10.00"), (property.Name, property.Value.Text));
+    }
+
+    [Fact]
+    public void AWallThatFillsAnOpeningListsNoAttachment()
+    {
+        var wall = new Element { Id = 1, Parameters = [Stored(BuiltInParameter.WALL_BOTTOM_IS_ATTACHED, 0), Stored(BuiltInParameter.WALL_TOP_IS_ATTACHED, 0)] };
+        Assert.Equal(2, Read(wall).Count);
+        wall.FillsRemovedOpening = true;
+        Assert.Empty(Read(wall));
+        wall.FillsRemovedOpening = false;
+        // a wall in a cell of a curtain wall has the category of a panel in its header only
+        wall.CategoryId = (int)BuiltInCategory.OST_Walls;
+        wall.NativeHeaderCategoryId = (int)BuiltInCategory.OST_CurtainWallPanels;
+        Assert.Empty(Read(wall));
+        // a member of a stacked wall belongs to a wall too, but keeps its attachments
+        wall.NativeHeaderCategoryId = (int)BuiltInCategory.OST_Walls;
+        wall.SerializedCurtainHostId = 5;
+        Assert.Equal(2, Read(wall).Count);
+    }
+
+    [Theory]
+    [InlineData("2022", 1, true, "Yes")]
+    [InlineData("2022", 1, false, "No")]
+    [InlineData("2022", 0, true, "No")] // not structural, whatever its switch
+    public void AFloorHasAnAnalyticalModelOnlyWhenStructuralAndSwitchedOn(string release, int structural, bool on, string text)
+    {
+        var floor = new Element
+        {
+            Id = 1, FloorAnalyticalModel = on, NativeRecordClass = 1913,
+            Parameters = [Stored(BuiltInParameter.STRUCTURAL_ANALYTICAL_MODEL, 0), Stored(BuiltInParameter.FLOOR_PARAM_IS_STRUCTURAL, structural)],
+        };
+        var info = new RevitFileInfo { Elements = [floor], Metadata = new() { RevitVersion = release } };
+        var properties = new SceneParameters(RvtDocument.FromInfo(info)).Read(floor, false);
+        Assert.Equal(text, properties.Single(property => property.Name == "Enable Analytical Model").Value.Text);
+    }
+
+    [Fact]
+    public void ARebarCoverIsTheNameAndTheDistanceOfItsType()
+    {
+        var floor = new Element { Id = 1, RebarCovers = [((int)BuiltInParameter.CLEAR_COVER_TOP, 7), ((int)BuiltInParameter.CLEAR_COVER_BOTTOM, 8)] };
+        var cover = new Element { Id = 7, Name = "Cover 1", RebarCoverDistance = 25 / 304.8 };
+        var info = new RevitFileInfo { Elements = [floor, cover] };
+        var properties = new SceneParameters(RvtDocument.FromInfo(info)).Read(floor, false);
+        // the second type is not in the file: no value
+        Assert.Equal("Cover 1 <25 mm>", Assert.Single(properties).Value.Text);
+    }
+
+    [Fact]
+    public void FacesThatNameDifferentCoverTypesLeaveNone()
+    {
+        var fields = new TfBlockDeserializer.NativeParams();
+        TfBlockDeserializer.KeepRebarCover(fields, -1013437, 7);
+        TfBlockDeserializer.KeepRebarCover(fields, -1013437, 7);
+        TfBlockDeserializer.KeepRebarCover(fields, -1013435, 7);
+        TfBlockDeserializer.KeepRebarCover(fields, -1013435, 8);
+        Assert.Equal(7, fields.Fields[TfBlockDeserializer.RebarCoverKey + "-1013437"]);
+        Assert.Equal(-1, fields.Fields[TfBlockDeserializer.RebarCoverKey + "-1013435"]);
+    }
+
     [Fact]
     public void StoredBuiltInValuesHaveTheCaptionTheUnitAndTheChoiceRevitShows()
     {
@@ -713,5 +834,143 @@ public class SceneParametersTests
         Assert.Empty(Read(new Element { Id = 1, Parameters = [User("revit.local.family:0123-1.0.0")] }));
         Assert.Empty(Read(new Element { Id = 1, Parameters = [User(null)] }));
         Assert.Equal([("Note", "Text")], Read(new Element { Id = 1, Parameters = [User("Note")] }));
+    }
+
+    private const int Family = 320, Symbol = 321, Instance = 322, Roof = 323;
+
+    private static List<(string Name, string Text)> ReadOfFamily(Element instance, Element family, bool readType = false)
+    {
+        var symbol = new Element { Id = Symbol, SymbolFamilyId = Family, CategoryId = family.CategoryId };
+        instance.Parameters.Add(Reference(BuiltInParameter.ELEM_TYPE_PARAM, Symbol));
+        family.Id = Family;
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [instance, symbol, family, new Element { Id = Roof, CategoryId = (int)BuiltInCategory.OST_Roofs }],
+        });
+        return new SceneParameters(document).Read(readType ? symbol : instance, readType)
+            .Select(property => (property.Name, property.Value.Text)).ToList();
+    }
+
+    [Fact]
+    public void InstanceOffsetsFollowFromTheStoredPlacement()
+    {
+        var instance = new Element
+        {
+            Id = Instance, TypeId = Symbol, CategoryId = (int)BuiltInCategory.OST_Furniture, NativeRootClassName = "FamilyInstance",
+            Placement = new InstancePlacement(null, 0, -1, -1, false), InstanceOriginZ = 1, InstanceIsUnanchored = true,
+            Parameters = [Stored(BuiltInParameter.INSTANCE_OFFSET_POS_PARAM, 1)],
+        };
+        var family = new Element { FamilyElevationIsFixed = true, UnhostedFamilyIsInPlace = false };
+        Assert.Equal([("Moves With Nearby Elements", "No"), ("Elevation from Level", "304.8 mm"), ("Export to IFC", "By Type")], ReadOfFamily(instance, family));
+
+        // a driven or connected instance keeps the flag unlisted
+        instance.InstanceIsUnanchored = null;
+        instance.Parameters.RemoveAll(parameter => parameter.DefinitionName == "ELEM_TYPE_PARAM");
+        Assert.Equal([("Elevation from Level", "304.8 mm"), ("Export to IFC", "By Type")], ReadOfFamily(instance, family));
+
+        // a line is no family instance and keeps it
+        var line = new Element { Id = 1, NativeRootClassName = "CurveElem", Parameters = [Stored(BuiltInParameter.INSTANCE_OFFSET_POS_PARAM, 0)] };
+        Assert.Equal([("Moves With Nearby Elements", "No")], Read(line));
+    }
+
+    [Theory]
+    // on a level: the height of the origin
+    [InlineData("Level", (int)BuiltInCategory.OST_Levels, 0.0, 5, 1.0)]
+    // on a floor of the same level only, and without an offset of the floor
+    [InlineData("Floor", (int)BuiltInCategory.OST_Floors, 0.0, 5, 1.0)]
+    [InlineData("Floor", (int)BuiltInCategory.OST_Floors, 0.5, 5, null)]
+    [InlineData("Floor", (int)BuiltInCategory.OST_Floors, 0.0, 6, null)]
+    // in a wall: what the instance stores
+    [InlineData("SWall", (int)BuiltInCategory.OST_Walls, 0.0, 5, 2.0)]
+    [InlineData("RoofSoffit", (int)BuiltInCategory.OST_RoofSoffit, 0.0, 5, null)]
+    public void ElevationOfAHostedInstanceDependsOnItsHost(string hostClass, int hostCategory, double floorOffset, int hostLevel, double? feet)
+    {
+        var host = new Element
+        {
+            Id = 7, NativeRootClassName = hostClass, CategoryId = hostCategory,
+            Parameters = [Stored(BuiltInParameter.FLOOR_HEIGHTABOVELEVEL_PARAM, floorOffset), Reference(BuiltInParameter.LEVEL_PARAM, hostLevel)],
+        };
+        Assert.Equal(feet, ElevationOf(HostedInstance(), host));
+    }
+
+    private static Element HostedInstance() => new()
+    {
+        Id = Instance, TypeId = Symbol, CategoryId = (int)BuiltInCategory.OST_Furniture,
+        Placement = new InstancePlacement(2, 5, -1, 7, false), InstanceOriginZ = 1,
+        Parameters = [Reference(BuiltInParameter.ELEM_TYPE_PARAM, Symbol)],
+    };
+
+    private static double? ElevationOf(Element instance, Element host)
+    {
+        var info = new RevitFileInfo
+        {
+            Elements = [instance, host, new Element { Id = Symbol, SymbolFamilyId = Family }, new Element { Id = Family, FamilyInstancesHaveSill = true }],
+        };
+        string? text = new SceneParameters(RvtDocument.FromInfo(info)).Read(instance, false)
+            .Where(property => property.Name == "Elevation from Level").Select(property => property.Value.Text).SingleOrDefault();
+        return text == null ? null : double.Parse(text.Split(' ')[0], System.Globalization.CultureInfo.InvariantCulture) / 304.8;
+    }
+
+    [Fact]
+    public void ElevationIsNotDerivedForAnUnseenCategoryOrADrivenInstanceOrOverAStoredValue()
+    {
+        var level = new Element { Id = 7, CategoryId = (int)BuiltInCategory.OST_Levels };
+        var other = HostedInstance();
+        other.CategoryId = (int)BuiltInCategory.OST_DuctFitting;
+        Assert.Null(ElevationOf(other, level));
+        var driven = HostedInstance();
+        driven.FamilyCurveDriver = FamilyCurveDriverKind.Generic;
+        Assert.Null(ElevationOf(driven, level));
+        var stored = HostedInstance();
+        stored.Parameters.Add(Stored(BuiltInParameter.INSTANCE_ELEVATION_PARAM, 3.0));
+        Assert.Equal(3.0, ElevationOf(stored, level));
+    }
+
+    [Theory]
+    [InlineData("2022", "Apparent Load")]
+    [InlineData("2027", "Apparent Power")]
+    public void ApparentLoadIsNamedAsTheReleaseNamesIt(string release, string name)
+    {
+        var load = Stored(BuiltInParameter.RBS_ELEC_APPARENT_LOAD, 10.0);
+        var element = new Element { Id = 1, Parameters = [load] };
+        var info = new RevitFileInfo { Elements = [element], Metadata = new() { RevitVersion = release } };
+        Assert.Equal(name, Assert.Single(new SceneParameters(RvtDocument.FromInfo(info)).Read(element, false)).Name);
+    }
+
+    [Fact]
+    public void ASoffitDoesNotListItsRoomBounding()
+    {
+        var soffit = new Element { Id = 1, NativeRootClassName = "Floor", Parameters = [Stored(BuiltInParameter.WALL_ATTR_ROOM_BOUNDING, 0)] };
+        Assert.Equal([("Room Bounding", "No")], Read(soffit));
+        soffit.NativeRootClassName = "RoofSoffit";
+        Assert.Empty(Read(soffit));
+    }
+
+    [Fact]
+    public void HostOfAnUnhostedFamilyOnAWorkPlaneIsItsWorkPlane()
+    {
+        var instance = new Element
+        {
+            Id = Instance, TypeId = Symbol, Placement = new InstancePlacement(null, -1, -1, Roof, true),
+            Parameters = [Stored(BuiltInParameter.INSTANCE_FREE_HOST_PARAM, "Basic Roof : Metal")],
+        };
+        Assert.Equal([("Work Plane", "Basic Roof : Metal")], ReadOfFamily(instance, new Element { UnhostedFamilyIsInPlace = false }));
+        // a face based family names the host
+        instance.Parameters.RemoveAll(parameter => parameter.DefinitionName == "ELEM_TYPE_PARAM");
+        Assert.Equal([("Host", "Basic Roof : Metal")], ReadOfFamily(instance, new Element()));
+    }
+
+    [Fact]
+    public void LightSourceOfAFamilyIsListedOnItsTypeForTheNumbersSeenOnly()
+    {
+        var instance = new Element { Id = Instance, TypeId = Symbol };
+        List<(string, string)> TypeOf(int bits, BuiltInCategory category)
+        {
+            instance.Parameters.Clear();
+            return ReadOfFamily(instance, new Element { FamilyLightSourceBits = bits, CategoryId = (int)category }, readType: true);
+        }
+        Assert.Equal([("Light Source Definition (family)", "Point+Spherical")], TypeOf(17, BuiltInCategory.OST_LightingFixtures));
+        Assert.Empty(TypeOf(99, BuiltInCategory.OST_LightingFixtures));
+        Assert.Empty(TypeOf(17, BuiltInCategory.OST_Furniture));
     }
 }

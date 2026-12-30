@@ -486,6 +486,23 @@ API between minor releases.
 - A scene shows the category of the element header (a foundation slab, a wall used as a curtain panel), `<By Category>` for a
   structural material the file stores so, `No` for the analytical model of a wall that is not structural, and the sill height, the
   offset from the host and the stick symbol location only for the families that have them in Revit.
+- A scene lists more values that follow exactly from what the file stores:
+  - of a wall, floor, roof or ceiling type: the width or thickness, the coarse scale fill, the wrapping, the structural material, the
+    roughness and absorptance, and, in files of Revit 2022 layout, the thermal resistance, transmittance and mass of its layers;
+  - the length of a mullion whose ends are not trimmed, the size of a rectangular curtain panel, and whether a mullion type is a corner
+    one;
+  - the style, the base offset and, in Revit 2027, the length of a vertical structural column, and the orientation of framing on a
+    sketch plane;
+  - the elevation from the level and the offset from the host of a family instance, for the categories compared with Revit;
+  - the rebar covers of a host, the classification number and the light source of a family.
+- A family instance lists `Moves With Nearby Elements` only when it refers to no other element or its family is in place (scene).
+- The host of an unhosted family on a work plane is listed as its `Work Plane`, a wall that fills an opening lists no attachment, a roof
+  soffit no longer lists its room bounding, and `Classification Number`, `OmniClass Number` and `Apparent Power` follow the release of
+  the file (scene).
+- A wall, floor, ceiling or roof has `Related to Mass`, a wall attached at its base says so, a railing that is not on a stair has its
+  base level, a railing its offset from the path, and a curtain wall type `Automatically Embed` and, when all four are the same, its
+  border mullions (scene, full JSON).
+- The orientation of a beam is that of its curve driver, not the unused one of the instance (scene, compact and full JSON).
 - A crafted file of a few kilobytes no longer ends the process with a stack overflow or keeps the reader busy without end. A class
   table that nests its templates, inline definitions or classes held by value deeper than 64, or in which a class holds itself or more
   than 100,000 parts by value, is refused like a damaged one, and a walk over a payload stops at a step budget set by its size, so

@@ -121,6 +121,7 @@ public class BrowserParameterBatchTests
         var top = state.WallJoinedToTop[id];
         Assert.Equal(1, top.BlockCount);
         Assert.Equal(mode != "ok", top.JoinedToTop);
+        Assert.Equal(mode == "ok", top.JoinedToBase);
         if (mode == "ok") Assert.Null(top.Targets);
         else Assert.Equal(new[] { 243274 }, top.Targets);
         Assert.Empty(state.WallEndJoins[id].Joins!);

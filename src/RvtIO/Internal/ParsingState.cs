@@ -603,7 +603,7 @@ internal class ParsingState : JsonReadFacts
 
     /// <summary>Own wall-root (SWall/ArcWall) top-attachment source: every root counts;
     /// an unreadable root records null. Duplicates clear the value.</summary>
-    public Dictionary<uint, (int BlockCount, bool? JoinedToTop, int[]? Targets)> WallJoinedToTop { get; } = new();
+    public Dictionary<uint, (int BlockCount, bool? JoinedToTop, int[]? Targets, bool? JoinedToBase)> WallJoinedToTop { get; } = new();
 
     /// <summary>Control joins of each wall's own driver
     /// (<see cref="Parsing.TfBlockDeserializer.ExtractWallEndJoins"/>); null when the block is
@@ -633,8 +633,8 @@ internal class ParsingState : JsonReadFacts
     public Dictionary<uint, int> HostTypeVariableLayerIndices { get; } = new();
     public Dictionary<uint, (int Exterior, int Interior)> HostTypeShellLayers { get; } = new();
 
-    // Named m_coarseScaleFillPatternElemId / m_coarseScaleFillColor of a wall type's compound structure.
-    public Dictionary<uint, (int PatternId, int Color)> HostTypeCoarseFills { get; } = new();
+    // Named fields of a host type and its compound structure (coarse-scale fill, wrapping, analytical properties).
+    public Dictionary<uint, HostTypeFields> HostTypeFields { get; } = new();
 
     /// <summary>Exact name source from an element's own 0xFFFF0200 block.
     /// The continuous stream walk records every such block so consumers can require a

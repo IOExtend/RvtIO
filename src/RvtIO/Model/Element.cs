@@ -14,6 +14,9 @@ namespace RvtIO.Model
     /// <summary>What drives a family instance: no curve, a curve whose family has an offset from its host, or another curve.</summary>
     internal enum FamilyCurveDriverKind : byte { None, Generic, Other }
 
+    /// <summary>Where a family instance stands, as it stores it: FamInst.m_elevation, its level, schedule level and host.</summary>
+    internal sealed record InstancePlacement(double? Elevation, int LevelId, int ScheduleLevelId, int HostId, bool OnWorkPlane);
+
     // A null Storage with Created == false means a later explicit rule owns the parameter.
     internal readonly record struct NativeTableOriginal(bool Created, StorageType? Storage = null,
         object? Value = null, bool HasNoRevitValue = false);
@@ -103,6 +106,8 @@ namespace RvtIO.Model
             internal GeometryData? OwnCurrentCutPairBodyCurrent;
             internal bool? SerializedWallFlipped;
             internal bool? SerializedWallJoinedToTop;
+            internal bool? SerializedWallJoinedToBase;
+            internal bool FillsRemovedOpening;
             internal IReadOnlyList<Parsing.TfBlockDeserializer.WallEndJoin>? SerializedWallEndJoins;
             internal int? SerializedCurtainWallFunction;
             internal string? SerializedCurtainWallTypeName;
@@ -210,6 +215,8 @@ namespace RvtIO.Model
             internal int? InstanceReferenceCount;
             internal bool? InstanceIsAdaptiveComponent;
             internal bool? InstanceIsVertical;
+            internal bool? InstanceIsUnanchored;
+            internal InstancePlacement? Placement;
             internal int? NativeStructuralType;
             internal (int BaseLevel, double BaseOffset, int TopLevel, double TopOffset)? FamilyLevelRefs;
             internal double? FramingCopingDistance;
@@ -310,6 +317,9 @@ namespace RvtIO.Model
             internal Parsing.AreaSketchPlane? AreaReinforcementPlane;
             internal Parsing.JoistSystemData? JoistSystem;
             internal (int First, int Second)? StructuralConnectionTypes;
+            internal double? MullionAxisLength;
+            internal (double Width, double Height)? CurtainCellSize;
+            internal (int BaseLevel, double BaseOffset, int TopLevel, double TopOffset)? ColumnLevels;
 
             internal StructureData ShallowCopy() => (StructureData)MemberwiseClone();
         }
@@ -342,7 +352,7 @@ namespace RvtIO.Model
             internal Internal.RawCompoundStructureLayer[]? SerializedCeilingTypeLayers;
             internal Internal.RawCompoundStructureLayer[]? SerializedHostTypeLayers;
             internal (int Exterior, int Interior)? SerializedHostTypeShellLayers;
-            internal (int PatternId, int Color)? SerializedHostTypeCoarseFill;
+            internal Internal.HostTypeFields? SerializedHostTypeFields;
             internal int? SerializedVariableLayerIndex;
             internal double? ValidatedCeilingTypeThicknessFeet;
             internal string? ValidatedHostTypeLayerSetName;
@@ -366,6 +376,11 @@ namespace RvtIO.Model
             internal int? FamilySymbolicRepresentation;
             internal int? FamilyStructuralMaterialType;
             internal bool? InstancesHaveStructuralMaterial;
+            internal bool? IsCornerMullion;
+            internal string? FamilyOmniClassCode;
+            internal bool? UnhostedFamilyIsInPlace;
+            internal bool FamilyElevationIsFixed;
+            internal int? FamilyLightSourceBits;
             internal GeometryData? FamilyCutGeometry;
             internal double[]? FamilyCutClosurePlaneOrigin;
             internal double[]? FamilyCutClosurePlaneNormal;
@@ -402,6 +417,9 @@ namespace RvtIO.Model
 
         private sealed class RareData
         {
+            internal (int ParamId, int TypeId)[]? RebarCovers;
+            internal double? RebarCoverDistance;
+            internal bool? FloorAnalyticalModel;
             internal int? NativePrimaryDesignOptionId;
             internal int? NativeDesignOptionSetId;
             internal string? NativeDesignOptionName;
@@ -788,6 +806,39 @@ namespace RvtIO.Model
             set => WritePacked(Present.SerializedDemolishedPhaseId, ref _serializedDemolishedPhaseId, value);
         }
 
+        /// <summary>Length in feet of the axis of an untrimmed mullion, which is its Length in Revit.</summary>
+        [JsonIgnore]
+        internal double? MullionAxisLength
+        {
+            get => _structure?.MullionAxisLength;
+            set
+            {
+                if (value != null || _structure != null) StructureDataForWrite().MullionAxisLength = value;
+            }
+        }
+
+        /// <summary>Base and top of a column of the wide layout, whose level references the reader does not keep.</summary>
+        [JsonIgnore]
+        internal (int BaseLevel, double BaseOffset, int TopLevel, double TopOffset)? ColumnLevels
+        {
+            get => _structure?.ColumnLevels;
+            set
+            {
+                if (value != null || _structure != null) StructureDataForWrite().ColumnLevels = value;
+            }
+        }
+
+        /// <summary>Width and height in feet of a rectangular curtain panel.</summary>
+        [JsonIgnore]
+        internal (double Width, double Height)? CurtainCellSize
+        {
+            get => _structure?.CurtainCellSize;
+            set
+            {
+                if (value != null || _structure != null) StructureDataForWrite().CurtainCellSize = value;
+            }
+        }
+
         /// <summary>Structural connection type ids of the two ends as stored (StructFramUserData / StructColumnUserData
         /// m_connectionType: start/base, end/top).</summary>
         [JsonIgnore]
@@ -971,6 +1022,62 @@ namespace RvtIO.Model
         [JsonIgnore]
         internal FamilyCurveDriverKind FamilyCurveDriver { get; set; }
 
+        /// <summary>For a family instance that can list "Moves With Nearby Elements", which it has unlocked: whether it refers to no
+        /// element; null otherwise. See <c>ApplyFamilyPlacement</c>.</summary>
+        [JsonIgnore]
+        internal bool? InstanceIsUnanchored
+        {
+            get => _familyPlacement?.InstanceIsUnanchored;
+            set
+            {
+                if (value != null || _familyPlacement != null) (_familyPlacement ??= new()).InstanceIsUnanchored = value;
+            }
+        }
+
+        /// <summary>The stored placement of a family instance.</summary>
+        [JsonIgnore]
+        internal InstancePlacement? Placement
+        {
+            get => _familyPlacement?.Placement;
+            set
+            {
+                if (value != null || _familyPlacement != null) (_familyPlacement ??= new()).Placement = value;
+            }
+        }
+
+        /// <summary>For a family whose instances can list "Moves With Nearby Elements": whether it is in place; null for a hosted one.</summary>
+        [JsonIgnore]
+        internal bool? UnhostedFamilyIsInPlace
+        {
+            get => _familySymbol?.UnhostedFamilyIsInPlace;
+            set
+            {
+                if (value != null || _familySymbol != null) FamilySymbolDataForWrite().UnhostedFamilyIsInPlace = value;
+            }
+        }
+
+        /// <summary>FamilyBase.m_lightSourceDefBits of a lighting family: the shape and distribution of its light source.</summary>
+        [JsonIgnore]
+        internal int? FamilyLightSourceBits
+        {
+            get => _familySymbol?.FamilyLightSourceBits;
+            set
+            {
+                if (value != null || _familySymbol != null) FamilySymbolDataForWrite().FamilyLightSourceBits = value;
+            }
+        }
+
+        /// <summary>A loaded family whose instances keep a fixed elevation; they all list "Elevation from Level".</summary>
+        [JsonIgnore]
+        internal bool FamilyElevationIsFixed
+        {
+            get => _familySymbol?.FamilyElevationIsFixed == true;
+            set
+            {
+                if (value || _familySymbol != null) FamilySymbolDataForWrite().FamilyElevationIsFixed = value;
+            }
+        }
+
         /// <summary>FamilySymbol.m_familyId as stored.</summary>
         [JsonIgnore]
         internal int? SymbolFamilyId
@@ -1008,6 +1115,17 @@ namespace RvtIO.Model
         // link either.
         internal bool CanInferTypeFrom(Element other) => !IsFamilyDefinition && !other.IsFamilyDefinition
             && SymbolFamilyId != other.Id && other.SymbolFamilyId != Id;
+
+        /// <summary>FamilyBase.m_omniClassCode as stored, for the categories whose families the reader gives no such parameter too.</summary>
+        [JsonIgnore]
+        internal string? FamilyOmniClassCode
+        {
+            get => _familySymbol?.FamilyOmniClassCode;
+            set
+            {
+                if (value != null || _familySymbol != null) FamilySymbolDataForWrite().FamilyOmniClassCode = value;
+            }
+        }
 
         /// <summary>Family.m_bIsHostBased as stored (wall/ceiling/floor/roof-hosted family templates).</summary>
         [JsonIgnore]
@@ -1061,6 +1179,17 @@ namespace RvtIO.Model
             set
             {
                 if (value != null || _familySymbol != null) FamilySymbolDataForWrite().FamilyStructuralMaterialType = value;
+            }
+        }
+
+        /// <summary>The mullion type has the profile of a corner mullion.</summary>
+        [JsonIgnore]
+        internal bool? IsCornerMullion
+        {
+            get => _familySymbol?.IsCornerMullion;
+            set
+            {
+                if (value != null || _familySymbol != null) FamilySymbolDataForWrite().IsCornerMullion = value;
             }
         }
 
@@ -2198,15 +2327,15 @@ namespace RvtIO.Model
             }
         }
 
-        /// <summary>Fill pattern element id and colour (BGR) the wall type's cut is drawn with in a
-        /// coarse-detail view, from the single exact BasicWallType's compound structure.</summary>
+        /// <summary>What a wall, floor, roof or ceiling type stores beside its layers, from its single exact root; the coarse fill is
+        /// the one a wall's cut is drawn with in a coarse-detail view.</summary>
         [JsonIgnore]
-        internal (int PatternId, int Color)? SerializedHostTypeCoarseFill
+        internal Internal.HostTypeFields? SerializedHostTypeFields
         {
-            get => _hostType?.SerializedHostTypeCoarseFill;
+            get => _hostType?.SerializedHostTypeFields;
             set
             {
-                if (value != null || _hostType != null) HostTypeDataForWrite().SerializedHostTypeCoarseFill = value;
+                if (value != null || _hostType != null) HostTypeDataForWrite().SerializedHostTypeFields = value;
             }
         }
 
@@ -2510,6 +2639,62 @@ namespace RvtIO.Model
             set
             {
                 if (value != null || _wall != null) (_wall ??= new()).SerializedWallJoinedToTop = value;
+            }
+        }
+
+        /// <summary>Whether the wall's own root carries a base attachment
+        /// (JoinToRoofGStep with m_baseOrTop = 0); null when unvalidated.</summary>
+        [JsonIgnore]
+        internal bool? SerializedWallJoinedToBase
+        {
+            get => _wall?.SerializedWallJoinedToBase;
+            set
+            {
+                if (value != null || _wall != null) (_wall ??= new()).SerializedWallJoinedToBase = value;
+            }
+        }
+
+        /// <summary>The wall closes the opening of a door or window that a later phase removes (InfillInfo.m_type).</summary>
+        [JsonIgnore]
+        internal bool FillsRemovedOpening
+        {
+            get => _wall?.FillsRemovedOpening == true;
+            set
+            {
+                if (value || _wall != null) (_wall ??= new()).FillsRemovedOpening = value;
+            }
+        }
+
+        /// <summary>The analytical model switch of a floor; null where the floor has no such cell.</summary>
+        [JsonIgnore]
+        internal bool? FloorAnalyticalModel
+        {
+            get => _rare?.FloorAnalyticalModel;
+            set
+            {
+                if (value != null || _rare != null) RareDataForWrite().FloorAnalyticalModel = value;
+            }
+        }
+
+        /// <summary>The CoverType chosen for each rebar cover parameter of a host with active cover settings.</summary>
+        [JsonIgnore]
+        internal (int ParamId, int TypeId)[]? RebarCovers
+        {
+            get => _rare?.RebarCovers;
+            set
+            {
+                if (value != null || _rare != null) RareDataForWrite().RebarCovers = value;
+            }
+        }
+
+        /// <summary>The distance of a CoverType, in feet.</summary>
+        [JsonIgnore]
+        internal double? RebarCoverDistance
+        {
+            get => _rare?.RebarCoverDistance;
+            set
+            {
+                if (value != null || _rare != null) RareDataForWrite().RebarCoverDistance = value;
             }
         }
 

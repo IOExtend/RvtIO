@@ -35,8 +35,9 @@ public class WallTopAttachmentTests
         Assert.Equal(16, BitConverter.ToInt32(block, JoinToRoofVersionOffset));
         Assert.Equal(1, BitConverter.ToInt32(block, JoinToRoofBaseOrTopOffset));
         Assert.True(TfBlockDeserializer.ExtractWallJoinedToTop(block, 0, BitConverter.ToUInt32(block, 8),
-            BitConverter.ToUInt16(block, 12), out _, out var targets));
+            BitConverter.ToUInt16(block, 12), out _, out var targets, out var joinedToBase));
         Assert.Equal(new[] { 243274 }, targets);
+        Assert.False(joinedToBase);
     }
 
     [Fact]
@@ -80,8 +81,9 @@ public class WallTopAttachmentTests
         byte[] block = Convert.FromBase64String(TopAttachedWall);
         BitConverter.GetBytes(0).CopyTo(block, JoinToRoofBaseOrTopOffset);
         Assert.False(TfBlockDeserializer.ExtractWallJoinedToTop(block, 0, BitConverter.ToUInt32(block, 8),
-            BitConverter.ToUInt16(block, 12), out _, out var targets));
+            BitConverter.ToUInt16(block, 12), out _, out var targets, out var joinedToBase));
         Assert.Null(targets);
+        Assert.True(joinedToBase);
     }
 
     [Theory]
@@ -144,12 +146,12 @@ public class WallTopAttachmentTests
     public void Apply_SetsOnlyUniqueWallsWithSingleReadableRoot()
     {
         var state = new ParsingState();
-        state.WallJoinedToTop[1] = (1, true, [12]);
-        state.WallJoinedToTop[2] = (1, false, null);
-        state.WallJoinedToTop[3] = (2, null, null);
-        state.WallJoinedToTop[4] = (1, null, null);
-        state.WallJoinedToTop[5] = (1, true, [12]);
-        state.WallJoinedToTop[6] = (1, true, [12]);
+        state.WallJoinedToTop[1] = (1, true, [12], null);
+        state.WallJoinedToTop[2] = (1, false, null, null);
+        state.WallJoinedToTop[3] = (2, null, null, null);
+        state.WallJoinedToTop[4] = (1, null, null, null);
+        state.WallJoinedToTop[5] = (1, true, [12], null);
+        state.WallJoinedToTop[6] = (1, true, [12], null);
         var top = Wall(1);
         var unattached = Wall(2);
         var duplicateRoot = Wall(3);

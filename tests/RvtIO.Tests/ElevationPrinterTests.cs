@@ -814,7 +814,7 @@ public class ElevationPrinterTests
         const int typeId = 105, solid = 3, lines = 4;
         var view = SectionView(900, [10, 0, 0]);
         Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, detailLevel);
-        var type = new Element { Id = typeId, SerializedHostTypeCoarseFill = (coarsePattern, 0x0000ff) };
+        var type = new Element { Id = typeId, SerializedHostTypeFields = new(coarsePattern, 0x0000ff, null, null, null) };
         var wall = new Element
         {
             Id = 901, TypeId = typeId, CategoryId = (int)BuiltInCategory.OST_Walls,

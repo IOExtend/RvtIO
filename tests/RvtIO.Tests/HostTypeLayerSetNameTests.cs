@@ -115,6 +115,19 @@ public class HostTypeLayerSetNameTests
     }
 
     [Theory]
+    [InlineData(512)] [InlineData(1915)] [InlineData(646)]
+    public void TypeFields_AreReadFromTheCompoundStructureAndTheAnalyticalCell(int cls)
+    {
+        byte[] block = Block((ushort)cls, structure: (12, 33023, 1, 3, 1), analytical: (0.1, 1));
+        Assert.True(TfBlockDeserializer.TryExtractHostTypeLayers(block, 0, Size(block), (ushort)cls, out _, out _, out _, out var fields));
+        Assert.Equal(new HostTypeFields(12, 33023, 1, 3, 1) { Absorptance = 0.1, Roughness = 1 }, fields);
+        // a roughness outside Revit's range leaves both unknown
+        byte[] bad = Block((ushort)cls, structure: (12, 33023, 1, 3, 1), analytical: (0.1, 9));
+        Assert.True(TfBlockDeserializer.TryExtractHostTypeLayers(bad, 0, Size(bad), (ushort)cls, out _, out _, out _, out fields));
+        Assert.Equal(new HostTypeFields(12, 33023, 1, 3, 1), fields);
+    }
+
+    [Theory]
     [InlineData("duplicate")] [InlineData("unreadable_first")]
     [InlineData("unsupported_host_root")] [InlineData("walker_owner")]
     public void AllHostTypeRootsCount_AndLaterSuccessCannotRepairValidation(string mode)
@@ -318,7 +331,9 @@ public class HostTypeLayerSetNameTests
     internal static byte[] Block(ushort cls, string? mode = null,
         (int Id, int Key0, int Key1)[]? currentRefs = null,
         (int Id, int Key0, int Key1)[]? oldRefs = null, byte[]? vertical = null, byte isThick = 0,
-        RawCompoundStructureLayer[]? layers = null, int variableLayerIndex = -1)
+        RawCompoundStructureLayer[]? layers = null, int variableLayerIndex = -1,
+        (int Pattern, int Color, int EndCap, int Wrapping, int Structural)? structure = null,
+        (double Absorptance, int Roughness)? analytical = null)
     {
         using var stream = new MemoryStream(); using var writer = new BinaryWriter(stream);
         writer.Write(500u); writer.Write(0u); writer.Write(0u); writer.Write(cls);
@@ -326,7 +341,7 @@ public class HostTypeLayerSetNameTests
         {
             if (field.Declaring == 37 && field.Name == "m_id")
                 writer.Write(mode == "negative_owner" ? -1 : 500);
-            else if (field.Declaring == 37 && field.Name == "m_cellList" && mode is "later_cell" or "broken_earlier_cell")
+            else if (field.Declaring == 37 && field.Name == "m_cellList" && (mode is "later_cell" or "broken_earlier_cell" || analytical != null))
                 Pointer(653);
             else if (field.Declaring == 106 && field.Name == "m_symbolInfo")
                 Pointer(3905);
@@ -341,6 +356,11 @@ public class HostTypeLayerSetNameTests
             writer.Write(mode == "broken_earlier_cell" ? uint.MaxValue : 1u);
             Pointer(496); // PatternHelper is later than SymbolInfo/CompoundStructure in the FIFO.
         }
+        if (analytical != null)
+        {
+            writer.Write(1u);
+            Pointer(303); // AnalyticalPropertiesCell, queued after the compound structure
+        }
         writer.Write(8u); writer.Write(System.Text.Encoding.Unicode.GetBytes("Own type"));
         if (mode != "missing_pointer")
         {
@@ -352,10 +372,11 @@ public class HostTypeLayerSetNameTests
                 writer.Write(layer.LayerWidthBits); writer.Write(layer.RawFunction); writer.Write(layer.RawEmbeddingType);
                 writer.Write(layer.RawMaterialId); writer.Write(layer.RawProfileId); writer.Write(layer.RawLayerId); writer.Write(layer.RawCapFlag);
             }
-            writer.Write(0); writer.Write(0u);
-            for (int i = 0; i < 4; i++) writer.Write(0);
+            writer.Write(structure?.Pattern ?? 0); writer.Write(structure?.Color ?? 0);
+            writer.Write(structure?.EndCap ?? 0); writer.Write(structure?.Wrapping ?? 0);
+            writer.Write(0); writer.Write(0);
             writer.Write(variableLayerIndex);
-            writer.Write(0);
+            writer.Write(structure?.Structural ?? 0);
             writer.Write(mode == "current_refs_sentinel" ? uint.MaxValue
                 : mode == "current_refs_truncated" ? 2u
                 : mode == "current_refs_oversized" ? 100001u
@@ -367,6 +388,11 @@ public class HostTypeLayerSetNameTests
             { writer.Write(record.Id); writer.Write(record.Key0); writer.Write(record.Key1); }
         }
         if (vertical != null) writer.Write(vertical);
+        if (analytical is { } cell)
+            foreach (var field in TfBlockDeserializer.SerializationFields(303)!)
+                if (field.Name == "m_absorptance") writer.Write(cell.Absorptance);
+                else if (field.Name == "m_roughness") writer.Write(cell.Roughness);
+                else Default(field);
         if (mode is "tail" or "invalid_later_vertical_cell") writer.Write((byte)1);
         if (mode == "later_cell") writer.Write((byte)1); // unimplemented later PatternHelper body
         writer.Write(0u); byte[] result = stream.ToArray(); uint size = (uint)result.Length - 16;

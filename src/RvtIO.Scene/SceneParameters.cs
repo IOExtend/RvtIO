@@ -10,7 +10,7 @@ namespace RvtIO.Scene;
 /// <summary>The parameters of the elements of a document as Revit's properties show them: the caption and the text.</summary>
 /// <remarks>Only a value the file stores, or one the reader derives exactly from what it stores, is written, and only where its text is
 /// known. The reader also holds estimates and defaults, which are often the value Revit shows and sometimes not.</remarks>
-internal sealed class SceneParameters
+internal sealed partial class SceneParameters
 {
     private readonly RvtDocument _document;
 
@@ -68,20 +68,29 @@ internal sealed class SceneParameters
         // A column's stored FAMILY_LEVEL_PARAM is suppressed only when the associated level actually lists a Level.
         bool hasListedLevel = parameters.Exists(parameter => parameter is { Id: (int)BuiltInParameter.LEVEL_PARAM, Value: int level } && level > 0
             && ProducesLevel(element, parameter, recordClass, parameters, isType, hasPhase));
+        var derived = Derived(element, isType, recordClass, parameters).ToList();
+        bool hostIsWorkPlane = HostIsWorkPlane(element);
         foreach (var parameter in parameters)
         {
+            // Written below; what the reader holds under the same id is a default or an estimate.
+            if (derived.Exists(value => value.Id == parameter.Id)) continue;
             if (endsJustified && parameter.Id is (int)BuiltInParameter.Y_JUSTIFICATION or (int)BuiltInParameter.Z_JUSTIFICATION) continue;
             if (IsIfcParameter(parameter.Id) && parameter.Value is not string)
                 continue;
             if (!IsListed(element, parameter.Id, hasListedLevel) || Caption(parameter) is not { } caption) continue;
             bool isExact = IsStored(parameter) || !isType && parameters.Count(other => other.Id == parameter.Id) == 1 && IsDerived(element, recordClass, parameter.Id);
-            // A wall that is not structural has no analytical model, whatever its own flag stores.
-            bool noModel = recordClass == "SWall" && parameter.Id == (int)BuiltInParameter.STRUCTURAL_ANALYTICAL_MODEL && IsStored(parameter)
-                && parameters.Exists(other => other is { Id: (int)BuiltInParameter.WALL_STRUCTURAL_SIGNIFICANT, Value: 0 } && IsStored(other));
-            if ((noModel ? "No" : parameter.Id < 0 ? BuiltInText(element, parameter, isType, hasPhase, isExact) : UserText(parameter, isType)) is { } text
+            if (hostIsWorkPlane && parameter.Id == (int)BuiltInParameter.INSTANCE_FREE_HOST_PARAM)
+            {
+                if (Label((int)BuiltInParameter.SKETCH_PLANE_PARAM) is { } plane && BuiltInText(element, parameter, isType, hasPhase, isExact) is { } host)
+                    Add((int)BuiltInParameter.SKETCH_PLANE_PARAM, plane, host);
+                continue;
+            }
+            if ((parameter.Id < 0 ? BuiltInText(element, parameter, isType, hasPhase, isExact) : UserText(parameter, isType)) is { } text
                 && (parameter.Id > 0 || parameter.StorageType == StorageType.String || IsOfCurtainGrid(parameter.Id) || written.Add((caption, text))))
                 Add(parameter.Id, caption, text);
         }
+        foreach (var (id, caption, text) in derived)
+            if ((caption ?? Label(id)) is { Length: > 0 } name) Add(id, name, text);
         foreach (var (id, label, value) in IfcParameters(element))
         {
             string text = id switch
@@ -119,6 +128,12 @@ internal sealed class SceneParameters
         // Listed with a symbolic representation of the family (CompactFramingUserData), but not for a brace.
         (int)BuiltInParameter.STRUCTURAL_STICK_SYMBOL_LOCATION =>
             element.NativeStructuralType != 2 && FamilyOf(element)?.FamilySymbolicRepresentation is not (null or 0),
+        // The stored flag of a roof soffit reads unset where Revit shows it set.
+        (int)BuiltInParameter.WALL_ATTR_ROOM_BOUNDING => RecordClass(element) != "RoofSoffit",
+        // A wall that fills an opening has no attachment.
+        (int)BuiltInParameter.WALL_TOP_IS_ATTACHED or (int)BuiltInParameter.WALL_BOTTOM_IS_ATTACHED => !FillsAnOpening(element),
+        // The reader holds a default for every family instance; the ones that have it are in Derived.
+        (int)BuiltInParameter.INSTANCE_OFFSET_POS_PARAM => RecordClass(element) != "FamilyInstance",
         // A column has a base and a top level; a second "Level" beside the one it is associated with can be either.
         (int)BuiltInParameter.FAMILY_LEVEL_PARAM => element.CategoryId is not ((int)BuiltInCategory.OST_Columns or (int)BuiltInCategory.OST_StructuralColumns)
             || !hasListedLevel,
@@ -145,9 +160,10 @@ internal sealed class SceneParameters
             return id switch
             {
                 (int)BuiltInParameter.IFC_EXPORT_ELEMENT_AS => "Export to IFC As",
-                // The captions were observed before Revit renamed these two; they say OmniClass.
-                (int)BuiltInParameter.OMNICLASS_CODE => "Classification Number",
-                (int)BuiltInParameter.OMNICLASS_DESCRIPTION => "Classification Title",
+                // Revit renamed these after 2022, and the third in 2027; the labels were observed before.
+                (int)BuiltInParameter.OMNICLASS_CODE when Release is 0 or > 2022 => "Classification Number",
+                (int)BuiltInParameter.OMNICLASS_DESCRIPTION when Release is 0 or > 2022 => "Classification Title",
+                (int)BuiltInParameter.RBS_ELEC_APPARENT_LOAD when Release >= 2027 => "Apparent Power",
                 _ when Label(id) is { Length: > 0 } label => label,
                 _ => parameter.DefinitionName ?? id.ToString(CultureInfo.InvariantCulture),
             };
@@ -225,6 +241,7 @@ internal sealed class SceneParameters
         if (recordClass == "SWall")
             // An attachment is known only where the record that tells it was read; the reader's default is No.
             return id == (int)BuiltInParameter.CURVE_ELEM_LENGTH || id == (int)BuiltInParameter.WALL_TOP_IS_ATTACHED && element.SerializedWallJoinedToTop != null
+                || id == (int)BuiltInParameter.WALL_BOTTOM_IS_ATTACHED && element.SerializedWallJoinedToBase != null
                 || IsGivenExactly(recordClass, id);
         if (!IsGivenExactly(recordClass, id)) return false;
         // The compact export takes these of a family instance from its solids and its stored fields; only the area of a system panel
@@ -316,6 +333,8 @@ internal sealed class SceneParameters
     /// <summary>The texts Revit shows for the stored number of a choice, each seen in its output. A number not listed is left out.</summary>
     private static readonly Dictionary<(int Id, int Value), string> Choices = new()
     {
+        // Revit shows this color as its number; white is the only one seen.
+        [((int)BuiltInParameter.FBX_LIGHT_COLOR_FILTER, 16777215)] = "16777215",
         [((int)BuiltInParameter.FUNCTION_PARAM, 0)] = "Interior",
         [((int)BuiltInParameter.FUNCTION_PARAM, 1)] = "Exterior",
         [((int)BuiltInParameter.FUNCTION_PARAM, 3)] = "Retaining",

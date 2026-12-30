@@ -344,6 +344,8 @@ internal static class NativeFieldParameters
         new(-1007404, StorageType.String, "995:m_drawnBy", ["995"], null), // Drawn By
         new(-1007401, StorageType.String, "995:m_sheetNumber", ["995"], null), // Sheet Number
         new(-1007400, StorageType.String, "108:m_viewName", ["995"], null), // Sheet Name
+        new(-1001009, StorageType.Integer, "513:m_allowAutoEmbed", ["2559"], null), // Automatically Embed
+        new(-1152300, StorageType.Double, "485:m_placementOffset", ["485"], null), // Offset from Path
         new(-1007395, StorageType.Integer, "513:m_autoJoinCond", ["2559"], null), // Join Condition
         new(-1007389, StorageType.ElementId, "513:m_intMullions@0", ["2559"], null), // Interior Type
         new(-1007388, StorageType.ElementId, "513:m_panel", ["2559"], null), // Curtain Panel
@@ -470,8 +472,9 @@ internal static class NativeFieldParameters
         new(-1001596, StorageType.Integer, "362:m_isStructuralSignificant", ["3524/-2000011"], null), // Structural
         new(-1001576, StorageType.Integer, "285:m_analyzesAs", ["285"], null), // Analyze As
         new(-1001575, StorageType.Integer, "1773:m_eBeamCutbackForColumn", ["1772/-2000700", "1772/-2002000"], null), // Beam cutback in plan
-        new(-1001573, StorageType.Integer, "1708:m_orientation", ["1794/-2001320"], null), // Orientation
+        // The curve driver comes last: a horizontal beam stores 1 there and 0 in the instance.
         new(-1001573, StorageType.Integer, "1794:m_insertOrientation", ["1794/-2001320"], null), // Orientation
+        new(-1001573, StorageType.Integer, "1708:m_orientation", ["1794/-2001320"], null), // Orientation
         new(-1001560, StorageType.Integer, "1773:m_bStructUseCap", ["1772/-2000576", "1772/-2000700", "1772/-2001300", "1772/None"], null), // Cap
         new(-1001552, StorageType.Integer, "308:m_enableAnalyticalModel", ["1794", "3524", "804"], null), // Enable Analytical Model
         new(-1001550, StorageType.Integer, "1773:m_eStructMaterialType", ["1772/-2000035", "1772/-2000576", "1772/-2000700", "1772/-2001300", "1772/-2002000", "1772/None"], null), // Material for Model Behavior

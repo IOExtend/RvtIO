@@ -1,0 +1,236 @@
+using System.Globalization;
+using RvtIO.BuiltIns;
+using RvtIO.Compact;
+using RvtIO.Model;
+
+namespace RvtIO.Scene;
+
+// Values that follow from facts the reader keeps beside the parameters of an element.
+internal sealed partial class SceneParameters
+{
+    /// <summary>The release that saved the file; 0 when the file does not say.</summary>
+    private int Release => int.TryParse(_document.RawData.Metadata?.RevitVersion, out int year) ? year : 0;
+
+    /// <summary>The values themselves, with the caption where Revit's differs from the label of the parameter.</summary>
+    private IEnumerable<(int Id, string? Caption, string Text)> Derived(Element element, bool isType, string? recordClass, List<Parameter> parameters)
+    {
+        var values = isType ? TypeValues(element, recordClass)
+            : InstanceValues(element, recordClass, parameters).Concat(ModelSwitch(element, recordClass, parameters)).Concat(PlacementValues(element, parameters));
+        return values.Concat(CoverValues(element));
+    }
+
+    private IEnumerable<(int Id, string? Caption, string Text)> TypeValues(Element type, string? recordClass)
+    {
+        if (type.IsCornerMullion is { } corner) yield return ((int)BuiltInParameter.MULLION_CORNER_TYPE, "Corner Mullion", corner ? "Yes" : "No");
+        foreach (var (id, text) in HostTypeValues(type, recordClass)) yield return (id, null, text);
+        if (type.SymbolFamilyId is not int familyId || _document.GetElement(familyId) is not { } family) yield break;
+        // The code of a family is listed with each of its types.
+        if (family.FamilyOmniClassCode is { } code)
+            yield return ((int)BuiltInParameter.OMNICLASS_CODE, Release is 0 or > 2022 ? "Classification Number" : "OmniClass Number", code);
+        if ((CompactHeaderCategory.Of(type) ?? type.CategoryId) == (int)BuiltInCategory.OST_LightingFixtures
+            && family.FamilyLightSourceBits is int bits && LightSources.TryGetValue(bits, out string? light))
+            yield return ((int)BuiltInParameter.FBX_LIGHT_PHOTOMETRICS_FAM, null, light);
+    }
+
+    // Shape and distribution of a light source by FamilyBase.m_lightSourceDefBits; only the numbers seen with their text.
+    private static readonly Dictionary<int, string> LightSources = new()
+    {
+        [17] = "Point+Spherical", [18] = "Line+Spherical", [34] = "Line+HemiSpherical", [136] = "Circle+Photometric Web",
+    };
+
+    /// <summary>Mullions, curtain panels, framing members and columns.</summary>
+    private IEnumerable<(int Id, string? Caption, string Text)> InstanceValues(Element element, string? recordClass, List<Parameter> parameters)
+    {
+        if (element.MullionAxisLength is { } axis && Length(axis) is { } length)
+            yield return ((int)BuiltInParameter.CURVE_ELEM_LENGTH, "Length", length);
+
+        if (element.CurtainCellSize is var (cellWidth, cellHeight))
+        {
+            if (Length(cellWidth) is { } width) yield return ((int)BuiltInParameter.CURTAIN_WALL_PANELS_WIDTH, "Width", width);
+            if (Length(cellHeight) is { } height) yield return ((int)BuiltInParameter.CURTAIN_WALL_PANELS_HEIGHT, "Height", height);
+            // A door that fills a cell takes its Width and Height, but Revit lists an Area only for a panel.
+            if (element.CategoryId == (int)BuiltInCategory.OST_CurtainWallPanels && Measure(cellWidth * cellHeight, "autodesk.spec.aec:area") is { } area)
+                yield return ((int)BuiltInParameter.HOST_AREA_COMPUTED, "Area", area);
+        }
+
+        // A framing member placed on a sketch plane lists its Orientation, and says so when the plane is on no datum.
+        if (recordClass == "FamilyInstance" && element.CategoryId == (int)BuiltInCategory.OST_StructuralFraming
+            && element.AssocSketchPlaneId is > 0 and var planeId && _document.GetElement(planeId) is { } plane && RecordClass(plane) == "SketchPlane")
+        {
+            if (plane.SketchPlaneDatumId == -1 && !parameters.Exists(parameter => parameter is { Id: (int)BuiltInParameter.SKETCH_PLANE_PARAM, Value: string }))
+                yield return ((int)BuiltInParameter.SKETCH_PLANE_PARAM, "Work Plane", "<not associated>");
+            if (parameters.Find(parameter => parameter.Id == (int)BuiltInParameter.STRUCTURAL_BEAM_ORIENTATION) is { Value: (0 or 1) and var side } orientation
+                && IsStored(orientation))
+                yield return ((int)BuiltInParameter.STRUCTURAL_BEAM_ORIENTATION, "Orientation", side is 0 ? "Normal" : "Horizontal");
+        }
+
+        if (element.InstanceIsVertical == true && element.ColumnLevels is { } column)
+        {
+            yield return ((int)BuiltInParameter.SLANTED_COLUMN_TYPE_PARAM, "Column Style", "Vertical");
+            if (Length(column.BaseOffset) is { } offset)
+                yield return ((int)BuiltInParameter.FAMILY_BASE_LEVEL_OFFSET_PARAM, "Base Offset", offset);
+            // Seen for files of Revit 2027; a file of Revit 2022 lists it as "Length", and only for some columns.
+            if (Release >= 2027 && Elevation(column.BaseLevel) is { } bottom && Elevation(column.TopLevel) is { } top
+                && Length(top + column.TopOffset - bottom - column.BaseOffset) is { } height)
+                yield return ((int)BuiltInParameter.INSTANCE_LENGTH_PARAM, "System Length", height);
+        }
+    }
+
+    private static string? Length(double feet) => Measure(feet, "autodesk.spec.aec:length");
+
+    private double? Elevation(int level) => _document.GetElement(level)?.ReadParameters
+        .FirstOrDefault(parameter => parameter.Id == (int)BuiltInParameter.LEVEL_ELEV && IsStored(parameter))?.Value as double?;
+
+    /// <summary>"Enable Analytical Model" of a wall that is not structural, and of a floor or slab foundation.</summary>
+    private IEnumerable<(int Id, string? Caption, string Text)> ModelSwitch(Element element, string? recordClass, List<Parameter> parameters)
+    {
+        const int id = (int)BuiltInParameter.STRUCTURAL_ANALYTICAL_MODEL;
+        // From Revit 2023 on a host lists it only where it stores it.
+        bool listed = Release is > 0 and < 2023;
+        if (parameters.Find(parameter => parameter.Id == id) is not { } held) yield break;
+        if (recordClass == "SWall" && (listed || IsStored(held))
+            // Not structural: no analytical model, whatever the flag of the wall stores.
+            && parameters.Exists(parameter => parameter is { Id: (int)BuiltInParameter.WALL_STRUCTURAL_SIGNIFICANT, Value: 0 } && IsStored(parameter)))
+            yield return (id, null, "No");
+        if (listed && recordClass == "Floor"
+            && parameters.Find(parameter => parameter.Id == (int)BuiltInParameter.FLOOR_PARAM_IS_STRUCTURAL && IsStored(parameter))?.Value is int structural
+            && (structural == 0 ? false : element.FloorAnalyticalModel) is { } on)
+            yield return (id, null, on ? "Yes" : "No");
+    }
+
+    private IEnumerable<(int Id, string? Caption, string Text)> CoverValues(Element element)
+    {
+        foreach (var (id, coverType) in element.RebarCovers ?? [])
+            if (_document.GetElement(coverType) is { Name.Length: > 0, RebarCoverDistance: { } distance } cover && Length(distance) is { } text)
+                yield return (id, null, $"{cover.Name} <{text}>");
+    }
+
+    /// <summary>Whether a wall takes its height from what it fills: a cell of a curtain wall, or the opening of a removed door or window.</summary>
+    private static bool FillsAnOpening(Element wall) => wall.FillsRemovedOpening
+        || (CompactHeaderCategory.Of(wall) ?? wall.CategoryId) == (int)BuiltInCategory.OST_CurtainWallPanels;
+
+    /// <summary>An unhosted family on a work plane names the element of that plane "Work Plane", not "Host".</summary>
+    private bool HostIsWorkPlane(Element element) => element.Placement is { OnWorkPlane: true, HostId: > 0 } placement
+        && FamilyOf(element)?.UnhostedFamilyIsInPlace == false
+        && _document.GetElement(placement.HostId) is { CategoryId: not (int)BuiltInCategory.OST_Levels };
+
+    /// <summary>"Moves With Nearby Elements", "Offset from Host" and "Elevation from Level" of a family instance, where they follow
+    /// from its stored placement.</summary>
+    private IEnumerable<(int Id, string? Caption, string Text)> PlacementValues(Element element, List<Parameter> parameters)
+    {
+        if (element.Placement is not { } placement || FamilyOf(element) is not { } family) yield break;
+        // Listed for an unhosted instance that refers to no element, and for one of a family in place.
+        if (element.InstanceIsUnanchored is { } unanchored && family.UnhostedFamilyIsInPlace is { } inPlace && (inPlace || unanchored))
+            yield return ((int)BuiltInParameter.INSTANCE_OFFSET_POS_PARAM, null, "No");
+
+        // Only the categories whose values were compared with Revit's.
+        var category = (BuiltInCategory)(CompactHeaderCategory.Of(element) ?? element.CategoryId ?? 0);
+        bool hasBoth = category is BuiltInCategory.OST_Casework or BuiltInCategory.OST_Furniture or BuiltInCategory.OST_GenericModel
+            or BuiltInCategory.OST_LightingFixtures or BuiltInCategory.OST_MechanicalEquipment or BuiltInCategory.OST_PlumbingFixtures
+            or BuiltInCategory.OST_SpecialityEquipment;
+        // The instance's own offset is its origin, in the frame of its host; a curve driven one stores it instead.
+        if ((hasBoth || category is BuiltInCategory.OST_Doors or BuiltInCategory.OST_Windows or BuiltInCategory.OST_ElectricalEquipment
+                or BuiltInCategory.OST_Entourage or BuiltInCategory.OST_Parking or BuiltInCategory.OST_Planting)
+            && IsListed(element, (int)BuiltInParameter.INSTANCE_FREE_HOST_OFFSET_PARAM, hasListedLevel: false)
+            && (element.FamilyCurveDriver == FamilyCurveDriverKind.Generic ? placement.Elevation : element.InstanceOriginZ) is { } own
+            && Length(own) is { } offset)
+            yield return ((int)BuiltInParameter.INSTANCE_FREE_HOST_OFFSET_PARAM, null, offset);
+
+        // Listed for a family with a fixed elevation, else where an offset or a sill is possible. A value the instance stores stays.
+        if (hasBoth && element.FamilyCurveDriver == FamilyCurveDriverKind.None && family.UnhostedFamilyIsInPlace != true
+            && (family.FamilyElevationIsFixed || family.FamilyInstancesHaveHostOffset == true || family.FamilyInstancesHaveSill == true)
+            && !parameters.Exists(parameter => parameter.Id == (int)BuiltInParameter.INSTANCE_ELEVATION_PARAM && IsStored(parameter))
+            && ElevationFromLevel(element, placement, family) is { } feet && Length(feet) is { } elevation)
+            yield return ((int)BuiltInParameter.INSTANCE_ELEVATION_PARAM, null, elevation);
+    }
+
+    private double? ElevationFromLevel(Element element, InstancePlacement placement, Element family)
+    {
+        // Without a level it is the height of the origin; with one it is that only where the host adds nothing to it.
+        if (placement.LevelId <= 0) return placement.ScheduleLevelId <= 0 ? element.InstanceOriginZ : null;
+        if (placement.HostId <= 0) return element.InstanceOriginZ;
+        if (_document.GetElement(placement.HostId) is not { } host) return null;
+        if (host.CategoryId == (int)BuiltInCategory.OST_Levels) return element.InstanceOriginZ;
+        return RecordClass(host) switch
+        {
+            // shortcut: a floor with its own height offset shifts the value, seen twice; add the offset once more files confirm it.
+            "Floor" when host.ParameterById((int)BuiltInParameter.FLOOR_HEIGHTABOVELEVEL_PARAM)?.Value is 0.0
+                && host.ParameterById((int)BuiltInParameter.LEVEL_PARAM)?.Value is int level && level == placement.LevelId => element.InstanceOriginZ,
+            // An instance in a wall keeps its elevation above the level of the wall.
+            "SWall" when family.FamilyInstancesHaveSill == true => placement.Elevation,
+            _ => null,
+        };
+    }
+
+    /// <summary>What a wall, floor, roof or ceiling type shows of its stored fields, compound structure and layer materials.</summary>
+    private IEnumerable<(int Id, string Text)> HostTypeValues(Element type, string? recordClass)
+    {
+        if (type.SerializedHostTypeFields is not { } fields || fields.Layers is not { } layers) yield break;
+        bool wall = recordClass == "BasicWallType", floor = recordClass == "FloorAttributes";
+        double width = layers.Sum(layer => layer.Width);
+        if (wall) yield return ((int)BuiltInParameter.WALL_ATTR_WIDTH_PARAM, Number(width * 304.8, "mm"));
+        int? thickness = recordClass switch
+        {
+            "FloorAttributes" => (int)BuiltInParameter.FLOOR_ATTR_DEFAULT_THICKNESS_PARAM,
+            "RoofAttributes" => (int)BuiltInParameter.ROOF_ATTR_DEFAULT_THICKNESS_PARAM,
+            "CompoundCeilingType" => (int)BuiltInParameter.CEILING_THICKNESS,
+            _ => null,
+        };
+        if (thickness is int id) yield return (id, Number(width * 304.8, "mm"));
+
+        yield return ((int)BuiltInParameter.COARSE_SCALE_FILL_PATTERN_COLOR, fields.Color.ToString(CultureInfo.InvariantCulture));
+        // A pattern without line grids is the solid fill, which Revit shows by this text whatever its name.
+        if (_document.RawData.FillPatterns?.TryGetValue(fields.PatternId, out var pattern) == true)
+            yield return ((int)BuiltInParameter.COARSE_SCALE_FILL_PATTERN_ID_PARAM, pattern.Grids.Count == 0 ? "<Solid fill>" : pattern.Name);
+        // Only the numbers seen with their text in Revit's output.
+        if (wall && fields.EndCap is 0 or 1)
+            yield return ((int)BuiltInParameter.WRAPPING_AT_ENDS_PARAM, fields.EndCap == 0 ? "None" : "Exterior");
+        if (wall && fields.OpeningWrapping is 0 or 3)
+            yield return ((int)BuiltInParameter.WRAPPING_AT_INSERTS_PARAM, fields.OpeningWrapping == 0 ? "Do not wrap" : "Both");
+        if ((wall || floor) && fields.StructuralLayer is int index && index >= -1 && index < layers.Length
+            && (index < 0 || layers[index].Material < 0 ? "<By Category>" : NameOfReference(layers[index].Material)) is { } material)
+            yield return ((int)BuiltInParameter.STRUCTURAL_MATERIAL_PARAM, material);
+        if (fields.Absorptance is double absorptance)
+            yield return ((int)BuiltInParameter.ANALYTICAL_ABSORPTANCE, Number(absorptance, ""));
+        if (fields.Roughness is int roughness)
+            yield return ((int)BuiltInParameter.ANALYTICAL_ROUGHNESS, roughness.ToString(CultureInfo.InvariantCulture));
+
+        if (ThermalValues(layers) is not var (resistance, mass)) yield break;
+        yield return ((int)BuiltInParameter.ANALYTICAL_THERMAL_RESISTANCE, Number(resistance, "(m²·K)/W"));
+        // Revit shows no transmittance for a type without any resistance.
+        yield return ((int)BuiltInParameter.ANALYTICAL_HEAT_TRANSFER_COEFFICIENT, Number(resistance > 0 ? 1 / resistance : 0, "W/(m²·K)"));
+        if (mass is double capacity) yield return ((int)BuiltInParameter.ANALYTICAL_THERMAL_MASS, Number(capacity / 1000, "kJ/(m²·K)"));
+    }
+
+    /// <summary>The resistance (m²·K/W) and heat capacity (J/(m²·K)) of the layers whose material has a thermal asset; the others add
+    /// nothing. Null when the assets cannot be told: a layer by category, a material that is not read or has two, a bad number. A file
+    /// of the newer layout does not give the assets of its materials.</summary>
+    private (double Resistance, double? Mass)? ThermalValues((double Width, int Material)[] layers)
+    {
+        if (_document.RawData.GeometryUndecoded || layers.Length == 0) return null;
+        double resistance = 0, mass = 0;
+        bool hasMass = true;
+        foreach (var (width, id) in layers)
+        {
+            if (_document.GetElement(id) is not { CategoryId: (int)BuiltInCategory.OST_Materials } material) return null;
+            // Only a thermal asset has an emissivity.
+            var assets = (material.References ?? []).Distinct().Select(_document.GetElement).Where(asset =>
+                asset?.CategoryId == PropertySetCategory
+                && asset.ReadParameters.Any(p => p.Id == (int)BuiltInParameter.THERMAL_MATERIAL_PARAM_EMISSIVITY)).Take(2).ToList();
+            if (assets.Count == 0) continue;
+            if (assets.Count > 1) return null;
+            double? Asset(BuiltInParameter parameter) =>
+                assets[0]!.ReadParameters.FirstOrDefault(p => p.Id == (int)parameter)?.Value is double v && double.IsFinite(v) && v > 0 ? v : null;
+            if (Asset(BuiltInParameter.PHY_MATERIAL_PARAM_THERMAL_CONDUCTIVITY) is not double conductivity) return null;
+            // Feet over W/(m·K)/0.3048 is m²·K/W; feet times the stored density and specific heat is J/(m²·K).
+            resistance += width / conductivity;
+            if (Asset(BuiltInParameter.PHY_MATERIAL_PARAM_STRUCTURAL_DENSITY) is double density
+                && Asset(BuiltInParameter.PHY_MATERIAL_PARAM_STRUCTURAL_SPECIFIC_HEAT) is double heat)
+                mass += width * density * heat;
+            else hasMass = false;
+        }
+        return (resistance, hasMass ? mass : null);
+    }
+
+    private const int PropertySetCategory = -2000924;
+}
