@@ -1149,16 +1149,17 @@ internal static class FamilyNested
             foreach (var (key, face) in representatives) result.Add((revolution.ElementId, key), face);
         }
         // Even one strip can reach both rims. Every edge, including split edges, must have a second incident patch.
-        // Revit closes a tiny round shape with patches that repeat a corner, which is no edge of them.
+        // Revit closes a tiny round shape with patches that repeat a corner, which is no edge of them. A repeat is a corner with the
+        // same lattice key as the next one, the vertex identity the shell checker uses; a short edge with distinct keys stays.
         static List<double[]> Corners(List<double[]> ring) => [.. ring.Where((point, i) =>
-            point.Zip(ring[(i + 1) % ring.Count]).Any(pair => Math.Abs(pair.First - pair.Second) > SavedTolerance))];
-        var indexed = Enumerable.Range(0, back.Count).ToDictionary(i => i, i => new GeoFace(back[i].Origin, back[i].Normal)
-        {
-            OuterVertices = Corners(back[i].OuterVertices!),
-            InnerVertices = back[i].InnerVertices?.Select(Corners).ToList(),
-        });
+            FacetedShell.IfcPrecisionKeyFeet(point) != FacetedShell.IfcPrecisionKeyFeet(ring[(i + 1) % ring.Count]))];
         try
         {
+            var indexed = Enumerable.Range(0, back.Count).ToDictionary(i => i, i => new GeoFace(back[i].Origin, back[i].Normal)
+            {
+                OuterVertices = Corners(back[i].OuterVertices!),
+                InnerVertices = back[i].InnerVertices?.Select(Corners).ToList(),
+            });
             if (!FacetedShell.TryGetFacetedAtomicEdgeUses(indexed, indexed.Keys, out _)) return null;
         }
         catch (OverflowException) // Outside the coordinate lattice.
