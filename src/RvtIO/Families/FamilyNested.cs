@@ -676,7 +676,11 @@ internal static class FamilyNested
         {
             // Both saved symbols contributed to input. Instance bindings survive the switch independently.
             var own = host.Symbols!.Single(symbol => symbol.Id == placement.SymbolId);
-            if (!Paired(taken.Associations).SequenceEqual(Paired(SymbolAssociations(placement, host))))
+            // An identical binding can be idle for one of the two symbols only, so the bindings the file has count too. Every
+            // one the chosen family reads is kept on the saved symbol, whose bindings are the ones forwarded.
+            if (!Paired(taken.Associations).SequenceEqual(Paired(SymbolAssociations(placement, host)))
+                && !Paired(taken.OriginalAssociations ?? taken.Associations)
+                    .SequenceEqual(Paired(SymbolAssociations(placement, host, beforePruning: true))))
                 return No("unsupported-construct", $"the type chosen for instance {instance} has other parameters associated");
             // An instance keeps its own numbers when its type changes, and which those are is not read: what the chosen symbol
             // does not hold must be what the saved one gives.
