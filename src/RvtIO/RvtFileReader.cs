@@ -6268,45 +6268,58 @@ public partial class RvtFileReader
         return null;
     }
 
-    /// <summary>Get display unit symbol and feet-based conversion factor for a unit category.</summary>
-    private static (string symbol, double factor) GetUnitDisplay(string unitCategory) => unitCategory switch
+    /// <summary>Get the display unit symbol of a unit category and the factor from Revit's internal unit to it. The internal
+    /// units are SI with the foot in place of the metre, so the factor has the power of the foot the quantity has. Both are null
+    /// for a category whose conversion is not listed: a factor of 1 would pass the internal number off as converted.</summary>
+    private static (string? symbol, double? factor) GetUnitDisplay(string unitCategory) => unitCategory switch
     {
         "length" or "barDiameter" or "cableTraySize" or "conduitSize" or "crackWidth"
             or "ductInsulationThickness" or "ductLiningThickness" or "ductSize"
             or "pipeInsulationThickness" or "pipeSize" or "pipeDimension"
             or "reinforcementCover" or "reinforcementLength" or "reinforcementSpacing"
             or "wireDiameter" or "displacement" or "sectionDimension"
-            or "decimalSheetLength" or "sheetLength"
+            or "decimalSheetLength" or "sheetLength" or "distance" or "roughness" or "sectionProperty"
+            or "stationing" or "stationingInterval"
             => ("mm", 304.8),
-        "area" or "crossSection" or "surfaceAreaPerUnitLength"
+        "area" or "crossSection" or "sectionArea" or "reinforcementArea"
             => ("m\u00B2", 0.09290304),
+        "surfaceAreaPerUnitLength" or "reinforcementAreaPerUnitLength"
+            => ("m\u00B2/m", Foot),
         "volume" or "reinforcementVolume"
             => ("m\u00B3", 0.0283168466),
-        "angle"
+        "angle" or "siteAngle" or "rotation"
             => ("\u00B0", 180.0 / Math.PI),
         "number" or "factor" or "demandFactor" or "slope"
             => ("", 1.0),
         "temperature" or "colorTemperature"
-            => ("\u00B0C", 1.0), // Internal is already in degrees Celsius for temperature
+            => ("K", 1.0), // stored in kelvin; degrees Celsius need an offset, which a factor cannot give
         "temperatureDifference"
             => ("\u0394\u00B0C", 1.0),
         "current" => ("A", 1.0),
-        "potential" => ("V", 1.0),
-        "power" or "wattage" or "coolingLoad" or "heatingLoad" or "heatGain" or "apparentPower"
-            => ("W", 1.0),
+        "potential" => ("V", Foot * Foot),
+        "power" or "wattage" or "coolingLoad" or "heatingLoad" or "heatGain"
+            => ("W", Foot * Foot),
+        "apparentPower" => ("VA", Foot * Foot),
         "frequency" => ("Hz", 1.0),
-        "illuminance" => ("lx", 1.0),
+        "illuminance" => ("lx", 1.0 / (Foot * Foot)),
         "luminousFlux" => ("lm", 1.0),
         "luminousIntensity" => ("cd", 1.0),
-        "energy" => ("J", 1.0),
-        "pressure" or "stress" => ("Pa", 1.0),
-        "force" or "linearForce" or "areaForce" => ("N", 1.0),
-        "moment" => ("N\u00B7m", 1.0),
-        "mass" or "massPerUnitLength" => ("kg", 1.0),
-        "density" or "massDensity" => ("kg/m\u00B3", 1.0),
-        "velocity" or "airFlow" or "flow" => ("m/s", 1.0),
-        _ => ("", 1.0),
+        "energy" => ("J", Foot * Foot),
+        "pressure" or "stress" => ("Pa", 1.0 / Foot),
+        "force" => ("N", Foot),
+        "linearForce" => ("N/m", 1.0),
+        "areaForce" => ("N/m\u00B2", 1.0 / Foot),
+        "moment" => ("N\u00B7m", Foot * Foot),
+        "mass" => ("kg", 1.0),
+        "massPerUnitLength" => ("kg/m", 1.0 / Foot),
+        "density" or "massDensity" => ("kg/m\u00B3", 1.0 / (Foot * Foot * Foot)),
+        "velocity" => ("m/s", Foot),
+        "airFlow" or "flow" => ("L/s", Foot * Foot * Foot * 1000.0),
+        _ => (null, null),
     };
+
+    /// <summary>The international foot in metres.</summary>
+    private const double Foot = 0.3048;
 
     /// <summary>Rewrite instance ElemParamStrings user-param entries to use the
     /// project param def ID instead of the binary "family-local" key found in 0x702 blocks.

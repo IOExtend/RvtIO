@@ -291,7 +291,8 @@ namespace RvtIO.Model
             set => UpdateMetadata(value, static (old, spec) => old with { SpecType = spec });
         }
 
-        /// <summary>Display unit symbol (e.g. "mm", "m^2", "degC").
+        /// <summary>Display unit symbol (e.g. "mm", "m²", "Pa", "L/s", "K"), empty for a plain number.
+        /// Null, as <see cref="ConversionFactor"/>, when no conversion is known for the spec of the parameter.
         /// Resolved from SpecType via 0x0FBD ForgeTypeId spec registry.
         /// Invariant per definition id - lives in ParameterDefinitions.</summary>
         [JsonIgnore]
@@ -302,7 +303,7 @@ namespace RvtIO.Model
         }
 
         /// <summary>Conversion factor from Revit internal units to display units.
-        /// E.g. for length: feet -> mm = 304.8.</summary>
+        /// E.g. for length: feet -> mm = 304.8. Null when no conversion is known for the spec of the parameter.</summary>
         [JsonIgnore]
         public double? ConversionFactor
         {

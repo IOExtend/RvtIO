@@ -300,6 +300,41 @@ public class RevisionDiffTests
         Assert.Equal(2, diff.UnchangedCount);
     }
 
+    [Theory]
+    [InlineData("autodesk.spec.aec.hvac:viscosity-1.0.0", null)]
+    [InlineData("autodesk.spec.aec.hvac:pressure-1.0.0", "Pa")]
+    [InlineData(null, "Pa")]
+    public void ModifiedParameterReportsUnitFromDecodedSpec(string? rightSpec, string? expectedSymbol)
+    {
+        var left = BuildDoc(ProjectGuidA, [MakeElement(900, "autodesk.spec.aec.hvac:pressure-1.0.0", 5.4864)]);
+        var right = BuildDoc(ProjectGuidA, [MakeElement(901, rightSpec, 4.25)]);
+
+        var diff = RvtRevisionDiffer.Compare(left, right, new RvtDiffOptions { IncludeDisplayFormattingDifferences = true });
+
+        var change = Assert.Single(Assert.Single(diff.Modified).ParameterChanges);
+        Assert.Equal("NAME:Reading", change.Key);
+        Assert.Equal("modified", change.ChangeKind);
+        Assert.Equal("18 Pa", change.OldDisplayValue);
+        Assert.Equal(4.25, change.NewValue);
+        Assert.Equal(expectedSymbol, change.UnitSymbol);
+        if (rightSpec is not null && expectedSymbol is null)
+            Assert.Equal("4.25", change.NewDisplayValue);
+
+        static Element MakeElement(int parameterId, string? spec, double value)
+        {
+            var parameter = new Parameter
+            {
+                Id = parameterId,
+                Definition = new Definition { Id = parameterId, Name = "Reading" },
+                StorageType = StorageType.Double,
+                Value = value,
+            };
+            if (spec != null)
+                parameter.SetDisplayUnits(RvtFileReader.DisplayUnits(spec, null)!);
+            return new Element { Id = 100, UniqueId = "uid-reading", Parameters = [parameter] };
+        }
+    }
+
     [Fact]
     public void ControlledEdits_DetectAdditionsDeletionsParametersPlacementGeometryAndRelationships()
     {
