@@ -1,4 +1,6 @@
 using System.Text;
+using RvtIO.Internal;
+using RvtIO.Model;
 using RvtIO.Parsing;
 using Xunit;
 
@@ -159,6 +161,46 @@ public class WideSceneMetadataTests
         var native = reader.Build(walk, 61);
         Assert.False(native?.Fields.ContainsKey(WideNativeParams.ColumnLevelKey + "0.level") ?? false);
         Assert.False(native?.Fields.ContainsKey(WideNativeParams.ColumnLevelKey + "1.level") ?? false);
+    }
+
+    // FaceRoof and FaceWall keep their mass faces inline, so the number of them stands for the pointer of the other hosts
+    [Theory]
+    [InlineData(1604, "FaceRoof", 1, 1)]
+    [InlineData(1604, "FaceRoof", 0, 0)]
+    [InlineData(1623, "FaceWall", 2, 1)]
+    [InlineData(1623, "FaceWall", 0, 0)]
+    [InlineData(1604, "FaceRoof", -1, null)] // a list that is cut short
+    [InlineData(1623, "FaceWall", -1, null)]
+    public void AFaceHostOfAWideFileCountsItsMassFaces(int r22, string name, int faces, int? related)
+    {
+        var schema = new SchemaDocument
+        {
+            Classes =
+            [
+                Class(20, "ElementId"),
+                Class(21, "Identifier", Field("m_id64", 11)),
+                Class(66, "DefiningFaceRefs", Field("m_aFaces", 14, 80, reference: 67)),
+                Class(67, "GeomRef", Field("m_geomTag", 4)),
+                Class(68, name, Field("m_definingFaceRefs", 14, reference: 66)),
+            ],
+        };
+        var reader = new WideNativeParams(schema, captureSceneMetadata: true);
+        using var payload = new MemoryStream();
+        using var writer = new BinaryWriter(payload);
+        writer.Write((ushort)68);
+        writer.Write(faces < 0 ? 2 : faces);
+        for (int i = 0; i < Math.Abs(faces); i++) writer.Write(100 + i);
+        byte[] data = payload.ToArray();
+        var walk = reader.Walker.Run(data, 0, data.Length, 68);
+        var native = reader.Build(walk, 68);
+
+        Assert.Equal(faces >= 0, walk.Exact);
+        var element = new Element { Id = 10, CategoryId = -2000035 };
+        var state = new ParsingState();
+        if (native != null) state.NativeParams[10] = native;
+        state.ElemClassIdx[10] = (ushort)r22;
+        ElementBuilder.ApplyNativeParams(new RevitFileInfo { Elements = [element] }, state);
+        Assert.Equal(related, element.ReadParameters.SingleOrDefault(parameter => parameter.Id == -1001713)?.Value);
     }
 
     private static SchemaClass Class(int id, string name, params SchemaField[] fields) =>

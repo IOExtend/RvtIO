@@ -8397,12 +8397,19 @@ internal static partial class TfBlockDeserializer
                 if (f.Ref.HasValue) // inline struct
                 {
                     var sub = SerializationFields(f.Ref.Value) ?? throw Fail;
+                    // FaceRoof and FaceWall keep their mass faces inline: the count of them is the value of the field that holds them.
+                    int massFacesAt = f is { Name: "m_definingFaceRefs" } && sub is [{ Name: "m_aFaces", Mods: 80 }] ? c.Pos : -1;
                     // Name-based captures stay off inside inline structs; only keyed fields are merged.
                     var sink = capture != null && (CaptureAllFields || NativeFieldParameters.DeclaringClasses.Contains(f.Ref.Value)
                             || DerivedInputDeclaringClasses.Contains(f.Ref.Value))
                         ? new NativeParams() : null;
                     foreach (var sf in CollectionsMarshal.AsSpan(sub)) ReadField(c, sf, queue, depth + 1, sink);
                     if (sink != null) MergeKeyed(sink, capture!);
+                    if (massFacesAt >= 0 && capture != null && CaptureFieldKey(f) is { } facesKey)
+                    {
+                        uint faces = BitConverter.ToUInt32(c.D, massFacesAt);
+                        capture.Fields[facesKey] = faces == uint.MaxValue ? 0 : (int)faces;
+                    }
                     return;
                 }
                 uint handle = ReadPoly(c, queue);

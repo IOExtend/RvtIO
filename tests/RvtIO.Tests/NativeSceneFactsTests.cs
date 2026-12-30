@@ -36,6 +36,74 @@ public class NativeSceneFactsTests
     }
 
     [Theory]
+    [InlineData(1604, 1)]
+    [InlineData(1604, 0)]
+    [InlineData(1623, 3)]
+    [InlineData(1623, 0)]
+    public void AFaceHostCountsTheMassFacesItKeepsInline(int recordClass, int faces)
+    {
+        byte[] block = FaceHost((ushort)recordClass, faces);
+        var fields = TfBlockDeserializer.ExtractParams(block, 0, BitConverter.ToUInt32(block, 8), (ushort)recordClass)!.Fields;
+        Assert.Equal(faces, fields[recordClass + ":m_definingFaceRefs"]);
+    }
+
+    [Theory]
+    [InlineData(1604)]
+    [InlineData(1623)]
+    public void AListOfMassFacesThatIsNotReadIsNotCounted(int recordClass)
+    {
+        // the count promises more faces than the block holds
+        byte[] block = FaceHost((ushort)recordClass, faces: 0, declared: 1000);
+        var native = TfBlockDeserializer.ExtractParams(block, 0, BitConverter.ToUInt32(block, 8), (ushort)recordClass);
+        Assert.False(native?.Fields.ContainsKey(recordClass + ":m_definingFaceRefs") == true);
+    }
+
+    // The root of a FaceRoof or FaceWall of the 2022 layout with every field empty but the list of its defining faces.
+    private static byte[] FaceHost(ushort classId, int faces, int? declared = null)
+    {
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream);
+        writer.Write(100u);
+        writer.Write(0u);
+        writer.Write(0u);
+        writer.Write(classId);
+        foreach (var field in TfBlockDeserializer.SerializationFields(classId)!) Write(field);
+        writer.Write(0u);
+        byte[] block = stream.ToArray();
+        uint size = (uint)block.Length - 16;
+        BitConverter.GetBytes(size).CopyTo(block, 8);
+        BitConverter.GetBytes(size).CopyTo(block, block.Length - 4);
+        return block;
+
+        void Write(TfBlockDeserializer.TfField field)
+        {
+            if (field.Name == "m_aFaces")
+            {
+                writer.Write(declared ?? faces);
+                for (int i = 0; i < faces; i++)
+                    foreach (var part in TfBlockDeserializer.SerializationFields(field.Ref!.Value)!) Write(part);
+                return;
+            }
+            if (field.Mods >> 4 is 5 or 6) { writer.Write(0u); return; }
+            for (int index = 0; index < (field.Mods >> 4 == 1 ? field.Cnt!.Value : 1); index++)
+                switch (field.Type)
+                {
+                    case 1: case 2: writer.Write((byte)0); break;
+                    case 3: writer.Write((short)0); break;
+                    case 4: case 5: case 6: writer.Write(0); break;
+                    case 7: case 11: writer.Write(0d); break;
+                    // Trf.m_3x3: three rows of three doubles
+                    case 13 when field.Name == "m_3x3": writer.Write(new byte[72]); return;
+                    case 14 when (field.Mods & 15) == 0 && field.Ref is not null and not 20:
+                        foreach (var nested in TfBlockDeserializer.SerializationFields(field.Ref.Value)!) Write(nested);
+                        break;
+                    case 14: writer.Write(field.Ref == 20 ? -1 : 0); break;
+                    default: throw new InvalidOperationException($"{field.Declaring}:{field.Name} {field.Type}");
+                }
+        }
+    }
+
+    [Theory]
     [InlineData(70, 70, 70, 70, 70)]
     [InlineData(70, 70, 70, 71, null)]
     public void BorderMullionsOfACurtainWallTypeAreKnownWhenAllAreTheSame(int a, int b, int c, int d, int? expected)
