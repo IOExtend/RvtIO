@@ -64,10 +64,13 @@ public class SceneParametersTests
     };
 
     private static List<(string Name, string Text)> ReadType(string recordClass, HostTypeFields fields, params Element[] others)
+        => ReadTypeWithWidth(recordClass, fields, null, others);
+
+    private static List<(string Name, string Text)> ReadTypeWithWidth(string recordClass, HostTypeFields fields, double? validatedWidth, params Element[] others)
     {
         var type = new Element
         {
-            Id = 1, NativeRootClassName = recordClass, SerializedHostTypeFields = fields,
+            Id = 1, NativeRootClassName = recordClass, SerializedHostTypeFields = fields, ValidatedWallTypeThicknessFeet = validatedWidth,
             // the reader's estimate, which the stored structure replaces
             Parameters = [new Parameter { Id = (int)BuiltInParameter.ANALYTICAL_ROUGHNESS, Value = 3, IsApproximate = true, StorageType = StorageType.Integer }],
         };
@@ -86,7 +89,16 @@ public class SceneParametersTests
             ("Wrapping at Ends", "Exterior"), ("Wrapping at Inserts", "Both"), ("Structural Material", "Wool"),
             ("Absorptance", "0.1"), ("Roughness", "1"), ("Thermal Resistance (R)", "2.94118 (m\u00B2\u00B7K)/W"),
             ("Heat Transfer Coefficient (U)", "0.34 W/(m\u00B2\u00B7K)"), ("Thermal Mass", "14.2 kJ/(m\u00B2\u00B7K)"),
-        ], ReadType("BasicWallType", fields, Material(20, "Wool", 30), ThermalAsset(30)));
+        ], ReadTypeWithWidth("BasicWallType", fields, 0.1 / 0.3048, Material(20, "Wool", 30), ThermalAsset(30)));
+    }
+
+    [Fact]
+    public void WallWidthIsTheValidatedWidthAndIsLeftOutWhenNotVerified()
+    {
+        // a vertically compound wall: its layers add up to twice the width its record decodes
+        var fields = new HostTypeFields(-1, 0, 2, 1, -1) { Layers = [(0.375, 20), (0.375, 20)] };
+        Assert.Equal([("Width", "114.3 mm")], ReadTypeWithWidth("BasicWallType", fields, 0.375, Material(20, "Wool")).Where(p => p.Name == "Width"));
+        Assert.DoesNotContain("Width", ReadTypeWithWidth("BasicWallType", fields, null, Material(20, "Wool")).Select(p => p.Name));
     }
 
     [Fact]
@@ -99,6 +111,24 @@ public class SceneParametersTests
         Assert.Equal("0 W/(m\u00B2\u00B7K)", none[3].Text);
         var two = ReadType("CompoundCeilingType", fields, Material(20, "Wool", 30, 31), ThermalAsset(30), ThermalAsset(31));
         Assert.Equal(["Thickness", "Coarse Scale Fill Color"], two.Select(p => p.Name));
+    }
+
+    [Fact]
+    public void ThermalValuesAreAbsentWhenAnAssetIsNotReadOrHoldsTheUnsetSentinel()
+    {
+        var fields = new HostTypeFields(-1, 0, 2, 1, -1) { Layers = [(0.328, 20)] };
+        // the thermal asset of the material is not in the read: nothing is known, so no zero is shown
+        var unread = ReadType("BasicWallType", fields, Material(20, "Wool", 30, 31), ThermalAsset(30));
+        Assert.DoesNotContain("Thermal Resistance (R)", unread.Select(p => p.Name));
+        // an unset conductivity gives no resistance; an unset specific heat gives no mass, and the resistance stays
+        var conductivity = ThermalAsset(30);
+        conductivity.Parameters[1] = Stored(BuiltInParameter.PHY_MATERIAL_PARAM_THERMAL_CONDUCTIVITY, 1e30);
+        Assert.DoesNotContain("Thermal Resistance (R)", ReadType("BasicWallType", fields, Material(20, "Wool", 30), conductivity).Select(p => p.Name));
+        var heat = ThermalAsset(30);
+        heat.Parameters[3] = Stored(BuiltInParameter.PHY_MATERIAL_PARAM_STRUCTURAL_SPECIFIC_HEAT, 1e30);
+        var listed = ReadType("BasicWallType", fields, Material(20, "Wool", 30), heat).Select(p => p.Name);
+        Assert.Contains("Thermal Resistance (R)", listed);
+        Assert.DoesNotContain("Thermal Mass", listed);
     }
 
     [Fact]
@@ -909,6 +939,32 @@ public class SceneParametersTests
         string? text = new SceneParameters(RvtDocument.FromInfo(info)).Read(instance, false)
             .Where(property => property.Name == "Elevation from Level").Select(property => property.Value.Text).SingleOrDefault();
         return text == null ? null : double.Parse(text.Split(' ')[0], System.Globalization.CultureInfo.InvariantCulture) / 304.8;
+    }
+
+    [Fact]
+    public void ElevationOnAnUnleveledHostIsNotTakenFromTheOrigin()
+    {
+        // a roof with no level of the instance: the host adds to the height, so nothing is derived
+        var roof = new Element { Id = 7, NativeRootClassName = "RoofSoffit", CategoryId = (int)BuiltInCategory.OST_RoofSoffit };
+        var instance = HostedInstance();
+        instance.Placement = new InstancePlacement(2, -1, -1, 7, false);
+        Assert.Null(ElevationOf(instance, roof));
+        // a level is the host of the origin, which is the height without a level
+        var level = new Element { Id = 7, CategoryId = (int)BuiltInCategory.OST_Levels };
+        Assert.Equal(1.0, ElevationOf(instance, level));
+    }
+
+    [Fact]
+    public void FloorOffsetIsTakenAsZeroOnlyWhenTheFileStoresIt()
+    {
+        // the offset of the floor is not stored: it is not known to be zero
+        var floor = new Element
+        {
+            Id = 7, NativeRootClassName = "Floor", CategoryId = (int)BuiltInCategory.OST_Floors,
+            Parameters = [new Parameter { Id = (int)BuiltInParameter.FLOOR_HEIGHTABOVELEVEL_PARAM, Value = 0.0, StorageType = StorageType.Double },
+                Reference(BuiltInParameter.LEVEL_PARAM, 5)],
+        };
+        Assert.Null(ElevationOf(HostedInstance(), floor));
     }
 
     [Fact]

@@ -59,7 +59,8 @@ internal sealed partial class SceneParameters
         {
             if (plane.SketchPlaneDatumId == -1 && !parameters.Exists(parameter => parameter is { Id: (int)BuiltInParameter.SKETCH_PLANE_PARAM, Value: string }))
                 yield return ((int)BuiltInParameter.SKETCH_PLANE_PARAM, "Work Plane", "<not associated>");
-            if (parameters.Find(parameter => parameter.Id == (int)BuiltInParameter.STRUCTURAL_BEAM_ORIENTATION) is { Value: (0 or 1) and var side } orientation
+            // A beam on an arc drive curve lists no Orientation; a curve of another class is not observed, so it is not listed either.
+            if ((element.FamilyDriverCurveClass is null or "GLine") && parameters.Find(parameter => parameter.Id == (int)BuiltInParameter.STRUCTURAL_BEAM_ORIENTATION) is { Value: (0 or 1) and var side } orientation
                 && IsStored(orientation))
                 yield return ((int)BuiltInParameter.STRUCTURAL_BEAM_ORIENTATION, "Orientation", side is 0 ? "Normal" : "Horizontal");
         }
@@ -146,29 +147,38 @@ internal sealed partial class SceneParameters
 
     private double? ElevationFromLevel(Element element, InstancePlacement placement, Element family)
     {
-        // Without a level it is the height of the origin; with one it is that only where the host adds nothing to it.
-        if (placement.LevelId <= 0) return placement.ScheduleLevelId <= 0 ? element.InstanceOriginZ : null;
-        if (placement.HostId <= 0) return element.InstanceOriginZ;
-        if (_document.GetElement(placement.HostId) is not { } host) return null;
-        if (host.CategoryId == (int)BuiltInCategory.OST_Levels) return element.InstanceOriginZ;
-        return RecordClass(host) switch
+        // The host decides first: an unresolved host gives nothing, and a host that is not a level keeps its own offset.
+        var host = placement.HostId > 0 ? _document.GetElement(placement.HostId) : null;
+        if (placement.HostId > 0 && host is null) return null;
+        if (host is { CategoryId: not (int)BuiltInCategory.OST_Levels })
         {
-            // shortcut: a floor with its own height offset shifts the value, seen twice; add the offset once more files confirm it.
-            "Floor" when host.ParameterById((int)BuiltInParameter.FLOOR_HEIGHTABOVELEVEL_PARAM)?.Value is 0.0
-                && host.ParameterById((int)BuiltInParameter.LEVEL_PARAM)?.Value is int level && level == placement.LevelId => element.InstanceOriginZ,
-            // An instance in a wall keeps its elevation above the level of the wall.
-            "SWall" when family.FamilyInstancesHaveSill == true => placement.Elevation,
-            _ => null,
-        };
+            if (placement.LevelId <= 0) return null;
+            return RecordClass(host) switch
+            {
+                // shortcut: a floor with its own stored height offset of zero shifts nothing; the offset and the level must both be stored.
+                "Floor" when host.ParameterById((int)BuiltInParameter.FLOOR_HEIGHTABOVELEVEL_PARAM) is { HasRevitValue: true, Value: 0.0 } offset && IsStored(offset)
+                    && host.ParameterById((int)BuiltInParameter.LEVEL_PARAM) is { HasRevitValue: true, Value: int level } levelParameter && IsStored(levelParameter)
+                    && level == placement.LevelId => element.InstanceOriginZ,
+                // An instance in a wall keeps its elevation above the level of the wall.
+                "SWall" when family.FamilyInstancesHaveSill == true => placement.Elevation,
+                _ => null,
+            };
+        }
+        // Without a level it is the height of the origin, unless the schedule names one; with one, the origin is the height.
+        if (placement.LevelId <= 0) return placement.ScheduleLevelId <= 0 ? element.InstanceOriginZ : null;
+        return element.InstanceOriginZ;
     }
 
     /// <summary>What a wall, floor, roof or ceiling type shows of its stored fields, compound structure and layer materials.</summary>
     private IEnumerable<(int Id, string Text)> HostTypeValues(Element type, string? recordClass)
     {
-        if (type.SerializedHostTypeFields is not { } fields || fields.Layers is not { } layers) yield break;
         bool wall = recordClass == "BasicWallType", floor = recordClass == "FloorAttributes";
+        // The width of a wall is the one read from its own record: a vertically compound wall's layers do not add up to it.
+        // Where that width is not verified, no width is listed.
+        if (wall && type.ValidatedWallTypeThicknessFeet is double wallFeet && double.IsFinite(wallFeet) && wallFeet > 0)
+            yield return ((int)BuiltInParameter.WALL_ATTR_WIDTH_PARAM, Number(wallFeet * 304.8, "mm"));
+        if (type.SerializedHostTypeFields is not { } fields || fields.Layers is not { } layers) yield break;
         double width = layers.Sum(layer => layer.Width);
-        if (wall) yield return ((int)BuiltInParameter.WALL_ATTR_WIDTH_PARAM, Number(width * 304.8, "mm"));
         int? thickness = recordClass switch
         {
             "FloorAttributes" => (int)BuiltInParameter.FLOOR_ATTR_DEFAULT_THICKNESS_PARAM,
@@ -213,14 +223,18 @@ internal sealed partial class SceneParameters
         foreach (var (width, id) in layers)
         {
             if (_document.GetElement(id) is not { CategoryId: (int)BuiltInCategory.OST_Materials } material) return null;
+            // An asset the read does not hold may be the thermal one: the absence of a thermal asset is known only when every reference is read.
+            var references = (material.References ?? []).Distinct().Select(_document.GetElement).ToList();
+            if (references.Exists(asset => asset is null)) return null;
             // Only a thermal asset has an emissivity.
-            var assets = (material.References ?? []).Distinct().Select(_document.GetElement).Where(asset =>
+            var assets = references.Where(asset =>
                 asset?.CategoryId == PropertySetCategory
                 && asset.ReadParameters.Any(p => p.Id == (int)BuiltInParameter.THERMAL_MATERIAL_PARAM_EMISSIVITY)).Take(2).ToList();
             if (assets.Count == 0) continue;
             if (assets.Count > 1) return null;
+            // A value counts only when Revit stores it: the unset sentinel of a double is a finite number too.
             double? Asset(BuiltInParameter parameter) =>
-                assets[0]!.ReadParameters.FirstOrDefault(p => p.Id == (int)parameter)?.Value is double v && double.IsFinite(v) && v > 0 ? v : null;
+                assets[0]!.ReadParameters.FirstOrDefault(p => p.Id == (int)parameter) is { HasRevitValue: true, Value: double v } && double.IsFinite(v) && v > 0 ? v : null;
             if (Asset(BuiltInParameter.PHY_MATERIAL_PARAM_THERMAL_CONDUCTIVITY) is not double conductivity) return null;
             // Feet over W/(m·K)/0.3048 is m²·K/W; feet times the stored density and specific heat is J/(m²·K).
             resistance += width / conductivity;

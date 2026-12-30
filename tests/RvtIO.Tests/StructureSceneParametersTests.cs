@@ -75,6 +75,23 @@ public class StructureSceneParametersTests
         Assert.Equal(expected, string.Join(";", Read(beam, plane).Where(property => property.Name != "Export to IFC").Select(property => property.Name + "=" + property.Text)));
     }
 
+    // the drive curve of the beam decides: an arc lists no Orientation
+    [Theory]
+    [InlineData("GLine", "Orientation=Normal")]
+    [InlineData(null, "Orientation=Normal")]
+    [InlineData("GArc", "")]
+    [InlineData("GHermiteSpline", "")]
+    public void FramingOnAnArcDriveCurveListsNoOrientation(string? curve, string expected)
+    {
+        var beam = new Element
+        {
+            Id = 1, NativeRootClassName = "FamilyInstance", CategoryId = (int)BuiltInCategory.OST_StructuralFraming, AssocSketchPlaneId = 2,
+            FamilyDriverCurveClass = curve, Parameters = [Stored(BuiltInParameter.STRUCTURAL_BEAM_ORIENTATION, 0)],
+        };
+        var plane = new Element { Id = 2, NativeRootClassName = "SketchPlane", SketchPlaneDatumId = 7 };
+        Assert.Equal(expected, string.Join(";", Read(beam, plane).Where(property => property.Name != "Export to IFC").Select(property => property.Name + "=" + property.Text)));
+    }
+
     [Fact]
     public void VerticalColumnListsItsStyleBaseOffsetAndLength()
     {
