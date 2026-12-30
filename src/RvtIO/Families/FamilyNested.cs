@@ -164,7 +164,12 @@ internal static class FamilyNested
         var cleanedSymbols = records.Symbols?.Select(symbol =>
         {
             var wanted = WantedForSymbol(symbol);
-            return symbol with { Associations = [.. symbol.Associations.Where(a => !Idle(a, symbol.Id, wanted))] };
+            var used = symbol.Associations.Where(a => !Idle(a, symbol.Id, wanted)).ToList();
+            return used.Count == symbol.Associations.Count ? symbol : symbol with
+            {
+                Associations = used,
+                OriginalAssociations = symbol.OriginalAssociations ?? symbol.Associations,
+            };
         }).ToList();
         // A text a loaded family uses is given to it by the text of each type of the host.
         var texts = associations.Concat(cleanedSymbols?.SelectMany(s => s.Associations) ?? []).Select(a => a.FamilyParameterId).Distinct()
@@ -450,7 +455,10 @@ internal static class FamilyNested
         IEnumerable<(long, long)> Bound(IEnumerable<FamilyAssociation> associations) => Paired(associations
             .Where(a => a.ElementPropertyId != -1).Select(a => a with
             { ElementPropertyId = pairs.GetValueOrDefault(a.ElementPropertyId, a.ElementPropertyId) }));
-        if (!Bound(symbol.Associations).SequenceEqual(Bound(SymbolAssociations(placement, host)))) return null;
+        // An identical binding can be idle on only one side. Check the original bindings too, but only forward the live ones.
+        if (!Bound(symbol.Associations).SequenceEqual(Bound(SymbolAssociations(placement, host)))
+            && !Bound(symbol.OriginalAssociations ?? symbol.Associations)
+                .SequenceEqual(Bound(SymbolAssociations(placement, host, beforePruning: true)))) return null;
         // An instance keeps its own numbers when its type changes, and which those are is not read: each number of the instance
         // that nothing gives must be one the chosen symbol holds, and the same where the saved family had it.
         var given = GivenByHost(swapped, placement with { SymbolId = symbol.Id, MasterSymbolId = symbol.Id }, host);
@@ -1167,9 +1175,11 @@ internal static class FamilyNested
             .Concat(SymbolAssociations(placement, host))
             .Distinct();
 
-    private static IEnumerable<FamilyAssociation> SymbolAssociations(FamilyPlacement placement, FamilyRecords host) =>
+    private static IEnumerable<FamilyAssociation> SymbolAssociations(FamilyPlacement placement, FamilyRecords host,
+        bool beforePruning = false) =>
         new[] { placement.SymbolId, placement.MasterSymbolId }.Distinct()
-            .SelectMany(id => host.Symbols!.Single(symbol => symbol.Id == id).Associations);
+            .Select(id => host.Symbols!.Single(symbol => symbol.Id == id))
+            .SelectMany(symbol => beforePruning ? symbol.OriginalAssociations ?? symbol.Associations : symbol.Associations);
 
     /// <summary>The faces of the loaded family in the frame of the host, for each form and face of its model: the point of
     /// the loaded family <c>p</c> stands at <c>origin + Σ p[c]·basis[c]</c>. A mirror turns the corners of a face the other

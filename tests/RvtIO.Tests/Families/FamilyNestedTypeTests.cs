@@ -270,6 +270,37 @@ public sealed class FamilyNestedTypeTests
         Assert.Equal("given", Assert.Single(cleaned.HostTexts[Caption]));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void MatchingSymbolBindingsSurvivePruningEvenWhenOnlyTheSavedFamilyReadsTheText(bool chosenReads)
+    {
+        var (host, saved, chosen, types) = SelectableText(chosenReads, chosenSelected: true);
+        var walk = new WideBlockWalker.Walk();
+        walk.Captures.Add(new("formula-reference", default, Caption, 0, null, false, 0, "ParameterExpression", "formula-reference"));
+        saved = saved with { Formulas = new FamilyFormulas(null!, walk, saved.Formulas.Declarations.ToDictionary(), []) };
+        chosen = chosen with { Link = chosen.Link with { HostToNested = new Dictionary<long, long> { [HostCaption] = 14 } } };
+        host = host with
+        {
+            Associations = [.. host.Associations.Where(a => a.ElementPropertyId == -1)],
+            Symbols = [.. host.Symbols!.Select(symbol => symbol with { Associations = [new(symbol.Id, HostCaption, Caption)] })],
+        };
+        var cleaned = FamilyNested.WithoutIdleTexts(host, [saved, chosen], types);
+        var selected = cleaned.Symbols!.Single(symbol => symbol.Id == Other);
+        Assert.Single(cleaned.Symbols!.Single(symbol => symbol.Id == Saved).Associations);
+        Assert.Equal(chosenReads, selected.Associations.Count != 0);
+        var values = new Dictionary<long, double>();
+        var shape = new NestedShape
+        {
+            Link = chosen.Link, Model = new FamilyModel([], [], []), Formulas = chosen.Formulas,
+            TypeValues = values, Types = [values], Matched = [(Solid, default, new GeoFace([0, 0, 0], [0, 0, 1]))],
+        };
+        var was = new NestedShape { Link = saved.Link, Model = shape.Model, Formulas = saved.Formulas, TypeValues = values };
+        var placement = new FamilyPlacement(Instance, Saved, Saved, [], [[1, 0, 0], [0, 1, 0], [0, 0, 1]], null);
+
+        Assert.NotNull(FamilyNested.Swapped(shape, was, saved, chosen, selected, placement, cleaned, _ => 0));
+    }
+
     // The association kept for the chosen family gives it the host text by the caption of the same name.
     [Fact]
     public void AKeptTextReachesTheChosenShapeThatReadsIt()
