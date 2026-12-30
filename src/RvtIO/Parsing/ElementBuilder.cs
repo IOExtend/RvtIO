@@ -5172,7 +5172,7 @@ internal static partial class ElementBuilder
             if (e.SerializedGroupId == null && StoredGroupMembership(recordClass, np) is int groupId)
                 e.SerializedGroupId = groupId;
             // A scene read of the source records has no member list of the group: the member itself names it.
-            if (e.SerializedGroupId is int definition && templateIds.Contains(definition))
+            if (e.SerializedGroupId is int namedGroup && templateIds.Contains(namedGroup))
                 e.IsGroupTemplate = true;
             if (np.Fields.TryGetValue("1080:m_mainDesignOption", out int primaryOption)) e.NativePrimaryDesignOptionId = primaryOption;
             if (np.Fields.TryGetValue("1074:m_DesignOptionSetId", out int optionSet)) e.NativeDesignOptionSetId = optionSet;
