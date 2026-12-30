@@ -19,6 +19,8 @@ rvtio project.rvt project.full.json --json-full
 rvtio project.rvt project.parameters.ifc --ifc-revit-parameters
 ```
 
+The full JSON dump is written without indentation by default; add `--json-indent` to restore the indented format.
+
 Run `rvtio --help` for all options. The exit codes and the `--report` file are described in [Export report and exit codes](export-report.md).
 
 ## Library

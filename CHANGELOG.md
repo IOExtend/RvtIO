@@ -6,6 +6,10 @@ API between minor releases.
 
 ## [Unreleased]
 
+### Changed
+
+- Full JSON dumps (`--json-full` and `--full-json`) omit indentation by default. Add `--json-indent` for the previous formatting; JSON values and order are unchanged (#491).
+
 ### Fixed
 
 - The type of a curtain wall mullion has its profile (`MULLION_PROFILE`) and, unless it is a corner mullion, its position
