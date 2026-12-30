@@ -115,7 +115,7 @@ internal static partial class TfBlockDeserializer
             {
                 uint handle = ReadU32(c);
                 if (handle == 0) { values.Add(null); continue; }
-                if (!c.Take(2) || BitConverter.ToUInt16(c.D, c.Pos - 2) != 1859
+                if (!c.Take(2) || CanonicalTag(BitConverter.ToUInt16(c.D, c.Pos - 2)) != 1859
                     || queued >= field.QueuedObjects.Count) throw Fail;
                 values.Add(field.QueuedObjects[queued++]);
             }

@@ -105,6 +105,7 @@ public class StairComponentTypeAssociationTests
     [InlineData("resolved_monolithic_type", true, true)]
     [InlineData("legacy_assembled_family", true, false)]
     [InlineData("legacy_monolithic_family", true, true)]
+    [InlineData("filled_type_parameters", true, true)]
     [InlineData("category_only", false, false)]
     public void TheLengthSurrogateOfARunDoesNotFollowTheResolvedType(string mode, bool rootSeededOnce, bool expected)
     {
@@ -117,6 +118,7 @@ public class StairComponentTypeAssociationTests
             case "resolved_monolithic_type": break;
             case "legacy_assembled_family": run.FamilyName = "Non-Monolithic Run"; break;
             case "legacy_monolithic_family": run.FamilyName = "Monolithic Run"; break;
+            case "filled_type_parameters": (run.FamilyName, run.StairTypeParametersFilled) = ("Non-Monolithic Run", true); break;
         }
         Assert.Equal(expected, IfcExporter.IsRunLengthRuleCurrent(run, "IFCSTAIRFLIGHT", byId, counts));
     }

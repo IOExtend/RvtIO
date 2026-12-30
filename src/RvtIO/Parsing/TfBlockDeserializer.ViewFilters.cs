@@ -23,7 +23,7 @@ internal static partial class TfBlockDeserializer
             switch (field)
             {
                 case { Declaring: 1877, Name: "m_filterElemId", Type: 14, Mods: 0, Ref: 20 }:
-                    id = ReadI32(cursor);
+                    id = ReadElementId(cursor);
                     break;
                 case { Declaring: 1877, Name: "m_bVisibilityFlag", Type: 1, Mods: 0 }:
                     visible = ReadFlag(cursor);
@@ -80,7 +80,7 @@ internal static partial class TfBlockDeserializer
                         item.OfType = ReadI32(cursor) != 0;
                         break;
                     case { Declaring: 2894, Name: "m_parameter", Type: 14, Mods: 0, Ref: 20 }:
-                        item.Parameter = ReadI32(cursor);
+                        item.Parameter = ReadElementId(cursor);
                         break;
                     default:
                         ReadField(cursor, field, queue, 1, null);

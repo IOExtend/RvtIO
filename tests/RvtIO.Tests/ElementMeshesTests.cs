@@ -1,10 +1,13 @@
 using System.Runtime.CompilerServices;
 using RvtIO.BuiltIns;
 using RvtIO.Geometry.Meshing;
+using RvtIO.Gltf;
+using RvtIO.Ifc;
 using RvtIO.Internal;
 using RvtIO.Meshes;
 using RvtIO.Model;
 using RvtIO.Parsing;
+using RvtIO.Scene;
 using Xunit;
 
 namespace RvtIO.Tests;
@@ -137,19 +140,147 @@ public class ElementMeshesTests
     // ---- faces of an earlier state of a solid ----
 
     // The GInfo flags of a Face of the solid as it is, and of one a cut left behind: it lacks the bit of a live face.
-    private const uint LiveFlags = 0x00088204, RetiredFlags = 0x00008204;
+    private const uint LiveFlags = 0x00088204, RetiredFlags = 0x00008204, HiddenFlags = 0x000882E4;
 
-    [Fact]
-    public void AFaceOfAnEarlierStateOfTheSolidIsNotDrawn()
+    // All three visibility bits (0xE0) hide a face; one of them alone does not.
+    [Theory]
+    [InlineData(RetiredFlags, 1)]
+    [InlineData(HiddenFlags, 1)]
+    [InlineData(LiveFlags | 0x20u, 10)]
+    [InlineData(LiveFlags | 0x60u, 10)]
+    public void AFaceOfAnEarlierStateOfTheSolidOrAHiddenOneIsNotDrawn(uint flags, double area)
     {
         var live = Face([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [0, 0, 1]);
-        var retired = Face([[0, 0, 1], [3, 0, 1], [3, 3, 1], [0, 3, 1]], [0, 0, 1]);
-        (live.GInfoFlags, retired.GInfoFlags) = (LiveFlags, RetiredFlags);
+        var other = Face([[0, 0, 1], [3, 0, 1], [3, 3, 1], [0, 3, 1]], [0, 0, 1]);
+        (live.GInfoFlags, other.GInfoFlags) = (LiveFlags, flags);
 
-        var element = Assert.Single(ElementMeshes.Extract(Document(Product(1, new GeometryData { Faces = [live, retired] }))).Elements);
+        var element = Assert.Single(ElementMeshes.Extract(Document(Product(1, new GeometryData { Faces = [live, other] }))).Elements);
 
+        Assert.Equal(area, Area(element.Meshes), 9);
+        Assert.Equal(MeshCoverage.Complete, element.Coverage);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AVisibleUnfilledFaceOutranksItsHiddenFilledCopy(bool hiddenFirst)
+    {
+        var visible = QuadAt(0, 1, 0x00088004);
+        var hidden = QuadAt(0, 1, HiddenFlags);
+        var block = new GRepData
+        {
+            IsOpenSurface = true,
+            Faces = [hiddenFirst ? hidden : visible, hiddenFirst ? visible : hidden, QuadAt(1, 1, LiveFlags)],
+        };
+        var element = Assert.Single(ElementMeshes.Extract(Document(Product(1, ElementBuilder.BuildGeometryData(block)))).Elements);
+
+        Assert.Equal(2, Area(element.Meshes), 9);
+        Assert.Equal(MeshCoverage.Complete, element.Coverage);
+    }
+
+    [Fact]
+    public void LosingOnlyHiddenDuplicatesDoesNotKeepTheUntakenMesh()
+    {
+        var block = new GRepData
+        {
+            IsOpenSurface = true,
+            Faces = [.. Enumerable.Range(0, 4).Select(z => QuadAt(z, 1, HiddenFlags)),
+                .. Enumerable.Range(0, 5).Select(z => QuadAt(z, 2, LiveFlags)), QuadAt(100, -3, LiveFlags)],
+        };
+        var element = Assert.Single(ElementMeshes.Extract(Document(Product(1, ElementBuilder.BuildGeometryData(block)))).Elements);
+
+        Assert.Equal(4, element.Meshes.SelectMany(mesh => mesh.Positions.Where((_, i) => i % 3 == 2)).Max());
+        Assert.Equal(5, Area(element.Meshes), 9);
+        Assert.Equal(MeshCoverage.Complete, element.Coverage);
+    }
+
+    // Hidden faces of node 1 that a copy of another node draws keep node 1 covered, so its later faces are not missing.
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(0, true)]
+    [InlineData(2, false)]
+    public void ANodeWhoseHiddenFacesACopyDrawsIsNotMissing(int copyNode, bool ownFirst)
+    {
+        static IEnumerable<GRepFace> Quads(int node, uint flags) => Enumerable.Range(0, 4).Select(z => QuadAt(z, node, flags));
+        var copies = Quads(copyNode, LiveFlags);
+        var own = Quads(1, LiveFlags);
+        var block = new GRepData
+        {
+            IsOpenSurface = true,
+            Faces = [.. Quads(1, HiddenFlags), .. ownFirst ? own : copies, .. ownFirst ? copies : own, QuadAt(100, -3, LiveFlags)],
+        };
+        var element = Assert.Single(ElementMeshes.Extract(Document(Product(1, ElementBuilder.BuildGeometryData(block)))).Elements);
+
+        Assert.Equal(3, element.Meshes.SelectMany(mesh => mesh.Positions.Where((_, i) => i % 3 == 2)).Max());
+        Assert.Equal(4, Area(element.Meshes), 9);
+        Assert.Equal(MeshCoverage.Complete, element.Coverage);
+    }
+
+    [Theory]
+    [InlineData(4, LiveFlags, 50, 5)]
+    [InlineData(4, HiddenFlags, 3, 4)]
+    [InlineData(3, HiddenFlags, 2, 3)]
+    public void HidingARetainedFaceDoesNotRevealTheUntakenMesh(int duplicates, uint flags, int lastZ, int area)
+    {
+        IEnumerable<GRepFace> Quads(int node) => Enumerable.Range(0, duplicates).Select(z => QuadAt(z, node, LiveFlags));
+        var block = new GRepData
+        {
+            IsOpenSurface = true,
+            Faces = [QuadAt(50, 1, flags), .. Quads(2), .. Quads(1), QuadAt(100, -3, LiveFlags)],
+        };
+        var element = Assert.Single(ElementMeshes.Extract(Document(Product(1, ElementBuilder.BuildGeometryData(block)))).Elements);
+
+        Assert.Equal(lastZ, element.Meshes.SelectMany(mesh => mesh.Positions.Where((_, i) => i % 3 == 2)).Max());
+        Assert.Equal(area, Area(element.Meshes), 9);
+        Assert.Equal(MeshCoverage.Complete, element.Coverage);
+    }
+
+    // What a cut retired is not missing geometry: the unfilled box a curtain wall keeps of its body repeats those faces.
+    [Fact]
+    public void ARetiredFaceKeepsItsNodeFromBeingMissing()
+    {
+        static IEnumerable<GRepFace> Quads(uint flags) => Enumerable.Range(0, 4).Select(z => QuadAt(z, 1, flags));
+        var block = new GRepData
+        {
+            IsOpenSurface = true,
+            Faces = [.. Quads(RetiredFlags), .. Quads(0x00088004), QuadAt(50, 1, LiveFlags), QuadAt(100, -3, LiveFlags)],
+        };
+        var element = Assert.Single(ElementMeshes.Extract(Document(Product(1, ElementBuilder.BuildGeometryData(block)))).Elements);
+
+        Assert.Equal(50, element.Meshes.SelectMany(mesh => mesh.Positions.Where((_, i) => i % 3 == 2)).Max());
         Assert.Equal(1, Area(element.Meshes), 9);
         Assert.Equal(MeshCoverage.Complete, element.Coverage);
+    }
+
+    private static GRepFace QuadAt(int z, int node, uint flags) => new()
+    {
+        Origin = [0, 0, z], XVector = [0, 0, 1], Vertices = [[0, 0, z], [1, 0, z], [1, 1, z], [0, 1, z]],
+        GeometryNode = node, SourceFace = (uint)(z + 1), GInfoFlags = flags,
+    };
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void AVisibleUntakenCopyDoesNotRemoveTheIfcCap(IfcSchema schema)
+    {
+        var box = BoxBlock([0, 0, 0], [1, 1, 1]);
+        foreach (var face in box.Faces) face.GInfoFlags = LiveFlags;
+        box.Faces[1].GInfoFlags = HiddenFlags;
+        box.Solids = [new GRepSolid { IsClosed = true, FaceIndices = [0, 1, 2, 3, 4, 5] }];
+        string path = TestFiles.Scratch($"taken-cap-{schema}.ifc");
+        var exporter = new IfcExporter { Profile = IfcProfile.Current, Schema = schema, Timestamp = DateTimeOffset.UnixEpoch };
+        string Export()
+        {
+            var element = Product(1, ElementBuilder.BuildGeometryData(box));
+            exporter.Export(new RevitFileInfo { Elements = [element] }, path);
+            return File.ReadAllText(path);
+        }
+
+        string control = Export();
+        Assert.Contains("=IFCEXTRUDEDAREASOLID(", control);
+
+        box.Faces.Add(box.Faces[1] with { GeometryNode = -3, GInfoFlags = LiveFlags });
+        Assert.Equal(control, Export());
     }
 
     // The body of a curtain wall is nothing but such faces: its panels are what is drawn.
@@ -185,9 +316,11 @@ public class ElementMeshesTests
         Assert.Equal(MeshCoverage.Complete, element.Coverage);
     }
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void AnEarlierFaceOfAPlacedSymbolIsNotDrawn(bool useSymbolPlacements)
+    [InlineData(true, RetiredFlags)]
+    [InlineData(false, RetiredFlags)]
+    [InlineData(true, HiddenFlags)]
+    [InlineData(false, HiddenFlags)]
+    public void AnEarlierOrHiddenFaceOfAPlacedSymbolIsNotDrawn(bool useSymbolPlacements, uint flags)
     {
         var state = new ParsingState();
         var symbol = BoxBlock([0, 0, 0], [1, 2, 3]);
@@ -195,7 +328,7 @@ public class ElementMeshesTests
         symbol.Faces.Add(new GRepFace
         {
             Vertices = [[0, 0, 3], [1, 0, 3], [1, 1, 3], [0, 1, 3]], Origin = [0, 0, 3], XVector = [0, 0, 1],
-            GeometryNode = 1, GInfoFlags = RetiredFlags,
+            GeometryNode = 1, GInfoFlags = flags,
         });
         state.GrepBlocks[SymbolId] = symbol;
         state.GrepBlocks[InstanceId] = new GRepData
@@ -244,6 +377,8 @@ public class ElementMeshesTests
     [InlineData(true, LiveFlags, 5.0)]
     [InlineData(false, RetiredFlags, 4.0)]
     [InlineData(true, RetiredFlags, 4.0)]
+    [InlineData(false, HiddenFlags, 4.0)]
+    [InlineData(true, HiddenFlags, 4.0)]
     public void AVoidFormWithTheOutlineOfAFaceOfTheSolidStandsForIt(bool placed, uint solidFlags, double area)
     {
         const uint OtherSymbolId = 77;
@@ -265,6 +400,50 @@ public class ElementMeshesTests
         var set = ElementMeshes.Extract(document, new ElementMeshOptions { UseSymbolPlacements = false });
 
         Assert.Equal(area, Area(set.Elements.Single(item => item.ElementId == InstanceId).Meshes), 9);
+    }
+
+    // A void does not take the place of the drawn copy that stands for a hidden face with the same outline.
+    [Theory]
+    [InlineData(false, false, 4.0)]
+    [InlineData(true, false, 4.0)]
+    [InlineData(false, true, 5.0)]
+    [InlineData(true, true, 5.0)]
+    public void AVoidFormDoesNotDrawAHiddenFaceNorKeepItsDrawnCopyOut(bool placed, bool drawnCopy, double area)
+    {
+        const uint OtherSymbolId = 77;
+        var state = new ParsingState();
+        GRepFace hidden = Square(1, 0, HiddenFlags), hole = Square(1, 0, 0x00088004, -4000010);
+        List<GRepFace> others = [hole, Square(2, 1, LiveFlags)];
+        if (drawnCopy) others.Add(Square(1, 0, LiveFlags));
+        if (placed)
+        {
+            state.GrepBlocks[SymbolId] = new GRepData { Faces = [hidden] };
+            state.GrepBlocks[OtherSymbolId] = new GRepData { Faces = others };
+            state.GrepBlocks[InstanceId] = new GRepData
+            {
+                Instances = [new GRepInstance { SymbolElemId = SymbolId, Transform = Identity },
+                    new GRepInstance { SymbolElemId = (int)OtherSymbolId, Transform = Identity }],
+            };
+        }
+        else state.GrepBlocks[InstanceId] = new GRepData { Faces = [hidden, .. others] };
+
+        var document = placed ? Built(state, SymbolId, OtherSymbolId) : Built(state);
+        var set = ElementMeshes.Extract(document, new ElementMeshOptions { UseSymbolPlacements = false });
+
+        Assert.Equal(area, Area(set.Elements.Single(item => item.ElementId == InstanceId).Meshes), 9);
+    }
+
+    [Fact]
+    public void AVoidFormDoesNotTakeThePlaceOfTheOutlineThatDrawsAHiddenSuccessorOfARetiredFace()
+    {
+        var state = new ParsingState();
+        state.GrepBlocks[InstanceId] = new GRepData
+        {
+            Faces = [Square(1, 0, RetiredFlags), Square(1, 0, 0x00088004, -4000010), Square(1, 0, 0x00088004), Square(1, 0, HiddenFlags),
+                Square(2, 1, LiveFlags)],
+        };
+
+        Assert.Equal(5, Area(Assert.Single(ElementMeshes.Extract(Built(state)).Elements).Meshes), 9);
     }
 
     // A duplicate that the mesh leaves out with its untaken node does not stand for the void face it matches.
@@ -586,6 +765,43 @@ public class ElementMeshesTests
         }
         ElementBuilder.ApplyComputedHeights(info, null);
         return document;
+    }
+
+    [Fact]
+    public void DeferredPlacedFacesSelectTheSameNodesAsResidentFaces()
+    {
+        const int untakenSymbolId = 3;
+        RvtDocument Build(bool onDemand)
+        {
+            var state = new ParsingState { PlacedFaces = onDemand ? new() : null };
+            state.GrepBlocks[SymbolId] = new GRepData { Faces = [QuadAt(0, 0, HiddenFlags), QuadAt(0, 1, LiveFlags)] };
+            state.GrepBlocks[untakenSymbolId] = new GRepData { Faces = [QuadAt(100, -3, LiveFlags)] };
+            state.GrepBlocks[InstanceId] = new GRepData
+            {
+                Instances = [new GRepInstance { SymbolElemId = SymbolId, Transform = Identity },
+                    new GRepInstance { SymbolElemId = untakenSymbolId, Transform = Identity }],
+            };
+            var document = Built(state, SymbolId, untakenSymbolId);
+            state.PlacedFaces?.Detach(state);
+            state.ReleaseDecodedGeometry();
+            return document;
+        }
+
+        var deferred = Build(onDemand: true);
+        var geometry = deferred.GetElement(InstanceId)!.Geometry!;
+        Assert.NotNull(geometry.FacesOnDemand);
+
+        var options = new RvtSceneOptions { ModelKey = "model" };
+        var cold = RvtSceneReader.Read(deferred, options).Document;
+        _ = geometry.Faces;
+        var warm = RvtSceneReader.Read(deferred, options).Document;
+        var resident = RvtSceneReader.Read(Build(onDemand: false), options).Document;
+
+        var quad = Assert.Single(cold.Geometries);
+        Assert.Equal(4, quad.Vertices.Count);
+        Assert.All(quad.Vertices, vertex => Assert.Equal(0, vertex.Z));
+        Assert.Equal(IOScene.SceneJson.Write(resident), IOScene.SceneJson.Write(warm));
+        Assert.Equal(IOScene.SceneJson.Write(resident), IOScene.SceneJson.Write(cold));
     }
 
     // ---- triangulation ----
@@ -934,6 +1150,32 @@ public class ElementMeshesTests
     }
 
     [Theory]
+    [InlineData(0, false)]
+    [InlineData(1, false)]
+    [InlineData(4, true)]
+    public void OnlyDrawnMissingPatchesCountTowardAGhostNode(int drawnPatches, bool ghost)
+    {
+        static GRepFace Patch(int x, int z, int node, uint handle, bool hidden = false) => new()
+        {
+            Vertices = [[x, 0, z], [x + 1, 0, z], [x, 1, z]], XVector = [0, 0, 1],
+            GeometryNode = node, SourceFace = handle, GInfoFlags = hidden ? 0x000882E4u : 0x00088204u,
+        };
+        var primary = Enumerable.Range(0, 4).Select(i => Patch(i, 0, 2, (uint)i + 10)).ToArray();
+        var duplicates = Enumerable.Range(0, 4).Select(i => Patch(i, 0, 1, (uint)i + 1, i >= drawnPatches));
+        var geometry = ElementBuilder.BuildGeometryData(new GRepData
+        {
+            BoundingBox = [0, 0, 0, 4, 1, 100],
+            Faces = [.. primary.Take(ghost ? 4 : 1), .. duplicates, .. primary.Skip(ghost ? 4 : 1),
+                Patch(0, 4, 2, 14), Patch(0, 100, -3, 15)],
+        })!;
+        var element = Assert.Single(ElementMeshes.Extract(Document(Product(1, geometry))).Elements);
+
+        Assert.Equal(ghost ? MeshCoverage.Partial : MeshCoverage.Complete, element.Coverage);
+        Assert.Equal(ghost ? 100 : 4, element.Meshes.SelectMany(mesh => mesh.Positions.Where((_, i) => i % 3 == 2)).Max());
+        Assert.Equal(ghost ? 3 : 2.5, Area(element.Meshes), 12);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void SymbolPlacedInAnElementWithGhostNodes_IsNotShared(bool archive)
@@ -1006,6 +1248,82 @@ public class ElementMeshesTests
         Assert.False(geometry.HasTakenFaceNode);
         Assert.True(geometry.HasUntakenFaceNode);
         Assert.False(ProductRules.HasOnlyUnfilledFaces(element));
+    }
+
+    [Theory]
+    [InlineData(0, false, false)]
+    [InlineData(0, true, false)]
+    [InlineData(0, false, true)]
+    [InlineData(0, true, true)]
+    [InlineData(2, false, true)]
+    public void ADrawnCopyDoesNotLoseTheTakenNode(int copyNode, bool archive, bool smooth)
+    {
+        using var scratch = new MemoryStream();
+        var faces = new List<GRepFace>
+        {
+            new() { Vertices = [[2, 0, 0], [0, 2, 0], [0, 2, 1], [2, 0, 1]], XVector = [1, 1, 0],
+                GeometryNode = 1, GInfoFlags = 0x000882E4u },
+        };
+        faces.Add(faces[0] with
+        {
+            GeometryNode = copyNode, GInfoFlags = 0x00088204u,
+            Surface = smooth ? ExactSurface.Cylinder([0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], 2) : null,
+        });
+
+        byte[] Glb(bool extraFace)
+        {
+            var body = ElementBuilder.BuildGeometryData(new GRepData
+            {
+                Faces = extraFace ? [.. faces, new GRepFace { Vertices = [[0, 0, 100], [1, 0, 100], [1, 1, 100], [0, 1, 100]],
+                    XVector = [0, 0, 1], GeometryNode = -3, GInfoFlags = 0x00088204u }] : faces,
+            })!;
+            var element = Product(1, body);
+            if (archive) new GeometryFaceStore(new PartitionChunks.Backing(scratch)).Archive(element);
+            var info = new RevitFileInfo { Elements = [element] };
+            if (smooth) info.Family = new RvtIO.Families.FamilyData
+            {
+                Elements = [new RvtIO.Families.FamilyElementFacts(1, "Extrusion", true, true, false, true, false)],
+            };
+            var document = RvtDocument.FromInfo(info);
+            var meshes = ElementMeshes.Extract(document, new ElementMeshOptions { SmoothFamilySurfaces = smooth });
+            var mesh = Assert.Single(Assert.Single(meshes.Elements).Meshes);
+            if (!extraFace)
+            {
+                if (smooth) Assert.True(mesh.Indices.Length > 6);
+                else Assert.Equal(6, mesh.Indices.Length);
+            }
+            return GlbExporter.ExportToBytes(document, meshes);
+        }
+
+        Assert.Equal(Glb(extraFace: false), Glb(extraFace: true));
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void AnUnfilledCopyDrawsOnlyOnceThereIsAnActiveBoundary(bool visibleFirst, bool hasSuccessor)
+    {
+        static GRepFace Quad(int x, uint flags) => new()
+        {
+            Vertices = [[x, 0, 0], [x + 1, 0, 0], [x + 1, 1, 0], [x, 1, 0]],
+            XVector = [0, 0, 1], GeometryNode = 1, GInfoFlags = flags,
+        };
+        var retired = Quad(0, 0x00008004u);
+        var visible = Quad(0, 0x00088004u);
+        var hidden = Quad(0, 0x000882E4u);
+        var other = Quad(2, 0x00088204u);
+
+        byte[] Glb(List<GRepFace> faces)
+        {
+            var body = ElementBuilder.BuildGeometryData(new GRepData { Faces = faces })!;
+            var document = Document(Product(1, body));
+            return GlbExporter.ExportToBytes(document);
+        }
+
+        var actual = Glb(!hasSuccessor ? [retired, visible, other]
+            : visibleFirst ? [retired, visible, hidden, other] : [retired, hidden, visible, other]);
+        Assert.Equal(Glb(hasSuccessor ? [visible, other] : [other]), actual);
     }
 
     private sealed class UnreadableFaces(int count) : IReadOnlyList<GeoFace>
@@ -1592,6 +1910,28 @@ public class ElementMeshesTests
         info.Elements.Add(nested);
 
         Assert.Equal(drawn ? [2, 3] : [], ElementMeshes.Extract(RvtDocument.FromInfo(info)).Elements.Select(element => element.ElementId));
+    }
+
+    // A scene read of the source records keeps no references: the owner of the definition tells it from a placed copy.
+    [Fact]
+    public void TopographyOwnedByAGroupType_IsExcludedWithoutReferences()
+    {
+        static Element Terrain(int id, int owner)
+        {
+            var terrain = Product(id, new GeometryData { Faces = [Face([[0, 0, 0], [1, 0, 0], [1, 1, 0]], [0, 0, 1])] });
+            terrain.CategoryId = (int)BuiltInCategory.OST_Topography;
+            terrain.SerializedOwningElementId = owner;
+            return terrain;
+        }
+        static Element Group(int id, string rootClass) => new()
+        {
+            Id = id, CategoryId = (int)BuiltInCategory.OST_IOSModelGroups, NativeRootClassName = rootClass, NativeRootClassChain = [rootClass],
+        };
+
+        var set = ElementMeshes.Extract(Document(Terrain(1, -1), Terrain(2, 4), Terrain(3, 5),
+            Group(4, "ElementGroupType"), Group(5, "ElementGroup")));
+
+        Assert.Equal([1, 3], set.Elements.Select(element => element.ElementId));
     }
 
     [Fact]

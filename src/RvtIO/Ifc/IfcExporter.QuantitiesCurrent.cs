@@ -989,7 +989,8 @@ public partial class IfcExporter
                     foreach (var parameter in owner.ReadParameters)
                         if (parameter.DefinitionName == name && !parameter.HasNoRevitValue && !parameter.IsApproximate
                             && parameter.Value is double named && (!double.IsFinite(named) || Math.Abs(named) < 1e29) && named > 0
-                            && owner.BoundingBoxDimensionParamIds?.Contains(parameter.Id) != true)
+                            && owner.BoundingBoxDimensionParamIds?.Contains(parameter.Id) != true
+                            && owner.NestedComponentParamIds?.Contains(parameter.Id) != true)
                             return named;
         foreach (int parameterId in parameterIds)
             foreach (Element? owner in new[] { instance, type })
@@ -1007,12 +1008,17 @@ public partial class IfcExporter
     private static Element? TypeOfCurrent(Element element, IReadOnlyDictionary<int, Element> elementsById) =>
         element.FamilyTypeId > 0 && elementsById.TryGetValue(element.FamilyTypeId, out var type) ? type : null;
 
-    /// <summary>The computed host area (HOST_AREA_COMPUTED) or volume of the element in m2 / m3, when the parser holds it.</summary>
+    /// <summary>The computed host area (HOST_AREA_COMPUTED) or volume of the element in m2 / m3, when the parser holds it. A value the
+    /// parser measured itself on the stored solids is left out: the quantities measure the exported geometry of such an element.</summary>
     private static double? ComputedHostAreaCurrent(Element element) =>
-        ExactParameterFeetCurrent(element, null, HostAreaComputedParameterId) * SquareFeetToSquareMetres;
+        StoredHostQuantityFeetCurrent(element, HostAreaComputedParameterId) * SquareFeetToSquareMetres;
 
     private static double? ComputedHostVolumeCurrent(Element element) =>
-        ExactParameterFeetCurrent(element, null, HostVolumeComputedParameterId) * CubicFeetToCubicMetres;
+        StoredHostQuantityFeetCurrent(element, HostVolumeComputedParameterId) * CubicFeetToCubicMetres;
+
+    private static double? StoredHostQuantityFeetCurrent(Element element, int parameterId) =>
+        element.ReadParameters.Any(parameter => parameter.Id == parameterId && parameter.IsMeasuredOnSolids)
+            ? null : ExactParameterFeetCurrent(element, null, parameterId);
 
     /// <summary>Volume (m3) and surface area (m2) summed over all the shells of the element's decoded geometry.</summary>
     private static (double Volume, double Area)? SolidTotalsCurrent(IReadOnlyList<ShellInfo> shells) =>
@@ -1151,7 +1157,10 @@ public partial class IfcExporter
         }
         if (wall is not { CategoryId: -2000011, RootClassName: "SWall", SerializedSystemTypeId: > 0 and int typeId }
             || !elements.TryGetValue(typeId, out var type) || type.SerializedSystemTypeClassId != 512) return result;
-        if (wall.CuttingElementIds is { Count: > 0 } cutters)
+        // A step that embeds another wall (class 4138) or cuts by the shadow of an insert (class 4155) is no through-cut:
+        // the volume is measured on the closed body below.
+        bool measuredBody = wall.ReadByOwnSchema && wall.CutOutSteps?.Any(step => step.ClassId is 4138 or 4155) == true;
+        if (wall.CuttingElementIds is { Count: > 0 } cutters && !measuredBody)
         {
             if (wall.CutOutSteps is not { Count: > 0 } steps
                 || steps.Any(step => step.Cutout && step.ClassId != 4137)
@@ -1868,6 +1877,7 @@ public partial class IfcExporter
         IReadOnlyDictionary<int, Element> elementsById, IReadOnlyDictionary<int, int> occurrenceCounts)
     {
         if (ifcType != "IFCSTAIRFLIGHT" || !run.OwnClassRootSeededOnce) return false;
+        if (run.StairTypeParametersFilled) return true; // no family was known before its type was filled in
         string objectType = ResolveProductFamilyAndTypeName(run, ifcType, elementsById, occurrenceCounts, currentProfile: true, resolveComponentType: false);
         return objectType.StartsWith("Monolithic Run", StringComparison.Ordinal)
             || objectType.StartsWith("OST_StairsRuns:", StringComparison.Ordinal);

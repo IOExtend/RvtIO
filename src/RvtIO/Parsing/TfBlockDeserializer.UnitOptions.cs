@@ -30,17 +30,18 @@ internal static partial class TfBlockDeserializer
     /// not choose the current document or a numeric coefficient. Accuracy is a display setting, not IFC rounding.</summary>
     internal static UnitsElemOptions? ExtractOwnUnitOptions(byte[] data, int start, uint size, ushort classId)
     {
-        if (classId != 4029 || start < 0 || start > data.Length - 16 || size < 4 || size > int.MaxValue
-            || (long)start + 16 + size > data.Length
-            || BitConverter.ToUInt32(data, start + 8) != size
-            || BitConverter.ToUInt16(data, start + 12) != classId
-            || BitConverter.ToUInt32(data, checked(start + 12 + (int)size)) != size
+        var header = BlockHeader.Narrow;
+        if (classId != 4029 || start < 0 || start > data.Length - header.MinimumLength || size < 4 || size > int.MaxValue
+            || header.End(start, size) > data.Length
+            || BitConverter.ToUInt32(data, start + header.SizeOffset) != size
+            || header.ClassTag(data, start) != classId
+            || BitConverter.ToUInt32(data, checked(start + header.ClassOffset + (int)size)) != size
             || !UnitOptionSchemasMatch()) return null;
         var fields = SerializationFields(classId);
         if (fields == null || !HasExactSchemaField(fields, 4029, "m_units", 14, 0, 82)) return null;
         var cursor = new Cursor
         {
-            D = data, Pos = start + 14, End = checked(start + 12 + (int)size), RootClassId = classId,
+            D = data, Pos = start + header.FieldsOffset, End = checked(start + header.ClassOffset + (int)size), RootClassId = classId,
         };
         var queue = new List<(ushort Cls, uint Id)>();
         var root = new NativeParams();
@@ -110,6 +111,28 @@ internal static partial class TfBlockDeserializer
         catch (DecoderFallbackException) { return false; }
         position += (int)length * 2;
         return true;
+    }
+
+    /// <summary>A FormatOptions as the file being read stores it. Revit 2020 names the unit and its symbol by enumeration values
+    /// and not by ids: the option then has neither, only the fields both layouts share.</summary>
+    private static UnitFormatOption? ReadFormatOptionOfFile(byte[] data, ref int position, int end)
+    {
+        if (FixedShapeInFile(84, "m_accuracy", 8) is not { } shape) return ReadUnitFormatOption(data, ref position, end, "");
+        int start = position;
+        if (end - start != shape.Size || FixedShapeInFile(84, "m_roundingMethod", 4) is not { } rounding) return null;
+        double accuracy = BitConverter.ToDouble(data, start + shape.Offset);
+        if (!double.IsFinite(accuracy) || accuracy < 0) return null;
+        string[] names = ["m_bSuppressLeadingZeros", "m_bSuppressSpaces", "m_bSuppressTrailingZeros",
+            "m_bUseDefault", "m_bUseGrouping", "m_bUsePlusPrefix"];
+        var flags = new byte[names.Length];
+        for (int index = 0; index < names.Length; index++)
+        {
+            if (FixedShapeInFile(84, names[index], 1) is not { } flag || data[start + flag.Offset] > 1) return null;
+            flags[index] = data[start + flag.Offset];
+        }
+        position = end;
+        return new("", "", "", accuracy, BitConverter.ToInt32(data, start + rounding.Offset),
+            flags[0], flags[1], flags[2], flags[3], flags[4], flags[5]);
     }
 
     private static UnitFormatOption? ReadUnitFormatOption(byte[] data, ref int position, int end, string spec)

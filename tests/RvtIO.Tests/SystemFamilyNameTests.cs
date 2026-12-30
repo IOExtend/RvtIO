@@ -248,12 +248,12 @@ public class SystemFamilyNameTests
     public void Reader_PreviousReleaseFamilyNamesFollowTheRequestedLocale()
     {
         string path = TestFiles.Find("Test_2020.rvt");
-        var requested = new RvtFileReader(new RvtReaderOptions { R22Layout = true, SystemFamilyNameLocale = "ENU" }).Read(path);
+        var requested = new RvtFileReader(new RvtReaderOptions { SystemFamilyNameLocale = "ENU" }).Read(path);
         Assert.Contains(requested.Elements, e => e.CategoryId == -2000120 && e.ValidatedSystemFamilyName == "Assembled Stair");
         Assert.Contains(requested.Elements, e => e.ValidatedStairOccurrenceName == "Stair");
         Assert.Contains(requested.Elements, e => e.CategoryId == -2000011 && e.ValidatedSystemFamilyName == "Basic Wall");
         Assert.Contains(requested.Elements, e => e.CategoryId == -2000126 && e.ValidatedSystemFamilyName == "Railing");
-        var legacy = new RvtFileReader(new RvtReaderOptions { R22Layout = true }).Read(path);
+        var legacy = new RvtFileReader(new RvtReaderOptions()).Read(path);
         Assert.All(legacy.Elements, e =>
         {
             Assert.Null(e.ValidatedSystemFamilyName);

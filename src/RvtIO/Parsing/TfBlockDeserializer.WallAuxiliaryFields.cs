@@ -19,6 +19,8 @@ internal static partial class TfBlockDeserializer
         };
         if (target != 0)
         {
+            // These contracts complete the references the Revit 2022 table lacks; a file that declares the reference itself is read by it.
+            if (f.FileRef != null && s_view.Value is { IdWidth: 8 }) return false;
             if (depth > 40 || !HasOriginalWallAuxiliarySchemas()) throw Fail;
             ReadField(c, f with { Ref = target }, queue, depth, capture);
             return true;
@@ -39,9 +41,9 @@ internal static partial class TfBlockDeserializer
         return true;
     }
 
-    private static readonly Lazy<bool> OriginalWallAuxiliarySchemasMatch = new(CheckOriginalWallAuxiliarySchemas);
-
-    private static bool HasOriginalWallAuxiliarySchemas() => OriginalWallAuxiliarySchemasMatch.Value;
+    // The answer depends on the table in use only, so it is worked out once per table; checked on each map of a wall it made an
+    // array of the twelve classes every time.
+    private static bool HasOriginalWallAuxiliarySchemas() => OfTable("OriginalWallAuxiliarySchemas", CheckOriginalWallAuxiliarySchemas);
 
     private static bool CheckOriginalWallAuxiliarySchemas()
     {
@@ -66,7 +68,8 @@ internal static partial class TfBlockDeserializer
         static bool Match(int cls, params (string Name, int Type, int Mods, int? Ref, int? Count)[] wanted)
         {
             var fields = SerializationFields(cls);
-            if (fields == null || fields.Count != wanted.Length) return false;
+            // A later release appends fields to a class; they are read as the generic fields they are.
+            if (fields == null || fields.Count < wanted.Length) return false;
             for (int i = 0; i < wanted.Length; i++)
             {
                 var actual = fields[i]; var expected = wanted[i];

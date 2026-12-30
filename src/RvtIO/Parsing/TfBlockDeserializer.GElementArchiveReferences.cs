@@ -64,6 +64,7 @@ internal static partial class TfBlockDeserializer
             {
                 contextSource = source;
                 contextField = field;
+                if (field.Name.StartsWith('~')) continue; // a field only the file has, passed over by the walk
                 if (!GElementGraphFieldDescriptors.TryGetValue(((ushort)field.Declaring, field.Name), out var descriptor))
                     throw Fail;
                 for (int i = 0; i < field.Items.Count; i++)

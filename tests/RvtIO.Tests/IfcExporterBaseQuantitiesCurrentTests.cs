@@ -91,6 +91,61 @@ public class IfcExporterBaseQuantitiesCurrentTests
         else Assert.Empty(floor.Parameters);
     }
 
+    /// <summary>A slab whose side is notched by a shaft older than the slab, so the slab references the sketch of the shaft first. The
+    /// second shaft is large enough to pass for the outline of the slab.</summary>
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(-3)]
+    public void FloorCutByAnOlderShaft_IsMeasuredOnItsSolid(double shaftEdge)
+    {
+        double[][] outline = [[0, 0], [1, 0], [1, 1], [3, 1], [3, 0], [4, 0], [4, 4], [0, 4]];
+        var geometry = new GeometryData
+        {
+            Faces =
+            [
+                Face(Enumerable.Reverse(outline).Select(p => new[] { p[0], p[1], 0 }).ToArray()),
+                Face(outline.Select(p => new[] { p[0], p[1], 1 }).ToArray()),
+                .. outline.Zip(outline.Skip(1).Append(outline[0]), (a, b) => Face([a[0], a[1], 0], [b[0], b[1], 0], [b[0], b[1], 1], [a[0], a[1], 1])),
+            ],
+            BrepSolids = [new GeoBrepSolid { IsClosed = true, FaceIndices = [.. Enumerable.Range(0, 10)] }],
+            NodeMeasures = [new(1, 46, 14)],
+        };
+        foreach (var face in geometry.Faces) face.GeometryNode = 1;
+        var floor = new Element { Id = 20, CategoryId = -2000032, NativeRootClassName = "Floor", Geometry = geometry, References = [10, 11, 21] };
+        var info = new RevitFileInfo
+        {
+            Elements =
+            [
+                new() { Id = 10, NativeRootClassName = "VarSketch", SketchLoops = [[[1, shaftEdge], [3, shaftEdge], [3, 1], [1, 1]]] },
+                new() { Id = 11, NativeRootClassName = "ShaftOpening" },
+                floor,
+                new() { Id = 21, NativeRootClassName = "VarSketch", SketchLoops = [[[0, 0], [4, 0], [4, 4], [0, 4]]] },
+            ],
+        };
+        var state = new RvtIO.Internal.ParsingState();
+        foreach (var (sketch, user) in new[] { (10u, 11), (21u, 20) })
+        {
+            var stored = new TfBlockDeserializer.NativeParams();
+            stored.Fields[Revit2027ApiValues.SketchUser] = user;
+            state.NativeParams[sketch] = stored;
+        }
+
+        var byId = info.Elements.ToDictionary(element => element.Id);
+        ElementBuilder.ComputeSketchQuantities(info, state, byId);
+
+        Assert.Equal([(-1012805, 14d), (-1001953, 18d)], floor.Parameters.Select(p => (p.Id, Assert.IsType<double>(p.Value))));
+        Assert.False(ElementBuilder.HasSketchHostArea(floor, state, byId));
+
+        // The sketch of the floor does not have the shaft: where the solid is no measured prism, its area would be too large.
+        floor.Parameters.Clear();
+        geometry.Faces[1].OuterVertices![6][2] = 2;
+        ElementBuilder.ComputeSketchQuantities(info, state, byId);
+        Assert.Empty(floor.Parameters);
+        floor.Geometry = null;
+        ElementBuilder.ComputeSketchQuantities(info, state, byId);
+        Assert.Empty(floor.Parameters);
+    }
+
     [Theory]
     [InlineData(true, 12, false, true)]
     [InlineData(false, 12, false, false)]
@@ -188,6 +243,32 @@ public class IfcExporterBaseQuantitiesCurrentTests
             AssertQuantities(Quantities(w, "IFCQUANTITYAREA"), ("NetSideArea", (slopedCut ? 12.6 : 12) * SquareFeet));
             AssertQuantities(Quantities(w, "IFCQUANTITYVOLUME"), ("NetVolume", volume * CubicFeet));
         }
+    }
+
+    /// <summary>An embedded wall or the shadow of an insert is no through-cut: the closed body of the wall gives its volume.</summary>
+    [Theory]
+    [InlineData(true, 4138, true)]
+    [InlineData(true, 4155, true)]
+    [InlineData(true, 977, false)]
+    [InlineData(false, 4155, false)]
+    public void FacetedWallWithoutThroughCuts_MeasuresItsBodyInAFileReadByItsOwnSchema(bool ownSchema, ushort stepClass, bool writesVolume)
+    {
+        var geometry = Box(6, 1, 2);
+        foreach (var face in geometry.Faces) face.GeometryNode = 1;
+        geometry.NodeMeasures = [new(1, 40, 12)];
+        var wall = new Element
+        {
+            Id = 10, CategoryId = -2000011, NativeRootClassName = "SWall", ReadByOwnSchema = ownSchema, SerializedOwnElementClassId = 3524,
+            SerializedSystemTypeId = 20, ValidatedWallTypeThicknessFeet = 1, Geometry = geometry,
+            CuttingElementIds = [30], CutOutSteps = [(stepClass, 30, true)],
+        };
+        var type = new Element { Id = 20, CategoryId = -2000011, SerializedSystemTypeClassId = 512 };
+        var w = new StepWriter();
+        int owner = w.Add("IFCOWNERHISTORY", "$,$,$,.ADDED.,$,$,$,0");
+        int wallProduct = AddProduct(w, "IFCWALL", "1ZGD7y6S5209$mGLi_sPlj", owner, placement: 0);
+
+        Assert.Equal(writesVolume ? 1 : 0, Apply(w, owner, new() { [10] = wall, [20] = type }, new() { [wallProduct] = 10 }));
+        if (writesVolume) AssertQuantities(Quantities(w, "IFCQUANTITYVOLUME"), ("NetVolume", 12 * CubicFeet));
     }
 
     [Fact]
@@ -1214,6 +1295,39 @@ public class IfcExporterBaseQuantitiesCurrentTests
 
         Apply(w, owner, new() { [21] = new Element { Id = 21, Geometry = geometry } }, new() { [slab] = 21 });
 
+        Assert.Equal(expected * CubicFeet, Quantities(w, "IFCQUANTITYVOLUME").Single(q => q.Name == "NetVolume").Value, 9);
+    }
+
+    /// <summary>A volume the reader measured itself on the stored solids stands in the parameters only: the quantity is the volume of the
+    /// exported solid, as for any beam without a stored volume, also when the parameters went through scratch storage.</summary>
+    [Theory]
+    [InlineData(false, false, 9)]
+    [InlineData(true, false, 8)]
+    [InlineData(false, true, 9)]
+    [InlineData(true, true, 8)]
+    public void BeamNetVolume_LeavesOutAVolumeMeasuredByTheReader(bool measured, bool scratch, double expected)
+    {
+        var (w, owner, placement) = NewWriter();
+        int beam = AddProduct(w, "IFCBEAM", "MZGD7y6S5209$mGLi_sPlj", owner, placement);
+        var geometry = Box(2, 2, 2);
+        geometry.BrepSolids = [new GeoBrepSolid { IsClosed = true, FaceIndices = Enumerable.Range(0, geometry.Faces.Count).ToList() }];
+        var volume = Param(-1012806, 9);
+        volume.IsMeasuredOnSolids = measured;
+        var element = new Element { Id = 21, Geometry = geometry, Parameters = [volume] };
+        using var store = new MemoryStream();
+        if (scratch)
+        {
+            // Another value takes the template of the parameter, so the row of this one is written out.
+            var archive = new RvtIO.Internal.ElementParameterArchive(new RvtIO.Parsing.PartitionChunks.Backing(store));
+            archive.Archive(new Element { Id = 20, Parameters = [Param(-1012806, 5)] });
+            archive.Archive(element);
+        }
+        var parameters = element.ReadParameters;
+
+        Apply(w, owner, new() { [21] = element }, new() { [beam] = 21 });
+
+        // The export only looks at the parameters, so an archived list is not copied into memory.
+        Assert.Same(parameters, element.ReadParameters);
         Assert.Equal(expected * CubicFeet, Quantities(w, "IFCQUANTITYVOLUME").Single(q => q.Name == "NetVolume").Value, 9);
     }
 

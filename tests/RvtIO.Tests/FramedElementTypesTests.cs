@@ -77,6 +77,32 @@ public class FramedElementTypesTests
         Assert.Equal(expected, fixture.TypeOf(10));
     }
 
+    /// <summary>In a file read by its own layout the type parameters and an empty name of a stair part follow the stored type, also when
+    /// the type id is right already.</summary>
+    [Theory]
+    [InlineData(true, 99, 77, 2)]
+    [InlineData(true, 40, null, 2)]
+    [InlineData(false, 40, 77, 1)]
+    public void AStairPartOfAnOwnLayoutPrintsItsStoredType(bool ownLayout, int typeId, int? guessed, int parameters)
+    {
+        var fixture = new Fixture();
+        fixture.Add("StairsRun", 10, w => fixture.Id(w, 20));
+        fixture.Add("StairsElement", 20, w => fixture.Id(w, 30));
+        fixture.Add("StairsType", 30, w => fixture.StairsType(w, 40, 50));
+        fixture.Add("StairsRunType", 40);
+        var run = new Element { Id = 10, TypeId = typeId };
+        if (guessed is int id)
+            run.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.ELEM_TYPE_PARAM, "ELEM_TYPE_PARAM", StorageType.ElementId, id));
+
+        fixture.ApplyTo([run, new Element { Id = 40, Name = "Run type" }], ownLayout);
+
+        Assert.Equal(40, run.TypeId);
+        Assert.Equal(ownLayout ? "Run type" : null, run.Name);
+        Assert.Equal(ownLayout, run.StairTypeParametersFilled);
+        Assert.Equal(parameters, run.Parameters.Count);
+        Assert.All(run.Parameters, parameter => Assert.Equal(ownLayout ? 40 : 77, parameter.Value));
+    }
+
     [Theory]
     [InlineData("StairsRun", 20, false, false, 40, 40)]
     [InlineData("StairsLanding", 20, false, false, 40, 40)]
@@ -134,6 +160,36 @@ public class FramedElementTypesTests
         fixture.Add("RebarBarType", 21);
 
         Assert.Equal(expected, fixture.TypeOf(10));
+    }
+
+    /// <summary>A bar whose type was picked among its references, a neighbour's one, has the parameters and the name of that type. They follow
+    /// the stored type; a name of its own stands, as does a parameter that names something else.</summary>
+    [Theory]
+    [InlineData(true, false, 20, "Stored")]
+    [InlineData(true, true, 20, "Picked")]
+    [InlineData(false, false, 21, "Picked")]
+    public void TheParametersAndTheNameOfAPickedTypeFollowTheStoredOne(bool picked, bool ownName, int parameter, string name)
+    {
+        var fixture = new Fixture();
+        fixture.Add("Rebar", 10, w =>
+        {
+            fixture.Pointer(w, "RebarInstance");
+            fixture.Pointer(w, "RebarInstance");
+            fixture.Id(w, 21);
+            fixture.Id(w, 20);
+        });
+        fixture.Add("RebarBarType", 20);
+        fixture.Add("RebarBarType", 21);
+        var bar = new Element { Id = 10, TypeId = 21, Name = "Picked", StoresOwnName = ownName };
+        foreach (var (id, value) in new[] { (BuiltInParameter.ELEM_TYPE_PARAM, 21), (BuiltInParameter.ELEM_FAMILY_AND_TYPE_PARAM, 21),
+            (BuiltInParameter.SYMBOL_ID_PARAM, 21), (BuiltInParameter.ELEM_FAMILY_PARAM, 77) })
+            bar.Parameters.Add(BipHelpers.MakeBipParam((int)id, id.ToString(), StorageType.ElementId, value));
+
+        fixture.ApplyTo([bar, new Element { Id = 20, Name = "Stored" }, new Element { Id = 21, Name = "Picked" }], ownLayout: true, picked ? [10] : []);
+
+        Assert.Equal(20, bar.TypeId);
+        Assert.Equal([parameter, parameter, parameter, 77], bar.Parameters.Select(p => (int)p.Value!));
+        Assert.Equal(name, bar.Name);
     }
 
     [Theory]
@@ -601,6 +657,16 @@ public class FramedElementTypesTests
             Assert.Equal(1, types.Apply(state, [element], unroutedTypePartitions: null, recoverUnanchoredTypes: false));
             Assert.True(scratch.Reads > 0);
             return element.TypeId;
+        }
+
+        internal void ApplyTo(IReadOnlyList<Element> elements, bool ownLayout, params uint[] picked)
+        {
+            var state = new ParsingState
+            {
+                ElemTable = new(_ids.ToDictionary(id => (uint)id, _ => 0u)), WideSchema = ownLayout ? new FileSchema(_schema) : null, R22View = true,
+            };
+            state.PickedTypes.UnionWith(picked);
+            FramedElementTypes.Apply(_schema, new Dictionary<Guid, SchemaField[]?>(), _frames, state, elements);
         }
 
         internal long Apply(Element element, bool wasRouted = false, int? stairOwner = null,

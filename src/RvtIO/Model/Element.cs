@@ -82,6 +82,7 @@ namespace RvtIO.Model
             internal double[]? ViewVerticalDirection;
             internal double[]? ViewDirection;
             internal int? ViewportViewId;
+            internal int? ViewportViewLink;
             internal double[]? ViewportOffset;
 
             internal DrawingData ShallowCopy() => (DrawingData)MemberwiseClone();
@@ -471,6 +472,8 @@ namespace RvtIO.Model
             internal List<int>? CuttingElementIds;
             internal List<(ushort ClassId, int ElementId, bool Cutout)>? CutOutSteps;
             internal ReplacedCategory? Replaced;
+            internal string? StoredViewName;
+            internal bool StandsForAView;
 
             internal SparseData ShallowCopy() => (SparseData)MemberwiseClone();
         }
@@ -817,6 +820,10 @@ namespace RvtIO.Model
             }
         }
 
+        /// <summary>Ids of the parameters here that belong to another family than the element's own: those of the components nested in it.</summary>
+        [JsonIgnore]
+        internal HashSet<int>? NestedComponentParamIds { get; set; }
+
         /// <summary>The total surface (feet squared) of the solids of a door or window at the Coarse detail level; null when the
         /// element has no detail-level alternatives, so its Coarse solids are the Fine ones.</summary>
         [JsonIgnore]
@@ -1014,6 +1021,15 @@ namespace RvtIO.Model
         // link either.
         internal bool CanInferTypeFrom(Element other) => !IsFamilyDefinition && !other.IsFamilyDefinition
             && SymbolFamilyId != other.Id && other.SymbolFamilyId != Id;
+
+        /// <summary><see cref="CanInferTypeFrom"/>, and the schema of the file does not say that the other element is no symbol. Every type
+        /// is one; a sketch, a part or an instance the element refers to is its neighbour. Nor is this element a symbol by that schema: a
+        /// type has no type. The type of a view is a view type and not, say, the browser organization the project browser refers to; the type
+        /// of a bar is a bar type and not that of its hook.</summary>
+        internal bool CanTakeTypeFrom(Element other) => CanInferTypeFrom(other)
+            && NativeIsSymbol != true && other.NativeIsSymbol != false
+            && !(NativeRootClassChain?.Contains("DBView") == true && other.NativeRootClassChain?.Contains("DBViewType") == false)
+            && !(NativeRootClassName is "Rebar" or "RebarInSystem" && other.NativeRootClassName is { } type && type != "RebarBarType");
 
         /// <summary>Family.m_bIsHostBased as stored (wall/ceiling/floor/roof-hosted family templates).</summary>
         [JsonIgnore]
@@ -1362,6 +1378,17 @@ namespace RvtIO.Model
             set
             {
                 if (value != null || _drawing != null) (_drawing ??= new()).ViewportViewId = value;
+            }
+        }
+
+        /// <summary>For a viewport of a file read by its own schema: the view its link names, also where <see cref="ViewportViewId"/> is null
+        /// because the placement of the view is not valid.</summary>
+        internal int? ViewportViewLink
+        {
+            get => _drawing?.ViewportViewLink;
+            set
+            {
+                if (value != null || _drawing != null) (_drawing ??= new()).ViewportViewLink = value;
             }
         }
 
@@ -1888,6 +1915,10 @@ namespace RvtIO.Model
         /// with its own class schema. The Length surrogate of a stair run was calibrated on the files where this holds, so only those runs get it.</summary>
         [JsonIgnore]
         internal bool OwnClassRootSeededOnce { get; set; }
+
+        /// <summary>The type parameters of this stair part were filled from the type its stair stores, not read from the part.</summary>
+        [JsonIgnore]
+        internal bool StairTypeParametersFilled { get; set; }
 
         /// <summary>ElementHeader.m_categroryId stored in the element's record
         /// (<see cref="Parsing.ElementHeaderCategory"/>; -1 is the null id). Unlike <see cref="CategoryId"/> it is never derived from
@@ -2720,10 +2751,19 @@ namespace RvtIO.Model
         internal bool IsSystemType => NativeRecordClass is { } recordClass
             && Parsing.TfBlockDeserializer.IsSubclassOf(recordClass, 3190);
 
-        /// <summary>A graphic style (class 2050), a category element (632) or a system type: none of them has a type, so
-        /// none is guessed for it.</summary>
+        /// <summary>The record of the element was read by the schema the file stores, not by the layout of Revit 2022.</summary>
         [JsonIgnore]
-        internal bool HasNoType => NativeRecordClass is 2050 or 632 || IsSystemType;
+        internal bool ReadByOwnSchema { get; set; }
+
+        /// <summary>The references of the element lie behind the six doubles of an outline.</summary>
+        [JsonIgnore]
+        internal bool ReferencesBehindDoubles { get; set; }
+
+        /// <summary>A graphic style (class 2050), a category element (632), a system type, or a line or a sketch of a file read by its own schema:
+        /// none of them has a type, so none is guessed for it.</summary>
+        [JsonIgnore]
+        internal bool HasNoType => NativeRecordClass is 2050 or 632 || IsSystemType
+            || ReadByOwnSchema && NativeRecordClass is int recordClass && Internal.ParsingState.IsLineOrSketch(recordClass);
 
         /// <summary>The vertical extent of a Grid's datum plane in feet, [lowest, highest]: the V interval of
         /// <c>DatumPlane.m_pSurface</c> placed at its origin. The grid is put on the levels inside it.
@@ -3161,6 +3201,36 @@ namespace RvtIO.Model
             }
         }
 
+        /// <summary>In a file read by its own schema: the stored name of a view, or of the view a viewer belongs to or a drawing shows. Null
+        /// where the file stores none.</summary>
+        [JsonIgnore]
+        internal string? StoredViewName
+        {
+            get => _sparse?.StoredViewName;
+            set
+            {
+                if (value != null || _sparse != null) SparseDataForWrite().StoredViewName = value;
+            }
+        }
+
+        /// <summary>In a file read by its own schema: a view, or a viewer or a drawing whose view the file stores. Its name is
+        /// <see cref="StoredViewName"/> or none.</summary>
+        [JsonIgnore]
+        internal bool StandsForAView
+        {
+            get => _sparse?.StandsForAView == true;
+            set
+            {
+                if (value || _sparse != null) SparseDataForWrite().StandsForAView = value;
+            }
+        }
+
+        /// <summary>A view type or a class derived from it (that of an area plan).</summary>
+        internal bool IsViewType => NativeRootClassName == "DBViewType" || NativeRootClassChain?.Contains("DBViewType") == true;
+
+        /// <summary>A viewport or an element of a class derived from it.</summary>
+        internal bool IsViewport => NativeRootClassName == "Viewport" || NativeRootClassChain?.Contains("Viewport") == true;
+
         /// <summary>The category the passes that guess types and names compare, see <see cref="Replaced"/>.</summary>
         internal int? GuessCategoryId => Replaced is { } before ? before.Id : CategoryId;
 
@@ -3168,8 +3238,8 @@ namespace RvtIO.Model
         /// ELEM_CATEGORY_PARAM is its header category, not its category.</summary>
         internal sealed record ReplacedCategory(int? Id, string? Name, bool OfFamily);
 
-        /// <summary>The element's record stores a name of its own: a type or a font element. A type link on such a record is a
-        /// guess, so it gives the element no name.</summary>
+        /// <summary>The element's record stores a name of its own: a type, a font element or a view. A type link on such a record is a
+        /// guess, so it gives the element no name. Also set for an element whose type link is that of its owner.</summary>
         internal bool StoresOwnName { get; set; }
 
         /// <summary>Closed-shell quantities of the solids at the Coarse, Medium and Fine detail levels (index 0, 1, 2); null at a level whose

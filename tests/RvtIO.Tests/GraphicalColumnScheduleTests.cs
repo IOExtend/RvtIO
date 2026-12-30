@@ -355,6 +355,26 @@ public class GraphicalColumnScheduleTests
         };
     }
 
+    /// <summary>A material that takes its colour from its render appearance has the shading colour where the file, read by its own schema,
+    /// stores the same colour for the appearance.</summary>
+    [Theory]
+    [InlineData(false, true, null, true)]
+    [InlineData(true, true, 0x00ff00, true)]
+    [InlineData(true, true, 0x00fe00, false)]
+    [InlineData(true, true, null, false)]
+    [InlineData(true, false, 0x00ff00, false)]
+    public void ShadingColorOfAMaterialWithARenderAppearance(bool renderAppearance, bool ownSchema, int? assetColor, bool painted)
+    {
+        var material = new Element
+        {
+            Id = 60, SerializedMaterialUsesRenderAppearance = renderAppearance, SerializedMaterialAssetColor = assetColor, ReadByOwnSchema = ownSchema,
+            Parameters = [new(new Parameter.DefinitionData((int)BuiltInParameter.MATERIAL_PARAM_COLOR, "Color"))
+                { StorageType = StorageType.Integer, Value = 0x00ff00 }],
+        };
+
+        Assert.Equal(painted, FillHatch.ShadingColor(RvtDocument.FromInfo(new RevitFileInfo { Elements = [material] }), 60) != null);
+    }
+
     [Theory]
     [InlineData(2.4, 1170, 12.0)] // Courier New: the regular face's caps give 11.91 pt, printed at 12
     [InlineData(2.4, 1213, 11.5)] // the caps of the bold italic face give 11.49 pt

@@ -762,6 +762,28 @@ public class GRepBlockDecodeTests
         Assert.Equal(Enumerable.Range(0, count), applied);
     }
 
+    [Fact]
+    public void GeometryDecodesAllocateWideReferencesInBlockOrder()
+    {
+        const int count = 16;
+        const long first = 0x1_0000_0001L;
+        var ids = new ElementIdMap([]);
+        var schema = new SchemaDocument();
+        using var scope = TfBlockDeserializer.UseFile(new FileLayout(schema, schema, 8), ids);
+        using var laterBlockDecoded = new ManualResetEventSlim();
+
+        BlockParser.DecodeGRepBlocksInOrder(count, index =>
+        {
+            if (index == 0 && Environment.ProcessorCount > 1) laterBlockDecoded.Wait(TimeSpan.FromMilliseconds(500));
+            TfBlockDeserializer.ReadIdAt(BitConverter.GetBytes(first + index), 0);
+            if (index != 0) laterBlockDecoded.Set();
+            return null;
+        }, (_, _) => { });
+
+        Assert.Equal(Enumerable.Range(0, count).Select(index => first + index),
+            Enumerable.Range(0, count).Select(index => ids.SourceId(int.MaxValue - index)));
+    }
+
     [SkippableFact]
     public void DecodeGRepBlocks_DecodesBlocksInParallelOutsideABrowser()
     {

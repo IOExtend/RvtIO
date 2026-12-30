@@ -101,14 +101,13 @@ internal static class WideElementRecords
 
         internal int Records { get; set; }
         internal int Blocks { get; set; }
-
-        /// <summary>Streams that were left out: without their framing they are scanned as one array, which their bytes
-        /// do not fit. Nothing of them is in the maps above.</summary>
-        internal List<(string? Stream, long Bytes)> UnreadStreams { get; } = [];
     }
 
-    /// <summary>The most decoded bytes of a stream without framing that the position-by-position scan takes.</summary>
-    internal const long MaxScanBytes = int.MaxValue - 64;
+    /// <summary>The decoded bytes the position-by-position scan of a stream without framing holds in one array. A longer stream, which
+    /// can exceed the longest array, is scanned in windows of this length.</summary>
+    internal const int ScanWindow = 1 << 25;
+    /// <summary>More bytes than any item the scan accepts: a window that is not the last leaves its end to the next one.</summary>
+    internal const int MaxScanItem = 8_000_032;
 
     /// <summary>Walks every partition stream (each given as its decoded chunks, which are concatenated) and collects,
     /// for the ids in <paramref name="wanted"/>, the ElementHeader category and the Element-derived block class.
@@ -144,15 +143,15 @@ internal static class WideElementRecords
     internal static Index? BuildIndexWithPartitions(
         IReadOnlyList<IReadOnlyList<byte[]>> streams, FileSchema schema, Func<long, bool> wanted,
         Action<long, byte[], int, int, int, int?>? onRootBlock, IReadOnlyList<PartitionFraming.Framed?>? framed = null,
-        Action<Index>? beforeFramedRoots = null, bool borrowRootBuffer = false, long maxScanBytes = MaxScanBytes)
+        Action<Index>? beforeFramedRoots = null, bool borrowRootBuffer = false, int scanWindow = ScanWindow)
         => Scan(streams, schema, wanted, onRootBlock, framed, collectMetadata: true, readClass: null, beforeFramedRoots,
-            borrowRootBuffer, maxScanBytes);
+            borrowRootBuffer, scanWindow);
 
     private static Index? Scan(
         IReadOnlyList<IReadOnlyList<byte[]>> streams, FileSchema schema, Func<long, bool> wanted,
         Action<long, byte[], int, int, int, int?>? onRootBlock, IReadOnlyList<PartitionFraming.Framed?>? framed,
         bool collectMetadata, Predicate<int>? readClass, Action<Index>? beforeFramedRoots = null, bool borrowRootBuffer = false,
-        long maxScanBytes = MaxScanBytes)
+        int scanWindow = ScanWindow)
     {
         if (framed != null && framed.Count != streams.Count) throw new ArgumentException("one framing entry per stream", nameof(framed));
         var header = schema.ByName("ElementHeader");
@@ -196,6 +195,7 @@ internal static class WideElementRecords
                 conflictClass.Add(id);
         }
 
+        byte[]? windowBuffer = null;
         for (int s = 0; s < streams.Count; s++)
         {
             var frame = framed?[s] is { } f && f.IdWidth == width ? f : null;
@@ -230,25 +230,28 @@ internal static class WideElementRecords
             }
             if (frame == null)
             {
-                var chunks = streams[s];
-                long total = 0;
-                for (int i = 0; i < chunks.Count; i++) total += PartitionChunks.LengthAt(chunks, i);
-                if (total > maxScanBytes)
+                var input = new ChunkedInput(streams[s]);
+                var rootBlocks = onRootBlock == null ? null : new List<(long Id, long At, int Size, int Class)>();
+                for (long at = 0; at < input.Length;)
                 {
-                    index.UnreadStreams.Add(((chunks as PartitionChunks)?.StreamName, total));
-                    continue;
+                    int length = (int)Math.Min(scanWindow, input.Length - at);
+                    var (buf, from) = input.Window(at, length, ref windowBuffer);
+                    long windowAt = at - from;
+                    int end = from + length;
+                    int stop = windowAt + end == input.Length ? end : end - MaxScanItem;
+                    at = windowAt + Walk(buf, from, end, stop, header.Id, width, known, wanted, Header, (_, p, size, id, cls) =>
+                    {
+                        if (RecordBlockClass(id, cls)) rootBlocks?.Add((id, windowAt + p, size, cls));
+                    });
+                    if (windowAt + end == input.Length) break;
                 }
-                var buf = new byte[total];
-                int off = 0;
-                foreach (var c in chunks) { Buffer.BlockCopy(c, 0, buf, off, c.Length); off += c.Length; }
-                var rootBlocks = onRootBlock == null ? null : new List<(long Id, int Offset, int Size, int Class)>();
-                Walk(buf, header.Id, width, known, wanted, Header, (_, p, size, id, cls) =>
-                {
-                    if (RecordBlockClass(id, cls)) rootBlocks?.Add((id, p + width + 8, size, cls));
-                });
                 if (rootBlocks != null)
-                    foreach (var (id, offset, size, cls) in rootBlocks)
-                        if (recordIds.Contains(id)) onRootBlock!(id, buf, offset, size, cls, null);
+                    foreach (var (id, at, size, cls) in rootBlocks)
+                        if (recordIds.Contains(id))
+                        {
+                            var (data, start) = input.Bytes(at, width + 12 + size);
+                            onRootBlock!(id, data, start + width + 8, size, cls, null);
+                        }
             }
             else
             {
@@ -299,13 +302,13 @@ internal static class WideElementRecords
         return index;
     }
 
-    /// <summary>The position-by-position scan: every candidate whose length echo holds is a header record or a block (item start, size, id).</summary>
-    private static void Walk(byte[] b, int headerId, int w, bool[] known, Func<long, bool> wanted,
+    /// <summary>The position-by-position scan: every candidate whose length echo holds is a header record or a block (item start, size, id).
+    /// Reads the bytes of <paramref name="b"/> from <paramref name="p"/> to <paramref name="n"/> and starts no item at or after
+    /// <paramref name="stop"/>. Returns the position it reached.</summary>
+    private static int Walk(byte[] b, int p, int n, int stop, int headerId, int w, bool[] known, Func<long, bool> wanted,
         Action<byte[], int, int, long> header, Action<byte[], int, int, long, int> block)
     {
-        int n = b.Length;
-        int p = 0;
-        while (p + w + 12 <= n)
+        while (p < stop && p + w + 12 <= n)
         {
             long id = w == 8 ? LittleEndianBytes.I64(b, p) : LittleEndianBytes.U32(b, p);
             if (id < 0 || id > uint.MaxValue && !wanted(id)) { p++; continue; }
@@ -330,6 +333,7 @@ internal static class WideElementRecords
             }
             p++;
         }
+        return p;
     }
 
     /// <summary>

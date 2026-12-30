@@ -31,7 +31,9 @@ public class NonVisibleQuantityGeometryTests
 
         // What the deferred decode holds lives as long as the block: the parse context or the partition must not be among it.
         var held = factory.Target!.GetType().GetFields().Select(field => field.GetValue(factory.Target)).ToList();
-        Assert.Equal(3, held.Count);
+        // The fourth is the way back into the file's layout the block was read by, which the later decode needs.
+        Assert.Equal(4, held.Count);
+        Assert.Contains(held, value => value is Func<IDisposable>);
         Assert.Contains(held, value => ReferenceEquals(value, source));
         Assert.Contains(held, value => value is uint and 16);
         Assert.Contains(held, value => value is false);

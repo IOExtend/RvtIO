@@ -10,7 +10,7 @@ namespace RvtIO.Tests.Families;
 public class GateValveTests
 {
     private static FamilyRecords Records() =>
-        RvtDocument.Open(TestFiles.FindRelative("families/gate-valve.rfa"), new RvtReaderOptions { R22Layout = true })
+        RvtDocument.Open(TestFiles.FindRelative("families/gate-valve.rfa"), new RvtReaderOptions())
             .RawData.Family!.Records!;
 
     // The profile of the body: ten straight lines, one of them slanted, about the vertical line the sketch turns about.
@@ -62,7 +62,7 @@ public class GateValveTests
 
     private static RvtDocument WithoutFlanges()
     {
-        var document = RvtDocument.Open(TestFiles.FindRelative("families/gate-valve.rfa"), new RvtReaderOptions { R22Layout = true });
+        var document = RvtDocument.Open(TestFiles.FindRelative("families/gate-valve.rfa"), new RvtReaderOptions());
         var family = document.RawData.Family!;
         document.RawData.Family = new FamilyData
         {
@@ -186,7 +186,7 @@ public class GateValveTests
     [SkippableFact]
     public void TheValveIsComputedInTheTypeTheFileWasSavedAt()
     {
-        var document = RvtDocument.Open(TestFiles.FindRelative("families/gate-valve.rfa"), new RvtReaderOptions { R22Layout = true });
+        var document = RvtDocument.Open(TestFiles.FindRelative("families/gate-valve.rfa"), new RvtReaderOptions());
 
         var computed = ElementMeshes.ComputeFamilyType(document, SavedType);
 
@@ -198,7 +198,7 @@ public class GateValveTests
     [SkippableFact]
     public void TheValveIsComputedInEveryType()
     {
-        var document = RvtDocument.Open(TestFiles.FindRelative("families/gate-valve.rfa"), new RvtReaderOptions { R22Layout = true });
+        var document = RvtDocument.Open(TestFiles.FindRelative("families/gate-valve.rfa"), new RvtReaderOptions());
         var types = document.RawData.Family!.Types!.Types;
 
         var outcome = Enumerable.Range(0, types.Count).Select(index =>

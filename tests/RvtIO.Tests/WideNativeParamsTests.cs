@@ -470,11 +470,13 @@ public class WideParameterStoresTests
     public void AStoreQueuedByANestedObjectOfAMaterial_DoesNotMakeItsStoresIncomplete()
         => Assert.True(Params.Build(Walk(MaterialId), MaterialId)!.RootParameterStoresComplete);
 
-    [Theory]
-    [InlineData(PropertySetId)]   // its Class and Property Set Name are values of nested objects
-    [InlineData(-1)]              // the class of the root is not given
-    public void AStoreQueuedByANestedObjectOfAnotherClass_MakesItsStoresIncomplete(int rootClass)
-        => Assert.False(Params.Build(Walk(PropertySetId), rootClass)!.RootParameterStoresComplete);
+    [Fact]
+    public void AStoreQueuedByANestedObjectOfAnotherClass_MakesItsStoresIncomplete()
+        => Assert.False(Params.Build(Walk(PropertySetId), -1)!.RootParameterStoresComplete);   // the class of the root is not given
+
+    [Fact]
+    public void AStoreQueuedByANestedObjectOfAPropertySet_IsOneOfItsOwnStores()
+        => Assert.True(Params.Build(Walk(PropertySetId), PropertySetId)!.RootParameterStoresComplete);   // its asset values are read from those stores
 }
 
 /// <summary>The stored Phase Created / Phase Demolished pass (<see cref="ElementBuilder.ApplyStoredPhases"/>).</summary>
