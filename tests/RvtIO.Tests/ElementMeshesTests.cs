@@ -193,6 +193,61 @@ public class ElementMeshesTests
         Assert.Equal(MeshCoverage.Complete, element.Coverage);
     }
 
+    // Hidden faces of node 1 that a copy of another node draws keep node 1 covered, so its later faces are not missing.
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(0, true)]
+    [InlineData(2, false)]
+    public void ANodeWhoseHiddenFacesACopyDrawsIsNotMissing(int copyNode, bool ownFirst)
+    {
+        static IEnumerable<GRepFace> Quads(int node, uint flags) => Enumerable.Range(0, 4).Select(z => QuadAt(z, node, flags));
+        var copies = Quads(copyNode, LiveFlags);
+        var own = Quads(1, LiveFlags);
+        var block = new GRepData
+        {
+            IsOpenSurface = true,
+            Faces = [.. Quads(1, HiddenFlags), .. ownFirst ? own : copies, .. ownFirst ? copies : own, QuadAt(100, -3, LiveFlags)],
+        };
+        var element = Assert.Single(ElementMeshes.Extract(Document(Product(1, ElementBuilder.BuildGeometryData(block)))).Elements);
+
+        Assert.Equal(3, element.Meshes.SelectMany(mesh => mesh.Positions.Where((_, i) => i % 3 == 2)).Max());
+        Assert.Equal(4, Area(element.Meshes), 9);
+        Assert.Equal(MeshCoverage.Complete, element.Coverage);
+    }
+
+    // A hidden face that no copy draws is no evidence of its node: the other faces of the node are lost to node 2.
+    [Fact]
+    public void AHiddenFaceWithNoDrawnCopyDoesNotCoverItsNode()
+    {
+        static IEnumerable<GRepFace> Quads(int node) => Enumerable.Range(0, 4).Select(z => QuadAt(z, node, LiveFlags));
+        var block = new GRepData
+        {
+            IsOpenSurface = true,
+            Faces = [QuadAt(50, 1, HiddenFlags), .. Quads(2), .. Quads(1), QuadAt(100, -3, LiveFlags)],
+        };
+        var element = Assert.Single(ElementMeshes.Extract(Document(Product(1, ElementBuilder.BuildGeometryData(block)))).Elements);
+
+        Assert.Equal(100, element.Meshes.SelectMany(mesh => mesh.Positions.Where((_, i) => i % 3 == 2)).Max());
+        Assert.Equal(MeshCoverage.Partial, element.Coverage);
+    }
+
+    // What a cut retired is not missing geometry: the unfilled box a curtain wall keeps of its body repeats those faces.
+    [Fact]
+    public void ARetiredFaceKeepsItsNodeFromBeingMissing()
+    {
+        static IEnumerable<GRepFace> Quads(uint flags) => Enumerable.Range(0, 4).Select(z => QuadAt(z, 1, flags));
+        var block = new GRepData
+        {
+            IsOpenSurface = true,
+            Faces = [.. Quads(RetiredFlags), .. Quads(0x00088004), QuadAt(50, 1, LiveFlags), QuadAt(100, -3, LiveFlags)],
+        };
+        var element = Assert.Single(ElementMeshes.Extract(Document(Product(1, ElementBuilder.BuildGeometryData(block)))).Elements);
+
+        Assert.Equal(50, element.Meshes.SelectMany(mesh => mesh.Positions.Where((_, i) => i % 3 == 2)).Max());
+        Assert.Equal(1, Area(element.Meshes), 9);
+        Assert.Equal(MeshCoverage.Complete, element.Coverage);
+    }
+
     private static GRepFace QuadAt(int z, int node, uint flags) => new()
     {
         Origin = [0, 0, z], XVector = [0, 0, 1], Vertices = [[0, 0, z], [1, 0, z], [1, 1, z], [0, 1, z]],
