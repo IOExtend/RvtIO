@@ -7,7 +7,10 @@ namespace RvtIO.Internal;
 internal class ParsingState : JsonReadFacts
 {
     internal bool KeepExportProvenance { get; init; } = true;
+    /// <summary>The read builds a scene: parameters that a rule for the exports replaces keep the stored value.</summary>
+    internal bool SceneOnly { get; init; }
     internal Action<Model.Element>? ArchiveSceneParameters { get; init; }
+    internal UserParameterCatalog? UserParameters { get; set; }
     internal Dictionary<uint, TfBlockDeserializer.RegionSketch> FilledRegionSketches { get; } = new();
     internal double? PipeFittingAnnotationSize { get; set; }
     internal double? DuctFittingAnnotationSize { get; set; }

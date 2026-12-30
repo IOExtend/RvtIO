@@ -82,6 +82,33 @@ public class ElementParameterArchiveTests
         Assert.False(first.ReadParameters[0].HasNoRevitValue);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ArchiveKeepsNativeValueProvenanceInBothEncodings(bool template)
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        Parameter Make() => template
+            ? new Parameter(new Parameter.DefinitionData(-20, "Label", "LABEL"))
+            {
+                Id = -20, StorageType = StorageType.Integer, Value = 1, FromNativeFields = true,
+                EqualsNativeFields = true, ReplacesNativeFields = true,
+            }
+            : new Parameter
+            {
+                Id = 20, StorageType = StorageType.Integer, Value = 1, FromNativeFields = true,
+                EqualsNativeFields = true, ReplacesNativeFields = true, Definition = new Definition { Id = 20, Name = "Label" },
+            };
+        var element = new Element { Parameters = [Make()] };
+        archive.Archive(element);
+
+        var restored = Assert.Single(element.ReadParameters);
+        Assert.True(restored.FromNativeFields);
+        Assert.True(restored.EqualsNativeFields);
+        Assert.True(restored.ReplacesNativeFields);
+    }
+
     [Fact]
     public void BuiltInReferencesRespectExactValuesFlagsDefinitionsAndSlotCollisions()
     {
