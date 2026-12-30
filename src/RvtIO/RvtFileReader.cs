@@ -2206,7 +2206,7 @@ public partial class RvtFileReader
                     if (source.OwnRoot)
                     {
                         state.OwnedElementClassRoots[id] = new(1, (ushort)r22);
-                        state.SourceSchemaClassRootOwners.Add(id);
+                        state.SourceSchemaClassRootPartitions[id] = source.Partition;
                     }
                     if (captureIfcHosts && source.OwnRoot && source.Exact && r22 is 1772 or 1794 or 1829)
                         state.ComputedSymbolTargetClasses[id] = (1, (ushort)r22);
@@ -4121,18 +4121,22 @@ public partial class RvtFileReader
         if (state.WideSchema != null)
             foreach (var (_, _, classId, owner) in roots)
                 if (StairComponentSource.CountsClassRoot(state, classId, owner)
-                    && !state.SourceSchemaClassRootOwners.Contains(owner))
+                    && !state.SourceSchemaClassRootPartitions.ContainsKey(owner))
                     state.OwnedElementClassRoots.Remove(owner);
         HashSet<uint>? ownersWithCurrentRoot = partlyFramed ? [] : null;
         if (ownersWithCurrentRoot != null)
             foreach (var (frame, _, _, owner) in roots)
                 if (IsCurrentRoot(frame, owner)) ownersWithCurrentRoot.Add(owner);
+        // The source-schema walk seeded the one root it read of an element; that frame is not counted again.
+        var sourceFramesMet = new HashSet<uint>();
         foreach (var (frame, record, classId, owner) in roots)
         {
-            bool preserveMembership = state.SourceSchemaStairMembershipOwners.Contains(owner)
+            bool sourceFrame = state.SourceSchemaClassRootPartitions.TryGetValue(owner, out int? sourcePartition)
+                && frame.Partition == sourcePartition && StairComponentSource.CountsClassRoot(state, classId, owner)
+                && sourceFramesMet.Add(owner);
+            bool preserveMembership = sourceFrame && state.SourceSchemaStairMembershipOwners.Contains(owner)
                 && state.StairMembershipRoots.ContainsKey(owner);
-            bool preserveClassRoot = state.SourceSchemaClassRootOwners.Contains(owner)
-                && state.OwnedElementClassRoots.ContainsKey(owner);
+            bool preserveClassRoot = sourceFrame && state.OwnedElementClassRoots.ContainsKey(owner);
             if (classAndOwnPayloadsOnly)
             {
                 if (partlyFramed && !IsCurrentRoot(frame, owner))
