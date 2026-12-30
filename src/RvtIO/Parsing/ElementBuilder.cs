@@ -684,6 +684,14 @@ internal static partial class ElementBuilder
         return ref CollectionsMarshal.GetValueRefOrAddDefault(takenFaces ??= [], index, out exists);
     }
 
+    // A void form face that a filled face is left out as a repeat of is drawn in its place. Whether that of an untaken node is
+    // drawn is known only with all the nodes: the repeats can still make ghost nodes, and a placed copy gets other neighbours.
+    private static void StandForRepeated(GeoFace voidFace, int repeatedNode)
+    {
+        if (repeatedNode < 0) voidFace.VoidFormForUntakenNode = true;
+        else voidFace.VoidForm = false;
+    }
+
     /// <summary>
     /// Removes only bit-identical polygon faces after nested GInstance expansion. RVT can serialize
     /// the resolved face beside the same face from its symbol; retaining both creates coincident
@@ -714,9 +722,6 @@ internal static partial class ElementBuilder
         int[]? oldToNew = null;
         List<GeoFace>? uniqueFaces = null;
         Dictionary<int, int>? takenFaces = null;
-        bool hasTakenNode = false;
-        foreach (var source in sourceFaces) hasTakenNode |= source.GeometryNode > 0;
-        bool dropsUntakenNodes = hasTakenNode && geometry.GhostNodes is not { Count: > 0 };
         for (int oldIndex = 0; oldIndex < sourceFaces.Count; oldIndex++)
         {
             var face = sourceFaces[oldIndex];
@@ -740,8 +745,11 @@ internal static partial class ElementBuilder
                 }
             }
             // As in the build of one block: the face kept stands for a repeated one that is drawn.
-            if (exists && !face.VoidForm && !face.EarlierState && !(dropsUntakenNodes && face.GeometryNode < 0))
-                uniqueFaces![newIndex].VoidForm = false;
+            if (exists && !face.EarlierState && uniqueFaces![newIndex] is { VoidForm: true } kept)
+            {
+                if (face.VoidForm) kept.VoidFormForUntakenNode |= face.VoidFormForUntakenNode;
+                else StandForRepeated(kept, face.GeometryNode);
+            }
             if (oldToNew != null) oldToNew[oldIndex] = newIndex;
         }
         if (uniqueFaces == null) return;
@@ -891,7 +899,7 @@ internal static partial class ElementBuilder
                 if (face.InnerVertices is { Count: > 0 }) bypass = true;
             }
             taken |= face.GeometryNode > 0;
-            untaken |= face.GeometryNode < 0;
+            untaken |= face.GeometryNode < 0 || face.VoidFormForUntakenNode;
         }
         // An out-of-bounds hole disables clipping for all faces, including the
         // removal of repeated corners on earlier faces.
@@ -1161,6 +1169,7 @@ internal static partial class ElementBuilder
                 MeshMarker = f.SourceFace != 0 ? f.SourceFace : f.MeshMarker,
                 PlacedFromRetired = f.Retired || f.PlacedFromRetired,
                 VoidForm = f.VoidForm,
+                VoidFormForUntakenNode = f.VoidFormForUntakenNode,
                 MeshArcs = rigid ? f.MeshArcs?.Select(arc => arc.Transformed(Map, MapAxis, 1) with { Edge = arc.Edge }).ToArray() : null,
                 QuadratureArea = rigid ? f.QuadratureArea : null,
             });
@@ -1446,6 +1455,7 @@ internal static partial class ElementBuilder
                     MeshMarker = face.SourceFace != 0 ? face.SourceFace : face.MeshMarker,
                     PlacedFromRetired = face.Retired || face.PlacedFromRetired,
                     VoidForm = face.VoidForm,
+                    VoidFormForUntakenNode = face.VoidFormForUntakenNode,
                 });
             }
             if (oldToNew != null) oldToNew[oldIndex] = newIndex + 1;
@@ -1729,14 +1739,11 @@ internal static partial class ElementBuilder
             && (face.GInfoFlags is not uint flags || (flags & DrawnBodyFace) == DrawnBodyFace);
 
         // The face of a void form can have the outline of a face of the solid it cuts, and then stands for that one.
-        bool hasTakenNode = false;
-        foreach (var candidate in faces) hasTakenNode |= candidate.GeometryNode > 0;
-        bool dropsUntakenNodes = hasTakenNode && grep.DisplayOnlyNodes is not { Count: > 0 };
         void StandsForDrawnFace(GRepFace face, int existing)
         {
-            if (dropsUntakenNodes && face.GeometryNode < 0) return;
-            if (!ProductRules.IsVoidFormFace(face) && (face.GInfoFlags is not uint flags || (flags & ProductRules.FaceActiveFlag) != 0))
-                geo.Faces[existing].VoidForm = false;
+            if (geo.Faces[existing] is { VoidForm: true } kept && !ProductRules.IsVoidFormFace(face)
+                && (face.GInfoFlags is not uint flags || (flags & ProductRules.FaceActiveFlag) != 0))
+                StandForRepeated(kept, face.GeometryNode);
         }
 
         bool preserveSourceFaces = grep.PreserveSourceFaceIdentity;
