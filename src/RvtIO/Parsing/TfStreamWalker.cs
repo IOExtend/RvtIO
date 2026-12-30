@@ -211,12 +211,13 @@ internal static partial class TfStreamWalker
             if (nonzero < 0) return candidateLimit;
             position += nonzero + 1;
         }
-        if (!BitConverter.IsLittleEndian || !Vector128.IsHardwareAccelerated) return position;
         // the class tag of the ElementHeader in a file read by its own layout; a tag no record carries where the file has none
         ushort ownMagic = TfBlockDeserializer.SignatureTag(1340);
-        int width = Vector128<byte>.Count;
         int vectorLimit = Math.Min(stop, length - 11);
         ref byte first = ref MemoryMarshal.GetArrayDataReference(data);
+        if (ByteSearch.ByWords) return NextPossibleItemByWords(data, position, vectorLimit, zeroClass, ownMagic);
+        if (!BitConverter.IsLittleEndian || !Vector128.IsHardwareAccelerated) return position;
+        int width = Vector128<byte>.Count;
         if (wide && Vector256.IsHardwareAccelerated)
         {
             int wideWidth = Vector256<byte>.Count;
@@ -259,6 +260,26 @@ internal static partial class TfStreamWalker
             var own = Vector128.Equals(low, ownLow) & Vector128.Equals(high, ownHigh);
             uint candidates = ((block | r22 | r20 | own) & ~ownerHigh).ExtractMostSignificantBits();
             if (candidates != 0) return position + BitOperations.TrailingZeroCount(candidates);
+        }
+        return position;
+    }
+
+    // The same test for a runtime without vector instructions, eight positions at a time. ownMagic is the tag of a record header in the file.
+    internal static int NextPossibleItemByWords(byte[] data, int position, int vectorLimit, bool zeroClass, ushort ownMagic)
+    {
+        ulong ownLow = (byte)ownMagic * 0x0101010101010101UL, ownHigh = (byte)(ownMagic >> 8) * 0x0101010101010101UL;
+        ref byte first = ref MemoryMarshal.GetArrayDataReference(data);
+        for (; position <= vectorLimit - 8; position += 8)
+        {
+            ulong low = ByteSearch.Word(ref first, position + 8), high = ByteSearch.Word(ref first, position + 9);
+            ulong middleSize = ByteSearch.Word(ref first, position + 10);
+            ulong block = ByteSearch.ZeroBytes((middleSize & 0xF0F0F0F0F0F0F0F0) | ByteSearch.Word(ref first, position + 11));
+            if (!zeroClass) block &= ~ByteSearch.ZeroBytes(low | high | middleSize);
+            ulong r22 = ByteSearch.ZeroBytes((low ^ 0x3C3C3C3C3C3C3C3C) | (high ^ 0x0505050505050505));
+            ulong r20 = ByteSearch.ZeroBytes((low ^ 0xF8F8F8F8F8F8F8F8) | (high ^ 0x0404040404040404));
+            ulong own = ByteSearch.ZeroBytes((low ^ ownLow) | (high ^ ownHigh));
+            ulong candidates = (block | r22 | r20 | own) & ~ByteSearch.Word(ref first, position + 3);
+            if (candidates != 0) return position + BitOperations.TrailingZeroCount(candidates) / 8;
         }
         return position;
     }

@@ -271,8 +271,13 @@ internal sealed record FamilySweep(int ElementId, int Normal, IReadOnlyList<Fami
     /// empty when no leg is slanted. The <c>Steps</c> entry of such a leg is only the axis it runs most along, with the way along
     /// that, in the saved type. A corner of a slanted leg that an arc rounds is rounded by an arc tangent to both legs (<c>Bends</c>
     /// is its radius), of any turn short of a half: the legs end the setback <c>radius * tan(turn / 2)</c> short of the corner. A
-    /// slanted leg has an arc at each end that is not an end of the path, and the profile is never on one.</summary>
+    /// slanted leg has an arc at each end that is not an end of the path, and a profile on one is a turned one (<see cref="ProfileAt"/>).</summary>
     public IReadOnlyList<FamilySlant?> Slants { get; init; } = [];
+
+    /// <summary>The variable of the place across the leg the profile is drawn on where the profile stands, for a profile turned across
+    /// a leg that an arc rounds (see <see cref="FamilyProfileLevel"/>): the leg starts there, which is no corner of the path. -1 for
+    /// any other, whose profile stands at the corner.</summary>
+    public int ProfileAt { get; init; } = -1;
 
     /// <summary>Set for a path that is one arc of any angle (<c>Path</c> and <c>Steps</c> then hold its one corner and one step).</summary>
     public FamilyTurn? Turn { get; init; }
@@ -370,12 +375,12 @@ internal sealed record FamilyFlex(long ParameterId, int Variable);
 /// towards the second: every image of an axis turns, so the instance turns about its own origin.</summary>
 internal static class FamilyBasisTurn
 {
-    internal static double[][] About(double[][] basis, int across, int normal, double angle)
+    internal static double[][] About(double[][] basis, int across, int normal, double angle, bool snap = true)
     {
         double cos = Math.Cos(angle), sin = Math.Sin(angle);
         // A quarter turn lays the axes on axes exactly.
-        if (Math.Abs(sin) <= 1e-9) sin = 0;
-        if (Math.Abs(cos) <= 1e-9) cos = 0;
+        if (snap && Math.Abs(sin) <= 1e-9) sin = 0;
+        if (snap && Math.Abs(cos) <= 1e-9) cos = 0;
         return [.. basis.Select(image =>
         {
             double[] turned = [.. image];
@@ -383,6 +388,20 @@ internal static class FamilyBasisTurn
             turned[normal] = sin * image[across] + cos * image[normal];
             return turned;
         })];
+    }
+
+    /// <summary>The place of <paramref name="point"/> turned by <paramref name="angle"/> without snapping, to match the cap,
+    /// about the line along the third axis that stands at <paramref name="axisAcross"/> and <paramref name="axisNormal"/> along the
+    /// two axes.</summary>
+    internal static double[] Point(double[] point, double axisAcross, double axisNormal, int across, int normal, double angle)
+    {
+        double[] radius = [.. point];
+        radius[across] -= axisAcross;
+        radius[normal] -= axisNormal;
+        var turned = About([radius], across, normal, angle, snap: false)[0];
+        turned[across] += axisAcross;
+        turned[normal] += axisNormal;
+        return turned;
     }
 }
 
@@ -454,34 +473,113 @@ internal sealed record FamilyLegTurn(long ParameterId, double Stored, int Across
 /// axis, so only its basis turns. <c>Across</c> and <c>Normal</c> are the two axes the turn is in, from the first towards the
 /// second, and <c>Factor</c> (1 or -1) makes the change of the angle of the file the angle of that turn (the side of the axis the
 /// profile is on, and the way the sketch plane faces). A start or end angle without a parameter is held as stored. <c>Fixed</c>
-/// are the variables of the revolution: the instance is carried only by a revolution that no type moves.
+/// are the variables of the revolution: the instance is carried only by a revolution that no type moves. An instance off the axis
+/// has a <c>Frame</c> too: its origin turns about the axis as well, and of the revolution only the variables of the frame may move,
+/// as far as the frame allows.
 /// </summary>
 internal sealed record FamilyStandTurn(int RevolutionId, long? StartParameterId, double StartStored, long? EndParameterId,
     double EndStored, bool AtEnd, int Across, int Normal, int Factor)
 {
     public IReadOnlyList<int> Fixed { get; init; } = [];
 
-    /// <summary>The basis of the instance in the type whose values and solved places are given, or why the type has none: a
-    /// parameter it gives no value, a turn through nothing or more than a whole turn, as the revolution is refused, or a revolution
-    /// the type moves.</summary>
-    internal (double[][]? Basis, RvtFamilyRefusal? Refusal) Turned(double[][] basis, IReadOnlyDictionary<long, double> values,
-        IReadOnlyList<double> positions, IReadOnlyList<FamilyVariable> variables)
+    /// <summary>Where an instance off the axis stands, and where the axis and the sketch plane stand; null for one on the axis.</summary>
+    public FamilyStandFrame? Frame { get; init; }
+
+    /// <summary>The label of an angle to a line that the instance is aligned to and that turns with the cap: a type that gives it
+    /// another turn than the cap's is refused (the alignment would turn the instance off the cap); null for none.</summary>
+    public long? LineParameterId { get; init; }
+
+    /// <summary>The value of <see cref="LineParameterId"/> that the file stores.</summary>
+    public double LineStored { get; init; }
+
+    /// <summary>Where that line starts, across and along the sketch plane: it turns about its start, which must be where the cap
+    /// turns about (the axis) once the type turns it; null with no such line.</summary>
+    public (int Across, int Normal)? LineStart { get; init; }
+
+    /// <summary>The variables the relations must determine for the turn.</summary>
+    internal IEnumerable<int> Used => Frame is { } frame
+        ? Fixed.Concat(frame.Variables).Concat(LineStart is { } start ? [start.Across, start.Normal] : []) : Fixed;
+
+    /// <summary>The tag of the plane of the instance that a locked alignment holds to the line that turns with the cap
+    /// (<c>FindStandImage</c>): the relation holds in the frame the instance has before it turns, so what the model holds of that
+    /// plane is its place in that frame. -1 for none.</summary>
+    public int ImageTag { get; init; } = -1;
+
+    /// <summary>The angle the cap, and the instance with it, are turned in the type whose values are given, or why the type has
+    /// none: a parameter it gives no value, a turn through nothing or more than a whole turn, as the revolution is refused.</summary>
+    internal (double Angle, RvtFamilyRefusal? Refusal) AngleOf(IReadOnlyDictionary<long, double> values)
     {
         const double Tolerance = 1e-6;
-        foreach (long parameter in new[] { StartParameterId, EndParameterId }.OfType<long>())
-            if (!values.ContainsKey(parameter)) return (null, new("underdetermined", parameter.ToString(CultureInfo.InvariantCulture)));
+        foreach (long parameter in new[] { StartParameterId, EndParameterId, LineParameterId }.OfType<long>())
+            if (!values.ContainsKey(parameter)) return (0, new("underdetermined", parameter.ToString(CultureInfo.InvariantCulture)));
         double start = StartParameterId is long first ? values[first] : StartStored;
         double end = EndParameterId is long last ? values[last] : EndStored;
-        // The caps are numbered for a turn that runs from the start angle up to the end angle; a type that reverses it is not known.
-        double turn = end - start;
-        if (!(turn > Tolerance && turn <= 2 * Math.PI + Tolerance)) return (null, new("unsupported-construct", $"sweep of {RevolutionId}"));
+        // The caps are numbered for a turn that runs from the start angle up to the end angle, or, for an instance off the axis,
+        // down from it (seen so); a type that reverses the way the file runs the turn is not known.
+        double turn = Frame == null ? end - start : (end - start) * Math.Sign(EndStored - StartStored);
+        if (!(turn > Tolerance && turn <= 2 * Math.PI + Tolerance)) return (0, new("unsupported-construct", $"sweep of {RevolutionId}"));
         // A whole turn has no cap to stand on.
-        if (turn >= 2 * Math.PI - Tolerance) return (null, new("unsupported-construct", $"whole turn of revolution {RevolutionId} that holds an instance"));
-        // Carried as the saved type has it only while the revolution itself stays where the file has it.
-        if (Fixed.Any(variable => !(Math.Abs(positions[variable] - variables[variable].Stored) <= Tolerance)))
-            return (null, new("unsupported-construct", $"turn of revolution {RevolutionId} that holds an instance"));
-        return (FamilyBasisTurn.About(basis, Across, Normal, Factor * (AtEnd ? end - EndStored : start - StartStored)), null);
+        if (turn >= 2 * Math.PI - Tolerance) return (0, new("unsupported-construct", $"whole turn of revolution {RevolutionId} that holds an instance"));
+        return (Factor * (AtEnd ? end - EndStored : start - StartStored), null);
     }
+
+    /// <summary>How far the turn by <paramref name="angle"/> moves the origin of an instance off the axis, which stands at the
+    /// places <paramref name="positions"/> of the variables <paramref name="origin"/> (the axis at those of the frame).</summary>
+    internal double[] OriginMoved(IReadOnlyList<int> origin, IReadOnlyList<double> positions, double angle)
+    {
+        double[] at = [.. origin.Select(variable => positions[variable])];
+        var turned = FamilyBasisTurn.Point(at, positions[Frame!.AxisAcross], positions[Frame.AxisNormal], Across, Normal, angle);
+        return [.. turned.Select((value, axis) => value - at[axis])];
+    }
+
+    /// <summary>The basis of the instance in the type whose values and solved places are given, and for an instance off the axis
+    /// its origin (null for one on it), or why the type has none: a parameter it gives no value, a turn through nothing or more
+    /// than a whole turn, as the revolution is refused, or a revolution the type moves.</summary>
+    internal (double[][]? Basis, double[]? Origin, RvtFamilyRefusal? Refusal) Turned(double[][] basis, IReadOnlyList<int> origin,
+        IReadOnlyDictionary<long, double> values, IReadOnlyList<double> positions, IReadOnlyList<FamilyVariable> variables)
+    {
+        const double Tolerance = 1e-6;
+        var (angle, refusal) = AngleOf(values);
+        if (refusal != null) return (null, null, refusal);
+        // Carried as the saved type has it only while the revolution itself stays where the file has it, but for its frame.
+        if (Fixed.Any(variable => Frame?.Variables.Contains(variable) != true
+                && !(Math.Abs(positions[variable] - variables[variable].Stored) <= Tolerance)))
+            return (null, null, new("unsupported-construct", $"turn of revolution {RevolutionId} that holds an instance"));
+        if (Frame is not { } frame) return (FamilyBasisTurn.About(basis, Across, Normal, angle), null, null);
+        // The line the instance is aligned to turns with the cap: by the change of its label, against the turn of the basis (the
+        // line is turned the way the angle between it and its plane grows). Where a label below zero would turn it is not known.
+        if (LineParameterId is long line)
+        {
+            double label = values[line];
+            double capStored = AtEnd ? EndStored : StartStored;
+            long? capParameter = AtEnd ? EndParameterId : StartParameterId;
+            double cap = capParameter is long parameter ? values[parameter] : capStored;
+            double scale = Math.Max(Math.Max(Math.Abs(label), Math.Abs(LineStored)), Math.Max(Math.Abs(cap), Math.Abs(capStored)));
+            // A small angular mismatch can open a large gap at the far end of the line. Allow only roundoff in the angle differences.
+            double roundoff = 4 * (Math.BitIncrement(1.0) - 1.0) * scale;
+            if (!(double.IsFinite(label) && label >= 0 && Math.Abs(label - LineStored + angle) <= roundoff))
+                return (null, null, new("unsupported-construct", $"angle {line.ToString(CultureInfo.InvariantCulture)} that turns a line of an instance"));
+        }
+        // A line that is turned about its start is turned with the cap only where it starts at the axis.
+        if (LineStart is { } at && angle != 0
+            && !(Math.Abs(positions[at.Across] - positions[frame.AxisAcross]) <= Tolerance && Math.Abs(positions[at.Normal] - positions[frame.AxisNormal]) <= Tolerance))
+            return (null, null, new("unsupported-construct", $"turn of revolution {RevolutionId} that holds an instance"));
+        // The instance keeps its place from the axis and from the plane of the sketch as the file has it, however far the revolution
+        // stands from the origin: what moves them apart is not known.
+        if (!(Math.Abs(positions[frame.OriginAcross] - positions[frame.AxisAcross] - (variables[frame.OriginAcross].Stored - variables[frame.AxisAcross].Stored)) <= Tolerance
+                && Math.Abs(positions[frame.OriginNormal] - positions[frame.AxisNormal] - (variables[frame.OriginNormal].Stored - variables[frame.AxisNormal].Stored)) <= Tolerance))
+            return (null, null, new("unsupported-construct", $"turn of revolution {RevolutionId} that holds an instance"));
+        // Snapping the rotation at a large radius can move the instance away from the generated cap.
+        return (FamilyBasisTurn.About(basis, Across, Normal, angle, snap: false), FamilyBasisTurn.Point([.. origin.Select(variable => positions[variable])],
+            positions[frame.AxisAcross], positions[frame.AxisNormal], Across, Normal, angle), null);
+    }
+}
+
+/// <summary>The variables that place an instance off the axis of the revolution it stands on: where it stands and where the axis
+/// and the plane of the sketch (the plane the axis lies in) stand, along the two axes of the turn.</summary>
+internal sealed record FamilyStandFrame(int OriginAcross, int OriginNormal, int AxisAcross, int AxisNormal)
+{
+    internal IEnumerable<int> Variables => [OriginAcross, OriginNormal, AxisAcross, AxisNormal];
 }
 
 /// <summary>

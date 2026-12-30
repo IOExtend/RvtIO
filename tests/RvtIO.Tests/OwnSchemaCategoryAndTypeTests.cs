@@ -469,12 +469,12 @@ public class OwnSchemaCategoryAndTypeTests
     }
 
     /// <summary>A viewport reports the view it stores, not the first one it refers to, also where no string was found in a block. It takes the
-    /// name of that view as before, unless only its type names it.</summary>
+    /// name its type has or the file stores for that view, not a string found in the block of the view.</summary>
     [Theory]
     [InlineData(-2000515, "North", true, false, "North", "North")]
     [InlineData(-2000515, "North", false, false, "North", "North")]
     [InlineData(-2000515, "North", false, true, "North", "Title")]
-    [InlineData(-2000515, null, true, false, "North Alias", "North Alias")]
+    [InlineData(-2000515, null, true, false, "North Alias", null)]
     [InlineData(-2000515, null, false, false, null, null)]
     [InlineData(-2000515, "", true, false, null, null)]
     [InlineData(-2000510, "North", true, false, "North", "North")]
@@ -517,13 +517,16 @@ public class OwnSchemaCategoryAndTypeTests
     /// <summary>A name another source has for a viewport is not its name: a viewport has that of its type, and without a type that of the view it
     /// shows, in the reader, the document and the JSON.</summary>
     [Theory]
-    [InlineData("A101", null, "North", "North")]
-    [InlineData(null, null, "North", "North")]
-    [InlineData("A101", null, "", null)]
-    [InlineData("A101", null, null, null)]
-    [InlineData("A101", "Title", "North", "Title")]
-    [InlineData(null, "Title", "North", "Title")]
-    public void AViewportIsNamedByItsTypeOrByItsView(string? alias, string? typeName, string? viewName, string? expected)
+    [InlineData("A101", null, "North", null, "North")]
+    [InlineData(null, null, "North", null, "North")]
+    [InlineData(null, null, "North", "Scan Alias", "North")]
+    [InlineData("A101", null, "", null, null)]
+    [InlineData("A101", null, null, null, null)]
+    [InlineData(null, null, null, "Scan Alias", null)]
+    [InlineData("A101", "Title", "North", null, "Title")]
+    [InlineData(null, "Title", "North", null, "Title")]
+    [InlineData(null, "Title", null, "Scan Alias", "Title")]
+    public void AViewportIsNamedByItsTypeOrByItsView(string? alias, string? typeName, string? viewName, string? blockName, string? expected)
     {
         var viewport = new Element
         {
@@ -536,6 +539,7 @@ public class OwnSchemaCategoryAndTypeTests
         state.NativeParams[1002] = ViewportRecord(1008);
         if (viewName != null) state.NativeParams[1008] = ReadView(viewName);
         if (alias != null) state.ElementNameTable[1002] = alias;
+        if (blockName != null) state.ViewNames[1008] = blockName;
         if (typeName != null)
         {
             viewport.TypeId = 1010;
@@ -554,7 +558,7 @@ public class OwnSchemaCategoryAndTypeTests
         // The name of a type is validated through the name of its family, which has no part here.
         if (typeName != null) byId[1010].ValidatedIfcTypeOwnName = typeName;
         Assert.Equal(expected, viewport.Name);
-        Assert.Equal(string.IsNullOrEmpty(viewName) ? null : viewName, viewport.ParameterById(-1005112)?.Value as string);
+        Assert.Equal(string.IsNullOrEmpty(viewName) ? blockName : viewName, viewport.ParameterById(-1005112)?.Value as string);
         Assert.Equal(expected, RvtIO.Export.ValidatedElementNames.Resolve(viewport, byId, counts, state)?.Name);
         Assert.Equal(expected, RvtDocument.FromInfo(info).Elements.Single(e => e.Id == 1002).Name);
     }
@@ -596,6 +600,20 @@ public class OwnSchemaCategoryAndTypeTests
         ElementBuilder.PostProcess(info, state);
 
         Assert.Equal(["A101", null, null, null, "---", "---"], new[] { 1006, 1002, 1003, 1004, 1008, 1009 }.Select(id => SheetNumberOf(info, id)));
+    }
+
+    /// <summary>A viewport can store no view: it reports the sheet that owns it, and the views it refers to stay unplaced.</summary>
+    [Fact]
+    public void AViewportWithoutAViewReportsItsSheet()
+    {
+        var (info, state) = Sheets(("A101", 1006));
+        var viewport = Viewport(1002, -2000510, view: -1, state, 1006, 1008);
+        viewport.SerializedOwnerDbViewId = 1006;
+        info.Elements.AddRange([viewport, ViewElement(1008, -2000279, "DBViewSection")]);
+
+        ElementBuilder.PostProcess(info, state);
+
+        Assert.Equal(["A101", "---"], new[] { 1002, 1008 }.Select(id => SheetNumberOf(info, id)));
     }
 
     /// <summary>A view on two sheets has two viewports. Each reports its own sheet, and the view the first of them.</summary>

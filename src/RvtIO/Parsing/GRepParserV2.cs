@@ -6572,9 +6572,9 @@ internal static partial class GRepParserV2
         decimal Orientation(double[] first, double[] second, double[] point)
         {
             budget.Spend();
-            decimal firstU = (decimal)first[0], firstV = (decimal)first[1];
-            return ((decimal)second[0] - firstU) * ((decimal)point[1] - firstV)
-                - ((decimal)second[1] - firstV) * ((decimal)point[0] - firstU);
+            decimal firstU = ExactDecimal.From(first[0]), firstV = ExactDecimal.From(first[1]);
+            return (ExactDecimal.From(second[0]) - firstU) * (ExactDecimal.From(point[1]) - firstV)
+                - (ExactDecimal.From(second[1]) - firstV) * (ExactDecimal.From(point[0]) - firstU);
         }
         static decimal SignedArea(IReadOnlyList<double[]> ring)
         {
@@ -6583,8 +6583,8 @@ internal static partial class GRepParserV2
             {
                 var first = ring[index];
                 var second = ring[(index + 1) % ring.Count];
-                twiceArea += (decimal)first[0] * (decimal)second[1]
-                    - (decimal)second[0] * (decimal)first[1];
+                twiceArea += ExactDecimal.From(first[0]) * ExactDecimal.From(second[1])
+                    - ExactDecimal.From(second[0]) * ExactDecimal.From(first[1]);
             }
             return twiceArea / 2;
         }
@@ -6613,10 +6613,10 @@ internal static partial class GRepParserV2
                 var current = clean[index];
                 var next = clean[(index + 1) % clean.Count];
                 if (Orientation(previous, current, next) != 0
-                    || (decimal)current[0] < Math.Min((decimal)previous[0], (decimal)next[0])
-                    || (decimal)current[0] > Math.Max((decimal)previous[0], (decimal)next[0])
-                    || (decimal)current[1] < Math.Min((decimal)previous[1], (decimal)next[1])
-                    || (decimal)current[1] > Math.Max((decimal)previous[1], (decimal)next[1]))
+                    || ExactDecimal.From(current[0]) < Math.Min(ExactDecimal.From(previous[0]), ExactDecimal.From(next[0]))
+                    || ExactDecimal.From(current[0]) > Math.Max(ExactDecimal.From(previous[0]), ExactDecimal.From(next[0]))
+                    || ExactDecimal.From(current[1]) < Math.Min(ExactDecimal.From(previous[1]), ExactDecimal.From(next[1]))
+                    || ExactDecimal.From(current[1]) > Math.Max(ExactDecimal.From(previous[1]), ExactDecimal.From(next[1])))
                 {
                     index++;
                     continue;
@@ -6629,10 +6629,10 @@ internal static partial class GRepParserV2
         }
         bool OnSegment(double[] point, double[] first, double[] second) =>
             Orientation(first, second, point) == 0
-            && (decimal)point[0] >= Math.Min((decimal)first[0], (decimal)second[0])
-            && (decimal)point[0] <= Math.Max((decimal)first[0], (decimal)second[0])
-            && (decimal)point[1] >= Math.Min((decimal)first[1], (decimal)second[1])
-            && (decimal)point[1] <= Math.Max((decimal)first[1], (decimal)second[1]);
+            && ExactDecimal.From(point[0]) >= Math.Min(ExactDecimal.From(first[0]), ExactDecimal.From(second[0]))
+            && ExactDecimal.From(point[0]) <= Math.Max(ExactDecimal.From(first[0]), ExactDecimal.From(second[0]))
+            && ExactDecimal.From(point[1]) >= Math.Min(ExactDecimal.From(first[1]), ExactDecimal.From(second[1]))
+            && ExactDecimal.From(point[1]) <= Math.Max(ExactDecimal.From(first[1]), ExactDecimal.From(second[1]));
         bool Intersects(double[] firstA, double[] secondA,
             double[] firstB, double[] secondB)
         {
@@ -6788,14 +6788,14 @@ internal static partial class GRepParserV2
         // out of a sliver.
         bool CentroidInsideExactly(double[] a, double[] b, double[] c)
         {
-            decimal x = (decimal)a[0] + (decimal)b[0] + (decimal)c[0], y = (decimal)a[1] + (decimal)b[1] + (decimal)c[1];
+            decimal x = ExactDecimal.From(a[0]) + ExactDecimal.From(b[0]) + ExactDecimal.From(c[0]), y = ExactDecimal.From(a[1]) + ExactDecimal.From(b[1]) + ExactDecimal.From(c[1]);
             bool inside = false;
             foreach (var ring in allBoundaryRings)
                 for (int index = 0; index < ring.Count; index++)
                 {
                     budget.Spend();
                     double[] from = ring[index], to = ring[(index + 1) % ring.Count];
-                    decimal x1 = 3 * (decimal)from[0], y1 = 3 * (decimal)from[1], x2 = 3 * (decimal)to[0], y2 = 3 * (decimal)to[1];
+                    decimal x1 = 3 * ExactDecimal.From(from[0]), y1 = 3 * ExactDecimal.From(from[1]), x2 = 3 * ExactDecimal.From(to[0]), y2 = 3 * ExactDecimal.From(to[1]);
                     decimal side = (x2 - x1) * (y - y1) - (y2 - y1) * (x - x1);
                     if (side == 0 && x >= Math.Min(x1, x2) && x <= Math.Max(x1, x2) && y >= Math.Min(y1, y2) && y <= Math.Max(y1, y2))
                         return false;
@@ -6941,8 +6941,8 @@ internal static partial class GRepParserV2
             {
                 var first = ring[index];
                 var second = ring[(index + 1) % ring.Count];
-                twiceArea += (decimal)first[0] * (decimal)second[1]
-                    - (decimal)second[0] * (decimal)first[1];
+                twiceArea += ExactDecimal.From(first[0]) * ExactDecimal.From(second[1])
+                    - ExactDecimal.From(second[0]) * ExactDecimal.From(first[1]);
             }
             return twiceArea / 2;
         }
@@ -6967,17 +6967,17 @@ internal static partial class GRepParserV2
         decimal Orientation(double[] first, double[] second, double[] point)
         {
             budget.Spend();
-            return ((decimal)second[0] - (decimal)first[0])
-                    * ((decimal)point[1] - (decimal)first[1])
-                - ((decimal)second[1] - (decimal)first[1])
-                    * ((decimal)point[0] - (decimal)first[0]);
+            return (ExactDecimal.From(second[0]) - ExactDecimal.From(first[0]))
+                    * (ExactDecimal.From(point[1]) - ExactDecimal.From(first[1]))
+                - (ExactDecimal.From(second[1]) - ExactDecimal.From(first[1]))
+                    * (ExactDecimal.From(point[0]) - ExactDecimal.From(first[0]));
         }
         bool OnSegment(double[] point, double[] first, double[] second) =>
             Orientation(first, second, point) == 0
-            && (decimal)point[0] >= Math.Min((decimal)first[0], (decimal)second[0])
-            && (decimal)point[0] <= Math.Max((decimal)first[0], (decimal)second[0])
-            && (decimal)point[1] >= Math.Min((decimal)first[1], (decimal)second[1])
-            && (decimal)point[1] <= Math.Max((decimal)first[1], (decimal)second[1]);
+            && ExactDecimal.From(point[0]) >= Math.Min(ExactDecimal.From(first[0]), ExactDecimal.From(second[0]))
+            && ExactDecimal.From(point[0]) <= Math.Max(ExactDecimal.From(first[0]), ExactDecimal.From(second[0]))
+            && ExactDecimal.From(point[1]) >= Math.Min(ExactDecimal.From(first[1]), ExactDecimal.From(second[1]))
+            && ExactDecimal.From(point[1]) <= Math.Max(ExactDecimal.From(first[1]), ExactDecimal.From(second[1]));
 
         try
         {
@@ -8182,9 +8182,9 @@ internal static partial class GRepParserV2
             {
                 var point = Project(point3d);
                 var exactPoint = exactPredicates ? (X: BinaryInteger(point.X), Y: BinaryInteger(point.Y)) : default;
-                var decimalPoint = exactPredicates ? default : (X: (decimal)point.X, Y: (decimal)point.Y);
+                var decimalPoint = exactPredicates ? default : (X: ExactDecimal.From(point.X), Y: ExactDecimal.From(point.Y));
                 if (firstPoint && decimalPolygon != null)
-                    decimalPolygon[0] = ((decimal)polygon[0].X, (decimal)polygon[0].Y);
+                    decimalPolygon[0] = (ExactDecimal.From(polygon[0].X), ExactDecimal.From(polygon[0].Y));
                 int winding = 0;
                 for (int index = 0; index < polygon.Length; index++)
                 {
@@ -8206,7 +8206,7 @@ internal static partial class GRepParserV2
                     else
                     {
                         var vertices = decimalPolygon!;
-                        if (firstPoint && next != 0) vertices[next] = ((decimal)second.X, (decimal)second.Y);
+                        if (firstPoint && next != 0) vertices[next] = (ExactDecimal.From(second.X), ExactDecimal.From(second.Y));
                         var a = vertices[index];
                         var b = vertices[next];
                         decimal determinant = (b.X - a.X) * (decimalPoint.Y - a.Y)

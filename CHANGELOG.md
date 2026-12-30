@@ -12,11 +12,28 @@ API between minor releases.
   stored for every type:
   - An unlocked alignment between an arc of a filled region and an older arc of a form relates nothing: the region is a drawing that
     follows the form, where no parameter holds a line of it (before, such a family kept the stored shape).
+  - A bend that a label turns, whose arc no constraint holds at an end, is read where locks hold an end of the arc level with its
+    centre across the leg it meets (before, such a bend was refused unless its leg lay on a reference line).
+  - A profile drawn on a leg along no axis that an arc rounds stands where the leg starts, not at the corner of the path there; a
+    dimension to the edge a cap of a sweep ends at a leg is read as that end of the leg; two sweeps along one path read its arc once
+    (before, such a family was refused or kept the stored shape).
   - A variable that no relation places stays where the file stores it: a type is computed when every relation holds with the free
     variables at their stored values (before, such a type was refused as underdetermined or kept the stored shape), and the form
     that has such a variable has every other place as stored too, or placed whole by the relations. A form whose other places the
     type moves, an instance of a loaded family with a free place and a relation that yielded with a free place in it stay refused,
     and so do the end of an arc, a path with an arc and an ellipse unless what they depend on is placed or exactly as stored.
+  - A circle that the sketch of a revolution holds as one closed arc is turned as its two half arcs, as it is in the profile of
+    an extrusion or a sweep (before, such a revolution was refused as a profile that does not read), and an instance in the sketch plane
+    but off the axis of a revolution, on the end cap of a turn the file runs down to an end angle of zero, turns about the axis with
+    the cap, its origin as well as its basis (before, only an instance on the axis did, and the other was refused).
+  - What stands on a planar face of such an instance off the axis (the clamps on the end of a bend), whose loaded family builds that
+    face for the type, stands where that face is: it is the face the loaded family builds with the normal the file stores, turned
+    and moved with the instance, and its other two coordinates must stay where the file has them or the type is refused (before, such
+    a type was refused). A plane of the instance may be aligned to a line that a label turns with the cap: which way the label turns
+    it is read from the sector its angle is drawn in, and a type that turns the two apart is refused. A family where something
+    stands on a work plane that follows that line or its sketch stays refused.
+  - A sweep of a loaded family that has no stored face of its own takes its style from the stored sweeps that store the same
+    category and material, a stored none included (before, only a category that names a record counted, and the type was refused).
   - A curved side of a sweep whose flat facets the file stores as more faces along one leg of the path than along another, because
     other geometry cuts a facet into pieces in its plane: the pieces count as one facet, so the sides agree on how many facets cut
     the curve (before, such a sweep was refused with the facets of its curve).
@@ -430,6 +447,16 @@ API between minor releases.
 - Every release is read by the class numbers and field lists its own file stores, with the 4-byte (Revit 2020 to 2023) or 8-byte (Revit 2024 and later) element identifiers it uses; nothing is rewritten into the Revit 2022 layout first. The rewrite lost blocks, failed on some files (`Stream was too long`) and held a second copy of the streams. Block headers keep the file's own size and class tag; a file of 8-byte identifiers is presented to the readers with only the owner of each record and block narrowed to its document-local key. Values the rewrite took from misaligned data (a view crop frame with a denormal origin, a wall cross section of 0 in a release that has none, a parameter definition or a family name taken from a neighbouring string) are now absent, and a block the rewrite lost is now read. A file whose own class schema cannot be read is read as before, without the layout, and keeps `GeometryUndecoded`. The compact and full JSON exports read each file once, by its own layout, like the IFC, GLB, CSV and scene exports. Known limits of a file of 8-byte identifiers: the site contour lines of a surface saved in the newest layout (a changed contour wrapper) and the edge history of a roof profile are not read.
 - `RvtReaderOptions.R22Layout` and `PreserveWideLayout`, the `--r22-layout` and `--no-r22-layout` options of the command line tool and the `r22-layout` and `wide-model` progress phases are obsolete: the options are accepted and change nothing, and the phases are no longer reported. The command line tool prints a warning for the two flags. The code that read a file of 8-byte identifiers through the rewrite is removed (the host areas and volumes of Revit 2027 elements are still measured from the solids stored in their own records); `R22Transcoder` stays only for the downgrade writer.
 - Files of other releases than Revit 2022 report what their own records state where a neighbouring string, id or category was reported before: a symbol, a dimension style, a font, a view and a tile pattern type have the name their record stores, an element of a class that declares no name has none, and a parameter defined in the file has its caption (`Caption [id]` where two definitions share it) instead of `Param_<id>`. `--full-json` on its own no longer lists the records of loaded family documents that are not in the element table of a Revit 2020 to 2023 file, as together with the other exports. The output for a Revit 2022 file does not change.
+- A runtime without vector instructions, such as the WebAssembly of NativeAOT, searches the streams of a model eight bytes at a
+  time instead of one. The results are the same.
+- In the browser the scan of the element records can run in the workers of the reader. Without them, or when they fail, the reader
+  scans the records itself.
+- With parameter records kept in scratch storage, the passes over family categories, family symbols and record names no longer decode
+  the records that hold none of them.
+- Reading a model takes less memory at its peak: the tables that hold an entry for nearly every record get their size before they
+  are filled, instead of growing by doubling, and a record itself takes fewer fields.
+- Copies of an element in several partitions are hashed only where another copy has the same length; the copy that is read stays
+  the same.
 - PDF printing no longer reads the fonts installed on the machine or measures text with Windows, so a print has the same text
   layout on Windows, Linux and macOS. It embeds the bundled Liberation Sans and Liberation Mono for Arial and Courier New.
   Arial Narrow is drawn with Liberation Sans at 82% of its width and Arial Black with its bold face at 115%, which keeps their
@@ -441,6 +468,12 @@ API between minor releases.
 
 ### Fixed
 
+- The IFC width, height and depth of a hosted opening describe the cut in the frame of its wall in two more cases. In a wall
+  written without an IFC axis the direction of the wall was turned twice. In a curved wall the sides of the opening were measured
+  along the model axes; they are now measured along the wall, vertically and across it. A door or window in a plain curved wall
+  whose family gives no opening now cuts it when it has a stored width: before, the wall stayed whole there. The depth of such an
+  opening is the thickness of the wall. The host keeps its gross quantities and omits net volume and net side area when the
+  new cut is not measured in the source solid. `--ifc-opening-legacy-axes` keeps the earlier choice of sides (#6).
 - A crafted file of a few kilobytes no longer ends the process with a stack overflow or keeps the reader busy without end. A class
   table that nests its templates, inline definitions or classes held by value deeper than 64, or in which a class holds itself or more
   than 100,000 parts by value, is refused like a damaged one, and a walk over a payload stops at a step budget set by its size, so
@@ -464,6 +497,8 @@ API between minor releases.
   opening, or not at all.
 - A type of a family whose dimension measures to an end of a whole circle of a profile is now refused. The dimension moved nothing of
   the circle, so a type with another value showed the shape of the saved one.
+- In the browser a trimmed curved face gets the same triangles with .NET 10 as with .NET 11. Before .NET 11 the comparison of its
+  points in decimal keeps 15 significant digits, so a few faces were cut into other, slightly coarser triangles.
 - A computed type of a family now draws a combination of forms without voids as the one solid its forms make, as Revit does, in C# and
   in the page. Before, each form was drawn whole, so the faces inside the solid were drawn too and counted in its area. Where the join
   gives no closed shape, or the forms differ in material, they are still drawn whole.

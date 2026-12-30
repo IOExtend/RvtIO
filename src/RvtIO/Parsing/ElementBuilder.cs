@@ -1083,6 +1083,18 @@ internal static partial class ElementBuilder
             axis[0] * t[3] + axis[1] * t[4] + axis[2] * t[5],
             axis[0] * t[6] + axis[1] * t[7] + axis[2] * t[8],
         ];
+        // Every face with arcs comes here once for each placement of its symbol: no delegates and no copies.
+        Arc[]? PlaceArcs(IReadOnlyList<Arc>? arcs)
+        {
+            if (arcs == null) return null;
+            var placed = new Arc[arcs.Count];
+            for (int i = 0; i < placed.Length; i++)
+            {
+                var (centre, x, y, radius, first, last, edge) = arcs[i];
+                placed[i] = new Arc(Map(centre), MapAxis(x), MapAxis(y), radius, first, last, edge);
+            }
+            return placed;
+        }
         var mappedOrigin = areaOnly ? [] : MapCoordinates(0, 0, 0);
         bool rigid = IsRigidPlacement(t);
         var outGeo = new GeometryData();
@@ -1154,7 +1166,7 @@ internal static partial class ElementBuilder
                 GeometryStyle = f.GeometryStyle,
                 MeshMarker = f.SourceFace != 0 ? f.SourceFace : f.MeshMarker,
                 PlacedFromRetired = f.Retired || f.PlacedFromRetired,
-                MeshArcs = rigid ? f.MeshArcs?.Select(arc => arc.Transformed(Map, MapAxis, 1) with { Edge = arc.Edge }).ToArray() : null,
+                MeshArcs = rigid ? PlaceArcs(f.MeshArcs) : null,
                 QuadratureArea = rigid ? f.QuadratureArea : null,
             });
             if (faceMap != null) faceMap[sourceFaceIndex] = placedFaces.Count;
@@ -2347,18 +2359,17 @@ internal static partial class ElementBuilder
     /// Another class holds a symbol info or a font as a value, whose name is not the name of the element.</summary>
     private static string? StoredRecordName(uint eid, ParsingState state)
     {
-        if (!state.NativeParams.TryGetValue(eid, out var record)) return null;
         ushort recordClass = state.ElemClassIdx.GetValueOrDefault(eid);
-        // a tile pattern type leaves its symbol info empty and is named by the pattern it holds (1/3 Step)
-        if (state.ReadsOwnLayout && state.NativeRootClassNames.GetValueOrDefault(eid) == "TilePatternType"
-            && record.StringFields.GetValueOrDefault("tile:m_name") is { } pattern && !string.IsNullOrWhiteSpace(pattern))
-            return pattern;
+        string? rootClass = state.ReadsOwnLayout ? state.NativeRootClassNames.GetValueOrDefault(eid) : null;
         // a dimension style of a file read by its own schema is a SymbolInfo as well; a string found near its id is a font or another element's text
-        string? name = recordClass == 1926 ? record.StringFields.GetValueOrDefault("1923:m_name")
-            : TfBlockDeserializer.IsSubclassOf(recordClass, 106)
-                || state.ReadsOwnLayout && state.NativeRootClassNames.GetValueOrDefault(eid) == "DimensionStyle"
-                ? record.StringFields.GetValueOrDefault("3905:m_name")
-            : null;
+        string? field = recordClass == 1926 ? "1923:m_name"
+            : TfBlockDeserializer.IsSubclassOf(recordClass, 106) || rootClass == "DimensionStyle" ? "3905:m_name" : null;
+        // The class decides before the record is decoded: most elements are none of these.
+        if (field == null && rootClass != "TilePatternType" || !state.NativeParams.TryGetValue(eid, out var record)) return null;
+        // a tile pattern type leaves its symbol info empty and is named by the pattern it holds (1/3 Step)
+        if (rootClass == "TilePatternType" && record.StringFields.GetValueOrDefault("tile:m_name") is { } pattern && !string.IsNullOrWhiteSpace(pattern))
+            return pattern;
+        string? name = field == null ? null : record.StringFields.GetValueOrDefault(field);
         return string.IsNullOrWhiteSpace(name) ? null : name;
     }
 
@@ -2760,12 +2771,15 @@ internal static partial class ElementBuilder
     }
 
     /// <summary>The view a viewport shows (Viewport.m_dbViewId). Null for any other element and where the link is not stored.</summary>
-    private static uint? ViewOfViewport(Element e, ParsingState state)
-    {
-        string? className = e.NativeRootClassName ?? state.NativeRootClassNames.GetValueOrDefault((uint)e.Id);
-        return className != null && (className == "Viewport" || (e.NativeRootClassChain ?? state.WideSchema?.ChainOf(className))?.Contains("Viewport") == true)
-            && state.NativeParams.TryGetValue((uint)e.Id, out var record)
+    private static uint? ViewOfViewport(Element e, ParsingState state) =>
+        IsViewport(e, state) && state.NativeParams.TryGetValue((uint)e.Id, out var record)
             && record.Fields.TryGetValue("1990:m_dbViewId", out int view) && view > 0 && view != e.Id ? (uint)view : null;
+
+    private static bool IsViewport(Element e, ParsingState state)
+    {
+        // An element outside the element table is built without its class, which is known all the same.
+        string? className = e.NativeRootClassName ?? state.NativeRootClassNames.GetValueOrDefault((uint)e.Id);
+        return className != null && (className == "Viewport" || (e.NativeRootClassChain ?? state.WideSchema?.ChainOf(className))?.Contains("Viewport") == true);
     }
 
     /// <summary>The view type stored by the view an element is or stands for (<see cref="ViewOf"/>).</summary>
@@ -4784,13 +4798,15 @@ internal static partial class ElementBuilder
             var numberOfView = new Dictionary<uint, string>();
             foreach (var e in info.Elements)
             {
-                if (ViewOfViewport(e, state) is not uint view) continue;
-                linkedViewports.Add(e.Id);
+                if (!IsViewport(e, state)) continue;
+                uint? view = ViewOfViewport(e, state);
+                if (view != null) linkedViewports.Add(e.Id);
+                // A viewport can store no view and stand on a sheet all the same.
                 if (SheetOfViewport(e, view) is not int sheet || !sheetNumbers.TryGetValue(sheet, out var number)) continue;
                 Place(e, number);
                 // A view on several sheets (a legend) reports the first of them.
-                if (view <= int.MaxValue && byId.TryGetValue((int)view, out var shown) && shown.CategoryId != -2003100
-                    && numberOfView.TryAdd(view, number)) Place(shown, number);
+                if (view is <= int.MaxValue and uint shownId && byId.TryGetValue((int)shownId, out var shown) && shown.CategoryId != -2003100
+                    && numberOfView.TryAdd(shownId, number)) Place(shown, number);
             }
             if (numberOfView.Count > 0)
                 foreach (var e in info.Elements)
@@ -4807,10 +4823,10 @@ internal static partial class ElementBuilder
 
         // The sheet that owns the viewport; without a stored owner the one it refers to. Every view has a viewport, also a sheet, which is
         // not placed on itself.
-        int? SheetOfViewport(Element viewport, uint view)
+        int? SheetOfViewport(Element viewport, uint? view)
         {
             if (viewport.SerializedOwnerDbViewId is int owner) return owner > 0 && owner != view ? owner : null;
-            foreach (int r in viewport.ReadReferences ?? [])
+            foreach (int r in view == null ? [] : viewport.ReadReferences ?? [])
                 if (r != view && sheetNumbers.ContainsKey(r)) return r;
             return null;
         }
@@ -4896,12 +4912,13 @@ internal static partial class ElementBuilder
             if (shownView is uint named)
             {
                 // A viewport has the name of its type. One without a named type is called like its view, as a viewer is, whatever name another
-                // source has for it. The type is asked, because not every read has passed its name on by now.
+                // source has for it; a string found in the block of the view is a guess and gives VIEW_NAME alone, as in the JSON. The type is
+                // asked, because not every read has passed its name on by now.
                 string? typeName = e.TypeId > 0 && byId.GetValueOrDefault(e.TypeId) is { NativeIsSymbol: not false } type
                     && !string.IsNullOrWhiteSpace(type.Name) ? type.Name : null;
                 e.StandsForAView = typeName == null;
                 e.StoredViewName = typeName == null ? NameOfView(named, state) : null;
-                e.Name = typeName ?? nm;
+                e.Name = typeName ?? e.StoredViewName;
             }
             if (nm == null) continue;
             Add(e, -1005112, "VIEW_NAME", nm);
@@ -8682,7 +8699,8 @@ internal static partial class ElementBuilder
                 // Whatever category it has now, an element that stores one of a family is a family definition.
                 e.IsFamilyDefinition = StoresFamilyCategory(e.Id, state);
                 if (!e.CategoryId.HasValue) e.FamilyCategoryToRestore = StoredFamilyCategory(e.Id, state);
-                if (state.NativeParams.GetValueOrDefault((uint)e.Id)?.Fields.TryGetValue("1829:m_familyId", out int family) != true) continue;
+                if (!state.NativeParams.TryGetValueHaving((uint)e.Id, NativeParameterStore.Features.SymbolFamily, out var symbol)
+                    || !symbol.Fields.TryGetValue("1829:m_familyId", out int family)) continue;
                 e.SymbolFamilyId = family;
                 if (e.CategoryId.HasValue || StoredFamilyCategory(family, state) is not int stored) continue;
                 e.CategoryId = stored;
@@ -9929,13 +9947,13 @@ internal static partial class ElementBuilder
 
     /// <summary>Whether the file stores a category record of a family (FamilyBase.m_categoryId) for the element, whichever it is.</summary>
     private static bool StoresFamilyCategory(int id, ParsingState state) =>
-        id > 0 && state.NativeParams.GetValueOrDefault((uint)id)?.Fields.ContainsKey("1773:m_categoryId") == true;
+        DecodedFamilyCategory(id, state) != null;
 
     /// <summary>The category value the file stores for a family (FamilyBase.m_categoryId): -1 when the family stores
     /// none; null when the element is none or the field was not decoded.</summary>
     private static int? DecodedFamilyCategory(int id, ParsingState state) =>
-        id > 0 && state.NativeParams.GetValueOrDefault((uint)id)?.Fields.TryGetValue("1773:m_categoryId", out int category) == true
-            ? category : null;
+        id > 0 && state.NativeParams.TryGetValueHaving((uint)id, NativeParameterStore.Features.FamilyCategory, out var record)
+            && record.Fields.TryGetValue("1773:m_categoryId", out int category) ? category : null;
 
     /// <summary>The category the file stores for a family (FamilyBase.m_categoryId); null when the element is none,
     /// states none (-1), or the field was not decoded.</summary>

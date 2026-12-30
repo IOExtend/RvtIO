@@ -275,6 +275,17 @@ internal sealed record FamilySweepRecord(int Id, int PathSketchId, double[] Path
     /// <summary>Whether the profile was turned across the axis its leg runs most along (see <see cref="FamilyProfileLevel"/>).</summary>
     public bool Leveled { get; init; }
 
+    /// <summary>The category and the material the file stores for the sweep (<c>GenSweep.m_categoryId</c>, <c>m_materialId</c>), -1
+    /// for none; null where the sweep is not read from them.</summary>
+    public long? CategoryId { get; init; }
+
+    public long? MaterialId { get; init; }
+
+    /// <summary>The edges of the sweep that run along a segment of its path, by tag, with the curve of the path each runs along:
+    /// the edge swept from an end of a curve of the profile. Reversed means the stored edge runs against that curve's direction.
+    /// </summary>
+    public IReadOnlyDictionary<int, FamilyProfileCurve> EdgeRuns { get; init; } = new Dictionary<int, FamilyProfileCurve>();
+
     /// <summary>The keys the history of the sweep gives each edge, by its tag (set for a sweep of a loaded profile).</summary>
     public IReadOnlyDictionary<int, int[]> EdgeHistory { get; init; } = new Dictionary<int, int[]>();
 }

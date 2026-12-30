@@ -219,6 +219,11 @@ internal static class FamilySweepBuilder
         return at;
     }
 
+    /// <summary>Where the profile stands across the leg it is drawn on: the corner of the path there, or, for a profile turned across
+    /// a leg that an arc rounds (<see cref="FamilySweep.ProfileAt"/>), the place the leg starts.</summary>
+    private static double ProfileAcross(FamilySweep sweep, IReadOnlyList<double> positions, int across) =>
+        sweep.ProfileAt >= 0 ? positions[sweep.ProfileAt] : Corner(sweep, positions, sweep.On)[across];
+
     /// <summary>The unit vector a leg of the path runs along.</summary>
     private static double[] Run(FamilySweep sweep, IReadOnlyList<double> positions, int segment)
     {
@@ -668,7 +673,7 @@ internal static class FamilySweepBuilder
         if (sweep.Arcs == null || sweep.Closed) return sweep;
         int along = sweep.Steps[sweep.On].Axis, across = 3 - sweep.Normal - along, u = (along + 1) % 3, v = (along + 2) % 3;
         var (_, way) = Side(sweep.Normal, sweep.Steps[sweep.On]);
-        double origin = Corner(sweep, positions, sweep.On)[across];
+        double origin = ProfileAcross(sweep, positions, across);
         var turned = TurnRing(sweep, positions);
         var counts = new Dictionary<(int Loop, int Arc), HashSet<int>>();
         foreach (int end in new[] { 0, sweep.Steps.Count })
@@ -756,7 +761,7 @@ internal static class FamilySweepBuilder
         if (sweep.Arcs == null) yield break;
         int along = sweep.Steps[sweep.On].Axis, across = 3 - sweep.Normal - along;
         var (_, way) = Side(sweep.Normal, sweep.Steps[sweep.On]);
-        double origin = Corner(sweep, positions, sweep.On)[across];
+        double origin = ProfileAcross(sweep, positions, across);
         for (int loop = 0; loop < sweep.Loops.Count; loop++)
             for (int i = 0; i < sweep.Loops[loop].Count; i++)
             {
@@ -779,7 +784,7 @@ internal static class FamilySweepBuilder
     {
         int along = sweep.Steps[sweep.On].Axis, across = 3 - sweep.Normal - along, u = (along + 1) % 3, v = (along + 2) % 3;
         var (_, way) = Side(sweep.Normal, sweep.Steps[sweep.On]);
-        double origin = Corner(sweep, positions, sweep.On)[across];
+        double origin = ProfileAcross(sweep, positions, across);
         (double A, double B) At(FamilyVertex corner)
         {
             var (m, b) = (along + 1) % 3 == across ? (positions[Component(corner, u)], positions[Component(corner, v)])
@@ -808,7 +813,7 @@ internal static class FamilySweepBuilder
         int along = sweep.Steps[sweep.On].Axis, across = 3 - sweep.Normal - along;
         bool sideFirst = (along + 1) % 3 == across;
         var (_, onWay) = Side(sweep.Normal, sweep.Steps[sweep.On]);
-        double origin = Corner(sweep, positions, sweep.On)[across];
+        double origin = ProfileAcross(sweep, positions, across);
         for (int loop = 0; loop < sweep.Loops.Count; loop++)
             for (int i = 0; i < sweep.Loops[loop].Count; i++)
             {
@@ -1341,7 +1346,7 @@ internal static class FamilySweepBuilder
         int along = sweep.Steps[sweep.On].Axis, across = 3 - sweep.Normal - along;
         bool sideFirst = (along + 1) % 3 == across;
         var (_, way) = Side(sweep.Normal, sweep.Steps[sweep.On]);
-        double origin = Corner(sweep, positions, sweep.On)[across];
+        double origin = ProfileAcross(sweep, positions, across);
         return [.. FamilyContourChecks.Outlines(sweep.Loops, sweep.Arcs, along, positions, facetsPerTurn).Select(outline =>
             (outline.Points.Select(point =>
             {

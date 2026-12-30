@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
@@ -35,12 +36,13 @@ internal static class RecordParser
         return -1;
     }
 
-    internal static int FindAnchoredR25Record(ReadOnlySpan<byte> chunk, IReadOnlySet<uint> knownIds, int start = 0)
+    /// <param name="byVectors">False for the scan of a runtime without vector instructions, so a test reaches it on any machine.</param>
+    internal static int FindAnchoredR25Record(ReadOnlySpan<byte> chunk, IReadOnlySet<uint> knownIds, int start = 0, bool byVectors = true)
     {
         if (start < 0) return -1;
         int position = start;
         int limit = chunk.Length - 19;
-        if (BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated)
+        if (byVectors && BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated)
         {
             // Each vector covers nine complete [element ID:4][zero padding:4] prefixes.
             const int startsPerVector = 9;
@@ -61,12 +63,18 @@ internal static class RecordParser
                 }
             }
         }
-        for (; position < limit; position++)
+        while (position < limit)
         {
-            if (BitConverter.ToUInt32(chunk[(position + 4)..]) == 0
-                && chunk[position + 15] == 0 && chunk[position + 14] <= 7
-                && IsAnchoredR25Record(chunk, position, knownIds))
+            uint padding = BinaryPrimitives.ReadUInt32LittleEndian(chunk[(position + 4)..]);
+            if (padding != 0)
+            {
+                // No padding of four zeros covers its last byte that is not zero.
+                position += 4 - BitOperations.LeadingZeroCount(padding) / 8;
+                continue;
+            }
+            if (chunk[position + 15] == 0 && chunk[position + 14] <= 7 && IsAnchoredR25Record(chunk, position, knownIds))
                 return position;
+            position++;
         }
         return -1;
     }
@@ -363,20 +371,20 @@ internal static class RecordParser
         // Revit 2022 walk goes by the count alone. The start right at the tag goes first: a record that ends in empty lists can be
         // filled from a later place too.
         bool? outline = HeaderParents(rec)?.Outline;
-        // Where the pointers give the start, bytes behind the lists do not matter.
-        int filledFrom = parts == null ? -1
-            : outline is bool behindOutline ? ParentsEnd(body, refStart + (behindOutline ? 48 : 0), parts) >= 0 ? refStart + (behindOutline ? 48 : 0) : -1
+        // Where the pointers give the start, neither bytes behind the lists nor an incomplete last list matter.
+        int listsAt = parts == null ? -1
+            : outline is bool behindOutline ? refStart + (behindOutline ? 48 : 0)
             : ParentsEnd(body, refStart, parts) == body.Length ? refStart
             : ParentsEnd(body, refStart + 48, parts) == body.Length ? refStart + 48 : -1;
         // Where the outline stands does not depend on its numbers, whatever count the first one reads as.
-        rec.ReferencesBehindDoubles = outline == true || filledFrom > refStart;
-        if (filledFrom >= 0) refStart = filledFrom;
-        else if (outline == true || count < 0 || count > 10000 || refStart + 4 + count * idBytes > body.Length) refStart += 48;
-        // Where no start fills the record the walk may have begun inside the doubles: it is not held to the lists of the class then, and
+        rec.ReferencesBehindDoubles = listsAt > refStart;
+        if (listsAt >= 0) refStart = listsAt;
+        else if (count < 0 || count > 10000 || refStart + 4 + count * idBytes > body.Length) refStart += 48;
+        // Where the start is not known the walk may have begun inside the doubles: it is not held to the lists of the class then, and
         // with 32-bit identifiers takes every entry for one, as the Revit 2022 walk does.
-        for (int index = 0; refStart + 4 <= body.Length && (filledFrom < 0 || index < parts!.Length); index++)
+        for (int index = 0; refStart + 4 <= body.Length && (listsAt < 0 || index < parts!.Length); index++)
         {
-            var part = parts != null && index < parts.Length && (filledFrom >= 0 || idBytes == 8 && parts[index].List) ? parts[index]
+            var part = parts != null && index < parts.Length && (listsAt >= 0 || idBytes == 8 && parts[index].List) ? parts[index]
                 : new(idBytes, List: true, Ids: true);
             if (!part.List)
             {
@@ -384,7 +392,7 @@ internal static class RecordParser
                 continue;
             }
             count = BitConverter.ToInt32(body.Slice(refStart));
-            if (count < 0 || count > 10000 && filledFrom < 0 || refStart + 4 + (long)count * part.Size > body.Length) break;
+            if (count < 0 || count > 10000 && listsAt < 0 || refStart + 4 + (long)count * part.Size > body.Length) break;
             refStart += 4;
             for (int i = 0; i < count && part.Ids; i++)
             {

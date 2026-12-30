@@ -871,7 +871,7 @@ internal static class FamilySolver
         foreach (var revolution in model.Revolutions) used.UnionWith(UsedBy(revolution));
         foreach (var sweep in model.Sweeps) used.UnionWith(UsedBy(sweep));
         foreach (var placement in model.Placements)
-            used.UnionWith(placement.Origin.Concat(placement.Turn?.Fixed ?? []).Concat(placement.Flex is { } flex ? [flex.Variable] : []));
+            used.UnionWith(placement.Origin.Concat(placement.Turn?.Used ?? []).Concat(placement.Flex is { } flex ? [flex.Variable] : []));
         foreach (var end in model.ArcEnds) used.UnionWith([end.U, end.V, end.CenterU, end.CenterV, end.Radius, end.Span?.Variable ?? end.U]);
         foreach (var guide in model.Guides) used.UnionWith(guide.Terms.Select(term => term.Variable));
         used.UnionWith(UsedUnseen(model));
@@ -964,6 +964,7 @@ internal static class FamilySolver
             yield return turn.Radius;
             yield return turn.Angle;
         }
+        if (sweep.ProfileAt >= 0) yield return sweep.ProfileAt;
         int along = sweep.Steps[sweep.On].Axis;
         foreach (var vertex in sweep.Loops.SelectMany(loop => loop).Concat(sweep.Gaps.SelectMany(gap => new[] { gap.First, gap.Second })))
         {

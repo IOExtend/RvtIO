@@ -7,12 +7,13 @@ internal readonly record struct BipEntry(int BipId, string? BipName, int FieldTy
 
 internal record ElementRecord
 {
-    private ReadOnlyMemory<byte> _body;
-    private PartitionChunks.Block? _storedBody;
-    private ParsedFields? _fields;
-    private ElementRecordFieldStore? _fieldStore;
+    // One record is kept for every id of the file, families included, so a field here costs megabytes at the peak of the read.
+    private const int NotDeferred = int.MinValue;
+    private PartitionChunks.Block _body;
+    // The parsed fields themselves, or the ElementRecordFieldStore that holds them.
+    private object? _fieldSource;
     private ElementRecordFieldStore.Slice _storedFields;
-    private int? _deferredR25Base;
+    private int _deferredR25Base = NotDeferred;
 
     internal sealed class ParsedFields
     {
@@ -31,48 +32,44 @@ internal record ElementRecord
     }
 
     // R25 bodies supply references only. Inspecting other fields must not fetch the body.
-    private ParsedFields? Fields => _deferredR25Base.HasValue ? null : _fieldStore?.Read(_storedFields) ?? _fields;
+    private ParsedFields? Fields => _deferredR25Base != NotDeferred ? null
+        : _fieldSource is ElementRecordFieldStore store ? store.Read(_storedFields) : (ParsedFields?)_fieldSource;
 
     internal void DeferR25References(ElementRecordFieldStore store, int elemBasePos)
     {
-        _fieldStore = store;
+        _fieldSource = store;
         _deferredR25Base = elemBasePos;
     }
 
-    internal ParsedFields EditFields(ParsedFields? buffer = null) => _fieldStore == null
-        ? _fields ??= buffer ?? new()
-        : throw new InvalidOperationException("Archived record fields are read-only.");
+    internal ParsedFields EditFields(ParsedFields? buffer = null) => (_fieldSource ??= buffer ?? new()) as ParsedFields
+        ?? throw new InvalidOperationException("Archived record fields are read-only.");
 
     internal void ArchiveFields(ElementRecordFieldStore store)
     {
-        if (_fields == null) return;
-        _storedFields = store.Add(_fields);
-        _fieldStore = store;
-        _fields = null;
+        if (_fieldSource is not ParsedFields fields) return;
+        _storedFields = store.Add(fields);
+        _fieldSource = store;
     }
 
     public uint ElemId { get; set; }
     public ReadOnlyMemory<byte> Body
     {
-        get => _storedBody is { } stored ? stored.Read().Data : _body;
-        set { _body = value; _storedBody = null; }
+        get => _body.Data;
+        set => _body = PartitionChunks.Block.Resident(value);
     }
 
-    internal void RetainBodyInScratch(PartitionChunks.Block stored)
-    {
-        _storedBody = stored;
-        _body = default;
-    }
-    internal ReadOnlySpan<uint> ReferenceIds => _deferredR25Base is int pos
-        ? CollectionsMarshal.AsSpan(_fieldStore!.ReadR25References(this, pos))
-        : _fieldStore != null ? _fieldStore.ReadReferenceIds(_storedFields)
-        : CollectionsMarshal.AsSpan(_fields?.References);
+    internal void RetainBodyInScratch(PartitionChunks.Block stored) => _body = stored;
+
+    internal ReadOnlySpan<uint> ReferenceIds => _fieldSource is not ElementRecordFieldStore store
+        ? CollectionsMarshal.AsSpan(((ParsedFields?)_fieldSource)?.References)
+        : _deferredR25Base != NotDeferred ? CollectionsMarshal.AsSpan(store.ReadR25References(this, _deferredR25Base))
+        : store.ReadReferenceIds(_storedFields);
 
     internal void VisitProjectReferences(Action<long> visit)
     {
-        if (_deferredR25Base == null && _fieldStore != null && _storedFields.Page.Chunk != null)
+        if (_deferredR25Base == NotDeferred && _fieldSource is ElementRecordFieldStore store && _storedFields.Page.Chunk != null)
         {
-            _fieldStore.VisitProjectReferences(_storedFields, visit);
+            store.VisitProjectReferences(_storedFields, visit);
             return;
         }
 
@@ -83,7 +80,7 @@ internal record ElementRecord
 
     public IReadOnlyList<uint> References
     {
-        get => _deferredR25Base is int pos ? _fieldStore!.ReadR25References(this, pos)
+        get => _deferredR25Base != NotDeferred ? ((ElementRecordFieldStore)_fieldSource!).ReadR25References(this, _deferredR25Base)
             : Fields?.References ?? (IReadOnlyList<uint>)Array.Empty<uint>();
         init => EditFields().References = value.ToList();
     }
@@ -94,7 +91,6 @@ internal record ElementRecord
     }
     /// <summary>The references lie behind the six doubles of an outline.</summary>
     public bool ReferencesBehindDoubles { get; set; }
-    public double[]? Geometry { get; set; }
     public int? CategoryId { get; set; }
     public ushort Subclass { get; set; }
     internal bool IsWritable(int parameterId) => Fields?.WritableParamIds.Contains(parameterId) == true;

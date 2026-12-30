@@ -1412,6 +1412,7 @@ internal static class SyntheticRevolution
         [[new(41, false), new(42, false), new(43, false), new(44, false)]], AxisLine);
 
     public static FamilyRecords Cylinder() => Records(1, 1);
+    public static FamilyRecords Cylinder(double radius) => Records(radius, radius);
 
     public static FamilyRecords Frustum() => Records(1, 0.5);
 

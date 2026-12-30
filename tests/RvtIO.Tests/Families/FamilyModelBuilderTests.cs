@@ -2761,7 +2761,7 @@ public class FamilyModelBuilderTests
 internal static class SyntheticFamily
 {
     public const int Extrusion = 50;
-    private const long Width = 100, Height = 101;
+    internal const long Width = 100, Height = 101;
 
     /// <summary>The leaf whose equality of the two halves of the width is locked in both. With <paramref name="rightLocked"/> the
     /// right half is locked once more by a dimension of its own, so that the equality alone tells the left one.</summary>

@@ -895,7 +895,8 @@ public class TfStreamWalkerStreamingTests
     {
         var random = new Random(8123);
         // Few distinct bytes make the marker bytes, small sizes and zero runs common.
-        byte[] palette = [0, 0, 0, 1, 4, 5, 0x3C, 0xF8, 0x10, 0x0F, 0x80, 0xFF, 0x7F];
+        byte[] palette = [0, 0, 0, 1, 4, 5, 0x3C, 0xF8, 0x10, 0x0F, 0x80, 0xFF, 0x7F, 0x40, 0x0A];
+        using var scope = TfBlockDeserializer.UseFile(OwnLayoutScaffold.Layout(4, (OwnLayoutScaffold.ElementHeader, 0x0A40)), null);
         for (int round = 0; round < 400; round++)
         {
             var data = new byte[random.Next(20, 400)];
@@ -908,20 +909,28 @@ public class TfStreamWalkerStreamingTests
             int narrow = TfStreamWalker.NextPossibleItem(data, data.Length, start, stop, zeroClass, wide: false);
 
             Assert.True(start <= wide && start <= narrow);
+            int words = TfStreamWalker.NextPossibleItemByWords(data, start, vectorLimit, zeroClass, ownMagic: 0x0A40);
+            for (int p = start; p < words; p++) Assert.False(CanStart(p));
+            Assert.True(words > vectorLimit - 8 || CanStart(words));
             if (zeroClass) continue;
             int firstCandidate = -1;
             for (int p = start; p < vectorLimit; p++)
-            {
-                bool block = data[p + 10] < 16 && data[p + 11] == 0 && (data[p + 8] | data[p + 9] | data[p + 10]) != 0;
-                bool r22 = data[p + 8] == 0x3C && data[p + 9] == 0x05, r20 = data[p + 8] == 0xF8 && data[p + 9] == 0x04;
-                if ((block || r22 || r20) && data[p + 3] < 0x80) { firstCandidate = p; break; }
-            }
+                if (CanStart(p)) { firstCandidate = p; break; }
             // The scan after a run of zeros starts later by design; a start inside one is not compared.
             bool zeroStart = start + 16 <= data.Length && data.AsSpan(start, 16).IndexOfAnyExcept((byte)0) < 0;
             if (zeroStart || firstCandidate < 0) continue;
             Assert.True(wide <= firstCandidate && narrow <= firstCandidate);
             if (firstCandidate <= vectorLimit - 32)
                 Assert.Equal((firstCandidate, firstCandidate), (wide, narrow));
+
+            bool CanStart(int p)
+            {
+                bool block = data[p + 10] < 16 && data[p + 11] == 0
+                    && (zeroClass || (data[p + 8] | data[p + 9] | data[p + 10]) != 0);
+                bool r22 = data[p + 8] == 0x3C && data[p + 9] == 0x05, r20 = data[p + 8] == 0xF8 && data[p + 9] == 0x04;
+                bool own = data[p + 8] == 0x40 && data[p + 9] == 0x0A;
+                return (block || r22 || r20 || own) && data[p + 3] < 0x80;
+            }
         }
     }
     private sealed class TrackingScratch : MemoryStream

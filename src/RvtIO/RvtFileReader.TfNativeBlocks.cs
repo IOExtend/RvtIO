@@ -434,6 +434,7 @@ public partial class RvtFileReader
                         return 0;
                     }
                     var strings = ParameterStringTable ? new List<string>() : null;
+                    var sentLayouts = new List<NativeFieldLayout>();
                     while (true)
                     {
                         if (reader.Remaining < sizeof(int)) throw new InvalidDataException("Incomplete parameter batch.");
@@ -472,7 +473,7 @@ public partial class RvtFileReader
                         TfBlockDeserializer.NativeParams values;
                         try
                         {
-                            values = ReadBrowserParameters(ref reader, strings, mergeDrive ? null : state.NativeFieldLayouts,
+                            values = ReadBrowserParameters(ref reader, strings, mergeDrive ? null : state.NativeFieldLayouts, sentLayouts,
                                 _fieldKeys ??= new string[NativeFieldLayouts.MaxKeys], dimension ? block.Class : null);
                         }
                         catch (ArgumentException error)

@@ -810,12 +810,32 @@ internal static class BlockParser
     private const int MaxBlockStringLength = 500;
 
     public static void ExtractBlockStrings(ReadOnlySpan<byte> d, int start, int end, uint eid, Dictionary<uint, List<string>> elemStrings)
+        => ExtractBlockStrings(d, start, end, eid, elemStrings, ByteSearch.ByWords);
+
+    internal static void ExtractBlockStrings(ReadOnlySpan<byte> d, int start, int end, uint eid,
+        Dictionary<uint, List<string>> elemStrings, bool byWords)
     {
         elemStrings.TryGetValue(eid, out var strings);
         if (strings?.Count >= MaxBlockStrings || end - start < 8) return;
         Span<char> chars = stackalloc char[MaxBlockStringLength];
         int position = start, limit = end - 7;
-        if (start >= 0 && end <= d.Length && BitConverter.IsLittleEndian && Vector256.IsHardwareAccelerated)
+        if (start >= 0 && end <= d.Length && byWords)
+        {
+            ref byte data = ref MemoryMarshal.GetReference(d);
+            for (; position <= limit - 8; position += 8)
+            {
+                // The upper two bytes of a length up to 500 are zero, and the second is zero or one.
+                ulong candidates = ByteSearch.ZeroBytes((ByteSearch.Word(ref data, position + 1) & 0xFEFEFEFEFEFEFEFE)
+                    | ByteSearch.Word(ref data, position + 2) | ByteSearch.Word(ref data, position + 3));
+                for (; candidates != 0; candidates &= candidates - 1)
+                {
+                    int offset = position + BitOperations.TrailingZeroCount(candidates) / 8;
+                    int length = BlockStringLength(d, offset, end);
+                    if (length != 0 && AppendBlockString(d, offset + 4, length, eid, elemStrings, chars, ref strings)) return;
+                }
+            }
+        }
+        else if (start >= 0 && end <= d.Length && BitConverter.IsLittleEndian && Vector256.IsHardwareAccelerated)
         {
             ref byte data = ref MemoryMarshal.GetReference(d);
             int width = Vector256<byte>.Count;

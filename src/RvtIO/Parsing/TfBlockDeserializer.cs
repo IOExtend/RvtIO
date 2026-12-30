@@ -257,6 +257,7 @@ internal static partial class TfBlockDeserializer
             /// record, not copied.</summary>
             internal static ViewData? Of(NativeParams record)
             {
+                if (!record.HasViewData) return null;
                 uint present = 0;
                 int count = 0;
                 for (int i = 0; i < ViewMembers.Length; i++)

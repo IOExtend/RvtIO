@@ -298,19 +298,19 @@ public class OwnSchemaRecordHeaderTests
         Assert.Equal([4321u, 77u], state.Records[7].References);
     }
 
-    /// <summary>The size repeated behind a record is no identifier: a list that lost its last bytes ends without that reference, and the
-    /// references ahead of it stay. Bytes behind whole lists change nothing.</summary>
+    /// <summary>The size repeated behind a record is no identifier: a list that lost its last bytes ends without that reference, and those
+    /// ahead of it stay, also behind the two-byte class tags of the third list. Bytes behind whole lists change nothing.</summary>
     [Theory]
-    [InlineData(4, 0, false, new uint[] { 4321, 7654 })]
-    [InlineData(4, 3, false, new uint[] { 4321, 7654 })]
-    [InlineData(4, 0, true, new uint[] { 4321 })]
-    [InlineData(8, 0, false, new uint[] { 4321, 7654 })]
-    [InlineData(8, 3, false, new uint[] { 4321, 7654 })]
-    [InlineData(8, 0, true, new uint[] { 4321 })]
+    [InlineData(4, 0, false, new uint[] { 4321, 8765, 7654 })]
+    [InlineData(4, 3, false, new uint[] { 4321, 8765, 7654 })]
+    [InlineData(4, 0, true, new uint[] { 4321, 8765 })]
+    [InlineData(8, 0, false, new uint[] { 4321, 8765, 7654 })]
+    [InlineData(8, 3, false, new uint[] { 4321, 8765, 7654 })]
+    [InlineData(8, 0, true, new uint[] { 4321, 8765 })]
     public void TheRepeatedSizeIsNoParentReference(int width, int behind, bool cut, uint[] expected)
     {
         byte[] Id(long id) => width == 8 ? I64(id) : U32((uint)id);
-        byte[] lists = Bytes(U32(1), Id(4321), Filled(24, 0), U32(1), Id(7654), Filled(1, 0));
+        byte[] lists = Bytes(U32(1), Id(4321), U32(0), U32(2), U16(0x0A01), U16(0x0A02), U32(1), Id(8765), Filled(12, 0), U32(1), Id(7654), Filled(1, 0));
         // Without the flag and the last two bytes of the identifier, two bytes of the size complete it.
         if (cut) lists = lists[..^3];
         byte[] whole = WholeBody(width, -1, [], []);

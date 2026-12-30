@@ -262,7 +262,7 @@ public class FramedElementTypesTests
             .Select(i => new DocumentIncrementTable.Increment(i, 1, 1, [])).ToArray();
         var table = new DocumentIncrementTable.Table(increments, increments, permutation ? [(1, 2)] : []);
         var typePartitions = FramedElementTypes.TypePartitionsWithoutRoutedCopy(
-            new Dictionary<ulong, List<int>> { [10] = [0, 2] }, rows, table);
+            new Dictionary<ulong, List<RecordRouting.Holder>> { [10] = [new(0, 0), new(2, 0)] }, rows, table);
         var element = new Element
         {
             Id = 10, TypeId = 20, Name = "Earlier name", HostId = 32,
@@ -294,12 +294,11 @@ public class FramedElementTypesTests
         };
         var table = new DocumentIncrementTable.Table(increments, increments, []);
         var rows = new[] { new ElemTableLayout.Row(10, 10, 0, 0, -1, 5) };
-        var holders = new Dictionary<ulong, List<int>> { [10] = [0, 2] };
         var census = new RecordRouting.Census
         {
             Schema = FormatsSchema.TryParse(RecordRoutingTests.Schema())!, Tags = new PartitionFraming.Tags(1, 2, 3, 4, 5), IdWidth = 4,
         };
-        census.Holders[10] = [0, 2];
+        census.Holders[10] = [new(0, 0), new(2, 0)];
         census.StreamLengths[0] = 100;
         census.StreamLengths[2] = 100;
         census.Digests[(10, 0)] = [0];
@@ -308,7 +307,7 @@ public class FramedElementTypesTests
         Assert.Equal(new Dictionary<ulong, int> { [10] = 2 }, current);
 
         // keep-all-copies leaves both records in place: the fallback for the lost increment still recovers the latest holder's symbol
-        var typePartitions = FramedElementTypes.TypePartitionsWithoutRoutedCopy(holders, rows, table);
+        var typePartitions = FramedElementTypes.TypePartitionsWithoutRoutedCopy(census.Holders, rows, table);
         Assert.Equal(new Dictionary<ulong, int> { [10] = 2 }, typePartitions);
         var element = new Element { Id = 10, TypeId = -1 };
         Assert.Equal(21, fixture.Apply(element, wasRouted: true, typePartitions: typePartitions, recoverUnanchoredTypes: true));
