@@ -55,7 +55,7 @@ public class WideElementRecordsTests
 
     private static (byte[] Stream, Ids Ids) BuildSchema(
         string originalClassName = "OriginalElementId", bool model = false, bool routedRoots = false, bool stair = false,
-        bool narrowStair = false)
+        bool narrowStair = false, bool ceiling = false)
     {
         var w = new SchemaWriter();
         int identifier = w.Add("Identifier", 0, narrowStair ? Scalar("m_id", 4) : Scalar("m_id64", 11));
@@ -103,6 +103,17 @@ public class WideElementRecordsTests
                 Ref("m_instancesUpToLevelId", elementId), Scalar("m_nextIndex", 4));
             w.Add("StairsRun", element);
             w.Add("StairsSupport", element);
+        }
+        if (ceiling)
+        {
+            int layer = w.Add("CompoundStructureLayer", 0, Scalar("m_layerWidth", 7), Scalar("m_layerFunction", 4),
+                Scalar("m_embeddingType", 4), Ref("m_materialId", elementId), Ref("m_profileId", elementId), Scalar("m_layerId", 4),
+                Scalar("m_layerCapFlag", 1));
+            w.Add("CompoundStructure", 0, Array("m_layers", layer), Pointer("m_oVertRegStructure"),
+                Ref("m_coarseScaleFillPatternElemId", elementId), Scalar("m_coarseScaleFillColor", 4));
+            w.Add("VerticalRegionsStructure", 0, Scalar("m_unused", 4));
+            int host = w.Add("HostObjAttr", element, Pointer("m_pCompoundStructure"));
+            w.Add("CompoundCeilingType", host, Scalar("m_isThick", 1));
         }
         return (w.ToArray(), new Ids(identifier, elementId, rec, table, header, element, wall, other, level));
     }
@@ -712,6 +723,52 @@ public class WideElementRecordsTests
                 .. BitConverter.GetBytes(2), .. BitConverter.GetBytes(phase), .. BitConverter.GetBytes(0L)]);
             return new([header, block], [new(101, 1, 0, header.Length), new(102, 1, header.Length, block.Length)], 8, partition);
         }
+    }
+
+    // CEILING_THICKNESS of a ceiling type needs a thick one without a vertical region grid; a source geometry read says so too.
+    [Theory]
+    [InlineData(false, true, false, 0.375)]
+    [InlineData(true, true, false, 0.375)]
+    [InlineData(false, false, false, null)]
+    [InlineData(true, false, false, null)]
+    [InlineData(false, true, true, null)]
+    [InlineData(true, true, true, null)]
+    public void ACeilingTypeKeepsItsThicknessOnlyWhenThickAndWithoutAGrid(
+        bool readSceneGeometry, bool thick, bool grid, double? expected)
+    {
+        var (stream, ids) = BuildSchema(model: true, ceiling: true);
+        var schema = FileSchema.Parse(stream)!;
+        ushort Id(string name) => (ushort)schema.ByName(name)!.Id;
+        using var payload = new MemoryStream();
+        using var writer = new BinaryWriter(payload);
+        writer.Write(Id("CompoundCeilingType"));
+        writer.Write(1L);                                       // m_id
+        writer.Write(22u); writer.Write(Id("CompoundStructure"));
+        writer.Write(thick);
+        writer.Write(2u);                                       // m_layers
+        foreach (double width in new[] { 0.25, 0.125 })
+        {
+            writer.Write(width); writer.Write(1); writer.Write(0); writer.Write(-1L); writer.Write(-1L); writer.Write(0);
+            writer.Write(false);
+        }
+        if (grid) { writer.Write(23u); writer.Write(Id("VerticalRegionsStructure")); }
+        else writer.Write(0u);
+        writer.Write(-1L); writer.Write(0);                     // the coarse scale fill
+        if (grid) writer.Write(0);
+        var header = Record(ids, 1, [], -2000038);
+        var block = Frame(1, 0, payload.ToArray());
+        var part = new PartitionFraming.Framed([header, block],
+            [new(101, 1, 0, header.Length), new(102, 1, header.Length, block.Length)], 8, 1);
+        var state = new ParsingState { AllKnownIds = [1] };
+        using var container = new MemoryStream();
+        using var root = OpenMcdf.RootStorage.Create(container, OpenMcdf.Version.V3);
+
+        RvtFileReader.ReadWideElementIndex(root, state, [part.Segments], [part], schema, null, readSceneGeometry,
+            sceneOnly: true);
+
+        var fields = state.HostTypeFields[1];
+        Assert.Equal(2, fields.Layers!.Length);
+        Assert.Equal(expected, fields.CeilingThicknessFeet);
     }
 
     // The IFC export of this layout takes the parts of a stair from sources of its own.

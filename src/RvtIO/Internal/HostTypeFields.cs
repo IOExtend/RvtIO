@@ -8,4 +8,7 @@ internal readonly record struct HostTypeFields(int PatternId, int Color, int? En
     internal int? Roughness { get; init; }
     /// <summary>Width in feet and material id of each layer, exterior first.</summary>
     internal (double Width, int Material)[]? Layers { get; init; }
+    /// <summary>The thickness in feet of a ceiling type where CEILING_THICKNESS gives one: a thick type without a vertical region
+    /// grid. Null for any other type.</summary>
+    internal double? CeilingThicknessFeet { get; init; }
 }

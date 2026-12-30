@@ -113,7 +113,7 @@ public class SceneParametersTests
     public void ThermalValuesAreZeroWithoutAssetsAndAbsentWhereTheyCannotBeTold()
     {
         // unseen wrapping numbers have no text, and a ceiling shows no structural material
-        var fields = new HostTypeFields(-1, 0, 2, 1, -1) { Layers = [(0.5, 20)] };
+        var fields = new HostTypeFields(-1, 0, 2, 1, -1) { Layers = [(0.5, 20)], CeilingThicknessFeet = 0.5 };
         var none = ReadType("CompoundCeilingType", fields, Material(20, "Wool"));
         Assert.Equal(["Thickness", "Coarse Scale Fill Color", "Thermal Resistance (R)", "Heat Transfer Coefficient (U)", "Thermal Mass"], none.Select(p => p.Name));
         Assert.Equal("0 W/(m\u00B2\u00B7K)", none[3].Text);

@@ -197,7 +197,9 @@ internal sealed partial class SceneParameters
             "CompoundCeilingType" => (int)BuiltInParameter.CEILING_THICKNESS,
             _ => null,
         };
-        if (thickness is int id) yield return (id, Number(width * 304.8, "mm"));
+        // A ceiling type has a thickness only where the reader validated one, which is not for every stored layer structure.
+        double? total = recordClass == "CompoundCeilingType" ? fields.CeilingThicknessFeet : width;
+        if (thickness is int id && total is double feet) yield return (id, Number(feet * 304.8, "mm"));
 
         yield return ((int)BuiltInParameter.COARSE_SCALE_FILL_PATTERN_COLOR, fields.Color.ToString(CultureInfo.InvariantCulture));
         // A pattern without line grids is the solid fill, which Revit shows by this text whatever its name.

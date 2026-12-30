@@ -2074,6 +2074,9 @@ public partial class RvtFileReader
                 var placement = captureIfcHosts && own ? fields.IfcInstancePlacement(walk, cls) : null;
                 var layers = own ? fields.HostTypeLayers(walk, cls) : null;
                 var typeFields = layers != null ? fields.HostTypeFields(walk, layers) : null;
+                // here, not from HostStructure below, which a source geometry read does not keep
+                if (typeFields is { } ceiling && fields.R22Id(cls) == 646)
+                    typeFields = ceiling with { CeilingThicknessFeet = fields.HostTypeStructure(walk, cls)?.CeilingThicknessFeet };
                 roots.Add(id, new(cls, partition, phaseOrder)
                 {
                     HasParameters = true,
@@ -3975,6 +3978,8 @@ public partial class RvtFileReader
                 && TfBlockDeserializer.TryExtractCompoundCeilingTypeThicknessFeet(
                     segment, start, size, classId, out double thicknessFeet)
                     ? thicknessFeet : null;
+        if (classId == 646 && state.HostTypeFields.TryGetValue(owner, out var ceiling))
+            state.HostTypeFields[owner] = ceiling with { CeilingThicknessFeet = state.CompoundCeilingTypeThicknessFeet[owner] };
         if (classId == 512 || state.BasicWallTypeThicknessFeet.ContainsKey(owner))
             state.BasicWallTypeThicknessFeet[owner] = classId == 512
                 && state.HostTypeCompoundStructures[owner].BlockCount == 1
@@ -3995,14 +4000,11 @@ public partial class RvtFileReader
         state.HostTypeVariableLayerIndices.Remove(owner);
         if (classId is 512 or 3452 && structure.ShellLayers is { } shell) state.HostTypeShellLayers[owner] = shell;
         if (classId is 3452 or 1915 && structure.VariableLayerIndex is int variable) state.HostTypeVariableLayerIndices[owner] = variable;
-        // the getters of the thickness add the layers in order; a structure with a vertical region grid is not a layer sum
-        double layerSum = 0;
-        foreach (var layer in structure.Layers) layerSum += BitConverter.Int64BitsToDouble(layer.LayerWidthBits);
-        double? sum = structure.VerticalRegionsAreNull == true && double.IsFinite(layerSum) ? layerSum : null;
+        double? sum = structure.PlainLayerSumFeet;
         if (classId == 646)
         {
             state.CeilingCompoundStructureLayerSource[owner] = (1, structure.Layers);
-            state.CompoundCeilingTypeThicknessFeet[owner] = structure.IsThick == true ? sum : null;
+            state.CompoundCeilingTypeThicknessFeet[owner] = structure.CeilingThicknessFeet;
         }
         // a wall type's thickness is the layer sum, or the extent of its vertical region grid when it has one; a grid with wall sweeps
         // gives none, as in the Revit 2022 read: its boundaries can be those of the sweeps and not of the layers
