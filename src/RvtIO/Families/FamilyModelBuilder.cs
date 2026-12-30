@@ -411,10 +411,10 @@ internal static class FamilyModelBuilder
         private readonly HashSet<int> _stood = [];
         // The members of the arrays read, by group: the array, the index of the member along it and its one instance.
         private readonly Dictionary<int, (FamilyArrayRecord Array, int Index, FamilyInstanceRecord Instance)> _arrayGroups = [];
-        // The same for the radial arrays read, by group, and the arrays by id with the parameter that labels the radius (-1 for none).
+        // The same for the radial arrays read, by group, and the arrays by id with the parameter that labels the radius, if any.
         private readonly Dictionary<int, (FamilyRadialArrayRecord Array, int Index, FamilyInstanceRecord Instance)> _radialGroups = [];
         private readonly Dictionary<int, FamilyRadialArrayRecord> _radialArrays = [];
-        private readonly Dictionary<int, long> _radiusLabels = [];
+        private readonly Dictionary<int, long?> _radiusLabels = [];
         // The dimensions that keep the members of an array equally spaced.
         private readonly HashSet<int> _spacings = records.Dimensions.Where(dimension => dimension.SpacesArray)
             .Select(dimension => dimension.Id).ToHashSet();
@@ -584,12 +584,14 @@ internal static class FamilyModelBuilder
 
         private HashSet<int>? _stoodOn;
 
-        // Whether a form, an instance, a text, a connector or a sketch stands on the element: on a work plane that follows it, whose
+        // The elements that a form, an instance, a text, a connector or a sketch stands on: on a work plane that follows one, whose
         // record refers to it as the plane the sketch of a line is drawn on does.
-        private bool IsStoodOn(int id) => (_stoodOn ??= [.. HostReferences().Select(host => host.Reference.ElementId)
+        private HashSet<int> StoodOn => _stoodOn ??= [.. HostReferences().Select(host => host.Reference.ElementId)
             .Concat(records.Texts.Select(text => text.Host).Concat(records.SketchPlanes.Values.Select(plane => plane.Host))
                 .OfType<FamilyReference>().Select(host => host.ElementId))
-            .Concat((records.Connectors ?? new Dictionary<int, FamilyConnectorRecord>()).Values.Select(connector => connector.Host))]).Contains(id);
+            .Concat((records.Connectors ?? new Dictionary<int, FamilyConnectorRecord>()).Values.Select(connector => connector.Host))];
+
+        private bool IsStoodOn(int id) => StoodOn.Contains(id);
 
         // Whether the dimension is an angle that is read, and every segment of it is as asked.
         private bool EverySegment(int id, Func<FamilyAngularDimension, bool> asked) => _angles[id].Any() && _angles[id].All(asked);
@@ -4143,11 +4145,13 @@ internal static class FamilyModelBuilder
         {
             foreach (var array in records.RadialArrays)
             {
+                var dimensions = records.RadialDimensions ?? [];
+                // A radius dimension may only measure. Even without it, the placements are only known for the saved count.
+                int radiusDimensions = dimensions.Count(radial => radial.Arc.ElementId == array.Id);
+                if (array.CountParameterId == null && radiusDimensions == 0) continue;
                 var members = array.Groups.Select(group => records.Referrers
                     .Where(r => r is { ClassName: "ElementGroup", Field: FamilyEmptyContent.GroupMemberField } && r.RecordId == group)
                     .Select(r => _instances.GetValueOrDefault(r.TargetId)).ToList()).ToList();
-                // An array that no dimension measures changes with no label of a type: its members stand where the file has them.
-                if (records.RadialDimensions?.Any(radial => radial.Arc.ElementId == array.Id) != true) continue;
                 if (members.All(held => held.All(instance => instance is { Shown: false }))) continue;
                 var refused = Unsupported($"radial array {array.Id}");
                 if (array.Groups.Count < 2 || members.Any(held => held is not [{ Shown: true }])) throw refused;
@@ -4186,9 +4190,9 @@ internal static class FamilyModelBuilder
                     if (!stands || !_radialGroups.TryAdd(array.Groups[index], (array, index, instance))) throw refused;
                 }
                 var ids = array.Groups.Concat(instances.Select(instance => instance.Id)).Append(array.Id).ToHashSet();
-                // The one dimension of the radius; no other relation names the array, a group or a member.
-                if (records.RadialDimensions?.Count(radial => radial.Arc.ElementId == array.Id) != 1
-                    || records.RadialDimensions.Any(radial => radial.Arc.ElementId != array.Id && ids.Contains(radial.Arc.ElementId))
+                // At most one dimension of the radius; no other relation names the array, a group or a member.
+                if (radiusDimensions > 1
+                    || dimensions.Any(radial => radial.Arc.ElementId != array.Id && ids.Contains(radial.Arc.ElementId))
                     || records.Dimensions.Any(dimension => dimension.References.Any(reference => ids.Contains(reference.ElementId)))
                     || Angles.Any(angle => angle.References.Any(reference => ids.Contains(reference.ElementId)))
                     || records.ArcAlignments.Any(alignment => ids.Contains(alignment.First.ElementId) || ids.Contains(alignment.Second.ElementId)))
@@ -4209,11 +4213,11 @@ internal static class FamilyModelBuilder
                 .ToDictionary(member => member.Instance, member => member.Array);
             return [.. records.Dimensions.Where(d => !d.OnlyShows).SelectMany(d => d.References)
                 .Concat(Angles.SelectMany(angle => angle.References))
-                .Concat(records.Extrusions.Select(form => form.PlaneHost)
-                    .Concat((records.Revolutions ?? []).Select(form => form.PlaneHost))
-                    .Concat((records.Sweeps ?? []).Select(form => form.PathHost)).OfType<FamilyReference>())
                 .Select(reference => reference.ElementId)
-                .Concat((records.Instances ?? []).Select(instance => instance.Host?.ElementId ?? instance.HostId))
+                // What stands on a member moves with it.
+                .Concat(StoodOn)
+                // An instance on a plane that is not followed names its host alone.
+                .Concat((records.Instances ?? []).Where(instance => instance.Host == null).Select(instance => instance.HostId))
                 .Where(between.ContainsKey).Select(id => between[id])];
         }
 
@@ -6052,7 +6056,7 @@ internal static class FamilyModelBuilder
             int times = HoldRadial(radial, radius);
             if (!(Math.Abs(radial.Value - times * array.Circle.Radius) <= Tolerance) || radial.Driven && radial.ParameterId == -1)
                 throw Unrecognized($"value of dimension {id}");
-            _radiusLabels.Add(array.Id, radial.ParameterId);
+            _radiusLabels.Add(array.Id, radial.ParameterId == -1 ? null : radial.ParameterId);
             var circle = array.Circle;
             double[] normal = [circle.XAxis[1] * circle.YAxis[2] - circle.XAxis[2] * circle.YAxis[1],
                 circle.XAxis[2] * circle.YAxis[0] - circle.XAxis[0] * circle.YAxis[2],
@@ -8624,12 +8628,12 @@ internal static class FamilyModelBuilder
                 Cutter = records.CutForms.Values.Any(cutters => cutters.Contains(member.Instance.Id)),
                 BetweenRead = readBetween.Contains(member.Array.Id),
             });
-            // A radial array places its members between the first and last, and needs a positive radius.
+            // A radial array places its members at the stored angles. Only a label that drives the radius needs a value.
             foreach (var member in _radialGroups.Values)
                 members.Add(member.Instance.Id, new FamilyArrayPlace(member.Array.Id, member.Array.CountParameterId, member.Index,
                     member.Array.Groups.Count, true)
                 {
-                    RadiusParameterId = _radiusLabels[member.Array.Id] == -1 ? null : _radiusLabels[member.Array.Id],
+                    RadiusParameterId = _radiusLabels.GetValueOrDefault(member.Array.Id),
                     BetweenRead = readBetween.Contains(member.Array.Id),
                 });
             IEnumerable<int> FixedBy(FamilyStandTurn stand) =>

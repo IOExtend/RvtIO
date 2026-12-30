@@ -96,6 +96,27 @@ public class FamilyRadialArrayTests
     }
 
     [Theory]
+    [InlineData(false, 3d)]
+    [InlineData(true, 2d)]
+    public void TheCountIsCheckedEvenWhenTheRadiusOnlyMeasures(bool reporting, double distance)
+    {
+        var records = Radial();
+        var formulas = new FamilyFormulas(null!, new RvtIO.Parsing.WideBlockWalker.Walk(), new Dictionary<long, FamilyFormulas.Row>
+        {
+            [Radius] = new(Radius, RvtIO.Model.StorageType.Double, null, reporting, new(2)),
+        }, []);
+        var model = Built(FamilyRelationReader.WithoutMeasuring(records, formulas));
+        var family = new FamilyPreparation(model, null, [], null);
+        var values = new Dictionary<long, double> { [Radius] = 3, [Count] = 3, [100] = 3, [101] = 2 };
+        Assert.Null(family.UnstoredCount(values));
+        var stored = FamilySolver.Solve(model, values);
+        Assert.Null(stored.Refusal);
+        Assert.Equal([[distance, 0, 2], [0, distance, 2], [-distance, 0, 2]], Members.Select(member => Origin(model, stored.Positions!, member)));
+        values[Count] = 4;
+        Assert.Equal("count of array 80", family.UnstoredCount(values)?.Detail);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void AHiddenRadialArrayCannotMoveAnIntermediateMemberThatHostsAnInstance(bool hosted)
@@ -116,6 +137,30 @@ public class FamilyRadialArrayTests
         Assert.Null(stored.Refusal);
         Assert.Equal([0d, 2, 2], Origin(model, stored.Positions!, Follower));
 
+        values[Count] = 4;
+        Assert.Equal(hosted ? "count of array 80" : null, family.UnstoredCount(values)?.Detail);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AHiddenRadialArrayCannotMoveAMemberThatHostsModelText(bool hosted)
+    {
+        const int Text = 65;
+        const long Shows = 105;
+        var records = Radial();
+        var model = Built(records with
+        {
+            Texts = [new FamilyInstanceRecord(Text, -1, -1, [0, 2, 2], Identity, hosted ? Members[1] : -1,
+                Host: hosted ? new(Members[1], 3, -1) : null, HostNormal: [0, 1, 0], Shown: true)],
+            Associations = [.. Members.Select(id => new FamilyAssociation(id, (long)BuiltInParameter.IS_VISIBLE_PARAM, Shows))],
+        });
+        var family = new FamilyPreparation(model, null, [], null);
+        var values = new Dictionary<long, double> { [Radius] = 2, [Count] = 3, [100] = 3, [101] = 2, [Shows] = 0 };
+        Assert.Null(family.UnstoredCount(values));
+        var stored = FamilySolver.Solve(model, values);
+        Assert.Null(stored.Refusal);
+        Assert.Equal([0d, 2, 2], Origin(model, stored.Positions!, Text));
         values[Count] = 4;
         Assert.Equal(hosted ? "count of array 80" : null, family.UnstoredCount(values)?.Detail);
     }
