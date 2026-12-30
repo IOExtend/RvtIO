@@ -957,6 +957,8 @@ internal static class FamilyRelationReader
                 StandIns = StandInFacts(facts).Select(fact => fact.ElementId).ToHashSet(),
                 StandInVoids = standInVoids,
                 UsedParameters = UsedParameters(references),
+                FreeForms = facts.Where(fact => fact.ClassName == FamilyRules.FreeFormClass && IsImport(fact)).Select(fact => fact.ElementId)
+                    .ToHashSet(),
                 Texts = texts,
                 HiddenTexts = HiddenTexts(facts, dimensions),
                 Connectors = Connectors(dimensions),
@@ -1153,8 +1155,11 @@ internal static class FamilyRelationReader
             fact is { ClassName: "ExtrusionElem" or "RevolutionElem" or "SweepElem" or "BlendElem" or "SweptBlendElem", IsForm: true, Cutting: true,
                 CombinationMember: true, DrawnInViewsOnly: false, CutByOwnStep: false };
 
-        /// <summary>An imported drawing the family shows or hides, whose record is read: it stands where the file has it.</summary>
-        private bool IsImport(FamilyElementFacts fact) => fact.ClassName == FamilyRules.ImportClass && _own.ContainsKey(fact.ElementId)
+        /// <summary>An imported drawing or a free form, in no combination, that the family shows or hides, whose record is read: it
+        /// stands where the file has it.</summary>
+        private bool IsImport(FamilyElementFacts fact) => _own.ContainsKey(fact.ElementId)
+            && (fact.ClassName == FamilyRules.ImportClass
+                || fact is { ClassName: FamilyRules.FreeFormClass, Cutting: false, CombinationMember: false })
             && FamilyContent.Classify(fact).Kind is FamilyContentKind.Shown or FamilyContentKind.Hidden;
 
         // Everything else that is shown, in this type or in another, cannot be computed.
@@ -1861,6 +1866,7 @@ internal static class FamilyRelationReader
                 Materials(elements[key]), Facets(elements[key]))
             {
                 PaintedFaces = Paint(record), SketchNormal = ReferenceEquals(way, normal) ? null : normal,
+                CategoryId = record.Find("GenSweep.m_categoryId", -1)?.Integer, MaterialId = record.Find("GenSweep.m_materialId", -1)?.Integer,
             };
         }
 

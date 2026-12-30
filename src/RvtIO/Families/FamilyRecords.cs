@@ -208,6 +208,12 @@ internal sealed record FamilyExtrusionRecord(int Id, int SketchId, double Start,
 
     /// <summary>The normal of the sketch itself, where <c>PlaneNormal</c> may be the opposite of it; null when they are one.</summary>
     public double[]? SketchNormal { get; init; }
+
+    /// <summary>The category and the material the file stores for the extrusion (<c>GenSweep.m_categoryId</c>, <c>m_materialId</c>),
+    /// -1 for none; null where the extrusion is not read from them.</summary>
+    public long? CategoryId { get; init; }
+
+    public long? MaterialId { get; init; }
 }
 
 /// <summary>What a blend has besides an extrusion (<see cref="FamilyExtrusionRecord.Blend"/>): the sketch of its top profile,
@@ -459,6 +465,9 @@ internal sealed record FamilyRecords(IReadOnlyList<FamilyDimensionRecord> Dimens
     IReadOnlyList<FamilyAngularDimension>? AngularDimensions = null, IReadOnlySet<int>? UndrawnForms = null,
     IReadOnlySet<int>? Imports = null, IReadOnlyList<FamilySweepRecord>? Sweeps = null)
 {
+    /// <summary>The <see cref="Imports"/> that are free forms.</summary>
+    public IReadOnlySet<int> FreeForms { get; init; } = new HashSet<int>();
+
     /// <summary>Source IDs of elements whose local keys do not preserve their identity.</summary>
     public IReadOnlyDictionary<int, long> SourceIds { get; init; } = new Dictionary<int, long>();
 
@@ -493,6 +502,10 @@ internal sealed record FamilyRecords(IReadOnlyList<FamilyDimensionRecord> Dimens
     /// and its visibility. What a loaded family follows is in <c>Symbols</c>.
     /// Null when that is not known, for a record or a symbol that is not read.</summary>
     public IReadOnlySet<long>? UsedParameters { get; init; }
+
+    /// <summary>The bindings of hidden instances that move nothing of their loaded family (see
+    /// <see cref="FamilyNested.ShapelessBindings"/>), by element and property.</summary>
+    public IReadOnlySet<(int ElementId, long ElementPropertyId)> ShapelessBindings { get; init; } = new HashSet<(int, long)>();
 
     /// <summary>The model texts a type shows, each as the faces the file stores for it, standing on its work plane: the instance
     /// record holds the plane it stands on and what that follows (no symbol: both symbol ids are -1).</summary>

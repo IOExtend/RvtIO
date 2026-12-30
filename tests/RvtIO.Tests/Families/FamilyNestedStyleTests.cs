@@ -34,7 +34,7 @@ public class FamilyNestedStyleTests
         var records = Records((Stored, "GenSweep.m_categoryId", 9), (Undrawn, "GenSweep.m_categoryId", 9),
             (OtherCategory, "GenSweep.m_categoryId", 8), (Other, "GenSweep.m_categoryId", 9), (Other, "GenSweep.m_materialId", 6));
 
-        var state = FamilyNested.WithStyleOfCategory(State((Stored, null), (Undrawn, null), (OtherCategory, null), (Other, null)), records);
+        var state = FamilyNested.WithStyleOfCategory(State((Stored, null), (Undrawn, null), (OtherCategory, null), (Other, null)), records, null);
 
         Assert.Equal(77, state.Stored[(Undrawn, FamilySweepBuilder.SideKey)].GeometryStyle);
         // Another category, or the same one with a material the stored sweep does not have, is not known.
@@ -48,7 +48,7 @@ public class FamilyNestedStyleTests
     {
         var records = Records((Stored, "GenSweep.m_categoryId", 9), (WithParameter, "GenSweep.m_categoryId", 9));
 
-        var state = FamilyNested.WithStyleOfCategory(State((Stored, null), (WithParameter, 100L)), records);
+        var state = FamilyNested.WithStyleOfCategory(State((Stored, null), (WithParameter, 100L)), records, null);
 
         Assert.DoesNotContain((WithParameter, FamilySweepBuilder.SideKey), state.Stored.Keys);
     }
@@ -77,7 +77,7 @@ public class FamilyNestedStyleTests
         {
             Sweeps = [SweepRecord(Stored, storedCategory, storedMaterial), SweepRecord(Undrawn, undrawnCategory, undrawnMaterial)],
         };
-        var state = FamilyNested.WithStyleOfCategory(State((Stored, null), (Undrawn, null)), records);
+        var state = FamilyNested.WithStyleOfCategory(State((Stored, null), (Undrawn, null)), records, null);
 
         if (matches) Assert.Equal(77, state.Stored[(Undrawn, FamilySweepBuilder.SideKey)].GeometryStyle);
         else Assert.DoesNotContain((Undrawn, FamilySweepBuilder.SideKey), state.Stored.Keys);
@@ -91,6 +91,103 @@ public class FamilyNestedStyleTests
         var state = State((Stored, null), (Other, null), (Undrawn, null));
         state = state with { Stored = new Dictionary<(int, FamilyFaceKey), GeoFace>(state.Stored) { [(Other, FamilySweepBuilder.SideKey)] = Face(78) } };
 
-        Assert.DoesNotContain((Undrawn, FamilySweepBuilder.SideKey), FamilyNested.WithStyleOfCategory(state, records).Stored.Keys);
+        Assert.DoesNotContain((Undrawn, FamilySweepBuilder.SideKey), FamilyNested.WithStyleOfCategory(state, records, null).Stored.Keys);
+    }
+
+    private const long Glass = 100, Frame = 101;
+    private const int Builtin = -2000031;
+
+    private static FamilyExtrusion Extrusion(int id, long? material) => new(id, [], 2, 0, 1, new Dictionary<FamilyFaceKey, int>(), material, null);
+
+    private static FamilyExtrusionRecord ExtrusionRecord(int id, long category) =>
+        new(id, 0, 0, 1, [0, 0, 0], [0, 0, 1], null, [], new Dictionary<int, FamilyProfileCurve>(), new Dictionary<int, int[]>(),
+            new Dictionary<int, int[]>(), new Dictionary<int, int>())
+        { CategoryId = category, MaterialId = -1 };
+
+    private static NestedPlacementState Extrusions(IReadOnlySet<long> given, params (int Id, long? Material)[] forms) => new(
+        new NestedShape
+        {
+            Link = new(999, 1, 5, new Dictionary<long, long>()),
+            Model = new FamilyModel([], [], [.. forms.Select(item => Extrusion(item.Id, item.Material))]),
+            Formulas = new FamilyFormulas(null!, null!, new Dictionary<long, FamilyFormulas.Row>(), []),
+            TypeValues = new Dictionary<long, double>(),
+            Matched = [.. forms.Select(item => (item.Id, FamilySweepBuilder.SideKey, Face(55)))],
+        },
+        new Dictionary<(int, FamilyFaceKey), GeoFace> { [(Stored, FamilySweepBuilder.SideKey)] = Face(77) })
+    { Given = given };
+
+    // An extrusion that the saved type does not draw takes the style of a stored one of its category and material parameter.
+    [Fact]
+    public void AnExtrusionLikeAStoredOneTakesItsStyle()
+    {
+        var records = SyntheticFamily.Leaf() with { Extrusions = [ExtrusionRecord(Stored, 9), ExtrusionRecord(Undrawn, 9), ExtrusionRecord(Other, 9)] };
+
+        var state = FamilyNested.WithStyleOfCategory(Extrusions(new HashSet<long>(), (Stored, Glass), (Undrawn, Glass), (Other, Frame)), records, null);
+
+        Assert.Equal(77, state.Stored[(Undrawn, FamilySweepBuilder.SideKey)].GeometryStyle);
+        Assert.DoesNotContain((Other, FamilySweepBuilder.SideKey), state.Stored.Keys);
+    }
+
+    // A form the saved type draws keeps the face stored for it, whatever a sibling alike stores.
+    [Fact]
+    public void AStoredExtrusionKeepsItsOwnFace()
+    {
+        var records = SyntheticFamily.Leaf() with { Extrusions = [ExtrusionRecord(Stored, 9), ExtrusionRecord(Other, 9)] };
+        var state = Extrusions(new HashSet<long>(), (Stored, Glass), (Other, Glass));
+        var own = Face(77);
+        state = state with { Stored = new Dictionary<(int, FamilyFaceKey), GeoFace>(state.Stored) { [(Other, FamilySweepBuilder.SideKey)] = own } };
+
+        Assert.Same(own, FamilyNested.WithStyleOfCategory(state, records, null).Stored[(Other, FamilySweepBuilder.SideKey)]);
+    }
+
+    // With no such sibling the face of the loaded document serves for a built-in category that the host's style is of, and a
+    // material that the host gives.
+    [Theory]
+    [InlineData(Builtin, Builtin, true, true)]
+    [InlineData(Builtin, -2000025, true, false)]
+    [InlineData(Builtin, Builtin, false, false)]
+    [InlineData(9, 9, true, false)]
+    [InlineData(-1, -1, true, false)]
+    public void AnExtrusionOfABuiltInCategoryTakesTheDocumentsFace(int category, int styled, bool given, bool taken)
+    {
+        var records = SyntheticFamily.Leaf() with { Extrusions = [ExtrusionRecord(Stored, 8), ExtrusionRecord(Undrawn, category)] };
+        var styles = new Dictionary<int, (int Material, int Category)> { [55] = (-1, styled) };
+
+        var state = FamilyNested.WithStyleOfCategory(
+            Extrusions(given ? new HashSet<long> { Glass } : [], (Stored, null), (Undrawn, Glass)), records, styles);
+
+        Assert.Equal(taken, state.Stored.ContainsKey((Undrawn, FamilySweepBuilder.SideKey)));
+    }
+
+    // Paint is a material of its faces alone, in the document that stores it: a painted form neither takes a style nor gives one.
+    [Theory]
+    [InlineData(Undrawn)]
+    [InlineData(Stored)]
+    public void APaintedExtrusionNeitherTakesNorGivesAStyle(int painted)
+    {
+        var records = SyntheticFamily.Leaf() with
+        {
+            Extrusions = [.. new[] { Stored, Undrawn }.Select(id => ExtrusionRecord(id, 9) with
+                { PaintedFaces = id == painted ? new Dictionary<int, int> { [1] = 5 } : null })],
+        };
+
+        var state = FamilyNested.WithStyleOfCategory(Extrusions(new HashSet<long>(), (Stored, Glass), (Undrawn, Glass)), records, null);
+
+        Assert.DoesNotContain((Undrawn, FamilySweepBuilder.SideKey), state.Stored.Keys);
+    }
+
+    // Stored forms alike that disagree leave the style unknown: the document's face does not settle it.
+    [Fact]
+    public void StoredExtrusionsThatDisagreeGiveNoStyle()
+    {
+        var records = SyntheticFamily.Leaf() with
+        {
+            Extrusions = [ExtrusionRecord(Stored, Builtin), ExtrusionRecord(Other, Builtin), ExtrusionRecord(Undrawn, Builtin)],
+        };
+        var state = Extrusions(new HashSet<long> { Glass }, (Stored, Glass), (Other, Glass), (Undrawn, Glass));
+        state = state with { Stored = new Dictionary<(int, FamilyFaceKey), GeoFace>(state.Stored) { [(Other, FamilySweepBuilder.SideKey)] = Face(78) } };
+        var styles = new Dictionary<int, (int Material, int Category)> { [55] = (-1, Builtin) };
+
+        Assert.DoesNotContain((Undrawn, FamilySweepBuilder.SideKey), FamilyNested.WithStyleOfCategory(state, records, styles).Stored.Keys);
     }
 }

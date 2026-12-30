@@ -12,6 +12,12 @@ internal sealed class FamilyData
     /// <summary>Whether the records of the elements were read: when not, <see cref="Elements"/> may lack some of them.</summary>
     internal bool ElementRecordsRead { get; init; }
 
+    /// <summary>The filled faces of the imported drawings that the element reader holds no geometry of, by drawing, where nothing
+    /// else is missing from <see cref="Elements"/>. <see cref="ElementRecordsRead"/> is false then; only the shape of the types
+    /// that are shaped as saved takes these.</summary>
+    internal IReadOnlyDictionary<int, IReadOnlyList<GeoFace>> DrawingFaces { get; init; } =
+        new Dictionary<int, IReadOnlyList<GeoFace>>();
+
     /// <summary>The types of the family; null when the type table was not read exactly.</summary>
     internal RvtFamilyTypes? Types { get; init; }
 
@@ -54,7 +60,7 @@ internal sealed record NestedPlacementState(NestedShape Shape,
     public IReadOnlySet<long> Given { get; init; } = new HashSet<long>();
 
     /// <summary>What an instance is where a parameter that chooses its type gives it a symbol of another loaded family, by that
-    /// symbol: an imported drawing, which its document alone says (<see cref="NestedShape.Imports"/>), or the plain forms of
+    /// symbol: imported drawings or free forms, which its document alone says (<see cref="NestedShape.Imports"/>), or the plain forms of
     /// that family (<see cref="FamilyNested.Swapped"/>).</summary>
     internal IReadOnlyDictionary<int, NestedPlacementState> Variants { get; init; } = new Dictionary<int, NestedPlacementState>();
 

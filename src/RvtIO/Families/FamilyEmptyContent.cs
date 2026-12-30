@@ -281,8 +281,10 @@ internal static class FamilyEmptyContent
     /// <summary>The records without the alignments that lock planes of an instance no type shows to planes of the family, where the
     /// instance has a number of its own that moves two of them apart (its symbol has them another distance apart than the symbol it
     /// was made from): it stretches with those planes and, showing nothing, is none of the shape. Only an instance that nothing else
-    /// names or stands on, and that only locks name. One that is bound to a family parameter other than its visibility, or that
-    /// is hosted on a work plane, is left as it is: what the host gives it can change its geometry or move its origin. What the
+    /// names or stands on, and that only locks name. One that is bound to a family parameter other than its visibility is left as
+    /// it is, unless the binding moves nothing of its loaded family (<see cref="FamilyRecords.ShapelessBindings"/>). So is one
+    /// hosted on a work plane, unless the plane can only move it along an axis none of its locks measures: it is square to an axis,
+    /// and follows a reference plane of the family square to that axis which no angle turns. What the
     /// locks name has to stand without them (<see cref="FamilyRecords.LeftOut"/>), each plane standing or driven by the planes it
     /// is measured to: whether Revit stretches the instance or carries with it a plane that nothing else drives is not known.</summary>
     private static FamilyRecords PruneStretched(FamilyRecords records, HashSet<int> standing)
@@ -309,9 +311,9 @@ internal static class FamilyEmptyContent
                     && x.SubTag == -1 && y.SubTag == -1 && (x.ElementId == instance.Id && planes.Contains(y.ElementId)
                         || y.ElementId == instance.Id && planes.Contains(x.ElementId)))
                 || (records.AngularDimensions ?? []).Any(a => a.References.Any(r => r.ElementId == instance.Id))
-                || instance.HostId > 0 || instance.Host != null
                 || own.Associations.Count > 0 || master.Associations.Count > 0
-                || records.Associations.Any(a => a.ElementId == instance.Id && a.ElementPropertyId != (long)BuiltInParameter.IS_VISIBLE_PARAM)
+                || records.Associations.Any(a => a.ElementId == instance.Id && a.ElementPropertyId != (long)BuiltInParameter.IS_VISIBLE_PARAM
+                    && !records.ShapelessBindings.Contains((a.ElementId, a.ElementPropertyId)))
                 || records.CutForms.Values.Any(cutters => cutters.Contains(instance.Id))
                 || instances.Any(other => other.Id != instance.Id && (other.HostId == instance.Id || other.Host?.ElementId == instance.Id))
                 || records.Referrers.Any(r => r.RecordId == instance.Id && (r.Field == FamilyRules.SuperInstanceField
@@ -325,6 +327,12 @@ internal static class FamilyEmptyContent
             var locks = named.Select(d => (Axis: FamilyModelBuilder.AxisOf(d.Axis)!.Value,
                 Tag: d.References.Single(r => r.ElementId == instance.Id).GeometryTag,
                 Plane: d.References.Single(r => r.ElementId != instance.Id).ElementId)).ToList();
+            if ((instance.HostId > 0 || instance.Host != null)
+                && !(instance is { Host: { } on, HostNormal: { } normal } && FamilyModelBuilder.AxisOf(normal) is int moves
+                    && locks.All(held => held.Axis != moves)
+                    && records.Planes.Any(plane => plane.ElementId == on.ElementId && FamilyModelBuilder.AxisOf(plane.Normal) == moves)
+                    && !(records.AngularDimensions ?? []).Any(a => a.References.Any(r => r.ElementId == on.ElementId))))
+                continue;
             // Where the plane of a symbol is along an axis from the point the instance stands at; null when it is not square to it.
             double? At(FamilySymbolRecord symbol, int tag, int axis)
             {

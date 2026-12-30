@@ -1096,6 +1096,31 @@ public class FamilyModelBuilderTests
         Assert.Equal(("unverified-anchor", "31"), (refusal?.Code, refusal?.Detail));
     }
 
+    // Where other relations place both sides, nothing is left for the unlocked alignment to hold: the right side and its plane are
+    // each the width from the left plane, so a type moves them together.
+    [Fact]
+    public void AnUnlockedAlignmentWhoseSidesOtherRelationsPlaceIsRead()
+    {
+        var records = Unlocked(31).Add(SyntheticFamily.Linear(35, 0, 8, [(2, 0, -1), (42, 0, -1)], [0], [Width], [3]))
+            .Add(new FamilyReferrer(35, "LinearDimString", "GeomSegInPlaneRef.GeomRef.m_elemId", 42));
+
+        var (corners, _, _) = Shape(records, width: 4);
+
+        Assert.Equal([(-2, -0.5), (2, -0.5), (2, 0.5), (-2, 0.5)], corners);
+    }
+
+    // A side an equality only ties to another free plane is related but not placed: the alignment still leaves it where it is.
+    [Fact]
+    public void AnUnlockedAlignmentWhoseSideIsRelatedButNotPlacedStillHoldsIt()
+    {
+        var leaf = Unlocked(31);
+        var records = (leaf with { Planes = [.. leaf.Planes, new(100, "RefPlane", 12, [-1.5, 0, 0], [1, 0, 0])] })
+            .Add(SyntheticFamily.Linear(35, 0, 136, [(100, 0, -1), (1, 0, -1), (42, 0, -1)], [2, 2], [-1, -1], [1.5, 1.5]))
+            .Add(new FamilyReferrer(35, "LinearDimString", "GeomSegInPlaneRef.GeomRef.m_elemId", 42));
+
+        Assert.Contains(Model(records).Stays, stay => stay.ElementId == 31);
+    }
+
     private const int RegionSketch = 90, RegionLine = 91, RegionDimension = 95;
 
     /// <summary>The leaf with a filled region (the sketch 90 of a FilledRegion, a line of it) and a locked alignment of that line to

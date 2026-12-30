@@ -359,6 +359,35 @@ public class FamilyEmptyContentTests
         _ => Stretched() with { Instances = [Stretched().Instances![0] with { HostId = 52, HostNormal = [0, 0, 1] }] },
     });
 
+    // A work plane that follows a reference plane moves the instance along the normal of that plane only, which the locks
+    // along another axis do not measure. One square to the axis of the locks, one an angle turns, or one that is no reference
+    // plane of the family square to that axis keeps them.
+    [Theory]
+    [InlineData(1, false, "square", true)]
+    [InlineData(0, false, "square", false)]
+    [InlineData(1, true, "square", false)]
+    [InlineData(1, false, "none", false)]
+    [InlineData(1, false, "another way", false)]
+    public void ALockedStretchedInstanceOnAPlaneThatMovesItAcrossItsLocksMovesNothing(int axis, bool turned, string plane, bool left)
+    {
+        var records = Stretched();
+        double[] normal = axis == 0 ? [1, 0, 0] : [0, 1, 0];
+        records = records with
+        {
+            Planes = plane == "none" ? records.Planes
+                : [.. records.Planes, new(50, "DatumPlane", 0, [0, 0, 0], plane == "square" ? normal : [0, 0, 1])],
+            Instances = [records.Instances![0] with { HostId = 52, Host = new(50, -1, -1), HostNormal = normal }],
+            AngularDimensions = turned ? [new(70, [new(50, -1, -1), new(1, -1, -1)], -1, 0, 0, 0, false)] : null,
+        };
+
+        Assert.Equal(!left, FamilyEmptyContent.Prune(records).Dimensions.Any(dimension => dimension.Id == 62));
+    }
+
+    // A binding that moves no plane of the loaded family leaves the instance free to stretch.
+    [Fact]
+    public void ALockedStretchedInstanceWithAShapelessBindingMovesNothing() =>
+        AssertBuilt(Changed(Stretched()) with { ShapelessBindings = new HashSet<(int, long)> { (Instance, 500) } });
+
     // What only shows or hides the instance changes none of its geometry.
     [Fact]
     public void ALockedStretchedInstanceBoundOnlyToItsVisibilityMovesNothing() =>

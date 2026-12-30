@@ -306,6 +306,8 @@ internal static class FamilyModelBuilder
         // The groups that stay where they are stored, by their nodes, and the oldest element of each, which holds it. A group whose
         // oldest is of a kind Revit was seen to hold it (Verified) stays where it is stored all the same but refuses no type.
         private readonly List<(List<int> Nodes, int Oldest, bool Verified)> _stays = [];
+        // The stays of unlocked alignments, each dropped where other relations place both its sides.
+        private readonly HashSet<List<int>> _unlocked = [];
         // Those of the profiles of loaded families, laid into the model (see Lay); the sweep holds each.
         private readonly List<FamilyStay> _laidStays = [];
         private readonly Dictionary<int, FamilyHeldPlane> _heldPlanes = [];
@@ -7418,13 +7420,17 @@ internal static class FamilyModelBuilder
         }
 
         // An imported drawing stands where the file has it: nothing may tie it to a place, and a parameter may only show or hide
-        // it. A dimension to it is refused as a reference to an element that takes no part.
+        // it. A dimension to it is refused as a reference to an element that takes no part. So does a free form, whose faces
+        // a dimension or an alignment could drag: nothing may refer to it at all.
         private void CheckImports()
         {
             foreach (int id in records.Imports ?? new HashSet<int>())
             {
                 if (records.Referrers.FirstOrDefault(r => r.RecordId == id && !FamilyRules.TiesNoImport(r.Field)) is { } tie)
                     throw Unrecognized($"{tie.Field} of import {id}");
+                if (records.FreeForms.Contains(id)
+                    && records.Referrers.FirstOrDefault(r => r.TargetId == id && r.RecordId != id) is { } use)
+                    throw Unrecognized($"{use.Field} of element {use.RecordId} to free form {id}");
                 if (records.Associations.FirstOrDefault(a => a.ElementId == id
                         && a.ElementPropertyId != (long)BuiltInParameter.IS_VISIBLE_PARAM) is { } driven)
                     throw Unrecognized($"association {driven.ElementPropertyId} of element {id}");
@@ -7929,7 +7935,9 @@ internal static class FamilyModelBuilder
                 // side, so what it holds is not known: both sides stay where they are, and a type that moves one is refused.
                 if (dimension.IsAlignment && dimension.SegmentFlags[i] == FamilyRules.UnlockedSegmentFlag)
                 {
-                    _stays.Add(([nodes[i], nodes[i + 1]], dimension.Id, false));
+                    List<int> sides = [nodes[i], nodes[i + 1]];
+                    _unlocked.Add(sides);
+                    _stays.Add((sides, dimension.Id, false));
                     continue;
                 }
                 (int, int)[] length = [(nodes[i + 1], 1), (nodes[i], -1)];
@@ -8283,6 +8291,16 @@ internal static class FamilyModelBuilder
                     _stays.Add(([.. group.Union(ends)], oldest, false));
                 }
                 else _stays.Add(([.. group], oldest, Verified(oldest)));
+            }
+            // The sides of an unlocked alignment that other strong relations place go where those put them: nothing is left for
+            // the alignment to hold.
+            if (_unlocked.Count > 0)
+            {
+                var places = new FamilyModel([.. Enumerable.Range(0, _nodes.Count)
+                    .Select(node => new FamilyVariable(_nodes[node].Stored, _nodes[Root(node)].Anchored))], strong, []);
+                var related = equationPlaces.SelectMany(place => place).ToHashSet();
+                _stays.RemoveAll(stay => _unlocked.Contains(stay.Nodes) && stay.Nodes.All(node => related.Contains(Root(node)))
+                    && !Undetermined(places, [.. stay.Nodes.Select(Root)]));
             }
             // What stays only for want of a relation that holds it would stay by the left-out dimension too, or move with it.
             // A group that follows a profile is placed by it, not by what holds it where it is stored: the dimension may still be what moves it.

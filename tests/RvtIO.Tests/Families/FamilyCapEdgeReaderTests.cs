@@ -46,6 +46,30 @@ public class FamilyCapEdgeReaderTests
         finally { File.Delete(path); }
     }
 
+    // A free form stands where the file has it as an import does, but not a void one and not one that a combination joins.
+    [Theory]
+    [InlineData(FamilyRules.FreeFormClass, false, false, true, true)]
+    [InlineData(FamilyRules.FreeFormClass, true, false, false, false)]
+    [InlineData(FamilyRules.FreeFormClass, false, true, false, false)]
+    [InlineData(FamilyRules.ImportClass, false, false, true, false)]
+    public void APlainFreeFormIsAnImport(string className, bool cutting, bool member, bool import, bool freeForm)
+    {
+        string path = TestFiles.Scratch($"cap-edge-reader-{Guid.NewGuid():N}.rfa");
+        try
+        {
+            SyntheticFamilyFile.Write(path, false, 61, 65, ProfileLineId);
+            using var root = RootStorage.OpenRead(path);
+            var elements = new[] { SweepId, 65 }.ToDictionary(id => id, id => new Element { Id = id });
+
+            var records = FamilyRelationReader.Read(root, elements, new ElementIdMap([]), OwnerId, null,
+                [new(65, className, true, true, cutting, true, false, CombinationMember: member)])!;
+
+            Assert.Equal(import, records.Imports!.Contains(65));
+            Assert.Equal(freeForm, records.FreeForms.Contains(65));
+        }
+        finally { File.Delete(path); }
+    }
+
     [Theory]
     [InlineData(false, true, false)]  // ordinary path, wide key on the picked line
     [InlineData(false, false, true)]  // ordinary path, wide key on an unrelated line of another sketch

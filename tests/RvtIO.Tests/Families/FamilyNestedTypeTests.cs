@@ -63,6 +63,35 @@ public sealed class FamilyNestedTypeTests
         Assert.Equal(told, untyped != null);
     }
 
+    // A symbol that no type of the document is like is taken where it holds every number of a type, but for what the host or a
+    // formula gives and the default elevation.
+    [Theory]
+    [InlineData("all", true)]
+    [InlineData("missing", false)]
+    [InlineData("given by the host", true)]
+    [InlineData("given by a formula", true)]
+    [InlineData("elevation", true)]
+    public void ASymbolOfNoTypeIsTakenWhereItHoldsEveryNumberOfAType(string depth, bool taken)
+    {
+        const long Elevation = (long)RvtIO.BuiltIns.BuiltInParameter.FAMILY_WPB_DEFAULT_ELEVATION;
+        var shape = Shape([(0.5, 3)]);
+        var typed = new Dictionary<long, double> { [Width] = 0.7, [Angle] = 0 };
+        var given = new Dictionary<long, double>();
+        if (depth is "all" or "elevation") typed[Depth] = 4;
+        if (depth == "given by the host") given[Depth] = 4;
+        shape = new NestedShape
+        {
+            Link = shape.Link, Model = shape.Model, TypeValues = shape.TypeValues,
+            Formulas = depth != "given by a formula" ? shape.Formulas : new FamilyFormulas(null!, new(), new Dictionary<long, FamilyFormulas.Row>
+            {
+                [Depth] = new(Depth, StorageType.Double, 0, false, new(9)),
+            }, []),
+            Types = depth != "elevation" ? shape.Types : [new Dictionary<long, double>(shape.Types[0]) { [Elevation] = 1 }],
+        };
+
+        Assert.Equal(taken, FamilyNested.Untyped(shape, typed, given, saved: false) != null);
+    }
+
     // The saved state shows what the symbol the instance is saved with is; it shows nothing of another one.
     [Fact]
     public void OnlyTheSavedSymbolMayHoldNumbersOfNoType()
@@ -357,7 +386,7 @@ public sealed class FamilyNestedTypeTests
         var was = new NestedShape { Link = saved.Link, Model = shape.Model, Formulas = saved.Formulas, TypeValues = values };
         var placement = new FamilyPlacement(Instance, Saved, Saved, [], [[1, 0, 0], [0, 1, 0], [0, 0, 1]], null);
 
-        Assert.NotNull(FamilyNested.Swapped(shape, was, saved, chosen, selected, placement, cleaned, _ => 0));
+        Assert.NotNull(FamilyNested.Swapped(shape, was, saved, chosen, selected, placement, cleaned, null));
     }
 
     // The association kept for the chosen family gives it the host text by the caption of the same name.
@@ -379,10 +408,59 @@ public sealed class FamilyNestedTypeTests
         var symbol = cleaned.Symbols!.Single(item => item.Id == Other);
         var placement = new FamilyPlacement(Instance, Saved, Saved, [], [[1, 0, 0], [0, 1, 0], [0, 0, 1]], null);
 
-        var swapped = FamilyNested.Swapped(shape, was, saved, chosen, symbol, placement, cleaned, _ => 0);
+        var swapped = FamilyNested.Swapped(shape, was, saved, chosen, symbol, placement, cleaned, null);
 
         Assert.NotNull(swapped);
         Assert.Equal(14, swapped!.Link.HostToNested[HostCaption]);
+    }
+
+    // A binding of an instance no type shows moves nothing where its loaded family reads the parameter only to show or hide
+    // elements, or not at all.
+    [Theory]
+    [InlineData("unread", true)]
+    [InlineData("shows", true)]
+    [InlineData("dimension", false)]
+    [InlineData("shows and more", false)]
+    [InlineData("passed on", false)]
+    [InlineData("formula", false)]
+    [InlineData("records unread", false)]
+    [InlineData("unpaired", false)]
+    [InlineData("wide id", false)]
+    [InlineData("shown instance", false)]
+    [InlineData("other master", false)]
+    [InlineData("undefined", false)]
+    public void ABindingThatOnlyShowsOrHidesMovesNothing(string use, bool shapeless)
+    {
+        const long Bound = 500;
+        long Own = use == "wide id" ? 1L << 40 : 501;
+        var shows = new FamilyAssociation(80, (long)BuiltInParameter.IS_VISIBLE_PARAM, Own);
+        var walk = new WideBlockWalker.Walk();
+        if (use == "formula")
+            walk.Captures.Add(new("formula-reference", default, Own, 0, null, false, 0, "ParameterExpression", "formula-reference"));
+        var inside = SyntheticFamily.Leaf() with
+        {
+            UsedParameters = use == "records unread" ? null : use is "unread" or "wide id" or "shown instance" or "other master" or "undefined" ? new HashSet<long>() : new HashSet<long> { Own },
+            Associations = use is "shows" or "passed on" ? [shows]
+                : use == "shows and more" ? [shows, new(81, 502, Own)] : [],
+            Symbols = use == "passed on"
+                ? [new FamilySymbolRecord(82, 997, [new(82, 503, Own)], new Dictionary<int, FamilyLocalPlane>())] : [],
+        };
+        var loaded = new NestedFamilyData(
+            new LoadedFamily(Loaded, 1, 5, use == "unpaired" ? new Dictionary<long, long>() : new Dictionary<long, long> { [Bound] = Own }),
+            new FamilyData { Elements = [], Records = inside },
+            new FamilyFormulas(null!, walk, use == "undefined" ? [] : new Dictionary<long, FamilyFormulas.Row>
+            {
+                [Own] = new(Own, StorageType.Integer, null, false, new(1)),
+            }, []));
+        var host = SyntheticFamily.Leaf() with
+        {
+            Associations = [new(Instance, Bound, Choice)],
+            Instances = [new(Instance, Saved, use == "other master" ? Other : Saved, [0, 0, 0], [[1, 0, 0], [0, 1, 0], [0, 0, 1]], 0,
+                Shown: use == "shown instance")],
+            Symbols = [new FamilySymbolRecord(Saved, Loaded, [], new Dictionary<int, FamilyLocalPlane>())],
+        };
+
+        Assert.Equal(shapeless, FamilyNested.ShapelessBindings(host, [loaded]).Contains((Instance, Bound)));
     }
 
     // A saved family and a family a type may choose for its instance: the chosen family's caption is of another id and is
