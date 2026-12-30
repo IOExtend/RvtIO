@@ -161,15 +161,21 @@ public class FamilyGuideSketchTests
 
     /// <summary>The leaf whose width only a guide line gives: it runs at 60 degrees from the crossing of the centre planes to the
     /// right plane and the plane <see cref="Moving"/>, which stands a locked foot before one that <see cref="Offset"/> places.</summary>
-    private static FamilyRecords WithPlacingGuide()
+    private static FamilyRecords WithPlacingGuide(double beyond = 0)
     {
-        const int label = 11;
+        const int label = 11, past = 13;
         var leaf = SyntheticFamily.Leaf();
-        double rise = 1.5 * Math.Tan(Math.PI / 3);
+        // The guide ends on the right plane, or on a plane that a locked length holds beyond it.
+        double end = 1.5 + beyond, rise = end * Math.Tan(Math.PI / 3);
+        int right = beyond == 0 ? 3 : past;
         return leaf with
         {
-            Planes = [.. leaf.Planes, new(Moving, "RefPlane", 12, [0, rise, 0], [0, 1, 0]), new(label, "RefPlane", 12, [0, rise + 1, 0], [0, 1, 0])],
-            Lines = [.. leaf.Lines, new(Left, Sketch, true, [0, 0, 0], [1.5, rise, 0])],
+            Planes =
+            [
+                .. leaf.Planes, new(Moving, "RefPlane", 12, [0, rise, 0], [0, 1, 0]), new(label, "RefPlane", 12, [0, rise + 1, 0], [0, 1, 0]),
+                .. beyond == 0 ? Array.Empty<FamilyPlaneRecord>() : [new(past, "RefPlane", 12, [end, 0, 0], [1, 0, 0])],
+            ],
+            Lines = [.. leaf.Lines, new(Left, Sketch, true, [0, 0, 0], [end, rise, 0])],
             Constraints = [.. leaf.Constraints, new(Sketch, "VarSketchPPConstrObj")],
             Dimensions =
             [
@@ -177,7 +183,8 @@ public class FamilyGuideSketchTests
                 SyntheticFamily.Linear(80, 1, 8, [(4, 0, -1), (label, 0, -1)], [0], [Offset], [rise + 1]),
                 SyntheticFamily.Linear(81, 1, 12, [(Moving, 0, -1), (label, 0, -1)], [1], [-1], [1]),
                 SyntheticFamily.Alignment(82, 0, (1, 0, -1), (Left, 0, 0)), SyntheticFamily.Alignment(83, 1, (4, 0, -1), (Left, 0, 0)),
-                SyntheticFamily.Alignment(84, 0, (3, 0, -1), (Left, 0, 1)), SyntheticFamily.Alignment(86, 1, (Moving, 0, -1), (Left, 0, 1)),
+                SyntheticFamily.Alignment(84, 0, (right, 0, -1), (Left, 0, 1)), SyntheticFamily.Alignment(86, 1, (Moving, 0, -1), (Left, 0, 1)),
+                .. beyond == 0 ? Array.Empty<FamilyDimensionRecord>() : [SyntheticFamily.Linear(88, 0, 12, [(3, 0, -1), (past, 0, -1)], [1], [-1], [beyond])],
             ],
             AngularDimensions = [new(85, [new(4, 0, -1), new(Left, 0, -1)], -1, Math.PI / 3, 12, FamilyRules.LockedSegmentFlag, false)],
             SketchPlanes = new Dictionary<int, FamilySketchPlane> { [Sketch] = new([0, 0, 1], new(7, -1, -1)) },
@@ -210,6 +217,66 @@ public class FamilyGuideSketchTests
     // alone gives the box its width is not read.
     [Fact]
     public void AGuideLineThatPlacesAFormIsNotRead() => AssertNotRead(WithPlacingGuide());
+
+    // Without the width the box has places nothing gives, and they stay as stored. The guide triangle is tied to none of them,
+    // so it cannot be what places them.
+    [Fact]
+    public void AGuideTiedToNoFreePlaceOfAFormLeavesItAsStored()
+    {
+        var records = WithGuide();
+        records = records with { Dimensions = [.. records.Dimensions.Where(dimension => dimension.Id != 21)] };
+
+        var (model, refusal) = FamilyModelBuilder.Build(records);
+
+        Assert.True(refusal is null, $"{refusal?.Code}: {refusal?.Detail}");
+        var values = new Dictionary<long, double>
+            { [FamilyReferenceSketchSlantTests.Width] = 3, [FamilyReferenceSketchSlantTests.Height] = 2, [Offset] = 2.5, [GuideWidth] = 1.8 };
+        var solution = FamilySolver.Solve(model!, values, keepStored: true);
+        Assert.Null(solution.Refusal);
+        Assert.Equal([(-1.5, -0.5), (1.5, -0.5), (1.5, 0.5), (-1.5, 0.5)],
+            Assert.Single(model!.Extrusions).Loops[0].Select(v => (solution.Positions![v.X], solution.Positions[v.Y])));
+    }
+
+    // A guide tied to a free place only through a relation to another free place may place that one as well.
+    [Fact]
+    public void AGuideTiedToAFreePlaceThroughARelationIsNotRead() => AssertNotRead(WithPlacingGuide(beyond: 1));
+
+    // The guide names place 0. Place 1 is one a form or an instance uses, tied to it by a relation or by the end of an arc.
+    [Theory]
+    [InlineData("nothing", false)]
+    [InlineData("instance", true)]
+    [InlineData("end of an arc", true)]
+    [InlineData("stand of an instance", true)]
+    [InlineData("form kept as stored", true)]
+    [InlineData("anchored place", false)]
+    [InlineData("place a label gives", false)]
+    public void AGuideReachesWhateverUsesAFreePlaceTiedToIt(string by, bool reached)
+    {
+        var instance = new FamilyPlacement(80, 81, 81, [1, 2, 2], [[1, 0, 0], [0, 1, 0], [0, 0, 1]], null);
+        var variables = new FamilyVariable[] { new(0, false), new(1, by == "anchored place"), new(2, true) };
+        var tie = new FamilyEquation([new(0, 1), new(1, -1)], null, 1, -1, 70);
+        var model = new FamilyModel(variables, [tie], [])
+        {
+            Guides = [new([new(0, 1)], null, 1, 0, 71)], Placements = [instance],
+        };
+        model = by switch
+        {
+            "nothing" => model with { Equations = [] },
+            "end of an arc" => model with { Equations = [], ArcEnds = [new(0, 2, 1, 2, 2, null, 72)] },
+            "stand of an instance" => model with
+            {
+                Placements = [instance with { Origin = [2, 2, 2], Turn = new(50, null, 0, null, 1, false, 0, 1, 1) { Fixed = [1] } }],
+            },
+            "form kept as stored" => model with
+            {
+                Placements = [], Stored = new Dictionary<int, FamilyStoredPlaces> { [51] = new([1], new("unsupported-construct", "curve 48")) },
+            },
+            "place a label gives" => model with { Equations = [tie, new([new(1, 1)], 100, 1, 0, 73)] },
+            _ => model,
+        };
+
+        Assert.Equal(reached, FamilySolver.GuidesReachForms(model));
+    }
 
     // Where an unlocked width gives the box its place, the guide line may only agree with it: it moves nothing, and a type in
     // which the two differ is refused.

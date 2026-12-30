@@ -85,8 +85,8 @@ rvtio project.rvt --ifc project.ifc --compact-json project.compact.json --scene 
 | `Name`, `Category`, `TypeName` | `Element.Name`; the English name of the built-in category (else `Element.Category`); the name of the type element. |
 | `SceneGeometry`, `SceneInstance` | A symbol placed whole is one geometry per mesh in the frame of its family, and each placement is one instance per mesh with the placement's transform. A mirrored placement keeps its transform as it is: the winding of the triangles is not changed. A mesh of an element's own is a geometry used once, with vertices relative to the lowest corner of the element's meshes, which is the translation of its instances. All lengths are feet x 0.3048, in the internal coordinates of the document, Z up. |
 | `SceneMaterial` | One per material element that a mesh uses: its name and its colour (`MATERIAL_PARAM_COLOR`, alpha from `MATERIAL_PARAM_TRANSPARENCY`), else a neutral grey. |
-| `ScenePropertySet` | `revit:instance`: the parameters of the element. `revit:type`: the parameters of its type, one set shared by every element of the type. A parameter that carries no value in Revit (`!parameter.HasRevitValue`, covering unset sentinels such as `Double` `>= 1e29`, `ElementId` `-1` or uninitialized `0` without a resolved id-0 target, and unhosted host-id pointers, as well as unstored default placeholders synthesized by the reader) is left out, and so is one whose value the reader only estimates (`Parameter.IsApproximate`), such as the fixed thermal values of a wall; stored `0`, `0.0`, `""`, valid resolved id-0 references such as project phase `0`, and valid negative `ElementId` option or category values are kept. |
-| `SceneProperty` | Name: `Definition.Name` (for a built-in parameter its enum name, such as `WALL_USER_HEIGHT_PARAM`). Key: `revit:bip:<id>` for a built-in parameter, none for the others. Value: text, the display string of the public parameter API (see below). |
+| `ScenePropertySet` | `revit:instance`: the parameters of the element. `revit:type`: the parameters of its type, one set shared by every element of the type. A parameter that carries no value in Revit (`!parameter.HasRevitValue`, covering unset sentinels such as `Double` `>= 1e29`, `ElementId` `-1` or uninitialized `0` without a resolved id-0 target, and unhosted host-id pointers, as well as unstored default placeholders synthesized by the reader) is left out, and so is one whose value the reader only estimates (`Parameter.IsApproximate`), such as the fixed thermal values of a wall. Three references without a target have a text of their own in Revit and are written: a wall top without a level, a phase of demolition of an element that has a phase, and a material parameter of the file. Stored `0`, `0.0`, `""`, valid resolved id-0 references such as project phase `0`, and valid negative `ElementId` option or category values are kept. |
+| `SceneProperty` | Name: the caption Revit shows in English (`Unconnected Height`); a parameter defined by the file whose name is not known is left out. Key: `revit:bip:<id>` for a built-in parameter, none for the others. Value: the text Revit shows (see below). Built-in parameters can share a caption and a text (the level of an instance is stored under up to three of them); each is written under its own key. |
 
 ### Families
 
@@ -179,22 +179,28 @@ is not a relation; a dimension to it that no parameter labels is ignored. The co
 | `degenerate-geometry` | The profile of a form is not a valid one in this type, as when a hole no longer fits inside it, or a cut of a combination cannot be made in it. |
 | `not-computed` | The meshes the scene was made from leave out an element of the type. |
 
-The text of a value is, in order: the name of a referenced material; the property text below; for a length without a
-property text (a parameter whose spec is length, and the family width, height and default elevation, and the length of
+The text of a value is, in order: the name of a referenced material; a stored string; a number with its unit when its spec gives mm,
+m², m³, ° or A; an integer of a parameter the file defines, in decimal (a Yes/No is `1` or `0`); for a length without such a
+text (a parameter whose spec is length, and the family width, height and default elevation, and the length of
 the instance of a beam or of a line-based family) its millimetres,
 the conversion from feet being exact; otherwise none, and the parameter is still listed.
 
 ### Property text
 
-A value is written as the text `Parameter.AsValueString` shows, with the invariant culture, and only when that text is
-the one Revit shows; any other value is left out. By storage type:
+A value is written as the text Revit shows, in English, with the invariant culture and metric units whatever units the project
+shows, and only when that text is known; any other value is left out. A built-in number, integer or reference is written only when
+the file stores it or the reader derives it exactly from what the file stores (the length of a wall): a default or an estimate of the
+reader is left out. By storage type:
 
 | Storage | Text |
 |---|---|
-| String | The stored text. |
-| Double | The value converted to its display unit and the unit symbol, as `AsValueString` writes it from `UnitSymbol` and `ConversionFactor` (`3200.4 mm`), when the unit was resolved from the parameter's measurement spec (`SpecType`) and is mm, m², m³, ° or A: the units whose factor converts Revit's internal unit (foot, square foot, cubic foot, radian, ampere). Left out: a value without a spec, which is every built-in double (the reader then guesses `UnitSymbol` from the parameter name, which gives the factor `TEXT_WIDTH_SCALE` the unit mm), a unit the reader converts with a factor of 1 that is not Revit's conversion (W, V, °C, Pa, ...), and an area per unit length, which the reader shows in m². |
-| Integer | A shared, project or family parameter: the number in decimal; such an integer is a plain integer or a Yes/No, which `AsValueString` shows as `1` or `0`. A built-in integer is left out: it may be an enumeration or a Yes/No, and the public API cannot tell it from a number. |
-| ElementId | Left out: the public API does not give the name Revit shows for the referenced element. |
+| String | The stored text, also an empty one. |
+| Double | The value converted from Revit's internal unit to the unit of its spec, six significant digits (whole from 100000 on), and the unit symbol (`3200.4 mm`). Units: mm, m², m³, °, V, A, W, L/s, kN, and a plain number without a unit. Left out: a value of any other unit. |
+| Integer | `Yes` or `No`; the number in decimal; for a built-in choice (`Location Line`, `Function`, ...) the text Revit shows, where it is known for the stored number. A parameter defined by the file whose definition is not read is the number. |
+| ElementId | The name of the referenced level, material or phase; `Up to level: <name>` or `Unconnected` for the `Top Constraint` of a wall; `None` for `Phase Demolished`; `<By Category>` for a material parameter of the file without a material. Any other reference is left out, except one whose id in the file does not fit 32 bits, which is that id in decimal. |
+
+The IFC parameters Revit adds to every element are listed too: `IfcGUID` (`Type IfcGUID`), and `Export to IFC` with `By Type`
+(`Export Type to IFC` with `Default`) unless the file stores a choice.
 
 The text a value is written with under a key is frozen with the key: changing it is a breaking release.
 
@@ -217,7 +223,7 @@ The text a value is written with under a key is frozen with the key: changing it
 
 ## Limits
 
-- Values are text only, and only those whose display string the public API gives (see Property text). Typed values
+- Values are text only, and only those whose text is known (see Property text). Typed values
   (numbers in SI units, booleans, element references) wait for public RvtIO API.
 - Shared, project and family parameters have no key yet. Their formats (for example `revit:shared:<guid>`) are
   registered in the IOScene key registry when the adapter first writes them; that is an addition.

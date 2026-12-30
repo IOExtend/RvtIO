@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
@@ -32,12 +33,13 @@ internal static class RecordParser
         return -1;
     }
 
-    internal static int FindAnchoredR25Record(ReadOnlySpan<byte> chunk, IReadOnlySet<uint> knownIds, int start = 0)
+    /// <param name="byVectors">False for the scan of a runtime without vector instructions, so a test reaches it on any machine.</param>
+    internal static int FindAnchoredR25Record(ReadOnlySpan<byte> chunk, IReadOnlySet<uint> knownIds, int start = 0, bool byVectors = true)
     {
         if (start < 0) return -1;
         int position = start;
         int limit = chunk.Length - 19;
-        if (BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated)
+        if (byVectors && BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated)
         {
             // Each vector covers nine complete [element ID:4][zero padding:4] prefixes.
             const int startsPerVector = 9;
@@ -58,12 +60,18 @@ internal static class RecordParser
                 }
             }
         }
-        for (; position < limit; position++)
+        while (position < limit)
         {
-            if (BitConverter.ToUInt32(chunk[(position + 4)..]) == 0
-                && chunk[position + 15] == 0 && chunk[position + 14] <= 7
-                && IsAnchoredR25Record(chunk, position, knownIds))
+            uint padding = BinaryPrimitives.ReadUInt32LittleEndian(chunk[(position + 4)..]);
+            if (padding != 0)
+            {
+                // No padding of four zeros covers its last byte that is not zero.
+                position += 4 - BitOperations.LeadingZeroCount(padding) / 8;
+                continue;
+            }
+            if (chunk[position + 15] == 0 && chunk[position + 14] <= 7 && IsAnchoredR25Record(chunk, position, knownIds))
                 return position;
+            position++;
         }
         return -1;
     }

@@ -275,6 +275,17 @@ internal sealed record FamilySweepRecord(int Id, int PathSketchId, double[] Path
     /// <summary>Whether the profile was turned across the axis its leg runs most along (see <see cref="FamilyProfileLevel"/>).</summary>
     public bool Leveled { get; init; }
 
+    /// <summary>The category and the material the file stores for the sweep (<c>GenSweep.m_categoryId</c>, <c>m_materialId</c>), -1
+    /// for none; null where the sweep is not read from them.</summary>
+    public long? CategoryId { get; init; }
+
+    public long? MaterialId { get; init; }
+
+    /// <summary>The edges of the sweep that run along a segment of its path, by tag, with the curve of the path each runs along:
+    /// the edge swept from an end of a curve of the profile. Reversed means the stored edge runs against that curve's direction.
+    /// </summary>
+    public IReadOnlyDictionary<int, FamilyProfileCurve> EdgeRuns { get; init; } = new Dictionary<int, FamilyProfileCurve>();
+
     /// <summary>The keys the history of the sweep gives each edge, by its tag (set for a sweep of a loaded profile).</summary>
     public IReadOnlyDictionary<int, int[]> EdgeHistory { get; init; } = new Dictionary<int, int[]>();
 }
@@ -525,6 +536,16 @@ internal sealed record FamilyRecords(IReadOnlyList<FamilyDimensionRecord> Dimens
     /// (<see cref="FamilyLoadedBlend"/>), which no type draws as such.</summary>
     public IReadOnlyList<FamilyLoadedBlend> LoadedBlends { get; init; } = [];
 
+    /// <summary>The members of the combinations that are read, which the reader could not read, by element, with what it said of each
+    /// (it is in <see cref="UnsupportedContent"/> too). The model takes one as the file stores it where nothing a type gives reaches
+    /// it (<c>FamilyModelBuilder.FindFrozen</c>); it is refused otherwise.</summary>
+    public IReadOnlyDictionary<int, string> UnreadMembers { get; init; } = new Dictionary<int, string>();
+
+    /// <summary>The forms the model takes as the file stores them although they are read: a form whose shape it cannot rebuild, which
+    /// it keeps the places of as variables (see <see cref="FamilyStoredForm"/>), and draws as its stored faces in a type that moves
+    /// none of them (<c>FamilyModelBuilder.BuildStored</c>). Their records are no longer among the extrusions and revolutions.</summary>
+    public IReadOnlyDictionary<int, FamilyStoredForm> StoredForms { get; init; } = new Dictionary<int, FamilyStoredForm>();
+
     /// <summary>The source lines picked by the curve tags of each 3D path, including paths of forms not read.</summary>
     public IReadOnlyDictionary<int, IReadOnlySet<int>> PathPicks { get; init; } = new Dictionary<int, IReadOnlySet<int>>();
 }
@@ -559,3 +580,13 @@ internal readonly record struct FamilyEdgeCopy(int ExtrusionId, bool EndCap, int
 /// runs between the corners <c>First</c> and <c>Second</c> of the loop <c>Loop</c> of the profile, in one order or the other. An
 /// edge along the path is where the corner <c>First</c> is swept along it, a <c>Backward</c> one running from the end of the path to its start. The line has the id of no element.</summary>
 internal readonly record struct FamilySweepEdge(int Sweep, int Loop, int First, int Second, bool Cap, bool AtEnd, bool Backward = false);
+
+/// <summary>A form of a family that the model keeps as the file stores it: its extrusion, revolution or sweep record, and why its
+/// shape is not rebuilt (the reason a type that moves it is refused with).</summary>
+internal sealed record FamilyStoredForm(int Id, RvtFamilyRefusal Why, FamilyExtrusionRecord? Extrusion, FamilyRevolutionRecord? Revolution,
+    FamilySweepRecord? Sweep = null)
+{
+    /// <summary>The sketches the form is drawn in: its profile, or its path and its profile.</summary>
+    public IReadOnlyList<int> Sketches => Sweep is { } sweep ? [sweep.PathSketchId, sweep.ProfileSketchId]
+        : [Extrusion?.SketchId ?? Revolution!.SketchId];
+}

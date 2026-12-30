@@ -56,10 +56,10 @@ internal static class FamilyTypeProgram
             .Concat(forms.SelectMany(form => new[] { form.MaterialParameterId, form.VisibilityParameterId }))
             .Concat(model.Placements.SelectMany(placement => new[]
             {
-                placement.VisibilityParameterId, placement.Array?.CountParameterId, placement.Turn?.StartParameterId, placement.Turn?.EndParameterId, placement.Leg?.ParameterId, placement.Leg?.LengthParameterId, placement.Leg?.RunParameterId, placement.Leg?.OffLegParameterId, placement.Spin?.ParameterId,
+                placement.VisibilityParameterId, placement.Array?.CountParameterId, placement.Turn?.StartParameterId, placement.Turn?.EndParameterId, placement.Turn?.LineParameterId, placement.Leg?.ParameterId, placement.Leg?.LengthParameterId, placement.Leg?.RunParameterId, placement.Leg?.OffLegParameterId, placement.Spin?.ParameterId,
             }))
             .Concat(model.Revolutions.SelectMany(revolution => new[] { revolution.StartAngleParameterId, revolution.EndAngleParameterId }))
-            .OfType<long>().Concat(model.VoidCutParameters.Values).Concat(finishing).Distinct().Order().ToList();
+            .OfType<long>().Concat(model.VoidCutParameters.Values).Concat(model.Stored.Values.SelectMany(stored => stored.Parameters)).Concat(finishing).Distinct().Order().ToList();
 
         // The stored face of each face of a form: the material it has without a parameter or the paint no parameter changes, and
         // what gives it one without its own.
@@ -142,6 +142,7 @@ internal static class FamilyTypeProgram
             .Concat(insidePlaced.Values.SelectMany(instance => instance.SelectMany(face =>
                 face.Parameter == null ? new[] { face.Material } : [face.Fallback])))
             .Concat(carried.Values.SelectMany(instance => instance.Meshes.Select(mesh => mesh.MaterialId)))
+            .Concat(model.Frozen.Values.SelectMany(held => held.Select(materialOf)))
             .Concat(variantFaces.SelectMany(instance => instance.Select(face => face.Material)))
             .Where(id => id > 0).Distinct().Order().ToList();
 
@@ -286,6 +287,27 @@ internal static class FamilyTypeProgram
                     else json.WriteNumber(key, face.Material);
                 }
                 json.WriteEndObject();
+            }
+            // A list of points, each as three numbers; "normal" holds the one.
+            void Ring(string? name, IEnumerable<double[]> points)
+            {
+                if (name == "normal")
+                {
+                    json.WritePropertyName(name);
+                    json.WriteStartArray();
+                    foreach (double value in points.First()) Number(null, value);
+                    json.WriteEndArray();
+                    return;
+                }
+                if (name != null) json.WriteStartArray(name);
+                else json.WriteStartArray();
+                foreach (var point in points)
+                {
+                    json.WriteStartArray();
+                    foreach (double value in point) Number(null, value);
+                    json.WriteEndArray();
+                }
+                json.WriteEndArray();
             }
             void Optional(string name, long? value)
             {
@@ -663,6 +685,7 @@ internal static class FamilyTypeProgram
                     json.WriteBoolean("ringsByRule", sweep.RingsByRule);
                     json.WriteNumber("capsTurned", (int)sweep.CapsTurned);
                     if (sweep.Lean != 0) Number("lean", sweep.Lean);
+                    if (sweep.ProfileAt >= 0) json.WriteNumber("profileAt", sweep.ProfileAt);
                     if (sweep.Swing is { } swing)
                     {
                         json.WriteStartObject("swing");
@@ -703,6 +726,55 @@ internal static class FamilyTypeProgram
                     json.WriteEndObject();
                 }
                 json.WriteEndArray();
+                // The members the file stores whole, by the member: each face with its material, as the joins take them.
+                if (written.Frozen.Count > 0)
+                {
+                    json.WriteStartObject("frozen");
+                    foreach (var (id, held) in written.Frozen.OrderBy(pair => pair.Key))
+                    {
+                        json.WriteStartArray(Id(id));
+                        foreach (var face in held)
+                        {
+                            json.WriteStartObject();
+                            Ring("outer", face.OuterVertices!);
+                            if (face.InnerVertices is { Count: > 0 } holes)
+                            {
+                                json.WriteStartArray("inner");
+                                foreach (var hole in holes) Ring(null, hole);
+                                json.WriteEndArray();
+                            }
+                            Ring("normal", [face.Normal]);
+                            json.WriteNumber("material", materialOf(face));
+                            json.WriteEndObject();
+                        }
+                        json.WriteEndArray();
+                    }
+                    json.WriteEndObject();
+                }
+                // The forms kept as stored: what a type may not move and the parameters it may not give another value.
+                if (written.Stored.Count > 0)
+                {
+                    json.WriteStartArray("kept");
+                    foreach (var (id, form) in written.Stored.OrderBy(pair => pair.Key))
+                    {
+                        json.WriteStartObject();
+                        json.WriteNumber("id", id);
+                        Integers("variables", form.Variables.Select(variable => (long)variable));
+                        json.WriteStartArray("held");
+                        foreach (long parameter in form.Parameters)
+                        {
+                            json.WriteStartArray();
+                            json.WriteNumberValue(parameter);
+                            json.WriteNumberValue(prepared.SavedValues![parameter]);
+                            json.WriteEndArray();
+                        }
+                        json.WriteEndArray();
+                        json.WriteString("code", form.Why.Code);
+                        json.WriteString("detail", form.Why.Detail);
+                        json.WriteEndObject();
+                    }
+                    json.WriteEndArray();
+                }
                 // The parameter that lets a void cut, by the void; data written before there were any has none.
                 if (written.VoidCutParameters.Count > 0)
                 {
@@ -716,6 +788,18 @@ internal static class FamilyTypeProgram
                     json.WriteStartObject("cutForms");
                     foreach (var (form, cutters) in written.CutForms.OrderBy(pair => pair.Key)) Integers(Id(form), cutters.Select(id => (long)id));
                     json.WriteEndObject();
+                }
+                if (written.TurnedLegs.Count > 0)
+                {
+                    json.WriteStartArray("turnedLegs");
+                    foreach (var (angle, length) in written.TurnedLegs)
+                    {
+                        json.WriteStartArray();
+                        json.WriteNumberValue(angle);
+                        json.WriteNumberValue(length);
+                        json.WriteEndArray();
+                    }
+                    json.WriteEndArray();
                 }
                 if (cutter is { Imports.Count: > 0 }) json.WriteBase64String("imports", PackedImports(cutter));
                 json.WriteStartArray("placements");
@@ -786,6 +870,14 @@ internal static class FamilyTypeProgram
                         json.WriteNumber("normal", turn.Normal);
                         json.WriteNumber("factor", turn.Factor);
                         Integers("fixed", turn.Fixed.Select(variable => (long)variable));
+                        // An instance off the axis: where it, the axis and the sketch plane stand, and the line that turns with the cap.
+                        if (turn.Frame is { } frame) Integers("frame", frame.Variables.Select(variable => (long)variable));
+                        if (turn.LineParameterId is long lineParameter)
+                        {
+                            json.WriteNumber("lineParameter", lineParameter);
+                            Number("lineStored", turn.LineStored);
+                        }
+                        if (turn.LineStart is { } lineStart) Integers("lineStart", [lineStart.Across, lineStart.Normal]);
                         json.WriteEndObject();
                     }
                     // An instance turned by a labelled angle to a line (FamilyAngleTurn).
@@ -797,6 +889,7 @@ internal static class FamilyTypeProgram
                         json.WriteNumber("across", spin.Across);
                         json.WriteNumber("normal", spin.Normal);
                         json.WriteNumber("factor", spin.Factor);
+                        if (spin.Directed) json.WriteBoolean("directed", true);
                         json.WriteEndObject();
                     }
                     json.WriteEndObject();

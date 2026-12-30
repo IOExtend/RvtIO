@@ -32,6 +32,15 @@ internal static class BrowserNameScan
         return bytes;
     }
 
+    internal static HashSet<uint> ReadIds(ReadOnlySpan<byte> index)
+    {
+        int count = BinaryPrimitives.ReadInt32LittleEndian(index);
+        var ids = new HashSet<uint>(count);
+        foreach (uint id in MemoryMarshal.Cast<byte, uint>(index.Slice(8, count * 4)))
+            if (!ids.Add(id)) throw new InvalidDataException("Duplicate Revit element ID.");
+        return ids;
+    }
+
     internal sealed class CaptionMatches(Dictionary<Guid, string> captions, StringScanner.ElementIdIndex knownIds,
         bool[] nonRecords)
     {
@@ -199,9 +208,7 @@ internal static class BrowserNameScan
             int guids = BinaryPrimitives.ReadInt32LittleEndian(bytes[4..]);
             if (count < 0 || guids is < 0 or > MaxCaptionGuids || bytes.Length != 8L + 4L * count + 16L * guids)
                 throw new InvalidDataException("Invalid Revit name scan index length.");
-            var ids = new HashSet<uint>(count);
-            foreach (uint id in MemoryMarshal.Cast<byte, uint>(bytes.Slice(8, count * 4)))
-                if (!ids.Add(id)) throw new InvalidDataException("Duplicate Revit element ID.");
+            var ids = ReadIds(bytes);
             Dictionary<Guid, string>? keys = guids == 0 ? null : new(guids);
             for (int offset = 8 + count * 4; offset < bytes.Length; offset += 16)
                 if (!keys!.TryAdd(new Guid(bytes.Slice(offset, 16)), string.Empty))

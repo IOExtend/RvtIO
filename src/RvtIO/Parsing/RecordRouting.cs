@@ -27,14 +27,18 @@ internal static class RecordRouting
     /// <summary>One element record (all three channels counted) of the null-key map of one partition stream.</summary>
     internal readonly record struct Item(int Partition, ulong Owner, long Offset, int Length);
 
+    /// <summary>One partition holding the element, with the combined length of its channel items.</summary>
+    internal readonly record struct Holder(int Partition, long Length);
+
     /// <summary>The items of every partition stream and how to read them; build with <see cref="Collect"/>.</summary>
     internal sealed class Census
     {
         internal required FormatsSchema Schema { get; init; }
         internal required PartitionFraming.Tags Tags { get; init; }
         internal required int IdWidth { get; init; }
-        internal Dictionary<ulong, List<int>> Holders { get; } = [];
-        /// <summary>SHA-256 over all items (the three channels in file order) of one element in one partition stream.</summary>
+        internal Dictionary<ulong, List<Holder>> Holders { get; } = [];
+        /// <summary>What tells the copies of one element apart: SHA-256 over all its items (the three channels in file order) in one
+        /// partition stream, or their total length where no other copy of the element has that length.</summary>
         internal Dictionary<(ulong Owner, int Partition), byte[]> Digests { get; } = [];
         /// <summary>Stored length of each partition stream: the reader decompresses the longest first.</summary>
         internal Dictionary<int, long> StreamLengths { get; } = [];
@@ -99,10 +103,12 @@ internal static class RecordRouting
 
     /// <summary>The census of partition streams the reader has already cut by their framing (<see cref="PartitionFraming.Framed"/>,
     /// with <see cref="PartitionFraming.Framed.KeyedRecordCount"/> counted), so no stream is read or inflated a second time. It holds
-    /// what <see cref="Collect"/> gives for the same streams, except that digests are taken only of the elements several partitions
-    /// hold, the only ones <see cref="Current"/> compares. False, with the census untouched, when a stream has no framing, no
-    /// partition number, a number another stream has too, or another id width.</summary>
-    internal static bool TryCollectFramed(Census census, IReadOnlyList<PartitionFraming.Framed?> frames, IReadOnlyList<long> streamLengths)
+    /// what <see cref="Collect"/> gives for the same streams, except that digests are taken only of the elements <see cref="Current"/>
+    /// compares: those with a row that several partitions hold. Copies are read only where their lengths leave the answer open.
+    /// False, with the census untouched, when a stream has no framing, no partition number, a number another stream has too, or
+    /// another id width.</summary>
+    internal static bool TryCollectFramed(Census census, IReadOnlyList<ElemTableLayout.Row> rows,
+        IReadOnlyList<PartitionFraming.Framed?> frames, IReadOnlyList<long> streamLengths)
     {
         if (frames.Count != streamLengths.Count) return false;
         var partitions = new HashSet<int>();
@@ -116,16 +122,21 @@ internal static class RecordRouting
         {
             var frame = frames[index]!;
             int partition = frame.Partition!.Value;
+            bool newPartition = !census.StreamLengths.ContainsKey(partition);
             census.StreamLengths[partition] = streamLengths[index];
             var lengths = new List<int>(frame.Segments.Count);
             for (int segment = 0; segment < frame.Segments.Count; segment++)
                 lengths.Add(PartitionChunks.LengthAt(frame.Segments, segment));
             census.SegmentLengths[partition] = lengths;
             census.KeyedRecords += frame.KeyedRecordCount;
-            foreach (var item in frame.Items) AddProjectItem(census, partition, item.Owner, item.Offset, item.Length);
+            foreach (var item in frame.Items) AddProjectItem(census, partition, item.Owner, item.Offset, item.Length, newPartition);
         }
 
-        if (!census.Holders.Values.Any(holders => holders.Count > 1)) return true;
+        var repeated = new HashSet<ulong>();
+        foreach (var row in rows)
+            if (census.Holders.TryGetValue((ulong)row.Id, out var holders) && holders.Count > 1) repeated.Add((ulong)row.Id);
+        if (repeated.Count == 0) return true;
+        DigestByUniqueLength(census, repeated);
         foreach (var frame in frames)
         {
             int partition = frame!.Partition!.Value;
@@ -134,7 +145,7 @@ internal static class RecordRouting
             {
                 foreach (var item in frame.Items)
                 {
-                    if (census.Holders[item.Owner].Count < 2) continue;
+                    if (!repeated.Contains(item.Owner) || census.Digests.ContainsKey((item.Owner, partition))) continue;
                     if (!hashers.TryGetValue(item.Owner, out var hasher))
                         hashers[item.Owner] = hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
                     var (bytes, start) = frame.ReadItem(item);
@@ -150,11 +161,55 @@ internal static class RecordRouting
         return true;
     }
 
-    private static void AddProjectItem(Census census, int partition, ulong owner, long offset, int length)
+    /// <summary>Uses the total length as the digest of each copy whose length differs from all other copies of its element.</summary>
+    private static void DigestByUniqueLength(Census census, HashSet<ulong> repeated)
+    {
+        // The copies of one element at a time, sorted so that equal lengths are neighbours.
+        var copies = new List<Holder>();
+        foreach (ulong owner in repeated)
+        {
+            var holders = census.Holders[owner];
+            if (holders.Count == 2)
+            {
+                var first = holders[0];
+                var second = holders[1];
+                if (first.Length != second.Length)
+                {
+                    census.Digests[(owner, first.Partition)] = BitConverter.GetBytes(first.Length);
+                    census.Digests[(owner, second.Partition)] = BitConverter.GetBytes(second.Length);
+                }
+                continue;
+            }
+            copies.Clear();
+            copies.AddRange(holders);
+            copies.Sort(static (a, b) => a.Length.CompareTo(b.Length));
+            for (int i = 0; i < copies.Count; i++)
+            {
+                var (partition, length) = copies[i];
+                if ((i == 0 || copies[i - 1].Length != length) && (i + 1 == copies.Count || copies[i + 1].Length != length))
+                    census.Digests[(owner, partition)] = BitConverter.GetBytes(length);
+            }
+        }
+    }
+
+    private static void AddProjectItem(Census census, int partition, ulong owner, long offset, int length, bool newPartition = false)
     {
         census.Items.Add(new Item(partition, owner, offset, length));
-        if (!census.Holders.TryGetValue(owner, out var list)) census.Holders[owner] = list = [];
-        if (!list.Contains(partition)) list.Add(partition);
+        if (!census.Holders.TryGetValue(owner, out var holders))
+            census.Holders[owner] = holders = new List<Holder>(2);
+        // All items from one framed partition arrive together, so its holder, if present, is last.
+        int index = holders.Count - 1;
+        if (index >= 0 && holders[index].Partition != partition)
+            index = newPartition ? -1 : IndexOfPartition(holders, partition);
+        if (index < 0) holders.Add(new(partition, length));
+        else holders[index] = new(partition, holders[index].Length + length);
+    }
+
+    internal static int IndexOfPartition(List<Holder> holders, int partition)
+    {
+        for (int i = 0; i < holders.Count; i++)
+            if (holders[i].Partition == partition) return i;
+        return -1;
     }
 
     /// <summary>The partition whose copy of every repeated element is current (elements held by one partition are absent).</summary>
@@ -169,31 +224,33 @@ internal static class RecordRouting
             int? routed = row.LastModificationDate is int episode ? DocumentIncrementTable.Route(table, episode) : null;
             // Byte-identical copies are interchangeable. Keep the one in the stream the reader decompresses first (the longest, then
             // the lowest number): the scanners that walk the chunks in order have always reached that one.
-            var digests = partitions.Select(p => census.Digests[(owner, p)]).ToList();
+            var digests = partitions.Select(p => census.Digests[(owner, p.Partition)]).ToList();
             int keep;
             if (digests.All(d => d.AsSpan().SequenceEqual(digests[0])))
-                keep = partitions.OrderByDescending(p => census.StreamLengths[p]).ThenBy(p => p).First();
-            // Differing copies: the table is followed where its copy has the content of the latest holder's copy (it is that copy in
-            // 1,559 of 1,570 ids, and the same bytes in 10 more).
-            else if (routed is int r && partitions.Contains(r) && digests[partitions.IndexOf(r)].AsSpan().SequenceEqual(digests[partitions.IndexOf(partitions.Max())]))
-                keep = partitions.Max();
-            // The increment it names no longer holds the element: a later save moved it, and the latest holder's copy was written after
-            // the last modification. A permutation of the episodes is not interpreted.
-            else if (routed is int gone && !partitions.Contains(gone) && table.Permutation.Count == 0
-                && WrittenAfter(row.LastModificationDate!.Value, partitions))
-                keep = partitions.Max();
-            // Where the table names another copy or none, nothing proves it and every copy stays.
-            else continue;
+                keep = partitions.OrderByDescending(p => census.StreamLengths[p.Partition]).ThenBy(p => p.Partition).First().Partition;
+            else
+            {
+                if (routed is not int partition) continue;
+                int at = IndexOfPartition(partitions, partition);
+                int latest = partitions.Max(p => p.Partition);
+                // Follow the table if its copy matches the latest one or a later save moved the element.
+                bool canKeepLatest = at >= 0
+                    ? digests[at].AsSpan().SequenceEqual(census.Digests[(owner, latest)])
+                    : table.Permutation.Count == 0 && WrittenAfter(row.LastModificationDate!.Value, partitions, latest);
+                if (!canKeepLatest)
+                    continue;
+                keep = latest;
+            }
             current[owner] = keep;
         }
         return current;
 
         // The increment of the episode no longer holds the element, and a later one that still counts elements does.
-        bool WrittenAfter(int episode, List<int> holders)
+        bool WrittenAfter(int episode, List<Holder> holders, int latest)
         {
-            int written = DocumentIncrementTable.IncrementOf(table, episode), latest = holders.Max();
+            int written = DocumentIncrementTable.IncrementOf(table, episode);
             // an increment that still holds it contradicts the redirect the table named
-            return written >= 0 && !holders.Contains(written) && latest > written
+            return written >= 0 && IndexOfPartition(holders, written) < 0 && latest > written
                 && DocumentIncrementTable.KeepsElements(table, latest);
         }
     }
