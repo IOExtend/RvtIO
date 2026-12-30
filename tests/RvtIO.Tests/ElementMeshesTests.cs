@@ -512,6 +512,37 @@ public class ElementMeshesTests
         Assert.Equal(new MeshVector(7, 0, 0), Assert.Single(elements[3].Placements).Transform.Origin);
     }
 
+    /// <summary>The stair of <see cref="MultistoryStair"/> on the levels 10 and 11, where level 11 has no stored elevation and a wall
+    /// based on it starts at 42 ft. Its base offset is <paramref name="offset"/>, or not read when it is null.</summary>
+    private static RvtDocument WallLevelledStair(double? offset)
+    {
+        var document = MultistoryStair(10, 11);
+        var info = document.RawData;
+        info.Elements.Single(element => element.Id == 11).Parameters.Clear();
+        var wallParameters = new List<Parameter> { new() { Id = -1001107, Value = 11 } };
+        if (offset is double value) wallParameters.Add(new Parameter { Id = -1001108, Value = value });
+        info.Elements.Add(new Element
+        {
+            Id = 6, CategoryId = -2000011, Category = "OST_Walls",
+            Geometry = new GeometryData { BoundingBox = [0, 0, 42, 1, 1, 52] },
+            Parameters = wallParameters,
+        });
+        ElementBuilder.ApplyComputedHeights(info, null);
+        return document;
+    }
+
+    [Theory]
+    [InlineData(null, false)]  // the offset is not read: the wall is taken to start at 42 ft, which the file does not store
+    [InlineData(19.5, true)]   // the wall's own offset gives the level 22.5 ft
+    public void AStairIsRepeatedOnALevelOnlyWhenItsElevationIsStoredOrRead(double? offset, bool copied)
+    {
+        var elements = ElementMeshes.Extract(WallLevelledStair(offset)).Elements.ToDictionary(element => element.ElementId);
+
+        double[] bottoms = copied ? [10, 22.5] : [10];
+        Assert.Equal(bottoms, Bottoms(elements[2]));
+        Assert.Equal(copied ? 2 : 1, elements[3].Placements.Count);
+    }
+
     // ---- triangulation ----
 
     [Theory]

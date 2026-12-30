@@ -271,6 +271,7 @@ public static class ElementMeshes
         return rises;
 
         double? Elevation(int id) => document.GetElement(id) is { CategoryId: (int)BuiltInCategory.OST_Levels } element
+            && !document.RawData.InferredLevelElevationIds.Contains(id)
             && element.LookupParameter(BuiltInParameter.LEVEL_ELEV) is
                 { StorageType: StorageType.Double, HasRevitValue: true, Value: double feet } ? feet : null;
     }

@@ -5971,24 +5971,27 @@ internal static partial class ElementBuilder
 
     internal static int WallHeightOverrides, WallHeightSkippedNoElev;
 
-    private static void ApplyComputedHeights(RevitFileInfo info, ParsingState? state)
+    internal static void ApplyComputedHeights(RevitFileInfo info, ParsingState? state)
     {
         // (1) level elevations - three sources in priority order: a) an already-decoded LEVEL_ELEV
         // parameter; b) the [elev][-0.0][-1.0] block-signature candidate; c) wall votes: for a wall
         // based on level L, bboxMinZ - baseOffset == elev(L).
         var wallVotes = new Dictionary<int, List<double>>();
+        // Levels with a vote whose base offset was not read: that vote assumes an offset of zero.
+        var assumedVoteLevels = new HashSet<int>();
         foreach (var e in CollectionsMarshal.AsSpan(info.Elements))
         {
             if (e.CategoryId != -2000011 || GeometryBox(e) is not { Length: 6 } wb) continue;
-            int baseId = -1; double bo = 0;
+            int baseId = -1; double bo = 0; bool offsetRead = false;
             foreach (var p in e.ReadParameters)
             {
                 if (p.Id == -1001107 && p.Value is int b && b > 0) baseId = b;
-                else if (p.Id == -1001108 && p.Value is double o1) bo = o1;
+                else if (p.Id == -1001108 && p.Value is double o1) { bo = o1; offsetRead = true; }
             }
             if (baseId <= 0) continue;
             if (!wallVotes.TryGetValue(baseId, out var list)) wallVotes[baseId] = list = new();
             list.Add(wb[2] - bo);
+            if (!offsetRead) assumedVoteLevels.Add(baseId);
         }
 
         var levelElev = new Dictionary<int, double>();
@@ -6004,6 +6007,8 @@ internal static partial class ElementBuilder
             {
                 IntegerSort.Sort(vs);
                 cand = vs[vs.Count / 2];
+                // Not a level the file stores: stair placement must not use it.
+                if (assumedVoteLevels.Contains(e.Id)) info.InferredLevelElevationIds.Add(e.Id);
             }
             if (cand is double cv)
             {
