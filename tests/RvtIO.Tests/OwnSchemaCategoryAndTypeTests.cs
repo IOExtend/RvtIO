@@ -659,6 +659,47 @@ public class OwnSchemaCategoryAndTypeTests
         Assert.Equal(sheet, catalog.Sheets.SingleOrDefault(s => s.ViewportIds.Contains(1002))?.Number);
     }
 
+    /// <summary>The viewport of a sheet itself does not stand on it. The catalog knows it by the link to the view, whether or not the placement
+    /// of the view is valid, and leaves that sheet out of the references as well.</summary>
+    [Theory]
+    [InlineData(1005, null)]
+    [InlineData(null, "A102")]
+    public void TheCatalogDoesNotPlaceTheViewportOfASheetOnThatSheet(int? owner, string? sheet)
+    {
+        var (info, state) = Sheets(("A101", 1005), ("A102", 1006));
+        foreach (var e in info.Elements)
+            e.Parameters.Add(BipHelpers.MakeBipParam(-1007401, "SHEET_NUMBER", StorageType.String, state.SheetInfo[(uint)e.Id].Number));
+        var viewport = Viewport(1002, -2000510, view: 1005, state, 1005, 1006);
+        viewport.SerializedOwnerDbViewId = owner;
+        viewport.Parameters.Add(BipHelpers.MakeBipParam(-1005201, "VIEWPORT_DETAIL_NUMBER", StorageType.String, "1"));
+        info.Elements.Add(viewport);
+
+        ElementBuilder.PostProcess(info, state);
+
+        Assert.Null(viewport.ViewportViewId);
+        Assert.Equal(sheet, SheetNumberOf(info, 1002));
+        Assert.Equal(sheet, RvtIO.Sheets.SheetCatalog.Extract(info).Sheets.SingleOrDefault(s => s.ViewportIds.Contains(1002))?.Number);
+    }
+
+    /// <summary>A viewport whose view was not read gives its sheet to the views it refers to, but not to another viewport that stores its own
+    /// owner.</summary>
+    [Theory]
+    [InlineData(-1, null)]
+    [InlineData(1005, "A101")]
+    [InlineData(null, "A102")]
+    public void AViewportDoesNotPlaceAnotherOneThatStoresItsOwner(int? owner, string? sheet)
+    {
+        var (info, state) = Sheets(("A101", 1005), ("A102", 1006));
+        var other = Viewport(1003, -2000515, view: -1, state);
+        other.SerializedOwnerDbViewId = owner;
+        info.Elements.AddRange([Viewport(1002, -2000515, view: 0, state, 1006, 1003), other]);
+        state.NativeParams[1002] = new TfBlockDeserializer.NativeParams();
+
+        ElementBuilder.PostProcess(info, state);
+
+        Assert.Equal(["A102", sheet], new[] { 1002, 1003 }.Select(id => SheetNumberOf(info, id)));
+    }
+
     /// <summary>A view on two sheets has two viewports. Each reports its own sheet, and the view the first of them.</summary>
     [Fact]
     public void AViewOnTwoSheetsReportsTheFirst()

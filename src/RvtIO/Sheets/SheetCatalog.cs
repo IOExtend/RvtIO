@@ -143,10 +143,11 @@ public sealed class SheetCatalog
         // read. The viewport of a sheet itself does not stand on it.
         int? SheetOf(Element viewport)
         {
+            int? shown = viewport.ReadByOwnSchema ? viewport.ViewportViewLink ?? viewport.ViewportViewId : null;
             if (viewport.ReadByOwnSchema && viewport.SerializedOwnerDbViewId is int owner)
-                return sheetIds.Contains(owner) && owner != viewport.ViewportViewId ? owner : null;
+                return sheetIds.Contains(owner) && owner != shown ? owner : null;
             foreach (int reference in viewport.References ?? [])
-                if (reference != viewport.Id && sheetIds.Contains(reference)) return reference;
+                if (reference != viewport.Id && reference != shown && sheetIds.Contains(reference)) return reference;
             return null;
         }
 

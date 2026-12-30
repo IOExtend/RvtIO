@@ -79,6 +79,7 @@ namespace RvtIO.Model
             internal double[]? ViewVerticalDirection;
             internal double[]? ViewDirection;
             internal int? ViewportViewId;
+            internal int? ViewportViewLink;
             internal double[]? ViewportOffset;
 
             internal DrawingData ShallowCopy() => (DrawingData)MemberwiseClone();
@@ -1283,6 +1284,17 @@ namespace RvtIO.Model
             set
             {
                 if (value != null || _drawing != null) (_drawing ??= new()).ViewportViewId = value;
+            }
+        }
+
+        /// <summary>For a viewport of a file read by its own schema: the view its link names, also where <see cref="ViewportViewId"/> is null
+        /// because the placement of the view is not valid.</summary>
+        internal int? ViewportViewLink
+        {
+            get => _drawing?.ViewportViewLink;
+            set
+            {
+                if (value != null || _drawing != null) (_drawing ??= new()).ViewportViewLink = value;
             }
         }
 

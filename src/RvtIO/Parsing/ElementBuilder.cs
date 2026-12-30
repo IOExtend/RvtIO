@@ -4834,6 +4834,7 @@ internal static partial class ElementBuilder
             {
                 if (!IsViewport(e, state)) continue;
                 var (stored, view) = ViewLinkOfViewport(e, state);
+                e.ViewportViewLink = (int?)view;
                 // A stored empty link, to the view or to the sheet, is an answer as well: the references do not overrule it.
                 if (stored || e.SerializedOwnerDbViewId is <= 0) linkedViewports.Add(e.Id);
                 // A viewport can store no view and stand on a sheet all the same.
@@ -4899,7 +4900,7 @@ internal static partial class ElementBuilder
                     if (sheetNumbers.TryGetValue(r, out var n)) { num = n; break; }
             foreach (var r in e.ReadReferences)
                 if (r != e.Id && byId.TryGetValue(r, out var re)
-                    && re.CategoryId is int rc && ViewCategories.Contains(rc) && rc != -2003100)
+                    && re.CategoryId is int rc && ViewCategories.Contains(rc) && rc != -2003100 && !StoresOwner(re))
                 {
                     if (num != null || !state.ReadsOwnLayout) placed.Add(r);
                     if (num != null)
