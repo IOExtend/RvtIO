@@ -234,6 +234,33 @@ public class FamilyCapEdgeReaderTests
         }
     }
 
+    // A material whose copies differ is left unread only where every copy is a material that walks exactly, whichever the
+    // scan meets first.
+    [Theory]
+    [InlineData("material", "other material", false)]
+    [InlineData("material", "truncated", true)]
+    [InlineData("truncated", "material", true)]
+    [InlineData("material", "sweep", true)]
+    [InlineData("sweep", "material", true)]
+    public void AMaterialIsLeftUnreadOnlyWhereEveryCopyIsOne(string first, string later, bool unrecognised)
+    {
+        string path = TestFiles.Scratch($"cap-edge-reader-{Guid.NewGuid():N}.rfa");
+        try
+        {
+            SyntheticFamilyFile.WriteCopies(path, first, later);
+            using var root = RootStorage.OpenRead(path);
+            var elements = new Dictionary<int, Element> { [65] = new() { Id = 65, SerializedFamilyId = OwnerId } };
+
+            var records = FamilyRelationReader.Read(root, elements, new ElementIdMap([]), OwnerId, null, [])!;
+
+            Assert.Equal(unrecognised, records.UnsupportedContent.Any(content => content.EndsWith(" 65", StringComparison.Ordinal)));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
     // The offset a profile is placed with is float noise when it is none; a real offset, or one that is not a number, is not computed.
     [Theory]
     [InlineData(0, true)]
@@ -511,6 +538,7 @@ public class FamilyCapEdgeReaderTests
         internal static int GeomGenerator, GeomStep, GenSweepGStep, ExtrusionGStep;
         internal static int ExtrusionHelper, ElementExtrusionHelper, ExtrusionElem, ParamValueDouble, ParamValueSetDouble;
         internal static int CurveHist, CurveHistEntry, RegenSketchCurvesGStep;
+        internal static int MaterialElem;
         internal static int RevolutionElem, RevolutionCurveData, IndexJoinPair;
     }
 
@@ -622,6 +650,7 @@ public class FamilyCapEdgeReaderTests
         Ids.RegenSketchCurvesGStep = Add("RegenSketchCurvesGStep", null, InlineArray("m_curves", Ids.CurveHistEntry));
         Ids.RevolutionElem = Add("RevolutionElem", Ids.Element, Ref("m_sketchId", Ids.ElementId));
         Ids.RevolutionCurveData = Add("RevolutionCurveData", null, B("m_axis"));
+        Ids.MaterialElem = Add("MaterialElem", Ids.Element, I("m_fill"));
         return schema.Build();
     }
 
@@ -731,6 +760,40 @@ public class FamilyCapEdgeReaderTests
             ]);
             using (var part = partitions.CreateStream("1"))
                 part.Write(PartitionStreamEditorTests.BuildPartitionStream(8, tags, copies));
+        }
+
+        /// <summary>A family with element 65 held by two partitions, each copy a material, a material cut short or a sweep.</summary>
+        internal static void WriteCopies(string path, string first, string later)
+        {
+            using var root = RootStorage.Create(path, OpenMcdf.Version.V4);
+            using (var formats = root.CreateStorage("Formats").CreateStream("Latest"))
+                formats.Write(PagedStreamCodec.Encode([], BuildSchema()));
+            var tags = new PartitionFraming.Tags((ushort)Ids.ContentMarker, (ushort)Ids.ContentKey, (ushort)Ids.SegmentMarker,
+                (ushort)Ids.SegmentCheckback, (ushort)Ids.SignatureMarker);
+            static byte[] Material(int fill) => Body.Root(b =>
+            {
+                b.NullPointer();
+                b.NullPointer();
+                b.Id(OwnerId);
+                b.Id(-1);
+                b.Bool(false);
+                b.Int(fill);
+            });
+            static (ulong Owner, ushort ClassTag, byte[] Payload) Record(string copy) => copy switch
+            {
+                "sweep" => (65, (ushort)Ids.SweepElem, Sweep(ProfileSketchId)),
+                "truncated" => (65, (ushort)Ids.MaterialElem, Material(2)[..^1]),
+                _ => (65, (ushort)Ids.MaterialElem, Material(copy == "material" ? 0 : 1)),
+            };
+            var partitions = root.CreateStorage("Partitions");
+            (ulong Owner, ushort ClassTag, byte[] Payload)[][] held =
+                [[((ulong)OwnerId, (ushort)Ids.Family, Family()), Record(first)], [Record(later)]];
+            for (int i = 0; i < held.Length; i++)
+            {
+                using var part = partitions.CreateStream(i.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                part.Write(PartitionStreamEditorTests.BuildPartitionStream(8, tags,
+                    PartitionStreamEditorTests.MakeStandardBlock(8, keyed: false, held[i])));
+            }
         }
 
         internal static void WriteBlend(string path, int thirdPlaneCopies)
