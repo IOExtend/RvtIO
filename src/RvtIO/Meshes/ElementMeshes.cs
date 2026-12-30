@@ -1796,7 +1796,8 @@ public static class ElementMeshes
         int failed = 0;
         foreach (var face in faces)
         {
-            if (dropUntakenNodes && face.GeometryNode < 0 || face.EarlierState || face.VoidForm) continue;
+            if (dropUntakenNodes && face.GeometryNode < 0 || face.EarlierState
+                || face.VoidForm && (dropUntakenNodes || !face.VoidFormForUntakenNode)) continue;
             int material = materialOf(face);
             if (first == null)
             {

@@ -66,8 +66,9 @@ internal static class StairComponentSource
         if (!CountsClassRoot(state, classId, owner)) return;
         if (preserveSourceClassRoot && state.OwnedElementClassRoots.TryGetValue(owner, out var sourceRoot))
         {
-            // The source schema already proved this frame's root; the later layout must not overwrite its class.
-            state.WalkedElementClassRoots.TryAdd(owner, sourceRoot);
+            // The source schema already counted this frame and proved its class; only the framed count lacks it.
+            state.WalkedElementClassRoots[owner] = state.WalkedElementClassRoots.TryGetValue(owner, out var met)
+                ? new(met.BlockCount + 1, null) : new(1, sourceRoot.ClassId);
             return;
         }
         ushort? exactClass = TfBlockDeserializer.TryExtractOwnElementClass(data, start, size, classId, out int namedOwner)

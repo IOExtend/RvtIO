@@ -667,8 +667,17 @@ public class WideElementRecordsTests
     }
 
     // The source schema already counted the stair root; the framed walk of the shipped layout must keep its proof and count it once.
-    [Fact]
-    public void ASourceSchemaStairKeepsItsMembershipAndClassProofInTheFramedWalk()
+    // Another frame of the same stair, here one in a partition without its header, is a second root for both. It stays one when
+    // the root the source schema read is in a stream without framing.
+    [Theory]
+    [InlineData(false, false, false, false)]
+    [InlineData(true, false, false, false)]
+    [InlineData(true, true, false, false)]
+    [InlineData(false, false, true, false)]
+    [InlineData(true, false, true, false)]
+    [InlineData(true, false, true, true)]
+    public void ASourceSchemaStairCountsOnlyItsOwnFrameOnceInTheFramedWalk(
+        bool otherRoot, bool otherFirst, bool classAndOwnPayloadsOnly, bool sourceUnframed)
     {
         var (stream, ids) = BuildSchema(model: true, stair: true);
         var schema = FileSchema.Parse(stream)!;
@@ -702,17 +711,22 @@ public class WideElementRecordsTests
         Add(102, 200, ChildBlock(200, "StairsRun"));
         Add(102, 300, ChildBlock(300, "StairsSupport"));
         var source = new PartitionFraming.Framed([sourceStream.ToArray()], sourceItems, 8, 1);
+        byte[] otherBlock = ParentBlock();
+        var other = new PartitionFraming.Framed([otherBlock], [new(102, 1, 0, otherBlock.Length)], 8, 2);
+        PartitionFraming.Framed[] sources = !otherRoot ? [source] : otherFirst ? [other, source] : [source, other];
         var state = new ParsingState
         {
             AllKnownIds = [1, 200, 300], ElemRecOwningElementIds = new() { [1] = -1, [200] = 1, [300] = 1 },
         };
         using var container = new MemoryStream();
         using var root = OpenMcdf.RootStorage.Create(container, OpenMcdf.Version.V3);
-        RvtFileReader.ReadWideElementIndex(root, state, [source.Segments], [source], schema, null, readSceneGeometry: true, sceneOnly: true);
+        RvtFileReader.ReadWideElementIndex(root, state, [.. sources.Select(frame => frame.Segments)],
+            [.. sources.Select(frame => sourceUnframed && frame == source ? null : frame)], schema, null,
+            readSceneGeometry: true, sceneOnly: true);
         var stair = Assert.Single(state.StairMembershipRoots).Value.Value!;
         Assert.Equal([11, 12], stair.MultistoryCopyLevelIds);
 
-        // The written frame of the shipped layout counts the same stair root again.
+        // The written frames of the shipped layout hold the same roots.
         byte[] legacy;
         using (var bytes = new MemoryStream())
         using (var writer = new BinaryWriter(bytes))
@@ -721,15 +735,30 @@ public class WideElementRecordsTests
             writer.Write(1u); writer.Write(0u); writer.Write((uint)payload.Length); writer.Write(payload); writer.Write((uint)payload.Length);
             legacy = bytes.ToArray();
         }
-        state.FramedPartitions = [new PartitionFraming.Framed([legacy], [new(102, 1, 0, legacy.Length)], 4, 0)];
+        state.FramedPartitions =
+        [
+            .. sources.Select(frame => sourceUnframed && frame == source ? null
+                : new PartitionFraming.Framed([legacy], [new(102, 1, 0, legacy.Length)], 4, frame.Partition)),
+        ];
 
-        RvtFileReader.RecordFramedRoots(state);
-        Assert.Equal(new StairComponentSource.MembershipRoot(1, stair), state.StairMembershipRoots[1]);
-        Assert.Equal(new StairComponentSource.ElementClassRoot(1, 3681), state.OwnedElementClassRoots[1]);
-        Assert.Equal(new StairComponentSource.ElementClassRoot(1, 3681), state.WalkedElementClassRoots[1]);
+        RvtFileReader.RecordFramedRoots(state, classAndOwnPayloadsOnly: classAndOwnPayloadsOnly);
+        var counted = new StairComponentSource.ElementClassRoot(otherRoot ? 2 : 1, otherRoot ? null : (ushort)3681);
+        // A partly framed file records only the class of a framed root that is not the current one.
+        bool otherMembership = otherRoot && !sourceUnframed;
+        Assert.Equal(new StairComponentSource.MembershipRoot(otherMembership ? 2 : 1, otherMembership ? null : stair),
+            state.StairMembershipRoots[1]);
+        Assert.Equal(counted, state.OwnedElementClassRoots[1]);
+        // The framed count holds no frame of a stream without framing.
+        Assert.Equal(sourceUnframed ? new StairComponentSource.ElementClassRoot(1, null) : counted, state.WalkedElementClassRoots[1]);
 
         var parent = new Element { Id = 1, CategoryId = -2000120 };
         StairComponentSource.Apply([parent, new Element { Id = 200 }, new Element { Id = 300 }], state);
+        if (otherRoot)
+        {
+            Assert.Null(parent.SerializedStairCopyLevelIds);
+            Assert.Null(parent.SerializedStairCore);
+            return;
+        }
         Assert.Equal([11, 12], parent.SerializedStairCopyLevelIds);
         Assert.Equal([new StairComponentSource.CoreComponent(200, 3708), new StairComponentSource.CoreComponent(300, 3727)],
             parent.SerializedStairCore!);

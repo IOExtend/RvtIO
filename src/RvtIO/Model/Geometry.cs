@@ -157,8 +157,9 @@ namespace RvtIO.Model
         internal bool HasTakenFaceNode => storedFaces != null ? storedFaceFacts.Taken
             : FacesOnDemand?.AnyTakenNode ?? ReadFaces.Any(face => face.GeometryNode > 0);
 
+        /// <summary>Whether what is drawn of the faces depends on whether those of untaken nodes are left out.</summary>
         internal bool HasUntakenFaceNode => storedFaces != null ? storedFaceFacts.Untaken
-            : ReadFaces.Any(face => face.GeometryNode < 0);
+            : ReadFaces.Any(face => face.GeometryNode < 0 || face.VoidFormForUntakenNode);
 
         internal bool HasOnlyUnfilledFaces => storedFaces != null ? storedFaceFacts.OnlyUnfilled
             : FacesOnDemand is { } left ? left.Count > 0 && left.OnlyUnfilled
@@ -175,7 +176,7 @@ namespace RvtIO.Model
                 if (HasOuterBoundary(face)) boundaries++;
                 if (face.AnalyticCylinderRadius > 0) cylinders++;
                 taken |= face.GeometryNode > 0;
-                untaken |= face.GeometryNode < 0;
+                untaken |= face.GeometryNode < 0 || face.VoidFormForUntakenNode;
                 onlyUnfilled = onlyUnfilled && ProductRules.IsUnfilledFace(face);
             }
             storedFaceFacts = (boundaries, taken, untaken, onlyUnfilled, cylinders < 3);
@@ -650,6 +651,10 @@ namespace RvtIO.Model
         /// <summary>Whether the face belongs to a void form alone (see <see cref="ProductRules.IsVoidFormFace"/>) and is not to be drawn. A
         /// placed copy keeps it, having neither the flags nor the style of its own.</summary>
         internal bool VoidForm { get; set; }
+
+        /// <summary>Set on a <see cref="VoidForm"/> face that a filled face of an untaken node was left out as a repeat of: where the
+        /// faces of untaken nodes are drawn, this face is drawn for that one.</summary>
+        internal bool VoidFormForUntakenNode { get; set; }
 
         /// <summary>The material of a face that was placed here from a nested symbol (GInstance); RenderStyleId is
         /// left unset for such faces. The solids of nested instances are collected like the instance's own.</summary>

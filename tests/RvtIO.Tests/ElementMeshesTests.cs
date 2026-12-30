@@ -298,6 +298,79 @@ public class ElementMeshesTests
         Assert.Equal(area, Area(set.Elements.Single(item => item.ElementId == InstanceId).Meshes), 9);
     }
 
+    // Four repeated faces of another node leave it without faces. That ghost node keeps the faces of untaken nodes in the symbol,
+    // and with them the floor the void face stands for. A placement of it drops them, as an element without a ghost node does.
+    private static List<GRepFace> VoidBesideRepeats(bool repeats)
+    {
+        List<GRepFace> faces = [Square(1, 0, 0x00088004, -4000010), Square(1, 0, LiveFlags, node: -1), Square(3, 1, LiveFlags)];
+        faces.AddRange(Enumerable.Range(2, 4).Select(z => Square(1, z, LiveFlags)));
+        if (repeats) faces.AddRange(Enumerable.Range(2, 4).Select(z => Square(1, z, LiveFlags, node: 2)));
+        for (int index = 0; index < faces.Count; index++) faces[index].SourceFace = (uint)index + 1;
+        return faces;
+    }
+
+    [Theory]
+    [InlineData(false, false, 13.0)]
+    [InlineData(true, false, 14.0)]
+    [InlineData(true, true, 14.0)]
+    public void AGhostNodeOfRepeatedFacesKeepsTheVoidFaceThatStandsForAnUntakenOne(bool repeats, bool archive, double area)
+    {
+        var state = new ParsingState();
+        state.GrepBlocks[InstanceId] = new GRepData { Faces = VoidBesideRepeats(repeats), IsOpenSurface = true };
+        var document = Built(state);
+        using var scratch = new MemoryStream();
+        if (archive) new GeometryFaceStore(new PartitionChunks.Backing(scratch)).Archive(document.GetElement(InstanceId)!);
+
+        var element = Assert.Single(ElementMeshes.Extract(document).Elements);
+
+        Assert.Equal(area, Area(element.Meshes), 9);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void APlacedSymbolDrawsAVoidFaceByTheNodesOfTheElement(bool useSymbolPlacements)
+    {
+        var state = new ParsingState();
+        state.GrepBlocks[SymbolId] = new GRepData { Faces = VoidBesideRepeats(repeats: true), IsOpenSurface = true };
+        state.GrepBlocks[InstanceId] = new GRepData
+        {
+            Instances = [new GRepInstance { SymbolElemId = SymbolId, Transform = Identity }],
+        };
+
+        var set = ElementMeshes.Extract(Built(state, SymbolId), new ElementMeshOptions { UseSymbolPlacements = useSymbolPlacements });
+
+        // The element has no ghost node, so it drops the untaken floor and does not share the mesh of the symbol, which keeps it.
+        var element = set.Elements.Single(item => item.ElementId == InstanceId);
+        Assert.Empty(element.Placements);
+        Assert.Equal(13, Area(element.Meshes), 9);
+    }
+
+    [Fact]
+    public void ARepeatedVoidFaceOfAPlacedSymbolHandsOnTheUntakenFaceItStandsFor()
+    {
+        const uint OtherSymbolId = 77;
+        var state = new ParsingState();
+        var hole = Square(1, 0, 0x00088004, -4000010);
+        state.GrepBlocks[SymbolId] = new GRepData { Faces = [hole] };
+        state.GrepBlocks[OtherSymbolId] = new GRepData
+        {
+            Faces = [hole, Square(1, 0, LiveFlags, node: -1), Square(3, 1, LiveFlags)],
+        };
+        // The display-only node makes the element draw its untaken faces.
+        state.GrepBlocks[InstanceId] = new GRepData
+        {
+            Instances = [new GRepInstance { SymbolElemId = SymbolId, Transform = Identity },
+                new GRepInstance { SymbolElemId = (int)OtherSymbolId, Transform = Identity }],
+            DisplayOnlyNodes = [(5, 0, 0)],
+        };
+
+        var set = ElementMeshes.Extract(Built(state, SymbolId, OtherSymbolId),
+            new ElementMeshOptions { UseSymbolPlacements = false });
+
+        Assert.Equal(10, Area(set.Elements.Single(item => item.ElementId == InstanceId).Meshes), 9);
+    }
+
     // The placed copy of a face has neither the flags nor the style of its own.
     [Theory]
     [InlineData(true, false, false)]

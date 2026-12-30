@@ -783,10 +783,11 @@ internal class ParsingState : JsonReadFacts
     public Dictionary<uint, int>? ElemRecOwningElementIds { get; set; }
     public Dictionary<uint, StairComponentSource.MembershipRoot> StairMembershipRoots { get; } = new();
     public Dictionary<uint, StairComponentSource.ElementClassRoot> OwnedElementClassRoots { get; } = new();
-    /// <summary>Stair membership roots and class roots the source-schema walk counted for its framed records; the later
-    /// framed walk keeps them and counts each such frame once.</summary>
+    /// <summary>Stair membership roots and class roots the source-schema walk seeded, and the partition of the one root it read
+    /// of each of those elements (null in a stream read without framing). The later framed walk counts that frame once; any other
+    /// root of the element counts beside it.</summary>
     internal HashSet<uint> SourceSchemaStairMembershipOwners { get; } = [];
-    internal HashSet<uint> SourceSchemaClassRootOwners { get; } = [];
+    internal Dictionary<uint, int?> SourceSchemaClassRootPartitions { get; } = [];
 
     /// <summary>Root counts taken only from framed records in the project's own block.
     /// Unlike <see cref="OwnedElementClassRoots"/>, this table does not contain seeds from the native schema index.</summary>
