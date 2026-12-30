@@ -401,15 +401,106 @@ public class SceneParametersTests
         var info = new RevitFileInfo { Elements = [window, type, level] };
         var byId = info.Elements.ToDictionary(element => element.Id);
         Action<Element>? archiveParameters = withArchive ? archive.Archive : null;
-        ElementBuilder.EnrichTypeLevelBips(info, new ParsingState { SceneOnly = true, ArchiveSceneParameters = archiveParameters }, byId);
+        var state = new ParsingState { SceneOnly = true, ArchiveSceneParameters = archiveParameters };
+        if (levelElevation != null)
+            state.NativeParams[1] = new TfBlockDeserializer.NativeParams { Fields = { ["m_assocLevelId"] = Level } };
+        ElementBuilder.ApplyNativeParams(info, state, sceneOnly: true);
+        foreach (var element in info.Elements) archiveParameters?.Invoke(element);
+        ElementBuilder.EnrichTypeLevelBips(info, state, byId);
         ElementBuilder.ApplyHeadHeight(info, byId, archiveParameters, sceneOnly: true);
 
-        // The exports have both numbers in every case.
-        Assert.Single(window.ReadParameters, parameter => parameter.Id == (int)BuiltInParameter.INSTANCE_HEAD_HEIGHT_PARAM);
         var texts = new SceneParameters(RvtDocument.FromInfo(info)).Read(window, isType: false)
             .ToDictionary(property => property.Key!, property => property.Value.Text);
         Assert.Equal(sill, texts.GetValueOrDefault("revit:bip:-1001361"));
         Assert.Equal(head, texts.GetValueOrDefault("revit:bip:-1001362"));
+    }
+
+    [Theory]
+    [InlineData(true, true, false, true, "914.4 mm", "1828.8 mm")]
+    [InlineData(true, true, true, true, "914.4 mm", "1828.8 mm")]
+    [InlineData(true, false, true, true, null, null)]
+    [InlineData(true, true, true, false, null, null)]
+    [InlineData(false, true, true, true, null, null)]
+    public void SillAndHeadHeightUseTheDecodedInstanceLevelNotTypeReferences(bool sceneOnly, bool hasAssociation, bool typeReferencesLevel,
+        bool hasElevation, string? sill, string? head)
+    {
+        using var stream = new MemoryStream();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(stream));
+        var window = new Element
+        {
+            Id = 1, CategoryId = (int)BuiltInCategory.OST_Windows, NativeRootClassName = "FamilyInstance", NativeMasterSymbolId = 2,
+            TypeId = 2, Transform = new InstanceTransform { Origin = [0, 0, 4] }, References = [Level],
+        };
+        var type = new Element { Id = 2, References = typeReferencesLevel ? [Other] : [], Parameters = [Stored(BuiltInParameter.GENERIC_HEIGHT, 3.0)] };
+        var level = new Element
+        {
+            Id = Level, CategoryId = (int)BuiltInCategory.OST_Levels,
+            Parameters = hasElevation ? [Stored(BuiltInParameter.LEVEL_ELEV, 1.0)] : [],
+        };
+        var unrelated = new Element { Id = Other, CategoryId = (int)BuiltInCategory.OST_Levels, Parameters = [Stored(BuiltInParameter.LEVEL_ELEV, 3.0)] };
+        var info = new RevitFileInfo { Elements = [window, type, level, unrelated] };
+        var byId = info.Elements.ToDictionary(element => element.Id);
+        var state = new ParsingState { SceneOnly = sceneOnly, ArchiveSceneParameters = archive.Archive };
+        if (hasAssociation)
+            state.NativeParams[1] = new TfBlockDeserializer.NativeParams { Fields = { ["m_assocLevelId"] = Level } };
+        ElementBuilder.ApplyNativeParams(info, state, sceneOnly: sceneOnly);
+        ElementBuilder.EnrichTypeLevelBips(info, state, byId);
+        ElementBuilder.ApplyHeadHeight(info, byId, archive.Archive, sceneOnly: sceneOnly);
+
+        if (!sceneOnly)
+            Assert.Equal(1.0, window.ParameterById((int)BuiltInParameter.INSTANCE_SILL_HEIGHT_PARAM)?.Value);
+        var properties = new SceneParameters(RvtDocument.FromInfo(info)).Read(window, isType: false);
+        Assert.Equal(sill, properties.SingleOrDefault(property => property.Key == "revit:bip:-1001361")?.Value.Text);
+        Assert.Equal(head, properties.SingleOrDefault(property => property.Key == "revit:bip:-1001362")?.Value.Text);
+    }
+
+    [Theory]
+    [InlineData(true, false, false, "990.6 mm")]
+    [InlineData(true, true, false, null)]
+    [InlineData(false, true, false, null)]
+    [InlineData(true, false, true, null)]
+    public void HeadHeightNeedsAUsableSillAndARealOccurrenceOrTypeHeight(bool sceneOnly, bool instanceDefault, bool unsetSill, string? text)
+    {
+        var sill = Stored(BuiltInParameter.INSTANCE_SILL_HEIGHT_PARAM, 0.25);
+        sill.HasNoRevitValue = unsetSill;
+        var window = new Element
+        {
+            Id = 1, CategoryId = (int)BuiltInCategory.OST_Windows, NativeRootClassName = "FamilyInstance", NativeMasterSymbolId = 2,
+            Parameters = [sill],
+        };
+        var type = new Element { Id = 2 };
+        var info = new RevitFileInfo { Elements = [window, type] };
+        var state = new ParsingState { SceneOnly = sceneOnly };
+        state.ElemClassIdx[2] = 1829;
+        var native = state.NativeParams[2] = new TfBlockDeserializer.NativeParams();
+        native.NamedParams.Add(new((int)BuiltInParameter.GENERIC_HEIGHT, null, 3.0, 0, 0, instanceDefault, false));
+        ElementBuilder.ApplyNativeParams(info, state, sceneOnly: sceneOnly);
+        Assert.Equal(!instanceDefault, type.ParameterById((int)BuiltInParameter.GENERIC_HEIGHT)?.HasRevitValue);
+
+        ElementBuilder.ApplyHeadHeight(info, sceneOnly: sceneOnly);
+
+        if (!sceneOnly)
+            Assert.Equal(3.25, window.ParameterById((int)BuiltInParameter.INSTANCE_HEAD_HEIGHT_PARAM)?.Value);
+        Assert.Equal(text, Read(window).SingleOrDefault(property => property.Name == "Head Height").Text);
+    }
+
+    [Theory]
+    [InlineData(true, "990.6 mm")]
+    [InlineData(false, "685.8 mm")]
+    public void HeadHeightUsesTheTypeOnlyWhenTheOccurrenceHeightIsUnset(bool unsetOccurrence, string text)
+    {
+        var occurrenceHeight = Stored(BuiltInParameter.GENERIC_HEIGHT, 2.0);
+        occurrenceHeight.HasNoRevitValue = unsetOccurrence;
+        var window = new Element
+        {
+            Id = 1, CategoryId = (int)BuiltInCategory.OST_Windows, NativeRootClassName = "FamilyInstance", NativeMasterSymbolId = 2,
+            Parameters = [Stored(BuiltInParameter.INSTANCE_SILL_HEIGHT_PARAM, 0.25), occurrenceHeight],
+        };
+        var type = new Element { Id = 2, Parameters = [Stored(BuiltInParameter.GENERIC_HEIGHT, 3.0)] };
+
+        ElementBuilder.ApplyHeadHeight(new RevitFileInfo { Elements = [window, type] }, sceneOnly: true);
+
+        Assert.Equal(text, Read(window).Single(property => property.Name == "Head Height").Text);
     }
 
     [Theory]

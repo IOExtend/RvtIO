@@ -2932,19 +2932,38 @@ internal static partial class ElementBuilder
         foreach (var e in info.Elements)
         {
             if (e.CategoryId is not (-2000014 or -2000023) || e.NativeMasterSymbolId is not int typeId) continue;
-            if (e.ReadParameters.FirstOrDefault(p => p.Id == -1001361)?.Value is not double sill) continue;
-            bool estimated = e.BoundingBoxDimensionParamIds?.Contains(-1001300) == true;
-            object? height = (estimated ? null : e.ReadParameters.FirstOrDefault(p => p.Id == -1001300)?.Value)
-                ?? (byId.TryGetValue(typeId, out var type) && type.BoundingBoxDimensionParamIds?.Contains(-1001300) != true
-                    ? type.ParameterById(-1001300)?.Value : null);
-            if (height is double h)
+            var sillParameter = e.ParameterById(-1001361);
+            if (sillParameter?.Value is not double sill) continue;
+            bool usableSill = !e.SillLevelUnknown && Usable(sillParameter);
+            if (sceneOnly && !usableSill) continue;
+
+            var height = Height(e);
+            if ((sceneOnly ? !Usable(height) : height?.Value == null) && byId.TryGetValue(typeId, out var type))
+                height = Height(type);
+            bool exact = usableSill && Usable(height);
+            if (height?.Value is double h && (exact || !sceneOnly))
             {
                 var head = e.ParameterByIdForEdit(-1001362);
-                if (head == null) e.Parameters.Add(BipHelpers.MakeBipParam(-1001362, "INSTANCE_HEAD_HEIGHT_PARAM", StorageType.Double, sill + h));
-                else if (ReplaceValue(head, sill + h, sceneOnly)) head.StorageType = StorageType.Double;
+                if (head == null)
+                {
+                    head = BipHelpers.MakeBipParam(-1001362, "INSTANCE_HEAD_HEIGHT_PARAM", StorageType.Double, sill + h);
+                    e.Parameters.Add(head);
+                }
+                else if (!ReplaceValue(head, sill + h, sceneOnly))
+                {
+                    archiveParameters?.Invoke(e);
+                    continue;
+                }
+                head.StorageType = StorageType.Double;
+                // A combined export keeps the legacy sum without presenting it as exact in the scene.
+                if (!exact) head.ReplacesNativeFields = true;
                 archiveParameters?.Invoke(e);
             }
         }
+
+        static Parameter? Height(Element element) => element.BoundingBoxDimensionParamIds?.Contains(-1001300) == true
+            ? null : element.ParameterById(-1001300);
+        static bool Usable(Parameter? parameter) => parameter is { HasRevitValue: true, ReplacesNativeFields: false };
     }
 
     /// <summary>
@@ -10693,10 +10712,17 @@ internal static partial class ElementBuilder
         if (state == null || rvtInfo.Elements.Count == 0) return;
 
         // Other elements only read a level's existing elevation during this pass.
-        var levelElevations = new Dictionary<int, double>();
+        var levelElevations = new Dictionary<int, (double Elevation, bool Verified)>();
         foreach (var (id, element) in elemById)
+        {
             if (element.CategoryId == -2000240 && FirstLevelElevation(element) is double elevation)
-                levelElevations.Add(id, elevation);
+            {
+                var stored = element.ParameterById(-1007102);
+                bool verified = stored is { HasRevitValue: true, ReplacesNativeFields: false, Value: double value }
+                    && (stored.FromNativeFields || stored.EqualsNativeFields) && elevation == value;
+                levelElevations.Add(id, (elevation, verified));
+            }
+        }
         if (state.ArchiveSceneParameters != null)
         {
             EnrichTypeLevelBipRange(rvtInfo.Elements, 0, rvtInfo.Elements.Count, state, elemById, levelElevations, familyEdits);
@@ -10707,7 +10733,7 @@ internal static partial class ElementBuilder
     }
 
     private static void EnrichTypeLevelBipRange(IReadOnlyList<Element> elements, int start, int end,
-        ParsingState state, Dictionary<int, Element> elemById, Dictionary<int, double> levelElevations,
+        ParsingState state, Dictionary<int, Element> elemById, Dictionary<int, (double Elevation, bool Verified)> levelElevations,
         List<Action<Element>>? familyEdits = null)
     {
         void Finish(Element element)
@@ -10996,12 +11022,12 @@ internal static partial class ElementBuilder
             // level.elev.
             // Override existing -1 sentinel.
             if (GeometryBox(e) is { Length: 6 } box && firstLevelId > 0
-                && levelElevations.TryGetValue(firstLevelId, out double lvlElev))
+                && levelElevations.TryGetValue(firstLevelId, out var level))
             {
                 // Only when the level's elevation actually resolved - assuming 0 for an unresolved
                 // level produced garbage elevations (= raw bbox z).
                 double minZ = box[2];
-                double elev = Math.Round(minZ - lvlElev, 12);
+                double elev = Math.Round(minZ - level.Elevation, 12);
                 var iepExisting = Find(e, -1001360);
                 if (iepExisting == null)
                     AddParameter(BipHelpers.MakeBipParam(-1001360, "INSTANCE_ELEVATION_PARAM", StorageType.Double, elev));
@@ -11029,16 +11055,33 @@ internal static partial class ElementBuilder
             // (extracted in BlockParser) is authoritative.
             if (e.Transform?.Origin is { Length: 3 } org)
             {
-                double lvlElev2 = 0;
-                bool levelKnown = firstLevelId > 0 && levelElevations.TryGetValue(firstLevelId, out lvlElev2);
-                double computedSill = Math.Round(org[2] - lvlElev2, 12);
+                bool opening = cat is -2000014 or -2000023;
+                int associatedLevel = opening && e.ScheduleLevelFromStoredFields
+                    && state.NativeParams.TryGetValue((uint)e.Id, out var native)
+                    ? native.Fields.GetValueOrDefault("m_assocLevelId", -1) : -1;
+                int sillLevelId = opening && state.SceneOnly ? associatedLevel : firstLevelId;
+                (double Elevation, bool Verified) sillLevel = default;
+                bool levelKnown = sillLevelId > 0 && levelElevations.TryGetValue(sillLevelId, out sillLevel)
+                    && (!opening || sillLevelId == associatedLevel && sillLevel.Verified);
                 var sillExisting = Find(e, -1001361);
-                bool computed = sillExisting == null;
-                if (sillExisting == null)
-                    AddParameter(BipHelpers.MakeBipParam(-1001361, "INSTANCE_SILL_HEIGHT_PARAM", StorageType.Double, computedSill));
-                else if (e.HostId is null or <= 0)
-                    computed = ReplaceStored(sillExisting, computedSill); // free instance: stored value is a 0 placeholder
-                if (computed && !levelKnown) e.SillLevelUnknown = true;
+                if (opening && state.SceneOnly && !levelKnown)
+                {
+                    // A saved sill still stands on its own; a generic reference cannot supply one.
+                    e.SillLevelUnknown = sillExisting == null || !(sillExisting.FromNativeFields || sillExisting.EqualsNativeFields);
+                }
+                else
+                {
+                    double computedSill = Math.Round(org[2] - sillLevel.Elevation, 12);
+                    bool computed = sillExisting == null;
+                    if (sillExisting == null)
+                        AddParameter(BipHelpers.MakeBipParam(-1001361, "INSTANCE_SILL_HEIGHT_PARAM", StorageType.Double, computedSill));
+                    else if (e.HostId is null or <= 0)
+                    {
+                        computed = ReplaceStored(sillExisting, computedSill); // free instance: stored value is a 0 placeholder
+                        if (computed && state.SceneOnly && levelKnown) sillExisting.ReplacesNativeFields = false;
+                    }
+                    if (computed && !levelKnown) e.SillLevelUnknown = true;
+                }
             }
 
             // Wall- and instance-common ANALYTICAL_* BIPs propagated from the structural material.
