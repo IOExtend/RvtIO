@@ -191,7 +191,7 @@ public sealed class FamilyContentTests
     {
         foreach (string path in FamilyFiles.All())
         {
-            var document = RvtDocument.Open(path, new() { R22Layout = true });
+            var document = RvtDocument.Open(path, new());
             var meshes = ElementMeshes.Extract(document);
             var family = Assert.IsType<FamilyData>(document.RawData.Family);
             var facts = family.Elements.ToDictionary(item => item.ElementId);

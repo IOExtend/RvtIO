@@ -17,12 +17,16 @@ internal readonly record struct UserParameterBinding(int CategoryId, bool Instan
 /// <param name="TypeId">ParamDef.m_typeId: "...revit.family:ID", "...revit.project:ID", "...revit.external.-1:GUID".</param>
 /// <param name="SpecTypeId">ParamDefValue.m_specTypeId: the measurable spec of a number parameter (null otherwise).</param>
 /// <param name="Instance">ParamElemFamily.m_instanceParam; null for project and shared parameters (see bindings).</param>
+/// <param name="SharedGuid">ParamElemExternal.m_externalParamKey: the GUID of a shared parameter, read only in a file with its own
+/// schema. The type id does not always hold it: a Revit 2023 file puts the UniqueId of the parameter element there.</param>
 internal sealed record UserParameterDefinition(
     int Id, ushort ElementClass, ushort DefinitionClass, string Caption, int GroupId, string? TypeId,
-    string? SpecTypeId, bool ReadOnly, bool UserVisible, bool? Instance, string? GroupTypeId = null)
+    string? SpecTypeId, bool ReadOnly, bool UserVisible, bool? Instance, string? GroupTypeId = null, bool UnitTyped = false,
+    Guid? SharedGuid = null)
 {
-    /// <summary>Storage kind of the values, from the class of the owned ParamDef (None for a class that is not validated).</summary>
-    public StorageType Storage => StorageOf(DefinitionClass, SpecTypeId != null);
+    /// <summary>Storage kind of the values, from the class of the owned ParamDef (None for a class that is not validated).
+    /// A Revit 2020 number parameter stores a unit type where later releases store the spec (UnitTyped).</summary>
+    public StorageType Storage => StorageOf(DefinitionClass, SpecTypeId != null || UnitTyped);
 
     /// <summary>The storage kind of a ParamDef class (2022 numbering); a number class needs its measurable spec.</summary>
     internal static StorageType StorageOf(int definitionClass, bool measured) => definitionClass switch
@@ -56,8 +60,14 @@ internal sealed record UserParameterDefinition(
 
 /// <summary>The value one element stores for a user parameter: the member that is meaningful follows
 /// <see cref="UserParameterDefinition.Storage"/> (Double: Number; Integer: Integer; ElementId: ElementId; String: Text).
-/// <paramref name="InstanceRecord"/> is the instance flag of the NamedParam the value was read from (false for a root store value).</summary>
-internal readonly record struct UserParameterValue(double Number, int Integer, int ElementId, string? Text, bool InstanceRecord = false);
+/// <paramref name="InstanceRecord"/> is the instance flag of the NamedParam the value was read from (false for a root store value).
+/// <paramref name="Stores"/> names the root stores that hold the parameter, in a file read by its own schema.</summary>
+internal readonly record struct UserParameterValue(double Number, int Integer, int ElementId, string? Text, bool InstanceRecord = false,
+    ParameterStores Stores = ParameterStores.None);
+
+/// <summary>The value stores of an element (Element.m_pParamValueSet...).</summary>
+[Flags]
+internal enum ParameterStores : byte { None = 0, Double = 1, Integer = 2, String = 4, ElementId = 8 }
 
 /// <summary>One user parameter an element lists. <see cref="Value"/> is null when the element stores none
 /// (Revit reports eParamHasNoValue and prints an empty string).</summary>
@@ -310,6 +320,16 @@ internal sealed class UserParameterCatalog
         return result;
     }
 
+    /// <summary>The value an element stores itself for one parameter (its NamedParam, else its element store), whether or not Revit
+    /// lists the parameter on it (a symbol stores the default of an instance parameter as the record of an instance); null when it
+    /// stores none.</summary>
+    public UserParameterValue? StoredValueOf(Element element, int parameterId)
+    {
+        if (_namedValues.TryGetValue(element.Id, out var named) && named.TryGetValue(parameterId, out var n)) return n;
+        if (_storedValues.TryGetValue(element.Id, out var stored) && stored.TryGetValue(parameterId, out var s)) return s;
+        return null;
+    }
+
     /// <summary>Builds the catalog from the native parameter captures of a finished parse.</summary>
     internal static UserParameterCatalog Build(ParsingState state)
     {
@@ -334,7 +354,7 @@ internal sealed class UserParameterCatalog
                 sectionViews.Add((id, viewerId));
             if (TfBlockDeserializer.IsSubclassOf(cls, ParamElemClass))
             {
-                if (DefinitionOf(id, cls, np) is not { } definition) continue;
+                if (DefinitionOf(state, id, cls, np) is not { } definition) continue;
                 definitions[id] = definition;
             }
             else if (cls == ParamBindingClass)
@@ -370,14 +390,24 @@ internal sealed class UserParameterCatalog
             }
             if (np.Doubles.Count + np.Ints.Count + np.Strings.Count + np.ElementIds.Count > 0)
             {
-                Dictionary<int, UserParameterValue>? stored = null;
-                foreach (var (pid, v) in np.Doubles) if (pid > 0) (stored ??= new()).TryAdd(pid, new(v, 0, 0, null));
-                foreach (var (pid, v) in np.Ints) if (pid > 0) (stored ??= new()).TryAdd(pid, new(0, v, 0, null));
-                foreach (var (pid, v) in np.Strings) if (pid > 0) (stored ??= new()).TryAdd(pid, new(0, 0, 0, v));
-                foreach (var (pid, v) in np.ElementIds) if (pid > 0) (stored ??= new()).TryAdd(pid, new(0, 0, v, null));
+                Dictionary<int, UserParameterValue>? stored = state.ReadsOwnLayout ? ValuesOfAllStores(np) : null;
+                if (!state.ReadsOwnLayout)
+                {
+                    foreach (var (pid, v) in np.Doubles) if (pid > 0) (stored ??= new()).TryAdd(pid, new(v, 0, 0, null));
+                    foreach (var (pid, v) in np.Ints) if (pid > 0) (stored ??= new()).TryAdd(pid, new(0, v, 0, null));
+                    foreach (var (pid, v) in np.Strings) if (pid > 0) (stored ??= new()).TryAdd(pid, new(0, 0, 0, v));
+                    foreach (var (pid, v) in np.ElementIds) if (pid > 0) (stored ??= new()).TryAdd(pid, new(0, 0, v, null));
+                }
                 if (stored != null) storedValues[id] = stored;
             }
         }
+        // A value in a store of another kind than the definition's is no value of the parameter.
+        if (state.ReadsOwnLayout)
+            foreach (var stored in storedValues.Values)
+                foreach (var (pid, value) in stored)
+                    if (definitions.TryGetValue(pid, out var definition) && StoreOf(definition.Storage) is var store
+                        && store != ParameterStores.None && (value.Stores & store) == 0)
+                        stored.Remove(pid);
         var sectionView = sectionViews
             .Where(p => state.NativeParams.TryGetValue((uint)p.View, out var view) && view.RootParameterStoresComplete)
             .ToDictionary(p => p.Section, p => p.View);
@@ -392,12 +422,14 @@ internal sealed class UserParameterCatalog
         var definitions = new Dictionary<int, UserParameterDefinition>();
         foreach (uint key in state.NativeParams.Keys)
             if (state.ElemClassIdx.TryGetValue(key, out ushort cls) && TfBlockDeserializer.IsSubclassOf(cls, ParamElemClass)
-                && DefinitionOf((int)key, cls, state.NativeParams[key]) is { } definition)
+                && DefinitionOf(state, (int)key, cls, state.NativeParams[key]) is { } definition)
                 definitions[(int)key] = definition;
         return new UserParameterCatalog(definitions, [], [], [], [], [], [], [], [], []);
     }
 
-    private static UserParameterDefinition? DefinitionOf(int id, ushort cls, TfBlockDeserializer.NativeParams np)
+    internal UserParameterCatalog DefinitionsOnly() => new(_definitions, [], [], [], [], [], [], [], [], []);
+
+    private static UserParameterDefinition? DefinitionOf(ParsingState state, int id, ushort cls, TfBlockDeserializer.NativeParams np)
     {
         if (!np.StringFields.TryGetValue(TfClassNames.Key("ParamDef", "m_caption"), out string? caption)
             || !np.Fields.TryGetValue("2870:m_pParamDef.class", out int defClass)
@@ -410,8 +442,56 @@ internal sealed class UserParameterCatalog
         np.StringFields.TryGetValue(TfClassNames.Key("ParamDefValue", "m_specTypeId"), out string? spec);
         return new UserParameterDefinition(id, cls, (ushort)defClass, caption, group, typeId, spec,
             np.Fields.GetValueOrDefault(TfClassNames.Key("ParamDef", "m_readOnly")) != 0, np.Fields.GetValueOrDefault(TfClassNames.Key("ParamDef", "m_userVisible")) != 0,
-            np.Fields.TryGetValue(TfClassNames.Key("ParamElemFamily", "m_instanceParam"), out int instanceParam) ? instanceParam != 0 : null, groupTypeId);
+            np.Fields.TryGetValue(TfClassNames.Key("ParamElemFamily", "m_instanceParam"), out int instanceParam) ? instanceParam != 0 : null, groupTypeId,
+            NumbersByUnitType(state),
+            Guid.TryParse(np.StringFields.GetValueOrDefault(WideNativeParams.SharedParameterKey), out var guid) && guid != Guid.Empty ? guid : null);
     }
+
+    /// <summary>The positive-id values of an element, each with what every store holds for it: the definition, which can come later in
+    /// the file, says which one counts. Null when there are none.</summary>
+    private static Dictionary<int, UserParameterValue>? ValuesOfAllStores(TfBlockDeserializer.NativeParams np)
+    {
+        Dictionary<int, UserParameterValue>? all = null;
+        foreach (var (pid, v) in np.Doubles) if (Missing(pid, ParameterStores.Double, out var held)) all![pid] = held with { Number = v };
+        foreach (var (pid, v) in np.Ints) if (Missing(pid, ParameterStores.Integer, out var held)) all![pid] = held with { Integer = v };
+        foreach (var (pid, v) in np.Strings) if (Missing(pid, ParameterStores.String, out var held)) all![pid] = held with { Text = v };
+        foreach (var (pid, v) in np.ElementIds) if (Missing(pid, ParameterStores.ElementId, out var held)) all![pid] = held with { ElementId = v };
+        return all;
+
+        // The first value of a store counts; the held value comes back marked with the store.
+        bool Missing(int pid, ParameterStores store, out UserParameterValue held)
+        {
+            held = default;
+            if (pid <= 0) return false;
+            held = (all ??= []).GetValueOrDefault(pid);
+            if ((held.Stores & store) != 0) return false;
+            held = held with { Stores = held.Stores | store };
+            return true;
+        }
+    }
+
+    private static ParameterStores StoreOf(StorageType storage) => storage switch
+    {
+        StorageType.Double => ParameterStores.Double,
+        StorageType.Integer => ParameterStores.Integer,
+        StorageType.String => ParameterStores.String,
+        StorageType.ElementId => ParameterStores.ElementId,
+        _ => ParameterStores.None,
+    };
+
+    /// <summary>The kind the ParamDef of a parameter gives its values, as <see cref="Build"/> reads it; None for an id the file does not
+    /// define or a definition that is not validated.</summary>
+    internal static StorageType DefinedStorage(ParsingState state, int parameterId) =>
+        state.NativeParams.TryGetValue((uint)parameterId, out var np) && np.Fields.TryGetValue("2870:m_pParamDef.class", out int definitionClass)
+            ? UserParameterDefinition.StorageOf(definitionClass,
+                np.StringFields.ContainsKey(TfClassNames.Key("ParamDefValue", "m_specTypeId")) || NumbersByUnitType(state))
+            : StorageType.None;
+
+    /// <summary>A Revit 2020 file stores a unit type in the number definition (ParamDefValue.m_unitType) where later releases store
+    /// the spec, so no definition of it carries a spec: every ParamDefValue is a number there.</summary>
+    internal static bool NumbersByUnitType(ParsingState state)
+        => state.ReadsOwnLayout && state.WideSchema?.ByName("ParamDefValue") is { } definition
+            && definition.Fields.Any(f => f.Name == "m_unitType") && definition.Fields.All(f => f.Name != "m_specTypeId");
 
     private static UserParameterValue NamedValue(TfBlockDeserializer.NamedParamRecord r)
         => new(r.Value, r.Int, r.ElemId, r.Str, r.Instance);

@@ -15,8 +15,8 @@ namespace RvtIO.Sheets;
 /// A sheet is an element that carries the <c>Sheet Number</c> or <c>Sheet Name</c> parameter; the reader creates those
 /// parameters only for the sheet class of the file (class 995 of the Revit 2022 schema), not for the elements whose
 /// category merely says <c>OST_Sheets</c>, of which a project holds thousands (every block whose class word is 0x03E3
-/// takes that category). A viewport is an element that carries the <c>Detail Number</c> parameter and references a
-/// sheet; its sheet is the first referenced element that is a sheet. Ownership comes from the stored
+/// takes that category). A viewport is an element that carries the <c>Detail Number</c> parameter and stands on a
+/// sheet: the owner it stores in a file read by its own schema, else the first referenced element that is a sheet. Ownership comes from the stored
 /// <c>m_ownerDBViewId</c> (<see cref="Element.OwnerViewId"/>).
 /// Coordinates, sizes and units are not exposed: no sheet or viewport coordinate is decoded in this release.
 /// </remarks>
@@ -78,6 +78,8 @@ public sealed class SheetCatalog
         foreach (var element in info.Elements)
         {
             if (!Compact.CompactUniverse.IsTableRow(element, info.ElemTableIsExact)) continue;
+            // A title block instance also stores a Sheet Number (a placeholder text), but it is not a sheet.
+            if (element.ReadByOwnSchema && element.CategoryId is int category && category != (int)BuiltInCategory.OST_Sheets) continue;
             if (element.LookupParameter(BuiltInParameter.SHEET_NUMBER) == null
                 && element.LookupParameter(BuiltInParameter.SHEET_NAME) == null) continue;
             sheetElements.Add(element);
@@ -127,13 +129,7 @@ public sealed class SheetCatalog
         {
             if (!Compact.CompactUniverse.IsTableRow(element, info.ElemTableIsExact)) continue;
             if (element.LookupParameter(BuiltInParameter.VIEWPORT_DETAIL_NUMBER) == null) continue;
-            if (element.References is not { Count: > 0 } references) continue;
-            int sheetId = 0;
-            foreach (int reference in references)
-            {
-                if (reference != element.Id && sheetIds.Contains(reference)) { sheetId = reference; break; }
-            }
-            if (sheetId == 0) continue;
+            if (SheetOf(element) is not int sheetId) continue;
             viewports.Add(new ViewportRecord(
                 element.Id,
                 sheetId,
@@ -143,6 +139,18 @@ public sealed class SheetCatalog
             if (!viewportsBySheet.TryGetValue(sheetId, out var ids)) viewportsBySheet[sheetId] = ids = new List<int>();
             ids.Add(element.Id);
         }
+        // Read by its own schema a viewport stores the sheet that owns it, or that none does; its references count only where that was not
+        // read. The viewport of a sheet itself does not stand on it.
+        int? SheetOf(Element viewport)
+        {
+            int? shown = viewport.ReadByOwnSchema ? viewport.ViewportViewLink ?? viewport.ViewportViewId : null;
+            if (viewport.ReadByOwnSchema && viewport.SerializedOwnerDbViewId is int owner)
+                return sheetIds.Contains(owner) && owner != shown ? owner : null;
+            foreach (int reference in viewport.References ?? [])
+                if (reference != viewport.Id && reference != shown && sheetIds.Contains(reference)) return reference;
+            return null;
+        }
+
         viewports.Sort((left, right) => left.ElementId.CompareTo(right.ElementId));
 
         var sheets = new List<SheetRecord>(sheetElements.Count);

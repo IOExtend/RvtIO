@@ -409,6 +409,58 @@ public class ReaderScanTests
         Assert.Equal(known.Order(), state.Records.Keys.Order());
     }
 
+    /// <summary>The workers know the class numbers of Revit 2022 alone. The records of a file that numbers its classes otherwise are found all
+    /// the same.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RecordsOfAnOwnLayoutAreFoundWithWorkers(bool workers)
+    {
+        const ushort headerTag = 0x0A40;
+        using var scratch = new CountingScratch();
+        var chunks = new PartitionChunks(new PartitionChunks.Backing(scratch));
+        var known = new HashSet<uint> { 500, 501 };
+        foreach (uint id in known)
+        {
+            // [id][size][header tag][subclass][body][size]
+            byte[] chunk = new byte[20];
+            BinaryPrimitives.WriteUInt32LittleEndian(chunk, id);
+            BinaryPrimitives.WriteUInt32LittleEndian(chunk.AsSpan(4), 8);
+            BinaryPrimitives.WriteUInt16LittleEndian(chunk.AsSpan(8), headerTag);
+            BinaryPrimitives.WriteUInt32LittleEndian(chunk.AsSpan(16), 8);
+            chunks.Add(chunk);
+        }
+        var state = new ParsingState { Chunks = chunks, CollectPrintGraphics = false, AllKnownIds = known };
+        using (TfBlockDeserializer.UseFile(OwnLayoutScaffold.Layout(4, (OwnLayoutScaffold.ElementHeader, headerTag)), null))
+            new RvtFileReader.RecordScan(chunks, state, null).Finish(null, workers ? OtherProcess : null);
+
+        Assert.Equal(known.Order(), state.Records.Keys.Order());
+
+        // A worker of the browser has none of the reader's context.
+        static BrowserNameScan.IQueue OtherProcess(byte[] index) => new IsolatedQueue(new RecordQueue(index, int.MaxValue));
+    }
+
+    private sealed class IsolatedQueue(BrowserNameScan.IQueue inner) : BrowserNameScan.IQueue
+    {
+        public int Capacity => inner.Capacity;
+
+        public int Submit(ReadOnlySpan<byte> chunk)
+        {
+            byte[] bytes = chunk.ToArray();
+            int ticket = -1;
+            using (ExecutionContext.SuppressFlow())
+            {
+                var worker = new Thread(() => ticket = inner.Submit(bytes));
+                worker.Start();
+                worker.Join();
+            }
+            return ticket;
+        }
+
+        public byte[] Collect(int ticket) => inner.Collect(ticket);
+        public void Dispose() => inner.Dispose();
+    }
+
     [Fact]
     public void StoppedRecordWorkersDoNotReadAheadIntoLargerChunks()
     {
@@ -1117,6 +1169,21 @@ public class ReaderScanTests
         BlockParser.ExtractBlockStrings(chunk, 26 * 12, chunk.Length, 42, strings);
 
         Assert.Equal(Enumerable.Range(0, 20).Select(value => value.ToString("D3")), strings[42]);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void BytesOfNumbersAreNoTextInAFileReadByItsOwnSchema(bool ownSchema)
+    {
+        // A count of 4 before the double 1/3 reads as the text "WXUU"; the text after it is a real one.
+        byte[] chunk = [4, 0, 0, 0, 0x57, 0x08, 0x58, 0x55, 0x55, 0x55, 0x55, 0x55, 0xFF, 0xFF, 0xFF, 0xFF,
+            4, 0, 0, 0, .. System.Text.Encoding.Unicode.GetBytes("Ось1"), 0xFF, 0xFF, 0xFF, 0xFF];
+        var strings = new Dictionary<uint, List<string>>();
+        using (ownSchema ? OwnLayoutTestSupport.UseFile(OwnLayoutTestSupport.Shipped(), 8) : null)
+            BlockParser.ExtractBlockStrings(chunk, 0, chunk.Length, 42, strings);
+        Assert.Contains("Ось1", strings[42]);
+        Assert.Equal(!ownSchema, strings[42].Contains("WXUU"));
     }
 
     [Theory]

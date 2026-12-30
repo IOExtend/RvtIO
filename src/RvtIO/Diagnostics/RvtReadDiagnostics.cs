@@ -33,6 +33,9 @@ public sealed record StreamRecord(string Name, long RawBytes, int Members, int D
     /// <summary>The inflated byte length of the decoded members (0 when nothing decoded).</summary>
     public long UnpackedBytes { get; init; }
 
+    /// <summary>Where the reader left the structure of the decoded stream before its end, and at which bytes; null when it read it to the end.</summary>
+    public string? StoppedEarly { get; init; }
+
     /// <summary>Creates a stream decode record including the inflated byte length of its decoded members.</summary>
     public StreamRecord(string Name, long RawBytes, int Members, int Decoded, int Failed, int Recovered, int Unverified, long UnpackedBytes)
         : this(Name, RawBytes, Members, Decoded, Failed, Recovered, Unverified)

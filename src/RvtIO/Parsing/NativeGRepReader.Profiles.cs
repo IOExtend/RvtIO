@@ -110,12 +110,16 @@ internal sealed partial class NativeGRepReader
         if (lastParameterAt < 0 || type.Fields.Where(field => field.Stored).ToArray() is not
             [{ Name: "m_Periodic", Type: 1, Mods: 0 }, { Name: "m_NodeArray", Type: 14, Mods: 80, Ref: int nodeId }]
             || walker.Class(nodeId) is not { Name: "SplineNode", Base: 0 } node
-            || node.Fields.Where(field => field.Stored).ToArray() is not
-            [
-                { Name: "m_iParametr", Type: 7, Mods: 0 },
-                { Name: "m_iPoint", Type: 7, Mods: 16, Fixed: 3 },
-                { Name: "m_iTangent", Type: 7, Mods: 16, Fixed: 3 },
-            ]) return null;
+            || node.Fields.Where(field => field.Stored).ToArray() is not { Length: 3 } members) return null;
+        // Revit 2027 stores the parameter of a node after its point and tangent, the earlier releases before them.
+        int parameterAt, vectorsAt;
+        if (members is [{ Name: "m_iParametr", Type: 7, Mods: 0 }, { Name: "m_iPoint", Type: 7, Mods: 16, Fixed: 3 },
+                { Name: "m_iTangent", Type: 7, Mods: 16, Fixed: 3 }])
+            (parameterAt, vectorsAt) = (0, sizeof(double));
+        else if (members is [{ Name: "m_iPoint", Type: 7, Mods: 16, Fixed: 3 }, { Name: "m_iTangent", Type: 7, Mods: 16, Fixed: 3 },
+                { Name: "m_iParametr", Type: 7, Mods: 0 }])
+            (parameterAt, vectorsAt) = (6 * sizeof(double), 0);
+        else return null;
 
         int countAt = lastParameterAt + sizeof(double) + sizeof(byte);
         if (end - (long)countAt < sizeof(uint)) return null;
@@ -126,9 +130,9 @@ internal sealed partial class NativeGRepReader
         var nodes = new List<GRepParserV2.HermiteNode>((int)count);
         for (; at < end; at += nodeBytes)
         {
-            double t = BinaryPrimitives.ReadDoubleLittleEndian(data.AsSpan(at));
-            if (!double.IsFinite(t) || ReadDoubles(data, at + sizeof(double), 3) is not { } position
-                || ReadDoubles(data, at + 4 * sizeof(double), 3) is not { } tangent) return null;
+            double t = BinaryPrimitives.ReadDoubleLittleEndian(data.AsSpan(at + parameterAt));
+            if (!double.IsFinite(t) || ReadDoubles(data, at + vectorsAt, 3) is not { } position
+                || ReadDoubles(data, at + vectorsAt + 3 * sizeof(double), 3) is not { } tangent) return null;
             nodes.Add(new() { T = t, Point = position, Tangent = tangent });
         }
         nodes.Sort((left, right) => left.T.CompareTo(right.T));

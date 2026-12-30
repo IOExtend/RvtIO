@@ -10,7 +10,7 @@ internal static partial class TfBlockDeserializer
         int count = ReadI32(cursor);
         if (count is < -1 or > 1_000_000 || count * 4L > cursor.End - cursor.Pos) throw Fail;
         var ids = new List<int>(Math.Max(count, 0));
-        for (int i = 0; i < count; i++) ids.Add(ReadI32(cursor));
+        for (int i = 0; i < count; i++) ids.Add(ReadElementId(cursor));
         return ids;
     }
 
@@ -20,7 +20,7 @@ internal static partial class TfBlockDeserializer
         int count = ReadI32(cursor);
         if (count is < -1 or > 10_000 || count * 8L > cursor.End - cursor.Pos) throw Fail;
         var pairs = new List<(int, int)>();
-        for (int i = 0; i < count; i++) pairs.Add((ReadI32(cursor), ReadI32(cursor)));
+        for (int i = 0; i < count; i++) pairs.Add((ReadElementId(cursor), ReadElementId(cursor)));
         return pairs;
     }
 }

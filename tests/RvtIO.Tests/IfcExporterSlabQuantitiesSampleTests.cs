@@ -13,7 +13,7 @@ public class IfcExporterSlabQuantitiesSampleTests
     private static string ExportIfc(string fileName)
     {
         string path = TestFiles.Find(fileName);
-        var options = new RvtReaderOptions { R22Layout = true, SeparateFacesWithDistinctOpenings = true, SystemFamilyNameLocale = "ENU" };
+        var options = new RvtReaderOptions { SeparateFacesWithDistinctOpenings = true, SystemFamilyNameLocale = "ENU" };
         var info = new RvtFileReader(options).Read(path);
         string output = TestFiles.Scratch($"{Path.GetFileNameWithoutExtension(fileName)}.slab-quantities.ifc");
         try

@@ -271,6 +271,7 @@ internal sealed class FramedElementTypes
             if (!details.Contains(owner)) _sources.Remove(owner);
 
         int changed = 0;
+        Dictionary<int, Element>? elementsById = null;
         foreach (var element in elements)
         {
             long owner = SourceId(element.Id);
@@ -307,12 +308,51 @@ internal sealed class FramedElementTypes
             if (type == null && copies.Count > 1 && element.TypeId > 0
                 && routes?.TryGetValue((uint)element.Id, out int current) == true)
                 type = RoutedType(owner, copies, current, SourceId(element.TypeId));
-            if (type is not long sourceType || sourceType == owner || !LocalId(state.ElementIds, sourceType, out int typeKey)
-                || element.TypeId == typeKey) continue;
+            if (type is not long sourceType || sourceType == owner || !LocalId(state.ElementIds, sourceType, out int typeKey)) continue;
+            if (state.ReadsOwnLayout && copies[0].Class.Name is "StairsRun" or "StairsLanding")
+                SetStairPartType(element, typeKey, elements);
+            if (element.TypeId == typeKey) continue;
+            if (state.ReadsOwnLayout && state.PickedTypes.Contains((uint)element.Id))
+                ReplacePickedType(element, typeKey, elementsById ??= elements.DistinctBy(item => item.Id).ToDictionary(item => item.Id));
             element.TypeId = typeKey;
             changed++;
         }
         return changed;
+    }
+
+    // A type picked among the references gave the element its type parameters and its name before the stored type was known.
+    private static void ReplacePickedType(Element element, int typeKey, Dictionary<int, Element> elementsById)
+    {
+        foreach (var id in (ReadOnlySpan<BuiltInParameter>)[BuiltInParameter.ELEM_TYPE_PARAM, BuiltInParameter.ELEM_FAMILY_PARAM,
+            BuiltInParameter.ELEM_FAMILY_AND_TYPE_PARAM, BuiltInParameter.SYMBOL_ID_PARAM])
+            if (element.ParameterById((int)id)?.Value is int value && value == element.TypeId)
+                element.ParameterByIdForEdit((int)id)!.Value = typeKey;
+        if (!element.StoresOwnName && elementsById.GetValueOrDefault(typeKey)?.Name is { Length: > 0 } name
+            && element.Name == elementsById.GetValueOrDefault(element.TypeId)?.Name) element.Name = name;
+    }
+
+    // The type parameters and the name follow the stored type, also where an earlier rule left them empty or guessed a number.
+    private static void SetStairPartType(Element element, int typeKey, IReadOnlyList<Element> elements)
+    {
+        foreach (var id in (ReadOnlySpan<BuiltInParameter>)[BuiltInParameter.ELEM_TYPE_PARAM, BuiltInParameter.ELEM_FAMILY_PARAM,
+            BuiltInParameter.ELEM_FAMILY_AND_TYPE_PARAM, BuiltInParameter.SYMBOL_ID_PARAM])
+        {
+            var parameter = element.ReadParameters.FirstOrDefault(p => p.Id == (int)id);
+            if (parameter?.Value is int value && value == typeKey) continue;
+            if (parameter != null)
+            {
+                parameter = element.Parameters.First(p => p.Id == (int)id);
+                parameter.StorageType = StorageType.ElementId;
+                parameter.Value = typeKey;
+                parameter.HasNoRevitValue = false;
+            }
+            else if (id is BuiltInParameter.ELEM_TYPE_PARAM or BuiltInParameter.ELEM_FAMILY_PARAM)
+                element.Parameters.Add(parameter = BipHelpers.MakeBipParam((int)id, id.ToString(), StorageType.ElementId, typeKey));
+            else continue;
+            parameter.FromNativeFields = true;
+            element.StairTypeParametersFilled = true;
+        }
+        if (string.IsNullOrEmpty(element.Name)) element.Name = elements.FirstOrDefault(type => type.Id == typeKey)?.Name;
     }
 
     private Root? GetRoot(long? id)

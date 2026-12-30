@@ -1306,8 +1306,7 @@ public class PlanAnnotationReaderTests
     }
 
     /// <summary>The structural sample saved by a later release gives the spot coordinate of the Revit 2022 file (N 2799, E 13062 on
-    /// sheet S101). It is read in the Revit 2022 layout (<see cref="RvtReaderOptions.R22Layout"/>), the only reading of such a file
-    /// that decodes the graphics of the spot type's symbol. The two filled faces of that symbol are not compared for Revit 2026:
+    /// sheet S101). It is read by its own layout, which decodes the graphics of the spot type's symbol. The two filled faces of that symbol are not compared for Revit 2026:
     /// it saves them with GFilling.m_flags 0 where the earlier releases save 4, and a filled face of an annotation symbol is read
     /// with 4 only.</summary>
     [SkippableTheory]
@@ -1315,7 +1314,7 @@ public class PlanAnnotationReaderTests
     [InlineData("2026", null)]
     public void SpotCoordinate_IsReadFromTheStructuralSampleOfALaterRelease(string release, int? fills)
     {
-        var info = new RvtFileReader(new RvtReaderOptions { R22Layout = true })
+        var info = new RvtFileReader(new RvtReaderOptions())
             .Read(TestFiles.FindRelative(System.IO.Path.Combine(release, "rstbasicsampleproject.rvt")));
 
         AssertTheStructuralSampleSpot(info, fills);

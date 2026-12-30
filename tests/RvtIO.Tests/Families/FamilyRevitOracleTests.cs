@@ -52,7 +52,7 @@ public sealed class FamilyRevitOracleTests(ITestOutputHelper output)
     /// <summary>The document and its type indices by name, the name cleaned as the oracle writes it.</summary>
     private static (RvtDocument Document, Dictionary<string, int> Types) Open(Oracle oracle)
     {
-        var document = RvtDocument.Open(oracle.Family, new RvtReaderOptions { R22Layout = true });
+        var document = RvtDocument.Open(oracle.Family, new RvtReaderOptions());
         var types = document.FamilyTypes!.Types
             .Select((type, index) => (Name: type.Name.Replace('\t', ' ').Replace('\r', ' ').Replace('\n', ' '), index))
             .ToDictionary(type => type.Name, type => type.index, StringComparer.Ordinal);

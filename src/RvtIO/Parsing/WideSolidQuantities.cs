@@ -16,35 +16,42 @@ internal sealed class WideSolidQuantities
             BodyCount + inner.BodyCount, SharedCoarseVolume + inner.SharedCoarseVolume);
     }
 
-    private static readonly Lazy<SchemaDocument> GeometrySchema = new(() =>
+    private static readonly Lazy<SchemaDocument> CanonicalSchema = new(() =>
     {
         using var source = typeof(WideSolidQuantities).Assembly.GetManifestResourceStream("RvtIO.Resources.r22_schemas.json")!;
         return TfSchemaReader.ReadShipped2022(source);
     });
 
-    private readonly R22Transcoder _geometryLayout;
+    private readonly FileLayout? _sourceLayout;
+    private readonly ElementIdMap? _ids;
     private readonly Dictionary<int, (PartitionFraming.Framed Frame, PartitionFraming.ProjectItem Item)> _records = [];
     private readonly Dictionary<(int Id, Source Source), Solid?[]?> _results = [];
     private readonly Dictionary<int, (double? Top, double? Bottom, double? Planar)> _massAreas = [];
     private readonly HashSet<(long X, long Y, long Z)> _splitVertices = [];
 
-    internal WideSolidQuantities(FileSchema schema, IReadOnlyList<PartitionFraming.Framed?> frames, ElementIdMap? ids = null)
+    /// <param name="frames">The framed streams of the file. Those of a file read by its own layout have the owner of a record narrowed
+    /// to the document-local key.</param>
+    /// <param name="source">The schema of a file whose frames are the stored ones, with 64-bit owners: each block is then read in the
+    /// view of that schema. Null for frames read by their own layout, where that view is in force already.</param>
+    /// <param name="ids">The document-local keys of the owners of the stored frames, when the file has such keys.</param>
+    internal WideSolidQuantities(IReadOnlyList<PartitionFraming.Framed?> frames, FileSchema? source = null, ElementIdMap? ids = null)
     {
-        _geometryLayout = new(schema.Document, GeometrySchema.Value, 8, ids: ids, forReader: true);
+        _sourceLayout = source == null ? null : new(source.Document, CanonicalSchema.Value, 8);
+        _ids = ids;
         var ambiguous = new HashSet<int>();
         foreach (var frame in frames)
         {
-            if (frame?.IdWidth != 8) continue;
+            if (frame == null) continue;
             foreach (var item in frame.Items)
             {
                 if (item.Channel != 103 || item.Owner is 0 or > long.MaxValue) continue;
                 int id;
-                if (ids == null)
+                if (_sourceLayout != null && ids != null)
                 {
-                    if (item.Owner > int.MaxValue) continue;
-                    id = (int)item.Owner;
+                    if (!ids.TryGetKey((long)item.Owner, out id)) continue;
                 }
-                else if (!ids.TryGetKey((long)item.Owner, out id)) continue;
+                else if (item.Owner > int.MaxValue) continue;
+                else id = (int)item.Owner;
                 if (!_records.TryAdd(id, (frame, item))) ambiguous.Add(id);
             }
         }
@@ -364,20 +371,29 @@ internal sealed class WideSolidQuantities
 
     private GRepData? Read(int id, Source source = Source.Default)
     {
-        if (!_records.TryGetValue(id, out var record) || record.Item.Length is < 22 or > (int)BlockParser.MaxBlockSize + 20)
+        // A stored record has a header of 16 bytes, a narrowed one of 12; both end with their size.
+        int overhead = _sourceLayout == null ? 16 : 20;
+        if (!_records.TryGetValue(id, out var record) || record.Item.Length < overhead + 2
+            || record.Item.Length > (int)BlockParser.MaxBlockSize + overhead)
             return null;
+        // The block is read by the layout of the file: its class tag is canonical, as are the fields the parser reads.
         var (data, start, _) = record.Frame.Bytes(record.Item);
-        int size = record.Item.Length - 20;
-        if (_geometryLayout.TargetId(BitConverter.ToUInt16(data, start + 16)) is not (2006 or 2007)
-            || _geometryLayout.Payload(data, start + 16, size) is not { } payload || payload.Length > BlockParser.MaxBlockSize)
-            return null;
+        int size = record.Item.Length - overhead;
+        if (_sourceLayout == null) return Parse(data, start, size, source);
 
-        byte[] block = new byte[payload.Length + 16];
+        byte[] block = new byte[size + 16];
         BitConverter.TryWriteBytes(block, id);
-        BitConverter.TryWriteBytes(block.AsSpan(8), payload.Length);
-        payload.CopyTo(block, 12);
-        BitConverter.TryWriteBytes(block.AsSpan(12 + payload.Length), payload.Length);
-        return GRepParserV2.Parse(block, 0, (uint)payload.Length, requireCompleteWalk: true,
+        BitConverter.TryWriteBytes(block.AsSpan(8), size);
+        data.AsSpan(start + 16, size).CopyTo(block.AsSpan(12));
+        BitConverter.TryWriteBytes(block.AsSpan(12 + size), size);
+        using var view = TfBlockDeserializer.UseFile(_sourceLayout, _ids);
+        return Parse(block, 0, size, source);
+    }
+
+    private static GRepData? Parse(byte[] data, int start, int size, Source source)
+    {
+        if (BlockHeader.Narrow.ClassTag(data, start) is not (2006 or 2007)) return null;
+        return GRepParserV2.Parse(data, start, (uint)size, requireCompleteWalk: true,
             measureSourceNodes: source is Source.Analytic or Source.Fitting or Source.StructuralFraming,
             measureLighting: source == Source.Directional, measureFills: source == Source.FilledSurface,
             bodyMeasure: source switch

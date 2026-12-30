@@ -75,7 +75,7 @@ internal static partial class TfBlockDeserializer
                 else if (queued.Field == "m_appInfoArr" && queued.ClassId is 27 or 4030)
                 {
                     DocumentBackReference();
-                    if (queued.ClassId == 4030) ReadI32(cursor); // legacy, not owned by this manager
+                    if (queued.ClassId == 4030) ReadElementId(cursor); // legacy, not owned by this manager
                 }
                 else throw Fail; // no scan, guessed widths or partial skip
             }
@@ -87,7 +87,7 @@ internal static partial class TfBlockDeserializer
                 uint handle = ReadU32(cursor);
                 if (handle == 0) continue;
                 if (!cursor.Take(2)) throw Fail;
-                ushort cls = BitConverter.ToUInt16(data, cursor.Pos - 2);
+                ushort cls = CanonicalTag(BitConverter.ToUInt16(data, cursor.Pos - 2));
                 if (cls == 0) continue; // unresolved external; no owned deferred payload
                 if (!IsSubclassOf(cls, 27) || header.DeferredObjects.Length + appInfos.Count >= 100_000)
                     throw Fail;

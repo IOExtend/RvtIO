@@ -11,7 +11,7 @@ public class NestedFamilyLinkTests
     private static IReadOnlyList<LoadedFamily> LoadedFamilies()
     {
         string path = TestFiles.FindRelative("families/gate-valve.rfa");
-        var document = RvtDocument.Open(path, new RvtReaderOptions { R22Layout = true });
+        var document = RvtDocument.Open(path, new RvtReaderOptions());
         using var root = RootStorage.OpenRead(path);
         var (families, error) = NestedFamilies.Read(root, null, document.FamilyOwnerId!.Value);
         Assert.NotNull(families);
@@ -73,7 +73,7 @@ public class NestedFamilyLinkTests
     public void TheHostItselfIsNotALoadedFamily()
     {
         string path = TestFiles.FindRelative("families/gate-valve.rfa");
-        long own = RvtDocument.Open(path, new RvtReaderOptions { R22Layout = true }).FamilyOwnerId!.Value;
+        long own = RvtDocument.Open(path, new RvtReaderOptions()).FamilyOwnerId!.Value;
 
         Assert.DoesNotContain(LoadedFamilies(), family => family.HostFamilyId == own);
     }

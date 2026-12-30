@@ -81,8 +81,8 @@ public static class ElementMeshes
             // recorded and are not read twice from scratch storage.
             if (smooth && cut)
             {
-                var refined = SurfaceRefinement.Refine(faces);
-                return TriangulateCore(refined, MaterialOf, DropsUntakenNodes(refined, ghosts), smooth, firstBuilder);
+                var refined = SurfaceRefinement.Refine(faces, out bool hasTakenNode);
+                return TriangulateCore(refined, MaterialOf, !ghosts && hasTakenNode, smooth, firstBuilder);
             }
             return TriangulateCore(faces, MaterialOf, !ghosts && geometry.HasTakenFaceNode, smooth, firstBuilder);
         }
@@ -201,7 +201,7 @@ public static class ElementMeshes
             failed += body.UntriangulatedFaces;
             // A body with nothing but earlier states (a curtain wall) has nothing to draw: it is not missing geometry.
             var bodyFaces = body.ReadFaces;
-            bool nothingToDraw = bodyFaces.Count > 0 && bodyFaces.All(face => face.EarlierState);
+            bool nothingToDraw = bodyFaces.Count > 0 && bodyFaces.All(face => face.DisplayFace.EarlierState);
             elements.Add(new ElementMesh
             {
                 ElementId = element.Id,
@@ -646,8 +646,10 @@ public static class ElementMeshes
     internal static (List<TriangleMesh> Meshes, int Failed) CarriedMeshes(CarriedInstance instance, Func<GeoFace, int> materialOf,
         bool smooth)
     {
-        var (meshes, failed) = Triangulate(smooth && instance.Cut ? SurfaceRefinement.Refine(instance.Faces) : instance.Faces,
-            materialOf, false, smooth);
+        bool refine = smooth && instance.Cut;
+        bool hasTakenNode = false;
+        var faces = refine ? SurfaceRefinement.Refine(instance.Faces, out hasTakenNode) : instance.Faces;
+        var (meshes, failed) = TriangulateCore(faces, materialOf, refine ? hasTakenNode : DropsUntakenNodes(faces, false), smooth);
         return (meshes.ConvertAll(Welded), failed);
     }
 
@@ -683,7 +685,7 @@ public static class ElementMeshes
         if (body == null || body.PlacedSymbolBox || body.UnresolvedSymbol || body.UntriangulatedFaces > 0
             || body.GhostNodes is { Count: > 0 }) return null;
         bool dropUntaken = DropsUntakenNodes(body.Faces, false);
-        return body.Faces.Where(face => !dropUntaken || face.GeometryNode >= 0).ToList();
+        return body.Faces.Select(face => face.DisplayFace).Where(face => !dropUntaken || face.GeometryNode >= 0).ToList();
     }
 
     private static FamilyPreparation PrepareFamily(RvtDocument document, FamilyData family, RvtFamilyTypes types)
@@ -1629,7 +1631,7 @@ public static class ElementMeshes
     /// <summary>Whether the faces of untaken Geometry nodes are left out: when a face of a taken node is there and the geometry has
     /// no ghost node, the rule of the IFC export of the current profile.</summary>
     internal static bool DropsUntakenNodes(IReadOnlyList<GeoFace> faces, bool hasGhostNodes) =>
-        !hasGhostNodes && faces.Any(face => face.GeometryNode > 0);
+        !hasGhostNodes && faces.Any(face => face.HasTakenNode);
 
     /// <summary>The drawable elements (see <see cref="ElementMeshes"/>) in document order, each with the geometry that is its body:
     /// the geometry of its computed symbol for a void helper that has one, its own geometry otherwise (null in a document whose
@@ -1785,8 +1787,9 @@ public static class ElementMeshes
         List<MeshBuilder>? others = null;
         Dictionary<int, MeshBuilder>? byMaterial = null;
         int failed = 0;
-        foreach (var face in faces)
+        foreach (var source in faces)
         {
+            var face = source.DisplayFace;
             if (dropUntakenNodes && face.GeometryNode < 0 || face.EarlierState) continue;
             int material = materialOf(face);
             if (first == null)

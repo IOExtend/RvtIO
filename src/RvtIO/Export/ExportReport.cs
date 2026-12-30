@@ -22,7 +22,7 @@ public static class RvtExitCodes
     public const int DecodeError = 4;
     /// <summary>With <c>--strict</c>, the read finished without exceeding a limit, or <c>--allow-partial</c> accepted a limit,
     /// but the read is partial (a member failed to decode, was rebuilt by structural recovery, or decoded without a matching checksum,
-    /// or the element table decoded no row). Nothing is exported; the report lists the streams and the reason.</summary>
+    /// the structure of a partition stream ended early, or the element table decoded no row). Nothing is exported; the report lists the streams and the reason.</summary>
     public const int PartialRead = 6;
 
     /// <summary>The exit code of a finished read: <see cref="LimitExceeded"/> when a limit cut a stream and partial output
@@ -36,7 +36,7 @@ public static class RvtExitCodes
     public static int ForRead(RvtReadDiagnostics diagnostics, bool allowPartial, bool strict, bool partialRead = false) =>
         diagnostics.LimitHits.Count > 0 && !allowPartial ? LimitExceeded
         : strict && (partialRead || diagnostics.LimitHits.Count > 0
-            || diagnostics.Streams.Any(s => s.Failed > 0 || s.Recovered > 0 || s.Unverified > 0)) ? PartialRead
+            || diagnostics.Streams.Any(s => s.Failed > 0 || s.Recovered > 0 || s.Unverified > 0 || s.StoppedEarly != null)) ? PartialRead
         : Success;
 }
 
@@ -167,7 +167,7 @@ public sealed class ExportReport
         /// <summary>Storage and name of the stream, for example <c>Global/ElemTable</c>.</summary>
         public string Stream { get; set; } = "";
 
-        /// <summary>Stable code: <c>no-rows</c>, <c>failed-members</c>, <c>recovered-members</c> or <c>unverified-members</c>.</summary>
+        /// <summary>Stable code: <c>no-rows</c>, <c>failed-members</c>, <c>recovered-members</c>, <c>unverified-members</c> or <c>stopped-early</c>.</summary>
         public string Code { get; set; } = "";
 
         /// <summary>One line for a person.</summary>
@@ -317,6 +317,9 @@ public sealed class ExportReport
             if (unverifiedWithoutRecovery > 0)
                 report.Issues.Add(new ReportIssue { Stream = stream.Name, Code = "unverified-members", Detail = $"{unverifiedWithoutRecovery} of {stream.Members} member(s) decoded without a matching checksum" });
         }
+        foreach (var stream in diagnostics.Streams)
+            if (stream.StoppedEarly != null)
+                report.Issues.Add(new ReportIssue { Stream = stream.Name, Code = "stopped-early", Detail = stream.StoppedEarly });
         // A project always has elements: a table without a row did not decode, whatever the streams say.
         if (elementIds.Count == 0)
             report.Issues.Add(new ReportIssue { Stream = "Global/ElemTable", Code = "no-rows", Detail = "the element table decoded no row" });

@@ -140,6 +140,26 @@ public sealed class Revit2027ApiValuesTests
     }
 
     [Theory]
+    [InlineData(5, true, true)]
+    [InlineData(5, false, false)]
+    [InlineData(9, true, false)] // another type than the stair stores
+    public void AStairPartWhoseTypeIsKnownStillGetsTheTypeParametersInAFileReadByItsOwnSchema(int known, bool ownSchema, bool filled)
+    {
+        var state = Wide2027();
+        var runType = ElementRoot(state, 5, "StairsRunType");
+        var stairsType = ElementRoot(state, 6, "StairsType", (TfClassNames.Key("StairsType", "m_runTypeId"), 5));
+        var stairs = ElementRoot(state, 7, "StairsElement", (TfClassNames.Key("StairsElement", "m_typeId"), 6));
+        var run = ElementRoot(state, 8, "StairsRun", (TfClassNames.Key("StairsRunAndLanding", "m_stairsId"), 7));
+        (run.TypeId, run.ReadByOwnSchema) = (known, ownSchema);
+        var info = new RevitFileInfo { Elements = [runType, stairsType, stairs, run] };
+
+        Revit2027ApiValues.Apply(info, state, info.Elements.ToDictionary(element => element.Id));
+
+        Assert.Equal(known, run.TypeId);
+        Assert.Equal(filled ? new object?[] { 5, 5 } : [], run.Parameters.Select(p => p.Value));
+    }
+
+    [Theory]
     [InlineData(BuiltInCategory.OST_MassRoof, 0, "High Insulation - Cool Roof")]
     [InlineData(BuiltInCategory.OST_MassWallsAll, 0, "Lightweight Construction - High Insulation")]
     [InlineData(BuiltInCategory.OST_MassRoof, -1, "")]
