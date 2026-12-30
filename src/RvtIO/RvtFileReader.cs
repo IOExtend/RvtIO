@@ -5328,8 +5328,10 @@ public partial class RvtFileReader
         var keyedSegments = new List<HashSet<int>>(partitionStreams.Count);
         for (int index = 0; index < partitionStreams.Count; index++)
             keyedSegments.Add(framedStreams[index] is { } frame ? KeyedSegments(frame).ToHashSet() : new HashSet<int>());
-        // Ordinary blocks and records without an anchor are scanned first. An anchored record or chunk (see RecordScan) takes a
-        // name only where those give none. BIP strings stay in the first pass.
+        // As ParseBlocks orders the chunks of other files: first what has no record anchor (see RecordScan), then what has one, so an
+        // anchored record or chunk gives a name or a BIP string only where the rest gives none. Each group takes the partitions
+        // first, then the Formats and Global streams, which follow the partition chunks.
+        var anchoredSegments = new bool[partitionStreams.Count][];
         for (int pass = 0; pass < 2; pass++)
         {
             bool anchoredPass = pass == 1;
@@ -5337,46 +5339,50 @@ public partial class RvtFileReader
             {
                 if (framedStreams[index] is { Unsigned: true } projectFrame)
                 {
-                    ScanProjectItems(projectFrame, anchoredPass);
+                    ScanProjectItems(projectFrame, anchoredSegments[index] ??= AnchoredSegments(projectFrame.Segments), anchoredPass);
                     continue;
                 }
                 var chunks = partitionStreams[index];
                 var keyed = keyedSegments[index];
                 for (int i = 0; i < chunks.Count; i++)
-                {
-                    if (keyed.Contains(i)) continue;
-                    bool anchored = RecordScan.FindAnchor(chunks[i], state.AllKnownIds).Offset >= 0;
-                    if (!anchoredPass)
-                    {
-                        if (!anchored) NameTableScanner.Scan(chunks[i], state);
-                        BlockParser.CollectBipStrings(chunks[i], state);
-                    }
-                    else if (anchored) NameTableScanner.Scan(chunks[i], state);
-                }
+                    if (!keyed.Contains(i)) ScanChunk(chunks[i], anchoredPass);
             }
-        }
-        // the Formats and Global streams, which follow the partition chunks
-        for (int i = state.PartitionChunkCount; i < state.Chunks.Count; i++)
-        {
-            NameTableScanner.Scan(state.Chunks[i], state);
-            BlockParser.CollectBipStrings(state.Chunks[i], state);
+            for (int i = state.PartitionChunkCount; i < state.Chunks.Count; i++)
+                ScanChunk(state.Chunks[i], anchoredPass);
         }
         state.ProjectNamesAndBipStringsRead = true;
 
-        void ScanProjectItems(PartitionFraming.Framed projectFrame, bool anchoredPass)
+        bool Anchored(ReadOnlySpan<byte> bytes) => RecordScan.FindAnchor(bytes, state.AllKnownIds).Offset >= 0;
+
+        bool[] AnchoredSegments(IReadOnlyList<byte[]> segments)
+        {
+            var anchored = new bool[segments.Count];
+            PartitionChunks.ScanReadOnlyInOrder(segments, (i, bytes) => anchored[i] = Anchored(bytes));
+            return anchored;
+        }
+
+        void ScanChunk(byte[] bytes, bool anchoredPass)
+        {
+            if (Anchored(bytes) != anchoredPass) return;
+            NameTableScanner.Scan(bytes, state);
+            BlockParser.CollectBipStrings(bytes, state);
+        }
+
+        void ScanProjectItems(PartitionFraming.Framed projectFrame, bool[] anchored, bool anchoredPass)
         {
             // A name holder can straddle segments. Only complete project items belong in this scan.
             var buffer = new PartitionFraming.SegmentBuffer();
+            // An item counts with the segment it starts in; the items are in file order.
+            int segment = -1;
+            long segmentEnd = 0;
             foreach (var item in projectFrame.Items)
             {
+                while (item.Offset >= segmentEnd) segmentEnd += PartitionChunks.LengthAt(projectFrame.Segments, ++segment);
                 // Channel 101 is the element record, not the block layout read by the BIP collector.
                 bool record = item.Channel == 101;
-                if (anchoredPass && !record) continue;
-                if (record && item.Length < 56) continue;
+                if (anchored[segment] != anchoredPass || record && item.Length < 56) continue;
                 var (data, start, _) = projectFrame.Bytes(item, out _, boundUncachedRead: true, buffer: buffer);
                 var bytes = data.AsSpan(start, item.Length);
-                bool anchored = record && RecordScan.FindAnchor(bytes, state.AllKnownIds).Offset >= 0;
-                if (anchored != anchoredPass) continue;
                 NameTableScanner.Scan(bytes, state);
                 if (!record && projectFrame.IdWidth == sizeof(uint))
                     BlockParser.CollectBipStrings(bytes, state);

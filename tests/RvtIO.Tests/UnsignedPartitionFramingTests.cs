@@ -595,6 +595,125 @@ public class UnsignedPartitionFramingTests
         }
     }
 
+    // The anchor status is that of the segment, as for a partition read by its chunks: a name holder that shares its channel-101
+    // segment with an anchored record gives its name only where the channel-102 block gives none.
+    [Theory]
+    [InlineData(false, false, "Record Name")]
+    [InlineData(true, false, "Block Name")]
+    [InlineData(true, true, "Block Name")]
+    public void AReadOfAnUnsignedFile_ClassifiesARecordByTheAnchorStatusOfItsSegment(bool anchoredNeighbour, bool scratch,
+        string expected)
+    {
+        const uint project = 1001, holder = 5000, other = 2002;
+        string path = Path.Combine(Path.GetTempPath(), $"rvtio-unsigned-{Guid.NewGuid():N}.rvt");
+        try
+        {
+            var schema = Schema(elementTable: true);
+            byte[] neighbour = BlockBody(anchoredNeighbour ? (ushort)0x053C : (ushort)0x0725);
+            using (var root = RootStorage.Create(path, OpenMcdf.Version.V3))
+            {
+                using (var info = root.CreateStream("BasicFileInfo")) info.Write(RvtWriterTests.BuildBasicFileInfoBytes(2016));
+                using (var projectInfo = root.CreateStream("ProjectInformation")) projectInfo.Write([1, 2, 3, 4]);
+                using (var latest = root.CreateStorage("Formats").CreateStream("Latest")) latest.Write(PagedStreamCodec.Encode([], SchemaBytes(elementTable: true)));
+                WriteElemTable(root, schema, (int)project, (int)other);
+                using var partition = root.CreateStorage("Partitions").CreateStream("0");
+                partition.Write(Stream(PartitionFraming.TagsOf(schema, allowUnsigned: true)!.Value, plusFour: true, signed: false, 100,
+                    new Block(false, [new(other, BlockBody(0x0725)), new(project, NameHolder(holder, project, "Block Name"))],
+                        Anchored: [new(other, neighbour), new(project, NameHolder(holder, project, "Record Name"))])));
+            }
+            var diagnostics = new StringWriter();
+            var read = new RvtFileReader(new RvtReaderOptions
+            {
+                DiagnosticOutput = diagnostics,
+                CreatePartitionScratch = scratch ? () => new MemoryStream() : null,
+            }).Read(path);
+
+            Assert.Contains("segments of the exact framing", diagnostics.ToString());
+            Assert.Equal(expected, Assert.Single(read.Elements, e => e.Id == project).Name);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    // The Global streams follow the partition chunks within each group: what has no record anchor gives names and BIP strings
+    // first, whatever an unrelated framed partition does.
+    [Theory]
+    [InlineData(false, false, "Fallback")]
+    [InlineData(true, false, "Fallback")]
+    [InlineData(false, true, "Global")]
+    [InlineData(true, true, "Global")]
+    public void AReadOfAMixedFile_ReadsAnOrdinaryGlobalChunkBeforeAnAnchoredFallbackChunk(bool framedPartition,
+        bool anchoredFallback, string expected)
+    {
+        const uint project = 1001, holder = 5000, other = 2002;
+        const int bip = (int)BuiltInParameter.ALL_MODEL_MARK;
+        string path = Path.Combine(Path.GetTempPath(), $"rvtio-unsigned-{Guid.NewGuid():N}.rvt");
+        try
+        {
+            var schema = Schema(elementTable: true);
+            var signed = PartitionFraming.TagsOf(Schema(signature: true))!.Value;
+            byte[] name = NameHolder(holder, project, "Fallback Name");
+            if (anchoredFallback) name = AnchoredNameHolder(holder, project, "Fallback Name");
+            using (var root = RootStorage.Create(path, OpenMcdf.Version.V3))
+            {
+                using (var info = root.CreateStream("BasicFileInfo")) info.Write(RvtWriterTests.BuildBasicFileInfoBytes(2016));
+                using (var projectInfo = root.CreateStream("ProjectInformation")) projectInfo.Write([1, 2, 3, 4]);
+                using (var latest = root.CreateStorage("Formats").CreateStream("Latest")) latest.Write(PagedStreamCodec.Encode([], SchemaBytes(elementTable: true)));
+                WriteElemTable(root, schema, (int)project);
+                // Global streams under 100 bytes are not read, so the holder follows bytes that do not compress.
+                byte[] filler = new byte[200];
+                new Random(1).NextBytes(filler);
+                using (var global = root.OpenStorage("Global").CreateStream("Latest"))
+                    global.Write(PagedStreamCodec.Encode([], [.. StringBlock("Global Mark"), .. filler, .. NameHolder(holder, project, "Global Name")]));
+                var partitions = root.CreateStorage("Partitions");
+                if (framedPartition)
+                    using (var framed = partitions.CreateStream("0"))
+                        framed.Write(Stream(PartitionFraming.TagsOf(schema, allowUnsigned: true)!.Value, plusFour: true, signed: false, 100,
+                            new Block(false, [new(other, BlockBody(0x0725))])));
+                using var fallback = partitions.CreateStream("1");
+                // The record header and this body make a string block for the BIP string collector, which reads it as the first one.
+                byte[] strings = StringBlock("Fallback Mark")[8..];
+                fallback.Write(Stream(signed, plusFour: false, signed: true, 100,
+                    new Block(false, [new(project, BlockBody(0x0725))], Anchored: [new(project, strings), new(project, name)])));
+            }
+            // Only the public read appends the Global streams to the chunks.
+            string? givenName = null, mark = null;
+            new RvtFileReader(new RvtReaderOptions())
+            {
+                CaptureScratchExportFacts = state =>
+                {
+                    givenName = state.ElementNameTable.GetValueOrDefault(project);
+                    mark = state.BipKeyedStrings.GetValueOrDefault(project)?.GetValueOrDefault(bip);
+                },
+            }.Read(path);
+            Assert.Equal(expected + " Name", givenName);
+            Assert.Equal(expected + " Mark", mark);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+
+        // [element][0][size][0][BIP][length][text][size]
+        static byte[] StringBlock(string value)
+        {
+            using var stream = new MemoryStream();
+            using var writer = new BinaryWriter(stream);
+            uint size = (uint)(value.Length * 2 + 12);
+            writer.Write(project);
+            writer.Write(0u);
+            writer.Write(size);
+            writer.Write(0u);
+            writer.Write(bip);
+            writer.Write(value.Length);
+            writer.Write(System.Text.Encoding.Unicode.GetBytes(value));
+            writer.Write(size);
+            return stream.ToArray();
+        }
+    }
+
     // A name that only the keyed block of a family gives, on an element id the project reuses, is no name of the project element:
     // Element.Name stays empty in memory and in partition scratch, and the project block's name wins when there is one.
     [Theory]
