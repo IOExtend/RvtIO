@@ -56,6 +56,8 @@
     const visible = new Set();
     for (const form of [...model.extrusions, ...model.revolutions, ...model.sweeps])
       if (isShown(form.visibility, values)) visible.add(form.id);
+    // A member the file stores whole shows with its combination (data written before there were any has none).
+    for (const id of Object.keys(model.frozen ?? {})) visible.add(Number(id));
     const combinations = model.combinations ?? [];
     const cutters = new Set(combinations.flatMap((combination) => combination.voids ?? []));
     const required = new Set();
@@ -82,12 +84,12 @@
     && (placement.array === undefined || values.get(placement.array.count) > placement.array.index);
 
   // The basis of an instance turned by an angle in the plane of two axes, from the first towards the second (FamilyBasisTurn.About).
-  const turnedAbout = (basis, across, normal, angle) => {
+  const turnedAbout = (basis, across, normal, angle, snap = true) => {
     let cos = Math.cos(angle);
     let sin = Math.sin(angle);
     // A quarter turn lays the axes on axes exactly.
-    if (Math.abs(sin) <= 1e-9) sin = 0;
-    if (Math.abs(cos) <= 1e-9) cos = 0;
+    if (snap && Math.abs(sin) <= 1e-9) sin = 0;
+    if (snap && Math.abs(cos) <= 1e-9) cos = 0;
     return basis.map((image) => {
       const turned = [...image];
       turned[across] = cos * image[across] - sin * image[normal];
@@ -100,33 +102,63 @@
   // about the axis of the revolution by the change of that angle from the one the file stores, or the type has none of it.
   const turnedBasis = (placement, values, positions, stored) => {
     const { turn } = placement;
-    for (const parameter of [turn.start, turn.end]) {
+    for (const parameter of [turn.start, turn.end, turn.lineParameter ?? null]) {
       if (parameter !== null && !values.has(parameter)) return refusal('underdetermined', parameter);
     }
     const start = turn.start !== null ? values.get(turn.start) : turn.startStored;
     const end = turn.end !== null ? values.get(turn.end) : turn.endStored;
-    // The caps are numbered for a turn that runs from the start angle up to the end angle; a type that reverses it is not known.
-    const span = end - start;
+    // The caps are numbered for a turn that runs from the start angle up to the end angle, or, for an instance off the axis, down
+    // from it (seen so); a type that reverses the way the file runs the turn is not known.
+    const span = turn.frame === undefined ? end - start : (end - start) * Math.sign(turn.endStored - turn.startStored);
     if (!(span > TOLERANCE && span <= 2 * Math.PI + TOLERANCE)) return refusal('unsupported-construct', `sweep of ${turn.revolution}`);
     // A whole turn has no cap to stand on.
     if (span >= 2 * Math.PI - TOLERANCE) {
       return refusal('unsupported-construct', `whole turn of revolution ${turn.revolution} that holds an instance`);
     }
-    if (turn.fixed.some((variable) => !(Math.abs(positions[variable] - stored[variable]) <= TOLERANCE))) {
+    const angle = turn.factor * (turn.atEnd ? end - turn.endStored : start - turn.startStored);
+    if (turn.fixed.some((variable) => !(turn.frame ?? []).includes(variable) && !(Math.abs(positions[variable] - stored[variable]) <= TOLERANCE))) {
       return refusal('unsupported-construct', `turn of revolution ${turn.revolution} that holds an instance`);
     }
-    const angle = turn.factor * (turn.atEnd ? end - turn.endStored : start - turn.startStored);
-    return { basis: turnedAbout(placement.basis, turn.across, turn.normal, angle) };
+    if (turn.frame === undefined) return { basis: turnedAbout(placement.basis, turn.across, turn.normal, angle) };
+    const [originAcross, originNormal, axisAcross, axisNormal] = turn.frame;
+    // The label of the line the instance is aligned to turns against the basis (FamilyStandTurn.Turned).
+    if (turn.lineParameter !== undefined) {
+      const label = values.get(turn.lineParameter);
+      const cap = turn.atEnd ? end : start;
+      const capStored = turn.atEnd ? turn.endStored : turn.startStored;
+      // Allow only roundoff in the angle differences: a small mismatch can open a large gap along the line.
+      const roundoff = 4 * Number.EPSILON * Math.max(Math.abs(label), Math.abs(turn.lineStored), Math.abs(cap), Math.abs(capStored));
+      if (!(Number.isFinite(label) && label >= 0 && Math.abs(label - turn.lineStored + angle) <= roundoff)) {
+        return refusal('unsupported-construct', `angle ${turn.lineParameter} that turns a line of an instance`);
+      }
+    }
+    if (turn.lineStart !== undefined && angle !== 0
+      && !(Math.abs(positions[turn.lineStart[0]] - positions[axisAcross]) <= TOLERANCE
+        && Math.abs(positions[turn.lineStart[1]] - positions[axisNormal]) <= TOLERANCE)) {
+      return refusal('unsupported-construct', `turn of revolution ${turn.revolution} that holds an instance`);
+    }
+    if (!(Math.abs(positions[originAcross] - positions[axisAcross] - (stored[originAcross] - stored[axisAcross])) <= TOLERANCE
+      && Math.abs(positions[originNormal] - positions[axisNormal] - (stored[originNormal] - stored[axisNormal])) <= TOLERANCE)) {
+      return refusal('unsupported-construct', `turn of revolution ${turn.revolution} that holds an instance`);
+    }
+    // The origin and basis turn without snapping to match the cap (FamilyBasisTurn.Point).
+    const radius = placement.origin.map((variable) => positions[variable]);
+    radius[turn.across] -= positions[axisAcross];
+    radius[turn.normal] -= positions[axisNormal];
+    const about = turnedAbout([radius], turn.across, turn.normal, angle, false)[0];
+    about[turn.across] += positions[axisAcross];
+    about[turn.normal] += positions[axisNormal];
+    return { basis: turnedAbout(placement.basis, turn.across, turn.normal, angle, false), origin: about };
   };
 
   // The basis of an instance turned by a labelled angle to a line (FamilyAngleTurn.Turned): it turns in the plane it stands on by
-  // the change of the label from the angle the file stores, within a quarter turn of it.
+  // the change of the label from the angle the file stores, within a quarter turn unless it follows a directed ray.
   const spunBasis = (placement, values) => {
     const { spin } = placement;
     if (!values.has(spin.parameter)) return refusal('underdetermined', spin.parameter);
     const value = values.get(spin.parameter);
     const angle = spin.factor * (value - spin.stored);
-    if (!(value > 0 && value < Math.PI && Math.abs(angle) < Math.PI / 2 - 1e-6)) {
+    if (!(value > 0 && value < Math.PI && (spin.directed || Math.abs(angle) < Math.PI / 2 - 1e-6))) {
       return refusal('unsupported-construct', `angle ${spin.parameter} that turns an instance`);
     }
     return { basis: turnedAbout(placement.basis, spin.across, spin.normal, angle) };
@@ -240,12 +272,16 @@
     return used;
   };
   // The path whole, the corners of the profile but for the coordinate along the segment it is drawn on.
+  // The places of the forms kept as the file stores them (FamilySolver.UsedByStored); data written before there were any has none.
+  const usedByKept = (model) => (model.kept ?? []).flatMap((form) => form.variables);
+
   const usedBySweep = (sweep) => {
     const used = sweep.path.flat();
     for (const radius of sweep.bends ?? []) if (radius >= 0) used.push(radius);
     // The line a leg along no axis lies on places the corners of that leg.
     for (const slant of sweep.slants ?? []) if (slant !== null) used.push(...slant[0].flat(), ...(slant.length > 4 ? [...slant[4][0], slant[4][1]] : []));
     if (sweep.turn) used.push(sweep.turn.radius, sweep.turn.angle);
+    if ((sweep.profileAt ?? -1) >= 0) used.push(sweep.profileAt);
     const along = sweep.steps[sweep.on][0];
     for (const vertex of [...sweep.loops.flat(), ...sweep.gaps.flat()]) {
       for (let axis = 0; axis < 3; axis++) if (axis !== along) used.push(vertex[axis]);
@@ -381,6 +417,11 @@
     const targets = [];
     // The tangent a slope takes in this type, where a label gives it; null where the coefficients stand.
     const tangents = [];
+    // A leg that a label turns runs nowhere the file shows at an angle or a length that no leg has.
+    for (const [angle, length] of model.turnedLegs ?? []) {
+      if (values.has(angle) && !(values.get(angle) > 0 && values.get(angle) < Math.PI)) return refusalOfIds('unsupported-construct', [angle]);
+      if (values.has(length) && !(values.get(length) > 0)) return refusalOfIds('unsupported-construct', [length]);
+    }
     for (const equation of model.equations) {
       // A relation along a line a label turns has its right side times the cosine or the sine of that label.
       let scale = 1;
@@ -719,7 +760,8 @@
       for (const extrusion of model.extrusions) usedByExtrusion(extrusion).forEach((variable) => used.add(variable));
       for (const revolution of model.revolutions) usedByRevolution(revolution).forEach((variable) => used.add(variable));
       for (const sweep of model.sweeps) usedBySweep(sweep).forEach((variable) => used.add(variable));
-      for (const placement of model.placements) [...placement.origin, ...(placement.turn?.fixed ?? []), ...(placement.flex ? [placement.flex.variable] : [])].forEach((variable) => used.add(variable));
+      for (const variable of usedByKept(model)) used.add(variable);
+      for (const placement of model.placements) [...placement.origin, ...(placement.turn?.fixed ?? []), ...(placement.turn?.frame ?? []), ...(placement.turn?.lineStart ?? []), ...(placement.flex ? [placement.flex.variable] : [])].forEach((variable) => used.add(variable));
       for (const end of arcEnds) [...end.slice(0, 5), ...(end[7] ? [end[7][0]] : [])].forEach((variable) => used.add(variable));
       // The groups that stay, verified or not, and what C# alone reads (FamilySolver.UsedUnseen).
       for (const variable of model.used ?? []) used.add(variable);
@@ -760,6 +802,7 @@
       ...model.extrusions.filter((extrusion) => !usedByExtrusion(extrusion).every(determined)),
       ...model.revolutions.filter((revolution) => !usedByRevolution(revolution).every(determined)),
       ...model.sweeps.filter((sweep) => !usedBySweep(sweep).every(determined)),
+      ...(model.kept ?? []).filter((form) => !form.variables.every(determined)),
       ...model.placements.filter((placement) => !placement.origin.every(determined) || (placement.flex !== undefined && !determined(placement.flex.variable))),
     ].map((item) => item.id)
       // The variables a loaded family that cuts what it stands on has to determine for its voids.
@@ -767,20 +810,26 @@
     // Revit moves an element only when a relation is broken: a variable the relations do not place stays where it is stored when
     // every relation holds with it there (FamilySolver.HoldsWhereStored), and the type asks nothing of it.
     const holdsWhereStored = () => {
-      // What Revit does with a semi-axis the relations leave free was not shown (see KeepLooseEllipses).
+      const at = model.stored.map((stored, variable) => (determined(variable) ? valueOf(variable) : stored));
+      const unmoved = (variable) => Math.abs(at[variable] - model.stored[variable]) <= ROUNDING;
+      // What Revit does with a semi-axis the relations leave free was not shown (see KeepLooseEllipses). A family with a form kept
+      // as stored is the exception: there an ellipse none of whose places moved also stays.
       const ellipses = [
         ...model.extrusions.flatMap((extrusion) => [...(extrusion.arcs ?? []), ...(extrusion.blend?.arcs ?? [])]),
         ...model.revolutions.flatMap((revolution) => revolution.arcs ?? []),
         ...model.sweeps.flatMap((sweep) => sweep.arcs ?? []),
       ].flat().filter((arc) => arc !== null && arc.length > 7);
-      if (!ellipses.every((arc) => [arc[0], arc[1], arc[2], arc[7]].every(determined))) return false;
-      const at = model.stored.map((stored, variable) => (determined(variable) ? valueOf(variable) : stored));
-      const unmoved = (variable) => Math.abs(at[variable] - model.stored[variable]) <= ROUNDING;
+      const kept = (model.kept ?? []).length > 0;
+      if (!ellipses.every((arc) => {
+        const places = [arc[0], arc[1], arc[2], arc[7]];
+        return places.every(determined) || (kept && places.every(unmoved));
+      })) return false;
       // A form with a place no relation gives stays whole as stored or is placed whole by the relations (FamilySolver.HoldsWhereStored).
       const whole = (used) => used.every(determined) || used.every(unmoved);
       if (!model.extrusions.every((extrusion) => whole(usedByExtrusion(extrusion)))
         || !model.revolutions.every((revolution) => whole(usedByRevolution(revolution)))
-        || !model.sweeps.every((sweep) => whole(usedBySweep(sweep)))) return false;
+        || !model.sweeps.every((sweep) => whole(usedBySweep(sweep)))
+        || !(model.kept ?? []).every((form) => whole(form.variables))) return false;
       // Where an instance of a loaded family stands with a free place, the host that moves it was not shown.
       if (!model.placements.every((placement) => placement.origin.every(determined)
         && (placement.flex === undefined || determined(placement.flex.variable)))) return false;
@@ -865,6 +914,7 @@
     // A place a form uses that the relations leave free stays where it is stored: no guide may be met by moving it.
     const kept = undetermined.length === 0 ? [] : [
       ...model.extrusions.flatMap(usedByExtrusion), ...model.revolutions.flatMap(usedByRevolution), ...model.sweeps.flatMap(usedBySweep),
+      ...usedByKept(model),
       ...model.placements.flatMap((placement) => [...placement.origin, ...(placement.flex !== undefined ? [placement.flex.variable] : [])]),
       ...(model.asked ?? []),
     ].filter((variable) => !determined(variable));
@@ -1284,6 +1334,11 @@
     return at;
   };
 
+  // Where the profile stands across the leg it is drawn on: the corner of the path there, or where the leg starts for a profile turned
+  // across a leg that an arc rounds (profileAt).
+  const sweepProfileAcross = (sweep, positions, across) =>
+    (sweep.profileAt ?? -1) >= 0 ? positions[sweep.profileAt] : sweepCorner(sweep, positions, sweep.on)[across];
+
   // The unit vector a leg of the path runs along.
   const sweepRun = (sweep, positions, segment) => {
     const count = sweep.steps.length;
@@ -1346,7 +1401,8 @@
       for (const held of [slant[1], slant[2]]) if (held >= 0 && !(Math.abs(to[held] - from[held]) > TOLERANCE)) return false;
       const run = sweepRun(sweep, positions, segment);
       if (!run.every(Number.isFinite) || !(sweepLength(sweep, stored, segment) > TOLERANCE)) return false;
-      if (!(dotOf(run, sweepRun(sweep, stored, segment)) > TOLERANCE)) return false;
+      // Two point-held ends give a labelled leg its direction, even outside the saved half-plane.
+      if (!(slant[3] === true && slant[1] === -1 && slant[2] === -1) && !(dotOf(run, sweepRun(sweep, stored, segment)) > TOLERANCE)) return false;
     }
     for (let corner = sweep.closed ? 0 : 1; corner < count; corner++) {
       if (!leansAt(sweep, corner)) continue;
@@ -1365,7 +1421,7 @@
     const across = 3 - sweep.normal - along;
     const sideFirst = (along + 1) % 3 === across;
     const way = sideOfStep(sweep.normal, sweep.steps[sweep.on])[1];
-    const origin = sweepCorner(sweep, positions, sweep.on)[across];
+    const origin = sweepProfileAcross(sweep, positions, across);
     return outlines(sweep, along, positions, facetsPerTurn).map(({ points, segments }) => ({
       points: points.map(([u, v]) => (sideFirst ? [way * (u - origin), v] : [way * (v - origin), u])),
       segments,
@@ -1380,7 +1436,7 @@
     const across = 3 - sweep.normal - along;
     const sideFirst = (along + 1) % 3 === across;
     const way = sideOfStep(sweep.normal, sweep.steps[sweep.on])[1];
-    const origin = sweepCorner(sweep, positions, sweep.on)[across];
+    const origin = sweepProfileAcross(sweep, positions, across);
     return sweep.loops.flatMap((loop, l) => loop.flatMap((corner, i) => {
       const arc = sweep.arcs[l][i];
       if (arc === null || arc[5] !== 0) return [];
@@ -1618,7 +1674,7 @@
     const across = 3 - sweep.normal - along;
     const sideFirst = (along + 1) % 3 === across;
     const way = sideOfStep(sweep.normal, sweep.steps[sweep.on])[1];
-    const origin = sweepCorner(sweep, positions, sweep.on)[across];
+    const origin = sweepProfileAcross(sweep, positions, across);
     const at = (corner) => {
       const [m, b] = sideFirst ? [positions[corner[(along + 1) % 3]], positions[corner[(along + 2) % 3]]]
         : [positions[corner[(along + 2) % 3]], positions[corner[(along + 1) % 3]]];
@@ -4459,6 +4515,9 @@
       for (const { visibility } of [...model.extrusions, ...model.revolutions, ...model.sweeps, ...model.placements]) {
         if (visibility !== null && !values.has(visibility)) return refusal('underdetermined', visibility);
       }
+      for (const form of model.kept ?? []) {
+        for (const [parameter] of form.held) if (!values.has(parameter)) return refusal('underdetermined', parameter);
+      }
       for (const parameter of Object.values(model.cuts ?? {})) if (!values.has(parameter)) return refusal('underdetermined', parameter);
       const shown = shownOf(model, values);
       // The combinations without the voids this type lets cut nothing with.
@@ -4470,10 +4529,16 @@
       const solution = solve(shown, values, true);
       if (solution.refusal) return solution;
       const { positions } = solution;
+      // A form kept as the file stores it is drawn so only where none of its places has moved and its parameters are as saved.
+      for (const form of shown.kept ?? []) {
+        if (!form.variables.every((variable) => Math.abs(positions[variable] - shown.stored[variable]) <= 1e-6)
+          || !form.held.every(([parameter, saved]) => values.get(parameter) === saved)) return refusal(form.code, form.detail);
+      }
       const degenerate = check(shown, positions, values);
       if (degenerate !== null) return degenerate;
 
       const shownIds = new Set([...shown.extrusions, ...shown.revolutions, ...shown.sweeps].map((form) => form.id));
+      for (const id of Object.keys(shown.frozen ?? {})) shownIds.add(Number(id));
       const elements = [];
       for (const id of data.elements) {
         const instance = data.nested[id];
@@ -4486,10 +4551,13 @@
           }
           // An instance on a cap of a revolution whose angle a parameter gives turns with the angle this type gives it.
           let stood = placement;
+          let standAt = placement.origin.map((variable) => positions[variable]);
           if (placement.turn !== undefined) {
             const turned = turnedBasis(placement, values, positions, model.stored);
             if (turned.refusal) return turned;
             stood = { ...placement, basis: turned.basis };
+            // An instance off the axis stands where the turn takes it.
+            if (turned.origin !== undefined) standAt = turned.origin;
           }
           if (placement.spin !== undefined) {
             const spun = spunBasis(placement, values);
@@ -4509,7 +4577,7 @@
             const finish = instance.material;
             if (finish !== undefined && !values.has(finish)) return refusal('underdetermined', finish);
             if (instance.meshes === null) return refusal('degenerate-geometry', id);
-            const moved = placement.origin.map((variable) => (positions[variable] - model.stored[variable]) * scale);
+            const moved = placement.origin.map((variable, axis) => (standAt[axis] - model.stored[variable]) * scale);
             // A stand that turned is a rotation about the origin of the instance: the stored shape turns with it, from the stand the
             // file stores to the stand of this type (ElementMeshes.Moved).
             const turn = rotationBetween(placement.basis, stood.basis);
@@ -4533,7 +4601,7 @@
             });
             continue;
           }
-          const solved = solveInstance(instance, given, placement.origin.map((variable) => positions[variable]), stood, positions);
+          const solved = solveInstance(instance, given, standAt, stood, positions);
           if (solved.refusal) return solved;
           const cut = drawInstance(solved);
           const meshes = cut === null ? null : meshesOf(cut, (face) => face.material, scale);
@@ -4572,6 +4640,8 @@
         const voids = combination?.voids ?? [];
         const join = combination !== undefined && withVoids.has(id);
         const shapeOf = (part, outward) => {
+          // A member the file stores whole is those faces, whichever way it is asked for.
+          if (model.frozen?.[part] !== undefined) return [null, model.frozen[part]];
           const extrusion = extrusions.get(part);
           if (extrusion !== undefined) return [extrusion, extrusionFaces(extrusion, positions, facets, outward)];
           const sweep = sweeps.get(part);
@@ -4584,6 +4654,10 @@
           const solids = [];
           for (const part of combination === undefined ? [id] : combination.members) {
             if (voids.includes(part)) continue;
+            if (model.frozen?.[part] !== undefined) {
+              solids.push(model.frozen[part]);
+              continue;
+            }
             const [form, built] = shapeOf(part, outward);
             for (const face of built) {
               const stored = data.faces[part]?.[face.key];

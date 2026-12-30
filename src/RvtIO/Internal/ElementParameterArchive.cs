@@ -32,7 +32,16 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         ReadOnly = 1, Approximate = 2, Missing = 4, ResolvedZero = 8, Native = 16, Metadata = 32, SharedMetadata = 64,
     }
 
-    private const int StorageTypeMask = 7, EqualsNativeMark = 8, ReplacesNativeMark = 16;
+    // A header with SharedMetadata and without Metadata marks the flags that need the extra byte. When the two are
+    // set, Metadata is followed by SharedMetadata as before.
+    [Flags]
+    private enum ExtendedFlags : byte
+    {
+        NativeValue = 1, ReplacedNativeValue = 2, Metadata = 4, SharedMetadata = 8,
+    }
+
+    private static bool IsExtended(ParameterFlags flags) =>
+        (flags & ParameterFlags.SharedMetadata) != 0 && (flags & ParameterFlags.Metadata) == 0;
 
     private readonly record struct FamilyLevel(int Index, int Id, bool Edited = false);
 
@@ -416,13 +425,27 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         if (parameter.HasNoRevitValue) flags |= ParameterFlags.Missing;
         if (parameter.HasResolvedZeroElementId) flags |= ParameterFlags.ResolvedZero;
         if (parameter.FromNativeFields) flags |= ParameterFlags.Native;
-        if (metadata != null) flags |= ParameterFlags.Metadata;
-        if (metadataIndex >= 0) flags |= ParameterFlags.SharedMetadata;
-        writer.Write((byte)flags);
+        bool extended = parameter.EqualsNativeFields || parameter.ReplacesNativeFields;
+        if (extended)
+        {
+            // The extra byte carries the new flags and the metadata state the header cannot hold.
+            flags |= ParameterFlags.SharedMetadata;
+            writer.Write((byte)flags);
+            ExtendedFlags extra = 0;
+            if (parameter.EqualsNativeFields) extra |= ExtendedFlags.NativeValue;
+            if (parameter.ReplacesNativeFields) extra |= ExtendedFlags.ReplacedNativeValue;
+            if (metadata != null) extra |= ExtendedFlags.Metadata;
+            if (metadataIndex >= 0) extra |= ExtendedFlags.SharedMetadata;
+            writer.Write((byte)extra);
+        }
+        else
+        {
+            if (metadata != null) flags |= ParameterFlags.Metadata;
+            if (metadataIndex >= 0) flags |= ParameterFlags.SharedMetadata;
+            writer.Write((byte)flags);
+        }
         writer.Write(parameter.Id);
-        // The flag byte is full: two marks go above the storage type.
-        writer.Write7BitEncodedInt((int)parameter.StorageType | (parameter.EqualsNativeFields ? EqualsNativeMark : 0)
-            | (parameter.ReplacesNativeFields ? ReplacesNativeMark : 0));
+        writer.Write7BitEncodedInt((int)parameter.StorageType);
         WriteValue(writer, parameter.Value);
         WriteDefinition(writer, parameter.DefinitionFields);
         if (metadata == null) return;
@@ -518,9 +541,18 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
                     continue;
                 }
                 var flags = (ParameterFlags)header;
+                bool equalsNative = false, replacesNative = false;
+                if (IsExtended(flags))
+                {
+                    var extra = (ExtendedFlags)reader.ReadByte();
+                    flags &= ~ParameterFlags.SharedMetadata;
+                    if ((extra & ExtendedFlags.Metadata) != 0) flags |= ParameterFlags.Metadata;
+                    if ((extra & ExtendedFlags.SharedMetadata) != 0) flags |= ParameterFlags.SharedMetadata;
+                    equalsNative = (extra & ExtendedFlags.NativeValue) != 0;
+                    replacesNative = (extra & ExtendedFlags.ReplacedNativeValue) != 0;
+                }
                 int id = reader.ReadInt32();
-                int typeAndMarks = reader.Read7BitEncodedInt();
-                var storageType = (StorageType)(typeAndMarks & StorageTypeMask);
+                StorageType storageType = (StorageType)reader.Read7BitEncodedInt();
                 object? value = ReadValue(ref reader);
                 var parameter = ReadParameter(ref reader);
                 parameter.Id = id;
@@ -531,8 +563,8 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
                 parameter.HasNoRevitValue = (flags & ParameterFlags.Missing) != 0;
                 parameter.HasResolvedZeroElementId = (flags & ParameterFlags.ResolvedZero) != 0;
                 parameter.FromNativeFields = (flags & ParameterFlags.Native) != 0;
-                parameter.EqualsNativeFields = (typeAndMarks & EqualsNativeMark) != 0;
-                parameter.ReplacesNativeFields = (typeAndMarks & ReplacesNativeMark) != 0;
+                parameter.EqualsNativeFields = equalsNative;
+                parameter.ReplacesNativeFields = replacesNative;
                 parameters[i] = parameter;
                 if ((flags & ParameterFlags.Metadata) != 0)
                     parameter.RestoreSupplementalMetadata((flags & ParameterFlags.SharedMetadata) != 0
@@ -571,6 +603,13 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
                 continue;
             }
             var flags = (ParameterFlags)header;
+            if (IsExtended(flags))
+            {
+                var extra = (ExtendedFlags)reader.ReadByte();
+                flags &= ~ParameterFlags.SharedMetadata;
+                if ((extra & ExtendedFlags.Metadata) != 0) flags |= ParameterFlags.Metadata;
+                if ((extra & ExtendedFlags.SharedMetadata) != 0) flags |= ParameterFlags.SharedMetadata;
+            }
             int id = reader.ReadInt32();
             if (id < 0) builtIns?.TryAdd(id, start + index);
             else if (id > 0 && missing != null && missing.Remove(id) && missing.Count == 0) return;

@@ -191,7 +191,8 @@ internal static class StairComponentSource
                     || element.SerializedOwningElementId != parent.Id
                     || element.SerializedOwnElementClassId != typed[child])) continue;
             parent.SerializedStairCore = listed.Select(child => new CoreComponent(child, typed[child])).ToArray();
-            parent.SerializedStairCopyLevelIds = membership.MultistoryCopyLevelIds;
+            // The levels of the copies are withheld while a competing root could be uncounted.
+            parent.SerializedStairCopyLevelIds = state.StairRootCountIncomplete ? null : membership.MultistoryCopyLevelIds;
         }
     }
 

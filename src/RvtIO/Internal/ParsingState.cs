@@ -7,6 +7,8 @@ namespace RvtIO.Internal;
 internal class ParsingState : JsonReadFacts
 {
     internal bool KeepExportProvenance { get; init; } = true;
+    /// <summary>The read builds a scene: parameters that a rule for the exports replaces keep the stored value.</summary>
+    internal bool SceneOnly { get; init; }
     internal Action<Model.Element>? ArchiveSceneParameters { get; init; }
     internal UserParameterCatalog? UserParameters { get; set; }
     internal Dictionary<uint, TfBlockDeserializer.RegionSketch> FilledRegionSketches { get; } = new();
@@ -227,6 +229,17 @@ internal class ParsingState : JsonReadFacts
     /// <summary>The axis-aligned outline the ElementHeader of the element's records stores (see <see cref="Parsing.ElementHeaderCategory"/>):
     /// a verdict when the records agree it is there or agree there is none, null when they disagree or no record was read.</summary>
     public Dictionary<uint, Parsing.ElementHeaderBox?> HeaderBoundingBoxes { get; private set; } = new();
+
+    /// <summary>Makes room in the header tables the walk fills for nearly every record. Left to grow by doubling, each would be
+    /// up to half empty at the peak of the read. The root-populated tables grow on demand because the number of roots is not
+    /// known before the walk.</summary>
+    internal void ReserveWalkTables()
+    {
+        int records = Records.Count;
+        HeaderCategories.EnsureCapacity(records);
+        HeaderDesignOptions.EnsureCapacity(records);
+        HeaderBoundingBoxes.EnsureCapacity(records);
+    }
 
     internal void ReleaseSceneHeaderBoundingBoxes()
     {
@@ -782,6 +795,9 @@ internal class ParsingState : JsonReadFacts
 
     public Dictionary<uint, int>? ElemRecOwningElementIds { get; set; }
     public Dictionary<uint, StairComponentSource.MembershipRoot> StairMembershipRoots { get; } = new();
+    /// <summary>Set when a partition could not be counted for stair roots, so a competing root may be missing and
+    /// the stairs keep no copies on their levels.</summary>
+    internal bool StairRootCountIncomplete { get; set; }
     public Dictionary<uint, StairComponentSource.ElementClassRoot> OwnedElementClassRoots { get; } = new();
     /// <summary>Stair membership roots and class roots the source-schema walk seeded, and the partition of the one root it read
     /// of each of those elements (null in a stream read without framing). The later framed walk counts that frame once; any other

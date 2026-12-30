@@ -17,7 +17,8 @@ public class WideNativeParamsTests
         NamedParamId = 10, FamilyParamsId = 11, InlineParamsId = 12, QueuedParamsId = 13, XyzId = 14, CalculationPointId = 15, RegenHolderId = 16,
         PlainPointId = 17, PlanePointId = 18, BaseRailingAttrId = 19, StairsRailingAttrId = 20, OtherAttrId = 21,
         SymbolId = 23, MullionTypeId = 24, SweepTypeId = 25, PanelTypeId = 26,
-        SpacingInstanceId = 27, WallGridDriverId = 28, OtherGridDriverId = 29, SpacingRuleId = 30, DrivenId = 31, ArcWallGridDriverId = 32;
+        SpacingInstanceId = 27, WallGridDriverId = 28, OtherGridDriverId = 29, SpacingRuleId = 30, DrivenId = 31, ArcWallGridDriverId = 32,
+        RectMullionProfileId = 33, CornerMullionProfileId = 34;
 
     private static SchemaField Field(string name, byte type, byte mods = 0, int? reference = null, int? fixedCount = null) =>
         new(name, type, mods, 0, fixedCount, reference, null, null);
@@ -48,7 +49,10 @@ public class WideNativeParamsTests
             new(StairsRailingAttrId, "StairsRailingAttr", BaseRailingAttrId, 1, [], []),
             new(OtherAttrId, "OtherAttr", 0, 1, [Field("m_topRailHeight", 7)], []),
             new(SymbolId, "Symbol", 0, 1, [Field("m_renderStyleId", 14, 0, ElementIdId)], []),
-            new(MullionTypeId, "SysMullionFamSym", SymbolId, 1, [Field("m_profileId", 14, 0, ElementIdId), Field("m_position", 1)], []),
+            new(RectMullionProfileId, "SysRectMullionProfile", 0, 1, [], []),
+            new(CornerMullionProfileId, "SysLMullionProfile", 0, 1, [], []),
+            new(MullionTypeId, "SysMullionFamSym", SymbolId, 1,
+                [Field("m_sysProfile", 14, 1), Field("m_profileId", 14, 0, ElementIdId), Field("m_position", 1)], []),
             new(SweepTypeId, "CorniceAttr", SymbolId, 1, [], []),
             new(PanelTypeId, "SysPanelFamSym", SymbolId, 1, [], []),
             new(SpacingInstanceId, "SpacingRuleInst", 0, 1,
@@ -272,8 +276,12 @@ public class WideNativeParamsTests
     [Fact]
     public void Build_KeepsTheMaterialTheProfileAndThePositionOfAMullionType_TheMaterialOfAPanelType_AndNoMaterialOfAnotherType()
     {
-        var fields = Params.Build(Walk(MullionTypeId, w => { w.Write(77L); w.Write(-3L); w.Write((byte)1); }), MullionTypeId)!.Fields;
+        var fields = Params.Build(Walk(MullionTypeId, w =>
+        {
+            w.Write(77L); w.Write(1u); w.Write((ushort)RectMullionProfileId); w.Write(-3L); w.Write((byte)1);
+        }), MullionTypeId)!.Fields;
         Assert.Equal(77, fields["106:m_renderStyleId"]);
+        Assert.Equal(TfClassNames.IdOf("SysRectMullionProfile"), fields["3910:m_sysProfile"]);
         Assert.Equal(-3, fields["3910:m_profileId"]);
         Assert.Equal(1, fields["3910:m_position"]);
         Assert.Equal(78, Params.Build(Walk(PanelTypeId, w => w.Write(78L)), PanelTypeId)!.Fields["106:m_renderStyleId"]);
@@ -337,6 +345,34 @@ public class WideNativeParamsTests
         Assert.False(rule.Fields.ContainsKey("1169#0:m_layoutType"));
         Assert.False(rule.Fields.ContainsKey("1169#0:m_adjustBorder"));
         Assert.False(rule.DoubleFields.ContainsKey("1169#0:m_spacing"));
+    }
+
+    [Theory]
+    [InlineData(RectMullionProfileId, 0, -3)]
+    [InlineData(RectMullionProfileId, 1, -2)]
+    // a byte that names neither position
+    [InlineData(RectMullionProfileId, 2, null)]
+    [InlineData(RectMullionProfileId, 255, null)]
+    [InlineData(CornerMullionProfileId, 0, null)]
+    public void Build_KeepsTheOwnedProfilePointerAndItsPositionIsSetOnlyForANonCornerMullion(int profileClass, int stored, int? position)
+    {
+        var native = Params.Build(Walk(MullionTypeId, w =>
+        {
+            w.Write(77L); w.Write(1u); w.Write((ushort)profileClass); w.Write(-3L); w.Write((byte)stored);
+        }), MullionTypeId)!;
+        Assert.Equal(TfClassNames.IdOf(profileClass == RectMullionProfileId ? "SysRectMullionProfile" : "SysLMullionProfile"),
+            native.Fields["3910:m_sysProfile"]);
+        Assert.Equal(stored, native.Fields["3910:m_position"]);
+
+        const int typeId = 30;
+        var type = new Element { Id = typeId, CategoryId = -2000171 };
+        var state = new ParsingState();
+        state.NativeParams[typeId] = native;
+        state.ElemClassIdx[typeId] = 3910;
+        ElementBuilder.ApplyNativeParams(new RevitFileInfo { Elements = [type] }, state);
+        Assert.Equal(-3, type.Parameters.Single(p => p.Id == -1007361).Value);
+        Assert.Equal(position, type.Parameters.SingleOrDefault(p => p.Id == -1007362)?.Value);
+        if (position == null) Assert.DoesNotContain(type.Parameters, p => p.Id == -1007362);
     }
 
     [Fact]

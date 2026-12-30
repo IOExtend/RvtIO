@@ -512,6 +512,45 @@ public class ElementMeshesTests
         Assert.Equal(new MeshVector(7, 0, 0), Assert.Single(elements[3].Placements).Transform.Origin);
     }
 
+    /// <summary>The stair of <see cref="MultistoryStair"/> on the levels 10 and 11, where level 11 has no stored elevation and a wall
+    /// based on it starts at 42 ft. Its base offset is <paramref name="offset"/>, or not read when it is null;
+    /// <paramref name="unavailable"/> marks a slot the file has no value for.</summary>
+    private static RvtDocument WallLevelledStair(double? offset, bool unavailable)
+    {
+        var document = MultistoryStair(10, 11);
+        var info = document.RawData;
+        info.Elements.Single(element => element.Id == 11).Parameters.Clear();
+        var wallParameters = new List<Parameter> { new() { Id = -1001107, Value = 11 } };
+        if (offset is double value)
+            wallParameters.Add(new Parameter { Id = -1001108, StorageType = StorageType.Double, Value = value, HasNoRevitValue = unavailable });
+        info.Elements.Add(new Element
+        {
+            Id = 6, CategoryId = -2000011, Category = "OST_Walls",
+            Geometry = new GeometryData { BoundingBox = [0, 0, 42, 1, 1, 52] },
+            Parameters = wallParameters,
+        });
+        ElementBuilder.ApplyComputedHeights(info, null);
+        return document;
+    }
+
+    [Theory]
+    [InlineData(null, false, false)]  // the offset is not read: the wall is taken to start at 42 ft, which the file does not store
+    [InlineData(19.5, false, true)]   // the wall's own offset gives the level 22.5 ft
+    [InlineData(0.0, false, true)]    // a stored zero is the wall's offset
+    [InlineData(0.0, true, false)]    // a zero the file has no value for is an assumed offset
+    public void AStairIsRepeatedOnALevelOnlyWhenItsElevationIsStoredOrRead(double? offset, bool unavailable, bool copied)
+    {
+        var document = WallLevelledStair(offset, unavailable);
+        var elements = ElementMeshes.Extract(document).Elements.ToDictionary(element => element.ElementId);
+
+        // The level reports the elevation the wall suggests either way; only the copy depends on the offset being read.
+        double elevation = 42 - (offset ?? 0);
+        Assert.Equal(elevation, document.GetElement(11)!.LookupParameter(BuiltInParameter.LEVEL_ELEV)!.Value);
+        double[] bottoms = copied ? [10, elevation] : [10];
+        Assert.Equal(bottoms, Bottoms(elements[2]));
+        Assert.Equal(copied ? 2 : 1, elements[3].Placements.Count);
+    }
+
     // ---- triangulation ----
 
     [Theory]

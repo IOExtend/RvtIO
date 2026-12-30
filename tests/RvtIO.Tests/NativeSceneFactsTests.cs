@@ -24,10 +24,10 @@ public class NativeSceneFactsTests
 
     [Theory]
     [InlineData(true, false, new[] { "F90" })]
-    // the exports keep theirs, and a value of the instances is not the type's
-    [InlineData(false, false, new string[0])]
+    [InlineData(false, false, new[] { "F90" })]
+    // a value of the instances is not the type's
     [InlineData(true, true, new string[0])]
-    public void TypeTableGivesASceneItsFireRating(bool sceneOnly, bool ofInstances, string[] expected)
+    public void FireRatingOfAFamilyTypeIsReadFromItsTable(bool sceneOnly, bool ofInstances, string[] expected)
     {
         var type = new Element { Id = 10, CategoryId = -2000014 };
         var native = new TfBlockDeserializer.NativeParams();
