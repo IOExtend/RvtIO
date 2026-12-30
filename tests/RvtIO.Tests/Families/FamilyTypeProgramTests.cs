@@ -55,7 +55,7 @@ public partial class FamilyTypeProgramTests
     // (FaceMaterialParameters) are checked in C#, which writes the refusal of each type that stores a material for one. The places a
     // type holds where they are stored (HoldOrder) are found in C#, which writes them as "holds"; the page anchors them.
     [InlineData(typeof(FamilyModel),
-        "Apart ArcEnds Combinations CutForms Equations Extrusions FaceMaterialParameters Guides HeldPlanes HoldOrder Meetings Placements Places ProfileFormulas Revolutions Stays Sweeps UnseenExtrusions UnseenRevolutions UnseenSweeps Variables VoidCutParameters")]
+        "Apart ArcEnds Combinations CutForms Equations Extrusions FaceMaterialParameters Frozen Guides HeldPlanes HoldOrder Meetings Placements Places ProfileFormulas Revolutions Stays Stored Sweeps TurnedLegs UnseenExtrusions UnseenRevolutions UnseenSweeps Variables VoidCutParameters")]
     [InlineData(typeof(FamilyArcEnd), "Angle CenterU CenterV Radius SourceElementId Span U V")]
     // The angle that measures an arc is a variable the page is given, which puts the ends from the way the arc is drawn (Base).
     [InlineData(typeof(FamilyArcSpan), "Base Factor Variable")]
@@ -81,10 +81,11 @@ public partial class FamilyTypeProgramTests
     // A whole turn is one whose angles the page is not given.
     [InlineData(typeof(FamilyRevolution), "Arcs Axis AxisAlong AxisPosition ElementId EndAngle EndAngleParameterId Gaps IsWholeTurn Lean Loops MaterialParameterId Materials Normal PlanePosition Sense StartAngle StartAngleParameterId VisibilityParameterId")]
     [InlineData(typeof(FamilyCombination), "ElementId Members Spared Voids")]
+    [InlineData(typeof(FamilyStoredPlaces), "MaterialParameterId Parameters Variables VisibilityParameterId Why")]
     // The symbols of a placement are read in C#, which calculates the formulas of the loaded family.
     [InlineData(typeof(FamilyPlacement), "Array Basis ElementId Flex Leg MasterSymbolId Origin Spin SymbolId Turn VisibilityParameterId")]
     // The turn of an instance by a labelled angle: the page turns the basis as C# does (spunBasis).
-    [InlineData(typeof(FamilyAngleTurn), "Across Factor Normal ParameterId Stored")]
+    [InlineData(typeof(FamilyAngleTurn), "Across Directed Factor Normal ParameterId Stored")]
     // The page turns an instance on a leg by what a type gives it; the equations that place it, the planes it is held by and the sign of its far plane are read in C# only.
     [InlineData(typeof(FamilyLegTurn), "Across Along Back Factor LengthParameterId MarkerSign Normal OffLegParameterId OnLegEquation OnMarkerEquation ParameterId RunParameterId Stored")]
     [InlineData(typeof(FamilyStandTurn), "Across AtEnd EndParameterId EndStored Factor Fixed Frame ImageTag LineParameterId LineStart LineStored Normal RevolutionId StartParameterId StartStored Used")]
@@ -1933,6 +1934,34 @@ public partial class FamilyTypeProgramTests
         Assert.Equal([""], AssertSame(prepared, [(Width, 3)]));
         var meshes = Assert.Single(ElementMeshes.ComputeShape(prepared, null, new Dictionary<long, double>(), MaterialOf, 0).Elements!).Meshes;
         Assert.Equal([22, 22], meshes.Select(mesh => Math.Round(Area(mesh), 9)));
+    }
+
+    // A member the file stores whole joins as its faces say, for every type, with the member the type moves.
+    [SkippableFact]
+    public void AMemberTheFileStoresWholeIsJoinedAsInCSharp()
+    {
+        FamilyVariable[] variables = [new(0, true), new(3, false), new(0, true), new(1, true), new(0, true), new(2, true)];
+        var box = new FamilyExtrusion(50, [[new(0, 2, -1), new(1, 2, -1), new(1, 3, -1), new(0, 3, -1)]], 2, 4, 5,
+            new Dictionary<FamilyFaceKey, int>(), null, null);
+        // A unit cube two feet high, apart from the box, looking out.
+        GeoFace Face(double[] normal, params double[][] corners) =>
+            new(corners[0], normal) { OuterVertices = [.. corners], NestedRenderStyleId = 7 };
+        var held = new GeoFace[]
+        {
+            Face([0, 0, -1], [8, 0, 0], [8, 1, 0], [9, 1, 0], [9, 0, 0]), Face([0, 0, 1], [8, 0, 2], [9, 0, 2], [9, 1, 2], [8, 1, 2]),
+            Face([0, -1, 0], [8, 0, 0], [9, 0, 0], [9, 0, 2], [8, 0, 2]), Face([0, 1, 0], [8, 1, 0], [8, 1, 2], [9, 1, 2], [9, 1, 0]),
+            Face([-1, 0, 0], [8, 0, 0], [8, 0, 2], [8, 1, 2], [8, 1, 0]), Face([1, 0, 0], [9, 0, 0], [9, 1, 0], [9, 1, 2], [9, 0, 2]),
+        };
+        var model = new FamilyModel(variables, [new([new(1, 1)], Width, 1, 0, 70)], [box])
+        {
+            Combinations = [new(60, [50, 51])],
+            Frozen = new Dictionary<int, IReadOnlyList<GeoFace>> { [51] = held },
+        };
+        var prepared = Cut(model, _ => 7);
+
+        Assert.Equal(["", ""], AssertSame(prepared, [(Width, 3)], [(Width, 4)]));
+        var mesh = Assert.Single(Assert.Single(ElementMeshes.ComputeShape(prepared, null, new Dictionary<long, double> { [Width] = 4 }, MaterialOf, 0).Elements!).Meshes);
+        Assert.Equal(2 * (4 * 1 + 4 * 2 + 1 * 2) + 2 * (1 + 2 + 2), Area(mesh), 1e-9);
     }
 
     // A form that lies wholly inside another adds nothing to the shape: no face of it, and no cavity.

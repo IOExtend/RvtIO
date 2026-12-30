@@ -276,7 +276,7 @@ internal sealed class CompactIfcParameters : ICompactPropertySource
 
         HashSet<int>? stored = null;
         string? operation = ListsOperation(recordClass, category, form) ? "" : null;
-        foreach (Parameter parameter in element.Parameters)
+        foreach (Parameter parameter in element.ReadParameters)
         {
             if (parameter.Id == (int)BuiltInParameter.DOOR_OPERATION_TYPE)
             {

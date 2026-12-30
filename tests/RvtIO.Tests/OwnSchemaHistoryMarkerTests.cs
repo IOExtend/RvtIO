@@ -49,7 +49,7 @@ public class OwnSchemaHistoryMarkerTests
     {
         var floor = WithMarkers(-2000032, ElevationAtTop, ElevationAtBottom);
 
-        ElementBuilder.ApplyComputedHeights(new RevitFileInfo { Elements = [floor] }, State(own));
+        ElementBuilder.ApplyComputedHeights(new RevitFileInfo { Elements = [floor] }, State(own), sceneOnly: false);
 
         Assert.Equal(top, Value(floor, ElevationAtTop));
         Assert.Equal(bottom, Value(floor, ElevationAtBottom));

@@ -10,6 +10,14 @@ API between minor releases.
 
 - The types of a family are now computed, in C# and in the page, in these further cases; before, such a family kept the shape
   stored for every type:
+  - A member of a combination that is not read and that nothing can move is joined by the faces the file stores for it.
+  - A form with a side that is not built (a spline, an ellipse or an arc copied from the edge of a cap) is kept as the file stores
+    it: a type is drawn only where none of its places moves and its visibility and material are as saved.
+  - A guide sketch no longer stops a family with places the relations leave free, where no guide is tied to such a place of a form.
+  - A leg that a label turns about its start by its angle to a short stub, which a locked angle and a length constraint hold, is
+    read with the cuff on the cap at its start, which turns with it; a type that gives the label no angle between nothing and a half
+    turn, or the leg no length, or that moves the plane of a leg with a cuff, is refused. Two such lines that no form stands on
+    are read as no relations.
   - An unlocked alignment between an arc of a filled region and an older arc of a form relates nothing: the region is a drawing that
     follows the form, where no parameter holds a line of it (before, such a family kept the stored shape).
   - A bend that a label turns, whose arc no constraint holds at an end, is read where locks hold an end of the arc level with its
@@ -447,6 +455,12 @@ API between minor releases.
 - Every release is read by the class numbers and field lists its own file stores, with the 4-byte (Revit 2020 to 2023) or 8-byte (Revit 2024 and later) element identifiers it uses; nothing is rewritten into the Revit 2022 layout first. The rewrite lost blocks, failed on some files (`Stream was too long`) and held a second copy of the streams. Block headers keep the file's own size and class tag; a file of 8-byte identifiers is presented to the readers with only the owner of each record and block narrowed to its document-local key. Values the rewrite took from misaligned data (a view crop frame with a denormal origin, a wall cross section of 0 in a release that has none, a parameter definition or a family name taken from a neighbouring string) are now absent, and a block the rewrite lost is now read. A file whose own class schema cannot be read is read as before, without the layout, and keeps `GeometryUndecoded`. The compact and full JSON exports share the main read, by the file's own layout, with the IFC, GLB, CSV and scene exports; where that read decodes no geometry (`GeometryUndecoded`), the compact JSON takes its solid quantities from a second read. Known limits of a file of 8-byte identifiers: the site contour lines of a surface saved in the newest layout (a changed contour wrapper) and the edge history of a roof profile are not read.
 - `RvtReaderOptions.R22Layout` and `PreserveWideLayout`, the `--r22-layout` and `--no-r22-layout` options of the command line tool and the `r22-layout` and `wide-model` progress phases are obsolete: the options are accepted and change nothing, and the phases are no longer reported. The command line tool prints a warning for the two flags. The code that read a file of 8-byte identifiers through the rewrite is removed (the host areas and volumes of Revit 2027 elements are still measured from the solids stored in their own records); `R22Transcoder` stays only for the downgrade writer.
 - Files of other releases than Revit 2022 report what their own records state where a neighbouring string, id or category was reported before: a symbol, a dimension style, a font, a view and a tile pattern type have the name their record stores, an element of a class that declares no name has none, and a parameter defined in the file has its caption (`Caption [id]` where two definitions share it) instead of `Param_<id>`. `--full-json` on its own no longer lists the records of loaded family documents that are not in the element table of a Revit 2020 to 2023 file, as together with the other exports. The output for a Revit 2022 file does not change.
+- The parameters of a scene have the captions and the texts Revit shows: `Unconnected Height` instead of `WALL_USER_HEIGHT_PARAM`, and
+  `Yes`, `Exterior` or the name of a level, a material or a phase. Built-in lengths, areas, volumes and angles the file stores,
+  built-in Yes/No values and known choices, `IfcGUID` and `Export to IFC` are written now; before, all of them were left out. A Yes/No
+  parameter defined by the file is `Yes` or `No` (before, `1` or `0`), and one whose name is not known is left out. The keys and the
+  texts already written under them are the same, and so are the texts of `RvtSceneResult.FamilyTypes`. One
+  exception: a level, a material or a phase whose id does not fit 32 bits is its name (before, the id).
 - A runtime without vector instructions, such as the WebAssembly of NativeAOT, searches the streams of a model eight bytes at a
   time instead of one. The results are the same.
 - In the browser the scan of the element records can run in the workers of the reader. Without them, or when they fail, the reader
@@ -468,6 +482,9 @@ API between minor releases.
 
 ### Fixed
 
+- A scene read from a file or a stream (`RvtSceneReader.Read(path)`, `ReadStream`) lists the numbers and texts of the parameters a
+  family defines. The reader dropped them, because it told only a Yes/No and a material from the definition of such a parameter. A
+  scene of a document that is already open (`Read(RvtDocument)`, `--scene`) still leaves them out.
 - The IFC width, height and depth of a hosted opening describe the cut in the frame of its wall in two more cases. In a wall
   written without an IFC axis the direction of the wall was turned twice. In a curved wall the sides of the opening were measured
   along the model axes; they are now measured along the wall, vertically and across it. A door or window in a plain curved wall

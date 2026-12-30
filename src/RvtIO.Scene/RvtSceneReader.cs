@@ -28,13 +28,11 @@ namespace RvtIO.Scene;
 /// <c>revit:instance</c>; the parameters of its type are the property set <c>revit:type</c>, one set shared by every element of
 /// the type. A parameter whose value the reader only estimates (<see cref="Parameter.IsApproximate"/>) is left out. The key of
 /// a built-in parameter is <c>revit:bip:&lt;id&gt;</c>, other parameters have no key.</para>
-/// <para>Values are text: the display string of <see cref="Parameter.AsValueString()"/>, with the invariant culture, and only
-/// where it is the text Revit shows. A string is the stored text; a double is its value in the display unit and the unit symbol
-/// (<c>3200.4 mm</c>) when the unit comes from the parameter's measurement spec and is mm, m², m³, ° or A, the units whose
-/// factor converts Revit's internal unit, and is left out otherwise (no spec, as for every built-in double, whose unit the
-/// reader only guesses from the parameter name, or a unit the reader converts with a factor that is not Revit's); an integer of a shared, project or family
-/// parameter (a plain integer or a Yes/No, shown as 1 or 0) is the number in decimal; a built-in integer, which may be an
-/// enumeration, and an element id are left out. Typed property values are not written.</para>
+/// <para>The name of a parameter is the caption Revit shows in English. Its value is the text Revit shows, with the invariant culture and
+/// a metric unit, and only where that text is known: a string is the stored text; a double is its value in the unit of the parameter's
+/// spec and the unit symbol (<c>3200.4 mm</c>); an integer is Yes or No, a number, or the text of a choice; a reference is the name of the
+/// level, material or phase. A built-in number, integer or reference that the reader only fills in, neither stored in the file nor derived exactly from
+/// it, is left out. Typed property values are not written.</para>
 /// </remarks>
 public static class RvtSceneReader
 {
@@ -327,6 +325,7 @@ public static class RvtSceneReader
             symbols[symbolId] = AddGeometries(scene, symbolMeshes, default, scratch)
                 .Select(mesh => (mesh.GeometryId, MaterialOf(mesh.MaterialId))).ToList();
 
+        var parameters = new SceneParameters(document);
         var typeSets = new Dictionary<int, int?>();
         var coverage = new Dictionary<MeshCoverage, int>();
         var incomplete = new List<string>(meshes.FamilyGaps);
@@ -350,12 +349,12 @@ public static class RvtSceneReader
             if (sceneElement.SourceId == null) withoutUniqueId++;
             if (element != null)
             {
-                if (AddPropertySet(scene, "Instance", "revit:instance", element.ReadParameters, element) is int instanceSet)
+                if (AddPropertySet(scene, "Instance", "revit:instance", parameters.Read(element, isType: false), element) is int instanceSet)
                     sceneElement.PropertySetIds.Add(instanceSet);
                 if (document.GetTypeElement(element) is { } type)
                 {
                     if (!typeSets.TryGetValue(type.Id, out int? typeSet))
-                        typeSets[type.Id] = typeSet = AddPropertySet(scene, "Type", "revit:type", type.ReadParameters);
+                        typeSets[type.Id] = typeSet = AddPropertySet(scene, "Type", "revit:type", parameters.Read(type, isType: true));
                     if (typeSet is int set) sceneElement.PropertySetIds.Add(set);
                 }
             }
@@ -661,25 +660,14 @@ public static class RvtSceneReader
         element?.CategoryId is int id && ((BuiltInCategory)id).TryGetCategoryName(out string? name) ? name : element?.Category ?? string.Empty;
 
     /// <summary>Adds the set of the parameters that have a value the file stores; null when none has.</summary>
-    private static int? AddPropertySet(SceneDocument scene, string name, string key, IReadOnlyList<Parameter> parameters,
+    private static int? AddPropertySet(SceneDocument scene, string name, string key, List<SceneProperty> parameters,
         Element? source = null)
     {
         var properties = new List<SceneProperty>();
         AddSourceId("Revit Element ID", source?.SourceElementId);
         AddSourceId("Revit Type ID", source?.SourceTypeId);
         AddSourceId("Revit Host ID", source?.SourceHostId);
-        foreach (var parameter in parameters)
-        {
-            // An approximate or unset parameter is a reader estimate or placeholder, not a value stored in Revit.
-            if (!parameter.HasRevitValue) continue;
-            if (DisplayText(parameter) is not { } text) continue;
-            properties.Add(new SceneProperty
-            {
-                Name = parameter.DefinitionName ?? parameter.Id.ToString(CultureInfo.InvariantCulture),
-                Key = parameter.Id < 0 ? "revit:bip:" + parameter.Id.ToString(CultureInfo.InvariantCulture) : null,
-                Value = SceneValue.FromText(text),
-            });
-        }
+        properties.AddRange(parameters);
         if (properties.Count == 0) return null;
         int id = scene.PropertySets.Count + 1;
         scene.PropertySets.Add(new ScenePropertySet { Id = id, Name = name, Key = key, Properties = properties });
@@ -694,7 +682,7 @@ public static class RvtSceneReader
 
     /// <summary>The display string of the value as <see cref="Parameter.AsValueString()"/> gives it, with the invariant culture;
     /// null when the public API gives no display string that is exactly the one Revit shows.</summary>
-    private static string? DisplayText(Parameter parameter) => parameter.StorageType switch
+    internal static string? DisplayText(Parameter parameter) => parameter.StorageType switch
     {
         StorageType.String => parameter.Value as string,
         // The unit form of AsValueString, with a unit resolved from the parameter's measurement spec. Without a spec (every
@@ -703,8 +691,7 @@ public static class RvtSceneReader
             && ExactUnits.TryGetValue(unit, out double exact) && parameter.ConversionFactor == exact
             && !spec.Contains(":surfaceAreaPerUnitLength-", StringComparison.Ordinal)
             => string.Create(CultureInfo.InvariantCulture, $"{value * exact:G6} {unit}"),
-        // A user parameter that stores an integer is an Integer or a Yes/No, both shown by AsValueString as the number. A
-        // built-in one may be an enumeration, which the public API cannot tell from a number, so it is left out.
+        // A user parameter that stores an integer is an Integer or a Yes/No, both shown by AsValueString as the number.
         StorageType.Integer when parameter.Id > 0 && parameter.Value is int value => value.ToString(CultureInfo.InvariantCulture),
         StorageType.ElementId => parameter.SourceElementId,
         // An ElementId: the public API does not give the name Revit shows for the referenced element.

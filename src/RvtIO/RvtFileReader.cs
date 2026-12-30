@@ -327,6 +327,7 @@ public partial class RvtFileReader
             Chunks = chunks,
             NativeParams = new(chunks.Store),
             KeepExportProvenance = _options.ArchiveSceneGeometry == null,
+            SceneOnly = _options.SceneOnly,
             ArchiveSceneParameters = _options.ArchiveSceneParameters,
             OwnPartitionWallParts = ownPartitionWallParts,
             TfClassSchemas = tfSchemas ?? new(),
@@ -492,13 +493,16 @@ public partial class RvtFileReader
         UserParameterCatalog? userParameters = null;
         if (stringScan != null)
         {
-            if (needsUserParameters) userParameters = UserParameterCatalog.Build(state);
+            BuildUserParameters();
         }
         else
         {
             ScanElementStrings();
-            if (needsUserParameters) userParameters = UserParameterCatalog.Build(state);
+            BuildUserParameters();
         }
+
+        void BuildUserParameters() => state.UserParameters = userParameters =
+            needsUserParameters ? UserParameterCatalog.Build(state) : UserParameterCatalog.BuildDefinitions(state);
 
         void ScanElementStrings()
         {
@@ -1569,7 +1573,8 @@ public partial class RvtFileReader
             diag?.WriteLine($"Sketch topology: {sketchOwners} owners, " +
                 $"{rvtInfo.Elements.Where(e => e.SketchLoops != null).Sum(e => e.SketchLoops!.Count)} loops");
 
-        rvtInfo.UserParameters = state.KeepExportProvenance ? userParameters : null;
+        // The values are with the elements now; only an export looks them up again.
+        rvtInfo.UserParameters = state.UserParameters = state.KeepExportProvenance ? userParameters : userParameters?.DefinitionsOnly();
         rvtInfo.LeftOutByView.Clear();
         rvtInfo.PhaseGroups = null;
         finalizationProgress?.Invoke();

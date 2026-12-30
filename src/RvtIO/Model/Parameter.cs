@@ -126,7 +126,8 @@ namespace RvtIO.Model
         private int _bits;
         private const int StorageTypeMask = 0xFF;
         private const int ReadOnlyFlag = 1 << 8, ApproximateFlag = 1 << 9, NativeFieldsFlag = 1 << 10,
-            NoRevitValueFlag = 1 << 11, ResolvedZeroElementIdFlag = 1 << 12, MeasuredFlag = 1 << 13;
+            NoRevitValueFlag = 1 << 11, ResolvedZeroElementIdFlag = 1 << 12, NativeValueFlag = 1 << 13,
+            ReplacedNativeValueFlag = 1 << 14, MeasuredFlag = 1 << 15;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private bool Has(int flag) => (_bits & flag) != 0;
@@ -327,6 +328,12 @@ namespace RvtIO.Model
         /// <summary>The value is measured on the stored solids of a file read by its own schema; no other rule gave the element one.</summary>
         [System.Text.Json.Serialization.JsonIgnore]
         internal bool IsMeasuredOnSolids { get => Has(MeasuredFlag); set => Set(MeasuredFlag, value); }
+
+        /// <summary>The value was there before <c>ApplyNativeParams</c>, which found the same one in the file.</summary>
+        internal bool EqualsNativeFields { get => Has(NativeValueFlag); set => Set(NativeValueFlag, value); }
+
+        /// <summary>A later rule of the reader put its own value in place of a stored value or of a default it read before.</summary>
+        internal bool ReplacesNativeFields { get => Has(ReplacedNativeValueFlag); set => Set(ReplacedNativeValueFlag, value); }
 
         /// <summary>True when the parameter slot exists on the element with a synthesized default or
         /// unset sentinel, rather than a value stored or computed in Revit.</summary>
