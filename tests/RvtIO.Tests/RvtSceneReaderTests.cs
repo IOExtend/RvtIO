@@ -1799,7 +1799,7 @@ public class RvtSceneReaderTests
         Assert.Equal(2, wall.PropertySetIds.Count);
         var instance = document.PropertySets.Single(set => set.Id == wall.PropertySetIds[0]);
         Assert.Equal("revit:instance", instance.Key);
-        var comments = instance.Properties.Single(property => property.Name == "ALL_MODEL_INSTANCE_COMMENTS");
+        var comments = instance.Properties.Single(property => property.Name == "Comments");
         Assert.Equal("revit:bip:-1010106", comments.Key);
         Assert.Equal(SceneValue.FromText("Outer leaf"), comments.Value);
         var height = instance.Properties.Single(property => property.Name == "Clear height");
@@ -1892,7 +1892,7 @@ public class RvtSceneReaderTests
     }
 
     [Fact]
-    public void ElementIdValueIsLeftOut()
+    public void ReferenceToAnElementTheDocumentDoesNotHaveIsLeftOut()
     {
         var level = Bip(BuiltInParameter.WALL_BASE_CONSTRAINT, 311, StorageType.ElementId);
         var material = User(903, "Finish", Concrete, StorageType.ElementId);
@@ -1902,17 +1902,18 @@ public class RvtSceneReaderTests
     }
 
     [Fact]
-    public void YesNoOfAUserParameterIsTheNumberTheApiShows()
+    public void IntegerOfAUserParameterWithoutADefinitionIsTheNumberTheApiShows()
     {
+        // Without its definition an integer cannot be told from a Yes/No.
         var external = User(904, "Is external", 1);
-        // A built-in integer may be an enumeration, which the public API cannot tell from a number or a Yes/No: left out.
+        // Not a value the file stores.
         var roomBounding = Bip(BuiltInParameter.WALL_ATTR_ROOM_BOUNDING, 1);
         var document = MapOne(new Element { Id = Wall, UniqueId = "w", Parameters = [external, roomBounding, User(905, "Count", -12)] });
         var texts = Texts(document);
         Assert.Equal(external.AsValueString(), texts["Is external"]);
         Assert.Equal("1", texts["Is external"]);
         Assert.Equal("-12", texts["Count"]);
-        Assert.DoesNotContain("WALL_ATTR_ROOM_BOUNDING", texts.Keys);
+        Assert.DoesNotContain("Room Bounding", texts.Keys);
         Assert.Empty(document.Validate());
     }
 

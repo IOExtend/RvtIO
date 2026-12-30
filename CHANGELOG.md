@@ -452,6 +452,12 @@ API between minor releases.
 
 ### Changed
 
+- The parameters of a scene have the captions and the texts Revit shows: `Unconnected Height` instead of `WALL_USER_HEIGHT_PARAM`, and
+  `Yes`, `Exterior` or the name of a level, a material or a phase. Built-in lengths, areas, volumes and angles the file stores,
+  built-in Yes/No values and known choices, `IfcGUID` and `Export to IFC` are written now; before, all of them were left out. A Yes/No
+  parameter defined by the file is `Yes` or `No` (before, `1` or `0`), and one whose name is not known is left out. The keys and the
+  texts already written under them are the same, and so are the texts of `RvtSceneResult.FamilyTypes`. One
+  exception: a level, a material or a phase whose id does not fit 32 bits is its name (before, the id).
 - A runtime without vector instructions, such as the WebAssembly of NativeAOT, searches the streams of a model eight bytes at a
   time instead of one. The results are the same.
 - In the browser the scan of the element records can run in the workers of the reader. Without them, or when they fail, the reader
@@ -473,6 +479,9 @@ API between minor releases.
 
 ### Fixed
 
+- A scene read from a file or a stream (`RvtSceneReader.Read(path)`, `ReadStream`) lists the numbers and texts of the parameters a
+  family defines. The reader dropped them, because it told only a Yes/No and a material from the definition of such a parameter. A
+  scene of a document that is already open (`Read(RvtDocument)`, `--scene`) still leaves them out.
 - The IFC width, height and depth of a hosted opening describe the cut in the frame of its wall in two more cases. In a wall
   written without an IFC axis the direction of the wall was turned twice. In a curved wall the sides of the opening were measured
   along the model axes; they are now measured along the wall, vertically and across it. A door or window in a plain curved wall
