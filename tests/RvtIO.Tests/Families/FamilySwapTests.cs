@@ -27,7 +27,7 @@ public class FamilySwapTests
     private static (NestedShape? Shape, NestedFamilyData Chosen) Swap(double savedDepth = 3, double? chosenDepth = 3,
         string widthName = "Width", bool twice = false, bool otherBinding = false, bool finished = false, bool finishGiven = false,
         bool turned = false, string other = "", bool shared = false, string? spec = null, bool driven = false, bool reporting = false,
-        int? ownMaterial = null, int styleMaterial = 0)
+        int? ownMaterial = null, int style = -1, int hostStyleMaterial = 0, bool undefinedSelfPairs = false)
     {
         var saved = Family(900, new() { [SavedWidth] = Width, [SavedDepth] = Depth },
             (Width, "Width", StorageType.Double), (Depth, "Depth", StorageType.Double));
@@ -54,6 +54,14 @@ public class FamilySwapTests
             };
             chosen = taken with { Formulas = new FamilyFormulas(null!, null!, rows, []) };
         }
+        if (undefinedSelfPairs)
+            chosen = chosen with
+            {
+                Link = chosen.Link with
+                {
+                    HostToNested = new Dictionary<long, long>(chosen.Link.HostToNested) { [SavedWidth] = SavedWidth, [SharedId] = SharedId },
+                },
+            };
         var model = new FamilyModel([], [], []);
         if (finished)
         {
@@ -64,7 +72,10 @@ public class FamilySwapTests
         var shape = new NestedShape
         {
             Link = chosen.Link, Model = model, Formulas = chosen.Formulas, TypeValues = new Dictionary<long, double>(),
-            Matched = other == "unmatched" ? [] : [(Form, default, new GeoFace([0, 0, 0], [0, 0, 1]) { RenderStyleId = ownMaterial })],
+            Matched = other == "unmatched" ? [] : [(Form, default, new GeoFace([0, 0, 0], [0, 0, 1])
+            {
+                RenderStyleId = ownMaterial, GeometryStyle = style,
+            })],
             IsCutter = other == "cutter",
         };
         var symbol = new FamilySymbolRecord(ChosenSymbol, 901, otherBinding ? [new(ChosenSymbol, ChosenDepth, HostWidth)] : [],
@@ -98,7 +109,8 @@ public class FamilySwapTests
             Link = saved.Link, Model = new FamilyModel([], [], []), Formulas = saved.Formulas, TypeValues = new Dictionary<long, double>(),
             TurnedBy = other == "turned profile" ? SavedDepth : null,
         };
-        return (FamilyNested.Swapped(shape, was, saved, chosen, symbol, placement, host, _ => styleMaterial), chosen);
+        return (FamilyNested.Swapped(shape, was, saved, chosen, symbol, placement, host,
+            face => face.GeometryStyle > 0 ? hostStyleMaterial : 0), chosen);
     }
 
     [Fact]
@@ -180,15 +192,35 @@ public class FamilySwapTests
 
     // A face names its material by an id of the document of the chosen family, which may be any other element of the host.
     [Theory]
-    [InlineData(null, 0, false, true)]
-    [InlineData(-1, 0, false, true)]
-    [InlineData(68, 0, false, false)]
+    [InlineData(null, -1, false, true)]
+    [InlineData(-1, -1, false, true)]
+    [InlineData(68, -1, false, false)]
     [InlineData(null, 68, false, false)]
     // The host gives the face its material: the one it has in the document of the chosen family is not taken.
-    [InlineData(68, 0, true, true)]
+    [InlineData(68, -1, true, true)]
     [InlineData(68, 68, true, false)]
     public void AMaterialOfTheDocumentOfTheChosenFamilyIsRefused(int? own, int style, bool given, bool taken) =>
-        Assert.Equal(taken, Swap(finished: given, finishGiven: given, ownMaterial: own, styleMaterial: style).Shape != null);
+        Assert.Equal(taken, Swap(finished: given, finishGiven: given, ownMaterial: own, style: style).Shape != null);
+
+    // A graphics style names an element of the document of the chosen family; whether it gives a material there cannot be
+    // told from the host's style, so a chosen style is refused whatever a host style with that id gives.
+    [Theory]
+    [InlineData(0)]
+    [InlineData(900)]
+    public void AChosenGraphicsStyleIsRefusedWhateverTheHostStyleGives(int hostStyleMaterial) =>
+        Assert.Null(Swap(style: 68, hostStyleMaterial: hostStyleMaterial).Shape);
+
+    // A shared parameter that the chosen family does not define is still a self-pair of its record; the saved family's
+    // parameter of that id is paired with the chosen one of its name, and the undefined self-pair is left out.
+    [Fact]
+    public void AnUndefinedSharedSelfPairDoesNotBlockAPairingByName()
+    {
+        var (shape, _) = Swap(undefinedSelfPairs: true);
+
+        Assert.NotNull(shape);
+        Assert.Equal(OtherWidth, shape!.Link.HostToNested[SavedWidth]);
+        Assert.False(shape.Link.HostToNested.ContainsKey(SharedId));
+    }
 
     [Fact]
     public void AnInstanceThatTurnsIsNotSwapped() => Assert.Null(Swap(turned: true).Shape);
