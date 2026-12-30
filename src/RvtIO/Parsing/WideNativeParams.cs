@@ -140,7 +140,8 @@ internal sealed partial class WideNativeParams
                     or "CompoundStructure" or "RectangularGrid")
             && IfcHostKey(declaring, field) is { } ifcHostKey) return ifcHostKey;
         if (_captureIfcHostMetadata && IfcSymbolKey(declaring, field) is { } ifcSymbolKey) return ifcSymbolKey;
-        if (_captureCurveLengths && (declaring.Name, field.Name) is
+        // The System Length of a framing member (scene) needs the same curve fields as the curve-length option.
+        if ((_captureCurveLengths || _captureSceneMetadata) && (declaring.Name, field.Name) is
             ("GCurve", "m_endParams") or ("GArc", "m_radius") or ("GEllipse", "m_xLen" or "m_yLen"))
             return field.Name == "m_endParams" ? LineKeyPrefix + field.Name : field.Name;
         return null;
