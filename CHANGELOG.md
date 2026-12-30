@@ -6,6 +6,16 @@ API between minor releases.
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-30
+
+### Before upgrading
+
+- `RvtReaderOptions.R22Layout`, `RvtReaderOptions.PreserveWideLayout`, `--r22-layout` and `--no-r22-layout` are obsolete. They are
+  still accepted and change nothing: a file of any release is always read by the class schema it stores.
+- `RvtDocument.Open` with the default options takes about twice the memory at its peak for files that were rewritten into the
+  Revit 2022 layout before, because it now decodes geometry and blocks it used to leave out. Two public Revit 2025 projects
+  peaked at about 340 and 295 MB of managed heap, against 171 and 162 MB before this change.
+
 ### Added
 
 - The types of a family are now computed, in C# and in the page, in these further cases; before, such a family kept the shape
