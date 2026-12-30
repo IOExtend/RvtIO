@@ -222,7 +222,7 @@ internal static partial class Program
             return 1;
         }
 
-        if (!RvtIO.Cli.JsonClassPrefixOption.TryParse(args, out string jsonClassPrefix, out string? jsonClassPrefixError))
+        if (!RvtIO.Cli.JsonClassPrefixOption.TryParse(args, out string jsonClassPrefix, out string? jsonClassPrefixError, ValueCount))
         {
             Console.Error.WriteLine(jsonClassPrefixError);
             return 1;
@@ -547,21 +547,20 @@ internal static partial class Program
         return value;
     }
 
-    // A value may itself resemble a switch (for example a diagnostic search string).
-    // Consume option values before recognizing the full JSON indentation switch.
+    // How many arguments after args[i] are its values. A value may itself resemble an option (for example a diagnostic
+    // search string), so values are consumed before the class prefix and the indentation switch are recognized.
+    private static int ValueCount(string[] args, int i)
+    {
+        if (args[i] == "--compact-json")
+            return i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal) ? 1 : 0;
+        if (OneValueOptions.Contains(args[i])) return 1;
+        return TwoValueOptions.Contains(args[i]) ? 2 : 0;
+    }
+
     private static bool ReadJsonIndentSwitch(string[] args)
     {
-        for (int i = 1; i < args.Length; i++)
-        {
-            string arg = args[i];
-            if (arg == "--json-indent") return true;
-            if (arg == "--compact-json")
-            {
-                if (i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal)) i++;
-            }
-            else if (OneValueOptions.Contains(arg)) i++;
-            else if (TwoValueOptions.Contains(arg)) i += 2;
-        }
+        for (int i = 1; i < args.Length; i += 1 + ValueCount(args, i))
+            if (args[i] == "--json-indent") return true;
         return false;
     }
 

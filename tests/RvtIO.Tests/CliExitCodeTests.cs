@@ -177,6 +177,28 @@ public class CliExitCodeTests
         finally { Directory.Delete(directory, recursive: true); }
     }
 
+    [Fact]
+    public void ClassPrefixTokenUsedAsASearchValueIsNotTheOption()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "rvtio-cli-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            string rvt = Path.Combine(directory, "input.rvt");
+            WriteSyntheticRvt(rvt);
+
+            var (exit, error) = RunWithOutput(rvt, "--find-str", "--json-class-prefix", "--strict");
+            Assert.True(exit == RvtExitCodes.Success, error);
+            Assert.Contains("for '--json-class-prefix'", error);
+
+            // The option itself, after that search value, still needs a value of its own.
+            (exit, error) = RunWithOutput(rvt, "--find-str", "--json-class-prefix", "--json-class-prefix", "--strict");
+            Assert.Equal(RvtExitCodes.Usage, exit);
+            Assert.Contains("--json-class-prefix requires", error);
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
