@@ -614,6 +614,8 @@ internal static class FamilyRelationReader
 
             var bodies = new Dictionary<int, byte[]>();
             var differing = new HashSet<int>();
+            // The elements whose copies that differ in payload disagree about whether a type keeps them.
+            var placementDiffers = new HashSet<int>();
             byte[]? familyBody = null;
             ParameterWriter.ScanPartitions(root, tags, idWidth, (partition, record) =>
             {
@@ -624,7 +626,15 @@ internal static class FamilyRelationReader
                 if ((long)record.Owner == ownerId) { familyBody ??= record.Body.ToArray(); return; }
                 if (Key((long)record.Owner) is not int key || !profile && !elements.ContainsKey(key)) return;
                 if (!bodies.TryGetValue(key, out var first)) bodies.Add(key, record.Body.ToArray());
-                else if (!record.Body.Span.SequenceEqual(first)) differing.Add(key);
+                else if (!record.Body.Span.SequenceEqual(first))
+                {
+                    differing.Add(key);
+                    if (!placementDiffers.Contains(key) && !FamilyRecordReader.AgreeOnPlacement(
+                            FamilyRecordReader.UnplacedOwner(walker.Run(first, 0, first.Length, BinaryPrimitives.ReadUInt16LittleEndian(first))),
+                            FamilyRecordReader.UnplacedOwner(walker.Run(record.Body.ToArray(), 0, record.Body.Length,
+                                BinaryPrimitives.ReadUInt16LittleEndian(record.Body.Span)))))
+                        placementDiffers.Add(key);
+                }
             }, new ParameterWriter.Pending());
 
             foreach (var (key, body) in bodies.OrderBy(pair => pair.Key))
@@ -636,9 +646,9 @@ internal static class FamilyRelationReader
                     _styleTypes[key] = type.Integer;
                 var family = walk.Captures.FirstOrDefault(c => c.AtRoot && c.Key.EndsWith("Element.m_famId", StringComparison.Ordinal));
                 string className = walker.Class(cls)?.Name ?? "?";
-                // The copy a type keeps of what it places is no element of the family (see FamilyRecordReader.Read).
-                if (!differing.Contains(key) && walk.Exact && walk.Captures.Any(c => c.AtRoot && c.Integer > 0
-                        && c.Key.EndsWith("Element.m_unplacedOwnerId", StringComparison.Ordinal))) continue;
+                // The copy a type keeps of what it places is no element of the family (see FamilyRecordReader.Read). Copies
+                // that differ in payload still are, when they agree on the placement.
+                if (!placementDiffers.Contains(key) && FamilyRecordReader.UnplacedOwner(walk) is { Exact: true, Owner: > 0 }) continue;
                 if (className == "FamilySymbol" && (!walk.Exact || differing.Contains(key))
                     && (family.Key == null || family.Integer == -1 || family.Integer == ownerId)) _symbolUnread = true;
                 // The record of another family: the content of a nested one. A symbol of a loaded family belongs to none

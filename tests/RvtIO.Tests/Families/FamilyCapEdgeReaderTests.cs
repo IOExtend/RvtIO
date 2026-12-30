@@ -178,6 +178,40 @@ public class FamilyCapEdgeReaderTests
         }
     }
 
+    // Copies of an element that differ only in their payload are judged by their placement alone: a type keeps the element
+    // when every copy names the same owner. Copies that disagree on the owner, or name none, leave it unrecognised.
+    [Theory]
+    [InlineData(500, 500, false)]
+    [InlineData(500, -1, true)]
+    [InlineData(-1, -1, true)]
+    public void CopiesThatDifferOnlyInPayloadAgreeOnWhatATypeKeeps(long first, long later, bool unrecognised)
+    {
+        string path = TestFiles.Scratch($"cap-edge-reader-{Guid.NewGuid():N}.rfa");
+        try
+        {
+            SyntheticFamilyFile.Write(path, false, 61, 65, ProfileLineId, unplacedOwner: first, laterUnplacedOwner: later,
+                laterProfileOffset: 0.5);
+            using var root = RootStorage.OpenRead(path);
+            var elements = new[] { SweepId, 65 }.ToDictionary(id => id,
+                id => new Element
+                {
+                    Id = id, SerializedFamilyId = OwnerId, NativeRootClassName = id == SweepId ? "SweepElem" : "CurveElem",
+                });
+            var info = new RevitFileInfo { Elements = [.. elements.Values] };
+
+            var family = FamilyRecordReader.Read(root, info, new ElementIdMap([]), OwnerId, null);
+            var records = FamilyRelationReader.Read(root, elements, new ElementIdMap([]), OwnerId, null, [])!;
+
+            Assert.True(family.ElementRecordsRead);
+            Assert.Equal(unrecognised ? [SweepId] : [], family.Elements.Select(fact => fact.ElementId));
+            Assert.Equal(unrecognised, records.UnsupportedContent.Any(content => content == $"record of SweepElem {SweepId}"));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
     [Theory]
     [InlineData(500, false, true)]
     [InlineData(500, true, false)]
@@ -644,7 +678,7 @@ public class FamilyCapEdgeReaderTests
             long sweepProfileSketch = ProfileSketchId, long pathUser = SweepId, bool anchorMember = false,
             bool anchorInTable = false, bool picksAnchor = false, PathDefect defect = PathDefect.None, double profileOffset = 0, bool drawn = false,
             int sketchPlaneOn = 0, double? maxSegment = null, bool spline = false, long unplacedOwner = -1,
-            long? laterUnplacedOwner = null, bool truncateSweep = false)
+            long? laterUnplacedOwner = null, bool truncateSweep = false, double? laterProfileOffset = null)
         {
             byte[] schema = BuildSchema(defect == PathDefect.NoMemberTable);
             using var root = RootStorage.Create(path, OpenMcdf.Version.V4);
@@ -692,7 +726,7 @@ public class FamilyCapEdgeReaderTests
             // A second partition that holds the sweep and the other line again.
             var copies = PartitionStreamEditorTests.MakeStandardBlock(8, keyed: false,
             [
-                ((ulong)SweepId, (ushort)Ids.SweepElem, Sweep(sweepProfileSketch, profileOffset, maxSegment, later)),
+                ((ulong)SweepId, (ushort)Ids.SweepElem, Sweep(sweepProfileSketch, laterProfileOffset ?? profileOffset, maxSegment, later)),
                 ((ulong)otherLineSource, (ushort)Ids.CurveElem, Line(otherLineSource, 62, 0, [3, 0, 0], [4, 0, 0], unplacedOwner: later)),
             ]);
             using (var part = partitions.CreateStream("1"))
