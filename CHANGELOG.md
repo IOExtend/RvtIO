@@ -12,7 +12,6 @@ API between minor releases.
   before, a relation of that content could refuse the type.
 - The types of a family are now computed, in C# and in the page, in these further cases; before, such a family kept the shape
   stored for every type:
-  - A member of a combination that is not read and that nothing can move is joined by the faces the file stores for it.
   - An instance that no type shows and that stretches with the planes of the family it is locked to (its symbol has them another
     distance apart than the symbol it was made from) no longer holds those planes where they are saved, where each of them
     stands or is driven by the planes it is measured to.
@@ -24,7 +23,34 @@ API between minor releases.
   - A type may give an instance of a loaded family another value of a parameter that nothing in the loaded family reads, nor what its
     formulas calculate from it, where a relation of the host measures to a plane of the instance.
   - The one form of a model group is as long as the parameter tied to its start or end makes it, where every group of the family
-    names its type and no other group of that type is placed (before, a type that gives that parameter another value was refused).
+    resolves to one group type and no other group of that type is placed (before, a type that gives that parameter another value was refused).
+
+### Fixed
+
+- A family type is no longer refused because the two stored copies of a material differ, in a fill pattern for example:
+  a material holds no relation of the family and moves no face.
+- The families loaded into a family of a newer file, which names the 64-bit id of each loaded document for its width, are linked
+  to their documents again, and the forms of those families are read for the type computation, as they are for older files. The
+  types that change what such a family is given were refused before. A file with an id of more than 32 bits still reads no such
+  forms; the elements a file lists and its exports are unchanged.
+- A computed type of a family, and its saved one, no longer draws the copies of forms that a model group type keeps beside the groups
+  placed: Revit shows none of them, and relations of such a copy no longer stop a type from being computed.
+
+## [0.11.0] - 2026-12-30
+
+### Before upgrading
+
+- `RvtReaderOptions.R22Layout`, `RvtReaderOptions.PreserveWideLayout`, `--r22-layout` and `--no-r22-layout` are obsolete. They are
+  still accepted and change nothing: a file of any release is always read by the class schema it stores.
+- `RvtDocument.Open` with the default options takes about twice the memory at its peak for files that were rewritten into the
+  Revit 2022 layout before, because it now decodes geometry and blocks it used to leave out. Two public Revit 2025 projects
+  peaked at about 340 and 295 MB of managed heap, against 171 and 162 MB before this change.
+
+### Added
+
+- The types of a family are now computed, in C# and in the page, in these further cases; before, such a family kept the shape
+  stored for every type:
+  - A member of a combination that is not read and that nothing can move is joined by the faces the file stores for it.
   - A form with a side that is not built (a spline, an ellipse or an arc copied from the edge of a cap) is kept as the file stores
     it: a type is drawn only where none of its places moves and its visibility and material are as saved.
   - A guide sketch no longer stops a family with places the relations leave free, where no guide is tied to such a place of a form.
@@ -468,7 +494,7 @@ API between minor releases.
 
 - Every release is read by the class numbers and field lists its own file stores, with the 4-byte (Revit 2020 to 2023) or 8-byte (Revit 2024 and later) element identifiers it uses; nothing is rewritten into the Revit 2022 layout first. The rewrite lost blocks, failed on some files (`Stream was too long`) and held a second copy of the streams. Block headers keep the file's own size and class tag; a file of 8-byte identifiers is presented to the readers with only the owner of each record and block narrowed to its document-local key. Values the rewrite took from misaligned data (a view crop frame with a denormal origin, a wall cross section of 0 in a release that has none, a parameter definition or a family name taken from a neighbouring string) are now absent, and a block the rewrite lost is now read. A file whose own class schema cannot be read is read as before, without the layout, and keeps `GeometryUndecoded`. The compact and full JSON exports share the main read, by the file's own layout, with the IFC, GLB, CSV and scene exports; where that read decodes no geometry (`GeometryUndecoded`), the compact JSON takes its solid quantities from a second read. Known limits of a file of 8-byte identifiers: the site contour lines of a surface saved in the newest layout (a changed contour wrapper) and the edge history of a roof profile are not read.
 - `RvtReaderOptions.R22Layout` and `PreserveWideLayout`, the `--r22-layout` and `--no-r22-layout` options of the command line tool and the `r22-layout` and `wide-model` progress phases are obsolete: the options are accepted and change nothing, and the phases are no longer reported. The command line tool prints a warning for the two flags. The code that read a file of 8-byte identifiers through the rewrite is removed (the host areas and volumes of Revit 2027 elements are still measured from the solids stored in their own records); `R22Transcoder` stays only for the downgrade writer.
-- Files of other releases than Revit 2022 report what their own records state where a neighbouring string, id or category was reported before: a symbol, a dimension style, a font, a view and a tile pattern type have the name their record stores, an element of a class that declares no name has none, and a parameter defined in the file has its caption (`Caption [id]` where two definitions share it) instead of `Param_<id>`. `--full-json` on its own no longer lists the records of loaded family documents that are not in the element table of a Revit 2020 to 2023 file, as together with the other exports. The sheet catalog takes the sheet of a viewport from the owner it stores, so the viewport of a sheet itself is no longer listed on it. The output for a Revit 2022 file does not change.
+- Files of other releases than Revit 2022 report what their own records state where a neighbouring string, id or category was reported before: a symbol, a dimension style, a font, a view and a tile pattern type have the name their record stores, an element of a class that declares no name has none, and a parameter defined in the file has its caption (`Caption [id]` where two definitions share it) instead of `Param_<id>`. `--full-json` on its own no longer lists the records of loaded family documents that are not in the element table of a Revit 2020 to 2023 file, as together with the other exports. The sheet catalog takes the sheet of a viewport from the owner it stores, so the viewport of a sheet itself is no longer listed on it. The output for a Revit 2022 file does not change, except for the area and the perimeter of a floor or ceiling cut by an older shaft opening (see Fixed).
 - The parameters of a scene have the captions and the texts Revit shows: `Unconnected Height` instead of `WALL_USER_HEIGHT_PARAM`, and
   `Yes`, `Exterior` or the name of a level, a material or a phase. Built-in lengths, areas, volumes and angles the file stores,
   built-in Yes/No values and known choices, `IfcGUID` and `Export to IFC` are written now; before, all of them were left out. A Yes/No
@@ -494,19 +520,17 @@ API between minor releases.
   names the characters it has no glyph for and the named fonts it replaces. A font file is embedded once however many
   faces are drawn with it. `RvtIO` and `RvtIO.Cli` packages grow by about 3.1 MB (#469).
 
+- Full JSON dumps (`--json-full` and `--full-json`) omit indentation by default. Add `--json-indent` for the previous formatting; JSON values and order are unchanged (#491).
+
 ### Fixed
 
-- A family type is no longer refused because the two stored copies of a material differ, in a fill pattern for example:
-  a material holds no relation of the family and moves no face.
-- The families loaded into a family of a newer file, which names the 64-bit id of each loaded document for its width, are linked
-  to their documents again, and the forms of those families are read for the type computation, as they are for older files. The
-  types that change what such a family is given were refused before. A file with an id of more than 32 bits still reads no such
-  forms; the elements a file lists and its exports are unchanged.
-- A computed type of a family, and its saved one, no longer draws the copies of forms that a model group type keeps beside the groups
-  placed: Revit shows none of them, and relations of such a copy no longer stop a type from being computed.
 - A scene read from a file or a stream (`RvtSceneReader.Read(path)`, `ReadStream`) lists the numbers and texts of the parameters a
   family defines. The reader dropped them, because it told only a Yes/No and a material from the definition of such a parameter. A
   scene of a document that is already open (`Read(RvtDocument)`, `--scene`) still leaves them out.
+- The type of a curtain wall mullion has its profile (`MULLION_PROFILE`) and, unless it is a corner mullion, its position
+  (`MULLION_POSITION`), in the scene and in the full JSON. In files of Revit 2023 and later it has its material too, also in the
+  compact JSON; before, only a file of Revit 2022 had it. A position other than `Perpendicular to Face` is in the full JSON only,
+  because the text Revit shows for it is not known.
 - The IFC width, height and depth of a hosted opening describe the cut in the frame of its wall in two more cases. In a wall
   written without an IFC axis the direction of the wall was turned twice. In a curved wall the sides of the opening were measured
   along the model axes; they are now measured along the wall, vertically and across it. A door or window in a plain curved wall
