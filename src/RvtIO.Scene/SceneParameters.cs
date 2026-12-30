@@ -189,6 +189,8 @@ internal sealed class SceneParameters
     private bool IsDerived(Element element, string? recordClass, int id)
     {
         if (recordClass == null) return false;
+        // The second reference and computed wall height are legacy fallbacks, not either authored constraint.
+        if (id is (int)BuiltInParameter.WALL_HEIGHT_TYPE or (int)BuiltInParameter.WALL_USER_HEIGHT_PARAM) return false;
         if (element.SillLevelUnknown && id is (int)BuiltInParameter.INSTANCE_SILL_HEIGHT_PARAM
             or (int)BuiltInParameter.INSTANCE_HEAD_HEIGHT_PARAM) return false;
         if (recordClass == "SWall")

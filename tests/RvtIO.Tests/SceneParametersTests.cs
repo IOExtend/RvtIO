@@ -347,6 +347,32 @@ public class SceneParametersTests
     }
 
     [Theory]
+    [InlineData(true, null, null)]
+    [InlineData(false, null, null)]
+    [InlineData(true, -1, "Unconnected")]
+    [InlineData(true, Other, "Up to level: Upper")]
+    public void WallTopConstraintIsNotInferredFromGeneralReferences(bool sceneOnly, int? storedTop, string? text)
+    {
+        var wall = new Element { Id = 1, CategoryId = (int)BuiltInCategory.OST_Walls, NativeRootClassName = "SWall", References = [Level, Other] };
+        var info = new RevitFileInfo { Elements =
+        [
+            wall,
+            new Element { Id = Level, CategoryId = (int)BuiltInCategory.OST_Levels, Name = "Ground" },
+            new Element { Id = Other, CategoryId = (int)BuiltInCategory.OST_Levels, Name = "Upper" },
+        ] };
+        var state = new ParsingState { SceneOnly = sceneOnly };
+        if (storedTop is int id)
+            state.NativeParams[1] = new TfBlockDeserializer.NativeParams { Fields = { ["m_upToLevelId"] = id } };
+        ElementBuilder.ApplyNativeParams(info, state, sceneOnly: sceneOnly);
+        ElementBuilder.EnrichTypeLevelBips(info, state, info.Elements.ToDictionary(element => element.Id));
+
+        Assert.Equal(text, new SceneParameters(RvtDocument.FromInfo(info)).Read(wall, isType: false)
+            .SingleOrDefault(property => property.Name == "Top Constraint")?.Value.Text);
+        if (!sceneOnly)
+            Assert.Equal(Other, wall.ParameterById((int)BuiltInParameter.WALL_HEIGHT_TYPE)?.Value);
+    }
+
+    [Theory]
     // no sill in the file: without the elevation of a level there is only the height of the origin
     [InlineData(null, null, false, null, null)]
     [InlineData(null, null, true, null, null)]
@@ -401,6 +427,32 @@ public class SceneParametersTests
 
         Assert.Equal(expected, window.ReadParameters.Single(parameter => parameter.Id == (int)BuiltInParameter.INSTANCE_HEAD_HEIGHT_PARAM).Value);
         Assert.Equal(text, Read(window).SingleOrDefault(property => property.Name == "Head Height").Text);
+    }
+
+    [Theory]
+    [InlineData(true, false, "3048 mm", 10.0)]
+    [InlineData(true, true, "3048 mm", 10.0)]
+    [InlineData(false, false, null, 12.0)]
+    [InlineData(false, true, null, 12.0)]
+    public void ComputedWallHeightDoesNotPassForTheStoredUnconnectedHeight(bool sceneOnly, bool constrained, string? text, double expected)
+    {
+        var wall = new Element
+        {
+            Id = 1, CategoryId = (int)BuiltInCategory.OST_Walls, NativeRootClassName = "SWall",
+            Parameters = [Stored(BuiltInParameter.WALL_USER_HEIGHT_PARAM, 10.0), Stored((BuiltInParameter)(-1001101), 12.0)],
+        };
+        var level = new Element { Id = Level, CategoryId = (int)BuiltInCategory.OST_Levels, Parameters = [Stored(BuiltInParameter.LEVEL_ELEV, 0.0)] };
+        var upper = new Element { Id = Other, CategoryId = (int)BuiltInCategory.OST_Levels, Parameters = [Stored(BuiltInParameter.LEVEL_ELEV, 12.0)] };
+        if (constrained)
+        {
+            wall.Parameters.Add(Reference(BuiltInParameter.WALL_BASE_CONSTRAINT, Level));
+            wall.Parameters.Add(Reference(BuiltInParameter.WALL_HEIGHT_TYPE, Other));
+        }
+        var info = new RevitFileInfo { Elements = [wall, level, upper] };
+        ElementBuilder.PostProcess(info, new ParsingState { SceneOnly = sceneOnly }, sceneOnly: sceneOnly);
+
+        Assert.Equal(expected, wall.ParameterById((int)BuiltInParameter.WALL_USER_HEIGHT_PARAM)?.Value);
+        Assert.Equal(text, Read(wall).SingleOrDefault(property => property.Name == "Unconnected Height").Text);
     }
 
     private static string Caption(int id)

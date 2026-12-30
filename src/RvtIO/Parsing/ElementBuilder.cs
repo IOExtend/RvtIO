@@ -5923,7 +5923,7 @@ internal static partial class ElementBuilder
 
     internal static int WallHeightOverrides, WallHeightSkippedNoElev;
 
-    private static void ApplyComputedHeights(RevitFileInfo info, ParsingState? state)
+    private static void ApplyComputedHeights(RevitFileInfo info, ParsingState? state, bool sceneOnly)
     {
         // (1) level elevations - three sources in priority order: a) an already-decoded LEVEL_ELEV
         // parameter; b) the [elev][-0.0][-1.0] block-signature candidate; c) wall votes: for a wall
@@ -5997,9 +5997,15 @@ internal static partial class ElementBuilder
                     double h = te + to - be - bo;
                     if (h > 0.1)
                     {
-                        if (hp != null) hp.Value = h;
-                        else Add(-1001105, "WALL_USER_HEIGHT_PARAM", h);
-                        WallHeightOverrides++;
+                        if (hp == null)
+                        {
+                            Add(-1001105, "WALL_USER_HEIGHT_PARAM", h);
+                            WallHeightOverrides++;
+                        }
+                        else if (hp.Value is not double current || current != h)
+                        {
+                            if (ReplaceValue(hp, h, sceneOnly)) WallHeightOverrides++;
+                        }
                     }
                 }
                 else if (hAlt is double ha && hp?.Value is double stored && Math.Abs(stored - ha) > 0.01)
@@ -6007,8 +6013,7 @@ internal static partial class ElementBuilder
                     // No usable level constraints: the stored value is the raw unconnected height;
                     // the independently-computed WALL_HEIGHT_PARAM is closer to Revit's reported
                     // height.
-                    hp.Value = ha;
-                    WallHeightOverrides++;
+                    if (ReplaceValue(hp, ha, sceneOnly)) WallHeightOverrides++;
                 }
                 else if (baseId > 0 && topId > 0) WallHeightSkippedNoElev++;
             }
@@ -9096,7 +9101,7 @@ internal static partial class ElementBuilder
             BuildSketchTopology(rvtInfo, state, elemByIdLookup);
             ReportPhaseTime("sketch topology");
             // Needs WALL_BASE_CONSTRAINT / WALL_HEIGHT_TYPE emitted by the passes above.
-            ApplyComputedHeights(rvtInfo, state);
+            ApplyComputedHeights(rvtInfo, state, sceneOnly);
             ReportPhaseTime("computed heights");
             ApplyBipKeyedStrings(rvtInfo, state);
             ReportPhaseTime("built-in strings");
@@ -10908,8 +10913,8 @@ internal static partial class ElementBuilder
 
             if (isWall)
             {
-                // WALL_HEIGHT_TYPE: top constraint level
-                if (secondLevelId.HasValue)
+                // The second general reference is a legacy export fallback, not the stored top constraint.
+                if (!state.SceneOnly && secondLevelId.HasValue)
                     EnsureBipOrFixNull(e, -1001103, "WALL_HEIGHT_TYPE", StorageType.ElementId, secondLevelId.Value, -2000240, keepStored: true);
 
                 // FUNCTION_PARAM from extracted compound structure data on the type
