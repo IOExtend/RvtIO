@@ -781,6 +781,34 @@ public class ElementMeshesTests
         Assert.Equal(Glb(extraFace: false), Glb(extraFace: true));
     }
 
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void AnUnfilledCopyDrawsOnlyOnceThereIsAnActiveBoundary(bool visibleFirst, bool hasSuccessor)
+    {
+        static GRepFace Quad(int x, uint flags) => new()
+        {
+            Vertices = [[x, 0, 0], [x + 1, 0, 0], [x + 1, 1, 0], [x, 1, 0]],
+            XVector = [0, 0, 1], GeometryNode = 1, GInfoFlags = flags,
+        };
+        var retired = Quad(0, 0x00008004u);
+        var visible = Quad(0, 0x00088004u);
+        var hidden = Quad(0, 0x000882E4u);
+        var other = Quad(2, 0x00088204u);
+
+        byte[] Glb(List<GRepFace> faces)
+        {
+            var body = ElementBuilder.BuildGeometryData(new GRepData { Faces = faces })!;
+            var document = Document(Product(1, body));
+            return GlbExporter.ExportToBytes(document);
+        }
+
+        var actual = Glb(!hasSuccessor ? [retired, visible, other]
+            : visibleFirst ? [retired, visible, hidden, other] : [retired, hidden, visible, other]);
+        Assert.Equal(Glb(hasSuccessor ? [visible, other] : [other]), actual);
+    }
+
     private sealed class UnreadableFaces(int count) : IReadOnlyList<GeoFace>
     {
         public int Count => count;

@@ -1746,14 +1746,16 @@ internal static partial class ElementBuilder
         static bool IsUndrawn(GRepFace face) => face.GInfoFlags is uint flags
             && ((flags & ProductRules.FaceActiveFlag) == 0 || GRepParserV2.IsHiddenInstanceVariant(flags));
 
+        static bool ReplacesRetiredBoundary(uint? flags) => flags is not uint value
+            || (value & (ProductRules.FaceActiveFlag | ProductRules.FaceFillFlag))
+                == (ProductRules.FaceActiveFlag | ProductRules.FaceFillFlag);
+
+        Dictionary<int, (GeoFace? First, GeoFace? Nonnegative)>? pendingDrawn = null;
         bool CanKeepSuccessor(GRepFace face, int index)
         {
             var existing = geo.Faces[index];
             // An active filled boundary can supersede a retired one even across nodes.
-            if (existing.Retired)
-                return face.GInfoFlags is not uint flags
-                    || (flags & (ProductRules.FaceActiveFlag | ProductRules.FaceFillFlag))
-                        == (ProductRules.FaceActiveFlag | ProductRules.FaceFillFlag);
+            if (existing.Retired) return ReplacesRetiredBoundary(face.GInfoFlags) || !IsUndrawn(face);
 
             // An untaken variant cannot draw the outline of a taken node.
             return existing.DisplayFace.EarlierState && (face.GeometryNode >= 0 || existing.GeometryNode < 0)
@@ -1765,8 +1767,22 @@ internal static partial class ElementBuilder
             // A filled successor replaces a retired state, as before. A still-active hidden face
             // remains the solid's boundary, even if a different face draws the same outline.
             var existing = geo.Faces[index];
-            if (existing.Retired) geo.Faces[index] = successor;
-            else existing.DrawnDuplicate = successor;
+            if (!existing.Retired)
+            {
+                existing.DrawnDuplicate = successor;
+                return;
+            }
+            if (!ReplacesRetiredBoundary(successor.GInfoFlags))
+            {
+                // An unfilled outline can draw a later active boundary, never the retired one.
+                ref var candidate = ref CollectionsMarshal.GetValueRefOrAddDefault(pendingDrawn ??= [], index, out _);
+                candidate.First ??= successor;
+                if (successor.GeometryNode >= 0) candidate.Nonnegative ??= successor;
+                return;
+            }
+            geo.Faces[index] = successor;
+            if (pendingDrawn != null && pendingDrawn.Remove(index, out var pending) && successor.EarlierState)
+                successor.DrawnDuplicate = successor.GeometryNode < 0 ? pending.First : pending.Nonnegative;
         }
 
         bool preserveSourceFaces = grep.PreserveSourceFaceIdentity;
@@ -1899,7 +1915,8 @@ internal static partial class ElementBuilder
             {
                 geoFace.OuterVertices = corners;
 
-                var edgeIndices = includeEdgesAndInstances && (replacedByCorners < 0 || geo.Faces[replacedByCorners].Retired)
+                var edgeIndices = includeEdgesAndInstances && (replacedByCorners < 0
+                    || geo.Faces[replacedByCorners].Retired && ReplacesRetiredBoundary(fp.GInfoFlags))
                     ? new List<int>() : null;
                 if (edgeIndices != null) AddPolygonEdges(corners, edgeIndices);
 
