@@ -293,6 +293,24 @@ public class FamilyEmptyContentTests
         _ => Stretched(others: [Placed(63, host: Instance)]),
     });
 
+    // A parameter binding other than its visibility can change the geometry of the instance, and a work plane that hosts it
+    // can move its origin: the width the instance has in the saved type is not one it stretches with its locks.
+    [Theory]
+    [InlineData("binding")]
+    [InlineData("symbol-binding")]
+    [InlineData("hosted")]
+    public void ALockedStretchedInstanceThatIsBoundOrHostedKeepsItsLocks(string guard) => AssertHeld(guard switch
+    {
+        "binding" => Changed(Stretched()),
+        "symbol-binding" => Stretched() with { Symbols = [Stretched().Symbols![0] with { Associations = [new(Symbol, 500, 100)] }, Stretched().Symbols![1]] },
+        _ => Stretched() with { Instances = [Stretched().Instances![0] with { HostId = 52, HostNormal = [0, 0, 1] }] },
+    });
+
+    // What only shows or hides the instance changes none of its geometry.
+    [Fact]
+    public void ALockedStretchedInstanceBoundOnlyToItsVisibilityMovesNothing() =>
+        AssertBuilt(Stretched() with { Associations = [new(Instance, (long)BuiltInParameter.IS_VISIBLE_PARAM, 90)] });
+
     // Revit may carry with the instance a plane that nothing else drives: the locks of a plane that only an unlocked
     // length measures, or no length at all, are kept; a locked length drives it.
     [Theory]

@@ -279,9 +279,10 @@ internal static class FamilyEmptyContent
     /// <summary>The records without the alignments that lock planes of an instance no type shows to planes of the family, where the
     /// instance has a number of its own that moves two of them apart (its symbol has them another distance apart than the symbol it
     /// was made from): it stretches with those planes and, showing nothing, is none of the shape. Only an instance that nothing else
-    /// names or stands on, and that only locks name. What the locks name has to stand without them
-    /// (<see cref="FamilyRecords.LeftOut"/>), each plane standing or driven by the planes it is measured to: whether Revit
-    /// stretches the instance or carries with it a plane that nothing else drives is not known.</summary>
+    /// names or stands on, and that only locks name. One that is bound to a family parameter other than its visibility, or that
+    /// is hosted on a work plane, is left as it is: what the host gives it can change its geometry or move its origin. What the
+    /// locks name has to stand without them (<see cref="FamilyRecords.LeftOut"/>), each plane standing or driven by the planes it
+    /// is measured to: whether Revit stretches the instance or carries with it a plane that nothing else drives is not known.</summary>
     private static FamilyRecords PruneStretched(FamilyRecords records, HashSet<int> standing)
     {
         if (records.Instances is not { } instances) return records;
@@ -302,6 +303,9 @@ internal static class FamilyEmptyContent
                     && x.SubTag == -1 && y.SubTag == -1 && (x.ElementId == instance.Id && planes.Contains(y.ElementId)
                         || y.ElementId == instance.Id && planes.Contains(x.ElementId)))
                 || (records.AngularDimensions ?? []).Any(a => a.References.Any(r => r.ElementId == instance.Id))
+                || instance.HostId > 0 || instance.Host != null
+                || own.Associations.Count > 0 || master.Associations.Count > 0
+                || records.Associations.Any(a => a.ElementId == instance.Id && a.ElementPropertyId != (long)BuiltInParameter.IS_VISIBLE_PARAM)
                 || records.CutForms.Values.Any(cutters => cutters.Contains(instance.Id))
                 || instances.Any(other => other.Id != instance.Id && (other.HostId == instance.Id || other.Host?.ElementId == instance.Id))
                 || records.Referrers.Any(r => r.RecordId == instance.Id && (r.Field == FamilyRules.SuperInstanceField
