@@ -15,7 +15,9 @@ internal sealed partial class SceneParameters
     private IEnumerable<(int Id, string? Caption, string Text)> Derived(Element element, bool isType, string? recordClass, List<Parameter> parameters)
     {
         var values = isType ? TypeValues(element, recordClass)
-            : InstanceValues(element, recordClass, parameters).Concat(ModelSwitch(element, recordClass, parameters)).Concat(PlacementValues(element, parameters));
+            : InstanceValues(element, recordClass, parameters).Concat(SolidValues(element, recordClass, parameters)).Concat(StairValues(element))
+                .Concat(PanelValues(element)).Concat(AssemblyValues(element)).Concat(ModelSwitch(element, recordClass, parameters))
+                .Concat(PlacementValues(element, parameters));
         return values.Concat(CoverValues(element));
     }
 
@@ -23,6 +25,7 @@ internal sealed partial class SceneParameters
     {
         if (type.IsCornerMullion is { } corner) yield return ((int)BuiltInParameter.MULLION_CORNER_TYPE, "Corner Mullion", corner ? "Yes" : "No");
         foreach (var (id, text) in HostTypeValues(type, recordClass)) yield return (id, null, text);
+        foreach (var value in RailValues(type).Concat(StairTypeValues(type)).Concat(SweepTypeValues(type))) yield return value;
         if (type.SymbolFamilyId is not int familyId || _document.GetElement(familyId) is not { } family) yield break;
         // The code of a family is listed with each of its types.
         if (family.FamilyOmniClassCode is { } code)
@@ -30,6 +33,27 @@ internal sealed partial class SceneParameters
         if ((CompactHeaderCategory.Of(type) ?? type.CategoryId) == (int)BuiltInCategory.OST_LightingFixtures
             && family.FamilyLightSourceBits is int bits && LightSources.TryGetValue(bits, out string? light))
             yield return ((int)BuiltInParameter.FBX_LIGHT_PHOTOMETRICS_FAM, null, light);
+    }
+
+    /// <summary>The top rail and the handrails of a railing type: a rail that names no type is off, at no height and offset.</summary>
+    private static IEnumerable<(int Id, string? Caption, string Text)> RailValues(Element type)
+    {
+        if (type.RailingRails is not { } rails) yield break;
+        if (rails.NoTopRail) yield return ((int)BuiltInParameter.RAILING_SYSTEM_HAS_TOP_RAIL, "Use Top Rail", "No");
+        if (Length(rails.TopRailHeight) is { } top) yield return ((int)BuiltInParameter.RAILING_SYSTEM_TOP_RAIL_HEIGHT_PARAM, "Height", top);
+        if (Length(0) is not { } zero) yield break;
+        if (rails.NoHandrail)
+        {
+            yield return ((int)BuiltInParameter.RAILING_SYSTEM_HANDRAILS_HEIGHT_PARAM, "Height", zero);
+            yield return ((int)BuiltInParameter.RAILING_SYSTEM_HANDRAILS_LATTERAL_OFFSET, "Lateral Offset", zero);
+            yield return ((int)BuiltInParameter.RAILING_SYSTEM_HANDRAILS_POSITION_PARAM, "Position", "None");
+        }
+        if (rails.NoSecondHandrail)
+        {
+            yield return ((int)BuiltInParameter.RAILING_SYSTEM_SECONDARY_HANDRAILS_HEIGHT_PARAM, "Height", zero);
+            yield return ((int)BuiltInParameter.RAILING_SYSTEM_SECONDARY_HANDRAILS_LATTERAL_OFFSET, "Lateral Offset", zero);
+            yield return ((int)BuiltInParameter.RAILING_SYSTEM_SECONDARY_HANDRAILS_POSITION_PARAM, "Position", "None");
+        }
     }
 
     // Shape and distribution of a light source by FamilyBase.m_lightSourceDefBits; only the numbers seen with their text.
@@ -44,6 +68,11 @@ internal sealed partial class SceneParameters
         if (element.MullionAxisLength is { } axis && Length(axis) is { } length)
             yield return ((int)BuiltInParameter.CURVE_ELEM_LENGTH, "Length", length);
 
+        // Where the reader holds the length of the location curve itself, it stays.
+        if ((element.LocationLength ?? element.ValidatedRailingLengthFeet) is { } line && !parameters.Exists(parameter => parameter.Id == (int)BuiltInParameter.CURVE_ELEM_LENGTH)
+            && Length(line) is { } curveLength)
+            yield return ((int)BuiltInParameter.CURVE_ELEM_LENGTH, "Length", curveLength);
+
         if (element.CurtainCellSize is var (cellWidth, cellHeight))
         {
             if (Length(cellWidth) is { } width) yield return ((int)BuiltInParameter.CURTAIN_WALL_PANELS_WIDTH, "Width", width);
@@ -52,6 +81,18 @@ internal sealed partial class SceneParameters
             if (element.CategoryId == (int)BuiltInCategory.OST_CurtainWallPanels && Measure(cellWidth * cellHeight, "autodesk.spec.aec:area") is { } area)
                 yield return ((int)BuiltInParameter.HOST_AREA_COMPUTED, "Area", area);
         }
+
+        var category = (BuiltInCategory)(element.CategoryId ?? 0);
+        // The family stores the shape of its section, and Revit lists it on each framing member and column.
+        if (recordClass == "FamilyInstance" && category is BuiltInCategory.OST_StructuralFraming or BuiltInCategory.OST_StructuralColumns
+            && FamilyOf(element)?.ParameterById((int)BuiltInParameter.STRUCTURAL_SECTION_SHAPE) is { Value: int shape } held && IsStored(held)
+            && Choices.TryGetValue(((int)BuiltInParameter.STRUCTURAL_SECTION_SHAPE, shape), out string? shapeName))
+            yield return ((int)BuiltInParameter.STRUCTURAL_SECTION_SHAPE, null, shapeName);
+
+        // The length of the drive curve, not of the symbol, which differs on some sloped members. The caption was compared in these releases only.
+        if (recordClass == "FamilyInstance" && category == BuiltInCategory.OST_StructuralFraming && Release is 2022 or 2027
+            && (element.CurveDriverLineLength ?? element.WideDriveLength) is { } drive && Length(drive) is { } driveText)
+            yield return ((int)BuiltInParameter.INSTANCE_LENGTH_PARAM, Release == 2027 ? "System Length" : "Length", driveText);
 
         // A framing member placed on a sketch plane lists its Orientation, and says so when the plane is on no datum.
         if (recordClass == "FamilyInstance" && element.CategoryId == (int)BuiltInCategory.OST_StructuralFraming
@@ -79,6 +120,59 @@ internal sealed partial class SceneParameters
                 yield return ((int)BuiltInParameter.INSTANCE_LENGTH_PARAM, "System Length", height);
         }
     }
+
+    /// <summary>Quantities measured from the solids, where the reader holds no exact value of its own.</summary>
+    private IEnumerable<(int Id, string? Caption, string Text)> SolidValues(Element element, string? recordClass, List<Parameter> parameters)
+    {
+        if (element.SolidSizes is not { } sizes) yield break;
+        foreach (var (id, caption, value, spec) in new[]
+        {
+            (BuiltInParameter.HOST_VOLUME_COMPUTED, "Volume", sizes.Volume, "autodesk.spec.aec:volume"),
+            (BuiltInParameter.HOST_AREA_COMPUTED, "Area", sizes.Area, "autodesk.spec.aec:area"),
+            (BuiltInParameter.HOST_PERIMETER_COMPUTED, "Perimeter", sizes.Perimeter, "autodesk.spec.aec:length"),
+            (BuiltInParameter.FLOOR_ATTR_THICKNESS_PARAM, "Thickness", recordClass == "Floor" ? sizes.Thickness : null, "autodesk.spec.aec:length"),
+            (BuiltInParameter.STRUCTURAL_ELEVATION_AT_TOP, "Elevation at Top", recordClass == "Floor" ? sizes.Top : null, "autodesk.spec.aec:length"),
+            (BuiltInParameter.STRUCTURAL_ELEVATION_AT_BOTTOM, "Elevation at Bottom", recordClass == "Floor" ? sizes.Bottom : null, "autodesk.spec.aec:length"),
+        })
+            if (value is { } amount && !parameters.Exists(parameter => parameter.Id == (int)id
+                    && (IsStored(parameter) || IsDerived(element, recordClass, parameter.Id)))
+                && Measure(amount, spec) is { } text)
+                yield return ((int)id, caption, text);
+    }
+
+    // A member of an assembly lists the name of that assembly, which is the one of its type. Without the type the reader names the
+    // assembly after something else.
+    private IEnumerable<(int Id, string? Caption, string Text)> AssemblyValues(Element element)
+    {
+        if (element.SerializedGroupId is int group && _document.GetElement(group) is { NativeRecordClass: 423 } assembly
+            && _document.GetTypeElement(assembly) is { Name: { Length: > 0 } name } type && RecordClass(type) == "AssemblyType")
+            yield return ((int)BuiltInParameter.ASSEMBLY_NAME, null, name);
+    }
+
+    private IEnumerable<(int Id, string? Caption, string Text)> PanelValues(Element element)
+    {
+        // Lighting fixtures and mechanical equipment keep the same record; Revit lists none of this for them.
+        if (element.SerializedElectricalPanel is not { } panel
+            || (CompactHeaderCategory.Of(element) ?? element.CategoryId) != (int)BuiltInCategory.OST_ElectricalEquipment) yield break;
+        if (Choices.TryGetValue(((int)BuiltInParameter.RBS_ELEC_CIRCUIT_NUMBERING_TYPE, panel.CircuitNumbering), out string? numbering))
+            yield return ((int)BuiltInParameter.RBS_ELEC_CIRCUIT_NUMBERING_TYPE, null, numbering);
+        // Only panels without a load were compared. A loaded panel can store a current of zero, which is not its current.
+        if (panel is { ApparentLoad: 0, DemandLoad: 0, ApparentCurrent: 0, DemandCurrent: 0 }
+            && Measure(0, "autodesk.spec.aec.electrical:apparentPower") is { } power && Measure(0, "autodesk.spec.aec.electrical:current") is { } current)
+        {
+            yield return ((int)BuiltInParameter.RBS_ELEC_PANEL_TOTALLOAD_PARAM, null, power);
+            yield return ((int)BuiltInParameter.RBS_ELEC_PANEL_TOTALESTLOAD_PARAM, null, power);
+            yield return ((int)BuiltInParameter.RBS_ELEC_PANEL_TOTAL_CONNECTED_CURRENT_PARAM, null, current);
+            yield return ((int)BuiltInParameter.RBS_ELEC_PANEL_TOTAL_DEMAND_CURRENT_PARAM, null, current);
+        }
+        // The panel's location is the room it is in, as Revit names a room: its name and its number.
+        if (element.SerializedRoomId is > 0 and var roomId && _document.GetElement(roomId) is { } room
+            && RoomText(room, BuiltInParameter.ROOM_NAME) is { } name && RoomText(room, BuiltInParameter.ROOM_NUMBER) is { } number)
+            yield return ((int)BuiltInParameter.RBS_ELEC_PANEL_LOCATION_PARAM, null, name + " " + number);
+    }
+
+    private static string? RoomText(Element room, BuiltInParameter id) =>
+        room.ReadParameters.FirstOrDefault(parameter => parameter.Id == (int)id && IsStored(parameter))?.Value is string { Length: > 0 } text ? text : null;
 
     private static string? Length(double feet) => Measure(feet, "autodesk.spec.aec:length");
 
@@ -128,6 +222,14 @@ internal sealed partial class SceneParameters
         if (element.InstanceIsUnanchored is { } unanchored && family.UnhostedFamilyIsInPlace is { } inPlace && (inPlace || unanchored))
             yield return ((int)BuiltInParameter.INSTANCE_OFFSET_POS_PARAM, null, "No");
 
+        // A work plane based instance has a schedule level: the one it stores for that, else its own. One that was not read is not none.
+        if (placement is { OnWorkPlane: true, ScheduleLevelId: int ownSchedule } && parameters.Find(parameter => parameter.Id == (int)BuiltInParameter.INSTANCE_SCHEDULE_ONLY_LEVEL_PARAM)
+                is null or { Value: not (int and > 0) }
+            && (ownSchedule > 0 ? ownSchedule
+                : parameters.Find(parameter => parameter.Id == (int)BuiltInParameter.FAMILY_LEVEL_PARAM && IsStored(parameter))?.Value as int?) is > 0 and int levelId
+            && _document.GetElement(levelId) is { CategoryId: (int)BuiltInCategory.OST_Levels, Name.Length: > 0 } scheduleLevel)
+            yield return ((int)BuiltInParameter.INSTANCE_SCHEDULE_ONLY_LEVEL_PARAM, "Schedule Level", scheduleLevel.Name);
+
         // Only the categories whose values were compared with Revit's.
         var category = (BuiltInCategory)(CompactHeaderCategory.Of(element) ?? element.CategoryId ?? 0);
         bool hasBoth = category is BuiltInCategory.OST_Casework or BuiltInCategory.OST_Furniture or BuiltInCategory.OST_GenericModel
@@ -151,6 +253,9 @@ internal sealed partial class SceneParameters
 
     private double? ElevationFromLevel(Element element, InstancePlacement placement, Element family)
     {
+        // On a work plane without a level it is the height of the origin above the schedule level, whatever the plane belongs to.
+        if (placement is { LevelId: <= 0, ScheduleLevelId: int scheduleLevel and > 0, OnWorkPlane: true })
+            return element.Transform?.Origin is { Length: 3 } origin && Elevation(scheduleLevel) is { } scheduled ? origin[2] - scheduled : null;
         // The host decides first: an unread or unresolved host gives nothing, and a host that is not a level keeps its own offset.
         if (placement.HostId is not int hostId) return null;
         var host = hostId > 0 ? _document.GetElement(hostId) : null;

@@ -1,0 +1,179 @@
+using RvtIO.BuiltIns;
+using RvtIO.Internal;
+using RvtIO.Model;
+using RvtIO.Parsing;
+using RvtIO.Scene;
+using Xunit;
+
+namespace RvtIO.Tests;
+
+/// <summary>Quantities the scene measures from the closed solids of walls, slabs, roofs and structural members.</summary>
+public class HostSolidTests
+{
+    private const uint Type = 500, BasePoint = 9;
+
+    [Fact]
+    public void WallHasVolumeAndTheAreaOfItsSides()
+    {
+        var wall = Measure("SWall", Box(10, 1, 8, volume: 80), width: 1);
+        Assert.Equal((80d, 80d), Round(wall.SolidSizes!.Volume, wall.SolidSizes.Area));
+        Assert.Contains("Area", Names(wall));
+        Assert.Contains("Volume", Names(wall));
+    }
+
+    [Fact]
+    public void WallWithoutTheWidthOfItsTypeBetweenItsSidesHasNoArea()
+    {
+        Assert.Null(Measure("SWall", Box(10, 1, 8, volume: 80), width: 0.5).SolidSizes!.Area);
+        // a curtain wall type has no layers
+        Assert.Null(Measure("SWall", Box(10, 1, 8, volume: 80), width: 0).SolidSizes);
+    }
+
+    [Theory]
+    [InlineData(0, true)]
+    // the base point is off elevation zero: the elevations are not those Revit shows
+    [InlineData(3, false)]
+    public void FlatFloorHasItsSizes(double basePoint, bool elevations)
+    {
+        var floor = Measure("Floor", Box(10, 4, 1, volume: 40), basePoint: basePoint);
+        var sizes = floor.SolidSizes!;
+        Assert.Equal((40d, 40d), Round(sizes.Volume, sizes.Area));
+        Assert.Equal((28d, 1d), Round(sizes.Perimeter, sizes.Thickness));
+        Assert.Equal(elevations ? 1d : null, sizes.Top);
+        Assert.Equal(elevations ? 0d : null, sizes.Bottom);
+        Assert.Contains("Perimeter", Names(floor));
+        Assert.Equal(elevations, Names(floor).Contains("Elevation at Top"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    // the history of the floor was not decoded
+    [InlineData(null)]
+    public void CutOutFloorHasNoPerimeter(bool? cutout)
+    {
+        var sizes = Measure("Floor", Box(10, 4, 1, volume: 40), cutout: cutout).SolidSizes!;
+        Assert.NotNull(sizes.Area);
+        Assert.Null(sizes.Perimeter);
+    }
+
+    [Fact]
+    public void FloorWithAHoleHasNoPerimeter()
+    {
+        var floor = Box(10, 4, 1, volume: 36);
+        foreach (int side in new[] { 0, 1 })
+            floor.Faces[side].InnerVertices = [[[4, 1, side], [6, 1, side], [6, 3, side], [4, 3, side]]];
+        var sizes = Measure("Floor", floor).SolidSizes!;
+        Assert.Equal((36d, 36d), Round(sizes.Volume, sizes.Area));
+        Assert.Null(sizes.Perimeter);
+    }
+
+    [Theory]
+    // a cutout of the class whose sides Revit does not take as the larger one
+    [InlineData(true, null)]
+    [InlineData(null, null)]
+    [InlineData(false, 80d)]
+    public void WallWithUnevenSidesHasAnAreaOnlyWithoutACutout(bool? cutout, double? expected)
+    {
+        var wall = Box(10, 1, 8, volume: 78);
+        wall.Faces[2].InnerVertices = [[[4, 0, 2], [6, 0, 2], [6, 0, 3], [4, 0, 3]]];
+        double? area = Measure("SWall", wall, width: 1, cutout: cutout).SolidSizes!.Area;
+        Assert.Equal(expected, area is { } value ? Math.Round(value, 6) : null);
+    }
+
+    [Fact]
+    public void SteppedWallHasNoArea()
+    {
+        var wall = Box(10, 1, 8, volume: 80);
+        // a third plane between the two sides
+        wall.Faces.Add(new GeoFace { PlaneSurface = true, OuterVertices = [[0, 0.5, 0], [10, 0.5, 0], [10, 0.5, 1], [0, 0.5, 1]] });
+        wall.BrepSolids![0].FaceIndices = [0, 1, 2, 3, 4, 5, 6];
+        var sizes = Measure("SWall", wall, width: 1).SolidSizes!;
+        Assert.Equal(80, sizes.Volume!.Value, 6);
+        Assert.Null(sizes.Area);
+    }
+
+    [Fact]
+    public void GeometryOfAPlacedSymbolIsNotMeasured()
+    {
+        var mapped = Box(10, 4, 1, volume: 40);
+        mapped.ExactMappedInstances = [new GeoInstance()];
+        Assert.Null(Measure("FamilyInstance", mapped, category: BuiltInCategory.OST_StructuralFraming).SolidSizes);
+        var clipped = Box(10, 4, 1, volume: 40);
+        clipped.PlacedSymbolClipped = true;
+        // faces of its own beside a nested symbol that placed nothing
+        var partial = Box(10, 4, 1, volume: 40);
+        partial.UnresolvedSymbol = true;
+        Assert.Null(Measure("FamilyInstance", partial, category: BuiltInCategory.OST_StructuralFraming).SolidSizes);
+        Assert.Null(Measure("FamilyInstance", clipped, category: BuiltInCategory.OST_StructuralFraming).SolidSizes);
+    }
+
+    [Fact]
+    public void StoredVolumeIsKept()
+    {
+        var wall = Measure("SWall", Box(10, 1, 8, volume: 80), width: 1);
+        wall.Parameters = [new Parameter
+        {
+            Id = (int)BuiltInParameter.HOST_VOLUME_COMPUTED, Value = 1d, FromNativeFields = true, StorageType = StorageType.Double,
+            Definition = new Definition { Id = (int)BuiltInParameter.HOST_VOLUME_COMPUTED, BuiltInParameter = "HOST_VOLUME_COMPUTED", Name = "Volume" },
+        }];
+        Assert.Equal("0.0283168 m³", Properties(wall).Single(property => property.Name == "Volume").Text);
+    }
+
+    [Fact]
+    public void SlopedOrOpenFloorHasNoSizes()
+    {
+        var sloped = Box(10, 4, 1, volume: 40);
+        sloped.Faces[1].OuterVertices![2][2] = 2;
+        sloped.Faces[1].OuterVertices![3][2] = 2;
+        Assert.Null(Measure("Floor", sloped).SolidSizes);
+        var open = Box(10, 4, 1, volume: 40);
+        open.BrepSolids![0].IsClosed = false;
+        Assert.Null(Measure("Floor", open).SolidSizes);
+    }
+
+    [Fact]
+    public void RoofAndMemberHaveOnlyVolume()
+    {
+        Assert.Equal(new HostSolidSizes(40), Rounded(Measure("Roof", Box(10, 4, 1, volume: 40))));
+        Assert.Equal(new HostSolidSizes(40), Rounded(Measure("FamilyInstance", Box(10, 4, 1, volume: 40),
+            category: BuiltInCategory.OST_StructuralFraming)));
+        Assert.Null(Measure("FamilyInstance", Box(10, 4, 1, volume: 40), category: BuiltInCategory.OST_GenericModel).SolidSizes);
+
+        static HostSolidSizes Rounded(Element element) => new(Math.Round(element.SolidSizes!.Volume!.Value, 6));
+    }
+
+    private static (double, double) Round(double? first, double? second) => (Math.Round(first!.Value, 6), Math.Round(second!.Value, 6));
+
+    private static Element Measure(string recordClass, GeometryData geometry, double width = 0, double basePoint = 0,
+        bool? cutout = false, BuiltInCategory category = BuiltInCategory.OST_Floors)
+    {
+        var element = new Element { Id = 1, NativeRootClassName = recordClass, CategoryId = (int)category, Geometry = geometry };
+        if (cutout is { } cut) element.CutOutSteps = cut ? [(4137, 2, true)] : [];
+        var state = new ParsingState();
+        state.SystemOccurrenceTypeIds[1] = (1, 3524, (int)Type);
+        if (width > 0) state.CompoundLayers[Type] = [new CompoundLayer { ThicknessFt = width }];
+        state.Records[BasePoint] = new ElementRecord { ElemId = BasePoint, CategoryId = (int)BuiltInCategory.OST_ProjectBasePoint };
+        state.BasePointCoordinates[BasePoint] = ([0, 0, basePoint], [0, 0, 0]);
+        ElementBuilder.MeasureHostSolids(element, state);
+        return element;
+    }
+
+    private static List<string> Names(Element element) => Properties(element).Select(property => property.Name).ToList();
+
+    private static List<(string Name, string Text)> Properties(Element element) =>
+        new SceneParameters(RvtDocument.FromInfo(new RevitFileInfo { Elements = [element] })).Read(element, isType: false)
+            .Select(property => (property.Name, property.Value.Text)).ToList();
+
+    /// <summary>A closed box: bottom, top and four sides, wound outward, with the volume of its geometry node.</summary>
+    private static GeometryData Box(double x, double y, double z, double volume)
+    {
+        double[][] p = [[0, 0, 0], [x, 0, 0], [x, y, 0], [0, y, 0], [0, 0, z], [x, 0, z], [x, y, z], [0, y, z]];
+        int[][] loops = [[0, 3, 2, 1], [4, 5, 6, 7], [0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7]];
+        return new GeometryData
+        {
+            Faces = loops.Select(loop => new GeoFace { PlaneSurface = true, OuterVertices = loop.Select(i => (double[])p[i].Clone()).ToList() }).ToList(),
+            BrepSolids = [new GeoBrepSolid { FaceIndices = [0, 1, 2, 3, 4, 5], IsClosed = true }],
+            NodeMeasures = [new MeshNodeMeasure(0, 0, volume)],
+        };
+    }
+}

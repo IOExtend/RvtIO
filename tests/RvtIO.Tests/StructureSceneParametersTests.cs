@@ -92,6 +92,64 @@ public class StructureSceneParametersTests
         Assert.Equal(expected, string.Join(";", Read(beam, plane).Where(property => property.Name != "Export to IFC").Select(property => property.Name + "=" + property.Text)));
     }
 
+    [Theory]
+    [InlineData(true, true)]
+    // an arc wall queues no line
+    [InlineData(false, false)]
+    public void StraightWallHasTheLengthOfItsDriveLine(bool line, bool known)
+    {
+        var native = new TfBlockDeserializer.NativeParams();
+        if (line) Line(native, "87:m_pCrv", 2, 12);
+        var wall = new Element { Id = 1, NativeRootClassName = "SWall" };
+        ElementBuilder.ApplySceneCurveFacts([wall], new FastMap<uint, TfBlockDeserializer.NativeParams> { [1] = native });
+        Assert.Equal(known ? 10d : null, wall.LocationLength);
+        if (known) Assert.Contains(("Length", "3048 mm"), Read(wall));
+    }
+
+    [Theory]
+    [InlineData(5, 10, 10d)]
+    // the symbol of another railing, and a length that needs the path
+    [InlineData(6, 10, null)]
+    [InlineData(5, -10, null)]
+    public void RailingHasTheLengthItsSymbolKeeps(int railing, double length, double? expected)
+    {
+        var own = new TfBlockDeserializer.NativeParams();
+        own.Fields["m_baseRailingSymbolId"] = 6;
+        var symbol = new TfBlockDeserializer.NativeParams();
+        symbol.Fields["m_baseRailingId"] = railing;
+        symbol.DoubleFields["m_approxLength"] = length;
+        var element = new Element { Id = 5 };
+        ElementBuilder.ApplySceneCurveFacts([element], new FastMap<uint, TfBlockDeserializer.NativeParams> { [5] = own, [6] = symbol });
+        Assert.Equal(expected, element.LocationLength);
+    }
+
+    [Theory]
+    [InlineData(6, -1, "Use Top Rail=No;Height=1219.2 mm;Height=0 mm;Lateral Offset=0 mm;Position=None;Height=0 mm;Lateral Offset=0 mm;Position=None")]
+    // a rail that names a type keeps its own height, offset and position, which are not told here
+    [InlineData(6, 9, "Height=1219.2 mm")]
+    // an older type lists no rails
+    [InlineData(4, -1, "")]
+    public void RailingTypeListsItsRails(int version, int railType, string expected)
+    {
+        var native = new TfBlockDeserializer.NativeParams();
+        native.Fields["m_baseRailingAttrVersion"] = version;
+        foreach (string field in new[] { "m_topRailTypeId", "m_primaryHandRailTypeId", "m_secondaryHandRailTypeId" })
+            native.Fields[field] = railType;
+        native.DoubleFields["m_topRailHeight"] = 4;
+        var type = new Element { Id = 1 };
+        ElementBuilder.ApplySceneCurveFacts([type], new FastMap<uint, TfBlockDeserializer.NativeParams> { [1] = native });
+        var properties = new SceneParameters(RvtDocument.FromInfo(new RevitFileInfo { Elements = [type] })).Read(type, isType: true);
+        Assert.Equal(expected, string.Join(";", properties.Where(property => !property.Name.Contains("IFC", StringComparison.OrdinalIgnoreCase)
+            && !property.Name.Contains("Ifc")).Select(property => property.Name + "=" + property.Value.Text)));
+    }
+
+    private static void Line(TfBlockDeserializer.NativeParams native, string prefix, double start, double end)
+    {
+        native.DoubleFields[prefix + ".endParams@0"] = start;
+        native.DoubleFields[prefix + ".endParams@1"] = end;
+        for (int axis = 0; axis < 3; axis++) native.DoubleFields[prefix + ".dirVec@" + axis] = axis == 0 ? 1 : 0;
+    }
+
     [Fact]
     public void VerticalColumnListsItsStyleBaseOffsetAndLength()
     {
@@ -114,6 +172,36 @@ public class StructureSceneParametersTests
         Assert.Equal([("Column Style", "Vertical"), ("Base Offset", "304.8 mm")], ReadFor("2027"));
         column.ColumnLevels = (2, 1e30, 3, 0);
         Assert.Equal([("Column Style", "Vertical")], ReadFor("2027"));
+    }
+
+    [Theory]
+    [InlineData((int)BuiltInCategory.OST_StructuralFraming, 0, "Not Defined")]
+    [InlineData((int)BuiltInCategory.OST_StructuralColumns, 31, "Rectangle")]
+    [InlineData((int)BuiltInCategory.OST_StructuralColumns, 14, "Rectangular HSS")]
+    // a shape whose text is not known, and a category that does not list it
+    [InlineData((int)BuiltInCategory.OST_StructuralColumns, 7, null)]
+    [InlineData((int)BuiltInCategory.OST_Furniture, 31, null)]
+    public void SectionShapeComesFromTheFamily(int category, int shape, string? expected)
+    {
+        var member = new Element { Id = 1, NativeRootClassName = "FamilyInstance", CategoryId = category, Parameters = [Stored(BuiltInParameter.ELEM_TYPE_PARAM, 2)] };
+        var type = new Element { Id = 2, NativeRootClassName = "FamilySymbol", SymbolFamilyId = 3 };
+        var family = new Element { Id = 3, NativeRootClassName = "Family", Parameters = [Stored(BuiltInParameter.STRUCTURAL_SECTION_SHAPE, shape)] };
+        Assert.Equal(expected, Read(member, type, family).SingleOrDefault(property => property.Name == "Section Shape").Text);
+    }
+
+    [Theory]
+    [InlineData("2022", false, "Length")]
+    [InlineData("2027", true, "System Length")]
+    // a release whose caption was not seen
+    [InlineData("2025", false, null)]
+    public void FramingHasTheLengthOfItsDriveCurve(string release, bool wide, string? caption)
+    {
+        var beam = new Element { Id = 1, NativeRootClassName = "FamilyInstance", CategoryId = (int)BuiltInCategory.OST_StructuralFraming };
+        if (wide) beam.WideDriveLength = 10;
+        else beam.CurveDriverLineLength = 10;
+        var values = new SceneParameters(RvtDocument.FromInfo(new RevitFileInfo { Elements = [beam], Metadata = new() { RevitVersion = release } }))
+            .Read(beam, isType: false).Where(property => property.Value.Text == "3048 mm").Select(property => property.Name);
+        Assert.Equal(caption == null ? [] : [caption], values);
     }
 
     private static Parameter Stored(BuiltInParameter id, object value) => new()

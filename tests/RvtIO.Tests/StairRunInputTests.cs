@@ -136,19 +136,39 @@ public class StairRunInputTests
     public void AWinderCellRemainsUnsupported()
         => Assert.Null(Decode(Build(3743).Bytes));
 
+    [Fact]
+    public void LandingRootGivesItsStairElevationAndPhases()
+    {
+        var (bytes, positions) = Build(rootClass: 3686);
+        BitConverter.GetBytes(7.5).CopyTo(bytes, positions["-1/m_baseElevation"]);
+        BitConverter.GetBytes(11).CopyTo(bytes, positions["-1/m_createdPhaseId"]);
+        BitConverter.GetBytes(-1).CopyTo(bytes, positions["-1/m_demolishedPhaseId"]);
+        Assert.Equal(new(42, 43, 7.5, 11, -1), Landing(bytes));
+
+        // the record of another class, one that ends before the elevation, and an elevation that is no number
+        Assert.Null(TfBlockDeserializer.ExtractStairLandingInput(bytes, 0, BitConverter.ToUInt32(bytes, 8), 3708));
+        byte[] shortened = bytes[..(positions["-1/m_baseElevation"] + 4)].Concat(new byte[4]).ToArray(); Frame(shortened);
+        Assert.Null(Landing(shortened));
+        BitConverter.GetBytes(double.NaN).CopyTo(bytes, positions["-1/m_baseElevation"]);
+        Assert.Null(Landing(bytes));
+
+        static TfBlockDeserializer.StairLandingInput? Landing(byte[] bytes)
+            => TfBlockDeserializer.ExtractStairLandingInput(bytes, 0, BitConverter.ToUInt32(bytes, 8), 3686);
+    }
+
     private static TfBlockDeserializer.StairRunInput? Decode(byte[] bytes)
         => TfBlockDeserializer.ExtractStairRunInput(bytes, 0, BitConverter.ToUInt32(bytes, 8), 3708);
 
     internal static (byte[] Bytes, Dictionary<string, int> Positions) Build(ushort cellClass = 3725,
         int curves = 1, bool baseLine = false, bool duplicateCell = false, ushort curveClass = 1736,
-        bool outlineFixture = false)
+        bool outlineFixture = false, ushort rootClass = 3708)
     {
         using var stream = new MemoryStream(); using var writer = new BinaryWriter(stream);
         var positions = new Dictionary<string, int>(); var queue = new List<ushort>();
         var outlineLoops = new Dictionary<int, int>();
         var outlineCurves = new Dictionary<int, int>();
-        writer.Write(42u); writer.Write(0u); writer.Write(0u); writer.Write((ushort)3708);
-        Class(3708, -1);
+        writer.Write(42u); writer.Write(0u); writer.Write(0u); writer.Write(rootClass);
+        Class(rootClass, -1);
         for (int index = 0; index < queue.Count; index++) Class(queue[index], index);
         writer.Write(0u); byte[] bytes = stream.ToArray(); Frame(bytes);
         return (bytes, positions);

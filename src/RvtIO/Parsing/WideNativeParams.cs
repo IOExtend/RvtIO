@@ -51,6 +51,7 @@ internal sealed partial class WideNativeParams
     internal const string TilePatternName = "tile:m_name";
 
     private const string RailTopHeightKey = "490:m_topRailHeight";
+    private const string RailLengthKey = "492:m_approxLength";
 
     private const string PlaneOriginKey = "plane:m_origin";
 
@@ -110,7 +111,7 @@ internal sealed partial class WideNativeParams
                 "CompoundStructureLayer", "CompoundStructure", "AnalyticalPropertiesCell", "Connector", "ConnectorId", "SegmentConnectorCalculation", "MEPFamilyConnectorCalculationHvac",
                 "MEPFamilyConnectorCalculationPiping", "MEPFamilyConnectorCalculationElectrical", "SegmentConnectorPosition",
                 "DimSegInfo", "DimSegValue", "SpacingRuleInst", "SpacingRule", "HostFaceInfo",
-                .. (captureIfcHostMetadata ? new[] { "GridSegment" } : Array.Empty<string>()),
+                .. (captureIfcHostMetadata || captureSceneMetadata ? new[] { "GridSegment" } : Array.Empty<string>()),
                 .. (captureSceneMetadata ? new[] { "FamilyLevelRef" } : Array.Empty<string>())], ids: ids);
     }
 
@@ -133,7 +134,11 @@ internal sealed partial class WideNativeParams
     {
         if (_captureSceneMetadata && SceneMetadataKey(declaring, field) is { } sceneMetadataKey) return sceneMetadataKey;
         if (_captureSceneMetadata && StairComponentKey(declaring, field) is { } stairComponentKey) return stairComponentKey;
-        if (_captureIfcHostMetadata && IfcHostKey(declaring, field) is { } ifcHostKey) return ifcHostKey;
+        if ((_captureIfcHostMetadata || _captureSceneMetadata
+                // the history of a wall, for its attachments, and the vertical structure of a wall type, for its width
+                && declaring.Name is "Element" or "GeomStepList" or "GeomStep" or "JoinToRoofGStep" or "WallCutoutGStepBase" or "PairBaseGStep"
+                    or "CompoundStructure" or "RectangularGrid")
+            && IfcHostKey(declaring, field) is { } ifcHostKey) return ifcHostKey;
         if (_captureIfcHostMetadata && IfcSymbolKey(declaring, field) is { } ifcSymbolKey) return ifcSymbolKey;
         if (_captureCurveLengths && (declaring.Name, field.Name) is
             ("GCurve", "m_endParams") or ("GArc", "m_radius") or ("GEllipse", "m_xLen" or "m_yLen"))
@@ -169,6 +174,7 @@ internal sealed partial class WideNativeParams
         // the top rail height of a railing type (BaseRailingAttr and its subclasses, by the file's own class names), which
         // ElementBuilder.ApplySerializedRailingData reads bare as the shipped 2022 walk stores it
         if (declaring.Name == "BaseRailingAttr" && field.Name == "m_topRailHeight") return RailTopHeightKey;
+        if (declaring.Name == "BaseRailingSym" && field.Name == "m_approxLength") return RailLengthKey;
         int r22 = _toR22.GetValueOrDefault(declaring.Id);
         string key = r22.ToString(CultureInfo.InvariantCulture) + ":" + field.Name;
         if (Revit2027ApiValues.RootFields.Contains(key)) return key;
@@ -374,6 +380,7 @@ internal sealed partial class WideNativeParams
                 if (keyed) np.DoubleFields[key] = c.Real;
                 if (bare != null) np.DoubleFields[bare] = c.Real;
                 if (c.AtRoot && key == RailTopHeightKey) np.DoubleFields["m_topRailHeight"] = c.Real;
+                if (c.AtRoot && key == RailLengthKey) np.DoubleFields["m_approxLength"] = c.Real;
             }
             else if (c.Text != null)
             {
@@ -442,6 +449,9 @@ internal sealed partial class WideNativeParams
         AddDriveLine(np, walk, rootClassId);
         AddMullionAxis(np, walk, rootClassId);
         AddColumnLevels(np, walk);
+        // The Length of a framing member is the length of its drive curve. A key of its own: the exports do not read it.
+        if (_captureSceneMetadata && rootClassId >= 0 && R22Id(rootClassId) == 1794 && CurveElementLength(walk) is { } driveLength)
+            np.DoubleFields[DriveLengthKey] = driveLength;
         AddFlexCurveNodes(np, walk, rootClassId);
         AddSpotDimension(np, walk, rootClassId);
         AddLinearFormatDefault(np, walk, rootClassId);
@@ -555,6 +565,8 @@ internal sealed partial class WideNativeParams
 
     internal const string ColumnLevelKey = "wide:columnLevel";
 
+    internal const string DriveLengthKey = "wide:driveLength";
+
     /// <summary>The nominal axis of a mullion for the scene: the GLine of the first reference (MullionSymFamRef) of its own symbol.
     /// Kept under a key of its own, which the parameter rules of the exports do not read.</summary>
     private void AddMullionAxis(TfBlockDeserializer.NativeParams np, WideBlockWalker.Walk walk, int rootClassId)
@@ -574,7 +586,7 @@ internal sealed partial class WideNativeParams
                 np.DoubleFields[MullionAxisKey + "." + part[2..]] = c.Real;
     }
 
-    /// <summary>Length in feet of the curve owned by a CurveElem through its serialized driver.</summary>
+    /// <summary>Length in feet of the curve owned by a CurveElem or a FamilyInstance through its serialized driver.</summary>
     internal double? CurveElementLength(WideBlockWalker.Walk walk)
     {
         if (!walk.Exact || walk.QueueLinks is not { } links || links.Count != walk.Queue.Count) return null;

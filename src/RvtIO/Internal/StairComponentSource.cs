@@ -43,6 +43,12 @@ internal static class StairComponentSource
             state.StairRunInputRoots[owner] = state.StairRunInputRoots.TryGetValue(owner, out var priorInput)
                 ? (priorInput.BlockCount + 1, null) : (1, input);
         }
+        if (classId == 3686)
+        {
+            var input = headerMatches ? TfBlockDeserializer.ExtractStairLandingInput(data, start, size, classId) : null;
+            state.StairLandingInputRoots[owner] = state.StairLandingInputRoots.TryGetValue(owner, out var priorInput)
+                ? (priorInput.BlockCount + 1, null) : (1, input);
+        }
         if (classId == 485)
         {
             int? stair = headerMatches && TfBlockDeserializer.TryExtractRailingStairHost(data, start, size, classId, out int host)
@@ -119,6 +125,7 @@ internal static class StairComponentSource
             element.SerializedOwningElementId = null;
             element.SerializedRailingStairHostId = null;
             element.SerializedStairRunInput = null;
+            element.SerializedStairLandingInput = null;
         }
         if (state.ElemRecOwningElementIds == null) return;
         unique ??= elements.GroupBy(element => element.Id)
@@ -143,6 +150,11 @@ internal static class StairComponentSource
                 && run is { BlockCount: 1, Input: { } input } && input.OwnerId == element.Id
                 && input.StairsId == element.SerializedOwningElementId && input.StairsId != element.Id)
                 element.SerializedStairRunInput = input;
+            if (element.SerializedOwnElementClassId == 3686
+                && state.StairLandingInputRoots.TryGetValue((uint)element.Id, out var landing)
+                && landing is { BlockCount: 1, Input: { } level } && level.OwnerId == element.Id
+                && level.StairsId == element.SerializedOwningElementId)
+                element.SerializedStairLandingInput = level;
         }
         var inverse = new Dictionary<int, List<uint>>();
         foreach (var (child, owner) in state.ElemRecOwningElementIds)

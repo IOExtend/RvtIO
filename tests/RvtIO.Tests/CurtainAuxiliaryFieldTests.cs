@@ -40,6 +40,8 @@ public class CurtainAuxiliaryFieldTests
     [InlineData("368", 2559, 5, 4)]
     [InlineData("369", 2559, 4, 5)]
     [InlineData("369", 512, null, null)]
+    // a stacked wall stores a driver but is not of a curtain wall type
+    [InlineData("368", 512, null, null)]
     public void NumbersOfAWallGoToTheirGrids(string source, int typeClass, int? vertical, int? horizontal)
     {
         var state = new ParsingState();

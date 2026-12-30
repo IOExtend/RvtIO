@@ -54,6 +54,31 @@ internal static partial class ElementBuilder
                 element.CurtainCellSize = (width, height);
     }
 
+    /// <summary>The lengths a scene lists where an element keeps no location curve, and the rails of a railing type.</summary>
+    internal static void ApplySceneCurveFacts(
+        IReadOnlyList<Element> elements, IReadOnlyDictionary<uint, TfBlockDeserializer.NativeParams> nativeParams)
+    {
+        foreach (var element in elements)
+        {
+            if (!nativeParams.TryGetValue((uint)element.Id, out var np)) continue;
+            // The drive line of a straight wall; an arc wall queues none.
+            if (element.NativeRootClassName == "SWall")
+                element.LocationLength = LineLength(np, "87:m_pCrv");
+            // The length a railing keeps in its own symbol; a negative one needs the path.
+            else if (np.Fields.TryGetValue("m_baseRailingSymbolId", out int symbolId) && symbolId > 0
+                && nativeParams.TryGetValue((uint)symbolId, out var symbol)
+                && symbol.Fields.TryGetValue("m_baseRailingId", out int railing) && railing == element.Id
+                && symbol.DoubleFields.TryGetValue("m_approxLength", out double length) && double.IsFinite(length) && length > 0)
+                element.LocationLength = length;
+            // Revit lists the top rail and the handrails only for a railing type of version 6 on.
+            if (np.Fields.TryGetValue("m_baseRailingAttrVersion", out int version) && version >= 6
+                && np.DoubleFields.TryGetValue("m_topRailHeight", out double top) && double.IsFinite(top))
+                element.RailingRails = (top, None("m_topRailTypeId"), None("m_primaryHandRailTypeId"), None("m_secondaryHandRailTypeId"));
+
+            bool None(string field) => np.Fields.TryGetValue(field, out int type) && type == -1;
+        }
+    }
+
     private static double? LineLength(TfBlockDeserializer.NativeParams symbol, string prefix)
     {
         var fields = symbol.DoubleFields;

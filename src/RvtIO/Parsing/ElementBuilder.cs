@@ -5055,6 +5055,7 @@ internal static partial class ElementBuilder
             e.SerializedStairRunTypeNosingFeet = null;
             e.IsGroupTemplate = templateIds.Contains(e.Id);
             e.SerializedRoomId = null;
+            e.SerializedElectricalPanel = null;
             e.SerializedAreaScheme = null;
             e.SerializedRoomIsLocationless = null;
             e.NativePrimaryDesignOptionId = null;
@@ -5131,10 +5132,20 @@ internal static partial class ElementBuilder
                 e.NativeDesignOptionName = setName;
             if (np.Fields.TryGetValue("1286:m_idRoom", out int roomId))
                 e.SerializedRoomId = roomId;
+            if ((Compact.CompactHeaderCategory.Of(e) ?? e.CategoryId) == -2001040
+                && np.Fields.TryGetValue("1285:m_eCircuitNumberingOption", out int numbering)
+                && doubleFields.TryGetValue("1285:m_dApparentLoad", out double apparent)
+                && doubleFields.TryGetValue("1285:m_dDemandLoad", out double demand)
+                && doubleFields.TryGetValue("1285:m_dApparentCurrent", out double apparentCurrent)
+                && doubleFields.TryGetValue("1285:m_dDemandCurrent", out double demandCurrent))
+                e.SerializedElectricalPanel = new(numbering, apparent, demand, apparentCurrent, demandCurrent);
             if (doubleFields.TryGetValue("3742:m_minTreadWidthOnInsideBoundary", out double insideTread) && double.IsFinite(insideTread))
                 e.SerializedStairsTypeMinInsideTreadFeet = insideTread;
             if (doubleFields.TryGetValue("3718:m_nosingLength", out double nosing) && double.IsFinite(nosing))
                 e.SerializedStairRunTypeNosingFeet = nosing;
+            CaptureStairTypeFacts(e, np.Fields, doubleFields);
+            if (np.Fields.TryGetValue("1262:m_profileId", out int sweepProfile))
+                e.SerializedSweepType = (sweepProfile, np.Fields.GetValueOrDefault("106:m_renderStyleId"));
             if (e.CategoryId == -2000011 && np.Fields.TryGetValue("362:m_isFlipped", out int wallFlipped))
                 e.SerializedWallFlipped = wallFlipped != 0;
             byId.Clear();
@@ -5377,7 +5388,9 @@ internal static partial class ElementBuilder
                 && acStr == "<None>";
             foreach (var named in np.NamedParams)
             {
-                if (named.ParamId >= 0 || !NativeNamedParameters.VerifiedIds.Contains(named.ParamId)
+                // The Fire Rating of a family type is in its own table; only a scene takes it from there, the exports keep theirs.
+                bool fireRating = sceneOnly && isSymbolRecord && named is { ParamId: -1001206, Instance: false, Str.Length: > 0 };
+                if (named.ParamId >= 0 || !fireRating && !NativeNamedParameters.VerifiedIds.Contains(named.ParamId)
                     || !ApiParameterDefinitions.TryGetStorage(named.ParamId, out var namedStorage)) continue;
                 if (isSymbolRecord && named is { ParamId: -1005500, Instance: true }) e.InstancesHaveStructuralMaterial = true;
                 bool namedUnset = (isSymbolRecord && named.Instance)
@@ -5448,6 +5461,8 @@ internal static partial class ElementBuilder
             foreach (int row in nativeFieldRows)
             {
                 var entry = NativeFieldParameters.All[row];
+                // A stacked wall stores a grid driver too; only a curtain wall type has the grid.
+                if (entry.ParamId is >= -1013313 and <= -1013304 && !IsCurtainWall((uint)e.Id, state)) { nativeFieldValues[row] = null; continue; }
                 var tableValue = nativeFieldValues[row];
                 nativeFieldValues[row] = null;
                 if (tableValue == null || (np.RootParameterStoresComplete && entry.RequiresIncompleteStores)) continue;
@@ -5490,6 +5505,8 @@ internal static partial class ElementBuilder
                 && np.Fields.TryGetValue(WideNativeParams.ColumnLevelKey + "1.level", out int columnTop))
                 e.ColumnLevels = (columnBase, doubleFields[WideNativeParams.ColumnLevelKey + "0.offset"],
                     columnTop, doubleFields[WideNativeParams.ColumnLevelKey + "1.offset"]);
+            if (e.CategoryId == -2001320 && doubleFields.TryGetValue(WideNativeParams.DriveLengthKey, out double driveLength))
+                e.WideDriveLength = driveLength;
             if (recordClass == 3910) e.IsCornerMullion = IsCornerMullion(np);
             // A host made from mass faces keeps them; a sketched or extruded roof has no place for them.
             foreach (string key in MassFaceKeys)
@@ -7370,6 +7387,33 @@ internal static partial class ElementBuilder
         }
     }
 
+    // All fields of a kind or nothing: a record read in part must not pass for one that stores zeros.
+    private static void CaptureStairTypeFacts(Element element, NativeFieldMap<int> fields,
+        IReadOnlyDictionary<string, double> doubles)
+    {
+        if (fields.TryGetValue("3718:m_hasMonolithicSupport", out int monolithic)
+            && fields.TryGetValue("3718:m_runMaterialId", out int material)
+            && fields.TryGetValue("3718:m_undersideSurfaceType", out int underside)
+            && fields.TryGetValue("3718:m_nosingPlacement", out int placement)
+            && fields.TryGetValue("3718:m_nosingProfileTypeId", out int nosing)
+            && fields.TryGetValue("3718:m_treadProfileTypeId", out int tread)
+            && fields.TryGetValue("3718:m_riserProfileTypeId", out int riser)
+            && fields.TryGetValue("3718:m_treadMaterialId", out int treadMaterial)
+            && fields.TryGetValue("3718:m_riserMaterialId", out int riserMaterial)
+            && fields.TryGetValue("3718:m_hasTread", out int hasTread)
+            && fields.TryGetValue("3718:m_hasRiser", out int hasRiser)
+            && doubles.TryGetValue("3718:m_structuralDepth", out double depth)
+            && doubles.TryGetValue("3718:m_treadThickness", out double treadThickness)
+            && doubles.TryGetValue("3718:m_riserThickness", out double riserThickness))
+            element.SerializedStairRunType = new(monolithic != 0, depth, material, underside, placement, nosing, tread, riser,
+                treadMaterial, riserMaterial, hasTread != 0 ? treadThickness : 0, hasRiser != 0 ? riserThickness : 0);
+        if (fields.TryGetValue("3697:m_hasMonolithicSupport", out int solid)
+            && fields.TryGetValue("3697:m_landingMaterialId", out int body)
+            && fields.TryGetValue("3697:m_useSameTriserAsRun", out int sameAsRun)
+            && doubles.TryGetValue("3697:m_thickness", out double thickness))
+            element.SerializedStairLandingType = new(solid != 0, thickness, body, sameAsRun != 0);
+    }
+
     internal static void ApplyValidatedStairComponentTypeNames(IReadOnlyList<Element> elements, ParsingState state,
         IReadOnlyDictionary<int, Element>? unique = null)
     {
@@ -9200,6 +9244,7 @@ internal static partial class ElementBuilder
             ApplyFramingSymbolLength(rvtInfo, elemByIdLookup, archiveParameters);
             if (state != null) ApplyMullionSymbolLength(rvtInfo.Elements, state.NativeParams, archiveParameters);
             if (state != null) ApplyCurtainPanelCells(rvtInfo.Elements, state.NativeParams);
+            if (state != null) ApplySceneCurveFacts(rvtInfo.Elements, state.NativeParams);
             ApplyRoomBuildingTypeLoads(rvtInfo, archiveParameters);
             ApplyHeadHeight(rvtInfo, elemByIdLookup, archiveParameters);
             ApplyStructuralConnectionParams(rvtInfo, elemByIdLookup, archiveParameters);

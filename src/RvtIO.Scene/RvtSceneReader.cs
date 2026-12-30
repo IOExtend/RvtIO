@@ -343,14 +343,14 @@ public static class RvtSceneReader
                 Kind = SceneNodeKind.Element,
                 Name = (mesh.Line != null || mesh.Arc != null) && string.IsNullOrWhiteSpace(element?.Name) ? "Model Lines" : NameOf(document, element),
                 Category = CategoryName(element),
-                TypeName = element != null ? document.GetTypeElement(element)?.Name ?? string.Empty : string.Empty,
+                TypeName = element != null ? TypeOf(document, element)?.Name ?? string.Empty : string.Empty,
             };
             if (sceneElement.SourceId == null) withoutUniqueId++;
             if (element != null)
             {
                 if (AddPropertySet(scene, "Instance", "revit:instance", parameters.Read(element, isType: false), element) is int instanceSet)
                     sceneElement.PropertySetIds.Add(instanceSet);
-                if (document.GetTypeElement(element) is { } type)
+                if (TypeOf(document, element) is { } type)
                 {
                     if (!typeSets.TryGetValue(type.Id, out int? typeSet))
                         typeSets[type.Id] = typeSet = AddPropertySet(scene, "Type", "revit:type", parameters.Read(type, isType: true));
@@ -664,6 +664,11 @@ public static class RvtSceneReader
         return typeId > 0 && (typeId == element.NativeMasterSymbolId || typeId == element.SerializedSystemTypeId)
             ? document.GetElement(typeId)?.Name ?? string.Empty : string.Empty;
     }
+
+    // The type link of a stair run can name another element of its stair; the type of its element record is then the run type.
+    private static Element? TypeOf(RvtDocument document, Element element) =>
+        element.SerializedStairRunInput != null && document.GetElement(element.TypeId) is { SerializedStairRunType: not null } own
+            ? own : document.GetTypeElement(element);
 
     // The category of the element header is the one Revit shows. The record of a Revit 2022 element can give the one of its class
     // instead: a foundation slab reads as a floor, a wall used as a curtain panel as a wall.
