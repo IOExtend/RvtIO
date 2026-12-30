@@ -154,6 +154,101 @@ public class CliExitCodeTests
         Assert.Contains("--json-indent requires full JSON output", error);
     }
 
+    [Fact]
+    public void JsonIndentAloneIsAUsageError()
+    {
+        var (exit, error) = RunWithOutput("--json-indent");
+        Assert.Equal(RvtExitCodes.Usage, exit);
+        Assert.Contains("--json-indent must follow the input file", error);
+    }
+
+    // {in}, {full}, {compact} and {other} stand for files in the folder of the test.
+    [Theory]
+    [InlineData("--json-indent", "{in}", "--full-json", "{full}")]
+    [InlineData("{in}", "--find-str", "--json-full", "--json-indent")]
+    [InlineData("{in}", "{full}", "--find-str", "--json-full", "--json-indent")]
+    [InlineData("{in}", "{full}", "--dev-external-dump-prefix", "--json-full", "--json-indent")]
+    [InlineData("{in}", "--dev-external-dump-prefix", "--full-json", "{full}", "--json-indent")]
+    [InlineData("--ifc-capabilities", "--full-json", "{full}", "--json-indent")]
+    [InlineData("{in}", "--full-json", "{full}", "--ifc-save-config", "{other}", "--json-indent")]
+    [InlineData("{in}", "--compact-json", "{compact}", "--full-json", "{full}", "--dev-solids", "{other}", "--dev-solids-only", "--json-indent")]
+    public void JsonIndentOnARunWithoutFullOutputWritesNothing(params string[] arguments)
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "rvtio-cli-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            string rvt = Path.Combine(directory, "input.rvt");
+            WriteSyntheticRvt(rvt);
+            var (exit, error) = RunWithOutput(arguments.Select(argument => argument
+                .Replace("{in}", rvt)
+                .Replace("{full}", Path.Combine(directory, "full.json"))
+                .Replace("{compact}", Path.Combine(directory, "compact.json"))
+                .Replace("{other}", Path.Combine(directory, "other.json"))).ToArray());
+            Assert.Equal(RvtExitCodes.Usage, exit);
+            Assert.Contains("--json-indent", error);
+            Assert.Equal([rvt], Directory.GetFiles(directory));
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    [Theory]
+    [InlineData("--api-demo")]
+    [InlineData("--inspect")]
+    [InlineData("--diag-dump")]
+    [InlineData("--find-str")]
+    [InlineData("--sketch-owner-dump")]
+    [InlineData("--inspect-batch")]
+    [InlineData("--list-category")]
+    [InlineData("--elemtable-diag")]
+    [InlineData("--class-census")]
+    [InlineData("--tf-calibrate")]
+    [InlineData("--episode-check")]
+    [InlineData("--test-decoders")]
+    [InlineData("--dump-chunks")]
+    [InlineData("--dump-storage")]
+    [InlineData("--name-scan")]
+    [InlineData("--typemap")]
+    [InlineData("--block-map")]
+    [InlineData("--block-dump")]
+    [InlineData("--decode-blocks")]
+    [InlineData("--decode-catc")]
+    [InlineData("--search-global")]
+    [InlineData("--hex-search")]
+    [InlineData("--chunk-dump")]
+    [InlineData("--block-scan")]
+    [InlineData("--rec-dump")]
+    [InlineData("--grep-inspect")]
+    public void JsonIndentWithAReportOrDeveloperOptionIsAUsageError(string option)
+    {
+        // The refusal comes before the input is opened or a value of the option is used.
+        var (exit, error) = RunWithOutput("missing.rvt", "--full-json", "full.json", option, "1", "2", "--json-indent");
+        Assert.Equal(RvtExitCodes.Usage, exit);
+        Assert.Contains("--json-indent requires full JSON output", error);
+    }
+
+    [Theory]
+    [InlineData("{in}", "{other}.ifc", "--full-json", "{full}", "--ifc-save-config", "{other}.config", "--json-indent")]
+    [InlineData("{in}", "--full-json", "{full}", "--dev-solids", "{other}", "--dev-solids-only", "--json-indent")]
+    public void JsonIndentIsKeptWhenTheRunStillWritesTheFullDump(params string[] arguments)
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "rvtio-cli-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            string rvt = Path.Combine(directory, "input.rvt");
+            WriteSyntheticRvt(rvt);
+            string full = Path.Combine(directory, "full.json");
+            var (exit, error) = RunWithOutput(arguments.Select(argument => argument
+                .Replace("{in}", rvt)
+                .Replace("{full}", full)
+                .Replace("{other}", Path.Combine(directory, "other"))).ToArray());
+            Assert.True(exit == RvtExitCodes.Success, error);
+            Assert.Contains('\n', File.ReadAllText(full));
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+    }
+
     [Theory]
     [InlineData("--json-indent")]
     [InlineData("--json-full")]

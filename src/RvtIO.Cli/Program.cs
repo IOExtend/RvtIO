@@ -163,6 +163,15 @@ internal static partial class Program
 
     private static readonly HashSet<string> TwoValueOptions = ["--dump-storage", "--inspect-batch", "--list-category"];
 
+    // The report and developer options that run something else instead of the export.
+    private static readonly HashSet<string> NonExportOptions =
+    [
+        RvtIO.Cli.IfcConfigurationOptions.CapabilitiesOption, "--api-demo", "--inspect", "--diag-dump", "--find-str", "--sketch-owner-dump",
+        "--inspect-batch", "--list-category", "--elemtable-diag", "--class-census", "--tf-calibrate", "--episode-check", "--test-decoders",
+        "--dump-chunks", "--dump-storage", "--name-scan", "--typemap", "--block-map", "--block-dump", "--decode-blocks", "--decode-catc",
+        "--search-global", "--hex-search", "--chunk-dump", "--block-scan", "--rec-dump", "--grep-inspect",
+    ];
+
     private static readonly HashSet<string> SwitchOptions =
     [
         "--json-full", "--json-indent", "--compact-json", "--ifc-revit-parameters", "--ifc-revit-parameter-groups", "--ifc-no-base-quantities",
@@ -228,7 +237,12 @@ internal static partial class Program
             Console.Error.WriteLine(jsonClassPrefixError);
             return 1;
         }
-        bool jsonIndent = ReadJsonIndentSwitch(args);
+        bool jsonIndent = HasSwitch(args, "--json-indent");
+        if (args[0] == "--json-indent")
+        {
+            Console.Error.WriteLine("--json-indent must follow the input file.");
+            return 1;
+        }
 
         string rvtPath = args[0];
         string? positionalOutput = args.Length >= 2 && !args[1].StartsWith("--") ? args[1] : null;
@@ -329,7 +343,9 @@ internal static partial class Program
             else compactJsonPath = "output.json";
         }
 
-        if (jsonIndent && fullJsonPath == null)
+        // Indentation needs a full-output switch that is not another option's value, on a run that writes the dump.
+        if (jsonIndent && (fullJsonPath == null || !(HasSwitch(args, "--json-full") || HasSwitch(args, "--full-json"))
+            || RunsAnotherOperation(args, ifcPath, compactJsonPath)))
         {
             Console.Error.WriteLine("--json-indent requires full JSON output (--json-full or --full-json).");
             return 1;
@@ -558,12 +574,21 @@ internal static partial class Program
         return TwoValueOptions.Contains(args[i]) ? 2 : 0;
     }
 
-    private static bool ReadJsonIndentSwitch(string[] args)
+    // True when the switch stands where an option is read, not as the value of another option.
+    private static bool HasSwitch(string[] args, string name)
     {
-        for (int i = 1; i < args.Length; i += 1 + ValueCount(args, i))
-            if (args[i] == "--json-indent") return true;
+        for (int i = 0; i < args.Length; i += 1 + ValueCount(args, i))
+            if (args[i] == name) return true;
         return false;
     }
+
+    // True when the run can end without reaching the full JSON dump: a report or developer option replaces the export,
+    // --ifc-save-config without IFC output only saves the setup, and --dev-solids-only stops in the compact export.
+    // The options are matched at any position, as the code that runs them matches them.
+    private static bool RunsAnotherOperation(string[] args, string? ifcPath, string? compactJsonPath) =>
+        args.Any(NonExportOptions.Contains)
+        || (ifcPath == null && args.Contains(RvtIO.Cli.IfcConfigurationOptions.SaveConfigOption))
+        || (compactJsonPath != null && args.Contains("--dev-solids-only") && ValueOf(args, "--dev-solids") != null);
 
     /// <summary>The first argument that starts with "--" and is neither a known option nor the value of one; null when there is none.</summary>
     private static string? FindUnknownOption(string[] args)
