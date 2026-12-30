@@ -379,15 +379,24 @@ public class SolidQuantitiesTests
             GInfoFlags = 34,
             GInfoTag = 35,
             PlacedFromRetired = true,
+            PlacedFromHidden = true,
             NestedRenderStyleId = 36,
             EdgeIndices = [37],
             StoredPoints = [[38, 38, 38], [39, 39, 39]],
+            DrawnDuplicate = new GeoFace
+            {
+                OuterVertices = [[0, 0, 0], [1, 0, 0], [0, 1, 0]], GeometryNode = 40, RenderStyleId = 41,
+                Surface = RvtIO.Internal.ExactSurface.Cylinder([3, 2, 1], [1, 0, 0], [0, 1, 0], [0, 0, 1], 3),
+            },
         };
         // A member added to GeoFace fails here until the face above gives it a value.
         var untouched = Members(new GeoFace());
         Assert.Empty(Members(full).Where(member => untouched[member.Key] == member.Value).Select(member => member.Key));
 
-        Assert.Equal(Members(full), Members(Restore(full)));
+        var restored = Restore(full);
+        Assert.Equal(Members(full), Members(restored));
+        Assert.Equal(Members(full.DrawnDuplicate!), Members(restored.DrawnDuplicate!));
+        Assert.Same(full.DrawnDuplicate!.Surface, restored.DrawnDuplicate!.Surface);
         Assert.Equal(untouched, Members(Restore(new GeoFace())));
 
         GeoFace Restore(GeoFace face)
