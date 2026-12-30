@@ -154,13 +154,22 @@ public sealed class FamilyNestedTypeTests
     }
 
     // The formulas are calculated with the texts of the current type, so one that is used may not differ between the types.
-    [Fact]
-    public void AUsedTextThatDiffersBetweenTheTypesIsRefused()
+    [Theory]
+    [InlineData(Caption)]
+    [InlineData(8589934592L)]
+    public void AUsedTextThatDiffersBetweenTheTypesIsRefused(long sourceCaption)
     {
         var records = SyntheticFamily.Leaf() with { Associations = [new(30, HostCaption, Caption)] };
         RvtFamilyType Type(string name, string caption) =>
             new(name, [new Parameter { Id = (int)Caption, StorageType = StorageType.String, Value = caption }]);
-        var data = new FamilyData { Elements = [], Records = records, Types = new(0, [Type("A", "a"), Type("B", "b")]) };
+        var data = new FamilyData
+        {
+            Elements = [], Records = records,
+            Types = new(0, [Type("A", "a"), Type("B", "b")])
+            {
+                SourceParameterIds = new Dictionary<long, long> { [Caption] = sourceCaption },
+            },
+        };
         var nested = new NestedFamilyData(new LoadedFamily(Loaded, 1, 5, Pairs), data, Formulas(new WideBlockWalker.Walk()));
 
         var (shape, refusal) = FamilyNested.Prepare(nested, null!);

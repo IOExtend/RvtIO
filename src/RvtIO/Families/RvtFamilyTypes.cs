@@ -14,6 +14,9 @@ public sealed record RvtFamilyType(string Name, IReadOnlyList<Parameter> Paramet
 /// <param name="Types">The types.</param>
 public sealed record RvtFamilyTypes(int CurrentIndex, IReadOnlyList<RvtFamilyType> Types)
 {
+    /// <summary>The source parameter ids that differ from their document-local keys.</summary>
+    internal IReadOnlyDictionary<long, long> SourceParameterIds { get; init; } = new Dictionary<long, long>();
+
     /// <summary>The parameters every type stores the same value for, read or not.</summary>
     internal IReadOnlySet<long> StoredAlike { get; init; } = new HashSet<long>();
 

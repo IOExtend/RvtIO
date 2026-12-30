@@ -182,12 +182,14 @@ internal static class FamilyNested
     }
 
     // Whether a loaded family does anything with a text: a formula of it names it, or it passes it on to what it holds.
-    private static bool Uses(NestedFamilyData nested, long text) => PassesOn(nested, text) || nested.Formulas.Reads(text);
+    private static bool Uses(NestedFamilyData nested, long sourceId) => nested.Formulas.Reads(sourceId)
+        || nested.Data.Records is not { } records
+        || PassedTextKeys(records).Any(key => SourceParameterId(nested.Data.Types, key) == sourceId);
 
-    private static bool PassesOn(NestedFamilyData nested, long text) =>
-        nested.Data.Records is not { } records
-        || records.Associations.Concat((records.Symbols ?? []).SelectMany(symbol => symbol.Associations))
-            .Any(passed => passed.FamilyParameterId == text);
+    private static IEnumerable<long> PassedTextKeys(FamilyRecords records) => records.Associations
+        .Concat((records.Symbols ?? []).SelectMany(symbol => symbol.Associations)).Select(passed => passed.FamilyParameterId);
+
+    private static long SourceParameterId(RvtFamilyTypes? types, long key) => types?.SourceParameterIds.GetValueOrDefault(key, key) ?? key;
 
     /// <summary>The sweeps of the loaded family that its saved type does not draw have no stored face to take a style from. All the faces
     /// of a sweep are of one style, which the file gives by the category of the form and its material (its own, or a parameter that
@@ -234,11 +236,11 @@ internal static class FamilyNested
         if (data.Records is not { } records) return No("unrecognized-reference", "its records are not read");
         // A text that differs between its types and that a formula reads must be given to each instance (see Values). One
         // that it passes on to what it holds is refused: that is prepared with the text of the current type.
-        var differing = DifferingTexts(nested, types);
-        if (differing.Any(id => PassesOn(nested, id))) return No("unsupported-construct", "a text it passes on differs between its types");
+        var differing = DifferingTextKeys(types).ToList();
+        if (PassedTextKeys(records).Intersect(differing).Any()) return No("unsupported-construct", "a text it passes on differs between its types");
         (NestedShape?, RvtFamilyRefusal?) WithTexts((NestedShape? Shape, RvtFamilyRefusal? Refusal) result)
         {
-            if (result.Shape != null) result.Shape.TypedTexts = differing;
+            if (result.Shape != null) result.Shape.TypedTexts = [.. differing.Select(key => SourceParameterId(types, key)).Where(nested.Formulas.Reads)];
             return result;
         }
         var (listed, hidden, gaps) = ElementMeshes.FamilyElements(info, data);
@@ -429,11 +431,11 @@ internal static class FamilyNested
         };
     }
 
-    // The texts that a loaded family uses and that differ between its types.
-    private static List<long> DifferingTexts(NestedFamilyData nested, RvtFamilyTypes types) =>
-        [.. types.Types.SelectMany(type => type.Parameters).Where(item => item.StorageType == StorageType.String)
+    // The types and onward associations use local keys; the formula reader and the instance's supplied texts use source ids.
+    private static IEnumerable<long> DifferingTextKeys(RvtFamilyTypes types) =>
+        types.Types.SelectMany(type => type.Parameters).Where(item => item.StorageType == StorageType.String)
             .Select(item => (long)item.Id).Distinct()
-            .Where(id => types.Types.Select(type => TextOf(type, id)).Distinct().Count() > 1 && Uses(nested, id))];
+            .Where(key => types.Types.Select(type => TextOf(type, key)).Distinct().Count() > 1);
 
     /// <summary>The reference planes of a loaded family that is not computed, for an instance that no type shows and of which
     /// only planes are asked: the relations that name planes and levels alone, without forms, lines and instances. Taking relations
@@ -444,7 +446,7 @@ internal static class FamilyNested
     internal static NestedShape? PreparePlanes(NestedFamilyData nested)
     {
         if (nested.Data.Types is not { Types.Count: > 0 } types || nested.Data.Records is not { } records || nested.Formulas.CheckStored() != null
-            || DifferingTexts(nested, types).Count > 0)
+            || DifferingTextKeys(types).Any(key => Uses(nested, SourceParameterId(types, key))))
             return null;
         var planes = records.Planes.Select(plane => plane.ElementId).ToHashSet();
         var alone = records with

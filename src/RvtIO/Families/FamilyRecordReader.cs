@@ -358,6 +358,8 @@ internal static class FamilyRecordReader
                 StoredAlike(of).Select(id => (long)definitions[id].Key).ToHashSet();
             return (new RvtFamilyTypes(saved, types)
             {
+                SourceParameterIds = definitions.Where(pair => pair.Key != pair.Value.Key)
+                    .ToDictionary(pair => (long)pair.Value.Key, pair => pair.Key),
                 StoredAlike = Keys(stored), AlikeSaved = [.. stored.Select(type => Keys([stored[saved], type]))],
             }, null);
         }
