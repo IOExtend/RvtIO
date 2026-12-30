@@ -8292,15 +8292,46 @@ internal static class FamilyModelBuilder
                 }
                 else _stays.Add(([.. group], oldest, Verified(oldest)));
             }
+            // Whether the relations connected to these places through free places leave one of them undetermined. The relations and
+            // places of the other groups do not reach it, so they are left out; the anchored places are known and stop the search.
+            bool UndeterminedAlone(List<int> asked)
+            {
+                var reachable = new HashSet<int>();
+                var pending = new Queue<int>();
+                foreach (int root in asked)
+                    if (reachable.Add(root) && !_nodes[root].Anchored) pending.Enqueue(root);
+                var connected = new List<int>();
+                var seen = new HashSet<int>();
+                while (pending.Count > 0)
+                {
+                    if (incident[pending.Dequeue()] is not { } touching) continue;
+                    foreach (int e in touching)
+                    {
+                        if (!seen.Add(e)) continue;
+                        connected.Add(e);
+                        foreach (int next in equationPlaces[e])
+                            if (reachable.Add(next) && !_nodes[next].Anchored) pending.Enqueue(next);
+                    }
+                }
+                connected.Sort();
+                var places = connected.SelectMany(e => equationPlaces[e]).Concat(asked).Distinct().OrderBy(place => place).ToList();
+                var index = new Dictionary<int, int>(places.Count);
+                for (int i = 0; i < places.Count; i++) index[places[i]] = i;
+                var variables = places.Select(place => new FamilyVariable(_nodes[place].Stored, _nodes[place].Anchored)).ToList();
+                var equations = connected.Select(e => strong[e] with
+                {
+                    Terms = [.. strong[e].Terms.Select(term => new FamilyTerm(index[term.Variable], term.Coefficient))],
+                }).ToList();
+                return Undetermined(new FamilyModel(variables, equations, []), [.. asked.Select(root => index[root])]);
+            }
             // The sides of an unlocked alignment that other strong relations place go where those put them: nothing is left for
-            // the alignment to hold.
+            // the alignment to hold. Each is tested with the relations it is connected to through free places alone: those are
+            // the only ones that can place it, and solving the whole family for every side costs the family for each.
             if (_unlocked.Count > 0)
             {
-                var places = new FamilyModel([.. Enumerable.Range(0, _nodes.Count)
-                    .Select(node => new FamilyVariable(_nodes[node].Stored, _nodes[Root(node)].Anchored))], strong, []);
                 var related = equationPlaces.SelectMany(place => place).ToHashSet();
                 _stays.RemoveAll(stay => _unlocked.Contains(stay.Nodes) && stay.Nodes.All(node => related.Contains(Root(node)))
-                    && !Undetermined(places, [.. stay.Nodes.Select(Root)]));
+                    && !UndeterminedAlone([.. stay.Nodes.Select(Root)]));
             }
             // What stays only for want of a relation that holds it would stay by the left-out dimension too, or move with it.
             // A group that follows a profile is placed by it, not by what holds it where it is stored: the dimension may still be what moves it.
