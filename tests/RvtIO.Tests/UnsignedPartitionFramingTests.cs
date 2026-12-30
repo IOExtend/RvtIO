@@ -342,6 +342,15 @@ public class UnsignedPartitionFramingTests
         return stream.ToArray();
     }
 
+    // The same name holder with the class tag of an ElementHeader (0x053C): the record is an anchor of the record scan.
+    private static byte[] AnchoredNameHolder(uint holder, uint target, string name)
+    {
+        byte[] body = NameHolder(holder, target, name);
+        body[0] = 0x3C;
+        body[1] = 0x05;
+        return body;
+    }
+
     private static void WriteCollidingFile(string path, byte[] projectBody, byte[] familyBody, bool splitProject = false)
     {
         const uint project = 1001;
@@ -441,18 +450,25 @@ public class UnsignedPartitionFramingTests
         Assert.Equal("Project Name", Name(NameHolder(holder, project, "Project Name"), plain));
     }
 
-    // The ordinary channel-102 block and the anchored channel-101 record name the same project element differently. The
-    // non-record block keeps its name whatever the saved order of the two items.
+    // The ordinary channel-102 block and the channel-101 record name the same project element. An anchored record (see
+    // RecordScan) gives its name only where the block gives none; a record without an anchor keeps its saved priority.
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void AReadOfAnUnsignedFile_KeepsTheNonRecordNameOverAnAnchoredRecordOfTheProject(bool r22Layout)
+    [InlineData(false, true, true, "Block Name")]
+    [InlineData(true, true, true, "Block Name")]
+    [InlineData(false, true, false, "Old Record Name")]
+    [InlineData(false, false, true, "Record Name")]
+    [InlineData(true, false, true, "Record Name")]
+    [InlineData(false, false, false, "Record Name")]
+    public void AReadOfAnUnsignedFile_NamesTheProjectElementByItsAnchoredAndOrdinaryRecords(bool r22Layout, bool anchored,
+        bool block, string expected)
     {
         const uint project = 1001, holder = 5000;
         string path = Path.Combine(Path.GetTempPath(), $"rvtio-unsigned-{Guid.NewGuid():N}.rvt");
         try
         {
             var schema = Schema(elementTable: true);
+            string recordName = anchored ? "Old Record Name" : "Record Name";
+            byte[] record = anchored ? AnchoredNameHolder(holder, project, recordName) : NameHolder(holder, project, recordName);
             using (var root = RootStorage.Create(path, OpenMcdf.Version.V3))
             {
                 using (var info = root.CreateStream("BasicFileInfo")) info.Write(RvtWriterTests.BuildBasicFileInfoBytes(2016));
@@ -461,11 +477,11 @@ public class UnsignedPartitionFramingTests
                 WriteElemTable(root, schema, (int)project);
                 using var partition = root.CreateStorage("Partitions").CreateStream("0");
                 partition.Write(Stream(PartitionFraming.TagsOf(schema, allowUnsigned: true)!.Value, plusFour: true, signed: false, 100,
-                    new Block(false, [new(project, NameHolder(holder, project, "Block Name"))],
-                        Anchored: [new(project, NameHolder(holder, project, "Old Record Name"))])));
+                    new Block(false, block ? [new(project, NameHolder(holder, project, "Block Name"))] : [],
+                        Anchored: [new(project, record)])));
             }
             var (_, state) = new RvtFileReader(new RvtReaderOptions { R22Layout = r22Layout }).ReadWithState(path);
-            Assert.Equal("Block Name", state.ElementNameTable[project]);
+            Assert.Equal(expected, state.ElementNameTable[project]);
         }
         finally
         {
@@ -538,6 +554,44 @@ public class UnsignedPartitionFramingTests
                 writer.Write(System.Text.Encoding.Unicode.GetBytes(mark));
             }
             return stream.ToArray();
+        }
+    }
+
+    // A partition that the unsigned framing does not verify is read by its chunks. An unrelated framed partition with no name must
+    // not change the name the chunks give (the chunk holding the anchored record is demoted in both files alike).
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AReadOfAMixedFile_KeepsTheNameOfAFallbackPartitionWhateverTheFramedPartition(bool framedPartition)
+    {
+        const uint project = 1001, holder = 5000, other = 2002;
+        string path = Path.Combine(Path.GetTempPath(), $"rvtio-unsigned-{Guid.NewGuid():N}.rvt");
+        try
+        {
+            var schema = Schema(elementTable: true);
+            var signed = PartitionFraming.TagsOf(Schema(signature: true))!.Value;
+            using (var root = RootStorage.Create(path, OpenMcdf.Version.V3))
+            {
+                using (var info = root.CreateStream("BasicFileInfo")) info.Write(RvtWriterTests.BuildBasicFileInfoBytes(2016));
+                using (var projectInfo = root.CreateStream("ProjectInformation")) projectInfo.Write([1, 2, 3, 4]);
+                using (var latest = root.CreateStorage("Formats").CreateStream("Latest")) latest.Write(PagedStreamCodec.Encode([], SchemaBytes(elementTable: true)));
+                WriteElemTable(root, schema, (int)project);
+                var partitions = root.CreateStorage("Partitions");
+                if (framedPartition)
+                    using (var framed = partitions.CreateStream("0"))
+                        framed.Write(Stream(PartitionFraming.TagsOf(schema, allowUnsigned: true)!.Value, plusFour: true, signed: false, 100,
+                            new Block(false, [new(other, BlockBody(0x0725))])));
+                using var fallback = partitions.CreateStream("1");
+                fallback.Write(Stream(signed, plusFour: false, signed: true, 100,
+                    new Block(false, [new(project, NameHolder(holder, project, "Plain Name"))],
+                        Anchored: [new(project, AnchoredNameHolder(holder, project, "Anchored Name"))])));
+            }
+            var (_, state) = new RvtFileReader(new RvtReaderOptions()).ReadWithState(path);
+            Assert.Equal("Plain Name", state.ElementNameTable.GetValueOrDefault(project));
+        }
+        finally
+        {
+            File.Delete(path);
         }
     }
 
