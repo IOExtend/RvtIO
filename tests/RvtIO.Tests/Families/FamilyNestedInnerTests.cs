@@ -566,14 +566,14 @@ public class FamilyNestedInnerRefusalTests
     }
 
     // An instance inside that is not computed is taken along only where the frame gives it no number and it is no drawing: what the
-    // frame's types give it would be lost.
+    // frame's types give it would be lost. Whether its faces are refined does not decide it.
     [Theory]
-    [InlineData(false, true, true)]
-    [InlineData(true, true, false)]
-    [InlineData(false, false, false)]
-    public void OnlyAnInstanceThatTakesNothingFromTheFrameIsTakenAlong(bool given, bool cut, bool taken) =>
+    [InlineData(false, false, true)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    public void OnlyAnInstanceThatTakesNothingFromTheFrameIsTakenAlong(bool given, bool drawing, bool taken) =>
         Assert.Equal(taken, FamilyNested.IsTakenAlong(new CarriedInstance([],
-            given ? new Dictionary<long, double?> { [1] = 2 } : [], new("unsupported-construct", "taken"), cut)));
+            given ? new Dictionary<long, double?> { [1] = 2 } : [], new("unsupported-construct", "taken"), Drawing: drawing)));
 
     // A material the frame gives the instance is no reason to refuse it here: the shape drawn at the saved type is compared with the
     // stored one with its materials (ElementMeshes.ComputedInner), and the instance is refused there where they differ.

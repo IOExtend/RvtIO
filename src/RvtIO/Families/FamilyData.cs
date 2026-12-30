@@ -87,9 +87,10 @@ internal sealed record NestedPlacementState(NestedShape Shape,
 /// <summary>One placed instance of a loaded family that is not computed, as the file stores it: its faces at the saved type,
 /// the number that type gives it through each parameter it takes (null for none), and why the loaded family is not
 /// computed. <c>Cut</c> is false for faces as fine as they are (an imported drawing), which showing the family smooth leaves
-/// uncut.</summary>
+/// uncut. <c>Drawing</c> is true for an imported drawing or a model text, which no instance of a loaded family is taken along as;
+/// it is not the refinement, which a free form has without its being a drawing.</summary>
 internal sealed record CarriedInstance(IReadOnlyList<GeoFace> Faces, IReadOnlyDictionary<long, double?> Inputs, RvtFamilyRefusal Why,
-    bool Cut = true)
+    bool Cut = true, bool Drawing = false)
 {
     /// <summary>The parameter that gives the instance its material, where the types give it different ones; null where its
     /// faces keep the materials the file stores.</summary>

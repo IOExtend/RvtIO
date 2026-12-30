@@ -45,8 +45,9 @@ public partial class FamilyTypeProgramTests
     // for the types shaped as saved that the model does not compute (StoredShape), is written as a program of its own. The holds
     // whose offsets a loaded family places (HeldCalcs) are solved in C# only.
     [InlineData(typeof(FamilyPreparation), "Carried ComputedValues Elements Faces HeldCalcs Model MovedTexts Nested Refusal SavedValues StoredShape")]
-    // The faces of a carried instance, cut or not, are triangulated in C#, which writes the triangles.
-    [InlineData(typeof(CarriedInstance), "Cut Faces Inputs Material Why")]
+    // The faces of a carried instance, cut or not, are triangulated in C#, which writes the triangles. Whether it is a drawing is
+    // read in C# only, where it decides whether the instance is taken along (IsTakenAlong).
+    [InlineData(typeof(CarriedInstance), "Cut Drawing Faces Inputs Material Why")]
     // The corners of a loaded profile that its sketch leaves to close (Meetings) are checked in C# only, as the sweeps are built.
     // The forms no type draws are compared with the saved state in C# only; what they tie is among the equations. The planes of
     // instances and the profiles of sweeps held as saved are checked in C#, which writes the refusal of each type that moves one;

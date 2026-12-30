@@ -367,7 +367,7 @@ internal static class FamilyNested
 
     /// <summary>Whether an instance inside a loaded family that is taken as its document stores it can be drawn with that family: it
     /// is given no number, which would be lost, and it is no imported drawing or model text.</summary>
-    internal static bool IsTakenAlong(CarriedInstance instance) => instance.Inputs.Count == 0 && instance.Cut;
+    internal static bool IsTakenAlong(CarriedInstance instance) => instance.Inputs.Count == 0 && !instance.Drawing;
 
     /// <summary>Whether an instance inside a loaded family draws plain forms: it cuts nothing and holds no instances of its own (the
     /// instances are read down to one level inside). A face of it that takes its material from a parameter the family holding it gives

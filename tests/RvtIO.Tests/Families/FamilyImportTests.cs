@@ -351,6 +351,15 @@ public class FamilyImportTests
 
     private static readonly double[] Unmoved = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
 
+    // Eligibility to be taken along does not depend on whether the faces are refined: only a drawing is kept out of it.
+    [Theory]
+    [InlineData(false, false, true)]
+    [InlineData(true, false, true)]
+    [InlineData(false, true, false)]
+    public void A_stored_instance_is_taken_along_unless_it_is_a_drawing(bool cut, bool drawing, bool expected) =>
+        Assert.Equal(expected, FamilyNested.IsTakenAlong(new CarriedInstance([], new Dictionary<long, double?>(),
+            new("unsupported-construct", "x"), Cut: cut, Drawing: drawing)));
+
     private static NativeGRepReader.Geometry Read(NativeGRepReader.PlanarFace face) => new(null, null, [], [], [face]);
 
     // A face that was not read, a mesh or another placement would be left out of the drawing.

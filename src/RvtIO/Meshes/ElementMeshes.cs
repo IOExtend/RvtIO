@@ -801,7 +801,8 @@ public static class ElementMeshes
             // No type gives it anything, so none is refused with this. Faces read without the stored points of their circles
             // are not cut finer: the cut can open them, and the shape here has to stay the one of the file.
             carried[element.Id] = new(faces, new Dictionary<long, double?>(), new("unsupported-construct", $"element {element.Id}"),
-                Cut: document.RawData.FineCircularEdges && element.RootClassName != FamilyRules.ImportClass);
+                Cut: document.RawData.FineCircularEdges && element.RootClassName != FamilyRules.ImportClass,
+                Drawing: element.RootClassName == FamilyRules.ImportClass);
         }
         if (Finishes(records, types, family.Elements, carried.ToDictionary(pair => pair.Key, pair => pair.Value.Faces),
                 face => MaterialOf(document, face)) is not { } finishes) return null;
@@ -810,7 +811,7 @@ public static class ElementMeshes
         {
             // A parameter that shows, hides or paints the drawing is not followed.
             if (records.Associations.Any(association => association.ElementId == id)) return null;
-            carried[id] = new(drawn, new Dictionary<long, double?>(), new("unsupported-construct", $"imported drawing {id}"), Cut: false);
+            carried[id] = new(drawn, new Dictionary<long, double?>(), new("unsupported-construct", $"imported drawing {id}"), Cut: false, Drawing: true);
         }
         int[] elements = [.. listed.Select(item => item.Element.Id).Union(family.DrawingFaces.Keys)];
         // Each element stands where the file has it: the one variable is the place of them all, and nothing moves it.
@@ -1058,7 +1059,8 @@ public static class ElementMeshes
                 if (!storedFaces.TryGetValue(placement.ElementId, out var drawn)) return No(drawing);
                 // A free form is cut finer as any other form of the family is.
                 carried[placement.ElementId] = new(drawn, new Dictionary<long, double?>(), drawing,
-                    Cut: info.FineCircularEdges && records.FreeForms.Contains(placement.ElementId));
+                    Cut: info.FineCircularEdges && records.FreeForms.Contains(placement.ElementId),
+                    Drawing: !records.FreeForms.Contains(placement.ElementId));
                 continue;
             }
             var families = records.Symbols!.Where(symbol => symbol.Id == placement.SymbolId || symbol.Id == placement.MasterSymbolId)
