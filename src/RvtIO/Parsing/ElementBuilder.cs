@@ -1748,13 +1748,16 @@ internal static partial class ElementBuilder
 
         bool CanKeepSuccessor(GRepFace face, int index)
         {
-            var existing = geo.Faces[index].DisplayFace;
+            var existing = geo.Faces[index];
+            // An active filled boundary can supersede a retired one even across nodes.
+            if (existing.Retired)
+                return face.GInfoFlags is not uint flags
+                    || (flags & (ProductRules.FaceActiveFlag | ProductRules.FaceFillFlag))
+                        == (ProductRules.FaceActiveFlag | ProductRules.FaceFillFlag);
+
             // An untaken variant cannot draw the outline of a taken node.
-            if (!existing.EarlierState || face.GeometryNode < 0 && existing.GeometryNode >= 0) return false;
-            if (face.GInfoFlags is not uint flags) return true;
-            if ((flags & ProductRules.FaceActiveFlag) == 0) return false;
-            // A filled successor replaces a retired solid boundary even if no view draws it.
-            return existing.Retired ? (flags & ProductRules.FaceFillFlag) != 0 : !GRepParserV2.IsHiddenInstanceVariant(flags);
+            return existing.DisplayFace.EarlierState && (face.GeometryNode >= 0 || existing.GeometryNode < 0)
+                && !IsUndrawn(face);
         }
 
         void KeepSuccessor(int index, GeoFace successor)

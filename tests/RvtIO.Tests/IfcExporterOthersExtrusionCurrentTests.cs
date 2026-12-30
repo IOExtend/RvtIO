@@ -663,9 +663,11 @@ public class IfcExporterOthersExtrusionCurrentTests
     }
 
     [Theory]
-    [InlineData(IfcSchema.Ifc2x3)]
-    [InlineData(IfcSchema.Ifc4)]
-    public void AHiddenFilledSuccessorKeepsTheIfcSolid(IfcSchema schema)
+    [InlineData(IfcSchema.Ifc2x3, 1)]
+    [InlineData(IfcSchema.Ifc4, 1)]
+    [InlineData(IfcSchema.Ifc2x3, -2)]
+    [InlineData(IfcSchema.Ifc4, -2)]
+    public void AHiddenFilledSuccessorKeepsTheIfcSolid(IfcSchema schema, int shellNode)
     {
         var box = Box(1, 1, 1);
         (string Ifc, byte[] Full, byte[] Compact, GeoFace Cap) ExportCap(bool retired, bool hidden)
@@ -674,13 +676,13 @@ public class IfcExporterOthersExtrusionCurrentTests
             {
                 Origin = face.OuterVertices![0], Vertices = face.OuterVertices,
                 XVector = i == 0 ? [0, 0, -1] : i == 1 ? [0, 0, 1] : [0, 0, 0],
-                GeometryNode = 1, GInfoFlags = i == 0 ? (hidden ? 0x000882E4u : 0x00088204u) : 0x00088004u,
+                GeometryNode = shellNode, GInfoFlags = i == 0 ? (hidden ? 0x000882E4u : 0x00088204u) : 0x00088004u,
             }).ToList();
-            if (retired) faces.Insert(0, faces[0] with { GInfoFlags = 0x00008004u });
+            if (retired) faces.Insert(0, faces[0] with { GeometryNode = 1, GInfoFlags = 0x00008004u });
             var geometry = ElementBuilder.BuildGeometryData(new GRepData
             {
                 BoundingBox = box.BoundingBox, Faces = faces,
-                Solids = [new() { FaceIndices = Enumerable.Range(0, faces.Count).ToList(), IsClosed = true }],
+                Solids = [new() { FaceIndices = Enumerable.Range(retired ? 1 : 0, 6).ToList(), IsClosed = true }],
             })!;
             var info = new RevitFileInfo();
             info.Elements.Add(Floor(geometry));
