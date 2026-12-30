@@ -10,8 +10,8 @@ internal static partial class Revit2027ApiValues
 
     private static void ApplyHostQuantities(RevitFileInfo info, ParsingState state, IReadOnlyDictionary<int, Element> elementsById)
     {
-        if (!info.ElemTableIsExact || state.WideSchema is not { } schema
-            || state.FramedPartitions is not { Count: > 0 } frames || frames.Any(frame => frame?.IdWidth != 8)) return;
+        if (!info.ElemTableIsExact || state.WideSchema == null || state.FramedPartitions is not { Count: > 0 } frames
+            || !state.R22View && frames.Any(frame => frame?.IdWidth != 8)) return;
         WideSolidQuantities? geometry = null;
         foreach (var element in info.Elements)
         {
@@ -35,7 +35,7 @@ internal static partial class Revit2027ApiValues
             bool volumeMissing = (volumeLevel.HasValue || rawVolume) && !HasValue(element, BuiltInParameter.HOST_VOLUME_COMPUTED);
             if ((!areaMissing && !volumeMissing) || ExactRoot(state, element.Id) is not { } root) continue;
 
-            geometry ??= new WideSolidQuantities(schema, frames, state.ElementIds);
+            geometry ??= state.R22View ? new WideSolidQuantities(frames) : new(frames, state.WideSchema, state.ElementIds);
             bool curtainDoor = false;
             if (wallArea && areaMissing)
             {
@@ -46,7 +46,9 @@ internal static partial class Revit2027ApiValues
                     && root.DoubleFields.TryGetValue("87:m_pCrv.dirVec@2", out double dz))
                     SetQuantity(element, BuiltInParameter.HOST_AREA_COMPUTED, geometry.WallArea(element.Id, dx, dy, dz, curtain ? null : width, curtain));
             }
-            if (horizontal && areaMissing)
+            // A floor, ceiling or roof whose sketch gives the area keeps the sketch's, which ComputeSketchQuantities sets: the area of the
+            // outline between the endpoints of the sketch lines, where the solid's top face follows a curved edge as well.
+            if (horizontal && areaMissing && !(state.R22View && ElementBuilder.HasSketchHostArea(element, state, elementsById)))
                 SetQuantity(element, BuiltInParameter.HOST_AREA_COMPUTED, geometry.HorizontalArea(element.Id,
                     bottom: element.CategoryId == (int)BuiltInCategory.OST_StructuralFoundation));
             if (extrusionRoof && areaMissing && root.RoofExtrusionFaceTags is { Count: > 0 } tags)
@@ -194,10 +196,13 @@ internal static partial class Revit2027ApiValues
         }
     }
 
-    private static bool HasValue(Element element, BuiltInParameter id) => element.Parameters.Any(p => p.Id == (int)id && p.HasRevitValue);
+    private static bool HasValue(Element element, BuiltInParameter id) => element.ReadParameters.Any(p => p.Id == (int)id && Stands(element, p));
 
     private static void SetQuantity(Element element, BuiltInParameter id, double? value)
     {
-        if (value is > 0 and double amount && double.IsFinite(amount)) SetParameter(element, id, StorageType.Double, amount);
+        if (value is not > 0 || !double.IsFinite(value.Value)) return;
+        bool alone = !element.ReadParameters.Any(p => p.Id == (int)id && p.HasRevitValue);
+        SetParameter(element, id, StorageType.Double, value.Value);
+        if (alone && element.ReadByOwnSchema && element.Parameters.FirstOrDefault(p => p.Id == (int)id) is { } measured) measured.IsMeasuredOnSolids = true;
     }
 }

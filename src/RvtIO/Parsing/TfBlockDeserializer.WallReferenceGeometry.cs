@@ -16,6 +16,41 @@ internal static partial class TfBlockDeserializer
         uint ListOwnerReference, IReadOnlyList<WallPhaseDeferredObject> Objects, IReadOnlyList<WallCellListInput> CellLists,
         IReadOnlyList<WallCurveDriverInput> CurveDrivers, IReadOnlyList<WallReferenceFaceInput> Faces, int End);
 
+    /// <summary>A Face of a file with its own layout: the GNode info of the file (its size and the places of its four values) and the
+    /// fields of Face and GFace in the order the file stores them.</summary>
+    private static WallReferenceFaceInput ReadOwnLayoutReferenceFace(Cursor cursor,
+        int start, int index, uint handle, Func<WallPhasePointer> pointer, Func<string, WallPhaseArray> array)
+    {
+        int first = cursor.Pos - start;
+        var info = GInfoLayout;
+        if (!cursor.Take(info.Size)) throw Fail;
+        int at = cursor.Pos - info.Size;
+        int tag = BitConverter.ToInt32(cursor.D, at + info.Tag), category = BitConverter.ToInt32(cursor.D, at + info.Control);
+        int subcategory = ReadIdAt(cursor.D, at + info.Category);
+        uint flags = BitConverter.ToUInt32(cursor.D, at + info.Flags);
+        WallPhasePointer? loop = null, foreground = null, background = null, surface = null;
+        WallPhaseArray? regions = null;
+        int cutType = 0, style = 0;
+        uint faceFlags = 0;
+        foreach (var field in SerializationFields(1589) ?? throw Fail)
+            switch (field.Name)
+            {
+                case "m_GInfo": break;
+                case "m_pFirstLoop": loop = pointer(); break;
+                case "m_faceRegions": regions = array(field.Name); break;
+                case "m_pGFilling": foreground = pointer(); break;
+                case "m_oBackgroundFilling": background = pointer(); break;
+                case "m_cutType": cutType = ReadI32(cursor); break;
+                case "m_faceFlags_v9": faceFlags = ReadU32(cursor); break;
+                case "m_renderStyleId": style = ReadElementId(cursor); break;
+                case "m_pSurf": surface = pointer(); break;
+                default: throw Fail;
+            }
+        if (loop == null || regions == null || foreground == null || background == null || surface == null) throw Fail;
+        return new(index, handle, first, cursor.Pos - start, tag, category, subcategory, flags, loop, regions,
+            foreground, background, cutType, faceFlags, style, surface);
+    }
+
     /// <summary>Own wall root and FIFO through its directly owned reference inputs.
     /// Retains reference Faces, not display/GRep faces, and raw driver/cell pointers.
     /// GInfo is exactly four inline words, never a sniffed pointer/flag pattern.
@@ -25,11 +60,12 @@ internal static partial class TfBlockDeserializer
         byte[] data, int start, uint size, ushort classId, out string? failure)
     {
         failure = "frame";
-        if (classId is not (3524 or 361) || start < 0 || start > data.Length - 16 || size < 4
-            || size > int.MaxValue || (long)start + 16 + size > data.Length
-            || BitConverter.ToUInt32(data, start + 8) != size
-            || BitConverter.ToUInt16(data, start + 12) != classId
-            || BitConverter.ToUInt32(data, start + 12 + (int)size) != size) return null;
+        var header = BlockHeader.Narrow;
+        if (classId is not (3524 or 361) || start < 0 || start > data.Length - header.MinimumLength || size < 4
+            || size > int.MaxValue || header.End(start, size) > data.Length
+            || BitConverter.ToUInt32(data, start + header.SizeOffset) != size
+            || header.ClassTag(data, start) != classId
+            || BitConverter.ToUInt32(data, start + header.ClassOffset + (int)size) != size) return null;
         var rootFields = SerializationFields(classId);
         var driverFields = SerializationFields(4040);
         var cellFields = SerializationFields(653);
@@ -49,7 +85,7 @@ internal static partial class TfBlockDeserializer
             || cellFields is not { Count: 1 }
             || cellFields[0] is not { Declaring: 653, Name: "m_cells", Type: 14, Mods: 81,
                 Ref: null, Cnt: null }) return null;
-        var cursor = new Cursor { D = data, Pos = start + 14, End = start + 12 + (int)size,
+        var cursor = new Cursor { D = data, Pos = start + header.FieldsOffset, End = start + header.ClassOffset + (int)size,
             RootClassId = classId };
         var queue = new List<(ushort Cls, uint Id)>();
         WallPhasePointer? cells = null, driver = null, list = null;
@@ -62,7 +98,7 @@ internal static partial class TfBlockDeserializer
                 failure = $"root:{field.Declaring}.{field.Name}";
                 if (field.Declaring == 37 && field.Name == "m_docAccess")
                 { if (ReadU32(cursor) != 1) return null; }
-                else if (field.Declaring == 37 && field.Name == "m_id") owner = ReadI32(cursor);
+                else if (field.Declaring == 37 && field.Name == "m_id") owner = ReadElementId(cursor);
                 else if (field.Declaring == 37 && field.Name == "m_cellList") cells = Pointer();
                 else if (field.Declaring == 37 && field.Name == "m_geomSteps") list = Pointer();
                 else if (field.Declaring == 362 && field.Name == "m_pCurveDriver") driver = Pointer();
@@ -114,6 +150,8 @@ internal static partial class TfBlockDeserializer
                     }
                     drivers.Add(new(index, handle, first, cursor.Pos - start, control!, curve!));
                 }
+                else if (cls == 1589 && FileViewActive)
+                    faces.Add(ReadOwnLayoutReferenceFace(cursor, start, index, handle, Pointer, Array));
                 else if (cls == 1589)
                 {
                     // Exact Face/GFace/GNode order.
@@ -122,7 +160,7 @@ internal static partial class TfBlockDeserializer
                     var loop = Pointer(); var regions = Array("m_faceRegions");
                     var foreground = Pointer(); var background = Pointer();
                     int cutType = ReadI32(cursor); uint faceFlags = ReadU32(cursor);
-                    int style = ReadI32(cursor); var surface = Pointer();
+                    int style = ReadElementId(cursor); var surface = Pointer();
                     faces.Add(new(index, handle, first, cursor.Pos - start, tag, category, subcategory,
                         flags, loop, regions, foreground, background, cutType, faceFlags, style, surface));
                 }
@@ -148,7 +186,7 @@ internal static partial class TfBlockDeserializer
             ReadPtr(cursor, queue);
             if (queue.Count > 100_000) throw Fail;
             uint handle = BitConverter.ToUInt32(data, first);
-            ushort? cls = handle == 0 ? null : BitConverter.ToUInt16(data, first + 4);
+            ushort? cls = handle == 0 ? null : CanonicalTag(BitConverter.ToUInt16(data, first + 4));
             return new(handle, cls, queue.Count == before ? null : before, first - start, cursor.Pos - start);
         }
 

@@ -1088,7 +1088,6 @@ public static partial class RvtRevisionDiffer
         {
             return new RvtReaderOptions
             {
-                R22Layout = true,
                 ResolveCurrentCopies = true,
                 Diagnostics = diag,
             };
@@ -1099,8 +1098,6 @@ public static partial class RvtRevisionDiffer
             ExternalDumpClassPrefix = source.ExternalDumpClassPrefix,
             SystemFamilyNameLocale = source.SystemFamilyNameLocale,
             SeparateFacesWithDistinctOpenings = source.SeparateFacesWithDistinctOpenings,
-            R22Layout = source.R22Layout,
-            PreserveWideLayout = source.PreserveWideLayout,
             ResolveCurrentCopies = source.ResolveCurrentCopies,
             RaiseLimits = source.RaiseLimits,
             ReleasePartitions = source.ReleasePartitions,
@@ -1123,7 +1120,7 @@ public static partial class RvtRevisionDiffer
         out int failedStreams)
     {
         limitHits = diag?.LimitHits.Count ?? 0;
-        failedStreams = diag?.Streams.Count(s => s.Failed > 0 || s.Unverified > 0) ?? 0;
+        failedStreams = diag?.Streams.Count(s => s.Failed > 0 || s.Unverified > 0 || s.StoppedEarly != null) ?? 0;
         bool openedFromContainer = !string.IsNullOrEmpty(info.Metadata.StreamVersion);
         return limitHits > 0 || failedStreams > 0 || (openedFromContainer && !info.ElemTableIsExact);
     }

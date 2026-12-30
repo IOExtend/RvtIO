@@ -11,12 +11,14 @@ internal static partial class GRepParserV2
     /// family. Null when the record has none or is not walked to its end.</summary>
     internal static IReadOnlyList<PretaggedSymbol>? ReadPretaggedSymbols(byte[] bytes, int start, uint size)
     {
-        if (start < 0 || (long)start + 16 + size > bytes.Length || size < 4
-            || BitConverter.ToUInt16(bytes, start + 12) != FamilySymbolClass) return null;
+        var header = BlockHeader.Narrow;
+        if (start < 0 || (long)start + header.MinimumLength + size > bytes.Length || size < 4
+            || header.ClassTag(bytes, start) != FamilySymbolClass) return null;
         // A node seen from above needs a direction condition, and a record names the class of every object it holds.
         // Most types have none, and this spares them the walk.
-        ReadOnlySpan<byte> condition = [unchecked((byte)DirectionConditionClass), (byte)(DirectionConditionClass >> 8)];
-        if (bytes.AsSpan(start, 16 + (int)size).IndexOf(condition) < 0) return null;
+        ushort conditionTag = TfBlockDeserializer.SignatureTag(DirectionConditionClass);
+        ReadOnlySpan<byte> condition = [unchecked((byte)conditionTag), (byte)(conditionTag >> 8)];
+        if (bytes.AsSpan(start, header.MinimumLength + (int)size).IndexOf(condition) < 0) return null;
         IReadOnlyList<PretaggedSymbol>? result = null;
         ParseCore(bytes, start, size, nativeWallBody: false, requireCompleteWalk: true,
             collectPretaggedSymbols: symbols => result = symbols);
@@ -25,19 +27,19 @@ internal static partial class GRepParserV2
 
     private static void CapturePretaggedCurve(Cur c, int qi, ArcRec curve)
     {
-        int style = BitConverter.ToInt32(c.D, c.Pos + 8);
-        if (style > 0 && (BitConverter.ToUInt32(c.D, c.Pos + 12) & 0x20u) == 0)
+        var (style, flags) = GInfoStyle(c.D, c.Pos);
+        if (style > 0 && (flags & 0x20u) == 0)
             (c.PretaggedCurves ??= []).Add((qi, style, curve));
     }
 
-    // GRichText: [GInfo 16][u32 n][n bytes of RTF][u32 m][m characters of the font name][origin, x and y vectors] and
+    // GRichText: [GInfo][u32 n][n bytes of RTF][u32 m][m characters of the font name][origin, x and y vectors] and
     // the layout fields. The origin is the top left corner of the text. The hidden flag of the text itself is set on
     // labels that Revit prints, so only the flags of the groups above it are read.
     private static void CapturePretaggedLabel(Cur c, int qi, int start)
     {
-        int rtf = start + 20;
+        int rtf = start + TfBlockDeserializer.GInfoLayout.Size + 4;
         if (rtf > c.Pos) return;
-        int length = BitConverter.ToInt32(c.D, start + 16);
+        int length = BitConverter.ToInt32(c.D, rtf - 4);
         if (length <= 0 || length > c.Pos - rtf - 4) return;
         int characters = BitConverter.ToInt32(c.D, rtf + length);
         if (characters < 0 || characters > (c.Pos - rtf - length - 4 - 72) / 2) return;

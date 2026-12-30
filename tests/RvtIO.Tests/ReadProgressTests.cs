@@ -8,19 +8,19 @@ using Xunit;
 namespace RvtIO.Tests;
 
 /// <summary>The progress of a read (<see cref="RvtReaderOptions.Progress"/>): the phases and their order on a synthetic project of the
-/// Revit 2022 layout and on one of a wide layout, the phase of the rewrite into the Revit 2022 layout, the byte counts of the parameter
+/// Revit 2022 layout and on one of a wide layout, the byte counts of the parameter
 /// stream, an observer that throws, the second read of the compact export, and a read that does not change with progress on.</summary>
 public class ReadProgressTests
 {
     /// <summary>The phases in the order a read can report them; a read skips those it does not need.</summary>
     private static readonly string[] AllPhases =
     [
-        "metadata", "partitions", "class-schema", "wide-model", "r22-layout", "element-records", "element-blocks", "parameter-stream",
+        "metadata", "partitions", "class-schema", "element-records", "element-blocks", "parameter-stream",
         "recover-geometry", "element-properties", "build-model", "finalize-model", "complete",
     ];
 
     /// <summary>The phases of the synthetic project file of the Revit 2022 layout.</summary>
-    internal static readonly string[] ProjectPhases = AllPhases.Where(phase => phase is not ("wide-model" or "r22-layout")).ToArray();
+    internal static readonly string[] ProjectPhases = AllPhases;
 
     /// <summary>An observer that keeps the updates it gets and can throw on one of them.</summary>
     internal sealed class Log : IProgress<RvtReadProgress>
@@ -116,37 +116,6 @@ public class ReadProgressTests
     }
 
     [Fact]
-    public void WideFile_ReportsTheRewriteToTheRevit2022LayoutAsItsOwnPhase()
-    {
-        var progress = new Log();
-        var reader = new RvtFileReader(new RvtReaderOptions { R22Layout = true, Progress = progress });
-        string path = WriteFile(WideElementRecordsTests.WriteWideProject);
-        try { reader.Read(path); }
-        finally { File.Delete(path); }
-
-        Assert.True(reader.LastParsingState!.R22View);
-        AssertWellFormed(progress.Updates, AllPhases.Where(phase => phase != "wide-model"));
-        var rewrite = progress.Updates.Where(update => update.Phase == "r22-layout").ToArray();
-        Assert.True(rewrite[0].Total >= 1);
-        Assert.Equal(Enumerable.Range(0, (int)rewrite[0].Total + 1).Select(index => (long)index), rewrite.Select(update => update.Completed));
-        Assert.All(rewrite, update => Assert.Equal(rewrite[0].Total, update.Total));
-    }
-
-    [Fact]
-    public void WideFile_ReportsTheModelItKeepsBeforeTheRewrite()
-    {
-        var progress = new Log();
-        var reader = new RvtFileReader(new RvtReaderOptions { R22Layout = true, PreserveWideLayout = true, Progress = progress });
-        string path = WriteFile(WideElementRecordsTests.WriteWideProject);
-        try { reader.Read(path); }
-        finally { File.Delete(path); }
-
-        Assert.NotNull(reader.WideModel);
-        AssertWellFormed(progress.Updates, AllPhases);
-        Assert.Equal(new RvtReadProgress("wide-model"), Assert.Single(progress.Updates, update => update.Phase == "wide-model"));
-    }
-
-    [Fact]
     public void WideFile_ReadByItsOwnLayoutReportsNoRewrite()
     {
         var progress = new Log();
@@ -157,14 +126,14 @@ public class ReadProgressTests
     }
 
     [Fact]
-    public void SceneReader_ReportsTheRewriteOfAWideFileThroughItsOwnOption()
+    public void SceneReader_ReportsTheSamePhasesForAWideFile()
     {
         var progress = new Log();
         string path = WriteFile(WideElementRecordsTests.WriteWideProject);
         try { RvtSceneReader.Read(path, new RvtSceneOptions { ModelKey = "wide", ReadProgress = progress }); }
         finally { File.Delete(path); }
 
-        AssertWellFormed(progress.Updates, AllPhases.Where(phase => phase != "wide-model"));
+        AssertWellFormed(progress.Updates, AllPhases);
     }
 
     [Fact]
@@ -250,7 +219,7 @@ public class ReadProgressTests
             var options = new JsonSerializerOptions { Converters = { new ParameterListConverter() } };
             string Model(IProgress<RvtReadProgress>? progress)
             {
-                var document = RvtDocument.Open(path, new RvtReaderOptions { R22Layout = wide, PreserveWideLayout = wide, Progress = progress });
+                var document = RvtDocument.Open(path, new RvtReaderOptions { Progress = progress });
                 Assert.NotEmpty(document.RawData.Elements);
                 return JsonSerializer.Serialize(document.RawData, options);
             }
@@ -271,6 +240,6 @@ public class ReadProgressTests
         Assert.NotEmpty(baseline.Document.Elements);
         Assert.Equal(baseline.Diagnostics, observed.Diagnostics);
         Assert.Equal(SceneJson.Write(baseline.Document), SceneJson.Write(observed.Document));
-        AssertWellFormed(progress.Updates, AllPhases.Where(phase => phase != "wide-model"));
+        AssertWellFormed(progress.Updates, AllPhases);
     }
 }

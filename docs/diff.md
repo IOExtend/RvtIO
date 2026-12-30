@@ -13,7 +13,7 @@
    - `Indeterminate`: neither side contains persistent document/element identity markers.
 5. **Partial Decoding & Unavailable Data**:
    - When `ElemTableIsExact == false` or `Diagnostics.LimitHits` / failed streams exist on a side, missing elements on the incomplete side are reported in `Unavailable` (`partial-decode-prevents-deletion-confirmation` / `partial-decode-prevents-addition-confirmation`) instead of confirmed removals or additions.
-   - When one revision has `WideLayoutNotRewritten` / `GeometryUndecoded` (`R22Layout = false` on Revit 2023+ wide schema) and no geometry, missing geometry is marked `RvtDiffAvailability.Unavailable` rather than deleted.
+   - When one revision has `WideLayoutNotRewritten` / `GeometryUndecoded` (a file whose own class schema could not be read) and no geometry, missing geometry is marked `RvtDiffAvailability.Unavailable` rather than deleted.
    - When faces were left untriangulated or placed symbols were unresolved, geometry is marked `Partial` even if all decoded faces match. Availability alone does not imply a semantic change.
    - Incomplete parameter stores (`!NativeParameterStoresComplete`) mark missing parameters as unavailable rather than deleted.
 
@@ -34,7 +34,7 @@ Face and trim-loop order, the start vertex of a contour, and contour winding do 
 
 ## Version Upgrades (Revit 2020–2027)
 
-When comparing paths (`RvtRevisionDiffer.Compare(leftPath, rightPath)` or `rvtio diff`), both revisions default to `R22Layout = true` and `ResolveCurrentCopies = true` so geometry, parameters, and persistent `UniqueId`s decode consistently across 32-bit (up to Revit 2023) and 64-bit (Revit 2024+) schemas. Target element references (`ELEM_TYPE_PARAM`, `LEVEL_PARAM`, `HostId`, `Cutters`, `Connectors`) are resolved by target `UniqueId` so internal numeric ID remapping across upgrades produces zero false diffs.
+When comparing paths (`RvtRevisionDiffer.Compare(leftPath, rightPath)` or `rvtio diff`), both revisions use `ResolveCurrentCopies = true`, and each is read by the class schema its own file stores, so geometry, parameters, and persistent `UniqueId`s decode consistently across 32-bit (up to Revit 2023) and 64-bit (Revit 2024+) schemas. Target element references (`ELEM_TYPE_PARAM`, `LEVEL_PARAM`, `HostId`, `Cutters`, `Connectors`) are resolved by target `UniqueId` so internal numeric ID remapping across upgrades produces zero false diffs.
 
 ## CLI & API Usage
 

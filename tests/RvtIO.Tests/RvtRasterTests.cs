@@ -10,6 +10,51 @@ namespace RvtIO.Tests;
 /// </summary>
 public class RvtRasterTests
 {
+    [Fact]
+    public void WideImageOwnerFindsPngWithTheFullSourceId()
+    {
+        const long sourceId = 0x1_0000_0042L;
+        const int holderTag = 400;
+        var ids = new ElementIdMap([new(sourceId, sourceId, 0, 0, -1, 0)]);
+        var schema = new SchemaDocument();
+        using var view = TfBlockDeserializer.UseFile(new FileLayout(schema, schema, 8), ids);
+        var layout = new ImageBlockLayout(8, 0, holderTag, TfBlockDeserializer.CaptureView());
+        byte[] Block(long owner, byte[] rgb)
+        {
+            byte[] payload = [.. BitConverter.GetBytes(holderTag), .. MinimalPng(1, 1, rgb)];
+            return [.. BitConverter.GetBytes(owner), .. new byte[4], .. BitConverter.GetBytes(payload.Length),
+                .. payload, .. BitConverter.GetBytes(payload.Length)];
+        }
+        byte[] raw = [.. Block(0x42, [1, 2, 3]), .. Block(sourceId, [4, 5, 6])];
+        string path = TestFiles.Scratch($"wide-png-{Guid.NewGuid():N}.rvt");
+        CoverageCensusTests.WriteFile(path, ("Partitions/0", RvtIO.Writing.GzipMember.Write(raw)));
+
+        var raster = RvtRaster.FindImagePng(path, ids.Key(sourceId), layout);
+
+        Assert.NotNull(raster);
+        Assert.Equal((1, 1), (raster.Value.Width, raster.Value.Height));
+        Assert.Equal(new byte[] { 4, 5, 6 }, raster.Value.Rgb);
+    }
+
+    [Fact]
+    public void SheetPlacementUsesFullWideSymbolId()
+    {
+        const long sourceId = 0x1_0000_0042L;
+        var ids = new ElementIdMap([new(sourceId, sourceId, 0, 0, -1, 0)]);
+        var schema = new SchemaDocument();
+        using var view = TfBlockDeserializer.UseFile(new FileLayout(schema, schema, 8), ids);
+        double[] placement = [1, 0, 0, 0, 1, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 2, 3, 0];
+        byte[] data = [.. placement.SelectMany(BitConverter.GetBytes), .. BitConverter.GetBytes(sourceId),
+            .. new byte[4], .. BitConverter.GetBytes(4d), .. BitConverter.GetBytes(5d)];
+        var cursor = new GRepParserV2.Cur { D = data, End = data.Length, SheetImages = [] };
+
+        var read = typeof(GRepParserV2).GetMethod("ReadSheetImage",
+            System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!;
+        read.Invoke(null, [cursor]);
+
+        Assert.Equal(new GRepParserV2.SheetImagePlacement(ids.Key(sourceId), 2, 3, 4, 5), Assert.Single(cursor.SheetImages));
+    }
+
     private static byte[] MinimalPng(int width, int height, byte[] rgb)
     {
         static void Chunk(MemoryStream stream, string type, byte[] data)

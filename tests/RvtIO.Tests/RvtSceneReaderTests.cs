@@ -27,7 +27,6 @@ public class RvtSceneReaderTests
 
         var reader = RvtSceneReader.ReaderOptions(new RvtReadDiagnostics(), options);
         Assert.Equal(readSourceGeometry, reader.ReadSourceSceneGeometry);
-        Assert.Equal(!readSourceGeometry, reader.R22Layout);
     }
 
     [Theory]
@@ -2133,7 +2132,7 @@ public class RvtSceneReaderTests
         var result = RvtSceneReader.Read(Document(), meshes, new RvtSceneOptions { ModelKey = "old.rvt" });
         var error = Assert.Single(result.Diagnostics, diagnostic => diagnostic.Severity == SceneSeverity.Error);
         Assert.Equal("geometry-undecoded", error.Code);
-        Assert.Contains("R22Layout", error.Message);
+        Assert.Contains("not decoded", error.Message);
         Assert.Equal(2, result.Diagnostics.Count(diagnostic => diagnostic.Code == "undecoded"));
         Assert.Equal(2, result.Document.Elements.Count);
         Assert.Empty(result.Document.Instances);
@@ -2357,6 +2356,7 @@ public class RvtSceneReaderTests
         // A rebuilt member is also unverified: it is reported as rebuilt only.
         read.Streams.Add(new StreamRecord("Partitions/0", 1000, 4, 3, 1, 1, 1));
         read.Streams.Add(new StreamRecord("Partitions/1", 1000, 5, 5, 0, 1, 3));
+        read.Streams.Add(new StreamRecord("Partitions/2", 1000, 5, 5, 0, 0, 0) { StoppedEarly = "the sections end at 7 of 9 decoded bytes" });
 
         var diagnostics = RvtSceneReader.ReadDiagnostics(read).ToList();
 
@@ -2364,12 +2364,14 @@ public class RvtSceneReaderTests
             [
                 (SceneSeverity.Error, "read-cut"), (SceneSeverity.Error, "failed-members"), (SceneSeverity.Warning, "recovered-members"),
                 (SceneSeverity.Warning, "recovered-members"), (SceneSeverity.Warning, "unverified-members"),
+                (SceneSeverity.Warning, "stopped-early"),
             ],
             diagnostics.Select(diagnostic => (diagnostic.Severity, diagnostic.Code)));
         Assert.Equal("The stream Partitions/0: 1 of 4 member(s) failed to decode. Elements may be missing.", diagnostics[1].Message);
         Assert.Equal("The stream Partitions/0: 1 of 4 member(s) were rebuilt by structural recovery. Elements may be incomplete or wrong.", diagnostics[2].Message);
         Assert.Contains("Partitions/1: 1 of 5 member(s) were rebuilt", diagnostics[3].Message);
         Assert.Equal("The stream Partitions/1: 2 of 5 member(s) decoded without a matching checksum. Elements may be incomplete or wrong.", diagnostics[4].Message);
+        Assert.Equal("The stream Partitions/2: the sections end at 7 of 9 decoded bytes. Elements may be missing.", diagnostics[5].Message);
     }
 
     [Fact]

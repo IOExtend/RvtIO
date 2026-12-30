@@ -344,7 +344,7 @@ public class FamilyPartTurnTests
     [SkippableFact]
     public void TheSavedTypeOfABendTurnedToTheAngleOfAParameterIsComputed()
     {
-        var document = RvtDocument.Open(TestFiles.FindRelative("families/angle-parameter-elbow.rfa"), new RvtReaderOptions { R22Layout = true });
+        var document = RvtDocument.Open(TestFiles.FindRelative("families/angle-parameter-elbow.rfa"), new RvtReaderOptions());
         var family = document.RawData.Family!;
         var revolutions = family.Records!.Revolutions!.Select(revolution => revolution.Id).ToHashSet();
 
@@ -359,7 +359,7 @@ public class FamilyPartTurnTests
     [SkippableFact]
     public void EveryTypeOfABlockCutByPartTurnsIsComputed()
     {
-        var document = RvtDocument.Open(TestFiles.FindRelative("families/part-turn-voids.rfa"), new RvtReaderOptions { R22Layout = true });
+        var document = RvtDocument.Open(TestFiles.FindRelative("families/part-turn-voids.rfa"), new RvtReaderOptions());
         var family = document.RawData.Family!;
 
         Assert.Contains(family.Records!.Revolutions!,

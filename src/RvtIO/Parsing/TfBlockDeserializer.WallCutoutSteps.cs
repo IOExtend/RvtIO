@@ -40,7 +40,18 @@ internal static partial class TfBlockDeserializer
         var fields = SerializationFields(1793)?.Where(field => field.Declaring == 1793).ToArray();
         string[] ids = ["m_bCutSomething", "m_instId", "m_infillIdBefore", "m_infillIdAfter"];
         string[] flags = ["m_bIsTrueBoolean", "m_bUseUnattachedVoids", "m_removedWholeGeometry"];
-        if (fields is not { Length: 8 }
+        // A file with its own layout stores the same eight fields in another order.
+        bool ownOrder = FileViewActive && fields is { Length: 8 }
+            && ids.Concat(flags).Append("m_bIsTrueBooleanArr").All(name => fields.Count(field => field.Name == name) == 1)
+            && fields.All(field => field.Mods == 0 || field is { Name: "m_bIsTrueBooleanArr", Mods: 80 })
+            && fields.All(field => field.Cnt == null && (field.Name switch
+            {
+                "m_bCutSomething" => field is { Type: 4, Ref: null },
+                "m_instId" or "m_infillIdBefore" or "m_infillIdAfter" => field is { Type: 14, Ref: 20 },
+                _ => field is { Type: 1, Ref: null },
+            }));
+        if (ownOrder) { }
+        else if (fields is not { Length: 8 }
             || ids.Where((name, index) => fields[index].Name != name
                 || fields[index].Mods != 0 || fields[index].Cnt != null
                 || (index == 0 ? fields[index] is not { Type: 4, Ref: null }
@@ -63,16 +74,32 @@ internal static partial class TfBlockDeserializer
             var cursor = new Cursor { D = data, Pos = start + step.End, End = start + 12 + (int)size };
             try
             {
-                int cut = ReadI32(cursor), instance = ReadI32(cursor);
-                int before = ReadI32(cursor), after = ReadI32(cursor);
-                if (!cursor.Take(3)) throw Fail;
-                byte truth = data[cursor.Pos - 3], unattached = data[cursor.Pos - 2], removed = data[cursor.Pos - 1];
-                uint count = ReadU32(cursor);
+                int cut = 0, instance = 0, before = 0, after = 0;
+                byte truth = 0, unattached = 0, removed = 0;
                 byte[]? values = null;
-                if (count != uint.MaxValue)
+                // The fields of WallCutoutGStepBase in the order the file stores them (the Revit 2022 order unless the file has its own).
+                foreach (string name in ownOrder ? fields!.Select(field => field.Name) : ids.Concat(flags).Append("m_bIsTrueBooleanArr"))
                 {
-                    if (count > 100_000 || !cursor.Take((int)count)) throw Fail;
-                    values = data.AsSpan(cursor.Pos - (int)count, (int)count).ToArray();
+                    switch (name)
+                    {
+                        case "m_bCutSomething": cut = ReadI32(cursor); break;
+                        case "m_instId": instance = ReadElementId(cursor); break;
+                        case "m_infillIdBefore": before = ReadElementId(cursor); break;
+                        case "m_infillIdAfter": after = ReadElementId(cursor); break;
+                        case "m_bIsTrueBooleanArr":
+                            uint count = ReadU32(cursor);
+                            if (count == uint.MaxValue) break;
+                            if (count > 100_000 || !cursor.Take((int)count)) throw Fail;
+                            values = data.AsSpan(cursor.Pos - (int)count, (int)count).ToArray();
+                            break;
+                        default:
+                            if (!cursor.Take(1)) throw Fail;
+                            byte flag = data[cursor.Pos - 1];
+                            if (name == "m_bIsTrueBoolean") truth = flag;
+                            else if (name == "m_bUseUnattachedVoids") unattached = flag;
+                            else removed = flag;
+                            break;
+                    }
                 }
                 int? otherWall = null, otherGenerator = null;
                 if (step.ClassId == 4155)
@@ -82,7 +109,7 @@ internal static partial class TfBlockDeserializer
                         || !HasExactSchemaField(shadowFields, 4155, "m_otherWallId", 14, 0, 20)
                         || !HasExactSchemaField(shadowFields, 4155, "m_ggId", 4, 0, null))
                     { failure = "shadow-schema"; return null; }
-                    otherWall = ReadI32(cursor);
+                    otherWall = ReadElementId(cursor);
                     otherGenerator = ReadI32(cursor);
                 }
                 result.Add(new(index, queueIndex, step.ClassId, step.End, cursor.Pos - start,

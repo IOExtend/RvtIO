@@ -31,7 +31,7 @@ internal static partial class TfBlockDeserializer
                 foreach (var field in SerializationFields(606) ?? throw Fail)
                 {
                     if (field is { Declaring: 301, Name: "m_caption", Type: 8, Mods: 96 }) name = ReadString(cursor);
-                    else if (field is { Declaring: 301, Name: "m_paramElemId", Type: 14, Mods: 0, Ref: 20 }) definitionOwner = ReadI32(cursor);
+                    else if (field is { Declaring: 301, Name: "m_paramElemId", Type: 14, Mods: 0, Ref: 20 }) definitionOwner = ReadElementId(cursor);
                     else ReadField(cursor, field, queue, 1, null);
                 }
             }
@@ -70,11 +70,17 @@ internal static partial class TfBlockDeserializer
                     || field.Type != 14 || field.Mods != 1 || field.Ref != null)) throw Fail;
                 if (classId == 3727 && index < 4
                     && (cursor.Pos > cursor.End - 4 || BitConverter.ToUInt32(data, cursor.Pos) != 0)) throw Fail;
-                if (field is { Declaring: 3687, Name: "m_compatibleCrvInfo", Type: 14, Mods: 0, Ref: null })
+                if (field is { Declaring: 3687, Name: "m_compatibleCrvInfo", Type: 14, Mods: 0, Ref: null, FileRef: int fileLayout }
+                    && s_view.Value is { IdWidth: 8 })
+                    ReadField(cursor, field with { Ref = fileLayout, FileRef = null }, queue, 0, null);
+                else if (field is { Declaring: 3687, Name: "m_compatibleCrvInfo", Type: 14, Mods: 0, Ref: null })
                 {
                     if (!StairGraphLayout.TryLayoutInfo(data, cursor.Pos, cursor.End, out int finish, out _, out var additions)) throw Fail;
                     cursor.Pos = finish; queue.AddRange(additions);
                 }
+                else if (s_view.Value is { IdWidth: 8 } && field is { Declaring: 3687, Name: "m_logicJoinInfo" } or { Declaring: 3686, Name: "m_landingRisersMap" })
+                    // a file with 8-byte identifiers stores these with its own records: read by the class the file declares
+                    ReadField(cursor, field.FileRef is int fileRecord && field.Ref == null && (field.Mods & 15) == 0 ? field with { Ref = fileRecord, FileRef = null } : field, queue, 0, null);
                 else if (field is { Declaring: 3687, Name: "m_logicJoinInfo", Type: 14, Mods: 0, Ref: null }
                     or { Declaring: 3686, Name: "m_landingRisersMap", Type: 14, Mods: 80, Ref: 867 })
                 {
@@ -105,12 +111,12 @@ internal static partial class TfBlockDeserializer
                     int pid = 0, iv = 0; double dv = 0; string sv = "";
                     foreach (var field in SerializationFields(recordClass) ?? throw Fail)
                     {
-                        if (field.Name == "m_paramId") pid = ReadI32(cursor);
+                        if (field.Name == "m_paramId") pid = ReadElementId(cursor);
                         else if (field.Name == "m_value")
                         {
                             if (kind == 'D') dv = ReadF64(cursor);
                             else if (kind == 'A') sv = ReadString(cursor);
-                            else iv = ReadI32(cursor);
+                            else iv = kind == 'E' ? ReadElementId(cursor) : ReadI32(cursor);
                         }
                         else throw Fail;
                     }

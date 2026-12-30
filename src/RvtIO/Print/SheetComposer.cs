@@ -89,6 +89,8 @@ public static partial class SheetComposer
         var sheets = new List<ComposedSheet>();
         foreach (var sheet in document.Elements)
         {
+            // A title block instance also stores a Sheet Number placeholder, but it is not a sheet.
+            if (sheet.ReadByOwnSchema && sheet.CategoryId is int category && category != (int)BuiltInCategory.OST_Sheets) continue;
             if (sheet.LookupParameter(BuiltInParameter.SHEET_NUMBER)?.Value is not string number || number.Length == 0)
                 continue;
             var (page, _, _, _) = PageOf(document, sheet);
@@ -1759,11 +1761,12 @@ public static partial class SheetComposer
         return TitleImages.GetOrAdd((path, symbolId), key =>
         {
             var images = new List<(PdfRasterImage, double, double, double, double)>();
-            foreach (var placement in RvtRaster.FindSheetImagePlacements(key.Path, key.SymbolId))
+            var layout = document.RawData.ImageBlocks;
+            foreach (var placement in RvtRaster.FindSheetImagePlacements(key.Path, key.SymbolId, layout))
             {
                 var symbol = document.GetElement(placement.SymbolId);
                 if (symbol?.ImagePaperSize is not { } size || symbol.ImageHolderId is not int holder
-                    || RvtRaster.FindImagePng(key.Path, holder) is not { } image) continue;
+                    || RvtRaster.FindImagePng(key.Path, holder, layout) is not { } image) continue;
                 double width = size.Width * placement.ScaleX, height = size.Height * placement.ScaleY;
                 images.Add((new PdfRasterImage(image.Width, image.Height, image.Rgb),
                     placement.X - width / 2, placement.Y - height / 2, width, height));
@@ -1787,7 +1790,7 @@ public static partial class SheetComposer
             {
                 if (element.OwnerViewId != key.ViewId || element.RootClassName != "ImageSymbol") continue;
                 if (element.TypeId <= 0) continue;
-                if (RvtRaster.FindJpeg(key.Path, element.TypeId) is not { } jpeg) continue;
+                if (RvtRaster.FindJpeg(key.Path, element.TypeId, document.RawData.ImageBlocks) is not { } jpeg) continue;
                 var image = new PdfJpegImage(jpeg.Bytes, jpeg.Header);
                 var size = element.ImagePaperSize;
                 if (size is { } bounds)

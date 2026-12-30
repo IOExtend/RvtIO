@@ -30,8 +30,9 @@ public partial class RvtFileReader
         private static readonly bool DynamicPackets = Environment.GetEnvironmentVariable("IOEXTEND_PROBE_PARAMETER_PACKETS") == "1";
         private readonly bool _defer = queue != null || (OperatingSystem.IsBrowser()
             || Environment.GetEnvironmentVariable("IOEXTEND_PROBE_PARAMETER_NATIVE_DEFER") == "1")
-            && BrowserStartDeferredParams != null && BrowserCollectDecoder != null;
-        private readonly Func<byte[], byte[], byte[], byte[], byte[]>? _browserDecoder = decoder ?? BrowserDecodeParameterBatches;
+            && BrowserStartDeferredParams != null && BrowserCollectDecoder != null && !TfBlockDeserializer.FileViewActive;
+        private readonly Func<byte[], byte[], byte[], byte[], byte[]>? _browserDecoder = decoder
+            ?? (TfBlockDeserializer.FileViewActive ? null : BrowserDecodeParameterBatches); // a worker knows the shipped layout alone
         private bool BrowserBatches => queue != null || _browserDecoder != null;
         private MemoryStream[]? _packetStreams;
         private long _batchBytes;
@@ -73,7 +74,8 @@ public partial class RvtFileReader
                 return;
 
             var block = new Block(data, start, size, cls, owner, root);
-            if (TfBlockDeserializer.CaptureAllFields || (OperatingSystem.IsBrowser() && !BrowserBatches))
+            if (TfBlockDeserializer.CaptureAllFields || TfBlockDeserializer.RequiresOrderedIdReads
+                || (OperatingSystem.IsBrowser() && !BrowserBatches))
             {
                 bool hasNative = state.NativeParams.ContainsKey(owner);
                 bool hasRoot = state.NativeParamsFromRootClass.Contains(owner);
@@ -532,7 +534,11 @@ public partial class RvtFileReader
             if (update.Root) state.NativeParamsFromRootClass.Add(owner);
             if (update.MergeDrive)
                 AddDriveCurveFromRewrittenBlock(state.NativeParams, owner, update.Values);
-            else if (update.Values != null)
+            else if (update.Values != null
+                && (!state.ReadsOwnLayout || state.BuildsRecordsOutsideTheTable || state.ElemTable.ContainsKey(owner)))
+                // a file read by its own schema has the stored values of its element table already; blocks of other owners
+                // (the documents of loaded families) share ids with the project's elements and must not become theirs.
+                // A family file builds the elements of the families loaded into it apart, from these values.
                 state.NativeParams[owner] = update.Values;
             if (update.Grid is { } grid) state.GridDatums[owner] = grid;
             if (update.Level is { } level) state.LevelPlanes[owner] = level;

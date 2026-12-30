@@ -252,6 +252,7 @@ public class NativeParameterStoreTests
             DoubleFields = { ["length"] = double.PositiveInfinity },
             StringFields = { ["name"] = "Клапан" },
             NamedParams = { new(1, null, 1.5, -1, 3, true, false), new(2, "", -3, 2, 1, false, true) },
+            InlineNamedParams = { new(4, "nested", 2.5, -1, 0, false, true) },
         };
         store[5] = parameter;
         store[7] = new TfBlockDeserializer.NativeParams();
@@ -273,6 +274,7 @@ public class NativeParameterStoreTests
         Assert.Equal(parameter.DoubleFields, restored.DoubleFields);
         Assert.Equal(parameter.StringFields, restored.StringFields);
         Assert.Equal(parameter.NamedParams, restored.NamedParams);
+        Assert.Equal(parameter.InlineNamedParams, restored.InlineNamedParams);
         Assert.Equal(new uint[] { 5, 7 }, store.Select(entry => entry.Key));
         Assert.Null(store[7].CellClasses);
         Assert.Null(store[7].PhaseStatusPresentation);
@@ -508,6 +510,7 @@ public class NativeParameterStoreTests
         writer.Write(0); // double fields
         writer.Write(0); // string fields
         writer.Write(0); // named parameters
+        writer.Write(0); // named parameters stored inline
 
         Assert.Equal(expected.ToArray(), scratch.ToArray());
     }

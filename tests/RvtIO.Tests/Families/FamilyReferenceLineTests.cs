@@ -217,7 +217,7 @@ public class FamilyReferenceLineTests
     public void TheAngleOfTheValveIsReadFromTheFile()
     {
         var records = RvtDocument.Open(TestFiles.FindRelative("families/gate-valve.rfa"),
-            new RvtReaderOptions { R22Layout = true }).RawData.Family!.Records!;
+            new RvtReaderOptions()).RawData.Family!.Records!;
 
         var angle = Assert.Single(records.AngularDimensions!);
         Assert.Equal(10164402, angle.Id);

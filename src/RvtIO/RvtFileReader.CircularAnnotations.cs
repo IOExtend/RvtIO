@@ -36,7 +36,7 @@ public partial class RvtFileReader
                     || group.ContainsKey((int)item.Owner)) continue;
                 var (data, start, _) = frame.Bytes(item);
                 group.Add((int)item.Owner, (data, start, BitConverter.ToUInt32(data, start + 8),
-                    BitConverter.ToUInt16(data, start + 12)));
+                    BlockHeader.Narrow.ClassTag(data, start)));
             }
         }
 

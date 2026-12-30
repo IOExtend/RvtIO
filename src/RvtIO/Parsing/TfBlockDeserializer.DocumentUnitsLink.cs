@@ -143,7 +143,7 @@ internal static partial class TfBlockDeserializer
             uint handle = ReadU32(cursor);
             if (handle == 0 || !owned && handle != uint.MaxValue) return;
             if (!cursor.Take(2)) throw Fail;
-            ushort cls = BitConverter.ToUInt16(data, cursor.Pos - 2);
+            ushort cls = CanonicalTag(BitConverter.ToUInt16(data, cursor.Pos - 2));
             if (owned && cls == 0) return;
             if (cls == 4 || !Schemas.ContainsKey(cls) || queue.Count >= 100_000) throw Fail;
             if (field.Ref is int expected && !IsSubclassOf(cls, expected)) throw Fail;
@@ -178,7 +178,7 @@ internal static partial class TfBlockDeserializer
                     }
                     else if (lo is 1 or 2) Pointer(field, true);
                     else if (lo != 0) throw Fail;
-                    else if (field.Ref == 20) ReadI32(cursor);
+                    else if (field.Ref == 20) ReadElementId(cursor);
                     else if (field.Ref.HasValue) Record(field.Ref.Value, index, depth + 1);
                     else Pointer(field, false);
                     break;

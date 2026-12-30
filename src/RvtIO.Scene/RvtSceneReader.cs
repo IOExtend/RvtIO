@@ -46,7 +46,7 @@ public static class RvtSceneReader
     /// releases the partition streams (<see cref="RvtReaderOptions.ReleasePartitions"/>). The diagnostics also report the read:
     /// a stream a reader limit cut (<c>read-cut</c>) and the members of a stream that failed to decode, were rebuilt by
     /// structural recovery or decoded without a matching checksum (<c>failed-members</c>, <c>recovered-members</c>,
-    /// <c>unverified-members</c>).</summary>
+    /// <c>unverified-members</c>), and a partition stream whose structure ended early (<c>stopped-early</c>).</summary>
     /// <exception cref="ArgumentException"><paramref name="path"/> is empty, or <see cref="RvtSceneOptions.ModelKey"/> is empty.</exception>
     public static RvtSceneResult Read(string path, RvtSceneOptions? options = null)
     {
@@ -131,7 +131,6 @@ public static class RvtSceneReader
     internal static RvtReaderOptions ReaderOptions(RvtReadDiagnostics diagnostics, RvtSceneOptions? options)
         => new()
         {
-            R22Layout = options?.ReadSourceSceneGeometry != true,
             SceneOnly = true,
             ReadSourceSceneGeometry = options?.ReadSourceSceneGeometry == true,
             SystemFamilyNameLocale = "ENU",
@@ -214,7 +213,7 @@ public static class RvtSceneReader
 
     /// <summary>The scene diagnostics of a read: <c>read-cut</c> for each stream a reader limit cut, then for each stream read, in
     /// the order read, the members that failed to decode, were rebuilt by structural recovery or decoded without a matching
-    /// checksum, by the rules of the issues of the export report.</summary>
+    /// checksum, and where its structure ended early, by the rules of the issues of the export report.</summary>
     internal static IEnumerable<SceneDiagnostic> ReadDiagnostics(RvtReadDiagnostics diagnostics)
     {
         // A cut read is what the command line tool refuses to export; here the scene is made and the cut is an error.
@@ -235,14 +234,17 @@ public static class RvtSceneReader
             if (unverified > 0)
                 yield return new(SceneSeverity.Warning, "unverified-members",
                     $"The stream {stream.Name}: {unverified} of {stream.Members} member(s) decoded without a matching checksum. Elements may be incomplete or wrong.");
+            if (stream.StoppedEarly != null)
+                yield return new(SceneSeverity.Warning, "stopped-early",
+                    $"The stream {stream.Name}: {stream.StoppedEarly}. Elements may be missing.");
         }
     }
 
     /// <summary>Turns an opened document into a scene.</summary>
     /// <remarks>The path and stream reader methods report input diagnostics. A caller who opens the document reads them from
     /// <see cref="RvtReaderOptions.Diagnostics"/>.</remarks>
-    /// <param name="document">The document, opened by the caller; open a file of a release other than Revit 2022 with
-    /// <see cref="RvtReaderOptions.R22Layout"/>, or its elements have no geometry.</param>
+    /// <param name="document">The document, opened by the caller; a file whose class schema cannot be read has no
+    /// geometry in the scene.</param>
     /// <param name="options">The options; <see cref="RvtSceneOptions.ModelKey"/> is required, as a document has no file name.</param>
     /// <exception cref="ArgumentNullException"><paramref name="document"/> is null.</exception>
     /// <exception cref="ArgumentException"><see cref="RvtSceneOptions.ModelKey"/> is null or empty.</exception>
@@ -309,7 +311,7 @@ public static class RvtSceneReader
         var report = new List<SceneDiagnostic>(diagnostics ?? []);
         if (meshes.GeometryUndecoded)
             report.Add(new(SceneSeverity.Error, "geometry-undecoded",
-                "The geometry of the file was not decoded: open it with RvtReaderOptions.R22Layout = true. Its elements have no geometry in the scene."));
+                "The geometry of the file was not decoded. Its elements have no geometry in the scene."));
 
         var materials = new HashSet<int>();
         int? MaterialOf(int id)

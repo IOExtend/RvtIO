@@ -575,6 +575,21 @@ public class ExportReportTests
         Assert.Equal("partial", report.Status);
     }
 
+    [Fact]
+    public void AStreamWhoseStructureEndsEarlyMakesTheReadPartial()
+    {
+        var diagnostics = new RvtReadDiagnostics();
+        diagnostics.Streams.Add(new StreamRecord("Partitions/0", 100, 2, 2, 0, 0, 0) { StoppedEarly = "the sections end at 7 of 9 decoded bytes" });
+
+        var report = ExportReport.ForRead("a.rvt", 1, diagnostics, false, false, [1], new RevitFileInfo());
+
+        var issue = Assert.Single(report.Issues);
+        Assert.Equal(("Partitions/0", "stopped-early", "the sections end at 7 of 9 decoded bytes"), (issue.Stream, issue.Code, issue.Detail));
+        Assert.Equal(("partial", RvtExitCodes.Success), (report.Status, report.ExitCode));
+        Assert.Equal(RvtExitCodes.PartialRead,
+            ExportReport.ForRead("a.rvt", 1, diagnostics, false, false, [1], new RevitFileInfo(), strict: true).ExitCode);
+    }
+
     [Theory]
     [InlineData(1, 0, 0, true, "Partitions/0", "failed-members")]
     [InlineData(0, 1, 1, true, "Partitions/0", "recovered-members")]

@@ -92,8 +92,7 @@ internal static partial class GRepParserV2
         }
         bool annotation = c.Queue[node].Cls == 2015;
         if (!annotation && (node == filter || c.Queue[node].Cls != 2009) || c.QueueLinks[node] != (-1, "m_subNodes")) return;
-        int style = BitConverter.ToInt32(c.D, c.Pos + 8);
-        uint flags = BitConverter.ToUInt32(c.D, c.Pos + 12);
+        var (style, flags) = GInfoStyle(c.D, c.Pos);
         if (style <= 0 || (flags & 0x20u) != 0 || IsHiddenInstanceVariant(flags)) return;
         if (annotation) (c.SymbolLineCandidates ??= []).Add((qi, style, curve));
         else (c.DetailLineCandidates ??= []).Add((qi, style, curve));

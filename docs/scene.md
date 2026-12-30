@@ -20,14 +20,13 @@ foreach (var diagnostic in result.Diagnostics)
 SceneJson.Save(result.Document, "project.ioscene.json");
 ```
 
-`Read(path)` opens the file as the command line tool opens it for an IFC export (`R22Layout`, English system family
+`Read(path)` opens the file as the command line tool opens it for an IFC export (English system family
 names, faces with distinct openings kept apart). `Read(document, options)` takes a document you opened yourself; it
 needs `RvtSceneOptions.ModelKey`, because a document does not know its file name. `Read(document, meshes, options)` also
 takes the meshes you extracted from that document yourself, for example with `ElementMeshes.Extract` and options of your
-own. Open a file of a release other than
-Revit 2022 with `R22Layout = true`, or its elements have no geometry and the result has the error `geometry-undecoded`.
+own. A file whose own class schema cannot be read has no geometry, and the result has the error `geometry-undecoded`.
 `Read(path)` and `ReadStream(stream, options)` report the diagnostics of the read (`read-cut`, `failed-members`,
-`recovered-members`, `unverified-members`), because they read the file themselves; if you open the document yourself, read
+`recovered-members`, `unverified-members`, `stopped-early`), because they read the file themselves; if you open the document yourself, read
 them from the `RvtReaderOptions.Diagnostics` you opened it with.
 
 `ReadStream(stream, options)` reads from the beginning of a readable, seekable stream (whatever its position) with the same
@@ -208,11 +207,12 @@ The text a value is written with under a key is frozen with the key: changing it
 
 | Code | Severity | Meaning |
 |---|---|---|
-| `geometry-undecoded` | error | The geometry of the file was not decoded; open it with `R22Layout`. |
+| `geometry-undecoded` | error | The geometry of the file was not decoded. |
 | `read-cut` | error | A reader limit cut a stream while the file was read (`Read(path)` and `ReadStream` only); elements may be missing. |
 | `failed-members` | error | Gzip members of a stream failed to decode (`Read(path)` and `ReadStream` only); elements may be missing. One per stream. |
 | `recovered-members` | warning | Gzip members of a stream were rebuilt by structural recovery (`Read(path)` and `ReadStream` only); their elements may be incomplete or wrong. One per stream. |
 | `unverified-members` | warning | Gzip members of a stream decoded without a matching checksum, not counting the rebuilt ones (`Read(path)` and `ReadStream` only); their elements may be incomplete or wrong. One per stream. |
+| `stopped-early` | warning | The structure of a partition stream ended before the stream did (`Read(path)` and `ReadStream` only); elements may be missing. One per stream. |
 | `undecoded` | warning | An element of such a file; it is in the scene without geometry. |
 | `no-geometry` | warning | An element whose geometry record has nothing that could be drawn; it is in the scene without geometry. |
 | `partial-geometry` | warning | Faces that could not be triangulated, or a placed symbol or Geometry node without a decoded polygon. |

@@ -54,8 +54,7 @@ internal static partial class Program
                                             unit), mm for the legacy profile (IFC only)
           --ifc-timestamp <timestamp>       UTC timestamp for the STEP FILE_NAME header (ISO-8601 or Unix epoch seconds; IFC only)
           --revit-localization <dir>        deprecated, ignored: the system family names are built in
-          --r22-layout                      read the Revit 2022 layout for a JSON export too (an IFC export does it by default)
-          --no-r22-layout                   keep the 64-bit schema path alone in an IFC export
+          --r22-layout, --no-r22-layout      deprecated, ignored: every release is read by the layout it stores
           --keep-all-copies                 decode every copy of an element that several partition streams hold, instead of only the current one
                                             (a file saved in several increments; the current copy is kept by default)
           --resolve-current-copies          the earlier opt-in for the default, accepted without effect
@@ -81,7 +80,7 @@ internal static partial class Program
                                             inspect metadata without reading geometry or Partitions (single file or recursive folder inventory)
           diff <left.rvt> <right.rvt> [output.json] [--json [path]] [--output <path>] [--category <name|id>] [--element <uniqueId|id>] [--redact]
                                             compare two Revit revisions (additions, removals, parameters, types, placement, geometry, links)
-          sheets <file.rvt|file.rfa> [output.json] [--r22-layout] [--where FILTER] [--params] [--csv] [--json]
+          sheets <file.rvt|file.rfa> [output.json] [--where FILTER] [--params] [--csv] [--json]
                                             write the sheet catalog (sheets, viewports, parameters, limits not decoded) as JSON
           print <file.rvt> <out.pdf|out.svg> [--level <id|name>] [--view <id|name>] [--sheet <id|number>] [--where FILTER] [--scale <n>]
                                             [--all-views] [--all-sheets] [--paper A4|A3|A2|A1|A0] [--export-dpi <n>]
@@ -197,6 +196,10 @@ internal static partial class Program
 
         // The library prints nothing by itself: the tool routes the diagnostics of every parser to standard error.
         using var diagnostics = DiagnosticSink.Use(Console.Error);
+
+        // Accepted for scripts written for the releases that had them; no read rewrites a file into another layout any more.
+        foreach (string obsolete in args.Where(arg => arg is "--r22-layout" or "--no-r22-layout").Distinct())
+            Console.Error.WriteLine($"warning: {obsolete} is obsolete and ignored: every release is read by the layout it stores.");
 
         // --schema-dump / --schema-check / --schema-diff: the class schema embedded in a Revit file (Formats/Latest), see TfSchemaTools.
         if (args[0].StartsWith("--schema-")) return RvtIO.Parsing.TfSchemaTools.Run(args, Console.Out, Console.Error);

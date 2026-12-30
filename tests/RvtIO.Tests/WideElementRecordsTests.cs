@@ -246,10 +246,8 @@ public class WideElementRecordsTests
         finally { File.Delete(path); }
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void WideProjectRetainsExactElementTypeAndHostIds(bool r22Layout)
+    [Fact]
+    public void WideProjectRetainsExactElementTypeAndHostIds()
     {
         const long instanceId = 2147483648L, hostId = 0x1_0000_0009L, typeId = 0x20_0000_0000_0009L;
         var (schemaBytes, ids) = BuildSchema(model: true);
@@ -271,7 +269,7 @@ public class WideElementRecordsTests
                 ("Global/ElemTable", Paged(ElemTable(ids, (9, 0, 9, -1), (int.MaxValue, 0, int.MaxValue, -1),
                     (instanceId, 0, instanceId, hostId), (hostId, 0, hostId, -1), (typeId, 0, typeId, -1)))),
                 ("Partitions/0", part));
-            var doc = RvtDocument.Open(path, new RvtReaderOptions { R22Layout = r22Layout });
+            var doc = RvtDocument.Open(path, new RvtReaderOptions());
             var instance = Assert.IsType<RvtIO.Model.Element>(doc.GetElement(instanceId));
             Assert.Equal(instanceId, instance.ElementId);
             Assert.Equal(typeId, instance.TypeElementId);
@@ -332,9 +330,42 @@ public class WideElementRecordsTests
         static byte[] Paged(byte[] bytes) => RvtIO.Writing.PageCodec.EncodePadded(RvtIO.Writing.GzipMember.Write(bytes));
     }
 
-    /// <summary>A wide-layout project of a wall, a family symbol and an instance of it: the reader takes the Revit 2022 layout path with
-    /// <see cref="RvtReaderOptions.R22Layout"/>. The file holds no geometry, but its model is not empty.</summary>
-    internal static void WriteWideProject(string path)
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void StrictExportAcceptsFramedWideChainsWithTerminators(bool emptyGeometry)
+    {
+        string path = TestFiles.Scratch($"terminated-wide-{Guid.NewGuid():N}.rvt");
+        string output = Path.ChangeExtension(path, ".json");
+        WriteWideProject(path, terminated: true, emptyGeometry: emptyGeometry);
+
+        var diagnostics = new RvtReadDiagnostics();
+        var model = new RvtFileReader(new RvtReaderOptions { Diagnostics = diagnostics }).Read(path);
+        Assert.Equal(3, model.Elements.Count);
+        Assert.All(diagnostics.Streams, s => Assert.Null(s.StoppedEarly));
+        Assert.Equal(0, global::Program.Main([path, output, "--strict"]));
+        Assert.True(File.Exists(output));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SceneReportsUnreadTailOfUnframedWideStream(bool sourceGeometry)
+    {
+        string path = TestFiles.Scratch($"unframed-wide-tail-{Guid.NewGuid():N}.rvt");
+        WriteWideProject(path, terminated: true, unreadTail: true);
+
+        var scene = RvtIO.Scene.RvtSceneReader.Read(path, new RvtIO.Scene.RvtSceneOptions
+        {
+            ModelKey = "wide", ReadSourceSceneGeometry = sourceGeometry,
+        });
+        Assert.Contains(scene.Diagnostics, d => d.Code == "stopped-early" && d.Message.Contains("Partitions/0"));
+    }
+
+    /// <summary>A wide-layout project of a wall, a family symbol and an instance of it: the reader reads it by its own layout. The file holds no geometry, but its model is not empty.</summary>
+    internal static void WriteWideProject(string path) => WriteWideProject(path, terminated: false);
+
+    private static void WriteWideProject(string path, bool terminated, bool unreadTail = false, bool emptyGeometry = false)
     {
         const long instanceId = 2147483648L, typeId = 0x20_0000_0000_0009L;
         var (schemaBytes, ids) = BuildSchema(model: true);
@@ -344,15 +375,61 @@ public class WideElementRecordsTests
             [.. BitConverter.GetBytes(Tag("ElementHeader")), .. BitConverter.GetBytes(0u), .. BitConverter.GetBytes(category)]);
         ElementCensusTests.Rec Body(long owner, string name, params long[] references) => new((ulong)owner,
             [.. BitConverter.GetBytes(Tag(name)), .. BitConverter.GetBytes(owner), .. references.SelectMany(BitConverter.GetBytes)]);
-        var part = ElementCensusTests.Partition(Tag, 8, (false, [
-            [Header(9, -2000011), Header(instanceId, -2000151), Header(typeId, -2000151)],
-            [Body(9, "Wall"), Body(instanceId, "FamilyInstance", typeId, 9), Body(typeId, "FamilySymbol")], []]));
+        ElementCensusTests.Rec[] headers = [Header(9, -2000011), Header(instanceId, -2000151), Header(typeId, -2000151)];
+        ElementCensusTests.Rec[] bodies = [Body(9, "Wall"), Body(instanceId, "FamilyInstance", typeId, 9), Body(typeId, "FamilySymbol")];
+        ElementCensusTests.Rec[] geometry = [];
+        if (terminated)
+        {
+            var endHeaders = new ElementCensusTests.Rec(ulong.MaxValue, [], 0);
+            var endBlocks = new ElementCensusTests.Rec(ulong.MaxValue, [], 3);
+            // An empty body is an item that exact framing accounts for and the search for sections stops at.
+            geometry = [.. headers.Select((r, i) => WithChecksum(new ElementCensusTests.Rec(r.Owner, emptyGeometry && i == 0 ? [] : [0, 0]))), endBlocks];
+            headers = [.. headers, endHeaders];
+            bodies = [.. bodies.Select(WithChecksum), endBlocks];
+        }
+        static ElementCensusTests.Rec WithChecksum(ElementCensusTests.Rec record)
+        {
+            var checksum = new ICSharpCode.SharpZipLib.Checksum.Adler32();
+            checksum.Update(record.Body);
+            return record with { Extra = (uint)checksum.Value };
+        }
+        byte[] part;
+        if (unreadTail)
+        {
+            using var stream = new MemoryStream();
+            using var writer = new BinaryWriter(stream);
+            foreach (var (records, blocks) in new[] { (headers, false), (bodies, true), (geometry, true) })
+                foreach (var record in records)
+                {
+                    writer.Write(record.Owner);
+                    if (blocks) writer.Write(record.Extra);
+                    writer.Write(record.Body.Length);
+                    writer.Write(record.Body);
+                    writer.Write(record.Body.Length);
+                }
+            writer.Write("Unread synthetic tail"u8);
+            part = RvtIO.Writing.GzipMember.Write(stream.ToArray());
+        }
+        else
+        {
+            part = ElementCensusTests.Partition(Tag, 8, (false, [headers, bodies, geometry]));
+            if (terminated)
+            {
+                using var stored = new MemoryStream(part);
+                var tags = PartitionFraming.TagsOf(FormatsSchema.TryParse(schemaBytes)!)!.Value;
+                Assert.True(PartitionFraming.VerifyStreamRecords(stored, tags, 8, out var failure), failure);
+            }
+        }
         static byte[] Paged(byte[] bytes) => RvtIO.Writing.PageCodec.EncodePadded(RvtIO.Writing.GzipMember.Write(bytes));
-        CoverageCensusTests.WriteFile(path,
+        var streams = new List<(string, byte[])>
+        {
             ("BasicFileInfo", RvtWriterTests.BuildBasicFileInfoBytes(2027)),
             ("Formats/Latest", Paged(schemaBytes)),
             ("Global/ElemTable", Paged(ElemTable(ids, (9, 0, 9, -1), (instanceId, 0, instanceId, 9), (typeId, 0, typeId, -1)))),
-            ("Partitions/0", part));
+            ("Partitions/0", part),
+        };
+        if (terminated) streams.Add(("Global/History", Paged(new byte[64])));
+        CoverageCensusTests.WriteFile(path, streams.ToArray());
     }
 
     [Theory]
@@ -625,13 +702,13 @@ public class WideElementRecordsTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void TheHeaderOfALoadedFamilyLeavesTheOwnHeaderOfARewrittenFileAlone(bool framed)
+    public void TheHeaderOfALoadedFamilyLeavesTheOwnHeaderOfAFileReadByItsOwnSchemaAlone(bool framed)
     {
         var (stream, ids) = BuildSchema(model: true, routedRoots: true);
         var schema = FileSchema.Parse(stream)!;
         byte[] own = Record(ids, 1, [], -2000011);
         var source = new PartitionFraming.Framed([own], [new(101, 1, 0, own.Length)], 8);
-        // In the rewritten stream the family header repeats the id of the element. The rewritten frame lists no headers.
+        // The family header repeats the id of the element in the stream; the frame does not list it.
         var family = new byte[40];
         BitConverter.GetBytes(1u).CopyTo(family, 0);
         BitConverter.GetBytes(28u).CopyTo(family, 4);
@@ -650,8 +727,7 @@ public class WideElementRecordsTests
         Assert.Equal(-2000011, state.HeaderCategories[1]);
         RvtFileReader.RunTfStreamWalk(state);
 
-        // without the framing nothing tells the two headers apart
-        Assert.Equal(framed ? -2000011 : null, state.HeaderCategories[1]);
+        Assert.Equal(-2000011, state.HeaderCategories[1]);
         Assert.Empty(state.FramedHeaderOwners);
     }
 
@@ -1458,47 +1534,46 @@ public class WideElementRecordsTests
         Assert.Equal("Existing", phase.Name);
     }
 
-    [Fact]
-    public void APartitionTooLargeToScanIsReportedAsALimitAndNotAsASchemaProblem()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(7)]
+    [InlineData(40)]
+    public void BuildIndex_ScansAStreamLongerThanItsWindow(int shift)
     {
-        var (schemaBytes, ids) = BuildSchema();
-        // the schema names no framing classes, so the partition is scanned position by position
-        byte[] records = Join(Record(ids, 9, [], -2000011), Block(9, ids.Wall));
-        string path = TestFiles.Scratch($"wide-unframed-{Guid.NewGuid():N}.rvt");
-        try
-        {
-            CoverageCensusTests.WriteFile(path,
-                ("BasicFileInfo", RvtWriterTests.BuildBasicFileInfoBytes(2027)),
-                ("Formats/Latest", Paged(schemaBytes)),
-                ("Global/ElemTable", Paged(ElemTable(ids, (9, 0, 9, -1)))),
-                ("Partitions/0", Paged(records)));
-            Assert.Equal(-2000011, Assert.Single(new RvtFileReader().Read(path).Elements).NativeHeaderCategoryId);
+        var (stream, ids) = BuildSchema();
+        var schema = FileSchema.Parse(stream)!;
+        // Bytes the framing does not take, then the records of two elements: the first lie across the end of the first window.
+        const int window = WideElementRecords.MaxScanItem + (1 << 20);
+        var first = Join(Record(ids, 10, [], -2000011), Block(10, ids.Level));
+        var second = Join(Record(ids, 11, [], -2000032), Block(11, ids.Level));
+        byte[][] chunks = [new byte[window - shift], first, new byte[window], new byte[window], second];
+        var roots = new List<(long, int, ushort)>();
 
-            var diagnostics = new RvtReadDiagnostics();
-            using var log = new StringWriter();
-            var options = new RvtReaderOptions { Diagnostics = diagnostics, DiagnosticOutput = log };
-            new RvtFileReader(options) { MaxPartitionScanBytes = records.Length - 1 }.Read(path);
+        var index = WideElementRecords.BuildIndexWithPartitions([chunks], schema, id => id is 10 or 11,
+            (id, data, at, _, cls, _) => roots.Add((id, cls, BitConverter.ToUInt16(data, at))), scanWindow: window)!;
+        var whole = WideElementRecords.BuildIndexWithPartitions([chunks], schema, id => id is 10 or 11, null)!;
 
-            var hit = Assert.Single(diagnostics.LimitHits);
-            Assert.Equal(("Partitions/0", "partition-record-scan", false), (hit.Stream, hit.Limit, hit.Raisable));
-            Assert.Contains(hit.Detail, log.ToString());
-            Assert.DoesNotContain("ElementHeader", log.ToString());
-        }
-        finally { File.Delete(path); }
-
-        static byte[] Paged(byte[] bytes) => RvtIO.Writing.PageCodec.EncodePadded(RvtIO.Writing.GzipMember.Write(bytes));
+        Assert.Equal(whole.HeaderCategories, index.HeaderCategories);
+        Assert.Equal((-2000011, -2000032), (index.HeaderCategories[10], index.HeaderCategories[11]));
+        Assert.Equal((whole.Records, whole.Blocks), (index.Records, index.Blocks));
+        Assert.Equal([10L, 11L], roots.Select(root => root.Item1));
+        Assert.All(roots, root => Assert.Equal(ids.Level, root.Item2));
     }
 
     [Fact]
-    public void BuildIndex_LeavesOutOnlyTheStreamWhoseBytesDoNotFitOneArray()
+    public void BuildIndex_ReadsTheElementsBehindTwoGibibytesOfAStreamWithoutFraming()
     {
         var (stream, ids) = BuildSchema();
         var schema = FileSchema.Parse(stream)!;
         var data = Join(Record(ids, 10, [], -2000011), Block(10, ids.Level));
-        // 2 GiB of one stream without framing: the same chunk many times, which takes no memory of its own
-        byte[][] oversized = Enumerable.Repeat(new byte[1 << 20], 2048).ToArray();
-        var index = WideElementRecords.BuildIndex([oversized, [data]], schema, new HashSet<uint> { 10 });
-        Assert.NotNull(index);
+        // the same chunk many times, which takes no memory of its own
+        var chunks = Enumerable.Repeat(new byte[1 << 20], 2048).Append(data).ToArray();
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var index = WideElementRecords.BuildIndex([chunks], schema, new HashSet<uint> { 10 })!;
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.InRange(allocated, 0, 64L << 20);
         Assert.Equal(-2000011, index.HeaderCategories[10]);
         Assert.Equal(ids.Level, index.RootClasses[10]);
     }

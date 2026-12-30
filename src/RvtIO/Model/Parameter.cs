@@ -126,7 +126,8 @@ namespace RvtIO.Model
         private int _bits;
         private const int StorageTypeMask = 0xFF;
         private const int ReadOnlyFlag = 1 << 8, ApproximateFlag = 1 << 9, NativeFieldsFlag = 1 << 10,
-            NoRevitValueFlag = 1 << 11, ResolvedZeroElementIdFlag = 1 << 12, NativeValueFlag = 1 << 13, ReplacedNativeValueFlag = 1 << 14;
+            NoRevitValueFlag = 1 << 11, ResolvedZeroElementIdFlag = 1 << 12, NativeValueFlag = 1 << 13,
+            ReplacedNativeValueFlag = 1 << 14, MeasuredFlag = 1 << 15;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private bool Has(int flag) => (_bits & flag) != 0;
@@ -324,6 +325,10 @@ namespace RvtIO.Model
         /// <summary>The value was set by <c>ApplyNativeParams</c>: a parameter store of the element or a rule over decoded fields.</summary>
         [System.Text.Json.Serialization.JsonIgnore]
         internal bool FromNativeFields { get => Has(NativeFieldsFlag); set => Set(NativeFieldsFlag, value); }
+
+        /// <summary>The value is measured on the stored solids of a file read by its own schema; no other rule gave the element one.</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        internal bool IsMeasuredOnSolids { get => Has(MeasuredFlag); set => Set(MeasuredFlag, value); }
 
         /// <summary>The value was there before <c>ApplyNativeParams</c>, which found the same one in the file.</summary>
         internal bool EqualsNativeFields { get => Has(NativeValueFlag); set => Set(NativeValueFlag, value); }

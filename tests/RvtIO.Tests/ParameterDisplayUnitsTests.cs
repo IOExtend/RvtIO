@@ -137,4 +137,23 @@ public class ParameterDisplayUnitsTests
         Assert.Null(parameter.ConversionFactor);
         Assert.Equal(2.5.ToString(System.Globalization.CultureInfo.InvariantCulture), parameter.AsValueString());
     }
+
+    // The spec a file with its own schema stores for a defined parameter decides the unit shown: an angle is never a length.
+    [Fact]
+    public void TheSpecComesBeforeTheName()
+    {
+        var units = RvtFileReader.DisplayUnits("autodesk.spec.aec:angle-1.0.0", "Frame Width");
+
+        Assert.Equal(("\u00B0", 180.0 / Math.PI), (units?.Symbol, units?.Factor));
+    }
+
+    // A Yes/No stored as a number has no unit: the scene reader leaves a value without an exact unit out.
+    [Fact]
+    public void AYesNoSpecHasNoUnit()
+    {
+        var units = RvtFileReader.DisplayUnits("autodesk.spec:spec.bool-1.0.0", "Up Flow Arrow");
+
+        Assert.NotNull(units);
+        Assert.Equal((null, null), (units.Symbol, units.Factor));
+    }
 }

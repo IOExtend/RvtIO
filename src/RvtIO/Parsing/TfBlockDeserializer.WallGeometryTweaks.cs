@@ -32,18 +32,19 @@ internal static partial class TfBlockDeserializer
     {
         var fields = SerializationFields(982);
         var inherited = SerializationFields(96);
-        return fields is { Count: 12 } && inherited is { Count: 8 }
-            && fields.Take(8).SequenceEqual(inherited)
-            && fields[8] is { Declaring: 982, Name: "m_sketchId", Type: 14, Mods: 0, Ref: 20, Cnt: null }
-            && fields[9] is { Declaring: 982, Name: "m_userId", Type: 14, Mods: 0, Ref: 20, Cnt: null }
-            && fields[10] is { Declaring: 982, Name: "m_isTrueBoolean", Type: 1, Mods: 0, Ref: null, Cnt: null }
-            && fields[11] is { Declaring: 982, Name: "m_isProjectOpening", Type: 1, Mods: 0, Ref: null, Cnt: null };
+        int skip = WallStepBaseCount(inherited);
+        return skip != 0 && fields?.Count == 4 + skip
+            && fields.Take(skip).SequenceEqual(inherited!)
+            && fields[skip] is { Declaring: 982, Name: "m_sketchId", Type: 14, Mods: 0, Ref: 20, Cnt: null }
+            && fields[skip + 1] is { Declaring: 982, Name: "m_userId", Type: 14, Mods: 0, Ref: 20, Cnt: null }
+            && fields[skip + 2] is { Declaring: 982, Name: "m_isTrueBoolean", Type: 1, Mods: 0, Ref: null, Cnt: null }
+            && fields[skip + 3] is { Declaring: 982, Name: "m_isProjectOpening", Type: 1, Mods: 0, Ref: null, Cnt: null };
     }
 
     private static WallCutoutSketchOwnTail ReadWallCutoutSketchOwnTail(Cursor c, int start, int index)
     {
         int first = c.Pos;
-        int sketch = ReadI32(c), user = ReadI32(c);
+        int sketch = ReadElementId(c), user = ReadElementId(c);
         byte boolean = ReadWallOwnByte(c), opening = ReadWallOwnByte(c);
         return new(index, first - start, c.Pos - start, sketch, user, boolean, opening);
     }
@@ -52,10 +53,11 @@ internal static partial class TfBlockDeserializer
     {
         var inherited = SerializationFields(96);
         var fields = SerializationFields(cls);
-        if (inherited is not { Count: 8 } || fields == null
-            || fields.Count != (cls == 4147 ? 11 : cls == 677 ? 16 : 0)
-            || !fields.Take(8).SequenceEqual(inherited)) return false;
-        int map = cls == 4147 ? 8 : 12;
+        int skip = WallStepBaseCount(inherited);
+        if (skip == 0 || fields == null
+            || fields.Count != (cls == 4147 ? 11 : cls == 677 ? 16 : 0) - 8 + skip
+            || !fields.Take(skip).SequenceEqual(inherited!)) return false;
+        int map = cls == 4147 ? skip : skip + 4;
         if (fields[map].Declaring != cls || fields[map] is not
             { Name: "m_affectedEdgesTags", Type: 14, Mods: 80, Cnt: null }
             || fields[map].Ref != (cls == 4147 ? 679 : null)) return false;
@@ -65,15 +67,15 @@ internal static partial class TfBlockDeserializer
             || pair[1] is not { Declaring: 679, Name: "second", Type: 14, Mods: 0, Ref: null, Cnt: null })
             return false;
         if (cls == 4147)
-            return fields[9] is { Declaring: 4147, Name: "m_idGeomJoined", Type: 14, Mods: 80, Ref: 20, Cnt: null }
-                && fields[10] is { Declaring: 4147, Name: "m_healingParents", Type: 4, Mods: 80, Ref: null, Cnt: null };
-        return fields[8] is { Declaring: 678, Name: "m_otherId", Type: 14, Mods: 0, Ref: 20, Cnt: null }
-            && fields[9] is { Declaring: 678, Name: "m_userSet", Type: 1, Mods: 0, Ref: null, Cnt: null }
-            && fields[10] is { Declaring: 678, Name: "m_allowUserUnjoin", Type: 1, Mods: 0, Ref: null, Cnt: null }
-            && fields[11] is { Declaring: 678, Name: "m_isAssociatedWithColJoinStep", Type: 1, Mods: 0, Ref: null, Cnt: null }
-            && fields[13] is { Declaring: 677, Name: "m_healingParents", Type: 4, Mods: 80, Ref: null, Cnt: null }
-            && fields[14] is { Declaring: 677, Name: "m_hasCoincFaces", Type: 1, Mods: 0, Ref: null, Cnt: null }
-            && fields[15] is { Declaring: 677, Name: "m_doNothing", Type: 1, Mods: 0, Ref: null, Cnt: null };
+            return fields[skip + 1] is { Declaring: 4147, Name: "m_idGeomJoined", Type: 14, Mods: 80, Ref: 20, Cnt: null }
+                && fields[skip + 2] is { Declaring: 4147, Name: "m_healingParents", Type: 4, Mods: 80, Ref: null, Cnt: null };
+        return fields[skip] is { Declaring: 678, Name: "m_otherId", Type: 14, Mods: 0, Ref: 20, Cnt: null }
+            && fields[skip + 1] is { Declaring: 678, Name: "m_userSet", Type: 1, Mods: 0, Ref: null, Cnt: null }
+            && fields[skip + 2] is { Declaring: 678, Name: "m_allowUserUnjoin", Type: 1, Mods: 0, Ref: null, Cnt: null }
+            && fields[skip + 3] is { Declaring: 678, Name: "m_isAssociatedWithColJoinStep", Type: 1, Mods: 0, Ref: null, Cnt: null }
+            && fields[skip + 5] is { Declaring: 677, Name: "m_healingParents", Type: 4, Mods: 80, Ref: null, Cnt: null }
+            && fields[skip + 6] is { Declaring: 677, Name: "m_hasCoincFaces", Type: 1, Mods: 0, Ref: null, Cnt: null }
+            && fields[skip + 7] is { Declaring: 677, Name: "m_doNothing", Type: 1, Mods: 0, Ref: null, Cnt: null };
     }
 
     private static uint ReadWallOwnCount(Cursor c, int minimumRowBytes)
@@ -89,13 +91,13 @@ internal static partial class TfBlockDeserializer
         return c.D[c.Pos - 1];
     }
 
-    private static WallRawIntList ReadWallRawIntList(Cursor c, int start)
+    private static WallRawIntList ReadWallRawIntList(Cursor c, int start, bool elementIds = false)
     {
         int first = c.Pos;
         uint count = ReadWallOwnCount(c, 4);
         var values = new List<int>();
         if (count != uint.MaxValue)
-            for (uint i = 0; i < count; i++) values.Add(ReadI32(c));
+            for (uint i = 0; i < count; i++) values.Add(elementIds ? ReadElementId(c) : ReadI32(c));
         return new(count, first - start, c.Pos - start, values);
     }
 
@@ -103,7 +105,7 @@ internal static partial class TfBlockDeserializer
     {
         int first = c.Pos;
         WallPairOwnIdentity? pair = cls == 677
-            ? new(ReadI32(c), ReadWallOwnByte(c), ReadWallOwnByte(c), ReadWallOwnByte(c)) : null;
+            ? new(ReadElementId(c), ReadWallOwnByte(c), ReadWallOwnByte(c), ReadWallOwnByte(c)) : null;
         int mapStart = c.Pos;
         uint count = ReadWallOwnCount(c, 8);
         var entries = new List<WallAffectedTagEntry>();
@@ -111,7 +113,7 @@ internal static partial class TfBlockDeserializer
             for (uint i = 0; i < count; i++)
             {
                 int rowStart = c.Pos;
-                int id = ReadI32(c);
+                int id = ReadElementId(c);
                 // The second PairSerialization delegate is an inline complex (000E),
                 // whose TweakEffectedTagSetWrapper.m_tags is a counted signed int (5004).
                 // There is no polymorphic handle and no deferred pointer here.
@@ -119,7 +121,7 @@ internal static partial class TfBlockDeserializer
                 entries.Add(new(id, tags, rowStart - start, c.Pos - start));
             }
         var map = new WallAffectedTagMap(count, mapStart - start, c.Pos - start, entries);
-        var joined = cls == 4147 ? ReadWallRawIntList(c, start) : null;
+        var joined = cls == 4147 ? ReadWallRawIntList(c, start, elementIds: true) : null;
         var healing = ReadWallRawIntList(c, start);
         byte? coincident = cls == 677 ? ReadWallOwnByte(c) : null;
         byte? nothing = cls == 677 ? ReadWallOwnByte(c) : null;

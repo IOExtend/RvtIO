@@ -29,6 +29,9 @@ namespace RvtIO.Parsing;
 /// </summary>
 internal static partial class TfBlockDeserializer
 {
+    // Block header geometry of the 4-byte identifier layout.
+    private static readonly BlockHeader NarrowHeader = BlockHeader.Narrow;
+
     internal sealed record TfField(string Name, byte Type, byte Mods, int? Ref, int? Cnt, int Declaring = 0)
     {
         private readonly string _name = Name;
@@ -51,6 +54,19 @@ internal static partial class TfBlockDeserializer
         // even when the lengths differ), so test the length inline first.
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
         internal bool NameIs(string expected) => _name is not null && _name.Length == expected.Length && _name == expected;
+
+        /// <summary>The file stores this 32-bit field of the 2022 class as a 64-bit value.</summary>
+        public bool Wide { get; init; }
+        // These scalar identifiers are stored directly, not through an ElementId wrapper.
+        internal bool WideIdentifier => Wide && (Declaring switch
+        {
+            21 or 141 or 546 or 656 => NameIs("m_id"),
+            503 => NameIs("m_nOriginalElemIdAsInt"),
+            _ => false,
+        });
+
+        /// <summary>The class the file stores this field as when it is not the one the 2022 table gives (-1: no class, a handle).</summary>
+        public int? FileRef { get; init; }
 
         internal string QualifiedKey => Keys.Qualified;
         internal string? ProductionCaptureKey => Keys.Production;
@@ -166,6 +182,12 @@ internal static partial class TfBlockDeserializer
 
         /// <summary>FamilyParams.m_params items in stored order (family parameters of the element).</summary>
         public NativeRows<NamedParamRecord> NamedParams;
+
+        /// <summary>The NamedParam items a symbol stores inline in a field of its root (FamilySymbol.m_subInstData: the parameters of the
+        /// components nested in the family), read by a file's own schema only. The Revit 2022 layout holds them in the raw block that a scan
+        /// of the symbol reads, and they are values of the instances placed from the symbol. A browser worker's answer leaves them out:
+        /// workers never read for the reading by the file's own layout, the only one that uses them.</summary>
+        public NativeRows<NamedParamRecord> InlineNamedParams;
 
         /// <summary>A plan view's PlanViewRange2: five offsets in feet and the five level ids they are measured
         /// from, captured from the view's own block (the range is a nested object, not an element block).</summary>
@@ -295,15 +317,15 @@ internal static partial class TfBlockDeserializer
     internal static CurtainFamilyHost? ExtractCurtainFamilyHost(
         byte[] data, int start, uint size, ushort classId)
     {
-        long end = (long)start + 16 + size;
-        if (classId != 1794 || start < 0 || size < 4 || start > data.Length - 16
-            || end > data.Length || BitConverter.ToUInt32(data, start + 8) != size
-            || BitConverter.ToUInt16(data, start + 12) != classId
+        long end = (long)start + NarrowHeader.MinimumLength + size;
+        if (classId != 1794 || start < 0 || size < 4 || start > data.Length - NarrowHeader.MinimumLength
+            || end > data.Length || BitConverter.ToUInt32(data, start + NarrowHeader.SizeOffset) != size
+            || NarrowHeader.ClassTag(data, start) != classId
             || BitConverter.ToUInt32(data, (int)end - 4) != size)
             return null;
         var fields = SerializationFields(classId);
         if (fields == null) return null;
-        var cursor = new Cursor { D = data, Pos = start + 14, End = (int)end - 4, RootClassId = classId };
+        var cursor = new Cursor { D = data, Pos = start + NarrowHeader.FieldsOffset, End = (int)end - 4, RootClassId = classId };
         var queue = new List<(ushort Cls, uint Id)>();
         int referenceIndex = -1;
         var root = new NativeParams();
@@ -350,7 +372,7 @@ internal static partial class TfBlockDeserializer
             {
                 if (field.Declaring == referenceClass && field.Name == "m_hostId"
                     && field.Type == 14 && field.Ref == 20 && field.Mods == 0)
-                    host = ReadI32(cursor);
+                    host = ReadElementId(cursor);
                 else if (field.Declaring == referenceClass && field.Name == "m_driverId"
                     && field.Type == 4 && field.Mods == 0)
                     driver = ReadI32(cursor);
@@ -382,7 +404,7 @@ internal static partial class TfBlockDeserializer
                 if (field.Declaring != 2175 || field.Name != "m_panelHostObjId"
                     || field.Type != 14 || field.Mods != 0 || field.Ref != 20)
                     return null;
-                replacement = ReadI32(cursor);
+                replacement = ReadElementId(cursor);
                 if (replacement <= 0 || replacement == rootOwner || replacement == host) return null;
             }
             return host is > 0 && host != rootOwner && driver == -1
@@ -468,6 +490,16 @@ internal static partial class TfBlockDeserializer
         "3471:m_upperOffset", "3471:m_height", "3471:m_lowerOffset", "3471:m_upperLevelId", "3471:m_levelId", "3471:m_phaseId",
         "2299:m_roomComputationElevationOffset",
     ];
+
+    /// <summary>The fields of HVACLoadTypeElem that hold an energy load, with the built-in parameter each one is.</summary>
+    internal static readonly Dictionary<string, int> HvacLoadFieldBips = new(StringComparer.Ordinal)
+    {
+        ["m_LightingLoadDensity"] = -1114220, ["m_PowerLoadDensity"] = -1114219, ["m_coolingSetPoint"] = -1114709,
+        ["m_dAirChangesPerHour"] = -1154671, ["m_dAreaPerPerson"] = -1114175, ["m_dInfiltration"] = -1114348,
+        ["m_dLatentHeatGainPerPerson"] = -1114189, ["m_dOutdoorAirPerArea"] = -1154668, ["m_dOutdoorAirPerPerson"] = -1154665,
+        ["m_dPlenumLighting"] = -1150188, ["m_dSensibleHeatGainPerPerson"] = -1114239, ["m_dehumidificationSetPoint"] = -1114711,
+        ["m_heatingSetPoint"] = -1114708, ["m_humidificationSetPoint"] = -1114710,
+    };
 
     /// <summary>Schema fields read by derived parameter rules (ElementBuilder.ApplyCurveDriverLevelParams).</summary>
     private static readonly string[] DerivedInputRuleKeys =
@@ -584,8 +616,15 @@ internal static partial class TfBlockDeserializer
         "3475:m_tagOffset@0", "3475:m_tagOffset@1",
         "3934:m_headLocation@0", "3934:m_headLocation@1", "3934:m_headLocation@2", "3934:m_rotationAngle",
         "3934:m_orientation", "3934:m_isSpatialElementTag",
-        "2479:m_bUseRenderAppearance",
+        "2479:m_bUseRenderAppearance", "2479:m_transparency", "2479:m_smoothness",
+        // A viewport of a file with its own layout: where it puts its view on the sheet (BlockParser.ExtractViewport).
+        "1990:m_offset@0", "1990:m_offset@1", "1990:m_offset@2", "1990:m_labelOrigin@0", "1990:m_labelOrigin@1", "1990:m_labelOrigin@2",
+        "1990:m_labelLength", "1990:m_scale", "1990:m_dbViewId",
+        // The energy loads and schedules of a space or building type of a file with its own layout (BlockParser.ExtractHvacSpaceType).
+        .. HvacLoadFieldBips.Keys.Select(name => "2136:" + name), "2136:m_idLightingSchedule", "2136:m_idOccupancySchedule", "2136:m_idPowerSchedule",
         "3546:m_sectionHeadFamilyTagId", "3546:m_sectionTailFamilyTagId",
+        // A shaft and its host can both name the shaft sketch; its stored user distinguishes them.
+        "1966:m_userId",
         .. RoomRuleFieldKeys,
         .. ListFactFieldKeys,
     ];
@@ -624,6 +663,8 @@ internal static partial class TfBlockDeserializer
 
     private static readonly HashSet<string> CapturedFields = new()
     {
+        // Material: the shading entry (BlockParser.ExtractMaterialFields)
+        "m_surfaceBackgroundPatternId", "m_surfaceBackgroundPatternColor", "m_appearanceAssetId", "m_structuralPropertySetId",
         "m_id", "m_famId", "m_assocLevelId", "m_unplacedOwnerId", "m_ownerDBViewId",
         "m_createdPhaseId", "m_demolishedPhaseId",
         "m_masterSymbolId", "m_ownerElemId", "m_scheduleOnlyLevelId", "m_docAccess",
@@ -633,6 +674,8 @@ internal static partial class TfBlockDeserializer
         // VWall subclass
         "m_WallAttributesId", "m_upToLevelId", "m_wallStructuralUsage",
         "m_wallKeyRef", "m_wallCrossSection",
+        // the fields the width of a wall type is read from a wall that has them in the layout the scan expects
+        "m_keyRefOffset", "m_analyticalProjectionSurfaceId", "m_analyticalTopPlane", "m_analyticalBottomPlane", "m_contFootingId",
         // CurveElem subclass: stored category + flags
         "m_categoryId", "m_detail", "m_showCenterMark", "m_sketchPlaneId",
         // Floor / Ceiling / Roof / Level type-attribute ids and flags
@@ -669,7 +712,7 @@ internal static partial class TfBlockDeserializer
     /// <summary>f64 schema fields captured into DoubleFields.</summary>
     private static readonly HashSet<string> CapturedDoubleFields = new()
     {
-        "m_scale", "m_topRailHeight",
+        "m_scale", "m_topRailHeight", "m_keyRefOffset",
         // GeoSite (project location symbol): latitude / longitude in radians.
         "m_dLatitude", "m_dLongitude", "m_dTimeZone",
     };
@@ -684,6 +727,17 @@ internal static partial class TfBlockDeserializer
     private static readonly Lazy<int[]?[]> _ancestors = new(BuildAncestors);
 
     public static Dictionary<int, TfClass> Schemas => _schemas.Value;
+
+    /// <summary>Derives a value from the fields of the table in use once per table: a reader that keeps what it found in a
+    /// static would keep the fields of the first file it saw.</summary>
+    internal static T OfTable<T>(string key, Func<T> derive)
+    {
+        var derived = Table.Derived;
+        if (derived.TryGetValue(key, out var known)) return (T)known!;
+        T value = derive();
+        derived[key] = value;
+        return value;
+    }
 
     private static Dictionary<int, TfClass> LoadSchemas()
     {
@@ -701,12 +755,29 @@ internal static partial class TfBlockDeserializer
     /// <remarks>Class ids are small (the 2022 table ends near 4,300), and the readers look classes up by id for every
     /// pointer, item and block they visit. An array answers those without hashing, which matters most in the browser
     /// runtime, where a dictionary lookup costs about three times what it costs natively.</remarks>
-    private sealed class ClassTable
+    internal sealed class ClassTable
     {
         internal readonly TfClass?[] Classes;
         internal readonly List<TfField>?[] Chains;
         // Whether every class id is an index of the arrays, so an id outside them names no class.
         internal readonly bool Complete = true;
+        /// <summary>What a reader derived from the fields of this table, by name: the fields differ between tables, so the answer does too.</summary>
+        internal readonly System.Collections.Concurrent.ConcurrentDictionary<string, object?> Derived = new();
+        /// <summary>The fields of the classes only the file has, whose numbers lie beyond <see cref="Chains"/>.</summary>
+        internal readonly System.Collections.Concurrent.ConcurrentDictionary<int, List<TfField>> FileOnlyChains = new();
+        /// <summary>The fixed byte size of a class at a depth of nesting, null for none.</summary>
+        internal readonly System.Collections.Concurrent.ConcurrentDictionary<(int Class, int Depth), int?> FixedSizes = new();
+        /// <summary>The file this table stands for; null for the shipped Revit 2022 table.</summary>
+        internal FileView? View;
+
+        /// <summary>The table of a file: the classes of Revit 2022, whose field chains are those of the file.</summary>
+        internal ClassTable(ClassTable shipped, FileView view)
+        {
+            Classes = shipped.Classes;
+            Chains = new List<TfField>?[shipped.Chains.Length];
+            Complete = shipped.Complete;
+            View = view;
+        }
 
         internal ClassTable(Dictionary<int, TfClass> schemas)
         {
@@ -727,6 +798,16 @@ internal static partial class TfBlockDeserializer
     {
         get
         {
+            // The ambient file view is read only once a file has asked for one: a read of Revit 2022 files pays one flag test.
+            if (Volatile.Read(ref s_viewsUsed) != 0 && s_view.Value is { } view) return view.Table;
+            return ShippedTable;
+        }
+    }
+
+    private static ClassTable ShippedTable
+    {
+        get
+        {
             var table = Volatile.Read(ref s_classTable);
             if (table != null) return table;
             table = new ClassTable(Schemas);
@@ -741,6 +822,11 @@ internal static partial class TfBlockDeserializer
         if ((uint)classId < (uint)table.Classes.Length)
         {
             schema = table.Classes[classId];
+            return schema != null;
+        }
+        if (table.View is { } view)
+        {
+            schema = view.FileOnlyClass(classId);
             return schema != null;
         }
         if (table.Complete)
@@ -763,8 +849,16 @@ internal static partial class TfBlockDeserializer
         {
             if (Volatile.Read(ref table.Chains[classId]) is { } cached) return cached;
         }
-        else if (_chainCache.TryGetValue(classId, out var cached)) return cached;
+        else if ((table.View == null ? _chainCache : table.FileOnlyChains).TryGetValue(classId, out var cached)) return cached;
         if (!TryGetClass(classId, out _)) return null;
+        if (table.View is { } view)
+        {
+            // The fields of the class as the file stores them, in its order.
+            var own = view.Chain(classId);
+            if (own == null) return null;
+            if (!indexed) return table.FileOnlyChains.GetOrAdd(classId, own);
+            return Interlocked.CompareExchange(ref table.Chains[classId], own, null) ?? own;
+        }
         Span<int> chain = stackalloc int[32];
         int? cur = classId;
         int count = 0, fieldCount = 0;
@@ -819,7 +913,8 @@ internal static partial class TfBlockDeserializer
 
     private static void ReadParameterRoot(Cursor cursor, List<TfField> fields, List<(ushort, uint)> queue, NativeParams result)
     {
-        if (CaptureAllFields || fields.Count == 0 || fields[0].Declaring != 37)
+        // The fixed tail of Element is the layout of Revit 2022: a file with its own layout walks every field.
+        if (CaptureAllFields || fields.Count == 0 || fields[0].Declaring != 37 || Table.View != null)
         {
             foreach (var field in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(fields)) ReadField(cursor, field, queue, 0, result);
             return;
@@ -876,6 +971,9 @@ internal static partial class TfBlockDeserializer
         // that the other readers' scoped contracts do not take.
         public bool TailWalk;
         public bool ExactFamilyCutInputs;
+        /// <summary>The inline items read so far that took no bytes: the bytes of the record do not limit their number, and the
+        /// schema of the file can declare them nested many times over.</summary>
+        public int EmptyItems;
         public bool Take(int n) { if (Pos + n > End) return false; Pos += n; return true; }
 
         /// <summary>m_baseOrTop of the ColumnAttachment cell being read (its m_dormant follows in the same record); -1 outside.</summary>
@@ -1003,8 +1101,8 @@ internal static partial class TfBlockDeserializer
     {
         var fields = SerializationFields(classId);
         if (fields == null) return null;
-        int payloadStart = blockStart + 14;
-        int payloadEnd = blockStart + 16 + (int)dataSize;
+        int payloadStart = blockStart + NarrowHeader.FieldsOffset;
+        int payloadEnd = blockStart + NarrowHeader.MinimumLength + (int)dataSize;
         if (payloadEnd > d.Length || payloadEnd - payloadStart < 6) return null;
         // Footer self-check: last 4 payload bytes == dataSize.
         if (BitConverter.ToUInt32(d, payloadEnd - 4) != dataSize) return null;
@@ -1053,7 +1151,9 @@ internal static partial class TfBlockDeserializer
                             && f is { Declaring: 108, Name: "m_explicitlyHiddenElements", Type: 14, Mods: 80, Ref: 20 })
                             res.ViewHiddenElements = ReadViewIdSet(cur);
                         else
+                        {
                             ReadField(cur, f, queue, 0, res);
+                        }
                         if (classId == 1829 && f is { Declaring: 1829, Name: "m_refFaces", Type: 14, Mods: 81 }
                             && queue.Count - next == BreakReferenceCount
                             && queue.Skip(next).All(entry => entry.Cls == 1589))
@@ -1087,7 +1187,7 @@ internal static partial class TfBlockDeserializer
                             && f is { Declaring: 108, Name: "m_oHiddenElementsViewSettings" } && queue[next].Cls == 2160)
                             viewHiddenElements = next;
                         if (draftingView && queue.Count == next + 1 && queue[next].Cls == 1216
-                            && f is { Declaring: 108, Name: "m_pDetailDrawOrderMgr" })
+                            && f is { Declaring: 108, Name: "m_pDetailDrawOrderMgr" or "~m_pDetailDrawOrderMgr" })
                             viewDrawOrder = next;
                         if (modelView && queue.Count == next + 1)
                         {
@@ -1154,30 +1254,32 @@ internal static partial class TfBlockDeserializer
                 if (!ParamSetTags.TryGetValue(cls, out var tag)) break; // geometry tail begins
                 uint n = ReadU32(cur);
                 if (n > 100_000) return res;
-                int possibleRows = Math.Min((int)n, (cur.End - cur.Pos) / (tag.Kind == 'D' ? 12 : 8));
+                int possibleRows = Math.Min((int)n, (cur.End - cur.Pos) / (IdBytes + (tag.Kind == 'D' ? 8 : tag.Kind == 'E' ? IdBytes : 4)));
                 // These four layouts are fixed in the shipped 2022 schema. Double stores
                 // put the value before the ID, while the other stores put the ID first.
                 switch (tag.Kind)
                 {
                     case 'D':
                         res.Doubles.EnsureAdditionalCapacity(possibleRows);
+                        bool idFirst = DoubleRowStartsWithId();
                         for (int i = 0; i < n; i++)
                         {
+                            int id = idFirst ? ReadElementId(cur) : 0;
                             double value = ReadF64(cur);
-                            res.Doubles.Add((ReadI32(cur), value));
+                            res.Doubles.Add((idFirst ? id : ReadElementId(cur), value));
                         }
                         break;
                     case 'I':
                         res.Ints.EnsureAdditionalCapacity(possibleRows);
-                        for (int i = 0; i < n; i++) res.Ints.Add((ReadI32(cur), ReadI32(cur)));
+                        for (int i = 0; i < n; i++) res.Ints.Add((ReadElementId(cur), ReadI32(cur)));
                         break;
                     case 'A':
                         res.Strings.EnsureAdditionalCapacity(possibleRows);
-                        for (int i = 0; i < n; i++) res.Strings.Add((ReadI32(cur), ReadString(cur)));
+                        for (int i = 0; i < n; i++) res.Strings.Add((ReadElementId(cur), ReadString(cur)));
                         break;
                     case 'E':
                         res.ElementIds.EnsureAdditionalCapacity(possibleRows);
-                        for (int i = 0; i < n; i++) res.ElementIds.Add((ReadI32(cur), ReadI32(cur)));
+                        for (int i = 0; i < n; i++) res.ElementIds.Add((ReadElementId(cur), ReadElementId(cur)));
                         break;
                 }
             }
@@ -1322,7 +1424,7 @@ internal static partial class TfBlockDeserializer
                             {
                                 int start = cur.Pos;
                                 foreach (var field in qf) ReadField(cur, field, queue, 1, null);
-                                var option = ReadUnitFormatOption(cur.D, ref start, cur.Pos, "");
+                                var option = ReadFormatOptionOfFile(cur.D, ref start, cur.Pos);
                                 if (start == cur.Pos) res.DimensionAlternateFormat = option;
                                 continue;
                             }
@@ -1343,13 +1445,14 @@ internal static partial class TfBlockDeserializer
                                 int offsetCount = 0, levelCount = 0;
                                 foreach (var sf in qf)
                                 {
-                                    if (sf is { Declaring: 2974, Name: "m_offsets", Type: 7, Mods: 16 })
+                                    // Revit 2023 and later name the arrays m_viewDepthPlaneOffsets and m_viewDepthPlaneLevelIds.
+                                    if (sf is { Declaring: 2974, Name: "m_offsets" or "~m_viewDepthPlaneOffsets", Type: 7, Mods: 16 })
                                     {
                                         for (int i = 0; i < 5; i++) offsets[offsetCount++] = ReadF64(cur);
                                     }
-                                    else if (sf is { Declaring: 2974, Name: "m_levelIds", Type: 14, Mods: 16 })
+                                    else if (sf is { Declaring: 2974, Name: "m_levelIds" or "~m_viewDepthPlaneLevelIds", Type: 14, Mods: 16 })
                                     {
-                                        for (int i = 0; i < 5; i++) levelIds[levelCount++] = ReadI32(cur);
+                                        for (int i = 0; i < 5; i++) levelIds[levelCount++] = ReadElementId(cur);
                                     }
                                     else ReadField(cur, sf, queue, 1, tail);
                                 }
@@ -1636,11 +1739,11 @@ internal static partial class TfBlockDeserializer
         phaseId = null;
         isLocationless = null;
         cachedCircuitId = null;
-        long end = (long)start + 16 + size;
+        long end = (long)start + NarrowHeader.MinimumLength + size;
         if (classId != 3471 || start < 0 || size < 4 || end > data.Length
-            || start > data.Length - 16
-            || BitConverter.ToUInt32(data, start + 8) != size
-            || BitConverter.ToUInt16(data, start + 12) != classId
+            || start > data.Length - NarrowHeader.MinimumLength
+            || BitConverter.ToUInt32(data, start + NarrowHeader.SizeOffset) != size
+            || NarrowHeader.ClassTag(data, start) != classId
             || BitConverter.ToUInt32(data, (int)end - 4) != size)
             return false;
         var fields = SerializationFields(classId);
@@ -1650,7 +1753,7 @@ internal static partial class TfBlockDeserializer
         ushort[] storeTags = [2887, 2889, 2886, 2888];
         var cursor = new Cursor
         {
-            D = data, Pos = start + 14, End = (int)end - 4,
+            D = data, Pos = start + NarrowHeader.FieldsOffset, End = (int)end - 4,
             RootClassId = classId, ExactRoomNameExtraction = true,
         };
         var queue = new List<(ushort Cls, uint Id)>();
@@ -1668,7 +1771,7 @@ internal static partial class TfBlockDeserializer
                     || field.Type != 14 || field.Mods != 1 || field.Ref != null))
                     return false;
                 if (field is { Declaring: 3471, Name: "m_phaseId", Type: 14, Mods: 0, Ref: 20 })
-                    roomPhase = ReadI32(cursor);
+                    roomPhase = ReadElementId(cursor);
                 // CircuitId is one inline int (the recovered reference of its m_id is not its layout).
                 else if (field is { Declaring: 3471, Name: "m_cachedCircuitId", Type: 14, Mods: 0, Ref: 182 }
                     && SchemaIs(182, "CircuitId", false, ("m_id", 4, 0, AnyReference)))
@@ -1697,12 +1800,15 @@ internal static partial class TfBlockDeserializer
                 {
                     if (store == 0)
                     {
+                        // A row of the double store starts with its parameter id in Revit 2027 (the value first before).
+                        bool idFirst = DoubleRowStartsWithId();
+                        if (idFirst && ReadElementId(cursor) == -1006900) return false;
                         ReadF64(cursor);
-                        if (ReadI32(cursor) == -1006900) return false;
+                        if (!idFirst && ReadElementId(cursor) == -1006900) return false;
                     }
                     else
                     {
-                        int parameterId = ReadI32(cursor);
+                        int parameterId = ReadElementId(cursor);
                         if (store == 2)
                         {
                             string value = ReadString(cursor);
@@ -1711,7 +1817,8 @@ internal static partial class TfBlockDeserializer
                         else
                         {
                             if (parameterId == -1006900) return false;
-                            ReadI32(cursor);
+                            // Store 1 holds an int value, store 3 an element id.
+                            if (store == 3) ReadElementId(cursor); else ReadI32(cursor);
                         }
                     }
                 }
@@ -1732,16 +1839,16 @@ internal static partial class TfBlockDeserializer
         byte[] data, int start, uint size, ushort classId, out int[]? phaseIds)
     {
         phaseIds = null;
-        long end = (long)start + 16 + size;
+        long end = (long)start + NarrowHeader.MinimumLength + size;
         if (classId != 187 || start < 0 || size < 4 || end > data.Length
-            || start > data.Length - 16
-            || BitConverter.ToUInt32(data, start + 8) != size
-            || BitConverter.ToUInt16(data, start + 12) != classId
+            || start > data.Length - NarrowHeader.MinimumLength
+            || BitConverter.ToUInt32(data, start + NarrowHeader.SizeOffset) != size
+            || NarrowHeader.ClassTag(data, start) != classId
             || BitConverter.ToUInt32(data, (int)end - 4) != size)
             return false;
         var fields = SerializationFields(classId);
         if (fields == null) return false;
-        var cursor = new Cursor { D = data, Pos = start + 14, End = (int)end - 4, RootClassId = classId };
+        var cursor = new Cursor { D = data, Pos = start + NarrowHeader.FieldsOffset, End = (int)end - 4, RootClassId = classId };
         var queue = new List<(ushort Cls, uint Id)>();
         var captured = new NativeParams();
         int[]? candidate = null;
@@ -1755,7 +1862,7 @@ internal static partial class TfBlockDeserializer
                     if (count == 0 || count > 100_000 || count > (cursor.End - cursor.Pos) / 4)
                         return false;
                     candidate = new int[count];
-                    for (int i = 0; i < candidate.Length; i++) candidate[i] = ReadI32(cursor);
+                    for (int i = 0; i < candidate.Length; i++) candidate[i] = ReadElementId(cursor);
                     // Id 0 is a real phase id in older projects (phases 0 and 2).
                     if (candidate.Any(id => id < 0) || candidate.Distinct().Count() != candidate.Length)
                         return false;
@@ -1790,11 +1897,11 @@ internal static partial class TfBlockDeserializer
         root = null!;
         if (classId != stairElementClassId
             || blockStart < 0
-            || blockStart > data.Length - 16
+            || blockStart > data.Length - NarrowHeader.MinimumLength
             || dataSize > int.MaxValue
-            || (long)blockStart + 16 + dataSize > data.Length
-            || BitConverter.ToUInt32(data, blockStart + 8) != dataSize
-            || BitConverter.ToUInt32(data, blockStart + 12) != stairElementClassId
+            || (long)blockStart + NarrowHeader.MinimumLength + dataSize > data.Length
+            || BitConverter.ToUInt32(data, blockStart + NarrowHeader.SizeOffset) != dataSize
+            || NarrowHeader.ClassWord(data, blockStart) != stairElementClassId
             || !TryGetClass(stairElementClassId, out TfClass? schema)
             || schema.Name != "StairsElement"
             || schema.Base != 37)
@@ -1843,11 +1950,11 @@ internal static partial class TfBlockDeserializer
         root = null!;
         if (classId != stairsTypeClassId
             || blockStart < 0
-            || blockStart > data.Length - 16
+            || blockStart > data.Length - NarrowHeader.MinimumLength
             || dataSize > int.MaxValue
-            || (long)blockStart + 16 + dataSize > data.Length
-            || BitConverter.ToUInt32(data, blockStart + 8) != dataSize
-            || BitConverter.ToUInt32(data, blockStart + 12) != stairsTypeClassId
+            || (long)blockStart + NarrowHeader.MinimumLength + dataSize > data.Length
+            || BitConverter.ToUInt32(data, blockStart + NarrowHeader.SizeOffset) != dataSize
+            || NarrowHeader.ClassWord(data, blockStart) != stairsTypeClassId
             || !TryGetClass(stairsTypeClassId, out TfClass? schema)
             || schema.Name != "StairsType"
             || schema.Base != 106)
@@ -1869,7 +1976,7 @@ internal static partial class TfBlockDeserializer
 
     // The Element prefix fields, with each field's role worked out once from its name, so the per-element
     // read compares no strings (a string comparison is a call in the browser build).
-    private static readonly Lazy<(List<TfField> Fields, byte[] Roles)?> OwnElementFields = new(() =>
+    private static (List<TfField> Fields, byte[] Roles)? OwnElementFields() => OfTable<(List<TfField> Fields, byte[] Roles)?>("OwnElementFields", () =>
     {
         var fields = SerializationFields(37);
         if (fields == null || !HasExactSchemaField(fields, 37, "m_id", 14, 0, 20)
@@ -1914,25 +2021,26 @@ internal static partial class TfBlockDeserializer
         byte[] data, int start, uint size, ushort classId, out int ownerId)
     {
         ownerId = -1;
-        long end = (long)start + 16 + size;
-        if (start < 0 || start > data.Length - 16 || size < 4 || size > int.MaxValue
+        long end = (long)start + NarrowHeader.MinimumLength + size;
+        if (start < 0 || start > data.Length - NarrowHeader.MinimumLength || size < 4 || size > int.MaxValue
             || end > data.Length || !IsSubclassOf(classId, 37)
-            || BitConverter.ToUInt32(data, start + 8) != size
-            || BitConverter.ToUInt16(data, start + 12) != classId
+            || BitConverter.ToUInt32(data, start + NarrowHeader.SizeOffset) != size
+            || NarrowHeader.ClassTag(data, start) != classId
             || BitConverter.ToUInt32(data, (int)end - 4) != size)
             return false;
         uint headerOwner = BitConverter.ToUInt32(data, start);
-        var own = OwnElementFields.Value;
+        var own = OwnElementFields();
         if (headerOwner == 0 && classId != 3065 || headerOwner > int.MaxValue || own == null)
             return false;
-        var tail = !CaptureAllFields && ElementScalars.Value is { OwnerOffset: >= 0 } layout ? layout : null;
+        // The fixed tail is the layout of Revit 2022, and ElementScalars holds that of the first table it is asked under.
+        var tail = !CaptureAllFields && Table.View == null && ElementScalars.Value is { OwnerOffset: >= 0 } layout ? layout : null;
         if (tail is { HasPointerPrefix: true } && MatchesOwnElementPrefix(data, start + 14, (int)end - 4, tail, headerOwner))
         {
             ownerId = (int)headerOwner;
             return true;
         }
         var (fields, roles) = own.Value;
-        var cursor = new Cursor { D = data, Pos = start + 14, End = (int)end - 4, RootClassId = classId };
+        var cursor = new Cursor { D = data, Pos = start + NarrowHeader.FieldsOffset, End = (int)end - 4, RootClassId = classId };
         var queue = new List<(ushort, uint)>();
         int namedOwner = -1;
         try
@@ -1954,7 +2062,7 @@ internal static partial class TfBlockDeserializer
                     // Only the explicit project document handle, not an anonymous or foreign document.
                     if (ReadU32(cursor) != 1) return false;
                 }
-                else if (roles[i] == OwnIdField) namedOwner = ReadI32(cursor);
+                else if (roles[i] == OwnIdField) namedOwner = ReadElementId(cursor);
                 else ReadField(cursor, fields[i], queue, 0, null);
                 if (queue.Count > 100_000) return false;
             }
@@ -1984,7 +2092,7 @@ internal static partial class TfBlockDeserializer
         if (classId != 485 || !TryExtractOwnElementClass(data, start, size, classId, out _)) return false;
         var fields = SerializationFields(485);
         if (fields == null || !HasExactSchemaField(fields, 485, "m_stairsId", 14, 0, 20)) return false;
-        var cursor = new Cursor { D = data, Pos = start + 14, End = checked(start + 12 + (int)size), RootClassId = classId };
+        var cursor = new Cursor { D = data, Pos = start + NarrowHeader.FieldsOffset, End = checked(start + NarrowHeader.ClassOffset + (int)size), RootClassId = classId };
         // A railing of the legacy format (m_version 1) keeps its stair in m_stairsComponentId and has no m_stairsId (0).
         bool hasComponentField = HasExactSchemaField(fields, 485, "m_stairsComponentId", 14, 0, 20);
         bool idRead = false;
@@ -1995,14 +2103,14 @@ internal static partial class TfBlockDeserializer
             {
                 if (field.Declaring == 485 && field.Name == "m_stairsId")
                 {
-                    stairId = ReadI32(cursor);
+                    stairId = ReadElementId(cursor);
                     if (stairId > 0 || !hasComponentField) return true;
                     idRead = true;
                     continue;
                 }
                 if (idRead && field.Declaring == 485 && field.Name == "m_stairsComponentId")
                 {
-                    int component = ReadI32(cursor);
+                    int component = ReadElementId(cursor);
                     if (component > 0) stairId = component;
                     return true;
                 }
@@ -2025,10 +2133,10 @@ internal static partial class TfBlockDeserializer
     internal static StairComponentIds? ExtractStairComponentIds(
         byte[] data, int start, uint size, ushort classId)
     {
-        long end = (long)start + 16 + size;
-        if (classId != 3681 || start < 0 || size < 4 || start > data.Length - 16
-            || end > data.Length || BitConverter.ToUInt32(data, start + 8) != size
-            || BitConverter.ToUInt16(data, start + 12) != classId
+        long end = (long)start + NarrowHeader.MinimumLength + size;
+        if (classId != 3681 || start < 0 || size < 4 || start > data.Length - NarrowHeader.MinimumLength
+            || end > data.Length || BitConverter.ToUInt32(data, start + NarrowHeader.SizeOffset) != size
+            || NarrowHeader.ClassTag(data, start) != classId
             || BitConverter.ToUInt32(data, (int)end - 4) != size
             || !TryGetClass(3681, out var stair) || stair.Name != "StairsElement" || stair.Base != 37
             || !TryGetClass(653, out var cells) || cells.Name != "CellList" || cells.Base != null
@@ -2053,7 +2161,7 @@ internal static partial class TfBlockDeserializer
             || !HasExactSchemaField(fields, 3681, "m_registeredRailings", 14, 80, 20)
             || !HasExactSchemaField(fields, 3681, "m_multistoryUpToLevelId", 14, 0, 20))
             return null;
-        var cursor = new Cursor { D = data, Pos = start + 14, End = (int)end - 4, RootClassId = classId };
+        var cursor = new Cursor { D = data, Pos = start + NarrowHeader.FieldsOffset, End = (int)end - 4, RootClassId = classId };
         var queue = new List<(ushort Cls, uint Id)>();
         var root = new NativeParams();
         int cellIndex = -1, helperIndex = -1, dataCellIndex = -1, multistoryLevel = 0;
@@ -2077,7 +2185,7 @@ internal static partial class TfBlockDeserializer
                 else if (field.Declaring == 3681 && field.Name == "m_registeredRailings")
                     registeredRailings = ReadIds(cursor);
                 else if (field.Declaring == 3681 && field.Name == "m_multistoryUpToLevelId")
-                    multistoryLevel = ReadI32(cursor);
+                    multistoryLevel = ReadElementId(cursor);
                 else
                 {
                     int before = queue.Count;
@@ -2132,7 +2240,7 @@ internal static partial class TfBlockDeserializer
                     var levels = new int[(int)count];
                     for (int item = 0; item < levels.Length; item++)
                     {
-                        levels[item] = ReadI32(cursor);
+                        levels[item] = ReadElementId(cursor);
                         ReadI32(cursor);
                     }
                     return levels.Any(level => level <= 0) || levels.Distinct().Count() != levels.Length
@@ -2146,16 +2254,19 @@ internal static partial class TfBlockDeserializer
                     ushort step = queue[index].Cls;
                     string name = step switch { 3678 => "StairsCopyGeomGStep", 3685 => "StairsElementRefGStep", _ => "CleanPairGStep" };
                     var stepFields = SerializationFields(step);
+                    // a file with 8-byte identifiers stores the four history tables with its own records: they are read as fields
+                    bool fileHistory = s_view.Value is { IdWidth: 8 };
+                    int finish = -1;
                     if (!TryGetClass(step, out var schema) || schema.Name != name
                         || (step == 677 ? schema.Base != 678 : schema.Base != 96 || schema.Fields.Count != 0)
                         || !HasExactCurrentStepFields(step, stepFields)
-                        || !StairGraphLayout.TryCurrentHistoryEnd(data, cursor.Pos, cursor.End, out int finish)) return result;
-                    cursor.Pos = finish;
+                        || !fileHistory && !StairGraphLayout.TryCurrentHistoryEnd(data, cursor.Pos, cursor.End, out finish)) return result;
+                    if (!fileHistory) cursor.Pos = finish;
                     foreach (var field in stepFields!)
                     {
-                        if (field.Declaring == 97 && field.Name is "m_faceHistTable"
+                        if (!fileHistory && field.Declaring == 97 && field.Name is "m_faceHistTable"
                             or "m_curveHistTableSet" or "m_edgeHistTable" or "m_edgeHistTableReverse") continue;
-                        if (field is { Declaring: 677, Name: "m_affectedEdgesTags", Type: 14, Mods: 80, Ref: null })
+                        if (!fileHistory && field is { Declaring: 677, Name: "m_affectedEdgesTags", Type: 14, Mods: 80, Ref: null })
                         {
                             if (!StairGraphLayout.TryAffectedTags(data, cursor.Pos, cursor.End, out int tagsEnd, out _)) return result;
                             cursor.Pos = tagsEnd;
@@ -2175,12 +2286,15 @@ internal static partial class TfBlockDeserializer
             if (count == uint.MaxValue) count = 0;
             if (count > 100_000 || count * 4L > cursor.End - cursor.Pos) throw Fail;
             var ids = new int[(int)count];
-            for (int index = 0; index < ids.Length; index++) ids[index] = ReadI32(cursor);
+            for (int index = 0; index < ids.Length; index++) ids[index] = ReadElementId(cursor);
             return ids;
         }
 
         static bool HasExactCurrentStepFields(ushort step, IReadOnlyList<TfField>? fields)
         {
+            // fields only the file has (named "~") stand after the 2022 ones in the read; the shape check is of the shared ones
+            if (fields != null && fields.Any(f => f.Name.StartsWith("~", StringComparison.Ordinal)))
+                fields = fields.Where(f => !f.Name.StartsWith("~", StringComparison.Ordinal)).ToList();
             if (fields == null || fields.Count != (step == 677 ? 16 : 8)
                 || fields[0] is not { Declaring: 97, Name: "m_faceHistTable", Type: 14, Mods: 80, Ref: null }
                 || fields[1] is not { Declaring: 97, Name: "m_curveHistTableSet", Type: 14, Mods: 80, Ref: null }
@@ -2276,13 +2390,13 @@ internal static partial class TfBlockDeserializer
         if (classId is not (512 or 1915 or 646 or 3452 or 571)
             || blockStart < 0
             || blockStart > d.Length - 14
-            || (long)blockStart + 16 + dataSize > d.Length
-            || BitConverter.ToUInt32(d, blockStart + 8) != dataSize
-            || BitConverter.ToUInt16(d, blockStart + 12) != classId)
+            || (long)blockStart + NarrowHeader.MinimumLength + dataSize > d.Length
+            || BitConverter.ToUInt32(d, blockStart + NarrowHeader.SizeOffset) != dataSize
+            || NarrowHeader.ClassTag(d, blockStart) != classId)
             return false;
 
-        int payloadStart = blockStart + 14;
-        int payloadEnd = blockStart + 16 + checked((int)dataSize);
+        int payloadStart = blockStart + NarrowHeader.FieldsOffset;
+        int payloadEnd = blockStart + NarrowHeader.MinimumLength + checked((int)dataSize);
         if (payloadEnd - payloadStart < 6
             || BitConverter.ToUInt32(d, payloadEnd - 4) != dataSize)
             return false;
@@ -2413,22 +2527,9 @@ internal static partial class TfBlockDeserializer
         verticalStructureIsNull = null;
         var fields = SerializationFields(737);
         var layerFields = SerializationFields(738);
+        int layerSize;
         if (fields == null || layerFields == null
-            || layerFields.Count != 7
-            || layerFields[0] is not
-                { Declaring: 738, Name: "m_layerWidth", Type: 0x07, Mods: 0 }
-            || layerFields[1] is not
-                { Declaring: 738, Name: "m_layerFunction", Type: 0x04, Mods: 0 }
-            || layerFields[2] is not
-                { Declaring: 738, Name: "m_embeddingType", Type: 0x04, Mods: 0 }
-            || layerFields[3] is not
-                { Declaring: 738, Name: "m_materialId", Type: 0x0E, Mods: 0, Ref: 20 }
-            || layerFields[4] is not
-                { Declaring: 738, Name: "m_profileId", Type: 0x0E, Mods: 0, Ref: 20 }
-            || layerFields[5] is not
-                { Declaring: 738, Name: "m_layerId", Type: 0x04, Mods: 0 }
-            || layerFields[6] is not
-                { Declaring: 738, Name: "m_layerCapFlag", Type: 0x01, Mods: 0 })
+            || (layerSize = CompoundLayerSize(layerFields)) == 0)
             return false;
 
         int namedLayerFieldCount = 0;
@@ -2445,8 +2546,8 @@ internal static partial class TfBlockDeserializer
                 int position = cur.Pos;
                 ReadField(cur, field, queue, 1, null);
                 if (field is { Declaring: 737, Name: "m_coarseScaleFillPatternElemId", Type: 0x0E, Mods: 0, Ref: 20 }
-                    && cur.Pos - position == 4)
-                    coarsePatternId = BitConverter.ToInt32(cur.D, position);
+                    && cur.Pos - position == IdWidthOfFile)
+                    coarsePatternId = ReadIdAt(cur.D, position);
                 if (field is { Declaring: 737, Name: "m_coarseScaleFillColor", Type: 5, Mods: 0, Ref: null }
                     && cur.Pos - position == 4)
                     coarseColor = BitConverter.ToInt32(cur.D, position);
@@ -2485,21 +2586,31 @@ internal static partial class TfBlockDeserializer
             uint count = ReadU32(cur);
             if (count == uint.MaxValue && allowNullLayerContainer) count = 0;
             if (count > int.MaxValue
-                || (long)count * 29 > cur.End - cur.Pos)
+                || (long)count * layerSize > cur.End - cur.Pos)
                 return false;
 
             var decoded = new RawCompoundStructureLayer[checked((int)count)];
             for (int index = 0; index < decoded.Length; index++)
             {
-                if (cur.Pos + 29 > cur.End) throw Fail;
-                long widthBits = BitConverter.ToInt64(cur.D, cur.Pos);
-                cur.Pos += 8;
-                int function = ReadI32(cur);
-                int embeddingType = ReadI32(cur);
-                int materialId = ReadI32(cur);
-                int profileId = ReadI32(cur);
-                int layerId = ReadI32(cur);
-                byte capFlag = cur.D[cur.Pos++];
+                if (cur.Pos + layerSize > cur.End) throw Fail;
+                long widthBits = 0;
+                int function = 0, embeddingType = 0, materialId = 0, profileId = 0, layerId = 0;
+                byte capFlag = 0;
+                // The fields of a layer in the order of the file; the guard has checked that each one has a fixed width.
+                foreach (var layerField in layerFields)
+                {
+                    switch (layerField.Name)
+                    {
+                        case "m_layerWidth": widthBits = BitConverter.ToInt64(cur.D, cur.Pos); cur.Pos += 8; break;
+                        case "m_layerFunction": function = ReadI32(cur); break;
+                        case "m_embeddingType": embeddingType = ReadI32(cur); break;
+                        case "m_materialId": materialId = ReadElementId(cur); break;
+                        case "m_profileId": profileId = ReadElementId(cur); break;
+                        case "m_layerId": layerId = ReadI32(cur); break;
+                        case "m_layerCapFlag": capFlag = cur.D[cur.Pos++]; break;
+                        default: cur.Pos += FixedFieldSize(layerField, 0)!.Value; break;
+                    }
+                }
                 decoded[index] = new RawCompoundStructureLayer(
                     widthBits, function, embeddingType, materialId,
                     profileId, layerId, capFlag);
@@ -2515,6 +2626,35 @@ internal static partial class TfBlockDeserializer
             coarseFill = (patternId, color);
         return true;
     }
+
+    // The byte size of a compound layer record, 0 unless its fields are the seven the reader knows, each once, with only fixed-width
+    // fields of the file besides (the file stores them in its own order).
+    private static int CompoundLayerSize(List<TfField> layerFields)
+    {
+        int known = 0, size = 0;
+        foreach (var field in layerFields)
+        {
+            int bit = CompoundLayerFieldBit(field);
+            if (bit == 0 ? !field.Name.StartsWith("~", StringComparison.Ordinal) : (known & bit) != 0) return 0;
+            known |= bit;
+            if (FixedFieldSize(field, 0) is not int bytes || !AddFixedSize(ref size, bytes)) return 0;
+            // The file may declare the material or the profile as another class; the reader takes an identifier there.
+            if (bit is 8 or 16 && bytes != IdBytes) return 0;
+        }
+        return known == 127 ? size : 0;
+    }
+
+    private static int CompoundLayerFieldBit(TfField f) => f.Declaring != 738 || f.Mods != 0 || f.Wide ? 0 : f.Name switch
+    {
+        "m_layerWidth" when f.Type == 0x07 => 1,
+        "m_layerFunction" when f.Type == 0x04 => 2,
+        "m_embeddingType" when f.Type == 0x04 => 4,
+        "m_materialId" when f.Type == 0x0E && f.Ref == 20 => 8,
+        "m_profileId" when f.Type == 0x0E && f.Ref == 20 => 16,
+        "m_layerId" when f.Type == 0x04 => 32,
+        "m_layerCapFlag" when f.Type == 0x01 => 64,
+        _ => 0,
+    };
 
     /// <summary>Read the grid reached by the own HostObjAttr -> CompoundStructure ->
     /// m_oVertRegStructure pointer chain. Full FIFO/footer validation is mandatory;
@@ -2533,7 +2673,7 @@ internal static partial class TfBlockDeserializer
             || !HasVerticalRegionSchemas()) return false;
         var cur = new Cursor
         {
-            D = data, Pos = start + 14, End = start + 12 + checked((int)size),
+            D = data, Pos = start + NarrowHeader.FieldsOffset, End = start + NarrowHeader.ClassOffset + checked((int)size),
             RootClassId = classId,
         };
         var queue = new List<(ushort Cls, uint Id)>();
@@ -2705,6 +2845,20 @@ internal static partial class TfBlockDeserializer
             ReadField(cur, field, queue, 1, null);
     }
 
+    /// <summary>Whether a row of the double parameter store starts with its parameter id: it does in the file view of a release that stores
+    /// ParamValueDouble that way (Revit 2022 stores the value first).</summary>
+    private static bool DoubleRowStartsWithId()
+    {
+        if (!FileViewActive || SerializationFields(0xB43) is not { } fields) return false;
+        foreach (var field in fields)
+        {
+            string name = field.Name.TrimStart('~');
+            if (name == "m_paramId") return true;
+            if (name == "m_value") return false;
+        }
+        return false;
+    }
+
     // Same four layouts as ExtractParams. These callers only need the deferred queue position.
     private static void SkipParameterStoreRows(Cursor c, char kind, uint count)
     {
@@ -2712,16 +2866,18 @@ internal static partial class TfBlockDeserializer
         {
             for (uint index = 0; index < count; index++)
             {
-                ReadI32(c);
+                ReadElementId(c);
                 uint length = ReadU32(c);
                 if (length > 10_000 || length * 2 > c.End - c.Pos) throw Fail;
                 c.Pos += (int)length * 2;
             }
             return;
         }
-        int bytes = (int)count * (kind == 'D' ? 12 : 8);
+        // A row is the parameter id, then a double, an int or another id.
+        int idBytes = IdBytes;
+        long bytes = (long)count * (idBytes + (kind == 'D' ? 8 : kind == 'E' ? idBytes : 4));
         if (bytes > c.End - c.Pos) throw Fail;
-        c.Pos += bytes;
+        c.Pos += (int)bytes;
     }
 
     /// <summary>Diagnostic-only: full deferred-queue trace of an owner block.
@@ -2735,8 +2891,8 @@ internal static partial class TfBlockDeserializer
         byte[] d, int blockStart, uint dataSize, ushort classId)
     {
         var rootFields = SerializationFields(classId) ?? throw Fail;
-        int payloadStart = blockStart + 14;
-        int payloadEnd = blockStart + 16 + (int)dataSize;
+        int payloadStart = blockStart + NarrowHeader.FieldsOffset;
+        int payloadEnd = blockStart + NarrowHeader.MinimumLength + (int)dataSize;
         var cur = new Cursor { D = d, Pos = payloadStart, End = payloadEnd - 4, RootClassId = classId };
         var queue = new List<(ushort Cls, uint Id)>();
         try
@@ -2779,8 +2935,8 @@ internal static partial class TfBlockDeserializer
     {
         var rootFields = SerializationFields(classId);
         if (rootFields == null) return null;
-        int payloadStart = blockStart + 14;
-        int payloadEnd = blockStart + 16 + (int)dataSize;
+        int payloadStart = blockStart + NarrowHeader.FieldsOffset;
+        int payloadEnd = blockStart + NarrowHeader.MinimumLength + (int)dataSize;
         if (payloadEnd > d.Length || payloadEnd - payloadStart < 6) return null;
         if (BitConverter.ToUInt32(d, payloadEnd - 4) != dataSize) return null;
 
@@ -2879,10 +3035,10 @@ internal static partial class TfBlockDeserializer
         byte[] data, int start, uint size, ushort classId, out int function)
     {
         function = default;
-        if (classId != 512 || start < 0 || start > data.Length - 16
-            || size > int.MaxValue || (long)start + 16 + size > data.Length
-            || BitConverter.ToUInt32(data, start + 8) != size
-            || BitConverter.ToUInt16(data, start + 12) != classId
+        if (classId != 512 || start < 0 || start > data.Length - NarrowHeader.MinimumLength
+            || size > int.MaxValue || (long)start + NarrowHeader.MinimumLength + size > data.Length
+            || BitConverter.ToUInt32(data, start + NarrowHeader.SizeOffset) != size
+            || NarrowHeader.ClassTag(data, start) != classId
             || !TryGetClass(512, out TfClass? schema)
             || schema.Name != "BasicWallType" || schema.Base != 513)
             return false;
@@ -2902,10 +3058,10 @@ internal static partial class TfBlockDeserializer
     /// not from a category, type name, child reference, or inferred function.</summary>
     internal static bool IsExactStackedWallTypeRoot(byte[] data, int start, uint size, ushort classId)
     {
-        if (classId != 3666 || start < 0 || start > data.Length - 16
-            || size > int.MaxValue || (long)start + 16 + size > data.Length
-            || BitConverter.ToUInt32(data, start + 8) != size
-            || BitConverter.ToUInt16(data, start + 12) != classId
+        if (classId != 3666 || start < 0 || start > data.Length - NarrowHeader.MinimumLength
+            || size > int.MaxValue || (long)start + NarrowHeader.MinimumLength + size > data.Length
+            || BitConverter.ToUInt32(data, start + NarrowHeader.SizeOffset) != size
+            || NarrowHeader.ClassTag(data, start) != classId
             || !TryGetClass(classId, out TfClass? schema)
             || schema.Name != "StackedWallType" || schema.Base != 513)
             return false;
@@ -2925,9 +3081,9 @@ internal static partial class TfBlockDeserializer
         if (classId != NewCurtainWallTypeClassId
             || blockStart < 0
             || blockStart > d.Length - 14
-            || (long)blockStart + 16 + dataSize > d.Length
-            || BitConverter.ToUInt32(d, blockStart + 8) != dataSize
-            || BitConverter.ToUInt16(d, blockStart + 12) != classId)
+            || (long)blockStart + NarrowHeader.MinimumLength + dataSize > d.Length
+            || BitConverter.ToUInt32(d, blockStart + NarrowHeader.SizeOffset) != dataSize
+            || NarrowHeader.ClassTag(d, blockStart) != classId)
             return false;
 
         NativeParams? decoded = ExtractParams(d, blockStart, dataSize, classId);
@@ -2961,20 +3117,22 @@ internal static partial class TfBlockDeserializer
     internal static int[]? ExtractGroupMembers(byte[] data, int start, uint size, ushort classId)
     {
         if (classId != 1322 || start < 0 || size < 8) return null;
-        long end = (long)start + 16 + size;
+        long end = (long)start + NarrowHeader.MinimumLength + size;
         if (end > data.Length || BitConverter.ToUInt32(data, (int)end - 4) != size) return null;
-        int payloadStart = start + 14, tail = (int)end - 4;
-        for (int count = (tail - payloadStart - 4) / 8; count >= 1; count--)
+        int payloadStart = start + NarrowHeader.FieldsOffset, tail = (int)end - 4;
+        // A file of 8-byte identifiers stores (ElementId, int) pairs of 12 bytes.
+        int idBytes = IdBytes, pairSize = idBytes + 4;
+        for (int count = (tail - payloadStart - 4) / pairSize; count >= 1; count--)
         {
-            int first = tail - 8 * count;
+            int first = tail - pairSize * count;
             if (first - 4 < payloadStart || BitConverter.ToInt32(data, first - 4) != count) continue;
             var ids = new int[count];
             bool valid = true;
             int previousIndex = int.MinValue;
             for (int pair = 0; pair < count && valid; pair++)
             {
-                ids[pair] = BitConverter.ToInt32(data, first + 8 * pair);
-                int index = BitConverter.ToInt32(data, first + 8 * pair + 4);
+                ids[pair] = ReadIdAt(data, first + pairSize * pair);
+                int index = BitConverter.ToInt32(data, first + pairSize * pair + idBytes);
                 valid = ids[pair] > 0 && index > previousIndex;
                 previousIndex = index;
             }
@@ -3001,14 +3159,14 @@ internal static partial class TfBlockDeserializer
         if (classId != 4157 || !HasExactOwnElementRoot(data, start, size, classId)) return null;
         var fields = SerializationFields(classId);
         if (fields == null || !HasExactSchemaField(fields, 4157, "m_typeId", 14, 0, 20)) return null;
-        var cursor = new Cursor { D = data, Pos = start + 14, End = start + 12 + (int)size, RootClassId = classId };
+        var cursor = new Cursor { D = data, Pos = start + NarrowHeader.FieldsOffset, End = start + NarrowHeader.ClassOffset + (int)size, RootClassId = classId };
         var queue = new List<(ushort Cls, uint Id)>();
         int? typeId = null;
         try
         {
             foreach (var field in fields)
             {
-                if (field.Declaring == 4157 && field.Name == "m_typeId") typeId = ReadI32(cursor);
+                if (field.Declaring == 4157 && field.Name == "m_typeId") typeId = ReadElementId(cursor);
                 else ReadField(cursor, field, queue, 0, null);
             }
         }
@@ -3023,10 +3181,10 @@ internal static partial class TfBlockDeserializer
         byte[] data, int start, uint size, ushort classId, bool includeDeferredFields = false,
         NativeParams? decodedBlock = null)
     {
-        if (start < 0 || start > data.Length - 16 || size > int.MaxValue
-            || (long)start + 16 + size > data.Length
-            || BitConverter.ToUInt32(data, start + 8) != size
-            || BitConverter.ToUInt16(data, start + 12) != classId)
+        if (start < 0 || start > data.Length - NarrowHeader.MinimumLength || size > int.MaxValue
+            || (long)start + NarrowHeader.MinimumLength + size > data.Length
+            || BitConverter.ToUInt32(data, start + NarrowHeader.SizeOffset) != size
+            || NarrowHeader.ClassTag(data, start) != classId)
             return null;
         // ExtractParams returns a result only after the whole root and footer pass.
         // Even a partial tail keeps the root's bare names (MergeKeyed, or the SWall finally).
@@ -3123,10 +3281,10 @@ internal static partial class TfBlockDeserializer
         byte[] data, int start, uint size, ushort classId)
     {
         if (classId != 1829 || start < 0 || size < 4 || size > int.MaxValue
-            || start > data.Length - 16 || (long)start + 16 + size > data.Length
-            || BitConverter.ToUInt32(data, start + 8) != size
-            || BitConverter.ToUInt16(data, start + 12) != classId
-            || BitConverter.ToUInt32(data, start + 12 + (int)size) != size)
+            || start > data.Length - NarrowHeader.MinimumLength || (long)start + NarrowHeader.MinimumLength + size > data.Length
+            || BitConverter.ToUInt32(data, start + NarrowHeader.SizeOffset) != size
+            || NarrowHeader.ClassTag(data, start) != classId
+            || BitConverter.ToUInt32(data, start + NarrowHeader.ClassOffset + (int)size) != size)
             return null;
         var fields = SerializationFields(classId);
         var paramsFields = SerializationFields(714);
@@ -3150,7 +3308,7 @@ internal static partial class TfBlockDeserializer
                 || field.Mods != wanted.Mods || field.Ref != wanted.Ref || field.Cnt != null)
                 return null;
         }
-        var cursor = new Cursor { D = data, Pos = start + 14, End = start + 12 + (int)size,
+        var cursor = new Cursor { D = data, Pos = start + NarrowHeader.FieldsOffset, End = start + NarrowHeader.ClassOffset + (int)size,
             RootClassId = classId, ExactFamilyFunctionExtraction = true };
         var queue = new List<(ushort Cls, uint Id)>();
         int target = -1, owner = 0;
@@ -3159,7 +3317,7 @@ internal static partial class TfBlockDeserializer
             foreach (var field in fields)
             {
                 if (field.Declaring == 37 && field.Name == "m_id")
-                { owner = ReadI32(cursor); continue; }
+                { owner = ReadElementId(cursor); continue; }
                 if (field.Declaring == 1829 && field.Name == "m_pParams")
                 {
                     int before = queue.Count, pointerStart = cursor.Pos;
@@ -3183,8 +3341,8 @@ internal static partial class TfBlockDeserializer
                 int expressionStart = cursor.Pos;
                 ReadPtr(cursor, queue);
                 bool expression = BitConverter.ToUInt32(data, expressionStart) != 0;
-                ReadF64(cursor); ReadI32(cursor);
-                int pid = ReadI32(cursor), value = ReadI32(cursor);
+                ReadF64(cursor); ReadElementId(cursor);
+                int pid = ReadElementId(cursor), value = ReadI32(cursor);
                 if (!cursor.Take(2)) throw Fail;
                 byte instance = data[cursor.Pos - 2], reporting = data[cursor.Pos - 1];
                 // The native getter selects the FIRST PID and the distinct +20 integer
@@ -3213,7 +3371,7 @@ internal static partial class TfBlockDeserializer
         if (!TryExtractOwnElementClass(data, start, size, classId, out _)) return false;
         var fields = SerializationFields(classId);
         if (fields == null || !HasExactSchemaField(fields, 104, "m_Profile", 14, 1, null)) return false;
-        var cursor = new Cursor { D = data, Pos = start + 14, End = checked((int)((long)start + 12 + size)), RootClassId = classId };
+        var cursor = new Cursor { D = data, Pos = start + NarrowHeader.FieldsOffset, End = checked((int)((long)start + NarrowHeader.ClassOffset + size)), RootClassId = classId };
         var queue = new List<(ushort Cls, uint Id)>();
         int profile = -1;
         try
@@ -3253,7 +3411,7 @@ internal static partial class TfBlockDeserializer
         var fields = SerializationFields(classId);
         if (type is not (1 or 4) || fields == null
             || !HasExactSchemaField(fields, declaring, name, type, 0, null)) return false;
-        var cursor = new Cursor { D = data, Pos = start + 14, End = start + 12 + (int)size, RootClassId = classId };
+        var cursor = new Cursor { D = data, Pos = start + NarrowHeader.FieldsOffset, End = start + NarrowHeader.ClassOffset + (int)size, RootClassId = classId };
         var queue = new List<(ushort Cls, uint Id)>();
         bool found = false;
         try
@@ -3311,15 +3469,15 @@ internal static partial class TfBlockDeserializer
     private static string? ExtractOwnSymbolInfoName(byte[] data, int start, uint size, ushort classId,
         bool exactFamilySymbol = false)
     {
-        if (start < 0 || start > data.Length - 16 || size > int.MaxValue
-            || (long)start + 16 + size > data.Length
-            || BitConverter.ToUInt32(data, start + 8) != size
-            || BitConverter.ToUInt16(data, start + 12) != classId
-            || BitConverter.ToUInt32(data, start + 12 + (int)size) != size)
+        if (start < 0 || start > data.Length - NarrowHeader.MinimumLength || size > int.MaxValue
+            || (long)start + NarrowHeader.MinimumLength + size > data.Length
+            || BitConverter.ToUInt32(data, start + NarrowHeader.SizeOffset) != size
+            || NarrowHeader.ClassTag(data, start) != classId
+            || BitConverter.ToUInt32(data, start + NarrowHeader.ClassOffset + (int)size) != size)
             return null;
         var fields = SerializationFields(classId);
         if (fields == null || !HasExactSchemaField(fields, 37, "m_id", 14, 0, 20)) return null;
-        var cursor = new Cursor { D = data, Pos = start + 14, End = start + 12 + (int)size,
+        var cursor = new Cursor { D = data, Pos = start + NarrowHeader.FieldsOffset, End = start + NarrowHeader.ClassOffset + (int)size,
             RootClassId = classId, ExactFamilySymbolNameExtraction = exactFamilySymbol };
         var queue = new List<(ushort Cls, uint Id)>();
         int symbolIndex = -1;
@@ -3330,7 +3488,7 @@ internal static partial class TfBlockDeserializer
             {
                 if (field.Declaring == 37 && field.Name == "m_id")
                 {
-                    owner = ReadI32(cursor);
+                    owner = ReadElementId(cursor);
                     continue;
                 }
                 int before = queue.Count;
@@ -3389,8 +3547,8 @@ internal static partial class TfBlockDeserializer
         if (exact && !TryExtractOwnElementClass(d, blockStart, dataSize, classId, out _)) return null;
         var fields = SerializationFields(classId);
         if (fields == null) return null;
-        int payloadStart = blockStart + 14;
-        int payloadEnd = blockStart + 16 + (int)dataSize;
+        int payloadStart = blockStart + NarrowHeader.FieldsOffset;
+        int payloadEnd = blockStart + NarrowHeader.MinimumLength + (int)dataSize;
         if (payloadEnd > d.Length || payloadEnd - payloadStart < 6
             || BitConverter.ToUInt32(d, payloadEnd - 4) != dataSize)
             return null;
@@ -3704,8 +3862,8 @@ internal static partial class TfBlockDeserializer
             diagnostic = $"schema {classId} is unavailable";
             return null;
         }
-        int payloadStart = blockStart + 14;
-        int payloadEnd = blockStart + 16 + (int)dataSize;
+        int payloadStart = blockStart + NarrowHeader.FieldsOffset;
+        int payloadEnd = blockStart + NarrowHeader.MinimumLength + (int)dataSize;
         if (payloadEnd > d.Length || payloadEnd - payloadStart < 6
             || BitConverter.ToUInt32(d, payloadEnd - 4) != dataSize)
         {
@@ -3970,15 +4128,15 @@ internal static partial class TfBlockDeserializer
         if (classId is not (3524 or 361)
             || blockStart < 0
             || dataSize > int.MaxValue
-            || (long)blockStart + 16 + dataSize > d.Length
+            || (long)blockStart + NarrowHeader.MinimumLength + dataSize > d.Length
             || dataSize < 6
-            || BitConverter.ToUInt32(d, blockStart + 8) != dataSize
-            || BitConverter.ToUInt16(d, blockStart + 12) != classId)
+            || BitConverter.ToUInt32(d, blockStart + NarrowHeader.SizeOffset) != dataSize
+            || NarrowHeader.ClassTag(d, blockStart) != classId)
             return null;
         var fields = SerializationFields(classId);
         if (fields == null) return null;
-        int payloadStart = blockStart + 14;
-        int payloadEnd = blockStart + 16 + (int)dataSize;
+        int payloadStart = blockStart + NarrowHeader.FieldsOffset;
+        int payloadEnd = blockStart + NarrowHeader.MinimumLength + (int)dataSize;
         if (BitConverter.ToUInt32(d, payloadEnd - 4) != dataSize) return null;
 
         var cur = new Cursor
@@ -4116,15 +4274,15 @@ internal static partial class TfBlockDeserializer
         if (classId is not (3524 or 361)
             || blockStart < 0
             || dataSize > int.MaxValue
-            || (long)blockStart + 16 + dataSize > d.Length
+            || (long)blockStart + NarrowHeader.MinimumLength + dataSize > d.Length
             || dataSize < 6
-            || BitConverter.ToUInt32(d, blockStart + 8) != dataSize
-            || BitConverter.ToUInt16(d, blockStart + 12) != classId)
+            || BitConverter.ToUInt32(d, blockStart + NarrowHeader.SizeOffset) != dataSize
+            || NarrowHeader.ClassTag(d, blockStart) != classId)
             return null;
         var fields = SerializationFields(classId);
         if (fields == null) return null;
-        int payloadStart = blockStart + 14;
-        int payloadEnd = blockStart + 16 + (int)dataSize;
+        int payloadStart = blockStart + NarrowHeader.FieldsOffset;
+        int payloadEnd = blockStart + NarrowHeader.MinimumLength + (int)dataSize;
         if (BitConverter.ToUInt32(d, payloadEnd - 4) != dataSize) return null;
 
         var cur = new Cursor
@@ -4201,6 +4359,8 @@ internal static partial class TfBlockDeserializer
                 {
                     int stepStart = cur.Pos - blockStart;
                     failure = $"step {queuedClass} @{stepStart}";
+                    // The field walk of a file by its own layout reads the history tables of a step as the file stores them.
+                    cur.CurrentGeomStepQueueIndex = queueIndex;
                     if (!TryReadExactWallGeomStep(cur, queuedClass,
                             out uint stepOwner, out bool stepJoinsTop, out string? stepFailure, out var targets,
                             anyVersion: true))
@@ -4219,7 +4379,7 @@ internal static partial class TfBlockDeserializer
                     {
                         topTargets ??= [];
                         for (int i = 0; i < targets.Count; i++)
-                            topTargets.Add(BitConverter.ToInt32(d, targets.Offset + 4 * i));
+                            topTargets.Add(ReadIdAt(d, targets.Offset + IdBytes * i));
                     }
                     decodedSteps.Add(queueIndex);
                     if (stepIndices != null && stepIndices.IsSubsetOf(decodedSteps))
@@ -4260,20 +4420,20 @@ internal static partial class TfBlockDeserializer
         if (classId != 2486
             || blockStart < 0
             || dataSize > int.MaxValue
-            || (long)blockStart + 16 + dataSize > d.Length
+            || (long)blockStart + NarrowHeader.MinimumLength + dataSize > d.Length
             || dataSize < 6
-            || BitConverter.ToUInt32(d, blockStart + 8) != dataSize
-            || BitConverter.ToUInt16(d, blockStart + 12) != classId)
+            || BitConverter.ToUInt32(d, blockStart + NarrowHeader.SizeOffset) != dataSize
+            || NarrowHeader.ClassTag(d, blockStart) != classId)
             return null;
         var fields = SerializationFields(classId);
         var materialFields = SerializationFields(2479);
         if (fields == null || materialFields == null || materialFields.Count == 0
             || materialFields[0] is not { Declaring: 2479, Name: "m_name", Type: 8, Mods: 96 })
             return null;
-        int payloadEnd = blockStart + 16 + (int)dataSize;
+        int payloadEnd = blockStart + NarrowHeader.MinimumLength + (int)dataSize;
         if (BitConverter.ToUInt32(d, payloadEnd - 4) != dataSize) return null;
 
-        var cur = new Cursor { D = d, Pos = blockStart + 14, End = payloadEnd - 4 };
+        var cur = new Cursor { D = d, Pos = blockStart + NarrowHeader.FieldsOffset, End = payloadEnd - 4 };
         var queue = new List<(ushort Cls, uint Id)>();
         int materialIndex = -1;
         bool ownOwnerRead = false;
@@ -4285,7 +4445,7 @@ internal static partial class TfBlockDeserializer
                 if (field is { Declaring: 37, Name: "m_id" })
                 {
                     if (ownOwnerRead || field is not { Type: 14, Mods: 0, Ref: 20 }) return null;
-                    int owner = ReadI32(cur);
+                    int owner = ReadElementId(cur);
                     if (owner <= 0 || (uint)owner != BitConverter.ToUInt32(d, blockStart)) return null;
                     ownOwnerRead = true;
                     continue;
@@ -4351,7 +4511,7 @@ internal static partial class TfBlockDeserializer
             || !HasExactSchemaField(fields, trueNorth, "m_pocheDepth", 7, 0, null)
             || !HasExactSchemaField(fields, trueNorth, "m_siteCutMaterialId", 14, 0, 20)) return null;
 
-        var cursor = new Cursor { D = data, Pos = start + 14, End = start + 12 + (int)size };
+        var cursor = new Cursor { D = data, Pos = start + NarrowHeader.FieldsOffset, End = start + NarrowHeader.ClassOffset + (int)size };
         var queue = new List<(ushort Cls, uint Id)>();
         double baseFeet = double.NaN;
         int materialId = -1, method = -1, units = -1;
@@ -4362,12 +4522,12 @@ internal static partial class TfBlockDeserializer
                 if (field is { Declaring: 37, Name: "m_famId" })
                 {
                     // Embedded families have their own TrueNorth settings.
-                    if (ReadI32(cursor) != -1) return null;
+                    if (ReadElementId(cursor) != -1) return null;
                 }
                 else if (field is { Declaring: trueNorth, Name: "m_pocheDepth" })
                     baseFeet = ReadF64(cursor);
                 else if (field is { Declaring: trueNorth, Name: "m_siteCutMaterialId" })
-                    materialId = ReadI32(cursor);
+                    materialId = ReadElementId(cursor);
                 else if (field is { Declaring: trueNorth, Name: "m_propertyBearingMethod", Type: 4, Mods: 0 })
                     method = ReadI32(cursor);
                 else if (field is { Declaring: trueNorth, Name: "m_propertyBearingUnits", Type: 4, Mods: 0 })
@@ -4400,19 +4560,19 @@ internal static partial class TfBlockDeserializer
         if (classId != 2486
             || blockStart < 0
             || dataSize > int.MaxValue
-            || (long)blockStart + 16 + dataSize > d.Length
+            || (long)blockStart + NarrowHeader.MinimumLength + dataSize > d.Length
             || dataSize < 6
-            || BitConverter.ToUInt32(d, blockStart + 8) != dataSize
-            || BitConverter.ToUInt16(d, blockStart + 12) != classId)
+            || BitConverter.ToUInt32(d, blockStart + NarrowHeader.SizeOffset) != dataSize
+            || NarrowHeader.ClassTag(d, blockStart) != classId)
             return false;
         var fields = SerializationFields(classId);
         var materialFields = SerializationFields(2479);
         if (fields == null || materialFields == null) return false;
         if (!materialFields.Any(f => f is { Declaring: 2479, Name: "m_surfacePatternId" })) return false;
-        int payloadEnd = blockStart + 16 + (int)dataSize;
+        int payloadEnd = blockStart + NarrowHeader.MinimumLength + (int)dataSize;
         if (BitConverter.ToUInt32(d, payloadEnd - 4) != dataSize) return false;
 
-        var cur = new Cursor { D = d, Pos = blockStart + 14, End = payloadEnd - 4 };
+        var cur = new Cursor { D = d, Pos = blockStart + NarrowHeader.FieldsOffset, End = payloadEnd - 4 };
         var queue = new List<(ushort Cls, uint Id)>();
         int materialIndex = -1;
         bool ownOwnerRead = false;
@@ -4423,7 +4583,7 @@ internal static partial class TfBlockDeserializer
                 if (field is { Declaring: 37, Name: "m_id" })
                 {
                     if (ownOwnerRead || field is not { Type: 14, Mods: 0, Ref: 20 }) return false;
-                    int owner = ReadI32(cur);
+                    int owner = ReadElementId(cur);
                     if (owner <= 0 || (uint)owner != BitConverter.ToUInt32(d, blockStart)) return false;
                     ownOwnerRead = true;
                     continue;
@@ -4445,7 +4605,7 @@ internal static partial class TfBlockDeserializer
             {
                 if (field is { Declaring: 2479, Name: "m_cutPatternId", Type: 14, Mods: 0, Ref: 20 })
                 {
-                    cutPatternId = ReadI32(cur);
+                    cutPatternId = ReadElementId(cur);
                     continue;
                 }
                 if (field is { Declaring: 2479, Name: "m_cutPatternColor", Type: 5, Mods: 0 })
@@ -4455,7 +4615,7 @@ internal static partial class TfBlockDeserializer
                 }
                 if (field is { Declaring: 2479, Name: "m_surfacePatternId", Type: 14, Mods: 0, Ref: 20 })
                 {
-                    surfacePatternId = ReadI32(cur);
+                    surfacePatternId = ReadElementId(cur);
                     continue;
                 }
                 if (field is { Declaring: 2479, Name: "m_surfacePatternColor", Type: 5, Mods: 0 })
@@ -4520,19 +4680,19 @@ internal static partial class TfBlockDeserializer
         if (classId != 1851
             || blockStart < 0
             || dataSize > int.MaxValue
-            || (long)blockStart + 16 + dataSize > d.Length
+            || (long)blockStart + NarrowHeader.MinimumLength + dataSize > d.Length
             || dataSize < 6
-            || BitConverter.ToUInt32(d, blockStart + 8) != dataSize
-            || BitConverter.ToUInt16(d, blockStart + 12) != classId)
+            || BitConverter.ToUInt32(d, blockStart + NarrowHeader.SizeOffset) != dataSize
+            || NarrowHeader.ClassTag(d, blockStart) != classId)
             return false;
         var rootFields = SerializationFields(classId);
         var patternFields = SerializationFields(1849);
         var gridFields = SerializationFields(1848);
         if (rootFields == null || patternFields == null || gridFields == null) return false;
-        int payloadEnd = blockStart + 16 + (int)dataSize;
+        int payloadEnd = blockStart + NarrowHeader.MinimumLength + (int)dataSize;
         if (BitConverter.ToUInt32(d, payloadEnd - 4) != dataSize) return false;
 
-        var cur = new Cursor { D = d, Pos = blockStart + 14, End = payloadEnd - 4 };
+        var cur = new Cursor { D = d, Pos = blockStart + NarrowHeader.FieldsOffset, End = payloadEnd - 4 };
         var queue = new List<(ushort Cls, uint Id)>();
         int patternIndex = -1;
         bool ownOwnerRead = false;
@@ -4543,7 +4703,7 @@ internal static partial class TfBlockDeserializer
                 if (field is { Declaring: 37, Name: "m_id" })
                 {
                     if (ownOwnerRead || field is not { Type: 14, Mods: 0, Ref: 20 }) return false;
-                    int owner = ReadI32(cur);
+                    int owner = ReadElementId(cur);
                     if (owner <= 0 || (uint)owner != BitConverter.ToUInt32(d, blockStart)) return false;
                     ownOwnerRead = true;
                     continue;
@@ -4646,16 +4806,16 @@ internal static partial class TfBlockDeserializer
         if (classId != 2974
             || blockStart < 0
             || dataSize > int.MaxValue
-            || (long)blockStart + 16 + dataSize > d.Length
+            || (long)blockStart + NarrowHeader.MinimumLength + dataSize > d.Length
             || dataSize < 6
-            || BitConverter.ToUInt32(d, blockStart + 8) != dataSize
-            || BitConverter.ToUInt16(d, blockStart + 12) != classId)
+            || BitConverter.ToUInt32(d, blockStart + NarrowHeader.SizeOffset) != dataSize
+            || NarrowHeader.ClassTag(d, blockStart) != classId)
             return false;
         var fields = SerializationFields(classId);
         if (fields == null) return false;
-        int payloadEnd = blockStart + 16 + (int)dataSize;
+        int payloadEnd = blockStart + NarrowHeader.MinimumLength + (int)dataSize;
         if (BitConverter.ToUInt32(d, payloadEnd - 4) != dataSize) return false;
-        var cur = new Cursor { D = d, Pos = blockStart + 14, End = payloadEnd - 4 };
+        var cur = new Cursor { D = d, Pos = blockStart + NarrowHeader.FieldsOffset, End = payloadEnd - 4 };
         var queue = new List<(ushort Cls, uint Id)>();
         var readOffsets = new double[5];
         var readLevels = new int[5];
@@ -4664,15 +4824,16 @@ internal static partial class TfBlockDeserializer
         {
             foreach (var field in fields)
             {
-                if (field is { Declaring: 2974, Name: "m_offsets", Type: 7, Mods: 16 })
+                // Releases from 2023 store the same five positions under the view-depth names (sch: 2974 has only these two fields).
+                if (field is { Declaring: 2974, Name: "m_offsets" or "~m_viewDepthPlaneOffsets", Type: 7, Mods: 16 })
                 {
                     for (int i = 0; i < 5; i++)
                         readOffsets[offsetIndex++] = ReadF64(cur);
                 }
-                else if (field is { Declaring: 2974, Name: "m_levelIds", Type: 14, Mods: 16 })
+                else if (field is { Declaring: 2974, Name: "m_levelIds" or "~m_viewDepthPlaneLevelIds", Type: 14, Mods: 16 })
                 {
                     for (int i = 0; i < 5; i++)
-                        readLevels[levelIndex++] = ReadI32(cur);
+                        readLevels[levelIndex++] = ReadElementId(cur);
                 }
                 else
                     ReadField(cur, field, queue, 1, null);
@@ -4698,20 +4859,22 @@ internal static partial class TfBlockDeserializer
     {
         offsets = [];
         levelIds = [];
-        if (blockStart < 0 || dataSize > int.MaxValue || (long)blockStart + 16 + dataSize > d.Length) return false;
-        int start = blockStart + 14;
-        int end = blockStart + 16 + (int)dataSize - 4;
+        if (blockStart < 0 || dataSize > int.MaxValue || (long)blockStart + NarrowHeader.MinimumLength + dataSize > d.Length) return false;
+        int start = blockStart + NarrowHeader.FieldsOffset;
+        int end = blockStart + NarrowHeader.MinimumLength + (int)dataSize - 4;
+        int idBytes = IdBytes;
+        bool ownLayout = FileViewActive;
         for (int pass = 0; pass < 2; pass++)
         {
-            for (int pos = start + 40; pos + 20 <= end; pos++)
+            for (int pos = start + 40; pos + 5 * idBytes <= end; pos++)
             {
                 var ids = new int[5];
                 int equalRun = 1, bestRun = 1;
                 bool valid = true;
                 for (int i = 0; i < 5; i++)
                 {
-                    int id = BitConverter.ToInt32(d, pos + i * 4);
-                    if (id != -1 && (id <= 0 || id > 100_000_000)) { valid = false; break; }
+                    // A file of 8-byte identifiers stores each level id in eight bytes (the scan must not allocate keys).
+                    if (!TryPeekIdAt(d, pos + i * idBytes, out int id) || id != -1 && !IsElementKey(id)) { valid = false; break; }
                     ids[i] = id;
                     if (i > 0)
                     {
@@ -4728,6 +4891,8 @@ internal static partial class TfBlockDeserializer
                 {
                     double value = BitConverter.ToDouble(d, pos - 40 + i * 8);
                     if (double.IsNaN(value) || double.IsInfinity(value) || Math.Abs(value) > 1000) { valid = false; break; }
+                    // Bytes of other fields read as a double are mostly a number no plane has, below a millionth of a foot.
+                    if (ownLayout && value != 0 && Math.Abs(value) < 1e-6) { valid = false; break; }
                     readOffsets[i] = value;
                 }
                 if (!valid) continue;
@@ -4766,10 +4931,10 @@ internal static partial class TfBlockDeserializer
         if (classId != 2050
             || blockStart < 0
             || dataSize > int.MaxValue
-            || (long)blockStart + 16 + dataSize > d.Length
+            || (long)blockStart + NarrowHeader.MinimumLength + dataSize > d.Length
             || dataSize < 6
-            || BitConverter.ToUInt32(d, blockStart + 8) != dataSize
-            || BitConverter.ToUInt16(d, blockStart + 12) != classId)
+            || BitConverter.ToUInt32(d, blockStart + NarrowHeader.SizeOffset) != dataSize
+            || NarrowHeader.ClassTag(d, blockStart) != classId)
             return false;
         var fields = SerializationFields(classId);
         var styleFields = SerializationFields(2046);
@@ -4780,10 +4945,10 @@ internal static partial class TfBlockDeserializer
             || !styleFields.Any(field => field is { Declaring: 2046, Name: "m_linePatternId", Type: 14, Mods: 0, Ref: 20 })
             || fields.Count(field => field is { Declaring: 2050, Name: "m_pGStyle", Type: 14, Mods: 1 }) != 1)
             return false;
-        int payloadEnd = blockStart + 16 + (int)dataSize;
+        int payloadEnd = blockStart + NarrowHeader.MinimumLength + (int)dataSize;
         if (BitConverter.ToUInt32(d, payloadEnd - 4) != dataSize) return false;
 
-        var cur = new Cursor { D = d, Pos = blockStart + 14, End = payloadEnd - 4 };
+        var cur = new Cursor { D = d, Pos = blockStart + NarrowHeader.FieldsOffset, End = payloadEnd - 4 };
         var queue = new List<(ushort Cls, uint Id)>();
         int styleIndex = -1;
         try
@@ -4794,14 +4959,14 @@ internal static partial class TfBlockDeserializer
                 if (field is { Declaring: 2050, Name: "m_categoryId" })
                 {
                     if (field is not { Type: 14, Mods: 0, Ref: 20 }) return false;
-                    categoryId = ReadI32(cur);
+                    categoryId = ReadElementId(cur);
                     categoryRead = true;
                     continue;
                 }
                 if (field is { Declaring: 2050, Name: "m_ownerId" })
                 {
                     if (field is not { Type: 14, Mods: 0, Ref: 20 }) return false;
-                    ownerId = ReadI32(cur);
+                    ownerId = ReadElementId(cur);
                     ownerRead = true;
                     continue;
                 }
@@ -4854,11 +5019,11 @@ internal static partial class TfBlockDeserializer
                 else if (styleField is { Declaring: 2046, Name: "m_linePatternId" })
                 {
                     if (styleField is not { Type: 14, Mods: 0, Ref: 20 }) return false;
-                    linePatternId = ReadI32(cur);
+                    linePatternId = ReadElementId(cur);
                 }
                 else if (styleField is { Declaring: 2046, Name: "m_materialElemId" })
                 {
-                    materialId = ReadI32(cur);
+                    materialId = ReadElementId(cur);
                     read = true;
                 }
                 else ReadField(cur, styleField, queue, 1, null);
@@ -4880,10 +5045,10 @@ internal static partial class TfBlockDeserializer
         if (classId != 2948
             || blockStart < 0
             || dataSize > int.MaxValue
-            || (long)blockStart + 16 + dataSize > d.Length
+            || (long)blockStart + NarrowHeader.MinimumLength + dataSize > d.Length
             || dataSize < 6
-            || BitConverter.ToUInt32(d, blockStart + 8) != dataSize
-            || BitConverter.ToUInt16(d, blockStart + 12) != classId)
+            || BitConverter.ToUInt32(d, blockStart + NarrowHeader.SizeOffset) != dataSize
+            || NarrowHeader.ClassTag(d, blockStart) != classId)
             return false;
         var fields = SerializationFields(classId);
         var tableFields = SerializationFields(2947);
@@ -4895,10 +5060,10 @@ internal static partial class TfBlockDeserializer
             || !rowFields.Any(field => field is { Declaring: 2946, Name: "m_invertedScale", Type: 4, Mods: 0 })
             || !rowFields.Any(field => field is { Declaring: 2946, Name: "m_pens", Type: 7, Mods: 80 }))
             return false;
-        int payloadEnd = blockStart + 16 + (int)dataSize;
+        int payloadEnd = blockStart + NarrowHeader.MinimumLength + (int)dataSize;
         if (BitConverter.ToUInt32(d, payloadEnd - 4) != dataSize) return false;
 
-        var cur = new Cursor { D = d, Pos = blockStart + 14, End = payloadEnd - 4 };
+        var cur = new Cursor { D = d, Pos = blockStart + NarrowHeader.FieldsOffset, End = payloadEnd - 4 };
         var queue = new List<(ushort Cls, uint Id)>();
         int tableIndex = -1;
         try
@@ -5017,20 +5182,20 @@ internal static partial class TfBlockDeserializer
         if (classId != 995
             || blockStart < 0
             || dataSize > int.MaxValue
-            || (long)blockStart + 16 + dataSize > d.Length
+            || (long)blockStart + NarrowHeader.MinimumLength + dataSize > d.Length
             || dataSize < 6
-            || BitConverter.ToUInt32(d, blockStart + 8) != dataSize
-            || BitConverter.ToUInt16(d, blockStart + 12) != classId)
+            || BitConverter.ToUInt32(d, blockStart + NarrowHeader.SizeOffset) != dataSize
+            || NarrowHeader.ClassTag(d, blockStart) != classId)
             return false;
         var fields = SerializationFields(classId);
         if (fields == null) return false;
-        int payloadEnd = blockStart + 16 + (int)dataSize;
+        int payloadEnd = blockStart + NarrowHeader.MinimumLength + (int)dataSize;
         if (BitConverter.ToUInt32(d, payloadEnd - 4) != dataSize) return false;
 
         var cur = new Cursor
         {
             D = d,
-            Pos = blockStart + 14,
+            Pos = blockStart + NarrowHeader.FieldsOffset,
             End = payloadEnd - 4,
             RootClassId = classId,
             TailWalk = true,
@@ -5049,7 +5214,7 @@ internal static partial class TfBlockDeserializer
                     if (count == 0xFFFFFFFF) count = 0;
                     if (count > 100_000) return false;
                     for (uint i = 0; i < count; i++)
-                        found.Add(ReadI32(cur));
+                        found.Add(ReadElementId(cur));
                     seen = true;
                 }
                 else ReadField(cur, field, queue, 0, null);
@@ -5116,20 +5281,20 @@ internal static partial class TfBlockDeserializer
         if (classId != 3545
             || blockStart < 0
             || dataSize > int.MaxValue
-            || (long)blockStart + 16 + dataSize > d.Length
+            || (long)blockStart + NarrowHeader.MinimumLength + dataSize > d.Length
             || dataSize < 6
-            || BitConverter.ToUInt32(d, blockStart + 8) != dataSize
-            || BitConverter.ToUInt16(d, blockStart + 12) != classId)
+            || BitConverter.ToUInt32(d, blockStart + NarrowHeader.SizeOffset) != dataSize
+            || NarrowHeader.ClassTag(d, blockStart) != classId)
             return false;
         var fields = SerializationFields(classId);
         if (fields == null) return false;
-        int payloadEnd = blockStart + 16 + (int)dataSize;
+        int payloadEnd = blockStart + NarrowHeader.MinimumLength + (int)dataSize;
         if (BitConverter.ToUInt32(d, payloadEnd - 4) != dataSize) return false;
 
         var cur = new Cursor
         {
             D = d,
-            Pos = blockStart + 14,
+            Pos = blockStart + NarrowHeader.FieldsOffset,
             End = payloadEnd - 4,
             RootClassId = classId,
             TailWalk = true,
@@ -5155,7 +5320,7 @@ internal static partial class TfBlockDeserializer
                     if (field is { Declaring: 2249, Name: "m_parentDBViewId" })
                     {
                         if (field is not { Type: 14, Mods: 0, Ref: 20 }) { failure = "parent-type"; return false; }
-                        parentViewId = ReadI32(cur);
+                        parentViewId = ReadElementId(cur);
                         parentRead = true;
                     }
                     else if (field is { Declaring: 2249, Name: "m_pntForViewData", Type: 7, Mods: 16, Cnt: 3 })
@@ -5181,7 +5346,7 @@ internal static partial class TfBlockDeserializer
                     }
                     else if (field is { Declaring: 621, Name: "m_dbViewId", Type: 14, Mods: 0, Ref: 20 })
                     {
-                        referencedViewId = ReadI32(cur);
+                        referencedViewId = ReadElementId(cur);
                     }
                     else if (field is { Declaring: 621, Name: "m_bIsViewerReference", Type: 1, Mods: 0 })
                     {
@@ -5209,7 +5374,7 @@ internal static partial class TfBlockDeserializer
                 }
             }
             if (!parentRead || !coarserRead) { failure = "missing"; return false; }
-            if (parentViewId is < -1 or > 100_000_000) { failure = "bad-parent"; return false; }
+            if (parentViewId is not (-1 or 0) && !IsElementKey(parentViewId)) { failure = "bad-parent"; return false; }
             if (!(coarserScale >= 0) || coarserScale > 1) { failure = "bad-coarser"; return false; }
             // The loop stopped at the front-cut polyline: a count-prefixed array of XYZ points in model
             // feet. A failure here never loses the parent/scale facts above; the mark just falls back
@@ -5309,7 +5474,7 @@ internal static partial class TfBlockDeserializer
             double[]? point = null, bend = null;
             for (uint i = 0; i < count; i++)
             {
-                int owner = ReadI32(cur);
+                int owner = ReadElementId(cur);
                 int start = cur.Pos;
                 ReadInlineStruct(cur, 626, queue, 0);
                 if (owner != parentViewId || owner <= 0) continue;
@@ -5348,6 +5513,9 @@ internal static partial class TfBlockDeserializer
             calloutElbow = bend;
             if (SerializationFields(334) is not [{ Name: "m_leftRightTopBottomOffsets", Type: 7, Mods: 16, Cnt: 4 }])
                 index = -1;
+            // The map is the last field in Revit 2022; a later release stores its reference label after it.
+            foreach (var field in fields.SkipWhile(field => field.Name != "m_viewDataMapForCallout").Skip(1))
+                ReadField(cur, field, queue, 0, null);
             // The pointed objects follow in the order of their pointers: the annotation crop of the viewer comes
             // before the data of the view the section was drawn in, which opens with that view's id.
             for (int i = 0; i <= Math.Max(index, creationIndex); i++)
@@ -5358,7 +5526,7 @@ internal static partial class TfBlockDeserializer
                     if (Valid(left) && Valid(right) && Valid(top) && Valid(bottom)) crop = (left, right, top, bottom);
                 }
                 else if (i == creationIndex)
-                    creationViewId = ReadI32(cur) is > 0 and var view ? view : null;
+                    creationViewId = ReadElementId(cur) is > 0 and var view ? view : null;
                 else if (queue[i].Cls == 4114 && SerializationFields(4114) is
                     [{ Name: "m_arrViewRegions", Type: 14, Mods: 80 }, { Name: "m_iDim", Type: 4, Mods: 0 }])
                 {
@@ -5391,20 +5559,20 @@ internal static partial class TfBlockDeserializer
         if (classId != 3532
             || blockStart < 0
             || dataSize > int.MaxValue
-            || (long)blockStart + 16 + dataSize > d.Length
+            || (long)blockStart + NarrowHeader.MinimumLength + dataSize > d.Length
             || dataSize < 6
-            || BitConverter.ToUInt32(d, blockStart + 8) != dataSize
-            || BitConverter.ToUInt16(d, blockStart + 12) != classId)
+            || BitConverter.ToUInt32(d, blockStart + NarrowHeader.SizeOffset) != dataSize
+            || NarrowHeader.ClassTag(d, blockStart) != classId)
             return false;
         var fields = SerializationFields(classId);
         if (fields == null) return false;
-        int payloadEnd = blockStart + 16 + (int)dataSize;
+        int payloadEnd = blockStart + NarrowHeader.MinimumLength + (int)dataSize;
         if (BitConverter.ToUInt32(d, payloadEnd - 4) != dataSize) return false;
 
         var cur = new Cursor
         {
             D = d,
-            Pos = blockStart + 14,
+            Pos = blockStart + NarrowHeader.FieldsOffset,
             End = payloadEnd - 4,
             RootClassId = classId,
             TailWalk = true,
@@ -5421,7 +5589,7 @@ internal static partial class TfBlockDeserializer
                 if (field is { Declaring: 3532, Name: "m_scheduleId" })
                 {
                     if (field is not { Type: 14, Mods: 0, Ref: 20 }) return false;
-                    scheduleId = ReadI32(cur);
+                    scheduleId = ReadElementId(cur);
                     schedRead = true;
                 }
                 else if (field is { Declaring: 3532, Name: "origin_XYZ" })
@@ -5484,20 +5652,20 @@ internal static partial class TfBlockDeserializer
         if (classId != 1012
             || blockStart < 0
             || dataSize > int.MaxValue
-            || (long)blockStart + 16 + dataSize > d.Length
+            || (long)blockStart + NarrowHeader.MinimumLength + dataSize > d.Length
             || dataSize < 6
-            || BitConverter.ToUInt32(d, blockStart + 8) != dataSize
-            || BitConverter.ToUInt16(d, blockStart + 12) != classId)
+            || BitConverter.ToUInt32(d, blockStart + NarrowHeader.SizeOffset) != dataSize
+            || NarrowHeader.ClassTag(d, blockStart) != classId)
             return false;
         var fields = SerializationFields(classId);
         if (fields == null) return false;
-        int payloadEnd = blockStart + 16 + (int)dataSize;
+        int payloadEnd = blockStart + NarrowHeader.MinimumLength + (int)dataSize;
         if (BitConverter.ToUInt32(d, payloadEnd - 4) != dataSize) return false;
 
         var cur = new Cursor
         {
             D = d,
-            Pos = blockStart + 14,
+            Pos = blockStart + NarrowHeader.FieldsOffset,
             End = payloadEnd - 4,
             RootClassId = classId,
             TailWalk = true,
@@ -5514,9 +5682,9 @@ internal static partial class TfBlockDeserializer
                     try
                     {
                         if (field is { Declaring: 1012, Name: "m_headerTextTypeId", Type: 14, Mods: 0, Ref: 20 })
-                            headerTextTypeId = ReadI32(cur);
+                            headerTextTypeId = ReadElementId(cur);
                         else if (field is { Declaring: 1012, Name: "m_bodyTextTypeId", Type: 14, Mods: 0, Ref: 20 })
-                            bodyTextTypeId = ReadI32(cur);
+                            bodyTextTypeId = ReadElementId(cur);
                         else ReadField(cur, field, queue, 0, null);
                     }
                     catch (DecodeFail)
@@ -5593,7 +5761,7 @@ internal static partial class TfBlockDeserializer
                     int fieldId = ReadI32(cur), type = ReadI32(cur);
                     string text = ReadString(cur);
                     ReadF64(cur);
-                    ReadI32(cur);
+                    ReadElementId(cur);
                     rowBindings.Filters[qi] = new(fieldId, type, ReadI32(cur), ReadI32(cur), text);
                     continue;
                 }
@@ -5691,17 +5859,19 @@ internal static partial class TfBlockDeserializer
                     // A schedule segment record carries the table's fixed height (rvt-prt ScheduleSegmentRec):
                     // read only the known fixed layout, otherwise the generic walk below consumes it unchanged.
                     var segFields = SerializationFields(3539);
-                    if (segFields != null && segFields.Count == 3
+                    // Older releases store the segment without the instance id list.
+                    bool segIds = segFields is { Count: 3 }
+                        && segFields[2] is { Declaring: 3539, Name: "m_scheduleInstanceIds", Type: 14, Mods: 80 };
+                    if (segFields != null && (segIds || segFields.Count == 2)
                         && segFields[0] is { Declaring: 3539, Name: "m_offset", Type: 7, Mods: 16, Cnt: 3 }
-                        && segFields[1] is { Declaring: 3539, Name: "m_height", Type: 7, Mods: 0 }
-                        && segFields[2] is { Declaring: 3539, Name: "m_scheduleInstanceIds", Type: 14, Mods: 80 })
+                        && segFields[1] is { Declaring: 3539, Name: "m_height", Type: 7, Mods: 0 })
                     {
                         ReadF64(cur); ReadF64(cur); ReadF64(cur);
                         double segHeight = ReadF64(cur);
-                        uint segCount = ReadU32(cur);
+                        uint segCount = segIds ? ReadU32(cur) : 0xFFFFFFFF;
                         if (segCount != 0xFFFFFFFF)
                         {
-                            if (segCount > 100_000 || !cur.Take(checked((int)segCount * 4))) throw Fail;
+                            if (segCount > 100_000 || !cur.Take(checked((int)segCount * IdBytes))) throw Fail;
                         }
                         if (segHeight > fixedHeightFt && segHeight <= 1000) fixedHeightFt = segHeight;
                         continue;
@@ -5936,7 +6106,7 @@ internal static partial class TfBlockDeserializer
                 cur.Pos++;
                 hiddenRead = true;
             }
-            else if (field is { Declaring: 3528, Name: "m_paramElemId" }) parameterId = ReadI32(cur);
+            else if (field is { Declaring: 3528, Name: "m_paramElemId" }) parameterId = ReadElementId(cur);
             else if (field is { Declaring: 3528, Name: "m_sourceType" }) source = ReadI32(cur);
             else ReadField(cur, field, queue, 1, null);
         }
@@ -5963,7 +6133,7 @@ internal static partial class TfBlockDeserializer
             if (field is { Name: "m_categoryId" })
             {
                 if (field is not { Type: 14, Mods: 0, Ref: 20 }) { failure = "category-type"; return false; }
-                categoryId = ReadI32(cur);
+                categoryId = ReadElementId(cur);
                 catRead = true;
             }
             else if (field is { Name: "m_showTitle" })
@@ -5992,12 +6162,12 @@ internal static partial class TfBlockDeserializer
             else if (field is { Name: "m_bodyGridCategoryId" })
             {
                 if (field is not { Type: 14, Mods: 0, Ref: 20 }) { failure = "gridstyle-type"; return false; }
-                gridStyleId = ReadI32(cur);
+                gridStyleId = ReadElementId(cur);
             }
             else if (field is { Name: "m_outlineGridCategoryId" })
             {
                 if (field is not { Type: 14, Mods: 0, Ref: 20 }) { failure = "outlinestyle-type"; return false; }
-                outlineStyleId = ReadI32(cur);
+                outlineStyleId = ReadElementId(cur);
             }
             else ReadField(cur, field, queue, 1, null);
         }
@@ -6236,10 +6406,10 @@ internal static partial class TfBlockDeserializer
         if (classId != 1829
             || blockStart < 0
             || dataSize > int.MaxValue
-            || (long)blockStart + 16 + dataSize > d.Length
+            || (long)blockStart + NarrowHeader.MinimumLength + dataSize > d.Length
             || dataSize < 6
-            || BitConverter.ToUInt32(d, blockStart + 8) != dataSize
-            || BitConverter.ToUInt16(d, blockStart + 12) != classId)
+            || BitConverter.ToUInt32(d, blockStart + NarrowHeader.SizeOffset) != dataSize
+            || NarrowHeader.ClassTag(d, blockStart) != classId)
         {
             failure = "header";
             return false;
@@ -6250,7 +6420,7 @@ internal static partial class TfBlockDeserializer
             failure = "no-schema-1829";
             return false;
         }
-        int payloadEnd = blockStart + 16 + (int)dataSize;
+        int payloadEnd = blockStart + NarrowHeader.MinimumLength + (int)dataSize;
         if (BitConverter.ToUInt32(d, payloadEnd - 4) != dataSize)
         {
             failure = "footer";
@@ -6260,7 +6430,7 @@ internal static partial class TfBlockDeserializer
         var cur = new Cursor
         {
             D = d,
-            Pos = blockStart + 14,
+            Pos = blockStart + NarrowHeader.FieldsOffset,
             End = payloadEnd - 4,
             RootClassId = classId,
             TailWalk = true,
@@ -6457,10 +6627,13 @@ internal static partial class TfBlockDeserializer
                 // In a FamilySymbol block the GNode layout is four raw32 fields (tag, control, category id,
                 // flags), not a queued GInfo object: the deferred-tail walk takes 16 bytes inline. Read them
                 // directly instead of ReadField, whose override would discard the values.
-                tag = ReadI32(cur);
-                control = ReadI32(cur);
-                category = ReadI32(cur);
-                flags = ReadU32(cur);
+                var node = GInfoLayout;
+                if (cur.Pos + node.Size > cur.End) throw Fail;
+                tag = BitConverter.ToInt32(cur.D, cur.Pos + node.Tag);
+                control = BitConverter.ToInt32(cur.D, cur.Pos + node.Control);
+                category = ReadIdAt(cur.D, cur.Pos + node.Category);
+                flags = BitConverter.ToUInt32(cur.D, cur.Pos + node.Flags);
+                cur.Pos += node.Size;
                 ginfoRead = true;
             }
             else if (field is { Declaring: 1737, Name: "m_endParams" })
@@ -6555,7 +6728,7 @@ internal static partial class TfBlockDeserializer
             else if (field is { Declaring: 3933, Name: "m_attrId" })
             {
                 if (field is not { Type: 14, Mods: 0, Ref: 20 }) { failure = "attr-type"; return false; }
-                attrId = ReadI32(cur); a = true;
+                attrId = ReadElementId(cur); a = true;
             }
             else if (field is { Declaring: 3933, Name: "m_flags" })
             {
@@ -6682,7 +6855,7 @@ internal static partial class TfBlockDeserializer
             if (field is { Declaring: 3929, Name: "m_paramId" })
             {
                 if (field is not { Type: 14, Mods: 0, Ref: 20 }) { failure = "paramid-type"; return false; }
-                paramId = ReadI32(cur); idRead = true;
+                paramId = ReadElementId(cur); idRead = true;
             }
             else if (field is { Declaring: 3929, Name: "m_prefix" })
             {
@@ -6722,7 +6895,7 @@ internal static partial class TfBlockDeserializer
             or BuiltInParameter.PROPERTY_SEGMENT_BEARING or BuiltInParameter.PROPERTY_SEGMENT_E_W
             or BuiltInParameter.PROPERTY_SEGMENT_DISTANCE)
         {
-            format = ReadUnitFormatOption(cur.D, ref formatStart, formatEnd, "");
+            format = ReadFormatOptionOfFile(cur.D, ref formatStart, formatEnd);
             if (formatStart != formatEnd) format = null;
         }
         param = new(paramId, prefix, suffix, format, leadingSpaces, leadingLineBreak, secondarySource);
@@ -6774,10 +6947,10 @@ internal static partial class TfBlockDeserializer
         if (classId != 2325
             || blockStart < 0
             || dataSize > int.MaxValue
-            || (long)blockStart + 16 + dataSize > d.Length
+            || (long)blockStart + NarrowHeader.MinimumLength + dataSize > d.Length
             || dataSize < 6
-            || BitConverter.ToUInt32(d, blockStart + 8) != dataSize
-            || BitConverter.ToUInt16(d, blockStart + 12) != classId)
+            || BitConverter.ToUInt32(d, blockStart + NarrowHeader.SizeOffset) != dataSize
+            || NarrowHeader.ClassTag(d, blockStart) != classId)
             return false;
         var fields = SerializationFields(classId);
         var patternFields = SerializationFields(2324);
@@ -6786,10 +6959,10 @@ internal static partial class TfBlockDeserializer
             || !patternFields.Any(field => field is { Declaring: 2324, Name: "m_name", Type: 8, Mods: 96 })
             || !patternFields.Any(field => field is { Declaring: 2324, Name: "m_segs", Type: 14, Mods: 80, Ref: 2319 }))
             return false;
-        int payloadEnd = blockStart + 16 + (int)dataSize;
+        int payloadEnd = blockStart + NarrowHeader.MinimumLength + (int)dataSize;
         if (BitConverter.ToUInt32(d, payloadEnd - 4) != dataSize) return false;
 
-        var cur = new Cursor { D = d, Pos = blockStart + 14, End = payloadEnd - 4 };
+        var cur = new Cursor { D = d, Pos = blockStart + NarrowHeader.FieldsOffset, End = payloadEnd - 4 };
         var queue = new List<(ushort Cls, uint Id)>();
         int patternIndex = -1;
         try
@@ -6864,10 +7037,10 @@ internal static partial class TfBlockDeserializer
         if (classId != 632
             || blockStart < 0
             || dataSize > int.MaxValue
-            || (long)blockStart + 16 + dataSize > d.Length
+            || (long)blockStart + NarrowHeader.MinimumLength + dataSize > d.Length
             || dataSize < 6
-            || BitConverter.ToUInt32(d, blockStart + 8) != dataSize
-            || BitConverter.ToUInt16(d, blockStart + 12) != classId)
+            || BitConverter.ToUInt32(d, blockStart + NarrowHeader.SizeOffset) != dataSize
+            || NarrowHeader.ClassTag(d, blockStart) != classId)
             return null;
         var fields = SerializationFields(classId);
         var categoryFields = SerializationFields(629);
@@ -6875,10 +7048,10 @@ internal static partial class TfBlockDeserializer
             || categoryFields[0] is not { Declaring: 629, Name: "m_name", Type: 8, Mods: 96 }
             || fields.Count(field => field is { Declaring: 632, Name: "m_pCategory", Type: 14, Mods: 1 }) != 1)
             return null;
-        int payloadEnd = blockStart + 16 + (int)dataSize;
+        int payloadEnd = blockStart + NarrowHeader.MinimumLength + (int)dataSize;
         if (BitConverter.ToUInt32(d, payloadEnd - 4) != dataSize) return null;
 
-        var cur = new Cursor { D = d, Pos = blockStart + 14, End = payloadEnd - 4 };
+        var cur = new Cursor { D = d, Pos = blockStart + NarrowHeader.FieldsOffset, End = payloadEnd - 4 };
         var queue = new List<(ushort Cls, uint Id)>();
         int categoryIndex = -1;
         try
@@ -6938,6 +7111,61 @@ internal static partial class TfBlockDeserializer
     /// containers are counted: EndInfo 9 bytes, the exposed-face map 12, pair&lt;int,
     /// ElementId&gt; 8, an affected-edge entry an ElementId plus a counted tag set, a merged
     /// face entry an int key plus a counted int set.</summary>
+    /// <summary>The same step read by the field list of the file (an older release stores other records and fields than Revit 2022 does).</summary>
+    private static bool ReadWallGeomStepByFields(
+        Cursor c, ushort classId, out uint owner, out bool joinsTop, out string? failure,
+        out (int Offset, uint Count) topTargets, bool anyVersion)
+    {
+        topTargets = default;
+        owner = 0;
+        joinsTop = false;
+        failure = null;
+        var fields = SerializationFields(classId);
+        if (fields == null || !ExactWallGeomStepClasses.Contains(classId)) { failure = "class"; return false; }
+        var scratch = new List<(ushort, uint)>();
+        int version = 0, idsAt = -1, baseOrTop = -1;
+        uint targets = 0;
+        // The history tables of an older release end in runs of empty words that the walk of a stored tail accepts.
+        bool tailWalk = c.TailWalk;
+        c.TailWalk = true;
+        try
+        {
+        foreach (var field in fields)
+        {
+            int at = c.Pos;
+            if (at + 4 > c.End) throw Fail;
+            switch (field.Declaring, field.Name)
+            {
+                case (97, "m_edgeHistTableReverse"):
+                    // A step with a reverse edge history of entries is not one of the plain steps this reads (empty words are the
+                    // empty marker).
+                    if (c.CurrentTrackedReverseHistoryPresent)
+                        for (int word = at; word + 4 <= c.CurrentTrackedReverseHistoryEnd; word += 4)
+                            if (BitConverter.ToUInt32(c.D, word) is not (0 or 0xFFFFFFFF)) { failure = "reverse"; return false; }
+                    break;
+                case (96, "m_version"): version = BitConverter.ToInt32(c.D, at); break;
+                case (96, "m_pElem"): owner = BitConverter.ToUInt32(c.D, at); break;
+                case (2262, "m_ids"):
+                    uint n = BitConverter.ToUInt32(c.D, at);
+                    targets = n == 0xFFFFFFFF ? 0 : n;
+                    idsAt = at + 4;
+                    break;
+                case (2262, "m_baseOrTop"): baseOrTop = BitConverter.ToInt32(c.D, at); break;
+            }
+            ReadField(c, field, scratch, 0, null);
+        }
+        }
+        finally { c.TailWalk = tailWalk; }
+        if (!anyVersion && !ExactWallGeomStepVersions.Contains((classId, version))) { failure = $"v{version}"; return false; }
+        if (classId == 2262)
+        {
+            if (targets == 0 || baseOrTop is not (0 or 1)) { failure = "join to roof"; return false; }
+            joinsTop = baseOrTop == 1;
+            if (joinsTop) topTargets = (idsAt, targets);
+        }
+        return true;
+    }
+
     private static bool TryReadExactWallGeomStep(
         Cursor c, ushort classId, out uint owner, out bool joinsTop, out string? failure,
         out (int Offset, uint Count) topTargets, bool anyVersion = false)
@@ -6946,6 +7174,7 @@ internal static partial class TfBlockDeserializer
         owner = 0;
         joinsTop = false;
         failure = null;
+        if (FileViewActive) return ReadWallGeomStepByFields(c, classId, out owner, out joinsTop, out failure, out topTargets, anyVersion);
         uint Count()
         {
             uint n = ReadU32(c);
@@ -7154,11 +7383,12 @@ internal static partial class TfBlockDeserializer
     {
         line = default;
         if (position + 4 > end) return false;
-        uint inlineFlags = position + 16 <= end
-            ? BitConverter.ToUInt32(data, position + 12) : 0;
+        var node = GInfoLayout;
+        uint inlineFlags = position + node.Size <= end
+            ? BitConverter.ToUInt32(data, position + node.Flags) : 0;
         if ((inlineFlags & 0xFF00FF) == 0x080004)
         {
-            position += 16;
+            position += node.Size;
         }
         else if (BitConverter.ToUInt32(data, position) == 0)
             position += 4;
@@ -7255,8 +7485,8 @@ internal static partial class TfBlockDeserializer
     {
         var fields = SerializationFields(0x346);
         if (fields == null) return null;
-        int payloadStart = blockStart + 14;
-        int payloadEnd = blockStart + 16 + (int)dataSize;
+        int payloadStart = blockStart + NarrowHeader.FieldsOffset;
+        int payloadEnd = blockStart + NarrowHeader.MinimumLength + (int)dataSize;
         if (payloadEnd > d.Length || payloadEnd - payloadStart < 6) return null;
         if (BitConverter.ToUInt32(d, payloadEnd - 4) != dataSize) return null;
 
@@ -7420,8 +7650,8 @@ internal static partial class TfBlockDeserializer
         if (classId != 480) return null;
         var fields = SerializationFields(classId);
         if (fields == null) return null;
-        int payloadStart = blockStart + 14;
-        int payloadEnd = blockStart + 16 + (int)dataSize;
+        int payloadStart = blockStart + NarrowHeader.FieldsOffset;
+        int payloadEnd = blockStart + NarrowHeader.MinimumLength + (int)dataSize;
         if (payloadEnd > d.Length || payloadEnd - payloadStart < 6) return null;
         if (BitConverter.ToUInt32(d, payloadEnd - 4) != dataSize) return null;
 
@@ -7469,8 +7699,8 @@ internal static partial class TfBlockDeserializer
         if (classId != 2070) return null;
         var fields = SerializationFields(classId);
         if (fields == null) return null;
-        int payloadStart = blockStart + 14;
-        int payloadEnd = blockStart + 16 + (int)dataSize;
+        int payloadStart = blockStart + NarrowHeader.FieldsOffset;
+        int payloadEnd = blockStart + NarrowHeader.MinimumLength + (int)dataSize;
         if (payloadEnd > d.Length || payloadEnd - payloadStart < 6) return null;
         if (BitConverter.ToUInt32(d, payloadEnd - 4) != dataSize) return null;
 
@@ -7588,11 +7818,11 @@ internal static partial class TfBlockDeserializer
         if (classId != 2109) return null;
         var fields = SerializationFields(classId);
         if (fields == null) return null;
-        int payloadStart = blockStart + 14;
-        int payloadEnd = blockStart + 16 + (int)dataSize;
+        int payloadStart = blockStart + NarrowHeader.FieldsOffset;
+        int payloadEnd = blockStart + NarrowHeader.MinimumLength + (int)dataSize;
         if (blockStart < 0 || dataSize > int.MaxValue || payloadEnd > d.Length || payloadEnd - payloadStart < 6
-            || BitConverter.ToUInt32(d, blockStart + 8) != dataSize
-            || BitConverter.ToUInt16(d, blockStart + 12) != classId
+            || BitConverter.ToUInt32(d, blockStart + NarrowHeader.SizeOffset) != dataSize
+            || NarrowHeader.ClassTag(d, blockStart) != classId
             || BitConverter.ToUInt32(d, payloadEnd - 4) != dataSize)
             return null;
         var cur = new Cursor
@@ -7610,7 +7840,7 @@ internal static partial class TfBlockDeserializer
             foreach (var field in fields)
             {
                 if (field is { Declaring: 2109, Name: "m_categoryForCenterSegment", Type: 14, Mods: 0, Ref: 20 })
-                    return ReadI32(cur);
+                    return ReadElementId(cur);
                 ReadField(cur, field, queue, 0, null);
             }
         }
@@ -7629,8 +7859,8 @@ internal static partial class TfBlockDeserializer
 
         var fields = SerializationFields(classId);
         if (fields == null) return null;
-        int payloadStart = blockStart + 14;
-        int payloadEnd = blockStart + 16 + (int)dataSize;
+        int payloadStart = blockStart + NarrowHeader.FieldsOffset;
+        int payloadEnd = blockStart + NarrowHeader.MinimumLength + (int)dataSize;
         if (payloadEnd > d.Length || payloadEnd - payloadStart < 6
             || BitConverter.ToUInt32(d, payloadEnd - 4) != dataSize)
             return null;
@@ -7740,6 +7970,18 @@ internal static partial class TfBlockDeserializer
     private static void ReadField(Cursor c, TfField f, List<(ushort, uint)> queue, int depth,
         NativeParams? capture)
     {
+        // In a file whose ids are 8 bytes the decoders written for the 2022 bytes of a structure the file stores otherwise
+        // do not apply: the field is read by the file's structure directly.
+        if (f.FileRef != null && (f.Mods & 0xFF) == 0 && s_view.Value is { IdWidth: 8 }
+            && (f.Declaring, f.Name) is (624, "m_lineAndTextAttr") or (140, "m_foreignElemIdRef") or (20, "m_id"))
+        {
+            if (depth > 40) throw Fail;
+            ReadScalar(c, f, queue, depth, capture);
+            return;
+        }
+        // A collection whose item class the 2022 table lacks is read by the class the file declares for it.
+        if (f.FileRef is int declared && f.Ref == null && (f.Mods & 15) != 0 && f.Cnt == null && s_view.Value is { IdWidth: 8 })
+            f = f with { Ref = declared, FileRef = null };
         // Every Element-derived record starts with these same fields. They use the
         // ordinary field grammar: no release-specific override is declared on Element.
         if (f.Declaring == 37 && depth == 0 && !CaptureAllFields)
@@ -7786,7 +8028,7 @@ internal static partial class TfBlockDeserializer
         // ElectricalFamInstDesignPropertyManager.m_LargestMotorMap is a pair<ElementId, pair<double, double>>
         // that the recovered schema leaves without a layout: 4 + 8 + 8 bytes (family instance roots only).
         if (c.RootClassId == 1794 && f is { Declaring: 1285, Name: "m_LargestMotorMap", Type: 14, Mods: 0, Ref: null, Cnt: null })
-        { if (!c.Take(20)) throw Fail; return; }
+        { if (!c.Take(IdBytes + 16)) throw Fail; return; }
         if (f is { Declaring: 1234, Name: "m_entityMap", Type: 14, Mods: 80, Ref: null, Cnt: null }
             && SkipEmptyExtensibleStorageEntities(c.D, c.Pos, c.End) is int afterEntities)
         { c.Pos = afterEntities; return; }
@@ -7874,8 +8116,15 @@ internal static partial class TfBlockDeserializer
                 || !TryGetClass(504, out var episode) || episode.Name != "EpisodeId"
                 || episode.Base != null || episode.Fields.Count != 1
                 || episode.Fields[0] is not { Name: "m_id", Type: 4, Mods: 0, Ref: 504, Cnt: null }) throw Fail;
-            int first = ReadI32(c);
             bool pointer = f.Name is "m_compactElement" or "m_compactGRep";
+            // A file whose pointer class is not two 32-bit parts (the newest release stores a byte array) is read by its own fields.
+            if (pointer && FileViewActive && SerializationFields(815) is { } pointerFields
+                && pointerFields is not [{ Name: "m_pointerPart1", Type: 4, Mods: 0 }, { Name: "m_pointerPart2", Type: 4, Mods: 0 }])
+            {
+                foreach (var pointerField in CollectionsMarshal.AsSpan(pointerFields)) ReadField(c, pointerField, queue, depth + 1, null);
+                return;
+            }
+            int first = f.Name == "m_elemId" ? ReadElementId(c) : ReadI32(c);
             int second = pointer ? ReadI32(c) : 0;
             if (capture != null && c.RootClassId == 814)
             {
@@ -7974,7 +8223,7 @@ internal static partial class TfBlockDeserializer
             }
             if (f is { Declaring: 2237, Name: "m_symbolId", Type: 0x0E, Ref: 20 })
             {
-                c.GeoSymbolId = ReadI32(c);
+                c.GeoSymbolId = ReadElementId(c);
                 return;
             }
         }
@@ -8067,6 +8316,7 @@ internal static partial class TfBlockDeserializer
                     string key = FieldKey(f) + "@" + i.ToString(System.Globalization.CultureInfo.InvariantCulture);
                     if (!CaptureAllFields && !NativeFieldParameters.Keys.Contains(key) && !DerivedInputFieldKeys.Contains(key)) continue;
                     if (f.Type == 0x07 && c.Pos - before == 8) capture.DoubleFields[key] = BitConverter.ToDouble(c.D, before);
+                    else if (f.Type == 0x0E && f.Ref == 20 && IdBytes == 8 && c.Pos - before == 8) capture.Fields[key] = NarrowId(BitConverter.ToInt64(c.D, before));
                     else if (f.Type is 0x04 or 0x0E && c.Pos - before == 4) capture.Fields[key] = BitConverter.ToInt32(c.D, before);
                     else if (f.Type == 0x01 && c.Pos - before == 1) capture.Fields[key] = c.D[before];
                 }
@@ -8082,7 +8332,7 @@ internal static partial class TfBlockDeserializer
                 && f is { Declaring: 2247, Name: "m_arrowIds", Type: 14, Mods: 80, Ref: 20 }
                     or { Declaring: 2251, Name: "m_orderedSubIndices", Type: 4, Mods: 80 })
             {
-                for (int i = 0; i < 4; i++) capture.Fields[$"{FieldKey(f)}@{i}"] = ReadI32(c);
+                for (int i = 0; i < 4; i++) capture.Fields[$"{FieldKey(f)}@{i}"] = f.Type == 14 ? ReadElementId(c) : ReadI32(c);
                 return;
             }
             if (capture != null && n == 4 && c.RootClassId == 1829
@@ -8137,7 +8387,7 @@ internal static partial class TfBlockDeserializer
                 capture!.Fields["771:m_arrRefs#"] = (int)n;
                 for (uint i = 0; i < n; i++)
                 {
-                    capture.Fields[$"771:m_arrRefs@{i}:id"] = ReadI32(c);
+                    capture.Fields[$"771:m_arrRefs@{i}:id"] = ReadElementId(c);
                     capture.Fields[$"771:m_arrRefs@{i}:index"] = ReadI32(c);
                     capture.Fields[$"771:m_arrRefs@{i}:type"] = ReadI32(c);
                 }
@@ -8148,7 +8398,7 @@ internal static partial class TfBlockDeserializer
                 && f.Type == 0x0E && f.Ref == 20 && (f.Mods & 0x0F) == 0)
             {
                 for (uint index = 0; index < n; index++)
-                    capture.Fields[$"{f.Name}@{index}"] = ReadI32(c);
+                    capture.Fields[$"{f.Name}@{index}"] = ReadElementId(c);
                 return;
             }
             for (uint i = 0; i < n; i++) ReadScalar(c, f, queue, depth, null);
@@ -8181,7 +8431,8 @@ internal static partial class TfBlockDeserializer
                 return;
             case 0x04:
             {
-                int v = ReadI32(c);
+                int? value = !f.Wide ? ReadI32(c) : f.WideIdentifier ? NarrowId(ReadWideInteger(c)) : NarrowFieldScalar(f, ReadWideInteger(c));
+                if (value is not int v) return;
                 if (f.Declaring == 699 && f.Name == "m_baseOrTop")
                 {
                     // ColumnAttachment cell (one per column end): which end it belongs to, for the parameter-list facts.
@@ -8220,6 +8471,10 @@ internal static partial class TfBlockDeserializer
                 if (capture != null && CaptureFieldKey(f) is { } intKey) capture.Fields[intKey] = v;
                 return;
             }
+            case 0x05 when f.Wide:
+                if (NarrowFieldScalar(f, ReadWideInteger(c)) is int wide && capture != null && CaptureFieldKey(f) is { } wideKey)
+                    capture.Fields[wideKey] = wide;
+                return;
             case 0x05: case 0x06:
                 if (capture != null && c.Pos + 4 <= c.End && CaptureFieldKey(f) is { } scalarKey)
                 {
@@ -8243,6 +8498,10 @@ internal static partial class TfBlockDeserializer
                 return;
             }
             case 0x0A:
+                if (!c.Take(8)) throw Fail;
+                return;
+            case 0x0B:
+                // a 64-bit field the 2022 class does not have (a field of the file that is read and dropped)
                 if (!c.Take(8)) throw Fail;
                 return;
             case 0x08: ReadStringBytes(c); return;
@@ -8287,9 +8546,31 @@ internal static partial class TfBlockDeserializer
                     if (capture != null && CaptureFieldKey(f) is { } ownedKey) capture.Fields[ownedKey] = lastPolyClass;
                     return;
                 }
+                if (f.FileRef is int fileRef)
+                {
+                    // The file stores this field with another type reference than the 2022 table gives it: the bytes are those of
+                    // the file's, the capture is what the 2022 decoders take of the field (its handle).
+                    int start = c.Pos;
+                    if (fileRef < 0) ReadPoly(c, queue);
+                    else
+                    {
+                        var sub = SerializationFields(fileRef) ?? throw Fail;
+                        foreach (var sf in CollectionsMarshal.AsSpan(sub)) ReadField(c, sf, queue, depth + 1, null);
+                        CountEmptyItem(c, start);
+                    }
+                    if (c.Pos - start >= sizeof(uint))
+                    {
+                        uint first = BitConverter.ToUInt32(c.D, start);
+                        lastPolyClass = first == 0 ? 0 : -1;
+                        if (first == 0xFFFFFFFF && c.Pos - start >= 6) lastPolyClass = CanonicalTag(BitConverter.ToUInt16(c.D, start + 4));
+                        if (capture != null && f.CaptureIntegerByName) capture.Fields[f.Name] = unchecked((int)first);
+                        if (capture != null && CaptureFieldKey(f) is { } fileKey) capture.Fields[fileKey] = lastPolyClass;
+                    }
+                    return;
+                }
                 if (f.Ref == 20) // bare ElementId
                 {
-                    int v = ReadI32(c);
+                    int v = ReadElementId(c);
                     if (c.CurrentGeomStepQueueIndex >= 0
                         && (f.Declaring, f.Name) is (1793, "m_instId")
                         && c.GeomStepCuttingElementIds != null)
@@ -8320,7 +8601,9 @@ internal static partial class TfBlockDeserializer
                     var sink = capture != null && (CaptureAllFields || NativeFieldParameters.DeclaringClasses.Contains(f.Ref.Value)
                             || DerivedInputDeclaringClasses.Contains(f.Ref.Value))
                         ? new NativeParams() : null;
+                    int itemStart = c.Pos;
                     foreach (var sf in CollectionsMarshal.AsSpan(sub)) ReadField(c, sf, queue, depth + 1, sink);
+                    CountEmptyItem(c, itemStart);
                     if (sink != null) MergeKeyed(sink, capture!);
                     return;
                 }
@@ -8367,7 +8650,7 @@ internal static partial class TfBlockDeserializer
                 int roomScheme = -1;
                 for (uint i = 0; i < count; i++)
                 {
-                    int category = ReadI32(c), scheme = ReadI32(c);
+                    int category = ReadElementId(c), scheme = ReadElementId(c);
                     if (category == -2000160)
                         roomScheme = scheme;
                 }
@@ -8379,7 +8662,7 @@ internal static partial class TfBlockDeserializer
             // the typeless field would read (which drifts every later field of a GridAttributes root).
             case (624, "m_lineAndTextAttr") when f.Type == 14 && f.Mods == 0 && f.Ref == null:
                 if (c.RootClassId is 3972 or 1862 or 836 or 3930) ReadInlineStruct(c, 625, queue, depth, capture);
-                else if (!c.Take(15)) throw Fail;
+                else if (!c.Take(7 + 2 * IdBytes)) throw Fail;
                 return true;
             case (838, "m_data") when c.RootClassId == 837 && f is { Type: 14, Mods: 0, Ref: null }:
                 ReadInlineStruct(c, 839, queue, depth, capture);
@@ -8390,7 +8673,8 @@ internal static partial class TfBlockDeserializer
             {
                 uint count = ReadU32(c);
                 if (count == uint.MaxValue) return true;
-                long bytes = count * 8L;
+                // the ElementId of an entry is as wide as the file stores ids
+                long bytes = count * (4L + IdBytes);
                 if (bytes > c.End - c.Pos) throw Fail;
                 c.Pos += (int)bytes;
                 return true;
@@ -8495,7 +8779,7 @@ internal static partial class TfBlockDeserializer
                 if (entries > 100_000) throw Fail;
                 for (uint entry = 0; entry < entries; entry++)
                 {
-                    ReadI32(c);
+                    ReadElementId(c);
                     uint tags = ReadU32(c);
                     if (tags > 100_000 || !c.Take(checked((int)tags * 4))) throw Fail;
                 }
@@ -8508,7 +8792,7 @@ internal static partial class TfBlockDeserializer
             {
                 uint entries = ReadU32(c);
                 if (entries == 0xFFFFFFFF) return true;
-                if (entries > 100_000 || !c.Take(checked((int)entries * 8))) throw Fail;
+                if (entries > 100_000 || !c.Take(checked((int)entries * (4 + IdBytes)))) throw Fail;
                 return true;
             }
             // ParamDef.m_typeId and ParamDefValue.m_specTypeId are ForgeTypeId structs (one string each); kept under
@@ -8554,13 +8838,16 @@ internal static partial class TfBlockDeserializer
             }
             case (527, "m_taggedEntitiesCell") when f is { Type: 14, Mods: 0, Ref: null }:
             {
-                if (SerializationFields(528) is not { Count: 1 } entries
+                // A later release stores more fields behind m_taggedEntities in the cell: they follow in the file's order.
+                if (SerializationFields(528) is not { Count: > 0 } entries
                     || entries[0] is not { Declaring: 528, Name: "m_taggedEntities", Type: 14, Mods: 81, Ref: 528 }
                     || c.End - c.Pos < 4) throw Fail;
                 bool single = BitConverter.ToUInt32(c.D, c.Pos) == 1;
                 int first = queue.Count;
                 ReadField(c, entries[0], queue, depth + 1, null);
-                if (capture != null && single && queue.Count == first + 1 && queue[first].Item1 == 3935)
+                bool singleTag = single && queue.Count == first + 1 && queue[first].Item1 == 3935;
+                for (int next = 1; next < entries.Count; next++) ReadField(c, entries[next], queue, depth + 1, null);
+                if (capture != null && singleTag)
                     capture.Fields["527:singleTaggedElement"] = 1;
                 return true;
             }
@@ -8578,12 +8865,12 @@ internal static partial class TfBlockDeserializer
                 return true;
             case (3935, "m_taggedId") when c.RootClassId == 527 && f is { Type: 14, Mods: 0, Ref: 180 }
                 && capture != null:
-                capture.Fields["3935:elementOrLinkId"] = ReadI32(c);
-                capture.Fields["3935:linkedElementId"] = ReadI32(c);
+                capture.Fields["3935:elementOrLinkId"] = ReadElementId(c);
+                capture.Fields["3935:linkedElementId"] = ReadElementId(c);
                 return true;
             case (3475, "m_taggedRoomElemId") when f is { Type: 14, Mods: 0, Ref: 180 } && capture != null:
-                capture.Fields["3475:roomOrLinkId"] = ReadI32(c);
-                capture.Fields["3475:linkedRoomId"] = ReadI32(c);
+                capture.Fields["3475:roomOrLinkId"] = ReadElementId(c);
+                capture.Fields["3475:linkedRoomId"] = ReadElementId(c);
                 return true;
             case (1740, "m_contentDocGUID") when f is { Type: 14, Mods: 0, Ref: 30 }
                 && c.RootClassId == 1772 && capture != null:
@@ -8598,7 +8885,7 @@ internal static partial class TfBlockDeserializer
                 return true;
             case (3702, "m_stairsLinkElementId") when f is { Type: 14, Mods: 0, Ref: 180 } && c.TailWalk:
             {
-                int host = ReadI32(c), link = ReadI32(c);
+                int host = ReadElementId(c), link = ReadElementId(c);
                 if (capture != null && host > 0 && link == -1) capture.Fields[FieldKey(f)] = host;
                 return true;
             }
@@ -8611,7 +8898,7 @@ internal static partial class TfBlockDeserializer
                 if (count > 100_000) throw Fail;
                 for (uint i = 0; i < count; i++)
                 {
-                    int host = ReadI32(c), link = ReadI32(c);
+                    int host = ReadElementId(c), link = ReadElementId(c);
                     if (host > 0 && link == -1) (capture.PartDividedElementIds ??= []).Add(host);
                 }
                 return true;
@@ -8622,7 +8909,7 @@ internal static partial class TfBlockDeserializer
             // (spaces, room tags and stair paths stopped on it in their root fields).
             case (180, "m_linkRef") when (c.ExactRoomNameExtraction || c.TailWalk)
                 && f.Type == 14 && f.Mods == 0 && f.Ref == 180:
-                ReadI32(c);
+                ReadElementId(c);
                 return true;
             // BaseRailing persists an empty override slot as a tagged null
             // [handle:u32=0][classTag:u16=0]. The generic polymorphic-container grammar
@@ -8658,13 +8945,17 @@ internal static partial class TfBlockDeserializer
             case (4098, "m_otherId0" or "m_otherId1")
                 when c.CutOutGeomStepQueueIndices != null:
             {
-                if (!c.CountedOtherIds)
+                // A file read by its own layout stores each side as the schema says: a count and that many (int, ElementId)
+                // pairs. The inline reading below only matches the Revit 2022 bytes of an empty side by chance.
+                bool counted = c.CountedOtherIds || FileViewActive;
+                if (!counted)
                 {
                     ReadInlineStruct(c, 322, queue, depth, capture);
                     return true;
                 }
                 uint pairs = ReadU32(c);
-                if (pairs != 0xFFFFFFFF && (pairs > 100_000 || !c.Take(checked((int)pairs * 8)))) throw Fail;
+                int pairSize = FileViewActive ? 4 + IdBytes : 8;
+                if (pairs != 0xFFFFFFFF && (pairs > 100_000 || !c.Take(checked((int)pairs * pairSize)))) throw Fail;
                 return true;
             }
             // JoinEndGStep payloads with an empty reverse history end after
@@ -8683,7 +8974,8 @@ internal static partial class TfBlockDeserializer
                 when c.LayoutSearch && c.CutOutGeomStepQueueIndices != null && c.CurrentDeferredClassId == f.Declaring:
             {
                 uint count = ReadU32(c);
-                if (count != 0xFFFFFFFF && (count > 100_000 || !c.Take(checked((int)count * 12)))) throw Fail;
+                // the element id of an entry is as wide as the file stores ids
+                if (count != 0xFFFFFFFF && (count > 100_000 || !c.Take(checked((int)count * (FileViewActive ? 8 + IdBytes : 12))))) throw Fail;
                 return true;
             }
             // RbsCurveGStep (the single non-BRep step of duct/pipe/conduit/cable tray curves) persists the four
@@ -8775,7 +9067,7 @@ internal static partial class TfBlockDeserializer
                 uint count = ReadU32(c);
                 if (count == 0xFFFFFFFF) return true;
                 if (count > 100_000
-                    || !c.Take(checked((int)count * c.CurrentTrackedCurveRecordSize)))
+                    || !c.Take(checked((int)count * (s_view.Value is { IdWidth: 8 } ? 24 : c.CurrentTrackedCurveRecordSize))))
                     throw Fail;
                 return true;
             }
@@ -8863,9 +9155,9 @@ internal static partial class TfBlockDeserializer
             }
             // GeomPositioningCell.m_locationLineOffsetData is an inline LocationLineOffsetData the schema does not
             // reference: owner back-reference u32, two XYZ offsets, three int[2], an ElementId[2] and a byte[2]
-            // (86 bytes).
+            // (86 bytes with 4-byte ids, 94 with 8-byte ids).
             case (2080, "m_locationLineOffsetData") when f.Type == 14 && f.Mods == 0 && f.Ref == null && f.Cnt == null:
-                if (!HasLocationLineOffsetDataSchema() || !c.Take(86)) throw Fail;
+                if (!HasLocationLineOffsetDataSchema() || !c.Take(78 + 2 * IdBytes)) throw Fail;
                 return true;
             // A RetouchTable owns an inline map of RetouchTableKey to RetouchTableRec. The recovered
             // schema omits the item class and the references for the two halves of the pair.
@@ -8891,12 +9183,12 @@ internal static partial class TfBlockDeserializer
                 return true;
             }
             case (265, "m_elemId" or "m_foreignRef") when f.Type == 14 && f.Mods == 0 && (f.Ref == null || f.Ref == 265):
-                if (!c.Take(4)) throw Fail;
+                if (!c.Take(IdBytes)) throw Fail;
                 return true;
             // Pick.m_ownerDBViewId is a bare signed ElementId; the R22 schema points it back at Pick itself, so the
             // generic reading would recurse into nested Picks.
             case (264, "m_ownerDBViewId") when f.Type == 14 && f.Mods == 0 && (f.Ref == null || f.Ref == 264):
-                if (!c.Take(4)) throw Fail;
+                if (!c.Take(IdBytes)) throw Fail;
                 return true;
             // PointElementReference.m_alternateHostGRef is an inline GeomRef the R22 schema leaves untyped. Read as a
             // polymorphic handle it consumed 4 of its 33 bytes (empty tag list) and shifted the rest of PointOnSketchData.
@@ -8975,18 +9267,18 @@ internal static partial class TfBlockDeserializer
             // i32, i32, f64. The schema names no type and 1289.second points
             // back at 1289, so the generic reading takes a polymorphic handle and stops the walk of every electrical instance.
             case (1285, "m_LargestMotorMap") when c.TailWalk && f.Type == 14 && f.Mods == 0 && f.Ref == null && f.Cnt == null:
-                if (!HasLargestMotorPairSchema() || !c.Take(16)) throw Fail;
+                if (!HasLargestMotorPairSchema() || !c.Take(8 + 2 * IdBytes)) throw Fail;
                 return true;
             // pair<ElementId, ElementId>.second is a bare ElementId; the schema points it back at the pair, which the
             // generic reading would recurse into (DocumentUnitsLink applies the same correction to its own walk).
             case (24, "second") when c.TailWalk && f.Type == 14 && f.Mods == 0 && f.Ref == 24:
-                if (!HasElementIdPairSchema() || !c.Take(4)) throw Fail;
+                if (!HasElementIdPairSchema() || !c.Take(IdBytes)) throw Fail;
                 return true;
             // GeomRef stores the foreign element reference as a bare signed ElementId.
             // The schema lacks its ElementId ref annotation, so treating -1 as the
             // polymorphic-object sentinel would consume the following geom tag.
             case (140, "m_foreignElemIdRef"):
-                if (!c.Take(4)) throw Fail;
+                if (!c.Take(IdBytes)) throw Fail;
                 return true;
             // FamSymHandleMgr's map entries are inline pair<GeomRef,
             // FamSymHandleData> records (class 1730); the schema omits that ref.
@@ -9002,7 +9294,7 @@ internal static partial class TfBlockDeserializer
                 return true;
             // pair<int, ElementId>.second is the bare ElementId value.
             case (322, "second"):
-                if (!c.Take(4)) throw Fail;
+                if (!c.Take(IdBytes)) throw Fail;
                 return true;
             // FamilyParams stores NamedParam values and its geometry-reference table
             // inline; the schema omits both concrete item references.
@@ -9034,15 +9326,24 @@ internal static partial class TfBlockDeserializer
             case (1052, "m_refPointsForNewViews"):
                 if (!c.Take(2 * 3 * 8)) throw Fail;
                 return true;
-            // WallType/CurtainRoofAttributes.m_bordMullions is a 16-byte t13 POD with Cnt=2. The generic
+            // WallType/CurtainRoofAttributes.m_bordMullions is a t13 POD with Cnt=2 (two ElementIds each: 16 bytes, 32 with 8-byte ids). The generic
             // fixed-array path applies Cnt both as the array length and as the POD width,
             // consuming 32 bytes and skipping past the authored m_function field.
             case (513, "m_bordMullions") when f.Type == 0x0D
                 && f.Mods == 0x10 && f.Cnt == 2:
             case (908, "m_bordMullions") when f.Type == 0x0D
                 && f.Mods == 0x10 && f.Cnt == 2:
-                if (!c.Take(2 * 8)) throw Fail;
+                if (!c.Take(4 * IdBytes)) throw Fail;
                 return true;
+            // SectionGraphicsViewDataRec.m_endVisLengths holds pairs of doubles (16 bytes); the generic type-13 stride would read 24
+            // and end the object past its data.
+            case (886, "m_endVisLengths") when FileViewActive && f.Type == 0x0D && f.Mods == 0x50:
+            {
+                uint count = ReadU32(c);
+                if (count == uint.MaxValue) return true;
+                if (count > 10_000 || !c.Take(checked((int)count * 16))) throw Fail;
+                return true;
+            }
             // R22 leaves the current CompoundStructure segment-reference vector's
             // record type unnamed. It persists the same three i32 fields described
             // by SegmentIdAndRefFaceKey, not polymorphic object handles. Consuming
@@ -9148,7 +9449,7 @@ internal static partial class TfBlockDeserializer
                 if (hdr == 0xFFFFFFFF)
                 {
                     if (c.Pos + 2 > c.End) throw Fail;
-                    ushort tag = BitConverter.ToUInt16(c.D, c.Pos); c.Pos += 2;
+                    ushort tag = CanonicalTag(BitConverter.ToUInt16(c.D, c.Pos)); c.Pos += 2;
                     if (!HasClass(tag)) throw Fail;
                     queue.Add((tag, 0xFFFFFFFF));
                 }
@@ -9200,6 +9501,14 @@ internal static partial class TfBlockDeserializer
             case (838, "m_referenceType") when c.RootClassId == 837:
                 if (!c.Take(4)) throw Fail;
                 return true;
+            // The file declares CurveElem.m_data as two pointers (class 839) where the 2022 table has one word and a hidden word behind
+            // m_referenceType (R1): the read by the file's structure takes the hidden word with m_data. The word the 2022 table calls
+            // m_famElemVisibility (the style of the curve, BUILDING_CURVE_GSTYLE) is the file's m_categoryId.
+            case (0x346, "m_referenceType") when Table.View != null:
+                return false;
+            case (0x346, "m_categoryId") when Table.View != null:
+                if (c.GStyle == int.MinValue && c.Pos + IdBytes <= c.End) c.GStyle = ReadIdAt(c.D, c.Pos);
+                return false;
             case (0x346, "m_referenceType"):                 // R1: field i32 + a hidden extra i32
                 if (!c.Take(8)) throw Fail;
                 return true;
@@ -9209,30 +9518,45 @@ internal static partial class TfBlockDeserializer
                 if (c.GStyle == int.MinValue) c.GStyle = flags;
                 return true;
             }
+            // A file that has its own layout stores the structure by it (its category id is as wide as its ids).
+            case (0x4DE, "m_GInfo") when Table.View != null && f.FileRef != null:
+            {
+                // The generic read walks the node; the style of a curve is the category the node stores (as for the 2022 layout).
+                var shape = GInfoLayout;
+                bool styled = c.Pos + shape.Size <= c.End
+                    && (BitConverter.ToUInt32(c.D, c.Pos + shape.Flags) & 0xFF00FF) == 0x080004;
+                // The cut outlines of a family that also stores other graphics nodes are not taken, as for the 2022 layout: the
+                // openings of its instances come from the placed cutter, the same in every release.
+                if (!styled && c.FamilyCutLoopQueueIndices != null && !c.ExactFamilyCutInputs) throw Fail;
+                if (c.GStyle == int.MinValue && styled)
+                    c.GStyle = ReadIdAt(c.D, c.Pos + shape.Category);
+                return false;
+            }
             case (0x4DE, "m_GInfo"):                          // R2: null or inline GInfo
             {
                 // The GNode layout is four raw32 fields, also in the own FamilySymbol FIFO.
+                // (a file of 64-bit ids stores the node wider, with its category first: the shape tells where each word is)
+                var node = GInfoLayout;
                 if (c.ExactFamilyCutInputs || c.TailWalk)
                 {
-                    if (!c.Take(16)) throw Fail;
+                    if (!c.Take(node.Size)) throw Fail;
                     return true;
                 }
                 if (c.CutOutGeomStepQueueIndices != null)
                 {
-                    if (c.Pos + 16 > c.End) throw Fail;
-                    int categoryId = BitConverter.ToInt32(c.D, c.Pos + 8);
+                    if (c.Pos + node.Size > c.End) throw Fail;
+                    int categoryId = ReadIdAt(c.D, c.Pos + node.Category);
                     if (categoryId < -3_000_000) throw Fail;
-                    c.Pos += 16;
+                    c.Pos += node.Size;
                     return true;
                 }
                 if (c.Pos + 4 > c.End) throw Fail;
-                uint inlineFlags = c.Pos + 16 <= c.End
-                    ? BitConverter.ToUInt32(c.D, c.Pos + 12) : 0;
+                uint inlineFlags = c.Pos + node.Size <= c.End
+                    ? BitConverter.ToUInt32(c.D, c.Pos + node.Flags) : 0;
                 if ((inlineFlags & 0xFF00FF) == 0x080004)
                 {
-                    if (!c.Take(8)) throw Fail;               // tag, control
-                    int gstyle = ReadI32(c);
-                    uint gflags = ReadU32(c);
+                    int gstyle = ReadIdAt(c.D, c.Pos + node.Category);
+                    c.Pos += node.Size;
                     if (c.GStyle == int.MinValue) c.GStyle = gstyle;
                     return true;
                 }
@@ -9246,10 +9570,10 @@ internal static partial class TfBlockDeserializer
                 if (n > 4096 || !c.Take((int)n * 24)) throw Fail;
                 return true;
             }
-            case (0x59, "m_info"):                            // R4: [count] x (i32,i32,u8)
+            case (0x59, "m_info"):                            // R4: [count] x (id,i32,u8)
             {
                 uint n = ReadU32(c);
-                if (n > 4096 || !c.Take((int)n * 9)) throw Fail;
+                if (n > 4096 || !c.Take((int)n * (IdBytes + 5))) throw Fail;
                 return true;
             }
             // CDJoinInfo uses inline ElementIdIndexPairSet, not a
@@ -9275,7 +9599,7 @@ internal static partial class TfBlockDeserializer
                     Span<(int Elem, int JEnd)> infos = ni <= 8 ? infoBuffer[..(int)ni] : new (int, int)[(int)ni];
                     for (uint k = 0; k < ni; k++)
                     {
-                        int elem = ReadI32(c);
+                        int elem = ReadElementId(c);
                         int jend = ReadI32(c);
                         if (!c.Take(1)) throw Fail;           // m_bTangent
                         infos[(int)k] = (elem, jend);
@@ -9297,10 +9621,10 @@ internal static partial class TfBlockDeserializer
                 }
                 return true;
             }
-            case (0x57, "m_sideAlignments"):                 // R6: [count] x 20 bytes
+            case (0x57, "m_sideAlignments"):                 // R6: [count] x 20 bytes (the id of each is wider in a 64-bit file)
             {
                 uint n = ReadU32(c);
-                if (n > 4096 || !c.Take((int)n * 20)) throw Fail;
+                if (n > 4096 || !c.Take((int)n * (16 + IdBytes))) throw Fail;
                 return true;
             }
             case (0x6C9, "m_endParams"):                      // GCurve: 2 f64 end params
@@ -9697,7 +10021,13 @@ internal static partial class TfBlockDeserializer
     {
         bool wallCut = IsSubclassOf(c.CurrentDeferredClassId, 1793);
         bool pairCut = IsSubclassOf(c.CurrentDeferredClassId, 678);
-        int requiredSize = wallCut ? 24 : pairCut ? 20 : 16;
+        // A file may store an owned pointer to extra data right behind the owner reference (GeomStep.m_oExtraData in 2025,
+        // m_oExtraDatas later); the fields of the step class itself follow it.
+        int extra = 0;
+        if ((wallCut || pairCut) && SerializationFields(c.CurrentDeferredClassId) is { } stepFields
+            && stepFields.Any(field => field.Name is "~m_oExtraData" or "~m_oExtraDatas"))
+            extra = tailStart + 16 + 4 <= c.End && BitConverter.ToUInt32(c.D, tailStart + 16) == 0 ? 4 : 6;
+        int requiredSize = (wallCut ? 24 : pairCut ? 20 : 16) + extra;
         if (tailStart < 0 || tailStart + requiredSize > c.End) return false;
 
         uint ownerReference = BitConverter.ToUInt32(c.D, tailStart + 12);
@@ -9705,8 +10035,33 @@ internal static partial class TfBlockDeserializer
         // step of an exactly consumed block has m_id >= 1, while chance matches of the owner word did not.
         if (ownerReference != 2 || (c.TailWalk && BitConverter.ToInt32(c.D, tailStart) <= 0)) return false;
         return wallCut
-            ? BitConverter.ToInt32(c.D, tailStart + 20) > 0
-            : !pairCut || BitConverter.ToInt32(c.D, tailStart + 16) > 0;
+            ? WallCutInstanceId(c, tailStart + 16 + extra) > 0
+            : !pairCut || BitConverter.ToInt32(c.D, tailStart + 16 + extra) > 0;
+    }
+
+    // The m_instId of a wall cut step, whose own fields start at position. A file read by its own layout says what comes first:
+    // 2024 and later store the byte array m_bIsTrueBooleanArr before it, so its place moves with the array's count.
+    private static int WallCutInstanceId(Cursor c, int position)
+    {
+        if (!FileViewActive) return BitConverter.ToInt32(c.D, position + 4);
+        if (SerializationFields(1793) is not { } fields) return 0;
+        foreach (var field in fields)
+        {
+            if (field.Declaring != 1793) continue;
+            if (field.Name == "m_instId") return position + 4 <= c.End ? BitConverter.ToInt32(c.D, position) : 0;
+            if (field is { Type: 1, Mods: 80 })
+            {
+                if (position + 4 > c.End) return 0;
+                uint count = BitConverter.ToUInt32(c.D, position);
+                position += 4;
+                if (count == 0xFFFFFFFF) continue;
+                if (count > c.End - position) return 0;
+                position += (int)count;
+            }
+            else if (FixedFieldSize(field, 0) is int size && size <= c.End - position) position += size;
+            else return 0;
+        }
+        return 0;
     }
 
     private static NamedParamRecord NamedParamOf(NativeParams item) => new(
@@ -9848,8 +10203,18 @@ internal static partial class TfBlockDeserializer
     {
         var sub = SerializationFields(cls) ?? throw Fail;
         if (depth > 40) throw Fail;
+        int start = c.Pos;
         foreach (var sf in sub) ReadField(c, sf, queue, depth + 1, capture);
+        CountEmptyItem(c, start);
     }
+
+    private static void CountEmptyItem(Cursor c, int start)
+    {
+        if (c.Pos == start && ++c.EmptyItems > MaxEmptyItems) throw Fail;
+    }
+
+    /// <summary>How many items without bytes one read may pass (see <see cref="Cursor.EmptyItems"/>).</summary>
+    internal const int MaxEmptyItems = 1_000_000;
 
     private static bool LooksLikePointerArray(Cursor c, int position)
     {
@@ -9859,7 +10224,7 @@ internal static partial class TfBlockDeserializer
         if (count > 4096 || position + 4 + 6 > c.End) return false;
         uint first = BitConverter.ToUInt32(c.D, position + 4);
         if (first == 0) return true;
-        return HasClass(BitConverter.ToUInt16(c.D, position + 8));
+        return HasClass(CanonicalTag(BitConverter.ToUInt16(c.D, position + 8)));
     }
 
     private static void ReadPtr(Cursor c, List<(ushort, uint)> queue)
@@ -9868,7 +10233,7 @@ internal static partial class TfBlockDeserializer
         lastPolyClass = 0;
         if (v == 0) return;
         if (c.Pos + 2 > c.End) throw Fail;
-        ushort cls = BitConverter.ToUInt16(c.D, c.Pos); c.Pos += 2;
+        ushort cls = CanonicalTag(BitConverter.ToUInt16(c.D, c.Pos)); c.Pos += 2;
         lastPolyClass = cls == 0 ? -1 : cls;
         // Class tag zero is an unresolved/external persistent pointer. It owns no
         // deferred payload in this block, but the explicit tag is still serialized.
@@ -9888,7 +10253,7 @@ internal static partial class TfBlockDeserializer
         lastPolyClass = v == 0 ? 0 : -1;
         if (v == 0 || v != 0xFFFFFFFF) return v; // null or plain handle
         if (c.Pos + 2 > c.End) throw Fail;
-        ushort cls = BitConverter.ToUInt16(c.D, c.Pos); c.Pos += 2;
+        ushort cls = CanonicalTag(BitConverter.ToUInt16(c.D, c.Pos)); c.Pos += 2;
         lastPolyClass = cls;
         if (cls == 4) { ReadGInfo(c); return v; }
         if (!HasClass(cls)) throw Fail;
