@@ -243,7 +243,8 @@ internal static class FamilyRecordReader
     {
         var symbols = (relations.Symbols ?? []).ToDictionary(symbol => symbol.Id);
         var wanted = new SortedSet<long>();
-        foreach (var instance in relations.Instances!.Where(instance => instance.Shown))
+        var shown = relations.Instances!.Where(instance => instance.Shown).ToList();
+        foreach (var instance in shown)
             foreach (int id in new[] { instance.SymbolId, instance.MasterSymbolId }.Distinct())
             {
                 if (!symbols.TryGetValue(id, out var symbol)) return (null, $"symbol {id} of the instance {instance.Id} is not read");
@@ -252,12 +253,13 @@ internal static class FamilyRecordReader
         // A parameter that chooses the type of an instance can give it a symbol of another family: that family is read too, where it
         // can be, and an instance that is given it in a type the family is not read for is refused there.
         var chosen = new SortedSet<long>();
-        foreach (var association in relations.Associations.Where(a => a.ElementPropertyId == -1
-                     && relations.Instances!.Any(instance => instance.Shown && instance.Id == a.ElementId)))
-            foreach (var type in types?.Types ?? [])
-                if (type.Parameters.FirstOrDefault(p => p.Id == association.FamilyParameterId)?.Value is int symbolId
-                        && symbols.TryGetValue(symbolId, out var other) && !wanted.Contains(other.FamilyId))
-                    chosen.Add(other.FamilyId);
+        var selectors = relations.Associations.Where(a => a.ElementPropertyId == -1).ToLookup(a => a.ElementId);
+        foreach (var instance in shown)
+            foreach (var association in FamilyNested.TypeSelectors(selectors[instance.Id], symbols[instance.SymbolId], symbols[instance.MasterSymbolId]))
+                foreach (var type in types?.Types ?? [])
+                    if (type.Parameters.FirstOrDefault(p => p.Id == association.FamilyParameterId)?.Value is int symbolId
+                            && symbols.TryGetValue(symbolId, out var other) && !wanted.Contains(other.FamilyId))
+                        chosen.Add(other.FamilyId);
         var (loaded, error) = NestedFamilies.Read(root, currentCopies, ownerId, block);
         if (error != null) return (null, "the families loaded into the family are not read: " + error);
 
@@ -336,6 +338,8 @@ internal static class FamilyRecordReader
             var (walker, family, bodies) = WalkFamilyRecord(root, ownerId, currentCopies, block, StandaloneFamilyParameterWriter.CaptureKey);
 
             var (stored, saved) = FamilyTypeTable.Read(walker, family);
+            (stored, saved) = FamilyTypeTable.OfLoaded(stored, saved, block,
+                () => LoadedFamilyParameterWriter.ReadStore(walker, family, "FamilyBase.m_familyParams"));
             if (stored.Length == 0) return (null, null);
             var definitions = new Dictionary<long, TypeParameter>();
             var types = stored.Select(type =>
@@ -379,16 +383,12 @@ internal static class FamilyRecordReader
             && value.Value(StorageType.Integer).Integer == other.Value(StorageType.Integer).Integer;
     }
 
-    /// <summary>The kind of value a parameter of the document holds (none when its definition is not read exactly).</summary>
-    internal static StorageType StorageOf(WideBlockWalker walker, Dictionary<long, byte[]?> bodies, ElementIdMap? ids, long id) =>
-        Describe(walker, bodies, ids, id).Storage;
-
     /// <summary>What every type says alike about one parameter.</summary>
-    private sealed record TypeParameter(int Key, Definition Definition, StorageType Storage, Parameter.Metadata? Units);
+    internal sealed record TypeParameter(int Key, Definition Definition, StorageType Storage, Parameter.Metadata? Units);
 
     /// <summary>A parameter of the family is described by its definition record; one that is not read exactly keeps only its
     /// id. A built-in parameter has a kind of value only when that kind is established.</summary>
-    private static TypeParameter Describe(WideBlockWalker walker, Dictionary<long, byte[]?> bodies, ElementIdMap? ids, long id)
+    internal static TypeParameter Describe(WideBlockWalker walker, Dictionary<long, byte[]?> bodies, ElementIdMap? ids, long id)
     {
         if (id < 0)
         {

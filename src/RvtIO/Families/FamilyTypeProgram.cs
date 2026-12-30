@@ -90,11 +90,27 @@ internal static class FamilyTypeProgram
             [.. state.Stored.Select(face => (face.Key, Parameter: state.FinishOf(face.Key.ElementId, face.Key.Face),
                 Material: materialOf(face.Value), Fallback: materialOf(ElementMeshes.Given(face.Value, null))))];
         var placed = nested.ToDictionary(pair => pair.Key, pair => PlacedFaces(pair.Value, materialOf));
+        // A parameter that chooses the type of an instance may give it another loaded family: the state it has then. It needs the
+        // matched faces of that state, even when its geometry is shared. Write those faces once for all types using it.
+        var variantIndexes = new Dictionary<NestedPlacementState, int>(ReferenceEqualityComparer.Instance);
+        (NestedPlacementState State, int? Variant, (IReadOnlyDictionary<long, double>? Values, RvtFamilyRefusal? Refusal) Given) Chosen(
+            NestedPlacementState state, FamilyPlacement placement, FamilyRecords host, IReadOnlyDictionary<long, double> values)
+        {
+            var (chosen, standing) = state.For(placement, host, values);
+            int? variant = null;
+            if (!ReferenceEquals(chosen, state))
+            {
+                if (!variantIndexes.TryGetValue(chosen, out int index))
+                    variantIndexes.Add(chosen, index = variantIndexes.Count);
+                variant = index;
+            }
+            return (chosen, variant, FamilyNested.Values(chosen.Shape, standing, host, values));
+        }
         // What the host gives each instance of a loaded family in each type that shows it, or why it gives it nothing.
         var given = types.Select(values => model.Placements
             .Where(placement => nested.ContainsKey(placement.ElementId) && ElementMeshes.IsShown(placement, values))
             .ToDictionary(placement => placement.ElementId,
-                placement => FamilyNested.Values(nested[placement.ElementId].Shape, placement, records!, values))).ToList();
+                placement => Chosen(nested[placement.ElementId], placement, records!, values))).ToList();
         // The instances inside a loaded family that holds some: their stored faces, by the instance and the one inside it.
         IEnumerable<(int Outer, int Inner, NestedPlacementState State)> Insides() => nested.SelectMany(pair =>
             (pair.Value.Shape.Inner?.Prepared.Nested ?? new Dictionary<int, NestedPlacementState>())
@@ -102,34 +118,27 @@ internal static class FamilyTypeProgram
         var insidePlaced = Insides().ToDictionary(item => (item.Outer, item.Inner), item => PlacedFaces(item.State, materialOf));
         // What an instance with instances inside it gives each of them in each type, or why it gives nothing: for those that the
         // numbers of the instance show.
-        // A parameter that chooses the type of an instance may give it the drawing of another loaded family: the state it has then.
-        // It needs the matched faces of that state, even when its geometry is shared. Write those faces once for all types using it.
-        var variantIndexes = new Dictionary<NestedPlacementState, int>(ReferenceEqualityComparer.Instance);
-        var insideGiven = given.Select(type => Insides().Where(item => type.TryGetValue(item.Outer, out var own) && own.Values != null
-                && nested[item.Outer].Shape.Model.Placements.Any(inner => inner.ElementId == item.Inner && ElementMeshes.IsShown(inner, own.Values)))
-            .ToDictionary(item => (item.Outer, item.Inner), item =>
-            {
-                var records = nested[item.Outer].Shape.Inner!.Records;
-                var (chosen, standing) = item.State.For(nested[item.Outer].Shape.Model.Placements.Single(inner => inner.ElementId == item.Inner),
-                    records, type[item.Outer].Values!);
-                int? variant = null;
-                if (!ReferenceEquals(chosen, item.State))
-                {
-                    if (!variantIndexes.TryGetValue(chosen, out int index))
-                        variantIndexes.Add(chosen, index = variantIndexes.Count);
-                    variant = index;
-                }
-                return (State: chosen, Variant: variant, Given: FamilyNested.Values(chosen.Shape, standing, records, type[item.Outer].Values!));
-            })).ToList();
+        // The instances inside a chosen variant are none: a variant of a computed family holds plain forms only.
+        var insideGiven = given.Select(type => Insides().Where(item => type.TryGetValue(item.Outer, out var own) && own.Given.Values != null
+                && nested[item.Outer].Shape.Model.Placements.Any(inner => inner.ElementId == item.Inner && ElementMeshes.IsShown(inner, own.Given.Values)))
+            .ToDictionary(item => (item.Outer, item.Inner), item => Chosen(item.State,
+                nested[item.Outer].Shape.Model.Placements.Single(inner => inner.ElementId == item.Inner),
+                nested[item.Outer].Shape.Inner!.Records, type[item.Outer].Given.Values!))).ToList();
         var variantFaces = variantIndexes.OrderBy(pair => pair.Value).Select(pair => PlacedFaces(pair.Key, materialOf)).ToList();
         candidates = candidates.Concat(placed.SelectMany(instance => instance.Value.Where(face => face.Parameter != null)
-                .SelectMany(face => given.Select(type => type.TryGetValue(instance.Key, out var item) && item.Values != null
-                    ? (int)item.Values[face.Parameter!.Value] : 0))))
+                .SelectMany(face => given.Select(type => type.TryGetValue(instance.Key, out var item)
+                    && item.Variant == null && item.Given.Values != null
+                    ? (int)item.Given.Values[face.Parameter!.Value] : 0))))
             .Concat(insidePlaced.SelectMany(instance => instance.Value.Where(face => face.Parameter != null)
                 // A drawing variant supplies its own face materials through variantFaces, not the saved state's parameters.
                 .SelectMany(face => insideGiven.Select(type => type.TryGetValue(instance.Key, out var item)
                     && item.Variant == null && item.Given.Values != null
                     ? (int)item.Given.Values[face.Parameter!.Value] : 0))))
+            // The faces of another loaded family take their materials by the parameters of that family.
+            .Concat(given.SelectMany(type => type.Values).Concat(insideGiven.SelectMany(type => type.Values))
+                .Where(item => item.Variant != null && item.Given.Values != null)
+                .SelectMany(item => item.State.Stored.Keys.Select(face => item.State.FinishOf(face.ElementId, face.Face)).OfType<long>()
+                    .Select(parameter => (int)item.Given.Values![parameter])))
             .Distinct().Where(id => id > 0 && isMaterial(id)).Order().ToList();
         // An instance taken from the file has its triangles already: a page only moves them. One that takes a material has them
         // by what gives its faces one without, in whose place a page puts that of the type.
@@ -143,7 +152,7 @@ internal static class FamilyTypeProgram
                 face.Parameter == null ? new[] { face.Material } : [face.Fallback])))
             .Concat(carried.Values.SelectMany(instance => instance.Meshes.Select(mesh => mesh.MaterialId)))
             .Concat(model.Frozen.Values.SelectMany(held => held.Select(materialOf)))
-            .Concat(variantFaces.SelectMany(instance => instance.Select(face => face.Material)))
+            .Concat(variantFaces.SelectMany(instance => instance.Select(face => face.Parameter == null ? face.Material : face.Fallback)))
             .Where(id => id > 0).Distinct().Order().ToList();
 
         var stream = new MemoryStream();
@@ -221,11 +230,14 @@ internal static class FamilyTypeProgram
                     json.WriteStartObject(Id(placement.ElementId));
                     if (nested.TryGetValue(placement.ElementId, out var state))
                     {
-                        var (own, refusal) = given[index][placement.ElementId];
+                        var (chosenState, chosenVariant, (own, refusal)) = given[index][placement.ElementId];
+                        // The shape a parameter that chooses the type gives the instance, where it is not the stored one.
+                        if (chosenState.Shape != state.Shape) json.WriteNumber("shape", shapes.IndexOf(chosenState.Shape));
+                        if (chosenVariant is int other) json.WriteNumber("variant", other);
                         if (own == null) Refusal(refusal!);
                         else
                         {
-                            Values("values", ReadBy(state.Shape.Model).Where(own.ContainsKey).Select(id => KeyValuePair.Create(id, own[id])));
+                            Values("values", ReadBy(chosenState.Shape.Model).Where(own.ContainsKey).Select(id => KeyValuePair.Create(id, own[id])));
                             // What it gives the instances inside it.
                             if (state.Shape.Inner != null)
                             {

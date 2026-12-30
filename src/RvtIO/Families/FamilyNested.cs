@@ -10,7 +10,15 @@ namespace RvtIO.Families;
 /// size tables that give its parameters, and the numbers its types store.</summary>
 internal sealed class NestedShape
 {
-    internal required LoadedFamily Link { get; init; }
+    internal required LoadedFamily Link { get; set; }
+
+    /// <summary>The same loaded family with the ids of the host paired with its ids as <paramref name="link"/> says.</summary>
+    internal NestedShape Relinked(LoadedFamily link)
+    {
+        var copy = (NestedShape)MemberwiseClone();
+        copy.Link = link;
+        return copy;
+    }
 
     internal required FamilyModel Model { get; init; }
 
@@ -98,21 +106,76 @@ internal static class FamilyNested
     internal static FamilyRecords WithoutIdleTexts(FamilyRecords records, IReadOnlyList<NestedFamilyData>? nested,
         RvtFamilyTypes types, IReadOnlyList<NestedFamilyData>? unshown = null)
     {
-        var documents = (nested ?? []).Concat(unshown ?? []);
-        var families = (records.Symbols ?? []).ToDictionary(symbol => symbol.Id, symbol => symbol.FamilyId);
-        bool Idle(FamilyAssociation association, int symbol) => GivesText(types, association.FamilyParameterId)
-            && families.TryGetValue(symbol, out long family)
-            && documents.SingleOrDefault(candidate => candidate.Link.HostFamilyId == family) is { } loaded
-            && loaded.Link.HostToNested.TryGetValue(association.ElementPropertyId, out long target)
-            && loaded.Formulas.IsText(target) && !Uses(loaded, target);
-        var placed = (records.Instances ?? []).ToDictionary(instance => instance.Id, instance => instance.SymbolId);
-        var associations = records.Associations.Where(a => !(placed.TryGetValue(a.ElementId, out int symbol) && Idle(a, symbol))).ToList();
-        var symbols = records.Symbols?.Select(s => s with { Associations = [.. s.Associations.Where(a => !Idle(a, s.Id))] }).ToList();
+        var documents = (nested ?? []).Concat(unshown ?? []).ToList();
+        var symbols = (records.Symbols ?? []).ToDictionary(symbol => symbol.Id);
+        var instances = records.Instances ?? [];
+        var placed = instances.ToDictionary(instance => instance.Id);
+        NestedFamilyData? Loaded(long family) => documents.SingleOrDefault(candidate => candidate.Link.HostFamilyId == family);
+        var swappedPairs = new Dictionary<(long Saved, long Chosen), Dictionary<long, long>>();
+        Dictionary<long, long> Pairs(NestedFamilyData saved, NestedFamilyData chosen)
+        {
+            var key = (saved.Link.HostFamilyId, chosen.Link.HostFamilyId);
+            if (!swappedPairs.TryGetValue(key, out var pairs)) swappedPairs.Add(key, pairs = SwappedPairs(saved, chosen));
+            return pairs;
+        }
+        // The symbols a type of the host gives an instance: the saved and master ones and those choosing its symbol pick.
+        var choosing = records.Associations.Where(association => association.ElementPropertyId == -1).ToLookup(association => association.ElementId);
+        HashSet<int>? Wanted(FamilyInstanceRecord instance)
+        {
+            var wanted = new HashSet<int> { instance.SymbolId, instance.MasterSymbolId };
+            var choices = TypeSelectors(choosing[instance.Id], symbols.GetValueOrDefault(instance.SymbolId),
+                symbols.GetValueOrDefault(instance.MasterSymbolId));
+            foreach (var chooser in choices)
+                foreach (var type in types.Types)
+                    if (type.Parameters.FirstOrDefault(parameter => parameter.Id == chooser.FamilyParameterId)?.Value is int chosen)
+                        wanted.Add(chosen);
+                    else return null;
+            return wanted;
+        }
+        var wantedByInstance = instances.ToDictionary(instance => instance.Id, Wanted);
+        var usedBy = instances.SelectMany(instance => new[] { instance.SymbolId, instance.MasterSymbolId }.Distinct()
+                .Select(symbol => (Symbol: symbol, Instance: instance)))
+            .ToLookup(item => item.Symbol, item => item.Instance);
+        bool Idle(FamilyAssociation association, int symbol, HashSet<int>? wanted)
+        {
+            if (wanted == null || !GivesText(types, association.FamilyParameterId)
+                || !symbols.TryGetValue(symbol, out var original) || Loaded(original.FamilyId) is not { } saved) return false;
+            foreach (int active in wanted)
+            {
+                if (!symbols.TryGetValue(active, out var selected) || Loaded(selected.FamilyId) is not { } loaded) return false;
+                var pairs = ReferenceEquals(loaded, saved) ? saved.Link.HostToNested : Pairs(saved, loaded);
+                if (!pairs.TryGetValue(association.ElementPropertyId, out long text) || !loaded.Formulas.IsText(text)
+                    || Uses(loaded, text)) return false;
+            }
+            return true;
+        }
+        // A symbol association is kept where a selectable shape of an instance using the symbol reads the same text.
+        HashSet<int>? WantedForSymbol(FamilySymbolRecord symbol)
+        {
+            var wanted = new HashSet<int> { symbol.Id };
+            foreach (var instance in usedBy[symbol.Id])
+                if (wantedByInstance[instance.Id] is not { } active) return null;
+                else wanted.UnionWith(active);
+            return wanted;
+        }
+        var associations = records.Associations.Where(association =>
+            !(placed.TryGetValue(association.ElementId, out var instance) && wantedByInstance[instance.Id] is { } wanted
+                && Idle(association, instance.SymbolId, wanted))).ToList();
+        var cleanedSymbols = records.Symbols?.Select(symbol =>
+        {
+            var wanted = WantedForSymbol(symbol);
+            var used = symbol.Associations.Where(a => !Idle(a, symbol.Id, wanted)).ToList();
+            return used.Count == symbol.Associations.Count ? symbol : symbol with
+            {
+                Associations = used,
+                OriginalAssociations = symbol.OriginalAssociations ?? symbol.Associations,
+            };
+        }).ToList();
         // A text a loaded family uses is given to it by the text of each type of the host.
-        var texts = associations.Concat(symbols?.SelectMany(s => s.Associations) ?? []).Select(a => a.FamilyParameterId).Distinct()
+        var texts = associations.Concat(cleanedSymbols?.SelectMany(s => s.Associations) ?? []).Select(a => a.FamilyParameterId).Distinct()
             .Where(id => GivesText(types, id))
             .ToDictionary(id => id, id => (IReadOnlyList<string>)[.. types.Types.Select(type => TextOf(type, id)).Distinct()]);
-        return records with { Associations = associations, Symbols = symbols, HostTexts = texts };
+        return records with { Associations = associations, Symbols = cleanedSymbols, HostTexts = texts };
     }
 
     // Whether a loaded family does anything with a text: a formula of it names it, or it passes it on to what it holds.
@@ -372,6 +435,86 @@ internal static class FamilyNested
         sweep.Path.All(point => Enumerable.Range(1, 2).Select(step => (sweep.Steps[0].Axis + step) % 3)
             .All(axis => Math.Abs(positions[axis == 0 ? point.X : axis == 1 ? point.Y : point.Z]) <= SavedTolerance));
 
+    /// <summary>The shape of another loaded family that a parameter choosing the type of an instance gives it, with the parameters
+    /// the host gives the instance paired by name, as Revit hands them on from the saved family to the chosen one; null where
+    /// what the instance has then is not known. A face of the shape takes the material the document stores for it, so a material
+    /// parameter of it must be one the host gives, and the shape is of plain forms only.</summary>
+    internal static NestedShape? Swapped(NestedShape shape, NestedShape was, NestedFamilyData saved, NestedFamilyData chosen,
+        FamilySymbolRecord symbol, FamilyPlacement placement, FamilyRecords host, Func<GeoFace, int> materialOf)
+    {
+        if (shape is not { Imports.Count: 0, Inner: null, IsCutter: false, TurnedBy: null, Matched.Count: > 0 }
+            || shape.Model.Combinations.Count > 0
+            || was is not { Imports.Count: 0, Inner: null, IsCutter: false, TurnedBy: null }
+            || placement is not { Array: null, Turn: null, Spin: null, Leg: null }
+            || saved.Data.Types is not { Types.Count: > 0 } || chosen.Data.Types is not { Types.Count: > 0 })
+            return null;
+        var pairs = SwappedPairs(saved, chosen);
+        var swapped = shape.Relinked(chosen.Link with { HostToNested = pairs });
+        // The selector belongs to the original placement, not to the bindings forwarded into the chosen family.
+        var own = host.Symbols!.Single(item => item.Id == placement.SymbolId);
+        IEnumerable<(long, long)> Bound(IEnumerable<FamilyAssociation> associations) => Paired(associations
+            .Where(a => a.ElementPropertyId != -1).Select(a => a with
+            { ElementPropertyId = pairs.GetValueOrDefault(a.ElementPropertyId, a.ElementPropertyId) }));
+        // An identical binding can be idle on only one side. Check the original bindings too, but only forward the live ones.
+        if (!Bound(symbol.Associations).SequenceEqual(Bound(SymbolAssociations(placement, host)))
+            && !Bound(symbol.OriginalAssociations ?? symbol.Associations)
+                .SequenceEqual(Bound(SymbolAssociations(placement, host, beforePruning: true)))) return null;
+        // An instance keeps its own numbers when its type changes, and which those are is not read: each number of the instance
+        // that nothing gives must be one the chosen symbol holds, and the same where the saved family had it.
+        var given = GivenByHost(swapped, placement with { SymbolId = symbol.Id, MasterSymbolId = symbol.Id }, host);
+        var holds = Typed(swapped, symbol);
+        var had = Typed(was, own);
+        var former = saved.Link.HostToNested.Where(pair => pairs.ContainsKey(pair.Key) && saved.Formulas.Defines(pair.Value))
+            .ToLookup(pair => pairs[pair.Key], pair => pair.Value);
+        var savedByName = saved.Formulas.Declarations.Values.Where(row => !string.IsNullOrEmpty(row.Name)).ToLookup(row => row.Name);
+        foreach (var parameter in chosen.Formulas.Declarations.Values)
+        {
+            long id = parameter.Id;
+            if (!parameter.Instance || given.Contains(id) || parameter.Formula != null || parameter.Reporting)
+                continue;
+            if (parameter.Storage is not (StorageType.Double or StorageType.Integer))
+            {
+                // A formula reading an unbound text or element ID would take it from the document, not the instance.
+                if (chosen.Formulas.Reads(id)) return null;
+                continue;
+            }
+            // The saved family has it too where one of its parameters is paired with it, by name or by being the same shared one.
+            if (!holds.TryGetValue(id, out double value) || !double.IsFinite(value)
+                || former[id].Concat(savedByName[parameter.Name].Where(row => SameDeclaration(row, parameter)).Select(row => row.Id))
+                    .Any(old => !had.TryGetValue(old, out double before) || before != value))
+                return null;
+        }
+        // The material of a face that a parameter gives is that of the type of the document, unless the host gives it. One the face
+        // or its graphics style has is named by an id of the document of the chosen family, which means another element in the host.
+        // Whether a chosen graphics style gives a material there cannot be told from the host styles, so it is refused.
+        if (swapped.Matched.Any(face => (swapped.FinishOf(face.ElementId, face.Key) is long finish ? !given.Contains(finish)
+                    : face.Face.RenderStyleId is > 0 || face.Face.NestedRenderStyleId is > 0)
+                || face.Face.GeometryStyle > 0))
+            return null;
+        return swapped;
+    }
+
+    // The parameters of the chosen family paired with the host's: its own pairs, with shared self-pairs it does not define left
+    // out, and the saved family's paired by name where the chosen family does not name the host id.
+    private static Dictionary<long, long> SwappedPairs(NestedFamilyData saved, NestedFamilyData chosen)
+    {
+        var pairs = chosen.Link.HostToNested.Where(pair => pair.Key != pair.Value || chosen.Formulas.Defines(pair.Value))
+            .ToDictionary(pair => pair.Key, pair => pair.Value);
+        var named = chosen.Formulas.Declarations.Values.Where(row => !string.IsNullOrEmpty(row.Name)).ToLookup(row => row.Name);
+        var former = saved.Formulas.Declarations;
+        foreach (var (id, inner) in saved.Link.HostToNested)
+            if (!pairs.ContainsKey(id) && former.TryGetValue(inner, out var parameter) && named[parameter.Name].ToArray() is [var same]
+                && SameDeclaration(parameter, same)
+                // One the chosen family calculates or measures takes nothing from the host.
+                && same.Formula == null && !same.Reporting)
+                pairs.Add(id, same.Id);
+        return pairs;
+    }
+
+    private static bool SameDeclaration(FamilyFormulas.Row first, FamilyFormulas.Row second) =>
+        first.Storage != StorageType.None && first.Storage == second.Storage && first.SpecType == second.SpecType
+        && first.Instance == second.Instance;
+
     private static IEnumerable<(long, long)> Paired(IEnumerable<FamilyAssociation> associations) =>
         associations.Select(association => (association.ElementPropertyId, association.FamilyParameterId)).Distinct().Order();
 
@@ -478,6 +621,7 @@ internal static class FamilyNested
         long chooser = 0;
         foreach (var association in AssociationsOf(placement, host))
         {
+            if (placement.SelectionResolved && association.ElementPropertyId == -1) continue;
             string parameter = association.FamilyParameterId.ToString(CultureInfo.InvariantCulture);
             if (!hostValues.TryGetValue(association.FamilyParameterId, out double value)) return No("underdetermined", parameter);
             // A text of the host is the place of that text among those of the types (see FamilyRecords.HostTexts).
@@ -523,7 +667,10 @@ internal static class FamilyNested
             }
         foreach (var (id, text) in fromSymbol) texts[id] = text;
         var typed = Typed(shape, taken);
-        if (Untyped(shape, typed, input, chosen == placement.SymbolId, taken.Name) is not { } untyped)
+        // Resolving a replacement selector does not prove the replacement symbol's stored values. Imported drawings
+        // still use their document's checked placement and fixed geometry, not recomputed forms.
+        bool savedSymbol = chosen == placement.SymbolId && (!placement.SelectionResolved || shape.Imports.Count > 0);
+        if (Untyped(shape, typed, input, savedSymbol, taken.Name) is not { } untyped)
             return No("unsupported-construct", $"{shape.Types.Count} types of the family of instance {instance}");
         if (chosen != placement.SymbolId)
         {
@@ -628,11 +775,25 @@ internal static class FamilyNested
     internal static int Chosen(FamilyPlacement placement, FamilyRecords host, IReadOnlyDictionary<long, double> values)
     {
         int chosen = placement.SymbolId;
-        foreach (var association in AssociationsOf(placement, host).Where(association => association.ElementPropertyId == -1))
-            if (values.TryGetValue(association.FamilyParameterId, out double value) && value != placement.SymbolId && value != placement.MasterSymbolId)
+        foreach (var association in TypeSelectors(placement, host))
+        {
+            // Leave an unresolved choice on the original placement, where Values reports the missing input.
+            if (!values.TryGetValue(association.FamilyParameterId, out double value)) return placement.SymbolId;
+            if (value != placement.SymbolId && value != placement.MasterSymbolId)
                 chosen = (int)value;
+        }
         return chosen;
     }
+
+    internal static IEnumerable<FamilyAssociation> TypeSelectors(FamilyPlacement placement, FamilyRecords host) =>
+        TypeSelectors(host.Associations.Where(a => a.ElementId == placement.ElementId),
+            host.Symbols?.FirstOrDefault(symbol => symbol.Id == placement.SymbolId),
+            host.Symbols?.FirstOrDefault(symbol => symbol.Id == placement.MasterSymbolId));
+
+    /// <summary>Selectors in evaluation order: the instance, its saved symbol and its master symbol.</summary>
+    internal static IEnumerable<FamilyAssociation> TypeSelectors(IEnumerable<FamilyAssociation> instance,
+        FamilySymbolRecord? saved, FamilySymbolRecord? master) => instance.Concat(saved?.Associations ?? [])
+        .Concat(saved?.Id == master?.Id ? [] : master?.Associations ?? []).Where(a => a.ElementPropertyId == -1).Distinct();
 
     /// <summary>The parameters of the loaded family that parameters of the host give the instance.</summary>
     internal static HashSet<long> GivenByHost(NestedShape shape, FamilyPlacement placement, FamilyRecords host) =>
@@ -1021,9 +1182,11 @@ internal static class FamilyNested
             .Concat(SymbolAssociations(placement, host))
             .Distinct();
 
-    private static IEnumerable<FamilyAssociation> SymbolAssociations(FamilyPlacement placement, FamilyRecords host) =>
+    private static IEnumerable<FamilyAssociation> SymbolAssociations(FamilyPlacement placement, FamilyRecords host,
+        bool beforePruning = false) =>
         new[] { placement.SymbolId, placement.MasterSymbolId }.Distinct()
-            .SelectMany(id => host.Symbols!.Single(symbol => symbol.Id == id).Associations);
+            .Select(id => host.Symbols!.Single(symbol => symbol.Id == id))
+            .SelectMany(symbol => beforePruning ? symbol.OriginalAssociations ?? symbol.Associations : symbol.Associations);
 
     /// <summary>The faces of the loaded family in the frame of the host, for each form and face of its model: the point of
     /// the loaded family <c>p</c> stands at <c>origin + Σ p[c]·basis[c]</c>. A mirror turns the corners of a face the other

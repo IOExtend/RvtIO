@@ -236,6 +236,141 @@ public sealed class FamilyNestedTypeTests
         Assert.Equal(left, FamilyNested.WithoutIdleTexts(host, [nested], types).Associations.Count);
     }
 
+    // A host text that the saved family ignores is idle only per active shape: when a type chooses another family whose
+    // formula reads the same caption, the association is kept; a family that does not read it, or is not selected, is idle.
+    [Theory]
+    [InlineData(true, true, true)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(false, false, false)]
+    public void ATextIsKeptOnlyWhereAnActiveShapeReadsIt(bool chosenSelected, bool chosenReads, bool kept)
+    {
+        var (host, saved, chosen, types) = SelectableText(chosenReads, chosenSelected);
+
+        var cleaned = FamilyNested.WithoutIdleTexts(host, [saved, chosen], types);
+
+        Assert.Equal(kept, cleaned.Associations.Any(a => a.ElementPropertyId == HostCaption));
+        Assert.Equal(kept, cleaned.HostTexts.ContainsKey(Caption));
+    }
+
+    [Fact]
+    public void AChooserOnTheSymbolKeepsTheCaptionUsedByTheSelectedFamily()
+    {
+        var (host, saved, chosen, types) = SelectableText(chosenReads: true, chosenSelected: true);
+        var chooser = host.Associations.Single(a => a.ElementPropertyId == -1);
+        host = host with
+        {
+            Associations = [.. host.Associations.Where(a => a != chooser)],
+            Symbols = [.. host.Symbols!.Select(symbol => symbol.Id == Saved ? symbol with { Associations = [chooser] } : symbol)],
+        };
+
+        var cleaned = FamilyNested.WithoutIdleTexts(host, [saved, chosen], types);
+
+        Assert.Contains(cleaned.Associations, a => a.ElementPropertyId == HostCaption);
+        Assert.Equal("given", Assert.Single(cleaned.HostTexts[Caption]));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void MatchingSymbolBindingsSurvivePruningEvenWhenOnlyTheSavedFamilyReadsTheText(bool chosenReads)
+    {
+        var (host, saved, chosen, types) = SelectableText(chosenReads, chosenSelected: true);
+        var walk = new WideBlockWalker.Walk();
+        walk.Captures.Add(new("formula-reference", default, Caption, 0, null, false, 0, "ParameterExpression", "formula-reference"));
+        saved = saved with { Formulas = new FamilyFormulas(null!, walk, saved.Formulas.Declarations.ToDictionary(), []) };
+        chosen = chosen with { Link = chosen.Link with { HostToNested = new Dictionary<long, long> { [HostCaption] = 14 } } };
+        host = host with
+        {
+            Associations = [.. host.Associations.Where(a => a.ElementPropertyId == -1)],
+            Symbols = [.. host.Symbols!.Select(symbol => symbol with { Associations = [new(symbol.Id, HostCaption, Caption)] })],
+        };
+        var cleaned = FamilyNested.WithoutIdleTexts(host, [saved, chosen], types);
+        var selected = cleaned.Symbols!.Single(symbol => symbol.Id == Other);
+        Assert.Single(cleaned.Symbols!.Single(symbol => symbol.Id == Saved).Associations);
+        Assert.Equal(chosenReads, selected.Associations.Count != 0);
+        var values = new Dictionary<long, double>();
+        var shape = new NestedShape
+        {
+            Link = chosen.Link, Model = new FamilyModel([], [], []), Formulas = chosen.Formulas,
+            TypeValues = values, Types = [values], Matched = [(Solid, default, new GeoFace([0, 0, 0], [0, 0, 1]))],
+        };
+        var was = new NestedShape { Link = saved.Link, Model = shape.Model, Formulas = saved.Formulas, TypeValues = values };
+        var placement = new FamilyPlacement(Instance, Saved, Saved, [], [[1, 0, 0], [0, 1, 0], [0, 0, 1]], null);
+
+        Assert.NotNull(FamilyNested.Swapped(shape, was, saved, chosen, selected, placement, cleaned, _ => 0));
+    }
+
+    // The association kept for the chosen family gives it the host text by the caption of the same name.
+    [Fact]
+    public void AKeptTextReachesTheChosenShapeThatReadsIt()
+    {
+        var (host, saved, chosen, types) = SelectableText(chosenReads: true, chosenSelected: true);
+        var cleaned = FamilyNested.WithoutIdleTexts(host, [saved, chosen], types);
+        var shape = new NestedShape
+        {
+            Link = chosen.Link, Model = new FamilyModel([], [], []), Formulas = chosen.Formulas,
+            TypeValues = new Dictionary<long, double>(), Matched = [(Solid, default, new GeoFace([0, 0, 0], [0, 0, 1]))],
+        };
+        var was = new NestedShape
+        {
+            Link = saved.Link, Model = new FamilyModel([], [], []), Formulas = saved.Formulas,
+            TypeValues = new Dictionary<long, double>(),
+        };
+        var symbol = cleaned.Symbols!.Single(item => item.Id == Other);
+        var placement = new FamilyPlacement(Instance, Saved, Saved, [], [[1, 0, 0], [0, 1, 0], [0, 0, 1]], null);
+
+        var swapped = FamilyNested.Swapped(shape, was, saved, chosen, symbol, placement, cleaned, _ => 0);
+
+        Assert.NotNull(swapped);
+        Assert.Equal(14, swapped!.Link.HostToNested[HostCaption]);
+    }
+
+    // A saved family and a family a type may choose for its instance: the chosen family's caption is of another id and is
+    // read by a formula; the saved family has no use for the text.
+    private static (FamilyRecords Host, NestedFamilyData Saved, NestedFamilyData Chosen, RvtFamilyTypes Types) SelectableText(
+        bool chosenReads, bool chosenSelected)
+    {
+        const long ChosenCaption = 14, ChosenFamily = 998;
+        var savedType = new RvtFamilyType("", [new Parameter(new Definition { Id = (int)Caption, Name = "Caption" })
+            { Id = (int)Caption, StorageType = StorageType.String, Value = "saved" }]);
+        var chosenType = new RvtFamilyType("", [new Parameter(new Definition { Id = (int)ChosenCaption, Name = "Caption" })
+            { Id = (int)ChosenCaption, StorageType = StorageType.String, Value = "chosen" }]);
+        var saved = new NestedFamilyData(new LoadedFamily(Loaded, 1, 5, new Dictionary<long, long> { [HostCaption] = Caption }),
+            new FamilyData { Elements = [], Types = new(0, [savedType]), Records = SyntheticFamily.Leaf() with { Associations = [] } },
+            new FamilyFormulas(null!, new WideBlockWalker.Walk(), new Dictionary<long, FamilyFormulas.Row>
+            {
+                [Caption] = new(Caption, StorageType.String, null, false, new(Text: "saved")) { Name = "Caption" },
+            }, []));
+        var walk = new WideBlockWalker.Walk();
+        if (chosenReads)
+            walk.Captures.Add(new("formula-reference", default, ChosenCaption, 0, null, false, 0, "ParameterExpression", "formula-reference"));
+        var chosen = new NestedFamilyData(new LoadedFamily(ChosenFamily, 1, 5, new Dictionary<long, long>()),
+            new FamilyData { Elements = [], Types = new(0, [chosenType]), Records = SyntheticFamily.Leaf() with { Associations = [] } },
+            new FamilyFormulas(null!, walk, new Dictionary<long, FamilyFormulas.Row>
+            {
+                [ChosenCaption] = new(ChosenCaption, StorageType.String, null, false, new(Text: "chosen")) { Name = "Caption" },
+            }, []));
+        var host = SyntheticFamily.Leaf() with
+        {
+            Associations = [new(Instance, HostCaption, Caption), new(Instance, -1, Choice)],
+            Instances = [new(Instance, Saved, Saved, [0, 0, 0], [[1, 0, 0], [0, 1, 0], [0, 0, 1]], 0, Shown: true)],
+            Symbols =
+            [
+                new FamilySymbolRecord(Saved, Loaded, [], new Dictionary<int, FamilyLocalPlane>()),
+                new FamilySymbolRecord(Other, ChosenFamily, [], new Dictionary<int, FamilyLocalPlane>()),
+            ],
+        };
+        var types = new RvtFamilyTypes(0,
+        [
+            new("T", [
+                new Parameter { Id = (int)Caption, StorageType = StorageType.String, Value = "given" },
+                new Parameter { Id = (int)Choice, StorageType = StorageType.Integer, Value = chosenSelected ? Other : Saved },
+            ]),
+        ]);
+        return (host, saved, chosen, types);
+    }
+
     // The sweep runs along x through the origin: the profile its symbol has a quarter turned is the whole family turned about it.
     [Fact]
     public void TheAngleOfTheProfileTheSymbolHasTurnsTheInstanceAboutItsPath()

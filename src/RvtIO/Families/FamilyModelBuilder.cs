@@ -4138,8 +4138,8 @@ internal static class FamilyModelBuilder
         /// shows, the instances are copies of one another that stand as the array turns the original about the circle of its
         /// radius (the saved state is checked here: the stored places and, where the members turn, the stored stands), and one
         /// dimension measures that radius and nothing else names a member. Nothing else holds a member where it stands in the
-        /// plane of the turn, so a type places them all from the radius (<see cref="RelateRadii"/>). The count and the angles are
-        /// those the file stores: a type that gives the count another number is refused (<see cref="FamilyArrayPlace"/>).</summary>
+        /// plane of the turn, so a type places them all from the radius (<see cref="RelateRadii"/>). The count and angles are
+        /// those the file stores; a different count is safe only when neither the members nor their placements are needed.</summary>
         private void CheckRadialArrays()
         {
             foreach (var array in records.RadialArrays)
@@ -4196,6 +4196,26 @@ internal static class FamilyModelBuilder
                     throw Unrecognized($"dimensions of radial array {array.Id}");
                 _radialArrays.Add(array.Id, array);
             }
+        }
+
+        // Arrays whose placements are needed even if the members are hidden. For a linear array held by its last member, only
+        // the interior positions change. A radial array stores angles only for its saved count, so guard every member it hosts on.
+        private HashSet<int> ReadBetween()
+        {
+            var between = _arrayGroups.Values
+                .Where(member => member.Array.LastHeld && member.Index > 0 && member.Index < member.Array.Groups.Count - 1)
+                .Select(member => (Instance: member.Instance.Id, Array: member.Array.Id))
+                .Concat(_radialGroups.Values
+                    .Select(member => (Instance: member.Instance.Id, Array: member.Array.Id)))
+                .ToDictionary(member => member.Instance, member => member.Array);
+            return [.. records.Dimensions.Where(d => !d.OnlyShows).SelectMany(d => d.References)
+                .Concat(Angles.SelectMany(angle => angle.References))
+                .Concat(records.Extrusions.Select(form => form.PlaneHost)
+                    .Concat((records.Revolutions ?? []).Select(form => form.PlaneHost))
+                    .Concat((records.Sweeps ?? []).Select(form => form.PathHost)).OfType<FamilyReference>())
+                .Select(reference => reference.ElementId)
+                .Concat((records.Instances ?? []).Select(instance => instance.Host?.ElementId ?? instance.HostId))
+                .Where(between.ContainsKey).Select(id => between[id])];
         }
 
         private bool IsArrayMember(int instance) => _arrayGroups.Values.Any(member => member.Instance.Id == instance)
@@ -8590,13 +8610,21 @@ internal static class FamilyModelBuilder
                     Voids = [.. combination.Voids ?? []], Spared = [.. combination.Spared ?? []],
                 }).ToList();
             CheckCutters();
+            var readBetween = ReadBetween();
             var members = _arrayGroups.Values.ToDictionary(member => member.Instance.Id, member => new FamilyArrayPlace(
                 member.Array.Id, member.Array.CountParameterId, member.Index, member.Array.Groups.Count, member.Array.LastHeld)
-                { Cutter = records.CutForms.Values.Any(cutters => cutters.Contains(member.Instance.Id)) });
-            // A radial array keeps the count the file stores, and a radius that has no size would put every member at the centre.
+            {
+                Cutter = records.CutForms.Values.Any(cutters => cutters.Contains(member.Instance.Id)),
+                BetweenRead = readBetween.Contains(member.Array.Id),
+            });
+            // A radial array places its members between the first and last, and needs a positive radius.
             foreach (var member in _radialGroups.Values)
                 members.Add(member.Instance.Id, new FamilyArrayPlace(member.Array.Id, member.Array.CountParameterId, member.Index,
-                    member.Array.Groups.Count, true) { RadiusParameterId = _radiusLabels[member.Array.Id] == -1 ? null : _radiusLabels[member.Array.Id] });
+                    member.Array.Groups.Count, true)
+                {
+                    RadiusParameterId = _radiusLabels[member.Array.Id] == -1 ? null : _radiusLabels[member.Array.Id],
+                    BetweenRead = readBetween.Contains(member.Array.Id),
+                });
             IEnumerable<int> FixedBy(FamilyStandTurn stand) =>
                 FamilySolver.UsedBy(revolutions.Single(form => form.ElementId == stand.RevolutionId)).Distinct().Order();
             var placements = _instances.Values.Where(instance => instance.Shown).Select(instance => new FamilyPlacement(

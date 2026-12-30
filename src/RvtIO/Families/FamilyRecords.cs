@@ -394,6 +394,9 @@ internal sealed record FamilyInstanceRecord(int Id, int SymbolId, int MasterSymb
 internal sealed record FamilySymbolRecord(int Id, long FamilyId, IReadOnlyList<FamilyAssociation> Associations,
     IReadOnlyDictionary<int, FamilyLocalPlane> Planes)
 {
+    /// <summary>The bindings before idle texts were removed, when pruning removed any.</summary>
+    internal IReadOnlyList<FamilyAssociation>? OriginalAssociations { get; init; }
+
     /// <summary>The name of the symbol, which is the name of the type of its loaded family it stands for; null when the file gives none.</summary>
     public string? Name { get; init; }
 
