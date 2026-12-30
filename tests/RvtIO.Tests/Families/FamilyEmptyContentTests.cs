@@ -295,6 +295,37 @@ public class FamilyEmptyContentTests
     [Fact]
     public void AnInstanceNoTypeShowsThatStretchesWithThePlanesItIsLockedToMovesNothing() => AssertBuilt(Stretched());
 
+    [Fact]
+    public void HiddenInstancesDoNotRescanUnrelatedDimensions()
+    {
+        const int Count = 512;
+        var records = Stretched();
+        var references = new CountedWitnesses([new(1, 0, -1), new(2, 0, -1)]);
+        FamilyDimensionRecord[] dimensions = [.. records.Dimensions, .. Enumerable.Range(0, Count)
+            .Select(i => SyntheticFamily.Linear(2000 + i, 0, 8, [(1, 0, -1), (2, 0, -1)], [0], [-1], [1])
+                with { References = references })];
+        var pruned = FamilyEmptyContent.Prune(records with
+        {
+            Instances = [.. records.Instances!, .. Enumerable.Range(0, Count).Select(i => Placed(1000 + i))],
+            Dimensions = dimensions,
+        });
+
+        Assert.Equal(dimensions.Where(dimension => dimension.Id is not (62 or 63)), pruned.Dimensions);
+        Assert.True(references.Reads < 32 * Count, $"Pruning read {references.Reads} unrelated witnesses.");
+    }
+
+    private sealed class CountedWitnesses(IReadOnlyList<FamilyReference> source) : IReadOnlyList<FamilyReference>
+    {
+        public int Reads { get; private set; }
+        public int Count => source.Count;
+        public FamilyReference this[int index] { get { Reads++; return source[index]; } }
+        public IEnumerator<FamilyReference> GetEnumerator()
+        {
+            for (int i = 0; i < Count; i++) yield return this[i];
+        }
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
     private static void AssertHeld(FamilyRecords records)
     {
         var (model, _) = FamilyModelBuilder.Build(records);
