@@ -261,6 +261,59 @@ public partial class FamilyTypeProgramTests
         Assert.Equal([1.0, 3.0, 0.0, 2.0, 0.0, 0.0], Bounds(chosen).Select(value => Math.Round(value, 9)));
     }
 
+    [SkippableFact]
+    public void AReplacementNeedsAMatchingTypeForNumbersItsSymbolDoesNotHold()
+    {
+        const int Unmatched = DrawingSymbolB + 1;
+        const long Code = 930, SymbolCode = 931;
+        var placement = new FamilyPlacement(Standing, DrawingSymbolA, DrawingSymbolA, [0, 1, 2], Identity, null);
+        var host = SyntheticFamily.Leaf() with
+        {
+            Associations = [new(Standing, -1, HostChooser)],
+            Symbols =
+            [
+                Symbol(DrawingSymbolA, 998, 2), Symbol(DrawingSymbolB, 997, 1), Symbol(Unmatched, 997, 2),
+            ],
+        };
+        FamilySymbolRecord Symbol(int id, int family, int code) => new(id, family, [], new Dictionary<int, FamilyLocalPlane>())
+        {
+            Wholes = new Dictionary<long, long> { [SymbolCode] = code },
+        };
+        var type = new Dictionary<long, double> { [Code] = 1, [SyntheticSweep.Width] = 1, [SyntheticSweep.Height] = 9 };
+        var shape = new NestedShape
+        {
+            Link = new(997, 1, 6, new Dictionary<long, long> { [SymbolCode] = Code }),
+            Model = Model(SyntheticRevolution.Cylinder()), TypeValues = type, Types = [type],
+            Formulas = new FamilyFormulas(null!, null!, new Dictionary<long, FamilyFormulas.Row>
+            {
+                [Code] = new(Code, StorageType.Integer, null, false, new(1)),
+                [SyntheticSweep.Width] = new(SyntheticSweep.Width, StorageType.Double, null, false, new(1)),
+                [SyntheticSweep.Height] = new(SyntheticSweep.Height, StorageType.Double, null, false, new(9)),
+            }, []),
+        };
+        var (built, refusal) = FamilyNested.SolveValues(shape, placement, type, [0, 0, 0]);
+        Assert.True(built != null, refusal?.ToString());
+        var faces = FamilyNested.Faces(built!, placement).DistinctBy(face => (face.ElementId, face.Key))
+            .ToDictionary(face => (face.ElementId, face.Key), face => face.Face);
+        var variant = new NestedPlacementState(shape, faces);
+        var state = new NestedPlacementState(shape.Relinked(shape.Link with { HostFamilyId = 998 }), faces)
+        {
+            Variants = new Dictionary<int, NestedPlacementState> { [DrawingSymbolB] = variant, [Unmatched] = variant },
+        };
+        var prepared = new FamilyPreparation(new([new(0, true), new(0, true), new(0, true)], [], []) { Placements = [placement] },
+            new Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>(), [Standing], null)
+        {
+            Nested = new Dictionary<int, NestedPlacementState> { [Standing] = state },
+        };
+
+        Assert.Equal(["", "", "unsupported-construct"], AssertSameNested(prepared, host,
+            [(HostChooser, DrawingSymbolA)], [(HostChooser, DrawingSymbolB)], [(HostChooser, Unmatched)]));
+        var matched = ElementMeshes.ComputeShape(prepared, host, new Dictionary<long, double> { [HostChooser] = DrawingSymbolB },
+            MaterialOf, ElementMeshes.SmoothFacets);
+        var bounds = Bounds(matched);
+        Assert.Equal(9, bounds[5] - bounds[4], 9);
+    }
+
     private static NestedShape TwoTypes(double secondGap, bool typeParameter) => new()
     {
         Link = new(999, 1, 5, new Dictionary<long, long>()), Model = new FamilyModel([], [], []),

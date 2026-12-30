@@ -660,7 +660,10 @@ internal static class FamilyNested
             }
         foreach (var (id, text) in fromSymbol) texts[id] = text;
         var typed = Typed(shape, taken);
-        if (Untyped(shape, typed, input, chosen == placement.SymbolId, taken.Name) is not { } untyped)
+        // Resolving a replacement selector does not prove the replacement symbol's stored values. Imported drawings
+        // still use their document's checked placement and fixed geometry, not recomputed forms.
+        bool savedSymbol = chosen == placement.SymbolId && (!placement.SelectionResolved || shape.Imports.Count > 0);
+        if (Untyped(shape, typed, input, savedSymbol, taken.Name) is not { } untyped)
             return No("unsupported-construct", $"{shape.Types.Count} types of the family of instance {instance}");
         if (chosen != placement.SymbolId)
         {

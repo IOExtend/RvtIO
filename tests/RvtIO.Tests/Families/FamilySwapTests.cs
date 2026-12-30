@@ -76,6 +76,7 @@ public class FamilySwapTests
         var shape = new NestedShape
         {
             Link = chosen.Link, Model = model, Formulas = chosen.Formulas, TypeValues = new Dictionary<long, double>(),
+            Types = [new Dictionary<long, double> { [OtherWidth] = 2, [OtherDepth] = 3 }],
             Matched = other == "unmatched" ? [] : [(Form, default, new GeoFace([0, 0, 0], [0, 0, 1])
             {
                 RenderStyleId = ownMaterial, GeometryStyle = style,
