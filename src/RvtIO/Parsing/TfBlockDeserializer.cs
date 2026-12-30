@@ -4206,7 +4206,8 @@ internal static partial class TfBlockDeserializer
         HashSet<int>? stepIndices = null;
         var decodedSteps = new HashSet<int>();
         uint? owner = null;
-        bool joinedToTop = false, attachedBelow = false;
+        bool joinedToTop = false;
+        bool? attachedBelow = false; // null: a base attachment whose target is not valid
         List<int>? topTargets = null;
         try
         {
@@ -4271,7 +4272,7 @@ internal static partial class TfBlockDeserializer
                     failure = $"step {queuedClass} @{stepStart}";
                     if (!TryReadExactWallGeomStep(cur, queuedClass,
                             out uint stepOwner, out bool stepJoinsTop, out string? stepFailure, out var targets,
-                            out bool stepJoinsBase, anyVersion: true))
+                            out bool? stepJoinsBase, anyVersion: true))
                     {
                         failure = $"step {queuedClass} {stepFailure} @{stepStart}";
                         return null;
@@ -7010,7 +7011,7 @@ internal static partial class TfBlockDeserializer
     /// face entry an int key plus a counted int set.</summary>
     private static bool TryReadExactWallGeomStep(
         Cursor c, ushort classId, out uint owner, out bool joinsTop, out string? failure,
-        out (int Offset, uint Count) topTargets, out bool joinsBase, bool anyVersion = false)
+        out (int Offset, uint Count) topTargets, out bool? joinsBase, bool anyVersion = false)
     {
         joinsBase = false;
         topTargets = default;
@@ -7078,7 +7079,13 @@ internal static partial class TfBlockDeserializer
                 ReadI32(c);
                 if (targets == 0 || baseOrTop is not (0 or 1)) { failure = "join to roof"; return false; }
                 joinsTop = baseOrTop == 1;
-                joinsBase = baseOrTop == 0;
+                if (baseOrTop == 0)
+                {
+                    // A base attachment needs a target; without a valid one it is unknown.
+                    joinsBase = null;
+                    for (uint index = 0; index < targets; index++)
+                        if (BitConverter.ToInt32(c.D, targetsOffset + 4 * (int)index) > 0) joinsBase = true;
+                }
                 if (joinsTop) topTargets = (targetsOffset, targets);
                 break;
             }

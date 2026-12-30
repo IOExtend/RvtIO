@@ -87,6 +87,21 @@ public class WallTopAttachmentTests
     }
 
     [Theory]
+    [InlineData(-1)]
+    [InlineData(0)]
+    public void BaseAttachment_WithoutAValidTarget_IsUnknown(int target)
+    {
+        byte[] block = Convert.FromBase64String(TopAttachedWall);
+        BitConverter.GetBytes(0).CopyTo(block, JoinToRoofBaseOrTopOffset);
+        // The one target of the step stands just before m_baseOrTop.
+        Assert.Equal(243274, BitConverter.ToInt32(block, JoinToRoofBaseOrTopOffset - 4));
+        BitConverter.GetBytes(target).CopyTo(block, JoinToRoofBaseOrTopOffset - 4);
+        Assert.False(TfBlockDeserializer.ExtractWallJoinedToTop(block, 0, BitConverter.ToUInt32(block, 8),
+            BitConverter.ToUInt16(block, 12), out _, out _, out var joinedToBase));
+        Assert.Null(joinedToBase);
+    }
+
+    [Theory]
     [InlineData("base_or_top_range")]
     [InlineData("footer")]
     [InlineData("data_size")]
