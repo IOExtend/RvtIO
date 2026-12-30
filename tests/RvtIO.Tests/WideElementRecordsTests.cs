@@ -792,6 +792,25 @@ public class WideElementRecordsTests
         else Assert.Null(stair.SerializedStairCopyLevelIds);
     }
 
+    // The default scene read walks the frames of the rewritten file, where a partition without a framing has no frame.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ARewrittenStairKeepsNoCopiesWhileAPartitionCannotBeFramed(bool unframed)
+    {
+        var state = ReadNarrowStair(1);
+        state.R22View = true;
+        var own = NarrowStairPartition(1, (102, 1, RootIdentityBlock(1, 3681, 1)), (102, 200, RootIdentityBlock(200, 3708, 1)));
+        state.FramedPartitions = unframed ? [own, null] : [own];
+
+        RvtFileReader.RunTfStreamWalk(state);
+        var stair = ApplyNarrowStair(state);
+
+        Assert.Single(stair.SerializedStairCore!);
+        if (unframed) Assert.Null(stair.SerializedStairCopyLevelIds);
+        else Assert.Equal(new[] { 300 }, stair.SerializedStairCopyLevelIds);
+    }
+
     [Theory]
     [InlineData(false, false, false)]
     [InlineData(true, false, false)]

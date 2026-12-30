@@ -4103,7 +4103,12 @@ public partial class RvtFileReader
         var roots = new List<(PartitionFraming.Framed Frame, PartitionFraming.ProjectItem Item, ushort Class, uint Owner)>();
         foreach (var frame in state.FramedPartitions!)
         {
-            if (frame is not { IdWidth: 4 }) continue;
+            if (frame is not { IdWidth: 4 })
+            {
+                // The skipped partition may hold a competing root of a stair, as in CountSourceStairRoots.
+                state.StairRootCountIncomplete = true;
+                continue;
+            }
             foreach (var record in frame.Items)
             {
                 if (record.Channel != 102 || record.Length < 18 || record.Owner > uint.MaxValue) continue;
