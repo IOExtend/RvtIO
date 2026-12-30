@@ -64,6 +64,8 @@ Export full JSON, including every parameter and geometry:
 rvtio project.rvt project.full.json --json-full
 ```
 
+The full dump is written without indentation by default. Add `--json-indent` to restore the indented format.
+
 Export IFC with Revit parameters as property sets (optionally converting values to IFC/SI units and using display names):
 
 ```sh
