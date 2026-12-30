@@ -4244,8 +4244,9 @@ public partial class RvtFileReader
                     && frame.Partition != routed) continue;
                 // the item [owner:4][checksum:4][size:4][class:2 ...][size:4] is the block layout the walk hands over
                 ushort classId = TfBlockDeserializer.CanonicalTag(frame.ReadBodyClass(record));
-                // A root of unknown class is not counted; it may compete with the root of a stair, so its owner keeps no copies.
-                if (classId is R22Transcoder.UnknownTag or ushort.MaxValue) state.UncountedRootOwners.Add(owner);
+                // A root of unknown class is not counted; it may compete with the root of a stair or of one of its parts, so
+                // that stair keeps no copies.
+                if (!TfBlockDeserializer.HasClass(classId)) state.UncountedRootOwners.Add(owner);
                 // A fully framed file seeds the class hint from the first project record of an id, as the walk did before the partial
                 // framing path existed; where a partition cannot be framed, only a verified root publishes it (below).
                 if (!classAndOwnPayloadsOnly && !state.ElemClassIdx.ContainsKey(owner)) state.ElemClassIdx[owner] = classId;
@@ -4547,6 +4548,8 @@ public partial class RvtFileReader
                     && parent > 0 && state.StairMembershipRoots.ContainsKey((uint)parent))) continue;
                 if (!state.SourceSchemaClassRootPartitions.TryGetValue(owner, out int? sourcePartition)) continue;
                 ushort cls = frame.ReadBodyClass(item);
+                // A class the schema does not have may be that of a competing root.
+                if (schema.Get(cls) == null) state.UncountedRootOwners.Add(owner);
                 if (!schema.IsSubclassOf(cls, element.Id)
                     || frame.Partition == sourcePartition && sourceFramesMet.Add(owner)) continue;
 

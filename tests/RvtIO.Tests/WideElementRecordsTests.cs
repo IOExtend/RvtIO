@@ -925,6 +925,44 @@ public class WideElementRecordsTests
         else Assert.Equal(new[] { 300 }, stair.SerializedStairCopyLevelIds);
     }
 
+    // A second root whose class tag is unknown is not counted, but it may compete with the root of the stair or of its run: the
+    // verified parts stay and the copy levels are withheld.
+    [Theory]
+    [InlineData(1u, R22Transcoder.UnknownTag)]
+    [InlineData(200u, R22Transcoder.UnknownTag)]
+    [InlineData(200u, ushort.MaxValue)]
+    [InlineData(200u, (ushort)0x7FF0)]
+    public void ARewrittenStairKeepsNoCopiesBesideARootOfAnUnknownClass(uint owner, ushort tag)
+    {
+        var state = ReadNarrowStair(1);
+        state.R22View = true;
+        state.FramedPartitions =
+        [
+            NarrowStairPartition(1, (102, 1, RootIdentityBlock(1, 3681, 1)), (102, 200, RootIdentityBlock(200, 3708, 1))),
+            NarrowStairPartition(2, (102, owner, RootIdentityBlock(owner, tag, 1))),
+        ];
+
+        RvtFileReader.RunTfStreamWalk(state);
+        var stair = ApplyNarrowStair(state);
+
+        Assert.Single(stair.SerializedStairCore!);
+        Assert.Null(stair.SerializedStairCopyLevelIds);
+    }
+
+    [Theory]
+    [InlineData(1u)]
+    [InlineData(200u)]
+    public void SourceLayoutStairKeepsNoCopiesBesideARootOfAnUnknownClass(uint owner)
+    {
+        var state = ReadNarrowStair(1, duplicate: true, extraRoot: (owner, 0x7FF0));
+
+        RvtFileReader.RunTfStreamWalk(state);
+        var stair = ApplyNarrowStair(state);
+
+        Assert.Single(stair.SerializedStairCore!);
+        Assert.Null(stair.SerializedStairCopyLevelIds);
+    }
+
     private static Element ApplyNarrowStair(ParsingState state)
     {
         var stair = new Element { Id = 1, CategoryId = -2000120 };
@@ -933,7 +971,7 @@ public class WideElementRecordsTests
     }
 
     private static ParsingState ReadNarrowStair(int document, bool duplicate = false, bool secondHeader = false,
-        bool duplicateFirst = false, string? repeatRunAs = null)
+        bool duplicateFirst = false, string? repeatRunAs = null, (uint Owner, ushort Tag)? extraRoot = null)
     {
         var (stream, ids) = BuildSchema(model: true, stair: true, narrowStair: true);
         var schema = FileSchema.Parse(stream)!;
@@ -954,7 +992,9 @@ public class WideElementRecordsTests
         });
         var source = NarrowStairPartition(1, (101, 1, Header(1, -2000120)), (101, 200, Header(200, -2000919)),
             (102, 1, Stair(300)), (102, 200, RootIdentityBlock(200, Id("StairsRun"), document)));
-        var other = repeatRunAs != null
+        var other = extraRoot is var (extraOwner, tag)
+            ? NarrowStairPartition(2, (102, extraOwner, RootIdentityBlock(extraOwner, tag, document)))
+            : repeatRunAs != null
             ? NarrowStairPartition(2, (102, 200, RootIdentityBlock(200, Id(repeatRunAs), document)))
             : secondHeader
             ? NarrowStairPartition(2, (101, 1, Header(1, -2000120)), (102, 1, Stair(301)))

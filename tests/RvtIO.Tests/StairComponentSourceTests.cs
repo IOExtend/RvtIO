@@ -116,18 +116,22 @@ public class StairComponentSourceTests
         Assert.Null(state.OwnedElementClassRoots[513254].ClassId);
     }
 
-    [Fact]
-    public void StairCopiesAreWithheldWhileAnOwnerHasARootOfUnknownClass()
+    [Theory]
+    [InlineData(100u, true)]    // the stair
+    [InlineData(200u, true)]    // its run
+    [InlineData(300u, true)]    // an element it owns but does not list: it could hide an omitted part
+    [InlineData(999u, false)]   // another element
+    public void StairCopiesAreWithheldWhileTheStairOrAnOwnedElementHasARootOfUnknownClass(uint owner, bool withheld)
     {
         var (elements, state) = Fixture();
         state.StairMembershipRoots[100] = new(1, new(100, [200], [], [400], -1, [11]));
         StairComponentSource.Apply(elements, state);
         Assert.Equal([11], elements[0].SerializedStairCopyLevelIds);
 
-        // A failed rewrite leaves a second root of the stair with an unknown class: it is not counted, so the copies are withheld.
-        state.UncountedRootOwners.Add(100);
+        // A failed rewrite leaves a second root with an unknown class: it is not counted.
+        state.UncountedRootOwners.Add(owner);
         StairComponentSource.Apply(elements, state);
-        Assert.Null(elements[0].SerializedStairCopyLevelIds);
+        Assert.Equal(withheld ? null : new[] { 11 }, elements[0].SerializedStairCopyLevelIds);
         Assert.Single(elements[0].SerializedStairCore!);
     }
 

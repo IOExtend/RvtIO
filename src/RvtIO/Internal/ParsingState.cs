@@ -812,8 +812,8 @@ internal class ParsingState : JsonReadFacts
     /// <summary>Set when a partition could not be counted for stair roots, so a competing root may be missing and
     /// the stairs keep no copies on their levels.</summary>
     internal bool StairRootCountIncomplete { get; set; }
-    /// <summary>Owners with a root whose class the transcoder could not map, as a failed Revit 2022 rewrite leaves it. Such a root
-    /// is not counted and may compete with the root of a stair, so the copies of that stair are withheld.</summary>
+    /// <summary>Owners with a root of an unknown class, such as one a failed Revit 2022 rewrite leaves. Such a root is not
+    /// counted and may compete with the root of a stair or of one of its parts, so the copies of that stair are withheld.</summary>
     internal HashSet<uint> UncountedRootOwners { get; } = [];
     public Dictionary<uint, StairComponentSource.ElementClassRoot> OwnedElementClassRoots { get; } = new();
     /// <summary>Stair membership roots and class roots the source-schema walk seeded, and the partition of the one root it read
