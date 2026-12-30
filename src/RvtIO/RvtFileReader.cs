@@ -134,7 +134,8 @@ public partial class RvtFileReader
         var elemTable = ElemTableReader.Read(root, out var elemWorksets, out _, out bool elemTableIsExact, out var tableIds,
             allowWideIds: root.TryOpenStorage("Partitions", out _),
             ElemTableRecover.Limits(_options.RaiseLimits), _options.Diagnostics, mapNarrowWideLayout: isStandaloneFamily && _options.R22Layout);
-        var ids = isStandaloneFamily && tableIds is { HasMappings: false } ? null : tableIds;
+        // A family without mappings needs no map, unless a record stores a wide owner that must get its local key.
+        var ids = isStandaloneFamily && tableIds is { HasMappings: false, HasWideOwners: false } ? null : tableIds;
         diag?.WriteLine($"ElemTable: {elemTable.Count} elements");
         progress?.Report(new("metadata") { Elements = elemTable.Count });
 

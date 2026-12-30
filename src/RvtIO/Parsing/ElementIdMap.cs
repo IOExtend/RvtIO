@@ -17,9 +17,14 @@ internal sealed class ElementIdMap
             if (row.Id <= int.MaxValue) _occupied.Add((int)row.Id);
         foreach (var row in rows)
             if (row.OwningId is > 0 and <= int.MaxValue) _occupied.Add((int)row.OwningId);
+        // A narrow record can still store a wide owner; the owner is keyed on first use, so the map must be kept.
+        HasWideOwners = rows.Any(row => row.OwningId is < int.MinValue or > int.MaxValue);
         foreach (var row in rows)
             if (row.Id > int.MaxValue) Key(row.Id);
     }
+
+    /// <summary>True when some row stores an owner beyond int32, which the readers resolve through a local key.</summary>
+    internal bool HasWideOwners { get; private set; }
 
     internal long SourceId(int key) => _sourceIds.TryGetValue(key, out long id) ? id : key;
 
@@ -29,7 +34,7 @@ internal sealed class ElementIdMap
     // Preview decoding can encounter references before the primary reader reaches them.
     internal ElementIdMap Copy()
     {
-        var copy = new ElementIdMap([]) { _nextKey = _nextKey };
+        var copy = new ElementIdMap([]) { _nextKey = _nextKey, HasWideOwners = HasWideOwners };
         copy._occupied.UnionWith(_occupied);
         foreach (var (id, key) in _keys) copy._keys.Add(id, key);
         foreach (var (key, id) in _sourceIds) copy._sourceIds.Add(key, id);

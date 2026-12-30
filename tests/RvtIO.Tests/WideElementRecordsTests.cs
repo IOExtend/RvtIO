@@ -247,6 +247,48 @@ public class WideElementRecordsTests
     }
 
     [Theory]
+    [InlineData(false, 0x1_0000_04B1L)]
+    [InlineData(true, 0x1_0000_04B1L)]
+    [InlineData(false, 0x04B1L)]
+    [InlineData(true, 0x04B1L)]
+    public void StandaloneFamilyKeepsTheOwnerOfANarrowRecord(bool r22Layout, long sourceOwner)
+    {
+        // A wide owner of a narrow record must reach the element through a local key; a narrow owner needs no remapping.
+        var (schemaBytes, ids) = BuildSchema(model: true);
+        var schema = FileSchema.Parse(schemaBytes)!;
+        ushort Tag(string name) => (ushort)schema.ByName(name)!.Id;
+        ElementCensusTests.Rec Header(long id, long category) => new((ulong)id,
+            [.. BitConverter.GetBytes(Tag("ElementHeader")), .. BitConverter.GetBytes(0u), .. BitConverter.GetBytes(category)]);
+        ElementCensusTests.Rec Body(long owner, string name) => new((ulong)owner,
+            [.. BitConverter.GetBytes(Tag(name)), .. BitConverter.GetBytes(owner)]);
+        var part = ElementCensusTests.Partition(Tag, 8, (false, [[Header(9, -2000011)], [Body(9, "Wall")], []]));
+        static byte[] Paged(byte[] bytes) => RvtIO.Writing.PageCodec.EncodePadded(RvtIO.Writing.GzipMember.Write(bytes));
+        string path = TestFiles.Scratch($"wide-owner-family-{Guid.NewGuid():N}.rvt");
+        try
+        {
+            CoverageCensusTests.WriteFile(path,
+                ("BasicFileInfo", RvtWriterTests.BuildBasicFileInfoBytes(2027)),
+                ("PartAtom", "<entry/>"u8.ToArray()),
+                ("Formats/Latest", Paged(schemaBytes)),
+                ("Global/ElemTable", Paged(ElemTable(ids, (9, 0, 9, sourceOwner)))),
+                ("Partitions/0", part));
+            var reader = new RvtFileReader(new RvtReaderOptions { R22Layout = r22Layout });
+            reader.Read(path);
+            var state = reader.LastParsingState!;
+            Assert.NotNull(state.ElemRecOwningElementIds);
+            Assert.True(state.ElemRecOwningElementIds.TryGetValue(9, out int owner), "the owner of record 9 was dropped");
+            Assert.Equal(sourceOwner, state.ElementIds?.SourceId(owner) ?? owner);
+            if (sourceOwner > int.MaxValue)
+            {
+                Assert.NotNull(state.ElementIds);
+                Assert.True(state.ElementIds.TryGetKey(sourceOwner, out int ownerKey));
+                Assert.Equal(ownerKey, owner);
+            }
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void WideProjectRetainsExactElementTypeAndHostIds(bool r22Layout)
