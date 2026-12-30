@@ -102,6 +102,49 @@ public class NativeParameterStoreTests
     }
 
     [Fact]
+    public void ArchivedFamilyFieldsAreFoundWithoutDecodingTheOtherRecords()
+    {
+        using var scratch = new MemoryStream();
+        var store = new NativeParameterStore(new PartitionChunks.Backing(scratch));
+        store[1] = new() { Fields = { ["1773:m_categoryId"] = -1 } };
+        store[2] = new() { Fields = { ["1829:m_familyId"] = 0 } };
+        store[3] = new() { Fields = { ["m_familyId"] = 1 } };
+        store[4] = new();
+
+        Assert.Equal([1u], store.Having(NativeParameterStore.Features.FamilyCategory).Select(entry => entry.Key));
+        Assert.Equal([2u], store.Having(NativeParameterStore.Features.SymbolFamily).Select(entry => entry.Key));
+        store[1] = new();
+        Assert.Empty(store.Having(NativeParameterStore.Features.FamilyCategory));
+    }
+
+    // The store asks HasViewData first, so a member that only one of the two lists names would be lost.
+    [Fact]
+    public void EveryMemberOfTheViewDataIsNoticed()
+    {
+        int members = 0;
+        foreach (var property in typeof(TfBlockDeserializer.NativeParams).GetProperties(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))
+        {
+            if (property.SetMethod == null || property.GetIndexParameters().Length != 0) continue;
+            var type = Nullable.GetUnderlyingType(property.PropertyType) ?? property.PropertyType;
+            object value = type == typeof(string) ? "" : type == typeof(bool) ? true
+                : type.IsArray ? Array.CreateInstance(type.GetElementType()!, 0)
+                : type.IsInterface ? Array.CreateInstance(type.GetGenericArguments()[0], 0)
+                : RuntimeHelpers.GetUninitializedObject(type);
+            var record = new TfBlockDeserializer.NativeParams();
+            property.SetValue(record, value);
+            var view = TfBlockDeserializer.NativeParams.ViewData.Of(record);
+            Assert.Equal(record.HasViewData, view != null);
+            if (view == null) continue;
+            members++;
+            var copy = new TfBlockDeserializer.NativeParams();
+            view.CopyTo(copy);
+            Assert.Equal(value, property.GetValue(copy));
+        }
+        var listed = (Array)typeof(TfBlockDeserializer.NativeParams).GetField("ViewMembers", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
+        Assert.Equal(listed.Length, members);
+    }
+
+    [Fact]
     public void ArchivedCompactFieldsReuseTheLayoutAndRestoreIndependentValues()
     {
         using var scratch = new MemoryStream();

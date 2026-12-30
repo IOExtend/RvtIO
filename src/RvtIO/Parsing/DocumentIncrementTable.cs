@@ -26,7 +26,32 @@ internal static class DocumentIncrementTable
             && TotalElements == other.TotalElements && Versions.SequenceEqual(other.Versions);
     }
 
-    internal sealed record Table(IReadOnlyList<Increment> Increments, IReadOnlyList<Increment> Local, IReadOnlyList<(long First, long Second)> Permutation);
+    internal sealed record Table(IReadOnlyList<Increment> Increments, IReadOnlyList<Increment> Local, IReadOnlyList<(long First, long Second)> Permutation)
+    {
+        // The greatest episode of an increment and those before it. It never falls, so the first increment that reaches an
+        // episode is found without going through all of them for every element.
+        private readonly long[] _reached = Reached(Increments);
+
+        private static long[] Reached(IReadOnlyList<Increment> increments)
+        {
+            var reached = new long[increments.Count];
+            long greatest = long.MinValue;
+            for (int i = 0; i < reached.Length; i++) reached[i] = greatest = Math.Max(greatest, increments[i].Greatest);
+            return reached;
+        }
+
+        internal int FirstReaching(long episode)
+        {
+            int low = 0, high = _reached.Length;
+            while (low < high)
+            {
+                int middle = (low + high) / 2;
+                if (_reached[middle] >= episode) high = middle;
+                else low = middle + 1;
+            }
+            return low < _reached.Length ? low : -1;
+        }
+    }
 
     private sealed class Reader(byte[] data, FormatsSchema schema)
     {
@@ -146,12 +171,7 @@ internal static class DocumentIncrementTable
 
     /// <summary>The first increment whose greatest episode reaches <paramref name="episode"/>: the save that wrote the elements
     /// last modified then. -1 when the episode lies outside every increment.</summary>
-    internal static int IncrementOf(Table table, long episode)
-    {
-        for (int i = 0; i < table.Increments.Count; i++)
-            if (table.Increments[i].Greatest >= episode) return i;
-        return -1;
-    }
+    internal static int IncrementOf(Table table, long episode) => table.FirstReaching(episode);
 
     /// <summary>Whether the increment row is consistent and still counts elements in its partition stream.</summary>
     internal static bool KeepsElements(Table table, int index) =>
