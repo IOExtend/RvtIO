@@ -163,15 +163,6 @@ internal static partial class Program
 
     private static readonly HashSet<string> TwoValueOptions = ["--dump-storage", "--inspect-batch", "--list-category"];
 
-    // The report and developer options that run something else instead of the export.
-    private static readonly HashSet<string> NonExportOptions =
-    [
-        RvtIO.Cli.IfcConfigurationOptions.CapabilitiesOption, "--api-demo", "--inspect", "--diag-dump", "--find-str", "--sketch-owner-dump",
-        "--inspect-batch", "--list-category", "--elemtable-diag", "--class-census", "--tf-calibrate", "--episode-check", "--test-decoders",
-        "--dump-chunks", "--dump-storage", "--name-scan", "--typemap", "--block-map", "--block-dump", "--decode-blocks", "--decode-catc",
-        "--search-global", "--hex-search", "--chunk-dump", "--block-scan", "--rec-dump", "--grep-inspect",
-    ];
-
     private static readonly HashSet<string> SwitchOptions =
     [
         "--json-full", "--json-indent", "--compact-json", "--ifc-revit-parameters", "--ifc-revit-parameter-groups", "--ifc-no-base-quantities",
@@ -343,13 +334,12 @@ internal static partial class Program
             else compactJsonPath = "output.json";
         }
 
-        // Indentation needs a full-output switch that is not another option's value, on a run that writes the dump.
-        if (jsonIndent && (fullJsonPath == null || !(HasSwitch(args, "--json-full") || HasSwitch(args, "--full-json"))
-            || RunsAnotherOperation(args, ifcPath, compactJsonPath)))
-        {
-            Console.Error.WriteLine("--json-indent requires full JSON output (--json-full or --full-json).");
-            return 1;
-        }
+        // A full-output switch used as another option's value does not request a dump.
+        if (jsonIndent && (fullJsonPath == null || !(HasSwitch(args, "--json-full") || HasSwitch(args, "--full-json"))))
+            return JsonIndentUsageError();
+
+        // Refuse indentation only when dispatch actually selects an operation in place of the export.
+        int RunInsteadOfExport(Func<int> run) => jsonIndent ? JsonIndentUsageError() : run();
 
         string? externalDumpPath = null;
         string? externalDumpClassPrefix = null;
@@ -414,6 +404,7 @@ internal static partial class Program
         }
         if (cliIfcOptions.ShowCapabilities)
         {
+            if (jsonIndent) return JsonIndentUsageError();
             RvtIO.Cli.IfcConfigurationOptions.WriteCapabilities(Console.Out);
             return 0;
         }
@@ -483,8 +474,8 @@ internal static partial class Program
             Console.Error.WriteLine(ifcConfigValidationError);
             return 1;
         }
-        if (cliIfcOptions.SaveConfigPath != null && !hasIfcOutput)
-            return RvtIO.Cli.IfcConfigurationOptions.SaveConfiguration(cliIfcOptions.SaveConfigPath, mergedIfcConfiguration) ? 0 : 1;
+        if (cliIfcOptions.SaveConfigPath is { } configOnlyPath && !hasIfcOutput)
+            return RunInsteadOfExport(() => RvtIO.Cli.IfcConfigurationOptions.SaveConfiguration(configOnlyPath, mergedIfcConfiguration) ? 0 : 1);
         for (int i = 0; i < args.Length - 1; i++)
         {
             if (args[i] == "--dev-external-dump") externalDumpPath = args[i + 1];
@@ -523,32 +514,38 @@ internal static partial class Program
             if (args[i] == "--list-category" && int.TryParse(args[i + 1], out int lcCat))
             { listCategoryId = lcCat; listCategoryOutPath = args[i + 2]; }
 
-        if (chunkDumpArg != null) return ChunkDump(rvtPath, chunkDumpArg);
-        if (args.Contains("--elemtable-diag")) return ElemTableDiag(args, rvtPath);
-        if (grepInspectIds != null) return GrepInspect(rvtPath, grepInspectIds);
-        if (classCensusPath != null) return ClassCensus(rvtPath, classCensusPath);
-        if (args.Contains("--tf-calibrate")) return TfCalibrate(rvtPath);
-        if (blockScanIds != null) return BlockScan(rvtPath, blockScanIds);
-        if (hexSearch != null) return HexSearch(rvtPath, hexSearch);
-        if (recDumpIds != null) return RecDump(rvtPath, recDumpIds);
-        if (episodeCheckIds != null) return EpisodeCheck(rvtPath, episodeCheckIds);
-        if (testDecodersFile != null) return TestDecoders(testDecodersFile);
-        if (dumpChunksDir != null) return DumpChunks(rvtPath, dumpChunksDir);
-        if (args.Contains("--name-scan")) return NameScan(rvtPath);
-        if (args.Contains("--typemap")) return TypeMap(rvtPath);
-        if (args.Contains("--block-map")) return BlockMap(rvtPath);
-        if (blockDumpArg != null) return BlockDump(rvtPath, blockDumpArg);
-        if (args.Contains("--decode-blocks")) return DecodeBlocks(rvtPath);
-        if (args.Contains("--decode-catc")) return DecodeCatc(rvtPath);
-        if (searchStream != null) return SearchGlobal(rvtPath, searchStream);
-        if (searchStr != null) return FindStr(rvtPath, searchStr);
-        if (inspectIds != null) return Inspect(rvtPath, externalDumpPath, externalDumpClassPrefix, inspectIds);
-        if (diagDumpIds != null) return DiagDumpIds(rvtPath, diagDumpIds);
-        if (apiDemo) return ApiDemo(rvtPath);
-        if (dumpStorageName != null && dumpStorageDir != null) return DumpStorage(rvtPath, dumpStorageName, dumpStorageDir);
-        if (sketchOwnerDumpPath != null) return SketchOwnerDump(rvtPath, sketchOwnerDumpPath);
-        if (inspectBatchIdsFile != null && inspectBatchOutPath != null) return InspectBatch(rvtPath, inspectBatchIdsFile, inspectBatchOutPath);
-        if (listCategoryOutPath != null) return ListCategory(rvtPath, listCategoryId, listCategoryOutPath);
+        if (chunkDumpArg != null) return RunInsteadOfExport(() => ChunkDump(rvtPath, chunkDumpArg));
+        if (args.Contains("--elemtable-diag")) return RunInsteadOfExport(() => ElemTableDiag(args, rvtPath));
+        if (grepInspectIds != null) return RunInsteadOfExport(() => GrepInspect(rvtPath, grepInspectIds));
+        if (classCensusPath != null) return RunInsteadOfExport(() => ClassCensus(rvtPath, classCensusPath));
+        if (args.Contains("--tf-calibrate")) return RunInsteadOfExport(() => TfCalibrate(rvtPath));
+        if (blockScanIds != null) return RunInsteadOfExport(() => BlockScan(rvtPath, blockScanIds));
+        if (hexSearch != null) return RunInsteadOfExport(() => HexSearch(rvtPath, hexSearch));
+        if (recDumpIds != null) return RunInsteadOfExport(() => RecDump(rvtPath, recDumpIds));
+        if (episodeCheckIds != null) return RunInsteadOfExport(() => EpisodeCheck(rvtPath, episodeCheckIds));
+        if (testDecodersFile != null) return RunInsteadOfExport(() => TestDecoders(testDecodersFile));
+        if (dumpChunksDir != null) return RunInsteadOfExport(() => DumpChunks(rvtPath, dumpChunksDir));
+        if (args.Contains("--name-scan")) return RunInsteadOfExport(() => NameScan(rvtPath));
+        if (args.Contains("--typemap")) return RunInsteadOfExport(() => TypeMap(rvtPath));
+        if (args.Contains("--block-map")) return RunInsteadOfExport(() => BlockMap(rvtPath));
+        if (blockDumpArg != null) return RunInsteadOfExport(() => BlockDump(rvtPath, blockDumpArg));
+        if (args.Contains("--decode-blocks")) return RunInsteadOfExport(() => DecodeBlocks(rvtPath));
+        if (args.Contains("--decode-catc")) return RunInsteadOfExport(() => DecodeCatc(rvtPath));
+        if (searchStream != null) return RunInsteadOfExport(() => SearchGlobal(rvtPath, searchStream));
+        if (searchStr != null) return RunInsteadOfExport(() => FindStr(rvtPath, searchStr));
+        if (inspectIds != null) return RunInsteadOfExport(() => Inspect(rvtPath, externalDumpPath, externalDumpClassPrefix, inspectIds));
+        if (diagDumpIds != null) return RunInsteadOfExport(() => DiagDumpIds(rvtPath, diagDumpIds));
+        if (apiDemo) return RunInsteadOfExport(() => ApiDemo(rvtPath));
+        if (dumpStorageName != null && dumpStorageDir != null)
+            return RunInsteadOfExport(() => DumpStorage(rvtPath, dumpStorageName, dumpStorageDir));
+        if (sketchOwnerDumpPath != null) return RunInsteadOfExport(() => SketchOwnerDump(rvtPath, sketchOwnerDumpPath));
+        if (inspectBatchIdsFile != null && inspectBatchOutPath != null)
+            return RunInsteadOfExport(() => InspectBatch(rvtPath, inspectBatchIdsFile, inspectBatchOutPath));
+        if (listCategoryOutPath != null) return RunInsteadOfExport(() => ListCategory(rvtPath, listCategoryId, listCategoryOutPath));
+
+        // A solids-only compact run stops before writing the full JSON dump.
+        if (jsonIndent && compactJsonPath != null && args.Contains("--dev-solids-only") && ValueOf(args, "--dev-solids") != null)
+            return JsonIndentUsageError();
 
         return Export(new ExportArguments(args, rvtPath, ifcPath, glbPath, csvPath, compactJsonPath, fullJsonPath, scenePath,
             externalDumpPath, externalDumpClassPrefix, resolvedIfcConfiguration.Profile,
@@ -582,13 +579,11 @@ internal static partial class Program
         return false;
     }
 
-    // True when the run can end without reaching the full JSON dump: a report or developer option replaces the export,
-    // --ifc-save-config without IFC output only saves the setup, and --dev-solids-only stops in the compact export.
-    // The options are matched at any position, as the code that runs them matches them.
-    private static bool RunsAnotherOperation(string[] args, string? ifcPath, string? compactJsonPath) =>
-        args.Any(NonExportOptions.Contains)
-        || (ifcPath == null && args.Contains(RvtIO.Cli.IfcConfigurationOptions.SaveConfigOption))
-        || (compactJsonPath != null && args.Contains("--dev-solids-only") && ValueOf(args, "--dev-solids") != null);
+    private static int JsonIndentUsageError()
+    {
+        Console.Error.WriteLine("--json-indent requires full JSON output (--json-full or --full-json).");
+        return RvtExitCodes.Usage;
+    }
 
     /// <summary>The first argument that starts with "--" and is neither a known option nor the value of one; null when there is none.</summary>
     private static string? FindUnknownOption(string[] args)

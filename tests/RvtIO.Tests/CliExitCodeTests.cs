@@ -171,6 +171,7 @@ public class CliExitCodeTests
     [InlineData("{in}", "--dev-external-dump-prefix", "--full-json", "{full}", "--json-indent")]
     [InlineData("--ifc-capabilities", "--full-json", "{full}", "--json-indent")]
     [InlineData("{in}", "--full-json", "{full}", "--ifc-save-config", "{other}", "--json-indent")]
+    [InlineData("{in}", "--full-json", "{full}", "--list-category", "42", "{other}.csv", "--json-indent")]
     [InlineData("{in}", "--compact-json", "{compact}", "--full-json", "{full}", "--dev-solids", "{other}", "--dev-solids-only", "--json-indent")]
     public void JsonIndentOnARunWithoutFullOutputWritesNothing(params string[] arguments)
     {
@@ -335,6 +336,29 @@ public class CliExitCodeTests
             Assert.True(exit == RvtExitCodes.Success, error);
             Assert.Equal(File.ReadAllText(control), File.ReadAllText(compact));
             Assert.Equal(indent, File.ReadAllText(full).Contains('\n'));
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    [Fact]
+    public void CategoryListTokenUsedAsAFactNameDoesNotPreventIndentedExport()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "rvtio-cli-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            string rvt = Path.Combine(directory, "input.rvt");
+            WriteSyntheticRvt(rvt);
+            string compact = Path.Combine(directory, "compact.json");
+            string full = Path.Combine(directory, "full.json");
+            string facts = Path.Combine(directory, "facts.tsv");
+            var (exit, error) = RunWithOutput(rvt, "--compact-json", compact, "--full-json", full,
+                "--json-indent", "--dev-facts", facts, "--dev-fact-names", "--list-category");
+
+            Assert.True(exit == RvtExitCodes.Success, error);
+            Assert.True(File.Exists(compact));
+            Assert.Contains('\n', File.ReadAllText(full));
+            Assert.EndsWith("\t--list-category", File.ReadLines(facts).First());
         }
         finally { Directory.Delete(directory, recursive: true); }
     }
