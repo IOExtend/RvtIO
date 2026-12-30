@@ -15,7 +15,12 @@ namespace RvtIO.Model
     internal enum FamilyCurveDriverKind : byte { None, Generic, Other }
 
     /// <summary>Where a family instance stands, as it stores it: FamInst.m_elevation, its level, schedule level and host.</summary>
-    internal sealed record InstancePlacement(double? Elevation, int? LevelId, int? ScheduleLevelId, int? HostId, bool OnWorkPlane);
+    internal sealed record InstancePlacement(double? Elevation, int? LevelId, int? ScheduleLevelId, int? HostId, bool OnWorkPlane)
+    {
+        /// <summary>The curve driver was decoded as a null pointer. One that was not decoded may drive the instance, and its
+        /// origin then tells no height.</summary>
+        public bool CurveDriverIsNull { get; init; }
+    }
 
     // A null Storage with Created == false means a later explicit rule owns the parameter.
     internal readonly record struct NativeTableOriginal(bool Created, StorageType? Storage = null,

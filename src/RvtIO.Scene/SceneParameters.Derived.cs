@@ -133,16 +133,18 @@ internal sealed partial class SceneParameters
         bool hasBoth = category is BuiltInCategory.OST_Casework or BuiltInCategory.OST_Furniture or BuiltInCategory.OST_GenericModel
             or BuiltInCategory.OST_LightingFixtures or BuiltInCategory.OST_MechanicalEquipment or BuiltInCategory.OST_PlumbingFixtures
             or BuiltInCategory.OST_SpecialityEquipment;
-        // The instance's own offset is its origin, in the frame of its host; a curve driven one stores it instead.
+        // The instance's own offset is its origin, in the frame of its host; a curve driven one stores it instead. An instance
+        // whose driver was not decoded gives neither.
         if ((hasBoth || category is BuiltInCategory.OST_Doors or BuiltInCategory.OST_Windows or BuiltInCategory.OST_ElectricalEquipment
                 or BuiltInCategory.OST_Entourage or BuiltInCategory.OST_Parking or BuiltInCategory.OST_Planting)
             && IsListed(element, (int)BuiltInParameter.INSTANCE_FREE_HOST_OFFSET_PARAM, hasListedLevel: false)
-            && (element.FamilyCurveDriver == FamilyCurveDriverKind.Generic ? placement.Elevation : element.InstanceOriginZ) is { } own
+            && (element.FamilyCurveDriver == FamilyCurveDriverKind.Generic ? placement.Elevation
+                : placement.CurveDriverIsNull ? element.InstanceOriginZ : null) is { } own
             && IsSetLength(own) && Length(own) is { } offset)
             yield return ((int)BuiltInParameter.INSTANCE_FREE_HOST_OFFSET_PARAM, null, offset);
 
         // Listed for a family with a fixed elevation, else where an offset or a sill is possible. A value the instance stores stays.
-        if (hasBoth && element.FamilyCurveDriver == FamilyCurveDriverKind.None && family.UnhostedFamilyIsInPlace != true
+        if (hasBoth && placement.CurveDriverIsNull && family.UnhostedFamilyIsInPlace != true
             && (family.FamilyElevationIsFixed || family.FamilyInstancesHaveHostOffset == true || family.FamilyInstancesHaveSill == true)
             && !parameters.Exists(parameter => parameter.Id == (int)BuiltInParameter.INSTANCE_ELEVATION_PARAM && IsStored(parameter))
             && ElevationFromLevel(element, placement, family) is { } feet && IsSetLength(feet) && Length(feet) is { } elevation)
