@@ -1240,6 +1240,44 @@ public class ElementParameterArchiveTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DesignOptionOfTheElementHeaderNamesItsSetAndOption(bool archived)
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var named = InOption(20);
+        var unnamed = InOption(30);
+        if (archived)
+        {
+            archive.Archive(named);
+            archive.Archive(unnamed);
+        }
+        var info = new RevitFileInfo
+        {
+            Elements =
+            [
+                new Element { Id = 10, NativePrimaryDesignOptionId = 20, NativeDesignOptionName = "Balconies" },
+                new Element { Id = 20, NativeDesignOptionSetId = 10, NativeDesignOptionName = "Steel" },
+                named, unnamed,
+            ],
+        };
+
+        ElementBuilder.ApplyDerivedDesignOptionName(info, archived ? archive.Archive : null);
+
+        Assert.Equal("Balconies : Steel", named.ReadParameters[^1].Value);
+        Assert.DoesNotContain(unnamed.ReadParameters, parameter => parameter.Id == -1013200);
+
+        // DESIGN_OPTION_ID keeps the reader's default -1 although the header names an option.
+        static Element InOption(int option) => new()
+        {
+            Id = option + 100,
+            NativeHeaderDesignOptionId = option,
+            Parameters = [new() { Id = -1013201, StorageType = StorageType.ElementId, Value = -1 }],
+        };
+    }
+
     [Fact]
     public void CategoryAndFamilyDefaultsPreserveTheOriginalRecordsWhenTheSlotGrows()
     {

@@ -23,19 +23,28 @@ public class RecordNameTests
     }
 
     [Fact]
-    public void ResolveElementName_PrefersTheNamesOfTheOtherSourcesToTheStoredOne()
+    public void ResolveElementName_PrefersTheNameTableToTheStoredName_AndTheStoredNameToBlockStrings()
     {
         var state = new ParsingState();
         foreach (uint id in new uint[] { 30, 31, 32, 33 }) Record(state, id, TextNoteType, ("3905:m_name", "Stored"));
         state.ElementNameTable[30] = "Table name";
-        state.NativeElementNames[31] = "Native name";
+        state.NativeElementNames[31] = "First string of the block, e.g. a Type Comments text";
         state.WideNames[32] = "Name from the schema walk";
         state.ElemStrings[33] = ["In its block"];
 
         Assert.Equal("Table name", ElementBuilder.ResolveElementName(30, state));
-        Assert.Equal("Native name", ElementBuilder.ResolveElementName(31, state));
-        Assert.Equal("Name from the schema walk", ElementBuilder.ResolveElementName(32, state));
-        Assert.Equal("In its block", ElementBuilder.ResolveElementName(33, state));
+        foreach (uint id in new uint[] { 31, 32, 33 })
+            Assert.Equal("Stored", ElementBuilder.ResolveElementName(id, state));
+    }
+
+    [Fact]
+    public void ResolveElementName_GivesNoNameToAnInternalStyle()
+    {
+        var state = new ParsingState();
+        Record(state, 30, TextNoteType, ("3905:m_name", "SecretInternalStyle"));
+        state.NativeElementNames[30] = "First string of the block";
+
+        Assert.Null(ElementBuilder.ResolveElementName(30, state));
     }
 
     [Fact]
@@ -81,9 +90,9 @@ public class RecordNameTests
         state.ElemScanStrings[34] = ["Nearby"];
         ElementBuilder.CompactSceneNameCandidates(state);
 
-        // the stored name comes before a string found near the id, but after the block's own
+        // the stored name comes before the block's strings and those found near the id
         Assert.Equal("Own type name", ElementBuilder.ResolveElementName(30, state));
-        Assert.Equal("In its block", ElementBuilder.ResolveElementName(31, state));
+        Assert.Equal("Stored", ElementBuilder.ResolveElementName(31, state));
         Assert.Null(ElementBuilder.ResolveElementName(32, state));
         Assert.Equal("Nearby", ElementBuilder.ResolveElementName(33, state));
         Assert.Equal("Nearby", ElementBuilder.ResolveElementName(34, state));

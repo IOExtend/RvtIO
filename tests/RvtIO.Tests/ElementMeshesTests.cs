@@ -1463,6 +1463,61 @@ public class ElementMeshesTests
         Assert.Equal([1, 3], set.Elements.Select(element => element.ElementId));
     }
 
+    [Theory]
+    [InlineData("AllPlanTopologies")]
+    [InlineData("KeynotingSystem")]
+    public void RecordOfTheDocument_IsNotDrawn(string recordClass)
+    {
+        static GeometryData Triangle() => new() { Faces = [Face([[0, 0, 0], [1, 0, 0], [1, 1, 0]], [0, 0, 1])] };
+        var record = Product(4, Triangle());
+        record.NativeRootClassName = recordClass;
+        record.NativeRootClassChain = [recordClass];
+
+        Assert.Equal([1], ElementMeshes.Extract(Document(record, Product(1, Triangle()))).Elements.Select(element => element.ElementId));
+    }
+
+    [Theory]
+    [InlineData("Text3dElem", true)]
+    [InlineData("FamilyInstance", false)]
+    public void FacesWithoutTheFillBit_AreDrawnOnlyForModelText(string recordClass, bool drawn)
+    {
+        var face = Face([[0, 0, 0], [1, 0, 0], [1, 1, 0]], [0, 0, 1]);
+        face.GInfoFlags = 0x88004;
+        var element = Product(1, new GeometryData { Faces = [face] });
+        element.NativeRootClassName = recordClass;
+        element.NativeRootClassChain = [recordClass];
+
+        Assert.Equal(drawn ? 1 : 0, ElementMeshes.Extract(Document(element)).Elements.Sum(item => item.Meshes.Sum(mesh => mesh.Indices.Length / 3)));
+    }
+
+    [Theory]
+    [InlineData((int)BuiltInCategory.OST_StairsRuns, false)]
+    [InlineData((int)BuiltInCategory.OST_StairsLandings, false)]
+    // an element of its own
+    [InlineData((int)BuiltInCategory.OST_StairsRailing, true)]
+    public void PartOfADemolishedStair_IsNotDrawn(int category, bool drawn)
+    {
+        const int gone = Phase + 1;
+        static GeometryData Triangle() => new() { Faces = [Face([[0, 0, 0], [1, 0, 0], [1, 1, 0]], [0, 0, 1])] };
+        var stair = Product(1, Triangle());
+        stair.SerializedDemolishedPhaseId = gone;
+        var part = Product(2, Triangle());
+        part.CategoryId = category;
+        part.SerializedDemolishedPhaseId = -1;
+        part.SerializedOwningElementId = stair.Id;
+        var info = new RevitFileInfo { Elements = [stair, part], SerializedProjectPhaseIds = [Phase, gone] };
+        info.Elements.Add(new Element { Id = Phase, CategoryId = (int)BuiltInCategory.OST_Phases });
+        info.Elements.Add(new Element { Id = gone, CategoryId = (int)BuiltInCategory.OST_Phases });
+        // a part of the part
+        var nested = Product(3, Triangle());
+        nested.CategoryId = (int)BuiltInCategory.OST_StairsSupports;
+        nested.SerializedDemolishedPhaseId = -1;
+        nested.SerializedOwningElementId = part.Id;
+        info.Elements.Add(nested);
+
+        Assert.Equal(drawn ? [2, 3] : [], ElementMeshes.Extract(RvtDocument.FromInfo(info)).Elements.Select(element => element.ElementId));
+    }
+
     [Fact]
     public void PlacementOfADrawableElement_IsLeftToThatElement()
     {

@@ -275,16 +275,14 @@ internal static class NativeFieldParameters
         new(-1013405, StorageType.Double, "1219:m_dFlow", ["3148", "3177"], null), // Flow
         new(-1013405, StorageType.Double, "2381:m_dFlow", ["1794/-2008013"], null), // Flow
         new(-1013339, StorageType.Double, "1182:m_uConstAngle", ["1182"], null), // Angle
-        new(-1013310, StorageType.Double, "369#0:m_angle", ["3524/-2000011"], null), // Angle
-        new(-1013310, StorageType.Double, "369#1:m_angle", ["3524/-2000011"], null), // Angle
-        new(-1013310, StorageType.Double, "369:m_angle", ["3524/-2000011"], null), // Angle
-        new(-1013309, StorageType.Double, "369#0:m_angle", ["3524/-2000011"], null), // Angle
-        new(-1013309, StorageType.Double, "369#1:m_angle", ["3524/-2000011"], null), // Angle
-        new(-1013309, StorageType.Double, "369:m_angle", ["3524/-2000011"], null), // Angle
-        new(-1013307, StorageType.Integer, "369#0:m_fixedNum", ["3524/-2000011"], null), // Number
-        new(-1013306, StorageType.Integer, "369:m_fixedNum", ["3524/-2000011"], null), // Number
-        new(-1013302, StorageType.Double, "1169:m_spacing", ["2559"], null), // Spacing
-        new(-1013300, StorageType.Integer, "1169:m_layoutType", ["2559"], null), // Layout
+        new(-1013313, StorageType.Double, "368#1:m_origin", ["3524/-2000011"], null), // Offset
+        new(-1013312, StorageType.Double, "368#0:m_origin", ["3524/-2000011"], null), // Offset
+        new(-1013310, StorageType.Double, "368#1:m_angle", ["3524/-2000011"], null), // Angle
+        new(-1013309, StorageType.Double, "368#0:m_angle", ["3524/-2000011"], null), // Angle
+        new(-1013307, StorageType.Integer, "368#1:m_fixedNum", ["3524/-2000011"], null), // Number
+        new(-1013306, StorageType.Integer, "368#0:m_fixedNum", ["3524/-2000011"], null), // Number
+        new(-1013305, StorageType.Integer, "368#1:m_justify", ["3524/-2000011"], null), // Justification
+        new(-1013304, StorageType.Integer, "368#0:m_justify", ["3524/-2000011"], null), // Justification
         new(-1012843, StorageType.Integer, "1773:m_bIsHostBased", ["1772/-2000045", "1772/-2000150", "1772/-2000196", "1772/-2001300", "1772/-2003000", "1772/-2003400", "1772/-2003404", "1772/-2008143", "1772/-2009000"], null), // Host
         new(-1012843, StorageType.Integer, "1773:m_canHostRebar", ["1772/-2000045", "1772/-2000150", "1772/-2000196", "1772/-2001300", "1772/-2003000", "1772/-2003400", "1772/-2003404", "1772/-2008143", "1772/-2009000"], null), // Host
         new(-1012841, StorageType.Integer, "1773:m_bUsePreCutShape", ["1772/-2000035", "1772/-2000700", "1772/-2002000"], null), // Show family pre-cut in plan views

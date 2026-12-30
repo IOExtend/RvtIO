@@ -1645,8 +1645,7 @@ public static class ElementMeshes
             bool modelLine = curve?.CurveType == "Arc" || ModelLine(curve) != null;
             bool areaReinforcement = includeModelLinesAndReinforcement && AreaReinforcementBounds(element) != null;
             bool rebar = includeModelLinesAndReinforcement && element.RebarBars is { Bars.Count: > 0 } or { Items.Count: > 0 };
-            if (element.IsBlockOnly || element.IsGroupTemplate
-                || designOptions.InNonPrimaryOption(element) == true || phaseFilter?.Excludes(element) == true
+            if (element.IsBlockOnly || element.IsGroupTemplate || IsSystemRecord(element) || LeftOut(element)
                 || element.CategoryId == RevealsCategoryId || ProductRules.IsWallRectangularOpening(element)
                 || ProductRules.IsValidatedStackedWallContainer(element, elementsById)
                 || ProductRules.IsGroupDefinitionTopography(element, elementsById)
@@ -1662,7 +1661,8 @@ public static class ElementMeshes
                 continue;
             GeometryData? body = element.Geometry;
             if (element.SerializedComputedSymbolGeometry is { } computed) body = computed;
-            else if (ProductRules.HasOnlyUnfilledFaces(element)) continue;
+            // The faces of model text never have the fill bit.
+            else if (ProductRules.HasOnlyUnfilledFaces(element) && !element.RootClassIs("Text3dElem")) continue;
             if (body != null || modelLine || rebar || areaReinforcement
                 || info.WideLayoutNotRewritten && !info.SourceSchemaSceneGeometry && element.BoundingBox != null)
                 drawable.Add((element, body));
@@ -1672,7 +1672,22 @@ public static class ElementMeshes
         return drawable.Where(item => item.Item2?.ExactMappedInstances is not { Count: > 0 } mapped
             || !mapped.All(instance => ids.Contains(instance.SymbolId))
             || includeModelLinesAndReinforcement && IsStairContainer(item.Item1, item.Item2, ids)).ToList();
+
+        // A stair or railing that is left out takes its parts with it: they store no phase of demolition of their own.
+        bool LeftOut(Element? element)
+        {
+            // A baluster is two owners away from its railing; the limit also ends a chain that loops.
+            for (int step = 0; step < 4 && element != null; step++)
+            {
+                if (designOptions.InNonPrimaryOption(element) == true || phaseFilter?.Excludes(element) == true) return true;
+                element = ViewPhaseVisibility.IsPartWithOwner(element) ? elementsById.GetValueOrDefault(element.SerializedOwningElementId!.Value) : null;
+            }
+            return false;
+        }
     }
+
+    /// <summary>A record of the document with a category, a phase and even geometry, which is not an element of the model.</summary>
+    private static bool IsSystemRecord(Element element) => element.RootClassName is "AllPlanTopologies" or "KeynotingSystem";
 
     private static bool IsStairContainer(Element element, GeometryData? body, HashSet<int> drawableIds) =>
         element.CategoryId == (int)BuiltInCategory.OST_Stairs && element.RootClassIs("StairsElement")
