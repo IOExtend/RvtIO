@@ -1083,6 +1083,18 @@ internal static partial class ElementBuilder
             axis[0] * t[3] + axis[1] * t[4] + axis[2] * t[5],
             axis[0] * t[6] + axis[1] * t[7] + axis[2] * t[8],
         ];
+        // Every face with arcs comes here once for each placement of its symbol: no delegates and no copies.
+        Arc[]? PlaceArcs(IReadOnlyList<Arc>? arcs)
+        {
+            if (arcs == null) return null;
+            var placed = new Arc[arcs.Count];
+            for (int i = 0; i < placed.Length; i++)
+            {
+                var (centre, x, y, radius, first, last, edge) = arcs[i];
+                placed[i] = new Arc(Map(centre), MapAxis(x), MapAxis(y), radius, first, last, edge);
+            }
+            return placed;
+        }
         var mappedOrigin = areaOnly ? [] : MapCoordinates(0, 0, 0);
         bool rigid = IsRigidPlacement(t);
         var outGeo = new GeometryData();
@@ -1154,7 +1166,7 @@ internal static partial class ElementBuilder
                 GeometryStyle = f.GeometryStyle,
                 MeshMarker = f.SourceFace != 0 ? f.SourceFace : f.MeshMarker,
                 PlacedFromRetired = f.Retired || f.PlacedFromRetired,
-                MeshArcs = rigid ? f.MeshArcs?.Select(arc => arc.Transformed(Map, MapAxis, 1) with { Edge = arc.Edge }).ToArray() : null,
+                MeshArcs = rigid ? PlaceArcs(f.MeshArcs) : null,
                 QuadratureArea = rigid ? f.QuadratureArea : null,
             });
             if (faceMap != null) faceMap[sourceFaceIndex] = placedFaces.Count;
@@ -2226,11 +2238,12 @@ internal static partial class ElementBuilder
     /// Another class holds a symbol info or a font as a value, whose name is not the name of the element.</summary>
     private static string? StoredRecordName(uint eid, ParsingState state)
     {
-        if (!state.NativeParams.TryGetValue(eid, out var record)) return null;
         ushort recordClass = state.ElemClassIdx.GetValueOrDefault(eid);
-        string? name = recordClass == 1926 ? record.StringFields.GetValueOrDefault("1923:m_name")
-            : TfBlockDeserializer.IsSubclassOf(recordClass, 106) ? record.StringFields.GetValueOrDefault("3905:m_name")
-            : null;
+        string? field = recordClass == 1926 ? "1923:m_name"
+            : TfBlockDeserializer.IsSubclassOf(recordClass, 106) ? "3905:m_name" : null;
+        // The class decides before the record is decoded: most elements are neither.
+        if (field == null || !state.NativeParams.TryGetValue(eid, out var record)) return null;
+        string? name = record.StringFields.GetValueOrDefault(field);
         return string.IsNullOrWhiteSpace(name) ? null : name;
     }
 
@@ -2786,11 +2799,24 @@ internal static partial class ElementBuilder
         }
     }
 
+    // A rule of the reader over a value the file can store: a scene read keeps the stored one. The exports take the value of the rule,
+    // and the parameter then says that it no longer holds the stored one.
+    private static bool ReplaceValue(Parameter parameter, object value, bool sceneOnly)
+    {
+        if (parameter.FromNativeFields || parameter.EqualsNativeFields)
+        {
+            if (sceneOnly) return false;
+            parameter.ReplacesNativeFields = true;
+        }
+        parameter.Value = value;
+        return true;
+    }
+
     /// <summary>
     /// Resolves the host, origin offsets and level elevation before archiving the instance parameters.
     /// </summary>
     internal static void ApplyInstancePlacementParameters(RevitFileInfo info, IReadOnlyDictionary<uint, ushort>? classByElement,
-        IReadOnlyDictionary<int, Element>? byId = null, Action<Element>? archiveParameters = null)
+        IReadOnlyDictionary<int, Element>? byId = null, Action<Element>? archiveParameters = null, bool sceneOnly = false)
     {
         byId ??= IndexElements(info.Elements);
         foreach (var e in ElementsWithParameterEdits(info.Elements, archiveParameters))
@@ -2834,8 +2860,8 @@ internal static partial class ElementBuilder
             {
                 e.Parameters.RemoveAll(p => p.Id is -1001364 or -1001360);
                 var height = e.ParameterByIdForEdit(-1001951);
-                if (height != null) { height.Value = z; height.StorageType = StorageType.Double; }
-                else e.Parameters.Add(BipHelpers.MakeBipParam(-1001951, "FLOOR_HEIGHTABOVELEVEL_PARAM", StorageType.Double, z));
+                if (height == null) e.Parameters.Add(BipHelpers.MakeBipParam(-1001951, "FLOOR_HEIGHTABOVELEVEL_PARAM", StorageType.Double, z));
+                else if (ReplaceValue(height, z, sceneOnly)) height.StorageType = StorageType.Double;
                 return;
             }
             var origin = e.Transform?.Origin;
@@ -2863,16 +2889,14 @@ internal static partial class ElementBuilder
             if (offsetIndex >= 0 && originZ is double offsetZ)
             {
                 var offset = e.Parameters[offsetIndex];
-                offset.Value = offsetZ;
-                offset.StorageType = StorageType.Double;
+                if (ReplaceValue(offset, offsetZ, sceneOnly)) offset.StorageType = StorageType.Double;
             }
             if (elevationIndex < 0 || origin is not { Length: 3 } || host?.Value is not -1
                 || level?.Value is not int levelId || levelId <= 0
                 || !byId.TryGetValue(levelId, out var levelElement) || FirstLevelElevation(levelElement) is not double levelElevation)
                 return;
             var elevationParam = e.Parameters[elevationIndex];
-            elevationParam.Value = origin[2] - levelElevation;
-            elevationParam.StorageType = StorageType.Double;
+            if (ReplaceValue(elevationParam, origin[2] - levelElevation, sceneOnly)) elevationParam.StorageType = StorageType.Double;
         }
     }
 
@@ -2914,23 +2938,45 @@ internal static partial class ElementBuilder
         }
     }
 
-    internal static void ApplyHeadHeight(RevitFileInfo info, IReadOnlyDictionary<int, Element>? byId = null, Action<Element>? archiveParameters = null)
+    internal static void ApplyHeadHeight(RevitFileInfo info, IReadOnlyDictionary<int, Element>? byId = null, Action<Element>? archiveParameters = null,
+        bool sceneOnly = false)
     {
         byId ??= IndexElements(info.Elements);
         foreach (var e in info.Elements)
         {
             if (e.CategoryId is not (-2000014 or -2000023) || e.NativeMasterSymbolId is not int typeId) continue;
-            if (e.ReadParameters.FirstOrDefault(p => p.Id == -1001361)?.Value is not double sill) continue;
-            bool estimated = e.BoundingBoxDimensionParamIds?.Contains(-1001300) == true;
-            object? height = (estimated ? null : e.ReadParameters.FirstOrDefault(p => p.Id == -1001300)?.Value)
-                ?? (byId.TryGetValue(typeId, out var type) && type.BoundingBoxDimensionParamIds?.Contains(-1001300) != true
-                    ? type.ParameterById(-1001300)?.Value : null);
-            if (height is double h)
+            var sillParameter = e.ParameterById(-1001361);
+            if (sillParameter?.Value is not double sill) continue;
+            bool usableSill = !e.SillLevelUnknown && Usable(sillParameter);
+            if (sceneOnly && !usableSill) continue;
+
+            var height = Height(e);
+            if ((sceneOnly ? !Usable(height) : height?.Value == null) && byId.TryGetValue(typeId, out var type))
+                height = Height(type);
+            bool exact = usableSill && Usable(height);
+            if (height?.Value is double h && (exact || !sceneOnly))
             {
-                SetParam(e, -1001362, "INSTANCE_HEAD_HEIGHT_PARAM", StorageType.Double, sill + h);
+                var head = e.ParameterByIdForEdit(-1001362);
+                if (head == null)
+                {
+                    head = BipHelpers.MakeBipParam(-1001362, "INSTANCE_HEAD_HEIGHT_PARAM", StorageType.Double, sill + h);
+                    e.Parameters.Add(head);
+                }
+                else if (!ReplaceValue(head, sill + h, sceneOnly))
+                {
+                    archiveParameters?.Invoke(e);
+                    continue;
+                }
+                head.StorageType = StorageType.Double;
+                // A combined export keeps the legacy sum without presenting it as exact in the scene.
+                if (!exact) head.ReplacesNativeFields = true;
                 archiveParameters?.Invoke(e);
             }
         }
+
+        static Parameter? Height(Element element) => element.BoundingBoxDimensionParamIds?.Contains(-1001300) == true
+            ? null : element.ParameterById(-1001300);
+        static bool Usable(Parameter? parameter) => parameter is { HasRevitValue: true, ReplacesNativeFields: false };
     }
 
     /// <summary>
@@ -5212,7 +5258,7 @@ internal static partial class ElementBuilder
             foreach (var (pid, v) in np.Doubles)
             {
                 if (!sceneOnly) storeIds.Add(pid);
-                if (pid != -1002053) Apply(pid, StorageType.Double, v, noRevitValue: !double.IsFinite(v) || Math.Abs(v) >= 1e29);
+                if (pid != -1002053) Apply(pid, StorageType.Double, v, noRevitValue: !Parameter.IsSetDouble(v));
             }
             foreach (var (pid, v) in np.Ints)
             {
@@ -5332,6 +5378,9 @@ internal static partial class ElementBuilder
             {
                 if (named.ParamId >= 0 || !NativeNamedParameters.VerifiedIds.Contains(named.ParamId)
                     || !ApiParameterDefinitions.TryGetStorage(named.ParamId, out var namedStorage)) continue;
+                // An instance Fire Rating default must not replace the type's stored rating.
+                if (isSymbolRecord && named.Instance && named.ParamId == (int)BuiltIns.BuiltInParameter.FIRE_RATING)
+                    continue;
                 bool namedUnset = (isSymbolRecord && named.Instance)
                     || (symbolAnalyticNone && named.ParamId is -1005430 or -1005432 or -1005433)
                     || namedStorage switch
@@ -5911,7 +5960,7 @@ internal static partial class ElementBuilder
 
     internal static int WallHeightOverrides, WallHeightSkippedNoElev;
 
-    private static void ApplyComputedHeights(RevitFileInfo info, ParsingState? state)
+    private static void ApplyComputedHeights(RevitFileInfo info, ParsingState? state, bool sceneOnly)
     {
         // (1) level elevations - three sources in priority order: a) an already-decoded LEVEL_ELEV
         // parameter; b) the [elev][-0.0][-1.0] block-signature candidate; c) wall votes: for a wall
@@ -5985,9 +6034,15 @@ internal static partial class ElementBuilder
                     double h = te + to - be - bo;
                     if (h > 0.1)
                     {
-                        if (hp != null) hp.Value = h;
-                        else Add(-1001105, "WALL_USER_HEIGHT_PARAM", h);
-                        WallHeightOverrides++;
+                        if (hp == null)
+                        {
+                            Add(-1001105, "WALL_USER_HEIGHT_PARAM", h);
+                            WallHeightOverrides++;
+                        }
+                        else if (hp.Value is not double current || current != h)
+                        {
+                            if (ReplaceValue(hp, h, sceneOnly)) WallHeightOverrides++;
+                        }
                     }
                 }
                 else if (hAlt is double ha && hp?.Value is double stored && Math.Abs(stored - ha) > 0.01)
@@ -5995,8 +6050,7 @@ internal static partial class ElementBuilder
                     // No usable level constraints: the stored value is the raw unconnected height;
                     // the independently-computed WALL_HEIGHT_PARAM is closer to Revit's reported
                     // height.
-                    hp.Value = ha;
-                    WallHeightOverrides++;
+                    if (ReplaceValue(hp, ha, sceneOnly)) WallHeightOverrides++;
                 }
                 else if (baseId > 0 && topId > 0) WallHeightSkippedNoElev++;
             }
@@ -8155,7 +8209,8 @@ internal static partial class ElementBuilder
                 // Whatever category it has now, an element that stores one of a family is a family definition.
                 e.IsFamilyDefinition = StoresFamilyCategory(e.Id, state);
                 if (!e.CategoryId.HasValue) e.FamilyCategoryToRestore = StoredFamilyCategory(e.Id, state);
-                if (state.NativeParams.GetValueOrDefault((uint)e.Id)?.Fields.TryGetValue("1829:m_familyId", out int family) != true) continue;
+                if (!state.NativeParams.TryGetValueHaving((uint)e.Id, NativeParameterStore.Features.SymbolFamily, out var symbol)
+                    || !symbol.Fields.TryGetValue("1829:m_familyId", out int family)) continue;
                 e.SymbolFamilyId = family;
                 if (e.CategoryId.HasValue || StoredFamilyCategory(family, state) is not int stored) continue;
                 e.CategoryId = stored;
@@ -9065,13 +9120,13 @@ internal static partial class ElementBuilder
             ApplyFamilyParameterRules(rvtInfo, state, elemByIdLookup, enrichTypeLevels: combineFamilyRules);
             ApplyDerivedDesignOptionName(rvtInfo, archiveParameters);
             ApplyCurveDriverLevelParams(rvtInfo, elemByIdLookup);
-            ApplyInstancePlacementParameters(rvtInfo, state?.ElemClassIdx, elemByIdLookup, archiveParameters);
+            ApplyInstancePlacementParameters(rvtInfo, state?.ElemClassIdx, elemByIdLookup, archiveParameters, sceneOnly);
             ApplyStructuralColumnParams(rvtInfo, elemByIdLookup, archiveParameters);
             ApplyRoomLevelParams(rvtInfo, elemByIdLookup, archiveParameters);
             ApplyFramingSymbolLength(rvtInfo, elemByIdLookup, archiveParameters);
             if (state != null) ApplyMullionSymbolLength(rvtInfo.Elements, state.NativeParams, archiveParameters);
             ApplyRoomBuildingTypeLoads(rvtInfo, archiveParameters);
-            ApplyHeadHeight(rvtInfo, elemByIdLookup, archiveParameters);
+            ApplyHeadHeight(rvtInfo, elemByIdLookup, archiveParameters, sceneOnly);
             ApplyStructuralConnectionParams(rvtInfo, elemByIdLookup, archiveParameters);
             ApplyCrossSectionRotation(rvtInfo, elemByIdLookup, archiveParameters);
             ApplyDetailCurveFlag(rvtInfo, state?.ElemClassIdx, archiveParameters);
@@ -9084,7 +9139,7 @@ internal static partial class ElementBuilder
             BuildSketchTopology(rvtInfo, state, elemByIdLookup);
             ReportPhaseTime("sketch topology");
             // Needs WALL_BASE_CONSTRAINT / WALL_HEIGHT_TYPE emitted by the passes above.
-            ApplyComputedHeights(rvtInfo, state);
+            ApplyComputedHeights(rvtInfo, state, sceneOnly);
             ReportPhaseTime("computed heights");
             ApplyBipKeyedStrings(rvtInfo, state);
             ReportPhaseTime("built-in strings");
@@ -9306,13 +9361,13 @@ internal static partial class ElementBuilder
 
     /// <summary>Whether the file stores a category record of a family (FamilyBase.m_categoryId) for the element, whichever it is.</summary>
     private static bool StoresFamilyCategory(int id, ParsingState state) =>
-        id > 0 && state.NativeParams.GetValueOrDefault((uint)id)?.Fields.ContainsKey("1773:m_categoryId") == true;
+        DecodedFamilyCategory(id, state) != null;
 
     /// <summary>The category value the file stores for a family (FamilyBase.m_categoryId): -1 when the family stores
     /// none; null when the element is none or the field was not decoded.</summary>
     private static int? DecodedFamilyCategory(int id, ParsingState state) =>
-        id > 0 && state.NativeParams.GetValueOrDefault((uint)id)?.Fields.TryGetValue("1773:m_categoryId", out int category) == true
-            ? category : null;
+        id > 0 && state.NativeParams.TryGetValueHaving((uint)id, NativeParameterStore.Features.FamilyCategory, out var record)
+            && record.Fields.TryGetValue("1773:m_categoryId", out int category) ? category : null;
 
     /// <summary>The category the file stores for a family (FamilyBase.m_categoryId); null when the element is none,
     /// states none (-1), or the field was not decoded.</summary>
@@ -10676,10 +10731,17 @@ internal static partial class ElementBuilder
         if (state == null || rvtInfo.Elements.Count == 0) return;
 
         // Other elements only read a level's existing elevation during this pass.
-        var levelElevations = new Dictionary<int, double>();
+        var levelElevations = new Dictionary<int, (double Elevation, bool Verified)>();
         foreach (var (id, element) in elemById)
+        {
             if (element.CategoryId == -2000240 && FirstLevelElevation(element) is double elevation)
-                levelElevations.Add(id, elevation);
+            {
+                var stored = element.ParameterById(-1007102);
+                bool verified = stored is { HasRevitValue: true, ReplacesNativeFields: false, Value: double value }
+                    && (stored.FromNativeFields || stored.EqualsNativeFields) && elevation == value;
+                levelElevations.Add(id, (elevation, verified));
+            }
+        }
         if (state.ArchiveSceneParameters != null)
         {
             EnrichTypeLevelBipRange(rvtInfo.Elements, 0, rvtInfo.Elements.Count, state, elemById, levelElevations, familyEdits);
@@ -10690,7 +10752,7 @@ internal static partial class ElementBuilder
     }
 
     private static void EnrichTypeLevelBipRange(IReadOnlyList<Element> elements, int start, int end,
-        ParsingState state, Dictionary<int, Element> elemById, Dictionary<int, double> levelElevations,
+        ParsingState state, Dictionary<int, Element> elemById, Dictionary<int, (double Elevation, bool Verified)> levelElevations,
         List<Action<Element>>? familyEdits = null)
     {
         void Finish(Element element)
@@ -10701,12 +10763,13 @@ internal static partial class ElementBuilder
         }
 
         // The exports take the value of the rule. A scene shows what the file stores, or nothing.
-        void ReplaceStored(Parameter parameter, object value)
+        bool ReplaceStored(Parameter parameter, object value)
         {
             bool isStored = parameter.FromNativeFields || parameter.EqualsNativeFields;
-            if (isStored && state.ArchiveSceneParameters != null) return;
+            if (isStored && state.SceneOnly) return false;
             parameter.Value = value;
-            parameter.ReplacesNativeFields = isStored;
+            parameter.ReplacesNativeFields = true;
+            return true;
         }
 
         var typeScans = new Dictionary<(int TypeId, bool IsWall), RefScan>();
@@ -10800,9 +10863,10 @@ internal static partial class ElementBuilder
 
         // Like EnsureBip but ALSO overrides existing sentinel (-) OR existing-wrong-id values.
         // expectedCategoryId optionally filters: existing value must be of that category, else
-        // override.
+        // override. With keepStored a scene keeps what the file stores, "no reference" included; the level and the phase, which
+        // every element has, are left to the rule.
         void EnsureBipOrFixNull(Element e, int id, string name, StorageType st, int value,
-            int? expectedCategoryId = null)
+            int? expectedCategoryId = null, bool keepStored = false)
         {
             if (Find(e, id) is not { } existing)
             {
@@ -10810,7 +10874,10 @@ internal static partial class ElementBuilder
                 return;
             }
             if (existing.Value is not int iv || NeedsReferenceEdit(iv, value, expectedCategoryId))
-                existing.Value = value;
+            {
+                if (keepStored) ReplaceValue(existing, value, state.SceneOnly);
+                else existing.Value = value;
+            }
         }
 
         for (int index = start; index < end; index++)
@@ -10879,21 +10946,21 @@ internal static partial class ElementBuilder
             int firstLevelId = refScan.FirstLevelId;
 
             if (materialId.HasValue)
-                EnsureBipOrFixNull(e, -1005500, "STRUCTURAL_MATERIAL_PARAM", StorageType.ElementId, materialId.Value, -2000700);
+                EnsureBipOrFixNull(e, -1005500, "STRUCTURAL_MATERIAL_PARAM", StorageType.ElementId, materialId.Value, -2000700, keepStored: true);
             if (coverTypeId.HasValue)
             {
-                EnsureBipOrFixNull(e, -1013437, "CLEAR_COVER_OTHER", StorageType.ElementId, coverTypeId.Value, -2009014);
-                EnsureBipOrFixNull(e, -1013435, "CLEAR_COVER_EXTERIOR", StorageType.ElementId, coverTypeId.Value, -2009014);
-                EnsureBipOrFixNull(e, -1013436, "CLEAR_COVER_INTERIOR", StorageType.ElementId, coverTypeId.Value, -2009014);
+                EnsureBipOrFixNull(e, -1013437, "CLEAR_COVER_OTHER", StorageType.ElementId, coverTypeId.Value, -2009014, keepStored: true);
+                EnsureBipOrFixNull(e, -1013435, "CLEAR_COVER_EXTERIOR", StorageType.ElementId, coverTypeId.Value, -2009014, keepStored: true);
+                EnsureBipOrFixNull(e, -1013436, "CLEAR_COVER_INTERIOR", StorageType.ElementId, coverTypeId.Value, -2009014, keepStored: true);
             }
             if (fillPatternId.HasValue)
-                EnsureBipOrFixNull(e, -1002106, "COARSE_SCALE_FILL_PATTERN_ID_PARAM", StorageType.ElementId, fillPatternId.Value);
+                EnsureBipOrFixNull(e, -1002106, "COARSE_SCALE_FILL_PATTERN_ID_PARAM", StorageType.ElementId, fillPatternId.Value, keepStored: true);
 
             if (isWall)
             {
-                // WALL_HEIGHT_TYPE: top constraint level
-                if (secondLevelId.HasValue)
-                    EnsureBipOrFixNull(e, -1001103, "WALL_HEIGHT_TYPE", StorageType.ElementId, secondLevelId.Value, -2000240);
+                // The second general reference is a legacy export fallback, not the stored top constraint.
+                if (!state.SceneOnly && secondLevelId.HasValue)
+                    EnsureBipOrFixNull(e, -1001103, "WALL_HEIGHT_TYPE", StorageType.ElementId, secondLevelId.Value, -2000240, keepStored: true);
 
                 // FUNCTION_PARAM from extracted compound structure data on the type
                 if (e.TypeId > 0 && state.WallTypeFunctions.TryGetValue((uint)e.TypeId, out int fn))
@@ -10974,12 +11041,12 @@ internal static partial class ElementBuilder
             // level.elev.
             // Override existing -1 sentinel.
             if (GeometryBox(e) is { Length: 6 } box && firstLevelId > 0
-                && levelElevations.TryGetValue(firstLevelId, out double lvlElev))
+                && levelElevations.TryGetValue(firstLevelId, out var level))
             {
                 // Only when the level's elevation actually resolved - assuming 0 for an unresolved
                 // level produced garbage elevations (= raw bbox z).
                 double minZ = box[2];
-                double elev = Math.Round(minZ - lvlElev, 12);
+                double elev = Math.Round(minZ - level.Elevation, 12);
                 var iepExisting = Find(e, -1001360);
                 if (iepExisting == null)
                     AddParameter(BipHelpers.MakeBipParam(-1001360, "INSTANCE_ELEVATION_PARAM", StorageType.Double, elev));
@@ -11007,14 +11074,33 @@ internal static partial class ElementBuilder
             // (extracted in BlockParser) is authoritative.
             if (e.Transform?.Origin is { Length: 3 } org)
             {
-                double lvlElev2 = 0;
-                if (firstLevelId > 0) levelElevations.TryGetValue(firstLevelId, out lvlElev2);
-                double computedSill = Math.Round(org[2] - lvlElev2, 12);
+                bool opening = cat is -2000014 or -2000023;
+                int associatedLevel = opening && e.ScheduleLevelFromStoredFields
+                    && state.NativeParams.TryGetValue((uint)e.Id, out var native)
+                    ? native.Fields.GetValueOrDefault("m_assocLevelId", -1) : -1;
+                int sillLevelId = opening && state.SceneOnly ? associatedLevel : firstLevelId;
+                (double Elevation, bool Verified) sillLevel = default;
+                bool levelKnown = sillLevelId > 0 && levelElevations.TryGetValue(sillLevelId, out sillLevel)
+                    && (!opening || sillLevelId == associatedLevel && sillLevel.Verified);
                 var sillExisting = Find(e, -1001361);
-                if (sillExisting == null)
-                    AddParameter(BipHelpers.MakeBipParam(-1001361, "INSTANCE_SILL_HEIGHT_PARAM", StorageType.Double, computedSill));
-                else if (e.HostId is null or <= 0)
-                    ReplaceStored(sillExisting, computedSill); // free instance: stored value is a 0 placeholder
+                if (opening && state.SceneOnly && !levelKnown)
+                {
+                    // A saved sill still stands on its own; a generic reference cannot supply one.
+                    e.SillLevelUnknown = sillExisting == null || !(sillExisting.FromNativeFields || sillExisting.EqualsNativeFields);
+                }
+                else
+                {
+                    double computedSill = Math.Round(org[2] - sillLevel.Elevation, 12);
+                    bool computed = sillExisting == null;
+                    if (sillExisting == null)
+                        AddParameter(BipHelpers.MakeBipParam(-1001361, "INSTANCE_SILL_HEIGHT_PARAM", StorageType.Double, computedSill));
+                    else if (e.HostId is null or <= 0)
+                    {
+                        computed = ReplaceStored(sillExisting, computedSill); // free instance: stored value is a 0 placeholder
+                        if (computed && state.SceneOnly && levelKnown) sillExisting.ReplacesNativeFields = false;
+                    }
+                    if (computed && !levelKnown) e.SillLevelUnknown = true;
+                }
             }
 
             // Wall- and instance-common ANALYTICAL_* BIPs propagated from the structural material.

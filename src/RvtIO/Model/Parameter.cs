@@ -324,10 +324,10 @@ namespace RvtIO.Model
         [System.Text.Json.Serialization.JsonIgnore]
         internal bool FromNativeFields { get => Has(NativeFieldsFlag); set => Set(NativeFieldsFlag, value); }
 
-        /// <summary>The value was there before <c>ApplyNativeParams</c>, which found the same one in the file. An archived list does not keep this mark.</summary>
+        /// <summary>The value was there before <c>ApplyNativeParams</c>, which found the same one in the file.</summary>
         internal bool EqualsNativeFields { get => Has(NativeValueFlag); set => Set(NativeValueFlag, value); }
 
-        /// <summary>A later rule of the reader put its own value in place of the one the file stores.</summary>
+        /// <summary>A later rule of the reader put its own value in place of a stored value or of a default it read before.</summary>
         internal bool ReplacesNativeFields { get => Has(ReplacedNativeValueFlag); set => Set(ReplacedNativeValueFlag, value); }
 
         /// <summary>True when the parameter slot exists on the element with a synthesized default or
@@ -499,6 +499,9 @@ namespace RvtIO.Model
                 ? elementId > 0
                 : elementId != -1 && (elementId != 0 || hasResolvedZeroTarget);
 
+        /// <summary>True when the native double can represent a set parameter value.</summary>
+        internal static bool IsSetDouble(double value) => double.IsFinite(value) && Math.Abs(value) < 1e29;
+
         /// <summary>
         /// Whether this parameter carries a value stored or computed in Revit rather than an unset sentinel,
         /// synthesized reader placeholder, or approximate fallback (<see cref="IsApproximate"/>).
@@ -519,7 +522,7 @@ namespace RvtIO.Model
                     return false;
                 return StorageType switch
                 {
-                    StorageType.Double => _value is double d && double.IsFinite(d) && Math.Abs(d) < 1e29,
+                    StorageType.Double => _value is double d && IsSetDouble(d),
                     StorageType.ElementId => _value is int eid && IsSetElementId(Id, eid, HasResolvedZeroElementId),
                     StorageType.Integer => _value is int iv
                         ? !(iv == -1 && (Id is >= -1019017 and <= -1019012

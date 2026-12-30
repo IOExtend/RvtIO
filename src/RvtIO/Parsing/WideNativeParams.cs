@@ -303,6 +303,16 @@ internal sealed partial class WideNativeParams
         return suffix < 0 ? key : key[..suffix];
     }
 
+    /// <summary>Only the leading run of queued parameter stores contributes typed values.</summary>
+    internal static int LeadingParameterStoreCount(WideBlockWalker walker, WideBlockWalker.Walk walk, HashSet<int>? storeIds = null)
+    {
+        int leading = 0;
+        while (leading < walk.Queue.Count && (storeIds?.Contains(walk.Queue[leading])
+            ?? StoreNames.Contains(walker.Class(walk.Queue[leading])?.Name)))
+            leading++;
+        return leading;
+    }
+
     /// <summary>The record of a walked block, null when the root fields could not be read. <paramref name="walk"/> is the walk of the block.</summary>
     internal TfBlockDeserializer.NativeParams? Build(WideBlockWalker.Walk walk, int rootClassId = -1)
     {
@@ -364,8 +374,7 @@ internal sealed partial class WideNativeParams
         }
 
         // parameter stores: the leading run of the queue
-        int leading = 0;
-        while (leading < walk.Queue.Count && _storeIds.Contains(walk.Queue[leading])) leading++;
+        int leading = LeadingParameterStoreCount(_walker, walk, _storeIds);
         // A store behind the leading run is read as "not decoded completely". A material queues four stores of its own in the ParamSet of its
         // physical properties, behind the stores of the element; they hold no parameter of the element, so only the objects the
         // root queued count. Another class keeps the whole queue: the Class and Property Set Name of a property set element are

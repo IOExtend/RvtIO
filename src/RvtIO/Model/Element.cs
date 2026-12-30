@@ -650,6 +650,9 @@ namespace RvtIO.Model
         /// <summary>SCHEDULE_LEVEL_PARAM was decided from the stored association/schedule level fields; later inferred levels must not replace it.</summary>
         internal bool ScheduleLevelFromStoredFields { get; set; }
 
+        /// <summary>The reader computed Sill Height without the elevation of a level: neither it nor Head Height is exact.</summary>
+        internal bool SillLevelUnknown { get; set; }
+
         /// <summary>Start/end z of the FamInstCurveDriver drive curve (CurveDriver.m_pCrv GLine), project coordinates (feet).</summary>
         [JsonIgnore]
         internal (double StartZ, double EndZ)? CurveDriverLineZ
