@@ -6,6 +6,17 @@ API between minor releases.
 
 ## [Unreleased]
 
+### Changed
+
+- Full JSON dumps (`--json-full` and `--full-json`) omit indentation by default. Add `--json-indent` for the previous formatting; JSON values and order are unchanged (#491).
+
+### Fixed
+
+- The type of a curtain wall mullion has its profile (`MULLION_PROFILE`) and, unless it is a corner mullion, its position
+  (`MULLION_POSITION`), in the scene and in the full JSON. In files of Revit 2023 and later it has its material too, also in the
+  compact JSON; before, only a file of Revit 2022 had it. A position other than `Perpendicular to Face` is in the full JSON only,
+  because the text Revit shows for it is not known.
+
 ## [0.11.0] - 2026-12-30
 
 ### Before upgrading
@@ -490,17 +501,11 @@ API between minor releases.
   names the characters it has no glyph for and the named fonts it replaces. A font file is embedded once however many
   faces are drawn with it. `RvtIO` and `RvtIO.Cli` packages grow by about 3.1 MB (#469).
 
-- Full JSON dumps (`--json-full` and `--full-json`) omit indentation by default. Add `--json-indent` for the previous formatting; JSON values and order are unchanged (#491).
-
 ### Fixed
 
 - A scene read from a file or a stream (`RvtSceneReader.Read(path)`, `ReadStream`) lists the numbers and texts of the parameters a
   family defines. The reader dropped them, because it told only a Yes/No and a material from the definition of such a parameter. A
   scene of a document that is already open (`Read(RvtDocument)`, `--scene`) still leaves them out.
-- The type of a curtain wall mullion has its profile (`MULLION_PROFILE`) and, unless it is a corner mullion, its position
-  (`MULLION_POSITION`), in the scene and in the full JSON. In files of Revit 2023 and later it has its material too, also in the
-  compact JSON; before, only a file of Revit 2022 had it. A position other than `Perpendicular to Face` is in the full JSON only,
-  because the text Revit shows for it is not known.
 - The IFC width, height and depth of a hosted opening describe the cut in the frame of its wall in two more cases. In a wall
   written without an IFC axis the direction of the wall was turned twice. In a curved wall the sides of the opening were measured
   along the model axes; they are now measured along the wall, vertically and across it. A door or window in a plain curved wall
