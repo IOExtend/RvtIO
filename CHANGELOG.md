@@ -17,7 +17,7 @@ API between minor releases.
     distance apart than the symbol it was made from) no longer holds those planes where they are saved, where each of them
     stands or is driven by the planes it is measured to.
   - A type that hides every member of an array may give it a count the file does not store the members for, where no relation
-    reads a member that such a count would move.
+    reads a member that such a count would move and nothing stands on one.
   - A parameter of the type that gives an instance a type of another loaded family gives it that family's plain forms, placed
     in the family itself too: what the host gives the instance goes to the parameters of the same name, and a type is refused
     where a number or a material the instance then has is not known. A loaded family that stores no types is read as one type.

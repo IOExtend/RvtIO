@@ -584,12 +584,14 @@ internal static class FamilyModelBuilder
 
         private HashSet<int>? _stoodOn;
 
-        // Whether a form, an instance, a text, a connector or a sketch stands on the element: on a work plane that follows it, whose
+        // The elements that a form, an instance, a text, a connector or a sketch stands on: on a work plane that follows one, whose
         // record refers to it as the plane the sketch of a line is drawn on does.
-        private bool IsStoodOn(int id) => (_stoodOn ??= [.. HostReferences().Select(host => host.Reference.ElementId)
+        private HashSet<int> StoodOn => _stoodOn ??= [.. HostReferences().Select(host => host.Reference.ElementId)
             .Concat(records.Texts.Select(text => text.Host).Concat(records.SketchPlanes.Values.Select(plane => plane.Host))
                 .OfType<FamilyReference>().Select(host => host.ElementId))
-            .Concat((records.Connectors ?? new Dictionary<int, FamilyConnectorRecord>()).Values.Select(connector => connector.Host))]).Contains(id);
+            .Concat((records.Connectors ?? new Dictionary<int, FamilyConnectorRecord>()).Values.Select(connector => connector.Host))];
+
+        private bool IsStoodOn(int id) => StoodOn.Contains(id);
 
         // Whether the dimension is an angle that is read, and every segment of it is as asked.
         private bool EverySegment(int id, Func<FamilyAngularDimension, bool> asked) => _angles[id].Any() && _angles[id].All(asked);
@@ -4210,11 +4212,11 @@ internal static class FamilyModelBuilder
                 .ToDictionary(member => member.Instance, member => member.Array);
             return [.. records.Dimensions.Where(d => !d.OnlyShows).SelectMany(d => d.References)
                 .Concat(Angles.SelectMany(angle => angle.References))
-                .Concat(records.Extrusions.Select(form => form.PlaneHost)
-                    .Concat((records.Revolutions ?? []).Select(form => form.PlaneHost))
-                    .Concat((records.Sweeps ?? []).Select(form => form.PathHost)).OfType<FamilyReference>())
                 .Select(reference => reference.ElementId)
-                .Concat((records.Instances ?? []).Select(instance => instance.Host?.ElementId ?? instance.HostId))
+                // What stands on a member moves with it.
+                .Concat(StoodOn)
+                // An instance on a plane that is not followed names its host alone.
+                .Concat((records.Instances ?? []).Where(instance => instance.Host == null).Select(instance => instance.HostId))
                 .Where(between.ContainsKey).Select(id => between[id])];
         }
 
