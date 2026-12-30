@@ -1055,7 +1055,7 @@ public class SheetComposerTests
     public void Render_SpotCoordinateOfALaterReleasePrintsItsFormattedValues(string release)
     {
         var document = RvtDocument.Open(TestFiles.FindRelative(Path.Combine(release, "rstbasicsampleproject.rvt")),
-            new RvtReaderOptions { R22Layout = true });
+            new RvtReaderOptions());
         var sheet = Assert.Single(SheetComposer.Sheets(document), sheet => sheet.Number == "S101");
         var page = Assert.Single(SheetComposer.RenderSheets(document, [sheet.SheetId]).Pages);
         if (page.Owner.Font is not { } font) throw new SkipException("A PDF font is required.");

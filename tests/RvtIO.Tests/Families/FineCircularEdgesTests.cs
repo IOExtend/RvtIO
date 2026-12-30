@@ -9,7 +9,7 @@ namespace RvtIO.Tests.Families;
 public sealed class FineCircularEdgesTests
 {
     private static RvtDocument Open(string path, bool fine) =>
-        RvtDocument.Open(path, new() { R22Layout = true, FineCircularEdges = fine });
+        RvtDocument.Open(path, new() { FineCircularEdges = fine });
 
     private static int Faces(RvtDocument document) =>
         document.RawData.Elements.Sum(element => element.Geometry?.Faces.Count ?? 0);
@@ -298,7 +298,7 @@ public sealed class FineCircularEdgesTests
     public void ASceneWithTheOptionCutsTheCurvedFacesOfAFamilyOnTheirSurfaces()
     {
         var document = RvtDocument.Open(TestFiles.FindRelative("families/cast-iron-bend.rfa"),
-            new RvtReaderOptions { R22Layout = true, FineCircularEdges = true });
+            new RvtReaderOptions { FineCircularEdges = true });
 
         int Of(bool fine) => RvtSceneReader.Read(document, new RvtSceneOptions { ModelKey = "bend", FineCircularEdges = fine })
             .Document.Geometries.Sum(geometry => geometry.Indices.Count() / 3);

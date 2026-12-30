@@ -499,7 +499,7 @@ public class Ifc4ExportTests
         if (firstRvt is null)
             throw new SkipException("No .rvt fixture files found under RVTIO_TEST_FILES.");
 
-        var info = new RvtFileReader(new RvtReaderOptions { R22Layout = true }).Read(firstRvt);
+        var info = new RvtFileReader(new RvtReaderOptions()).Read(firstRvt);
         string rvStep = ExportText(info, new IfcExporter(IfcExportConfiguration.FromPreset(IfcExportPresetKind.Ifc4ReferenceView12), null) { Timestamp = FixedTime });
         Assert.Contains("FILE_SCHEMA(('IFC4'));", rvStep);
         Assert.Contains("ViewDefinition [ReferenceView_V1.2]", rvStep);

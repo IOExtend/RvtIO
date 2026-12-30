@@ -13,7 +13,7 @@ public class FamilyExtrusionTests
     [SkippableFact]
     public void TheSavedTypeOfAFamilyWithAVoidBlendIsComputed()
     {
-        var document = RvtDocument.Open(TestFiles.FindRelative("families/void-blend.rfa"), new RvtReaderOptions { R22Layout = true });
+        var document = RvtDocument.Open(TestFiles.FindRelative("families/void-blend.rfa"), new RvtReaderOptions());
 
         var computed = ElementMeshes.ComputeFamilyType(document, document.FamilyTypes!.CurrentIndex);
 

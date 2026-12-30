@@ -184,7 +184,7 @@ public class RvtDocument
                 {
                     if (refId <= 0 || refId == elem.Id) continue;
                     if (!_elemById.TryGetValue(refId, out var refElem)) continue;
-                    if (refElem.GuessCategoryId != elem.GuessCategoryId || !elem.CanInferTypeFrom(refElem)) continue;
+                    if (refElem.GuessCategoryId != elem.GuessCategoryId || !elem.CanTakeTypeFrom(refElem)) continue;
 
                     // Known type element: best match
                     if (_typeElementIds.Contains(refId) || namedAsNoType.Contains(refId))
@@ -200,6 +200,12 @@ public class RvtDocument
                         candidateTypeId = refId;
                     }
                 }
+
+                // The reader knows the element by a type already: that one, not a second guess, so that the type, the parameter and the
+                // name stay the same.
+                if (candidateTypeId.HasValue && elem.ReadByOwnSchema && elem.TypeId > 0
+                    && _elemById.TryGetValue(elem.TypeId, out var known) && known.NativeIsSymbol == true && elem.CanTakeTypeFrom(known))
+                    candidateTypeId = elem.TypeId;
 
                 // The best guess is a graphic style or a category element: that is no type, and no other element is put in its place.
                 if (candidateTypeId.HasValue && _elemById[candidateTypeId.Value].NativeRecordClass is 2050 or 632)
@@ -263,8 +269,17 @@ public class RvtDocument
             if (!_elemById.TryGetValue(typeId, out var typeElem)) continue;
 
             // In Revit API, instance.Name always returns the type name.
-            // Override scanned name with the type name when available.
-            if (!string.IsNullOrEmpty(typeElem.Name) && !elem.StoresOwnName && !_typeElementIds.Contains(elem.Id))
+            // Override scanned name with the type name when available. An element another one names as its type is one, except
+            // in a file read by its own schema where the class is no symbol and its own type is one: the link of the other element
+            // is a guess then.
+            bool isType = _typeElementIds.Contains(elem.Id)
+                && !(elem.ReadByOwnSchema && elem.NativeIsSymbol == false && typeElem.NativeIsSymbol == true);
+            // A space is a room: in such a file it keeps the name it stores as one (ROOM_NAME).
+            bool namedSpace = elem.ReadByOwnSchema && elem.Category == "OST_MEPSpaces" && !string.IsNullOrEmpty(elem.Name)
+                && elem.ParameterById((int)BuiltIns.BuiltInParameter.ROOM_NAME)?.Value as string == elem.Name;
+            // Nor does an element without a name get one there from an element that is no type: the link to it is a guess.
+            bool namesNothing = elem.ReadByOwnSchema && typeElem.NativeIsSymbol == false && string.IsNullOrEmpty(elem.Name);
+            if (!string.IsNullOrEmpty(typeElem.Name) && !elem.StoresOwnName && !namedSpace && !isType && !namesNothing)
             {
                 // Always prefer the type name for instances (Revit API behavior).
                 // But if type name looks like a font/rendering artifact, keep instance name.
@@ -519,8 +534,11 @@ public class RvtDocument
     public IReadOnlyList<GridAxis> GetGridAxes()
     {
         var axes = new List<GridAxis>(_info.CurvedGridAxes);
-        foreach (var element in Collector().OfCategory(BuiltInCategory.OST_Grids).WhereElementIsNotElementType())
+        foreach (var element in Collector().OfCategory(BuiltInCategory.OST_Grids))
         {
+            // An element whose type link is a guess can name a grid as its type, which would drop that grid here; a grid type has no
+            // line location. A Revit 2022 file keeps dropping what is named as a type.
+            if (!element.ReadByOwnSchema && _typeElementIds.Contains(element.Id)) continue;
             if (element.Location is { CurveType: "Line" } line && _info.GridChainMemberIds?.Contains(element.Id) != true)
                 axes.Add(new GridAxis(element.Id, element.Name ?? string.Empty, [line]));
         }

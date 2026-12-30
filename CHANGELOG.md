@@ -466,6 +466,9 @@ API between minor releases.
 
 ### Changed
 
+- Every release is read by the class numbers and field lists its own file stores, with the 4-byte (Revit 2020 to 2023) or 8-byte (Revit 2024 and later) element identifiers it uses; nothing is rewritten into the Revit 2022 layout first. The rewrite lost blocks, failed on some files (`Stream was too long`) and held a second copy of the streams. Block headers keep the file's own size and class tag; a file of 8-byte identifiers is presented to the readers with only the owner of each record and block narrowed to its document-local key. Values the rewrite took from misaligned data (a view crop frame with a denormal origin, a wall cross section of 0 in a release that has none, a parameter definition or a family name taken from a neighbouring string) are now absent, and a block the rewrite lost is now read. A file whose own class schema cannot be read is read as before, without the layout, and keeps `GeometryUndecoded`. The compact and full JSON exports share the main read, by the file's own layout, with the IFC, GLB, CSV and scene exports; where that read decodes no geometry (`GeometryUndecoded`), the compact JSON takes its solid quantities from a second read. Known limits of a file of 8-byte identifiers: the site contour lines of a surface saved in the newest layout (a changed contour wrapper) and the edge history of a roof profile are not read.
+- `RvtReaderOptions.R22Layout` and `PreserveWideLayout`, the `--r22-layout` and `--no-r22-layout` options of the command line tool and the `r22-layout` and `wide-model` progress phases are obsolete: the options are accepted and change nothing, and the phases are no longer reported. The command line tool prints a warning for the two flags. The code that read a file of 8-byte identifiers through the rewrite is removed (the host areas and volumes of Revit 2027 elements are still measured from the solids stored in their own records); `R22Transcoder` stays only for the downgrade writer.
+- Files of other releases than Revit 2022 report what their own records state where a neighbouring string, id or category was reported before: a symbol, a dimension style, a font, a view and a tile pattern type have the name their record stores, an element of a class that declares no name has none, and a parameter defined in the file has its caption (`Caption [id]` where two definitions share it) instead of `Param_<id>`. `--full-json` on its own no longer lists the records of loaded family documents that are not in the element table of a Revit 2020 to 2023 file, as together with the other exports. The sheet catalog takes the sheet of a viewport from the owner it stores, so the viewport of a sheet itself is no longer listed on it. The output for a Revit 2022 file does not change.
 - The parameters of a scene have the captions and the texts Revit shows: `Unconnected Height` instead of `WALL_USER_HEIGHT_PARAM`, and
   `Yes`, `Exterior` or the name of a level, a material or a phase. Built-in lengths, areas, volumes and angles the file stores,
   built-in Yes/No values and known choices, `IfcGUID` and `Export to IFC` are written now; before, all of them were left out. A Yes/No
@@ -496,9 +499,9 @@ API between minor releases.
 - A family type is no longer refused because the two stored copies of a material differ, in a fill pattern for example:
   a material holds no relation of the family and moves no face.
 - The families loaded into a family of a newer file, which names the 64-bit id of each loaded document for its width, are linked
-  to their documents again, and in the 2022 layout (`R22Layout`) the forms of those families are read for the type computation, as
-  they are for older files. The types that change what such a family is given were refused before. A file with an id of more than
-  32 bits still reads no such forms; the elements a file lists and its exports are unchanged.
+  to their documents again, and the forms of those families are read for the type computation, as they are for older files. The
+  types that change what such a family is given were refused before. A file with an id of more than 32 bits still reads no such
+  forms; the elements a file lists and its exports are unchanged.
 - A computed type of a family, and its saved one, no longer draws the copies of forms that a model group type keeps beside the groups
   placed: Revit shows none of them, and relations of such a copy no longer stop a type from being computed.
 - A scene read from a file or a stream (`RvtSceneReader.Read(path)`, `ReadStream`) lists the numbers and texts of the parameters a
@@ -510,10 +513,26 @@ API between minor releases.
   whose family gives no opening now cuts it when it has a stored width: before, the wall stayed whole there. The depth of such an
   opening is the thickness of the wall. The host keeps its gross quantities and omits net volume and net side area when the
   new cut is not measured in the source solid. `--ifc-opening-legacy-axes` keeps the earlier choice of sides (#6).
+- A scene read of the source records (`RvtSceneOptions.ReadSourceSceneGeometry`) no longer loses the whole shape of a Revit 2027
+  family with a surface along a spline profile: Revit 2027 stores the parameter of a spline node after its point and tangent.
+- The members of a group definition and its topography are no longer drawn beside the placed copies when the group has no
+  member list, as in the same read: a member is also known by the group it names, and a topography by the group type that owns it.
+- Faces that Revit hides by the visibility bits of their flags are no longer drawn in scenes, GLB and shaded or elevation views:
+  the sheets in the plane of a curtain wall and the covered ends of its mullions, also in a nested family.
 - A crafted file of a few kilobytes no longer ends the process with a stack overflow or keeps the reader busy without end. A class
   table that nests its templates, inline definitions or classes held by value deeper than 64, or in which a class holds itself or more
   than 100,000 parts by value, is refused like a damaged one, and a walk over a payload stops at a step budget set by its size, so
   arrays of items without bytes end it. New tests: `CraftedFileTests`.
+- `Parameter.ConversionFactor`, `UnitSymbol` and `AsValueString` give the values of pressure, air and pipe flow, power, voltage, force,
+  energy, moment, velocity, illuminance, density and mass per length in the unit they name. The factor was 1, so the number was Revit's
+  internal one, which has feet in place of metres: 18 Pa read as `5.4864 Pa` and 57 L/s as `2.01294 m/s`. Flow is now in L/s and
+  apparent power in VA; a linear force is in N/m, an area force in N/m², a mass per length in kg/m and an area per length in m²/m.
+  A temperature is in K, the unit it is stored in, instead of the same number with °C. Roughness, distance, stationing, section
+  properties, section and reinforcement areas, site angles and rotations now have their unit. A scene still leaves their values out:
+  a document can label them as a station `1+024.555`, in degrees, minutes and seconds or in inches, which the scene does not
+  reproduce. A spec without a known conversion, such as viscosity, has a null `UnitSymbol` and `ConversionFactor` instead of an
+  empty symbol and 1, and `AsValueString` gives the stored number. Code that converted these values itself must stop doing so.
+  `Value` and the IFC export are unchanged (#549).
 - A family whose alignment or angle names one line twice no longer fails with an unhandled exception where the reader looks for
   the plane on its other side: such a relation holds nothing there, and the family is read by its other relations or refused.
 - A computed type of a family is no longer refused when a face of the file with a hair of warp and no stored surface is a facet
@@ -523,6 +542,14 @@ API between minor releases.
   faces although the host stores none for the stand-in form, two parameters of a symbol that give one text differently are
   refused, and a seam crossing a hair beyond the end of a section is found. The page reads the reach of an ellipse of a sweep
   with both its semi-axes, as C# does.
+- A partition stream without framing that decodes to more than one array holds (about 2 GiB) is read: the element record scan
+  goes through it in windows. Before, the read ended with the limit `partition-record-scan`, which no longer exists.
+- A partition stream of a file of 8-byte identifiers whose structure ends before the stream does is reported: the issue
+  `stopped-early` of the export report and of the scene diagnostics names the decoded byte and what stands there, and
+  `--strict` refuses such a read. Before, only the diagnostic log said so.
+- A floor or ceiling cut by a shaft opening that is older than itself has the area and the perimeter of its solid, without the
+  opening, where the solid is a measured vertical prism; for any other solid they are left out. Its area was reported with the
+  opening, or not at all.
 - A type of a family whose dimension measures to an end of a whole circle of a profile is now refused. The dimension moved nothing of
   the circle, so a type with another value showed the shape of the saved one.
 - In the browser a trimmed curved face gets the same triangles with .NET 10 as with .NET 11. Before .NET 11 the comparison of its

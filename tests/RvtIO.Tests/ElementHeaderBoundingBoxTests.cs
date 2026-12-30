@@ -251,9 +251,8 @@ public class ElementHeaderBoundingBoxTests
     public void StoredOutline_IsTheElementBoxOfEveryRelease(int release)
     {
         string path = FirstOfRelease(release) ?? throw TestFiles.Missing($"a project of release {release}");
-        // The anchored walk that reads the outline anchors the records of the Revit 2022 layout:
-        // the reads of the later releases take it through the R22 layout (the IFC export does too).
-        var info = new RvtFileReader(new RvtReaderOptions { R22Layout = true }).Read(path);
+        // The anchored walk that reads the outline anchors the records by the layout the file stores.
+        var info = new RvtFileReader(new RvtReaderOptions()).Read(path);
 
         var boxed = info.Elements.Where(e => e.BoundingBox is { Length: 6 }).ToList();
         Assert.NotEmpty(boxed);
@@ -269,38 +268,6 @@ public class ElementHeaderBoundingBoxTests
             }
         // A grid or a level has no stored outline in any release.
         Assert.All(info.Elements.Where(e => e.CategoryId is (int)BuiltInCategory.OST_Grids or (int)BuiltInCategory.OST_Levels),
-            e => Assert.Null(e.BoundingBox));
-    }
-
-    [SkippableTheory]
-    [InlineData(2023)]
-    [InlineData(2024)]
-    [InlineData(2025)]
-    [InlineData(2026)]
-    [InlineData(2027)]
-    public void StoredOutline_IsReadByTheDefaultReaderOfEveryRelease(int release)
-    {
-        string path = FirstOfRelease(release) ?? throw TestFiles.Missing($"a project of release {release}");
-        // The files of these releases carry their own class schema and are read from it, without the R22 layout: the outline is
-        // read there too, and is the box the R22 layout reads for the same element.
-        var plain = new RvtFileReader().Read(path);
-        var boxed = plain.Elements.Where(e => e.BoundingBox is { Length: 6 }).ToList();
-        Assert.NotEmpty(boxed);
-        // the box is the outline of the header, and no geometry is decoded there: the export measures no body by it
-        Assert.All(boxed, e => Assert.True(e.BoundingBoxIsHeaderOutline));
-        Assert.All(boxed, e => Assert.Null(e.DecodedBox));
-
-        var viaR22 = new RvtFileReader(new RvtReaderOptions { R22Layout = true }).Read(path).Elements
-            .Where(e => e.BoundingBox is { Length: 6 }).GroupBy(e => e.Id).ToDictionary(group => group.Key, group => group.First().BoundingBox!);
-        int compared = 0;
-        foreach (var element in boxed)
-            if (viaR22.TryGetValue(element.Id, out double[]? other))
-            {
-                Assert.Equal(other, element.BoundingBox);
-                compared++;
-            }
-        Assert.True(compared > 0, $"release {release}: no element has a box in both reads");
-        Assert.All(plain.Elements.Where(e => e.CategoryId is (int)BuiltInCategory.OST_Grids or (int)BuiltInCategory.OST_Levels),
             e => Assert.Null(e.BoundingBox));
     }
 

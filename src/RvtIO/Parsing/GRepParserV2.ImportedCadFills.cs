@@ -11,7 +11,7 @@ internal static partial class GRepParserV2
             || c.QueueLinks[face] is not (>= 0 and int geometry, "m_pFaces")
             || c.Queue[geometry].Cls != SolidClass) return;
 
-        var data = c.D.AsSpan(start, c.Pos - start);
+        var data = FillingRecord(c, start);
         if (data.Length is not (94 or 96) || BitConverter.ToInt32(data[16..]) != handle
             || IsHiddenInstanceVariant(BitConverter.ToUInt32(data[12..]))) return;
 

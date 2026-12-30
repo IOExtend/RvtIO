@@ -53,7 +53,7 @@ public sealed class FamilyTypeTableTests
     [SkippableFact]
     public void TheStructuralMaterialOfATypeIsAnElement()
     {
-        var types = RvtDocument.Open(TestFiles.FindRelative("families/void-blend.rfa"), new RvtReaderOptions { R22Layout = true })
+        var types = RvtDocument.Open(TestFiles.FindRelative("families/void-blend.rfa"), new RvtReaderOptions())
             .FamilyTypes!;
 
         Assert.All(types.Types, type =>

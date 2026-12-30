@@ -10,7 +10,7 @@ namespace RvtIO.Tests.Families;
 public class GateValveFlangeTests
 {
     private static readonly Lazy<RvtDocument> Valve = new(() =>
-        RvtDocument.Open(TestFiles.FindRelative("families/gate-valve.rfa"), new RvtReaderOptions { R22Layout = true }));
+        RvtDocument.Open(TestFiles.FindRelative("families/gate-valve.rfa"), new RvtReaderOptions()));
 
     private const double Millimetre = 1 / 304.8;
 
@@ -155,7 +155,7 @@ public class GateValveFlangeTests
     }
 
     private static RvtDocument Fresh() =>
-        RvtDocument.Open(TestFiles.FindRelative("families/gate-valve.rfa"), new RvtReaderOptions { R22Layout = true });
+        RvtDocument.Open(TestFiles.FindRelative("families/gate-valve.rfa"), new RvtReaderOptions());
 
     // The definition of a shared parameter is in the first block of the file, for the family of the file and for every family loaded
     // into it: a dimension of the DIN flange is labelled by one, which holds 100 mm.

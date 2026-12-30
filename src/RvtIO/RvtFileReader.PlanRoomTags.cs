@@ -635,7 +635,7 @@ public partial class RvtFileReader
                 if (!keys.Contains(key) || !seen.Add((key, item.Owner))) continue;
                 var (data, start, _) = frame.Bytes(item);
                 uint size = BitConverter.ToUInt32(data, start + 8);
-                ushort tag = BitConverter.ToUInt16(data, start + 12);
+                ushort tag = BlockHeader.Narrow.ClassTag(data, start);
                 if (!result.TryGetValue(key, out var graphics))
                     result.Add(key, graphics = new() { LegendRegions = legendKeys.Contains(key) ? new() : null });
                 if (tag == 1860) graphics.HasFill = true;

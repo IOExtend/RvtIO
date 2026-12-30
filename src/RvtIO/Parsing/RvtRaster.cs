@@ -5,6 +5,10 @@ using RvtIO.Internal;
 
 namespace RvtIO.Parsing;
 
+/// <summary>How a file stores the blocks of its placed images: the identifier width, the class tags of the image placements and of
+/// the image holder as the file numbers them, and the way back into the view the file was read in.</summary>
+internal sealed record ImageBlockLayout(int Width, int PlacementsTag, int HolderTag, Func<IDisposable> EnterView);
+
 /// <summary>Reads a raster image out of a Revit file and decodes a PNG to an RGB raster: Revit keeps the image files it
 /// places in the partition streams.</summary>
 internal static class RvtRaster
@@ -51,9 +55,9 @@ internal static class RvtRaster
 
     /// <summary>Finds the encoded JPEG Revit stores in the given element's block (class 0x0890).
     /// A 3D rendering stores its image in the block of the image symbol's type.</summary>
-    internal static (byte[] Bytes, JpegHeader Header)? FindJpeg(string path, int elementId)
+    internal static (byte[] Bytes, JpegHeader Header)? FindJpeg(string path, int elementId, ImageBlockLayout? layout = null)
     {
-        var block = FindBlock(path, elementId, 0x0890);
+        var block = FindBlock(path, elementId, layout, layout?.HolderTag ?? 0x0890);
         if (block == null) return null;
         var payload = block.AsSpan(16);
         int start = payload.IndexOf(new byte[] { 0xFF, 0xD8, 0xFF });
@@ -64,23 +68,37 @@ internal static class RvtRaster
         return header.Width > 0 && header.Height > 0 ? (jpeg, header) : null;
     }
 
-    internal static (int Width, int Height, byte[] Rgb)? FindImagePng(string path, int elementId)
+    internal static (int Width, int Height, byte[] Rgb)? FindImagePng(string path, int elementId, ImageBlockLayout? layout = null)
     {
-        var block = FindBlock(path, elementId, 0x0890);
+        var block = FindBlock(path, elementId, layout, layout?.HolderTag ?? 0x0890);
         if (block == null) return null;
         var payload = block.AsSpan(16);
         int start = payload.IndexOf(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A });
         return start < 0 ? null : DecodePng(payload[start..].ToArray());
     }
 
-    internal static IReadOnlyList<GRepParserV2.SheetImagePlacement> FindSheetImagePlacements(string path, int symbolId)
+    internal static IReadOnlyList<GRepParserV2.SheetImagePlacement> FindSheetImagePlacements(string path, int symbolId,
+        ImageBlockLayout? layout = null)
     {
-        var block = FindBlock(path, symbolId, 0x07D7);
-        return block == null ? [] : GRepParserV2.ReadSheetImages(block);
+        var block = FindBlock(path, symbolId, layout, layout?.PlacementsTag ?? 0x07D7);
+        if (block == null) return [];
+        // The decode reads the file's own classes and fields: it runs in the view the file was read in.
+        using var view = layout?.EnterView();
+        return GRepParserV2.ReadSheetImages(block);
     }
 
-    private static byte[]? FindBlock(string path, int elementId, int lowClass)
+    /// <summary>Finds the block of an element in the streams of the file, as the file stores it (<paramref name="lowClass"/> is
+    /// the class tag of the file); a block with a wider owner comes back with the 4-byte owner of the block the decoders read.</summary>
+    private static byte[]? FindBlock(string path, int elementId, ImageBlockLayout? layout, int lowClass)
     {
+        int width = layout?.Width ?? 4;
+        bool checkTrailer = layout != null;
+        long sourceId = elementId;
+        if (width == 8)
+        {
+            using var view = layout!.EnterView();
+            sourceId = TfBlockDeserializer.FileSourceId(elementId);
+        }
         try
         {
             using var root = RootStorage.OpenRead(path);
@@ -95,14 +113,23 @@ internal static class RvtRaster
                     // The blocks of the images are not aligned to the walked blocks of the element table: they are found
                     // by scanning every byte for the element id of the image, as the project's own block walk does not
                     // reach the streams the images live in.
-                    for (int pos = 0; pos + 16 <= chunk.Length; pos++)
+                    int header = width + 8;
+                    for (int pos = 0; pos + header + 4 <= chunk.Length; pos++)
                     {
-                        uint eid = BinaryPrimitives.ReadUInt32LittleEndian(chunk.AsSpan(pos));
-                        if (eid != (uint)elementId) continue;
-                        int size = BinaryPrimitives.ReadInt32LittleEndian(chunk.AsSpan(pos + 8));
-                        uint classIdx = BinaryPrimitives.ReadUInt32LittleEndian(chunk.AsSpan(pos + 12));
-                        if (size <= 0 || (long)pos + 16 + size > chunk.Length || (classIdx & 0xFFFF) != lowClass) continue;
-                        return chunk.AsSpan(pos, 16 + size).ToArray();
+                        long owner = width == 8 ? BinaryPrimitives.ReadInt64LittleEndian(chunk.AsSpan(pos))
+                            : BinaryPrimitives.ReadInt32LittleEndian(chunk.AsSpan(pos));
+                        if (owner != sourceId) continue;
+                        int size = BinaryPrimitives.ReadInt32LittleEndian(chunk.AsSpan(pos + width + 4));
+                        uint classIdx = BinaryPrimitives.ReadUInt32LittleEndian(chunk.AsSpan(pos + width + 8));
+                        if (size <= 0 || (long)pos + header + 4 + size > chunk.Length || (classIdx & 0xFFFF) != lowClass) continue;
+                        // The size is repeated behind the payload: a stray match of the id is not a block.
+                        if (checkTrailer && BinaryPrimitives.ReadInt32LittleEndian(chunk.AsSpan(pos + width + 8 + size)) != size) continue;
+                        var found = chunk.AsSpan(pos, width + 12 + size).ToArray();
+                        if (width == 4) return found;
+                        var narrow = new byte[found.Length - 4];
+                        BinaryPrimitives.WriteInt32LittleEndian(narrow, elementId);
+                        Array.Copy(found, width, narrow, 4, found.Length - width);
+                        return narrow;
                     }
                 }
             }

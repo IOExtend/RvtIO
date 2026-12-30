@@ -13,7 +13,7 @@ internal static partial class TfBlockDeserializer
         public bool? FlippedY { get; init; }
     }
 
-    private static readonly Lazy<(List<TfField> Root, List<TfField> Info, TfField? Master, TfField? References)?> ComputedFamilySymbolFields = new(() =>
+    private static (List<TfField> Root, List<TfField> Info, TfField? Master, TfField? References)? ComputedFamilySymbolFields() => OfTable<(List<TfField> Root, List<TfField> Info, TfField? Master, TfField? References)?>("ComputedFamilySymbolFields", () =>
     {
         var root = SerializationFields(1794);
         var info = SerializationFields(2238);
@@ -22,12 +22,13 @@ internal static partial class TfBlockDeserializer
             || !HasExactSchemaField(root, 37, "m_id", 14, 0, 20)
             || !HasExactSchemaField(root, 37, "m_docAccess", 14, 0, null)
             || !HasExactSchemaField(root, 1796, "m_pInstanceInfo", 14, 2, null)
-            || info is not { Count: 3 }
+            // A later release adds fields between m_symbolId and m_cda; they are read and left.
+            || info is not { Count: >= 3 }
             || !HasExactSchemaField(info, 2237, "m_Trf", 14, 0, 78)
             || !HasExactSchemaField(info, 2237, "m_symbolId", 14, 0, 20)
             || !HasExactSchemaField(info, 2238, "m_cda", 14, 0, 413)
             || info[0].Name != "m_Trf" || info[1].Name != "m_symbolId"
-            || info[2].Name != "m_cda" || transform is not { Count: 2 }
+            || info[^1].Name != "m_cda" || transform is not { Count: 2 }
             || transform[0] is not { Declaring: 78, Name: "m_3x3", Type: 13, Mods: 16, Cnt: 3, Ref: null }
             || transform[1] is not { Declaring: 78, Name: "m_or", Type: 7, Mods: 16, Cnt: 3, Ref: 77 })
             return null;
@@ -52,29 +53,29 @@ internal static partial class TfBlockDeserializer
         out (int? MasterId, CurtainFamilyHost? CurtainHost)? instanceRoot, bool shareRoot = true)
     {
         instanceRoot = null;
-        if (classId != 1794 || start < 0 || start > data.Length - 16 || size < 4
-            || size > int.MaxValue || (long)start + 16 + size > data.Length
-            || BitConverter.ToUInt32(data, start + 8) != size
-            || BitConverter.ToUInt16(data, start + 12) != classId
-            || BitConverter.ToUInt32(data, start + 12 + (int)size) != size)
+        var header = BlockHeader.Narrow;
+        if (classId != 1794 || size > int.MaxValue
+            || !header.IsBlock(data, start, size, classId, out int fieldsEnd))
             return null;
-        if (ComputedFamilySymbolFields.Value is not { } layout) return null;
+        if (ComputedFamilySymbolFields() is not { } layout) return null;
         var (rootFields, infoFields, masterField, referencesField) = layout;
         // Keep the ordinary ReadField path for standalone reads and full diagnostic traces.
         if (!shareRoot || CaptureAllFields) masterField = referencesField = null;
         int master = 0, referenceIndex = -1;
-        var cursor = new Cursor { D = data, Pos = start + 14,
-            End = start + 12 + (int)size, RootClassId = classId };
+        var cursor = new Cursor { D = data, Pos = start + header.FieldsOffset,
+            End = fieldsEnd, RootClassId = classId };
         var queue = new List<(ushort Cls, uint Id)>();
         int owner = 0, target = -1;
         uint? subInstanceCount = null;
         int? hostId = null, insertOrientation = null;
         bool? flippedX = null, flippedY = null;
+        // A file saved before the field exists has the value Revit gives it on opening, as an upgrade of the file does.
+        int? defaultInsertOrientation = rootFields.Any(f => f is { Declaring: 1794, Name: "m_insertOrientation" }) ? null : 0;
         try
         {
             foreach (var field in rootFields)
             {
-                if (field.Declaring == 37 && field.Name == "m_id") owner = ReadI32(cursor);
+                if (field.Declaring == 37 && field.Name == "m_id") owner = ReadElementId(cursor);
                 else if (field.Declaring == 37 && field.Name == "m_docAccess")
                 {
                     if (ReadU32(cursor) != 1) return null;
@@ -89,7 +90,7 @@ internal static partial class TfBlockDeserializer
                     target = before;
                 }
                 else if (ReferenceEquals(field, masterField))
-                    master = ReadI32(cursor);
+                    master = ReadElementId(cursor);
                 else if (ReferenceEquals(field, referencesField))
                 {
                     int pos = cursor.Pos, before = queue.Count;
@@ -99,7 +100,7 @@ internal static partial class TfBlockDeserializer
                         referenceIndex = before;
                 }
                 else if (field is { Declaring: 1795, Name: "m_hostId", Type: 14, Mods: 0, Ref: 20, Cnt: null })
-                    hostId = ReadI32(cursor);
+                    hostId = ReadElementId(cursor);
                 else if (field is { Declaring: 1794, Name: "m_insertOrientation", Type: 4, Mods: 0, Ref: null, Cnt: null })
                     insertOrientation = ReadI32(cursor);
                 else
@@ -139,12 +140,12 @@ internal static partial class TfBlockDeserializer
                     values[index] = BitConverter.ToDouble(data, start + infoStart + index * 8);
                 if (values.All(double.IsFinite)) transform = values;
             }
-            int symbol = ReadI32(cursor);
-            ReadField(cursor, infoFields[2], queue, 1, null);
+            int symbol = ReadElementId(cursor);
+            for (int index = 2; index < infoFields.Count; index++) ReadField(cursor, infoFields[index], queue, 1, null);
             return symbol > 0 && symbol != owner
                 ? new ComputedFamilySymbol(symbol, target, infoStart, cursor.Pos - start)
                     { Transform = transform, SubInstanceCount = subInstanceCount,
-                        HostId = hostId, InsertOrientation = insertOrientation,
+                        HostId = hostId, InsertOrientation = insertOrientation ?? defaultInsertOrientation,
                         FlippedX = flippedX, FlippedY = flippedY } : null;
         }
         catch (DecodeFail) { return null; }

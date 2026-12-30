@@ -106,7 +106,7 @@ internal static class GBlockRecover
             uint eid = buf.U32(off);
             if (eid == 0 || eid >= 50_000_000) continue;
             ushort magic = (ushort)(buf.Arr[off + 8] | (buf.Arr[off + 9] << 8));
-            if ((magic == 0x053C || magic == 0x04F8) && buf.U32(off + 4) < 500_000)
+            if (TfBlockDeserializer.IsRecordMagic(magic) && buf.U32(off + 4) < 500_000)
             { if (++items >= 2) return true; off += 11; }
         }
         // Grammar 3a: UTF-16LE text run >= 10 chars (Latin printable [xx 00] or Cyrillic [10-4F
@@ -442,7 +442,7 @@ internal static class GBlockRecover
             if (eid == 0 || eid >= 50_000_000) return -1;
             ushort magic = (ushort)(outp.Arr[off + 8] | (outp.Arr[off + 9] << 8));
             uint bs = outp.U32(off + 4);
-            if ((magic == 0x053C || magic == 0x04F8) && bs < 500_000) return 12 + (int)bs;
+            if (TfBlockDeserializer.IsRecordMagic(magic) && bs < 500_000) return 12 + (int)bs;
             uint ds = outp.U32(off + 8);
             ushort ci = (ushort)(outp.Arr[off + 12] | (outp.Arr[off + 13] << 8));
             if (ds < 1_000_000 && TfBlockDeserializer.HasClass(ci)) return 16 + (int)ds;
@@ -480,7 +480,7 @@ internal static class GBlockRecover
             uint eid = buf.U32(off);
             if (eid == 0 || eid >= 50_000_000) continue;
             ushort magic = (ushort)(buf.Arr[off + 8] | (buf.Arr[off + 9] << 8));
-            if (magic == 0x053C || magic == 0x04F8)
+            if (TfBlockDeserializer.IsRecordMagic(magic))
             {
                 if (buf.U32(off + 4) < 500_000) return true;
                 continue;

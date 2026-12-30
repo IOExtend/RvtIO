@@ -138,7 +138,7 @@ public class PlacedFacesOnDemandOptionTests
         var facts = left.Geometry!.FacesOnDemand;
         Assert.NotNull(facts);
         Assert.Equal(kept.Geometry.Faces.Count, facts.Count);
-        Assert.Equal(kept.Geometry.Faces.Any(face => face.GeometryNode > 0), facts.AnyTakenNode);
+        Assert.Equal(kept.Geometry.Faces.Any(face => face.HasTakenNode), facts.AnyTakenNode);
         Assert.Equal(ProductRules.HasOnlyUnfilledFaces(kept), ProductRules.HasOnlyUnfilledFaces(left));
         Assert.Equal(SolidQuantities.OfSingleClosedShell(kept.Geometry), SolidQuantities.OfSingleClosedShell(left.Geometry));
         Assert.False(ProductRules.IsGeometrylessUnresolvedWall(left));
@@ -535,7 +535,7 @@ public class PlacedFacesOnDemandOptionTests
         {
             var facts = with.Geometry!.FacesOnDemand!;
             Assert.Equal(without.Geometry!.Faces.Count, facts.Count);
-            Assert.Equal(without.Geometry.Faces.Any(face => face.GeometryNode > 0), facts.AnyTakenNode);
+            Assert.Equal(without.Geometry.Faces.Any(face => face.HasTakenNode), facts.AnyTakenNode);
             Assert.Equal(ProductRules.HasOnlyUnfilledFaces(without), ProductRules.HasOnlyUnfilledFaces(with));
             Assert.Equal(SolidQuantities.OfSingleClosedShell(without.Geometry), SolidQuantities.OfSingleClosedShell(with.Geometry));
         }

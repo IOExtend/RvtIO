@@ -79,8 +79,8 @@ public static partial class ElevationPrinter
 
     /// <summary>The edges of the cylinder facets to stroke: every edge but the joints between facets that face the same way.
     /// <paramref name="closedOnly"/> keeps the cylinders that go all the way round.</summary>
-    internal static Dictionary<GeoFace, bool[]>? CylinderOutlineEdges(int elementId, GeometryData geometry, double[] direction,
-        bool closedOnly = false)
+    internal static Dictionary<GeoFace, bool[]>? CylinderOutlineEdges(int elementId, GeometryData geometry,
+        IEnumerable<GeoFace> visibleFaces, double[] direction, bool closedOnly = false)
     {
         if (SmoothSurfaces(elementId, geometry) is not { Count: > 0 } surfaces) return null;
         // The sides of a fillet or of another part of a cylinder are the edges of the faces next to it.
@@ -90,7 +90,7 @@ public static partial class ElevationPrinter
                     Angle: face.Cylinder!.AngleHi - face.Cylinder.AngleLo)))
             .GroupBy(face => face.Surface, face => face.Angle)
             .Where(angles => angles.Sum() >= 2 * Math.PI - 1e-6).Select(angles => angles.Key).ToHashSet();
-        var facets = geometry.Faces.Where(face => !face.PlaneSurface && face.OuterVertices is { Count: >= 3 }
+        var facets = visibleFaces.Where(face => !face.PlaneSurface
             && surfaces.TryGetValue((face.GeometryNode, SmoothMarker(face)), out var surface) && surface.Radius > 0
             && closed?.Contains(surface) != false).ToArray();
         if (facets.Length == 0) return null;
