@@ -208,6 +208,59 @@ public class FamilyPlanesOnlyTests
         Assert.Equal(new[] { 194, 194 }, kept.AngularDimensions!.Select(angular => angular.Id).ToArray());
     }
 
+    // What a dropped dimension refers to is no relation either: the sketch builds and solves as if it were not drawn, whether
+    // or not the dimension is drawn in that sketch.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AMeasuringAngleLeavesNothingTheBuilderRefuses(bool inSketch)
+    {
+        const long Angle = 103;
+        const string Witness = "GeomSegInPlaneRef.GeomRef.m_elemId";
+        var formulas = new FamilyFormulas(null!, new WideBlockWalker.Walk(), new Dictionary<long, FamilyFormulas.Row>
+        {
+            [Angle] = new(Angle, StorageType.Double, null, true, new(Math.PI / 2)),
+        }, []);
+        var leaf = SyntheticFamily.Leaf();
+        var records = leaf with
+        {
+            AngularDimensions = [new(60, [new(41, 0, -1), new(42, 0, -1)], Angle, Math.PI / 2, 12, FamilyRules.UnlockedSegmentFlag, false)],
+            Referrers =
+            [
+                .. leaf.Referrers, new(60, "AngularDim", Witness, 41), new(60, "AngularDim", Witness, 42),
+                .. inSketch ? new[] { new FamilyReferrer(60, "AngularDim", "SketchMembership.GroupMembership.m_groupId", 40) } : [],
+            ],
+        };
+
+        var (model, refusal) = FamilyModelBuilder.Build(FamilyRelationReader.WithoutMeasuring(records, formulas));
+
+        Assert.True(refusal is null, refusal?.Detail);
+        Assert.Null(FamilySolver.Solve(model!, new Dictionary<long, double> { [Width] = 5, [Height] = 2 }).Refusal);
+    }
+
+    // A dropped dimension of any kind keeps only its family, by which a group tells what its member is.
+    [Fact]
+    public void ADroppedDimensionKeepsOnlyTheReferenceToItsFamily()
+    {
+        const string Witness = "GeomSegInPlaneRef.GeomRef.m_elemId", Family = "Element.m_famId";
+        var leaf = SyntheticFamily.Leaf();
+        var records = leaf with
+        {
+            RadialDimensions = [new(60, new(166, 0, 0), Width, 1.25, 0, FamilyRules.UnlockedSegmentFlag, false, -1)],
+            Referrers =
+            [
+                .. leaf.Referrers, new(21, "LinearDimString", Witness, 2), new(21, "LinearDimString", Family, 900),
+                new(60, "RadialDim", Witness, 166), new(60, "RadialDim", Family, 900),
+            ],
+        };
+
+        var kept = FamilyRelationReader.WithoutMeasuring(records, Formulas(reporting: true));
+
+        Assert.Equal(Family, Assert.Single(kept.Referrers, referrer => referrer.RecordId == 21).Field);
+        Assert.Equal(Family, Assert.Single(kept.Referrers, referrer => referrer.RecordId == 60).Field);
+        Assert.Equal(records.Referrers.Count - 2, kept.Referrers.Count);
+    }
+
     // In the document of a loaded family a face whose parameter holds no material may store the one the host gives.
     [Theory]
     [InlineData(true, true)]

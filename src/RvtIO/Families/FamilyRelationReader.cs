@@ -84,17 +84,24 @@ internal static class FamilyRelationReader
             .Select(id => keyOf(id)).OfType<long>().Where(key => !given.Contains(key)).ToHashSet();
         if (measured.Count == 0) return records;
         static bool Unlocked(long flags) => flags == FamilyRules.UnlockedSegmentFlag;
+        var dropped = records.Dimensions.Where(dimension => dimension.ParameterIds.Count > 0
+                && dimension.ParameterIds.All(measured.Contains) && dimension.SegmentFlags.All(Unlocked))
+            .Select(dimension => dimension.Id)
+            .Concat((records.RadialDimensions ?? []).Where(radial => measured.Contains(radial.ParameterId) && Unlocked(radial.SegmentFlags))
+                .Select(radial => radial.Id))
+            // A dimension of several segments is one record for each segment, all with its id: it is dropped whole.
+            .Concat((records.AngularDimensions ?? []).GroupBy(angular => angular.Id)
+                .Where(group => group.All(angular => measured.Contains(angular.ParameterId) && Unlocked(angular.SegmentFlags)))
+                .Select(group => group.Key))
+            .ToHashSet();
         return records with
         {
-            Dimensions = [.. records.Dimensions.Where(dimension => !(dimension.ParameterIds.Count > 0
-                && dimension.ParameterIds.All(measured.Contains)
-                && dimension.SegmentFlags.All(Unlocked)))],
-            RadialDimensions = records.RadialDimensions?.Where(radial => !(measured.Contains(radial.ParameterId)
-                && Unlocked(radial.SegmentFlags))).ToList(),
-            // A dimension of several segments is one record for each segment, all with its id: it is dropped whole.
-            AngularDimensions = records.AngularDimensions?.GroupBy(angular => angular.Id)
-                .Where(group => !group.All(angular => measured.Contains(angular.ParameterId) && Unlocked(angular.SegmentFlags)))
-                .SelectMany(group => group).ToList(),
+            Dimensions = [.. records.Dimensions.Where(dimension => !dropped.Contains(dimension.Id))],
+            RadialDimensions = records.RadialDimensions?.Where(radial => !dropped.Contains(radial.Id)).ToList(),
+            AngularDimensions = records.AngularDimensions?.Where(angular => !dropped.Contains(angular.Id)).ToList(),
+            // What a dropped dimension refers to is no relation either. Its family stays named: a group tells what its members
+            // are by the records that refer from them.
+            Referrers = [.. records.Referrers.Where(referrer => !dropped.Contains(referrer.RecordId) || referrer.Field == "Element.m_famId")],
         };
     }
 
