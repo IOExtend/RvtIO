@@ -4856,6 +4856,9 @@ internal static partial class ElementBuilder
             archiveParameters?.Invoke(e);
         }
 
+        // The owner a viewport stores is its sheet, also where that is none or no sheet with a known number: no reference gives it another.
+        bool StoresOwner(Element e) => state.ReadsOwnLayout && e.SerializedOwnerDbViewId != null && IsViewport(e, state);
+
         // The sheet that owns the viewport; without a stored owner the one it refers to. Every view has a viewport, also a sheet, which is
         // not placed on itself.
         int? SheetOfViewport(Element viewport, uint? view)
@@ -4873,7 +4876,7 @@ internal static partial class ElementBuilder
             sheetNumbers.TryGetValue(e.Id, out var num);
             foreach (var r in e.ReadReferences)
                 if (r != e.Id && byId.TryGetValue(r, out var re)
-                    && re.CategoryId is int rc && ViewCategories.Contains(rc) && rc != -2003100)
+                    && re.CategoryId is int rc && ViewCategories.Contains(rc) && rc != -2003100 && !StoresOwner(re))
                 {
                     // a sheet whose number is not known leaves the view as unplaced, as before the schema read
                     if (num != null || !state.ReadsOwnLayout) placed.Add(r);
@@ -4890,8 +4893,10 @@ internal static partial class ElementBuilder
         {
             if (e.CategoryId != -2000515 || e.ReadReferences == null || linkedViewports.Contains(e.Id)) continue; // OST_Viewports
             string? num = null;
-            foreach (var r in e.ReadReferences)
-                if (sheetNumbers.TryGetValue(r, out var n)) { num = n; break; }
+            if (StoresOwner(e)) num = sheetNumbers.GetValueOrDefault(e.SerializedOwnerDbViewId!.Value);
+            else
+                foreach (var r in e.ReadReferences)
+                    if (sheetNumbers.TryGetValue(r, out var n)) { num = n; break; }
             foreach (var r in e.ReadReferences)
                 if (r != e.Id && byId.TryGetValue(r, out var re)
                     && re.CategoryId is int rc && ViewCategories.Contains(rc) && rc != -2003100)

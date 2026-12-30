@@ -630,6 +630,35 @@ public class OwnSchemaCategoryAndTypeTests
         Assert.Equal((null, viewName), (read.Name, read.ParameterById(-1005112)?.Value as string));
     }
 
+    /// <summary>The owner a viewport stores is its sheet: neither a reference of another sheet to the viewport nor a reference of the viewport to
+    /// another sheet replaces it, in the model and in the sheet catalog. Only an owner that was not read leaves the references.</summary>
+    [Theory]
+    [InlineData(-1, -1, true, null, "---")]
+    [InlineData(1005, -1, true, "A101", "---")]
+    [InlineData(1005, null, false, "A101", "A101")]
+    [InlineData(1007, null, false, null, "---")]
+    [InlineData(null, null, false, "A102", "A102")]
+    [InlineData(null, -1, true, "A102", "---")]
+    public void AStoredOwnerOfAViewportIsNotReplacedByReferences(int? owner, int? view, bool sheetRefers, string? sheet, string viewSheet)
+    {
+        var (info, state) = Sheets(("A101", 1005), ("A102", 1006));
+        foreach (var e in info.Elements)
+            e.Parameters.Add(BipHelpers.MakeBipParam(-1007401, "SHEET_NUMBER", StorageType.String, state.SheetInfo[(uint)e.Id].Number));
+        var viewport = Viewport(1002, -2000515, view ?? 0, state, sheetRefers ? [1008] : [1006, 1008]);
+        if (view == null) state.NativeParams[1002] = new TfBlockDeserializer.NativeParams();
+        if (sheetRefers) info.Elements.Single(e => e.Id == 1006).References = [1002];
+        viewport.SerializedOwnerDbViewId = owner;
+        viewport.Parameters.Add(BipHelpers.MakeBipParam(-1005201, "VIEWPORT_DETAIL_NUMBER", StorageType.String, "1"));
+        info.Elements.AddRange([viewport, ViewElement(1007, -2000279, "DBViewSection"), ViewElement(1008, -2000279, "DBViewSection")]);
+
+        ElementBuilder.PostProcess(info, state);
+
+        Assert.Equal([sheet, viewSheet], new[] { 1002, 1008 }.Select(id => SheetNumberOf(info, id)));
+        if (sheetRefers && owner == null) return; // the catalog reads the references of the viewport alone
+        var catalog = RvtIO.Sheets.SheetCatalog.Extract(info);
+        Assert.Equal(sheet, catalog.Sheets.SingleOrDefault(s => s.ViewportIds.Contains(1002))?.Number);
+    }
+
     /// <summary>A view on two sheets has two viewports. Each reports its own sheet, and the view the first of them.</summary>
     [Fact]
     public void AViewOnTwoSheetsReportsTheFirst()

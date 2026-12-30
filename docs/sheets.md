@@ -62,8 +62,9 @@ elements whose category is `OST_Sheets` because a block whose class word is 0x03
 elements have neither parameter. In one architectural sample the full JSON dump has 14,354 elements of that category
 and 100 sheets.
 
-A viewport is an element that carries the `Detail Number` parameter and references a sheet; its sheet is the first
-element it references that is a sheet. A viewport that references no sheet is left out.
+A viewport is an element that carries the `Detail Number` parameter and stands on a sheet. In a file read by its own
+class schema (every release but Revit 2022) its sheet is the owner it stores; where the owner is not read, and in a
+Revit 2022 file, it is the first element it references that is a sheet. A viewport on no sheet is left out.
 
 The elements a sheet owns are those whose `Element.OwnerViewId` is the sheet element id. `OwnerViewId` is the stored
 `m_ownerDBViewId` of the element, exposed in this release: a text note placed on a sheet names the sheet, a detail line
