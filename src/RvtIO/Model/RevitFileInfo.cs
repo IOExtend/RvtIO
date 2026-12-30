@@ -8,8 +8,8 @@ namespace RvtIO.Model
 
         internal IReadOnlyList<GridAxis> CurvedGridAxes { get; set; } = [];
         internal IReadOnlySet<int>? GridChainMemberIds { get; set; }
-        /// <summary>Levels whose elevation <c>ApplyComputedHeights</c> inferred from a wall whose base offset was not read. The value
-        /// is an estimate, not a stored Revit value, so the placement of stair copies does not use it.</summary>
+        /// <summary>Levels whose elevation <c>ApplyComputedHeights</c> inferred from the walls based on them. The value is an
+        /// estimate, not a stored Revit value, so the placement of stair copies does not use it.</summary>
         internal HashSet<int> InferredLevelElevationIds { get; } = [];
         internal bool IsStandaloneFamily { get; set; }
         /// <summary>The owner family of a family document, as a key of <see cref="Elements"/>; null for a project.</summary>

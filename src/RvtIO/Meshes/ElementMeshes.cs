@@ -253,7 +253,7 @@ public static class ElementMeshes
 
     /// <summary>How far above (feet) the runs, landings and supports of a stair stand again on each level a multistory stair repeats
     /// it on, by element id. The file stores their geometry at the base level only. Railings are elements of their own, stored on
-    /// every level. A level without an elevation repeats nothing.</summary>
+    /// every level. A level whose elevation is unknown or only estimated repeats nothing.</summary>
     private static Dictionary<int, double[]> StairCopyRises(RvtDocument document)
     {
         var rises = new Dictionary<int, double[]>();
