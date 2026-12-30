@@ -2,6 +2,7 @@ using RvtIO.Internal;
 using RvtIO.Model;
 using RvtIO.Ifc;
 using RvtIO.Parsing;
+using RvtIO.Scene;
 using Xunit;
 
 namespace RvtIO.Tests;
@@ -184,7 +185,32 @@ public class BasicWallTypeThicknessTests
             Assert.Equal(0.375, width);
         }
         else Assert.Null(wall.ValidatedWallTypeThicknessFeet);
+        // the type has its width whatever becomes of the wall; the faults of the type's own record leave it without one
+        Assert.Equal(mode is null or "no_layers" or "block_only" or "missing_link" or "wrong_category" ? 0.375 : null,
+            type.ValidatedBasicWallTypeWidthFeet);
         Assert.Equal(0, ElementBuilder.ApplyBasicWallTypeThickness(elements, new ParsingState()));
         Assert.Null(wall.ValidatedWallTypeThicknessFeet);
+        Assert.Null(type.ValidatedBasicWallTypeWidthFeet);
+    }
+
+    [Theory]
+    [InlineData(false)] [InlineData(true)]
+    public void SceneListsTheWidthOfATypeFromItsOwnRecord(bool used)
+    {
+        // a vertically compound wall: the width its record decodes, not the sum of its layers
+        var state = new ParsingState();
+        byte[] block = HostTypeLayerSetNameTests.Block(512,
+            vertical: HostTypeVerticalRegionsTests.Vertical(null), layers: [Layer(999)]);
+        RvtFileReader.RecordHostTypeCompoundStructure(state, block, 0, BitConverter.ToUInt32(block, 8), 512, 500);
+        state.SystemTypeRoots[500] = (1, 512, null);
+        state.SystemOccurrenceTypeIds[42] = (1, 3524, 500);
+        var type = new Element { Id = 500, CategoryId = -2000011, NativeRootClassName = "BasicWallType" };
+        Element[] elements = used ? [new Element { Id = 42, CategoryId = -2000011 }, type] : [type];
+        ElementBuilder.ApplySerializedSystemTypeIdentity(elements, state);
+        ElementBuilder.ApplyHostTypeCompoundStructures(elements, state);
+        Assert.Equal(used ? 1 : 0, ElementBuilder.ApplyBasicWallTypeThickness(elements, state));
+        var width = Assert.Single(new SceneParameters(RvtDocument.FromInfo(new RevitFileInfo { Elements = [.. elements] }))
+            .Read(type, isType: true), property => property.Name == "Width");
+        Assert.Equal("114.3 mm", width.Value.Text);
     }
 }

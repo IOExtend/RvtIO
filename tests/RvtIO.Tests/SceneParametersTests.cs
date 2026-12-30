@@ -70,7 +70,7 @@ public class SceneParametersTests
     {
         var type = new Element
         {
-            Id = 1, NativeRootClassName = recordClass, SerializedHostTypeFields = fields, ValidatedWallTypeThicknessFeet = validatedWidth,
+            Id = 1, NativeRootClassName = recordClass, SerializedHostTypeFields = fields, ValidatedBasicWallTypeWidthFeet = validatedWidth,
             // the reader's estimate, which the stored structure replaces
             Parameters = [new Parameter { Id = (int)BuiltInParameter.ANALYTICAL_ROUGHNESS, Value = 3, IsApproximate = true, StorageType = StorageType.Integer }],
         };

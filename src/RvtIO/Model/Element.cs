@@ -101,6 +101,7 @@ namespace RvtIO.Model
             internal int? OwnWallCrossSection;
             internal Parsing.TfBlockDeserializer.OwnWallHelperInput? OwnWallHelper;
             internal double? ValidatedWallTypeThicknessFeet;
+            internal double? ValidatedBasicWallTypeWidthFeet;
             internal GeometryData? OwnPrimaryPlanarBody;
             internal double[]? OwnWallSide0NormalCurrent;
             internal GeometryData? OwnCurrentCutPairBodyCurrent;
@@ -2376,6 +2377,18 @@ namespace RvtIO.Model
             set
             {
                 if (value != null || _wall != null) (_wall ??= new()).ValidatedWallTypeThicknessFeet = value;
+            }
+        }
+
+        /// <summary>The width a basic wall type decodes from its own record, set on the type itself; internal feet.
+        /// Kept apart from <see cref="ValidatedWallTypeThicknessFeet"/>, which belongs to the walls of the type.</summary>
+        [JsonIgnore]
+        internal double? ValidatedBasicWallTypeWidthFeet
+        {
+            get => _wall?.ValidatedBasicWallTypeWidthFeet;
+            set
+            {
+                if (value != null || _wall != null) (_wall ??= new()).ValidatedBasicWallTypeWidthFeet = value;
             }
         }
 

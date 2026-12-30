@@ -175,7 +175,7 @@ internal sealed partial class SceneParameters
         bool wall = recordClass == "BasicWallType", floor = recordClass == "FloorAttributes";
         // The width of a wall is the one read from its own record: a vertically compound wall's layers do not add up to it.
         // Where that width is not verified, no width is listed.
-        if (wall && type.ValidatedWallTypeThicknessFeet is double wallFeet && double.IsFinite(wallFeet) && wallFeet > 0)
+        if (wall && type.ValidatedBasicWallTypeWidthFeet is double wallFeet)
             yield return ((int)BuiltInParameter.WALL_ATTR_WIDTH_PARAM, Number(wallFeet * 304.8, "mm"));
         if (type.SerializedHostTypeFields is not { } fields || fields.Layers is not { } layers) yield break;
         double width = layers.Sum(layer => layer.Width);
