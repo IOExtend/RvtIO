@@ -154,6 +154,73 @@ public class CliExitCodeTests
         Assert.Contains("--json-indent requires full JSON output", error);
     }
 
+    [Theory]
+    [InlineData("--json-indent")]
+    [InlineData("--json-full")]
+    public void MissingClassPrefixBeforeAnOptionDoesNotWriteOutputs(string nextOption)
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "rvtio-cli-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            string rvt = Path.Combine(directory, "input.rvt");
+            WriteSyntheticRvt(rvt);
+            string compact = Path.Combine(directory, "compact.json");
+            string full = Path.Combine(directory, "full.json");
+            var (exit, error) = RunWithOutput(rvt, "--compact-json", compact, "--full-json", full,
+                "--json-class-prefix", nextOption);
+            Assert.Equal(RvtExitCodes.Usage, exit);
+            Assert.Contains("--json-class-prefix requires", error);
+            Assert.False(File.Exists(compact));
+            Assert.False(File.Exists(full));
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ClassPrefixAndFullJsonIndentAreIndependent(bool indent)
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "rvtio-cli-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            string rvt = Path.Combine(directory, "input.rvt");
+            WriteSyntheticRvt(rvt);
+            string compact = Path.Combine(directory, "compact.json");
+            string full = Path.Combine(directory, "full.json");
+            string[] args = [rvt, "--compact-json", compact, "--full-json", full, "--json-class-prefix", "Cls"];
+            if (indent) args = [..args, "--json-indent"];
+            var (exit, error) = RunWithOutput(args);
+            Assert.True(exit == RvtExitCodes.Success, error);
+            Assert.Contains("Cls", File.ReadAllText(compact));
+            Assert.Equal(indent, File.ReadAllText(full).Contains('\n'));
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void IndentTokenUsedAsDiagnosticValueDoesNotEnableIndentation(bool explicitSwitch)
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "rvtio-cli-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            string rvt = Path.Combine(directory, "input.rvt");
+            WriteSyntheticRvt(rvt);
+            string full = Path.Combine(directory, "full.json");
+            string[] args = [rvt, "--full-json", full, "--dev-external-dump-prefix", "--json-indent"];
+            if (explicitSwitch) args = [..args, "--json-indent"];
+            var (exit, error) = RunWithOutput(args);
+            Assert.True(exit == RvtExitCodes.Success, error);
+            Assert.Equal(explicitSwitch, File.ReadAllText(full).Contains('\n'));
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+    }
+
     [Fact]
     public void AnIntactFileWithStrictOption_ExitsZeroAndWritesOutputAndCompleteReport()
     {
