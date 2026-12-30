@@ -444,6 +444,16 @@ API between minor releases.
 
 ### Changed
 
+- A runtime without vector instructions, such as the WebAssembly of NativeAOT, searches the streams of a model eight bytes at a
+  time instead of one. The results are the same.
+- In the browser the scan of the element records can run in the workers of the reader. Without them, or when they fail, the reader
+  scans the records itself.
+- With parameter records kept in scratch storage, the passes over family categories, family symbols and record names no longer decode
+  the records that hold none of them.
+- Reading a model takes less memory at its peak: the tables that hold an entry for nearly every record get their size before they
+  are filled, instead of growing by doubling, and a record itself takes fewer fields.
+- Copies of an element in several partitions are hashed only where another copy has the same length; the copy that is read stays
+  the same.
 - PDF printing no longer reads the fonts installed on the machine or measures text with Windows, so a print has the same text
   layout on Windows, Linux and macOS. It embeds the bundled Liberation Sans and Liberation Mono for Arial and Courier New.
   Arial Narrow is drawn with Liberation Sans at 82% of its width and Arial Black with its bold face at 115%, which keeps their
@@ -478,6 +488,8 @@ API between minor releases.
   with both its semi-axes, as C# does.
 - A type of a family whose dimension measures to an end of a whole circle of a profile is now refused. The dimension moved nothing of
   the circle, so a type with another value showed the shape of the saved one.
+- In the browser a trimmed curved face gets the same triangles with .NET 10 as with .NET 11. Before .NET 11 the comparison of its
+  points in decimal keeps 15 significant digits, so a few faces were cut into other, slightly coarser triangles.
 - A computed type of a family now draws a combination of forms without voids as the one solid its forms make, as Revit does, in C# and
   in the page. Before, each form was drawn whole, so the faces inside the solid were drawn too and counted in its area. Where the join
   gives no closed shape, or the forms differ in material, they are still drawn whole.

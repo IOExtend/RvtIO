@@ -44,6 +44,35 @@ public class ElementRecordFieldStoreTests
     }
 
     [Fact]
+    public void ABodyReadsTheSameFromMemoryAndFromScratch()
+    {
+        byte[] chunk = [9, 9, 1, 2, 3, 9];
+        var record = new ElementRecord();
+        Assert.True(record.Body.IsEmpty);
+        record.Body = chunk.AsMemory(2, 3);
+        Assert.Equal(new byte[] { 1, 2, 3 }, record.Body.ToArray());
+
+        using var scratch = new MemoryStream();
+        record.RetainBodyInScratch(new PartitionChunks.Block(chunk, 1, 4, new PartitionChunks.Backing(scratch)));
+        Assert.Equal(new byte[] { 9, 1, 2, 3 }, record.Body.ToArray());
+        record.Body = default;
+        Assert.True(record.Body.IsEmpty);
+    }
+
+    [Fact]
+    public void TheHeaderTablesOfTheWalkHaveRoomForEveryRecordBeforeItStarts()
+    {
+        var state = new ParsingState();
+        for (uint id = 1; id <= 5000; id++) state.Records[id] = new ElementRecord { ElemId = id };
+        state.ReserveWalkTables();
+        Assert.InRange(state.HeaderCategories.EnsureCapacity(0), 5000, 7500);
+        Assert.InRange(state.HeaderDesignOptions.EnsureCapacity(0), 5000, 7500);
+        Assert.InRange(state.HeaderBoundingBoxes.EnsureCapacity(0), 5000, 7500);
+        // Roots populate these two tables and their number is not known from the headers.
+        Assert.InRange(state.ComputedSymbolTargetClasses.EnsureCapacity(0), 0, 100);
+    }
+
+    [Fact]
     public void OnlyExactBuiltInNamesAreOmittedFromArchivedFields()
     {
         const int id = -1001203;

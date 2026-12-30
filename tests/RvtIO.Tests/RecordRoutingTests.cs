@@ -106,6 +106,17 @@ public class RecordRoutingTests
     }
 
     [Fact]
+    public void AnEpisodeBelongsToTheFirstIncrementThatReachesIt()
+    {
+        long[] greatest = [10, 10, 5, 30, 20, 40];
+        var rows = greatest.Select(g => new DocumentIncrementTable.Increment(g, 0, 1, [])).ToList();
+        var table = new DocumentIncrementTable.Table(rows, rows, []);
+        for (long episode = -1; episode <= 41; episode++)
+            Assert.Equal(Array.FindIndex(greatest, g => g >= episode), DocumentIncrementTable.IncrementOf(table, episode));
+        Assert.Equal(-1, DocumentIncrementTable.IncrementOf(new([], [], []), 0));
+    }
+
+    [Fact]
     public void ARedirectBeyondTheIntRangeEndsTheWalk()
     {
         // 4294967296 wraps to 0 under an int cast and would loop on the first increment forever
@@ -193,7 +204,7 @@ public class RecordRoutingTests
         void Holder(ulong owner, int partition, byte digest)
         {
             if (!census.Holders.TryGetValue(owner, out var list)) census.Holders[owner] = list = [];
-            list.Add(partition);
+            list.Add(new(partition, 0));
             census.Digests[(owner, partition)] = [digest];
         }
         Holder(1, 0, 1); Holder(1, 2, 2);   // differing copies, route 2 holds one: 2
@@ -236,7 +247,7 @@ public class RecordRoutingTests
         void Element(int id, int modified, params int[] partitions)
         {
             rows.Add(new(id, id, 0, 0, -1, modified));
-            census.Holders[(ulong)id] = [.. partitions];
+            census.Holders[(ulong)id] = partitions.Select(p => new RecordRouting.Holder(p, 0)).ToList();
             foreach (int partition in partitions)
             {
                 census.StreamLengths[partition] = 100;
@@ -310,7 +321,7 @@ public class RecordRoutingTests
         {
             Schema = FormatsSchema.TryParse(Schema())!, Tags = new PartitionFraming.Tags(1, 2, 3, 4, 5), IdWidth = 4,
         };
-        census.Holders[owner] = [.. partitions];
+        census.Holders[owner] = partitions.Select(p => new RecordRouting.Holder(p, 0)).ToList();
         foreach (int partition in partitions)
         {
             census.StreamLengths[partition] = 100;
@@ -355,7 +366,7 @@ public class RecordRoutingTests
         {
             ulong owner = (ulong)(source + 1);
             int earlier = source == 0 ? 1 : 0;
-            census.Holders[owner] = [earlier, latest];
+            census.Holders[owner] = [new(earlier, 0), new(latest, 0)];
             census.Digests[(owner, earlier)] = [1];
             census.Digests[(owner, latest)] = [2];
             rows.Add(new((int)owner, (int)owner, 0, 0, -1, source * 10));
@@ -384,7 +395,7 @@ public class RecordRoutingTests
         for (int source = 1; source < increments - 1; source++)
         {
             ulong owner = (ulong)(source + 1);
-            census.Holders[owner] = [0, source + 1];
+            census.Holders[owner] = [new(0, 0), new(source + 1, 0)];
             census.Digests[(owner, 0)] = [1];
             census.Digests[(owner, source + 1)] = [2];
             rows.Add(new((int)owner, (int)owner, 0, 0, -1, source * 10));
@@ -394,7 +405,7 @@ public class RecordRoutingTests
 
         // every element has another latest holder; none is left out for the size of the table
         Assert.Equal(rows.Count, current.Count);
-        Assert.All(current, pair => Assert.Equal(census.Holders[pair.Key].Max(), pair.Value));
+        Assert.All(current, pair => Assert.Equal(census.Holders[pair.Key].Max(holder => holder.Partition), pair.Value));
     }
 
     [Fact]
@@ -462,17 +473,21 @@ public class RecordRoutingTests
         var current = RecordRouting.Current(census, rows, table);
         Assert.Equal(68, census.Holders.Count(h => h.Value.Count > 1 && ids.Contains(h.Key)));
         Assert.Equal(68, current.Count); // the table names the latest holder, or a copy with its bytes, for every one of them
-        Assert.All(current, pair => Assert.Contains(pair.Value, census.Holders[pair.Key]));
+        Assert.All(current, pair => Assert.Contains(census.Holders[pair.Key], holder => holder.Partition == pair.Value));
         // the records dropped are exactly the copies of the other partitions, three channels each
         int stale = RecordRouting.StaleByPartition(census, current).Values.Sum(ranges => ranges.Count);
         Assert.Equal(census.Items.Count(i => current.ContainsKey(i.Owner)) - 3 * current.Count, stale);
 
         var reused = RecordRouting.Begin(schema, out _)!;
-        Assert.True(RecordRouting.TryCollectFramed(reused, frames, streamLengths));
+        Assert.True(RecordRouting.TryCollectFramed(reused, rows, frames, streamLengths));
         Assert.Equal(census.Items, reused.Items);
         var reusedCurrent = RecordRouting.Current(reused, rows, table);
         Assert.Equal(current.OrderBy(pair => pair.Key), reusedCurrent.OrderBy(pair => pair.Key));
-        foreach (var (key, digest) in reused.Digests) Assert.Equal(census.Digests[key], digest);
+        // where the lengths tell the copies apart the digest is the length, so compare which copies are the same
+        foreach (var copies in reused.Digests.GroupBy(d => d.Key.Owner))
+            foreach (var a in copies)
+                foreach (var b in copies)
+                    Assert.Equal(census.Digests[a.Key].AsSpan().SequenceEqual(census.Digests[b.Key]), a.Value.AsSpan().SequenceEqual(b.Value));
         var originalStale = RecordRouting.StaleByPartition(census, current);
         foreach (var (partition, ranges) in RecordRouting.StaleByPartition(reused, reusedCurrent))
             Assert.Equal(originalStale[partition], ranges);
@@ -493,11 +508,12 @@ public class RecordRoutingTests
         var second = new PartitionFraming.Framed([[2, 3, 5], [6, 7, 9]],
             [new(101, 10, 0, 2), new(102, 10, 2, 3), new(101, 30, 5, 1)], census.IdWidth, Partition: 2);
 
-        Assert.False(RecordRouting.TryCollectFramed(census, [first, null], [7, 8]));
-        Assert.False(RecordRouting.TryCollectFramed(census, [first, second with { Partition = 1 }], [7, 8]));
+        ElemTableLayout.Row[] rows = [new(10, 10, 0, 0, -1, 0)];
+        Assert.False(RecordRouting.TryCollectFramed(census, rows, [first, null], [7, 8]));
+        Assert.False(RecordRouting.TryCollectFramed(census, rows, [first, second with { Partition = 1 }], [7, 8]));
         Assert.Empty(census.Items);
         Assert.Empty(census.StreamLengths);
-        Assert.True(RecordRouting.TryCollectFramed(census, [first, second], [7, 8]));
+        Assert.True(RecordRouting.TryCollectFramed(census, rows, [first, second], [7, 8]));
 
         byte[] hash = System.Security.Cryptography.SHA256.HashData([2, 3, 5, 6, 7]);
         Assert.Equal(hash, census.Digests[(10, 1)]);
@@ -508,6 +524,32 @@ public class RecordRoutingTests
         var stale = RecordRouting.StaleByPartition(census, new() { [10] = 2 });
         Assert.Single(stale);
         Assert.Equal(new (long, int)[] { (1, 2), (4, 3) }, stale[1]);
+    }
+
+    [Fact]
+    public void FramedRoutingNamesCopiesByLengthWhereTheirTotalLengthIsUnique()
+    {
+        var census = new RecordRouting.Census
+        {
+            Schema = FormatsSchema.TryParse(Schema())!, Tags = new(1, 2, 3, 4, 5), IdWidth = 4,
+        };
+        // Element 11 has one copy of 3 bytes and one of 4, the lengths element 10 has once: each element counts only its own.
+        var frames = new List<PartitionFraming.Framed?>
+        {
+            new([[1, 2], [3, 4, 5]], [new(101, 10, 0, 2), new(101, 11, 2, 3)], census.IdWidth, Partition: 1),
+            new([[1, 2, 3]], [new(101, 10, 0, 3)], census.IdWidth, Partition: 2),
+            new([[8, 9], [10, 11, 12, 13]], [new(101, 10, 0, 2), new(101, 11, 2, 4)], census.IdWidth, Partition: 3),
+            new([[15, 16, 17, 18]], [new(101, 10, 0, 4)], census.IdWidth, Partition: 4),
+        };
+        ElemTableLayout.Row[] rows = [new(10, 10, 0, 0, -1, 0), new(11, 11, 0, 0, -1, 0)];
+        Assert.True(RecordRouting.TryCollectFramed(census, rows, frames, [17, 17, 17, 17]));
+
+        Assert.Equal(System.Security.Cryptography.SHA256.HashData([1, 2]), census.Digests[(10, 1)]);
+        Assert.Equal(BitConverter.GetBytes(3L), census.Digests[(10, 2)]);
+        Assert.Equal(System.Security.Cryptography.SHA256.HashData([8, 9]), census.Digests[(10, 3)]);
+        Assert.Equal(BitConverter.GetBytes(4L), census.Digests[(10, 4)]);
+        Assert.Equal(BitConverter.GetBytes(3L), census.Digests[(11, 1)]);
+        Assert.Equal(BitConverter.GetBytes(4L), census.Digests[(11, 3)]);
     }
 
     /// <summary>The bytes of the stale ranges leave the chunks: a range inside a chunk, a range that runs from one chunk into
