@@ -80,13 +80,54 @@ public class CurtainAuxiliaryFieldTests
             np.Fields[$"1169#{i}:m_adjustBorder"] = 0;
             np.DoubleFields[$"1169#{i}:m_spacing"] = i + 1;
         }
-        var grids = ElementBuilder.CurtainTypeGrids(np)!;
-        Assert.Equal((true, u > 0 ? 1 : 0, u > 0 ? 1.0 : (double?)null, 0), grids[0]);
-        Assert.Equal((false, v > 0 ? 1 : 0, v > 0 ? (u > 0 ? 2.0 : 1.0) : (double?)null, 0), grids[1]);
-        // a rule that was not read leaves nothing to assign
-        np.Fields["1169#2:m_layoutType"] = 1;
-        np.Fields.Remove("1169#0:m_layoutType");
-        if (u > 0 || v > 0) Assert.Null(ElementBuilder.CurtainTypeGrids(np));
+        var grids = ElementBuilder.CurtainTypeGrids(np);
+        Assert.Equal((true, u > 0 ? 1 : 0, u > 0 ? 1.0 : (double?)null, u > 0 ? 0 : (int?)null), grids[0]);
+        Assert.Equal((false, v > 0 ? 1 : 0, v > 0 ? (u > 0 ? 2.0 : 1.0) : (double?)null, v > 0 ? 0 : (int?)null), grids[1]);
+        // more rules than line specs: which is whose is not known
+        np.DoubleFields[$"1169#{(u > 0 ? 1 : 0) + (v > 0 ? 1 : 0)}:m_spacing"] = 1;
+        Assert.Empty(ElementBuilder.CurtainTypeGrids(np));
+    }
+
+    // The two rules of a type with both line specs, without what the reader did not get from the file.
+    [Theory]
+    [InlineData("", "-1013301 -1013303 -1013317 -1013300 -1013302 -1013316")]
+    [InlineData("1169#0:m_adjustBorder 1169#1:m_adjustBorder", "-1013301 -1013303 -1013300 -1013302")]
+    [InlineData("1169#0:m_layoutType", "-1013303 -1013317 -1013300 -1013302 -1013316")]
+    [InlineData("1169#1:m_spacing", "-1013301 -1013303 -1013317 -1013300 -1013316")]
+    // the walk stopped in the second rule
+    [InlineData("1169#1:m_layoutType 1169#1:m_spacing 1169#1:m_adjustBorder", "-1013301 -1013303 -1013317")]
+    [InlineData("513:m_oVLineSpec", "-1013301 -1013303 -1013317")]
+    // without the U line spec the number of the rule of the V grid is not known
+    [InlineData("513:m_oULineSpec", "")]
+    public void AValueOfATypeGridThatWasNotReadLeavesOutOnlyItself(string missing, string written)
+    {
+        var state = new ParsingState();
+        state.ElemClassIdx[102] = 2559;
+        var native = state.NativeParams[102] = new TfBlockDeserializer.NativeParams();
+        native.Fields["513:m_oULineSpec"] = native.Fields["513:m_oVLineSpec"] = 1169;
+        for (int i = 0; i < 2; i++)
+        {
+            native.Fields[$"1169#{i}:m_layoutType"] = 1 + 2 * i;
+            native.Fields[$"1169#{i}:m_adjustBorder"] = 1;
+            native.DoubleFields[$"1169#{i}:m_spacing"] = 2.5 + i;
+        }
+        foreach (string key in missing.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+        {
+            native.Fields.Remove(key);
+            native.DoubleFields.Remove(key);
+        }
+        var type = new Element { Id = 102 };
+        ElementBuilder.ApplyNativeParams(new RevitFileInfo { Elements = [type] }, state);
+
+        var stored = new Dictionary<int, object>
+        {
+            [-1013301] = 1, [-1013303] = 2.5, [-1013317] = 1, // horizontal grid
+            [-1013300] = 3, [-1013302] = 3.5, [-1013316] = 1, // vertical grid
+        };
+        var expected = written.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(int.Parse).Order().Select(id => (id, stored[id]));
+        var actual = type.ReadParameters.Where(parameter => stored.ContainsKey(parameter.Id))
+            .OrderBy(parameter => parameter.Id).Select(parameter => (parameter.Id, parameter.Value!));
+        Assert.Equal(expected, actual);
     }
 
     [Theory]

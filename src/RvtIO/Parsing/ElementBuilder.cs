@@ -5480,13 +5480,15 @@ internal static partial class ElementBuilder
                 ApplyFlexCurveGeometry(np, recordClass, (pid, st, val, force) => Apply(pid, st, val, force), e);
             else if (recordClass == 3910 && MullionPosition(np) is { } mullionPosition)
                 Apply(-1007362, StorageType.ElementId, mullionPosition, force: true); // MULLION_POSITION
-            if (recordClass == 2559 && CurtainTypeGrids(np) is { } grids)
-                foreach (var (horizontal, layout, spacing, adjust) in grids)
+            if (recordClass == 2559)
+                foreach (var (horizontal, layout, spacing, adjust) in CurtainTypeGrids(np))
                 {
-                    Apply(horizontal ? -1013301 : -1013300, StorageType.Integer, layout, force: true); // SPACING_LAYOUT_*
-                    if (spacing is not double length) continue;
-                    Apply(horizontal ? -1013303 : -1013302, StorageType.Double, length, force: true); // SPACING_LENGTH_*
-                    Apply(horizontal ? -1013317 : -1013316, StorageType.Integer, adjust, force: true); // CURTAINGRID_ADJUST_BORDER_*
+                    if (layout is int layoutType)
+                        Apply(horizontal ? -1013301 : -1013300, StorageType.Integer, layoutType, force: true); // SPACING_LAYOUT_*
+                    if (spacing is double length)
+                        Apply(horizontal ? -1013303 : -1013302, StorageType.Double, length, force: true); // SPACING_LENGTH_*
+                    if (adjust is int border)
+                        Apply(horizontal ? -1013317 : -1013316, StorageType.Integer, border, force: true); // CURTAINGRID_ADJUST_BORDER_*
                 }
             if (doubleFields.TryGetValue("1709:m_rotation", out double curveDriverRotation) && double.IsFinite(curveDriverRotation))
                 e.CurveDriverRotation = curveDriverRotation;
