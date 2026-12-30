@@ -1185,6 +1185,44 @@ public class FamilyModelBuilderTests
         Assert.Equal("inconsistent", Solve(records, width: 4).Refusal?.Code);
     }
 
+    // Pairs of planes, each locked to one shared plane and aligned, unlocked, to each other. Where a locked length places the
+    // shared plane, it places every side; they are found together, not by solving the relations once for each alignment.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void UnlockedAlignmentsThatHangFromOnePlaneAreTestedTogether(bool placed)
+    {
+        const int pairs = 120, shared = 900, first = 400000;
+        var leaf = SyntheticFamily.Leaf();
+        var planes = leaf.Planes.ToList();
+        var dimensions = leaf.Dimensions.ToList();
+        void Plane(int id, double x) => planes.Add(new(id, "RefPlane", 12, [x, 0, 0], [1, 0, 0]));
+        void Lock(int id, int from, int to, double length) => dimensions.Add(SyntheticFamily.Linear(id, 0, 12,
+            [(from, 0, -1), (to, 0, -1)], [FamilyRules.LockedSegmentFlag], [-1], [length]));
+        Plane(shared, 4);
+        if (placed) Lock(901, 1, shared, 4);
+        for (int i = 0; i < pairs; i++)
+        {
+            int a = 1000 + 2 * i, b = a + 1;
+            double x = 5 + 0.01 * i;
+            Plane(a, x);
+            Plane(b, x);
+            Lock(2000 + i, shared, a, x - 4);
+            Lock(3000 + i, shared, b, x - 4);
+            dimensions.Add(SyntheticFamily.Alignment(first + i, 0, (a, 0, -1), (b, 0, -1))
+                with { SegmentFlags = [FamilyRules.UnlockedSegmentFlag] });
+        }
+        var records = leaf with { Planes = planes, Dimensions = dimensions };
+        Model(records);
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var model = Model(records);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(placed ? 0 : pairs, model.Stays.Count(stay => stay.ElementId >= first));
+        Assert.True(allocated < 20_000_000, $"allocated {allocated}");
+    }
+
     private static FamilyRecords Unlocked(int alignment)
     {
         var leaf = SyntheticFamily.Leaf();
