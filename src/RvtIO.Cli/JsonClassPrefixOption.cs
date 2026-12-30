@@ -16,7 +16,7 @@ internal static class JsonClassPrefixOption
         for (int i = 0; i < args.Length; i++)
         {
             if (args[i] != Name) continue;
-            if (seen || i + 1 >= args.Length)
+            if (seen || i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal))
             {
                 error = $"{Name} requires exactly one value (the class name prefix).";
                 prefix = "";

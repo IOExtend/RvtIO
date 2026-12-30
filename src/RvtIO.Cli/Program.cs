@@ -222,6 +222,13 @@ internal static partial class Program
             return 1;
         }
 
+        if (!RvtIO.Cli.JsonClassPrefixOption.TryParse(args, out string jsonClassPrefix, out string? jsonClassPrefixError))
+        {
+            Console.Error.WriteLine(jsonClassPrefixError);
+            return 1;
+        }
+        bool jsonIndent = ReadJsonIndentSwitch(args);
+
         string rvtPath = args[0];
         string? positionalOutput = args.Length >= 2 && !args[1].StartsWith("--") ? args[1] : null;
         if (positionalOutput != null && string.IsNullOrWhiteSpace(positionalOutput))
@@ -321,7 +328,7 @@ internal static partial class Program
             else compactJsonPath = "output.json";
         }
 
-        if (args.Contains("--json-indent") && fullJsonPath == null)
+        if (jsonIndent && fullJsonPath == null)
         {
             Console.Error.WriteLine("--json-indent requires full JSON output (--json-full or --full-json).");
             return 1;
@@ -372,11 +379,6 @@ internal static partial class Program
                 return 1;
             }
             profile = args[i + 1] == "legacy" ? RvtIO.Ifc.IfcProfile.Legacy : RvtIO.Ifc.IfcProfile.Current;
-        }
-        if (!RvtIO.Cli.JsonClassPrefixOption.TryParse(args, out string jsonClassPrefix, out string? jsonClassPrefixError))
-        {
-            Console.Error.WriteLine(jsonClassPrefixError);
-            return 1;
         }
         if (!RvtIO.Cli.IfcTimestampOption.TryParse(args, out DateTimeOffset? ifcTimestamp, out string? ifcTimestampError))
         {
@@ -533,7 +535,7 @@ internal static partial class Program
 
         return Export(new ExportArguments(args, rvtPath, ifcPath, glbPath, csvPath, compactJsonPath, fullJsonPath, scenePath,
             externalDumpPath, externalDumpClassPrefix, resolvedIfcConfiguration.Profile,
-            jsonClassPrefix, mergedIfcConfiguration, cliIfcOptions.SaveConfigPath), configureReader);
+            jsonClassPrefix, jsonIndent, mergedIfcConfiguration, cliIfcOptions.SaveConfigPath), configureReader);
     }
 
     /// <summary>The value after the last occurrence of <paramref name="option"/>, null when the option is absent or ends the arguments.</summary>
@@ -543,6 +545,24 @@ internal static partial class Program
         for (int i = 0; i < args.Length - 1; i++)
             if (args[i] == option) value = args[i + 1];
         return value;
+    }
+
+    // A value may itself resemble a switch (for example a diagnostic search string).
+    // Consume option values before recognizing the full JSON indentation switch.
+    private static bool ReadJsonIndentSwitch(string[] args)
+    {
+        for (int i = 1; i < args.Length; i++)
+        {
+            string arg = args[i];
+            if (arg == "--json-indent") return true;
+            if (arg == "--compact-json")
+            {
+                if (i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal)) i++;
+            }
+            else if (OneValueOptions.Contains(arg)) i++;
+            else if (TwoValueOptions.Contains(arg)) i += 2;
+        }
+        return false;
     }
 
     /// <summary>The first argument that starts with "--" and is neither a known option nor the value of one; null when there is none.</summary>
