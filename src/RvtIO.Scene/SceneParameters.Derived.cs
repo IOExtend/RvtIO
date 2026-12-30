@@ -67,11 +67,14 @@ internal sealed partial class SceneParameters
 
         if (element.InstanceIsVertical == true && element.ColumnLevels is { } column)
         {
+            // The unset sentinel of a double is a finite number too.
+            static bool IsSet(double offset) => Math.Abs(offset) < 1e29;
             yield return ((int)BuiltInParameter.SLANTED_COLUMN_TYPE_PARAM, "Column Style", "Vertical");
-            if (Length(column.BaseOffset) is { } offset)
+            if (IsSet(column.BaseOffset) && Length(column.BaseOffset) is { } offset)
                 yield return ((int)BuiltInParameter.FAMILY_BASE_LEVEL_OFFSET_PARAM, "Base Offset", offset);
             // Seen for files of Revit 2027; a file of Revit 2022 lists it as "Length", and only for some columns.
-            if (Release >= 2027 && Elevation(column.BaseLevel) is { } bottom && Elevation(column.TopLevel) is { } top
+            if (Release >= 2027 && IsSet(column.BaseOffset) && IsSet(column.TopOffset)
+                && Elevation(column.BaseLevel) is { } bottom && Elevation(column.TopLevel) is { } top
                 && Length(top + column.TopOffset - bottom - column.BaseOffset) is { } height)
                 yield return ((int)BuiltInParameter.INSTANCE_LENGTH_PARAM, "System Length", height);
         }
@@ -80,7 +83,8 @@ internal sealed partial class SceneParameters
     private static string? Length(double feet) => Measure(feet, "autodesk.spec.aec:length");
 
     private double? Elevation(int level) => _document.GetElement(level)?.ReadParameters
-        .FirstOrDefault(parameter => parameter.Id == (int)BuiltInParameter.LEVEL_ELEV && IsStored(parameter))?.Value as double?;
+        .FirstOrDefault(parameter => parameter.Id == (int)BuiltInParameter.LEVEL_ELEV && IsStored(parameter))
+            is { HasRevitValue: true, Value: double elevation } ? elevation : null;
 
     /// <summary>"Enable Analytical Model" of a wall that is not structural, and of a floor or slab foundation.</summary>
     private IEnumerable<(int Id, string? Caption, string Text)> ModelSwitch(Element element, string? recordClass, List<Parameter> parameters)

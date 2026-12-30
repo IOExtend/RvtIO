@@ -104,6 +104,16 @@ public class StructureSceneParametersTests
         Assert.Equal([("Column Style", "Vertical"), ("Base Offset", "304.8 mm"), ("System Length", "3352.8 mm")], ReadFor("2027"));
         // an older release names the length otherwise and lists it for some columns only
         Assert.Equal([("Column Style", "Vertical"), ("Base Offset", "304.8 mm")], ReadFor("2022"));
+        // an unset elevation or offset is a finite number too: no length follows from it
+        levels = new[] { 0d, 1e30 }.Select((elevation, i) => new Element { Id = 2 + i, Parameters = [Stored(BuiltInParameter.LEVEL_ELEV, elevation)] });
+        Assert.Equal([("Column Style", "Vertical"), ("Base Offset", "304.8 mm")], ReadFor("2027"));
+        levels = new[] { 1e30, 12.5 }.Select((elevation, i) => new Element { Id = 2 + i, Parameters = [Stored(BuiltInParameter.LEVEL_ELEV, elevation)] });
+        Assert.Equal([("Column Style", "Vertical"), ("Base Offset", "304.8 mm")], ReadFor("2027"));
+        levels = new[] { 0d, 12.5 }.Select((elevation, i) => new Element { Id = 2 + i, Parameters = [Stored(BuiltInParameter.LEVEL_ELEV, elevation)] });
+        column.ColumnLevels = (2, 1, 3, 1e30);
+        Assert.Equal([("Column Style", "Vertical"), ("Base Offset", "304.8 mm")], ReadFor("2027"));
+        column.ColumnLevels = (2, 1e30, 3, 0);
+        Assert.Equal([("Column Style", "Vertical")], ReadFor("2027"));
     }
 
     private static Parameter Stored(BuiltInParameter id, object value) => new()
