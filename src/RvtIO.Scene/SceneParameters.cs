@@ -211,9 +211,17 @@ internal sealed class SceneParameters
 
     private string? Reference(Parameter parameter)
     {
-        if (parameter.Value is not int id || NameOfReference(id) is not { } name) return parameter.SourceElementId;
+        if (parameter.Value is not int id) return parameter.SourceElementId;
+        // A negative id is a choice of Revit, not an element.
+        if (Choices.TryGetValue((parameter.Id, id), out string? choice)) return choice;
+        if ((parameter.Id == (int)BuiltInParameter.MULLION_PROFILE ? NameOfFamilyType(id) : NameOfReference(id)) is not { } name) return parameter.SourceElementId;
         return parameter.Id == (int)BuiltInParameter.WALL_HEIGHT_TYPE ? "Up to level: " + name : name;
     }
+
+    /// <summary>The names the type and its family store themselves, which the reader joins with a colon alone; a name can hold a colon.</summary>
+    private string? NameOfFamilyType(int id) =>
+        _document.GetElement(id) is { ValidatedIfcTypeObjectName: { } full, ValidatedIfcTypeOwnName: { Length: > 0 } type } && full.EndsWith(":" + type, StringComparison.Ordinal)
+            ? $"{full[..^(type.Length + 1)]} : {type}" : null;
 
     /// <summary>The name of a referenced level, material or phase; null for any other element, whose text in Revit is not known.</summary>
     private string? NameOfReference(int id) => _document.GetElement(id) is { } element && (element.CategoryId switch
@@ -277,6 +285,8 @@ internal sealed class SceneParameters
         [((int)BuiltInParameter.SPACING_LAYOUT_VERT, 1)] = "Fixed Distance",
         [((int)BuiltInParameter.AUTO_JOIN_CONDITION_WALL, 1)] = "Vertical Grid Continuous",
         [((int)BuiltInParameter.ANALYTICAL_DEFINE_THERMAL_PROPERTIES_BY, 1)] = "Schematic Type",
+        [((int)BuiltInParameter.MULLION_POSITION, -3)] = "Perpendicular to Face",
+        [((int)BuiltInParameter.MULLION_PROFILE, -3)] = "System Mullion Profile: Rectangular",
         [((int)BuiltInParameter.ROOF_EAVE_CUT_PARAM, 33615)] = "Plumb Cut",
     };
 }

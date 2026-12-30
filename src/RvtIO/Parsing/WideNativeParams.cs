@@ -84,6 +84,8 @@ internal sealed partial class WideNativeParams
 
     private const string DiscriminatorKey = "sys:discriminator";
 
+    private static readonly string SymbolMaterialKey = TfClassNames.Key("Symbol", "m_renderStyleId");
+
     private readonly WideBlockWalker _walker;
     private readonly SchemaDocument _schema;
     private readonly Dictionary<string, int> _r22ByName;
@@ -176,9 +178,6 @@ internal sealed partial class WideNativeParams
         if ((declaring.Name, field.Name) == ("Sketch", "m_absorbedCurves")) return SketchAbsorbedCurves;
         // the elements a part maker divides into parts: every item of the array (NativeParams.PartDividedElementIds)
         if ((declaring.Name, field.Name) == ("PartMaker", "m_dividedElementIds")) return PartDividedKey;
-        // The Revit 2022 rule that reads the Material parameter of a wall sweep type from its render style does not hold for every
-        // type of a Revit 2025 file (Revit prints "None" for some with the same field set), so the field is not validated
-        if (declaring.Name == "Symbol" && field.Name == "m_renderStyleId") return null;
         // Element.m_docAccess is a ControlledDocAccess whose only field is the back reference to the document (1 = this document)
         if (declaring.Name == "ControlledDocAccess" && field.Name == "m_pDoc") return "0:m_docAccess";
         // a parameter definition of the 2023+ layouts names its group by a ForgeTypeId (ParamDef.m_groupTypeId) instead of the
@@ -442,10 +441,14 @@ internal sealed partial class WideNativeParams
     {
         if (!walk.RootRead) return null;
         var np = new TfBlockDeserializer.NativeParams();
+        // The Revit 2022 rule that reads the Material parameter of a wall sweep type from its render style does not hold for every
+        // type of a Revit 2025 file (Revit prints "None" for some with the same field set). The one of a mullion type does.
+        bool hasSymbolMaterial = rootClassId >= 0 && _walker.Class(rootClassId)?.Name == "SysMullionFamSym";
         // keyed captures: the key is "<2022 id>:<name>[@i|#]"; a root field is also kept under its bare name
         foreach (var c in walk.Captures)
         {
             if (c.Key.Contains('#') && !c.AtRoot) continue;      // a count is kept for the root arrays only
+            if (c.Key == SymbolMaterialKey && !(hasSymbolMaterial && c.AtRoot)) continue;
             string key = _recordKeys.TryGetValue(c.Key, out var recordKey) ? recordKey : c.Key;
             bool keyed = !key.StartsWith("0:", StringComparison.Ordinal) && _bases.Contains(CaptureBase(key))
                 && (c.AtRoot || !Revit2027ApiValues.RootFields.Contains(key));
