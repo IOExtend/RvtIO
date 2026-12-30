@@ -8,15 +8,16 @@ namespace RvtIO.Tests.Families;
 /// angle about the axis of the revolution (<see cref="FamilyStandTurn"/>).</summary>
 public class FamilyStandTurnTests
 {
-    private const int Revolution = 50, Instance = 60, Symbol = 61, Cap = 7, OtherCap = 8, Side = 9;
+    private const int Revolution = 50, Instance = 60, Symbol = 61, Cap = 7, Side = 9;
+    private const int OtherCap = 8;
     private const long Angle = 110;
 
     // The cylinder of SyntheticRevolution (its axis is Z, its sketch plane is Y = 0 with the profile on +X) turned from 0 to a
     // quarter turn, the end angle given by the parameter 110, the caps 7 (start) and 8 (end) named by the history of its faces,
     // and an instance on the axis standing on the cap given.
-    private static FamilyRecords Stood(int cap = OtherCap, double[]? origin = null, bool driven = true, int? edge = null)
+    private static FamilyRecords Stood(int cap = OtherCap, double[]? origin = null, bool driven = true, int? edge = null, double radius = 1)
     {
-        var turned = SyntheticRevolution.Cylinder();
+        var turned = SyntheticRevolution.Cylinder(radius);
         return turned with
         {
             Revolutions =
@@ -69,7 +70,7 @@ public class FamilyStandTurnTests
         var turn = model!.Placements.Single().Turn!;
         double[][] identity = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
 
-        var (basis, refusal) = turn.Turned(identity, new Dictionary<long, double> { [Angle] = given }, [.. model.Variables.Select(v => v.Stored)],
+        var (basis, _, refusal) = turn.Turned(identity, [], new Dictionary<long, double> { [Angle] = given }, [.. model.Variables.Select(v => v.Stored)],
             model.Variables);
 
         Assert.Null(refusal);
@@ -94,7 +95,7 @@ public class FamilyStandTurnTests
         var turn = model!.Placements.Single().Turn!;
         var values = given is double value ? new Dictionary<long, double> { [Angle] = value } : [];
 
-        var (basis, refusal) = turn.Turned([[1, 0, 0], [0, 1, 0], [0, 0, 1]], values, [.. model.Variables.Select(v => v.Stored)], model.Variables);
+        var (basis, _, refusal) = turn.Turned([[1, 0, 0], [0, 1, 0], [0, 0, 1]], [], values, [.. model.Variables.Select(v => v.Stored)], model.Variables);
 
         Assert.Null(basis);
         Assert.Equal(new RvtFamilyRefusal(code, detail), refusal);
@@ -107,7 +108,7 @@ public class FamilyStandTurnTests
         var (model, _) = Built(Stood());
         var turn = model!.Placements.Single().Turn!;
 
-        var (basis, refusal) = turn.Turned([[1, 0, 0], [0, 1, 0], [0, 0, 1]], new Dictionary<long, double> { [Angle] = given },
+        var (basis, _, refusal) = turn.Turned([[1, 0, 0], [0, 1, 0], [0, 0, 1]], [], new Dictionary<long, double> { [Angle] = given },
             [.. model.Variables.Select(v => v.Stored)], model.Variables);
 
         Assert.Null(basis);
@@ -122,7 +123,7 @@ public class FamilyStandTurnTests
         var turn = model!.Placements.Single().Turn!;
         double[] moved = [.. model.Variables.Select(v => v.Stored + 0.5)];
 
-        var (basis, refusal) = turn.Turned([[1, 0, 0], [0, 1, 0], [0, 0, 1]], new Dictionary<long, double> { [Angle] = 1 }, moved, model.Variables);
+        var (basis, _, refusal) = turn.Turned([[1, 0, 0], [0, 1, 0], [0, 0, 1]], [], new Dictionary<long, double> { [Angle] = 1 }, moved, model.Variables);
 
         Assert.Null(basis);
         Assert.Equal(new RvtFamilyRefusal("unsupported-construct", "turn of revolution 50 that holds an instance"), refusal);
@@ -179,11 +180,94 @@ public class FamilyStandTurnTests
         var (model, _) = Built(Stood());
         var turn = model!.Placements.Single().Turn!;
 
-        var (basis, refusal) = turn.Turned([[1, 0, 0], [0, 1, 0], [0, 0, 1]], new Dictionary<long, double> { [Angle] = given },
+        var (basis, _, refusal) = turn.Turned([[1, 0, 0], [0, 1, 0], [0, 0, 1]], [], new Dictionary<long, double> { [Angle] = given },
             [.. model.Variables.Select(v => v.Stored)], model.Variables);
 
         Assert.Null(basis);
         Assert.Equal(new RvtFamilyRefusal("unsupported-construct", "sweep of 50"), refusal);
+    }
+
+    // An instance in the sketch plane, off the axis, on the end cap of a turn that the file runs down from a quarter turn to none:
+    // the cap, and the instance with it, turn about the axis, so its origin turns as its basis does.
+    internal static FamilyRecords OffAxis(double[]? origin = null, double radius = 1)
+    {
+        var records = Stood(OtherCap, origin ?? [0.5, 0, 1], radius: radius);
+        return records with
+        {
+            Revolutions = [records.Revolutions![0] with { StartAngle = Math.PI / 2, EndAngle = 0 }],
+        };
+    }
+
+    [Theory]
+    [InlineData(-0.5)]
+    [InlineData(-Math.PI / 4)]
+    [InlineData(0.0)]
+    public void AnInstanceOffTheAxisTurnsAboutTheAxisWithTheCap(double given)
+    {
+        var (model, refusal) = Built(OffAxis());
+        Assert.Null(refusal);
+        var placement = Assert.Single(model!.Placements);
+        var turn = placement.Turn!;
+        Assert.NotNull(turn.Frame);
+        double[] stored = [.. model.Variables.Select(v => v.Stored)];
+
+        var (basis, origin, why) = turn.Turned([[1, 0, 0], [0, 1, 0], [0, 0, 1]], placement.Origin, new Dictionary<long, double> { [Angle] = given },
+            stored, model.Variables);
+
+        Assert.Null(why);
+        // The turn is by the change of the end angle from the stored one, in the plane of the two axes, about the axis of the
+        // revolution (the Z axis through the origin of the frame).
+        double angle = turn.Factor * given, cos = Math.Cos(angle), sin = Math.Sin(angle);
+        double[] start = [0.5, 0, 1], turned = [.. start];
+        turned[turn.Across] = cos * start[turn.Across] - sin * start[turn.Normal];
+        turned[turn.Normal] = sin * start[turn.Across] + cos * start[turn.Normal];
+        Assert.Equal(turned[0], origin![0], 12);
+        Assert.Equal(turned[1], origin[1], 12);
+        Assert.Equal(1, origin[2], 12);
+        Assert.Equal(cos, basis![0][turn.Across], 12);
+    }
+
+    // The instance is carried as far from the axis as the file has it: a revolution a type moves from the instance is not known.
+    [Fact]
+    public void ATypeThatMovesTheAxisFromTheInstanceOffItHasNoPlace()
+    {
+        var (model, _) = Built(OffAxis());
+        var placement = model!.Placements.Single();
+        double[] moved = [.. model.Variables.Select(v => v.Stored)];
+        foreach (int variable in placement.Turn!.Frame!.Variables.Skip(2).Take(1)) moved[variable] += 0.25;
+
+        var (basis, origin, why) = placement.Turn!.Turned([[1, 0, 0], [0, 1, 0], [0, 0, 1]], placement.Origin,
+            new Dictionary<long, double> { [Angle] = -0.5 }, moved, model.Variables);
+
+        Assert.Null(basis);
+        Assert.Null(origin);
+        Assert.Equal("unsupported-construct", why!.Code);
+    }
+
+    // An instance off the axis stands in the plane of the sketch: one off it is turned by the cap about no known point.
+    [Fact]
+    public void AnInstanceOffTheAxisAndOffTheSketchPlaneIsRefused()
+    {
+        var (model, refusal) = Built(OffAxis([0.5, 0.25, 1]));
+
+        Assert.Null(model);
+        Assert.Contains("stand of instance 60", refusal!.Detail);
+    }
+
+    [Fact]
+    public void AnInstanceOffTheAxisOfALeaningRevolutionIsRefused()
+    {
+        var records = OffAxis([2.5, 0, 1]);
+        records = records with
+        {
+            Lines = [.. records.Lines.Select(line => line.IsRevolutionAxis ? line with { End = [1, 0, 2] } : line)],
+            Dimensions = [.. records.Dimensions.Where(dimension => dimension.Id != 31)],
+        };
+
+        var (model, refusal) = Built(records);
+
+        Assert.Null(model);
+        Assert.Equal(new RvtFamilyRefusal("unsupported-construct", "stand of instance 60"), refusal);
     }
 
     // The file stores a turn that runs down from the start angle: which cap the history numbers 1 is not known there.
@@ -280,7 +364,7 @@ public class FamilyStandTurnTests
             Assert.Single(gained);
             double[] was = lost[0], is_ = gained[0];
 
-            var (basis, refused) = turn.Turned([[1, 0, 0], [0, 1, 0], [0, 0, 1]], values, [.. model.Variables.Select(v => v.Stored)], model.Variables);
+            var (basis, _, refused) = turn.Turned([[1, 0, 0], [0, 1, 0], [0, 0, 1]], [], values, [.. model.Variables.Select(v => v.Stored)], model.Variables);
             Assert.Null(refused);
             // The vector of the end that moved, in the frame of the family, before and after.
             int across = turn.Across, normal = turn.Normal;
@@ -289,5 +373,98 @@ public class FamilyStandTurnTests
             Assert.Equal(Vector(is_)[across], carried[across], 9);
             Assert.Equal(Vector(is_)[normal], carried[normal], 9);
         }
+    }
+
+    // An instance off the axis whose image is aligned to a line that a label turns: the frame is four variables (where it stands and
+    // where the axis stands, across and along the sketch plane), the line starts at the variables 4 and 5, the instance at 0, 1 and 6.
+    private const long LineLabel = 120;
+    private static readonly FamilyVariable[] FrameVariables = [.. new double[] { 1, 0, 0, 0, 0, 0, 5 }.Select(stored => new FamilyVariable(stored, true))];
+
+    private static FamilyStandTurn Imaged() => new(Revolution, null, Math.PI / 2, Angle, 0, true, 0, 1, 1)
+    {
+        Frame = new(0, 1, 2, 3), LineParameterId = LineLabel, LineStored = 0, LineStart = (4, 5), ImageTag = 7,
+    };
+
+    private static (double[][]? Basis, double[]? Origin, RvtFamilyRefusal? Refusal) TurnedAt(FamilyStandTurn turn, double angle, double label,
+        double[]? positions = null) =>
+        turn.Turned([[1, 0, 0], [0, 1, 0], [0, 0, 1]], [0, 1, 6], new Dictionary<long, double> { [Angle] = angle, [LineLabel] = label },
+            positions ?? [.. FrameVariables.Select(variable => variable.Stored)], FrameVariables);
+
+    // The turn of the cap is the change of the end angle; the instance off the axis is carried about the axis by it.
+    [Fact]
+    public void TheAngleOfAnInstanceOffTheAxisIsTheChangeOfTheEndAngleAndTheOriginMovesBy()
+    {
+        var turn = Imaged();
+
+        var (angle, refusal) = turn.AngleOf(new Dictionary<long, double> { [Angle] = -0.5, [LineLabel] = 0.5 });
+        Assert.Null(refusal);
+        Assert.Equal(-0.5, angle, 12);
+        // A quarter turn carries (1, 0) to (0, 1) about the axis at the origin, and the height stays.
+        double[] moved = turn.OriginMoved([0, 1, 6], [.. FrameVariables.Select(variable => variable.Stored)], Math.PI / 2);
+        Assert.Equal(-1, moved[0], 12);
+        Assert.Equal(1, moved[1], 12);
+        Assert.Equal(0, moved[2], 12);
+    }
+
+    [Theory]
+    [InlineData(null, 0.5, "underdetermined", "110")]
+    [InlineData(-0.5, null, "underdetermined", "120")]
+    [InlineData(2.0, 0.5, "unsupported-construct", "sweep of 50")]
+    [InlineData(Math.PI / 2 - 2 * Math.PI, 0.5, "unsupported-construct", "whole turn of revolution 50 that holds an instance")]
+    [InlineData(-2 * Math.PI, 0.5, "unsupported-construct", "sweep of 50")]
+    public void ATypeThatGivesTheTurnNoValueOrNoSenseHasNoAngle(double? given, double? label, string code, string detail)
+    {
+        var values = new Dictionary<long, double>();
+        if (given is double angle) values[Angle] = angle;
+        if (label is double line) values[LineLabel] = line;
+
+        Assert.Equal(new RvtFamilyRefusal(code, detail), Imaged().AngleOf(values).Refusal);
+    }
+
+    // The line the instance is aligned to is turned by its label, against the turn of the cap: any other label would turn the
+    // instance off the cap through the alignment.
+    [Theory]
+    [InlineData(0, 0, true)]
+    [InlineData(0, 5e-7, false)]
+    [InlineData(-5e-7, 5e-7, true)]
+    [InlineData(5e-7, -5e-7, false)]
+    [InlineData(2e-6, -2e-6, false)]
+    [InlineData(-0.5, 0.5, true)]
+    [InlineData(-0.5, 0.5000000000000001, true)]
+    [InlineData(-0.5, 0.5000005, false)]
+    [InlineData(-0.5, 0.500002, false)]
+    [InlineData(-0.5, 0.4, false)]
+    [InlineData(-0.5, 0.0, false)]
+    [InlineData(0.5, -0.5, false)]
+    public void TheLabelOfTheLineMustTurnItAsFarAsTheCapTurns(double end, double label, bool holds)
+    {
+        var (basis, origin, refusal) = TurnedAt(Imaged(), end, label);
+
+        if (holds) { Assert.Null(refusal); Assert.NotNull(basis); Assert.NotNull(origin); }
+        else Assert.Equal(new RvtFamilyRefusal("unsupported-construct", "angle 120 that turns a line of an instance"), refusal);
+    }
+
+    // The line turns about its start: it turns with the cap only where it starts at the axis, once the type turns it at all.
+    [Fact]
+    public void ALineThatDoesNotStartAtTheAxisIsHeldOnlyWhereTheTypeTurnsNothing()
+    {
+        double[] off = [1, 0, 0, 0, 0.25, 0, 5];
+        var turn = Imaged();
+
+        var (_, _, turned) = TurnedAt(turn, -0.5, 0.5, off);
+        Assert.Equal(new RvtFamilyRefusal("unsupported-construct", "turn of revolution 50 that holds an instance"), turned);
+        // The label of the saved type turns nothing, so the place of the start is of no matter.
+        Assert.Null(TurnedAt(turn, 0, 0, off).Refusal);
+    }
+
+    // The instance stands where the file has it from the axis and the sketch plane: a type that moves one from the other is refused.
+    [Fact]
+    public void AnInstanceThatATypeMovesFromTheAxisIsRefused()
+    {
+        double[] apart = [1.25, 0, 0, 0, 0, 0, 5];
+
+        var (_, _, refusal) = TurnedAt(Imaged(), 0, 0, apart);
+
+        Assert.Equal(new RvtFamilyRefusal("unsupported-construct", "turn of revolution 50 that holds an instance"), refusal);
     }
 }

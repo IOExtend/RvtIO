@@ -136,7 +136,7 @@ public class ReaderScanTests
         }
     }
 
-    private sealed class CountingScratch : MemoryStream
+    private sealed class CountingScratch(int capacity = 0) : MemoryStream(capacity)
     {
         internal int Reads { get; private set; }
 
@@ -151,9 +151,15 @@ public class ReaderScanTests
     [InlineData(0)]
     [InlineData(2)]
     [InlineData(4)]
-    public void ScratchSceneScansKeepChunkPriorityAndWaitForAllRecordOwners(int earlyChunks)
+    [InlineData(0, int.MaxValue)]
+    [InlineData(2, int.MaxValue)]
+    [InlineData(4, int.MaxValue)]
+    [InlineData(0, 0)]
+    [InlineData(0, 1)]
+    [InlineData(1, 2)]
+    public void ScratchSceneScansKeepChunkPriorityAndWaitForAllRecordOwners(int earlyChunks, int? workerReplies = null)
     {
-        using var storage = new MemoryStream();
+        using var storage = new CountingScratch();
         var chunks = new PartitionChunks(new PartitionChunks.Backing(storage));
         chunks.Add(Table(102, 31, withRecord: true));
         chunks.Add(Table(102, 42, withRecord: false));
@@ -167,7 +173,12 @@ public class ReaderScanTests
         for (int i = 0; i < earlyChunks; i++) Assert.True(scan.Advance());
         if (earlyChunks == chunks.Count) Assert.False(scan.Advance());
         Assert.Empty(state.HvacScheduleRefs);
-        var (_, isOther, scanned) = scan.Finish(null);
+        RecordQueue? queue = null;
+        var (_, isOther, scanned) = scan.Finish(null, workerReplies is { } replies ? index => queue = new(index, replies) : null);
+        // Workers that refuse a chunk or stop answering cost no second read of it.
+        Assert.Equal(chunks.Count, storage.Reads);
+        Assert.Equal(workerReplies == null || earlyChunks == chunks.Count, queue == null);
+        Assert.NotEqual(false, queue?.Closed);
         Assert.False(scan.Advance());
         Assert.Equal(new[] { false, true, true, false }, isOther);
         Assert.DoesNotContain(102u, state.AllKnownIds);
@@ -304,8 +315,10 @@ public class ReaderScanTests
         }
     }
 
-    [Fact]
-    public void RecordClassificationCollectsTheFirstCaptionAndDefersOwnerLookup()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RecordClassificationCollectsTheFirstCaptionAndDefersOwnerLookup(bool workers)
     {
         using var scratch = new CountingScratch();
         var chunks = new PartitionChunks(new PartitionChunks.Backing(scratch));
@@ -318,7 +331,7 @@ public class ReaderScanTests
         var early = new RvtFileReader.EarlyCaptions(chunks.Count);
         var scan = new RvtFileReader.RecordScan(chunks, state, null, early);
         Assert.True(scan.Advance());
-        scan.Finish(null);
+        scan.Finish(null, workers ? index => new RecordQueue(index, int.MaxValue) : null);
 
         Assert.Equal("First", early.Captions[guid]);
         Assert.Equal(new[] { true, false, true, true }, early.HasLayout);
@@ -333,6 +346,148 @@ public class ReaderScanTests
             System.Text.Encoding.Unicode.GetBytes(name).CopyTo(bytes, 26);
             return bytes;
         }
+    }
+
+    /// <summary>Workers that answer like the browser pool: after the given number of replies the pool is gone.</summary>
+    private sealed class RecordQueue(byte[] index, int replies, int capacity = 2) : BrowserNameScan.IQueue
+    {
+        private readonly BrowserRecordScan.Worker worker = new(index);
+        private readonly List<byte[]> answers = [];
+        internal bool Closed { get; private set; }
+
+        public int Capacity => capacity;
+
+        public int Submit(ReadOnlySpan<byte> chunk)
+        {
+            if (replies <= 0) return -1;
+            answers.Add(worker.Scan(chunk));
+            return answers.Count - 1;
+        }
+
+        public byte[] Collect(int ticket) => replies-- > 0 ? answers[ticket] : [];
+        public void Dispose() => Closed = true;
+    }
+
+    [Fact]
+    public void RecordWorkersLeaveLargeChunksToTheReaderAndTakeEmptyOnes()
+    {
+        const int limit = BrowserNameScan.InputLimit;
+        byte[][] data = [new byte[limit + 1], [], new byte[limit], new byte[16], new byte[limit + 1]];
+        var chunks = new PartitionChunks();
+        foreach (byte[] chunk in data) chunks.Add(chunk);
+        using var queue = new RecordQueue(BrowserNameScan.PackIndex([101], []), int.MaxValue);
+        using var pipeline = new BrowserRecordScan.Pipeline(chunks, 0, queue);
+
+        for (int index = 0; index < data.Length; index++)
+            Assert.Equal(data[index].Length > limit ? null : BrowserRecordScan.Findings.Of(data[index], new HashSet<uint> { 101 }),
+                pipeline.Take(index));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RecordWorkersReadEachScratchChunkOnceWhenTheyFindItsRecord(bool workers)
+    {
+        using var scratch = new CountingScratch();
+        var chunks = new PartitionChunks(new PartitionChunks.Backing(scratch));
+        var known = new HashSet<uint>();
+        for (uint id = 500; id < 516; id++)
+        {
+            known.Add(id);
+            byte[] chunk = new byte[16];
+            BinaryPrimitives.WriteUInt32LittleEndian(chunk, id);
+            BinaryPrimitives.WriteUInt32LittleEndian(chunk.AsSpan(4), 4);
+            BinaryPrimitives.WriteUInt16LittleEndian(chunk.AsSpan(8), 0x053C);
+            chunks.Add(chunk);
+        }
+        var state = new ParsingState { Chunks = chunks, CollectPrintGraphics = false, AllKnownIds = known };
+        var scan = new RvtFileReader.RecordScan(chunks, state, null);
+
+        scan.Finish(null, workers ? index => new RecordQueue(index, int.MaxValue) : null);
+
+        Assert.Equal(chunks.Count, scratch.Reads);
+        Assert.Equal(known.Order(), state.Records.Keys.Order());
+    }
+
+    [Fact]
+    public void StoppedRecordWorkersDoNotReadAheadIntoLargerChunks()
+    {
+        const int capacity = 24;
+        const int smallSize = 4 * 1024, largeSize = 1024 * 1024;
+        using var scratch = new CountingScratch(capacity * (smallSize + 4 * largeSize));
+        var chunks = new PartitionChunks(new PartitionChunks.Backing(scratch));
+        var known = new HashSet<uint>();
+        byte[] small = new byte[smallSize], large = new byte[largeSize];
+        for (int index = 0; index < capacity * 5; index++)
+        {
+            uint id = (uint)(500 + index);
+            known.Add(id);
+            byte[] chunk = index < capacity ? small : large;
+            BinaryPrimitives.WriteUInt32LittleEndian(chunk, id);
+            BinaryPrimitives.WriteUInt32LittleEndian(chunk.AsSpan(4), 4);
+            BinaryPrimitives.WriteUInt16LittleEndian(chunk.AsSpan(8), 0x053C);
+            chunks.Add(chunk);
+        }
+        var state = new ParsingState { Chunks = chunks, CollectPrintGraphics = false, AllKnownIds = known };
+        var scan = new RvtFileReader.RecordScan(chunks, state, null);
+        using var queue = new RecordQueue(BrowserNameScan.PackIndex(known, []), replies: 1, capacity);
+        using var pipeline = new BrowserRecordScan.Pipeline(chunks, 0, queue);
+
+        for (int index = 0; index < chunks.Count; index++)
+        {
+            var found = pipeline.Take(index);
+            if (index == 0)
+            {
+                Assert.Equal(capacity, scratch.Reads);
+                Assert.NotNull(found);
+            }
+            // The first collection stops the pool. At most the first large chunk has already been read for it.
+            Assert.InRange(scratch.Reads, 0, Math.Max(capacity + 1, index + 1));
+            scan.Advance(found, pipeline.Bytes(index));
+            pipeline.Release(index);
+        }
+        scan.Finish(null);
+
+        Assert.Equal(chunks.Count, scratch.Reads);
+        Assert.Equal(known.Order(), state.Records.Keys.Order());
+    }
+
+    // The scan skips by the last padding byte that is not zero, wherever it is.
+    [Fact]
+    public void AnchoredR25RecordIsFoundAfterEveryPadding()
+    {
+        const int bodySize = 44;
+        for (int before = 0; before < 40; before++)
+            for (int set = 0; set < 16; set++)
+            {
+                var chunk = new byte[before + 20 + bodySize];
+                chunk.AsSpan(0, before).Fill(0x7F);
+                for (int index = 0; index < Math.Min(4, before); index++)
+                    chunk[before - 1 - index] = (byte)((set >> index & 1) * 0x7F);
+                BinaryPrimitives.WriteUInt32LittleEndian(chunk.AsSpan(before), 101);
+                BinaryPrimitives.WriteInt32LittleEndian(chunk.AsSpan(before + 12), bodySize);
+                BinaryPrimitives.WriteInt32LittleEndian(chunk.AsSpan(before + 16 + bodySize), bodySize);
+
+                Assert.Equal(before, RecordParser.FindAnchoredR25Record(chunk, new HashSet<uint> { 101 }));
+                Assert.Equal(before, RecordParser.FindAnchoredR25Record(chunk, new HashSet<uint> { 101 }, byVectors: false));
+            }
+    }
+
+    [Fact]
+    public void RecordWorkerRepliesKeepEveryFindingAndRejectDamage()
+    {
+        var captions = new Dictionary<Guid, string> { [Guid.NewGuid()] = "Name", [Guid.NewGuid()] = "half \ud83d", [Guid.Empty] = "" };
+        var findings = new BrowserRecordScan.Findings(7, true, BrowserRecordScan.Tables.Hvac | BrowserRecordScan.Tables.TextNotes, true, captions);
+        byte[] reply = findings.Write();
+
+        var read = BrowserRecordScan.Findings.TryRead(reply, 8);
+        Assert.NotNull(read);
+        Assert.Equal(captions, read.Captions);
+        Assert.Equal(findings, read with { Captions = captions });
+        Assert.Null(BrowserRecordScan.Findings.TryRead(reply, 7));
+        Assert.Null(BrowserRecordScan.Findings.TryRead([.. reply, 0], 8));
+        for (int length = 0; length < reply.Length; length++)
+            Assert.Null(BrowserRecordScan.Findings.TryRead(reply[..length], 8));
     }
 
     [Theory]
@@ -981,6 +1136,37 @@ public class ReaderScanTests
         BlockParser.ExtractBlockStrings(data, 0, data.Length, 42, strings);
 
         Assert.Equal(value, Assert.Single(strings[42]));
+    }
+
+    // A runtime without vector instructions, such as the browser's, looks for the lengths eight bytes at a time.
+    [Fact]
+    public void BlockStringsReadByWordsMatchTheVectorScan()
+    {
+        var random = new Random(4127);
+        byte[] palette = [0, 0, 0, 0, 1, 2, 3, 4, 0x20, 0x41, 0x42, 0xF4, 0xF5, 0xFF];
+        int found = 0;
+        for (int round = 0; round < 2_000; round++)
+        {
+            var data = new byte[random.Next(8, 300)];
+            for (int index = 0; index < data.Length; index++) data[index] = palette[random.Next(palette.Length)];
+            for (int text = random.Next(3); text > 0; text--)
+            {
+                string value = new((char)random.Next('A', 'Z'), random.Next(2, 9));
+                int at = random.Next(data.Length);
+                if (at + 4 + 2 * value.Length > data.Length) continue;
+                BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(at), value.Length);
+                System.Text.Encoding.Unicode.GetBytes(value, data.AsSpan(at + 4));
+            }
+            int start = random.Next(data.Length / 2), end = random.Next(start, data.Length + 1);
+            Dictionary<uint, List<string>> vectors = [], words = [];
+
+            BlockParser.ExtractBlockStrings(data, start, end, 42, vectors, byWords: false);
+            BlockParser.ExtractBlockStrings(data, start, end, 42, words, byWords: true);
+
+            Assert.Equal(vectors, words);
+            found += vectors.Count;
+        }
+        Assert.True(found > 200);
     }
 
     [Fact]

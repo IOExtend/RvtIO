@@ -69,6 +69,26 @@ public class FamilyHoldTests
     }
 
     [Fact]
+    public void AFreeKeptFormDoesNotBlockAnUnrelatedHold()
+    {
+        var beam = Beam(OldEnd, RightEnd, Plane);
+        int kept = beam.Variables.Count;
+        var model = beam with
+        {
+            Variables = [.. beam.Variables, new(9, false)],
+            Stored = new Dictionary<int, FamilyStoredPlaces> { [99] = new([kept], new("unsupported-construct", "form 99")) },
+        };
+        var relations = model with { Extrusions = [] };
+
+        Assert.Equal([0], FamilySolver.Determined(relations, Values(0.8), [0, kept]));
+        Assert.Equal([OldEnd], FamilySolver.Holds(model));
+        var solution = FamilySolver.Solve(model, Values(0.8), keepStored: true);
+        Assert.Null(solution.Refusal);
+        Assert.Equal(-0.7, solution.Positions![7], 9);
+        Assert.Equal(9, solution.Positions[kept]);
+    }
+
+    [Fact]
     public void AnOldestPlaneNoCheckedKindHoldsLeavesTheTypeRefused()
     {
         var model = Beam(OldEnd with { Verified = false }, RightEnd, Plane);

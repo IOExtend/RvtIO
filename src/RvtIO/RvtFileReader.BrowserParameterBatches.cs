@@ -49,6 +49,7 @@ public partial class RvtFileReader
         using var output = new MemoryStream();
         using var writer = new BinaryWriter(output, Encoding.UTF8, leaveOpen: true);
         var strings = ParameterStringTable ? new Dictionary<string, int>(StringComparer.Ordinal) : null;
+        var layouts = queued ? new SentLayouts() : null;
         writer.Write(reader.ReadInt32()); // the number of the batch
         int read = 0;
         while (source.Position < source.Length)
@@ -77,7 +78,7 @@ public partial class RvtFileReader
                 if (hasNative && (!root || hasRoot) && !mergeDrive) continue;
                 var values = ExtractParams(input, start, size, cls);
                 if (values == null || (!mergeDrive && values.Count == 0)) continue;
-                if (!TryWriteBrowserParameterRow(writer, values, strings, index, root, mergeDrive, queued ? cls : (ushort)0))
+                if (!TryWriteBrowserParameterRow(writer, values, strings, index, root, mergeDrive, queued ? cls : (ushort)0, layouts))
                 {
                     writer.Write(~group);
                     continue;
@@ -178,7 +179,7 @@ public partial class RvtFileReader
     // Only the source queue understands dimension rows. The public decoder keeps
     // the original packet format and asks the coordinator to replay these owners.
     internal static bool TryWriteBrowserParameterRow(BinaryWriter writer, NativeParams values,
-        Dictionary<string, int>? strings, int index, bool root, bool mergeDrive, ushort dimensionClass)
+        Dictionary<string, int>? strings, int index, bool root, bool mergeDrive, ushort dimensionClass, SentLayouts? layouts = null)
     {
         bool dimension = values.DimensionReferences != null || values.DimensionValues != null
             || values.DimensionLine != null || values.DimensionAlternateFormat != null;
@@ -188,7 +189,7 @@ public partial class RvtFileReader
         writer.Write(dimension ? index | DimensionRow : index);
         writer.Write(root && !mergeDrive);
         writer.Write(mergeDrive);
-        WriteBrowserParameters(writer, values, strings);
+        WriteBrowserParameters(writer, values, strings, mergeDrive ? null : layouts);
         if (dimension) WriteDimension(writer, values, strings);
         return true;
     }
@@ -298,7 +299,28 @@ public partial class RvtFileReader
         return value;
     }
 
-    private static void WriteBrowserParameters(BinaryWriter writer, NativeParams values, Dictionary<string, int>? strings)
+    /// <summary>The field layouts one answer has named so far. A row whose keys an earlier row had gives the number of that
+    /// layout instead of the keys, so the reader does not look every key of every record up again.</summary>
+    internal sealed class SentLayouts
+    {
+        private readonly NativeFieldLayouts _known = new();
+        private readonly Dictionary<NativeFieldLayout, int> _numbers = [];
+        private readonly string[] _keys = new string[NativeFieldLayouts.MaxKeys];
+
+        /// <summary>The number of the layout of the fields, or -1 when this row is the first with it and has to name its keys.</summary>
+        internal int NumberOf(NativeFieldMap<int> fields)
+        {
+            int count = 0;
+            foreach (var (key, _) in fields) _keys[count++] = key;
+            var layout = _known.LayoutOf(_keys, count);
+            if (_numbers.TryGetValue(layout, out int number)) return number;
+            _numbers.Add(layout, _numbers.Count);
+            return -1;
+        }
+    }
+
+    private static void WriteBrowserParameters(BinaryWriter writer, NativeParams values, Dictionary<string, int>? strings,
+        SentLayouts? layouts)
     {
         writer.Write(values.RootParameterStoresComplete);
         writer.Write(values.TailWalkComplete);
@@ -328,8 +350,13 @@ public partial class RvtFileReader
             writer.Write(value.Instance);
             writer.Write(value.Reporting);
         }
-        writer.Write(values.Fields.Count);
-        foreach (var (key, value) in values.Fields) { WriteBrowserString(writer, key, strings); writer.Write(value); }
+        int number = layouts != null && values.Fields.Count <= NativeFieldLayouts.MaxKeys ? layouts.NumberOf(values.Fields) : -1;
+        writer.Write(number < 0 ? values.Fields.Count : ~number);
+        foreach (var (key, value) in values.Fields)
+        {
+            if (number < 0) WriteBrowserString(writer, key, strings);
+            writer.Write(value);
+        }
         var doubles = values.CapturedDoubleFields;
         writer.Write(doubles?.Count ?? 0);
         if (doubles != null)
@@ -341,7 +368,7 @@ public partial class RvtFileReader
     }
 
     private static NativeParams ReadBrowserParameters(ref ParameterArchiveReader reader, List<string>? strings,
-        NativeFieldLayouts? layouts, string[] fieldKeys, ushort? dimensionClass)
+        NativeFieldLayouts? layouts, List<NativeFieldLayout> sentLayouts, string[] fieldKeys, ushort? dimensionClass)
     {
         var values = new NativeParams
         {
@@ -377,10 +404,22 @@ public partial class RvtFileReader
         for (int i = 0; i < length; i++)
             values.NamedParams.Add(new(reader.ReadInt32(), reader.ReadBoolean() ? ReadBrowserString(ref reader, strings) : null,
                 reader.ReadDouble(), reader.ReadInt32(), reader.ReadInt32(), reader.ReadBoolean(), reader.ReadBoolean()));
-        int fieldCount = ReadCount(ref reader, 8);
+        NativeFieldLayout? sent = null;
+        int fieldCount = reader.ReadInt32();
+        if (fieldCount < 0)
+        {
+            // A layout an earlier row of this answer named, see SentLayouts.
+            if (layouts == null || (uint)~fieldCount >= (uint)sentLayouts.Count)
+                throw new InvalidDataException("Unknown parameter field layout.");
+            sent = sentLayouts[~fieldCount];
+            fieldCount = sent.Keys.Length;
+        }
+        if (fieldCount > reader.Remaining / (sent != null ? 4 : 8)) throw new InvalidDataException("Invalid parameter row count.");
         if (fieldCount > NativeFieldLayouts.MaxKeys) layouts = null;
         Span<int> fieldValues = layouts != null ? stackalloc int[fieldCount] : default;
-        if (layouts != null)
+        if (sent != null)
+            for (int i = 0; i < fieldCount; i++) fieldValues[i] = reader.ReadInt32();
+        else if (layouts != null)
         {
             for (int i = 0; i < fieldCount; i++)
             {
@@ -397,7 +436,10 @@ public partial class RvtFileReader
         if (dimensionClass is { } cls) ReadDimension(cls, values, ref reader, strings);
         // Only intern a complete row. Worker keys arrive in enumeration order.
         if (layouts != null)
-            values.Fields.Restore(layouts.LayoutOf(fieldKeys, fieldCount), fieldValues);
+        {
+            if (sent == null) sentLayouts.Add(sent = layouts.LayoutOf(fieldKeys, fieldCount));
+            values.Fields.Restore(sent, fieldValues);
+        }
         return values;
     }
 

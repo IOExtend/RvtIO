@@ -11,6 +11,170 @@ namespace RvtIO.Ifc;
 /// </summary>
 public partial class IfcExporter
 {
+    /// <summary>The horizontal tangent at the radial projection of a model-space point (feet).
+    /// Its sign is immaterial to a symmetric box or an extent.</summary>
+    private static double[]? HorizontalArcTangentAtCurrent(LocationCurve? location, double xFeet, double yFeet)
+    {
+        if (location is not { CurveType: "Arc", ArcRadius: double radius, ArcCenter: { Length: 3 } centre,
+                ArcXDirection: { Length: 3 } x, ArcYDirection: { Length: 3 } y }
+            || !double.IsFinite(radius) || radius <= 0
+            || !(Math.Abs(x[2]) <= 1e-9 && Math.Abs(y[2]) <= 1e-9)
+            || !(Math.Abs(Math.Abs(x[0] * y[1] - x[1] * y[0]) - 1) <= 1e-9))
+            return null;
+        double dx = xFeet - centre[0], dy = yFeet - centre[1];
+        double distanceSquared = dx * dx + dy * dy;
+        return double.IsFinite(distanceSquared) && distanceSquared > 1e-18 ? CleanAxisDirectionCurrent(-dy, dx) : null;
+    }
+
+    private static bool TryResolveCurvedFallbackOpeningCurrent(Element insert, double[] bbox, Element wall,
+        IReadOnlyDictionary<int, Element> elements, out HostedOpeningGeometry opening, out HostedOpeningGeometry legacyBox,
+        out double profileOffsetFt, out double thicknessFt)
+    {
+        opening = legacyBox = default;
+        profileOffsetFt = thicknessFt = 0;
+        if (bbox.Length < 6) return false;
+        // General host references can include neighbours. Only a serialized primary host
+        // or a decoded cutout step on this wall authorizes a synthesized cut here.
+        if (insert.SerializedHostId != wall.Id && wall.CuttingElementIds?.Contains(insert.Id) != true
+            && wall.OwnWallCutoutInstanceIds?.Contains(insert.Id) != true)
+            return false;
+        var insertType = LinkedFamilyType(insert, elements);
+        double width = GetStoredPositiveDimension(insert, insertType, -1001301, -1001305);
+        double height = GetStoredPositiveDimension(insert, insertType, -1001300, -1001304);
+        var dimensions = (width, height > 0 ? height : bbox[5] - bbox[2]);
+        if (wall.Location is not { ArcCenter: { Length: 3 } centre }
+            || !TryGetSerializedInsertionOrigin(insert, out double insertionX, out double insertionY)
+            || HorizontalArcTangentAtCurrent(wall.Location, insertionX, insertionY) is not { } tangent
+            // Without a stored width the box of the insert would give one, and it is too wide along a slanted tangent.
+            || width <= 0
+            || wall.Geometry?.BrepSolids is not [{ IsClosed: true }]
+            || FirstSolidFacesCurrent(wall) is not { Count: 6 } faces
+            || faces.Any(face => face.InnerVertices is { Count: > 0 })
+            || WallExtrusion.FindAxisExtrusion(faces, [0, 0, 1], out _) is not
+                { Loops: [var ring], Arcs: [var first, var second] } wallSection)
+            return false;
+
+        // Prove a gross concentric wall section. A cut or non-concentric body must keep the old routing.
+        const double gapFt = 2 * FacetedShell.IfcGeometryPrecisionMetres / FeetToMetres;
+        bool Concentric(Internal.Arc arc) => Math.Abs(arc.Centre[0] - centre[0]) < gapFt
+            && Math.Abs(arc.Centre[1] - centre[1]) < gapFt
+            && Math.Abs(arc.X[2]) <= 1e-9 && Math.Abs(arc.Y[2]) <= 1e-9;
+        // A gross wall has no reveal return to remove. Matching an arbitrary length parameter
+        // to the nominal width minus wall thickness does not establish a narrower cut.
+        if (!Concentric(first) || !Concentric(second)
+            || !TryResolveHostedOpeningBox(insert, bbox, wall, elements, default, out legacyBox,
+                allowInferredClearWidth: false, decodedDimensions: dimensions)
+            || !TryResolveHostedOpeningBox(insert, bbox, wall, elements, default, out opening, tangent,
+                allowInferredClearWidth: false, decodedDimensions: dimensions))
+            return false;
+
+        var sampled = CurveLoopCurrent(ring, [0, 0, 1], outer: true, [first, second], out var corners, shift: 0);
+        if (corners.Count != 4) return false;
+
+        // Circle radii bound the analytic faces. The inner face of the emitted wall can
+        // run even farther inward on a chord, so also clip both polygonal outlines to
+        // the full tangent span, including intersections at the two cutter edges.
+        var box = opening with { CentreXFt = insertionX, CentreYFt = insertionY };
+        if (!TryGetCentredInsertSectionCurrent(insert, box, gapFt, out var insertSection)) return false;
+        double bottom = Math.Max(wallSection.StartParameterFeet, Math.Max(box.BaseZFt, insertSection.Base));
+        double top = Math.Min(wallSection.StartParameterFeet + wallSection.LengthFeet,
+            Math.Min(box.BaseZFt + box.HeightFt, insertSection.Top));
+        if (!(top - bottom > gapFt)) return false;
+        double u = tangent[0], v = tangent[1], halfWidth = box.WidthFt / 2;
+        double radius = (box.CentreXFt - centre[0]) * v - (box.CentreYFt - centre[1]) * u;
+        double inner = Math.Min(first.Radius, second.Radius), outer = Math.Max(first.Radius, second.Radius);
+        if (!(halfWidth < inner) || !(radius > 0) || !(outer > inner)) return false;
+        double near = Math.Sqrt((inner - halfWidth) * (inner + halfWidth)) - radius, far = outer - radius;
+        (double Along, double Radial) Local(double[] p)
+        {
+            double x = p[0] - box.CentreXFt, y = p[1] - box.CentreYFt;
+            return (x * u + y * v, x * v - y * u);
+        }
+
+        // Require an interior overlap on the insertion ray before extending the profile.
+        // Intersect the analytic annulus as well as the written outline: chord sagitta
+        // alone can otherwise turn radial contact into an apparent overlap.
+        double overlapNear = Math.Max(inner - radius, insertSection.Near);
+        double overlapFar = Math.Min(outer - radius, insertSection.Far);
+        if (!(overlapFar - overlapNear > gapFt)) return false;
+        var crossings = new List<double>();
+        var from = Local(sampled[^1]);
+        foreach (var point in sampled)
+        {
+            var to = Local(point);
+            if ((from.Along > 0) != (to.Along > 0))
+                crossings.Add(from.Radial + (to.Radial - from.Radial) * (-from.Along / (to.Along - from.Along)));
+            from = to;
+        }
+        crossings.Sort();
+        bool hasRadialOverlap = false;
+        for (int i = 1; i < crossings.Count; i += 2)
+            hasRadialOverlap |= Math.Min(overlapFar, crossings[i]) - Math.Max(overlapNear, crossings[i - 1]) > gapFt;
+        if (!hasRadialOverlap) return false;
+
+        bool overlaps = false;
+        void Include(double radial)
+        {
+            overlaps = true;
+            near = Math.Min(near, radial);
+            far = Math.Max(far, radial);
+        }
+        foreach (var loop in new[] { ring, sampled })
+        {
+            var previous = Local(loop[^1]);
+            foreach (var p in loop)
+            {
+                var next = Local(p);
+                if (Math.Abs(next.Along) <= halfWidth) Include(next.Radial);
+                foreach (double side in new[] { -halfWidth, halfWidth })
+                    if (Math.Min(previous.Along, next.Along) < side && side < Math.Max(previous.Along, next.Along))
+                        Include(previous.Radial + (next.Radial - previous.Radial) * (side - previous.Along) / (next.Along - previous.Along));
+                previous = next;
+            }
+        }
+        // Reject a span that could cut the other side of the circle. Keep object placement
+        // at the insert and move only the profile along local Y (which points inward).
+        if (!overlaps || !(near + radius > gapFt) || !double.IsFinite(far)) return false;
+        profileOffsetFt = -(near + far) / 2;
+        thicknessFt = outer - inner;
+        opening = box with { DepthFt = far - near + 2 * gapFt };
+        return true;
+    }
+
+    // A full-width prism can corroborate the jambs at the stored insertion. The whole
+    // insert's bounding box cannot: it can include independent trim or hardware.
+    private static bool TryGetCentredInsertSectionCurrent(Element insert, HostedOpeningGeometry box, double gapFt,
+        out (double Near, double Far, double Base, double Top) section)
+    {
+        section = default;
+        if (insert.Geometry is not { BrepSolids: { } solids } geometry) return false;
+        bool found = false;
+        foreach (var solid in solids)
+        {
+            if (!solid.IsClosed || solid.FaceIndices.Count != 6
+                || solid.FaceIndices.Any(i => (uint)i >= (uint)geometry.Faces.Count)
+                || solid.FaceIndices.Distinct().Count() != 6)
+                continue;
+            var prism = new GeometryData
+            {
+                Faces = solid.FaceIndices.Select(i => geometry.Faces[i]).ToList(),
+                BrepSolids = [new GeoBrepSolid { IsClosed = true, FaceIndices = [0, 1, 2, 3, 4, 5] }],
+            };
+            if (!TryGetExactVerticalRectangularPrismPlan(prism, out var plan, out double z, out double height))
+                continue;
+            var along = plan.Select(p => (p[0] - box.CentreXFt) * box.AxisX + (p[1] - box.CentreYFt) * box.AxisY).ToArray();
+            double halfWidth = box.WidthFt / 2;
+            if (along.Count(a => Math.Abs(a + halfWidth) <= gapFt) != 2
+                || along.Count(a => Math.Abs(a - halfWidth) <= gapFt) != 2)
+                continue;
+            var radial = plan.Select(p => (p[0] - box.CentreXFt) * box.AxisY - (p[1] - box.CentreYFt) * box.AxisX).ToArray();
+            if (found) return false;
+            found = true;
+            section = (radial.Min(), radial.Max(), z, z + height);
+        }
+        return found;
+    }
+
     /// <summary>Rewrites the arc wall of the finished writer. Returns false, leaving the writer as it was, when the wall is not the
     /// extrusion of a face whose circular edges are known or its arc is not horizontal.</summary>
     private static bool TryConvertArcStandardCaseWallCurrent(
