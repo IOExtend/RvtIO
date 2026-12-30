@@ -10,6 +10,14 @@ API between minor releases.
 
 - The types of a family are now computed, in C# and in the page, in these further cases; before, such a family kept the shape
   stored for every type:
+  - A member of a combination that is not read and that nothing can move is joined by the faces the file stores for it.
+  - A form with a side that is not built (a spline, an ellipse or an arc copied from the edge of a cap) is kept as the file stores
+    it: a type is drawn only where none of its places moves and its visibility and material are as saved.
+  - A guide sketch no longer stops a family with places the relations leave free, where no guide is tied to such a place of a form.
+  - A leg that a label turns about its start by its angle to a short stub, which a locked angle and a length constraint hold, is
+    read with the cuff on the cap at its start, which turns with it; a type that gives the label no angle between nothing and a half
+    turn, or the leg no length, or that moves the plane of a leg with a cuff, is refused. Two such lines that no form stands on
+    are read as no relations.
   - An unlocked alignment between an arc of a filled region and an older arc of a form relates nothing: the region is a drawing that
     follows the form, where no parameter holds a line of it (before, such a family kept the stored shape).
   - A bend that a label turns, whose arc no constraint holds at an end, is read where locks hold an end of the arc level with its
@@ -444,6 +452,16 @@ API between minor releases.
 
 ### Changed
 
+- A runtime without vector instructions, such as the WebAssembly of NativeAOT, searches the streams of a model eight bytes at a
+  time instead of one. The results are the same.
+- In the browser the scan of the element records can run in the workers of the reader. Without them, or when they fail, the reader
+  scans the records itself.
+- With parameter records kept in scratch storage, the passes over family categories, family symbols and record names no longer decode
+  the records that hold none of them.
+- Reading a model takes less memory at its peak: the tables that hold an entry for nearly every record get their size before they
+  are filled, instead of growing by doubling, and a record itself takes fewer fields.
+- Copies of an element in several partitions are hashed only where another copy has the same length; the copy that is read stays
+  the same.
 - PDF printing no longer reads the fonts installed on the machine or measures text with Windows, so a print has the same text
   layout on Windows, Linux and macOS. It embeds the bundled Liberation Sans and Liberation Mono for Arial and Courier New.
   Arial Narrow is drawn with Liberation Sans at 82% of its width and Arial Black with its bold face at 115%, which keeps their
@@ -482,6 +500,8 @@ API between minor releases.
   with both its semi-axes, as C# does.
 - A type of a family whose dimension measures to an end of a whole circle of a profile is now refused. The dimension moved nothing of
   the circle, so a type with another value showed the shape of the saved one.
+- In the browser a trimmed curved face gets the same triangles with .NET 10 as with .NET 11. Before .NET 11 the comparison of its
+  points in decimal keeps 15 significant digits, so a few faces were cut into other, slightly coarser triangles.
 - A computed type of a family now draws a combination of forms without voids as the one solid its forms make, as Revit does, in C# and
   in the page. Before, each form was drawn whole, so the faces inside the solid were drawn too and counted in its area. Where the join
   gives no closed shape, or the forms differ in material, they are still drawn whole.

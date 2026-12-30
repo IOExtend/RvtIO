@@ -357,6 +357,10 @@ public static class ElementMeshes
                 && IsShown(placement, values) == IsShown(placement, saved));
     }
 
+    /// <summary>How far a place of a form kept as the file stores it may be from where the file has it (feet), as the solver takes a
+    /// number for the one it is stored as.</summary>
+    private const double StoredTolerance = 1e-6;
+
     /// <summary>The shape of a prepared family for the values of one type. Its twin in a page is <c>family_types.js</c>:
     /// a change here is made there too (FamilyTypeProgramTests compares them). <paramref name="movedText"/> is the refusal of a
     /// type that gives another text than the saved type to an input of a held plane (<see cref="FamilyPreparation.MovedTexts"/>);
@@ -380,13 +384,18 @@ public static class ElementMeshes
         var solution = FamilySolver.Solve(shown, values, keepStored: true, holdsOf: model);
         if (solution.Positions is not { } positions) return new(null, solution.Refusal);
         solvedPositions = positions;
+        // A form kept as the file stores it is drawn so only where none of its places has moved and its parameters are as saved.
+        if (shown.Stored.Values.FirstOrDefault(stored => stored.Variables.Any(variable =>
+                    !(Math.Abs(positions[variable] - shown.Variables[variable].Stored) <= StoredTolerance))
+                || stored.Parameters.Any(parameter => values[parameter] != prepared.SavedValues![parameter])) is { } shifted)
+            return new(null, shifted.Why);
         if (FamilyContourChecks.Check(shown, positions, values) is { } degenerate) return new(null, degenerate);
 
         var material = MaterialIn(values);
         var built = shown.Extrusions.ToDictionary(extrusion => extrusion.ElementId);
         var turned = shown.Revolutions.ToDictionary(revolution => revolution.ElementId);
         var swept = shown.Sweeps.ToDictionary(sweep => sweep.ElementId);
-        bool IsBuilt(int id) => built.ContainsKey(id) || turned.ContainsKey(id) || swept.ContainsKey(id);
+        bool IsBuilt(int id) => built.ContainsKey(id) || turned.ContainsKey(id) || swept.ContainsKey(id) || shown.Frozen.ContainsKey(id);
         // The members of a combination are hidden only with it, so one hidden member is a hidden combination.
         var joined = shown.Combinations.Where(combination => combination.Members.All(IsBuilt))
             .ToDictionary(combination => combination.ElementId);
@@ -562,6 +571,8 @@ public static class ElementMeshes
         IReadOnlyDictionary<(int ElementId, FamilyFaceKey Face), GeoFace> stored, IReadOnlyDictionary<long, double> values,
         IReadOnlyList<double> positions, int facetsPerTurn, bool cutting)
     {
+        // A member the file stores whole is those faces, whatever the type.
+        if (shown.Frozen.TryGetValue(part, out var frozen)) return [.. frozen];
         if (shown.Sweeps.FirstOrDefault(form => form.ElementId == part) is { } sweep)
         {
             // The faces of a sweep are all of one style: that of a stored face of it, with the material of the type.
@@ -684,11 +695,17 @@ public static class ElementMeshes
         // refusal.
         if (modelled.Refusal != null) return AsSaved(document, family, types, modelled.Refusal) ?? modelled;
         // Where it is built, it computes each type; one shaped as saved that it does not compute is the shape the file stores.
-        return modelled with
-        {
-            StoredShape = new(() => SavedShape(document, family, types) is { } saved && saved.Elements.SequenceEqual(modelled.Elements)
-                ? saved : null),
-        };
+        var whole = new Lazy<FamilyPreparation?>(() => SavedShape(document, family, types) is { } saved
+            && saved.Elements.SequenceEqual(modelled.Elements) ? saved : null);
+        // A form kept as stored is joined by the facets the file has for it, coarser than the shape itself: a type shaped as saved
+        // is left to the whole stored shape, where the file gives it.
+        if (modelled.Model!.Stored.Values.FirstOrDefault() is { Why: var why } && family.Records is { } records && whole.Value != null)
+            modelled = modelled with
+            {
+                MovedTexts = [.. types.Types.Select((_, index) => ShapedAsSaved(types, records, index)
+                    ? why : modelled.MovedTexts.ElementAtOrDefault(index))],
+            };
+        return modelled with { StoredShape = whole };
     }
 
     /// <summary>The shape the file stores, for the type at <paramref name="index"/> that the model does not compute, where the type is
@@ -939,16 +956,32 @@ public static class ElementMeshes
         bool Differs(int id, long? visibility) => IsShown(visibility, saved) == hidden.Contains(joined.GetValueOrDefault(id, id));
         if (!listed.Select(item => item.Element.Id).Order()
                 .SequenceEqual(model.Extrusions.Select(e => e.ElementId).Concat(model.Revolutions.Select(r => r.ElementId))
-                    .Concat(model.Sweeps.Select(s => s.ElementId))
+                    .Concat(model.Sweeps.Select(s => s.ElementId)).Concat(model.Stored.Keys)
                     .Where(id => !joined.ContainsKey(id)).Concat(model.Combinations.Select(combination => combination.ElementId))
                     .Concat(model.Placements.Select(placement => placement.ElementId).Where(id => !cutting.Contains(id))).Order())
             || model.Extrusions.Any(extrusion => !cutters.Contains(extrusion.ElementId) && Differs(extrusion.ElementId, extrusion.VisibilityParameterId))
             || model.Revolutions.Any(revolution => !cutters.Contains(revolution.ElementId) && Differs(revolution.ElementId, revolution.VisibilityParameterId))
             || model.Sweeps.Any(sweep => !cutters.Contains(sweep.ElementId) && Differs(sweep.ElementId, sweep.VisibilityParameterId))
+            // A form kept as stored is followed only while it is shown, so the saved type has to show it.
+            || model.Stored.Any(form => !IsShown(form.Value.VisibilityParameterId, saved)
+                || !cutters.Contains(form.Key) && Differs(form.Key, form.Value.VisibilityParameterId)
+                || form.Value.Parameters.Any(parameter => !saved.ContainsKey(parameter)))
             || model.Placements.Any(placement => !cutting.Contains(placement.ElementId) && Differs(placement.ElementId, placement.VisibilityParameterId)))
             return No("saved-state-mismatch", "the forms of the saved type");
 
         var storedFaces = StoredFaces(info, listed, model);
+        // A member that no type moves is the faces the file stores for it, looking out of the shape.
+        if (model.Frozen.Count > 0)
+        {
+            var frozen = new Dictionary<int, IReadOnlyList<GeoFace>>();
+            foreach (int form in model.Frozen.Keys)
+            {
+                if (!storedFaces.TryGetValue(form, out var held) || FamilyCombine.Outward(held) is not { } outward)
+                    return No("saved-state-mismatch", $"element {form}");
+                frozen[form] = outward;
+            }
+            model = model with { Frozen = frozen };
+        }
         // The arcs of the path of a sweep are cut as the file cuts them, which its faces say.
         var (cut, matched, mismatch) = FamilySavedState.Reproduce(model, saved, MaterialIn(saved), storedFaces,
             face => materialOf(Finished(face, null)));
@@ -1403,7 +1436,8 @@ public static class ElementMeshes
         foreach (long visibility in model.Extrusions.Select(extrusion => extrusion.VisibilityParameterId)
             .Concat(model.Revolutions.Select(revolution => revolution.VisibilityParameterId))
             .Concat(model.Sweeps.Select(sweep => sweep.VisibilityParameterId))
-            .Concat(model.Placements.Select(placement => placement.VisibilityParameterId)).OfType<long>())
+            .Concat(model.Placements.Select(placement => placement.VisibilityParameterId)).OfType<long>()
+            .Concat(model.Stored.Values.SelectMany(stored => stored.Parameters)))
             if (!values.ContainsKey(visibility)) return Missing(visibility);
         // A void that the type does not let cut is no part of its combination and shows nothing.
         // By void, as the page takes them, so that both name the same parameter of a type that lacks several.
@@ -1426,7 +1460,8 @@ public static class ElementMeshes
         var visible = model.Extrusions.Select(extrusion => (extrusion.ElementId, extrusion.VisibilityParameterId))
             .Concat(model.Revolutions.Select(revolution => (revolution.ElementId, revolution.VisibilityParameterId)))
             .Concat(model.Sweeps.Select(sweep => (sweep.ElementId, sweep.VisibilityParameterId)))
-            .Where(form => IsShown(form.VisibilityParameterId, values)).Select(form => form.ElementId).ToHashSet();
+            .Where(form => IsShown(form.VisibilityParameterId, values)).Select(form => form.ElementId)
+            .Concat(model.Frozen.Keys).ToHashSet();
         var cutters = model.Combinations.SelectMany(combination => combination.Voids).ToHashSet();
         var required = model.Combinations.Where(combination => combination.Members.All(visible.Contains))
             .SelectMany(combination => combination.Voids).ToHashSet();

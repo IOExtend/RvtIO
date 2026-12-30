@@ -908,20 +908,27 @@ public class TfStreamWalkerStreamingTests
             int narrow = TfStreamWalker.NextPossibleItem(data, data.Length, start, stop, zeroClass, wide: false);
 
             Assert.True(start <= wide && start <= narrow);
+            int words = TfStreamWalker.NextPossibleItemByWords(data, start, vectorLimit, zeroClass);
+            for (int p = start; p < words; p++) Assert.False(CanStart(p));
+            Assert.True(words > vectorLimit - 8 || CanStart(words));
             if (zeroClass) continue;
             int firstCandidate = -1;
             for (int p = start; p < vectorLimit; p++)
-            {
-                bool block = data[p + 10] < 16 && data[p + 11] == 0 && (data[p + 8] | data[p + 9] | data[p + 10]) != 0;
-                bool r22 = data[p + 8] == 0x3C && data[p + 9] == 0x05, r20 = data[p + 8] == 0xF8 && data[p + 9] == 0x04;
-                if ((block || r22 || r20) && data[p + 3] < 0x80) { firstCandidate = p; break; }
-            }
+                if (CanStart(p)) { firstCandidate = p; break; }
             // The scan after a run of zeros starts later by design; a start inside one is not compared.
             bool zeroStart = start + 16 <= data.Length && data.AsSpan(start, 16).IndexOfAnyExcept((byte)0) < 0;
             if (zeroStart || firstCandidate < 0) continue;
             Assert.True(wide <= firstCandidate && narrow <= firstCandidate);
             if (firstCandidate <= vectorLimit - 32)
                 Assert.Equal((firstCandidate, firstCandidate), (wide, narrow));
+
+            bool CanStart(int p)
+            {
+                bool block = data[p + 10] < 16 && data[p + 11] == 0
+                    && (zeroClass || (data[p + 8] | data[p + 9] | data[p + 10]) != 0);
+                bool r22 = data[p + 8] == 0x3C && data[p + 9] == 0x05, r20 = data[p + 8] == 0xF8 && data[p + 9] == 0x04;
+                return (block || r22 || r20) && data[p + 3] < 0x80;
+            }
         }
     }
     private sealed class TrackingScratch : MemoryStream
