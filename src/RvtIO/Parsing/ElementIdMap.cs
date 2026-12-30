@@ -8,8 +8,11 @@ internal sealed class ElementIdMap
     private readonly Dictionary<int, long> _sourceIds = [];
     private int _nextKey = int.MaxValue;
 
-    internal ElementIdMap(IReadOnlyList<ElemTableLayout.Row> rows)
+    internal ElementIdMap(IReadOnlyList<ElemTableLayout.Row> rows, IEnumerable<uint>? recoveredKeys = null)
     {
+        if (recoveredKeys != null)
+            foreach (uint key in recoveredKeys)
+                if (key <= int.MaxValue) _occupied.Add((int)key);
         foreach (var row in rows)
             if (row.Id <= int.MaxValue) _occupied.Add((int)row.Id);
         foreach (var row in rows)
@@ -19,6 +22,9 @@ internal sealed class ElementIdMap
     }
 
     internal long SourceId(int key) => _sourceIds.TryGetValue(key, out long id) ? id : key;
+
+    /// <summary>True when some source id was replaced by a document-local key (a 64-bit id beyond int32).</summary>
+    internal bool HasMappings => _sourceIds.Count > 0;
 
     // Preview decoding can encounter references before the primary reader reaches them.
     internal ElementIdMap Copy()
