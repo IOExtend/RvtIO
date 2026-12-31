@@ -1,4 +1,5 @@
 using RvtIO.BuiltIns;
+using RvtIO.Geometry;
 using RvtIO.Model;
 using RvtIO.Parsing;
 
@@ -7,8 +8,6 @@ namespace RvtIO.Scene;
 // Values of structural framing members: the elevations of a level one, the length of the solid and what is stored for each end.
 internal sealed partial class SceneParameters
 {
-    private bool? _baseAtZero;
-
     private IEnumerable<(int Id, string? Caption, string Text)> FramingValues(Element element, string? recordClass, List<Parameter> parameters)
     {
         if (recordClass != "FamilyInstance" || element.CategoryId != (int)BuiltInCategory.OST_StructuralFraming) yield break;
@@ -16,15 +15,23 @@ internal sealed partial class SceneParameters
         // Revit gives a sloped member no elevation. The difference left in a level one is noise of the stored doubles.
         // Elevations are measured from the project base point, and only one at zero was compared.
         if (Release is 2022 or 2027 && element.CurveDriverLineZ is var (startZ, endZ) && Math.Abs(endZ - startZ) <= 1e-6
-            && (_baseAtZero ??= _document.Elements.FirstOrDefault(e => e.CategoryId == (int)BuiltInCategory.OST_ProjectBasePoint)
-                is { BoundingBox: { Length: >= 3 } point } && Math.Abs(point[2]) <= 1e-9))
-            foreach (var (id, caption) in new[]
+            && _document.RawData.ProjectBasePointElevationFeet is double baseZ && Math.Abs(baseZ) <= 1e-9)
+        {
+            var bounds = ElementBuilder.GeometryBox(element);
+            bool validBounds = GeometryValidation.BoundsAreValid(bounds);
+            foreach (var (id, caption, bound) in new[]
             {
-                (BuiltInParameter.STRUCTURAL_ELEVATION_AT_TOP, "Elevation at Top"),
-                (BuiltInParameter.STRUCTURAL_ELEVATION_AT_BOTTOM, "Elevation at Bottom"),
+                (BuiltInParameter.STRUCTURAL_ELEVATION_AT_TOP, "Elevation at Top", 5),
+                (BuiltInParameter.STRUCTURAL_ELEVATION_AT_BOTTOM, "Elevation at Bottom", 2),
             })
-                if (parameters.Find(parameter => parameter.Id == (int)id) is { Value: double held } && Length(held) is { } text)
+            {
+                double? elevation = parameters.Find(parameter => parameter.Id == (int)id
+                    && parameter is { HasRevitValue: true, StorageType: StorageType.Double })?.Value as double?
+                    ?? (validBounds ? bounds![bound] : null);
+                if (elevation is double known && IsSetLength(known) && Length(known) is { } text)
                     yield return ((int)id, caption, text);
+            }
+        }
 
         // Only for Revit 2027: a file of Revit 2022 can keep solids cut by rules Revit has since changed, and nothing tells which.
         if (Release == 2027 && ElementBuilder.FramingSolidLength(element) is { } solid && Length(solid) is { } cut)

@@ -169,6 +169,9 @@ internal sealed partial class SceneParameters
             or (int)BuiltInParameter.WALL_HEIGHT_TYPE => !FillsAnOpening(element),
         // The reader holds a default for every family instance; the ones that have it are in Derived.
         (int)BuiltInParameter.INSTANCE_OFFSET_POS_PARAM => RecordClass(element) != "FamilyInstance",
+        // Framing elevations are only written by FramingValues, which checks the project datum and drive line.
+        (int)BuiltInParameter.STRUCTURAL_ELEVATION_AT_TOP or (int)BuiltInParameter.STRUCTURAL_ELEVATION_AT_BOTTOM
+            when element.CategoryId == (int)BuiltInCategory.OST_StructuralFraming && RecordClass(element) == "FamilyInstance" => false,
         // A column has a base and a top level; a second "Level" beside the one it is associated with can be either.
         (int)BuiltInParameter.FAMILY_LEVEL_PARAM => element.CategoryId is not ((int)BuiltInCategory.OST_Columns or (int)BuiltInCategory.OST_StructuralColumns)
             || !hasListedLevel,

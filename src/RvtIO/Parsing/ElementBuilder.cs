@@ -6703,6 +6703,7 @@ internal static partial class ElementBuilder
 
     internal static void ApplyComputedHeights(RevitFileInfo info, ParsingState? state, bool sceneOnly = false)
     {
+        if (state != null) info.ProjectBasePointElevationFeet = state.ProjectBasePointElevation();
         // (1) level elevations - three sources in priority order: a) an already-decoded LEVEL_ELEV
         // parameter; b) the [elev][-0.0][-1.0] block-signature candidate; c) wall votes: for a wall
         // based on level L, bboxMinZ - baseOffset == elev(L).

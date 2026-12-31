@@ -51,23 +51,54 @@ public class FramingSceneParametersTests
     }
 
     [Theory]
-    [InlineData("2022", 0d, 0d, "Elevation at Top=609.6 mm;Elevation at Bottom=304.8 mm")]
+    [InlineData("2022", 0d, 0d, -1d, "Elevation at Top=609.6 mm;Elevation at Bottom=304.8 mm")]
     // noise of the stored doubles
-    [InlineData("2027", 2e-9, 0d, "Elevation at Top=609.6 mm;Elevation at Bottom=304.8 mm")]
+    [InlineData("2027", 2e-9, 0d, 0d, "Elevation at Top=609.6 mm;Elevation at Bottom=304.8 mm")]
     // sloped
-    [InlineData("2022", 0.01, 0d, "")]
+    [InlineData("2022", 0.01, 0d, 0d, "")]
     // the project base point is not at zero
-    [InlineData("2022", 0d, 5d, "")]
+    [InlineData("2022", 0d, 4d, 0d, "")]
+    [InlineData("2022", 0d, null, 0d, "")]
     // a release that was not compared
-    [InlineData("2024", 0d, 0d, "")]
-    public void LevelMemberListsItsElevations(string release, double rise, double baseZ, string expected)
+    [InlineData("2024", 0d, 0d, 0d, "")]
+    public void LevelMemberUsesTheDecodedBasePointNotItsOutline(string release, double rise, double? baseZ, double outlineZ, string expected)
     {
         // the elevations are what the reader derives from the box of the member, not a field of the file
         var beam = Beam(new Parameter { Id = (int)BuiltInParameter.STRUCTURAL_ELEVATION_AT_TOP, Value = 2d, StorageType = StorageType.Double },
             new Parameter { Id = (int)BuiltInParameter.STRUCTURAL_ELEVATION_AT_BOTTOM, Value = 1d, StorageType = StorageType.Double });
         beam.CurveDriverLineZ = (10, 10 + rise);
-        var point = new Element { Id = 2, CategoryId = (int)BuiltInCategory.OST_ProjectBasePoint, BoundingBox = [0, 0, baseZ, 0, 0, baseZ] };
-        Assert.Equal(expected, Text(release, beam, point));
+        Assert.Equal(expected, Text(release, beam, BasePoint(outlineZ), heightState: HeightState(baseZ)));
+    }
+
+    [Theory]
+    [InlineData(null, true, "3657.6 mm")]
+    [InlineData(1e30, true, "3657.6 mm")]
+    [InlineData(1e30, false, null)]
+    [InlineData(11d, true, "3352.8 mm")]
+    public void MemberTopElevationFallsBackToAValidBound(double? top, bool valid, string? expected)
+    {
+        var beam = top is double value ? Beam(Stored(BuiltInParameter.STRUCTURAL_ELEVATION_AT_TOP, value)) : Beam();
+        beam.CurveDriverLineZ = (10, 10);
+        beam.BoundingBox = [0, 0, valid ? 9 : 13, 10, 1, 12];
+        var properties = Properties("2022", beam, BasePoint(0), HeightState(0));
+        Assert.Equal(expected, properties.SingleOrDefault(p => p.Key == "revit:bip:" + (int)BuiltInParameter.STRUCTURAL_ELEVATION_AT_TOP)?.Value.Text);
+    }
+
+    private static Element BasePoint(double outlineZ) => new()
+    {
+        Id = 2, CategoryId = (int)BuiltInCategory.OST_ProjectBasePoint, BoundingBox = [0, 0, outlineZ, 0, 0, Math.Max(0, outlineZ)],
+    };
+
+    private static ParsingState HeightState(double? baseZ)
+    {
+        var state = new ParsingState();
+        if (baseZ is double z)
+        {
+            state.Records[2] = new ElementRecord { ElemId = 2, CategoryId = (int)BuiltInCategory.OST_ProjectBasePoint };
+            state.BasePointCoordinates[2] = ([0, 0, z], [0, 0, 0]);
+        }
+        state.ReleaseRecordWalkTables();
+        return state;
     }
 
     [Theory]
@@ -231,17 +262,19 @@ public class FramingSceneParametersTests
         StorageType = value is double ? StorageType.Double : StorageType.Integer,
     };
 
-    private static string Text(string release, Element beam, Element? other = null, string? skipped = null) =>
-        string.Join(";", Properties(release, beam, other)
+    private static string Text(string release, Element beam, Element? other = null, string? skipped = null, ParsingState? heightState = null) =>
+        string.Join(";", Properties(release, beam, other, heightState)
             .Where(property => property.Name != "Export to IFC" && property.Name != skipped)
             .Select(property => property.Name + "=" + property.Value.Text));
 
-    private static List<IOScene.SceneProperty> Properties(string release, Element beam, Element? other)
+    private static List<IOScene.SceneProperty> Properties(string release, Element beam, Element? other, ParsingState? heightState = null)
     {
-        var document = RvtDocument.FromInfo(new RevitFileInfo
+        var info = new RevitFileInfo
         {
             Elements = other == null ? [beam] : [beam, other], Metadata = new() { RevitVersion = release },
-        });
+        };
+        if (heightState != null) ElementBuilder.ApplyComputedHeights(info, heightState, sceneOnly: true);
+        var document = RvtDocument.FromInfo(info);
         return [.. new SceneParameters(document).Read(beam, isType: false)];
     }
 }
