@@ -107,11 +107,15 @@ public class HostSolidKindTests
         Assert.Equal(expected, Text(column, "Volume", "2022"));
     }
 
+    // The detail condition is read while the decoded blocks are at hand; a source read releases them before it measures.
     [Theory]
-    [InlineData(false, false, "1.13267 m³")]
-    [InlineData(true, false, null)]
-    [InlineData(true, true, null)]
-    public void APlanarMemberCannotUseFineVolumeWhenDetailWasSkipped(bool conditional, bool placed, string? expected)
+    [InlineData(false, false, false, "1.13267 m³")]
+    [InlineData(false, false, true, "1.13267 m³")]
+    [InlineData(true, false, false, null)]
+    [InlineData(true, false, true, null)]
+    [InlineData(true, true, false, null)]
+    [InlineData(true, true, true, null)]
+    public void APlanarMemberCannotUseFineVolumeWhenDetailWasSkipped(bool conditional, bool placed, bool released, string? expected)
     {
         var geometry = Box();
         var member = Measure("FamilyInstance", BuiltInCategory.OST_StructuralFraming, geometry, state =>
@@ -126,7 +130,7 @@ public class HostSolidKindTests
             }
             else fine.HasDetailLevelAlternatives = conditional;
             state.GrepBlocks[1] = fine;
-        }, sceneOnly: true);
+        }, sceneOnly: true, readMediumFirst: true, releaseBlocksAfterMediumRead: released);
         Assert.Equal(expected, Text(member, "Volume", "2024"));
         Assert.Equal("1.13267 m³", Text(member, "Volume", "2027"));
     }
@@ -301,7 +305,8 @@ public class HostSolidKindTests
         Assert.Null(Measure("Roof", BuiltInCategory.OST_Roofs, geometry).SolidSizes!.Volume);
     }
 
-    private static Element Measure(string recordClass, BuiltInCategory category, GeometryData geometry, Action<ParsingState>? set = null, bool sceneOnly = false)
+    private static Element Measure(string recordClass, BuiltInCategory category, GeometryData geometry, Action<ParsingState>? set = null, bool sceneOnly = false,
+        bool readMediumFirst = false, bool releaseBlocksAfterMediumRead = false)
     {
         var element = new Element
         {
@@ -309,6 +314,9 @@ public class HostSolidKindTests
         };
         var state = new ParsingState { SceneOnly = sceneOnly };
         set?.Invoke(state);
+        // The reader reads the Medium level while the blocks are at hand, then may release them before the measurement.
+        if (readMediumFirst) ElementBuilder.ReadMediumVolume(element, state);
+        if (releaseBlocksAfterMediumRead) state.ReleaseDecodedGeometry();
         ElementBuilder.MeasureHostSolids(element, state);
         return element;
     }

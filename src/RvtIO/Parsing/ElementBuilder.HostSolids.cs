@@ -18,6 +18,9 @@ internal static partial class ElementBuilder
         var medium = GeometryAtDetailLevel(element, state, 2);
         if (!ReferenceEquals(medium, element.Geometry))
             state.MediumMemberVolumes[element.Id] = (ClosedBodyVolume(medium), medium?.ExactMappedInstances is { Count: > 0 });
+        // The detail condition is read from the decoded blocks, which a later measurement may no longer have.
+        else if (SkippedMemberDetail(element, state))
+            state.MediumMemberVolumes[element.Id] = (null, false); // another shape that was not read
     }
 
     /// <summary>
@@ -125,8 +128,8 @@ internal static partial class ElementBuilder
             elevations: state.ProjectBasePointElevation() is double z && Math.Abs(z) <= 1e-9);
         else if (member) element.SolidSizes = new(volume)
         {
-            // Do not use Fine as Medium when a different level is known or a detail condition was not evaluated.
-            Member = new(placedMember, hasMedium || SkippedMemberDetail(element, state) || !planar && state.WideSchema != null, medium.Volume),
+            // Do not use Fine as Medium when a different level is known or a detail condition was not evaluated (ReadMediumVolume).
+            Member = new(placedMember, hasMedium || !planar && state.WideSchema != null, medium.Volume),
         };
         else if (slabEdge) element.SolidSizes = new(volume);
         else
