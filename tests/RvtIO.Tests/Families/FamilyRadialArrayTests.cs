@@ -82,6 +82,27 @@ public class FamilyRadialArrayTests
         Assert.All(model.Placements, placement => Assert.True(placement.Array!.LastHeld));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ACountOnlyArrayKeepsItsStoredPlacementsEvenOnATiltedCircle(bool tilted)
+    {
+        double y = tilted ? Math.Sqrt(0.5) : 1, z = tilted ? Math.Sqrt(0.5) : 0;
+        double[][] origins = [[2, 0, 2], [0, 2 * y, 2 + 2 * z], [-2, 0, 2]];
+        var records = Radial(array => array with { Circle = array.Circle with { YAxis = [0, y, z] } }, origins: origins)
+            with { RadialDimensions = [] };
+        var model = Built(records);
+        var family = new FamilyPreparation(model, null, [], null);
+        var values = new Dictionary<long, double> { [Count] = 3, [100] = 3, [101] = 2 };
+        Assert.Null(family.UnstoredCount(values));
+        var solved = FamilySolver.Solve(model, values);
+        Assert.Null(solved.Refusal);
+        Assert.Equal(origins.Select(origin => origin.Select(value => Math.Round(value, 9)).ToArray()),
+            Members.Select(member => Origin(model, solved.Positions!, member)));
+        values[Count] = 4;
+        Assert.Equal("count of array 80", family.UnstoredCount(values)?.Detail);
+    }
+
     // The stored count is the one the members are stored for, and a radius that is not above zero puts every member at the
     // centre: both are refused for the type.
     [Fact]

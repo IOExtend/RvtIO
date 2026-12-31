@@ -26,13 +26,14 @@ internal sealed class FamilyFormulas
         Not = 13, Abs = 14, Pi = 16, Round = 18, RoundUp = 19, RoundDown = 20, SizeLookup = 21, Ln = 22,
     }
 
+    internal enum ColumnKind { Text, Number, Unsupported }
+
     /// <summary>A size table: its columns by name and its rows of numbers and texts, in the order of the file; a number is in
     /// feet, or whatever internal unit its column measures, and not a number where the unit is not known. The first column names
     /// the row; the lookup keys of a formula are matched against the columns after it.</summary>
     internal sealed record SizeTable(string Name, IReadOnlyList<string> Columns, IReadOnlyList<IReadOnlyList<object>> Rows)
     {
-        /// <summary>The columns of texts, which have neither a specification nor a unit: only these give a lookup a text.</summary>
-        public IReadOnlySet<int> TextColumns { get; init; } = new HashSet<int>();
+        internal IReadOnlyList<ColumnKind>? Kinds { get; init; }
     }
 
     internal sealed record Row(long Id, StorageType Storage, int? Formula, bool Reporting, Val Stored)
@@ -258,20 +259,21 @@ internal sealed class FamilyFormulas
             int columnCount = Count(Next(ColumnCount + "#").Integer, (items.Length - at) / 3);
             var columns = new string[columnCount];
             var factors = new double[columnCount];
-            var texts = new HashSet<int>();
+            var kinds = new ColumnKind[columnCount];
             for (int c = 0; c < columnCount; c++)
             {
                 columns[c] = Next(ColumnName).Text ?? throw Bad();
                 // The specification of the column, then its unit: a column of texts has neither.
-                bool specified = Next(ColumnUnit).Text is { Length: > 0 };
+                string spec = Next(ColumnUnit).Text ?? throw Bad();
                 string unit = Next(ColumnUnit).Text ?? throw Bad();
-                if (!specified && unit.Length == 0) texts.Add(c);
                 // A column in a unit that is not known has no numbers; a lookup that asks for one of them is refused.
                 factors[c] = unit.Length == 0 ? 1 : ParameterMeasurement.InternalPerUnit(unit) ?? double.NaN;
+                kinds[c] = spec.Length == 0 && unit.Length == 0 ? ColumnKind.Text
+                    : double.IsNaN(factors[c]) ? ColumnKind.Unsupported : ColumnKind.Number;
             }
             if (rows.Any(row => row.Count != columns.Length)) throw Bad();
             rows = [.. rows.Select(row => (IReadOnlyList<object>)[.. row.Select((cell, c) => cell is double number ? number * factors[c] : cell)])];
-            tables.Add(new(name, columns, rows) { TextColumns = texts });
+            tables.Add(new(name, columns, rows) { Kinds = kinds });
         }
         return [.. tables];
 
@@ -461,7 +463,7 @@ internal sealed class FamilyFormulas
                     : new(result),
                 // An empty cell of a column of numbers is not a text, even where all of them are empty: only a column of texts
                 // gives one, and only where it holds nothing else.
-                string written when table.TextColumns.Contains(column) && table.Rows.All(row => row[column] is string) => new(Text: written),
+                string written when table.Kinds?[column] == ColumnKind.Text && table.Rows.All(row => row[column] is string) => new(Text: written),
                 _ => throw new Refused("underdetermined", $"row of {tableName} for {Keys()}"),
             };
         }
@@ -481,6 +483,7 @@ internal sealed class FamilyFormulas
     /// as.</summary>
     internal static bool KeysFit(SizeTable table, IReadOnlyList<Val> keys)
     {
+        if (!MatchColumnKinds(table, keys)) return false;
         // A blank cell is no row only in a column whose kind is known to be numbers: a blank beside text or an unknown unit is not.
         var numeric = keys.Select((_, index) => NumericColumn(table, index + 1)).ToArray();
         return table.Rows.All(row => keys.Select((key, index) => key.Text != null ? row[index + 1] is string
@@ -488,10 +491,20 @@ internal sealed class FamilyFormulas
                 || row[index + 1] is "" && Math.Abs(key.Number) > Tolerance && numeric[index]).All(fits => fits));
     }
 
-    /// <summary>Whether a column holds numbers in a unit that is known and no text: at least one number, and every other cell
-    /// that is not blank is one.</summary>
+    private static bool MatchColumnKinds(SizeTable table, IReadOnlyList<Val> keys)
+    {
+        if (keys.Count >= table.Columns.Count) return false;
+        if (table.Kinds is not { } kinds) return true;
+        for (int i = 0; i < keys.Count; i++)
+            if (kinds[i + 1] != (keys[i].Text == null ? ColumnKind.Number : ColumnKind.Text)) return false;
+        return true;
+    }
+
+    // Decoded columns use their declaration, including when every cell is blank. Tables without declarations must have a
+    // known numeric cell to establish that a blank is not text.
     private static bool NumericColumn(SizeTable table, int column)
     {
+        if (table.Kinds is { } kinds) return kinds[column] == ColumnKind.Number;
         var cells = table.Rows.Select(row => row[column]).Where(cell => cell is not "").ToArray();
         return cells.Length > 0 && cells.All(cell => cell is double number && !double.IsNaN(number));
     }
@@ -499,7 +512,7 @@ internal sealed class FamilyFormulas
     /// <summary>Whether a row of <paramref name="table"/> has the <paramref name="keys"/> but for a rounding of its numbers that the
     /// relative tolerance does not cover, as that of a zero.</summary>
     internal static bool HasNear(SizeTable table, IReadOnlyList<Val> keys) =>
-        table.Rows.Any(row => keys.Select((key, index) => key.Text != null ? row[index + 1] is string cell && cell == key.Text
+        MatchColumnKinds(table, keys) && table.Rows.Any(row => keys.Select((key, index) => key.Text != null ? row[index + 1] is string cell && cell == key.Text
             : row[index + 1] is double number && (Close(number, key.Number) || Math.Abs(number - key.Number) <= Tolerance)).All(match => match));
 
     /// <summary>The rows of <paramref name="table"/> whose columns after the first are <paramref name="keys"/>, in order: a text key
@@ -508,6 +521,7 @@ internal sealed class FamilyFormulas
     /// the same value as the exact ones do (and there is an exact one): every way of telling them apart then gives that value.</summary>
     internal static IReadOnlyList<IReadOnlyList<object>>? RowsOf(SizeTable table, IReadOnlyList<Val> keys, int column = -1)
     {
+        if (!MatchColumnKinds(table, keys)) return [];
         bool Has(IReadOnlyList<object> row, StringComparison comparison) => keys.Select((key, index) => key.Text != null
             ? row[index + 1] is string cell && string.Equals(cell, key.Text, comparison)
             : row[index + 1] is double number && Close(number, key.Number)).All(match => match);

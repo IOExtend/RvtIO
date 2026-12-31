@@ -248,12 +248,13 @@ public sealed partial class ParameterFormulaEvaluatorTests
     private static FamilyFormulas Looking(StorageType storage, Node formula, string key)
     {
         var (walk, root) = Tree(formula);
+        const FamilyFormulas.ColumnKind Text = FamilyFormulas.ColumnKind.Text, Number = FamilyFormulas.ColumnKind.Number;
         var table = new FamilyFormulas.SizeTable("sizes", ["", "type", "word", "length", "gap", "blank"],
         [
             ["1", "a", "first", 2.0, "", ""], ["2", "b", "second", 3.0, 4.0, ""], ["3", "c", "third", 5.0, 6.0, ""],
             ["4", "c", "fourth", 7.0, 6.0, ""],
         ])
-        { TextColumns = new HashSet<int> { 0, 1, 2 } };
+        { Kinds = [Text, Text, Text, Number, Number, Number] };
         var rows = new Dictionary<long, FamilyFormulas.Row>
         {
             [1] = new(1, storage, root, false, default),

@@ -851,7 +851,7 @@ internal static class FamilyTypeProgram
                     }
                     json.WriteEndArray();
                 }
-                if (cutter is { Imports.Count: > 0 }) json.WriteBase64String("imports", PackedImports(cutter));
+                if (cutter is { Imports.Count: > 0 }) json.WriteBase64String("imports", PackedImports(cutter, facetsPerTurn > 0));
                 json.WriteStartArray("placements");
                 foreach (var placement in written.Placements)
                 {
@@ -956,9 +956,9 @@ internal static class FamilyTypeProgram
 
     // Gzip of little-endian data: the face count, then each face's form, index, normal and rings. Keep the material slot for
     // compatibility with older data; -1 tells the page to use the placement's face table.
-    private static byte[] PackedImports(NestedShape shape)
+    private static byte[] PackedImports(NestedShape shape, bool smooth)
     {
-        var faces = shape.Imports.SelectMany(import => shape.Stored[import].Select((face, number) => (import, number, face))).ToList();
+        var faces = shape.ImportFaces(smooth).ToList();
         var packed = new MemoryStream();
         using (var gzip = new GZipStream(packed, CompressionLevel.Optimal, leaveOpen: true))
         using (var writer = new BinaryWriter(gzip))

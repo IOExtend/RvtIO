@@ -4211,6 +4211,12 @@ internal static class FamilyModelBuilder
                 var refused = Unsupported($"radial array {array.Id}");
                 if (array.Groups.Count < 2 || members.Any(held => held is not [{ Shown: true }])) throw refused;
                 var instances = members.Select(held => held[0]!).ToList();
+                if (radiusDimensions == 0)
+                {
+                    // Only the count is driven. Keep the stored stands without imposing the radius solver's frame.
+                    Register();
+                    continue;
+                }
                 var (circle, first) = (array.Circle, instances[0]);
                 double[] normal = [circle.XAxis[1] * circle.YAxis[2] - circle.XAxis[2] * circle.YAxis[1],
                     circle.XAxis[2] * circle.YAxis[0] - circle.XAxis[0] * circle.YAxis[2],
@@ -4220,7 +4226,6 @@ internal static class FamilyModelBuilder
                     || Math.Abs(normal.Sum(c => c * c) - 1) > Tolerance
                     || instances.Any(instance => instance.SymbolId != first.SymbolId || instance.MasterSymbolId != first.MasterSymbolId
                         || instance.HostId != first.HostId || instance.Host != first.Host
-                        || _arrayGroups.Values.Any(other => other.Instance.Id == instance.Id)
                         || records.CutForms.Values.Any(cutters => cutters.Contains(instance.Id))))
                     throw refused;
                 // The turn of a vector about the axis through the centre by an angle, counter-clockwise looking against the normal.
@@ -4242,7 +4247,7 @@ internal static class FamilyModelBuilder
                     bool stands = Enumerable.Range(0, 3).All(i => Math.Abs(circle.Center[i] + place[i] - instance.Origin[i]) <= Tolerance)
                         && Enumerable.Range(0, 3).All(column => Enumerable.Range(0, 3).All(row => Math.Abs(
                             (array.TurnsMembers ? Turn(first.Basis[column], angle) : first.Basis[column])[row] - instance.Basis[column][row]) <= Tolerance));
-                    if (!stands || !_radialGroups.TryAdd(array.Groups[index], (array, index, instance))) throw refused;
+                    if (!stands) throw refused;
                 }
                 var ids = array.Groups.Concat(instances.Select(instance => instance.Id)).Append(array.Id).ToHashSet();
                 // At most one dimension of the radius; no other relation names the array, a group or a member.
@@ -4252,7 +4257,17 @@ internal static class FamilyModelBuilder
                     || Angles.Any(angle => angle.References.Any(reference => ids.Contains(reference.ElementId)))
                     || records.ArcAlignments.Any(alignment => ids.Contains(alignment.First.ElementId) || ids.Contains(alignment.Second.ElementId)))
                     throw Unrecognized($"dimensions of radial array {array.Id}");
-                _radialArrays.Add(array.Id, array);
+                Register();
+
+                void Register()
+                {
+                    var occupied = _arrayGroups.Values.Select(member => member.Instance.Id)
+                        .Concat(_radialGroups.Values.Select(member => member.Instance.Id)).ToHashSet();
+                    for (int index = 0; index < instances.Count; index++)
+                        if (!occupied.Add(instances[index].Id) || !_radialGroups.TryAdd(array.Groups[index], (array, index, instances[index])))
+                            throw refused;
+                    _radialArrays.Add(array.Id, array);
+                }
             }
         }
 

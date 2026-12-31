@@ -908,10 +908,18 @@ public static class ElementMeshes
         if (Finishes(records, types, family.Elements, carried.ToDictionary(pair => pair.Key, pair => pair.Value.Faces),
                 face => MaterialOf(document, face)) is not { } finishes) return null;
         foreach (var (id, parameter) in finishes) carried[id] = carried[id] with { Material = parameter };
+        MeshBuilder? fill = null;
         foreach (var (id, drawn) in family.DrawingFaces)
         {
             // A parameter that shows, hides or paints the drawing is not followed.
             if (records.Associations.Any(association => association.ElementId == id)) return null;
+            // Triangulation may accept a negligible polygon without drawing it. A saved fill must produce triangles in both outputs.
+            fill ??= new MeshBuilder(0);
+            foreach (var face in drawn)
+            {
+                fill.Reset(0);
+                if (!AppendFace(face, fill) || fill.Indices.Count == 0) return null;
+            }
             carried[id] = new(drawn, new Dictionary<long, double?>(), new("unsupported-construct", $"imported drawing {id}"), Cut: false, Drawing: true);
         }
         int[] elements = [.. listed.Select(item => item.Element.Id).Union(family.DrawingFaces.Keys)];

@@ -45,6 +45,29 @@ public class FamilyPlanesOnlyTests
         Assert.Equal(BuiltIn, shape.Link.HostToNested[BuiltIn]);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void UnrelatedCutsAndUnlockedAlignmentsDoNotPreventSolvingPlanes(bool cut)
+    {
+        var shape = FamilyNested.PreparePlanes(Nested(3, records => cut ? records with
+        {
+            Instances = [new(80, 81, 81, [0, 0, 0], [[1, 0, 0], [0, 1, 0], [0, 0, 1]], -1, Shown: true)],
+            CutForms = new Dictionary<int, IReadOnlyList<int>> { [SyntheticFamily.Extrusion] = [80] },
+        } : records with
+        {
+            Planes = [.. records.Planes, records.Planes.Single(p => p.ElementId == 1) with { ElementId = 80 }],
+            Dimensions = [.. records.Dimensions, SyntheticFamily.Alignment(90, 0, (1, 0, -1), (80, 0, -1))
+                with { SegmentFlags = [FamilyRules.UnlockedSegmentFlag] }],
+        }));
+
+        Assert.NotNull(shape);
+        var positions = FamilySolver.Solve(shape.Model, new Dictionary<long, double> { [Width] = 5, [Height] = 2 },
+            asked: [.. shape.Model.Places.Values]).Positions;
+        Assert.NotNull(positions);
+        Assert.Equal(5, positions[shape.Model.Places[(3, 0)]] - positions[shape.Model.Places[(2, 0)]], 9);
+    }
+
     [Fact]
     public void PlanesThatTheSavedTypeDoesNotPutWhereTheyAreStoredAreNotTaken() =>
         Assert.Null(FamilyNested.PreparePlanes(Nested(4)));
