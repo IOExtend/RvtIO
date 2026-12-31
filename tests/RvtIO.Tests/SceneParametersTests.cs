@@ -675,6 +675,23 @@ public class SceneParametersTests
             Assert.Equal(Other, wall.ParameterById((int)BuiltInParameter.WALL_HEIGHT_TYPE)?.Value);
     }
 
+    [Fact]
+    public void StoredUnconnectedTopReplacesTheDefaultOfTheReaderInAScene()
+    {
+        var wall = new Element
+        {
+            Id = 1, CategoryId = (int)BuiltInCategory.OST_Walls, NativeRootClassName = "SWall",
+            Parameters = [new Parameter { Id = (int)BuiltInParameter.WALL_HEIGHT_TYPE, StorageType = StorageType.Integer, Value = -1 }],
+        };
+        var info = new RevitFileInfo { Elements = [wall] };
+        var state = new ParsingState { SceneOnly = true };
+        state.NativeParams[1] = new TfBlockDeserializer.NativeParams { Fields = { ["m_upToLevelId"] = -1 } };
+        ElementBuilder.ApplyNativeParams(info, state, sceneOnly: true);
+
+        Assert.Equal("Unconnected", new SceneParameters(RvtDocument.FromInfo(info)).Read(wall, isType: false)
+            .SingleOrDefault(property => property.Name == "Top Constraint")?.Value.Text);
+    }
+
     [Theory]
     // no sill in the file: without the elevation of a level there is only the height of the origin
     [InlineData(null, null, false, null, null)]

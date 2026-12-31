@@ -165,13 +165,14 @@ internal sealed partial class SceneParameters
         // The stored flag of a roof soffit reads unset where Revit shows it set.
         (int)BuiltInParameter.WALL_ATTR_ROOM_BOUNDING => RecordClass(element) != "RoofSoffit",
         // A wall that fills an opening has no attachment.
-        (int)BuiltInParameter.WALL_TOP_IS_ATTACHED or (int)BuiltInParameter.WALL_BOTTOM_IS_ATTACHED => !FillsAnOpening(element),
+        (int)BuiltInParameter.WALL_TOP_IS_ATTACHED or (int)BuiltInParameter.WALL_BOTTOM_IS_ATTACHED
+            or (int)BuiltInParameter.WALL_HEIGHT_TYPE => !FillsAnOpening(element),
         // The reader holds a default for every family instance; the ones that have it are in Derived.
         (int)BuiltInParameter.INSTANCE_OFFSET_POS_PARAM => RecordClass(element) != "FamilyInstance",
         // A column has a base and a top level; a second "Level" beside the one it is associated with can be either.
         (int)BuiltInParameter.FAMILY_LEVEL_PARAM => element.CategoryId is not ((int)BuiltInCategory.OST_Columns or (int)BuiltInCategory.OST_StructuralColumns)
             || !hasListedLevel,
-        _ => true,
+        _ => !HidesThermalValue(element, id),
     };
 
     private Element? FamilyOf(Element element) => _document.GetTypeElement(element)?.SymbolFamilyId is int family ? _document.GetElement(family) : null;

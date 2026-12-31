@@ -718,7 +718,9 @@ internal sealed partial class WideNativeParams
         if (rootClassId < 0) return;
         // a framing family instance (beam, brace) owns a FamInstCurveDriver; its root R22 class is the FamilyInstance one
         bool framing = _walker.IsA(rootClassId, "FamilyInstance");
-        if (!framing && R22Id(rootClassId) is not (3148 or 3210 or 3134 or 598 or 3524)) return;
+        // a scene also draws model and separation lines, whose CurveElem owns its driver the same way
+        if (!framing && R22Id(rootClassId) is not (3148 or 3210 or 3134 or 598 or 3524)
+            && !(_captureSceneMetadata && R22Id(rootClassId) == 838)) return;
         bool wall = R22Id(rootClassId) == 3524;
         int line = -1;
         for (int owner = 0; owner < walk.QueueEnd.Count; owner++)

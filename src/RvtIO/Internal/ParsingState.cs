@@ -732,6 +732,9 @@ internal class ParsingState : JsonReadFacts
     /// both its project-internal position and its transformed shared-coordinate position.</summary>
     public Dictionary<uint, (double[] Internal, double[] Shared)> BasePointCoordinates { get; } = new();
 
+    /// <summary>The volume at the Medium detail level of the framing members and columns that have their own geometry there.</summary>
+    public Dictionary<int, double?> MediumMemberVolumes { get; } = new();
+
     /// <summary>Project locations (GeoLocation, class 2070) by element id: row-major Trf matrix,
     /// Trf origin (feet) and the id of the GeoSite symbol. A later block of an element replaces an earlier one.</summary>
     internal Dictionary<uint, (double[] Rotation, double[] Origin, int SymbolId)> GeoLocations { get; } = new();
@@ -769,6 +772,9 @@ internal class ParsingState : JsonReadFacts
     public IReadOnlyDictionary<int, GraphicalColumnSchedule>? GraphicalColumnSchedules { get; set; }
     public IReadOnlyDictionary<int, GraphicalColumnPlacement>? GraphicalColumnPlacements { get; set; }
     public (List<Model.GridAxis> Paths, HashSet<int> Members)? GridAxes { get; set; }
+
+    /// <summary>The straight grids a source-schema read found, which gets no datum from the byte walk.</summary>
+    public IReadOnlyDictionary<int, (string Name, double[] Start, double[] End)>? SourceGridLines { get; set; }
 
     /// <summary>Datum plane of a Level block (class 2299): envelope, origin and X / Y vectors (feet).
     /// Null when the block did not decode; a repeated block clears it.</summary>

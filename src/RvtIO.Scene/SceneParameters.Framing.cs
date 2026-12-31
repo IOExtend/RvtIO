@@ -1,0 +1,70 @@
+using RvtIO.BuiltIns;
+using RvtIO.Model;
+using RvtIO.Parsing;
+
+namespace RvtIO.Scene;
+
+// Values of structural framing members: the elevations of a level one, the length of the solid and what is stored for each end.
+internal sealed partial class SceneParameters
+{
+    private bool? _baseAtZero;
+
+    private IEnumerable<(int Id, string? Caption, string Text)> FramingValues(Element element, string? recordClass, List<Parameter> parameters)
+    {
+        if (recordClass != "FamilyInstance" || element.CategoryId != (int)BuiltInCategory.OST_StructuralFraming) yield break;
+
+        // Revit gives a sloped member no elevation. The difference left in a level one is noise of the stored doubles.
+        // Elevations are measured from the project base point, and only one at zero was compared.
+        if (Release is 2022 or 2027 && element.CurveDriverLineZ is var (startZ, endZ) && Math.Abs(endZ - startZ) <= 1e-6
+            && (_baseAtZero ??= _document.Elements.FirstOrDefault(e => e.CategoryId == (int)BuiltInCategory.OST_ProjectBasePoint)
+                is { BoundingBox: { Length: >= 3 } point } && Math.Abs(point[2]) <= 1e-9))
+            foreach (var (id, caption) in new[]
+            {
+                (BuiltInParameter.STRUCTURAL_ELEVATION_AT_TOP, "Elevation at Top"),
+                (BuiltInParameter.STRUCTURAL_ELEVATION_AT_BOTTOM, "Elevation at Bottom"),
+            })
+                if (parameters.Find(parameter => parameter.Id == (int)id) is { Value: double held } && Length(held) is { } text)
+                    yield return ((int)id, caption, text);
+
+        // Only for Revit 2027: a file of Revit 2022 can keep solids cut by rules Revit has since changed, and nothing tells which.
+        if (Release == 2027 && ElementBuilder.FramingSolidLength(element) is { } solid && Length(solid) is { } cut)
+            yield return ((int)BuiltInParameter.STRUCTURAL_FRAME_CUT_LENGTH, "Cut Length", cut);
+
+        // The fields of the ends were compared in Revit 2022 only.
+        if (Release != 2022 || element.FramingEnds is not var (start, end)) yield break;
+
+        bool independent = parameters.Exists(parameter => parameter is { Id: (int)BuiltInParameter.YZ_JUSTIFICATION, Value: 1 } && IsStored(parameter));
+        foreach (var (stored, z, isStart) in new[] { (start, element.CurveDriverLineZ?.StartZ, true), (end, element.CurveDriverLineZ?.EndZ, false) })
+        {
+            if (independent)
+                foreach (var (id, caption, value, choices) in new[]
+                {
+                    (isStart ? BuiltInParameter.START_Y_JUSTIFICATION : BuiltInParameter.END_Y_JUSTIFICATION, "y Justification", stored.YJustification, BuiltInParameter.Y_JUSTIFICATION),
+                    (isStart ? BuiltInParameter.START_Z_JUSTIFICATION : BuiltInParameter.END_Z_JUSTIFICATION, "z Justification", stored.ZJustification, BuiltInParameter.Z_JUSTIFICATION),
+                })
+                    if (value is { } number && Choices.TryGetValue(((int)choices, number), out string? justification))
+                        yield return ((int)id, (isStart ? "Start " : "End ") + caption, justification);
+
+            var typeId = (int)(isStart ? BuiltInParameter.STRUCTURAL_BEAM_START_ATTACHMENT_TYPE : BuiltInParameter.STRUCTURAL_BEAM_END_ATTACHMENT_TYPE);
+            // 1 is "Distance": a distance along a member, or an elevation above a level.
+            if (!parameters.Exists(parameter => parameter.Id == typeId && parameter.Value is 1 && IsStored(parameter))) continue;
+            double? aboveLevel = z - Elevation(stored.LevelReference);
+            // An elevation is the end's height above the referenced level; a member attached to a member stores distance 0.
+            bool onLevel = aboveLevel is { } height && Math.Abs(height - stored.Distance) < 1e-6;
+            string side = isStart ? "Start" : "End";
+            // A height of zero reads as either kind of attachment, so neither is listed.
+            if (onLevel && stored.Distance != 0 && NameOfReference(stored.LevelReference) is { } level && Length(stored.Distance) is { } elevation)
+            {
+                yield return ((int)(isStart ? BuiltInParameter.STRUCTURAL_ATTACHMENT_START_LEVEL_REFERENCE : BuiltInParameter.STRUCTURAL_ATTACHMENT_END_LEVEL_REFERENCE),
+                    side + " Attachment Level Reference", level);
+                yield return ((int)(isStart ? BuiltInParameter.STRUCTURAL_ATTACHMENT_START_VALUE_ELEVATION : BuiltInParameter.STRUCTURAL_ATTACHMENT_END_VALUE_ELEVATION),
+                    side + " Attachment Elevation", elevation);
+            }
+            // Where the height above a referenced level is not known, the end can be on it.
+            else if (!onLevel && (aboveLevel != null || NameOfReference(stored.LevelReference) == null)
+                && stored.Distance == 0 && stored.ReferencedEnd is 0 or 1)
+                yield return ((int)(isStart ? BuiltInParameter.STRUCTURAL_BEAM_START_ATTACHMENT_REFCOLUMN_END : BuiltInParameter.STRUCTURAL_BEAM_END_ATTACHMENT_REFCOLUMN_END),
+                    side + " of Attachment to Reference Element", stored.ReferencedEnd == 0 ? "Start" : "End");
+        }
+    }
+}

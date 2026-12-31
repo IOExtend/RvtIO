@@ -13,6 +13,9 @@ internal sealed class GridAxisReader
     private readonly Dictionary<int, (string? Name, int? Owner, LocationCurve? Curve)> _segments = [];
     private readonly Dictionary<int, (string Name, int[] Members)> _chains = [];
 
+    /// <summary>The straight grids outside a chain: the ends of the stored datum plane, which no grid path holds.</summary>
+    internal Dictionary<int, (string Name, double[] Start, double[] End)> StraightLines { get; } = [];
+
     internal GridAxisReader(SchemaDocument schema, IReadOnlyDictionary<Guid, SchemaField[]?> entities, ElementIdMap? ids = null)
     {
         _walker = new(schema, static (type, field) => type.Name switch
@@ -64,6 +67,14 @@ internal sealed class GridAxisReader
                     curve = Arc(Vector("CylSurf.m_center", surface), Vector("CylSurf.m_xVec", surface),
                         Vector("CylSurf.m_yVec", surface), Vector("CylSurf.m_zVec", surface),
                         Real("CylSurf.m_radius", surface), start, end);
+                else if (type == "Plane" && chainId == null && !string.IsNullOrWhiteSpace(name))
+                {
+                    var origin = Vector("Plane.m_origin", surface);
+                    var direction = Vector("Plane.m_xVec", surface);
+                    double[] Point(double t) => [origin[0] + t * direction[0], origin[1] + t * direction[1], origin[2] + t * direction[2]];
+                    double[] a = Point(start), b = Point(end);
+                    if (a.Concat(b).All(double.IsFinite) && !a.SequenceEqual(b)) StraightLines[(int)id] = (name, a, b);
+                }
                 else if (type == "Plane" && chainId != null)
                 {
                     var origin = Vector("Plane.m_origin", surface);

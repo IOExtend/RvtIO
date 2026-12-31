@@ -34,11 +34,11 @@ internal static partial class ElementBuilder
     /// grids whose intersection is nearest to the column's location point.
     /// </summary>
     internal static void ApplyColumnLocationMarks(RevitFileInfo info, TfBlockDeserializer.UnitOptions? units,
-        FastMap<uint, ushort>? classByElement)
+        FastMap<uint, ushort>? classByElement, IReadOnlyDictionary<int, (string Name, double[] Start, double[] End)>? sourceLines = null)
     {
         var lengthOptions = units?.Options
             .Where(option => UnitSchemaEvaluator.DisplayNameKey(option.Spec) == ProjectLengthUnits.LengthSpecName).ToArray();
-        if (units == null || lengthOptions is not { Length: 1 } || units.DecimalSymbol != 0) return;
+        if (units == null || lengthOptions is not { Length: 1 }) return;
         var length = lengthOptions[0];
         if (length.UseDefault != 0 || length.Accuracy <= 0) return;
         double scale;
@@ -53,12 +53,20 @@ internal static partial class ElementBuilder
         // A grid occurrence that is not a straight line read (an arc grid) could be one of the two
         // nearest to a column.
         if (classByElement == null || info.Elements.Any(e => e.CategoryId == GridsCategoryId && e.Location is not { CurveType: "Line" }
+                && sourceLines?.ContainsKey(e.Id) != true
                 && classByElement.TryGetValue((uint)e.Id, out var rootClass) && rootClass == GridOccurrenceClassId)) return;
         var grids = info.Elements
-            .Where(e => e.CategoryId == GridsCategoryId && e.Location is { CurveType: "Line" } && !string.IsNullOrEmpty(e.Name))
+            .Where(e => e.CategoryId == GridsCategoryId)
             .OrderBy(e => e.Id)
-            .Select(e => new Grid(e.Name!, e.Location!.StartPoint[0], e.Location.StartPoint[1], e.Location.EndPoint[0], e.Location.EndPoint[1]))
+            .Select(e => e.Location is { CurveType: "Line" } line ? (e.Name, Start: line.StartPoint, End: line.EndPoint)
+                : sourceLines != null && sourceLines.TryGetValue(e.Id, out var source) ? (source.Name, source.Start, source.End)
+                : default)
+            .Where(grid => grid.Start != null && !string.IsNullOrEmpty(grid.Name))
+            .Select(grid => new Grid(grid.Name!, grid.Start![0], grid.Start[1], grid.End![0], grid.End[1]))
             .ToList();
+        // A grid of several segments is one element per segment, all of one name: a segment is no endless line.
+        var segmented = grids.GroupBy(grid => grid.Name).Where(group => group.Count() > 1).Select(group => group.Key).ToHashSet();
+        grids = grids.Select(grid => grid with { Bounded = segmented.Contains(grid.Name) }).ToList();
         if (grids.Count < 2) return;
         foreach (var column in info.Elements)
         {
@@ -71,11 +79,13 @@ internal static partial class ElementBuilder
                 continue;
             var named = new[] { first, second }.OrderBy(g => NameClass(g.Name)).ThenBy(g => g.Name, StringComparer.Ordinal).ToArray();
             string text = string.Join('-', named.Select(grid => GridMark(grid, origin, box, scale, length)));
+            // The text with another decimal symbol than the point has not been compared; a whole offset has none.
+            if (units.DecimalSymbol != 0 && named.Any(grid => HasFraction(GridMark(grid, origin, box, scale, length), grid.Name))) continue;
             SetParam(column, ColumnLocationMarkParamId, "COLUMN_LOCATION_MARK", StorageType.String, text);
         }
     }
 
-    private sealed record Grid(string Name, double X1, double Y1, double X2, double Y2)
+    private sealed record Grid(string Name, double X1, double Y1, double X2, double Y2, bool Bounded = false)
     {
         private double Dx => X2 - X1;
         private double Dy => Y2 - Y1;
@@ -110,6 +120,9 @@ internal static partial class ElementBuilder
             double denominator = Dx * other.Dy - Dy * other.Dx;
             if (Math.Abs(denominator) < 1e-9) return null;
             double t = ((other.X1 - X1) * other.Dy - (other.Y1 - Y1) * other.Dx) / denominator;
+            double u = ((other.X1 - X1) * Dy - (other.Y1 - Y1) * Dx) / denominator;
+            if (Bounded && t is < -PlanTouchTolerance or > 1 + PlanTouchTolerance
+                || other.Bounded && u is < -PlanTouchTolerance or > 1 + PlanTouchTolerance) return null;
             return (X1 + t * Dx, Y1 + t * Dy);
         }
     }
@@ -121,13 +134,15 @@ internal static partial class ElementBuilder
         var candidates = new List<(Grid First, Grid Second, double Distance)>();
         for (int i = 0; i < grids.Count; i++)
             for (int j = i + 1; j < grids.Count; j++)
-                if (grids[i].Intersection(grids[j]) is var (ix, iy))
+                if (grids[i].Name != grids[j].Name && grids[i].Intersection(grids[j]) is var (ix, iy))
                     candidates.Add((grids[i], grids[j], Math.Sqrt((x - ix) * (x - ix) + (y - iy) * (y - iy))));
         if (candidates.Count == 0) return null;
         double nearest = candidates.Min(c => c.Distance);
         var chosen = candidates.First(c => c.Distance <= nearest + NearestTieTolerance);
         return (chosen.First, chosen.Second);
     }
+
+    private static bool HasFraction(string mark, string name) => mark.AsSpan(name.Length).Contains('.');
 
     private static string GridMark(Grid grid, (double X, double Y) origin, double[] box, double unitsPerFoot,
         TfBlockDeserializer.UnitFormatOption format)

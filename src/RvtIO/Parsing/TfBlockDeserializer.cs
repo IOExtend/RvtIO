@@ -578,8 +578,12 @@ internal static partial class TfBlockDeserializer
         "2520:m_trimEnd0", "2520:m_trimEnd1",
         // The cell of a curtain panel symbol (CurtainCellSymFamRef): the Width and Height of a rectangular panel.
         "898:m_width", "898:m_height", "898:m_isRect",
-        // Coped end of a structural framing member (ElementBuilder.ApplyFramingCutLength).
+        // Coped end of a structural framing member (ElementBuilder.FramingSolidLength).
         "3789:m_copingDistance",
+        // Each end of a framing member: its attachment (FamInstStructuralAttachment 705) and, for an independent
+        // justification, the justification of the second end.
+        "705:m_endOfReferencedElement@0", "705:m_endOfReferencedElement@1", "705:m_levelReferenceId@0", "705:m_levelReferenceId@1",
+        "705:m_attachmentDistance@0", "705:m_attachmentDistance@1", "2080:m_yJustification@1", "2080:m_zJustification@1",
         // Parameter definitions (UserParameterCatalog): the owned ParamDef of every ParamElem, the instance flag of a
         // family parameter and the binding records of project and shared parameters. The two ForgeTypeId strings are
         // captured as "301:m_typeId" / "612:m_specTypeId" by the field override.

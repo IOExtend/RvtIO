@@ -1,0 +1,109 @@
+using System.Text;
+using RvtIO.BuiltIns;
+using RvtIO.Internal;
+using RvtIO.Model;
+using RvtIO.Parsing;
+using Xunit;
+
+namespace RvtIO.Tests;
+
+/// <summary>A scene read of a file with its own schema places a straight model or separation line by the GLine its own curve driver
+/// queues; other reads keep no curve for it.</summary>
+public class ModelCurveLineTests
+{
+    private const int RootId = 1, DriverId = 2, LineId = 3, CurveId = 4;
+
+    private static SchemaField Field(string name, byte type, byte mods = 0, int? fixedCount = null) =>
+        new(name, type, mods, 0, fixedCount, null, null, null);
+
+    private static readonly SchemaDocument Schema = new()
+    {
+        Classes =
+        [
+            new(RootId, "CurveElem", 0, 1, [Field("m_pCurveDriver", 14, 2)], []),
+            new(DriverId, "CurveDriver", 0, 1, [Field("m_pCrv", 14, 2)], []),
+            new(CurveId, "GCurve", 0, 1, [Field("m_endParams", 7, 16, 2)], []),
+            new(LineId, "GLine", CurveId, 1, [Field("m_origin", 7, 16, 3), Field("m_dirVec", 7, 16, 3)], []),
+        ],
+    };
+
+    private static TfBlockDeserializer.NativeParams Build(bool scene)
+    {
+        var parameters = new WideNativeParams(Schema, captureSceneMetadata: scene);
+        var stream = new MemoryStream();
+        var w = new BinaryWriter(stream, Encoding.Unicode);
+        w.Write((ushort)RootId);
+        w.Write(0xFFFFFFFFu); w.Write((ushort)DriverId);
+        w.Write(0xFFFFFFFFu); w.Write((ushort)LineId);
+        foreach (double value in (double[])[1, 5, 10, 20, 30, 0, 1, 0]) w.Write(value);
+        byte[] block = stream.ToArray();
+        var walk = parameters.Walker.Run(block, 0, block.Length, RootId);
+        Assert.True(walk.Exact, walk.Error);
+        return parameters.Build(walk, RootId)!;
+    }
+
+    [Theory]
+    [InlineData(BuiltInCategory.OST_RoomSeparationLines, true)]
+    [InlineData(BuiltInCategory.OST_Lines, true)]
+    [InlineData(BuiltInCategory.OST_Walls, false)]
+    public void ASceneReadPlacesAModelLine(BuiltInCategory category, bool placed)
+    {
+        var element = new Element { Id = 1, CategoryId = (int)category };
+
+        ElementBuilder.ApplyModelCurveLine(Build(scene: true), element);
+
+        if (!placed) { Assert.Null(element.Location); return; }
+        Assert.Equal("Line", element.Location!.CurveType);
+        Assert.Equal([10.0, 21.0, 30.0], element.Location.StartPoint!);
+        Assert.Equal([10.0, 25.0, 30.0], element.Location.EndPoint!);
+    }
+
+    private static TfBlockDeserializer.NativeParams Line(double start, double end)
+    {
+        var native = new TfBlockDeserializer.NativeParams();
+        for (int i = 0; i < 3; i++)
+        {
+            native.DoubleFields["87:m_pCrv.origin@" + i] = 0;
+            native.DoubleFields["87:m_pCrv.dirVec@" + i] = i == 0 ? 1 : 0;
+        }
+        native.DoubleFields["87:m_pCrv.endParams@0"] = start;
+        native.DoubleFields["87:m_pCrv.endParams@1"] = end;
+        return native;
+    }
+
+    [Fact]
+    public void CurveElementRecordPlacesItsLine()
+    {
+        var element = new Element { Id = 10, CategoryId = (int)BuiltInCategory.OST_MEPSpaceSeparationLines };
+        var state = new ParsingState();
+        state.NativeParams[10] = Line(1, 5);
+        state.ElemClassIdx[10] = 838;
+
+        ElementBuilder.ApplyNativeParams(new RevitFileInfo { Elements = [element] }, state);
+
+        Assert.Equal(4, element.Location?.Length);
+    }
+
+    [Fact]
+    public void AKnownLocationStaysAndAPointIsNoLine()
+    {
+        var known = new LocationCurve { CurveType = "Arc" };
+        var element = new Element { Id = 1, CategoryId = (int)BuiltInCategory.OST_Lines, Location = known };
+        ElementBuilder.ApplyModelCurveLine(Line(1, 5), element);
+        Assert.Same(known, element.Location);
+
+        var point = new Element { Id = 2, CategoryId = (int)BuiltInCategory.OST_Lines };
+        ElementBuilder.ApplyModelCurveLine(Line(1, 1), point);
+        Assert.Null(point.Location);
+    }
+
+    [Fact]
+    public void AnotherReadKeepsNoLine()
+    {
+        var element = new Element { Id = 1, CategoryId = (int)BuiltInCategory.OST_Lines };
+
+        ElementBuilder.ApplyModelCurveLine(Build(scene: false), element);
+
+        Assert.Null(element.Location);
+    }
+}

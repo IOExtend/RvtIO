@@ -22,6 +22,10 @@ namespace RvtIO.Model
         public bool CurveDriverIsNull { get; init; }
     }
 
+    /// <summary>One end of a structural framing member: the end of a referenced member and the level its attachment
+    /// names, the attachment distance in feet and, for an independent justification, its y and z justification.</summary>
+    internal readonly record struct FramingEndFacts(int ReferencedEnd, int LevelReference, double Distance, int? YJustification, int? ZJustification);
+
     // A null Storage with Created == false means a later explicit rule owns the parameter.
     internal readonly record struct NativeTableOriginal(bool Created, StorageType? Storage = null,
         object? Value = null, bool HasNoRevitValue = false);
@@ -232,6 +236,7 @@ namespace RvtIO.Model
             internal int? NativeStructuralType;
             internal (int BaseLevel, double BaseOffset, int TopLevel, double TopOffset)? FamilyLevelRefs;
             internal double? FramingCopingDistance;
+            internal (FramingEndFacts Start, FramingEndFacts End)? FramingEnds;
             internal double? SymbolFramingLength;
 
             internal FamilyPlacementData ShallowCopy() => (FamilyPlacementData)MemberwiseClone();
@@ -767,6 +772,17 @@ namespace RvtIO.Model
             set
             {
                 if (value != null || _familyPlacement != null) (_familyPlacement ??= new()).FramingCopingDistance = value;
+            }
+        }
+
+        /// <summary>What a framing member stores for each of its ends, as stored.</summary>
+        [JsonIgnore]
+        internal (FramingEndFacts Start, FramingEndFacts End)? FramingEnds
+        {
+            get => _familyPlacement?.FramingEnds;
+            set
+            {
+                if (value != null || _familyPlacement != null) (_familyPlacement ??= new()).FramingEnds = value;
             }
         }
 

@@ -44,7 +44,7 @@ Set `RvtSceneOptions.ReadProgress` to observe the reader phases and work counts 
 Pass an `IProgress<RvtReadProgress>` of your own when order matters, as `Progress<T>` can deliver updates late and out of order.
 The final reader update, `complete`, marks the end of the file read. Mesh extraction and scene mapping follow it and report nothing.
 
-Set `RvtSceneOptions.IncludeModelLinesAndReinforcement` to include straight model lines as line primitives and reinforcement with decoded bar paths as triangles. The native RVT-to-NWC tool enables this option.
+Set `RvtSceneOptions.IncludeModelLinesAndReinforcement` to include straight model lines as line primitives and reinforcement with decoded bar paths as triangles. An arc has no line when the geometry is read from the source records (`RvtSceneOptions.ReadSourceSceneGeometry`). The native RVT-to-NWC tool enables this option.
 
 Set `RvtSceneOptions.FineCircularEdges` to draw the circular edges of cylinders with the points the file stores. By default a circle
 is sampled as Revit's low detail level samples it, about eight points for a pipe of the size of a hand, so the scene equals what the IFC
@@ -208,17 +208,27 @@ kind of host), the `Thickness` of a ceiling type (only a thick one without a ver
 decoded null structure or empty layer list gives zero), `Length` of a mullion (not where a neighbour trims an end), and
 the border mullions of a curtain wall type (only when all four are the same).
 
-Where the file stores no quantity of a wall, floor, ceiling, roof, framing member or column, the scene measures it from the closed
-solids of the element. `Volume` is omitted when any contributing shell cannot be measured. Sloped and shape-edited slabs,
-curved roofs and members, and members drawn as a placed symbol have none.
-`Area` needs flat faces, and a wall the thickness of its type between two sides. `Perimeter` needs a floor or ceiling without holes that
-nothing cuts: a read of a file with 64-bit ids that keeps the partitions on scratch does not know the cuts and lists none. The elevations
-of a slab are listed only when the project base point is at elevation zero. For a stepped slab, the cap-derived values are
+Where the file stores no quantity of a wall, floor, ceiling, building pad, roof, roof soffit, slab edge, framing member or column, the
+scene measures it from the closed solids of the element. `Volume` is omitted when any contributing shell cannot be measured. Sloped and
+shape-edited slabs and curved roofs have none. A framing member or column of Revit 2027 has the volume of the Fine detail level, also in
+place of the stored one; where its solids cannot be measured the stored one stays, which can be that of another level. In other
+releases a member drawn as a placed symbol has none, and one whose shape differs by detail level has the volume of the Medium level in
+Revit 2022 and none in the rest.
+`Area` needs flat faces, and a wall the thickness of its type between two sides. `Perimeter` needs a slab without holes that nothing
+cuts; one whose cut history was not decoded has none. The `Thickness` of a roof is the one of the layers of its type, where they are read.
+The elevations of a slab are listed only when the project base point is at elevation zero. For a stepped slab, the cap-derived values are
 omitted when finding the upper and lower faces would exceed the measurement work limit.
 
 The length of a framing member is listed for Revit 2022 (`Length`) and 2027 (`System Length`), the releases whose caption was compared.
+In these releases a level framing member lists `Elevation at Top` and `Elevation at Bottom` when the project base point is at elevation
+zero. For Revit 2027 a straight member with no coped end and one justification for both ends lists its `Cut Length`, the extent of its
+solids along its drive line; a file of Revit 2022 can keep solids cut by rules that have since changed, so it lists none. For Revit 2022
+a member with independent justification lists that of each end, and an end attached at a distance lists either the level and the
+elevation above it or the end of the referenced member; an end exactly on its level lists neither.
 The runs and landings of a stair are read in full from files of Revit 2022; with partition scratch other releases give only a part of
 their values or none. The load totals of electrical equipment are listed only when all of them are zero.
+A door or window type lists thermal values only when it stores how they are defined; its thermal resistance is the inverse of the stored
+transmittance. The `Column Location Mark` needs straight grids and, in a project with another decimal symbol than the point, whole offsets.
 
 The text a value is written with under a key is frozen with the key: changing it is a breaking release.
 

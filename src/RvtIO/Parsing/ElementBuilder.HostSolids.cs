@@ -10,23 +10,47 @@ internal static partial class ElementBuilder
 {
     private const ushort CutoutStepClassId = 4137;
 
+    /// <summary>The volume of a framing member or column at the Medium detail level, where its section can differ from the drawn one.
+    /// That level comes from the decoded blocks, which are at hand only while the element is built.</summary>
+    internal static void ReadMediumVolume(Element element, ParsingState state)
+    {
+        if (!IsMember(element)) return;
+        var medium = GeometryAtDetailLevel(element, state, 2);
+        if (!ReferenceEquals(medium, element.Geometry))
+            state.MediumMemberVolumes[element.Id] = BrepMeasures.NodeSolidTotalsCurrent(medium, requireUnassignedMeasure: true)?.Volume
+                / BrepMeasures.CubicFeetToCubicMetres;
+    }
+
+    private static bool IsMember(Element element) => (BuiltInCategory?)element.CategoryId is
+        BuiltInCategory.OST_StructuralFraming or BuiltInCategory.OST_StructuralColumns;
+
     /// <summary>
-    /// The quantities of walls, floors, ceilings, roofs, framing members and columns that follow exactly from their own closed
-    /// solids; every other shape gets none. Only the scene reads them.
+    /// The quantities of walls, floors, ceilings, building pads, roofs, roof soffits, slab edges, framing members and columns
+    /// that follow exactly from their own closed solids; every other shape gets none. Only the scene reads them.
     /// </summary>
     internal static void MeasureHostSolids(Element element, ParsingState state)
     {
         // The record class of a 2022 file is not on the element yet.
         string? recordClass = element.NativeRootClassName
             ?? (state.ElemClassIdx.TryGetValue((uint)element.Id, out ushort tag) && TfBlockDeserializer.TryGetClass(tag, out var schema) ? schema.Name : null);
-        bool member = recordClass == "FamilyInstance" && (BuiltInCategory?)element.CategoryId is
-            BuiltInCategory.OST_StructuralFraming or BuiltInCategory.OST_StructuralColumns;
-        bool wall = recordClass == "SWall", slab = recordClass is "Floor" or "Ceiling";
+        bool member = recordClass == "FamilyInstance" && IsMember(element);
+        bool wall = recordClass == "SWall", slab = recordClass is "Floor" or "Ceiling" or "RoofSoffit" or "BuildingPad";
         bool roof = recordClass is "Roof" or "ProfileRoof";
-        if (!member && !wall && !slab && !roof) return;
-        // A placed symbol is not the body of this element: its solids miss the cuts of the instance.
-        if (element.Geometry is not { BrepSolids.Count: > 0, UntriangulatedFaces: 0, FacesOnDemand: null, PlacedSymbolClipped: false, UnresolvedSymbol: false } geometry
-            || geometry.ExactMappedInstances is { Count: > 0 }) return;
+        bool slabEdge = recordClass == "SweepHost" && element.CategoryId == (int)BuiltInCategory.OST_EdgeSlab;
+        if (!member && !wall && !slab && !roof && !slabEdge) return;
+        var measured = element.Geometry;
+        // The faces of a member that is one whole placement can be left to demand: they are built for the measurement only. A file
+        // with 32-bit identifiers is of a release that lists no volume measured from a symbol.
+        if (member && state.WideSchema != null && measured is { FacesOnDemand: not null, ExactMappedInstances.Count: > 0, UntriangulatedFaces: 0,
+            PlacedSymbolClipped: false, UnresolvedSymbol: false })
+            measured = new GeometryData
+            {
+                Faces = [.. measured.PeekFaces()], BrepSolids = measured.BrepSolids, NodeMeasures = measured.NodeMeasures,
+                ExactMappedInstances = measured.ExactMappedInstances, GhostNodes = measured.GhostNodes,
+            };
+        // A placed symbol is not the body of this element: its solids miss the cuts of the instance. Of a member the scene decides by release.
+        if (measured is not { BrepSolids.Count: > 0, UntriangulatedFaces: 0, FacesOnDemand: null, PlacedSymbolClipped: false, UnresolvedSymbol: false } geometry
+            || !member && geometry.ExactMappedInstances is { Count: > 0 }) return;
         var faces = geometry.ReadFaces;
         var solids = geometry.BrepSolids;
         if (solids.Any(solid => !solid.IsClosed) || solids.SelectMany(solid => solid.FaceIndices).Distinct().Count() != faces.Count) return;
@@ -54,9 +78,23 @@ internal static partial class ElementBuilder
         }
         else if (slab) element.SolidSizes = SlabSizes(geometry, solids, volume, uncut: cuts != null && !cuts.Exists(step => step.Cutout),
             elevations: state.ProjectBasePointElevation() is double z && Math.Abs(z) <= 1e-9);
-        // Curved roof surfaces and curved members are not reproduced by Revit's volume in every case.
-        // A shell that does not orient as one polyhedron has no exact volume of its own.
-        else if (planar && (member || SolidQuantities.OfAllSolids(geometry) != null)) element.SolidSizes = new(volume);
+        else if (member) element.SolidSizes = new(volume)
+        {
+            // A read by the class schema of the file does not decode the levels; flat faces have no fillets for one to leave out.
+            Member = new(geometry.ExactMappedInstances is { Count: > 0 },
+                state.MediumMemberVolumes.TryGetValue(element.Id, out double? medium) || !planar && state.WideSchema != null, medium),
+        };
+        else if (slabEdge) element.SolidSizes = new(volume);
+        else
+        {
+            // Curved roof surfaces are not reproduced by Revit's volume in every case, and a shell that does not orient as one
+            // polyhedron has no exact volume of its own. The thickness of a roof is the one of the layers of its type;
+            // a layer of unset width (1e30) leaves it unknown.
+            double? layers = state.SystemOccurrenceTypeIds.GetValueOrDefault((uint)element.Id) is { BlockCount: 1, TypeId: > 0 and int roofType }
+                ? state.CompoundLayers.GetValueOrDefault((uint)roofType)?.Sum(layer => layer.ThicknessFt) : null;
+            element.SolidSizes = new(planar && SolidQuantities.OfAllSolids(geometry) != null ? volume : null,
+                Thickness: layers is > 0 and < 1e29 ? layers : null);
+        }
     }
 
     private static HostSolidSizes? SlabSizes(GeometryData geometry, IReadOnlyList<GeoBrepSolid> solids, double? volume,
@@ -276,4 +314,12 @@ internal static partial class ElementBuilder
 
 /// <summary>Volume, area, perimeter, thickness and the elevations of the top and bottom faces, in internal units; null where unknown.</summary>
 internal sealed record HostSolidSizes(double? Volume, double? Area = null, double? Perimeter = null, double? Thickness = null,
-    double? Top = null, double? Bottom = null);
+    double? Top = null, double? Bottom = null)
+{
+    /// <summary>Set for a framing member or column, whose <see cref="Volume"/> is the one of the drawn (Fine) detail level.</summary>
+    internal MemberSolids? Member { get; init; }
+}
+
+/// <summary>Whether a framing member or column is drawn as a placed symbol, whether its shape can be another one at the Medium detail
+/// level, and the volume of that level, null where unknown.</summary>
+internal sealed record MemberSolids(bool PlacedSymbol, bool MediumDiffers, double? MediumVolume);

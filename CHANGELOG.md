@@ -118,6 +118,22 @@ API between minor releases.
   Autodesk installs for 2014, 2015 and 2016; no file of 2017 or 2018 was available. Names and parameters of these
   older files can still be missing or wrong, and the editors and the writer still refuse these streams. `rvtio downgrade`
   still refuses a source or a profile saved before Revit 2019.
+- A scene lists more values that follow exactly from what the file stores:
+  - of framing members: `Elevation at Top` and `Elevation at Bottom` of a level one, `Cut Length` (Revit 2027), and for each end its
+    justification and attachment (Revit 2022);
+  - the `Volume` of curved framing members and columns, of roof soffits and slab edges, the `Area`, `Perimeter` and `Thickness` of roof
+    soffits, the `Thickness` of roofs and building pads, and the `Perimeter` of floors, ceilings and pads in files with 64-bit ids;
+  - the thermal resistance of a door or window type, `Unconnected` as the top constraint of a wall in more files of Revit 2022, and there
+    `<By Category>` as the structural material of a curtain wall, and the offset from the host of a generic model on a driving line.
+- A framing member or column has the `Volume` of the detail level Revit measures (scene): Fine in Revit 2027, where a bar joist had the
+  stored volume without its webs, and Medium in Revit 2022. In other releases one with curved faces has none unless both levels are the same.
+- A door or window type that does not store how its thermal properties are defined lists none of them, and a wall that fills an opening
+  lists no top constraint (scene).
+- `Column Location Mark` is also worked out in a scene read with `RvtSceneOptions.ReadSourceSceneGeometry`, in a project with a comma as
+  decimal symbol where the offsets are whole, and from the segments of a grid of several segments, which were taken for endless lines
+  (scene, full JSON, IFC with the Revit parameters).
+- Straight room and space separation lines and model lines are drawn with `RvtSceneOptions.IncludeModelLinesAndReinforcement` also when the
+  scene is read with `ReadSourceSceneGeometry`.
 
 ## [0.11.0] - 2026-12-30
 

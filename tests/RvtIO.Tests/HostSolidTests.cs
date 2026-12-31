@@ -190,7 +190,7 @@ public class HostSolidTests
     {
         var mapped = Box(10, 4, 1, volume: 40);
         mapped.ExactMappedInstances = [new GeoInstance()];
-        Assert.Null(Measure("FamilyInstance", mapped, category: BuiltInCategory.OST_StructuralFraming).SolidSizes);
+        Assert.Null(Measure("Floor", mapped).SolidSizes);
         var clipped = Box(10, 4, 1, volume: 40);
         clipped.PlacedSymbolClipped = true;
         // faces of its own beside a nested symbol that placed nothing

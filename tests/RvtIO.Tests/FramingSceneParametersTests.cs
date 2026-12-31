@@ -1,0 +1,237 @@
+using RvtIO.BuiltIns;
+using RvtIO.Internal;
+using RvtIO.Model;
+using RvtIO.Parsing;
+using RvtIO.Scene;
+using Xunit;
+
+namespace RvtIO.Tests;
+
+/// <summary>Scene values of the elevations, of the solid and of the ends of a structural framing member.</summary>
+public class FramingSceneParametersTests
+{
+    [Theory]
+    [InlineData("2027", -1d, "Cut Length=2438.4 mm")]
+    // a coped end is not measured by the extent of the solid
+    [InlineData("2027", 0.5, "")]
+    // older files can keep solids that Revit has since cut differently
+    [InlineData("2022", -1d, "")]
+    public void CutLengthIsTheExtentOfTheSolidAlongTheDriveLine(string release, double coping, string expected)
+    {
+        var beam = CutBeam();
+        beam.FramingCopingDistance = coping;
+        Assert.Equal(expected, Text(release, beam));
+    }
+
+    [Theory]
+    // the distance is the height of the end above the level
+    [InlineData("2022", 10d, "Start Attachment Level Reference=Low;Start Attachment Elevation=3048 mm")]
+    // attached to a member: no distance along it, and the end is not on the level
+    [InlineData("2022", 0d, "Start of Attachment to Reference Element=End")]
+    // a distance that is not the height above the level is neither
+    [InlineData("2022", 4d, "")]
+    [InlineData("2027", 10d, "")]
+    public void AttachedEndListsItsLevelOrItsReferenceEnd(string release, double distance, string expected)
+    {
+        var beam = Beam(Stored(BuiltInParameter.STRUCTURAL_BEAM_START_ATTACHMENT_TYPE, 1));
+        beam.CurveDriverLineZ = (15, 20);
+        beam.FramingEnds = (new(1, 2, distance, null, null), new(-1, -1, 0, null, null));
+        // the type itself is listed with or without the values of the ends
+        Assert.Equal(expected, Text(release, beam, Low(5), "Start Attachment Type"));
+    }
+
+    [Theory]
+    [InlineData(1, "Start y Justification=Origin;Start z Justification=Top;End y Justification=Left;End z Justification=Bottom")]
+    [InlineData(0, "")]
+    public void IndependentJustificationListsBothEnds(int independent, string expected)
+    {
+        var beam = Beam(Stored(BuiltInParameter.YZ_JUSTIFICATION, independent));
+        beam.FramingEnds = (new(-1, -1, 0, 2, 0), new(-1, -1, 0, 0, 3));
+        Assert.Equal(expected, Text("2022", beam, other: null, "yz Justification"));
+    }
+
+    [Theory]
+    [InlineData("2022", 0d, 0d, "Elevation at Top=609.6 mm;Elevation at Bottom=304.8 mm")]
+    // noise of the stored doubles
+    [InlineData("2027", 2e-9, 0d, "Elevation at Top=609.6 mm;Elevation at Bottom=304.8 mm")]
+    // sloped
+    [InlineData("2022", 0.01, 0d, "")]
+    // the project base point is not at zero
+    [InlineData("2022", 0d, 5d, "")]
+    // a release that was not compared
+    [InlineData("2024", 0d, 0d, "")]
+    public void LevelMemberListsItsElevations(string release, double rise, double baseZ, string expected)
+    {
+        // the elevations are what the reader derives from the box of the member, not a field of the file
+        var beam = Beam(new Parameter { Id = (int)BuiltInParameter.STRUCTURAL_ELEVATION_AT_TOP, Value = 2d, StorageType = StorageType.Double },
+            new Parameter { Id = (int)BuiltInParameter.STRUCTURAL_ELEVATION_AT_BOTTOM, Value = 1d, StorageType = StorageType.Double });
+        beam.CurveDriverLineZ = (10, 10 + rise);
+        var point = new Element { Id = 2, CategoryId = (int)BuiltInCategory.OST_ProjectBasePoint, BoundingBox = [0, 0, baseZ, 0, 0, baseZ] };
+        Assert.Equal(expected, Text(release, beam, point));
+    }
+
+    [Theory]
+    // on the level, with a height of zero
+    [InlineData(1, 5d, 5d)]
+    // no referenced end
+    [InlineData(-1, 0d, 5d)]
+    // an arc has no height to compare, and neither has a level without its elevation
+    [InlineData(1, null, 5d)]
+    [InlineData(1, 0d, null)]
+    public void EndOfAnUnknownKindOfAttachmentListsNothing(int referencedEnd, double? z, double? elevation)
+    {
+        var beam = Beam(Stored(BuiltInParameter.STRUCTURAL_BEAM_START_ATTACHMENT_TYPE, 1));
+        beam.CurveDriverLineZ = z is { } height ? (height, height + 5) : null;
+        beam.FramingEnds = (new(referencedEnd, 2, 0, null, null), new(-1, -1, 0, null, null));
+        Assert.Equal("", Text("2022", beam, Low(elevation), "Start Attachment Type"));
+    }
+
+    [Theory]
+    // not attached at a distance
+    [InlineData(2, true)]
+    // not a value of the file
+    [InlineData(1, false)]
+    public void OnlyAStoredDistanceAttachmentListsItsValues(int type, bool stored)
+    {
+        var parameter = Stored(BuiltInParameter.STRUCTURAL_BEAM_START_ATTACHMENT_TYPE, type);
+        parameter.FromNativeFields = stored;
+        var beam = Beam(parameter);
+        beam.CurveDriverLineZ = (15, 20);
+        beam.FramingEnds = (new(1, 2, 10, null, null), new(-1, -1, 0, null, null));
+        Assert.Equal("", Text("2022", beam, Low(5), "Start Attachment Type"));
+    }
+
+    [Fact]
+    public void SecondEndListsItsOwnHeightUnderItsOwnParameters()
+    {
+        var beam = Beam(Stored(BuiltInParameter.STRUCTURAL_BEAM_END_ATTACHMENT_TYPE, 1));
+        beam.CurveDriverLineZ = (15, 20);
+        beam.FramingEnds = (new(-1, -1, 0, null, null), new(-1, 2, 15, null, null));
+        Assert.Equal("End Attachment Level Reference=Low;End Attachment Elevation=4572 mm", Text("2022", beam, Low(5), "End Attachment Type"));
+        Assert.Contains(Properties("2022", beam, Low(5)), p => p.Key == "revit:bip:" + (int)BuiltInParameter.STRUCTURAL_ATTACHMENT_END_VALUE_ELEVATION);
+    }
+
+    [Fact]
+    public void NativeEndFieldsBecomeTheFramingEnds()
+    {
+        var native = new TfBlockDeserializer.NativeParams();
+        for (int end = 0; end < 2; end++)
+        {
+            native.Fields["705:m_endOfReferencedElement@" + end] = end;
+            native.Fields["705:m_levelReferenceId@" + end] = 20 + end;
+            native.DoubleFields["705:m_attachmentDistance@" + end] = 1.5 + end;
+        }
+        var beam = Beam();
+        var state = new ParsingState();
+        state.NativeParams[1] = native;
+        state.ElemClassIdx[1] = 1;
+        ElementBuilder.ApplyNativeParams(new RevitFileInfo { Elements = [beam] }, state);
+        Assert.Equal((new FramingEndFacts(0, 20, 1.5, null, null), new FramingEndFacts(1, 21, 2.5, null, null)), beam.FramingEnds);
+    }
+
+    [Fact]
+    public void AReadByTheOwnSchemaKeepsTheAttachmentOfBothEnds()
+    {
+        static SchemaField Pair(string name, byte type) => new(name, type, 16, 0, 2, null, null, null);
+        var schema = new SchemaDocument
+        {
+            Classes =
+            [
+                new(1, "FamInstStructuralAttachment", 0, 1,
+                    [Pair("m_endOfReferencedElement", 4), Pair("m_levelReferenceId", 4), Pair("m_attachmentDistance", 7)], []),
+            ],
+        };
+        var parameters = new WideNativeParams(schema, captureSceneMetadata: true);
+        var stream = new MemoryStream();
+        var w = new BinaryWriter(stream);
+        w.Write((ushort)1); w.Write(0); w.Write(1); w.Write(20); w.Write(21); w.Write(1.5); w.Write(2.5);
+        byte[] block = stream.ToArray();
+        var walk = parameters.Walker.Run(block, 0, block.Length, 1);
+        Assert.True(walk.Exact, walk.Error);
+        var native = parameters.Build(walk, 1)!;
+        Assert.Equal(1, native.Fields["705:m_endOfReferencedElement@1"]);
+        Assert.Equal(21, native.Fields["705:m_levelReferenceId@1"]);
+        Assert.Equal(2.5, native.DoubleFields["705:m_attachmentDistance@1"]);
+    }
+
+    [Theory]
+    [InlineData("clipped")]
+    [InlineData("box")]
+    [InlineData("unresolved")]
+    [InlineData("untriangulated")]
+    public void IncompleteSolidHasNoCutLength(string flaw)
+    {
+        var beam = CutBeam();
+        Assert.Equal(8, ElementBuilder.FramingSolidLength(beam));
+        var geometry = beam.Geometry!;
+        if (flaw == "clipped") geometry.PlacedSymbolClipped = true;
+        if (flaw == "box") geometry.PlacedSymbolBox = true;
+        if (flaw == "unresolved") geometry.UnresolvedSymbol = true;
+        if (flaw == "untriangulated") geometry.UntriangulatedFaces = 1;
+        Assert.Null(ElementBuilder.FramingSolidLength(beam));
+    }
+
+    [Fact]
+    public void ColumnGetsNoCutLength()
+    {
+        var column = CutBeam();
+        column.CategoryId = (int)BuiltInCategory.OST_StructuralColumns;
+        ElementBuilder.ApplyFramingCutLength(new RevitFileInfo { Elements = [column] });
+        Assert.Null(column.ParameterById((int)BuiltInParameter.STRUCTURAL_FRAME_CUT_LENGTH));
+    }
+
+    [Theory]
+    [InlineData(BuiltInCategory.OST_StructuralFraming, false)]
+    [InlineData(BuiltInCategory.OST_GenericModel, true)]
+    public void ElevationsNeedAFramingMemberAndAProjectBasePoint(BuiltInCategory category, bool basePoint)
+    {
+        var beam = Beam(new Parameter { Id = (int)BuiltInParameter.STRUCTURAL_ELEVATION_AT_TOP, Value = 2d, StorageType = StorageType.Double });
+        beam.CategoryId = (int)category;
+        beam.CurveDriverLineZ = (10, 10);
+        var point = new Element { Id = 2, CategoryId = (int)BuiltInCategory.OST_ProjectBasePoint, BoundingBox = [0, 0, 0, 0, 0, 0] };
+        Assert.DoesNotContain(Properties("2022", beam, basePoint ? point : null), p => p.Name == "Elevation at Top");
+    }
+
+    private static Element CutBeam()
+    {
+        var beam = Beam();
+        beam.NativeMasterSymbolId = 5;
+        beam.CurveDriverLineDirection = (1, 0, 0);
+        beam.FramingCopingDistance = -1;
+        beam.Geometry = new GeometryData();
+        beam.Geometry.Faces.Add(new GeoFace([0, 0, 0], [0, 0, 1]) { OuterVertices = [[1, 0, 0], [9, 0, 0], [9, 1, 0]] });
+        return beam;
+    }
+
+    private static Element Low(double? elevation) => new()
+    {
+        Id = 2, Name = "Low", NativeRootClassName = "Level", CategoryId = (int)BuiltInCategory.OST_Levels,
+        Parameters = elevation is { } feet ? [Stored(BuiltInParameter.LEVEL_ELEV, feet)] : [],
+    };
+
+    private static Element Beam(params Parameter[] parameters) => new()
+    {
+        Id = 1, NativeRootClassName = "FamilyInstance", CategoryId = (int)BuiltInCategory.OST_StructuralFraming,
+        Parameters = [.. parameters],
+    };
+
+    private static Parameter Stored(BuiltInParameter id, object value) => new()
+    {
+        Id = (int)id, Value = value, FromNativeFields = true,
+        StorageType = value is double ? StorageType.Double : StorageType.Integer,
+    };
+
+    private static string Text(string release, Element beam, Element? other = null, string? skipped = null) =>
+        string.Join(";", Properties(release, beam, other)
+            .Where(property => property.Name != "Export to IFC" && property.Name != skipped)
+            .Select(property => property.Name + "=" + property.Value.Text));
+
+    private static List<IOScene.SceneProperty> Properties(string release, Element beam, Element? other)
+    {
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = other == null ? [beam] : [beam, other], Metadata = new() { RevitVersion = release },
+        });
+        return [.. new SceneParameters(document).Read(beam, isType: false)];
+    }
+}

@@ -11,28 +11,43 @@ internal static partial class ElementBuilder
     private const int IndependentJustificationParamId = -1152361;
 
     /// <summary>
-    /// Candidate for a straight structural framing member whose ends are not coped: the extent of
-    /// its solids along the drive line (CurveDriver.m_pCrv GLine direction).
+    /// The extent of the solids of a straight framing member along its drive line (CurveDriver.m_pCrv GLine
+    /// direction), in feet: its Cut Length while no end is coped and both ends share one justification.
     /// </summary>
+    internal static double? FramingSolidLength(Element e)
+    {
+        if (e.CurveDriverLineDirection is not { } direction || e.FramingCopingDistance != -1
+            || e.Geometry is not { PlacedSymbolClipped: false, PlacedSymbolBox: false, UnresolvedSymbol: false, UntriangulatedFaces: 0 } geometry
+            || e.ParameterById(IndependentJustificationParamId)?.Value is not (null or 0))
+            return null;
+        double min = double.MaxValue, max = double.MinValue;
+        foreach (var face in geometry.PeekFaces())
+            foreach (var vertex in face.OuterVertices ?? [])
+            {
+                double along = vertex[0] * direction.X + vertex[1] * direction.Y + vertex[2] * direction.Z;
+                if (along < min) min = along;
+                if (along > max) max = along;
+            }
+        return max > min ? max - min : null;
+    }
+
     internal static void ApplyFramingCutLength(RevitFileInfo info)
     {
         foreach (var e in info.Elements)
-        {
-            if (e.CategoryId != -2001320 || e.NativeMasterSymbolId == null
-                || e.CurveDriverLineDirection is not { } direction || e.FramingCopingDistance != -1
-                || e.Geometry?.ReadFaces is not { Count: > 0 } faces
-                || e.ParameterById(IndependentJustificationParamId)?.Value is not (null or 0))
-                continue;
-            double min = double.MaxValue, max = double.MinValue;
-            foreach (var face in faces)
-                foreach (var vertex in face.OuterVertices ?? [])
-                {
-                    double along = vertex[0] * direction.X + vertex[1] * direction.Y + vertex[2] * direction.Z;
-                    if (along < min) min = along;
-                    if (along > max) max = along;
-                }
-            if (max > min) SetParam(e, -1001384, "STRUCTURAL_FRAME_CUT_LENGTH", StorageType.Double, max - min);
-        }
+            if (e.CategoryId == -2001320 && e.NativeMasterSymbolId != null && FramingSolidLength(e) is double length)
+                SetParam(e, -1001384, "STRUCTURAL_FRAME_CUT_LENGTH", StorageType.Double, length);
+    }
+
+    private static FramingEndFacts? FramingEnd(TfBlockDeserializer.NativeParams np, IReadOnlyDictionary<string, double> doubles, int end)
+    {
+        string suffix = end == 0 ? "@0" : "@1";
+        if (!np.Fields.TryGetValue("705:m_endOfReferencedElement" + suffix, out int referencedEnd)
+            || !np.Fields.TryGetValue("705:m_levelReferenceId" + suffix, out int level)
+            || !doubles.TryGetValue("705:m_attachmentDistance" + suffix, out double distance))
+            return null;
+        return new(referencedEnd, level, distance,
+            np.Fields.TryGetValue("2080:m_yJustification" + suffix, out int y) ? y : null,
+            np.Fields.TryGetValue("2080:m_zJustification" + suffix, out int z) ? z : null);
     }
 
     internal static void ApplyFramingCopingDistance(RevitFileInfo info)

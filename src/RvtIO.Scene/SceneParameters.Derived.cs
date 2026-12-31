@@ -17,8 +17,8 @@ internal sealed partial class SceneParameters
         var values = isType ? TypeValues(element, recordClass)
             : InstanceValues(element, recordClass, parameters).Concat(SolidValues(element, recordClass, parameters)).Concat(StairValues(element))
                 .Concat(PanelValues(element)).Concat(AssemblyValues(element)).Concat(ModelSwitch(element, recordClass, parameters))
-                .Concat(PlacementValues(element, parameters));
-        return values.Concat(CoverValues(element));
+                .Concat(PlacementValues(element, parameters)).Concat(FramingValues(element, recordClass, parameters));
+        return values.Concat(CoverValues(element)).Concat(PlacedValues(element, isType, recordClass, parameters));
     }
 
     private IEnumerable<(int Id, string? Caption, string Text)> TypeValues(Element type, string? recordClass)
@@ -130,16 +130,35 @@ internal sealed partial class SceneParameters
     private IEnumerable<(int Id, string? Caption, string Text)> SolidValues(Element element, string? recordClass, List<Parameter> parameters)
     {
         if (element.SolidSizes is not { } sizes) yield break;
+        // Revit 2027 shows the volume of a framing member or column at the Fine detail level, also of a placed symbol and also where the
+        // file keeps the one of the Medium level. Revit 2022 measures at Medium, and its symbols can be out of date.
+        // For another release the volume is known only where both levels have the same one.
+        bool showsFine = Release == 2027 && sizes.Member != null;
+        double? volume = sizes.Member is not { } member || showsFine ? sizes.Volume
+            : member.PlacedSymbol ? null
+            : !member.MediumDiffers ? sizes.Volume
+            : Release == 2022 ? member.MediumVolume
+            : sizes.Volume is { } fine && member.MediumVolume is { } medium && Math.Abs(fine - medium) <= 1e-6 * fine ? fine : null;
+        // Each kind of element has a thickness parameter of its own; a soffit is a ceiling.
+        BuiltInParameter? thickness = recordClass switch
+        {
+            "Floor" => BuiltInParameter.FLOOR_ATTR_THICKNESS_PARAM,
+            "Roof" or "ProfileRoof" => BuiltInParameter.ROOF_ATTR_THICKNESS_PARAM,
+            "RoofSoffit" => BuiltInParameter.CEILING_THICKNESS,
+            "BuildingPad" => BuiltInParameter.BUILDINGPAD_THICKNESS,
+            _ => null,
+        };
         foreach (var (id, caption, value, spec) in new[]
         {
-            (BuiltInParameter.HOST_VOLUME_COMPUTED, "Volume", sizes.Volume, "autodesk.spec.aec:volume"),
+            (BuiltInParameter.HOST_VOLUME_COMPUTED, "Volume", volume, "autodesk.spec.aec:volume"),
             (BuiltInParameter.HOST_AREA_COMPUTED, "Area", sizes.Area, "autodesk.spec.aec:area"),
             (BuiltInParameter.HOST_PERIMETER_COMPUTED, "Perimeter", sizes.Perimeter, "autodesk.spec.aec:length"),
-            (BuiltInParameter.FLOOR_ATTR_THICKNESS_PARAM, "Thickness", recordClass == "Floor" ? sizes.Thickness : null, "autodesk.spec.aec:length"),
+            (thickness ?? BuiltInParameter.FLOOR_ATTR_THICKNESS_PARAM, "Thickness", thickness == null ? null : sizes.Thickness, "autodesk.spec.aec:length"),
             (BuiltInParameter.STRUCTURAL_ELEVATION_AT_TOP, "Elevation at Top", recordClass == "Floor" ? sizes.Top : null, "autodesk.spec.aec:length"),
             (BuiltInParameter.STRUCTURAL_ELEVATION_AT_BOTTOM, "Elevation at Bottom", recordClass == "Floor" ? sizes.Bottom : null, "autodesk.spec.aec:length"),
         })
-            if (value is { } amount && !HasExactQuantity(element, recordClass, parameters, id) && Measure(amount, spec) is { } text)
+            if (value is { } amount && (showsFine && id == BuiltInParameter.HOST_VOLUME_COMPUTED || !HasExactQuantity(element, recordClass, parameters, id))
+                && Measure(amount, spec) is { } text)
                 yield return ((int)id, caption, text);
     }
 

@@ -56,7 +56,7 @@ public class WideElementRecordsTests
 
     private static (byte[] Stream, Ids Ids) BuildSchema(
         string originalClassName = "OriginalElementId", bool model = false, bool routedRoots = false, bool stair = false,
-        bool narrowStair = false, bool ceiling = false)
+        bool narrowStair = false, bool ceiling = false, bool slab = false)
     {
         var w = new SchemaWriter();
         int identifier = w.Add("Identifier", 0, narrowStair ? Scalar("m_id", 4) : Scalar("m_id64", 11));
@@ -76,6 +76,7 @@ public class WideElementRecordsTests
         int header = w.Add("ElementHeader", 0, Ref("m_regenHistory", regen), Ref("m_categroryId", elementId));
         int docAccess = narrowStair ? w.Add("ControlledDocAccess", 0, Scalar("m_pDoc", 4)) : 0;
         int element = narrowStair ? w.Add("Element", 0, Ref("m_id", elementId), Ref("m_docAccess", docAccess))
+            : slab ? w.Add("Element", 0, Ref("m_id", elementId), Pointer("m_geomSteps"))
             : model ? w.Add("Element", 0, Ref("m_id", elementId)) : w.Add("Element", 0);
         int wall = w.Add("Wall", element);
         int other = w.Add("Other", 0);
@@ -104,6 +105,16 @@ public class WideElementRecordsTests
                 Ref("m_instancesUpToLevelId", elementId), Scalar("m_nextIndex", 4));
             w.Add("StairsRun", element);
             w.Add("StairsSupport", element);
+        }
+        if (slab)
+        {
+            w.Add("GeomStepList", 0, ("m_bRepCutOutGList", 0x0E, 0x51, 0), ("m_bRepPostCutOutGList", 0x0E, 0x51, 0), ("m_bRepFormGList", 0x0E, 0x51, 0));
+            int step = w.Add("GeomStep", 0, ("m_pElem", 0x0E, 0x03, 0));
+            int cutout = w.Add("WallCutoutGStepBase", step, Ref("m_instId", elementId));
+            w.Add("WallCutoutGStep", cutout);
+            w.Add("PairBaseGStep", step, Ref("m_otherId", elementId));
+            int host = w.Add("HostObj", element);
+            foreach (string name in new[] { "Floor", "Ceiling", "BuildingPad" }) w.Add(name, host);
         }
         if (ceiling)
         {
@@ -869,6 +880,37 @@ public class WideElementRecordsTests
         var document = RvtDocument.FromInfo(new RevitFileInfo { Elements = [type] });
         var thickness = new SceneParameters(document).Read(type, isType: true).SingleOrDefault(p => p.Name == "Thickness");
         Assert.Equal(expected, thickness?.Value.Text);
+    }
+
+    // A scene takes the perimeter of a slab only where the history says that nothing cuts it.
+    [Theory]
+    [InlineData("Floor", true)]
+    [InlineData("Ceiling", true)]
+    [InlineData("BuildingPad", true)]
+    [InlineData("HostObj", false)]
+    public void ASceneReadKeepsTheCutHistoryOfASlab(string recordClass, bool kept)
+    {
+        var (stream, ids) = BuildSchema(model: true, slab: true);
+        var schema = FileSchema.Parse(stream)!;
+        byte[] Id(string name) => BitConverter.GetBytes((ushort)schema.ByName(name)!.Id);
+        var header = Record(ids, 1, [], -2000032);
+        var block = Frame(1, 0, [.. Id(recordClass), .. BitConverter.GetBytes(1L),
+            .. BitConverter.GetBytes(uint.MaxValue), .. Id("GeomStepList"),
+            .. BitConverter.GetBytes(1), .. BitConverter.GetBytes(uint.MaxValue), .. Id("WallCutoutGStep"),
+            .. BitConverter.GetBytes(0), .. BitConverter.GetBytes(0), .. BitConverter.GetBytes(2), .. BitConverter.GetBytes(31L)]);
+        var part = new PartitionFraming.Framed([header, block],
+            [new(101, 1, 0, header.Length), new(102, 1, header.Length, block.Length)], 8, 1);
+        var state = new ParsingState { AllKnownIds = [1], ReadSourceSceneGeometry = true, KeepExportProvenance = false };
+        using var container = new MemoryStream();
+        using var root = OpenMcdf.RootStorage.Create(container, OpenMcdf.Version.V3);
+
+        RvtFileReader.ReadWideElementIndex(root, state, [part.Segments], [part], schema, null, readSceneGeometry: true, sceneOnly: true);
+
+        Assert.Equal(kept, state.HostCutOutSteps.ContainsKey(1));
+        if (!kept) return;
+        var step = Assert.Single(state.HostCutOutSteps[1]);
+        Assert.Equal((31, true), (step.ElementId, step.Cutout));
+        Assert.Same(state.HostCutOutSteps[1], ElementBuilder.CreateElemTableElement(1, 0, state, []).CutOutSteps);
     }
 
     // The IFC export of this layout takes the parts of a stair from sources of its own.
