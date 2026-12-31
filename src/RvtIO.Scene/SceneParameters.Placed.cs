@@ -25,7 +25,11 @@ internal sealed partial class SceneParameters
         // Revit shows the resistance of a door or window type as the inverse of the transmittance it stores.
         if (isType && IsOpeningType(element) && StoresThermalDefinition(element)
             && StoredValue(element, BuiltInParameter.ANALYTICAL_HEAT_TRANSFER_COEFFICIENT) is double transmittance && transmittance > 0)
-            yield return ((int)BuiltInParameter.ANALYTICAL_THERMAL_RESISTANCE, null, Number(1 / transmittance, "(m²·K)/W"));
+        {
+            double resistance = 1 / transmittance;
+            if (double.IsFinite(resistance))
+                yield return ((int)BuiltInParameter.ANALYTICAL_THERMAL_RESISTANCE, null, Number(resistance, "(m²·K)/W"));
+        }
     }
 
     /// <summary>A door or window type that does not store how its thermal properties are defined shows none of them, although

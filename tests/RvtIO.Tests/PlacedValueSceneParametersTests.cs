@@ -93,13 +93,15 @@ public class PlacedValueSceneParametersTests
         Assert.Equal(listed, Read(type, isType: true).ContainsKey(Key(id)));
     }
 
-    [Fact]
-    public void ZeroTransmittanceHasNoResistance()
+    [Theory]
+    [InlineData(0.0)]
+    [InlineData(1e-310)]
+    public void TransmittanceWithNoFiniteReciprocalHasNoResistance(double coefficient)
     {
         var type = new Element
         {
             Id = 1, NativeRootClassName = "FamilySymbol", CategoryId = (int)BuiltInCategory.OST_Windows,
-            Parameters = [Stored(BuiltInParameter.ANALYTICAL_DEFINE_THERMAL_PROPERTIES_BY, 1), Stored(BuiltInParameter.ANALYTICAL_HEAT_TRANSFER_COEFFICIENT, 0.0)],
+            Parameters = [Stored(BuiltInParameter.ANALYTICAL_DEFINE_THERMAL_PROPERTIES_BY, 1), Stored(BuiltInParameter.ANALYTICAL_HEAT_TRANSFER_COEFFICIENT, coefficient)],
         };
         Assert.False(Read(type, isType: true).ContainsKey(Key(BuiltInParameter.ANALYTICAL_THERMAL_RESISTANCE)));
     }
