@@ -511,14 +511,22 @@ internal static class FamilyNested
         if (nested.Data.Types is not { Types.Count: > 0 } types || nested.Data.Records is not { } records || nested.Formulas.CheckStored() != null
             || DifferingTextKeys(types).Any(key => Uses(nested, SourceParameterId(types, key))))
             return null;
-        var planes = records.Planes.Select(plane => plane.ElementId).ToHashSet();
-        var alone = records with
+        var planes = records.Planes.ToDictionary(plane => plane.ElementId);
+        var dimensions = records.Dimensions.Where(dimension => dimension.References.All(item => planes.ContainsKey(item.ElementId))).ToList();
+        static bool UnlockedAlignment(FamilyDimensionRecord dimension) => dimension.IsAlignment
+            && dimension.SegmentFlags is [FamilyRules.UnlockedSegmentFlag] && dimension.ParameterIds.All(id => id == -1);
+        // Start with plane data, not the full model's metadata: stripped forms cannot have cuts, hosts or sketch relations.
+        var alone = new FamilyRecords([.. dimensions.Where(dimension => !UnlockedAlignment(dimension))],
+            [], [], [], records.Planes, [], [], [], records.FormulaParameterIds, [])
         {
-            Dimensions = [.. records.Dimensions.Where(dimension => dimension.References.All(item => planes.Contains(item.ElementId)))],
-            Lines = [], Joints = [], Constraints = [], Extrusions = [], Sweeps = [], Revolutions = [], Instances = [], Associations = [],
-            RadialDimensions = [], AngularDimensions = [], ArcEndAngles = [], Arrays = [], Referrers = [], UnsupportedContent = [],
+            SourceIds = records.SourceIds,
         };
         if (FamilyModelBuilder.Build(alone, loaded: true).Model is not { Stays.Count: 0 } built) return null;
+        // Dropping a weak alignment must not turn its free planes into unmentioned planes that appear to stay by default.
+        var placed = built.Places.Keys.Select(key => key.Item1).ToHashSet();
+        if (dimensions.Where(UnlockedAlignment).SelectMany(dimension => dimension.References)
+            .Any(item => !placed.Contains(item.ElementId) && planes[item.ElementId] is not ({ Pinned: true } or { ClassName: "Level" })))
+            return null;
         var model = built with { Equations = [.. built.Equations.Where(equation => !equation.IsWeak)] };
         var saved = ElementMeshes.ValuesOf(types.Types[types.CurrentIndex]);
         if (FamilySolver.Solve(model, saved, asked: [.. model.Places.Values]).Positions is not { } positions
