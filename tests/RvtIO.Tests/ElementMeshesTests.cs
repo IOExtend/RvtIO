@@ -784,6 +784,59 @@ public class ElementMeshesTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void StoredLevelElevationsReplaceCrossReferenceGuessesBeforeWallVotes(bool serial)
+    {
+        const int groupSize = 512;
+        const int crossReferenceOnly = 2 * groupSize + 1;
+        var state = new ParsingState { ArchiveSceneParameters = serial ? _ => { } : null };
+        for (int id = 1; id <= groupSize; id++)
+        {
+            var native = state.NativeParams[(uint)id] = new TfBlockDeserializer.NativeParams();
+            native.Fields["__isLevel"] = 1;
+            native.DoubleFields["__levelElevation"] = 22.5;
+        }
+
+        // Give parallel ranges repeated chances to clear inferred marks at the same time.
+        int trials = serial ? 1 : 20;
+        for (int trial = 0; trial < trials; trial++)
+        {
+            var info = new RevitFileInfo();
+            for (int id = 1; id <= crossReferenceOnly; id++)
+            {
+                info.Elements.Add(new Element
+                {
+                    Id = id, CategoryId = (int)BuiltInCategory.OST_Levels,
+                    Parameters = [new Parameter { Id = -1012107, Value = (int)BuiltInCategory.OST_Levels }],
+                });
+                var wall = new Element { Id = crossReferenceOnly + id, CategoryId = (int)BuiltInCategory.OST_Walls };
+                if (id <= groupSize || id == crossReferenceOnly)
+                {
+                    wall.Parameters.Add(Stored(BuiltInParameter.LEVEL_ELEV, StorageType.Double, 35.0));
+                    wall.SetReferences([id], editable: true);
+                }
+                else
+                {
+                    wall.Parameters.Add(Stored(BuiltInParameter.WALL_BASE_CONSTRAINT, StorageType.ElementId, id));
+                    wall.Geometry = new GeometryData { BoundingBox = [0, 0, 50, 1, 1, 60] };
+                }
+                info.Elements.Add(wall);
+            }
+
+            ElementBuilder.PostProcess(info, state);
+
+            Assert.Equal(Enumerable.Range(groupSize + 1, groupSize + 1), info.InferredLevelElevationIds.Order());
+            for (int id = 1; id <= crossReferenceOnly; id++)
+            {
+                double expected = id <= groupSize ? 22.5 : id == crossReferenceOnly ? 35.0 : 50.0;
+                Assert.Equal(expected, info.Elements[(id - 1) * 2].LookupParameter(BuiltInParameter.LEVEL_ELEV)!.Value);
+                Assert.Equal(id > groupSize, info.InferredLevelElevationIds.Contains(id));
+            }
+        }
+    }
+
     [Fact]
     public void AStairIsRepeatedOnAStoredLevelWhateverItsWallsGive()
     {

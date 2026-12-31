@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Collections.Frozen;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -5582,11 +5583,16 @@ internal static partial class ElementBuilder
         var earlyDomains = sceneOnly && !state.ReadsOwnLayout && deferZeroElementIds && effectsScratch != null
             && Environment.GetEnvironmentVariable("RVTIO_TRACE_ID") == null
             ? new NativeTableDomains(state.ElemClassIdx) : null;
+        var replacedLevelGuesses = info.InferredLevelElevationIds.Count > 0 ? new ConcurrentQueue<int>() : null;
         if (state.ArchiveSceneParameters != null || effectsScratch != null)
             ApplyRange(0, info.Elements.Count);
         else if (info.Elements.Count > 0)
             Parallel.ForEach(System.Collections.Concurrent.Partitioner.Create(0, info.Elements.Count),
                 range => ApplyRange(range.Item1, range.Item2));
+        // Keep the shared set read-only while ranges look up inferred levels.
+        if (replacedLevelGuesses != null)
+            foreach (int id in replacedLevelGuesses)
+                info.InferredLevelElevationIds.Remove(id);
         if (!deferZeroElementIds) Parameter.ResolveZeroElementIds(info, state);
 
         void ApplyRange(int start, int end)
@@ -6267,7 +6273,8 @@ internal static partial class ElementBuilder
                 {
                     Apply(-1007102, StorageType.Double, levelElevation, force: true);
                     // The own record comes after the cross-reference fallback: its stored elevation places the copies.
-                    info.InferredLevelElevationIds.Remove(e.Id);
+                    if (replacedLevelGuesses != null && info.InferredLevelElevationIds.Contains(e.Id))
+                        replacedLevelGuesses.Enqueue(e.Id);
                 }
                 if (JsonReadFacts.StoredLevelName(stringFields, state.ReadsOwnLayout) is { } levelName
                     && !string.IsNullOrWhiteSpace(levelName))
