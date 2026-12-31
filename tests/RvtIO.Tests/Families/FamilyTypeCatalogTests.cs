@@ -269,6 +269,24 @@ public class FamilyTypeCatalogTests
     }
 
     [Theory]
+    [InlineData("GENERAL", true)]
+    [InlineData("MILLIMETERS", false)]
+    [InlineData("CUBITS", false)]
+    [InlineData("", false)]
+    public void AWholeNumberColumnRequiresADimensionlessUnit(string unit, bool accepted)
+    {
+        var made = Made($",Count##NUMBER##{unit}\nnew,3");
+
+        var row = Assert.Single(made.Rows);
+        if (accepted) Assert.Equal(3, Of(row, Count));
+        else
+        {
+            Assert.Equal("catalog-column", row.Refusal?.Code);
+            Assert.Empty(made.Added);
+        }
+    }
+
+    [Theory]
     [InlineData("Width##LENGTH##MILLIMETERS", "\"1,5\"", "is not a number")]
     [InlineData("Count##OTHER##", "1.5", "not a whole number")]
     [InlineData("Finish##OTHER##", "Gold", "does not name one element")]

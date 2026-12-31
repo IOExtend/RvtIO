@@ -463,6 +463,7 @@ internal static class FamilyTypeCatalog
             else if (held.StorageType == StorageType.Integer)
             {
                 if (!other && column.Spec != "NUMBER") return No($"the column {column.Name} is a {column.Spec} and the parameter a whole number");
+                if (!other && column.Unit != "GENERAL") return No($"the whole-number column {column.Name} requires the GENERAL unit");
             }
             else if (!other) return No($"the column {column.Name} is a {column.Spec} and the parameter no measure");
             else if (held.StorageType == StorageType.ElementId)
