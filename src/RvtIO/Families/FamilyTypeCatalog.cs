@@ -241,8 +241,13 @@ internal static class FamilyTypeCatalog
         // Which type Revit puts the cells of a row over has not been measured: it has to be the same whichever it is.
         var listed = targets.OfType<Target>().Select(target => target.Key).ToHashSet();
         var reporting = declarations.Where(pair => pair.Value.Reporting).Select(pair => pair.Key).ToHashSet();
+        // StoredAlike tolerates small differences in reals; a formula can magnify even those differences.
+        bool SameBaseValue(Parameter parameter) => types.StoredAlike.Contains(parameter.Id)
+            && (parameter.StorageType != StorageType.Double || parameter.Value is double value
+                && savedById.GetValueOrDefault(parameter.Id)?.Value is double savedValue
+                && BitConverter.DoubleToInt64Bits(value) == BitConverter.DoubleToInt64Bits(savedValue));
         if (types.Types.SelectMany(type => type.Parameters).FirstOrDefault(parameter => !listed.Contains(parameter.Id)
-                && !driven.Contains(parameter.Id) && !reporting.Contains(parameter.Id) && !types.StoredAlike.Contains(parameter.Id)) is { } unlike)
+                && !driven.Contains(parameter.Id) && !reporting.Contains(parameter.Id) && !SameBaseValue(parameter)) is { } unlike)
             return Refused(table, new("catalog-base",
                 $"the stored types differ in {unlike.Definition.Name ?? Invariant(unlike.Id)}, which the catalogue does not list"));
 

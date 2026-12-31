@@ -155,6 +155,53 @@ public sealed partial class ParameterFormulaEvaluatorTests
     private static object? Given(FamilyTypeCatalog.Made made, int parameter) =>
         Assert.Single(made.Rows).Type!.Parameters.Single(item => item.Id == parameter).Value;
 
+    [Theory]
+    [InlineData(1.0000000005, false, null)]
+    [InlineData(1.0000000005, true, 8.0)]
+    [InlineData(1.0, false, 3.0)]
+    public void AnOmittedFormulaInputMustBeIdenticalAcrossStoredTypes(double otherInput, bool listed, double? expected)
+    {
+        const int count = 105;
+        var (walk, root) = Tree(new Binary(Add, new Num(3),
+            new Binary(Multiply, new Binary(Subtract, new Ref(In), new Num(1)), new Num(1e10))));
+        var formulas = new FamilyFormulas(Walker, walk, new Dictionary<long, FamilyFormulas.Row>
+        {
+            [In] = new(In, StorageType.Double, null, false, new(1)) { Name = "In", SpecType = NumberSpec },
+            [Out] = new(Out, StorageType.Double, root, false, new(3)),
+            [count] = new(count, StorageType.Integer, null, false, new(2)) { Name = "Count" },
+        }, []);
+        RvtFamilyType Base(string name, double input) => new(name,
+        [
+            new() { Id = In, StorageType = StorageType.Double, Value = input },
+            new() { Id = Out, StorageType = StorageType.Double, Value = 3 + (input - 1) * 1e10 },
+            new() { Id = count, StorageType = StorageType.Integer, Value = 2 },
+        ]);
+        // The reader's general-purpose comparison treats these nearby inputs as alike.
+        var types = new RvtFamilyTypes(0, [Base("saved", 1), Base("other", otherInput)])
+        {
+            StoredAlike = new HashSet<long> { In, count },
+        };
+        var (table, error) = FamilyTypeCatalog.Parse(listed
+            ? ",Count##OTHER##,In##NUMBER##GENERAL\nnew,4,1.0000000005"u8.ToArray()
+            : ",Count##OTHER##\nnew,4"u8.ToArray());
+        Assert.Null(error);
+
+        var made = FamilyTypeCatalog.Synthesize(table!, types, formulas, [], null, id => (int)id, key => key);
+        if (expected is double output)
+        {
+            Assert.Null(made.Error);
+            Assert.Equal(listed ? otherInput : 1, Given(made, In));
+            Assert.Equal(output, (double)Given(made, Out)!, 6);
+        }
+        else
+        {
+            var row = Assert.Single(made.Rows);
+            Assert.Equal("catalog-base", row.Refusal?.Code);
+            Assert.Null(row.Type);
+            Assert.Empty(made.Added);
+        }
+    }
+
     // A key that is huge is compared as a number too: only the row of its own size is that size.
     [Theory]
     [InlineData("9e307", 3.0)]
