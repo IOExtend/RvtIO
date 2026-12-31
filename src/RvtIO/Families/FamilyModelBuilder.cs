@@ -306,6 +306,8 @@ internal static class FamilyModelBuilder
         // The groups that stay where they are stored, by their nodes, and the oldest element of each, which holds it. A group whose
         // oldest is of a kind Revit was seen to hold it (Verified) stays where it is stored all the same but refuses no type.
         private readonly List<(List<int> Nodes, int Oldest, bool Verified)> _stays = [];
+        // The stays of unlocked alignments, each dropped where other relations place both its sides.
+        private readonly HashSet<List<int>> _unlocked = [];
         // Those of the profiles of loaded families, laid into the model (see Lay); the sweep holds each.
         private readonly List<FamilyStay> _laidStays = [];
         private readonly Dictionary<int, FamilyHeldPlane> _heldPlanes = [];
@@ -411,10 +413,10 @@ internal static class FamilyModelBuilder
         private readonly HashSet<int> _stood = [];
         // The members of the arrays read, by group: the array, the index of the member along it and its one instance.
         private readonly Dictionary<int, (FamilyArrayRecord Array, int Index, FamilyInstanceRecord Instance)> _arrayGroups = [];
-        // The same for the radial arrays read, by group, and the arrays by id with the parameter that labels the radius (-1 for none).
+        // The same for the radial arrays read, by group, and the arrays by id with the parameter that labels the radius, if any.
         private readonly Dictionary<int, (FamilyRadialArrayRecord Array, int Index, FamilyInstanceRecord Instance)> _radialGroups = [];
         private readonly Dictionary<int, FamilyRadialArrayRecord> _radialArrays = [];
-        private readonly Dictionary<int, long> _radiusLabels = [];
+        private readonly Dictionary<int, long?> _radiusLabels = [];
         // The dimensions that keep the members of an array equally spaced.
         private readonly HashSet<int> _spacings = records.Dimensions.Where(dimension => dimension.SpacesArray)
             .Select(dimension => dimension.Id).ToHashSet();
@@ -623,9 +625,8 @@ internal static class FamilyModelBuilder
                 else if (_lines.Values.Where(line => line.SketchId == splitter.TargetId).ToList() is [{ Arc: not null } ring]
                     && Enumerable.Range(0, 3).All(i => Math.Abs(ring.Start[i] - ring.End[i]) <= Tolerance))
                     _ringSplitters.Add(splitter.RecordId);
-            // A splitter cuts a face into regions, which this does not draw: a mark that paints a face may paint one of them,
-            // and which marks are live is not read.
-            if ((_splitters.Count > 0 || _ringSplitters.Count > 0) && records.HasPaint) throw Unsupported("paint of the faces of a split combination");
+            // A splitter cuts a face into regions, which this does not draw: a mark that paints a face may paint one of them.
+            if ((_splitters.Count > 0 || _ringSplitters.Count > 0) && records.HasPaint && !records.PaintIsDead) throw Unsupported("paint of the faces of a split combination");
             var axes =_extrusions.Values.ToDictionary(extrusion => extrusion.Id, extrusion => Checking(extrusion.Id, () => CheckProfile(extrusion)));
             foreach (var blendPath in _extrusions.Values.Select(extrusion => extrusion.Blend?.Swept).OfType<FamilySweptPath>())
             {
@@ -4027,10 +4028,10 @@ internal static class FamilyModelBuilder
         {
             var alignment = records.Dimensions.FirstOrDefault(dimension => dimension.Id == source);
             var others = alignment?.References.Where(other => other.ElementId != import).ToList();
-            // A partner that is an import itself would name no place, and asking for its place would ask for this one in turn.
+            // A partner that is an import or a model text itself would name no place, and asking for its place would ask for this one in turn.
             if (reference.SubTag != -1 || alignment is not { IsAlignment: true, SegmentFlags: [FamilyRules.LockedSegmentFlag] }
                     || alignment.SegmentValues is not [var gap] || Math.Abs(gap) > Tolerance || others is not [var partner]
-                    || records.Imports!.Contains(partner.ElementId))
+                    || records.Imports!.Contains(partner.ElementId) || _texts.ContainsKey(partner.ElementId))
                 throw Unrecognized($"reference of {source} to tag {reference.GeometryTag} of element {import}");
             int node = Resolve(partner, axis, source);
             if (double.IsNaN(_nodes[node].Stored)) throw Unsupported($"reference of {source} to tag {reference.GeometryTag} of element {import}");
@@ -4146,15 +4147,23 @@ internal static class FamilyModelBuilder
         {
             foreach (var array in records.RadialArrays)
             {
+                var dimensions = records.RadialDimensions ?? [];
+                // A radius dimension may only measure. Even without it, the placements are only known for the saved count.
+                int radiusDimensions = dimensions.Count(radial => radial.Arc.ElementId == array.Id);
+                if (array.CountParameterId == null && radiusDimensions == 0) continue;
                 var members = array.Groups.Select(group => records.Referrers
                     .Where(r => r is { ClassName: "ElementGroup", Field: FamilyEmptyContent.GroupMemberField } && r.RecordId == group)
                     .Select(r => _instances.GetValueOrDefault(r.TargetId)).ToList()).ToList();
-                // An array that no dimension measures changes with no label of a type: its members stand where the file has them.
-                if (records.RadialDimensions?.Any(radial => radial.Arc.ElementId == array.Id) != true) continue;
                 if (members.All(held => held.All(instance => instance is { Shown: false }))) continue;
                 var refused = Unsupported($"radial array {array.Id}");
                 if (array.Groups.Count < 2 || members.Any(held => held is not [{ Shown: true }])) throw refused;
                 var instances = members.Select(held => held[0]!).ToList();
+                if (radiusDimensions == 0)
+                {
+                    // Only the count is driven. Keep the stored stands without imposing the radius solver's frame.
+                    Register();
+                    continue;
+                }
                 var (circle, first) = (array.Circle, instances[0]);
                 double[] normal = [circle.XAxis[1] * circle.YAxis[2] - circle.XAxis[2] * circle.YAxis[1],
                     circle.XAxis[2] * circle.YAxis[0] - circle.XAxis[0] * circle.YAxis[2],
@@ -4164,7 +4173,6 @@ internal static class FamilyModelBuilder
                     || Math.Abs(normal.Sum(c => c * c) - 1) > Tolerance
                     || instances.Any(instance => instance.SymbolId != first.SymbolId || instance.MasterSymbolId != first.MasterSymbolId
                         || instance.HostId != first.HostId || instance.Host != first.Host
-                        || _arrayGroups.Values.Any(other => other.Instance.Id == instance.Id)
                         || records.CutForms.Values.Any(cutters => cutters.Contains(instance.Id))))
                     throw refused;
                 // The turn of a vector about the axis through the centre by an angle, counter-clockwise looking against the normal.
@@ -4186,17 +4194,27 @@ internal static class FamilyModelBuilder
                     bool stands = Enumerable.Range(0, 3).All(i => Math.Abs(circle.Center[i] + place[i] - instance.Origin[i]) <= Tolerance)
                         && Enumerable.Range(0, 3).All(column => Enumerable.Range(0, 3).All(row => Math.Abs(
                             (array.TurnsMembers ? Turn(first.Basis[column], angle) : first.Basis[column])[row] - instance.Basis[column][row]) <= Tolerance));
-                    if (!stands || !_radialGroups.TryAdd(array.Groups[index], (array, index, instance))) throw refused;
+                    if (!stands) throw refused;
                 }
                 var ids = array.Groups.Concat(instances.Select(instance => instance.Id)).Append(array.Id).ToHashSet();
-                // The one dimension of the radius; no other relation names the array, a group or a member.
-                if (records.RadialDimensions?.Count(radial => radial.Arc.ElementId == array.Id) != 1
-                    || records.RadialDimensions.Any(radial => radial.Arc.ElementId != array.Id && ids.Contains(radial.Arc.ElementId))
+                // At most one dimension of the radius; no other relation names the array, a group or a member.
+                if (radiusDimensions > 1
+                    || dimensions.Any(radial => radial.Arc.ElementId != array.Id && ids.Contains(radial.Arc.ElementId))
                     || records.Dimensions.Any(dimension => dimension.References.Any(reference => ids.Contains(reference.ElementId)))
                     || Angles.Any(angle => angle.References.Any(reference => ids.Contains(reference.ElementId)))
                     || records.ArcAlignments.Any(alignment => ids.Contains(alignment.First.ElementId) || ids.Contains(alignment.Second.ElementId)))
                     throw Unrecognized($"dimensions of radial array {array.Id}");
-                _radialArrays.Add(array.Id, array);
+                Register();
+
+                void Register()
+                {
+                    var occupied = _arrayGroups.Values.Select(member => member.Instance.Id)
+                        .Concat(_radialGroups.Values.Select(member => member.Instance.Id)).ToHashSet();
+                    for (int index = 0; index < instances.Count; index++)
+                        if (!occupied.Add(instances[index].Id) || !_radialGroups.TryAdd(array.Groups[index], (array, index, instances[index])))
+                            throw refused;
+                    _radialArrays.Add(array.Id, array);
+                }
             }
         }
 
@@ -4348,6 +4366,19 @@ internal static class FamilyModelBuilder
                 return Math.Abs(Turned(line.Direction)[axis]) <= Tolerance ? HeldNode(instance, tag, axis, Turned(line.Origin)[axis], what)
                     : throw Unsupported(what);
             }
+            // A face or an edge of a form that the type of the symbol hides is not stored: it lies where the other reference of the locked
+            // alignment that names it lies in the saved type. A type that gives the instance other numbers is refused (HoldSymbol).
+            // A partner that may be placed by an alignment itself could ask for this place in turn, without end: none is read.
+            if (symbol.FormParts.ContainsKey(tag) && records.Dimensions.FirstOrDefault(dimension => dimension.Id == source)
+                    is { IsAlignment: true, SegmentFlags: [FamilyRules.LockedSegmentFlag], SegmentValues: [var gap] } alignment
+                && Math.Abs(gap) <= Tolerance && alignment.References.Where(other => other.ElementId != instance.Id).ToList() is [var partner]
+                && !_instances.ContainsKey(partner.ElementId) && !_texts.ContainsKey(partner.ElementId)
+                && records.Imports?.Contains(partner.ElementId) != true)
+            {
+                double at = _nodes[Resolve(partner, axis, source)].Stored;
+                string what = $"form part {tag} of instance {instance.Id} measured by {source}";
+                return !double.IsNaN(at) ? HeldNode(instance, tag, axis, at - instance.Origin[axis], what) : throw Unsupported(what);
+            }
             throw Unrecognized($"reference of {source} to tag {tag} of element {instance.Id}");
         }
 
@@ -4361,7 +4392,8 @@ internal static class FamilyModelBuilder
             if (_keys.TryGetValue(key, out int known)) return Root(known);
             var others = alignment?.References.Where(other => other.ElementId != text.Id).ToList();
             if (reference.SubTag != -1 || alignment is not { IsAlignment: true, SegmentFlags: [FamilyRules.LockedSegmentFlag] }
-                    || alignment.SegmentValues is not [var gap] || Math.Abs(gap) > Tolerance || others is not [var partner])
+                    || alignment.SegmentValues is not [var gap] || Math.Abs(gap) > Tolerance || others is not [var partner]
+                    || _texts.ContainsKey(partner.ElementId)) // it would ask for this place in turn
                 throw Unrecognized($"reference of {source} to tag {reference.GeometryTag} of element {text.Id}");
             double at = _nodes[Resolve(partner, axis, source)].Stored;
             if (double.IsNaN(at)) throw Unsupported($"reference of {source} to tag {reference.GeometryTag} of element {text.Id}");
@@ -4842,7 +4874,8 @@ internal static class FamilyModelBuilder
 
         /// <summary>The coordinate along <paramref name="axis"/> of the point an instance stands at. An instance on a work plane
         /// stands as far from what the plane follows as it stood, unless an alignment moves it off; one on a plane that follows
-        /// nothing keeps its place, as does one that turns with a revolution (<see cref="FindStand"/>).</summary>
+        /// nothing keeps its place unless it is moved off the same way, which a pinned one is not. One that turns with a revolution keeps it too
+        /// (<see cref="FindStand"/>).</summary>
         private int OriginNode(FamilyInstanceRecord instance, int axis)
         {
             int node = Keyed(("origin", instance.Id, axis), instance.Origin[axis], instance.Id);
@@ -4881,7 +4914,9 @@ internal static class FamilyModelBuilder
                     _equations.Add(new([(node, 1), (followed, -1)], null, 1, instance.Origin[axis] - _nodes[followed].Stored,
                         instance.Id, true, WorkPlane: true));
                 }
-                else _nodes[Root(node)].Anchored = true;
+                // A pinned one is not moved by anything.
+                else if (instance.Pinned) _nodes[Root(node)].Anchored = true;
+                else _equations.Add(new([(node, 1)], null, 1, instance.Origin[axis], instance.Id, true, WorkPlane: true));
             }
             return Root(node);
         }
@@ -6044,7 +6079,7 @@ internal static class FamilyModelBuilder
             int times = HoldRadial(radial, radius);
             if (!(Math.Abs(radial.Value - times * array.Circle.Radius) <= Tolerance) || radial.Driven && radial.ParameterId == -1)
                 throw Unrecognized($"value of dimension {id}");
-            _radiusLabels.Add(array.Id, radial.ParameterId);
+            _radiusLabels.Add(array.Id, radial.ParameterId == -1 ? null : radial.ParameterId);
             var circle = array.Circle;
             double[] normal = [circle.XAxis[1] * circle.YAxis[2] - circle.XAxis[2] * circle.YAxis[1],
                 circle.XAxis[2] * circle.YAxis[0] - circle.XAxis[0] * circle.YAxis[2],
@@ -7413,13 +7448,17 @@ internal static class FamilyModelBuilder
         }
 
         // An imported drawing stands where the file has it: nothing may tie it to a place, and a parameter may only show or hide
-        // it. A dimension to it is refused as a reference to an element that takes no part.
+        // it. A dimension to it is refused as a reference to an element that takes no part. So does a free form, whose faces
+        // a dimension or an alignment could drag: nothing may refer to it at all.
         private void CheckImports()
         {
             foreach (int id in records.Imports ?? new HashSet<int>())
             {
                 if (records.Referrers.FirstOrDefault(r => r.RecordId == id && !FamilyRules.TiesNoImport(r.Field)) is { } tie)
                     throw Unrecognized($"{tie.Field} of import {id}");
+                if (records.FreeForms.Contains(id)
+                    && records.Referrers.FirstOrDefault(r => r.TargetId == id && r.RecordId != id) is { } use)
+                    throw Unrecognized($"{use.Field} of element {use.RecordId} to free form {id}");
                 if (records.Associations.FirstOrDefault(a => a.ElementId == id
                         && a.ElementPropertyId != (long)BuiltInParameter.IS_VISIBLE_PARAM) is { } driven)
                     throw Unrecognized($"association {driven.ElementPropertyId} of element {id}");
@@ -7930,7 +7969,9 @@ internal static class FamilyModelBuilder
                 // side, so what it holds is not known: both sides stay where they are, and a type that moves one is refused.
                 if (dimension.IsAlignment && dimension.SegmentFlags[i] == FamilyRules.UnlockedSegmentFlag)
                 {
-                    _stays.Add(([nodes[i], nodes[i + 1]], dimension.Id, false));
+                    List<int> sides = [nodes[i], nodes[i + 1]];
+                    _unlocked.Add(sides);
+                    _stays.Add((sides, dimension.Id, false));
                     continue;
                 }
                 (int, int)[] length = [(nodes[i + 1], 1), (nodes[i], -1)];
@@ -8225,10 +8266,15 @@ internal static class FamilyModelBuilder
                         foreach (int node in holders[i]) otherHolders[roots[node]] = mark;
                 bool Anchored(int root) => _nodes[root].Anchored || otherHolders[root] == mark;
                 var asked = candidates[candidate].Nodes.Select(node => roots[node]).Distinct().ToList();
+                var (model, queries) = ConnectedPlaces(asked, Anchored);
+                return !Undetermined(model, queries);
+            }
+            (FamilyModel Model, int[] Queries) ConnectedPlaces(List<int> asked, Func<int, bool> anchored)
+            {
                 var reachable = new HashSet<int>();
                 var pending = new Queue<int>();
                 foreach (int root in asked)
-                    if (reachable.Add(root) && !Anchored(root)) pending.Enqueue(root);
+                    if (reachable.Add(root) && !anchored(root)) pending.Enqueue(root);
                 var connected = new List<int>();
                 var seen = new HashSet<int>();
                 while (pending.Count > 0)
@@ -8239,7 +8285,7 @@ internal static class FamilyModelBuilder
                         if (!seen.Add(e)) continue;
                         connected.Add(e);
                         foreach (int next in equationPlaces[e])
-                            if (reachable.Add(next) && !Anchored(next)) pending.Enqueue(next);
+                            if (reachable.Add(next) && !anchored(next)) pending.Enqueue(next);
                     }
                 }
                 connected.Sort();
@@ -8248,13 +8294,12 @@ internal static class FamilyModelBuilder
                 var componentPlaces = connected.SelectMany(e => equationPlaces[e]).Concat(asked).Distinct().OrderBy(place => place).ToList();
                 var index = new Dictionary<int, int>(componentPlaces.Count);
                 for (int i = 0; i < componentPlaces.Count; i++) index[componentPlaces[i]] = i;
-                var variables = componentPlaces.Select(place => new FamilyVariable(_nodes[place].Stored, Anchored(place))).ToList();
+                var variables = componentPlaces.Select(place => new FamilyVariable(_nodes[place].Stored, anchored(place))).ToList();
                 var equations = connected.Select(e => strong[e] with
                 {
                     Terms = [.. strong[e].Terms.Select(term => new FamilyTerm(index[term.Variable], term.Coefficient))],
                 }).ToList();
-                var model = new FamilyModel(variables, equations, []);
-                return !Undetermined(model, [.. asked.Select(root => index[root])]);
+                return (new FamilyModel(variables, equations, []), [.. asked.Select(root => index[root])]);
             }
             var followed = new HashSet<int>();
             for (int i = 0; i < candidates.Count; i++)
@@ -8284,6 +8329,23 @@ internal static class FamilyModelBuilder
                     _stays.Add(([.. group.Union(ends)], oldest, false));
                 }
                 else _stays.Add(([.. group], oldest, Verified(oldest)));
+            }
+            // The sides of an unlocked alignment that other strong relations place go where those put them: nothing is left for
+            // the alignment to hold. All sides are asked in one pass: many alignments can hang from the same free place, and
+            // solving for each would eliminate its relations again every time.
+            if (_unlocked.Count > 0)
+            {
+                var asked = _stays.Where(stay => _unlocked.Contains(stay.Nodes) && stay.Nodes.All(node => incident[roots[node]] != null))
+                    .SelectMany(stay => stay.Nodes).Select(node => roots[node]).Distinct().ToList();
+                if (asked.Count > 0)
+                {
+                    var (places, queries) = ConnectedPlaces(asked, root => _nodes[root].Anchored);
+                    var any = places.Equations.SelectMany(equation => new[] { equation.ParameterId, equation.TrigParameterId }).OfType<long>()
+                        .Distinct().ToDictionary(id => id, _ => 0.0);
+                    var determined = FamilySolver.Determined(places, any, queries);
+                    var determinedRoots = asked.Where((_, i) => determined.Contains(queries[i])).ToHashSet();
+                    _stays.RemoveAll(stay => _unlocked.Contains(stay.Nodes) && stay.Nodes.All(node => determinedRoots.Contains(roots[node])));
+                }
             }
             // What stays only for want of a relation that holds it would stay by the left-out dimension too, or move with it.
             // A group that follows a profile is placed by it, not by what holds it where it is stored: the dimension may still be what moves it.
@@ -8625,12 +8687,12 @@ internal static class FamilyModelBuilder
                 Cutter = records.CutForms.Values.Any(cutters => cutters.Contains(member.Instance.Id)),
                 BetweenRead = readBetween.Contains(member.Array.Id),
             });
-            // A radial array places its members between the first and last, and needs a positive radius.
+            // A radial array places its members at the stored angles. Only a label that drives the radius needs a value.
             foreach (var member in _radialGroups.Values)
                 members.Add(member.Instance.Id, new FamilyArrayPlace(member.Array.Id, member.Array.CountParameterId, member.Index,
                     member.Array.Groups.Count, true)
                 {
-                    RadiusParameterId = _radiusLabels[member.Array.Id] == -1 ? null : _radiusLabels[member.Array.Id],
+                    RadiusParameterId = _radiusLabels.GetValueOrDefault(member.Array.Id),
                     BetweenRead = readBetween.Contains(member.Array.Id),
                 });
             IEnumerable<int> FixedBy(FamilyStandTurn stand) =>

@@ -8,10 +8,29 @@ API between minor releases.
 
 ### Added
 
+- The types shaped as the saved one are computed for a family whose imported drawing shows flat filled faces, and hold those faces.
+- A free form solid that nothing in the family refers to no longer refuses the types: it is drawn as the file stores it,
+  shown where a type shows it.
+- A loaded family that holds an instance which cannot be computed, and gives it no number, is computed with the faces its own
+  document stores for that instance; before, the instance of the loaded family was refused.
+- An unlocked alignment no longer refuses the types that move its sides where other relations place both of them.
+- An imported drawing of curves only no longer counts as content of a family that cannot be read, so the types shaped as the saved one are computed.
+- A family with a face splitter and paint marks is computed when every mark is on a combination and names no face in its history, so
+  none of them is drawn; before, any mark refused the family.
+- A type that gives a nested instance a symbol that no type of its loaded family is like is computed when the symbol holds every
+  number of a type, and an extrusion that the saved type hides is drawn in the style of a like form or of its built-in category.
 - Every type of a family nothing of which can be drawn in any type, such as a family of 2D content only, is computed as empty;
   before, a relation of that content could refuse the type.
 - The types of a family are now computed, in C# and in the page, in these further cases; before, such a family kept the shape
   stored for every type:
+  - A locked alignment to a face or an edge of an instance that the type of the instance hides: the instance goes with it.
+  - A dimension labelled with a reporting parameter that no formula or association reads only measures: it holds
+    nothing, whatever number a type stores for the parameter.
+  - An instance that no type shows and that holds planes of the family places them by the reference planes of its
+    loaded family and the locked and labelled relations among them, when the rest of that family is not computed.
+  - A loaded family whose faces store another material than its own, where the parameter of the form holds none, is
+    computed.
+  - A member of a combination that is not read and that nothing can move is joined by the faces the file stores for it.
   - An instance that no type shows and that stretches with the planes of the family it is locked to (its symbol has them another
     distance apart than the symbol it was made from) no longer holds those planes where they are saved, where each of them
     stands or is driven by the planes it is measured to.
@@ -31,6 +50,12 @@ API between minor releases.
 
 ### Fixed
 
+- A family with a model text aligned to another model text or to an imported drawing is refused instead of overflowing the stack.
+- More types of families that hold loaded families are computed: a size table column in kilograms per metre is read; an
+  empty cell of a number column no longer refuses a lookup of a size the table lacks; the default elevation no longer
+  tells the types of a loaded family apart; a text that differs between those types is taken from the symbol of the
+  instance; a tiny round shape whose stored faces repeat a corner is matched; and an alignment moves an instance off a
+  work plane that follows nothing.
 - A family type is no longer refused because the two stored copies of a material differ, in a fill pattern for example:
   a material holds no relation of the family and moves no face.
 - The families loaded into a family of a newer file, which names the 64-bit id of each loaded document for its width, are linked

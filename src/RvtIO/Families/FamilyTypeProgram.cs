@@ -134,6 +134,13 @@ internal static class FamilyTypeProgram
                 .SelectMany(face => insideGiven.Select(type => type.TryGetValue(instance.Key, out var item)
                     && item.Variant == null && item.Given.Values != null
                     ? (int)item.Given.Values[face.Parameter!.Value] : 0))))
+            // The instances inside a loaded family that are taken from its document have the material of their faces, or take one
+            // by a parameter of that family.
+            .Concat(shapes.SelectMany(shape => shape.Kept).SelectMany(kept => kept.Instance.Faces.Select(face =>
+                materialOf(kept.Finish == null ? face : ElementMeshes.Finished(face, null)))))
+            .Concat(given.SelectMany(type => type.Values).Where(item => item.Variant == null && item.Given.Values != null)
+                .SelectMany(item => item.State.Shape.Kept.Where(kept => kept.Finish != null && item.Given.Values!.ContainsKey(kept.Finish.Value))
+                    .Select(kept => (int)item.Given.Values![kept.Finish!.Value])))
             // The faces of another loaded family take their materials by the parameters of that family.
             .Concat(given.SelectMany(type => type.Values).Concat(insideGiven.SelectMany(type => type.Values))
                 .Where(item => item.Variant != null && item.Given.Values != null)
@@ -237,7 +244,8 @@ internal static class FamilyTypeProgram
                         if (own == null) Refusal(refusal!);
                         else
                         {
-                            Values("values", ReadBy(chosenState.Shape.Model).Where(own.ContainsKey).Select(id => KeyValuePair.Create(id, own[id])));
+                            Values("values", ReadBy(chosenState.Shape.Model).Concat(chosenState.Shape.Kept.Select(kept => kept.Finish).OfType<long>())
+                                .Distinct().Where(own.ContainsKey).Select(id => KeyValuePair.Create(id, own[id])));
                             // What it gives the instances inside it.
                             if (state.Shape.Inner != null)
                             {
@@ -458,6 +466,36 @@ internal static class FamilyTypeProgram
                 if (cutter != null) json.WriteNumber("owner", cutter.Link.OwnerId);
                 // The form that stands for the face the family is placed on is not drawn (NestedShape.StandIn).
                 if (cutter?.StandIn is int standIn) json.WriteNumber("standIn", standIn);
+                // The instances inside it that are taken as its document stores them, each with its faces and their material.
+                if (cutter?.Kept.ToList() is { Count: > 0 } keeping)
+                {
+                    json.WriteStartArray("taken");
+                    foreach (var (inner, instance, finish) in keeping)
+                    {
+                        json.WriteStartObject();
+                        json.WriteNumber("id", inner.ElementId);
+                        Optional("finish", finish);
+                        json.WriteStartArray("faces");
+                        foreach (var face in ElementMeshes.KeptFaces(instance, facetsPerTurn > 0))
+                        {
+                            json.WriteStartObject();
+                            json.WriteNumber("material", materialOf(finish == null ? face : ElementMeshes.Finished(face, null)));
+                            Ring("outer", face.OuterVertices!);
+                            if (face.InnerVertices is { } holes)
+                            {
+                                json.WriteStartArray("inner");
+                                foreach (var hole in holes) Ring(null, hole);
+                                json.WriteEndArray();
+                            }
+                            else json.WriteNull("inner");
+                            Ring("normal", [face.Normal]);
+                            json.WriteEndObject();
+                        }
+                        json.WriteEndArray();
+                        json.WriteEndObject();
+                    }
+                    json.WriteEndArray();
+                }
                 json.WriteStartArray("stored");
                 foreach (var variable in written.Variables) Number(null, variable.Stored);
                 json.WriteEndArray();
@@ -813,7 +851,7 @@ internal static class FamilyTypeProgram
                     }
                     json.WriteEndArray();
                 }
-                if (cutter is { Imports.Count: > 0 }) json.WriteBase64String("imports", PackedImports(cutter));
+                if (cutter is { Imports.Count: > 0 }) json.WriteBase64String("imports", PackedImports(cutter, facetsPerTurn > 0));
                 json.WriteStartArray("placements");
                 foreach (var placement in written.Placements)
                 {
@@ -918,9 +956,9 @@ internal static class FamilyTypeProgram
 
     // Gzip of little-endian data: the face count, then each face's form, index, normal and rings. Keep the material slot for
     // compatibility with older data; -1 tells the page to use the placement's face table.
-    private static byte[] PackedImports(NestedShape shape)
+    private static byte[] PackedImports(NestedShape shape, bool smooth)
     {
-        var faces = shape.Imports.SelectMany(import => shape.Stored[import].Select((face, number) => (import, number, face))).ToList();
+        var faces = shape.ImportFaces(smooth).ToList();
         var packed = new MemoryStream();
         using (var gzip = new GZipStream(packed, CompressionLevel.Optimal, leaveOpen: true))
         using (var writer = new BinaryWriter(gzip))

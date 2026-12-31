@@ -18,6 +18,7 @@ public sealed class ParameterMeasurementTests
     [Theory]
     [InlineData("autodesk.unit.unit:general-1.0.1", 1.0)]
     [InlineData("autodesk.unit.unit:millimeters-1.0.1", 0.001 / 0.3048)]
+    [InlineData("autodesk.unit.unit:kilogramsPerMeter-1.0.1", 0.3048)]
     [InlineData("autodesk.unit.unit:gradians-1.0.1", null)]
     public void AUnitGivesHowManyInternalUnitsItIs(string unit, double? factor) =>
         Assert.Equal(factor, ParameterMeasurement.InternalPerUnit(unit));

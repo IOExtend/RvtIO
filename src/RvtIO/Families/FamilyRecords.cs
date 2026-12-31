@@ -208,6 +208,12 @@ internal sealed record FamilyExtrusionRecord(int Id, int SketchId, double Start,
 
     /// <summary>The normal of the sketch itself, where <c>PlaneNormal</c> may be the opposite of it; null when they are one.</summary>
     public double[]? SketchNormal { get; init; }
+
+    /// <summary>The category and the material the file stores for the extrusion (<c>GenSweep.m_categoryId</c>, <c>m_materialId</c>),
+    /// -1 for none; null where the extrusion is not read from them.</summary>
+    public long? CategoryId { get; init; }
+
+    public long? MaterialId { get; init; }
 }
 
 /// <summary>What a blend has besides an extrusion (<see cref="FamilyExtrusionRecord.Blend"/>): the sketch of its top profile,
@@ -388,6 +394,10 @@ internal sealed record FamilyInstanceRecord(int Id, int SymbolId, int MasterSymb
     public bool DrawsNothing { get; init; }
 }
 
+/// <summary>A face, or an edge, of a form of a loaded family: the number of the form in its family table and the tag of the face or
+/// edge in the form.</summary>
+internal readonly record struct FamilyFormPart(long Number, int Tag, bool Edge);
+
 /// <summary>A symbol of a loaded family: the id of its family in the file, the host parameters its parameters are associated
 /// with (<c>ElementPropertyId</c> is the id of the parameter in the file, <c>FamilyParameterId</c> the key of the host
 /// parameter), and its reference planes by geometry tag.</summary>
@@ -422,6 +432,10 @@ internal sealed record FamilySymbolRecord(int Id, long FamilyId, IReadOnlyList<F
     /// there, as the history of the symbol says it (<see cref="FamilyRecords.Numbered"/>).</summary>
     public IReadOnlyDictionary<int, long> PlaneNumbers { get; init; } = new Dictionary<int, long>();
 
+    /// <summary>By geometry tag, a face or an edge of a form of the loaded family, as the history of the symbol says it. The symbol
+    /// stores none where its type hides the form.</summary>
+    public IReadOnlyDictionary<int, FamilyFormPart> FormParts { get; init; } = new Dictionary<int, FamilyFormPart>();
+
     /// <summary>As <see cref="PlaneNumbers"/>, for the elements whose curves the symbol has as reference lines.</summary>
     public IReadOnlyDictionary<int, long> LineNumbers { get; init; } = new Dictionary<int, long>();
 }
@@ -451,6 +465,9 @@ internal sealed record FamilyRecords(IReadOnlyList<FamilyDimensionRecord> Dimens
     IReadOnlyList<FamilyAngularDimension>? AngularDimensions = null, IReadOnlySet<int>? UndrawnForms = null,
     IReadOnlySet<int>? Imports = null, IReadOnlyList<FamilySweepRecord>? Sweeps = null)
 {
+    /// <summary>The <see cref="Imports"/> that are free forms.</summary>
+    public IReadOnlySet<int> FreeForms { get; init; } = new HashSet<int>();
+
     /// <summary>Source IDs of elements whose local keys do not preserve their identity.</summary>
     public IReadOnlyDictionary<int, long> SourceIds { get; init; } = new Dictionary<int, long>();
 
@@ -485,6 +502,10 @@ internal sealed record FamilyRecords(IReadOnlyList<FamilyDimensionRecord> Dimens
     /// and its visibility. What a loaded family follows is in <c>Symbols</c>.
     /// Null when that is not known, for a record or a symbol that is not read.</summary>
     public IReadOnlySet<long>? UsedParameters { get; init; }
+
+    /// <summary>The bindings of hidden instances that move nothing of their loaded family (see
+    /// <see cref="FamilyNested.ShapelessBindings"/>), by element and property.</summary>
+    public IReadOnlySet<(int ElementId, long ElementPropertyId)> ShapelessBindings { get; init; } = new HashSet<(int, long)>();
 
     /// <summary>The model texts a type shows, each as the faces the file stores for it, standing on its work plane: the instance
     /// record holds the plane it stands on and what that follows (no symbol: both symbol ids are -1).</summary>
@@ -523,6 +544,9 @@ internal sealed record FamilyRecords(IReadOnlyList<FamilyDimensionRecord> Dimens
 
     /// <summary>Whether an element of the family has paint on a face: it stays whatever material a parameter gives.</summary>
     public bool HasPaint { get; init; }
+
+    /// <summary>Whether no paint mark of the family names a face its element has, so the paint is not drawn anywhere.</summary>
+    public bool PaintIsDead { get; init; }
 
     /// <summary>The distinct texts the types of the family give each text parameter that a loaded family uses through an
     /// association, by the id of the parameter, in the order of the types. A type gives the instance the text it has by its place in

@@ -307,6 +307,65 @@ public partial class FamilyTypeProgramTests
         Assert.Empty(Assert.Single(hidden.Elements!).Meshes);
     }
 
+    // An instance inside that is not computed is drawn as the frame's document stores it, moved to where the positions of the frame
+    // put it, with the material the frame's own parameter gives it, if one does; no number of the frame is asked of it.
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnInstanceInsideALoadedFamilyTakenFromItsDocumentIsDrawnAsInCSharp(bool finished)
+    {
+        const long Finish = 704;
+        var (prepared, host) = Framed(Identity, innerShownByParameter: true);
+        var frame = prepared.Nested![Standing].Shape;
+        var inside = frame.Inner!;
+        var inner = inside.Prepared.Model!.Placements.Single();
+        var (found, refusal) = FamilyNested.Solve(inside.Prepared.Nested![Inside].Shape, inner, inside.Records,
+            new Dictionary<long, double>(frame.TypeValues) { [Finish] = 7 }, [0.5, 0, 1]);
+        Assert.True(found != null, refusal?.ToString());
+        var faces = FamilyNested.Faces(found, inner).Select(face => face.Face).ToList();
+        // A material no other face has, so that the page knows it from this one only.
+        foreach (var face in faces) face.RenderStyleId = 8;
+        var carried = new CarriedInstance(faces, new Dictionary<long, double?>(), new("unsupported-construct", "taken"))
+        {
+            Material = finished ? Finish : null,
+        };
+        // The frame's radius lifts the point the instance stands at.
+        var model = new FamilyModel([new(0.5, true), new(0, true), new(1, false), new(0, true)],
+            [new([new(2, 1), new(3, -1)], FrameRadius, 1, 0, 12)], []) { Placements = [inner] };
+        var shape = new NestedShape
+        {
+            Link = frame.Link, Model = model,
+            Formulas = new FamilyFormulas(null!, null!, new Dictionary<long, FamilyFormulas.Row>
+            {
+                [FrameRadius] = new(FrameRadius, StorageType.Double, null, false, new(1)),
+                [FrameShown] = new(FrameShown, StorageType.Integer, null, false, new(1)),
+                [Finish] = new(Finish, StorageType.ElementId, null, false, new(9)),
+            }, []),
+            TypeValues = new Dictionary<long, double>(frame.TypeValues) { [Finish] = 9 },
+            Inner = new NestedInner(inside.Prepared with
+            {
+                Model = model, Nested = null, Carried = new Dictionary<int, CarriedInstance> { [Inside] = carried },
+            }, inside.Records),
+        };
+        prepared = prepared with { Nested = new Dictionary<int, NestedPlacementState> { [Standing] = prepared.Nested[Standing] with { Shape = shape } } };
+
+        var codes = AssertSameNested(prepared, host, [(HostRadius, 1), (HostHeight, 2), (HostShown, 1)],
+            [(HostRadius, 1.4), (HostHeight, 2), (HostShown, 1)], [(HostRadius, 1.4), (HostHeight, 2), (HostShown, 0)]);
+
+        Assert.Equal(["", "", ""], codes);
+        var computed = ElementMeshes.ComputeShape(prepared, host,
+            new Dictionary<long, double> { [HostRadius] = 1.4, [HostHeight] = 2, [HostShown] = 1 }, MaterialOf, ElementMeshes.SmoothFacets);
+        var bounds = Bounds(computed);
+        Assert.Equal(2 + 1.4, bounds[4], 9);
+        Assert.Equal(2 + 1.4 + 2, bounds[5], 9);
+        int material = finished ? 9 : 8;
+        Assert.Equal(material, Assert.Single(computed.Elements!.SelectMany(element => element.Meshes).Select(mesh => mesh.MaterialId).Distinct()));
+        var (data, _) = FamilyTypeProgram.Describe(prepared, host,
+            [new Dictionary<long, double> { [HostRadius] = 1, [HostHeight] = 2, [HostShown] = 1 }], MaterialOf, IsMaterial, Scale,
+            ElementMeshes.SmoothFacets);
+        Assert.Contains(material, System.Text.Json.Nodes.JsonNode.Parse(data)!["materials"]!.AsArray().Select(id => (int)id!));
+    }
+
     // A number the type does not give is refused as C# refuses it: by the host, for the frame, or by the frame, for the cylinder.
     [SkippableTheory]
     [InlineData(false)]
@@ -505,6 +564,16 @@ public class FamilyNestedInnerRefusalTests
 
         Assert.False(FamilyNested.DrawsPlainForms(State(shape)));
     }
+
+    // An instance inside that is not computed is taken along only where the frame gives it no number and it is no drawing: what the
+    // frame's types give it would be lost. Whether its faces are refined does not decide it.
+    [Theory]
+    [InlineData(false, false, true)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    public void OnlyAnInstanceThatTakesNothingFromTheFrameIsTakenAlong(bool given, bool drawing, bool taken) =>
+        Assert.Equal(taken, FamilyNested.IsTakenAlong(new CarriedInstance([],
+            given ? new Dictionary<long, double?> { [1] = 2 } : [], new("unsupported-construct", "taken"), Drawing: drawing)));
 
     // A material the frame gives the instance is no reason to refuse it here: the shape drawn at the saved type is compared with the
     // stored one with its materials (ElementMeshes.ComputedInner), and the instance is refused there where they differ.
