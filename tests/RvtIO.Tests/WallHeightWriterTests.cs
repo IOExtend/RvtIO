@@ -206,13 +206,13 @@ public class WallHeightWriterTests
     }
 
     [Theory]
-    [InlineData("PlanTopologies", 0, false, true)]
-    [InlineData("PlanTopologies", 1, false, false)]
-    [InlineData("PlanTopologies", 0, true, false)]
-    [InlineData("PlanTopologies", null, false, false)]
-    [InlineData("UnverifiedPlanTopologies", 0, false, false)]
-    [InlineData(null, null, false, false)]
-    public void RequiresACompleteEmptyLevelSet(string? setClass, int? levelCount, bool trailingByte, bool empty)
+    [InlineData("PlanTopologies", 0, false, 0L)]
+    [InlineData("PlanTopologies", 1, false, 1L)]
+    [InlineData("PlanTopologies", 0, true, null)]
+    [InlineData("PlanTopologies", null, false, null)]
+    [InlineData("UnverifiedPlanTopologies", 0, false, null)]
+    [InlineData(null, null, false, null)]
+    public void CountsPlanTopologiesOnlyInACompleteLevelSet(string? setClass, int? levelCount, bool trailingByte, long? count)
     {
         var schema = new SchemaDocument
         {
@@ -229,10 +229,10 @@ public class WallHeightWriterTests
         writer.Write(setClass is null ? 0u : uint.MaxValue);
         if (setClass is not null)
             writer.Write((ushort)2);
-        if (levelCount is int count)
+        if (levelCount is int levels)
         {
-            writer.Write(count);
-            for (int i = 0; i < count; i++)
+            writer.Write(levels);
+            for (int i = 0; i < levels; i++)
                 writer.Write(i + 10);
         }
         if (trailingByte)
@@ -241,6 +241,6 @@ public class WallHeightWriterTests
         var walker = new WideBlockWalker(schema, (declaring, field) =>
             WideBlockWalker.AllItemsKeyPrefix + declaring.Name + "." + field.Name, []);
 
-        Assert.Equal(empty, WallHeightWriter.HasEmptyPlanTopologies(walker.Run(body, 0, body.Length, 1), walker));
+        Assert.Equal(count, WallHeightWriter.PlanTopologyCount(walker.Run(body, 0, body.Length, 1), walker));
     }
 }

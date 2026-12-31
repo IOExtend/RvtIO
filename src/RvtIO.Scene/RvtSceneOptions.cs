@@ -48,4 +48,9 @@ public sealed class RvtSceneOptions
     /// (<see cref="RvtSceneFamilyTypes.Program"/>) instead of computing their instances here; default false. A scene does not
     /// grow with the number of types then, and the consumer runs JavaScript to show them.</summary>
     public bool FamilyTypeProgram { get; set; }
+
+    /// <summary>The bytes of the type catalogue of a family file (<see cref="RvtReaderOptions.FamilyTypeCatalog"/>), for the path
+    /// and stream reader methods; its types are listed in <see cref="RvtSceneResult.CatalogTypes"/>. Null (default) for none. A
+    /// caller who opens the document passes it to the reader options.</summary>
+    public byte[]? FamilyTypeCatalog { get; set; }
 }

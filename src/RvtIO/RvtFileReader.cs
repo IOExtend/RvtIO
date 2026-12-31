@@ -154,7 +154,7 @@ public partial class RvtFileReader
 
         progress?.Report(new("class-schema"));
         // Episode GUID table: nested stream Global/History (there is no top-level "History" storage).
-        var (elemRecHistories, elemRecOwners, wideSchema) = ReadElemRecs(root, ids);
+        var (elemRecHistories, elemRecOwners, wideSchema, release) = ReadElemRecs(root, ids);
         LogRelease(root, fileMetadata, wideSchema, diag);
         var episodeTable = ReadEpisodeTable(root, diag, wideSchema);
         bool r22View = false;
@@ -204,6 +204,7 @@ public partial class RvtFileReader
             familyDocument: familyOwnerId != null, progress);
         rvtInfo.IsStandaloneFamily = isStandaloneFamily;
         rvtInfo.FamilyOwnerId = familyOwnerId;
+        rvtInfo.MaterialAssetsComplete = wideSchema == null && release == 2022;
         // The image blocks are found later in the streams of the file, by the class tags and the identifier width the file stores.
         if (nativeLayout != null && nativeLayout.FileClassOf(2007) is > 0 and var placementsTag
             && nativeLayout.FileClassOf(2192) is > 0 and var holderTag)
@@ -212,7 +213,12 @@ public partial class RvtFileReader
         rvtInfo.FineCircularEdges = state.FineCircularEdges;
         if (!releasePartitions) storage = ExtensibleStorageReader.Read(root, elemTableIsExact, framedStreams);
         storage?.Apply(rvtInfo);
-        if (owner is long familyId) rvtInfo.Family = FamilyRecordReader.Read(root, rvtInfo, ids, familyId, routing.Current);
+        if (owner is long familyId)
+        {
+            rvtInfo.Family = FamilyRecordReader.Read(root, rvtInfo, ids, familyId, routing.Current);
+            if (_options.FamilyTypeCatalog is { } catalog)
+                rvtInfo.FamilyCatalog = FamilyTypeCatalog.Read(root, rvtInfo, ids, familyId, routing.Current, catalog);
+        }
         ElementBuilder.ReportUndrawnFacesBuiltAgain(state, diag);
         CaptureScratchExportFacts?.Invoke(state);
         LastParsingState = backing == null ? state : null;
@@ -1766,7 +1772,7 @@ public partial class RvtFileReader
         var chunks = DecompressPartitions(root, diag, out var ownPartitionWallParts, out var partitionStreams, out var framedStreams, out bool staleCopiesRemoved, out var routing);
 
         // Episode GUID table: nested stream Global/History (see Read() above).
-        var (elemRecHistories, elemRecOwners, wideSchema) = ReadElemRecs(root, ids);
+        var (elemRecHistories, elemRecOwners, wideSchema, release) = ReadElemRecs(root, ids);
         var episodeTable = ReadEpisodeTable(root, diag, wideSchema);
         bool r22View = false;
         IReadOnlyList<PartitionFraming.Framed?> readFrames = framedStreams;
@@ -1822,6 +1828,7 @@ public partial class RvtFileReader
             ElemTableIsExact = elemTableIsExact,
             GeometryUndecoded = state.WideSchema != null,
             WideLayoutNotRewritten = state.WideSchema != null && !state.R22View,
+            MaterialAssetsComplete = wideSchema == null && release == 2022,
             Metadata = new FileMetadata
             {
                 StreamVersion = fileMetadata.GetValueOrDefault("StreamVersion"),
@@ -1862,15 +1869,17 @@ public partial class RvtFileReader
     }
 
     /// <summary>Element table records of the file: the Revit 2022 layout (shipped schema tables) or, when that does not
-    /// apply, the 64-bit layout declared by the file's own schema, in which case the schema is returned too.</summary>
-    private static (Dictionary<uint, ElemRecHistory>? Histories, Dictionary<uint, int>? Owners, FileSchema? WideSchema)
+    /// apply, the 64-bit layout declared by the file's own schema, in which case the schema is returned too. The release in force
+    /// (<see cref="SchemaRelease.Of"/>) is determined even when no element table can be read.</summary>
+    private static (Dictionary<uint, ElemRecHistory>? Histories, Dictionary<uint, int>? Owners, FileSchema? WideSchema, int? Release)
         ReadElemRecs(RootStorage root, ElementIdMap? ids)
     {
-        if (PagedGzipStream.Read(root, "Global", "ElemTable") is not { } bytes) return (null, null, null);
         var schema = FileSchema.Read(root);
+        int? release = schema?.Release ?? SchemaRelease.Of(root, null);
+        if (PagedGzipStream.Read(root, "Global", "ElemTable") is not { } bytes) return (null, null, null, release);
         // the layout shipped for Revit 2022 applies to a file whose release in force (SchemaRelease.Of) is 2022 or unknown
-        if (SchemaRelease.AllowsShipped(schema?.Release ?? SchemaRelease.Of(root, null), 2022)
-            && ElementExportIds.ParseElemTable(bytes, out var owners) is { } histories) return (histories, owners, null);
+        if (SchemaRelease.AllowsShipped(release, 2022)
+            && ElementExportIds.ParseElemTable(bytes, out var owners) is { } histories) return (histories, owners, null, release);
         if (schema != null && WideElementRecords.ParseElemTable(bytes, schema) is { } rows)
         {
             var wideHistories = new Dictionary<uint, ElemRecHistory>(rows.Count);
@@ -1885,9 +1894,9 @@ public partial class RvtFileReader
                 else if (row.OwningId is >= int.MinValue and <= int.MaxValue)
                     wideOwners[id] = (int)row.OwningId;
             }
-            return (wideHistories, wideOwners, schema);
+            return (wideHistories, wideOwners, schema, release);
         }
-        return (null, null, null);
+        return (null, null, null, release);
     }
 
     private static IReadOnlyDictionary<ulong, int>? LocalPartitionRoutes(IReadOnlyDictionary<ulong, int>? routes, ElementIdMap? ids)

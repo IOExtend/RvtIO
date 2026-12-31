@@ -8,10 +8,36 @@ API between minor releases.
 
 ### Added
 
+- The type catalogue of a family can be read (`RvtReaderOptions.FamilyTypeCatalog`): each row gives a type, listed beside the
+  stored ones and computed as they are, or refused with the reason.
+- The types of a family are computed where a formula looks up a text in a size table, or a number in a column of section
+  properties (square, cubic and fourth-power centimetres), megapascals, kilograms per square metre or cubic metres per hour.
+- The types of a family are computed where a formula has `and` or `or` of more than two conditions, or gives a whole-number
+  parameter a fraction, which is rounded as Revit does.
+- The types of a family are computed where a loaded profile has a sloped side that a tangent join splits into two lines, an arc tangent to a sloped side, or an angle with a label that no type changes or that follows the host, as long as the profile is drawn at the angle it is used at: a type that would change such an angle is refused.
+- The types shaped as the saved one are computed for a family whose imported drawing shows flat filled faces, and hold those faces.
+- A free form solid that nothing in the family refers to no longer refuses the types: it is drawn as the file stores it,
+  shown where a type shows it.
+- A loaded family that holds an instance which cannot be computed, and gives it no number, is computed with the faces its own
+  document stores for that instance; before, the instance of the loaded family was refused.
+- An unlocked alignment no longer refuses the types that move its sides where other relations place both of them.
+- An imported drawing of curves only no longer counts as content of a family that cannot be read, so the types shaped as the saved one are computed.
+- A family with a face splitter and paint marks is computed when every mark is on a combination and names no face in its history, so
+  none of them is drawn; before, any mark refused the family.
+- A type that gives a nested instance a symbol that no type of its loaded family is like is computed when the symbol holds every
+  number of a type, and an extrusion that the saved type hides is drawn in the style of a like form or of its built-in category.
 - Every type of a family nothing of which can be drawn in any type, such as a family of 2D content only, is computed as empty;
   before, a relation of that content could refuse the type.
 - The types of a family are now computed, in C# and in the page, in these further cases; before, such a family kept the shape
   stored for every type:
+  - A locked alignment to a face or an edge of an instance that the type of the instance hides: the instance goes with it.
+  - A dimension labelled with a reporting parameter that no formula or association reads only measures: it holds
+    nothing, whatever number a type stores for the parameter.
+  - An instance that no type shows and that holds planes of the family places them by the reference planes of its
+    loaded family and the locked and labelled relations among them, when the rest of that family is not computed.
+  - A loaded family whose faces store another material than its own, where the parameter of the form holds none, is
+    computed.
+  - A member of a combination that is not read and that nothing can move is joined by the faces the file stores for it.
   - An instance that no type shows and that stretches with the planes of the family it is locked to (its symbol has them another
     distance apart than the symbol it was made from) no longer holds those planes where they are saved, where each of them
     stands or is driven by the planes it is measured to.
@@ -28,9 +54,25 @@ API between minor releases.
 ### Changed
 
 - Full JSON dumps (`--json-full` and `--full-json`) omit indentation by default. Add `--json-indent` for the previous formatting; JSON values and order are unchanged (#491).
+- A refused edit of a wall's height or offsets names the condition that was not met, such as Room Bounding in a project with
+  rooms, an allowed end join, or an element that depends on the wall. Before, several conditions shared one message. Refusal
+  codes and written files are unchanged.
 
 ### Fixed
 
+- A type that moves a sweep path away from a place of its profile that no relation ties to the path or to anything outside
+  the profile, such as the centre of a circle, is refused; it was built with the profile left behind.
+- The formulas of a loaded profile family are calculated for each type although its symbol holds another number than the
+  family does for a parameter the family gives the profile.
+- A whole number that the symbol of a loaded profile holds is no longer read as zero by the formulas of the profile.
+- A pinned plane at the origin of a loaded family that cannot be computed no longer refuses the types that change what its
+  instance is given: the plane stays where it is in every type.
+- A family with a model text aligned to another model text or to an imported drawing is refused instead of overflowing the stack.
+- More types of families that hold loaded families are computed: a size table column in kilograms per metre is read; an
+  empty cell of a number column no longer refuses a lookup of a size the table lacks; the default elevation no longer
+  tells the types of a loaded family apart; a text that differs between those types is taken from the symbol of the
+  instance; a tiny round shape whose stored faces repeat a corner is matched; and an alignment moves an instance off a
+  work plane that follows nothing.
 - A family type is no longer refused because the two stored copies of a material differ, in a fill pattern for example:
   a material holds no relation of the family and moves no face.
 - The families loaded into a family of a newer file, which names the 64-bit id of each loaded document for its width, are linked
@@ -99,6 +141,8 @@ API between minor releases.
     2022;
   - the circuit numbering, the location and, without any load, the totals of electrical equipment, `Assembly Name` of the members of an
     assembly, and the profile and material of gutter, fascia and slab edge types.
+- The `Unconnected Height` of a wall up to a level is the distance between its two constraints, as in Revit, and not the height the file
+  keeps from before the wall had a top level (scene).
 - A stair run whose type link names another element of its stair has its own run type (scene).
 - A stair has its `Base Offset` (scene, full JSON), and a wall lists the rows of a curtain grid only when its type is a curtain wall type
   (scene, full JSON).

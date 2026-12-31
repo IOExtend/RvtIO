@@ -75,6 +75,20 @@ public class FamilyProfileValuesTests
         Assert.Empty(profile.Lifted);
     }
 
+    // The symbol of the profile may hold a number for a parameter the host drives that is not the one the host gives it: the
+    // type gives that parameter, so only what the formulas calculate has to be what the file stores.
+    [Fact]
+    public void TheNumberTheSymbolHoldsForAParameterTheHostDrivesIsNotCompared()
+    {
+        var model = Model(new((given, _) => (new Dictionary<long, double> { [Inside] = given(Inside)!.Value, [Thickness] = 0.25 }, null),
+            new HashSet<long>()));
+        Assert.NotEqual(0.4, Assert.Single(model.ProfileFormulas).Values[Inside]);
+
+        var profile = FamilyProfileValues.Of(model, new(0, [Deep(0.4)]));
+
+        Assert.Single(profile.Lifted);
+    }
+
     [Fact]
     public void ATypeThatGivesAHostParameterNeitherANumberNorATextIsRefused()
     {
@@ -121,6 +135,19 @@ public class FamilyProfileValuesTests
 
         Assert.Equal([0.25, 0.5], profile.Values.Select(values => values[Own(model)]));
         Assert.Single(profile.Lifted);
+    }
+
+    // The symbol of a family keeps a whole number apart from the others, whose place then holds zero.
+    [Fact]
+    public void AWholeNumberOfASymbolIsReadWhereItIsKept()
+    {
+        var symbol = new FamilySymbolRecord(1, 2, [], new Dictionary<int, FamilyLocalPlane>())
+        {
+            Values = new Dictionary<long, double> { [10] = 0, [11] = 2.5 }, Wholes = new Dictionary<long, long> { [10] = 3, [11] = 0 },
+        };
+
+        Assert.Equal(3, symbol.NumberOf(10, whole: true));
+        Assert.Equal(2.5, symbol.NumberOf(11, whole: false));
     }
 
     [Fact]

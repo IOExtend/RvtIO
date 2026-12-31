@@ -87,10 +87,24 @@ internal static class ParameterMeasurement
     }
 
     /// <summary>How many internal units (feet, square feet, radians, ...) one of the unit <paramref name="unitTypeId"/> is, for a
-    /// unit of the table above and for the general unit of a plain number; null for any other.</summary>
+    /// unit of the table above, for the general unit of a plain number and for the units only size tables use; null for any
+    /// other.</summary>
     internal static double? InternalPerUnit(string unitTypeId) =>
         UnitSchemaEvaluator.DisplayNameKey(unitTypeId) is { } key && key.StartsWith(UnitPrefix, StringComparison.Ordinal)
-            ? key[UnitPrefix.Length..] == "general" ? 1 : Units.FirstOrDefault(unit => unit.Forge == key[UnitPrefix.Length..])?.ToInternal
+            ? key[UnitPrefix.Length..] switch
+            {
+                "general" => 1,
+                // Units only size tables use, mostly of the properties of a section: the internal units are kilograms, feet and
+                // seconds. They are not units a parameter is written or shown in, so they are not in the table above.
+                "squareCentimeters" => 0.01 * 0.01 / (MetresPerFoot * MetresPerFoot),
+                "cubicCentimeters" => 0.01 * 0.01 * 0.01 / (MetresPerFoot * MetresPerFoot * MetresPerFoot),
+                "centimetersToTheFourthPower" => 0.01 * 0.01 * 0.01 * 0.01 / (MetresPerFoot * MetresPerFoot * MetresPerFoot * MetresPerFoot),
+                "kilogramsPerMeter" => MetresPerFoot,
+                "kilogramsPerSquareMeter" => MetresPerFoot * MetresPerFoot,
+                "megapascals" => 1e6 * MetresPerFoot,
+                "cubicMetersPerHour" => 1 / (3600 * MetresPerFoot * MetresPerFoot * MetresPerFoot),
+                var forge => Units.FirstOrDefault(unit => unit.Forge == forge)?.ToInternal,
+            }
             : null;
 
     internal static double? Parse(UnitType spec, string input)

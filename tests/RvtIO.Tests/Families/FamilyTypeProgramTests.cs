@@ -45,8 +45,9 @@ public partial class FamilyTypeProgramTests
     // for the types shaped as saved that the model does not compute (StoredShape), is written as a program of its own. The holds
     // whose offsets a loaded family places (HeldCalcs) are solved in C# only.
     [InlineData(typeof(FamilyPreparation), "Carried ComputedValues Elements Faces HeldCalcs Model MovedTexts Nested Refusal SavedValues StoredShape")]
-    // The faces of a carried instance, cut or not, are triangulated in C#, which writes the triangles.
-    [InlineData(typeof(CarriedInstance), "Cut Faces Inputs Material Why")]
+    // The faces of a carried instance, cut or not, are triangulated in C#, which writes the triangles. Whether it is a drawing is
+    // read in C# only, where it decides whether the instance is taken along (IsTakenAlong).
+    [InlineData(typeof(CarriedInstance), "Cut Drawing Faces Inputs Material Why")]
     // The corners of a loaded profile that its sketch leaves to close (Meetings) are checked in C# only, as the sweeps are built.
     // The forms no type draws are compared with the saved state in C# only; what they tie is among the equations. The planes of
     // instances and the profiles of sweeps held as saved are checked in C#, which writes the refusal of each type that moves one;
@@ -101,12 +102,12 @@ public partial class FamilyTypeProgramTests
     // Given says which materials the host gives: the program writes the parameter of only those faces.
     // Variants are the drawings a parameter that chooses the type gives an instance: the program writes them as shapes of the family.
     [InlineData(typeof(NestedPlacementState), "Given Shape Stored Variants")]
-    // Link, formulas, types and type values of a loaded family are read in C# only; what turns its profile turns the basis of a
+    // Link, formulas, types, type values and typed texts of a loaded family are read in C# only; what turns its profile turns the basis of a
     // placement, which the page is given. Whether the model is of the relations alone is used in C# only, for the proof of a plane
-    // that stays (FamilyHeldPlaces). The instances a loaded family holds (Inner) are drawn in C# only: the page is refused them. The form that stands in
+    // that stays (FamilyHeldPlaces), as is whether it is of the planes alone (PlanesOnly). The instances a loaded family holds (Inner) are solved by the page too; those taken from its document (Kept) are written as "taken". The form that stands in
     // for the face the family is placed on (StandIn) is written as "standIn" and left out of the faces the page draws. The faces
-    // of an imported drawing are written as "imports"; the names of the types only tell a symbol which type it is, in C#.
-    [InlineData(typeof(NestedShape), "Formulas Imports Inner IsCutter Link Matched Model RelationsOnly StandIn Stored TurnedBy TypeNames TypeValues Types Voids")]
+    // of an imported drawing or free form are written as "imports", refined for smooth free forms. Type names are only read in C#.
+    [InlineData(typeof(NestedShape), "Formulas Imports Inner IsCutter Kept Link Matched Model PlanesOnly RefinedImports RelationsOnly StandIn Stored TurnedBy TypeNames TypeValues TypedTexts Types Voids")]
     public void TheModelHasNoMemberThePageWasNotToldOf(Type type, string members)
     {
         var found = (type.IsEnum ? Enum.GetNames(type) : type
@@ -2355,6 +2356,37 @@ public partial class FamilyTypeProgramTests
         var program = ElementMeshes.BuildFamilyTypeProgram(document, [1, 2], Scale);
         Assert.Contains(401, program.MaterialIds);
         Assert.Equal(1, Compare([shown, resized], Run(program.Data!), "synthetic", document.RawData.Family!.Prepared!));
+    }
+
+    // The types of a catalogue are computed by the page as by C#, and a refused row is refused there too.
+    [SkippableFact]
+    public void TheTypesOfACatalogueAreComputedByThePageAsInCSharp()
+    {
+        var records = FamilyCombinationTests.CutRecords(constrainedVoid: true, savedHidden: false);
+        var document = FamilyCombinationTests.CutDocument(records, FamilyCombinationTests.CutTypes(1), savedHidden: false);
+        var family = document.RawData.Family!;
+        var rows = FamilyCombinationTests.CutTypes(1, (3, 1), (2, 0)).Types.Skip(1).ToList();
+        var refused = new RvtFamilyRefusal("catalog-value", "made up");
+        document.RawData.FamilyCatalog = new(
+            [.. rows.Select(row => new RvtCatalogType(row.Name, row, null)), new RvtCatalogType("bad", null, refused)], null,
+            new FamilyData
+            {
+                Types = FamilyTypeCatalog.Extended(family.Types!, rows), Records = family.Records, Elements = family.Elements,
+                ElementRecordsRead = family.ElementRecordsRead,
+            },
+            [1, 2, -1]);
+        var expected = Enumerable.Range(0, 3).Select(row => ElementMeshes.ComputeCatalogType(document, row, smooth: true)).ToList();
+        Assert.Equal([null, null, "catalog-value"], expected.Select(type => type.Refusal?.Code));
+
+        var program = ElementMeshes.BuildCatalogTypeProgram(document, [0, 1, 2], Scale);
+
+        Assert.True(program.Data != null, program.Refusal?.Detail);
+        var page = Run(program.Data!);
+        Assert.Equal("catalog-value", page[2].Refusal?.Code);
+        Assert.Equal(2, Compare(expected, page, "synthetic", document.RawData.FamilyCatalog.Data!.Prepared!));
+        // A refused row has nothing to compute: its program says why.
+        Assert.Equal("catalog-value",
+            Assert.Single(Run(ElementMeshes.BuildCatalogTypeProgram(document, [2], Scale).Data!)).Refusal?.Code);
     }
 
     // A void that a type does not let cut is no part of the combination in that type, the saved type included: the shape of the saved

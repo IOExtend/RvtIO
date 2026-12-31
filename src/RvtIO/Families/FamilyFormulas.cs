@@ -26,10 +26,15 @@ internal sealed class FamilyFormulas
         Not = 13, Abs = 14, Pi = 16, Round = 18, RoundUp = 19, RoundDown = 20, SizeLookup = 21, Ln = 22,
     }
 
+    internal enum ColumnKind { Text, Number, Unsupported }
+
     /// <summary>A size table: its columns by name and its rows of numbers and texts, in the order of the file; a number is in
     /// feet, or whatever internal unit its column measures, and not a number where the unit is not known. The first column names
     /// the row; the lookup keys of a formula are matched against the columns after it.</summary>
-    internal sealed record SizeTable(string Name, IReadOnlyList<string> Columns, IReadOnlyList<IReadOnlyList<object>> Rows);
+    internal sealed record SizeTable(string Name, IReadOnlyList<string> Columns, IReadOnlyList<IReadOnlyList<object>> Rows)
+    {
+        internal IReadOnlyList<ColumnKind>? Kinds { get; init; }
+    }
 
     internal sealed record Row(long Id, StorageType Storage, int? Formula, bool Reporting, Val Stored)
     {
@@ -38,9 +43,17 @@ internal sealed class FamilyFormulas
 
         internal string? Name { get; init; }
         internal string? SpecType { get; init; }
+        internal bool YesNo { get; init; }
     }
 
-    internal readonly record struct Val(double Number = 0, string? Text = null);
+    internal readonly record struct Val(double Number = 0, string? Text = null)
+    {
+        internal long? ElementId { get; init; }
+
+        internal static Val Reference(long id) => new(id) { ElementId = id };
+    }
+
+    internal const double ElementIdUpperBound = 9223372036854775808.0; // 2^63, exclusive
 
     private sealed class Refused(string code, string detail) : Exception
     {
@@ -131,7 +144,8 @@ internal sealed class FamilyFormulas
     }
 
     /// <summary>Whether a formula takes a parameter into more than sums, differences, products and quotients (see
-    /// <see cref="FamilyLoadedFormulas.Bends"/>). The sine of a number is a number.</summary>
+    /// <see cref="FamilyLoadedFormulas.Bends"/>). The sine of a number is a number. What a whole-number parameter is given goes by
+    /// steps, as it is rounded.</summary>
     internal bool Bends
     {
         get
@@ -143,7 +157,8 @@ internal sealed class FamilyFormulas
             while (open.TryPop(out int slot))
                 if (varying.Add(slot))
                     foreach (int holder in holders[slot]) open.Push(holder);
-            return _walk.Captures.Any(c => varying.Contains(c.QueueIndex) && (c.Key == "FunctionExpression.m_function"
+            return _rows.Values.Any(row => row.Storage == StorageType.Integer && row.Formula is int given && varying.Contains(given))
+                || _walk.Captures.Any(c => varying.Contains(c.QueueIndex) && (c.Key == "FunctionExpression.m_function"
                 || c.Key == "BinaryOperatorExpression.m_binaryOperator" && c.Integer is not (>= 1 and <= 4)));
         }
     }
@@ -178,12 +193,14 @@ internal sealed class FamilyFormulas
                 var stored = storage switch
                 {
                     StorageType.Double => new Val(named.Fields[2].Real),
-                    StorageType.Integer or StorageType.ElementId => new Val(named.Value(storage).Integer),
+                    StorageType.Integer => new Val(named.Value(storage).Integer),
+                    StorageType.ElementId => Val.Reference(named.Value(storage).Integer),
                     StorageType.String => new Val(Text: named.Fields[0].Text ?? ""),
                     _ => default,
                 };
                 if (!rows.TryAdd(named.Id, new(named.Id, storage, formula, named.Fields[7].Integer != 0, stored)
-                    { Instance = named.Instance != 0, Name = parameter.Definition.Name, SpecType = parameter.Units?.SpecType }))
+                    { Instance = named.Instance != 0, Name = parameter.Definition.Name, SpecType = parameter.Units?.SpecType,
+                        YesNo = parameter.YesNo }))
                     throw ParameterWriter.Unverified($"The family stores parameter {named.Id} twice.");
             }
             return (new FamilyFormulas(walker, family, rows, ReadTables(family)), null);
@@ -250,18 +267,21 @@ internal sealed class FamilyFormulas
             int columnCount = Count(Next(ColumnCount + "#").Integer, (items.Length - at) / 3);
             var columns = new string[columnCount];
             var factors = new double[columnCount];
+            var kinds = new ColumnKind[columnCount];
             for (int c = 0; c < columnCount; c++)
             {
                 columns[c] = Next(ColumnName).Text ?? throw Bad();
                 // The specification of the column, then its unit: a column of texts has neither.
-                _ = Next(ColumnUnit);
+                string spec = Next(ColumnUnit).Text ?? throw Bad();
                 string unit = Next(ColumnUnit).Text ?? throw Bad();
                 // A column in a unit that is not known has no numbers; a lookup that asks for one of them is refused.
                 factors[c] = unit.Length == 0 ? 1 : ParameterMeasurement.InternalPerUnit(unit) ?? double.NaN;
+                kinds[c] = spec.Length == 0 && unit.Length == 0 ? ColumnKind.Text
+                    : double.IsNaN(factors[c]) ? ColumnKind.Unsupported : ColumnKind.Number;
             }
             if (rows.Any(row => row.Count != columns.Length)) throw Bad();
             rows = [.. rows.Select(row => (IReadOnlyList<object>)[.. row.Select((cell, c) => cell is double number ? number * factors[c] : cell)])];
-            tables.Add(new(name, columns, rows));
+            tables.Add(new(name, columns, rows) { Kinds = kinds });
         }
         return [.. tables];
 
@@ -290,10 +310,14 @@ internal sealed class FamilyFormulas
     /// <summary>The number of every numeric parameter for the inputs of a type: <paramref name="input"/> gives the value of a
     /// parameter no formula calculates (null: the stored one) and <paramref name="text"/> that of a text parameter; the formulas
     /// are calculated from them. With <paramref name="givenOnly"/> the stored value of the document is never taken for a parameter
-    /// that is given no value: it is refused, as the document may hold another type than the one the values are of. Or why it cannot
-    /// be done.</summary>
+    /// that is given no value: it is refused, as the document may hold another type than the one the values are of. With
+    /// <paramref name="writtenText"/> the text formulas are calculated too, and it is told the text of each once all of them and
+    /// the numbers are. With <paramref name="asciiKeys"/> a text key outside ASCII that no row of its table has is refused instead
+    /// of taking the default: the key may have been read in the wrong code page. <paramref name="elementId"/> supplies exact
+    /// element references so a formula can refuse an ID that it cannot represent. Or why it cannot be done.</summary>
     internal (Dictionary<long, double>? Values, RvtFamilyRefusal? Refusal) Evaluate(Func<long, double?> input, int maxDepth = MaxDepth,
-        Func<long, string?>? text = null, bool givenOnly = false)
+        Func<long, string?>? text = null, bool givenOnly = false, Action<long, string>? writtenText = null,
+        bool asciiKeys = false, Func<long, long?>? elementId = null)
     {
         var memo = new Dictionary<long, Val>();
         var active = new HashSet<long>();
@@ -302,6 +326,11 @@ internal sealed class FamilyFormulas
         {
             foreach (var row in _rows.Values.Where(row => row.Storage is StorageType.Double or StorageType.Integer or StorageType.ElementId))
                 Parameter(row.Id);
+            // A caller that asks for no texts is not refused for a text formula that no number is calculated from.
+            if (writtenText != null)
+                foreach (var (id, written) in _rows.Values.Where(row => row.Storage == StorageType.String && row.Formula != null)
+                    .Select(row => (row.Id, Parameter(row.Id).Text!)).ToList())
+                    writtenText(id, written);
             return (_rows.Values.Where(row => memo.ContainsKey(row.Id) && row.Storage is StorageType.Double or StorageType.Integer or StorageType.ElementId)
                 .ToDictionary(row => row.Id, row => memo[row.Id].Number), null);
         }
@@ -317,17 +346,19 @@ internal sealed class FamilyFormulas
             if (row.Formula is int slot)
             {
                 value = Visit(slot);
-                // A whole-number parameter is rounded by Revit, how is not known here: a fraction is not guessed at. What the arithmetic
-                // leaves of a whole number past its last digits is that number.
-                if (row.Storage == StorageType.Integer && value.Text == null)
-                {
-                    if (!Close(value.Number, Math.Round(value.Number)))
-                        throw Unsupported($"the whole-number parameter {Text(id)} is given a fraction ({value.Number:R}) by its formula");
-                    value = new(Math.Round(value.Number));
-                }
+                if (value.Text != null != (row.Storage == StorageType.String))
+                    throw Unsupported($"the parameter {Text(id)} is given a {(value.Text != null ? "text" : "number")} by its formula");
+                // Revit rounds the number of a whole-number parameter, a half up, as the values it stored for such formulas show. None
+                // of them shows where it takes a half below zero.
+                if (row.Storage == StorageType.Integer)
+                    value = value.Number < 0 && value.Number - Math.Floor(value.Number) == 0.5
+                        ? throw Unsupported($"the whole-number parameter {Text(id)} is given a half below zero by its formula")
+                        : new(ParameterFormulaEvaluator.Round(value.Number));
             }
             else if (text?.Invoke(id) is string givenText)
                 value = row.Storage == StorageType.String ? new(Text: givenText) : throw Unsupported("a text where a number is");
+            else if (row.Storage == StorageType.ElementId && elementId?.Invoke(id) is long sourceId)
+                value = Val.Reference(sourceId);
             else if (input(id) is double given)
                 value = row.Storage != StorageType.String ? new(given) : throw Unsupported("a number where a text is");
             else if (row.Reporting) throw new Refused("underdetermined", "measured parameter " + Text(id));
@@ -341,7 +372,13 @@ internal sealed class FamilyFormulas
         Val Visit(int slot)
         {
             if (++depth > maxDepth) throw Unsupported("formulas nested deeper than " + Text(maxDepth));
-            try { return Evaluated(slot); }
+            try
+            {
+                var value = Evaluated(slot);
+                // An overflow can become finite again, for example when used as a divisor.
+                if (value.Text == null && !double.IsFinite(value.Number)) throw Unsupported("a non-finite number in a formula");
+                return value;
+            }
             finally { depth--; }
         }
 
@@ -349,7 +386,11 @@ internal sealed class FamilyFormulas
         {
             switch (_walker.Class(_walk.Queue[slot])?.Name)
             {
-                case "ParameterExpression": return Parameter(Field(slot, "formula-reference").Integer);
+                case "ParameterExpression":
+                    var referenced = Parameter(Field(slot, "formula-reference").Integer);
+                    if (referenced.ElementId is long id && (referenced.Number >= ElementIdUpperBound || (long)referenced.Number != id))
+                        throw Unsupported($"element ID {Text(id)} cannot be represented exactly in a formula");
+                    return referenced;
                 case "NumberConstantExpression": return new(Field(slot, "NumberConstantExpression.m_value").Real);
                 case "StringConstantExpression": return new(Text: Field(slot, "StringConstantExpression.m_value").Text ?? "");
                 case "ParenExpression": return Visit(Child(slot, "ParenExpression.m_pSubexpression"));
@@ -388,8 +429,8 @@ internal sealed class FamilyFormulas
             switch (function, count)
             {
                 case (Function.If, 3): return Argument(Flag(Argument(0)) ? 1 : 2);
-                case (Function.And, 2): return Truth(Flag(Argument(0)) && Flag(Argument(1)));
-                case (Function.Or, 2): return Truth(Flag(Argument(0)) || Flag(Argument(1)));
+                case (Function.And, >= 2): return Truth(Enumerable.Range(0, count).All(index => Flag(Argument(index))));
+                case (Function.Or, >= 2): return Truth(Enumerable.Range(0, count).Any(index => Flag(Argument(index))));
                 case (Function.Not, 1): return Truth(!Flag(Argument(0)));
             }
             double x = count == 1 ? Number(Argument(0)) : throw Unsupported("function " + Text((long)function));
@@ -422,6 +463,9 @@ internal sealed class FamilyFormulas
                 ?? throw new Refused("unrecognized-reference", "size table " + tableName);
             int column = IndexOf(table.Columns, columnName);
             Val[] keys = [.. Enumerable.Range(3, count - 3).Select(index => argument(index))];
+            // A non-finite number of the table is no size that a key can be close to, so the table is not read.
+            if (table.Rows.Any(row => row.Skip(1).Take(keys.Length).Any(cell => cell is double number && !double.IsFinite(number))))
+                throw Unsupported("size_lookup non-finite table key");
             if (keys.Length >= table.Columns.Count) throw Unsupported("size_lookup keys");
             // Only a row that has every key is the row.
             var rows = RowsOf(table, keys, column) ?? throw Unsupported("size_lookup text of another case");
@@ -430,15 +474,22 @@ internal sealed class FamilyFormulas
             if (rows is { Count: 0 })
             {
                 if (!KeysFit(table, keys)) throw Unsupported("size_lookup keys of another kind than their columns");
+                if (asciiKeys && keys.Any(key => key.Text?.Any(letter => letter > '\x7F') == true))
+                    throw Unsupported("size_lookup key of an 8-bit text that no row has");
                 // The tolerance is relative, so rounding takes a key of zero off its row: the default is not the answer there.
                 if (HasNear(table, keys)) throw Unsupported("size_lookup keys within rounding of a row");
                 return argument(2);
             }
             if (!Agree(rows, column)) throw new Refused("underdetermined", $"row of {tableName} for {Keys()}");
-            var found = rows[0];
-            return found[column] is double result
-                ? double.IsNaN(result) ? throw Unsupported("size table column " + columnName + " in a unit that is not known") : new(result)
-                : throw new Refused("underdetermined", $"row of {tableName} for {Keys()}");
+            return rows[0][column] switch
+            {
+                double result => double.IsNaN(result) ? throw Unsupported("size table column " + columnName + " in a unit that is not known")
+                    : new(result),
+                // An empty cell of a column of numbers is not a text, even where all of them are empty: only a column of texts
+                // gives one, and only where it holds nothing else.
+                string written when table.Kinds?[column] == ColumnKind.Text && table.Rows.All(row => row[column] is string) => new(Text: written),
+                _ => throw new Refused("underdetermined", $"row of {tableName} for {Keys()}"),
+            };
         }
 
         int Child(int parent, string key) => ParameterFormulaEvaluator.ChildSlot(FieldOf(parent, key), _walk);
@@ -452,15 +503,40 @@ internal sealed class FamilyFormulas
 
     /// <summary>Whether no row can be missed for a reason other than the keys: every cell of a key's column is of the kind the key is
     /// (a text, or a number in a unit that is known), so that a key no row has is a size the table has none of and the default is
-    /// the answer.</summary>
-    internal static bool KeysFit(SizeTable table, IReadOnlyList<Val> keys) =>
-        table.Rows.All(row => keys.Select((key, index) => key.Text != null ? row[index + 1] is string
-            : row[index + 1] is double number && !double.IsNaN(number)).All(fits => fits));
+    /// the answer. An empty cell of a number column is a row without that number: no key but a zero is it, whatever it is read
+    /// as.</summary>
+    internal static bool KeysFit(SizeTable table, IReadOnlyList<Val> keys)
+    {
+        if (!MatchColumnKinds(table, keys)) return false;
+        // A blank cell is no row only in a column whose kind is known to be numbers: a blank beside text or an unknown unit is not.
+        var numeric = keys.Select((_, index) => NumericColumn(table, index + 1)).ToArray();
+        return table.Rows.All(row => keys.Select((key, index) => key.Text != null ? row[index + 1] is string
+            : row[index + 1] is double number && !double.IsNaN(number)
+                || row[index + 1] is "" && Math.Abs(key.Number) > Tolerance && numeric[index]).All(fits => fits));
+    }
+
+    private static bool MatchColumnKinds(SizeTable table, IReadOnlyList<Val> keys)
+    {
+        if (keys.Count >= table.Columns.Count) return false;
+        if (table.Kinds is not { } kinds) return true;
+        for (int i = 0; i < keys.Count; i++)
+            if (kinds[i + 1] != (keys[i].Text == null ? ColumnKind.Number : ColumnKind.Text)) return false;
+        return true;
+    }
+
+    // Decoded columns use their declaration, including when every cell is blank. Tables without declarations must have a
+    // known numeric cell to establish that a blank is not text.
+    private static bool NumericColumn(SizeTable table, int column)
+    {
+        if (table.Kinds is { } kinds) return kinds[column] == ColumnKind.Number;
+        var cells = table.Rows.Select(row => row[column]).Where(cell => cell is not "").ToArray();
+        return cells.Length > 0 && cells.All(cell => cell is double number && !double.IsNaN(number));
+    }
 
     /// <summary>Whether a row of <paramref name="table"/> has the <paramref name="keys"/> but for a rounding of its numbers that the
     /// relative tolerance does not cover, as that of a zero.</summary>
     internal static bool HasNear(SizeTable table, IReadOnlyList<Val> keys) =>
-        table.Rows.Any(row => keys.Select((key, index) => key.Text != null ? row[index + 1] is string cell && cell == key.Text
+        MatchColumnKinds(table, keys) && table.Rows.Any(row => keys.Select((key, index) => key.Text != null ? row[index + 1] is string cell && cell == key.Text
             : row[index + 1] is double number && (Close(number, key.Number) || Math.Abs(number - key.Number) <= Tolerance)).All(match => match));
 
     /// <summary>The rows of <paramref name="table"/> whose columns after the first are <paramref name="keys"/>, in order: a text key
@@ -469,6 +545,7 @@ internal sealed class FamilyFormulas
     /// the same value as the exact ones do (and there is an exact one): every way of telling them apart then gives that value.</summary>
     internal static IReadOnlyList<IReadOnlyList<object>>? RowsOf(SizeTable table, IReadOnlyList<Val> keys, int column = -1)
     {
+        if (!MatchColumnKinds(table, keys)) return [];
         bool Has(IReadOnlyList<object> row, StringComparison comparison) => keys.Select((key, index) => key.Text != null
             ? row[index + 1] is string cell && string.Equals(cell, key.Text, comparison)
             : row[index + 1] is double number && Close(number, key.Number)).All(match => match);
@@ -496,7 +573,11 @@ internal sealed class FamilyFormulas
     /// <summary>A yes or a no, as a yes/no parameter holds it.</summary>
     private static Val Truth(bool holds) => new(holds ? 1 : 0);
 
-    private static bool Close(double a, double b) => Math.Abs(a - b) <= Tolerance * (Math.Abs(a) + Math.Abs(b));
+    // The magnitudes are scaled one by one only where their sum overflows, so that small numbers are compared as they are.
+    // Never close to a number that is not finite.
+    private static bool Close(double a, double b) => double.IsFinite(a) && double.IsFinite(b)
+        && Math.Abs(a - b) <= (Math.Abs(a) + Math.Abs(b) is var sum && double.IsFinite(sum)
+            ? Tolerance * sum : Tolerance * Math.Abs(a) + Tolerance * Math.Abs(b));
 
     // Two numbers that differ by no more than Revit's tolerance are not told apart the way it does: that is not established.
     private static int Compare(double a, double b)

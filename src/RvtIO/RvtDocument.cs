@@ -37,6 +37,15 @@ public class RvtDocument
     /// <summary>Why the type table of a family document was not read; null when it was, or when the file holds none.</summary>
     public string? FamilyTypesError => _info.Family?.TypesError;
 
+    /// <summary>The types of the rows of the type catalogue given in <see cref="RvtReaderOptions.FamilyTypeCatalog"/>, one for
+    /// each row in the order of the file. Null without a catalogue, for a document that is no family, and when the catalogue was
+    /// not read, which <see cref="FamilyCatalogError"/> then says.</summary>
+    public IReadOnlyList<RvtCatalogType>? FamilyCatalogTypes => _info.FamilyCatalog?.Types;
+
+    /// <summary>Why the type catalogue was not read as a whole: its text is not a catalogue, or what stands for every row of it is
+    /// not understood (each row is then listed with that refusal). Null otherwise.</summary>
+    public string? FamilyCatalogError => _info.FamilyCatalog?.Error;
+
     /// <summary>Project information (name, number, client, address, etc.).</summary>
     public ProjectInfo ProjectInformation => _projectInfo ??= FillProjectInformation(_info.ProjectInfo);
 

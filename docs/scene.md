@@ -184,6 +184,36 @@ text (a parameter whose spec is length, and the family width, height and default
 the instance of a beam or of a line-based family) its millimetres,
 the conversion from feet being exact; otherwise none, and the parameter is still listed.
 
+### Type catalogues
+
+A family may have a type catalogue: a text file of the same name whose rows are types that Revit creates when it loads the
+family. It is read only when its bytes are given (`RvtSceneOptions.FamilyTypeCatalog`, `RvtReaderOptions.FamilyTypeCatalog`).
+`RvtSceneResult.CatalogTypes` then lists one type for each row, in the order of the file, as `FamilyTypes` lists the stored
+ones: parameters, and instances or a program, or a refusal. The scene and the stored types are the same with and without it.
+A row may show an element that the scene leaves out, an instance that every stored type hides: the row then names it in
+`CatalogTypes.Elements` (its facts, without property sets), and the scene itself does not gain it.
+
+The text is UTF-16 or UTF-8 by its byte order mark, else UTF-8, else it is taken to be in code page 1251. That is an
+assumption: a caller whose catalogue is in another code page passes it converted to UTF-8. The first character of the header
+is the delimiter (`,`, `;` or `|`), the first header cell is empty, and the others are `name##type##units`. Cells are quoted
+as in CSV. Numbers are written with a point.
+
+A column is the parameter of the family with exactly that name. A few built-in parameters are also known by their Russian and
+English captions (section area, rough width and height, type comments, description). The type of a row is the saved type with
+the cells over it and the formulas of the family calculated. An image column is not read: the parameter has no value. What is
+not established is refused:
+
+| Code | Meaning |
+|---|---|
+| `catalog-column` | A column names no parameter or several, its type is not that of the parameter or its unit does not measure that type. Every row is refused. |
+| `catalog-base` | The stored types differ in a parameter that is neither listed, given by a formula nor measured, so which of them Revit puts a row over would matter and is not known. Every row is refused. |
+| `catalog-value` | A cell of the row is not understood: not a number, neither 1 nor 0 for a yes or no, no single element of that name, empty where the family reads the value. A number is too large to be stored, converted from the cell or given by a formula. Or the row has no name, another number of cells than the header, or the name of another row that differs. |
+| `catalog-conflict` | A formula gives a parameter that shapes the family another value than its cell. Where the parameter shapes nothing, the value of the formula is kept. |
+
+The formulas refuse with their own codes: for every row where the family's formulas are not read or do not give the saved type
+what it stores, and for one row where they cannot be calculated for its values. `RvtDocument.FamilyCatalogError` and the
+`family-catalog-unreadable` diagnostic say why a catalogue was not read as a whole.
+
 ### Property text
 
 A value is written as the text Revit shows, in English, with the invariant culture and metric units whatever units the project
@@ -250,6 +280,7 @@ The text a value is written with under a key is frozen with the key: changing it
 | `no-source-id` | warning | Elements without a UniqueId; they cannot be identified outside the scene. |
 | `family-incomplete` | warning | The shape of a family may be incomplete. The message lists the reasons: the codes of `MeshSet.FamilyGaps` and of the element diagnostics of this table. One per scene. |
 | `family-types-unreadable` | warning | The type table of a family was not read exactly; the scene has no list of types. The message says why. One per scene. |
+| `family-catalog-unreadable` | warning | The type catalogue was not read as a whole (see [type catalogues](#type-catalogues)). The message says why. One per scene. |
 
 ## Limits
 

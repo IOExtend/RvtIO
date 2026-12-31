@@ -196,18 +196,32 @@ public class HostSolidTests
     }
 
     [Theory]
-    [InlineData(1, 80.0)]
-    [InlineData(1.5, null)] // the grid reaches past the sides of the wall: the extent is that of a sweep
-    public void WallOfATypeWithSweepsHasAnAreaOnlyWhenItsSidesAreAsFarApartAsTheGrid(double grid, double? area)
+    [InlineData(10, 1, true, false, "7.43224 m²")]
+    [InlineData(10, 1.5, true, false, null)] // the span of a sweep, not the distance between the sides
+    [InlineData(1.5, 1.5, true, false, null)] // the ends happen to be this far apart
+    [InlineData(1.5, 1.5, false, false, null)] // no verified drive line
+    [InlineData(1.5, 1, true, false, "1.11484 m²")]
+    [InlineData(1.5, 1.5, false, true, "1.11484 m²")] // the verified unswept width takes precedence
+    [InlineData(1.5, 1.5, true, false, null, true)] // the source-schema thickness is also a swept span
+    [InlineData(1.5, 1, true, false, "1.11484 m²", true)]
+    public void SweptGridCanMeasureWallAreaOnlyAcrossTheSides(double length, double grid, bool hasDriveLine, bool unsweptWidth, string? area,
+        bool sourceSweptWidth = false)
     {
         var wall = new Element { Id = 1, NativeRootClassName = "SWall", CategoryId = (int)BuiltInCategory.OST_Walls,
-            Geometry = Box(10, 1, 8, volume: 80), CutOutSteps = [] };
+            Geometry = Box(length, 1, 8, volume: length * 8), CutOutSteps = [] };
         var state = new ParsingState();
         state.SystemOccurrenceTypeIds[1] = (1, 3524, (int)Type);
-        state.WallTypeSweptGridWidthFeet[Type] = grid;
+        if (!sourceSweptWidth) state.WallTypeSweptGridWidthFeet[Type] = grid;
+        if (hasDriveLine) state.OwnWallLocationLines[1] = new() { DirectionVector = [1, 0, 0], EndParams = [0, length] };
+        if (unsweptWidth || sourceSweptWidth)
+        {
+            state.SystemTypeRoots[Type] = (1, 512, null);
+            state.OwnSourceBasicWallWidths[Type] = sourceSweptWidth ? grid : 1;
+            if (sourceSweptWidth) state.OwnSourceSweptBasicWallTypes.Add(Type);
+        }
         ElementBuilder.MeasureHostSolids(wall, state);
-        Assert.Equal(80, wall.SolidSizes!.Volume!.Value, 6);
-        Assert.Equal(area, wall.SolidSizes.Area is double value ? Math.Round(value, 6) : null);
+        Assert.Equal(length * 8, wall.SolidSizes!.Volume!.Value, 6);
+        Assert.Equal(area, Properties(wall).SingleOrDefault(property => property.Name == "Area").Text);
     }
 
     [Fact]

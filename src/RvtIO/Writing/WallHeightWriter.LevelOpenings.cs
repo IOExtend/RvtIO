@@ -17,7 +17,7 @@ internal static partial class WallHeightWriter
             if (record.Block != 0 || record.Channel != ElementChannel || record.Owner != (ulong)edit.ElementId)
                 return;
             if (body is not null)
-                throw Layout();
+                throw ParameterWriter.Unverified("The element has more than one project record.");
             body = record.Body.ToArray();
         }, pending);
         if (body is not { Length: >= sizeof(ushort) })
