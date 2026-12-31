@@ -11,7 +11,7 @@ namespace RvtIO.Tests;
 /// <summary>The formula evaluator on synthetic expression trees: every operator, every function and the units and limits that decide
 /// between a value, a retained stored value (null) and a refusal. Codes are those of the file format: binary operators 1 to 8,
 /// functions by their stored number.</summary>
-public sealed class ParameterFormulaEvaluatorTests
+public sealed partial class ParameterFormulaEvaluatorTests
 {
     private const string NumberSpec = "autodesk.spec.aec:number-2.0.0", LengthSpec = "autodesk.spec.aec:length-2.0.0",
         AreaSpec = "autodesk.spec.aec:area-2.0.0", VolumeSpec = "autodesk.spec.aec:volume-2.0.0", AngleSpec = "autodesk.spec.aec:angle-2.0.0",
@@ -171,6 +171,10 @@ public sealed class ParameterFormulaEvaluatorTests
         Assert.Equal(0, InFamily(Call(And, True, False)));
         Assert.Equal(1, InFamily(Call(Or, False, True)));
         Assert.Equal(0, InFamily(Call(Or, False, False)));
+        Assert.Equal(1, InFamily(Call(And, True, True, True)));
+        Assert.Equal(0, InFamily(Call(And, True, True, False)));
+        Assert.Equal(1, InFamily(Call(Or, False, False, True)));
+        Assert.Equal(0, InFamily(Call(Or, False, False, False)));
         Assert.Equal(1, InFamily(Call(Not, False)));
         Assert.Equal(0, InFamily(Call(Not, True)));
         Assert.Equal(10, InFamily(Call(If, True, new Num(10), new Num(20))));
@@ -178,9 +182,9 @@ public sealed class ParameterFormulaEvaluatorTests
         Assert.Equal(10, InFamily(Call(If, Call(Not, False), new Num(10), new Num(20))));
     }
 
-    // Revit rounds a whole-number parameter, and how is not known here: a formula that gives one a fraction is refused, not guessed at.
+    // Revit stores the rounded number for a whole-number parameter whose formula gives a fraction, a half rounded up.
     [Fact]
-    public void TheFamilyEvaluatorRefusesAFractionForAWholeNumberParameter()
+    public void TheFamilyEvaluatorRoundsAFractionForAWholeNumberParameter()
     {
         static (Dictionary<long, double>? Values, RvtFamilyRefusal? Refusal) InFamily(StorageType storage, Node formula)
         {
@@ -190,10 +194,30 @@ public sealed class ParameterFormulaEvaluatorTests
         }
 
         Assert.Equal(4, InFamily(StorageType.Integer, new Binary(Divide, new Num(8), new Num(2))).Values![1]);
-        var (values, refusal) = InFamily(StorageType.Integer, new Binary(Divide, new Num(7), new Num(2)));
-        Assert.Null(values);
-        Assert.Equal("unsupported-construct", refusal!.Code);
+        Assert.Equal(9, InFamily(StorageType.Integer, new Binary(Divide, new Num(17), new Num(2))).Values![1]);
+        Assert.Equal(13, InFamily(StorageType.Integer, new Binary(Divide, new Num(40), new Num(3))).Values![1]);
+        // Within the tolerance of a half Revit may round either way.
+        Assert.Equal("unsupported-construct", InFamily(StorageType.Integer, new Num(8.5 - 1e-12)).Refusal!.Code);
         Assert.Equal(3.5, InFamily(StorageType.Double, new Binary(Divide, new Num(7), new Num(2))).Values![1]);
+        // No stored value shows where a half below zero goes; any other number below zero has one nearest whole number.
+        Assert.Equal("unsupported-construct", InFamily(StorageType.Integer, new Num(-2.5)).Refusal!.Code);
+        Assert.Equal(-3, InFamily(StorageType.Integer, new Num(-2.75)).Values![1]);
+    }
+
+    // A whole number goes by steps of what its formula is of, so no length is found back from it.
+    [Theory]
+    [InlineData(StorageType.Double, false)]
+    [InlineData(StorageType.Integer, true)]
+    public void AFormulaOfAWholeNumberParameterBends(StorageType storage, bool bends)
+    {
+        var (walk, root) = Tree(new Binary(Divide, new Ref(2), new Num(3)));
+        var rows = new Dictionary<long, FamilyFormulas.Row>
+        {
+            [1] = new(1, storage, root, false, default),
+            [2] = new(2, StorageType.Double, null, false, new(5)),
+        };
+
+        Assert.Equal(bends, new FamilyFormulas(Walker, walk, rows, []).Bends);
     }
 
     // The profile family of a sweep is read from the document, whose own type may not be the one the sweep uses: what it stores is
@@ -214,6 +238,68 @@ public sealed class ParameterFormulaEvaluatorTests
         var (values, refusal) = formulas.Evaluate(_ => null, givenOnly: true);
         Assert.Null(values);
         Assert.Equal(("underdetermined", "parameter 2 is given no value"), (refusal!.Code, refusal.Detail));
+    }
+
+    // size_lookup("sizes", column, "none", key), the key being the text of parameter 9, over a table whose rows "a" and "b" give one
+    // value each and whose rows "c" disagree.
+    private static Fn Looked(string column) =>
+        Call(21, new Str("sizes"), new Str(column), new Str("none"), new Ref(9));
+
+    private static FamilyFormulas Looking(StorageType storage, Node formula, string key)
+    {
+        var (walk, root) = Tree(formula);
+        var table = new FamilyFormulas.SizeTable("sizes", ["", "type", "word", "length", "gap"],
+        [
+            ["1", "a", "first", 2.0, ""], ["2", "b", "second", 3.0, 4.0], ["3", "c", "third", 5.0, 6.0], ["4", "c", "fourth", 7.0, 6.0],
+        ]);
+        var rows = new Dictionary<long, FamilyFormulas.Row>
+        {
+            [1] = new(1, storage, root, false, default),
+            [9] = new(9, StorageType.String, null, false, new(Text: key)),
+        };
+        return new FamilyFormulas(Walker, walk, rows, [table]);
+    }
+
+    private static (string? Written, RvtFamilyRefusal? Refusal) Write(FamilyFormulas formulas)
+    {
+        string? written = null;
+        var (_, refusal) = formulas.Evaluate(_ => null, writtenText: (id, text) => written = id == 1 ? text : written);
+        return (written, refusal);
+    }
+
+    [Theory]
+    [InlineData("a", "first")]
+    [InlineData("none such", "none")]
+    public void ATextFormulaIsGivenTheTextOfASizeTableCell(string key, string expected)
+    {
+        var (written, refusal) = Write(Looking(StorageType.String, Looked("word"), key));
+
+        Assert.Null(refusal);
+        Assert.Equal(expected, written);
+    }
+
+    [Theory]
+    [InlineData(StorageType.String, "word", "c", "underdetermined")] // the rows disagree
+    [InlineData(StorageType.String, "gap", "a", "underdetermined")] // an empty cell of a column of numbers is no text
+    [InlineData(StorageType.String, "length", "a", "unsupported-construct")] // a number for a text
+    [InlineData(StorageType.Double, "word", "a", "unsupported-construct")] // a text for a number
+    [InlineData(StorageType.Integer, "word", "a", "unsupported-construct")]
+    public void ASizeTableCellThatIsNotWhatTheParameterHoldsIsRefused(StorageType storage, string column, string key, string code)
+    {
+        var (written, refusal) = Write(Looking(storage, Looked(column), key));
+
+        Assert.Null(written);
+        Assert.Equal(code, refusal?.Code);
+    }
+
+    // The texts are calculated only for who asks: a text formula that refuses leaves the numbers as they were.
+    [Fact]
+    public void TextFormulasAreNotCalculatedWithoutASink()
+    {
+        var (values, refusal) = Looking(StorageType.String, Looked("word"), "c").Evaluate(_ => null);
+
+        Assert.Null(refusal);
+        Assert.Empty(values!);
     }
 
     // A record with large size tables has hundreds of thousands of fields. The parts of a formula are found without searching

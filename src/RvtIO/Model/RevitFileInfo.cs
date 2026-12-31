@@ -16,6 +16,9 @@ namespace RvtIO.Model
         internal int? FamilyOwnerId { get; set; }
         /// <summary>What the family document records about its own elements; null for a project.</summary>
         internal Families.FamilyData? Family { get; set; }
+
+        /// <summary>The type catalogue given for a family document (<see cref="RvtReaderOptions.FamilyTypeCatalog"/>).</summary>
+        internal Families.FamilyCatalog? FamilyCatalog { get; set; }
         /// <summary>The elements of the records outside the element table of a family file that lists those of its table only
         /// (one of another release than 2022 read in the 2022 layout): the forms of the families loaded into it, for the
         /// computation of its types. Null otherwise.</summary>

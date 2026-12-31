@@ -106,6 +106,12 @@ public class RvtReaderOptions
     /// More faces are built, and the faces of the other kinds of surface do not change.</summary>
     public bool FineCircularEdges { get; set; }
 
+    /// <summary>The bytes of the type catalogue of a family file (the .txt of the same name); null (the default) for none. Its
+    /// rows are read into <see cref="RvtDocument.FamilyCatalogTypes"/>; the stored types are read as without it. The text is taken
+    /// as UTF-16 or UTF-8 by its byte order mark, else as UTF-8, else as code page 1251, which is an assumption: a caller whose
+    /// catalogue is in another code page passes it converted to UTF-8. It has no effect on a project.</summary>
+    public byte[]? FamilyTypeCatalog { get; set; }
+
     /// <summary>Some elements are never drawn by a mesh extraction: a group template and its members, an element outside an exact
     /// element table (a record found outside it, a definition that is a geometry block alone) and, with
     /// <see cref="ProjectElementsOnly"/>, the content of the document of a loaded family. Nothing on the way to a scene reads

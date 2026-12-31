@@ -151,6 +151,7 @@ public static class RvtSceneReader
             // symbols it places.
             UndrawnFacesOnDemand = true,
             FineCircularEdges = options?.FineCircularEdges ?? false,
+            FamilyTypeCatalog = options?.FamilyTypeCatalog,
             Diagnostics = diagnostics,
             Progress = options?.ReadProgress,
             CreatePartitionScratch = options?.CreatePartitionScratch,
@@ -446,12 +447,13 @@ public static class RvtSceneReader
             report.Add(new(SceneSeverity.Warning, "no-source-id",
                 $"{withoutUniqueId} elements have no Revit UniqueId: their SourceId is empty and they cannot be identified outside this scene."));
 
-        var familyTypes = FamilyTypesOf(document, scene, options?.FamilyTypeProgram == true, report);
+        var (familyTypes, catalogTypes) = FamilyTypesOf(document, scene, options?.FamilyTypeProgram == true, report);
 
         return new RvtSceneResult
         {
             Document = scene,
             FamilyTypes = familyTypes,
+            CatalogTypes = catalogTypes,
             Diagnostics = report,
             ElementCount = scene.Elements.Count,
             ElementsWithGeometry = withGeometry,
@@ -491,49 +493,76 @@ public static class RvtSceneReader
         };
     }
 
-    /// <summary>The types of the family, those computed with instances over the geometries of the scene and over geometries of
-    /// their own, or with <paramref name="inPage"/> with the program that computes them in a page; <paramref name="scene"/> is
-    /// complete and is not changed.</summary>
-    private static RvtSceneFamilyTypes? FamilyTypesOf(RvtDocument document, SceneDocument scene, bool inPage,
-        List<SceneDiagnostic> report)
+    /// <summary>The types of the family and those of its catalogue, those computed with instances over the geometries of the scene
+    /// and over geometries of their own, or with <paramref name="inPage"/> with the program that computes them in a page;
+    /// <paramref name="scene"/> is complete and is not changed.</summary>
+    private static (RvtSceneFamilyTypes? Stored, RvtSceneCatalogTypes? Catalog) FamilyTypesOf(RvtDocument document, SceneDocument scene,
+        bool inPage, List<SceneDiagnostic> report)
     {
         if (document.FamilyTypesError is { } error)
             report.Add(new(SceneSeverity.Warning, "family-types-unreadable", $"The types of the family were not read: {error}"));
-        if (document.FamilyTypes is not { } types) return null;
-        var listed = new List<RvtSceneFamilyType>();
-        var geometries = new List<SceneGeometry>();
-        var materials = new List<SceneMaterial>();
+        if (document.FamilyCatalogError is { } unread)
+            report.Add(new(SceneSeverity.Warning, "family-catalog-unreadable", $"The type catalogue was not read: {unread}"));
         var elementIds = scene.Elements.Select(element => element.Id).ToHashSet();
         var materialIds = scene.Materials.Select(material => (long)material.Id).ToHashSet();
         // Equal arrays have equal sums of their coordinates: only geometries of one key are compared value by value.
         var equalCandidates = scene.Geometries.GroupBy(Key).ToDictionary(group => group.Key, group => group.ToList());
-        int saved = 0;
-        // Revit keeps a type without a name for a family that has no named types.
-        var indexes = Enumerable.Range(0, types.Types.Count)
-            .Where(index => index == types.CurrentIndex || !string.IsNullOrWhiteSpace(types.Types[index].Name)).ToList();
-        var (program, unavailable) = inPage && indexes.Count > 1 ? Programmed() : default;
-        foreach (int index in indexes)
+        // Those of the list being made; the ids of one list follow those of the list before.
+        var geometries = new List<SceneGeometry>();
+        var materials = new List<SceneMaterial>();
+        int earlier = scene.Geometries.Count;
+
+        RvtSceneFamilyTypes? stored = null;
+        if (document.FamilyTypes is { } types)
         {
-            var type = types.Types[index];
-            bool current = index == types.CurrentIndex;
-            if (current) saved = listed.Count;
-            var (instances, refusal) = current ? (null, null)
-                : inPage ? (null, unavailable)
-                : Computed(ElementMeshes.ComputeFamilyType(document, index, smooth: true));
-            listed.Add(new(type.Name, type.Parameters.Select(parameter => new RvtSceneFamilyValue(
+            var listed = new List<RvtSceneFamilyType>();
+            int saved = 0;
+            // Revit keeps a type without a name for a family that has no named types.
+            var indexes = Enumerable.Range(0, types.Types.Count)
+                .Where(index => index == types.CurrentIndex || !string.IsNullOrWhiteSpace(types.Types[index].Name)).ToList();
+            var (program, unavailable) = inPage && indexes.Count > 1
+                ? Programmed(() => ElementMeshes.BuildFamilyTypeProgram(document, indexes, MetresPerFoot)) : default;
+            foreach (int index in indexes)
+            {
+                var type = types.Types[index];
+                bool current = index == types.CurrentIndex;
+                if (current) saved = listed.Count;
+                var (instances, refusal) = current ? (null, null)
+                    : inPage ? (null, unavailable)
+                    : Computed(ElementMeshes.ComputeFamilyType(document, index, smooth: true));
+                listed.Add(Listed(type.Name, type, instances, refusal));
+            }
+            stored = new(saved, listed) { Geometries = geometries, Materials = materials, Program = program };
+            earlier += geometries.Count;
+            (geometries, materials) = ([], []);
+        }
+
+        if (document.FamilyCatalogTypes is not { Count: > 0 } rows) return (stored, null);
+        var (catalogProgram, none) = inPage
+            ? Programmed(() => ElementMeshes.BuildCatalogTypeProgram(document, [.. Enumerable.Range(0, rows.Count)], MetresPerFoot))
+            : default;
+        var cataloged = rows.Select((row, index) =>
+        {
+            var (instances, refusal) = row.Refusal != null ? (null, row.Refusal)
+                : inPage ? (null, none)
+                : Computed(ElementMeshes.ComputeCatalogType(document, index, smooth: true));
+            return Listed(row.Name, row.Type, instances, refusal);
+        }).ToList();
+        return (stored, new(cataloged) { Geometries = geometries, Materials = materials, Program = catalogProgram });
+
+        RvtSceneFamilyType Listed(string name, RvtFamilyType? type, IReadOnlyList<SceneInstance>? instances, RvtFamilyRefusal? refusal) =>
+            new(name, type?.Parameters.Select(parameter => new RvtSceneFamilyValue(
                 parameter.Definition?.Name ?? parameter.Id.ToString(CultureInfo.InvariantCulture),
-                parameter.HasRevitValue ? FamilyText(document, parameter) : null)).ToArray())
+                parameter.HasRevitValue ? FamilyText(document, parameter) : null)).ToArray() ?? [])
             {
                 Instances = instances,
                 Refusal = refusal,
-            });
-        }
-        return new(saved, listed) { Geometries = geometries, Materials = materials, Program = program };
+            };
 
         // The program for the listed types, or why they are not computed.
-        (RvtFamilyTypeProgram?, RvtFamilyRefusal?) Programmed()
+        (RvtFamilyTypeProgram?, RvtFamilyRefusal?) Programmed(Func<RvtFamilyTypeProgram> build)
         {
-            var built = ElementMeshes.BuildFamilyTypeProgram(document, indexes, MetresPerFoot);
+            var built = build();
             if (built.Refusal is { } refused) return (null, refused);
             // The program names the elements of the shape: the scene must hold them all.
             foreach (int id in built.ElementIds)
@@ -571,7 +600,7 @@ public static class RvtSceneReader
         // The id of the geometry of the mesh: that of an equal one of the scene or of another type, else a new one.
         int Shared(TriangleMesh mesh, MeshVector origin)
         {
-            var geometry = Geometry(scene.Geometries.Count + geometries.Count + 1, mesh, origin);
+            var geometry = Geometry(earlier + geometries.Count + 1, mesh, origin);
             if (!equalCandidates.TryGetValue(Key(geometry), out var candidates)) equalCandidates[Key(geometry)] = candidates = [];
             foreach (var candidate in candidates)
                 if (Equal(candidate, geometry)) return candidate.Id;

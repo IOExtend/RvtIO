@@ -377,7 +377,7 @@ internal static class FamilyModelBuilder
         private readonly Dictionary<int, RingShape> _rings = [];
         // The profiles that loaded families draw: the family solved as the host gives it, and where its x and y go along the axes.
         private sealed record LaidProfile(FamilyModel Model, double[] Positions, int[] X, int[] Y, double[] Shift,
-            IReadOnlyList<(long Parameter, double Value, double[] Along)> Driven);
+            IReadOnlyList<(long Parameter, double Value, double[] Along)> Driven, IReadOnlyList<long> Slopes);
 
         private readonly Dictionary<int, LaidProfile> _laid = [];
         // The side faces of loaded profiles that are tied to the path already (see OnLoadedSweep).
@@ -509,6 +509,8 @@ internal static class FamilyModelBuilder
         // The slanted lines that hold a slope, and those a dimension along no axis measures as a whole (with that dimension): such a
         // line is a place along the dimension only where it keeps its slope across it.
         private readonly HashSet<int> _heldSlopes = [];
+        // Both orders of the two sides of one line that a tangent join gives one slope (JoinStraightSides).
+        private readonly HashSet<(int First, int Second)> _straightJoins = [];
         // The slanted lines whose slope a label gives in each type: they turn, so no dimension across their direction measures them.
         private readonly HashSet<int> _turningSlopes = [];
         // Lines whose slope no type may yield: strong, or weak but checked where the type is solved.
@@ -2202,7 +2204,8 @@ internal static class FamilyModelBuilder
                 keys.Add([.. Enumerable.Range(curves.Count, loop.Count)]);
                 foreach (var curve in loop) curves.Add(curves.Count, curve);
             }
-            var (model, refusal) = FamilyModelBuilder.Build(loaded.Records with
+            var (drawn, slopes) = FixedSlopes(loaded);
+            var (model, refusal) = FamilyModelBuilder.Build(drawn with
             {
                 LinesAreShape = true, MadeJoints = [],
                 Extrusions = [new(loaded.SketchId, loaded.SketchId, 0, 1, [0, 0, 0], [0, 0, 1], null, keys, curves,
@@ -2214,7 +2217,7 @@ internal static class FamilyModelBuilder
             // type only where they meet (see FamilyModel.Meetings).
             if (loaded.UnjoinedCorners > 0 && !model.Equations.All(e => e.ParameterId == null && e.SlopeParameterId == null))
             {
-                (model, refusal) = FamilyModelBuilder.Build(loaded.Records with
+                (model, refusal) = FamilyModelBuilder.Build(drawn with
                 {
                     LinesAreShape = true,
                     Extrusions = [new(loaded.SketchId, loaded.SketchId, 0, 1, [0, 0, 0], [0, 0, 1], null, keys, curves,
@@ -2230,7 +2233,7 @@ internal static class FamilyModelBuilder
             // length the host does not drive may follow what it drives, and of several it drives a formula may tie one to another.
             // Then the profile is what the saved type gives, as the file stores it, in every type that gives the parameters the host
             // drives what the saved one does (see FamilyHeldPlane).
-            var lengths = model.Equations.Select(e => e.ParameterId).OfType<long>().ToList();
+            var lengths = model.Equations.Select(e => e.ParameterId).OfType<long>().Concat(slopes).ToList();
             var formulas = loaded.Records.FormulaParameterIds;
             if (loaded.Parameters.Count > 0
                     && (!lengths.All(loaded.Parameters.ContainsKey) && lengths.Concat(loaded.Parameters.Keys).Any(formulas.Contains)
@@ -2302,7 +2305,44 @@ internal static class FamilyModelBuilder
                 }
             // shortcut: no file shows which way a parameter moves a mirrored profile, so a mirrored one is not driven; lift it with a file that does.
             if (loaded.Flipped && driven.Count > 0) throw Unsupported($"offset of the mirrored profile of {sweep.Id} that a parameter gives");
-            _laid.Add(sweep.Id, new(model, positions, x, y, shift, driven));
+            _laid.Add(sweep.Id, new(model, positions, x, y, shift, driven, slopes));
+        }
+
+        // An angle of a straight side of the profile holds its slope as a lock does where no type changes it. The parameters returned
+        // are those of the labels that follow something the host drives: each type must give them what the file has. The profile
+        // may be drawn at another type than the one the sweep uses: a label the symbol gives another angle than the drawn one stays.
+        private static (FamilyRecords Records, List<long> Checked) FixedSlopes(FamilyLoadedProfile loaded)
+        {
+            var records = loaded.Records;
+            var checks = new HashSet<long>();
+            if (records.AngularDimensions is not { Count: > 0 } angles) return (records, []);
+            var sides = records.Lines.Where(line => line.IsStraight && Direction(line) == null).Select(line => line.Id).ToHashSet();
+            // Whether the label follows something the host drives; null where that is not known.
+            bool? Follows(long parameter)
+            {
+                if (loaded.Parameters.ContainsKey(parameter)) return true;
+                if (!records.FormulaParameterIds.Contains(parameter)) return false;
+                if (loaded.Formulas is not { } read || read.Reporting.Contains(parameter)) return null;
+                bool follows = false;
+                foreach (long driven in loaded.Parameters.Keys)
+                {
+                    if (read.CalculatedFrom(driven) is not { } calculated) return null;
+                    follows |= calculated.Contains(parameter);
+                }
+                return follows;
+            }
+            return (records with
+            {
+                AngularDimensions = [.. angles.Select(angle =>
+                {
+                    if (angle.ParameterId == -1 || angle.Driven || !angle.References.Any(r => sides.Contains(r.ElementId))
+                        || Follows(angle.ParameterId) is not bool follows
+                        || !loaded.Values.TryGetValue(angle.ParameterId, out double used) || !(Math.Abs(used - angle.Value) <= Tolerance))
+                        return angle;
+                    if (follows) checks.Add(angle.ParameterId);
+                    return angle with { ParameterId = -1, SegmentFlags = FamilyRules.LockedSegmentFlag };
+                })],
+            }, [.. checks]);
         }
 
         /// <summary>The parameter of the host that gives the length <paramref name="own"/> of the profile: the one the host drives it with,
@@ -2316,7 +2356,7 @@ internal static class FamilyModelBuilder
         private (List<IReadOnlyList<FamilyVertex>> Loops, IReadOnlyList<IReadOnlyList<FamilyArcSegment?>>? Arcs) Lay(
             FamilySweepRecord sweep, List<FamilyVariable> variables, List<FamilyEquation> equations, Func<int, int> variable)
         {
-            var (model, positions, x, y, shift, driven) = _laid[sweep.Id];
+            var (model, positions, x, y, shift, driven, slopes) = _laid[sweep.Id];
             var loaded = sweep.Loaded!;
             int offset = variables.Count;
             variables.AddRange(model.Variables.Select((own, i) => new FamilyVariable(positions[i], own.Anchored)));
@@ -2328,6 +2368,14 @@ internal static class FamilyModelBuilder
                 // An offset is signed: it is no length, which the checks of the forms refuse below zero.
                 equations.Add(new([new(variables.Count, 1)], parameter, 1, 0, sweep.Id, IsOffset: true));
                 variables.Add(new(value, false));
+            }
+            // The angle of a slope that follows the host: a type that gives it another one than the file has is refused.
+            foreach (long slope in slopes)
+            {
+                // With no parameter to give it, the sweep already holds every type to what the saved one gives (see CheckLoaded).
+                if (Driver(sweep, loaded, slope) is not long given) continue;
+                equations.Add(new([new(variables.Count, 1)], given, 1, 0, sweep.Id, IsOffset: true));
+                variables.Add(new(loaded.Values[slope], true));
             }
             // A group of the family that stays, stays where the host's saved type has it.
             _laidStays.AddRange(model.Stays.Select(stay => new FamilyStay([.. stay.Variables.Select(own => own + offset)], sweep.Id)));
@@ -2888,7 +2936,7 @@ internal static class FamilyModelBuilder
         private int OnLoadedSweep(FamilySweepRecord sweep, FamilyLoadedProfile loaded, SweepShape shape, FamilyReference reference,
             int axis, Refused unknown)
         {
-            var (model, positions, x, y, shift, driven) = _laid[sweep.Id];
+            var (model, positions, x, y, shift, driven, _) = _laid[sweep.Id];
 
             // Where a parameter moves the profile, the face is tied to the corner of the profile as it is laid (LaidFace), which the
             // family places by its own relations in each type; else the profile is the one it was saved as, so a face is a number.
@@ -3388,9 +3436,13 @@ internal static class FamilyModelBuilder
                 })
                     if (_lines.TryGetValue(arcId, out var arc) && arc.Arc is { } circle && _lines.TryGetValue(lineId, out var line)
                         && line.IsStraight && arc.SketchId == join.SketchId && line.SketchId == join.SketchId
-                        && KeepsItsAxis(line, AxisOf(Normal(circle))) && IsTangentAt(arc, circle, arcEnd, line, lineEnd))
+                        // A side with a slope is checked for keeping it once the slopes are read (HoldsTangent).
+                        && (Direction(line) == null || KeepsItsAxis(line, AxisOf(Normal(circle)))) && IsTangentAt(arc, circle, arcEnd, line, lineEnd))
                         _tangentHeld.Add((arcId, arcEnd));
         }
+
+        private bool HoldsTangent((int Line, int End) arc, int side) => _tangentHeld.Contains(arc) && _lines.TryGetValue(side, out var line)
+            && (Direction(line) != null || _firmSlopes.Contains(side) && !_turningSlopes.Contains(side));
 
         // Whether a sketch keeps a straight line along the axis it is drawn along (in a plane square to <normal>): by a horizontal
         // or vertical constraint, or by a lock that holds the whole line to a reference plane across that axis.
@@ -6188,6 +6240,7 @@ internal static class FamilyModelBuilder
                 directions.Add(id, Oriented(heading, line));
             }
             PropagateSlopes(slopes, directions);
+            JoinStraightSides(slopes);
             // The end of a hook arc is a radius from its centre, along the line it and the centre are on or across the leg it is
             // tangent to; which side of the centre it is on is where the file draws it.
             foreach (var (arcId, end, legId, onLine) in _hookEnds)
@@ -6246,6 +6299,47 @@ internal static class FamilyModelBuilder
             _heldSlopes.UnionWith(slopes.Keys);
             _firmSlopes.UnionWith(slopes.Where(slope => !slope.Value.IsWeak || slope.Value.MustHold).Select(slope => slope.Key));
             _equations.AddRange(slopes.Values);
+        }
+
+        /// <summary>Two straight sides that a tangent join holds, drawn on one line, run on along it: where one keeps a slope, the
+        /// other takes the same, and neither may give it up.</summary>
+        private void JoinStraightSides(Dictionary<int, Equation> slopes)
+        {
+            foreach (var join in records.Constraints)
+            {
+                if (join.Tangent is not { } t || t.FirstEnd is not (0 or 1) || t.SecondEnd is not (0 or 1)
+                    || !_lines.TryGetValue(t.FirstLineId, out var one) || !_lines.TryGetValue(t.SecondLineId, out var two)
+                    || !one.IsStraight || !two.IsStraight || one.SketchId != join.SketchId || two.SketchId != join.SketchId
+                    || !_slanted.Contains(one.Id) || !_slanted.Contains(two.Id) || !RunsOn(one, t.FirstEnd, two, t.SecondEnd))
+                    continue;
+                if (!slopes.ContainsKey(one.Id)) (one, two) = (two, one);
+                // A side that has a slope of its own keeps it: nothing shows that the two agree in every type.
+                if (!slopes.TryGetValue(one.Id, out var held) || slopes.ContainsKey(two.Id)) continue;
+                slopes[one.Id] = held with { MustHold = true };
+                slopes[two.Id] = held with { MustHold = true, Terms = [.. held.Terms.Select(term => (Moved(term.Node), term.Coefficient))] };
+                if (held.SlopeParameter != null) _turningSlopes.Add(two.Id);
+                _straightJoins.UnionWith([(one.Id, two.Id), (two.Id, one.Id)]);
+
+                int Moved(int node)
+                {
+                    for (int end = 0; end < 2; end++)
+                        for (int axis = 0; axis < 3; axis++)
+                            if (Slot(one, end, axis) == node) return Slot(two, end, axis);
+                    throw new InvalidOperationException();
+                }
+            }
+        }
+
+        // Whether the two ends are one point and the lines lie on one line, each to its own side of it.
+        private static bool RunsOn(FamilySketchLine one, int oneEnd, FamilySketchLine two, int twoEnd)
+        {
+            var (at, far) = oneEnd == 0 ? (one.Start, one.End) : (one.End, one.Start);
+            var (meet, other) = twoEnd == 0 ? (two.Start, two.End) : (two.End, two.Start);
+            double[] a = [.. Enumerable.Range(0, 3).Select(i => far[i] - at[i])];
+            double[] b = [.. Enumerable.Range(0, 3).Select(i => other[i] - meet[i])];
+            double[] cross = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+            return Enumerable.Range(0, 3).All(i => Math.Abs(at[i] - meet[i]) <= Tolerance) && a.Zip(b, (x, y) => x * y).Sum() < 0
+                && Math.Sqrt(cross.Sum(c => c * c)) <= Tolerance * Math.Sqrt(a.Sum(c => c * c) * b.Sum(c => c * c));
         }
 
         /// <summary>The unit vector along <paramref name="along"/>, turned to run the way <paramref name="line"/> is drawn.</summary>
@@ -7323,9 +7417,11 @@ internal static class FamilyModelBuilder
                     // Each holds the end of an arc of a path tangent to a line, which CheckPathArc has looked at. A constraint names
                     // no line, so they are known to hold those ends only where every join of an arc to a line has one of its own.
                     || name == TangentJoin && _tangentSketches.Contains(sketch) && group.Count() == TangentJoins(sketch)
-                    // Each holds an end of an arc of an extrusion or a revolution at its angle (FindTangentHeldEnds).
+                    // Each holds an end of an arc of an extrusion or a revolution at its angle (FindTangentHeldEnds), or two sides
+                    // with a slope on one line (JoinStraightSides). An arc tangent to a side stays so only where that side keeps it.
                     || name == TangentJoin && group.All(join => join.Tangent is { } t
-                        && (_tangentHeld.Contains((t.FirstLineId, t.FirstEnd)) || _tangentHeld.Contains((t.SecondLineId, t.SecondEnd))))
+                        && (_straightJoins.Contains((t.FirstLineId, t.SecondLineId))
+                            || HoldsTangent((t.FirstLineId, t.FirstEnd), t.SecondLineId) || HoldsTangent((t.SecondLineId, t.SecondEnd), t.FirstLineId)))
                     // The point and the line of this one are read from the joins of the curves. In the sketch of a form that join
                     // merges the coordinates across the line only where both lines keep an axis, which each of them must.
                     || name == "VarSketchPtOnLSegConstrObj" && group.Count() <= records.Joints
@@ -7835,6 +7931,7 @@ internal static class FamilyModelBuilder
         private bool KeepCollinear(FamilySketchLine first, FamilySketchLine second)
         {
             if (Direction(first) is int along) return Direction(second) == along;
+            if (_straightJoins.Contains((first.Id, second.Id))) return true;
             if (!_leaning.Contains(first.Id) || !_leaning.Contains(second.Id) || !_firmSlopes.Contains(first.Id) || !_firmSlopes.Contains(second.Id))
                 return false;
             double[] a = [.. Enumerable.Range(0, 3).Select(axis => first.End[axis] - first.Start[axis])];

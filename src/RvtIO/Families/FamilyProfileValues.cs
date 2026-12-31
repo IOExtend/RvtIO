@@ -107,10 +107,12 @@ internal sealed record FamilyProfileValues(IReadOnlyList<IReadOnlyDictionary<lon
     }
 
     /// <summary>Whether the formulas give the saved type what the host holds for it: each length that stands for one, and each
-    /// number the family calculates that the host holds a value for.</summary>
+    /// number the family calculates that the host holds a value for. What the host drives is what its type gives, so the value the
+    /// symbol of the profile holds for it says nothing.</summary>
     private static bool Reproduces(FamilyProfileFormulas formula, IReadOnlyDictionary<long, double> saved) =>
         formula.Synthetic.Keys.All(saved.ContainsKey)
-        && formula.Values.All(held => !saved.TryGetValue(held.Key, out double calculated) || Close(calculated, held.Value));
+        && formula.Values.All(held => formula.Parameters.ContainsKey(held.Key)
+            || !saved.TryGetValue(held.Key, out double calculated) || Close(calculated, held.Value));
 
     private static bool Close(double a, double b) => Math.Abs(a - b) <= 1e-9 * (Math.Abs(a) + Math.Abs(b));
 }

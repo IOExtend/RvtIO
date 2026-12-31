@@ -2358,6 +2358,37 @@ public partial class FamilyTypeProgramTests
         Assert.Equal(1, Compare([shown, resized], Run(program.Data!), "synthetic", document.RawData.Family!.Prepared!));
     }
 
+    // The types of a catalogue are computed by the page as by C#, and a refused row is refused there too.
+    [SkippableFact]
+    public void TheTypesOfACatalogueAreComputedByThePageAsInCSharp()
+    {
+        var records = FamilyCombinationTests.CutRecords(constrainedVoid: true, savedHidden: false);
+        var document = FamilyCombinationTests.CutDocument(records, FamilyCombinationTests.CutTypes(1), savedHidden: false);
+        var family = document.RawData.Family!;
+        var rows = FamilyCombinationTests.CutTypes(1, (3, 1), (2, 0)).Types.Skip(1).ToList();
+        var refused = new RvtFamilyRefusal("catalog-value", "made up");
+        document.RawData.FamilyCatalog = new(
+            [.. rows.Select(row => new RvtCatalogType(row.Name, row, null)), new RvtCatalogType("bad", null, refused)], null,
+            new FamilyData
+            {
+                Types = FamilyTypeCatalog.Extended(family.Types!, rows), Records = family.Records, Elements = family.Elements,
+                ElementRecordsRead = family.ElementRecordsRead,
+            },
+            [1, 2, -1]);
+        var expected = Enumerable.Range(0, 3).Select(row => ElementMeshes.ComputeCatalogType(document, row, smooth: true)).ToList();
+        Assert.Equal([null, null, "catalog-value"], expected.Select(type => type.Refusal?.Code));
+
+        var program = ElementMeshes.BuildCatalogTypeProgram(document, [0, 1, 2], Scale);
+
+        Assert.True(program.Data != null, program.Refusal?.Detail);
+        var page = Run(program.Data!);
+        Assert.Equal("catalog-value", page[2].Refusal?.Code);
+        Assert.Equal(2, Compare(expected, page, "synthetic", document.RawData.FamilyCatalog.Data!.Prepared!));
+        // A refused row has nothing to compute: its program says why.
+        Assert.Equal("catalog-value",
+            Assert.Single(Run(ElementMeshes.BuildCatalogTypeProgram(document, [2], Scale).Data!)).Refusal?.Code);
+    }
+
     // A void that a type does not let cut is no part of the combination in that type, the saved type included: the shape of the saved
     // type is then the solid whole, and the page agrees with C#.
     [SkippableTheory]

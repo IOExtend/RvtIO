@@ -616,7 +616,7 @@ internal static class FamilyHeldPlaces
             values ??= [.. types.Types.Select(ElementMeshes.ValuesOf)];
             if (!shapes.TryGetValue(data, out var shape)) shapes[data] = shape = prepare(data);
             // A computed loaded family gives the offsets of the inputs the types tell apart (Calculate); one that is not has none.
-            if (shape != null && placement != null && held.Inputs.All(input => FamilyNested.TellsApart(types, values, input))) return false;
+            if (shape is { RelationsOnly: false } && placement != null && held.Inputs.All(input => FamilyNested.TellsApart(types, values, input))) return false;
             // A loaded family that is not computed has no model to say what its relations hold; its pinned planes are where they are.
             placement = placement == null
                 ? new FamilyPlacement(instance.Id, instance.SymbolId, instance.MasterSymbolId, [], instance.Basis, null)
@@ -659,7 +659,8 @@ internal static class FamilyHeldPlaces
             && (fixedAt ??= FixedCoordinates(shape.Model, nested)).TryGetValue(variable, out double at) && Math.Abs(at - place) <= Tolerance;
         return held.Offsets.Zip(sources).All(pair => pair.Second.Datum is { Stays: true }
             && Math.Abs(pair.First.Offset) <= Tolerance && Math.Abs(pair.Second.Stored) <= Tolerance
-            && (pair.Second.Variable is not int variable || FixedAt(variable, 0))
+            // A pinned plane is where it is whatever names it, so its variable needs no proof by a checked model.
+            && (pair.Second.Variable is not int variable || pair.Second.Datum.Pinned || FixedAt(variable, 0))
             && pair.Second.Through.All(through => FixedAt(through, shape!.Model.Variables[through].Stored)));
     }
 

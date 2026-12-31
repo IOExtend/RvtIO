@@ -318,9 +318,28 @@ public static class ElementMeshes
     public static RvtFamilyTypeMeshes ComputeFamilyType(RvtDocument document, int typeIndex, bool smooth)
     {
         ArgumentNullException.ThrowIfNull(document);
-        int facetsPerTurn = smooth ? SmoothFacets : 0;
         if (document.RawData.Family is not { Types: { } types } family || typeIndex < 0 || typeIndex >= types.Types.Count)
             throw new ArgumentOutOfRangeException(nameof(typeIndex), typeIndex, "The document has no family type of this index.");
+        return Compute(document, family, types, typeIndex, smooth);
+    }
+
+    /// <summary>The shape of a family file in the type of the row <paramref name="rowIndex"/> of
+    /// <see cref="RvtDocument.FamilyCatalogTypes"/>, computed as <see cref="ComputeFamilyType(RvtDocument, int, bool)"/> computes a
+    /// stored type, or why it is not computed.</summary>
+    /// <exception cref="ArgumentNullException"><paramref name="document"/> is null.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">The document has no catalogue row of that index.</exception>
+    public static RvtFamilyTypeMeshes ComputeCatalogType(RvtDocument document, int rowIndex, bool smooth = false)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        if (document.RawData.FamilyCatalog is not { Types: { } rows } catalog || rowIndex < 0 || rowIndex >= rows.Count)
+            throw new ArgumentOutOfRangeException(nameof(rowIndex), rowIndex, "The document has no catalogue row of this index.");
+        if (rows[rowIndex].Refusal is { } refused) return new(null, refused);
+        return Compute(document, catalog.Data!, catalog.Data!.Types!, catalog.TypeIndex[rowIndex], smooth);
+    }
+
+    private static RvtFamilyTypeMeshes Compute(RvtDocument document, FamilyData family, RvtFamilyTypes types, int typeIndex, bool smooth)
+    {
+        int facetsPerTurn = smooth ? SmoothFacets : 0;
         var prepared = family.Prepared ??= PrepareFamily(document, family, types);
         if (prepared.Refusal is { } refused) return new(null, refused);
         var computed = ComputeShape(prepared, family.Records, ValuesIn(prepared, types, typeIndex), face => MaterialOf(document, face),
@@ -341,17 +360,52 @@ public static class ElementMeshes
     {
         ArgumentNullException.ThrowIfNull(document);
         ArgumentNullException.ThrowIfNull(typeIndexes);
-        if (!(unitsPerFoot > 0 && double.IsFinite(unitsPerFoot)))
-            throw new ArgumentOutOfRangeException(nameof(unitsPerFoot), unitsPerFoot, "Not a positive number.");
+        ThrowUnlessPositive(unitsPerFoot);
         if (document.RawData.Family is not { Types: { } types } family
             || typeIndexes.Any(index => index < 0 || index >= types.Types.Count))
             throw new ArgumentOutOfRangeException(nameof(typeIndexes), "The document has no family type of an index.");
+        return Programmed(document, family, types, typeIndexes, unitsPerFoot, null);
+    }
+
+    /// <summary>What a page needs to compute the types of the rows <paramref name="rowIndexes"/> of
+    /// <see cref="RvtDocument.FamilyCatalogTypes"/> itself, as <see cref="BuildFamilyTypeProgram"/> does for stored types. The page
+    /// numbers the types as <paramref name="rowIndexes"/> lists them; a refused row is refused there with its refusal.</summary>
+    /// <exception cref="ArgumentNullException"><paramref name="document"/> or <paramref name="rowIndexes"/> is null.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">The document has no catalogue row of one of the indexes, or
+    /// <paramref name="unitsPerFoot"/> is not a positive number.</exception>
+    public static RvtFamilyTypeProgram BuildCatalogTypeProgram(RvtDocument document, IReadOnlyList<int> rowIndexes, double unitsPerFoot)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        ArgumentNullException.ThrowIfNull(rowIndexes);
+        ThrowUnlessPositive(unitsPerFoot);
+        if (document.RawData.FamilyCatalog is not { Types: { } rows } catalog
+            || rowIndexes.Any(index => index < 0 || index >= rows.Count))
+            throw new ArgumentOutOfRangeException(nameof(rowIndexes), "The document has no catalogue row of an index.");
+        // Without a row that was read there is nothing to compute: the refusal of the first one says why.
+        if (catalog.Data is not { Types: { } types } family)
+            return new(null, [], [], rowIndexes.Count > 0 ? rows[rowIndexes[0]].Refusal : new("not-computed"));
+        // A refused row takes the place of the saved type in the data and is refused by its own refusal.
+        return Programmed(document, family, types,
+            [.. rowIndexes.Select(row => catalog.TypeIndex[row] is >= 0 and var at ? at : types.CurrentIndex)], unitsPerFoot,
+            [.. rowIndexes.Select(row => rows[row].Refusal)]);
+    }
+
+    private static void ThrowUnlessPositive(double unitsPerFoot)
+    {
+        if (!(unitsPerFoot > 0 && double.IsFinite(unitsPerFoot)))
+            throw new ArgumentOutOfRangeException(nameof(unitsPerFoot), unitsPerFoot, "Not a positive number.");
+    }
+
+    private static RvtFamilyTypeProgram Programmed(RvtDocument document, FamilyData family, RvtFamilyTypes types,
+        IReadOnlyList<int> typeIndexes, double unitsPerFoot, IReadOnlyList<RvtFamilyRefusal?>? refusals)
+    {
         var prepared = family.Prepared ??= PrepareFamily(document, family, types);
         if (prepared.Refusal is { } refused) return new(null, [], [], refused);
         Func<GeoFace, int> materialOf = face => MaterialOf(document, face);
         IReadOnlyList<IReadOnlyDictionary<long, double>> values = [.. typeIndexes.Select(index => ValuesIn(prepared, types, index))];
         // The page computes each type; one that may be the shape the file stores falls back to it where the model refuses it.
         var (fromStored, stored) = MayBeStored(prepared, types, family.Records, typeIndexes, values, materialOf);
+        if (refusals != null) fromStored = [.. fromStored.Select((maybe, at) => maybe && refusals[at] == null)];
         string? storedData = null;
         IReadOnlyList<int> storedMaterials = [];
         if (stored != null)
@@ -360,7 +414,7 @@ public static class ElementMeshes
                 unitsPerFoot, SmoothFacets);
         var (data, materials) = FamilyTypeProgram.Describe(prepared, family.Records, values, materialOf,
             id => IsMaterial(document, id), unitsPerFoot, SmoothFacets,
-            [.. typeIndexes.Select(index => prepared.MovedTexts.ElementAtOrDefault(index))], storedData, fromStored);
+            [.. typeIndexes.Select((index, at) => refusals?[at] ?? prepared.MovedTexts.ElementAtOrDefault(index))], storedData, fromStored);
         return new(data, prepared.Elements, [.. materials.Union(storedMaterials).Order()], null);
     }
 

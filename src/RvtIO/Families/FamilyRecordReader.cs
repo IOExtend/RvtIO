@@ -26,9 +26,11 @@ internal static class FamilyRecordReader
     /// <paramref name="currentCopies"/> names the partition of the current record of every element that several partitions hold.
     /// <paramref name="block"/> is the block of the partitions that holds the records: 0 for the family of the file, another for
     /// the document of a family loaded into it.
+    /// With <paramref name="catalog"/> the family is read for those types instead of the stored ones: what no type shows, or no
+    /// type gives a text, is then told over all of them.
     /// A file whose records cannot be read gives facts without settings, which leaves the shape incomplete and says so.</summary>
     internal static FamilyData Read(RootStorage root, RevitFileInfo info, ElementIdMap? ids, long ownerId,
-        IReadOnlyDictionary<ulong, int>? currentCopies, int block = 0, int depth = 0)
+        IReadOnlyDictionary<ulong, int>? currentCopies, int block = 0, int depth = 0, RvtFamilyTypes? catalog = null)
     {
         // Keep inventory entries until the record scan can compare eligible copies and establish unplaced ownership.
         var elements = new Dictionary<int, Element>();
@@ -90,7 +92,7 @@ internal static class FamilyRecordReader
                 facts.Add(new(element.Id, className, form, hasGeometry, false, null, null,
                     DrawnInViewsOnly: FamilyRules.IsDrawnInViewsOnly(className, element.Category, element.OwnerViewId)));
         }
-        var (types, typesError) = ReadTypes(root, ownerId, ids, currentCopies, block);
+        var (types, typesError) = catalog != null ? (catalog, null) : ReadTypes(root, ownerId, ids, currentCopies, block);
         var relations = types is { Types.Count: > 0 }
             ? FamilyRelationReader.Read(root, elements, ids, ownerId, currentCopies, facts, block) : null;
         bool elementsRead = recordsRead && formsListed && drawingFaces.Count == 0;
@@ -391,7 +393,8 @@ internal static class FamilyRecordReader
     }
 
     /// <summary>What every type says alike about one parameter.</summary>
-    internal sealed record TypeParameter(int Key, Definition Definition, StorageType Storage, Parameter.Metadata? Units);
+    internal sealed record TypeParameter(int Key, Definition Definition, StorageType Storage, Parameter.Metadata? Units,
+        bool YesNo = false);
 
     /// <summary>A parameter of the family is described by its definition record; one that is not read exactly keeps only its
     /// id. A built-in parameter has a kind of value only when that kind is established.</summary>
@@ -429,11 +432,12 @@ internal static class FamilyRecordReader
                 UnitType.UT_Number => "autodesk.spec.aec:number",
                 _ => null,
             };
-        var kind = TfClassNames.TryIdOf(walker.Class((int)tag)?.Name ?? "", out int definitionClass)
+        string named = walker.Class((int)tag)?.Name ?? "";
+        var kind = TfClassNames.TryIdOf(named, out int definitionClass)
             ? UserParameterDefinition.StorageOf(definitionClass, spec != null || LegacyQuantity(walk, slot))
             : StorageType.None;
         return new(key, new Definition { Id = key, Name = caption }, kind,
-            kind == StorageType.Double && spec != null ? RvtFileReader.DisplayUnits(spec, null) : null);
+            kind == StorageType.Double && spec != null ? RvtFileReader.DisplayUnits(spec, null) : null, named == "ParamDefYesNo");
     }
 
     /// <summary>The kind of value a type holds for a built-in parameter, none where it is not established.</summary>

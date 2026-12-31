@@ -667,15 +667,94 @@ public class FamilyLoadedProfileTests
 
     // A side of the profile that an angle holds at its slope is laid with the profile; the label of that angle would have to be a
     // parameter the host gives, which is not read: the sweep is refused, not laid at the slope the family was saved with.
+    // A label that no type changes holds the slope as the lock does.
     [Theory]
-    [InlineData(-1L, null, null)]
-    [InlineData(203L, "unsupported-construct", "angle of 37 in the profile of 50")]
-    public void ALabelOfAnAngleOfALoadedProfileIsRefused(long label, string? code, string? detail)
+    [InlineData(-1L)]
+    [InlineData(203L)]
+    public void ALabelOfAnAngleThatNoTypeChangesHoldsTheSideAsALockDoes(long label)
     {
-        var (model, refusal) = FamilyModelBuilder.Build(Swept(Leaning(label)));
+        var locked = Faces(Swept(Leaning(-1)), (Width, 3), (Height, 4), (Depth, 0.3));
 
-        Assert.Equal((code, detail), (refusal?.Code, refusal?.Detail));
-        Assert.Equal(code == null, model != null);
+        AssertSameFaces(locked, Faces(Swept(Leaning(label)), (Width, 3), (Height, 4), (Depth, 0.3)));
+    }
+
+    // A formula that is not read may give the label anything in another type.
+    [Fact]
+    public void ALabelOfAnAngleWhoseFormulaIsNotReadIsRefused()
+    {
+        var profile = Leaning(203);
+
+        var (model, refusal) = FamilyModelBuilder.Build(Swept(profile with
+        {
+            Records = profile.Records with { FormulaParameterIds = new HashSet<long> { 203 } },
+        }));
+
+        Assert.Null(model);
+        Assert.Equal(("unsupported-construct", "angle of 37 in the profile of 50"), (refusal!.Code, refusal.Detail));
+    }
+
+    // The document of the profile may hold another type than the one the sweep uses: the slope drawn is then not the one the symbol
+    // gives, whether the host drives the label or not, and a label the symbol holds no angle for is not known to be the drawn one.
+    [Theory]
+    [InlineData(2.0, false, "angle of 37 in the profile of 50")]
+    [InlineData(2.0, true, "angle of 37 in the profile of 50")]
+    [InlineData(null, false, "profile of 50: underdetermined 203")]
+    [InlineData(null, true, "profile of 50: underdetermined 203")]
+    public void ALabelOfAnAngleThatTheSymbolDoesNotHoldAsDrawnIsRefused(double? tangent, bool driven, string detail)
+    {
+        const long Lean = 203, Given = 305;
+        var profile = Leaning(Lean);
+        var values = new Dictionary<long, double>(profile.Values);
+        values.Remove(Lean);
+        if (tangent is double held) values[Lean] = Math.Atan(held);
+        var parameters = new Dictionary<long, long>(profile.Parameters);
+        if (driven) parameters[Lean] = Given;
+
+        var (model, refusal) = FamilyModelBuilder.Build(Swept(profile with { Values = values, Parameters = parameters }));
+
+        Assert.Null(model);
+        Assert.Equal(("unsupported-construct", detail), (refusal!.Code, refusal.Detail));
+    }
+
+    // Where the host gives the label, only the types that give it the angle of the file are computed.
+    [Theory]
+    [InlineData(3, null)]
+    [InlineData(2, "inconsistent")]
+    public void ALabelOfAnAngleThatTheHostGivesKeepsOnlyTheSavedSlope(double tangent, string? code)
+    {
+        const long Lean = 203, Given = 305;
+        var profile = Leaning(Lean);
+
+        var computed = Compute(Swept(profile with
+        {
+            Parameters = new Dictionary<long, long>(profile.Parameters) { [Lean] = Given },
+        }), (Width, 2), (Height, 2), (Depth, 0.2), (Given, Math.Atan(tangent)));
+
+        Assert.Equal(code, computed.Refusal?.Code);
+    }
+
+    // So does a label that a formula calculates from what the host gives: what it calculates is checked in each type.
+    [Theory]
+    [InlineData(3, null)]
+    [InlineData(2, "inconsistent")]
+    public void ALabelOfAnAngleThatFollowsTheHostKeepsOnlyTheSavedSlope(double tangent, string? code)
+    {
+        const long Lean = 203;
+        var profile = Leaning(Lean);
+
+        var model = Built(Swept(profile with
+        {
+            Records = profile.Records with { FormulaParameterIds = new HashSet<long> { Lean } },
+            Formulas = new((given, _) => (new Dictionary<long, double> { [Lean] = Math.Atan(given(Inside)!.Value * 15) }, null),
+                new HashSet<long>())
+            { CalculatedFrom = _ => new HashSet<long> { Lean } },
+        }));
+
+        var (own, id) = Assert.Single(Assert.Single(model.ProfileFormulas).Synthetic);
+        Assert.Equal(Lean, own);
+        var solution = FamilySolver.Solve(model,
+            new Dictionary<long, double> { [Width] = 2, [Height] = 2, [Depth] = 0.2, [id] = Math.Atan(tangent) });
+        Assert.Equal(code, solution.Refusal?.Code);
     }
 
     // A profile no dimension drives or holds keeps the shape it was saved with: its relations check it, nothing moves it.
