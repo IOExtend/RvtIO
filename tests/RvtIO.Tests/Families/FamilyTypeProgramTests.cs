@@ -106,8 +106,8 @@ public partial class FamilyTypeProgramTests
     // placement, which the page is given. Whether the model is of the relations alone is used in C# only, for the proof of a plane
     // that stays (FamilyHeldPlaces), as is whether it is of the planes alone (PlanesOnly). The instances a loaded family holds (Inner) are solved by the page too; those taken from its document (Kept) are written as "taken". The form that stands in
     // for the face the family is placed on (StandIn) is written as "standIn" and left out of the faces the page draws. The faces
-    // of an imported drawing are written as "imports"; the names of the types only tell a symbol which type it is, in C#.
-    [InlineData(typeof(NestedShape), "Formulas Imports Inner IsCutter Kept Link Matched Model PlanesOnly RelationsOnly StandIn Stored TurnedBy TypeNames TypeValues TypedTexts Types Voids")]
+    // of an imported drawing or free form are written as "imports", refined for smooth free forms. Type names are only read in C#.
+    [InlineData(typeof(NestedShape), "Formulas Imports Inner IsCutter Kept Link Matched Model PlanesOnly RefinedImports RelationsOnly StandIn Stored TurnedBy TypeNames TypeValues TypedTexts Types Voids")]
     public void TheModelHasNoMemberThePageWasNotToldOf(Type type, string members)
     {
         var found = (type.IsEnum ? Enum.GetNames(type) : type

@@ -24,15 +24,17 @@ internal static class SurfaceRefinement
     internal static IReadOnlyList<GeoFace> Refine(IReadOnlyList<GeoFace> faces, double maxAngle = MaxAngle) =>
         Refine(faces, out _, maxAngle);
 
-    internal static IReadOnlyList<GeoFace> Refine(IReadOnlyList<GeoFace> faces, out bool hasTakenNode, double maxAngle = MaxAngle)
+    internal static IReadOnlyList<GeoFace> Refine(IReadOnlyList<GeoFace> faces, out bool hasTakenNode, double maxAngle = MaxAngle,
+        List<int>? sourceIndices = null)
     {
         if (!faces.Any(face => face.DisplayFace.Surface != null))
         {
+            sourceIndices?.AddRange(Enumerable.Range(0, faces.Count));
             hasTakenNode = faces.Any(face => face.HasTakenNode);
             return faces;
         }
         var drawn = faces.Any(face => face.DrawnDuplicate != null) ? faces.Select(face => face.DisplayFace).ToList() : faces;
-        return Cut(Settle(drawn), faces, maxAngle, out hasTakenNode);
+        return Cut(Settle(drawn), faces, maxAngle, out hasTakenNode, sourceIndices);
     }
 
     // What a corner or an edge lies on.
@@ -192,7 +194,8 @@ internal static class SurfaceRefinement
             ? WithRings(face, loops, points) : face).ToList();
     }
 
-    private static List<GeoFace> Cut(IReadOnlyList<GeoFace> faces, IReadOnlyList<GeoFace> source, double maxAngle, out bool hasTakenNode)
+    private static List<GeoFace> Cut(IReadOnlyList<GeoFace> faces, IReadOnlyList<GeoFace> source, double maxAngle, out bool hasTakenNode,
+        List<int>? sourceIndices)
     {
         var weld = new Weld();
         var corners = weld.Points;
@@ -281,6 +284,8 @@ internal static class SurfaceRefinement
             int before = result.Count;
             if (rings[index] is not { } loops) result.Add(face);
             else if (!Gone(loops) && (face.Surface is not { } surface || !Patch(face, surface, loops))) Outline(face, loops);
+            if (sourceIndices != null)
+                for (int i = before; i < result.Count; i++) sourceIndices.Add(index);
             // Use both copies for node selection, but only if refinement kept the face.
             if (!hasTakenNode && result.Count > before) hasTakenNode = source[index].HasTakenNode;
         }

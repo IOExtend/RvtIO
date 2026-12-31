@@ -26,6 +26,19 @@ internal sealed class NestedShape
 
     internal required IReadOnlyDictionary<long, double> TypeValues { get; init; }
 
+    // Smoothed free forms retain their original face indices for the placement's materials. Drawings stay as imported.
+    internal Lazy<IReadOnlyDictionary<int, (int Index, GeoFace Face)[]>>? RefinedImports { get; init; }
+
+    internal IEnumerable<(int Form, int Index, GeoFace Face)> ImportFaces(bool smooth)
+    {
+        foreach (int form in Imports)
+        {
+            var faces = smooth && RefinedImports?.Value.TryGetValue(form, out var refined) == true
+                ? refined : Stored[form].Select((face, index) => (Index: index, Face: face));
+            foreach (var (index, face) in faces) yield return (form, index, face);
+        }
+    }
+
     /// <summary>The numbers of each type of the loaded family; none stands for its one type, that of <see cref="TypeValues"/>.
     /// </summary>
     internal IReadOnlyList<IReadOnlyDictionary<long, double>> Types { get; init; } = [];
@@ -411,7 +424,15 @@ internal static class FamilyNested
         {
             Link = nested.Link, Model = model, Formulas = nested.Formulas, TypeValues = saved, Stored = stored,
             Types = [.. types.Types.Select(ElementMeshes.ValuesOf)], TypeNames = [.. types.Types.Select(type => type.Name)], Imports = imports,
+            RefinedImports = info.FineCircularEdges && nested.Data.Records is { } records && imports.Any(records.FreeForms.Contains)
+                ? new(() => imports.Where(records.FreeForms.Contains).ToDictionary(import => import, import => Refine(stored[import]))) : null,
         }, null);
+
+        static (int, GeoFace)[] Refine(IReadOnlyList<GeoFace> faces)
+        {
+            var indices = new List<int>();
+            return SurfaceRefinement.Refine(faces, out _, sourceIndices: indices).Zip(indices, (face, index) => (index, face)).ToArray();
+        }
     }
 
     /// <summary>A loaded family that has instances of its own: it is prepared as a family document is, with the families loaded
@@ -1387,10 +1408,8 @@ internal static class FamilyNested
             var (made, keys) = FamilySweepBuilder.KeyedFaces(sweep, solution.Positions, facetsPerTurn);
             foreach (var (face, identity) in made.Zip(keys)) Add(sweep.ElementId, FamilySweepBuilder.SideKey, face, identity);
         }
-        // An imported drawing is drawn as its document stores it; each face is named by its place among them.
-        foreach (int import in solution.Shape.Imports)
-            foreach (var (face, index) in solution.Shape.Stored[import].Select((face, index) => (face, index)))
-                Add(import, ImportKey(index), face);
+        foreach (var (import, index, face) in solution.Shape.ImportFaces(facetsPerTurn > 0))
+            Add(import, ImportKey(index), face);
         return faces;
     }
 

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using RvtIO.Families;
+using RvtIO.Internal;
 using RvtIO.Meshes;
 using RvtIO.Model;
 using Xunit;
@@ -63,6 +64,72 @@ public partial class FamilyTypeProgramTests
     {
         OuterVertices = [[0, 0, 0], [side, 0, 0], [side, side, 0], [0, side, 0]], RenderStyleId = style,
     };
+
+    [SkippableTheory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void AnImportsOnlyFamilyRefinesFreeFormsButNotDrawings(bool freeForm, bool fineEdges)
+    {
+        var surface = ExactSurface.Cylinder([0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], 1);
+        double[] At(int i, double z) => [Math.Cos(i * Math.PI / 4), Math.Sin(i * Math.PI / 4), z];
+        var body = new GeometryData();
+        for (int i = 0; i < 8; i++)
+        {
+            double angle = (i + 0.5) * Math.PI / 4;
+            body.Faces.Add(new GeoFace(At(i, 0), [Math.Cos(angle), Math.Sin(angle), 0])
+            {
+                OuterVertices = [At(i, 0), At(i + 1, 0), At(i + 1, 2), At(i, 2)], Surface = surface, GeometryNode = 1, RenderStyleId = 7,
+            });
+        }
+        body.Faces.Add(new GeoFace(At(0, 2), [0, 0, 1]) { OuterVertices = Enumerable.Range(0, 8).Select(i => At(i, 2)).ToList(), GeometryNode = 1, RenderStyleId = 8 });
+        body.Faces.Add(new GeoFace(At(7, 0), [0, 0, -1]) { OuterVertices = Enumerable.Range(0, 8).Reverse().Select(i => At(i, 0)).ToList(), GeometryNode = 1, RenderStyleId = 8 });
+        string className = freeForm ? FamilyRules.FreeFormClass : FamilyRules.ImportClass;
+        var records = new FamilyRecords([], [], [], [], [], [], [], [], new HashSet<long>(), [],
+            Imports: new HashSet<int> { ImportElement }) { FreeForms = freeForm ? new HashSet<int> { ImportElement } : new HashSet<int>() };
+        var data = new FamilyData
+        {
+            Records = records, Types = new(0, [new RvtFamilyType("Saved", [])]),
+            Elements = [new(ImportElement, className, true, true, false, true, false)],
+        };
+        var info = new RevitFileInfo
+        {
+            FineCircularEdges = fineEdges, Elements = [new Element { Id = ImportElement, NativeRootClassName = className, Geometry = body }],
+        };
+        var nested = new NestedFamilyData(new(999, 1, 5, new Dictionary<long, long>()), data, new(null!, null!, [], []));
+        var (shape, refusal) = FamilyNested.Prepare(nested, info);
+        Assert.Null(refusal);
+        var placement = new FamilyPlacement(Standing, NestedSymbol, NestedSymbol, [0, 1, 2], Identity, null);
+        var host = records with { Symbols = [new(NestedSymbol, 999, [], new Dictionary<int, FamilyLocalPlane>())] };
+        var model = new FamilyModel([new(0, true), new(0, true), new(0, true)], [], []) { Placements = [placement] };
+        var state = new NestedPlacementState(shape!, body.Faces.Select((face, i) => (face, i))
+            .ToDictionary(item => (ImportElement, FamilyNested.ImportKey(item.i)), item => item.face));
+        var prepared = new FamilyPreparation(model, new Dictionary<(int, FamilyFaceKey), GeoFace>(), [Standing], null)
+        {
+            Nested = new Dictionary<int, NestedPlacementState> { [Standing] = state },
+        };
+        var values = new Dictionary<long, double>();
+        // The ordinary stored-instance path (also used beside other forms) is the refinement control.
+        var carried = new CarriedInstance(body.Faces, new Dictionary<long, double?>(),
+            new("unsupported-construct", "stored fixture"), Cut: freeForm && fineEdges);
+        Check(0);
+        Check(ElementMeshes.SmoothFacets);
+
+        void Check(int facets)
+        {
+            var control = ElementMeshes.CarriedMeshes(carried, MaterialOf, facets > 0).Meshes
+                .Select(m => (m.MaterialId, Triangles: m.Indices.Length / 3)).OrderBy(m => m.MaterialId).ToArray();
+            if (facets > 0 && carried.Cut) Assert.True(control.Sum(m => m.Triangles) > 28);
+            else Assert.Equal([(7, 16), (8, 12)], control);
+            var computed = ElementMeshes.ComputeShape(prepared, host, values, MaterialOf, facets);
+            Assert.Null(computed.Refusal);
+            Assert.Equal(control, computed.Elements!.SelectMany(e => e.Meshes).OrderBy(m => m.MaterialId).Select(m => (m.MaterialId, m.Indices.Length / 3)));
+            var (page, _) = FamilyTypeProgram.Describe(prepared, host, [values], MaterialOf, IsMaterial, Scale, facets);
+            var result = Assert.Single(Run(page));
+            Assert.Null(result.Refusal);
+            Assert.Equal(control, result.Elements!.SelectMany(e => e.Meshes).OrderBy(m => m.Material).Select(m => (m.Material, m.Indices.Length / 3)));
+        }
+    }
 
     // The drawing of a family of the given id: one square face of the given side.
     private static NestedPlacementState Drawing(long family, double side, int style)
