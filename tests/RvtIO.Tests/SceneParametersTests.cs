@@ -11,7 +11,7 @@ namespace RvtIO.Tests;
 /// <summary>The captions and texts of the parameters of a scene.</summary>
 public class SceneParametersTests
 {
-    private const int Level = 311, Oak = 312, Phase = 313, Other = 314, Profile = 315;
+    private const int Level = 311, Oak = 312, Phase = 313, Other = 314, Profile = 315, Higher = 330;
 
     private static Parameter Stored(BuiltInParameter id, object value) => new()
     {
@@ -995,6 +995,47 @@ public class SceneParametersTests
 
         Assert.Equal(expected, new SceneParameters(RvtDocument.FromInfo(info)).Read(wall, isType: false)
             .SingleOrDefault(property => property.Name == "Unconnected Height")?.Value.Text);
+    }
+
+    [Theory]
+    // the decoded top is the level at 17 ft; the stored parameter names one at 31 ft, which an export rule may have put there
+    [InlineData(Other, Higher, "3962.4 mm", "Up to level: Upper")]
+    // control: the stored parameter agrees with the decoded top
+    [InlineData(Other, Other, "3962.4 mm", "Up to level: Upper")]
+    // unconnected: the stored height is the one Revit shows, not the height of the level the parameter names
+    [InlineData(-1, Higher, "3352.8 mm", "Unconnected")]
+    // control: the stored parameter is unconnected too
+    [InlineData(-1, -1, "3352.8 mm", "Unconnected")]
+    // no decoded top: the stored parameter decides, as before
+    [InlineData(null, Higher, "8229.6 mm", "Up to level: Roof")]
+    public void HeightOfAWallFollowsTheTopItStoresOverAnExportedParameter(int? decodedTop, int storedTop, string expectedHeight, string expectedTop)
+    {
+        var wall = new Element
+        {
+            Id = 1, CategoryId = (int)BuiltInCategory.OST_Walls, NativeRootClassName = "ArcWall",
+            Parameters =
+            [
+                Stored(BuiltInParameter.WALL_USER_HEIGHT_PARAM, 11.0),
+                Reference(BuiltInParameter.WALL_BASE_CONSTRAINT, Level), Stored(BuiltInParameter.WALL_BASE_OFFSET, 1.0),
+                Reference(BuiltInParameter.WALL_HEIGHT_TYPE, storedTop), Stored(BuiltInParameter.WALL_TOP_OFFSET, 2.0),
+            ],
+            References = [Level, Other, Higher],
+            SerializedUpToLevelId = decodedTop,
+        };
+        var info = new RevitFileInfo
+        {
+            Elements =
+            [
+                wall,
+                new Element { Id = Level, Name = "Level 1", CategoryId = (int)BuiltInCategory.OST_Levels, Parameters = [Stored(BuiltInParameter.LEVEL_ELEV, 5.0)] },
+                new Element { Id = Other, Name = "Upper", CategoryId = (int)BuiltInCategory.OST_Levels, Parameters = [Stored(BuiltInParameter.LEVEL_ELEV, 17.0)] },
+                new Element { Id = Higher, Name = "Roof", CategoryId = (int)BuiltInCategory.OST_Levels, Parameters = [Stored(BuiltInParameter.LEVEL_ELEV, 31.0)] },
+            ],
+        };
+        var properties = new SceneParameters(RvtDocument.FromInfo(info)).Read(wall, isType: false);
+
+        Assert.Equal(expectedHeight, properties.SingleOrDefault(property => property.Name is "Unconnected Height" or "Height")?.Value.Text);
+        Assert.Equal(expectedTop, properties.SingleOrDefault(property => property.Key == $"revit:bip:{(int)BuiltInParameter.WALL_HEIGHT_TYPE}")?.Value.Text);
     }
 
     [Theory]

@@ -185,7 +185,7 @@ internal sealed partial class SceneParameters
         // The base of a wall is the level it is associated with. Some reads keep the stored one of an arc wall only as its Level.
         if (IsWallUpToLevel(element, recordClass, parameters)
             && (Held(BuiltInParameter.WALL_BASE_CONSTRAINT) ?? Held(BuiltInParameter.LEVEL_PARAM)) is int baseLevel
-            && Held(BuiltInParameter.WALL_HEIGHT_TYPE) is int topLevel
+            && UpToLevel(element, parameters) is int topLevel
             && Held(BuiltInParameter.WALL_BASE_OFFSET) is double baseOffset && Held(BuiltInParameter.WALL_TOP_OFFSET) is double topOffset
             && WallLevelElevation(baseLevel) is { } bottom && WallLevelElevation(topLevel) is { } top
             && WallHeightWriter.ConstrainedHeight(bottom, baseOffset, top, topOffset) is > 0 and var height && Length(height) is { } text)
@@ -204,14 +204,20 @@ internal sealed partial class SceneParameters
         return elevation;
     }
 
+    /// <summary>The top a wall is up to, as the file stores it: the decoded m_upToLevelId (-1 when unconnected), which an export
+    /// rule cannot change. The parameter store is consulted only where the field could not be read.</summary>
+    private int? UpToLevel(Element element, IEnumerable<Parameter> parameters) =>
+        element.SerializedUpToLevelId ?? parameters.FirstOrDefault(parameter => parameter is { Id: (int)BuiltInParameter.WALL_HEIGHT_TYPE, HasRevitValue: true }
+            && IsStored(parameter))?.Value as int?;
+
     /// <summary>Whether a straight or arc wall is up to a level, so the height the file stores is not its height. The test
     /// needs only the top constraint: the stored height is hidden even where the offsets or elevations cannot be read.
     /// A wall that fills an opening takes its height from the opening. The authored top constraint counts even where an export
     /// rule replaced it with another level, so the stored height stays hidden; the height is then not derived from that level.</summary>
     private bool IsWallUpToLevel(Element element, string? recordClass, IEnumerable<Parameter> parameters) =>
         recordClass is "SWall" or "ArcWall" && !FillsAnOpening(element)
-        && (element.SerializedUpToLevelId is > 0
-            || parameters.Any(parameter => parameter is { Id: (int)BuiltInParameter.WALL_HEIGHT_TYPE, HasRevitValue: true } && IsStored(parameter)));
+        && (element.SerializedUpToLevelId is int upTo ? upTo > 0
+            : parameters.Any(parameter => parameter is { Id: (int)BuiltInParameter.WALL_HEIGHT_TYPE, HasRevitValue: true } && IsStored(parameter)));
 
     private static string? RoomText(Element room, BuiltInParameter id) =>
         room.ReadParameters.FirstOrDefault(parameter => parameter.Id == (int)id && IsStored(parameter))?.Value is string { Length: > 0 } text ? text : null;
