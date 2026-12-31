@@ -113,7 +113,7 @@ public class SceneParametersTests
     public void ThermalValuesAreZeroWithoutAssetsAndAbsentWhereTheyCannotBeTold()
     {
         // unseen wrapping numbers have no text, and a ceiling shows no structural material
-        var fields = new HostTypeFields(-1, 0, 2, 1, -1) { Layers = [(0.5, 20)] };
+        var fields = new HostTypeFields(-1, 0, 2, 1, -1) { Layers = [(0.5, 20)], CeilingThicknessFeet = 0.5 };
         var none = ReadType("CompoundCeilingType", fields, Material(20, "Wool"));
         Assert.Equal(["Thickness", "Coarse Scale Fill Color", "Thermal Resistance (R)", "Heat Transfer Coefficient (U)", "Thermal Mass"], none.Select(p => p.Name));
         Assert.Equal("0 W/(m\u00B2\u00B7K)", none[3].Text);
@@ -911,7 +911,7 @@ public class SceneParametersTests
         {
             Id = 1, CategoryId = category, NativeHeaderCategoryId = category, InstanceOriginZ = 0,
             Transform = new InstanceTransform { Origin = [0, 0, 11] },
-            Placement = new(null, level, scheduleLevel, -1, onWorkPlane),
+            Placement = new(null, level, scheduleLevel, -1, onWorkPlane) { CurveDriverIsNull = true },
             Parameters = [Reference(BuiltInParameter.ELEM_TYPE_PARAM, 2), Stored(BuiltInParameter.FAMILY_LEVEL_PARAM, level)],
         };
         var family = new Element { Id = 4, FamilyInstancesHaveHostOffset = true };
@@ -1091,7 +1091,7 @@ public class SceneParametersTests
         var instance = new Element
         {
             Id = 1, CategoryId = (int)BuiltInCategory.OST_Furniture, NativeHeaderCategoryId = (int)BuiltInCategory.OST_Furniture,
-            InstanceOriginZ = 2.0, Placement = new InstancePlacement(null, null, null, null, false),
+            InstanceOriginZ = 2.0, Placement = new InstancePlacement(null, null, null, null, false) { CurveDriverIsNull = true },
             Parameters = [Reference(BuiltInParameter.ELEM_TYPE_PARAM, 3)],
         };
         if (stored) instance.Parameters.Add(Stored(BuiltInParameter.INSTANCE_FREE_HOST_OFFSET_PARAM, 0.5));
@@ -1348,7 +1348,7 @@ public class SceneParametersTests
         var instance = new Element
         {
             Id = Instance, TypeId = Symbol, CategoryId = (int)BuiltInCategory.OST_Furniture, NativeRootClassName = "FamilyInstance",
-            Placement = new InstancePlacement(null, 0, -1, -1, false), InstanceOriginZ = 1, InstanceIsUnanchored = true,
+            Placement = new InstancePlacement(null, 0, -1, -1, false) { CurveDriverIsNull = true }, InstanceOriginZ = 1, InstanceIsUnanchored = true,
             Parameters = [Stored(BuiltInParameter.INSTANCE_OFFSET_POS_PARAM, 1)],
         };
         var family = new Element { FamilyElevationIsFixed = true, UnhostedFamilyIsInPlace = false };
@@ -1387,7 +1387,7 @@ public class SceneParametersTests
     private static Element HostedInstance() => new()
     {
         Id = Instance, TypeId = Symbol, CategoryId = (int)BuiltInCategory.OST_Furniture,
-        Placement = new InstancePlacement(2, 5, -1, 7, false), InstanceOriginZ = 1,
+        Placement = new InstancePlacement(2, 5, -1, 7, false) { CurveDriverIsNull = true }, InstanceOriginZ = 1,
         Parameters = [Reference(BuiltInParameter.ELEM_TYPE_PARAM, Symbol)],
     };
 
@@ -1408,7 +1408,7 @@ public class SceneParametersTests
         // a roof with no level of the instance: the host adds to the height, so nothing is derived
         var roof = new Element { Id = 7, NativeRootClassName = "RoofSoffit", CategoryId = (int)BuiltInCategory.OST_RoofSoffit };
         var instance = HostedInstance();
-        instance.Placement = new InstancePlacement(2, -1, -1, 7, false);
+        instance.Placement = new InstancePlacement(2, -1, -1, 7, false) { CurveDriverIsNull = true };
         Assert.Null(ElevationOf(instance, roof));
         // a level is the host of the origin, which is the height without a level
         var level = new Element { Id = 7, CategoryId = (int)BuiltInCategory.OST_Levels };
@@ -1437,6 +1437,7 @@ public class SceneParametersTests
         Assert.Null(ElevationOf(other, level));
         var driven = HostedInstance();
         driven.FamilyCurveDriver = FamilyCurveDriverKind.Generic;
+        driven.Placement = driven.Placement! with { CurveDriverIsNull = false };
         Assert.Null(ElevationOf(driven, level));
         var stored = HostedInstance();
         stored.Parameters.Add(Stored(BuiltInParameter.INSTANCE_ELEVATION_PARAM, 3.0));

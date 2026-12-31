@@ -240,16 +240,18 @@ internal sealed partial class SceneParameters
         bool hasBoth = category is BuiltInCategory.OST_Casework or BuiltInCategory.OST_Furniture or BuiltInCategory.OST_GenericModel
             or BuiltInCategory.OST_LightingFixtures or BuiltInCategory.OST_MechanicalEquipment or BuiltInCategory.OST_PlumbingFixtures
             or BuiltInCategory.OST_SpecialityEquipment;
-        // The instance's own offset is its origin, in the frame of its host; a curve driven one stores it instead.
+        // The instance's own offset is its origin, in the frame of its host; a curve driven one stores it instead. An instance
+        // whose driver was not decoded gives neither.
         if ((hasBoth || category is BuiltInCategory.OST_Doors or BuiltInCategory.OST_Windows or BuiltInCategory.OST_ElectricalEquipment
                 or BuiltInCategory.OST_Entourage or BuiltInCategory.OST_Parking or BuiltInCategory.OST_Planting)
             && IsListed(element, (int)BuiltInParameter.INSTANCE_FREE_HOST_OFFSET_PARAM, hasListedLevel: false)
-            && (element.FamilyCurveDriver == FamilyCurveDriverKind.Generic ? placement.Elevation : element.InstanceOriginZ) is { } own
+            && (element.FamilyCurveDriver == FamilyCurveDriverKind.Generic ? placement.Elevation
+                : placement.CurveDriverIsNull ? element.InstanceOriginZ : null) is { } own
             && IsSetLength(own) && Length(own) is { } offset)
             yield return ((int)BuiltInParameter.INSTANCE_FREE_HOST_OFFSET_PARAM, null, offset);
 
         // Listed for a family with a fixed elevation, else where an offset or a sill is possible. A value the instance stores stays.
-        if (hasBoth && element.FamilyCurveDriver == FamilyCurveDriverKind.None && family.UnhostedFamilyIsInPlace != true
+        if (hasBoth && placement.CurveDriverIsNull && family.UnhostedFamilyIsInPlace != true
             && (family.FamilyElevationIsFixed || family.FamilyInstancesHaveHostOffset == true || family.FamilyInstancesHaveSill == true)
             && !parameters.Exists(parameter => parameter.Id == (int)BuiltInParameter.INSTANCE_ELEVATION_PARAM && IsStored(parameter))
             && ElevationFromLevel(element, placement, family) is { } feet && IsSetLength(feet) && Length(feet) is { } elevation)
@@ -307,7 +309,9 @@ internal sealed partial class SceneParameters
             "CompoundCeilingType" => (int)BuiltInParameter.CEILING_THICKNESS,
             _ => null,
         };
-        if (thickness is int id) yield return (id, Number(width * 304.8, "mm"));
+        // A ceiling type has a thickness only where the reader validated one, which is not for every stored layer structure.
+        double? total = recordClass == "CompoundCeilingType" ? fields.CeilingThicknessFeet : width;
+        if (thickness is int id && total is double feet) yield return (id, Number(feet * 304.8, "mm"));
 
         yield return ((int)BuiltInParameter.COARSE_SCALE_FILL_PATTERN_COLOR, fields.Color.ToString(CultureInfo.InvariantCulture));
         // A pattern without line grids is the solid fill, which Revit shows by this text whatever its name.

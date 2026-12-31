@@ -309,14 +309,16 @@ internal sealed partial class WideNativeParams
         }
 
         // a field the structure's own record stores once; absent or repeated is not read
-        long? Own(string field) =>
-            walk.Captures.Where(c => c.QueueIndex == index && c.Key == HostStructureKeyPrefix + field).Take(2).ToArray() is [var only]
-                ? only.Integer : null;
+        long? Keyed(string key) =>
+            walk.Captures.Where(c => c.QueueIndex == index && c.Key == key).Take(2).ToArray() is [var only] ? only.Integer : null;
+        long? Own(string field) => Keyed(HostStructureKeyPrefix + field);
         int? variable = Own("m_variableLayerIdx") is long variableIndex && variableIndex >= 0 && variableIndex < raw.Count ? (int)variableIndex : null;
         (int, int)? shell = Own("m_numShellLayersExt") is long exterior && Own("m_numShellLayersInt") is long interior
             && exterior >= 0 && interior >= 0 && exterior + interior < raw.Count ? ((int)exterior, (int)interior) : null;
-        // the pointer of the vertical region structure is null (0) for a structure that is a plain sum of its layers
-        bool? verticalIsNull = Own("m_oVertRegStructure") is long vertical ? vertical == 0 : null;
+        // the pointer of the vertical region structure is null (0) for a structure that is a plain sum of its layers; a read that
+        // keeps the IFC host facts records it under their key
+        bool? verticalIsNull = (_captureIfcHostMetadata ? Keyed(VerticalStructure) : Own("m_oVertRegStructure")) is long vertical
+            ? vertical == 0 : null;
         bool? isThick = walk.Captures.Where(c => c.AtRoot && c.Key == HostStructureKeyPrefix + "m_isThick").Take(2).ToArray() is [var thick]
             ? thick.Integer == 1 : null;
         // the width of a wall type with a vertical region grid: the extent of the grid's segments of orientation 0 (across the wall)
@@ -346,7 +348,24 @@ internal sealed partial class WideNativeParams
     /// <summary>What <see cref="HostTypeStructure"/> reads of a host type.</summary>
     internal readonly record struct HostStructure(RawCompoundStructureLayer[] Layers, int? VariableLayerIndex,
         (int Exterior, int Interior)? ShellLayers, bool? VerticalRegionsAreNull, bool? IsThick,
-        double? VerticalGridWidthFeet, double? VerticalGridWidthWholeFeet, bool VerticalGridHasSweeps);
+        double? VerticalGridWidthFeet, double? VerticalGridWidthWholeFeet, bool VerticalGridHasSweeps)
+    {
+        /// <summary>The getters of the thickness add the layers in order; a structure with a vertical region grid is not a layer
+        /// sum.</summary>
+        internal double? PlainLayerSumFeet
+        {
+            get
+            {
+                if (VerticalRegionsAreNull != true) return null;
+                double sum = 0;
+                foreach (var layer in Layers) sum += BitConverter.Int64BitsToDouble(layer.LayerWidthBits);
+                return double.IsFinite(sum) ? sum : null;
+            }
+        }
+
+        /// <summary>CEILING_THICKNESS of a ceiling type: only a thick one adds up its layers.</summary>
+        internal double? CeilingThicknessFeet => IsThick == true ? PlainLayerSumFeet : null;
+    }
 
     /// <summary>The own name of the element: the first non-empty text at the first <see cref="NameFields"/> field the walk reached.</summary>
     internal string? OwnName(WideBlockWalker.Walk walk, int rootClassId)

@@ -2,6 +2,7 @@ using System.Text.Json;
 using RvtIO.Internal;
 using RvtIO.Model;
 using RvtIO.Parsing;
+using RvtIO.Scene;
 using Xunit;
 
 namespace RvtIO.Tests;
@@ -97,6 +98,25 @@ public class CompoundCeilingTypeThicknessTests
         Assert.Equal(0.375, value);
         Assert.False(TfBlockDeserializer.TryExtractCompoundCeilingTypeThicknessFeet(padded, -1, size, 646, out _));
         Assert.False(TfBlockDeserializer.TryExtractCompoundCeilingTypeThicknessFeet(padded, 9, uint.MaxValue, 646, out _));
+    }
+
+    // The scene lists the thickness CEILING_THICKNESS gives, and none for a type that reader leaves without one.
+    [Theory]
+    [InlineData(1, null, "114.3 mm")]
+    [InlineData(0, null, null)]
+    [InlineData(1, 737, null)]
+    public void Scene_ListsOnlyTheValidatedThickness(byte thick, int? vertical, string? expected)
+    {
+        var state = new ParsingState();
+        var (block, size) = Block(thick: thick, vertical: (ushort?)vertical);
+        RvtFileReader.RecordHostTypeCompoundStructure(state, block, 0, size, 646, 501);
+        state.SystemTypeRoots[501] = (1, 646, null);
+        var type = new Element { Id = 501, CategoryId = -2000038, NativeRootClassName = "CompoundCeilingType" };
+        ElementBuilder.ApplyHostTypeCompoundStructures([type], state);
+        var document = RvtDocument.FromInfo(new RevitFileInfo { Elements = [type] });
+        var properties = new SceneParameters(document).Read(type, isType: true);
+        Assert.Contains(properties, property => property.Name == "Coarse Scale Fill Color"); // the type's fields were read
+        Assert.Equal(expected, properties.SingleOrDefault(property => property.Name == "Thickness")?.Value.Text);
     }
 
     private static ParsingState State()

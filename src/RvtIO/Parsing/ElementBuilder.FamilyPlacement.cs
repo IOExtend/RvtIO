@@ -43,7 +43,7 @@ internal static partial class ElementBuilder
             element.Placement = new Model.InstancePlacement(
                 np.CapturedDoubleFields?.TryGetValue("1795:m_elevation", out double elevation) == true && double.IsFinite(elevation) ? elevation : null,
                 Id("m_assocLevelId"), Id("m_scheduleOnlyLevelId"), Id("m_hostId"),
-                np.Fields.GetValueOrDefault("1794:m_workPlaneBased") != 0);
+                np.Fields.GetValueOrDefault("1794:m_workPlaneBased") != 0) { CurveDriverIsNull = StoredZero("1794:m_pCurveDriver") };
         if (np.Fields.TryGetValue("1773:m_lightSourceDefBits", out int light) && light != 0) element.FamilyLightSourceBits = light;
         element.FamilyElevationIsFixed = np.Fields.GetValueOrDefault("1772:m_elevationFixed") != 0 && np.Fields.GetValueOrDefault("1773:m_inPlace") == 0;
 
