@@ -6163,8 +6163,8 @@ internal static partial class ElementBuilder
                 && !np.Fields.ContainsKey("1801#2:m_elemId"))
                 e.FamilyLevelRefs = (baseLevelRef, baseLevelOffset, topLevelRef, topLevelOffset);
             // A walk that does not reach the driver of a curtain wall leaves its queued pair: the horizontal grid, then the vertical one.
-            // A basic wall can queue such a pair too, without having a grid.
-            if (recordClass == 3524 && !np.Fields.ContainsKey("368#0:m_fixedNum") && np.Fields.ContainsKey("369#0:m_fixedNum")
+            // A basic wall can queue such a pair too, without having a grid. An arc wall stores the same fields.
+            if (recordClass is 3524 or 361 && !np.Fields.ContainsKey("368#0:m_fixedNum") && np.Fields.ContainsKey("369#0:m_fixedNum")
                 && np.Fields.ContainsKey("369#1:m_fixedNum") && !np.Fields.ContainsKey("369#2:m_fixedNum") && IsCurtainWall((uint)e.Id, state))
             {
                 foreach (var (occurrence, number, justification, angle, origin) in new[]
