@@ -13,7 +13,8 @@ internal sealed class GridAxisReader
     private readonly Dictionary<int, (string? Name, int? Owner, LocationCurve? Curve)> _segments = [];
     private readonly Dictionary<int, (string Name, int[] Members)> _chains = [];
 
-    /// <summary>The straight grids outside a chain: the ends of the stored datum plane, which no grid path holds.</summary>
+    /// <summary>The straight grids: the ends of the stored datum plane of each grid outside a chain, which no grid path holds, and the
+    /// segments of each complete chain of straight segments, named by the chain. Filled by <see cref="Build"/>.</summary>
     internal Dictionary<int, (string Name, double[] Start, double[] End)> StraightLines { get; } = [];
 
     internal GridAxisReader(SchemaDocument schema, IReadOnlyDictionary<Guid, SchemaField[]?> entities, ElementIdMap? ids = null)
@@ -134,7 +135,13 @@ internal sealed class GridAxisReader
                 curves.Add(segment.Curve);
             }
             if (curves.Count == chain.Members.Length && Orient(curves))
+            {
                 paths.Add(new GridAxis(id, chain.Name, curves.ToArray()));
+                // A complete chain of straight segments gives each segment its finite span to the mark pass, under the name of the grid.
+                if (curves.TrueForAll(curve => curve.CurveType == "Line"))
+                    for (int i = 0; i < curves.Count; i++)
+                        StraightLines[chain.Members[i]] = (chain.Name, curves[i].StartPoint, curves[i].EndPoint);
+            }
         }
         return (paths, members);
     }

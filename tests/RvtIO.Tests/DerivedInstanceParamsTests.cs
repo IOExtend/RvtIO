@@ -1282,6 +1282,24 @@ public class DerivedInstanceParamsTests
     }
 
     [Fact]
+    public void ColumnLocationMark_ReadsTheStraightSegmentsOfAChain()
+    {
+        // Grid A is a chain of two straight segments: they have no line of their own, only the spans of the chain.
+        var segments = new[] { new Element { Id = 1, CategoryId = -2000220 }, new Element { Id = 2, CategoryId = -2000220 } };
+        var source = new Dictionary<int, (string Name, double[] Start, double[] End)>
+        {
+            [1] = ("A", [-50, 0, 0], [0, 0, 0]),
+            [2] = ("A", [0, 0, 0], [50, 0, 0]),
+        };
+        var classes = new FastMap<uint, ushort> { [1] = 2108, [2] = 2108 };
+        var column = Column(10, 0);
+
+        ElementBuilder.ApplyColumnLocationMarks(new RevitFileInfo { Elements = [.. segments, Grid(3, "3", 10, -50, 10, 50), column] },
+            LengthUnits("autodesk.unit.unit:millimeters-1.0.1", 1), classes, source);
+        Assert.Equal("A-3", Value(column, -1002563));
+    }
+
+    [Fact]
     public void WorkPlane_NamesTheLevelOfTheSketchPlane()
     {
         var names = RvtIO.Lookup.RevitSystemFamilyNames.ForTests(
