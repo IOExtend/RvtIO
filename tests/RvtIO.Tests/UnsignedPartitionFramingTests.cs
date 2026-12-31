@@ -352,8 +352,12 @@ public class UnsignedPartitionFramingTests
     }
 
     private static void WriteCollidingFile(string path, byte[] projectBody, byte[] familyBody, bool splitProject = false)
+        => WriteProjectFile(path, 1001, exact: true,
+            new Block(false, [new(1001, projectBody)], Split: splitProject),
+            new Block(true, [new(1001, familyBody)]));
+
+    private static void WriteProjectFile(string path, uint project, bool exact, params Block[] blocks)
     {
-        const uint project = 1001;
         var schema = Schema(elementTable: true);
         using var root = RootStorage.Create(path, OpenMcdf.Version.V3);
         using (var info = root.CreateStream("BasicFileInfo")) info.Write(RvtWriterTests.BuildBasicFileInfoBytes(2016));
@@ -372,9 +376,9 @@ public class UnsignedPartitionFramingTests
         using (var historyStream = root.OpenStorage("Global").CreateStream("History"))
             historyStream.Write(PagedStreamCodec.Encode(new byte[8], history));
         using var partition = root.CreateStorage("Partitions").CreateStream("0");
-        partition.Write(Stream(PartitionFraming.TagsOf(schema, allowUnsigned: true)!.Value, plusFour: true, signed: false, 100,
-            new Block(false, [new(project, projectBody)], Split: splitProject),
-            new Block(true, [new(project, familyBody)])));
+        byte[] raw = Stream(PartitionFraming.TagsOf(schema, allowUnsigned: true)!.Value, plusFour: true, signed: false, 100, blocks);
+        if (!exact) BinaryPrimitives.WriteUInt32LittleEndian(raw, 9);
+        partition.Write(raw);
     }
 
     // The element with the same id in the keyed block of a family is another element, and so is its name. The name scan runs
@@ -648,7 +652,6 @@ public class UnsignedPartitionFramingTests
         bool anchoredFallback, string expected)
     {
         const uint project = 1001, holder = 5000, other = 2002;
-        const int bip = (int)BuiltInParameter.ALL_MODEL_MARK;
         string path = Path.Combine(Path.GetTempPath(), $"rvtio-unsigned-{Guid.NewGuid():N}.rvt");
         try
         {
@@ -666,7 +669,8 @@ public class UnsignedPartitionFramingTests
                 byte[] filler = new byte[200];
                 new Random(1).NextBytes(filler);
                 using (var global = root.OpenStorage("Global").CreateStream("Latest"))
-                    global.Write(PagedStreamCodec.Encode([], [.. StringBlock("Global Mark"), .. filler, .. NameHolder(holder, project, "Global Name")]));
+                    global.Write(PagedStreamCodec.Encode([],
+                        [.. MarkStringBlock(project, "Global Mark"), .. filler, .. NameHolder(holder, project, "Global Name")]));
                 var partitions = root.CreateStorage("Partitions");
                 if (framedPartition)
                     using (var framed = partitions.CreateStream("0"))
@@ -674,7 +678,7 @@ public class UnsignedPartitionFramingTests
                             new Block(false, [new(other, BlockBody(0x0725))])));
                 using var fallback = partitions.CreateStream("1");
                 // The record header and this body make a string block for the BIP string collector, which reads it as the first one.
-                byte[] strings = StringBlock("Fallback Mark")[8..];
+                byte[] strings = MarkStringBlock(project, "Fallback Mark")[8..];
                 fallback.Write(Stream(signed, plusFour: false, signed: true, 100,
                     new Block(false, [new(project, BlockBody(0x0725))], Anchored: [new(project, strings), new(project, name)])));
             }
@@ -685,7 +689,7 @@ public class UnsignedPartitionFramingTests
                 CaptureScratchExportFacts = state =>
                 {
                     givenName = state.ElementNameTable.GetValueOrDefault(project);
-                    mark = state.BipKeyedStrings.GetValueOrDefault(project)?.GetValueOrDefault(bip);
+                    mark = state.BipKeyedStrings.GetValueOrDefault(project)?.GetValueOrDefault((int)BuiltInParameter.ALL_MODEL_MARK);
                 },
             }.Read(path);
             Assert.Equal(expected + " Name", givenName);
@@ -695,23 +699,73 @@ public class UnsignedPartitionFramingTests
         {
             File.Delete(path);
         }
+    }
 
-        // [element][0][size][0][BIP][length][text][size]
-        static byte[] StringBlock(string value)
+    [Theory]
+    [InlineData(true, "Project Mark", false)]
+    [InlineData(false, "Project Mark", false)]
+    [InlineData(true, "Short", false)]
+    [InlineData(true, null, true)]
+    [InlineData(true, "Project Mark", true)]
+    public void AFullJsonExport_ReadsChannel101MarksFromProjectItems(bool exact, string? expected, bool keyed)
+    {
+        const uint project = 1001;
+        const int bip = (int)BuiltInParameter.ALL_MODEL_MARK;
+        string path = Path.Combine(Path.GetTempPath(), $"rvtio-unsigned-{Guid.NewGuid():N}.rvt");
+        string json = path + ".json";
+        try
         {
-            using var stream = new MemoryStream();
-            using var writer = new BinaryWriter(stream);
-            uint size = (uint)(value.Length * 2 + 12);
-            writer.Write(project);
-            writer.Write(0u);
-            writer.Write(size);
-            writer.Write(0u);
-            writer.Write(bip);
-            writer.Write(value.Length);
-            writer.Write(System.Text.Encoding.Unicode.GetBytes(value));
-            writer.Write(size);
-            return stream.ToArray();
+            byte[] plain = BlockBody(0x0725);
+            // The framing's owner and length supply the first two words of the string block.
+            Block ProjectBlock(bool family, string? mark) => new(family, [new(project, plain)],
+                Anchored: [new(project, mark is null ? plain : MarkStringBlock(project, mark)[8..])]);
+            var block = ProjectBlock(false, expected);
+            WriteProjectFile(path, project, exact, keyed ? [block, ProjectBlock(true, "Family Mark")] : [block]);
+
+            Assert.Equal(0, global::Program.Main([path, "--json", json, "--json-full", "--strict"]));
+            using var document = JsonDocument.Parse(File.ReadAllBytes(json));
+            var output = Assert.Single(document.RootElement.GetProperty("Elements").EnumerateArray(),
+                e => e.GetProperty("Id").GetUInt32() == project);
+            string? mark = output.TryGetProperty("Parameters", out var parameters)
+                && parameters.TryGetProperty(bip.ToString(System.Globalization.CultureInfo.InvariantCulture), out var value)
+                ? value.GetString() : null;
+            Assert.Equal(expected, mark);
+
+            foreach (bool scratch in new[] { false, true })
+            {
+                var diagnostics = new StringWriter();
+                var read = new RvtFileReader(new RvtReaderOptions
+                {
+                    DiagnosticOutput = diagnostics,
+                    CreatePartitionScratch = scratch ? () => new MemoryStream() : null,
+                }).Read(path);
+                Assert.Equal(exact, diagnostics.ToString().Contains("segments of the exact framing", StringComparison.Ordinal));
+                var element = Assert.Single(read.Elements, e => e.Id == project);
+                Assert.Equal(expected, element.Parameters.SingleOrDefault(p => p.Id == bip)?.Value as string);
+            }
         }
+        finally
+        {
+            File.Delete(path);
+            File.Delete(json);
+        }
+    }
+
+    // [element][0][size][0][BIP][length][text][size]
+    private static byte[] MarkStringBlock(uint project, string value)
+    {
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream);
+        uint size = (uint)(value.Length * 2 + 12);
+        writer.Write(project);
+        writer.Write(0u);
+        writer.Write(size);
+        writer.Write(0u);
+        writer.Write((int)BuiltInParameter.ALL_MODEL_MARK);
+        writer.Write(value.Length);
+        writer.Write(System.Text.Encoding.Unicode.GetBytes(value));
+        writer.Write(size);
+        return stream.ToArray();
     }
 
     // A name that only the keyed block of a family gives, on an element id the project reuses, is no name of the project element:

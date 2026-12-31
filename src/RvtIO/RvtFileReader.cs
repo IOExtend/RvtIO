@@ -5370,22 +5370,22 @@ public partial class RvtFileReader
 
         void ScanProjectItems(PartitionFraming.Framed projectFrame, bool[] anchored, bool anchoredPass)
         {
-            // A name holder can straddle segments. Only complete project items belong in this scan.
+            // A name holder or string block can straddle segments. Scan only complete project items, never keyed items.
             var buffer = new PartitionFraming.SegmentBuffer();
+            bool scanStrings = projectFrame.IdWidth == sizeof(uint);
             // An item counts with the segment it starts in; the items are in file order.
             int segment = -1;
             long segmentEnd = 0;
             foreach (var item in projectFrame.Items)
             {
                 while (item.Offset >= segmentEnd) segmentEnd += PartitionChunks.LengthAt(projectFrame.Segments, ++segment);
-                // Channel 101 is the element record, not the block layout read by the BIP collector.
-                bool record = item.Channel == 101;
-                if (anchored[segment] != anchoredPass || record && item.Length < 56) continue;
+                if (anchored[segment] != anchoredPass) continue;
+                bool scanName = item.Channel != 101 || item.Length >= 56;
+                if (!scanName && !scanStrings) continue;
                 var (data, start, _) = projectFrame.Bytes(item, out _, boundUncachedRead: true, buffer: buffer);
                 var bytes = data.AsSpan(start, item.Length);
-                NameTableScanner.Scan(bytes, state);
-                if (!record && projectFrame.IdWidth == sizeof(uint))
-                    BlockParser.CollectBipStrings(bytes, state);
+                if (scanName) NameTableScanner.Scan(bytes, state);
+                if (scanStrings) BlockParser.CollectBipStrings(bytes, state);
             }
         }
     }
