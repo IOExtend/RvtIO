@@ -259,6 +259,53 @@ public class FamilyTypeCatalogTests
         Assert.Contains("several parameters", Made(",Same##OTHER##\nnew,1", formulas: formulas).Error);
     }
 
+    // A count is read from its digits: a decimal is refused however close it is to a whole number.
+    [Theory]
+    [InlineData("3", 3)]
+    [InlineData("1000000001", 1000000001)]
+    [InlineData("1000000001.00000001", null)]
+    [InlineData("1e-324", null)]
+    [InlineData("3.0", null)]
+    public void ACountIsWrittenAsDigits(string cell, int? count)
+    {
+        var row = Assert.Single(Made($",Count##OTHER##\nnew,{cell}").Rows);
+
+        if (count is int whole) Assert.Equal(whole, Of(row, Count));
+        else
+        {
+            Assert.Equal("catalog-value", row.Refusal?.Code);
+            Assert.Contains("not a whole number", row.Refusal!.Detail);
+        }
+    }
+
+    // A converted cell is the saved number only where its printed digits do not tell it from that number.
+    [Theory]
+    [InlineData("304.8", true)]
+    [InlineData("304.80000000000027", false)]
+    [InlineData("304.80000000000055", false)]
+    public void AConvertedCellIsTheSavedNumberOnlyWhereItsDigitsShowIt(string cell, bool saved)
+    {
+        var stored = Types(new RvtFamilyType("saved", [Value(Width, StorageType.Double, 1.0), Value(Count, StorageType.Integer, 2)]));
+
+        var row = Assert.Single(Made($",Width##LENGTH##MILLIMETERS\nnew,{cell}", stored).Rows);
+
+        Assert.Equal(saved, ReferenceEquals(row.Type!.Parameters.Single(item => item.Id == Width), stored.Types[0].Parameters.Single(item => item.Id == Width)));
+        Assert.Equal(double.Parse(cell, System.Globalization.CultureInfo.InvariantCulture) * Millimetre, (double)Of(row, Width)!, 1e-15);
+    }
+
+    // A value close to the saved one is another value: the saved geometry is not its geometry, so the type does not take it.
+    [Fact]
+    public void AValueNearTheSavedOneIsNotAlikeInTheStoredTypes()
+    {
+        var stored = Types(Saved());
+
+        var made = Made(",Width##LENGTH##MILLIMETERS\nnear,10.000000002\nsame,10", stored);
+        var extended = FamilyTypeCatalog.Extended(stored, made.Added);
+
+        Assert.DoesNotContain((long)Width, extended.AlikeSaved[1]);
+        Assert.Contains((long)Width, extended.AlikeSaved[2]);
+    }
+
     // A description shapes nothing: a type that stores none does not stand in the way.
     [Fact]
     public void ARemarkTheTypesDoNotStoreIsNotRead()

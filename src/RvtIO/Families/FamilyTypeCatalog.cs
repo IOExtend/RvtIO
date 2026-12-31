@@ -88,8 +88,9 @@ internal static class FamilyTypeCatalog
         };
     }
 
-    private static bool Same(Parameter parameter, Parameter held) => ReferenceEquals(parameter, held)
-        || (parameter.Value is double a && held.Value is double b ? Close(a, b) : Equals(parameter.Value, held.Value));
+    // Exact: a value that is only close to the saved one is another value, and the saved geometry is not its geometry. A value
+    // that the printed cell shows to be the saved one is the saved parameter itself (see Given).
+    private static bool Same(Parameter parameter, Parameter held) => ReferenceEquals(parameter, held) || Equals(parameter.Value, held.Value);
 
     private static bool Close(double a, double b) => Math.Abs(a - b) <= 1e-9 * Math.Max(1, Math.Abs(b));
 
@@ -303,11 +304,12 @@ internal static class FamilyTypeCatalog
                         return No($"{name}: \"{cell}\" is not a number");
                     if (held.StorageType == StorageType.Integer)
                     {
-                        if (number != Math.Round(number) || number is < int.MinValue or > int.MaxValue)
+                        // A count is read from its digits: a decimal that rounds to a whole number is not one.
+                        if (!int.TryParse(cell, WholeStyles, CultureInfo.InvariantCulture, out int count))
                             return No($"{name}: \"{cell}\" is not a whole number");
-                        if (number is not (0 or 1) && declarations.GetValueOrDefault(target.Key)?.YesNo == true)
+                        if (count is not (0 or 1) && declarations.GetValueOrDefault(target.Key)?.YesNo == true)
                             return No($"{name}: \"{cell}\" is neither yes (1) nor no (0)");
-                        value = (int)number;
+                        value = count;
                     }
                     else
                     {
@@ -319,7 +321,8 @@ internal static class FamilyTypeCatalog
                     cells[target.Key] = new(value is int whole ? whole : (double)value,
                         held.StorageType == StorageType.Integer ? 0 : Rounding(cell) * target.Factor);
                 }
-                values[target.Key] = Given(held, value, convertedUnits: target.Factor != 1);
+                // A converted cell is the saved number when its printed digits do not tell the two apart.
+                values[target.Key] = Given(held, value, target.Factor != 1 ? Rounding(cell) * target.Factor : 0);
             }
 
             var (computed, written, refused) = Evaluate(formulas, values, keyOf, sourceOf, table.EightBit);
@@ -350,7 +353,8 @@ internal static class FamilyTypeCatalog
                 // The formula gives the value; a cell that says otherwise for what shapes the family leaves open which Revit keeps.
                 if (listed.Contains(key) && row.Cells[targets.FindIndex(target => target?.Key == key)].Length > 0
                     && !(cells.TryGetValue(key, out var cell) ? Math.Abs(Convert.ToDouble(value, CultureInfo.InvariantCulture) - cell.Number)
-                            <= cell.Tolerance + 1e-9 * Math.Max(1, Math.Abs(cell.Number))
+                            // A whole number has no rounding to allow for, so it is compared exactly.
+                            <= cell.Tolerance + (cell.Tolerance == 0 ? 0 : 1e-9 * Math.Max(1, Math.Abs(cell.Number)))
                         : Equals(value, values[key].Value))
                     && Drives(key))
                     return (null, new("catalog-conflict", string.Create(CultureInfo.InvariantCulture,
@@ -364,11 +368,12 @@ internal static class FamilyTypeCatalog
             return (new RvtFamilyType(row.Name, [.. saved.Parameters.Select(parameter => values[parameter.Id])]), null);
         }
 
-        // Only a converted cell may reuse a nearby saved number to account for conversion roundoff.
-        Parameter Given(Parameter held, object? value, bool convertedUnits = false)
+        // Only a converted cell may reuse a saved number, and only within half the last digit it is printed with: that is the
+        // roundoff of its conversion, and a number the digits do not show to be the saved one is a value of its own.
+        Parameter Given(Parameter held, object? value, double printed = 0)
         {
             if (Equals(value, held.Value)
-                || convertedUnits && value is double a && held.Value is double b && Math.Abs(a - b) <= 1e-15 * Math.Abs(b))
+                || printed > 0 && value is double a && held.Value is double b && Math.Abs(a - b) <= printed)
                 return held;
             var copy = held.ShallowCopy(value);
             // The row gives the value, whether or not the saved type has one.
@@ -378,6 +383,9 @@ internal static class FamilyTypeCatalog
             return copy;
         }
     }
+
+    // The digits of a whole number, with the blanks a cell may carry around them.
+    private const NumberStyles WholeStyles = NumberStyles.AllowLeadingSign | NumberStyles.AllowLeadingWhite | NumberStyles.AllowTrailingWhite;
 
     private static bool Remark(int key) =>
         (BuiltInParameter)key is BuiltInParameter.ALL_MODEL_TYPE_COMMENTS or BuiltInParameter.ALL_MODEL_DESCRIPTION;
