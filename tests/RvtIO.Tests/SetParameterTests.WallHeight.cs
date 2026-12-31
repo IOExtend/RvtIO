@@ -18,7 +18,7 @@ namespace RvtIO.Tests;
 public sealed partial class SetParameterTests
 {
     private const int WallId = 201, WallLevelId = 202, WallTypeId = 203, OtherWallId = 204, WallRoomId = 205, WallDependentId = 206,
-        WallOpeningId = 207, WallOpeningWarningId = 208, WallUnresolvedId = 200;
+        WallOpeningId = 207, WallOpeningWarningId = 208, WallUnresolvedId = 200, WallTopologiesId = 209;
     private const double WallLength = 20, WallHalfWidth = 0.25;
 
     private enum WallDependent { None, Unlinked, Linked }
@@ -28,7 +28,9 @@ public sealed partial class SetParameterTests
         bool OpeningWarning = false, bool Structural = false, int DesignOption = -1, bool EarlierRecord = false,
         bool Grouped = false, bool LevelTop = false, bool OpeningCut = true, bool Unresolved = false,
         // Leaves the room, the other wall and the dependent out of Global/ElemTable; their project records are still written.
-        bool Unlisted = false);
+        bool Unlisted = false,
+        // A later save in Partitions/1 holds a second copy of the dependent; the plan topology counts are one per saved copy.
+        WallDependent Resaved = WallDependent.None, int[]? PlanTopologies = null);
 
     [Theory]
     [InlineData(false, false)]
@@ -164,6 +166,34 @@ public sealed partial class SetParameterTests
             new(WallOpeningId, (int)BuiltInParameter.WALL_BASE_OFFSET, "1 ft"),
             $"The wall {WallId} is outside the verified basic wall context: it stores design option 900, not -1.");
 
+    [Theory]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, true, true)]
+    public void ClaimsADependentElementOnlyWhenEveryStoredHeaderNamesTheWall(bool earlierNamesIt, bool laterNamesIt, bool confirmed)
+    {
+        static WallDependent Link(bool namesWall) => namesWall ? WallDependent.Linked : WallDependent.Unlinked;
+        string dependent = confirmed
+            ? $"element {WallDependentId}"
+            : $"a stored header of element {WallDependentId}, possibly a superseded one,";
+
+        AssertWallRefused(new WallFixture(Dependent: Link(earlierNamesIt), Resaved: Link(laterNamesIt)),
+            new(WallId, (int)BuiltInParameter.WALL_BASE_OFFSET, "1.5 ft"),
+            $"for height changes: {dependent} depends on it and has no matching rectangular opening cut in the wall record.");
+    }
+
+    [Theory]
+    [InlineData(new[] { 1 }, true)]
+    [InlineData(new[] { 1, 1 }, true)]
+    [InlineData(new[] { 1, 0 }, false)]
+    [InlineData(new[] { 0, 1 }, false)]
+    public void ClaimsSavedTopologiesOnlyWhenEveryStoredCopyHoldsOne(int[] counts, bool confirmed) =>
+        AssertWallRefused(new WallFixture(RoomBounding: 1, PlanTopologies: counts),
+            new(WallId, (int)BuiltInParameter.WALL_BASE_OFFSET, "1.5 ft"),
+            confirmed
+                ? "it is Room Bounding and the project has rooms, spaces, areas or saved spatial topology."
+                : "it is Room Bounding and the project has a record that may hold rooms, spaces, areas or spatial topology.");
+
     private void AssertWallRefused(WallFixture fixture, RvtParameterEdit edit, string message,
         string kind = "unverified-parameter-storage")
     {
@@ -238,15 +268,23 @@ public sealed partial class SetParameterTests
         if (fixture.Room)
             elements.Add((WallRoomId, HeaderBody(BuiltInCategory.OST_Rooms, "RoomElem", [WallLevelId]),
                 PlainElementBody("RoomElem", WallRoomId), Dummy()));
+        (long Id, byte[] Header, byte[] Element, byte[] Geometry) Dependent(WallDependent link) =>
+            (WallDependentId, HeaderBody(BuiltInCategory.OST_GenericModel, "DependentElem",
+                link == WallDependent.Linked ? [WallId] : []), PlainElementBody("DependentElem", WallDependentId), Dummy());
+        (long Id, byte[] Header, byte[] Element, byte[] Geometry) Topologies(int count) =>
+            (WallTopologiesId, HeaderBody(BuiltInCategory.OST_GenericModel, "AreaPlanTopologiesInterface", []),
+                PlanTopologiesBody(count), Dummy());
+
         if (fixture.Dependent != WallDependent.None)
-            elements.Add((WallDependentId, HeaderBody(BuiltInCategory.OST_GenericModel, "DependentElem",
-                fixture.Dependent == WallDependent.Linked ? [WallId] : []), PlainElementBody("DependentElem", WallDependentId), Dummy()));
+            elements.Add(Dependent(fixture.Dependent));
         if (fixture.Opening)
             elements.Add((WallOpeningId, HeaderBody(BuiltInCategory.OST_SWallRectOpening, "SWallRectOpening", [WallId, WallLevelId]),
                 OpeningBody(), Dummy()));
         if (fixture.OpeningWarning)
             elements.Add((WallOpeningWarningId, HeaderBody((BuiltInCategory)(-1), "PostedWarningElem", [WallOpeningId, WallOpeningWarningId]),
                 WarningBody(), Dummy()));
+        if (fixture.PlanTopologies is [var saved, ..])
+            elements.Add(Topologies(saved));
 
         string file = Path.Combine(_folder, "wall.rvt");
         using var root = RootStorage.Create(file, OpenMcdf.Version.V4);
@@ -263,16 +301,28 @@ public sealed partial class SetParameterTests
         using (var elemTable = root.CreateStorage("Global").CreateStream("ElemTable"))
             elemTable.Write(PagedStreamCodec.Encode(new byte[8], table));
 
-        var block = PartitionStreamEditorTests.MakeStandardBlock(4, keyed: false,
-            elements.Select(e => ((ulong)e.Id, BinaryPrimitives.ReadUInt16LittleEndian(e.Element), e.Element[2..])).ToArray());
-        for (int i = 0; i < elements.Count; i++)
-        {
-            block.Chains[0].Records[i] = new((ulong)elements[i].Id, elements[i].Header);
-            block.Chains[2].Records[i] = new((ulong)elements[i].Id, elements[i].Geometry);
-        }
         var partitions = root.CreateStorage("Partitions");
-        using (var partition = partitions.CreateStream("0"))
+        void WritePartition(string name, IReadOnlyList<(long Id, byte[] Header, byte[] Element, byte[] Geometry)> stored)
+        {
+            var block = PartitionStreamEditorTests.MakeStandardBlock(4, keyed: false,
+                stored.Select(e => ((ulong)e.Id, BinaryPrimitives.ReadUInt16LittleEndian(e.Element), e.Element[2..])).ToArray());
+            for (int i = 0; i < stored.Count; i++)
+            {
+                block.Chains[0].Records[i] = new((ulong)stored[i].Id, stored[i].Header);
+                block.Chains[2].Records[i] = new((ulong)stored[i].Id, stored[i].Geometry);
+            }
+            using var partition = partitions.CreateStream(name);
             partition.Write(PartitionStreamEditorTests.BuildPartitionStream(4, tags, block));
+        }
+
+        WritePartition("0", elements);
+        var resaved = new List<(long Id, byte[] Header, byte[] Element, byte[] Geometry)>();
+        if (fixture.Resaved != WallDependent.None)
+            resaved.Add(Dependent(fixture.Resaved));
+        if (fixture.PlanTopologies is [_, var later])
+            resaved.Add(Topologies(later));
+        if (resaved.Count > 0)
+            WritePartition("1", resaved);
         if (fixture.EarlierRecord)
         {
             byte[] wall = elements[0].Element;
@@ -375,6 +425,8 @@ public sealed partial class SetParameterTests
         Add("SWallRectOpening", "OpeningBase");
         Add("RoomElem", "Element");
         Add("DependentElem", "Element");
+        Add("PlanTopologies", null, Ints("m_set"));
+        Add("AreaPlanTopologiesInterface", "Element", Own("m_pSet"));
         Add("WallRectOpeningWarning", null, Ids("m_elemIds"));
         Add("PostedWarningElem", "Element", Own("m_failure"));
         Add("SerializedDummy", null);
@@ -848,6 +900,20 @@ public sealed partial class SetParameterTests
     private static byte[] PlainElementBody(string elementClass, long id)
     {
         var root = new ArchiveNode(elementClass) { Fields = a => a.Element(id) };
+        return ArchiveWriter.Write(root);
+    }
+
+    private static byte[] PlanTopologiesBody(int count)
+    {
+        var set = new ArchiveNode("PlanTopologies") { Fields = a => a.Ints(new int[count]) };
+        var root = new ArchiveNode("AreaPlanTopologiesInterface")
+        {
+            Fields = a =>
+            {
+                a.Element(WallTopologiesId);
+                a.Own(set);
+            },
+        };
         return ArchiveWriter.Write(root);
     }
 

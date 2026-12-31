@@ -66,12 +66,17 @@ internal static partial class WallHeightWriter
         var related = new HashSet<ulong>();
         // Dependents whose header record belongs to no element in the element table.
         var unlistedRelated = new HashSet<ulong>();
+        // Elements with a stored header that does not name the wall. A file saved in increments keeps superseded records, so
+        // where only some copies of a dependent name it, those that do may be the old ones.
+        var headersWithoutWall = new HashSet<ulong>();
         var openingDependents = new HashSet<long>();
         var warnings = new Dictionary<long, byte[]>();
         ulong highestStoredOwner = 0;
         bool incompleteDependencies = false;
         // A record that cannot be identified refuses the edit too, but its message must not claim a room or a wall.
         bool hasSpatialContext = false, mayHaveSpatialContext = false;
+        // Saved plan topologies of listed elements: whether every stored copy of the record holds one.
+        var listedTopologies = new Dictionary<ulong, bool>();
         bool hasOtherWall = false, mayHaveOtherWall = false;
         ulong owner = (ulong)edit.ElementId;
         ulong terminator = idWidth == sizeof(long) ? ulong.MaxValue : uint.MaxValue;
@@ -107,12 +112,14 @@ internal static partial class WallHeightWriter
                         hasOtherWall |= listed && walker.IsA(headerClass, "VWall");
                         mayHaveOtherWall |= !walker.IsA(headerClass, "WallType");
                     }
+                    bool namesWall = false;
                     foreach (var parent in header.Captures.Where(c => c.Kind == WideBlockWalker.CaptureKind.Integer
                         && (c.DeclaringClass == "ElementParents" && c.Key.Contains('@')
                             || c.DeclaringClass == "ElementRegenerationInfo" && c.Field == "m_otherElementId")))
                     {
                         if (parent.Integer == edit.ElementId)
                         {
+                            namesWall = true;
                             related.Add(record.Owner);
                             if (!listed)
                                 unlistedRelated.Add(record.Owner);
@@ -120,6 +127,8 @@ internal static partial class WallHeightWriter
                         if (openingEdit is { } opened && record.Owner != (ulong)opened.ElementId && parent.Integer == opened.ElementId)
                             openingDependents.Add((long)record.Owner);
                     }
+                    if (!namesWall)
+                        headersWithoutWall.Add(record.Owner);
                 }
             }
             if (record.Channel == ElementChannel)
@@ -133,7 +142,8 @@ internal static partial class WallHeightWriter
                 {
                     var body = record.Body.ToArray();
                     long? topologies = PlanTopologyCount(planWalker.Run(body, 0, body.Length, classTag), planWalker);
-                    hasSpatialContext = listed && topologies > 0;
+                    if (listed)
+                        listedTopologies[record.Owner] = topologies > 0 && listedTopologies.GetValueOrDefault(record.Owner, true);
                     mayHaveSpatialContext |= topologies is not 0;
                 }
             }
@@ -151,6 +161,7 @@ internal static partial class WallHeightWriter
                     openingRecords[(long)record.Owner] = null;
             }
         }, pending);
+        hasSpatialContext |= listedTopologies.ContainsValue(true);
 
         var wall = Read(ElementChannel, "SWall");
         var headerRecord = Read(HeaderChannel, "ElementHeader");
@@ -238,7 +249,8 @@ internal static partial class WallHeightWriter
             throw new RvtWriteRefusedException("invalid-parameter-value", "The wall would extend beyond the verified model coordinate range.");
 
         bool moveOpenings = levelMove is not null || openingEdit is not null;
-        var openings = ReadOpenings(wall, walker, interval, edit.ElementId, related, unlistedRelated, openingRecords, moveOpenings);
+        var openings = ReadOpenings(wall, walker, interval, edit.ElementId, related, unlistedRelated, headersWithoutWall,
+            openingRecords, moveOpenings);
         if ((openingOnlyLevel && openings.Count == 0)
             || (openingEdit is { } target && !openings.Any(o => OpeningId(o) == target.ElementId)))
             throw Layout();
@@ -486,8 +498,8 @@ internal static partial class WallHeightWriter
         topElevation + topOffset - baseOffset - baseElevation;
 
     private static IReadOnlyList<OpeningInterval> ReadOpenings(Archive wall, WideBlockWalker walker, HeightInterval height,
-        long owner, IReadOnlySet<ulong> related, IReadOnlySet<ulong> unlisted, IReadOnlyDictionary<long, byte[]?> openingRecords,
-        bool moveOpenings)
+        long owner, IReadOnlySet<ulong> related, IReadOnlySet<ulong> unlisted, IReadOnlySet<ulong> unconfirmed,
+        IReadOnlyDictionary<long, byte[]?> openingRecords, bool moveOpenings)
     {
         int[] steps = wall.Nodes("WallRectOpeningGStep").ToArray();
         var cutOwners = steps.Select(step => (ulong)wall.Integer(step, "WallCutoutGStepBase.m_instId")).ToHashSet();
@@ -495,7 +507,9 @@ internal static partial class WallHeightWriter
             throw Dependencies(related.Except(cutOwners).Order().ToArray() is [var first, ..]
                 ? unlisted.Contains(first)
                     ? $"a project record that may belong to element {first} depends on it and has no matching rectangular opening cut in the wall record"
-                    : $"element {first} depends on it and has no matching rectangular opening cut in the wall record"
+                    : unconfirmed.Contains(first)
+                        ? $"a stored header of element {first}, possibly a superseded one, depends on it and has no matching rectangular opening cut in the wall record"
+                        : $"element {first} depends on it and has no matching rectangular opening cut in the wall record"
                 : "its opening cuts do not match the openings that depend on it");
         if (steps.Length == 0)
             return [];
