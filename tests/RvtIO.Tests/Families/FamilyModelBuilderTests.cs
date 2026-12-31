@@ -1223,6 +1223,41 @@ public class FamilyModelBuilderTests
         Assert.True(allocated < 20_000_000, $"allocated {allocated}");
     }
 
+    [Fact]
+    public void A_single_unlocked_alignment_does_not_solve_unrelated_pairs_locked_to_the_same_fixed_plane()
+    {
+        const int pairs = 2000, first = 400000;
+        var leaf = SyntheticFamily.Leaf();
+        var planes = leaf.Planes.ToList();
+        var dimensions = leaf.Dimensions.ToList();
+        for (int i = 0; i < 2 * pairs; i++)
+        {
+            int id = 1000 + i;
+            double x = 5 + (i / 2) * 0.01;
+            planes.Add(new(id, "RefPlane", 12, [x, 0, 0], [1, 0, 0]));
+            dimensions.Add(SyntheticFamily.Linear(10000 + i, 0, 12,
+                [(1, 0, -1), (id, 0, -1)], [FamilyRules.LockedSegmentFlag], [-1], [x]));
+        }
+        var control = leaf with { Planes = planes, Dimensions = dimensions };
+        var alignment = SyntheticFamily.Alignment(first, 0, (1000, 0, -1), (1001, 0, -1))
+            with { SegmentFlags = [FamilyRules.UnlockedSegmentFlag] };
+        var aligned = control.Add(alignment);
+        Model(control);
+        Model(aligned);
+
+        long Measure(FamilyRecords records)
+        {
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            var model = Model(records);
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            Assert.DoesNotContain(model.Stays, stay => stay.ElementId == first);
+            return allocated;
+        }
+
+        long extra = Measure(aligned) - Measure(control);
+        Assert.True(extra < 2_000_000, $"the one unlocked alignment allocated {extra} extra bytes");
+    }
+
     private static FamilyRecords Unlocked(int alignment)
     {
         var leaf = SyntheticFamily.Leaf();

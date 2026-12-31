@@ -8232,10 +8232,15 @@ internal static class FamilyModelBuilder
                         foreach (int node in holders[i]) otherHolders[roots[node]] = mark;
                 bool Anchored(int root) => _nodes[root].Anchored || otherHolders[root] == mark;
                 var asked = candidates[candidate].Nodes.Select(node => roots[node]).Distinct().ToList();
+                var (model, queries) = ConnectedPlaces(asked, Anchored);
+                return !Undetermined(model, queries);
+            }
+            (FamilyModel Model, int[] Queries) ConnectedPlaces(List<int> asked, Func<int, bool> anchored)
+            {
                 var reachable = new HashSet<int>();
                 var pending = new Queue<int>();
                 foreach (int root in asked)
-                    if (reachable.Add(root) && !Anchored(root)) pending.Enqueue(root);
+                    if (reachable.Add(root) && !anchored(root)) pending.Enqueue(root);
                 var connected = new List<int>();
                 var seen = new HashSet<int>();
                 while (pending.Count > 0)
@@ -8246,7 +8251,7 @@ internal static class FamilyModelBuilder
                         if (!seen.Add(e)) continue;
                         connected.Add(e);
                         foreach (int next in equationPlaces[e])
-                            if (reachable.Add(next) && !Anchored(next)) pending.Enqueue(next);
+                            if (reachable.Add(next) && !anchored(next)) pending.Enqueue(next);
                     }
                 }
                 connected.Sort();
@@ -8255,13 +8260,12 @@ internal static class FamilyModelBuilder
                 var componentPlaces = connected.SelectMany(e => equationPlaces[e]).Concat(asked).Distinct().OrderBy(place => place).ToList();
                 var index = new Dictionary<int, int>(componentPlaces.Count);
                 for (int i = 0; i < componentPlaces.Count; i++) index[componentPlaces[i]] = i;
-                var variables = componentPlaces.Select(place => new FamilyVariable(_nodes[place].Stored, Anchored(place))).ToList();
+                var variables = componentPlaces.Select(place => new FamilyVariable(_nodes[place].Stored, anchored(place))).ToList();
                 var equations = connected.Select(e => strong[e] with
                 {
                     Terms = [.. strong[e].Terms.Select(term => new FamilyTerm(index[term.Variable], term.Coefficient))],
                 }).ToList();
-                var model = new FamilyModel(variables, equations, []);
-                return !Undetermined(model, [.. asked.Select(root => index[root])]);
+                return (new FamilyModel(variables, equations, []), [.. asked.Select(root => index[root])]);
             }
             var followed = new HashSet<int>();
             for (int i = 0; i < candidates.Count; i++)
@@ -8297,17 +8301,16 @@ internal static class FamilyModelBuilder
             // solving for each would eliminate its relations again every time.
             if (_unlocked.Count > 0)
             {
-                var related = equationPlaces.SelectMany(place => place).ToHashSet();
-                var asked = _stays.Where(stay => _unlocked.Contains(stay.Nodes) && stay.Nodes.All(node => related.Contains(Root(node))))
-                    .SelectMany(stay => stay.Nodes).Select(Root).Distinct().ToList();
+                var asked = _stays.Where(stay => _unlocked.Contains(stay.Nodes) && stay.Nodes.All(node => incident[roots[node]] != null))
+                    .SelectMany(stay => stay.Nodes).Select(node => roots[node]).Distinct().ToList();
                 if (asked.Count > 0)
                 {
-                    var places = new FamilyModel([.. Enumerable.Range(0, _nodes.Count)
-                        .Select(node => new FamilyVariable(_nodes[node].Stored, _nodes[Root(node)].Anchored))], strong, []);
-                    var any = strong.SelectMany(equation => new[] { equation.ParameterId, equation.TrigParameterId }).OfType<long>()
+                    var (places, queries) = ConnectedPlaces(asked, root => _nodes[root].Anchored);
+                    var any = places.Equations.SelectMany(equation => new[] { equation.ParameterId, equation.TrigParameterId }).OfType<long>()
                         .Distinct().ToDictionary(id => id, _ => 0.0);
-                    var determined = FamilySolver.Determined(places, any, asked);
-                    _stays.RemoveAll(stay => _unlocked.Contains(stay.Nodes) && stay.Nodes.All(node => determined.Contains(Root(node))));
+                    var determined = FamilySolver.Determined(places, any, queries);
+                    var determinedRoots = asked.Where((_, i) => determined.Contains(queries[i])).ToHashSet();
+                    _stays.RemoveAll(stay => _unlocked.Contains(stay.Nodes) && stay.Nodes.All(node => determinedRoots.Contains(roots[node])));
                 }
             }
             // What stays only for want of a relation that holds it would stay by the left-out dimension too, or move with it.
