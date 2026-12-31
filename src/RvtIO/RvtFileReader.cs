@@ -2117,7 +2117,7 @@ public partial class RvtFileReader
                     WallFunction = captureIfcHosts && own ? fields.IfcWallFunction(walk, cls) : null,
                     WallLine = captureIfcHosts && own ? fields.IfcWallLine(walk, np, cls) : null,
                     WallCrossSection = captureIfcHosts && own ? fields.IfcWallCrossSection(walk, cls) : null,
-                    BasicWallWidth = captureIfcHosts && own ? fields.IfcBasicWallWidth(walk, cls, layers) : null,
+                    BasicWallWidth = readSceneGeometry && own ? fields.IfcBasicWallWidth(walk, cls, layers) : null,
                     CurveLength = curveElement && own ? fields.CurveElementLength(walk) : null,
                     UnitsRecords = keepUnits
                         ? walk.Records.Select(record => (fields.Walker.Class(record.ClassId)!.Name, record.Values)).ToList() : null,

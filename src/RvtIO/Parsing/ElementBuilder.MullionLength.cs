@@ -32,10 +32,11 @@ internal static partial class ElementBuilder
             if (element.CategoryId != -2000171 || element.InstanceSymbolId is not > 0
                 || !nativeParams.TryGetValue((uint)element.InstanceSymbolId.Value, out var symbol)) continue;
             double? axisLength = LineLength(symbol, "2520:m_pCurve");
-            // The axis is the Length of Revit only where neither end is trimmed by a neighbour.
-            if (symbol.Fields.TryGetValue("2520:m_trimEnd0", out int trim0) && trim0 == 0
+            // The axis and the trims are both plain keys, which keep the same (last) reference. The wide axis is the first
+            // reference, whose trims are not kept, so it is not used: an axis without proven trims has no Length.
+            if (axisLength is not null && symbol.Fields.TryGetValue("2520:m_trimEnd0", out int trim0) && trim0 == 0
                 && symbol.Fields.TryGetValue("2520:m_trimEnd1", out int trim1) && trim1 == 0)
-                element.MullionAxisLength = axisLength ?? LineLength(symbol, WideNativeParams.MullionAxisKey);
+                element.MullionAxisLength = axisLength;
             if (axisLength is not { } length) continue;
             SetParam(element, -1004005, "CURVE_ELEM_LENGTH", StorageType.Double, length);
             element.Parameters.First(parameter => parameter.Id == -1004005).IsApproximate = false;

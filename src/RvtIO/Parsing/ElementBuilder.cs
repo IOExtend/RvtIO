@@ -6167,8 +6167,9 @@ internal static partial class ElementBuilder
                     Apply(id, StorageType.ElementId, borderMullion, force: true, fromTable: true);
             // 2: the opening of a removed door or window; what 1 is was not seen.
             if (np.Fields.GetValueOrDefault("2231:m_type") == 2) e.FillsRemovedOpening = true;
-            // A railing on a stair has no level of its own.
+            // A railing on a stair has no level of its own. The legacy format keeps the stair in m_stairsComponentId, so a positive one hosts it too.
             if (recordClass == 485 && np.Fields.TryGetValue("485:m_stairsId", out int stair) && stair <= 0
+                && (!np.Fields.TryGetValue("485:m_stairsComponentId", out int stairComponent) || stairComponent <= 0)
                 && np.Fields.TryGetValue("m_assocLevelId", out int railingLevel) && railingLevel > 0)
                 Apply(-1008620, StorageType.ElementId, railingLevel, force: true, fromTable: true); // STAIRS_RAILING_BASE_LEVEL_PARAM
             if (recordClass == 1913 && np.Fields.TryGetValue("308:m_enableAnalyticalModel", out int analytical))
@@ -7937,12 +7938,21 @@ internal static partial class ElementBuilder
             }
             return double.IsFinite(width) && width > 0 ? width : null;
         }
+        // The width of a basic wall type's layers: the extent of its grid from the origin where a boundary lies left of it, which is
+        // not the whole thickness that the occurrence reads. Otherwise the type's own width is its layers' width.
+        double? LayerWidth(int typeId)
+        {
+            if (!state.SystemTypeRoots.TryGetValue((uint)typeId, out var root)
+                || root.BlockCount != 1 || root.ClassId != 512) return null;
+            double? width = state.WallTypeLayerGridWidthFeet.TryGetValue((uint)typeId, out double layerGrid) ? layerGrid : OwnWidth(typeId);
+            return width is double value && value > 0 && value < 1e29 ? value : null;
+        }
         foreach (var element in elements)
         {
             element.ValidatedWallTypeThicknessFeet = null;
             // The type keeps its width whether or not a wall is linked to it.
             element.ValidatedBasicWallTypeWidthFeet = element.Id > 0 && !element.IsBlockOnly && unique.ContainsKey(element.Id)
-                ? OwnWidth(element.Id) : null;
+                ? LayerWidth(element.Id) : null;
         }
         int applied = 0;
         foreach (var element in elements)

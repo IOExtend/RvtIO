@@ -20,6 +20,9 @@ internal static partial class ElementBuilder
             element.FamilyDriverCurveClass = sourceCurve;
         else if (np.Fields.TryGetValue("87:m_pCrv", out int curve))
             element.FamilyDriverCurveClass = curve == 0 ? null : TfClassNames.NameOf(curve) ?? "";
+        // A stored driver whose curve was not read is neither a null curve nor a known class: the empty name keeps it unknown.
+        else if (driver != 0)
+            element.FamilyDriverCurveClass = "";
         if (np.Fields.TryGetValue("1794:m_refs#", out int referenceCount))
         {
             element.InstanceReferenceCount = referenceCount;
