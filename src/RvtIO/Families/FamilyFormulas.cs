@@ -372,7 +372,13 @@ internal sealed class FamilyFormulas
         Val Visit(int slot)
         {
             if (++depth > maxDepth) throw Unsupported("formulas nested deeper than " + Text(maxDepth));
-            try { return Evaluated(slot); }
+            try
+            {
+                var value = Evaluated(slot);
+                // An overflow can become finite again, for example when used as a divisor.
+                if (value.Text == null && !double.IsFinite(value.Number)) throw Unsupported("a non-finite number in a formula");
+                return value;
+            }
             finally { depth--; }
         }
 
@@ -457,7 +463,6 @@ internal sealed class FamilyFormulas
                 ?? throw new Refused("unrecognized-reference", "size table " + tableName);
             int column = IndexOf(table.Columns, columnName);
             Val[] keys = [.. Enumerable.Range(3, count - 3).Select(index => argument(index))];
-            if (keys.Any(key => key.Text == null && !double.IsFinite(key.Number))) throw Unsupported("size_lookup non-finite key");
             // A non-finite number of the table is no size that a key can be close to, so the table is not read.
             if (table.Rows.Any(row => row.Skip(1).Take(keys.Length).Any(cell => cell is double number && !double.IsFinite(number))))
                 throw Unsupported("size_lookup non-finite table key");
@@ -575,10 +580,8 @@ internal sealed class FamilyFormulas
             ? Tolerance * sum : Tolerance * Math.Abs(a) + Tolerance * Math.Abs(b));
 
     // Two numbers that differ by no more than Revit's tolerance are not told apart the way it does: that is not established.
-    // Nor is the order of a number too large to be held.
     private static int Compare(double a, double b)
     {
-        if (!double.IsFinite(a) || !double.IsFinite(b)) throw Unsupported("a comparison of a number that is not finite");
         if (a == b) return 0;
         if (Close(a, b)) throw Unsupported("a comparison within Revit's tolerance");
         return a < b ? -1 : 1;

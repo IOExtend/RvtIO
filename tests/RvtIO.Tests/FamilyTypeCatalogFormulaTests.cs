@@ -375,8 +375,30 @@ public sealed partial class ParameterFormulaEvaluatorTests
     {
         var (made, _) = Formulated(new Binary(Multiply, new Num(1e300), new Ref(In)), 1, 1e300, cell);
 
-        Assert.Equal("the formula of Out gives a number the parameter cannot hold", Assert.Single(made.Rows).Refusal!.Detail);
+        Assert.Equal("unsupported-construct", Assert.Single(made.Rows).Refusal?.Code);
         Assert.Empty(made.Added);
+    }
+
+    [Theory]
+    [InlineData("1e8", 100.0)]
+    [InlineData("-1e8", -100.0)]
+    [InlineData("1e10", null)]
+    [InlineData("-1e10", null)]
+    public void AFormulaRefusesAnOverflowThatDivisionWouldHide(string cell, double? expected)
+    {
+        var formula = new Binary(Multiply, new Num(1e10),
+            new Binary(Divide, new Num(1e300), new Binary(Multiply, new Num(1e300), new Ref(In))));
+        var (made, _) = Formulated(formula, 1e8, 100, cell);
+
+        Assert.Null(made.Error);
+        if (expected is double output) Assert.Equal(output, (double)Given(made, Out)!, 10);
+        else
+        {
+            var row = Assert.Single(made.Rows);
+            Assert.Equal("unsupported-construct", row.Refusal?.Code);
+            Assert.Null(row.Type);
+            Assert.Empty(made.Added);
+        }
     }
 
     [Theory]
