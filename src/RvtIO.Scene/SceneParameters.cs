@@ -89,10 +89,11 @@ internal sealed partial class SceneParameters
         var derived = Derived(element, isType, recordClass, parameters).ToList();
         // A displayable stored offset is the one Revit shows; the offset that follows from the placement is only its fallback.
         const int freeHostOffset = (int)BuiltInParameter.INSTANCE_FREE_HOST_OFFSET_PARAM;
+        // Any displayable stored entry of the offset wins, whatever its position in the list; an unset entry is not one.
         if (derived.Exists(value => value.Id == freeHostOffset)
-            && parameters.Find(parameter => parameter.Id == freeHostOffset) is { } storedOffset && IsStored(storedOffset)
-            && IsListed(element, freeHostOffset, hasListedLevel) && Caption(storedOffset) is not null
-            && BuiltInText(element, storedOffset, isType, hasPhase, IsExact(storedOffset)) is not null)
+            && parameters.Exists(parameter => parameter.Id == freeHostOffset && IsStored(parameter)
+                && IsListed(element, freeHostOffset, hasListedLevel) && Caption(parameter) is not null
+                && BuiltInText(element, parameter, isType, hasPhase, IsExact(parameter)) is not null))
             derived.RemoveAll(value => value.Id == freeHostOffset);
         bool hostIsWorkPlane = HostIsWorkPlane(element);
         // The host of a work plane as "Work Plane", and the place of that row; listed only where the element has no other.
