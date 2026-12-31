@@ -119,9 +119,13 @@ public partial class RvtFileReader
         var sw = System.Diagnostics.Stopwatch.StartNew();
         void LogPhase(string name) { diag?.WriteLine($"[{sw.Elapsed.TotalSeconds:F1}s] {name}"); }
 
-        var elemTable = ElemTableReader.Read(root, out var elemWorksets, out _, out bool elemTableIsExact, out var ids,
+        bool isStandaloneFamily = root.TryOpenStream("PartAtom", out var partAtom);
+        partAtom?.Dispose();
+        var elemTable = ElemTableReader.Read(root, out var elemWorksets, out _, out bool elemTableIsExact, out var tableIds,
             allowWideIds: root.TryOpenStorage("Partitions", out _),
-            ElemTableRecover.Limits(_options.RaiseLimits), _options.Diagnostics);
+            ElemTableRecover.Limits(_options.RaiseLimits), _options.Diagnostics, mapNarrowWideLayout: isStandaloneFamily);
+        // A family without mappings needs no map.
+        var ids = isStandaloneFamily && tableIds is { HasMappings: false } ? null : tableIds;
         diag?.WriteLine($"ElemTable: {elemTable.Count} elements");
         progress?.Report(new("metadata") { Elements = elemTable.Count });
 
@@ -130,8 +134,6 @@ public partial class RvtFileReader
 
         var projectInfo = ProjectInfoReader.Read(root);
         diag?.WriteLine($"ProjectInfo: {projectInfo.Count} fields");
-        bool isStandaloneFamily = root.TryOpenStream("PartAtom", out var partAtom);
-        partAtom?.Dispose();
         // Only a file with the family catalogue entry is asked for its owner: the question decompresses the document stream.
         long? owner = isStandaloneFamily ? FamilyDocument.OwnerId(root) : null;
         int? familyOwnerId = owner is not long id ? null : ids != null ? ids.Key(id) : id <= int.MaxValue ? (int)id : null;
@@ -164,8 +166,13 @@ public partial class RvtFileReader
         if (nativeLayout is { IdWidth: 8 })
         {
             chunksOfTheFile = chunks;
-            (chunks, partitionChunkCount, var narrowFrames) = NarrowWideHeaders(nativeLayout.IdWidth, chunks, partitionStreams, framedStreams, ids);
+            // A family keys the owners it narrows even where it needs no map so far: an owner beyond 32 bits, cut down to
+            // 32, would be built as another element.
+            var narrowIds = tableIds ?? (isStandaloneFamily ? new ElementIdMap([], elemTable.Keys) : null);
+            (chunks, partitionChunkCount, var narrowFrames) = NarrowWideHeaders(nativeLayout.IdWidth, chunks, partitionStreams, framedStreams, narrowIds);
             readFrames = narrowFrames;
+            // Such an id is no longer the listed key: keep the map, and the family builds its table only.
+            if (narrowIds is { HasMappings: true }) ids = narrowIds;
         }
         else if (_options.ReadSourceSceneGeometry && _options.Diagnostics != null
             && wideSchema != null && WideElementRecords.IdWidth(wideSchema) == 8)
@@ -315,7 +322,7 @@ public partial class RvtFileReader
             ShareEqualVertices = _options.ShareEqualVertices,
             FineCircularEdges = _options.FineCircularEdges,
             KeepSurfaces = familyDocument,
-            RewrittenFamily = familyDocument && r22View && WideElementRecords.IdWidth(wideSchema!) == sizeof(int),
+            RewrittenFamily = familyDocument && r22View && ids == null,
             KeepBlockSources = keepBlockSources,
             // Without the measures at the other detail levels nothing but the placements reads a block again.
             UndrawnFaces = keepBlockSources ? new() { LeaveBlocks = !_options.DetailLevelQuantities } : null,
@@ -1140,7 +1147,7 @@ public partial class RvtFileReader
         if (!releasePartitions) ApplyWallFunctions();
 
         // of the releases other than 2022 a file lists the elements of its element table only (the record and stream heuristics
-        // also find ids of the loaded families' own documents); a family of 32-bit ids in the 2022 layout builds the others apart
+        // also find ids of the loaded families' own documents); a family in the 2022 layout, none of whose ids needs more than 32 bits, builds the others apart
         var extraRecordIds = new List<uint>();
         if (state.BuildsRecordsOutsideTheTable)
             foreach (uint id in state.Records.Keys)

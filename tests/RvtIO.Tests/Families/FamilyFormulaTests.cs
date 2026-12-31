@@ -1,4 +1,5 @@
 using OpenMcdf;
+using RvtIO.BuiltIns;
 using RvtIO.Families;
 using RvtIO.Parsing;
 using Xunit;
@@ -165,6 +166,27 @@ public class FamilyFormulaTests
         Capture(ofParameter ? "formula-reference" : "NumberConstantExpression.m_value", 5, 3);
 
         Assert.Equal(bends, new FamilyFormulas(null!, walk, [], []).Bends);
+    }
+
+    // The family and each type of it keep a copy of the parameters with their formulas: a two-type family stores one parameter
+    // list in the family and one inline in each pair of the type table, and what a formula calculates from a parameter is found
+    // across all of them.
+    [Theory]
+    [InlineData(false, new long[0])]
+    [InlineData(true, new long[] { 75 })]
+    public void WhatFormulasCalculateFromAParameterIsFoundInATwoTypeFamily(bool formula, long[] calculated)
+    {
+        using var source = new StandaloneFamilyParameterTests();
+        string path = source.CreateSource(shape: formula
+            ? new StandaloneFamilyParameterTests.FamilyShape(BuiltInCategory.OST_GenericModel, Formula: true) : null);
+        using var root = RootStorage.OpenRead(path);
+        var (formulas, error) = FamilyFormulas.Read(root, 70, null, null, 0);
+
+        Assert.Null(error);
+        Assert.NotNull(formulas);
+        // 75 is the formula-driven parameter of the fixture, calculated from 71 in every parameter list.
+        Assert.Equal(calculated, formulas!.CalculatedFrom(71)?.Order());
+        Assert.Empty(formulas.CalculatedFrom(75)!);
     }
 
     // The columns of a size table are counted by the file: a count the record cannot hold, or a negative one, is not read, and no

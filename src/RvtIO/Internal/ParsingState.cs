@@ -54,7 +54,8 @@ internal class ParsingState : JsonReadFacts
     /// (<see cref="Meshes.ElementMeshOptions.SmoothFamilySurfaces"/>).</summary>
     internal bool KeepSurfaces { get; init; }
 
-    /// <summary>Set for a family file of 32-bit element ids that is read in the <see cref="JsonReadFacts.R22View"/>.</summary>
+    /// <summary>Set for a family file read in the <see cref="JsonReadFacts.R22View"/> whose element ids all fit in 32 bits,
+    /// whatever width it stores them in.</summary>
     internal bool RewrittenFamily { get; init; }
 
     /// <summary>Whether elements are built for the records outside the element table. A file read by its own class schema

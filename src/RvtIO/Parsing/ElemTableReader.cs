@@ -48,7 +48,8 @@ internal static class ElemTableReader
     internal static Dictionary<uint, uint> Read(RootStorage root,
         out Dictionary<uint, uint> worksets, out Dictionary<uint, int> creationDates, out bool exact,
         out ElementIdMap? ids, bool allowWideIds,
-        (int MaxBytes, int MaxIterations)? limits = null, RvtReadDiagnostics? diagnostics = null)
+        (int MaxBytes, int MaxIterations)? limits = null, RvtReadDiagnostics? diagnostics = null,
+        bool mapNarrowWideLayout = false)
     {
         worksets = new();
         creationDates = new();
@@ -73,11 +74,17 @@ internal static class ElemTableReader
                 if (exactTable.Length >= 2 && !shipped)
                 {
                     var rows = formats == null ? null : ElemTableLayout.TryParse(exactTable, formats);
+                    bool wideLayout = rows != null && ElemTableLayout.IdWidth(formats!) == 8;
                     if (rows == null && FileSchema.Read(root) is { } fileSchema)
+                    {
                         rows = WideElementRecords.ParseElemTable(exactTable, fileSchema);
+                        wideLayout = rows != null && WideElementRecords.IdWidth(fileSchema) == 8;
+                    }
                     if (rows != null)
                     {
-                        if (allowWideIds && rows.Any(row => row.Id > int.MaxValue || row.OwningId is < int.MinValue or > int.MaxValue))
+                        // A wide layout needs the map when the 2022 rewrite may meet a loaded family id that does not fit 32 bits.
+                        if (allowWideIds && (mapNarrowWideLayout && wideLayout
+                                || rows.Any(row => row.Id > int.MaxValue || row.OwningId is < int.MinValue or > int.MaxValue)))
                             ids = new ElementIdMap(rows);
                         foreach (var row in rows)
                         {
