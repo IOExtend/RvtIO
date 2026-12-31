@@ -738,6 +738,52 @@ public class ElementMeshesTests
         Assert.Single(elements[3].Placements);
     }
 
+    // A level that a wall of another level names first takes the elevation of that wall's level. The value is kept for the level
+    // it reports, but it is not the level's own, so no stair copy is placed on it. Where the level's own record comes after the
+    // fallback, its stored elevation is the one that places the copies.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AStairIsRepeatedOnALevelNamedFirstByAWallOnlyAtItsOwnElevation(bool ownRecord)
+    {
+        var document = MultistoryStair(10, 11);
+        var info = document.RawData;
+        var level = info.Elements.Single(element => element.Id == 11);
+        level.Parameters.Clear();
+        level.Parameters.Add(new Parameter { Id = -1012107, Value = (int)BuiltInCategory.OST_Levels });
+        var wall = new Element { Id = 6, CategoryId = -2000011, Category = "OST_Walls", Parameters = [Stored(BuiltInParameter.LEVEL_ELEV, StorageType.Double, 35.0)] };
+        wall.SetReferences([11, 12], editable: true);
+        info.Elements.Add(wall);
+        ElementBuilder.PostProcess(info);
+        // PostProcess clears the stair's reader-derived fields when it has no reader state. They are set again so that only the
+        // elevation of the level is under test.
+        var stair = document.GetElement(1)!;
+        stair.SerializedStairCore = [new(2, 3708), new(3, 3686)];
+        stair.SerializedStairCopyLevelIds = [11];
+        if (ownRecord)
+        {
+            var state = new ParsingState();
+            var native = state.NativeParams[11] = new TfBlockDeserializer.NativeParams();
+            native.Fields["__isLevel"] = 1;
+            native.DoubleFields["__levelElevation"] = 22.5;
+            ElementBuilder.ApplyNativeParams(info, state);
+        }
+        var elements = ElementMeshes.Extract(document).Elements.ToDictionary(element => element.ElementId);
+
+        if (ownRecord)
+        {
+            Assert.Equal(22.5, document.GetElement(11)!.LookupParameter(BuiltInParameter.LEVEL_ELEV)!.Value);
+            Assert.Equal([10, 22.5], Bottoms(elements[2]));
+            Assert.Equal(2, elements[3].Placements.Count);
+        }
+        else
+        {
+            Assert.Equal(35.0, document.GetElement(11)!.LookupParameter(BuiltInParameter.LEVEL_ELEV)!.Value);
+            Assert.Equal([10], Bottoms(elements[2]));
+            Assert.Single(elements[3].Placements);
+        }
+    }
+
     [Fact]
     public void AStairIsRepeatedOnAStoredLevelWhateverItsWallsGive()
     {

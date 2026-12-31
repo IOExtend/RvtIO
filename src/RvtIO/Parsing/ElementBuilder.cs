@@ -6264,7 +6264,11 @@ internal static partial class ElementBuilder
                 e.LevelPlane = state.LevelPlanes.GetValueOrDefault((uint)e.Id);
                 if (doubleFields.TryGetValue("__levelElevation", out double levelElevation)
                     && double.IsFinite(levelElevation))
+                {
                     Apply(-1007102, StorageType.Double, levelElevation, force: true);
+                    // The own record comes after the cross-reference fallback: its stored elevation places the copies.
+                    info.InferredLevelElevationIds.Remove(e.Id);
+                }
                 if (JsonReadFacts.StoredLevelName(stringFields, state.ReadsOwnLayout) is { } levelName
                     && !string.IsNullOrWhiteSpace(levelName))
                 {
@@ -9576,6 +9580,9 @@ internal static partial class ElementBuilder
                         IsReadOnly = BipHelpers.IsBipReadOnly(bipName),
                         Definition = new Definition { Id = BIP_LEVEL_ELEV, BuiltInParameter = bipName, Name = bipName }
                     });
+                    // The sample may belong to another level the element references first, so this is not the stored value
+                    // of this level. Stair placement must not use it.
+                    rvtInfo.InferredLevelElevationIds.Add(levelId);
                     archiveParameters?.Invoke(levelElem);
                 }
             }
