@@ -1,6 +1,7 @@
 using RvtIO.Internal;
 using RvtIO.Model;
 using RvtIO.Parsing;
+using RvtIO.Scene;
 using Xunit;
 
 namespace RvtIO.Tests;
@@ -73,17 +74,23 @@ public class MullionSymbolLengthTests
     }
 
     // The wide axis is used only when the walker proved that both trims of its first reference are null (the walk tests).
+    // It is a length for the scene; the export parameter stays what the body gave.
     [Fact]
-    public void AProvenWideAxisIsTheLengthOverThePlainAxis()
+    public void AProvenWideAxisIsTheSceneLengthAndLeavesTheExportParameter()
     {
-        var own = Axis();
+        var own = new TfBlockDeserializer.NativeParams();
         own.DoubleFields[WideNativeParams.MullionAxisKey + ".endParams@0"] = 0;
-        own.DoubleFields[WideNativeParams.MullionAxisKey + ".endParams@1"] = 4;
+        own.DoubleFields[WideNativeParams.MullionAxisKey + ".endParams@1"] = 10;
         for (int axis = 0; axis < 3; axis++) own.DoubleFields[WideNativeParams.MullionAxisKey + ".dirVec@" + axis] = axis == 2 ? 1 : 0;
         var mullion = new Element { Id = 10, CategoryId = -2000171, InstanceSymbolId = 20 };
+        mullion.Parameters.Add(new Parameter { Id = -1004005, Value = 9.2, StorageType = StorageType.Double, IsApproximate = true });
         ElementBuilder.ApplyMullionSymbolLength([mullion], new FastMap<uint, TfBlockDeserializer.NativeParams> { [20] = own });
-        Assert.Equal(4d, mullion.MullionAxisLength);
-        Assert.Equal(4d, Assert.Single(mullion.Parameters).Value);
+        Assert.Equal(10d, mullion.MullionAxisLength);
+        var length = Assert.Single(mullion.Parameters);
+        Assert.Equal(9.2, length.Value);
+        Assert.True(length.IsApproximate);
+        var listed = new SceneParameters(RvtDocument.FromInfo(new RevitFileInfo { Elements = [mullion] })).Read(mullion, isType: false);
+        Assert.Equal("3048 mm", Assert.Single(listed, property => property.Name == "Length").Value.Text);
     }
 
     [Fact]

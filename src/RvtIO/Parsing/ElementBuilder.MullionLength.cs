@@ -40,7 +40,8 @@ internal static partial class ElementBuilder
             else if (plainLength is not null && symbol.Fields.TryGetValue("2520#0:m_trimEnd0", out int trim0) && trim0 == 0
                 && symbol.Fields.TryGetValue("2520#0:m_trimEnd1", out int trim1) && trim1 == 0)
                 element.MullionAxisLength = plainLength;
-            if ((wideLength ?? plainLength) is not { } length) continue;
+            // The exports take the plain axis only: the wide one is a value of the scene.
+            if (plainLength is not { } length) continue;
             SetParam(element, -1004005, "CURVE_ELEM_LENGTH", StorageType.Double, length);
             element.Parameters.First(parameter => parameter.Id == -1004005).IsApproximate = false;
             archiveParameters?.Invoke(element);
