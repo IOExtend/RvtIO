@@ -18,14 +18,20 @@ namespace RvtIO.Tests;
 public sealed partial class SetParameterTests
 {
     private const int WallId = 201, WallLevelId = 202, WallTypeId = 203, OtherWallId = 204, WallRoomId = 205, WallDependentId = 206,
-        WallOpeningId = 207, WallOpeningWarningId = 208;
+        WallOpeningId = 207, WallOpeningWarningId = 208, WallUnresolvedId = 200, WallTopologiesId = 209;
     private const double WallLength = 20, WallHalfWidth = 0.25;
 
     private enum WallDependent { None, Unlinked, Linked }
 
     private sealed record WallFixture(double Base = 0, double Height = 10, bool JoinsEnabled = false, bool OtherWall = false,
         int RoomBounding = 0, bool Room = false, WallDependent Dependent = WallDependent.None, bool Opening = false,
-        bool OpeningWarning = false);
+        bool OpeningWarning = false, bool Structural = false, int DesignOption = -1, bool EarlierRecord = false,
+        bool Grouped = false, bool LevelTop = false, bool OpeningCut = true, bool Unresolved = false,
+        // Leaves the room, the other wall and the dependent out of Global/ElemTable; their project records are still written.
+        bool Unlisted = false,
+        // A later save in Partitions/1 holds a second copy of the dependent. Plan topology counts are one per saved copy;
+        // -1 stands for an unrecognized element body, not a stored count.
+        WallDependent Resaved = WallDependent.None, int[]? PlanTopologies = null);
 
     [Theory]
     [InlineData(false, false)]
@@ -60,17 +66,69 @@ public sealed partial class SetParameterTests
     [Fact]
     public void RefusesAHeightChangeWhenTheWallCanJoinAnotherWall() =>
         AssertWallRefused(new WallFixture(JoinsEnabled: true, OtherWall: true),
-            new(WallId, (int)BuiltInParameter.WALL_USER_HEIGHT_PARAM, "12 ft"), "does not have a verified layout");
+            new(WallId, (int)BuiltInParameter.WALL_USER_HEIGHT_PARAM, "12 ft"), "Both end joins must be disabled.");
 
     [Fact]
     public void RefusesAHeightChangeOfARoomBoundingWallInAProjectWithRooms() =>
         AssertWallRefused(new WallFixture(RoomBounding: 1, Room: true),
-            new(WallId, (int)BuiltInParameter.WALL_USER_HEIGHT_PARAM, "12 ft"), "dependencies that have not been verified");
+            new(WallId, (int)BuiltInParameter.WALL_USER_HEIGHT_PARAM, "12 ft"),
+            "dependencies that have not been verified for height changes: it is Room Bounding and the project has rooms");
 
     [Fact]
     public void RefusesAHeightChangeWhenAnotherElementDependsOnTheWall() =>
         AssertWallRefused(new WallFixture(Dependent: WallDependent.Linked),
-            new(WallId, (int)BuiltInParameter.WALL_BASE_OFFSET, "1.5 ft"), "dependencies that have not been verified");
+            new(WallId, (int)BuiltInParameter.WALL_BASE_OFFSET, "1.5 ft"),
+            $"dependencies that have not been verified for height changes: element {WallDependentId} depends on it");
+
+    [Fact]
+    public void NamesADependentOpeningWithoutAStoredCutAsTheReasonForARefusal() =>
+        AssertWallRefused(new WallFixture(Opening: true, OpeningCut: false),
+            new(WallId, (int)BuiltInParameter.WALL_BASE_OFFSET, "1.5 ft"),
+            $"element {WallOpeningId} depends on it and has no matching rectangular opening cut in the wall record.");
+
+    [Theory]
+    [InlineData(false, "the project has a record that may hold rooms, spaces, areas or spatial topology.")]
+    [InlineData(true, "the project has rooms, spaces, areas or saved spatial topology.")]
+    public void NamesRoomsOnlyWhenTheProjectIsKnownToHaveThem(bool room, string reason) =>
+        AssertWallRefused(new WallFixture(RoomBounding: 1, Room: room, Unresolved: true),
+            new(WallId, (int)BuiltInParameter.WALL_BASE_OFFSET, "1.5 ft"), "it is Room Bounding and " + reason);
+
+    [Theory]
+    [InlineData(false, "the project has a record that may be another wall.")]
+    [InlineData(true, "the project has other walls.")]
+    public void NamesOtherWallsOnlyWhenTheProjectIsKnownToHaveThem(bool otherWall, string reason) =>
+        AssertWallRefused(new WallFixture(JoinsEnabled: true, OtherWall: otherWall, Unresolved: true),
+            new(WallId, (int)BuiltInParameter.WALL_BASE_OFFSET, "1.5 ft"),
+            "The wall allows a join at one of its ends and " + reason + " Both end joins must be disabled.");
+
+    [Fact]
+    public void NamesAGroupAsTheReasonForARefusal() =>
+        AssertWallRefused(new WallFixture(Grouped: true),
+            new(WallId, (int)BuiltInParameter.WALL_BASE_OFFSET, "1.5 ft"),
+            "dependencies that have not been verified for height changes: it belongs to a group.");
+
+    [Theory]
+    [InlineData(true, BuiltInParameter.WALL_USER_HEIGHT_PARAM, "A level constrains the top of the wall.")]
+    [InlineData(false, BuiltInParameter.WALL_TOP_OFFSET, "The top of the wall has no level constraint.")]
+    public void RefusesAReadOnlyParameterOfAGroupedWallAsReadOnly(bool levelTop, BuiltInParameter parameter, string message) =>
+        AssertWallRefused(new WallFixture(Grouped: true, LevelTop: levelTop), new(WallId, (int)parameter, "12 ft"), message,
+            "read-only-parameter");
+
+    [Fact]
+    public void NamesAStructuralWallAsTheReasonForARefusal() =>
+        AssertWallRefused(new WallFixture(Structural: true),
+            new(WallId, (int)BuiltInParameter.WALL_BASE_OFFSET, "1.5 ft"), "it is a structural wall.");
+
+    [Fact]
+    public void NamesTheDesignOptionAsTheReasonForARefusal() =>
+        AssertWallRefused(new WallFixture(DesignOption: 900),
+            new(WallId, (int)BuiltInParameter.WALL_BASE_OFFSET, "1.5 ft"),
+            "outside the verified basic wall context: it stores design option 900, not -1.");
+
+    [Fact]
+    public void NamesASecondProjectRecordAsTheReasonForARefusal() =>
+        AssertWallRefused(new WallFixture(EarlierRecord: true),
+            new(WallId, (int)BuiltInParameter.WALL_BASE_OFFSET, "1.5 ft"), "The element has more than one project record.");
 
     [Fact]
     public void RefusesAnOpeningOffsetWhenAWarningSaysTheCuttingOpeningDoesNotCut() =>
@@ -85,14 +143,90 @@ public sealed partial class SetParameterTests
             new(WallId, (int)BuiltInParameter.WALL_USER_HEIGHT_PARAM, "4.99945 ft"),
             "The opening may change topology at the requested height.");
 
-    private void AssertWallRefused(WallFixture fixture, RvtParameterEdit edit, string message)
+    [Fact]
+    public void NamesAnUnlistedRoomAsAPossibleRoomWhenItsRecordIsNotInTheElementTable() =>
+        AssertWallRefused(new WallFixture(RoomBounding: 1, Room: true, Unlisted: true),
+            new(WallId, (int)BuiltInParameter.WALL_USER_HEIGHT_PARAM, "12 ft"),
+            "it is Room Bounding and the project has a record that may hold rooms, spaces, areas or spatial topology.");
+
+    [Fact]
+    public void NamesAnUnlistedWallAsAPossibleWallWhenItsRecordIsNotInTheElementTable() =>
+        AssertWallRefused(new WallFixture(JoinsEnabled: true, OtherWall: true, Unlisted: true),
+            new(WallId, (int)BuiltInParameter.WALL_BASE_OFFSET, "1.5 ft"),
+            "The wall allows a join at one of its ends and the project has a record that may be another wall. Both end joins must be disabled.");
+
+    [Fact]
+    public void NamesAnUnlistedDependentAsAPossibleDependentWhenItsRecordIsNotInTheElementTable() =>
+        AssertWallRefused(new WallFixture(Dependent: WallDependent.Linked, Unlisted: true),
+            new(WallId, (int)BuiltInParameter.WALL_BASE_OFFSET, "1.5 ft"),
+            $"a project record that may belong to element {WallDependentId} depends on it and has no matching rectangular opening cut in the wall record.");
+
+    [Fact]
+    public void NamesTheHostWallWhenOnlyTheHostFailsTheBasicWallCheckOfAnOpeningEdit() =>
+        AssertWallRefused(new WallFixture(Opening: true, DesignOption: 900),
+            new(WallOpeningId, (int)BuiltInParameter.WALL_BASE_OFFSET, "1 ft"),
+            $"The wall {WallId} is outside the verified basic wall context: it stores design option 900, not -1.");
+
+    [Theory]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, true, true)]
+    public void ClaimsADependentElementOnlyWhenEveryStoredHeaderNamesTheWall(bool earlierNamesIt, bool laterNamesIt, bool confirmed)
     {
-        string source = CreateWallSource(fixture);
+        static WallDependent Link(bool namesWall) => namesWall ? WallDependent.Linked : WallDependent.Unlinked;
+        string dependent = confirmed
+            ? $"element {WallDependentId}"
+            : $"a stored header of element {WallDependentId}, possibly a superseded one,";
+
+        AssertWallRefused(new WallFixture(Dependent: Link(earlierNamesIt), Resaved: Link(laterNamesIt)),
+            new(WallId, (int)BuiltInParameter.WALL_BASE_OFFSET, "1.5 ft"),
+            $"for height changes: {dependent} depends on it and has no matching rectangular opening cut in the wall record.");
+    }
+
+    [Theory]
+    [InlineData(new[] { 1 }, true)]
+    [InlineData(new[] { 1, 1 }, true)]
+    [InlineData(new[] { 1, 0 }, false)]
+    [InlineData(new[] { 0, 1 }, false)]
+    [InlineData(new[] { 1, 2 }, true)]
+    [InlineData(new[] { 1, -1 }, false)]
+    [InlineData(new[] { -1, 1 }, false)]
+    public void ClaimsSavedTopologiesOnlyWhenEveryStoredCopyHoldsOne(int[] counts, bool confirmed)
+    {
+        string source = CreateWallSource(new WallFixture(RoomBounding: 1, PlanTopologies: counts));
+        if (counts is [var earlier, var later] && earlier != later)
+        {
+            using var root = RootStorage.OpenRead(source);
+            var reader = new RvtFileReader(new RvtReaderOptions { ResolveCurrentCopies = true });
+            reader.DecompressPartitions(root, null, out _, out _, out _, out bool stale, out var routing);
+            Assert.True(stale);
+            Assert.Equal(1, routing.Current![(ulong)WallTopologiesId]);
+        }
+
+        AssertWallRefused(source,
+            new(WallId, (int)BuiltInParameter.WALL_BASE_OFFSET, "1.5 ft"),
+            confirmed
+                ? "it is Room Bounding and the project has rooms, spaces, areas or saved spatial topology."
+                : "it is Room Bounding and the project has a record that may hold rooms, spaces, areas or spatial topology.");
+    }
+
+    [Fact]
+    public void ClaimsSavedTopologyDespiteAnUnrecognizedBodyOfAnotherElement() =>
+        AssertWallRefused(new WallFixture(RoomBounding: 1, Unresolved: true, PlanTopologies: [1]),
+            new(WallId, (int)BuiltInParameter.WALL_BASE_OFFSET, "1.5 ft"),
+            "it is Room Bounding and the project has rooms, spaces, areas or saved spatial topology.");
+
+    private void AssertWallRefused(WallFixture fixture, RvtParameterEdit edit, string message,
+        string kind = "unverified-parameter-storage") => AssertWallRefused(CreateWallSource(fixture), edit, message, kind);
+
+    private void AssertWallRefused(string source, RvtParameterEdit edit, string message,
+        string kind = "unverified-parameter-storage")
+    {
         byte[] original = SHA256.HashData(File.ReadAllBytes(source));
 
         var error = Assert.Throws<RvtWriteRefusedException>(() => RvtWriter.SetParameters(source, Output, [edit]));
 
-        Assert.Equal("unverified-parameter-storage", error.Kind);
+        Assert.Equal(kind, error.Kind);
         Assert.Contains(message, error.Message);
         Assert.False(File.Exists(Output));
         Assert.Equal(original, SHA256.HashData(File.ReadAllBytes(source)));
@@ -147,21 +281,34 @@ public sealed partial class SetParameterTests
             (WallLevelId, HeaderBody(BuiltInCategory.OST_Levels, "Level", []), LevelBody(), Dummy()),
             (WallTypeId, HeaderBody(BuiltInCategory.OST_Walls, "BasicWallType", []), PlainElementBody("BasicWallType", WallTypeId), Dummy()),
         };
+        // The class of this element is not in the schema, so nothing says that it is not a wall or a room. It comes first,
+        // because element IDs ascend.
+        if (fixture.Unresolved)
+            elements.Insert(0, (WallUnresolvedId, HeaderBody(BuiltInCategory.OST_GenericModel, "DependentElem", []),
+                Pack(w => w.Write((ushort)0x7000)), Dummy()));
         if (fixture.OtherWall)
             elements.Add((OtherWallId, HeaderBody(BuiltInCategory.OST_Walls, "SWall", [WallLevelId]),
                 WallBody(OtherWallId, new WallFixture()), Dummy()));
         if (fixture.Room)
             elements.Add((WallRoomId, HeaderBody(BuiltInCategory.OST_Rooms, "RoomElem", [WallLevelId]),
                 PlainElementBody("RoomElem", WallRoomId), Dummy()));
+        (long Id, byte[] Header, byte[] Element, byte[] Geometry) Dependent(WallDependent link) =>
+            (WallDependentId, HeaderBody(BuiltInCategory.OST_GenericModel, "DependentElem",
+                link == WallDependent.Linked ? [WallId] : []), PlainElementBody("DependentElem", WallDependentId), Dummy());
+        (long Id, byte[] Header, byte[] Element, byte[] Geometry) Topologies(int count) =>
+            (WallTopologiesId, HeaderBody(BuiltInCategory.OST_GenericModel, "AreaPlanTopologiesInterface", []),
+                count == -1 ? Pack(w => w.Write((ushort)0x7000)) : PlanTopologiesBody(count), Dummy());
+
         if (fixture.Dependent != WallDependent.None)
-            elements.Add((WallDependentId, HeaderBody(BuiltInCategory.OST_GenericModel, "DependentElem",
-                fixture.Dependent == WallDependent.Linked ? [WallId] : []), PlainElementBody("DependentElem", WallDependentId), Dummy()));
+            elements.Add(Dependent(fixture.Dependent));
         if (fixture.Opening)
             elements.Add((WallOpeningId, HeaderBody(BuiltInCategory.OST_SWallRectOpening, "SWallRectOpening", [WallId, WallLevelId]),
                 OpeningBody(), Dummy()));
         if (fixture.OpeningWarning)
             elements.Add((WallOpeningWarningId, HeaderBody((BuiltInCategory)(-1), "PostedWarningElem", [WallOpeningId, WallOpeningWarningId]),
                 WarningBody(), Dummy()));
+        if (fixture.PlanTopologies is [var saved, ..])
+            elements.Add(Topologies(saved));
 
         string file = Path.Combine(_folder, "wall.rvt");
         using var root = RootStorage.Create(file, OpenMcdf.Version.V4);
@@ -169,23 +316,59 @@ public sealed partial class SetParameterTests
             info.Write(RvtWriterTests.BuildBasicFileInfoBytes(2022));
         using (var formats = root.CreateStorage("Formats").CreateStream("Latest"))
             formats.Write(PagedStreamCodec.Encode([], schema.Bytes));
-        byte[] table = new byte[6 + 28 * elements.Count];
+        var listed = elements.Where(e => !fixture.Unlisted || e.Id is not (WallRoomId or OtherWallId or WallDependentId)).ToList();
+        byte[] table = new byte[6 + 28 * listed.Count];
         table[0] = (byte)schema.Tag["ElemTable"];
-        table[2] = (byte)elements.Count;
-        for (int i = 0; i < elements.Count; i++)
-            BinaryPrimitives.WriteInt32LittleEndian(table.AsSpan(6 + 28 * i), (int)elements[i].Id);
-        using (var elemTable = root.CreateStorage("Global").CreateStream("ElemTable"))
+        table[2] = (byte)listed.Count;
+        bool resavedTopologies = fixture.PlanTopologies is [_, _];
+        for (int i = 0; i < listed.Count; i++)
+        {
+            BinaryPrimitives.WriteInt32LittleEndian(table.AsSpan(6 + 28 * i), (int)listed[i].Id);
+            if (resavedTopologies && listed[i].Id == WallTopologiesId)
+                BinaryPrimitives.WriteInt32LittleEndian(table.AsSpan(6 + 28 * i + 12), 15); // last modification episode
+        }
+        var global = root.CreateStorage("Global");
+        using (var elemTable = global.CreateStream("ElemTable"))
             elemTable.Write(PagedStreamCodec.Encode(new byte[8], table));
 
-        var block = PartitionStreamEditorTests.MakeStandardBlock(4, keyed: false,
-            elements.Select(e => ((ulong)e.Id, BinaryPrimitives.ReadUInt16LittleEndian(e.Element), e.Element[2..])).ToArray());
-        for (int i = 0; i < elements.Count; i++)
+        var partitions = root.CreateStorage("Partitions");
+        void WritePartition(string name, IReadOnlyList<(long Id, byte[] Header, byte[] Element, byte[] Geometry)> stored)
         {
-            block.Chains[0].Records[i] = new((ulong)elements[i].Id, elements[i].Header);
-            block.Chains[2].Records[i] = new((ulong)elements[i].Id, elements[i].Geometry);
+            var block = PartitionStreamEditorTests.MakeStandardBlock(4, keyed: false,
+                stored.Select(e => ((ulong)e.Id, BinaryPrimitives.ReadUInt16LittleEndian(e.Element), e.Element[2..])).ToArray());
+            for (int i = 0; i < stored.Count; i++)
+            {
+                block.Chains[0].Records[i] = new((ulong)stored[i].Id, stored[i].Header);
+                block.Chains[2].Records[i] = new((ulong)stored[i].Id, stored[i].Geometry);
+            }
+            using var partition = partitions.CreateStream(name);
+            partition.Write(PartitionStreamEditorTests.BuildPartitionStream(4, tags, block));
         }
-        using var partition = root.CreateStorage("Partitions").CreateStream("0");
-        partition.Write(PartitionStreamEditorTests.BuildPartitionStream(4, tags, block));
+
+        WritePartition("0", elements);
+        var resaved = new List<(long Id, byte[] Header, byte[] Element, byte[] Geometry)>();
+        if (fixture.Resaved != WallDependent.None)
+            resaved.Add(Dependent(fixture.Resaved));
+        if (fixture.PlanTopologies is [_, var later])
+            resaved.Add(Topologies(later));
+        if (resaved.Count > 0)
+            WritePartition("1", resaved);
+        if (resavedTopologies)
+        {
+            byte[] increments = RecordRoutingTests.Table(
+                [(10, elements.Count, [(-1, elements.Count)]), (20, resaved.Count, [(-1, resaved.Count)])]);
+            BinaryPrimitives.WriteUInt16LittleEndian(increments, schema.Tag["DocumentIncrementTable"]);
+            using var stream = global.CreateStream("DocumentIncrementTable");
+            stream.Write(PagedStreamCodec.Encode(new byte[8], increments));
+        }
+        if (fixture.EarlierRecord)
+        {
+            byte[] wall = elements[0].Element;
+            var earlier = PartitionStreamEditorTests.MakeStandardBlock(4, keyed: false,
+                [((ulong)WallId, BinaryPrimitives.ReadUInt16LittleEndian(wall), wall[2..])]);
+            using var second = partitions.CreateStream("1");
+            second.Write(PartitionStreamEditorTests.BuildPartitionStream(4, tags, earlier));
+        }
         return file;
     }
 
@@ -269,7 +452,8 @@ public sealed partial class SetParameterTests
         Add("HostObj", "Element", Int("m_roomBounding"), Int("m_oGeomToElemMap"));
         Add("VWall", "HostObj", Id("m_WallAttributesId"), Id("m_upToLevelId"), Ints("m_embeddedTo"), Int("m_isStructuralSignificant"),
             OwnList("m_pRefFaces"), Int("m_oDefiningFaceRefs"), Own("m_pCurveDriver"), OwnList("m_topologies"));
-        Add("SWall", "VWall");
+        Add("GroupMembership", null, Int("m_index"));
+        Add("SWall", "VWall", Own("m_groupMembership"));
         Add("WallType", "Element");
         Add("BasicWallType", "WallType");
         Add("DatumPlane", "Element", Own("m_pFace"), Own("m_pSurface"));
@@ -279,9 +463,20 @@ public sealed partial class SetParameterTests
         Add("SWallRectOpening", "OpeningBase");
         Add("RoomElem", "Element");
         Add("DependentElem", "Element");
+        Add("PlanTopologies", null, Ints("m_set"));
+        Add("AreaPlanTopologiesInterface", "Element", Own("m_pSet"));
         Add("WallRectOpeningWarning", null, Ids("m_elemIds"));
         Add("PostedWarningElem", "Element", Own("m_failure"));
         Add("SerializedDummy", null);
+        Add("EpisodeId", null, Int("m_id"));
+        Add("DocumentIncrementVersion", null, Int("m_causedByIncrementNumber"), Int("m_totalElements"));
+        Add("DocumentIncrement", null, Inline("m_incrementVersions", "DocumentIncrementVersion", 0x50),
+            new Fld("m_userName", 8, 0x60), Inline("m_greatest", "EpisodeId"), Int("m_totalEpisodes"), Int("m_totalElements"),
+            new Fld("m_overwrite", 1));
+        const string permutationPair = "std::pair< EpisodeId, int >";
+        Add(permutationPair, null, Inline("first", "EpisodeId"), Int("second"));
+        Add("DocumentIncrementTable", null, Inline("m_increments", "DocumentIncrement", 0x50),
+            Inline("m_localIncrements", "DocumentIncrement", 0x50), Inline("m_permutation", permutationPair, 0x50));
         var tags = Tags(2022);
         for (int id = 12 + tag.Count; id < tags.ContentKey; id++)
             Add("Filler" + id, null);
@@ -364,10 +559,11 @@ public sealed partial class SetParameterTests
                 W.Write(value);
         }
 
-        internal void Element(long id, long level = -1, ArchiveNode? steps = null, ArchiveNode? parameters = null)
+        internal void Element(long id, long level = -1, ArchiveNode? steps = null, ArchiveNode? parameters = null,
+            int designOption = -1)
         {
             W.Write((int)id);
-            W.Write(-1);
+            W.Write(designOption);
             W.Write((int)level);
             W.Write(0);
             W.Write(0);
@@ -609,7 +805,7 @@ public sealed partial class SetParameterTests
             Offset: offset)).ToArray();
         var topologies = new[] { new ArchiveNode("GeometryTopology"), new ArchiveNode("GeometryTopology") };
         var baseStep = new ArchiveNode("BaseWallGStep");
-        var openingStep = fixture.Opening ? new ArchiveNode("WallRectOpeningGStep") : null;
+        var openingStep = fixture.Opening && fixture.OpeningCut ? new ArchiveNode("WallRectOpeningGStep") : null;
         var extension = new ArchiveNode("VerticalExtensionOfLayersGStep");
         var referencePlanes = new ArchiveNode("WallRefPlanesGStep");
         var join = new ArchiveNode("WallJoinTweakGStep");
@@ -617,17 +813,18 @@ public sealed partial class SetParameterTests
 
         root.Fields = a =>
         {
-            a.Element(id, WallLevelId, steps, parameters);
+            a.Element(id, WallLevelId, steps, parameters, fixture.DesignOption);
             a.W.Write(fixture.RoomBounding);
             a.W.Write(0);
             a.W.Write(WallTypeId);
-            a.W.Write(-1);
+            a.W.Write(fixture.LevelTop ? WallLevelId : -1);
             a.Ints();
-            a.W.Write(0);
+            a.W.Write(fixture.Structural ? 1 : 0);
             a.OwnAll(referenceFaces.Select(r => r.Face).ToArray());
             a.W.Write(0);
             a.Own(driver);
             a.OwnAll(topologies);
+            a.Own(fixture.Grouped ? new ArchiveNode("GroupMembership") { Fields = g => g.W.Write(0) } : null);
         };
         steps.Fields = a =>
         {
@@ -750,6 +947,20 @@ public sealed partial class SetParameterTests
     private static byte[] PlainElementBody(string elementClass, long id)
     {
         var root = new ArchiveNode(elementClass) { Fields = a => a.Element(id) };
+        return ArchiveWriter.Write(root);
+    }
+
+    private static byte[] PlanTopologiesBody(int count)
+    {
+        var set = new ArchiveNode("PlanTopologies") { Fields = a => a.Ints(new int[count]) };
+        var root = new ArchiveNode("AreaPlanTopologiesInterface")
+        {
+            Fields = a =>
+            {
+                a.Element(WallTopologiesId);
+                a.Own(set);
+            },
+        };
         return ArchiveWriter.Write(root);
     }
 
