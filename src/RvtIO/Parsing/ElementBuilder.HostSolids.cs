@@ -49,7 +49,7 @@ internal static partial class ElementBuilder
                 ?? (state.WallTypeSweptGridWidthFeet.TryGetValue((uint)typeId, out double swept) ? swept : null);
             // A curtain wall type has neither a basic wall width nor layers, and Revit lists no Volume for its wall.
             if (width != null || (state.CompoundLayers.GetValueOrDefault((uint)typeId)?.Sum(layer => layer.ThicknessFt) > 0))
-                element.SolidSizes = new(volume, planar && width is double validatedWidth ? WallArea(faces, validatedWidth,
+                element.SolidSizes = new(volume, width is double validatedWidth ? WallArea(geometry, validatedWidth,
                     evenSidesOnly: cuts == null || cuts.Exists(step => step.Cutout && step.ClassId == CutoutStepClassId)) : null);
         }
         else if (slab) element.SolidSizes = SlabSizes(geometry, solids, volume, uncut: cuts != null && !cuts.Exists(step => step.Cutout),
@@ -231,11 +231,14 @@ internal static partial class ElementBuilder
     }
 
     /// <summary>The larger side of a wall: the one pair of parallel vertical planes the width of its type apart.</summary>
-    private static double? WallArea(IReadOnlyList<GeoFace> faces, double width, bool evenSidesOnly)
+    private static double? WallArea(GeometryData geometry, double width, bool evenSidesOnly)
     {
+        bool dropUntaken = geometry.GhostNodes is not { Count: > 0 } && geometry.HasTakenFaceNode;
         var sides = new List<(double[] Normal, GeoFace Face, double Area)>();
-        foreach (var face in faces)
+        foreach (var face in geometry.ReadFaces)
         {
+            if (!ElementMeshes.IsDrawnFace(face.DisplayFace, dropUntaken)) continue;
+            if (!face.PlaneSurface || face.CurvedSurface) return null;
             if (BrepMeasures.FaceUnitNormal(face) is not { } normal || BrepMeasures.NetFaceArea(face) is not { } area) return null;
             if (Math.Abs(normal[2]) <= 1e-6) sides.Add((normal, face, area));
         }

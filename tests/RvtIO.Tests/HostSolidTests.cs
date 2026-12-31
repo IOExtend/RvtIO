@@ -22,6 +22,51 @@ public class HostSolidTests
         Assert.Contains("Volume", Names(wall));
     }
 
+    [Theory]
+    [InlineData(null, 12, "7.43224 m²", "2.26535 m³")]
+    [InlineData(2, 24, "11.8916 m²", "3.62456 m³")]
+    [InlineData(-2, 12, "7.43224 m²", "2.26535 m³")]
+    public void WallAreaMeasuresTheSameShellsAsTheMesh(int? secondNode, int triangles, string area, string volume)
+    {
+        var geometry = Box(10, 1, 8, volume: 80);
+        foreach (var face in geometry.Faces) face.GeometryNode = 1;
+        geometry.NodeMeasures = [new MeshNodeMeasure(1, 0, 80)];
+        if (secondNode is int node)
+        {
+            var second = Box(6, 1, 8, volume: 48);
+            foreach (var face in second.Faces)
+            {
+                face.GeometryNode = node;
+                foreach (var point in face.OuterVertices!) point[0] += 20;
+            }
+            geometry.Faces.AddRange(second.Faces);
+            geometry.BrepSolids!.Add(new GeoBrepSolid { FaceIndices = [6, 7, 8, 9, 10, 11], IsClosed = true });
+            if (node > 0) geometry.NodeMeasures.Add(new MeshNodeMeasure(node, 0, 48));
+        }
+
+        var wall = Measure("SWall", geometry, width: 1, category: BuiltInCategory.OST_Walls);
+        wall.SerializedCreatedPhaseId = 9;
+        wall.Parameters = [new Parameter { Id = (int)BuiltInParameter.PHASE_CREATED, Value = 9 }];
+        var document = RvtDocument.FromInfo(new RevitFileInfo { Elements = [wall] });
+        var meshes = Assert.Single(ElementMeshes.Extract(document).Elements).Meshes;
+        Assert.Equal(triangles, meshes.Sum(mesh => mesh.Indices.Length / 3));
+        var properties = Properties(wall);
+        Assert.Contains(("Volume", volume), properties);
+        Assert.Contains(("Area", area), properties);
+    }
+
+    [Fact]
+    public void WallWithAnUndrawnSideHasNoArea()
+    {
+        var geometry = Box(10, 1, 8, volume: 80);
+        foreach (var face in geometry.Faces) face.GeometryNode = 1;
+        geometry.Faces[2].GeometryNode = -2;
+        geometry.NodeMeasures = [new MeshNodeMeasure(1, 0, 80)];
+        var wall = Measure("SWall", geometry, width: 1);
+        Assert.Contains("Volume", Names(wall));
+        Assert.DoesNotContain("Area", Names(wall));
+    }
+
     [Fact]
     public void WallWithoutTheWidthOfItsTypeBetweenItsSidesHasNoArea()
     {
