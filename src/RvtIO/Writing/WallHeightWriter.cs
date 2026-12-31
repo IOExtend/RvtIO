@@ -68,8 +68,9 @@ internal static partial class WallHeightWriter
         var warnings = new Dictionary<long, byte[]>();
         ulong highestStoredOwner = 0;
         bool incompleteDependencies = false;
-        bool hasSpatialContext = false;
-        bool hasOtherWall = false;
+        // A record that cannot be identified refuses the edit too, but its message must not claim a room or a wall.
+        bool hasSpatialContext = false, mayHaveSpatialContext = false;
+        bool hasOtherWall = false, mayHaveOtherWall = false;
         ulong owner = (ulong)edit.ElementId;
         ulong terminator = idWidth == sizeof(long) ? ulong.MaxValue : uint.MaxValue;
         ParameterWriter.ScanPartitions(root, tags, idWidth, (partition, record) =>
@@ -91,13 +92,15 @@ internal static partial class WallHeightWriter
                 else
                 {
                     long? category = UserParameterWriter.Integer(header, All + "ElementHeader.m_categroryId");
-                    hasSpatialContext |= category is null or (int)BuiltInCategory.OST_Rooms or (int)BuiltInCategory.OST_MEPSpaces
+                    hasSpatialContext |= category is (int)BuiltInCategory.OST_Rooms or (int)BuiltInCategory.OST_MEPSpaces
                         or (int)BuiltInCategory.OST_Areas;
+                    mayHaveSpatialContext |= category is null;
                     if (!hasOtherWall && category is null or (int)BuiltInCategory.OST_Walls)
                     {
                         long? elementClass = UserParameterWriter.Integer(header, All + "ClassDefinitionRef.m_ref");
-                        hasOtherWall |= elementClass is not (>= 0 and <= ushort.MaxValue and long tag)
-                            || !walker.IsA((int)tag, "WallType");
+                        int headerClass = elementClass is >= 0 and <= ushort.MaxValue and long tag ? (int)tag : -1;
+                        hasOtherWall |= walker.IsA(headerClass, "VWall");
+                        mayHaveOtherWall |= !walker.IsA(headerClass, "WallType");
                     }
                     foreach (var parent in header.Captures.Where(c => c.Kind == WideBlockWalker.CaptureKind.Integer
                         && (c.DeclaringClass == "ElementParents" && c.Key.Contains('@')
@@ -112,12 +115,16 @@ internal static partial class WallHeightWriter
             }
             if (record.Channel == ElementChannel)
             {
-                hasOtherWall = hasOtherWall || (record.Owner != owner && (name is null || walker.IsA(classTag, "VWall")));
-                hasSpatialContext |= name is null or "LevelRoomPlan" or "EnergyAnalysisSpaceElem";
+                hasOtherWall = hasOtherWall || (record.Owner != owner && walker.IsA(classTag, "VWall"));
+                mayHaveOtherWall |= record.Owner != owner && name is null;
+                hasSpatialContext |= name is "LevelRoomPlan" or "EnergyAnalysisSpaceElem";
+                mayHaveSpatialContext |= name is null;
                 if (!hasSpatialContext && walker.IsA(classTag, "AreaPlanTopologiesInterface"))
                 {
                     var body = record.Body.ToArray();
-                    hasSpatialContext = !HasEmptyPlanTopologies(planWalker.Run(body, 0, body.Length, classTag), planWalker);
+                    long? topologies = PlanTopologyCount(planWalker.Run(body, 0, body.Length, classTag), planWalker);
+                    hasSpatialContext = topologies > 0;
+                    mayHaveSpatialContext |= topologies is not 0;
                 }
             }
             if (record.Channel == ElementChannel && elementIds.Contains((long)record.Owner))
@@ -139,11 +146,10 @@ internal static partial class WallHeightWriter
         var headerRecord = Read(HeaderChannel, "ElementHeader");
         // The first condition that does not hold names the refusal, so that the user or a report can tell them apart.
         string? outside = wall.Integer(-1, "Element.m_id") != edit.ElementId ? "its record holds another element ID"
-            : wall.Walk.Queue.Any(tag => walker.IsA(tag, "GroupMembership")) ? "it belongs to a group"
             : wall.Integer(-1, "Element.m_designOptionId") is not -1 and var option ? $"it stores design option {option}, not -1"
             : headerRecord.Integer(-1, "ElementHeader.m_designOptionId") is not -1 and var headerOption ? $"its header stores design option {headerOption}, not -1"
             : headerRecord.Integer(-1, "ElementHeader.m_categroryId") != (int)BuiltInCategory.OST_Walls ? "its category is not Walls"
-            : !wallTypes.Contains(wall.Integer(-1, "VWall.m_WallAttributesId")) ? "its type is not a basic wall type"
+            : !wallTypes.Contains(wall.Integer(-1, "VWall.m_WallAttributesId")) ? "its type has no basic wall type record"
             : null;
         if (outside is not null)
             throw ParameterWriter.Unverified($"The element is outside the verified basic wall context: {outside}.");
@@ -159,8 +165,10 @@ internal static partial class WallHeightWriter
         }
         long roomBounding = wall.Integer(-1, "HostObj.m_roomBounding");
         string? dependency = topConstraint is 0 or < -1 ? "its top constraint is not a level"
+            : wall.Walk.Queue.Any(tag => walker.IsA(tag, "GroupMembership")) ? "it belongs to a group"
             : roomBounding is not (0 or 1) ? "its Room Bounding value is not 0 or 1"
             : roomBounding == 1 && hasSpatialContext ? "it is Room Bounding and the project has rooms, spaces, areas or saved spatial topology"
+            : roomBounding == 1 && mayHaveSpatialContext ? "it is Room Bounding and the project has a record that may hold rooms, spaces, areas or spatial topology"
             : wall.Integer(-1, "Element.m_constrInfo#") != 0 ? "it holds constraint records"
             : wall.Integer(-1, "VWall.m_embeddedTo#") != 0 ? "it is embedded in another element"
             : wall.Integer(-1, "VWall.m_isStructuralSignificant") != 0 ? "it is a structural wall"
@@ -276,7 +284,8 @@ internal static partial class WallHeightWriter
             geometry = ReadBody(geometry.Body, "GElement", true);
         }
         LevelMove? baseMove = levelMove is { } movement && movement.Id == baseConstraint ? movement : null;
-        ResizeReferencePlanes(wall, interval, openings.Count, hasOtherWall, extendedReference, baseMove);
+        string? otherWall = hasOtherWall ? "other walls" : mayHaveOtherWall ? "a record that may be another wall" : null;
+        ResizeReferencePlanes(wall, interval, openings.Count, otherWall, extendedReference, baseMove);
         double fillingShift = baseMove is { } translated ? translated.Destination - translated.Previous : 0;
         byte[] faceTopology = ResizeGeometry(geometry, interval, openings, fillingShift, cuttingFaces: openingFaceHeights);
         int[] topologyNodes = wall.Nodes("GeometryTopology").ToArray();
@@ -473,7 +482,7 @@ internal static partial class WallHeightWriter
         var cutOwners = steps.Select(step => (ulong)wall.Integer(step, "WallCutoutGStepBase.m_instId")).ToHashSet();
         if (steps.Length != cutOwners.Count || !related.SetEquals(cutOwners))
             throw Dependencies(related.Except(cutOwners).Order().ToArray() is [var first, ..]
-                ? $"element {first} depends on it and is not one of its rectangular openings"
+                ? $"element {first} depends on it and has no matching rectangular opening cut in the wall record"
                 : "its opening cuts do not match the openings that depend on it");
         if (steps.Length == 0)
             return [];
@@ -666,17 +675,18 @@ internal static partial class WallHeightWriter
     internal readonly record struct OpeningInterval(int Step, double Left, double Right, double Bottom, double Top,
         OpeningCut Cut, OpeningCut Destination);
 
-    internal static bool HasEmptyPlanTopologies(WideBlockWalker.Walk walk, WideBlockWalker walker)
+    // Null when the record does not have the verified layout, so that its topologies cannot be counted.
+    internal static long? PlanTopologyCount(WideBlockWalker.Walk walk, WideBlockWalker walker)
     {
         if (!walk.Exact || walk.EmptyEntityAt >= 0 || walk.Captures.Where(c =>
             c.QueueIndex == -1 && c.Key == All + "AreaPlanTopologiesInterface.m_pSet").ToArray()
             is not [{ Kind: WideBlockWalker.CaptureKind.PointerClass, QueuePosition: >= 0 and int set, Integer: var tag }]
             || set >= walk.Queue.Count || walk.Queue[set] != tag || walker.Class((int)tag)?.Name != "PlanTopologies")
-            return false;
-        return UserParameterWriter.Integer(walk, All + "PlanTopologies.m_set#", set) == 0;
+            return null;
+        return UserParameterWriter.Integer(walk, All + "PlanTopologies.m_set#", set);
     }
 
-    private static void ResizeReferencePlanes(Archive wall, HeightInterval height, int openingCount, bool hasOtherWall,
+    private static void ResizeReferencePlanes(Archive wall, HeightInterval height, int openingCount, string? otherWall,
         int extendedReference, LevelMove? baseLevelMove)
     {
         int driver = wall.Target(-1, "VWall.m_pCurveDriver", "VWallDriver");
@@ -691,8 +701,8 @@ internal static partial class WallHeightWriter
         long endJoinDisabled = wall.Integer(driver, "VWallDriver.m_noJoinAtEnd@1");
         bool allowsEndJoins = startJoinDisabled == 0 || endJoinDisabled == 0;
         // Extending a wall into the elevation of another wall can create a join at unchanged plan endpoints.
-        if (allowsEndJoins && hasOtherWall)
-            throw ParameterWriter.Unverified("The wall allows a join at one of its ends and the project has other walls. Both end joins must be disabled.");
+        if (allowsEndJoins && otherWall is not null)
+            throw ParameterWriter.Unverified($"The wall allows a join at one of its ends and the project has {otherWall}. Both end joins must be disabled.");
         if (startJoinDisabled is not (0 or 1) || endJoinDisabled is not (0 or 1)
             || wall.Integer(driver, "CurveDriver.m_sideJoins#") != 0 || wall.Integer(driver, "CurveDriver.m_controlJoinsSet#") != 0
             || wall.Integer(driver, "CurveDriver.m_sideAlignments#") != 0 || wall.Integer(-1, "VWall.m_pRefFaces#") != 4
