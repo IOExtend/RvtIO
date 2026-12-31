@@ -898,6 +898,39 @@ public class SceneParametersTests
     }
 
     [Theory]
+    [InlineData("ArcWall", 361, false)]
+    [InlineData("ArcWall", 361, true)]
+    [InlineData("SWall", 3524, false)]
+    [InlineData("SWall", 3524, true)]
+    public void HeightOfACapturedWallUpToALevelFollowsTheLevelItIsAssociatedWith(string recordClass, int classId, bool sourceGeometry)
+    {
+        var wall = new Element { Id = 1, CategoryId = (int)BuiltInCategory.OST_Walls, NativeRootClassName = recordClass };
+        var info = new RevitFileInfo
+        {
+            Elements =
+            [
+                wall,
+                new Element { Id = Level, CategoryId = (int)BuiltInCategory.OST_Levels, Parameters = [Stored(BuiltInParameter.LEVEL_ELEV, 5.0)] },
+                new Element { Id = Other, CategoryId = (int)BuiltInCategory.OST_Levels, Parameters = [Stored(BuiltInParameter.LEVEL_ELEV, 17.0)] },
+            ],
+        };
+        var state = new ParsingState { SceneOnly = true, ReadSourceSceneGeometry = sourceGeometry };
+        state.ElemClassIdx[1] = (ushort)classId;
+        // the fields of the record only: the base is the level of the element, not a parameter of its own
+        var native = state.NativeParams[1] = new TfBlockDeserializer.NativeParams
+        {
+            Fields = { ["m_assocLevelId"] = Level, ["37:m_assocLevelId"] = Level, ["m_upToLevelId"] = Other, ["362:m_upToLevelId"] = Other },
+        };
+        native.Doubles.Add(((int)BuiltInParameter.WALL_BASE_OFFSET, 1.0));
+        native.Doubles.Add(((int)BuiltInParameter.WALL_TOP_OFFSET, 2.0));
+        native.Doubles.Add(((int)BuiltInParameter.WALL_USER_HEIGHT_PARAM, 11.0));
+        ElementBuilder.PostProcess(info, state, sceneOnly: true);
+
+        Assert.Equal("3962.4 mm", new SceneParameters(RvtDocument.FromInfo(info)).Read(wall, isType: false)
+            .SingleOrDefault(property => property.Name == "Unconnected Height")?.Value.Text);
+    }
+
+    [Theory]
     [InlineData(false, -1, true)]
     [InlineData(true, -1, true)]
     // a stored id that names no material is not "<By Category>"
