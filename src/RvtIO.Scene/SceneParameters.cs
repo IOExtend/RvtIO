@@ -305,8 +305,18 @@ internal sealed partial class SceneParameters
     {
         // A negative id is a choice of Revit, not an element.
         if (Choices.TryGetValue((parameter.Id, id), out string? choice)) return choice;
-        if ((IsFamilyTypeReference(parameter.Id) ? NameOfFamilyType(id) : NameOfReference(id)) is not { } name) return sourceId;
-        return parameter.Id == (int)BuiltInParameter.WALL_HEIGHT_TYPE ? "Up to level: " + name : name;
+        bool top = parameter.Id == (int)BuiltInParameter.WALL_HEIGHT_TYPE;
+        string? name;
+        if (top || parameter.Id == (int)BuiltInParameter.WALL_BASE_CONSTRAINT)
+        {
+            var target = _document.GetElement(id);
+            // A known non-level is not a constraint; an unread target can still have a source id.
+            if (target is { CategoryId: not (int)BuiltInCategory.OST_Levels }) return null;
+            name = target is { Name.Length: > 0 } ? target.Name : null;
+        }
+        else name = IsFamilyTypeReference(parameter.Id) ? NameOfFamilyType(id) : NameOfReference(id);
+        if (name == null) return sourceId;
+        return top ? "Up to level: " + name : name;
     }
 
     /// <summary>The id of an element in the file as text, where it differs from the key of the document; else null.</summary>

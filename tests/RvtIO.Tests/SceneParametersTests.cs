@@ -1,6 +1,7 @@
 using RvtIO.BuiltIns;
 using RvtIO.Compact;
 using RvtIO.Internal;
+using RvtIO.Meshes;
 using RvtIO.Model;
 using RvtIO.Parsing;
 using RvtIO.Scene;
@@ -1146,6 +1147,49 @@ public class SceneParametersTests
 
         foreach (var id in new[] { BuiltInParameter.WALL_BASE_CONSTRAINT, BuiltInParameter.WALL_HEIGHT_TYPE })
             Assert.Equal(expected, properties.SingleOrDefault(property => property.Key == $"revit:bip:{(int)id}")?.Value.Text);
+    }
+
+    [Theory]
+    [InlineData(true, true, "Lower", "Up to level: Upper", "3657.6 mm")]
+    [InlineData(false, true, null, "Up to level: Upper", null)]
+    [InlineData(true, false, "Lower", null, null)]
+    public void SceneNamesOnlyLevelsAsWallConstraints(bool baseIsLevel, bool topIsLevel, string? expectedBase,
+        string? expectedTop, string? expectedHeight)
+    {
+        var ids = new ElementIdMap([]);
+        int baseKey = ids.Key(4_294_967_341L), topKey = ids.Key(4_294_967_367L);
+        var wall = new Element
+        {
+            Id = 1, CategoryId = (int)BuiltInCategory.OST_Walls, NativeRootClassName = "ArcWall",
+            SerializedWallBaseLevelId = baseKey, SerializedUpToLevelId = topKey,
+            Parameters =
+            [
+                Reference(BuiltInParameter.WALL_BASE_CONSTRAINT, baseKey), Stored(BuiltInParameter.WALL_BASE_OFFSET, 0.0),
+                Reference(BuiltInParameter.WALL_HEIGHT_TYPE, topKey), Stored(BuiltInParameter.WALL_TOP_OFFSET, 0.0),
+                Stored(BuiltInParameter.WALL_USER_HEIGHT_PARAM, 11.0),
+            ],
+        };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            ElementIds = ids, Elements = [wall, Target(baseKey, baseIsLevel, "Lower", 5.0), Target(topKey, topIsLevel, "Upper", 17.0)],
+        });
+        var triangle = new TriangleMesh { Positions = [0, 0, 0, 1, 0, 0, 0, 2, 0], Indices = [0, 1, 2], Normals = [0, 0, 1, 0, 0, 1, 0, 0, 1] };
+        var meshes = new MeshSet { Elements = [new ElementMesh { ElementId = wall.Id, Meshes = [triangle] }] };
+        var scene = RvtSceneReader.Read(document, meshes, new RvtSceneOptions { ModelKey = "wall.rvt" }).Document;
+        var reopened = IOScene.SceneJson.Read(IOScene.SceneJson.Write(scene));
+        var properties = Assert.Single(reopened.PropertySets, set => set.Key == "revit:instance").Properties;
+
+        Assert.Equal(expectedBase, Text(BuiltInParameter.WALL_BASE_CONSTRAINT));
+        Assert.Equal(expectedTop, Text(BuiltInParameter.WALL_HEIGHT_TYPE));
+        Assert.Equal(expectedHeight, Text(BuiltInParameter.WALL_USER_HEIGHT_PARAM));
+
+        string? Text(BuiltInParameter id) => properties.SingleOrDefault(property => property.Key == $"revit:bip:{(int)id}")?.Value.Text;
+        static Element Target(int key, bool isLevel, string name, double elevation) => new()
+        {
+            Id = key, Name = isLevel ? name : "Existing",
+            CategoryId = (int)(isLevel ? BuiltInCategory.OST_Levels : BuiltInCategory.OST_Phases),
+            Parameters = isLevel ? [Stored(BuiltInParameter.LEVEL_ELEV, elevation)] : [],
+        };
     }
 
     [Theory]
