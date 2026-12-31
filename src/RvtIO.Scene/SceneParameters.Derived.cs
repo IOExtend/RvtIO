@@ -40,7 +40,7 @@ internal sealed partial class SceneParameters
     {
         if (type.RailingRails is not { } rails) yield break;
         if (rails.NoTopRail) yield return ((int)BuiltInParameter.RAILING_SYSTEM_HAS_TOP_RAIL, "Use Top Rail", "No");
-        if (Length(rails.TopRailHeight) is { } top) yield return ((int)BuiltInParameter.RAILING_SYSTEM_TOP_RAIL_HEIGHT_PARAM, "Height", top);
+        if (StoredLength(rails.TopRailHeight) is { } top) yield return ((int)BuiltInParameter.RAILING_SYSTEM_TOP_RAIL_HEIGHT_PARAM, "Height", top);
         if (Length(0) is not { } zero) yield break;
         if (rails.NoHandrail)
         {
