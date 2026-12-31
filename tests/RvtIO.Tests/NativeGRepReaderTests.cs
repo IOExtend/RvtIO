@@ -806,6 +806,109 @@ public class NativeGRepReaderTests
         }
     }
 
+    // Revit 2027 stores the parameter of a spline node after its point and tangent, the earlier releases before them.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SourceRevolutionReadsAHermiteProfileInEitherNodeLayout(bool parameterLast)
+    {
+        SchemaField parameter = Field("m_iParametr", 7), position = Field("m_iPoint", 7, 16, count: 3), tangent = Field("m_iTangent", 7, 16, count: 3);
+
+        var built = ReadHermiteRevolution(parameterLast ? [position, tangent, parameter] : [parameter, position, tangent], parameterLast);
+
+        var vertices = Assert.IsType<GRepData>(built).Faces.SelectMany(face => face.Vertices!).ToArray();
+        // The profile is the line x = 2 from z = 0 to z = 10, so the surface is a quarter of a cylinder.
+        Assert.Equal(0, vertices.Min(vertex => vertex[2]), 9);
+        Assert.Equal(10, vertices.Max(vertex => vertex[2]), 9);
+        Assert.Equal(2, vertices.Max(vertex => Math.Sqrt(vertex[0] * vertex[0] + vertex[1] * vertex[1])), 9);
+    }
+
+    [Fact]
+    public void SourceRevolutionWithAnUnknownSplineNodeLayoutIsNotRead() =>
+        Assert.Null(ReadHermiteRevolution([Field("m_iTangent", 7, 16, count: 3), Field("m_iPoint", 7, 16, count: 3), Field("m_iParametr", 7)],
+            parameterLast: true));
+
+    private static GRepData? ReadHermiteRevolution(SchemaField[] nodeFields, bool parameterLast)
+    {
+        SchemaField Vector(string name) => Field(name, 7, 16, count: 3);
+        var schema = new SchemaDocument
+        {
+            Classes =
+            [
+                Class(20, "ElementId", 0),
+                Class(21, "Identifier", 0, Field("m_id64", 11)),
+                Class(100, "GElement", 0, Field("m_subNodes", 14, 81)),
+                Class(201, "GBRep", 0, Field("m_pFaces", 14, 81)),
+                Class(202, "Geometry", 201, Field("m_pEdges", 14, 81)),
+                Class(301, "GFace", 0, Field("m_pFirstLoop", 14, 1), Field("m_renderStyleId", 14, reference: 20)),
+                Class(302, "Face", 301, Field("m_pSurf", 14, 1)),
+                Class(401, "Envelope", 0, Field("m_corners", 13, 16, count: 2, args: [Field("", 7, 16, count: 2)])),
+                Class(402, "Surface", 0, Field("m_Envelope", 14, reference: 401), Field("m_orientFlag", 1)),
+                Class(403, "SurfRev", 402, Vector("m_center"), Vector("m_xVec"), Vector("m_yVec"), Vector("m_zVec"),
+                    Field("m_pProfileCurve", 14, 1)),
+                Class(450, "GCurve", 0, Field("m_endParams", 7, 16, count: 2)),
+                Class(451, "GHermiteSpline", 450, Field("m_Periodic", 1), Field("m_NodeArray", 14, 80, reference: 452)),
+                Class(452, "SplineNode", 0, nodeFields),
+                Class(501, "GEdgeLoop", 0, Field("m_nextLoop", 14, 1), Field("m_pFace", 14, 3),
+                    Field("m_next", 14, 3), Field("m_prev", 14, 3), Field("m_open", 1)),
+                Class(502, "EdgeLoop", 501),
+                Class(601, "EdgePnt", 0, Field("uv", 13, 16, count: 2, args: [Field("", 7, 16, count: 2)])),
+                Class(602, "GEdge", 0, Field("m_pFace", 14, 19, count: 2), Field("m_next", 14, 19, count: 2),
+                    Field("m_prev", 14, 19, count: 2), Field("m_interiorEdgePnts", 14, 80, reference: 601),
+                    Field("m_firstAndLastEdgePnts", 14, 16, count: 2, reference: 601), Field("m_flags", 2)),
+                Class(603, "Edge", 602),
+            ],
+        };
+        const uint face = 30, loop = 50, firstEdge = 60;
+        using var payload = new MemoryStream();
+        using var writer = new BinaryWriter(payload);
+        void Pointer(uint handle, ushort type) { writer.Write(handle); writer.Write(type); }
+        void Reals(params double[] values) { foreach (double value in values) writer.Write(value); }
+
+        writer.Write((ushort)100);
+        writer.Write(1u); Pointer(17, 202);
+        writer.Write(1u); Pointer(face, 302);
+        writer.Write(4u);
+        for (uint edge = 0; edge < 4; edge++) Pointer(firstEdge + edge, 603);
+        Pointer(loop, 502);
+        writer.Write(-1L);
+        Pointer(40, 403);
+        double quarter = Math.PI / 2;
+        double[][] corners = [[0, 0], [quarter, 0], [quarter, 10], [0, 10]];
+        for (uint edge = 0; edge < 4; edge++)
+        {
+            foreach (uint handle in new[] { face, edge == 3 ? loop : firstEdge + edge + 1, edge == 0 ? loop : firstEdge + edge - 1 })
+            {
+                writer.Write(handle);
+                writer.Write(0u);
+            }
+            writer.Write(0u);
+            foreach (double[] corner in new[] { corners[edge], corners[(edge + 1) % 4] }) Reals(corner[0], corner[1], double.NaN, double.NaN);
+            writer.Write((byte)6);
+        }
+        writer.Write(0u);
+        writer.Write(face);
+        writer.Write(firstEdge);
+        writer.Write(firstEdge + 3);
+        writer.Write((byte)0);
+        Reals(0, 0, quarter, 10);
+        writer.Write((byte)1);
+        Reals(0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1);
+        Pointer(41, 451);
+        Reals(0, 10);
+        writer.Write((byte)0);
+        writer.Write(2u);
+        foreach (double end in new double[] { 0, 10 })
+        {
+            if (!parameterLast) Reals(end);
+            Reals(2, 0, end, 0, 0, 1);
+            if (parameterLast) Reals(end);
+        }
+
+        byte[] stored = payload.ToArray();
+        return new NativeGRepReader(schema, captureSceneGraph: true).ReadSceneGeometry(stored, 0, stored.Length, elementId: 19, id => (int)id);
+    }
+
     private static SchemaClass Class(int id, string name, int parent, params SchemaField[] fields) =>
         new(id, name, parent, 0, [.. fields], []);
 

@@ -54,8 +54,8 @@ internal class ParsingState : JsonReadFacts
     /// (<see cref="Meshes.ElementMeshOptions.SmoothFamilySurfaces"/>).</summary>
     internal bool KeepSurfaces { get; init; }
 
-    /// <summary>Set for a family file read in the <see cref="R22View"/> whose element ids all fit in 32 bits, whatever width it
-    /// stores them in.</summary>
+    /// <summary>Set for a family file read in the <see cref="JsonReadFacts.R22View"/> whose element ids all fit in 32 bits,
+    /// whatever width it stores them in.</summary>
     internal bool RewrittenFamily { get; init; }
 
     /// <summary>Whether elements are built for the records outside the element table. A file read by its own class schema
@@ -247,9 +247,6 @@ internal class ParsingState : JsonReadFacts
         if (!KeepExportProvenance) HeaderBoundingBoxes = new();
     }
 
-    /// <summary>The partition chunks of this <see cref="JsonReadFacts.WideSchema"/> file were rewritten into the Revit 2022 layout (<see cref="Parsing.R22Transcoder"/>),
-    /// so the 2022 record, block and geometry readers apply to them.</summary>
-    public bool R22View { get; set; }
     public bool ReadSourceSceneGeometry { get; set; }
     internal bool CollectPrintGraphics { get; init; } = true;
 
@@ -261,7 +258,7 @@ internal class ParsingState : JsonReadFacts
 
     /// <summary>Each partition stream read by its framing, or null where the framing does not hold (<see cref="Parsing.PartitionFraming.Framed"/>):
     /// its segments and the records of the project's own block, without the copies record routing marks as not current. In the
-    /// <see cref="R22View"/> the segments hold only the records of channels 102 and 103, each rewritten into the Revit 2022 layout.</summary>
+    /// <see cref="JsonReadFacts.R22View"/> the segments hold only the records of channels 102 and 103, with the owner of each record narrowed to its document-local key.</summary>
     public IReadOnlyList<Parsing.PartitionFraming.Framed?>? FramedPartitions { get; set; }
 
     /// <summary>For multi-partition files whose partition headers and increment table decode: maps each multi-partition
@@ -276,14 +273,23 @@ internal class ParsingState : JsonReadFacts
 
     /// <summary>How many of the first <see cref="Chunks"/> are the chunks of the partition streams (the chunks of Formats and Global follow).</summary>
     public int PartitionChunkCount { get; set; }
-    /// <summary>True when the streams of a file that was rewritten into the Revit 2022 layout were let go once its element
+    /// <summary>Names and BIP strings were collected ahead of the chunk scans, from the project's own blocks
+    /// (<see cref="Parsing.PartitionFraming.Tags.Unsigned"/>): the scans leave it alone.</summary>
+    internal bool ProjectNamesAndBipStringsRead { get; set; }
+    /// <summary>True when the streams of a file read by its own layout were let go once its element
     /// records were read, before the blocks were decoded (a read that releases its partitions).</summary>
     internal bool FileStreamsReleasedBeforeBlocks { get; set; }
 
-    /// <summary>True for a file in the Revit 2022 layout (without its own class schema, or in the <see cref="R22View"/>) whose every
+    /// <summary>True for a file without its own class schema, or in the <see cref="JsonReadFacts.R22View"/>, whose every
     /// partition stream is read by its framing: the readers take the records of the project's own block (<see cref="FramedPartitions"/>)
     /// instead of scanning the partition chunks.</summary>
     internal bool ReadsFramedRecords => (WideSchema == null || R22View) && FramedPartitions is { Count: > 0 } framed && framed.All(f => f is { IdWidth: 4 });
+
+    /// <summary>Elements whose references were found by scanning the record for identifier pairs, not by walking its parent lists.</summary>
+    internal HashSet<uint> ScannedReferenceIds { get; } = new();
+
+    /// <summary>Elements the file names no type for: a type identifier they have was picked among their references.</summary>
+    internal HashSet<uint> PickedTypes { get; } = new();
 
     /// <summary>The bars of the reinforcement elements (Rebar, RebarInSystem) by element id, read by <see cref="Parsing.RebarReader"/>.</summary>
     public Dictionary<uint, Parsing.RebarBars> RebarBars { get; } = new();
@@ -297,6 +303,8 @@ internal class ParsingState : JsonReadFacts
 
     /// <summary>Schema name of the Element-derived root class per element id, filled only for <see cref="JsonReadFacts.WideSchema"/> files.</summary>
     public Dictionary<uint, string> NativeRootClassNames { get; } = new();
+    /// <summary>The element is a RegenSplitterElem of a file read by its own schema: no release declares a name or a type for it.</summary>
+    internal bool StoresNoName(uint eid) => ReadsOwnLayout && NativeRootClassNames.GetValueOrDefault(eid) == "RegenSplitterElem";
 
     /// <summary>Local worksharing username from BasicFileInfo ("Username: ..."); null when not
     /// workshared. Used for the per-category EDITED_BY rule.</summary>
@@ -483,6 +491,13 @@ internal class ParsingState : JsonReadFacts
     internal Dictionary<PartitionChunks.Chunk, List<(int Start, int End)>>? LegacyRecordRanges { get; set; }
     internal PartitionChunks.Backing? PartitionScratch => (Chunks as PartitionChunks)?.Store;
     public Dictionary<uint, double> WallTypeWidths { get; set; } = new();
+
+    /// <summary>The wall types whose entry in <see cref="WallTypeWidths"/> a wall of the type gave (twice its key reference offset).</summary>
+    public HashSet<uint> WallTypeWidthsFromWalls { get; } = new();
+
+    /// <summary>The wall types whose vertical region grid has a boundary left of the origin: the extent of the grid from the origin.
+    /// <see cref="BasicWallTypeThicknessFeet"/> holds the extent of the whole grid.</summary>
+    internal Dictionary<uint, double> WallTypeLayerGridWidthFeet { get; } = new();
 
     /// <summary>Wall function enum extracted from classIdx=0x00012100 blocks at offset 0x18.
     /// Values: 0=Interior, 1=Exterior, 2=Foundation, 3=Retaining, 4=Soffit, 5=CoreShaft.</summary>
@@ -719,6 +734,8 @@ internal class ParsingState : JsonReadFacts
     /// <summary>Sketch-line curves (Line/Arc) decoded from 0x0346 blocks (OST_SketchLines).
     /// Key = element ID; Value = the curve as a LocationCurve (start/end or center/radius).</summary>
     public Dictionary<uint, Model.LocationCurve> SketchCurves { get; set; } = new();
+    /// <summary>The elements <see cref="Parsing.ElementBuilder.DropCurvesOfOtherClasses"/> took out of <see cref="SketchCurves"/>.</summary>
+    public HashSet<int> DroppedSketchCurves { get; } = [];
 
     /// <summary>Authored datum geometry from Grid (0x083C) / DatumPlane (0x041C):
     /// the serialized datum text, free end, bubble end and cut vector. The element-level
@@ -796,7 +813,18 @@ internal class ParsingState : JsonReadFacts
 
     public Dictionary<uint, int>? ElemRecOwningElementIds { get; set; }
     public Dictionary<uint, StairComponentSource.MembershipRoot> StairMembershipRoots { get; } = new();
+    /// <summary>Set when a partition could not be counted for stair roots, so a competing root may be missing and
+    /// the stairs keep no copies on their levels.</summary>
+    internal bool StairRootCountIncomplete { get; set; }
+    /// <summary>Owners with a root of an unknown class, such as one a failed Revit 2022 rewrite leaves. Such a root is not
+    /// counted and may compete with the root of a stair or of one of its parts, so the copies of that stair are withheld.</summary>
+    internal HashSet<uint> UncountedRootOwners { get; } = [];
     public Dictionary<uint, StairComponentSource.ElementClassRoot> OwnedElementClassRoots { get; } = new();
+    /// <summary>Stair membership roots and class roots the source-schema walk seeded, and the partition of the one root it read
+    /// of each of those elements (null in a stream read without framing). The later framed walk counts that frame once; any other
+    /// root of the element counts beside it.</summary>
+    internal HashSet<uint> SourceSchemaStairMembershipOwners { get; } = [];
+    internal Dictionary<uint, int?> SourceSchemaClassRootPartitions { get; } = [];
 
     /// <summary>Root counts taken only from framed records in the project's own block.
     /// Unlike <see cref="OwnedElementClassRoots"/>, this table does not contain seeds from the native schema index.</summary>
@@ -865,6 +893,9 @@ internal class ParsingState : JsonReadFacts
     /// view plane and the direction it looks at (m_origin, m_horzDir, m_vertDir, m_viewDir). Key = view element id.</summary>
     public Dictionary<uint, (double[] Origin, double[] Horiz, double[] Vert, double[] ViewDir)> ViewPlanes { get; set; } = new();
 
+    /// <summary>The same plane read by the fields of the view block of a file read by its own schema; it wins over the scan.</summary>
+    public Dictionary<uint, (double[] Origin, double[] Horiz, double[] Vert, double[] ViewDir)> SchemaViewPlanes { get; } = new();
+
     /// <summary>The placement of a viewport decoded from its 0x07C6 block: the view it displays and the offset of the
     /// view on the sheet in feet. Key = viewport element id.</summary>
     public Dictionary<uint, (int ViewId, double X, double Y, double Z)> ViewportPlacements { get; set; } = new();
@@ -878,6 +909,10 @@ internal class ParsingState : JsonReadFacts
     /// looking), the six m_boundOffset values ([max, min] per axis) with the six m_boundActive flags, and the
     /// viewed element id stored after the box. Key = the viewer record's element id.</summary>
     public Dictionary<uint, (double[] Origin, double[][] Basis, double[] Offsets, bool[] BoundActive, int RawViewId)> ViewCropBlocks { get; } = new();
+
+    /// <summary>As <see cref="ViewCropBlocks"/>, from the viewer records the walk of a file's own layout framed. The
+    /// search of the chunks can lose the frame of a record there.</summary>
+    public Dictionary<uint, (double[] Origin, double[][] Basis, double[] Offsets, bool[] BoundActive, int RawViewId)> FramedViewCrops { get; } = new();
 
     /// <summary>Plain text of the text notes decoded from their RTF string (class 0x0F83 block), with the position the
     /// block stores in feet and the font size the RTF declares in points. Key = element id.</summary>

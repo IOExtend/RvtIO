@@ -52,7 +52,7 @@ internal static class RecordRouting
     {
         failure = null;
         if (schema == null) { failure = "no schema"; return null; }
-        if (PartitionFraming.TagsOf(schema) is not { } tags) { failure = "schema has no framing marker classes"; return null; }
+        if (PartitionFraming.TagsOf(schema, allowUnsigned: true) is not { } tags) { failure = "schema has no framing marker classes"; return null; }
         if (ElemTableLayout.IdWidth(schema) is not int width) { failure = "schema has no element id width of the release in force"; return null; }
         return new Census { Schema = schema, Tags = tags, IdWidth = width };
     }
@@ -305,6 +305,7 @@ internal static class RecordRouting
                 candidate with { Item = candidate.Item with { Offset = Moved(candidate.Item.Offset) } })],
             FamilyKeys = framed.FamilyKeys,
             KeyedRecordCount = framed.KeyedRecordCount,
+            Unsigned = framed.Unsigned,
             FamilyAnnotationItems = framed.FamilyAnnotationItems?.Select(entry =>
                 (entry.Key, Item: entry.Item with { Offset = Moved(entry.Item.Offset) })).ToList(),
         };
@@ -324,7 +325,7 @@ internal static class RecordRouting
         for (int i = 0; i < chunks.Count; i++)
             if (PartitionChunks.LengthAt(chunks, i) != segmentLengths[i]) return null;
         var stored = chunks as PartitionChunks;
-        var result = new PartitionChunks(stored?.Store);
+        var result = new PartitionChunks(stored?.Store) { StreamName = stored?.StreamName };
         long chunkStart = 0;
         int next = 0;
         for (int i = 0; i < chunks.Count; i++)

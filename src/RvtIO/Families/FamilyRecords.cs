@@ -518,6 +518,9 @@ internal sealed record FamilyRecords(IReadOnlyList<FamilyDimensionRecord> Dimens
     /// when that is not read.</summary>
     public IReadOnlyDictionary<int, FamilyConnectorRecord>? Connectors { get; init; }
 
+    /// <summary>The local keys of the decoded group types of this family.</summary>
+    public IReadOnlySet<int> GroupTypeIds { get; init; } = new HashSet<int>();
+
     /// <summary>What the relations that <see cref="FamilyEmptyContent.HideInstances"/> left out, because they only placed an instance no type
     /// shows, name besides that instance. Each of those has to stand where it does without them (the model builder checks it): a
     /// relation that moved one of them would be a place the shape depends on.</summary>

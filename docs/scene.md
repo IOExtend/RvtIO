@@ -20,14 +20,13 @@ foreach (var diagnostic in result.Diagnostics)
 SceneJson.Save(result.Document, "project.ioscene.json");
 ```
 
-`Read(path)` opens the file as the command line tool opens it for an IFC export (`R22Layout`, English system family
+`Read(path)` opens the file as the command line tool opens it for an IFC export (English system family
 names, faces with distinct openings kept apart). `Read(document, options)` takes a document you opened yourself; it
 needs `RvtSceneOptions.ModelKey`, because a document does not know its file name. `Read(document, meshes, options)` also
 takes the meshes you extracted from that document yourself, for example with `ElementMeshes.Extract` and options of your
-own. Open a file of a release other than
-Revit 2022 with `R22Layout = true`, or its elements have no geometry and the result has the error `geometry-undecoded`.
+own. A file whose own class schema cannot be read has no geometry, and the result has the error `geometry-undecoded`.
 `Read(path)` and `ReadStream(stream, options)` report the diagnostics of the read (`read-cut`, `failed-members`,
-`recovered-members`, `unverified-members`), because they read the file themselves; if you open the document yourself, read
+`recovered-members`, `unverified-members`, `stopped-early`), because they read the file themselves; if you open the document yourself, read
 them from the `RvtReaderOptions.Diagnostics` you opened it with.
 
 `ReadStream(stream, options)` reads from the beginning of a readable, seekable stream (whatever its position) with the same
@@ -82,10 +81,10 @@ rvtio project.rvt --ifc project.ifc --compact-json project.compact.json --scene 
 | `SceneElement` | One per drawable element of `ElementMeshes.Extract` (the elements the IFC export would consider products, see the remarks of `ElementMeshes`). `Id` is the element id. |
 | `SourceId` | The Revit `UniqueId`. This derivation does not change; a golden test pins it on a fixture file. |
 | `IfcGuid` | The GlobalId Revit's IFC export gives the element. A valid built-in IfcGUID parameter (`IFC_GUID`) takes precedence. Otherwise the episode GUID has its last 64 bits XORed with the original element ID from the `UniqueId` suffix, then is encoded as a 22-character IFC GlobalId. |
-| `Name`, `Category`, `TypeName` | `Element.Name`; the English name of the built-in category (else `Element.Category`); the name of the type element. |
+| `Name`, `Category`, `TypeName` | `Element.Name`, else the name of the type the element stores; the English name of the built-in category of the element header (else of `Element.CategoryId`, else `Element.Category`); the name of the type element. |
 | `SceneGeometry`, `SceneInstance` | A symbol placed whole is one geometry per mesh in the frame of its family, and each placement is one instance per mesh with the placement's transform. A mirrored placement keeps its transform as it is: the winding of the triangles is not changed. A mesh of an element's own is a geometry used once, with vertices relative to the lowest corner of the element's meshes, which is the translation of its instances. All lengths are feet x 0.3048, in the internal coordinates of the document, Z up. |
 | `SceneMaterial` | One per material element that a mesh uses: its name and its colour (`MATERIAL_PARAM_COLOR`, alpha from `MATERIAL_PARAM_TRANSPARENCY`), else a neutral grey. |
-| `ScenePropertySet` | `revit:instance`: the parameters of the element. `revit:type`: the parameters of its type, one set shared by every element of the type. A parameter that carries no value in Revit (`!parameter.HasRevitValue`, covering unset sentinels such as `Double` `>= 1e29`, `ElementId` `-1` or uninitialized `0` without a resolved id-0 target, and unhosted host-id pointers, as well as unstored default placeholders synthesized by the reader) is left out, and so is one whose value the reader only estimates (`Parameter.IsApproximate`), such as the fixed thermal values of a wall. Three references without a target have a text of their own in Revit and are written: a wall top without a level, a phase of demolition of an element that has a phase, and a material parameter of the file. Stored `0`, `0.0`, `""`, valid resolved id-0 references such as project phase `0`, and valid negative `ElementId` option or category values are kept. |
+| `ScenePropertySet` | `revit:instance`: the parameters of the element. `revit:type`: the parameters of its type, one set shared by every element of the type. A parameter that carries no value in Revit (`!parameter.HasRevitValue`, covering unset sentinels such as `Double` `>= 1e29`, `ElementId` `-1` or uninitialized `0` without a resolved id-0 target, and unhosted host-id pointers, as well as unstored default placeholders synthesized by the reader) is left out, and so is one whose value the reader only estimates (`Parameter.IsApproximate`), such as the fixed thermal values of a wall. References without a target that have a text of their own in Revit are written: a wall top without a level, a phase of demolition of an element that has a phase, a connection of a beam or column, the profile of a mullion type, the mullions of a curtain wall type, and a material parameter of the file. Stored `0`, `0.0`, `""`, valid resolved id-0 references such as project phase `0`, and valid negative `ElementId` option or category values are kept. |
 | `SceneProperty` | Name: the caption Revit shows in English (`Unconnected Height`); a parameter defined by the file whose name is not known is left out. Key: `revit:bip:<id>` for a built-in parameter, none for the others. Value: the text Revit shows (see below). Built-in parameters can share a caption and a text (the level of an instance is stored under up to three of them); each is written under its own key. |
 
 ### Families
@@ -195,9 +194,9 @@ reader is left out. By storage type:
 | Storage | Text |
 |---|---|
 | String | The stored text, also an empty one. |
-| Double | The value converted from Revit's internal unit to the unit of its spec, six significant digits (whole from 100000 on), and the unit symbol (`3200.4 mm`). Units: mm, m², m³, °, V, A, W, L/s, kN, and a plain number without a unit. Left out: a value of any other unit. |
+| Double | The value converted from Revit's internal unit to the unit of its spec, six significant digits (whole from 100000 on), and the unit symbol (`3200.4 mm`). Units: mm, m², m³, °, V, A, VA, W, L/s, kN, cm to cm⁴ for the properties of a section, cm³ for the volume of reinforcement, m²/m, kgf/m, W/(m²·K), % for the slope of a pipe, and a plain number without a unit. Left out: a value of any other unit, and a stationing, stationing interval, distance, roughness of a duct, reinforcement area, site angle or rotation, although the reader has a unit for it: its label follows the document's format of the spec, such as a station `1+024.555`, or degrees, minutes and seconds. |
 | Integer | `Yes` or `No`; the number in decimal; for a built-in choice (`Location Line`, `Function`, ...) the text Revit shows, where it is known for the stored number. A parameter defined by the file whose definition is not read is the number. |
-| ElementId | The name of the referenced level, material or phase; `Up to level: <name>` or `Unconnected` for the `Top Constraint` of a wall; `None` for `Phase Demolished`; `<By Category>` for a material parameter of the file without a material. Any other reference is left out, except one whose id in the file does not fit 32 bits, which is that id in decimal. |
+| ElementId | The name of the referenced level, material or phase; `Up to level: <name>` or `Unconnected` for the `Top Constraint` of a wall; `None` for `Phase Demolished`, a connection of a beam or column and a mullion of a curtain wall type; `<By Category>` for a structural material or a material parameter of the file without a material. The panel and the mullions of a curtain wall type are `<family> : <type>`. The `Profile` of a curtain wall mullion is `<family> : <type>` or `System Mullion Profile: Rectangular` (`Default` without one), and its `Position` is `Perpendicular to Face`; the other position, whose text is not known, is left out. Any other reference is left out, except one whose id in the file does not fit 32 bits, which is that id in decimal. |
 
 The IFC parameters Revit adds to every element are listed too: `IfcGUID` (`Type IfcGUID`), and `Export to IFC` with `By Type`
 (`Export Type to IFC` with `Default`) unless the file stores a choice.
@@ -208,11 +207,12 @@ The text a value is written with under a key is frozen with the key: changing it
 
 | Code | Severity | Meaning |
 |---|---|---|
-| `geometry-undecoded` | error | The geometry of the file was not decoded; open it with `R22Layout`. |
+| `geometry-undecoded` | error | The geometry of the file was not decoded. |
 | `read-cut` | error | A reader limit cut a stream while the file was read (`Read(path)` and `ReadStream` only); elements may be missing. |
 | `failed-members` | error | Gzip members of a stream failed to decode (`Read(path)` and `ReadStream` only); elements may be missing. One per stream. |
 | `recovered-members` | warning | Gzip members of a stream were rebuilt by structural recovery (`Read(path)` and `ReadStream` only); their elements may be incomplete or wrong. One per stream. |
 | `unverified-members` | warning | Gzip members of a stream decoded without a matching checksum, not counting the rebuilt ones (`Read(path)` and `ReadStream` only); their elements may be incomplete or wrong. One per stream. |
+| `stopped-early` | warning | The structure of a partition stream ended before the stream did (`Read(path)` and `ReadStream` only); elements may be missing. One per stream. |
 | `undecoded` | warning | An element of such a file; it is in the scene without geometry. |
 | `no-geometry` | warning | An element whose geometry record has nothing that could be drawn; it is in the scene without geometry. |
 | `partial-geometry` | warning | Faces that could not be triangulated, or a placed symbol or Geometry node without a decoded polygon. |

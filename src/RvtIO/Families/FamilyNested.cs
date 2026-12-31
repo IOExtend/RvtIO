@@ -772,7 +772,12 @@ internal static class FamilyNested
             if (association.ElementPropertyId == -1)
             {
                 if (value != placement.SymbolId && value != placement.MasterSymbolId)
+                {
+                    // Two parameters that choose different symbols for one instance give it no one type: refused in either order.
+                    if (chooser != 0 && chosen != (int)value)
+                        return No("unsupported-construct", $"parameters {chooser} and {association.FamilyParameterId} choose different types for instance {instance}");
                     (chosen, chooser) = ((int)value, association.FamilyParameterId);
+                }
                 continue;
             }
             // A shared parameter is paired with itself whether or not the loaded family has it.
@@ -810,7 +815,11 @@ internal static class FamilyNested
         {
             // Both saved symbols contributed to input. Instance bindings survive the switch independently.
             var own = host.Symbols!.Single(symbol => symbol.Id == placement.SymbolId);
-            if (!Paired(taken.Associations).SequenceEqual(Paired(SymbolAssociations(placement, host))))
+            // An identical binding can be idle for one of the two symbols only, so the bindings the file has count too. Every
+            // one the chosen family reads is kept on the saved symbol, whose bindings are the ones forwarded.
+            if (!Paired(taken.Associations).SequenceEqual(Paired(SymbolAssociations(placement, host)))
+                && !Paired(taken.OriginalAssociations ?? taken.Associations)
+                    .SequenceEqual(Paired(SymbolAssociations(placement, host, beforePruning: true))))
                 return No("unsupported-construct", $"the type chosen for instance {instance} has other parameters associated");
             // An instance keeps its own numbers when its type changes, and which those are is not read: what the chosen symbol
             // does not hold must be what the saved one gives.
@@ -906,15 +915,19 @@ internal static class FamilyNested
 
     /// <summary>The symbol an instance is of for the numbers of a type of its host: the one a parameter that chooses its type gives it,
     /// or the one it is saved with.</summary>
-    internal static int Chosen(FamilyPlacement placement, FamilyRecords host, IReadOnlyDictionary<long, double> values)
+    /// <remarks>Null when two selectors choose different symbols: no one type is chosen then, and <see cref="Values"/> refuses it.</remarks>
+    internal static int? Chosen(FamilyPlacement placement, FamilyRecords host, IReadOnlyDictionary<long, double> values)
     {
         int chosen = placement.SymbolId;
+        bool picked = false;
         foreach (var association in TypeSelectors(placement, host))
         {
             // Leave an unresolved choice on the original placement, where Values reports the missing input.
             if (!values.TryGetValue(association.FamilyParameterId, out double value)) return placement.SymbolId;
-            if (value != placement.SymbolId && value != placement.MasterSymbolId)
-                chosen = (int)value;
+            if (value == placement.SymbolId || value == placement.MasterSymbolId) continue;
+            // Which selector comes last must not decide the type.
+            if (picked && chosen != (int)value) return null;
+            (chosen, picked) = ((int)value, true);
         }
         return chosen;
     }

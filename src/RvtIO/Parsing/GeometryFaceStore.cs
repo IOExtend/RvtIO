@@ -127,7 +127,7 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage, bool? c
         output.Reset();
         var pages = new List<Page>();
         List<ExportSourceLoops>? sourceLoops = null;
-        List<(int Face, ExactSurface Surface)>? surfaces = null;
+        List<(int Face, bool Drawn, ExactSurface Surface)>? surfaces = null;
         int first = 0;
         int omittedBytes = 0;
         bool canPlace = true;
@@ -136,7 +136,8 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage, bool? c
             var face = faces[i];
             if (retainSourceLoops && (face.FirstSourceLoop != null || face.SourceLoops != null))
                 (sourceLoops ??= []).Add(new(i - first, face.FirstSourceLoop, face.SourceLoops));
-            if (face.Surface is { } surface) (surfaces ??= []).Add((i - first, surface));
+            if (face.Surface is { } surface) (surfaces ??= []).Add((i - first, false, surface));
+            if (face.DrawnDuplicate?.Surface is { } drawnSurface) (surfaces ??= []).Add((i - first, true, drawnSurface));
             // A restored page still owns separate origins. Budget them when splitting
             // pages so large polygons keep the same placement and replay limits.
             omittedBytes += WriteFace(output, face, retainSourceLoops);
@@ -206,8 +207,8 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage, bool? c
                     faces[loops.Face].SourceLoops = loops.All;
                 }
             if (page.Surfaces != null)
-                foreach (var (index, surface) in page.Surfaces)
-                    faces[index].Surface = surface;
+                foreach (var (index, drawn, surface) in page.Surfaces)
+                    (drawn ? faces[index].DrawnDuplicate! : faces[index]).Surface = surface;
             if (placement != null) faces = placement.Apply(faces);
             if (page.Block.Length <= 2 * PageBytes)
             {
@@ -252,7 +253,7 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage, bool? c
         IReadOnlyList<List<double[]>>? All);
 
     private sealed record Page(int First, int End, PartitionChunks.Chunk Block, List<ExportSourceLoops>? SourceLoops,
-        List<(int Face, ExactSurface Surface)>? Surfaces);
+        List<(int Face, bool Drawn, ExactSurface Surface)>? Surfaces);
 
     private sealed class FaceList(GeometryFaceStore store, Page[] pages, int count, bool canPlace, Placement? placement = null) : IReadOnlyList<GeoFace>
     {
@@ -320,6 +321,7 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage, bool? c
         PolygonMesh = 1 << 3,
         ExcludedFromTopPlan = 1 << 4,
         StoredPoints = 1 << 5,
+        DrawnDuplicate = 1 << 6,
     }
 
     private int WriteFace(ParameterArchiveWriter writer, GeoFace face, bool retainSourceLoops)
@@ -392,8 +394,11 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage, bool? c
         writer.Write(face.GeometryStyle);
         writer.Write(face.GInfoFlags.HasValue);
         if (face.GInfoFlags is { } gInfoFlags) writer.WriteUInt32(gInfoFlags);
-        // A placed copy of a retired face has no flags of its own and stays an earlier state.
+        // A placed copy of a retired or hidden face has no flags of its own and stays undrawn.
         writer.Write(face.PlacedFromRetired);
+        writer.Write(face.PlacedFromHidden);
+        writer.Write(face.VoidForm);
+        writer.Write(face.VoidFormForUntakenNode);
         writer.Write(face.GInfoTag);
         writer.Write(face.NestedRenderStyleId.HasValue);
         if (face.NestedRenderStyleId is { } nestedRenderStyleId) writer.Write(nestedRenderStyleId);
@@ -403,16 +408,19 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage, bool? c
             | (face.PolyMeshStyle != -1 ? RareFields.PolyMeshStyle : 0)
             | (face.PolygonMesh ? RareFields.PolygonMesh : 0)
             | (face.ExcludedFromTopPlan ? RareFields.ExcludedFromTopPlan : 0)
-            | (face.StoredPoints != null ? RareFields.StoredPoints : 0);
+            | (face.StoredPoints != null ? RareFields.StoredPoints : 0)
+            | (face.DrawnDuplicate != null ? RareFields.DrawnDuplicate : 0);
         writer.Write((byte)rare);
         if ((rare & RareFields.ModelPattern) != 0) WritePattern(writer, face.ModelPattern!);
         if ((rare & RareFields.SurfaceRegions) != 0) WriteRegions(writer, face.SurfaceRegions!);
         if ((rare & RareFields.PolyMeshStyle) != 0) writer.Write(face.PolyMeshStyle);
         if ((rare & RareFields.StoredPoints) != 0) WriteRing(writer, face.StoredPoints);
-        return fromCorner ? 3 * sizeof(double) : 0;
+        int saved = fromCorner ? 3 * sizeof(double) : 0;
+        if (face.DrawnDuplicate is { } drawn) saved += WriteFace(writer, drawn, retainSourceLoops: false);
+        return saved;
     }
 
-    private GeoFace ReadFace(ref ParameterArchiveReader reader)
+    private GeoFace ReadFace(ref ParameterArchiveReader reader, bool allowDrawnDuplicate = true)
     {
         var fields = compactFields ? (FaceFields)reader.ReadUInt16() : FaceFields.All;
         int? renderStyleId = reader.ReadBoolean() ? reader.ReadInt32() : null;
@@ -449,13 +457,17 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage, bool? c
             GeometryStyle = reader.ReadInt32(),
             GInfoFlags = reader.ReadBoolean() ? reader.ReadUInt32() : null,
             PlacedFromRetired = reader.ReadBoolean(),
+            PlacedFromHidden = reader.ReadBoolean(),
+            VoidForm = reader.ReadBoolean(),
+            VoidFormForUntakenNode = reader.ReadBoolean(),
             GInfoTag = reader.ReadInt32(),
             NestedRenderStyleId = reader.ReadBoolean() ? reader.ReadInt32() : null,
             EdgeIndices = (fields & FaceFields.EdgeIndices) != 0 ? ReadArray<int>(ref reader)?.ToList() : null,
         };
         var rare = (RareFields)reader.ReadByte();
         if ((rare & ~(RareFields.ModelPattern | RareFields.SurfaceRegions | RareFields.PolyMeshStyle
-            | RareFields.PolygonMesh | RareFields.ExcludedFromTopPlan | RareFields.StoredPoints)) != 0)
+            | RareFields.PolygonMesh | RareFields.ExcludedFromTopPlan | RareFields.StoredPoints | RareFields.DrawnDuplicate)) != 0
+            || !allowDrawnDuplicate && (rare & RareFields.DrawnDuplicate) != 0)
             throw new InvalidDataException("Unknown members in archived face page.");
         if ((rare & RareFields.ModelPattern) != 0) face.ModelPattern = ReadPattern(ref reader);
         if ((rare & RareFields.SurfaceRegions) != 0) face.SurfaceRegions = ReadRegions(ref reader);
@@ -463,6 +475,7 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage, bool? c
         face.PolygonMesh = (rare & RareFields.PolygonMesh) != 0;
         face.ExcludedFromTopPlan = (rare & RareFields.ExcludedFromTopPlan) != 0;
         if ((rare & RareFields.StoredPoints) != 0) face.StoredPoints = ReadRing(ref reader);
+        if ((rare & RareFields.DrawnDuplicate) != 0) face.DrawnDuplicate = ReadFace(ref reader, allowDrawnDuplicate: false);
         if (fromCorner)
         {
             if (face.OuterVertices is not { Count: > 0 } outer || outer[0] is not { Length: 3 } first)

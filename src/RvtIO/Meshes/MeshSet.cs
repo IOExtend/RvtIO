@@ -11,8 +11,8 @@ public sealed class MeshSet
     /// in the frame of the family. Only placed symbols are listed.</summary>
     public IReadOnlyDictionary<int, IReadOnlyList<TriangleMesh>> Symbols { get; init; } = new Dictionary<int, IReadOnlyList<TriangleMesh>>();
 
-    /// <summary>The document was read without decoding its geometry: a file read by its own class schema (a release other than Revit
-    /// 2022, such as the Revit 2020 and 2025 samples) opened without <see cref="RvtReaderOptions.R22Layout"/>. Its elements are listed
+    /// <summary>The document was read without decoding its geometry: a file whose own class schema could not be read (no
+    /// layout to read its geometry by). Its elements are listed
     /// with <see cref="MeshCoverage.Undecoded"/>.</summary>
     public bool GeometryUndecoded { get; init; }
 
@@ -32,7 +32,8 @@ public sealed class ElementMesh
     /// <summary>The id of the element.</summary>
     public int ElementId { get; init; }
 
-    /// <summary>The triangles of the element itself, one mesh per material, in the coordinates of the document.</summary>
+    /// <summary>The triangles of the element itself, one mesh per material, in the coordinates of the document. A part of a multistory
+    /// stair has them once for every level the stair stands on.</summary>
     public IReadOnlyList<TriangleMesh> Meshes { get; init; } = [];
 
     /// <summary>Symbols (<see cref="MeshSet.Symbols"/>) that make up the rest of the element, each drawn by its transform. A placement

@@ -46,6 +46,29 @@ public class ElementParameterArchiveTests
         Assert.Equal(new byte[] { 77 }, actual.Written.ToArray());
     }
 
+    /// <summary>The second parameter does not match the template the first one made, so it is stored by its own row.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AValueMeasuredOnSolidsKeepsItsMark(bool measured)
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        static Parameter Volume(double value, bool measured) => new()
+        {
+            Id = -1012806, StorageType = StorageType.Double, Value = value, IsReadOnly = true, IsMeasuredOnSolids = measured,
+        };
+
+        var other = new Element { Parameters = [Volume(5, !measured)] };
+        var element = new Element { Parameters = [Volume(9, measured)] };
+        archive.Archive(other);
+        archive.Archive(element);
+
+        var restored = Assert.Single(element.ReadParameters);
+        Assert.Equal((9.0, StorageType.Double, measured), ((double)restored.Value!, restored.StorageType, restored.IsMeasuredOnSolids));
+        Assert.Equal(!measured, Assert.Single(other.ReadParameters).IsMeasuredOnSolids);
+    }
+
     [Fact]
     public void RepeatedBuiltInsUseShortReferencesAndRestoreIndependentParameters()
     {
@@ -151,6 +174,38 @@ public class ElementParameterArchiveTests
             _ => new Parameter.Metadata(Symbol: "cm")));
         Assert.Equal("cm", element.ReadParameters[0].UnitSymbol);
         Assert.Equal("cm", element.ReadParameters[7].UnitSymbol);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void AnArchivedParameterKeepsWhetherItsValueIsTheOneOfTheFile(bool equals, bool replaces)
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        // Metadata keeps a built-in out of the short references, which hold every mark.
+        Parameter Make(int id) => new()
+        {
+            Id = id, StorageType = StorageType.Double, Value = 1.5, UnitSymbol = "mm",
+            EqualsNativeFields = equals, ReplacesNativeFields = replaces,
+        };
+        var element = new Element { Parameters = [Make(-1001105), Make(12), new() { Id = 13, Value = "tail" }] };
+        archive.Archive(element);
+
+        var missing = new HashSet<int> { 12, 13, 14 };
+        element.RemovePresentPositiveParameterIds(missing);
+        Assert.Equal([14], missing);
+        foreach (var restored in element.ReadParameters.Take(2))
+        {
+            Assert.Equal(1.5, restored.Value);
+            Assert.Equal("mm", restored.UnitSymbol);
+            Assert.False(restored.FromNativeFields);
+            Assert.Equal(equals, restored.EqualsNativeFields);
+            Assert.Equal(replaces, restored.ReplacesNativeFields);
+        }
+        Assert.Equal("tail", element.ReadParameters[2].Value);
     }
 
     [Fact]
@@ -1233,6 +1288,44 @@ public class ElementParameterArchiveTests
             element.Parameters.Add(new() { Id = -1013201, StorageType = StorageType.ElementId, Value = -1 });
             return element;
         }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DesignOptionOfTheElementHeaderNamesItsSetAndOption(bool archived)
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var named = InOption(20);
+        var unnamed = InOption(30);
+        if (archived)
+        {
+            archive.Archive(named);
+            archive.Archive(unnamed);
+        }
+        var info = new RevitFileInfo
+        {
+            Elements =
+            [
+                new Element { Id = 10, NativePrimaryDesignOptionId = 20, NativeDesignOptionName = "Balconies" },
+                new Element { Id = 20, NativeDesignOptionSetId = 10, NativeDesignOptionName = "Steel" },
+                named, unnamed,
+            ],
+        };
+
+        ElementBuilder.ApplyDerivedDesignOptionName(info, archived ? archive.Archive : null);
+
+        Assert.Equal("Balconies : Steel", named.ReadParameters[^1].Value);
+        Assert.DoesNotContain(unnamed.ReadParameters, parameter => parameter.Id == -1013200);
+
+        // DESIGN_OPTION_ID keeps the reader's default -1 although the header names an option.
+        static Element InOption(int option) => new()
+        {
+            Id = option + 100,
+            NativeHeaderDesignOptionId = option,
+            Parameters = [new() { Id = -1013201, StorageType = StorageType.ElementId, Value = -1 }],
+        };
     }
 
     [Fact]

@@ -65,7 +65,7 @@ public class FamilyRelationReaderTests
     [InlineData("families/extrusion-on-upright-plane.rfa")]
     public void TheExtrusionsOfAFileGoTheWayTheirSketchPlanesFace(string file)
     {
-        var document = RvtDocument.Open(TestFiles.FindRelative(file), new RvtReaderOptions { R22Layout = true });
+        var document = RvtDocument.Open(TestFiles.FindRelative(file), new RvtReaderOptions());
 
         Assert.All(Enumerable.Range(0, document.RawData.Family!.Types!.Types.Count),
             index => Assert.Null(ElementMeshes.ComputeFamilyType(document, index).Refusal));
@@ -77,7 +77,7 @@ public class FamilyRelationReaderTests
     [SkippableFact]
     public void TheArrayOfAFileIsReadWithItsGroupsAndTheDimensionsThatSpaceThem()
     {
-        var document = RvtDocument.Open(TestFiles.FindRelative("families/array-data-only-types.rfa"), new RvtReaderOptions { R22Layout = true });
+        var document = RvtDocument.Open(TestFiles.FindRelative("families/array-data-only-types.rfa"), new RvtReaderOptions());
         var family = document.RawData.Family!;
         var records = family.Records!;
 

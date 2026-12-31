@@ -107,11 +107,21 @@ public class ViewPhaseVisibilityTests
             Model(8, First, -1), Part(9, BuiltInCategory.OST_RailingTopRail, 8),
             // Another category is not decided by its owner, and a part owning itself ends the walk.
             Part(10, BuiltInCategory.OST_GenericModel, 1), Part(11, BuiltInCategory.OST_StairsRuns, 11),
+            // A run with a phase of its own that does not know its stair is gone.
+            RunBuiltWithTheFirstPhase(12, owner: 1),
             Phase(First), Phase(Middle), Phase(Last),
         };
         var info = inView ? Info([View(Middle, FilterId), Filter(Presentation("Show All")), .. elements]) : Info(elements);
 
-        Assert.Equal([1, 2, 3, 4, 5, 6, 7], ViewPhaseVisibility.LeftOut(info, inView ? ViewId : null).Order());
+        Assert.Equal([1, 2, 3, 4, 5, 6, 7, 12], ViewPhaseVisibility.LeftOut(info, inView ? ViewId : null).Order());
+
+        static Element RunBuiltWithTheFirstPhase(int id, int owner)
+        {
+            var run = Model(id, First, -1);
+            run.CategoryId = (int)BuiltInCategory.OST_StairsRuns;
+            run.SerializedOwningElementId = owner;
+            return run;
+        }
     }
 
     [Theory]

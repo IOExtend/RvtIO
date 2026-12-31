@@ -7672,8 +7672,14 @@ internal static class FamilyModelBuilder
         private void HoldGroups()
         {
             var classes = records.Referrers.DistinctBy(r => r.RecordId).ToDictionary(r => r.RecordId, r => r.ClassName);
-            var ofType = records.Referrers.Where(r => r is { ClassName: "ElementGroup", Field: "GroupAssocMembership.GroupMembership.m_groupId" })
-                .ToLookup(r => r.TargetId, r => r.RecordId);
+            var named = records.Referrers.Where(r => r is { ClassName: "ElementGroup", Field: "GroupAssocMembership.GroupMembership.m_groupId" })
+                .ToLookup(r => r.RecordId, r => r.TargetId);
+            // The type of each group of the family; null where it names none that is resolved: such a group could be of any type.
+            var groupTypes = records.Referrers.Where(r => r.ClassName == "ElementGroup").Select(r => r.RecordId).Distinct()
+                .ToDictionary(id => id, id => named[id].Distinct().ToList() is [var type] && records.GroupTypeIds.Contains(type)
+                    ? type : (int?)null);
+            bool typed = !groupTypes.ContainsValue(null);
+            var placed = groupTypes.Values.ToLookup(type => type);
             foreach (var group in records.Referrers.Where(r => r is { ClassName: "ElementGroup", Field: FamilyEmptyContent.GroupMemberField }
                          && !_arrayGroups.ContainsKey(r.RecordId) && !_radialGroups.ContainsKey(r.RecordId)).ToLookup(r => r.RecordId, r => r.TargetId))
             {
@@ -7696,7 +7702,7 @@ internal static class FamilyModelBuilder
                 if (normals.Keys.Any(sketch => !sketches.Contains(sketch))) continue;
                 _rigidGroups.Add(group.Key);
                 int[] translation = [Add(0), Add(0), Add(0)];
-                bool alone = forms.Count == 1 && ofType.Any(groups => groups.Distinct().ToList() is [var only] && only == group.Key);
+                bool alone = forms.Count == 1 && typed && placed[groupTypes[group.Key]].Count() == 1;
                 foreach (var form in forms) _groupedForms.Add(form.Id, (group.Key, translation, alone));
                 for (int axis = 0; axis < 3; axis++)
                     foreach (int node in lines.Where(line => normals[line.SketchId] != axis)

@@ -444,7 +444,7 @@ public class SurfaceRefinementTests
     public void TheRoundFacesOfARealFittingAreCutOnTheirSurfacesWithoutNewCracks()
     {
         var document = RvtDocument.Open(TestFiles.FindRelative("families/cast-iron-bend.rfa"),
-            new RvtReaderOptions { R22Layout = true, FineCircularEdges = true });
+            new RvtReaderOptions { FineCircularEdges = true });
 
         var coarse = ElementMeshes.Extract(document);
         var smooth = ElementMeshes.Extract(document, new ElementMeshOptions { SmoothFamilySurfaces = true });

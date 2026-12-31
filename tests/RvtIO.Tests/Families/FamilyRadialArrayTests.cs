@@ -141,6 +141,36 @@ public class FamilyRadialArrayTests
         Assert.Equal(hosted ? "count of array 80" : null, family.UnstoredCount(values)?.Detail);
     }
 
+    // Model text stands on a work plane as an instance does, and a sketch or a connector on one moves with it too.
+    [Theory]
+    [InlineData("nothing", null)]
+    [InlineData("text", "count of array 80")]
+    [InlineData("sketch plane", "count of array 80")]
+    [InlineData("connector", "count of array 80")]
+    public void AHiddenRadialArrayCannotMoveAnIntermediateMemberThatCarriesSomething(string carried, string? detail)
+    {
+        const int Carried = 65, Plane = 66;
+        const long Shows = 105;
+        var records = Radial();
+        var host = new FamilyReference(Members[1], 3, -1);
+        var model = Built(records with
+        {
+            Texts = [new FamilyInstanceRecord(Carried, -1, -1, [0, 2, 2], Identity, Plane,
+                carried == "text" ? host : null, [0, 1, 0], Shown: true)],
+            SketchPlanes = carried == "sketch plane"
+                ? new Dictionary<int, FamilySketchPlane> { [Plane] = new([0, 1, 0], host) } : records.SketchPlanes,
+            Connectors = carried == "connector"
+                ? new Dictionary<int, FamilyConnectorRecord> { [Carried + 2] = new(Members[1], new Dictionary<int, double[]>(), false) } : records.Connectors,
+            Associations = [.. Members.Select(id => new FamilyAssociation(id, (long)BuiltInParameter.IS_VISIBLE_PARAM, Shows))],
+        });
+        var family = new FamilyPreparation(model, null, [], null);
+        var values = new Dictionary<long, double> { [Radius] = 2, [Count] = 3, [100] = 3, [101] = 2, [Shows] = 0 };
+        Assert.Null(family.UnstoredCount(values));
+
+        values[Count] = 4;
+        Assert.Equal(detail, family.UnstoredCount(values)?.Detail);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

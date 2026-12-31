@@ -72,7 +72,8 @@ internal sealed record NestedPlacementState(NestedShape Shape,
         // A length the host stretches is one of the stored family: another family chosen has none to take it. An instance that cuts
         // is cut with as the void it was read as, so a type that chooses another family for it is refused.
         if (Variants.Count == 0 || placement.Flex != null || Shape.IsCutter) return (this, placement);
-        int chosen = FamilyNested.Chosen(placement, host, values);
+        // Choices that disagree stand on the original placement, where Values refuses them.
+        if (FamilyNested.Chosen(placement, host, values) is not int chosen) return (this, placement);
         return Variants.TryGetValue(chosen, out var variant) ? (variant, placement.WithSelectedSymbol(chosen))
             : (this, placement);
     }

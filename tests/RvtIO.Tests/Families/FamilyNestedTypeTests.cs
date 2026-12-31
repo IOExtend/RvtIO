@@ -398,6 +398,46 @@ public sealed class FamilyNestedTypeTests
         Assert.NotNull(FamilyNested.Swapped(shape, was, saved, chosen, selected, placement, cleaned, null));
     }
 
+    // Only a type that chooses another family reads the caption: the saved symbol keeps its binding for it, and its sibling,
+    // which no instance is saved with, loses the same binding as idle. The two still switch.
+    [Theory]
+    [InlineData(true, null)]
+    [InlineData(false, "has other parameters associated")]
+    public void SymbolsOfTheSameBindingsSwitchWhereOnlyAnotherFamilyReadsTheText(bool siblingBound, string? detail)
+    {
+        const int Sibling = 12;
+        var (host, saved, chosen, types) = SelectableText(chosenReads: true, chosenSelected: true);
+        host = host with
+        {
+            Associations = [.. host.Associations.Where(a => a.ElementPropertyId == -1)],
+            Symbols =
+            [
+                .. host.Symbols!.Select(symbol => symbol.Id == Saved
+                    ? symbol with { Associations = [new(Saved, HostCaption, Caption)] } : symbol),
+                new FamilySymbolRecord(Sibling, Loaded, siblingBound ? [new(Sibling, HostCaption, Caption)] : [],
+                    new Dictionary<int, FamilyLocalPlane>()),
+            ],
+        };
+        types = new RvtFamilyTypes(0, [.. types.Types, new("Sibling",
+        [
+            new Parameter { Id = (int)Caption, StorageType = StorageType.String, Value = "given" },
+            new Parameter { Id = (int)Choice, StorageType = StorageType.Integer, Value = Sibling },
+        ])]);
+        var cleaned = FamilyNested.WithoutIdleTexts(host, [saved, chosen], types);
+        Assert.Empty(cleaned.Symbols!.Single(symbol => symbol.Id == Sibling).Associations);
+        var numbers = new Dictionary<long, double>();
+        var shape = new NestedShape
+        {
+            Link = saved.Link, Model = new FamilyModel([], [], []), Formulas = saved.Formulas,
+            TypeValues = numbers, Types = [numbers],
+        };
+
+        var (values, refusal) = Values(shape, cleaned, (Caption, 0), (Choice, Sibling));
+
+        if (detail == null) Assert.NotNull(values);
+        else Assert.Contains(detail, refusal!.Detail);
+    }
+
     // The association kept for the chosen family gives it the host text by the caption of the same name.
     [Fact]
     public void AKeptTextReachesTheChosenShapeThatReadsIt()

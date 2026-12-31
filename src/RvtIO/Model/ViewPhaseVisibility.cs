@@ -60,8 +60,10 @@ internal static class ViewPhaseVisibility
         var options = DesignOptions.Of(info.Elements);
         var lastPhase = ProductRules.BuildExportPhaseFilter(info, exportPhaseId: null, lastPhaseByDefault: true);
         var phased = PhaseSources(info);
-        return info.Elements.Where(e => options.InNonPrimaryOption(e) == true || lastPhase?.Excludes(phased(e)) == true)
+        var leftOut = info.Elements.Where(e => options.InNonPrimaryOption(e) == true || lastPhase?.Excludes(phased(e)) == true)
             .Select(e => e.Id).ToHashSet();
+        if (leftOut.Count > 0) AddParts(info, leftOut);
+        return leftOut;
     }
 
     private static HashSet<int> Of(RevitFileInfo info, int viewId)
@@ -155,10 +157,7 @@ internal static class ViewPhaseVisibility
             {
                 if (element.NativeHeaderDesignOptionId is int option and > 0) Add(groups.ByOption, option, element.Id);
                 if (IsAnalyticalModel(element.CategoryId)) groups.Analytical.Add(element.Id);
-                // A railing on a stair stays: it is an element of its own.
-                if (element.CategoryId != (int)BuiltInCategory.OST_StairsRailing && IsStairOrRailingPart(element.CategoryId)
-                    && element.SerializedOwningElementId is int assembly and > 0)
-                    Add(groups.PartsByOwner, assembly, element.Id);
+                if (IsPartWithOwner(element)) Add(groups.PartsByOwner, element.SerializedOwningElementId!.Value, element.Id);
                 if (element.CategoryId is (int)BuiltInCategory.OST_Rooms or (int)BuiltInCategory.OST_MEPSpaces)
                 {
                     if (element.SerializedRoomPhaseId is int room) Add(groups.RoomsByPhase, room, element.Id);
@@ -177,6 +176,10 @@ internal static class ViewPhaseVisibility
             }
         }
     }
+
+    /// <summary>Whether the element is a part of a stair or railing whose owner is known. A railing on a stair is not: it is an element of its own.</summary>
+    internal static bool IsPartWithOwner(Element element) => element.CategoryId != (int)BuiltInCategory.OST_StairsRailing
+        && IsStairOrRailingPart(element.CategoryId) && element.SerializedOwningElementId is > 0;
 
     /// <summary>The element whose phases decide: itself, or for a part of a stair or railing that stores none, the nearest
     /// owner (SerializedOwningElementId) that does.</summary>

@@ -78,7 +78,7 @@ internal static partial class TfBlockDeserializer
                                     else
                                     {
                                         if (bytes.Length != 6 || field.QueuedObjects.Count != 1
-                                            || BitConverter.ToUInt16(bytes, 4) != 1736) throw Fail;
+                                            || CanonicalTag(BitConverter.ToUInt16(bytes, 4)) != 1736) throw Fail;
                                         nodes.Add(Node(new(BitConverter.ToUInt32(bytes), 1736,
                                             field.QueuedObjects[0], field.Start, field.End), true));
                                     }
@@ -125,9 +125,10 @@ internal static partial class TfBlockDeserializer
             if (pointer.ClassId is not (1736 or 1974) || !late.TryGetValue(index, out var node)
                 || node.ClassId != pointer.ClassId) throw Fail;
             var info = Field(node, 1246, "m_GInfo");
-            if (info.Bytes.Length != 16 || info.QueuedObjects.Count != 0) throw Fail;
-            return new(index, node.ClassId, BitConverter.ToInt32(info.Bytes),
-                BitConverter.ToUInt32(info.Bytes, 12), node.Start, node.End);
+            var shape = GInfoLayout;
+            if (info.Bytes.Length != shape.Size || info.QueuedObjects.Count != 0) throw Fail;
+            return new(index, node.ClassId, BitConverter.ToInt32(info.Bytes, shape.Tag),
+                BitConverter.ToUInt32(info.Bytes, shape.Flags), node.Start, node.End);
         }
     }
 }

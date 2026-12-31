@@ -32,6 +32,10 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         ReadOnly = 1, Approximate = 2, Missing = 4, ResolvedZero = 8, Native = 16, Metadata = 32, SharedMetadata = 64,
     }
 
+    // The flag byte is full (its high bit marks a template) and most parameters have no extra byte, so this one is stored with
+    // the storage type, which needs three bits.
+    private const int MeasuredStorageFlag = 8;
+
     // A header with SharedMetadata and without Metadata marks the flags that need the extra byte. When the two are
     // set, Metadata is followed by SharedMetadata as before.
     [Flags]
@@ -445,7 +449,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
             writer.Write((byte)flags);
         }
         writer.Write(parameter.Id);
-        writer.Write7BitEncodedInt((int)parameter.StorageType);
+        writer.Write7BitEncodedInt((int)parameter.StorageType | (parameter.IsMeasuredOnSolids ? MeasuredStorageFlag : 0));
         WriteValue(writer, parameter.Value);
         WriteDefinition(writer, parameter.DefinitionFields);
         if (metadata == null) return;
@@ -552,7 +556,8 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
                     replacesNative = (extra & ExtendedFlags.ReplacedNativeValue) != 0;
                 }
                 int id = reader.ReadInt32();
-                StorageType storageType = (StorageType)reader.Read7BitEncodedInt();
+                int storage = reader.Read7BitEncodedInt();
+                var storageType = (StorageType)(storage & ~MeasuredStorageFlag);
                 object? value = ReadValue(ref reader);
                 var parameter = ReadParameter(ref reader);
                 parameter.Id = id;
@@ -563,6 +568,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
                 parameter.HasNoRevitValue = (flags & ParameterFlags.Missing) != 0;
                 parameter.HasResolvedZeroElementId = (flags & ParameterFlags.ResolvedZero) != 0;
                 parameter.FromNativeFields = (flags & ParameterFlags.Native) != 0;
+                parameter.IsMeasuredOnSolids = (storage & MeasuredStorageFlag) != 0;
                 parameter.EqualsNativeFields = equalsNative;
                 parameter.ReplacesNativeFields = replacesNative;
                 parameters[i] = parameter;

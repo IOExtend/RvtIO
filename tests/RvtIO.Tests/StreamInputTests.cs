@@ -626,10 +626,7 @@ public sealed class StreamInputTests
         try
         {
             WriteLaterRelease(path);
-            var options = new RvtReaderOptions { R22Layout = true };
-
-            // The input depends on the option: without the Revit 2022 layout the geometry of the file is not decoded.
-            Assert.True(ElementMeshes.Extract(RvtDocument.Open(path)).GeometryUndecoded);
+            var options = new RvtReaderOptions();
 
             var fromPath = RvtDocument.Open(path, options);
             Assert.NotEmpty(fromPath.Elements);

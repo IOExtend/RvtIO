@@ -12,20 +12,40 @@ internal static partial class TfBlockDeserializer
         if (count > 10_000) throw Fail;
         for (uint i = 0; i < count; i++)
         {
-            ReadString(cursor); // Caption is independent of the value used to select a room.
-            string name = ReadString(cursor);
-            ReadF64(cursor);
-            ReadI32(cursor); // ElementId and integer storage slots.
-            ReadI32(cursor);
-            int storage = ReadI32(cursor);
-            uint color = ReadU32(cursor);
-            int pattern = ReadI32(cursor);
-            if (!cursor.Take(6)) throw Fail;
-            var flags = cursor.D.AsSpan(cursor.Pos - 6, 6);
+            string name = "";
+            int storage = 0, pattern = 0;
+            uint color = 0;
+            byte byRange = 1, hidden = 1, placeholder = 1;
+            // The fields follow the order of the file's own class; the booleans that are not used are read and dropped.
+            foreach (var field in SerializationFields(687) ?? throw Fail)
+                switch (field.Name)
+                {
+                    case "m_caption": ReadString(cursor); break; // Caption is independent of the value used to select a room.
+                    case "m_paramStorage":
+                        name = ReadString(cursor);
+                        ReadF64(cursor);
+                        ReadElementId(cursor); // ElementId and integer storage slots.
+                        ReadI32(cursor);
+                        storage = ReadI32(cursor);
+                        break;
+                    case "m_color": color = ReadU32(cursor); break;
+                    case "m_fillPatternId": pattern = ReadElementId(cursor); break;
+                    case "m_bByRange": byRange = ReadRoomColorByte(cursor); break;
+                    case "m_bHidden": hidden = ReadRoomColorByte(cursor); break;
+                    case "m_isPlaceholder": placeholder = ReadRoomColorByte(cursor); break;
+                    case "m_bColorManually" or "m_bDefaultCaption" or "m_bInUse" or "~m_bIsLowest": ReadRoomColorByte(cursor); break;
+                    default: throw Fail;
+                }
             if (storage == 3 && name.Length > 0 && color <= 0xFFFFFF
-                && flags[0] == 0 && flags[3] == 0 && flags[5] == 0)
+                && byRange == 0 && hidden == 0 && placeholder == 0)
                 colors.Add(new RoomColorEntry(name, color, pattern));
         }
         return colors;
+    }
+
+    private static byte ReadRoomColorByte(Cursor cursor)
+    {
+        if (!cursor.Take(1)) throw Fail;
+        return cursor.D[cursor.Pos - 1];
     }
 }

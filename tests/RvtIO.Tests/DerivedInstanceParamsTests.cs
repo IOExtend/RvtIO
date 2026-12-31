@@ -480,7 +480,7 @@ public class DerivedInstanceParamsTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void FamilySymbolRulesReadArchivedReferencesOnceOnlyWhenThereAreCandidates(bool withMaps)
+    public void FamilySymbolRulesTakeOnlyTheSymbolOfTheInstanceAndItsType(bool withMaps)
     {
         var placeholder = P(100003, StorageType.Integer, -1);
         placeholder.HasNoRevitValue = true;
@@ -488,7 +488,7 @@ public class DerivedInstanceParamsTests
         stored.HasNoRevitValue = true;
         var instance = new Element
         {
-            Id = 10, TypeId = 20,
+            Id = 10, TypeId = 20, InstanceSymbolId = 30,
             Parameters = [placeholder, P(100003, StorageType.Integer, 9), P(100004, StorageType.ElementId, -1),
                 stored, P(100006, StorageType.Double, 13.0), P(100007, StorageType.ElementId, 700)],
         };
@@ -528,7 +528,7 @@ public class DerivedInstanceParamsTests
         ElementBuilder.PropagateFamilySymbolParameters(info, state, new(), info.Elements.ToDictionary(e => e.Id));
 
         Assert.Same(references, instance.ReadReferences);
-        Assert.Equal(withMaps ? 1 : 0, references.Reads);
+        Assert.Equal(0, references.Reads);
         Assert.Empty(unrelated.ReadParameters);
         var parameters = instance.ReadParameters.ToArray();
         Assert.Equal(!withMaps, parameters[0].HasNoRevitValue);
@@ -538,9 +538,43 @@ public class DerivedInstanceParamsTests
             Assert.Equal(new object?[] { -1, 9, -1, "Stored", 13.0, 700 }, parameters.Select(p => p.Value));
             return;
         }
-        Assert.Equal([100003, 100003, 100004, 100005, 100006, 100007, 100001, 100002, 100008], parameters.Select(p => p.Id));
-        Assert.Equal(new object?[] { 0, 9, 701, "Stored", 13.0, 700, 3.0, "Second", "Only text" }, parameters.Select(p => p.Value));
+        // 40 and 50 are only referenced: nothing of them reaches the instance.
+        Assert.Equal([100003, 100003, 100004, 100005, 100006, 100007, 100001, 100002], parameters.Select(p => p.Id));
+        Assert.Equal(new object?[] { 3, 9, 701, "Stored", 13.0, 700, 3.0, "First" }, parameters.Select(p => p.Value));
         Assert.Equal(new object?[] { 2.0, "Type", "Default" }, type.ReadParameters.Select(p => p.Value));
+    }
+
+    [Theory]
+    [InlineData(true, 1829, 30, 0.0, null, StorageType.Integer, 0)]
+    [InlineData(true, 1829, 30, 0.25, null, StorageType.Double, 0.25)]
+    [InlineData(true, 1829, 30, 0.0, -1, StorageType.Integer, -1)] // the instance itself states the -1
+    [InlineData(true, 1830, 30, 0.0, null, StorageType.Integer, -1)] // no family symbol
+    [InlineData(true, 1829, 20, 0.25, null, StorageType.Integer, -1)] // 30 is the symbol of another family
+    [InlineData(false, 1829, 30, 0.0, null, StorageType.Integer, -1)] // read in the Revit 2022 layout
+    public void AnUnsetBuiltInNumberTakesTheInstanceValueOfTheSymbolOfTheInstance(
+        bool ownSchema, int symbolClass, int ownSymbol, double stored, int? stated, StorageType storage, object expected)
+    {
+        const int id = -1152165;
+        static TfBlockDeserializer.NativeParams Named(double value, int number, bool instance)
+        {
+            var native = new TfBlockDeserializer.NativeParams();
+            native.NamedParams.Add(new(id, null, value, -1, number, instance, false));
+            return native;
+        }
+        var element = new Element { Id = 10, TypeId = 20, Parameters = [P(id, StorageType.Integer, -1)] };
+        element.SetReferences([20, 30], editable: false);
+        var state = ownSchema ? new ParsingState { WideSchema = new FileSchema(new SchemaDocument()), R22View = true } : new ParsingState();
+        state.ElemClassIdx[20] = 1829;
+        state.ElemClassIdx[30] = (ushort)symbolClass;
+        state.NativeParams[20] = Named(7, 0, true); // the shared type is no source
+        state.NativeParams[30] = Named(stored, 0, true);
+        state.NativeParams[10] = stated is int number ? Named(0, number, false) : new();
+        state.NativeParams[10].Fields["2237:m_symbolId"] = ownSymbol;
+
+        ElementBuilder.FillInstanceValuesOfOwnSymbols(new RevitFileInfo { Elements = [element] }, state);
+
+        var parameter = Assert.Single(element.ReadParameters);
+        Assert.Equal((storage, expected), (parameter.StorageType, parameter.Value));
     }
 
     private sealed class CountingReferences(int[] values) : IReadOnlyList<int>
@@ -594,11 +628,11 @@ public class DerivedInstanceParamsTests
     {
         var instance = new Element
         {
-            Id = 10, TypeId = 20,
+            Id = 10, TypeId = 20, InstanceSymbolId = 30,
             Parameters =
             [
                 P(100002, StorageType.Integer, -1),
-                P(100003, StorageType.Double, 0.0),
+                Unread(P(100003, StorageType.Double, 0.0)),
                 P(100003, StorageType.String, "Duplicate"),
                 P(100004, StorageType.ElementId, -1),
                 P(100005, StorageType.String, "Stored"),
@@ -647,6 +681,33 @@ public class DerivedInstanceParamsTests
             if (ReferenceEquals(element, instance)) stores++;
             archive.Archive(element);
         }
+    }
+
+    private static Parameter Unread(Parameter parameter)
+    {
+        parameter.HasNoRevitValue = true;
+        return parameter;
+    }
+
+    [Fact]
+    public void FamilySymbolValuesLeaveAZeroTheElementStores()
+    {
+        var instance = new Element
+        {
+            Id = 10, TypeId = 20, InstanceSymbolId = 30,
+            Parameters = [P(100001, StorageType.Double, 0.0), P(100002, StorageType.Integer, 0)],
+        };
+        var state = new ParsingState();
+        var stored = new TfBlockDeserializer.NativeParams();
+        stored.NamedParams.Add(new(100001, null, 0.0, 0, 0, true, false));
+        state.NativeParams[10] = stored;
+        state.FamilySymbolBlockDoubles[20] = new() { [100001] = 2.5 };
+        state.FamilySymbolBlockInts[30] = new() { [100002] = 1 };
+        var info = new RevitFileInfo { Elements = [instance] };
+
+        ElementBuilder.PropagateFamilySymbolParameters(info, state, new(), info.Elements.ToDictionary(e => e.Id));
+
+        Assert.Equal(new object?[] { 0.0, 0 }, instance.ReadParameters.Select(p => p.Value));
     }
 
     [Fact]
@@ -994,13 +1055,26 @@ public class DerivedInstanceParamsTests
         var column = new Element { Id = 11, CategoryId = -2001330, NativeMasterSymbolId = 3, StructuralConnectionTypes = (5, 6) };
         var otherBeam = new Element { Id = 12, CategoryId = -2001320, NativeMasterSymbolId = 4, StructuralConnectionTypes = (-1, -1) };
 
-        ElementBuilder.ApplyStructuralConnectionParams(new RevitFileInfo { Elements = [family, otherFamily, symbol, otherSymbol, beam, column, otherBeam] });
+        // the reader has no parameter for the field of this family
+        var fieldFamily = new Element { Id = 5, FamilySymbolicRepresentation = 1, FamilyStructuralMaterialType = 2 };
+        var fieldSymbol = new Element { Id = 6, SymbolFamilyId = 5 };
+        var fieldBeam = new Element { Id = 13, CategoryId = -2001320, NativeMasterSymbolId = 6, StructuralConnectionTypes = (-1, -1) };
+
+        // a column that is not of steel
+        var fieldColumn = new Element { Id = 14, CategoryId = -2001330, NativeMasterSymbolId = 6, StructuralConnectionTypes = (-1, -1) };
+
+        ElementBuilder.ApplyStructuralConnectionParams(new RevitFileInfo
+        {
+            Elements = [family, otherFamily, symbol, otherSymbol, beam, column, otherBeam, fieldFamily, fieldSymbol, fieldBeam, fieldColumn],
+        });
 
         Assert.Equal(-1, Value(beam, -1018801));
         Assert.Equal(77, Value(beam, -1018802));
         Assert.Equal(5, Value(column, -1018804));
         Assert.Equal(6, Value(column, -1018803));
         Assert.Empty(otherBeam.Parameters);
+        Assert.Equal(-1, Value(fieldBeam, -1018801));
+        Assert.Empty(fieldColumn.Parameters);
     }
 
     [Fact]

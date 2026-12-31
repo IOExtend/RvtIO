@@ -210,7 +210,7 @@ public class FamilySavedShapeTests
     [SkippableFact]
     public void TypesThatDifferInDataOnlyAreTheSavedShape()
     {
-        var document = RvtDocument.Open(TestFiles.FindRelative("families/data-only-types.rfa"), new RvtReaderOptions { R22Layout = true });
+        var document = RvtDocument.Open(TestFiles.FindRelative("families/data-only-types.rfa"), new RvtReaderOptions());
         var types = document.RawData.Family!.Types!;
 
         var shapes = Enumerable.Range(0, types.Types.Count)
@@ -233,7 +233,7 @@ public class FamilySavedShapeTests
     [SkippableFact]
     public void TypesAlikeWhoseModelDoesNotComputeTheSavedTypeAreTheSavedShape()
     {
-        var document = RvtDocument.Open(TestFiles.FindRelative("families/alike-types-unsolved.rfa"), new RvtReaderOptions { R22Layout = true });
+        var document = RvtDocument.Open(TestFiles.FindRelative("families/alike-types-unsolved.rfa"), new RvtReaderOptions());
         var family = document.RawData.Family!;
 
         var shapes = Enumerable.Range(0, family.Types!.Types.Count).Select(index => ElementMeshes.ComputeFamilyType(document, index)).ToList();
@@ -249,7 +249,7 @@ public class FamilySavedShapeTests
     [SkippableFact]
     public void TypesOfAFamilyWithAnArrayThatDifferInDataOnlyAreTheSavedShape()
     {
-        var document = RvtDocument.Open(TestFiles.FindRelative("families/array-data-only-types.rfa"), new RvtReaderOptions { R22Layout = true });
+        var document = RvtDocument.Open(TestFiles.FindRelative("families/array-data-only-types.rfa"), new RvtReaderOptions());
         var family = document.RawData.Family!;
         var records = family.Records!;
         var types = family.Types!;
@@ -278,7 +278,7 @@ public class FamilySavedShapeTests
     [SkippableFact]
     public void TheTrivialParametersOfALoadedFamilyAreNotReadByTheHost()
     {
-        var document = RvtDocument.Open(TestFiles.FindRelative("families/array-data-only-types.rfa"), new RvtReaderOptions { R22Layout = true });
+        var document = RvtDocument.Open(TestFiles.FindRelative("families/array-data-only-types.rfa"), new RvtReaderOptions());
         var family = document.RawData.Family!;
         const long comments = (long)BuiltIns.BuiltInParameter.ALL_MODEL_TYPE_COMMENTS;
 
@@ -298,7 +298,7 @@ public class FamilySavedShapeTests
 
         int Triangles(bool fine, bool smooth)
         {
-            var document = RvtDocument.Open(path, new RvtReaderOptions { R22Layout = true, FineCircularEdges = fine });
+            var document = RvtDocument.Open(path, new RvtReaderOptions { FineCircularEdges = fine });
             return ElementMeshes.ComputeFamilyType(document, document.FamilyTypes!.CurrentIndex, smooth).Elements!
                 .SelectMany(element => element.Meshes).Sum(mesh => mesh.Indices.Length / 3);
         }
@@ -309,7 +309,7 @@ public class FamilySavedShapeTests
     [SkippableFact]
     public void EachTypeOfABeamGivesTheLengthOfTheInstanceTheValueItStores()
     {
-        var document = RvtDocument.Open(TestFiles.FindRelative("families/beam-instance-length.rfa"), new RvtReaderOptions { R22Layout = true });
+        var document = RvtDocument.Open(TestFiles.FindRelative("families/beam-instance-length.rfa"), new RvtReaderOptions());
         var family = document.RawData.Family!;
         var model = FamilyModelBuilder.Build(family.Records!).Model!;
         var length = Assert.Single(model.Equations, equation => equation.ParameterId == -1001375);
@@ -328,7 +328,7 @@ public class FamilySavedShapeTests
     [SkippableFact]
     public void TypesThatDifferInASizeStayRefused()
     {
-        var document = RvtDocument.Open(TestFiles.FindRelative("families/driven-curve-types.rfa"), new RvtReaderOptions { R22Layout = true });
+        var document = RvtDocument.Open(TestFiles.FindRelative("families/driven-curve-types.rfa"), new RvtReaderOptions());
         var family = document.RawData.Family!;
         var types = family.Types!;
 

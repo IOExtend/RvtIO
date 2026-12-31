@@ -646,7 +646,8 @@ internal static class FamilyRelationReader
     }
 
     /// <summary>Whether a record can be left unread without a refusal: a material ties nothing of the family, so what its copies
-    /// differ in (a fill pattern, say) moves no face. A record that does not walk exactly is not known to be one.</summary>
+    /// differ in (a fill pattern, say) moves no face. A record of which a copy does not walk exactly, or is of another class, is
+    /// not known to be one.</summary>
     internal static bool LeftUnread(string className, bool exact, bool differing) => exact && differing && className == "MaterialElem";
 
     /// <summary>A reader with <c>profile</c> set reads the document of a loaded profile family, for which the file has no
@@ -701,9 +702,12 @@ internal static class FamilyRelationReader
 
             var bodies = new Dictionary<int, byte[]>();
             var differing = new HashSet<int>();
+            // The materials of which another copy is not a material that walks exactly: they cannot be left unread.
+            var doubtful = new HashSet<int>();
             // The elements whose copies that differ in payload disagree about whether a type keeps them.
             var placementDiffers = new HashSet<int>();
             byte[]? familyBody = null;
+            bool IsMaterial(ReadOnlySpan<byte> body) => walker.Class(BinaryPrimitives.ReadUInt16LittleEndian(body))?.Name == "MaterialElem";
             ParameterWriter.ScanPartitions(root, tags, idWidth, (partition, record) =>
             {
                 if (currentCopies != null && currentCopies.TryGetValue(record.Owner, out int current)
@@ -716,7 +720,10 @@ internal static class FamilyRelationReader
                 else if (!record.Body.Span.SequenceEqual(first))
                 {
                     differing.Add(key);
-                    if (!placementDiffers.Contains(key) && !FamilyRecordReader.AgreeOnPlacement(
+                    if (IsMaterial(first) && !(IsMaterial(record.Body.Span) && walker.Run(record.Body.ToArray(), 0, record.Body.Length,
+                            BinaryPrimitives.ReadUInt16LittleEndian(record.Body.Span)).Exact))
+                        doubtful.Add(key);
+                    if (!placementDiffers.Contains(key) && !FamilyRecordReader.BothUnplaced(
                             FamilyRecordReader.UnplacedOwner(walker.Run(first, 0, first.Length, BinaryPrimitives.ReadUInt16LittleEndian(first))),
                             FamilyRecordReader.UnplacedOwner(walker.Run(record.Body.ToArray(), 0, record.Body.Length,
                                 BinaryPrimitives.ReadUInt16LittleEndian(record.Body.Span)))))
@@ -746,7 +753,7 @@ internal static class FamilyRelationReader
                         _symbols.Add(key, new(key, className, walker, walk));
                     continue;
                 }
-                if (LeftUnread(className, walk.Exact, differing.Contains(key))) continue;
+                if (LeftUnread(className, walk.Exact && !doubtful.Contains(key), differing.Contains(key))) continue;
                 if (!walk.Exact || differing.Contains(key))
                 {
                     // Without the elements of the document, a record not read of what draws or holds a profile may be of it.
@@ -972,6 +979,7 @@ internal static class FamilyRelationReader
                 Texts = texts,
                 HiddenTexts = HiddenTexts(facts, dimensions),
                 Connectors = Connectors(dimensions),
+                GroupTypeIds = _own.Values.Where(record => record.ClassName == "ElementGroupType").Select(record => record.Key).ToHashSet(),
                 Arrays = arrays,
                 RadialArrays = radialArrays,
                 Numbered = numbered,

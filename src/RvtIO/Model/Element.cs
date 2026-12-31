@@ -11,6 +11,9 @@ namespace RvtIO.Model
     /// and X / Y vectors, feet.</summary>
     internal sealed record GridPlaneData(double[] Envelope, double[] Origin, double[] XVector, double[] YVector);
 
+    /// <summary>What drives a family instance: no curve, a curve whose family has an offset from its host, or another curve.</summary>
+    internal enum FamilyCurveDriverKind : byte { None, Generic, Other }
+
     // A null Storage with Created == false means a later explicit rule owns the parameter.
     internal readonly record struct NativeTableOriginal(bool Created, StorageType? Storage = null,
         object? Value = null, bool HasNoRevitValue = false);
@@ -32,6 +35,7 @@ namespace RvtIO.Model
             internal ushort? TypeClassId;
             internal Internal.StairComponentSource.CoreComponent[]? Core;
             internal int[]? CopyLevelIds;
+            internal bool SceneCopiesUnverified;
             internal Parsing.TfBlockDeserializer.StairRunInput? RunInput;
             internal string? OccurrenceName;
             internal List<Parameter>? NameParameters;
@@ -79,6 +83,7 @@ namespace RvtIO.Model
             internal double[]? ViewVerticalDirection;
             internal double[]? ViewDirection;
             internal int? ViewportViewId;
+            internal int? ViewportViewLink;
             internal double[]? ViewportOffset;
 
             internal DrawingData ShallowCopy() => (DrawingData)MemberwiseClone();
@@ -204,6 +209,8 @@ namespace RvtIO.Model
             internal (double X, double Y)? InstanceOriginXY;
             internal double? InstanceOriginZ;
             internal bool? InstanceUsesOffsetPosition;
+            internal int? InstanceReferenceCount;
+            internal bool? InstanceIsAdaptiveComponent;
             internal bool? InstanceIsVertical;
             internal int? NativeStructuralType;
             internal (int BaseLevel, double BaseOffset, int TopLevel, double TopOffset)? FamilyLevelRefs;
@@ -356,6 +363,11 @@ namespace RvtIO.Model
             internal int? SymbolFamilyId;
             internal bool? FamilyIsHostBased;
             internal bool? FamilyAllowsRawHost;
+            internal bool? FamilyInstancesHaveHostOffset;
+            internal bool? FamilyInstancesHaveSill;
+            internal int? FamilySymbolicRepresentation;
+            internal int? FamilyStructuralMaterialType;
+            internal bool? InstancesHaveStructuralMaterial;
             internal GeometryData? FamilyCutGeometry;
             internal double[]? FamilyCutClosurePlaneOrigin;
             internal double[]? FamilyCutClosurePlaneNormal;
@@ -461,6 +473,8 @@ namespace RvtIO.Model
             internal List<int>? CuttingElementIds;
             internal List<(ushort ClassId, int ElementId, bool Cutout)>? CutOutSteps;
             internal ReplacedCategory? Replaced;
+            internal string? StoredViewName;
+            internal bool StandsForAView;
 
             internal SparseData ShallowCopy() => (SparseData)MemberwiseClone();
         }
@@ -653,6 +667,9 @@ namespace RvtIO.Model
         /// <summary>The reader computed Sill Height without the elevation of a level: neither it nor Head Height is exact.</summary>
         internal bool SillLevelUnknown { get; set; }
 
+        /// <summary>The file stores no structural material ("&lt;By Category&gt;"), and the reader put a referenced one in its place.</summary>
+        internal bool StoresMaterialByCategory { get; set; }
+
         /// <summary>Start/end z of the FamInstCurveDriver drive curve (CurveDriver.m_pCrv GLine), project coordinates (feet).</summary>
         [JsonIgnore]
         internal (double StartZ, double EndZ)? CurveDriverLineZ
@@ -804,6 +821,10 @@ namespace RvtIO.Model
             }
         }
 
+        /// <summary>Ids of the parameters here that belong to another family than the element's own: those of the components nested in it.</summary>
+        [JsonIgnore]
+        internal HashSet<int>? NestedComponentParamIds { get; set; }
+
         /// <summary>The total surface (feet squared) of the solids of a door or window at the Coarse detail level; null when the
         /// element has no detail-level alternatives, so its Coarse solids are the Fine ones.</summary>
         [JsonIgnore]
@@ -904,6 +925,28 @@ namespace RvtIO.Model
             }
         }
 
+        /// <summary>FamilyInstance.m_refs# as stored: the number of references of the instance.</summary>
+        [JsonIgnore]
+        internal int? InstanceReferenceCount
+        {
+            get => _familyPlacement?.InstanceReferenceCount;
+            set
+            {
+                if (value != null || _familyPlacement != null) (_familyPlacement ??= new()).InstanceReferenceCount = value;
+            }
+        }
+
+        /// <summary>Whether the first FamilyInstance.m_refs entry is a FlexGeomInstFamRef, as stored.</summary>
+        [JsonIgnore]
+        internal bool? InstanceIsAdaptiveComponent
+        {
+            get => _familyPlacement?.InstanceIsAdaptiveComponent;
+            set
+            {
+                if (value != null || _familyPlacement != null) (_familyPlacement ??= new()).InstanceIsAdaptiveComponent = value;
+            }
+        }
+
         /// <summary>FamilyInstance.m_instOrigin x and y as stored (project coordinates, feet).</summary>
         [JsonIgnore]
         internal (double X, double Y)? InstanceOriginXY
@@ -937,6 +980,10 @@ namespace RvtIO.Model
         /// <summary>The instance is a curtain cell or mullion (CurtainCellFamRef / MullionFamRef with its own m_hostId).</summary>
         [JsonIgnore]
         internal bool IsCurtainMemberInstance { get; set; }
+
+        /// <summary>The curve driver of a family instance (FamilyInstance.m_pCurveDriver).</summary>
+        [JsonIgnore]
+        internal FamilyCurveDriverKind FamilyCurveDriver { get; set; }
 
         /// <summary>FamilySymbol.m_familyId as stored.</summary>
         [JsonIgnore]
@@ -976,6 +1023,15 @@ namespace RvtIO.Model
         internal bool CanInferTypeFrom(Element other) => !IsFamilyDefinition && !other.IsFamilyDefinition
             && SymbolFamilyId != other.Id && other.SymbolFamilyId != Id;
 
+        /// <summary><see cref="CanInferTypeFrom"/>, and the schema of the file does not say that the other element is no symbol. Every type
+        /// is one; a sketch, a part or an instance the element refers to is its neighbour. Nor is this element a symbol by that schema: a
+        /// type has no type. The type of a view is a view type and not, say, the browser organization the project browser refers to; the type
+        /// of a bar is a bar type and not that of its hook.</summary>
+        internal bool CanTakeTypeFrom(Element other) => CanInferTypeFrom(other)
+            && NativeIsSymbol != true && other.NativeIsSymbol != false
+            && !(NativeRootClassChain?.Contains("DBView") == true && other.NativeRootClassChain?.Contains("DBViewType") == false)
+            && !(NativeRootClassName is "Rebar" or "RebarInSystem" && other.NativeRootClassName is { } type && type != "RebarBarType");
+
         /// <summary>Family.m_bIsHostBased as stored (wall/ceiling/floor/roof-hosted family templates).</summary>
         [JsonIgnore]
         internal bool? FamilyIsHostBased
@@ -984,6 +1040,61 @@ namespace RvtIO.Model
             set
             {
                 if (value != null || _familySymbol != null) FamilySymbolDataForWrite().FamilyIsHostBased = value;
+            }
+        }
+
+        /// <summary>Whether Revit lists "Offset from Host" for the instances of this family that no curve drives; see <c>ApplyFamilyPlacement</c>.</summary>
+        [JsonIgnore]
+        internal bool? FamilyInstancesHaveHostOffset
+        {
+            get => _familySymbol?.FamilyInstancesHaveHostOffset;
+            set
+            {
+                if (value != null || _familySymbol != null) FamilySymbolDataForWrite().FamilyInstancesHaveHostOffset = value;
+            }
+        }
+
+        /// <summary>Whether Revit lists "Sill Height" for the doors and windows of this family; see <c>ApplyFamilyPlacement</c>.</summary>
+        [JsonIgnore]
+        internal bool? FamilyInstancesHaveSill
+        {
+            get => _familySymbol?.FamilyInstancesHaveSill;
+            set
+            {
+                if (value != null || _familySymbol != null) FamilySymbolDataForWrite().FamilyInstancesHaveSill = value;
+            }
+        }
+
+        /// <summary>The symbolic representation a family stores (0: from the family), also where the reader has no parameter for it.</summary>
+        [JsonIgnore]
+        internal int? FamilySymbolicRepresentation
+        {
+            get => _familySymbol?.FamilySymbolicRepresentation;
+            set
+            {
+                if (value != null || _familySymbol != null) FamilySymbolDataForWrite().FamilySymbolicRepresentation = value;
+            }
+        }
+
+        /// <summary>The kind of structural material a family stores (1: steel).</summary>
+        [JsonIgnore]
+        internal int? FamilyStructuralMaterialType
+        {
+            get => _familySymbol?.FamilyStructuralMaterialType;
+            set
+            {
+                if (value != null || _familySymbol != null) FamilySymbolDataForWrite().FamilyStructuralMaterialType = value;
+            }
+        }
+
+        /// <summary>The structural material of this family type is a parameter of its instances: the value of the type is only their default.</summary>
+        [JsonIgnore]
+        internal bool? InstancesHaveStructuralMaterial
+        {
+            get => _familySymbol?.InstancesHaveStructuralMaterial;
+            set
+            {
+                if (value != null || _familySymbol != null) FamilySymbolDataForWrite().InstancesHaveStructuralMaterial = value;
             }
         }
 
@@ -1268,6 +1379,17 @@ namespace RvtIO.Model
             set
             {
                 if (value != null || _drawing != null) (_drawing ??= new()).ViewportViewId = value;
+            }
+        }
+
+        /// <summary>For a viewport of a file read by its own schema: the view its link names, also where <see cref="ViewportViewId"/> is null
+        /// because the placement of the view is not valid.</summary>
+        internal int? ViewportViewLink
+        {
+            get => _drawing?.ViewportViewLink;
+            set
+            {
+                if (value != null || _drawing != null) (_drawing ??= new()).ViewportViewLink = value;
             }
         }
 
@@ -1795,6 +1917,10 @@ namespace RvtIO.Model
         [JsonIgnore]
         internal bool OwnClassRootSeededOnce { get; set; }
 
+        /// <summary>The type parameters of this stair part were filled from the type its stair stores, not read from the part.</summary>
+        [JsonIgnore]
+        internal bool StairTypeParametersFilled { get; set; }
+
         /// <summary>ElementHeader.m_categroryId stored in the element's record
         /// (<see cref="Parsing.ElementHeaderCategory"/>; -1 is the null id). Unlike <see cref="CategoryId"/> it is never derived from
         /// other data. Null when the walk accepted no record of this id or its records disagree.</summary>
@@ -1982,6 +2108,14 @@ namespace RvtIO.Model
         {
             get => _stairs?.CopyLevelIds;
             set => StairDataForWrite(value is not null)?.CopyLevelIds = value;
+        }
+
+        /// <summary>A competing root could not be ruled out; keep the stored levels for IFC, but do not repeat scene geometry.</summary>
+        [JsonIgnore]
+        internal bool StairSceneCopiesUnverified
+        {
+            get => _stairs?.SceneCopiesUnverified ?? false;
+            set => StairDataForWrite(value)?.SceneCopiesUnverified = value;
         }
 
         /// <summary>Single complete own run graph's native style and cached API path
@@ -2626,10 +2760,19 @@ namespace RvtIO.Model
         internal bool IsSystemType => NativeRecordClass is { } recordClass
             && Parsing.TfBlockDeserializer.IsSubclassOf(recordClass, 3190);
 
-        /// <summary>A graphic style (class 2050), a category element (632) or a system type: none of them has a type, so
-        /// none is guessed for it.</summary>
+        /// <summary>The record of the element was read by the schema the file stores, not by the layout of Revit 2022.</summary>
         [JsonIgnore]
-        internal bool HasNoType => NativeRecordClass is 2050 or 632 || IsSystemType;
+        internal bool ReadByOwnSchema { get; set; }
+
+        /// <summary>The references of the element lie behind the six doubles of an outline.</summary>
+        [JsonIgnore]
+        internal bool ReferencesBehindDoubles { get; set; }
+
+        /// <summary>A graphic style (class 2050), a category element (632), a system type, or a line or a sketch of a file read by its own schema:
+        /// none of them has a type, so none is guessed for it.</summary>
+        [JsonIgnore]
+        internal bool HasNoType => NativeRecordClass is 2050 or 632 || IsSystemType
+            || ReadByOwnSchema && NativeRecordClass is int recordClass && Internal.ParsingState.IsLineOrSketch(recordClass);
 
         /// <summary>The vertical extent of a Grid's datum plane in feet, [lowest, highest]: the V interval of
         /// <c>DatumPlane.m_pSurface</c> placed at its origin. The grid is put on the levels inside it.
@@ -3067,6 +3210,36 @@ namespace RvtIO.Model
             }
         }
 
+        /// <summary>In a file read by its own schema: the stored name of a view, or of the view a viewer belongs to or a drawing shows. Null
+        /// where the file stores none.</summary>
+        [JsonIgnore]
+        internal string? StoredViewName
+        {
+            get => _sparse?.StoredViewName;
+            set
+            {
+                if (value != null || _sparse != null) SparseDataForWrite().StoredViewName = value;
+            }
+        }
+
+        /// <summary>In a file read by its own schema: a view, or a viewer or a drawing whose view the file stores. Its name is
+        /// <see cref="StoredViewName"/> or none.</summary>
+        [JsonIgnore]
+        internal bool StandsForAView
+        {
+            get => _sparse?.StandsForAView == true;
+            set
+            {
+                if (value || _sparse != null) SparseDataForWrite().StandsForAView = value;
+            }
+        }
+
+        /// <summary>A view type or a class derived from it (that of an area plan).</summary>
+        internal bool IsViewType => NativeRootClassName == "DBViewType" || NativeRootClassChain?.Contains("DBViewType") == true;
+
+        /// <summary>A viewport or an element of a class derived from it.</summary>
+        internal bool IsViewport => NativeRootClassName == "Viewport" || NativeRootClassChain?.Contains("Viewport") == true;
+
         /// <summary>The category the passes that guess types and names compare, see <see cref="Replaced"/>.</summary>
         internal int? GuessCategoryId => Replaced is { } before ? before.Id : CategoryId;
 
@@ -3074,8 +3247,8 @@ namespace RvtIO.Model
         /// ELEM_CATEGORY_PARAM is its header category, not its category.</summary>
         internal sealed record ReplacedCategory(int? Id, string? Name, bool OfFamily);
 
-        /// <summary>The element's record stores a name of its own: a type or a font element. A type link on such a record is a
-        /// guess, so it gives the element no name.</summary>
+        /// <summary>The element's record stores a name of its own: a type, a font element or a view. A type link on such a record is a
+        /// guess, so it gives the element no name. Also set for an element whose type link is that of its owner.</summary>
         internal bool StoresOwnName { get; set; }
 
         /// <summary>Closed-shell quantities of the solids at the Coarse, Medium and Fine detail levels (index 0, 1, 2); null at a level whose

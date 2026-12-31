@@ -22,9 +22,7 @@ internal static partial class TfBlockDeserializer
         return true;
     }
 
-    private static readonly Lazy<bool> OriginalWallBackupSchemasMatch = new(CheckOriginalWallBackupSchemas);
-
-    private static bool HasOriginalWallBackupSchemas() => OriginalWallBackupSchemasMatch.Value;
+    private static bool HasOriginalWallBackupSchemas() => OfTable("OriginalWallBackupSchemas", CheckOriginalWallBackupSchemas);
 
     private static bool CheckOriginalWallBackupSchemas()
     {

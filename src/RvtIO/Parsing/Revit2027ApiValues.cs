@@ -21,7 +21,7 @@ internal static partial class Revit2027ApiValues
     private static readonly string ConstructionKind = TfClassNames.Key("ConceptualConstructionType", "m_conceptualConstructionTypeEnumAsInt");
     private static readonly string TriserHost = TfClassNames.Key("StairsTriserSymbol", "m_hostId");
     private static readonly string RegionSketch = TfClassNames.Key("SketchedRegion", "m_sketchId");
-    private static readonly string SketchUser = TfClassNames.Key("SketchBase", "m_userId");
+    internal static readonly string SketchUser = TfClassNames.Key("SketchBase", "m_userId");
 
     internal static readonly IReadOnlySet<string> RootFields =
         new HashSet<string>([ZoneType, StructuralMaterial, CenterLineOwner, ViewMarker, ElevationParent,
@@ -30,7 +30,7 @@ internal static partial class Revit2027ApiValues
 
     internal static void Apply(RevitFileInfo info, ParsingState state, IReadOnlyDictionary<int, Element> elementsById)
     {
-        if (state.WideSchema?.Release != 2027 || state.R22View) return;
+        if (state.WideSchema?.Release != 2027) return;
         foreach (var element in info.Elements)
         {
             if (ExactRoot(state, element.Id) is not { } root) continue;
@@ -55,7 +55,10 @@ internal static partial class Revit2027ApiValues
                 {
                     element.TypeId = viewType;
                     if (kind is "Viewer3d" or "Section" or "GraphSchedColumnTable" or "InteriorElevArrow")
+                    {
                         SetTypeParameters(element, viewType);
+                        KeepName(element);
+                    }
                 }
             }
             if (kind == "DBViewSection" && element.TypeId <= 0 && fields.GetValueOrDefault("m_dbViewTypeId") == -1)
@@ -87,13 +90,14 @@ internal static partial class Revit2027ApiValues
                 case "RbsDuctCurve":
                     ApplyRectangularDuctVolume(state, element, root);
                     break;
-                case "StairsRun" or "StairsLanding" when element.TypeId <= 0:
+                // The framed records may have given the type already, without the parameters that print it.
+                case "StairsRun" or "StairsLanding" when element.TypeId <= 0 || element.ReadByOwnSchema:
                     if (fields.TryGetValue(StairOwner, out int stairId)
                         && ExactRootOf(state, stairId, "StairsElement") is { } stair
                         && stair.Fields.TryGetValue(StairType, out int stairTypeId)
                         && ExactRootOf(state, stairTypeId, "StairsType") is { } stairType
                         && stairType.Fields.TryGetValue(kind == "StairsRun" ? RunType : LandingType, out int partType)
-                        && RootIs(state, partType, kind + "Type"))
+                        && RootIs(state, partType, kind + "Type") && (element.TypeId <= 0 || element.TypeId == partType))
                     {
                         element.TypeId = partType;
                         SetTypeParameters(element, partType);
@@ -132,6 +136,7 @@ internal static partial class Revit2027ApiValues
                 if (ExactRoot(state, owner.TypeId) != null)
                 {
                     SetTypeParameters(element, owner.TypeId);
+                    KeepName(element);
                     if (state.WideNames.TryGetValue((uint)owner.TypeId, out string? typeName))
                         SetTypeName(element, typeName);
                 }
@@ -193,20 +198,30 @@ internal static partial class Revit2027ApiValues
         SetParameter(element, BuiltInParameter.ELEM_FAMILY_PARAM, StorageType.ElementId, typeId);
     }
 
+    // The type is that of the shown view or of the owner, not one the element stores: it gives the element no name
+    private static void KeepName(Element element) => element.StoresOwnName |= element.ReadByOwnSchema && !string.IsNullOrEmpty(element.Name);
+
     private static void SetTypeName(Element element, string name, string? storedAlias = null)
     {
-        if (element.Parameters.FirstOrDefault(p => p.Id == (int)BuiltInParameter.ALL_MODEL_TYPE_NAME)
-            is { Value: string currentName } parameter && (currentName.Length == 0 || currentName == storedAlias))
+        // A name the file stores replaces an empty one, the alias of the stored name and the -1 of a record that stores none
+        if (element.Parameters.FirstOrDefault(p => p.Id == (int)BuiltInParameter.ALL_MODEL_TYPE_NAME) is { } parameter
+            && (parameter.Value is string currentName && (currentName.Length == 0 || currentName == storedAlias) || element.ReadByOwnSchema && parameter.Value is -1))
         {
             parameter.Value = name;
+            parameter.StorageType = StorageType.String;
+            parameter.HasNoRevitValue = false;
             parameter.FromNativeFields = true;
         }
     }
 
+    // In a file read by its own layout a value another rule guessed does not count: the stored values of this release replace it.
+    private static bool Stands(Element element, Parameter parameter) =>
+        parameter.HasRevitValue && (parameter.FromNativeFields || !element.ReadByOwnSchema);
+
     private static void SetParameter(Element element, BuiltInParameter id, StorageType type, object value)
     {
         var parameter = element.Parameters.FirstOrDefault(p => p.Id == (int)id);
-        if (parameter is { HasRevitValue: true }) return;
+        if (parameter != null && Stands(element, parameter)) return;
         if (parameter == null)
         {
             parameter = BipHelpers.MakeBipParam((int)id, id.ToString(), type, value);

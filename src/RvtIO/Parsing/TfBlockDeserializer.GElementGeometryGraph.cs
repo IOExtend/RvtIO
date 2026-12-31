@@ -67,17 +67,18 @@ internal static partial class TfBlockDeserializer
         byte[] data, int start, uint size, ushort classId, out string? failure)
     {
         failure = "frame";
-        if (classId != 2007 || start < 0 || start > data.Length - 16 || size < 4 || size > int.MaxValue
-            || (long)start + 16 + size > data.Length
-            || BitConverter.ToUInt32(data, start + 8) != size
-            || BitConverter.ToUInt16(data, start + 12) != classId
-            || BitConverter.ToUInt32(data, start + 12 + (int)size) != size) return null;
+        var header = BlockHeader.Narrow;
+        if (classId != 2007 || start < 0 || start > data.Length - header.MinimumLength || size < 4 || size > int.MaxValue
+            || header.End(start, size) > data.Length
+            || BitConverter.ToUInt32(data, start + header.SizeOffset) != size
+            || header.ClassTag(data, start) != classId
+            || BitConverter.ToUInt32(data, (int)header.FieldsEnd(start, size)) != size) return null;
         failure = "owner";
         int owner = BitConverter.ToInt32(data, start);
         if (owner <= 0) return null;
         failure = "schema";
         if (!HasGElementGraphSchemas()) return null;
-        int position = start + 14, end = start + 12 + (int)size, itemCount = 0;
+        int position = start + header.FieldsOffset, end = (int)header.FieldsEnd(start, size), itemCount = 0;
         var queue = new List<(ushort ClassId, uint Handle)>();
         var nodes = new List<GElementGraphNode>();
         string context = "root";
@@ -138,6 +139,8 @@ internal static partial class TfBlockDeserializer
         IReadOnlyList<GElementGraphField> ReadFields(ushort cls, int depth)
         {
             if (depth >= 32 || !GElementGraphFieldChains.TryGetValue(cls, out var fields)) throw Fail;
+            // A file read by its own layout stores the class by its own field list (an older release lacks some fields).
+            if (FileViewActive) fields = SerializationFields(cls)?.ToArray() ?? throw Fail;
             if (fields.Length == 0) return [];
             var result = new GElementGraphField[fields.Length];
             for (int i = 0; i < fields.Length; i++) result[i] = Field(fields[i], depth);
@@ -150,6 +153,13 @@ internal static partial class TfBlockDeserializer
             context = "field";
             contextField = field;
             contextOffset = first;
+            // A field of fixed width that Revit 2022 lacks (GElement's own id in a later release) is passed over.
+            if (field.Name.StartsWith('~') && FixedFieldSize(field, 0) is int added)
+            {
+                if (added > end - position || added == 0 && ++itemCount > MaxEmptyItems) throw Fail;
+                position += added;
+                return new(field.Declaring, field.Name, null, first, position - start, []);
+            }
             int high = field.Mods >> 4;
             uint? count = high == 5 ? (uint)Raw(4, false) : high == 1 ? (uint)field.Cnt!.Value : null;
             uint length = count ?? 1;
@@ -169,8 +179,13 @@ internal static partial class TfBlockDeserializer
             GElementGraphPointer? pointer = null;
             IReadOnlyList<GElementGraphField> children = [];
             if (field.Type is 1 or 2) values = ScalarGraphValue(Raw(1, false));
-            else if (field.Type == 4) values = ScalarGraphValue(Raw(4, true));
-            else if (field.Type == 5) values = ScalarGraphValue(Raw(4, false));
+            else if (field.Type is 4 or 5)
+            {
+                if (field.WideIdentifier) values = ScalarGraphValue(Id());
+                else if (!field.Wide) values = ScalarGraphValue(Raw(4, field.Type == 4));
+                else if (NarrowFieldScalar(field, Raw(8, true)) is int scalar)
+                    values = ScalarGraphValue(field.Type == 4 ? scalar : (uint)scalar);
+            }
             else if (field.Type == 7) values = ScalarGraphValue(Raw(8, true));
             else if (field.Type == 13)
             {
@@ -189,7 +204,12 @@ internal static partial class TfBlockDeserializer
                 int low = field.Mods & 15;
                 if (field.Declaring == 1246 && field.Name == "m_GInfo")
                 {
-                    values = [Raw(4, true), Raw(4, true), Raw(4, true), Raw(4, false)];
+                    // Tag, control, category, flags; a file of 64-bit identifiers stores the category first and wider.
+                    var shape = GInfoLayout;
+                    if (shape.Size > end - position) throw Fail;
+                    values = [BitConverter.ToInt32(data, position + shape.Tag), BitConverter.ToInt32(data, position + shape.Control),
+                        ReadIdAt(data, position + shape.Category), BitConverter.ToUInt32(data, position + shape.Flags)];
+                    position += shape.Size;
                 }
                 else if (low == 3) values = ScalarGraphValue(Raw(4, false));
                 else if (low is 1 or 2) pointer = Pointer();
@@ -202,7 +222,7 @@ internal static partial class TfBlockDeserializer
                         (523, "m_Envelope") => 524,
                         _ => (ushort)(field.Ref ?? throw Fail)
                     };
-                    if (cls == 0) values = ScalarGraphValue(Raw(4, true)); // ElementId's own scalar, not a polymorphic pointer
+                    if (cls == 0) values = ScalarGraphValue(Id()); // ElementId's own scalar, not a polymorphic pointer
                     else children = ReadFields(cls, depth + 1);
                 }
             }
@@ -215,6 +235,14 @@ internal static partial class TfBlockDeserializer
             1 or 2 => 1, 4 or 5 => 4, 7 => 8, 13 => 16,
             14 => 4, _ => throw Fail
         };
+
+        long Id()
+        {
+            if (IdBytes > end - position) throw Fail;
+            int value = ReadIdAt(data, position);
+            position += IdBytes;
+            return value;
+        }
 
         long Raw(int width, bool signed)
         {
@@ -235,7 +263,7 @@ internal static partial class TfBlockDeserializer
         {
             int first = position - start;
             uint handle = (uint)Raw(4, false);
-            ushort? cls = handle == 0 ? null : (ushort)Raw(2, false);
+            ushort? cls = handle == 0 ? null : CanonicalTag((ushort)Raw(2, false));
             int? index = null;
             ushort? token = null;
             long[] bits = [];

@@ -59,6 +59,27 @@ public class NoTypeDocumentGuessTests
         Assert.Null(TypeParameter(elements[2003]));
     }
 
+    /// <summary>A sketch that guessed the placed element it belongs to as its type does not make it one: in a file read by its own
+    /// schema, which says that the class is no symbol, the element still takes the name of its type.</summary>
+    [Theory]
+    [InlineData(true, "Type A")]
+    [InlineData(false, "a string near the id")]
+    public void FromInfo_NamesAnElementByItsTypeAlthoughAnotherElementTookItForAType(bool ownSchema, string expected)
+    {
+        var type = Duct(2001);
+        type.Name = "Type A";
+        var duct = Duct(2003, 2001);
+        duct.Name = "a string near the id";
+        var guess = Duct(2009, 2003);
+        foreach (var (element, typeId) in new[] { (duct, 2001), (guess, 2003) })
+            element.Parameters.Add(RvtIO.Parsing.BipHelpers.MakeBipParam((int)BuiltIns.BuiltInParameter.ELEM_TYPE_PARAM, "ELEM_TYPE_PARAM", StorageType.ElementId, typeId));
+        foreach (var element in new[] { type, duct, guess }) element.ReadByOwnSchema = ownSchema;
+        type.NativeIsSymbol = true;
+        duct.NativeIsSymbol = guess.NativeIsSymbol = false;
+
+        Assert.Equal(expected, Open(type, duct, guess)[2003].Name);
+    }
+
     [Fact]
     public void FromInfo_KeepsTheStyleAKnownTypeToTheElementsAfterTheOneThatNamedIt()
     {

@@ -148,8 +148,8 @@ public class IfcDeterminismTests
             string outA = Path.Combine(dirA, "model.ifc");
             string outB = Path.Combine(dirB, "model.ifc");
 
-            var infoA = new RvtFileReader(new RvtReaderOptions { R22Layout = true, SystemFamilyNameLocale = "ENU", SeparateFacesWithDistinctOpenings = true }).Read(path);
-            var infoB = new RvtFileReader(new RvtReaderOptions { R22Layout = true, SystemFamilyNameLocale = "ENU", SeparateFacesWithDistinctOpenings = true }).Read(path);
+            var infoA = new RvtFileReader(new RvtReaderOptions { SystemFamilyNameLocale = "ENU", SeparateFacesWithDistinctOpenings = true }).Read(path);
+            var infoB = new RvtFileReader(new RvtReaderOptions { SystemFamilyNameLocale = "ENU", SeparateFacesWithDistinctOpenings = true }).Read(path);
 
             new IfcExporter { Profile = IfcProfile.Current, Timestamp = FixedUtc }.Export(infoA, outA);
             new IfcExporter { Profile = IfcProfile.Current, Timestamp = FixedUtc }.Export(infoB, outB);

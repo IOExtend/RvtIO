@@ -496,6 +496,43 @@ public class IfcExporterRevitParameterFormattingTests
         Assert.DoesNotContain(declared, unit => unit.StartsWith("PRESSUREUNIT=", StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void RevitParameters_SharedCaptionsOfAnOwnSchemaRead_KeepEveryValueUnderItsOwnName(bool ownSchema)
+    {
+        Parameter Named(int id, double value) => new()
+        {
+            Id = id, Definition = new Definition { Id = id, Name = "Size" }, StorageType = StorageType.Double, Value = value,
+        };
+        var info = SingleElementModel([Named(900001, 1.0), Named(900002, 2.0), Named(900003, 1.0)]);
+        info.Elements[1].ReadByOwnSchema = ownSchema;
+
+        string ifc = ExportText(info, new IfcExporter(includeRevitPropertySets: true));
+
+        var names = Regex.Matches(ifc, @"IFCPROPERTYSINGLEVALUE\('(Size[^']*)'").Select(m => m.Groups[1].Value).ToList();
+        // in a 2022 file equal properties are written as one entity; elsewhere a set holds one property per name
+        Assert.Equal(ownSchema ? ["Size", "Size [900002]", "Size [900003]"] : ["Size", "Size"], names);
+    }
+
+    [Fact]
+    public void RevitParameters_GeneratedSuffixDoesNotDuplicateALiteralCaption()
+    {
+        Parameter Named(int id, string name, string value) => new()
+        {
+            Id = id, Definition = new Definition { Id = id, Name = name }, StorageType = StorageType.String, Value = value,
+        };
+        var info = SingleElementModel([Named(900001, "Size", "first"), Named(900002, "Size", "second"),
+            Named(900003, "Size [900002]", "literal")]);
+        info.Elements[1].ReadByOwnSchema = true;
+
+        string ifc = ExportText(info, new IfcExporter(includeRevitPropertySets: true));
+
+        Assert.Contains("IFCPROPERTYSINGLEVALUE('Size','',IFCLABEL('first'),$)", ifc);
+        Assert.Contains("IFCPROPERTYSINGLEVALUE('Size [900002] #2','',IFCLABEL('second'),$)", ifc);
+        Assert.Contains("IFCPROPERTYSINGLEVALUE('Size [900002]','',IFCLABEL('literal'),$)", ifc);
+    }
+
     private static RevitFileInfo SingleElementModel(List<Parameter> parameters)
     {
         double[][] points =

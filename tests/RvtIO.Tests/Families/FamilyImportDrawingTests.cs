@@ -253,6 +253,76 @@ public partial class FamilyTypeProgramTests
         Assert.Equal(first, BoundsOf(DrawingSymbolA).Select(value => Math.Round(value, 9)));
         Assert.Equal(second, BoundsOf(DrawingSymbolB).Select(value => Math.Round(value, 9)));
     }
+
+    private const int ThirdDrawingSymbol = 74;
+    private const long OtherHostChooser = 722;
+
+    // The instance of the host is of the drawing that two of its parameters choose: the one drawing, however the rows are ordered.
+    private static (FamilyPreparation Prepared, FamilyRecords Host) TwoSelectors(bool reversed)
+    {
+        var placement = new FamilyPlacement(Standing, DrawingSymbolA, DrawingSymbolA, [0, 1, 2], Identity, null);
+        FamilyAssociation[] rows = [new(Standing, -1, HostChooser), new(Standing, -1, OtherHostChooser)];
+        var host = SyntheticFamily.Leaf() with
+        {
+            Associations = reversed ? [rows[1], rows[0]] : rows,
+            Symbols =
+            [
+                new FamilySymbolRecord(DrawingSymbolA, 998, [], new Dictionary<int, FamilyLocalPlane>()),
+                new FamilySymbolRecord(DrawingSymbolB, 997, [], new Dictionary<int, FamilyLocalPlane>()),
+                new FamilySymbolRecord(ThirdDrawingSymbol, 996, [], new Dictionary<int, FamilyLocalPlane>()),
+            ],
+        };
+        var state = Drawing(998, 1, 7) with
+        {
+            Variants = new Dictionary<int, NestedPlacementState>
+            {
+                [DrawingSymbolB] = Drawing(997, 2, 8), [ThirdDrawingSymbol] = Drawing(996, 3, 9),
+            },
+        };
+        var prepared = new FamilyPreparation(new([new(1, true), new(0, true), new(0, true)], [], []) { Placements = [placement] },
+            new Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>(), [Standing], null)
+        {
+            Nested = new Dictionary<int, NestedPlacementState> { [Standing] = state },
+        };
+        return (prepared, host);
+    }
+
+    // Two selectors that choose different drawings give the instance no one type; in either order they are refused, as the base does.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SelectorsThatChooseDifferentDrawingsAreRefusedInEitherOrder(bool reversed)
+    {
+        var (prepared, host) = TwoSelectors(reversed);
+
+        var shape = ElementMeshes.ComputeShape(prepared, host, new Dictionary<long, double>
+        {
+            [HostChooser] = DrawingSymbolB, [OtherHostChooser] = ThirdDrawingSymbol,
+        }, MaterialOf, ElementMeshes.SmoothFacets);
+
+        Assert.NotNull(shape.Refusal);
+    }
+
+    // Selectors that agree choose the same drawing in either order, the control of the refusal above: 2 feet for B, 3 for C.
+    [Theory]
+    [InlineData(false, DrawingSymbolB, 2.0)]
+    [InlineData(true, DrawingSymbolB, 2.0)]
+    [InlineData(false, ThirdDrawingSymbol, 3.0)]
+    [InlineData(true, ThirdDrawingSymbol, 3.0)]
+    public void SelectorsThatAgreeChooseTheSameDrawingInEitherOrder(bool reversed, int symbol, double width)
+    {
+        var (prepared, host) = TwoSelectors(reversed);
+
+        var shape = ElementMeshes.ComputeShape(prepared, host, new Dictionary<long, double>
+        {
+            [HostChooser] = symbol, [OtherHostChooser] = symbol,
+        }, MaterialOf, ElementMeshes.SmoothFacets);
+
+        Assert.Null(shape.Refusal);
+        var bounds = Bounds(shape);
+        Assert.Equal(width, bounds[1] - bounds[0], 9);
+    }
+
     // A symbol of another loaded family that no drawing is known for cannot be told from the saved one: the type is refused, in the
     // page as in C#.
     [SkippableFact]

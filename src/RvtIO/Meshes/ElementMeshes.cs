@@ -81,8 +81,8 @@ public static class ElementMeshes
             // recorded and are not read twice from scratch storage.
             if (smooth && cut)
             {
-                var refined = SurfaceRefinement.Refine(faces);
-                return TriangulateCore(refined, MaterialOf, DropsUntakenNodes(refined, ghosts), smooth, firstBuilder);
+                var refined = SurfaceRefinement.Refine(faces, out bool hasTakenNode);
+                return TriangulateCore(refined, MaterialOf, !ghosts && hasTakenNode, smooth, firstBuilder);
             }
             return TriangulateCore(faces, MaterialOf, !ghosts && geometry.HasTakenFaceNode, smooth, firstBuilder);
         }
@@ -133,6 +133,7 @@ public static class ElementMeshes
             return placements.Count > 0 ? (placements, failed, untriangulatedInSymbols, ghosts) : null;
         }
 
+        var stairCopies = StairCopyRises(document);
         var elements = new List<ElementMesh>();
         var clock = progress == null ? null : System.Diagnostics.Stopwatch.StartNew();
         progress?.Report((0, drawable.Count));
@@ -187,6 +188,17 @@ public static class ElementMeshes
                     placedSymbols.TryAdd(placement.SymbolId, symbolCache[placement.SymbolId]!.Meshes);
                 int ownUntriangulated = Math.Max(0, body.UntriangulatedFaces - untriangulatedInSymbols);
                 int totalFailed = failedInSymbols + ownUntriangulated;
+                if (stairCopies.TryGetValue(element.Id, out var storeys))
+                {
+                    totalFailed *= storeys.Length + 1;
+                    placements.AddRange([.. storeys.SelectMany(rise => placements.Select(placement => placement with
+                    {
+                        Transform = placement.Transform with
+                        {
+                            Origin = placement.Transform.Origin with { Z = placement.Transform.Origin.Z + rise },
+                        },
+                    }))]);
+                }
                 elements.Add(new ElementMesh
                 {
                     ElementId = element.Id,
@@ -199,9 +211,14 @@ public static class ElementMeshes
             var (meshes, failed) = Draw(body, element.RootClassName != FamilyRules.ImportClass);
             // A face left out of the reader's triangulation of its trim loops (see GeometryData.UntriangulatedFaces).
             failed += body.UntriangulatedFaces;
-            // A body with nothing but earlier states (a curtain wall) has nothing to draw: it is not missing geometry.
+            if (stairCopies.TryGetValue(element.Id, out var rises))
+            {
+                failed *= rises.Length + 1;
+                meshes.AddRange([.. rises.SelectMany(rise => meshes.Select(mesh => Moved(mesh, [], [], [0, 0, rise])))]);
+            }
+            // A body with nothing but earlier states (a curtain wall) or voids has nothing to draw: it is not missing geometry.
             var bodyFaces = body.ReadFaces;
-            bool nothingToDraw = bodyFaces.Count > 0 && bodyFaces.All(face => face.EarlierState);
+            bool nothingToDraw = bodyFaces.Count > 0 && bodyFaces.All(face => face.DisplayFace.EarlierState || face.DisplayFace.VoidForm);
             elements.Add(new ElementMesh
             {
                 ElementId = element.Id,
@@ -232,6 +249,32 @@ public static class ElementMeshes
             GeometryUndecoded = info.WideLayoutNotRewritten && !info.SourceSchemaSceneGeometry,
             FamilyGaps = familyShape?.Gaps ?? (info.IsStandaloneFamily ? ["owner"] : []),
         };
+    }
+
+    /// <summary>How far above (feet) the runs, landings and supports of a stair stand again on each level a multistory stair repeats
+    /// it on, by element id. The file stores their geometry at the base level only. Railings are elements of their own, stored on
+    /// every level. A level whose elevation is unknown or only estimated repeats nothing.</summary>
+    private static Dictionary<int, double[]> StairCopyRises(RvtDocument document)
+    {
+        var rises = new Dictionary<int, double[]>();
+        foreach (var stair in document.RawData.Elements)
+        {
+            if (stair.StairSceneCopiesUnverified || stair.SerializedStairCopyLevelIds is not { Length: > 0 } levels
+                || stair.SerializedStairCore is not { } core
+                || stair.LookupParameter(BuiltInParameter.STAIRS_BASE_LEVEL_PARAM) is not
+                    { StorageType: StorageType.ElementId, HasRevitValue: true, Value: int baseLevel }
+                || Elevation(baseLevel) is not double bottom) continue;
+            double[] ofStair = [.. levels.Select(level => Elevation(level) - bottom).OfType<double>().Where(rise => rise != 0)];
+            if (ofStair.Length == 0) continue;
+            rises[stair.Id] = ofStair;
+            foreach (var component in core) rises[component.Id] = ofStair;
+        }
+        return rises;
+
+        double? Elevation(int id) => document.GetElement(id) is { CategoryId: (int)BuiltInCategory.OST_Levels } element
+            && !document.RawData.InferredLevelElevationIds.Contains(id)
+            && element.LookupParameter(BuiltInParameter.LEVEL_ELEV) is
+                { StorageType: StorageType.Double, HasRevitValue: true, Value: double feet } ? feet : null;
     }
 
     /// <summary>The material of a face: its own, else that of the symbol face it was placed from, else that of the graphics
@@ -652,7 +695,10 @@ public static class ElementMeshes
     internal static (List<TriangleMesh> Meshes, int Failed) CarriedMeshes(CarriedInstance instance, Func<GeoFace, int> materialOf,
         bool smooth)
     {
-        var (meshes, failed) = Triangulate(KeptFaces(instance, smooth), materialOf, false, smooth);
+        bool refine = smooth && instance.Cut;
+        bool hasTakenNode = false;
+        var faces = refine ? SurfaceRefinement.Refine(instance.Faces, out hasTakenNode) : instance.Faces;
+        var (meshes, failed) = TriangulateCore(faces, materialOf, refine ? hasTakenNode : DropsUntakenNodes(faces, false), smooth);
         return (meshes.ConvertAll(Welded), failed);
     }
 
@@ -688,7 +734,7 @@ public static class ElementMeshes
         if (body == null || body.PlacedSymbolBox || body.UnresolvedSymbol || body.UntriangulatedFaces > 0
             || body.GhostNodes is { Count: > 0 }) return null;
         bool dropUntaken = DropsUntakenNodes(body.Faces, false);
-        return body.Faces.Where(face => !dropUntaken || face.GeometryNode >= 0).ToList();
+        return body.Faces.Select(face => face.DisplayFace).Where(face => !dropUntaken || face.GeometryNode >= 0).ToList();
     }
 
     private static FamilyPreparation PrepareFamily(RvtDocument document, FamilyData family, RvtFamilyTypes types)
@@ -1700,7 +1746,7 @@ public static class ElementMeshes
     /// <summary>Whether the faces of untaken Geometry nodes are left out: when a face of a taken node is there and the geometry has
     /// no ghost node, the rule of the IFC export of the current profile.</summary>
     internal static bool DropsUntakenNodes(IReadOnlyList<GeoFace> faces, bool hasGhostNodes) =>
-        !hasGhostNodes && faces.Any(face => face.GeometryNode > 0);
+        !hasGhostNodes && faces.Any(face => face.HasTakenNode);
 
     /// <summary>The drawable elements (see <see cref="ElementMeshes"/>) in document order, each with the geometry that is its body:
     /// the geometry of its computed symbol for a void helper that has one, its own geometry otherwise (null in a document whose
@@ -1719,8 +1765,7 @@ public static class ElementMeshes
             bool modelLine = curve?.CurveType == "Arc" || ModelLine(curve) != null;
             bool areaReinforcement = includeModelLinesAndReinforcement && AreaReinforcementBounds(element) != null;
             bool rebar = includeModelLinesAndReinforcement && element.RebarBars is { Bars.Count: > 0 } or { Items.Count: > 0 };
-            if (element.IsBlockOnly || element.IsGroupTemplate
-                || designOptions.InNonPrimaryOption(element) == true || phaseFilter?.Excludes(element) == true
+            if (element.IsBlockOnly || element.IsGroupTemplate || IsSystemRecord(element) || LeftOut(element)
                 || element.CategoryId == RevealsCategoryId || ProductRules.IsWallRectangularOpening(element)
                 || ProductRules.IsValidatedStackedWallContainer(element, elementsById)
                 || ProductRules.IsGroupDefinitionTopography(element, elementsById)
@@ -1736,7 +1781,8 @@ public static class ElementMeshes
                 continue;
             GeometryData? body = element.Geometry;
             if (element.SerializedComputedSymbolGeometry is { } computed) body = computed;
-            else if (ProductRules.HasOnlyUnfilledFaces(element)) continue;
+            // The faces of model text never have the fill bit.
+            else if (ProductRules.HasOnlyUnfilledFaces(element) && !element.RootClassIs("Text3dElem")) continue;
             if (body != null || modelLine || rebar || areaReinforcement
                 || info.WideLayoutNotRewritten && !info.SourceSchemaSceneGeometry && element.BoundingBox != null)
                 drawable.Add((element, body));
@@ -1746,7 +1792,22 @@ public static class ElementMeshes
         return drawable.Where(item => item.Item2?.ExactMappedInstances is not { Count: > 0 } mapped
             || !mapped.All(instance => ids.Contains(instance.SymbolId))
             || includeModelLinesAndReinforcement && IsStairContainer(item.Item1, item.Item2, ids)).ToList();
+
+        // A stair or railing that is left out takes its parts with it: they store no phase of demolition of their own.
+        bool LeftOut(Element? element)
+        {
+            // A baluster is two owners away from its railing; the limit also ends a chain that loops.
+            for (int step = 0; step < 4 && element != null; step++)
+            {
+                if (designOptions.InNonPrimaryOption(element) == true || phaseFilter?.Excludes(element) == true) return true;
+                element = ViewPhaseVisibility.IsPartWithOwner(element) ? elementsById.GetValueOrDefault(element.SerializedOwningElementId!.Value) : null;
+            }
+            return false;
+        }
     }
+
+    /// <summary>A record of the document with a category, a phase and even geometry, which is not an element of the model.</summary>
+    private static bool IsSystemRecord(Element element) => element.RootClassName is "AllPlanTopologies" or "KeynotingSystem";
 
     private static bool IsStairContainer(Element element, GeometryData? body, HashSet<int> drawableIds) =>
         element.CategoryId == (int)BuiltInCategory.OST_Stairs && element.RootClassIs("StairsElement")
@@ -1856,9 +1917,11 @@ public static class ElementMeshes
         List<MeshBuilder>? others = null;
         Dictionary<int, MeshBuilder>? byMaterial = null;
         int failed = 0;
-        foreach (var face in faces)
+        foreach (var source in faces)
         {
-            if (dropUntakenNodes && face.GeometryNode < 0 || face.EarlierState) continue;
+            var face = source.DisplayFace;
+            if (dropUntakenNodes && face.GeometryNode < 0 || face.EarlierState
+                || face.VoidForm && (dropUntakenNodes || !face.VoidFormForUntakenNode)) continue;
             int material = materialOf(face);
             if (first == null)
             {

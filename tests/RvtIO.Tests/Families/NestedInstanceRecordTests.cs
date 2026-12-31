@@ -11,7 +11,7 @@ public class NestedInstanceRecordTests
     private const double Millimetre = 1 / 304.8;
 
     private static FamilyRecords Records() =>
-        RvtDocument.Open(TestFiles.FindRelative("families/gate-valve.rfa"), new RvtReaderOptions { R22Layout = true })
+        RvtDocument.Open(TestFiles.FindRelative("families/gate-valve.rfa"), new RvtReaderOptions())
             .RawData.Family!.Records!;
 
     // «Ду=80» is the type the valve was saved at: its flanges stand at x = ±90 mm.
@@ -98,7 +98,7 @@ public class NestedInstanceRecordTests
     public void AnInstanceOnAWorkPlaneWithATurnedFrameStandsWithItsThirdAxisAlongTheNormalOfThePlane()
     {
         var records = RvtDocument.Open(TestFiles.FindRelative("families/nested-face-on-turned-work-plane.rfa"),
-            new RvtReaderOptions { R22Layout = true }).RawData.Family!.Records!;
+            new RvtReaderOptions()).RawData.Family!.Records!;
 
         Assert.DoesNotContain(records.UnsupportedContent, entry => entry.StartsWith("frame of work plane", StringComparison.Ordinal));
         var standing = records.Instances!.Where(instance => instance.HostNormal != null).ToList();
@@ -114,7 +114,7 @@ public class NestedInstanceRecordTests
     [InlineData("families/nested-reference-line.rfa", false)]
     public void ATagOfANestedInstanceThatIsNoPlaneIsAFaceOrALineOfItsSymbol(string file, bool face)
     {
-        var records = RvtDocument.Open(TestFiles.FindRelative(file), new RvtReaderOptions { R22Layout = true }).RawData.Family!.Records!;
+        var records = RvtDocument.Open(TestFiles.FindRelative(file), new RvtReaderOptions()).RawData.Family!.Records!;
         var instances = records.Instances!.ToDictionary(instance => instance.Id);
         var symbols = records.Symbols!.ToDictionary(symbol => symbol.Id);
 

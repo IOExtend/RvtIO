@@ -177,6 +177,68 @@ public class NativeFieldDomainTests
     }
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public void FamilyFlag_KeepsItsRow_OfAFileReadByItsOwnSchema_WhateverCategoryTheReferencesLedTo(bool ownSchema, bool kept)
+    {
+        // Class 1772 is a family; its rows were verified on -2000700 and on no category.
+        var guessed = new Element { Id = 1, CategoryId = -2001140 };
+        guessed.Parameters.Add(P(-1012834, StorageType.Integer, 0));
+        guessed.NativeTableAddedParams = [new(-1012834, ["1772/-2000700", "1772/None"], StorageType.Integer, 0, false, new(Created: true))];
+        var none = new Element { Id = 2 };
+        none.Parameters.Add(P(-1012834, StorageType.Integer, 0));
+        none.NativeTableAddedParams = [new(-1012834, ["1772/-2000700"], StorageType.Integer, 0, false, new(Created: true))];
+        var other = new Element { Id = 3, CategoryId = -2001140 };
+        other.Parameters.Add(P(-1006000, StorageType.Integer, 5));
+        other.NativeTableAddedParams = [new(-1006000, ["10/-2000011"], StorageType.Integer, 5, false, new(Created: true))];
+
+        ElementBuilder.PruneNativeFieldTableOutsideDomains(new RevitFileInfo { Elements = [guessed, none, other] },
+            Classes((1, 1772), (2, 1772), (3, 10)), ownSchema: ownSchema);
+
+        Assert.Equal(kept, Value(guessed, -1012834) != null);
+        // an element without a category keeps its own domain: only the None row lists would apply
+        Assert.Null(Value(none, -1012834));
+        // any other class keeps the category it has
+        Assert.Null(Value(other, -1006000));
+    }
+
+    [Fact]
+    public void FamilyFlag_OfTheCategoryTheReferencesLedTo_KeepsItsRowToo()
+    {
+        // a row verified for some categories and not for the one the other flags of a family were verified on
+        var family = new Element { Id = 1, CategoryId = -2000150 };
+        family.Parameters.Add(P(-1012843, StorageType.Integer, 1));
+        family.NativeTableAddedParams = [new(-1012843, ["1772/-2000150"], StorageType.Integer, 1, false, new(Created: true))];
+
+        ElementBuilder.PruneNativeFieldTableOutsideDomains(new RevitFileInfo { Elements = [family] }, Classes((1, 1772)), ownSchema: true);
+
+        Assert.Equal(1, Value(family, -1012843));
+    }
+
+    [Fact]
+    public void ACategoryGuessedFromTheFamily_DoesNotHideTheRowsOfTheCategoryTheElementEndsUpWith()
+    {
+        Element Style(params string[] domains)
+        {
+            var style = new Element { Id = 1, CategoryId = -2000510 };
+            style.Parameters.Add(P(-1006512, StorageType.String, "EQ"));
+            style.NativeTableAddedParams = [new(-1006512, domains, StorageType.String, "EQ", false, new(Created: true))];
+            return style;
+        }
+        var withoutCategory = Style("174/None");
+        ElementBuilder.PruneNativeFieldTableOutsideDomains(new RevitFileInfo { Elements = [withoutCategory] }, Classes((1, 174)), ownSchema: true, withoutGuess: _ => null);
+        Assert.Equal("EQ", Value(withoutCategory, -1006512));
+
+        var guessedRow = Style("174/-2000510"); // a row of the guessed category still applies
+        ElementBuilder.PruneNativeFieldTableOutsideDomains(new RevitFileInfo { Elements = [guessedRow] }, Classes((1, 174)), ownSchema: true, withoutGuess: _ => null);
+        Assert.Equal("EQ", Value(guessedRow, -1006512));
+
+        var elsewhere = Style("174/-2000150");
+        ElementBuilder.PruneNativeFieldTableOutsideDomains(new RevitFileInfo { Elements = [elsewhere] }, Classes((1, 174)), ownSchema: true, withoutGuess: _ => null);
+        Assert.Null(Value(elsewhere, -1006512));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void OverwrittenValue_IsGivenBack_WhenNoRowAppliesToTheFinalDomain(bool paged)

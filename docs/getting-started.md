@@ -19,6 +19,8 @@ rvtio project.rvt project.full.json --json-full
 rvtio project.rvt project.parameters.ifc --ifc-revit-parameters
 ```
 
+The full JSON dump is written without indentation by default; add `--json-indent` to restore the indented format.
+
 Run `rvtio --help` for all options. The exit codes and the `--report` file are described in [Export report and exit codes](export-report.md).
 
 ## Library
@@ -64,10 +66,8 @@ foreach (var element in meshes.Elements)
 }
 ```
 
-Open a file of any release other than Revit 2022 with `new RvtReaderOptions { R22Layout = true }` to decode its geometry
-(the reader keeps its own Revit 2022 layout only for Revit 2022 files; measured on samples of Revit 2020 and 2025, while the
-Revit 2022 samples give the same meshes either way). Without it `MeshSet.GeometryUndecoded` is true and the elements are listed
-as `MeshCoverage.Undecoded`. The command line tool sets the option for every IFC export.
+Every release is read by the class numbers and field lists its own file stores, with the 4-byte or 8-byte identifiers it uses; no option is needed to decode the geometry of a file of Revit 2020, 2021, 2023 or later. `MeshSet.GeometryUndecoded` is true only for a file whose own class schema cannot be read; its elements are listed
+as `MeshCoverage.Undecoded`. `RvtReaderOptions.R22Layout` and `PreserveWideLayout` are obsolete and change nothing.
 
 The library is silent by default. Set `RvtReaderOptions.DiagnosticOutput` for reading or `IfcExporter.DiagnosticOutput` for export to receive diagnostics through a `TextWriter`.
 

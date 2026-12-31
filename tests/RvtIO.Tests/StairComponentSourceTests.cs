@@ -116,6 +116,46 @@ public class StairComponentSourceTests
         Assert.Null(state.OwnedElementClassRoots[513254].ClassId);
     }
 
+    [Theory]
+    [InlineData(100u, true)]    // the stair
+    [InlineData(200u, true)]    // its run
+    [InlineData(300u, true)]    // an element it owns but does not list: it could hide an omitted part
+    [InlineData(999u, false)]   // another element
+    public void StairCopiesAreWithheldWhileTheStairOrAnOwnedElementHasARootOfUnknownClass(uint owner, bool withheld)
+    {
+        var (elements, state) = Fixture();
+        state.StairMembershipRoots[100] = new(1, new(100, [200], [], [400], -1, [11]));
+        StairComponentSource.Apply(elements, state);
+        Assert.Equal([11], elements[0].SerializedStairCopyLevelIds);
+
+        // A failed rewrite leaves a second root with an unknown class: it is not counted.
+        state.UncountedRootOwners.Add(owner);
+        StairComponentSource.Apply(elements, state);
+        Assert.Equal(withheld, elements[0].StairSceneCopiesUnverified);
+        Assert.Equal(new[] { 11 }, elements[0].SerializedStairCopyLevelIds);
+        Assert.Single(elements[0].SerializedStairCore!);
+    }
+
+    [Fact]
+    public void StairCopiesAreWithheldWhileAPartitionCannotCountItsStairRoots()
+    {
+        var (elements, state) = Fixture();
+        state.StairMembershipRoots[100] = new(1, new(100, [200], [], [400], -1, [11]));
+        StairComponentSource.Apply(elements, state);
+        Assert.Equal([11], elements[0].SerializedStairCopyLevelIds);
+
+        // A competing root may sit in a partition that was not framed, so the scene must not draw copies.
+        state.StairRootCountIncomplete = true;
+        StairComponentSource.Apply(elements, state);
+        Assert.True(elements[0].StairSceneCopiesUnverified);
+        Assert.Equal(new[] { 11 }, elements[0].SerializedStairCopyLevelIds);
+        Assert.Single(elements[0].SerializedStairCore!);
+
+        state.StairRootCountIncomplete = false;
+        StairComponentSource.Apply(elements, state);
+        Assert.False(elements[0].StairSceneCopiesUnverified);
+    }
+
     [Fact]
     public void CompleteRunInputNeedsReciprocalElemRecAndIsNotPublicJson()
     {

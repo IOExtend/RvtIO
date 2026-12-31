@@ -140,7 +140,6 @@ public static class GlbExporter
     private static RvtDocument OpenDocument(string rvtPath, GlbExportOptions? options) =>
         RvtDocument.Open(rvtPath, new RvtReaderOptions
         {
-            R22Layout = true,
             SystemFamilyNameLocale = "ENU",
             SeparateFacesWithDistinctOpenings = true,
             DiagnosticOutput = options?.DiagnosticOutput,
@@ -189,7 +188,7 @@ public static class GlbExporter
         public GlbExportResult BuildAndWrite(Stream output)
         {
             if (_meshes.GeometryUndecoded)
-                _diag?.WriteLine("warning: document geometry was not decoded (open with R22Layout = true); exporting element nodes without geometry.");
+                _diag?.WriteLine("warning: document geometry was not decoded (the file has no class schema that can be read); exporting element nodes without geometry.");
 
             foreach (var elemMesh in _meshes.Elements)
             {
