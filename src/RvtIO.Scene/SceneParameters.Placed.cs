@@ -10,7 +10,8 @@ internal sealed partial class SceneParameters
     private IEnumerable<(int Id, string? Caption, string Text)> PlacedValues(Element element, bool isType, string? recordClass, List<Parameter> parameters)
     {
         // A generic model on a driving line keeps its offset with its placement. Framing members of that kind list none.
-        if (!isType && element.FamilyCurveDriver == FamilyCurveDriverKind.Other && element.Placement?.Elevation is { } feet
+        if (!isType && element.FamilyCurveDriver == FamilyCurveDriverKind.Other && element.FamilyDriverCurveClass == "GLine"
+            && element.Placement?.Elevation is { } feet
             && (CompactHeaderCategory.Of(element) ?? element.CategoryId) == (int)BuiltInCategory.OST_GenericModel
             && IsSetLength(feet) && Length(feet) is { } offset)
             yield return ((int)BuiltInParameter.INSTANCE_FREE_HOST_OFFSET_PARAM, null, offset);

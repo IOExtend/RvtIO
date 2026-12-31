@@ -59,16 +59,23 @@ public class PlacedValueSceneParametersTests
     }
 
     [Theory]
-    [InlineData(BuiltInCategory.OST_GenericModel, "-20 mm")]
-    [InlineData(BuiltInCategory.OST_StructuralFraming, null)]
-    public void GenericModelOnADrivingLineKeepsItsOffset(BuiltInCategory category, string? expected)
+    [InlineData(BuiltInCategory.OST_GenericModel, "GLine", "-20 mm")]
+    [InlineData(BuiltInCategory.OST_GenericModel, "GArc", null)]
+    [InlineData(BuiltInCategory.OST_GenericModel, null, null)]
+    [InlineData(BuiltInCategory.OST_StructuralFraming, "GLine", null)]
+    public void GenericModelOnADrivingLineKeepsItsOffset(BuiltInCategory category, string? curve, string? expected)
     {
         var instance = new Element
         {
             Id = 1, NativeRootClassName = "FamilyInstance", CategoryId = (int)category,
-            FamilyCurveDriver = FamilyCurveDriverKind.Other,
-            Placement = new InstancePlacement(-20 / 304.8, -1, -1, -1, false),
         };
+        var native = new TfBlockDeserializer.NativeParams
+        {
+            Fields = { ["1794:m_pCurveDriver"] = 1794, ["1794:m_masterSymbolId"] = 2 },
+            DoubleFields = { ["1795:m_elevation"] = -20 / 304.8 },
+        };
+        if (curve != null) native.Fields["87:m_pCrv"] = TfClassNames.IdOf(curve);
+        ElementBuilder.ApplyFamilyPlacement(native, instance);
 
         var values = Read(instance, isType: false);
 
@@ -118,7 +125,8 @@ public class PlacedValueSceneParametersTests
         var instance = new Element
         {
             Id = 1, NativeRootClassName = "FamilyInstance", CategoryId = (int)BuiltInCategory.OST_GenericModel,
-            FamilyCurveDriver = onLine ? FamilyCurveDriverKind.Other : default, Placement = new InstancePlacement(feet, -1, -1, -1, false),
+            FamilyCurveDriver = onLine ? FamilyCurveDriverKind.Other : default, FamilyDriverCurveClass = onLine ? "GLine" : null,
+            Placement = new InstancePlacement(feet, -1, -1, -1, false),
         };
         Assert.False(Read(instance, isType: false).ContainsKey(Key(BuiltInParameter.INSTANCE_FREE_HOST_OFFSET_PARAM)));
     }
