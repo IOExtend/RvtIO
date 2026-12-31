@@ -54,8 +54,8 @@ public class OwnSchemaSymbolBlockDoublesTests
 
     private static object? ValueOf(Element element, int id) => Assert.Single(element.Parameters, p => p.Id == id).Value;
 
-    /// <summary>The numbers a symbol stores are its own, whether it refers to another symbol or not and whatever that one lists. A zero adds
-    /// no parameter, and a value the symbol has already stands.</summary>
+    /// <summary>The numbers a symbol stores are its own, and those of a symbol it only refers to are not. A zero adds no parameter, and a
+    /// value the symbol has already stands.</summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -80,10 +80,10 @@ public class OwnSchemaSymbolBlockDoublesTests
         Assert.Equal(1.5, ValueOf(symbol, (int)width));
         Assert.Equal(4.0, ValueOf(symbol, (int)kept));
         Assert.DoesNotContain(symbol.Parameters, p => p.Id is (int)zero or (int)residue);
-        Assert.Equal(refersToAnother, symbol.Parameters.Any(p => p.Id == Stored && p.Value is 2.5));
+        Assert.DoesNotContain(symbol.Parameters, p => p.Id == Stored);
     }
 
-    /// <summary>A symbol that refers to another one keeps the zero it stores, and still takes a number it stores none for.</summary>
+    /// <summary>A symbol that has another one as its type keeps the zero it stores, and still takes a number it stores none for.</summary>
     [Theory]
     [InlineData(0.0)]
     [InlineData(1e-13)]
@@ -95,7 +95,7 @@ public class OwnSchemaSymbolBlockDoublesTests
         var native = new TfBlockDeserializer.NativeParams();
         native.NamedParams.Add(Record(Stored, zero));
         state.NativeParams[other] = native;
-        var symbol = new Element { Id = other, References = [(int)Symbol] };
+        var symbol = new Element { Id = other, TypeId = (int)Symbol };
         symbol.Parameters.AddRange([Number(Stored, zero, native: true), Number(Inline, 0.0)]);
 
         Propagate(state, symbol);
@@ -104,7 +104,7 @@ public class OwnSchemaSymbolBlockDoublesTests
         Assert.Equal(0.9, ValueOf(symbol, Inline));
     }
 
-    /// <summary>A symbol lists the number of a nested component and refers to another symbol that has one for the same parameter: the
+    /// <summary>A symbol lists the number of a nested component and has a type with a number for the same parameter: the
     /// parameter it lacks is added with its own number.</summary>
     [Theory]
     [InlineData(1.5)]
@@ -117,7 +117,7 @@ public class OwnSchemaSymbolBlockDoublesTests
         var native = new TfBlockDeserializer.NativeParams();
         native.InlineNamedParams.Add(Record(Inline, listed));
         state.NativeParams[other] = native;
-        var symbol = new Element { Id = other, References = [(int)Symbol] };
+        var symbol = new Element { Id = other, TypeId = (int)Symbol };
 
         Propagate(state, symbol);
 

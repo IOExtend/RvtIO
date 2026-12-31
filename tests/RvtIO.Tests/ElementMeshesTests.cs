@@ -346,6 +346,507 @@ public class ElementMeshesTests
         Assert.Equal(22, Area(meshes), 9);
     }
 
+    // ---- void forms ----
+
+    // The GInfo flags of a face of a void form, and of a face the void leaves in the solid it cuts: both have the style of voids.
+    [Theory]
+    [InlineData(0x00088004u, -4000010, 1.0)]
+    [InlineData(0x00088604u, -4000010, 10.0)]
+    [InlineData(0x00088004u, -4000009, 10.0)]
+    [InlineData(null, -4000010, 10.0)]
+    public void OnlyTheUnfilledFacesOfAVoidFormAreLeftOut(uint? flags, int style, double area)
+    {
+        var state = new ParsingState();
+        state.GrepBlocks[InstanceId] = new GRepData { Faces = [Square(1, 0, LiveFlags), Square(3, 1, flags, style)] };
+
+        var element = Assert.Single(ElementMeshes.Extract(Built(state)).Elements);
+
+        Assert.Equal(area, Area(element.Meshes), 9);
+        Assert.Equal(MeshCoverage.Complete, element.Coverage);
+    }
+
+    private static GRepFace Square(double side, double z, uint? flags, int? style = null, int node = 1) => new()
+    {
+        Vertices = [[0, 0, z], [side, 0, z], [side, side, z], [0, side, z]], Origin = [0, 0, z], XVector = [0, 0, 1],
+        GeometryNode = node, GInfoFlags = flags, RenderStyleId = style,
+    };
+
+    // Of faces with the same outline the first is kept: a void at the bottom of a pocket then stands for the floor of the solid.
+    [Theory]
+    [InlineData(false, LiveFlags, 5.0)]
+    [InlineData(true, LiveFlags, 5.0)]
+    [InlineData(false, RetiredFlags, 4.0)]
+    [InlineData(true, RetiredFlags, 4.0)]
+    [InlineData(false, HiddenFlags, 4.0)]
+    [InlineData(true, HiddenFlags, 4.0)]
+    public void AVoidFormWithTheOutlineOfAFaceOfTheSolidStandsForIt(bool placed, uint solidFlags, double area)
+    {
+        const uint OtherSymbolId = 77;
+        var state = new ParsingState();
+        GRepFace hole = Square(1, 0, 0x00088004, -4000010), floor = Square(1, 0, solidFlags), top = Square(2, 1, LiveFlags);
+        if (placed)
+        {
+            state.GrepBlocks[SymbolId] = new GRepData { Faces = [hole] };
+            state.GrepBlocks[OtherSymbolId] = new GRepData { Faces = [floor, top] };
+            state.GrepBlocks[InstanceId] = new GRepData
+            {
+                Instances = [new GRepInstance { SymbolElemId = SymbolId, Transform = Identity },
+                    new GRepInstance { SymbolElemId = (int)OtherSymbolId, Transform = Identity }],
+            };
+        }
+        else state.GrepBlocks[InstanceId] = new GRepData { Faces = [hole, floor, top] };
+
+        var document = placed ? Built(state, SymbolId, OtherSymbolId) : Built(state);
+        var set = ElementMeshes.Extract(document, new ElementMeshOptions { UseSymbolPlacements = false });
+
+        Assert.Equal(area, Area(set.Elements.Single(item => item.ElementId == InstanceId).Meshes), 9);
+    }
+
+    // A void does not take the place of the drawn copy that stands for a hidden face with the same outline.
+    [Theory]
+    [InlineData(false, false, 4.0)]
+    [InlineData(true, false, 4.0)]
+    [InlineData(false, true, 5.0)]
+    [InlineData(true, true, 5.0)]
+    public void AVoidFormDoesNotDrawAHiddenFaceNorKeepItsDrawnCopyOut(bool placed, bool drawnCopy, double area)
+    {
+        const uint OtherSymbolId = 77;
+        var state = new ParsingState();
+        GRepFace hidden = Square(1, 0, HiddenFlags), hole = Square(1, 0, 0x00088004, -4000010);
+        List<GRepFace> others = [hole, Square(2, 1, LiveFlags)];
+        if (drawnCopy) others.Add(Square(1, 0, LiveFlags));
+        if (placed)
+        {
+            state.GrepBlocks[SymbolId] = new GRepData { Faces = [hidden] };
+            state.GrepBlocks[OtherSymbolId] = new GRepData { Faces = others };
+            state.GrepBlocks[InstanceId] = new GRepData
+            {
+                Instances = [new GRepInstance { SymbolElemId = SymbolId, Transform = Identity },
+                    new GRepInstance { SymbolElemId = (int)OtherSymbolId, Transform = Identity }],
+            };
+        }
+        else state.GrepBlocks[InstanceId] = new GRepData { Faces = [hidden, .. others] };
+
+        var document = placed ? Built(state, SymbolId, OtherSymbolId) : Built(state);
+        var set = ElementMeshes.Extract(document, new ElementMeshOptions { UseSymbolPlacements = false });
+
+        Assert.Equal(area, Area(set.Elements.Single(item => item.ElementId == InstanceId).Meshes), 9);
+    }
+
+    [Fact]
+    public void AVoidFormDoesNotTakeThePlaceOfTheOutlineThatDrawsAHiddenSuccessorOfARetiredFace()
+    {
+        var state = new ParsingState();
+        state.GrepBlocks[InstanceId] = new GRepData
+        {
+            Faces = [Square(1, 0, RetiredFlags), Square(1, 0, 0x00088004, -4000010), Square(1, 0, 0x00088004), Square(1, 0, HiddenFlags),
+                Square(2, 1, LiveFlags)],
+        };
+
+        Assert.Equal(5, Area(Assert.Single(ElementMeshes.Extract(Built(state)).Elements).Meshes), 9);
+    }
+
+    // A duplicate that the mesh leaves out with its untaken node does not stand for the void face it matches.
+    [Theory]
+    [InlineData(false, -1, 9.0)]
+    [InlineData(false, 1, 10.0)]
+    [InlineData(true, -1, 9.0)]
+    [InlineData(true, 1, 10.0)]
+    public void ADuplicateOnAnUntakenNodeDoesNotDrawAVoidFaceOfATakenNode(bool placed, int duplicateNode, double area)
+    {
+        const uint OtherSymbolId = 77;
+        var state = new ParsingState();
+        var hole = Square(1, 0, 0x00088004, -4000010);
+        var duplicate = Square(1, 0, LiveFlags, node: duplicateNode);
+        var solid = Square(3, 1, LiveFlags);
+        if (placed)
+        {
+            state.GrepBlocks[SymbolId] = new GRepData { Faces = [hole] };
+            state.GrepBlocks[OtherSymbolId] = new GRepData { Faces = [duplicate, solid] };
+            state.GrepBlocks[InstanceId] = new GRepData
+            {
+                Instances = [new GRepInstance { SymbolElemId = SymbolId, Transform = Identity },
+                    new GRepInstance { SymbolElemId = (int)OtherSymbolId, Transform = Identity }],
+            };
+        }
+        else state.GrepBlocks[InstanceId] = new GRepData { Faces = [hole, duplicate, solid] };
+
+        var document = placed ? Built(state, SymbolId, OtherSymbolId) : Built(state);
+        var set = ElementMeshes.Extract(document, new ElementMeshOptions { UseSymbolPlacements = false });
+
+        Assert.Equal(area, Area(set.Elements.Single(item => item.ElementId == InstanceId).Meshes), 9);
+    }
+
+    // Four repeated faces of another node leave it without faces. That ghost node keeps the faces of untaken nodes in the symbol,
+    // and with them the floor the void face stands for. A placement of it drops them, as an element without a ghost node does.
+    private static List<GRepFace> VoidBesideRepeats(bool repeats)
+    {
+        List<GRepFace> faces = [Square(1, 0, 0x00088004, -4000010), Square(1, 0, LiveFlags, node: -1), Square(3, 1, LiveFlags)];
+        faces.AddRange(Enumerable.Range(2, 4).Select(z => Square(1, z, LiveFlags)));
+        if (repeats) faces.AddRange(Enumerable.Range(2, 4).Select(z => Square(1, z, LiveFlags, node: 2)));
+        for (int index = 0; index < faces.Count; index++) faces[index].SourceFace = (uint)index + 1;
+        return faces;
+    }
+
+    [Theory]
+    [InlineData(false, false, 13.0)]
+    [InlineData(true, false, 14.0)]
+    [InlineData(true, true, 14.0)]
+    public void AGhostNodeOfRepeatedFacesKeepsTheVoidFaceThatStandsForAnUntakenOne(bool repeats, bool archive, double area)
+    {
+        var state = new ParsingState();
+        state.GrepBlocks[InstanceId] = new GRepData { Faces = VoidBesideRepeats(repeats), IsOpenSurface = true };
+        var document = Built(state);
+        using var scratch = new MemoryStream();
+        if (archive) new GeometryFaceStore(new PartitionChunks.Backing(scratch)).Archive(document.GetElement(InstanceId)!);
+
+        var element = Assert.Single(ElementMeshes.Extract(document).Elements);
+
+        Assert.Equal(area, Area(element.Meshes), 9);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void APlacedSymbolDrawsAVoidFaceByTheNodesOfTheElement(bool useSymbolPlacements)
+    {
+        var state = new ParsingState();
+        state.GrepBlocks[SymbolId] = new GRepData { Faces = VoidBesideRepeats(repeats: true), IsOpenSurface = true };
+        state.GrepBlocks[InstanceId] = new GRepData
+        {
+            Instances = [new GRepInstance { SymbolElemId = SymbolId, Transform = Identity }],
+        };
+
+        var set = ElementMeshes.Extract(Built(state, SymbolId), new ElementMeshOptions { UseSymbolPlacements = useSymbolPlacements });
+
+        // The element has no ghost node, so it drops the untaken floor and does not share the mesh of the symbol, which keeps it.
+        var element = set.Elements.Single(item => item.ElementId == InstanceId);
+        Assert.Empty(element.Placements);
+        Assert.Equal(13, Area(element.Meshes), 9);
+    }
+
+    [Fact]
+    public void ARepeatedVoidFaceOfAPlacedSymbolHandsOnTheUntakenFaceItStandsFor()
+    {
+        const uint OtherSymbolId = 77;
+        var state = new ParsingState();
+        var hole = Square(1, 0, 0x00088004, -4000010);
+        state.GrepBlocks[SymbolId] = new GRepData { Faces = [hole] };
+        state.GrepBlocks[OtherSymbolId] = new GRepData
+        {
+            Faces = [hole, Square(1, 0, LiveFlags, node: -1), Square(3, 1, LiveFlags)],
+        };
+        // The display-only node makes the element draw its untaken faces.
+        state.GrepBlocks[InstanceId] = new GRepData
+        {
+            Instances = [new GRepInstance { SymbolElemId = SymbolId, Transform = Identity },
+                new GRepInstance { SymbolElemId = (int)OtherSymbolId, Transform = Identity }],
+            DisplayOnlyNodes = [(5, 0, 0)],
+        };
+
+        var set = ElementMeshes.Extract(Built(state, SymbolId, OtherSymbolId),
+            new ElementMeshOptions { UseSymbolPlacements = false });
+
+        Assert.Equal(10, Area(set.Elements.Single(item => item.ElementId == InstanceId).Meshes), 9);
+    }
+
+    // The placed copy of a face has neither the flags nor the style of its own.
+    [Theory]
+    [InlineData(true, false, false)]
+    [InlineData(false, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(false, false, true)]
+    public void AVoidFormOfAPlacedSymbolIsNotDrawn(bool useSymbolPlacements, bool clipped, bool archive)
+    {
+        var state = new ParsingState();
+        var symbol = BoxBlock([0, 0, 0], [1, 2, 3]);
+        foreach (var face in symbol.Faces) face.GInfoFlags = LiveFlags;
+        symbol.Faces.Add(new GRepFace
+        {
+            Vertices = [[0, 0, 3], [1, 0, 3], [1, 1, 3], [0, 1, 3]], Origin = [0, 0, 3], XVector = [0, 0, 1],
+            GeometryNode = 1, GInfoFlags = 0x00088004, RenderStyleId = -4000010,
+        });
+        state.GrepBlocks[SymbolId] = symbol;
+        state.GrepBlocks[InstanceId] = new GRepData
+        {
+            BoundingBox = clipped ? [10, 0, 1, 11, 2, 3] : [10, 0, 0, 11, 2, 3],
+            Instances = [new GRepInstance { SymbolElemId = SymbolId, Transform = [1, 0, 0, 0, 1, 0, 0, 0, 1, 10, 0, 0] }],
+        };
+        var document = Built(state, SymbolId);
+        var placed = document.GetElement(InstanceId)!;
+        Assert.Equal(clipped, placed.Geometry!.PlacedSymbolClipped);
+        using var scratch = new MemoryStream();
+        if (archive) new GeometryFaceStore(new PartitionChunks.Backing(scratch)).Archive(placed);
+
+        var set = ElementMeshes.Extract(document, new ElementMeshOptions { UseSymbolPlacements = useSymbolPlacements });
+
+        var element = set.Elements.Single(item => item.ElementId == InstanceId);
+        Assert.Equal(useSymbolPlacements, element.Placements.Count > 0);
+        // The box, or without its bottom the part of it above the cut.
+        Assert.Equal(clipped ? 14 : 22, Area(useSymbolPlacements ? set.Symbols[SymbolId] : element.Meshes), 9);
+        Assert.Equal(MeshCoverage.Complete, element.Coverage);
+    }
+
+    [Fact]
+    public void ABodyOfNothingButAVoidIsDrawnAsNothingAndIsNotMissing()
+    {
+        var face = Face([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [0, 0, 1]);
+        face.VoidForm = true;
+
+        var element = Assert.Single(ElementMeshes.Extract(Document(Product(1, new GeometryData { Faces = [face] }))).Elements);
+
+        Assert.Empty(element.Meshes);
+        Assert.Equal(MeshCoverage.Complete, element.Coverage);
+    }
+
+    // ---- multistory stairs ----
+
+    private static Element Level(int id, double? feet) => new()
+    {
+        Id = id, CategoryId = (int)BuiltInCategory.OST_Levels, Category = "OST_Levels",
+        Parameters = feet is double elevation ? [Stored(BuiltInParameter.LEVEL_ELEV, StorageType.Double, elevation)] : [],
+    };
+
+    private static Parameter Stored(BuiltInParameter id, StorageType storage, object value) =>
+        new() { Id = (int)id, Definition = new Definition { Id = (int)id }, StorageType = storage, Value = value };
+
+    /// <summary>A stair (1) of a run (2) with triangles of its own, one of which cannot be drawn, and a landing (3) that places a symbol
+    /// (5), a railing (4) on it, and the levels 10 (base, at 10 ft), 11 (at 22.5 ft), 12 (at 35 ft) and 13 (no elevation).</summary>
+    private static RvtDocument MultistoryStair(int? baseLevel, params int[] copyLevels)
+    {
+        static List<GeoFace> Box() => BoxFaces([0, 0, 10], [1, 1, 11]).Select(face => Face(face.Ring, face.Normal)).ToList();
+        var stair = Product(1, new GeometryData
+        {
+            Faces = [.. Box(), .. Box()],
+            ExactMappedInstances = [new() { SymbolId = 2, Transform = Identity }, new() { SymbolId = 3, Transform = Identity }],
+        });
+        stair.CategoryId = (int)BuiltInCategory.OST_Stairs;
+        stair.SerializedStairCore = [new(2, 3708), new(3, 3686)];
+        stair.SerializedStairCopyLevelIds = copyLevels;
+        if (baseLevel is int level)
+            stair.Parameters.Add(Stored(BuiltInParameter.STAIRS_BASE_LEVEL_PARAM, StorageType.ElementId, level));
+        var run = Product(2, new GeometryData { Faces = [.. Box(), new GeoFace { GeometryNode = 1 }] });
+        var landing = Product(3, new GeometryData
+        {
+            Faces = Box(), ExactMappedInstances = [new() { SymbolId = 5, Transform = [1, 0, 0, 0, 1, 0, 0, 0, 1, 7, 0, 0] }],
+        });
+        return Document(stair, run, landing, Product(4, new GeometryData { Faces = Box() }),
+            new Element { Id = 5, Geometry = new GeometryData { Faces = Box() } },
+            Level(10, 10), Level(11, 22.5), Level(12, 35), Level(13, null));
+    }
+
+    private static double[] Bottoms(ElementMesh element) =>
+        element.Meshes.Select(mesh => mesh.Positions.Where((_, index) => index % 3 == 2).Min()).ToArray();
+
+    [Fact]
+    public void ARepeatedStairIsDrawnOnEveryLevelWithoutItsRailing()
+    {
+        var elements = ElementMeshes.Extract(MultistoryStair(10, 11, 12)).Elements.ToDictionary(element => element.ElementId);
+
+        Assert.Equal([2, 3, 4], elements.Keys.Order());
+        Assert.Equal([10, 22.5, 35], Bottoms(elements[2]));
+        Assert.Equal(3 * 6, Area(elements[2].Meshes), 9);
+        AssertWindingFollowsNormals(elements[2].Meshes);
+        Assert.Equal(3, elements[2].UntriangulatedFaces);
+        Assert.Equal([new(7, 0, 0), new(7, 0, 12.5), new(7, 0, 25)],
+            elements[3].Placements.Select(placement => placement.Transform.Origin));
+        Assert.All(elements[3].Placements, placement => Assert.Equal((5, 1.0), (placement.SymbolId, placement.Transform.Determinant)));
+        Assert.Equal([10], Bottoms(elements[4]));
+    }
+
+    [Theory]
+    [InlineData(10, 13)]   // a level without an elevation
+    [InlineData(10, 99)]   // no element
+    [InlineData(10, 5)]    // no level
+    [InlineData(10, 10)]   // the base level itself
+    [InlineData(13, 11)]
+    [InlineData(null, 11)]
+    public void AStairIsNotRepeatedOnALevelOfUnknownHeight(int? baseLevel, int copyLevel)
+    {
+        var elements = ElementMeshes.Extract(MultistoryStair(baseLevel, copyLevel)).Elements.ToDictionary(element => element.ElementId);
+
+        Assert.Equal([10], Bottoms(elements[2]));
+        Assert.Equal(1, elements[2].UntriangulatedFaces);
+        Assert.Single(elements[3].Placements);
+    }
+
+    [Theory]
+    [InlineData(11, 1e30, false)]   // a finite but unset destination sentinel
+    [InlineData(11, 22.5, true)]   // an unavailable destination elevation
+    [InlineData(10, 10.0, true)]   // an unavailable base elevation
+    [InlineData(1, null, true)]    // an unavailable base-level reference
+    public void AStairIsNotRepeatedUsingAnUnavailableRevitValue(int ownerId, double? feet, bool unavailable)
+    {
+        var document = MultistoryStair(10, 11);
+        var parameter = document.GetElement(ownerId)!.LookupParameter(feet == null
+            ? BuiltInParameter.STAIRS_BASE_LEVEL_PARAM : BuiltInParameter.LEVEL_ELEV)!;
+        if (feet is double elevation) parameter.Value = elevation;
+        parameter.HasNoRevitValue = unavailable;
+        Assert.False(parameter.HasRevitValue);
+
+        var elements = ElementMeshes.Extract(document).Elements.ToDictionary(element => element.ElementId);
+
+        Assert.Equal([10], Bottoms(elements[2]));
+        Assert.Equal(1, elements[2].UntriangulatedFaces);
+        Assert.Equal(new MeshVector(7, 0, 0), Assert.Single(elements[3].Placements).Transform.Origin);
+    }
+
+    /// <summary>The stair of <see cref="MultistoryStair"/> on the levels 10 and 11, where one wall based on level 11 starts at each
+    /// of <paramref name="bottoms"/>. The base offset of the walls is <paramref name="offset"/>, or not read when it is null;
+    /// <paramref name="unavailable"/> marks a slot the file has no value for. Level 11 has no stored elevation unless
+    /// <paramref name="stored"/> keeps its 22.5 ft.</summary>
+    private static RvtDocument WallLevelledStair(double? offset, bool unavailable, bool stored, params double[] bottoms)
+    {
+        var document = MultistoryStair(10, 11);
+        var info = document.RawData;
+        if (!stored) info.Elements.Single(element => element.Id == 11).Parameters.Clear();
+        for (int i = 0; i < bottoms.Length; i++)
+        {
+            var wallParameters = new List<Parameter> { new() { Id = -1001107, Value = 11 } };
+            if (offset is double value)
+                wallParameters.Add(new Parameter { Id = -1001108, StorageType = StorageType.Double, Value = value, HasNoRevitValue = unavailable });
+            info.Elements.Add(new Element
+            {
+                Id = 6 + i, CategoryId = -2000011, Category = "OST_Walls",
+                Geometry = new GeometryData { BoundingBox = [0, 0, bottoms[i], 1, 1, bottoms[i] + 10] },
+                Parameters = wallParameters,
+            });
+        }
+        ElementBuilder.ApplyComputedHeights(info, null);
+        return document;
+    }
+
+    // The mesh bottom of a wall can be away from its base offset (an attached base, an edited profile), and two walls can share
+    // the cause, so a level known only from its walls places no copy.
+    [Theory]
+    [InlineData(null, false, 42.0, null)]   // one wall, its offset not read
+    [InlineData(19.5, false, 42.0, null)]   // one wall, its offset read
+    [InlineData(19.5, false, 42.0, 42.0)]   // two walls that agree
+    [InlineData(19.5, false, 50.0, 50.0)]   // two walls attached to one surface agree on a level that is not there
+    [InlineData(19.5, false, 42.0, 65.0)]   // two walls that disagree
+    [InlineData(0.0, false, 22.5, 22.5)]    // two walls with a stored zero offset
+    [InlineData(0.0, true, 42.0, 42.0)]     // a zero the file has no value for
+    public void AStairIsNotRepeatedOnALevelKnownOnlyFromItsWalls(double? offset, bool unavailable, double first, double? second)
+    {
+        var document = WallLevelledStair(offset, unavailable, stored: false, second is double other ? [first, other] : [first]);
+        var elements = ElementMeshes.Extract(document).Elements.ToDictionary(element => element.ElementId);
+
+        // The level still reports the median elevation the walls give.
+        double elevation = (second ?? first) - (offset ?? 0);
+        Assert.Equal(elevation, document.GetElement(11)!.LookupParameter(BuiltInParameter.LEVEL_ELEV)!.Value);
+        Assert.Equal([10], Bottoms(elements[2]));
+        Assert.Single(elements[3].Placements);
+    }
+
+    // A level that a wall of another level names first takes the elevation of that wall's level. The value is kept for the level
+    // it reports, but it is not the level's own, so no stair copy is placed on it. Where the level's own record comes after the
+    // fallback, its stored elevation is the one that places the copies.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AStairIsRepeatedOnALevelNamedFirstByAWallOnlyAtItsOwnElevation(bool ownRecord)
+    {
+        var document = MultistoryStair(10, 11);
+        var info = document.RawData;
+        var level = info.Elements.Single(element => element.Id == 11);
+        level.Parameters.Clear();
+        level.Parameters.Add(new Parameter { Id = -1012107, Value = (int)BuiltInCategory.OST_Levels });
+        var wall = new Element { Id = 6, CategoryId = -2000011, Category = "OST_Walls", Parameters = [Stored(BuiltInParameter.LEVEL_ELEV, StorageType.Double, 35.0)] };
+        wall.SetReferences([11, 12], editable: true);
+        info.Elements.Add(wall);
+        ElementBuilder.PostProcess(info);
+        // PostProcess clears the stair's reader-derived fields when it has no reader state. They are set again so that only the
+        // elevation of the level is under test.
+        var stair = document.GetElement(1)!;
+        stair.SerializedStairCore = [new(2, 3708), new(3, 3686)];
+        stair.SerializedStairCopyLevelIds = [11];
+        if (ownRecord)
+        {
+            var state = new ParsingState();
+            var native = state.NativeParams[11] = new TfBlockDeserializer.NativeParams();
+            native.Fields["__isLevel"] = 1;
+            native.DoubleFields["__levelElevation"] = 22.5;
+            ElementBuilder.ApplyNativeParams(info, state);
+        }
+        var elements = ElementMeshes.Extract(document).Elements.ToDictionary(element => element.ElementId);
+
+        if (ownRecord)
+        {
+            Assert.Equal(22.5, document.GetElement(11)!.LookupParameter(BuiltInParameter.LEVEL_ELEV)!.Value);
+            Assert.Equal([10, 22.5], Bottoms(elements[2]));
+            Assert.Equal(2, elements[3].Placements.Count);
+        }
+        else
+        {
+            Assert.Equal(35.0, document.GetElement(11)!.LookupParameter(BuiltInParameter.LEVEL_ELEV)!.Value);
+            Assert.Equal([10], Bottoms(elements[2]));
+            Assert.Single(elements[3].Placements);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void StoredLevelElevationsReplaceCrossReferenceGuessesBeforeWallVotes(bool serial)
+    {
+        const int groupSize = 512;
+        const int crossReferenceOnly = 2 * groupSize + 1;
+        var state = new ParsingState { ArchiveSceneParameters = serial ? _ => { } : null };
+        for (int id = 1; id <= groupSize; id++)
+        {
+            var native = state.NativeParams[(uint)id] = new TfBlockDeserializer.NativeParams();
+            native.Fields["__isLevel"] = 1;
+            native.DoubleFields["__levelElevation"] = 22.5;
+        }
+
+        // Give parallel ranges repeated chances to clear inferred marks at the same time.
+        int trials = serial ? 1 : 20;
+        for (int trial = 0; trial < trials; trial++)
+        {
+            var info = new RevitFileInfo();
+            for (int id = 1; id <= crossReferenceOnly; id++)
+            {
+                info.Elements.Add(new Element
+                {
+                    Id = id, CategoryId = (int)BuiltInCategory.OST_Levels,
+                    Parameters = [new Parameter { Id = -1012107, Value = (int)BuiltInCategory.OST_Levels }],
+                });
+                var wall = new Element { Id = crossReferenceOnly + id, CategoryId = (int)BuiltInCategory.OST_Walls };
+                if (id <= groupSize || id == crossReferenceOnly)
+                {
+                    wall.Parameters.Add(Stored(BuiltInParameter.LEVEL_ELEV, StorageType.Double, 35.0));
+                    wall.SetReferences([id], editable: true);
+                }
+                else
+                {
+                    wall.Parameters.Add(Stored(BuiltInParameter.WALL_BASE_CONSTRAINT, StorageType.ElementId, id));
+                    wall.Geometry = new GeometryData { BoundingBox = [0, 0, 50, 1, 1, 60] };
+                }
+                info.Elements.Add(wall);
+            }
+
+            ElementBuilder.PostProcess(info, state);
+
+            Assert.Equal(Enumerable.Range(groupSize + 1, groupSize + 1), info.InferredLevelElevationIds.Order());
+            for (int id = 1; id <= crossReferenceOnly; id++)
+            {
+                double expected = id <= groupSize ? 22.5 : id == crossReferenceOnly ? 35.0 : 50.0;
+                Assert.Equal(expected, info.Elements[(id - 1) * 2].LookupParameter(BuiltInParameter.LEVEL_ELEV)!.Value);
+                Assert.Equal(id > groupSize, info.InferredLevelElevationIds.Contains(id));
+            }
+        }
+    }
+
+    [Fact]
+    public void AStairIsRepeatedOnAStoredLevelWhateverItsWallsGive()
+    {
+        var document = WallLevelledStair(19.5, unavailable: false, stored: true, 50, 50);
+        var elements = ElementMeshes.Extract(document).Elements.ToDictionary(element => element.ElementId);
+
+        Assert.Equal([10, 22.5], Bottoms(elements[2]));
+        Assert.Equal(2, elements[3].Placements.Count);
+    }
+
     [Fact]
     public void DeferredPlacedFacesSelectTheSameNodesAsResidentFaces()
     {
@@ -1434,6 +1935,61 @@ public class ElementMeshesTests
         var set = ElementMeshes.Extract(Document(placed, groupTerrain, groupMember, groupType));
 
         Assert.Equal([1, 3], set.Elements.Select(element => element.ElementId));
+    }
+
+    [Theory]
+    [InlineData("AllPlanTopologies")]
+    [InlineData("KeynotingSystem")]
+    public void RecordOfTheDocument_IsNotDrawn(string recordClass)
+    {
+        static GeometryData Triangle() => new() { Faces = [Face([[0, 0, 0], [1, 0, 0], [1, 1, 0]], [0, 0, 1])] };
+        var record = Product(4, Triangle());
+        record.NativeRootClassName = recordClass;
+        record.NativeRootClassChain = [recordClass];
+
+        Assert.Equal([1], ElementMeshes.Extract(Document(record, Product(1, Triangle()))).Elements.Select(element => element.ElementId));
+    }
+
+    [Theory]
+    [InlineData("Text3dElem", true)]
+    [InlineData("FamilyInstance", false)]
+    public void FacesWithoutTheFillBit_AreDrawnOnlyForModelText(string recordClass, bool drawn)
+    {
+        var face = Face([[0, 0, 0], [1, 0, 0], [1, 1, 0]], [0, 0, 1]);
+        face.GInfoFlags = 0x88004;
+        var element = Product(1, new GeometryData { Faces = [face] });
+        element.NativeRootClassName = recordClass;
+        element.NativeRootClassChain = [recordClass];
+
+        Assert.Equal(drawn ? 1 : 0, ElementMeshes.Extract(Document(element)).Elements.Sum(item => item.Meshes.Sum(mesh => mesh.Indices.Length / 3)));
+    }
+
+    [Theory]
+    [InlineData((int)BuiltInCategory.OST_StairsRuns, false)]
+    [InlineData((int)BuiltInCategory.OST_StairsLandings, false)]
+    // an element of its own
+    [InlineData((int)BuiltInCategory.OST_StairsRailing, true)]
+    public void PartOfADemolishedStair_IsNotDrawn(int category, bool drawn)
+    {
+        const int gone = Phase + 1;
+        static GeometryData Triangle() => new() { Faces = [Face([[0, 0, 0], [1, 0, 0], [1, 1, 0]], [0, 0, 1])] };
+        var stair = Product(1, Triangle());
+        stair.SerializedDemolishedPhaseId = gone;
+        var part = Product(2, Triangle());
+        part.CategoryId = category;
+        part.SerializedDemolishedPhaseId = -1;
+        part.SerializedOwningElementId = stair.Id;
+        var info = new RevitFileInfo { Elements = [stair, part], SerializedProjectPhaseIds = [Phase, gone] };
+        info.Elements.Add(new Element { Id = Phase, CategoryId = (int)BuiltInCategory.OST_Phases });
+        info.Elements.Add(new Element { Id = gone, CategoryId = (int)BuiltInCategory.OST_Phases });
+        // a part of the part
+        var nested = Product(3, Triangle());
+        nested.CategoryId = (int)BuiltInCategory.OST_StairsSupports;
+        nested.SerializedDemolishedPhaseId = -1;
+        nested.SerializedOwningElementId = part.Id;
+        info.Elements.Add(nested);
+
+        Assert.Equal(drawn ? [2, 3] : [], ElementMeshes.Extract(RvtDocument.FromInfo(info)).Elements.Select(element => element.ElementId));
     }
 
     // A scene read of the source records keeps no references: the owner of the definition tells it from a placed copy.

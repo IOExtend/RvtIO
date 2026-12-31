@@ -1922,6 +1922,7 @@ public partial class RvtFileReader
 
         public bool HasParameters { get; init; }
         public bool OwnRoot { get; init; }
+        public bool ForeignDocument { get; init; }
         public bool Exact { get; init; }
         public string? Error { get; init; }
         public string? Name { get; init; }
@@ -1934,6 +1935,7 @@ public partial class RvtFileReader
         public int? SystemOccurrenceType { get; init; }
         public List<CompoundLayer>? Layers { get; init; }
         public WideNativeParams.SceneMetadata SceneMetadata { get; init; }
+        public TfBlockDeserializer.StairComponentIds? StairComponents { get; init; }
         public WideNativeParams.HostCuts? HostCuts { get; init; }
         public WideNativeParams.SymbolCuts? SymbolCuts { get; init; }
         public FamilyInstanceData? IfcInstancePlacement { get; init; }
@@ -2056,6 +2058,7 @@ public partial class RvtFileReader
                 // The scratch store can take decoded parameters immediately. Only retain facts the
                 // caller will need once it can resolve copies across all partitions.
                 bool own = np.Fields.TryGetValue("m_id", out int owner) && owner == (int)id;
+                bool foreign = np.Fields.TryGetValue("m_docAccess", out int document) && document != 1;
                 if (own) np.ExtensibleStorage = walk.OwnPublicEntities();
                 if (captureIfcHosts && own && fields.IfcStairTypeId(walk, cls) is int stairType && stairType != owner)
                     np.Fields["m_typeId"] = stairType;
@@ -2082,6 +2085,7 @@ public partial class RvtFileReader
                 {
                     HasParameters = true,
                     OwnRoot = own,
+                    ForeignDocument = foreign,
                     Exact = walk.Exact,
                     Error = walk.Error,
                     Name = fields.OwnName(walk, cls),
@@ -2094,6 +2098,8 @@ public partial class RvtFileReader
                     SystemDiscriminator = systemDiscriminator,
                     Layers = layers,
                     SceneMetadata = readSceneGeometry && own ? fields.ReadSceneMetadata(walk, cls) : default,
+                    // Only a scene draws the repeated storeys from here: the IFC export of this layout has its own stair sources.
+                    StairComponents = readSceneGeometry && sceneOnly && own && !foreign ? fields.ReadStairComponents(walk, cls, owner) : null,
                     HostCuts = captureIfcHosts && own ? fields.IfcHostCuts(walk, cls) : null,
                     SymbolCuts = captureIfcHosts && own ? fields.IfcSymbolCuts(walk, cls) : null,
                     IfcInstancePlacement = placement,
@@ -2179,6 +2185,11 @@ public partial class RvtFileReader
                     state.MaterialAppearances[id] = material;
                     state.MaterialNames[id] = (1, material.Name);
                 }
+                if (source.StairComponents is { } stair)
+                {
+                    state.StairMembershipRoots[id] = new(1, stair);
+                    state.SourceSchemaStairMembershipOwners.Add(id);
+                }
                 if (source.HostCuts is { } cuts)
                 {
                     state.HostCuttingElementIds[id] = cuts.Cutters;
@@ -2236,7 +2247,11 @@ public partial class RvtFileReader
                         RecordWideHostTypeStructure(state, id, (ushort)r22, structure, state.WideNames.GetValueOrDefault(id));
                     // the element's own root (its m_id is the id): the class number of the Revit 2022 table, by class name
                     if (source.OwnRoot)
-                        state.OwnedElementClassRoots[id] = new(1, (ushort)r22);
+                    {
+                        // A foreign root still counts, but its matching m_id is not proof of project ownership.
+                        state.OwnedElementClassRoots[id] = new(1, source.ForeignDocument ? null : (ushort)r22);
+                        state.SourceSchemaClassRootPartitions[id] = source.Partition;
+                    }
                     if (captureIfcHosts && source.OwnRoot && source.Exact && r22 is 1772 or 1794 or 1829)
                         state.ComputedSymbolTargetClasses[id] = (1, (ushort)r22);
                     if (captureIfcHosts && source.OwnRoot && source.Exact && r22 is 3681 or 3742
@@ -4232,7 +4247,12 @@ public partial class RvtFileReader
         var roots = new List<(PartitionFraming.Framed Frame, PartitionFraming.ProjectItem Item, ushort Class, uint Owner)>();
         foreach (var frame in state.FramedPartitions!)
         {
-            if (frame is not { IdWidth: 4 }) continue;
+            if (frame is not { IdWidth: 4 })
+            {
+                // The skipped partition may hold a competing root of a stair, as in CountSourceStairRoots.
+                state.StairRootCountIncomplete = true;
+                continue;
+            }
             foreach (var record in frame.Items)
             {
                 if (record.Channel != 102 || record.Length < 18 || record.Owner > uint.MaxValue) continue;
@@ -4243,6 +4263,9 @@ public partial class RvtFileReader
                     && frame.Partition != routed) continue;
                 // the item [owner:4][checksum:4][size:4][class:2 ...][size:4] is the block layout the walk hands over
                 ushort classId = TfBlockDeserializer.CanonicalTag(frame.ReadBodyClass(record));
+                // A root of unknown class is not counted; it may compete with the root of a stair or of one of its parts, so
+                // that stair keeps no copies.
+                if (!TfBlockDeserializer.HasClass(classId)) state.UncountedRootOwners.Add(owner);
                 // A fully framed file seeds the class hint from the first project record of an id, as the walk did before the partial
                 // framing path existed; where a partition cannot be framed, only a verified root publishes it (below).
                 if (!classAndOwnPayloadsOnly && !state.ElemClassIdx.ContainsKey(owner)) state.ElemClassIdx[owner] = classId;
@@ -4253,13 +4276,23 @@ public partial class RvtFileReader
         // the seed where it is counted; a root the count leaves out, such as one whose rewrite failed (unknown tag), keeps it
         if (state.WideSchema != null)
             foreach (var (_, _, classId, owner) in roots)
-                if (StairComponentSource.CountsClassRoot(state, classId, owner)) state.OwnedElementClassRoots.Remove(owner);
+                if (StairComponentSource.CountsClassRoot(state, classId, owner)
+                    && !state.SourceSchemaClassRootPartitions.ContainsKey(owner))
+                    state.OwnedElementClassRoots.Remove(owner);
         HashSet<uint>? ownersWithCurrentRoot = partlyFramed ? [] : null;
         if (ownersWithCurrentRoot != null)
             foreach (var (frame, _, _, owner) in roots)
                 if (IsCurrentRoot(frame, owner)) ownersWithCurrentRoot.Add(owner);
+        // The source-schema walk seeded the one root it read of an element; that frame is not counted again.
+        var sourceFramesMet = new HashSet<uint>();
         foreach (var (frame, record, classId, owner) in roots)
         {
+            bool sourceFrame = state.SourceSchemaClassRootPartitions.TryGetValue(owner, out int? sourcePartition)
+                && frame.Partition == sourcePartition && StairComponentSource.CountsClassRoot(state, classId, owner)
+                && sourceFramesMet.Add(owner);
+            bool preserveMembership = sourceFrame && state.SourceSchemaStairMembershipOwners.Contains(owner)
+                && state.StairMembershipRoots.ContainsKey(owner);
+            bool preserveClassRoot = sourceFrame && state.OwnedElementClassRoots.ContainsKey(owner);
             if (classAndOwnPayloadsOnly)
             {
                 if (partlyFramed && !IsCurrentRoot(frame, owner))
@@ -4269,14 +4302,16 @@ public partial class RvtFileReader
                     if (!ownersWithCurrentRoot!.Contains(owner))
                     {
                         var (classData, classStart) = frame.ReadItem(record);
-                        StairComponentSource.RecordClassRoot(state, classData, classStart, (uint)(record.Length - 16), classId, owner);
+                        StairComponentSource.RecordClassRoot(state, classData, classStart, (uint)(record.Length - 16), classId, owner,
+                            preserveClassRoot);
                     }
                     continue;
                 }
                 if (StairComponentSource.NeedsRecord(state, classId, owner))
                 {
                     var (bytes, offset) = frame.ReadItem(record);
-                    StairComponentSource.Record(state, bytes, offset, (uint)(record.Length - 16), classId, owner);
+                    StairComponentSource.Record(state, bytes, offset, (uint)(record.Length - 16), classId, owner,
+                        preserveMembership, preserveClassRoot);
                 }
                 continue;
             }
@@ -4292,7 +4327,7 @@ public partial class RvtFileReader
             if (classId is not (3471 or 187) && !StairComponentSource.NeedsRecord(state, classId, owner)) continue;
             var (data, start) = frame.ReadItem(record);
             uint size = (uint)(record.Length - 16);
-            StairComponentSource.Record(state, data, start, size, classId, owner);
+            StairComponentSource.Record(state, data, start, size, classId, owner, preserveMembership, preserveClassRoot);
             if (classId == 3471)
             {
                 RecordRoomNameSource(state, data, start, size, classId, owner);
@@ -4498,14 +4533,65 @@ public partial class RvtFileReader
                     yield return (frame, item, classId, (uint)item.Owner);
     }
 
+    private static void CountSourceStairRoots(ParsingState state, FileSchema schema)
+    {
+        if (state.StairMembershipRoots.Count == 0 || state.FramedPartitions == null
+            || WideElementRecords.IdWidth(schema) is not int width || schema.ByName("Element") is not { } element) return;
+
+        // The native index decodes only roots anchored by a header in the same partition.
+        // Count the other project frames without decoding their payload or using the shipped class numbers.
+        var sourceFramesMet = new HashSet<uint>();
+        foreach (var frame in state.FramedPartitions)
+        {
+            // A partition that is not framed at this width may hold a competing root that is not counted here.
+            // Its uniqueness is then unknown, so the copies of the stairs are withheld.
+            if (frame?.IdWidth != width)
+            {
+                state.StairRootCountIncomplete = true;
+                continue;
+            }
+            foreach (var item in frame.Items)
+            {
+                if (item.Channel != 102 || item.Length < width + 14 || item.Owner > long.MaxValue) continue;
+                uint owner;
+                if (state.ElementIds is { } ids)
+                {
+                    if (!ids.TryGetKey((long)item.Owner, out int key)) continue;
+                    owner = (uint)key;
+                }
+                else if (item.Owner <= uint.MaxValue) owner = (uint)item.Owner;
+                else continue;
+
+                bool stair = state.StairMembershipRoots.TryGetValue(owner, out var membership);
+                if (!stair && !(state.ElemRecOwningElementIds?.TryGetValue(owner, out int parent) == true
+                    && parent > 0 && state.StairMembershipRoots.ContainsKey((uint)parent))) continue;
+                if (!state.SourceSchemaClassRootPartitions.TryGetValue(owner, out int? sourcePartition)) continue;
+                ushort cls = frame.ReadBodyClass(item);
+                // A class the schema does not have may be that of a competing root.
+                if (schema.Get(cls) == null) state.UncountedRootOwners.Add(owner);
+                if (!schema.IsSubclassOf(cls, element.Id)
+                    || frame.Partition == sourcePartition && sourceFramesMet.Add(owner)) continue;
+
+                var root = state.OwnedElementClassRoots[owner];
+                state.OwnedElementClassRoots[owner] = new(root.BlockCount + 1, null);
+                if (membership != null && schema.Get(cls)?.Name == "StairsElement")
+                    state.StairMembershipRoots[owner] = new(membership.BlockCount + 1, null);
+            }
+        }
+    }
+
     /// <summary>Continuous-stream anchored block walk (see TfStreamWalker): native param
     /// stores + full-coverage re-run of block-driven signals (curve owners, node owners,
     /// registry categories, sketch/detail curves).</summary>
     internal static void RunTfStreamWalk(ParsingState state, IProgress<RvtReadProgress>? progress = null,
         HashSet<BlockParser.GRepRange>? unreadable = null, Task? blockGeometry = null, Func<bool>? advanceNames = null)
     {
-        // The walk reads 4-byte ids and Revit 2022 class numbers; a 64-bit-id file is decoded by WideElementRecords.
-        if (state.WideSchema != null && !state.R22View) return;
+        // The byte walk reads 4-byte ids and Revit 2022 class numbers, not the source schema.
+        if (state.WideSchema is { } sourceSchema && !state.R22View)
+        {
+            CountSourceStairRoots(state, sourceSchema);
+            return;
+        }
         // Diagnostic: RVTIO_DUMP_GREP=<eid> dumps that element's raw G-blocks.
         string? dumpGrepEnv = Environment.GetEnvironmentVariable("RVTIO_DUMP_GREP");
         var dumpGrepEids = new HashSet<uint>();

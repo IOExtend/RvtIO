@@ -87,6 +87,16 @@ public class OwnSchemaListedSymbolValuesTests
         Assert.Equal(1, Assert.Single(parameters, p => p.Id == OnlyOnSymbol).Value);
     }
 
+    // A joined, hosted or nested element is a reference too, and its symbol holds the values of that element.
+    [Fact]
+    public void ASymbolTheInstanceOnlyReferencesGivesItNoValue()
+    {
+        var (_, info) = Build([], [Record(Material, elementId: 900), Record(OnlyOnSymbol, integer: 1), Record(Thickness, number: 0.5)],
+            [Record(Count, integer: 1)], madeOf: TypeSymbol);
+
+        Assert.Equal((int)Count, Assert.Single(Assert.Single(info.Elements).Parameters, p => p.Id > 0).Id);
+    }
+
     [Fact]
     public void AnInstanceTakesANumberFromItsOwnSymbolBeforeItsType()
     {

@@ -1,4 +1,5 @@
 using RvtIO.BuiltIns;
+using RvtIO.Internal;
 
 namespace RvtIO.Model;
 
@@ -18,6 +19,14 @@ internal static class ProductRules
     /// <summary>Bit 0x80000 of the GInfo flags of a serialized Face: the Face is an active one. A Face without it
     /// (0x8204 is what remains of a Face after a cut) is an earlier state of the solid, and no view of Revit draws it.</summary>
     internal const uint FaceActiveFlag = 0x00080000;
+
+    // The built-in graphics style of void forms.
+    private const int VoidFormStyleId = -4000010;
+
+    /// <summary>Whether a serialized Face belongs to a void form. The faces a void leaves in the solid it cuts have the style of voids
+    /// as well, but are filled.</summary>
+    internal static bool IsVoidFormFace(GRepFace face) =>
+        face.RenderStyleId == VoidFormStyleId && face.GInfoFlags is uint flags && (flags & FaceFillFlag) == 0;
 
     /// <summary>Whether every decoded Face of the element lacks <see cref="FaceFillFlag"/>. The current IFC profile writes no such instance:
     /// an instance whose own geometry is null is not exported (for example the floor-hosted family

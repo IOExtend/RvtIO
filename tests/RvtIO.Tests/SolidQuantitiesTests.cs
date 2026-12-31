@@ -380,6 +380,8 @@ public class SolidQuantitiesTests
             GInfoTag = 35,
             PlacedFromRetired = true,
             PlacedFromHidden = true,
+            VoidForm = true,
+            VoidFormForUntakenNode = true,
             NestedRenderStyleId = 36,
             EdgeIndices = [37],
             StoredPoints = [[38, 38, 38], [39, 39, 39]],

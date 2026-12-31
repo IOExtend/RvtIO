@@ -43,6 +43,41 @@ API between minor releases.
   (`MULLION_POSITION`), in the scene and in the full JSON. In files of Revit 2023 and later it has its material too, also in the
   compact JSON; before, only a file of Revit 2022 had it. A position other than `Perpendicular to Face` is in the full JSON only,
   because the text Revit shows for it is not known.
+- A scene read with `RvtSceneOptions.ReadSourceSceneGeometry` and `CreatePartitionScratch`, as in the browser, lists the values the
+  reader has both from its own rules and from the file: the base offset, unconnected height and top offset of a wall, the offset of
+  a sill, widths and thicknesses. The scratch storage of the parameters dropped the mark that tells such a value from a default.
+- The runs, landings and supports of a multistory stair are drawn on every level it is repeated on (`ElementMeshes`, and so the
+  scene and GLB): the file stores them at the base level only. Its railings are stored on every level and stay as they are. The
+  source geometry read of a scene now takes the levels from the class schema of the file too.
+- The unfilled faces of a void form (the cut of a roof window or a sink) are no longer drawn as a box around the solid geometry
+  beside it (`ElementMeshes`, and so the scene and GLB).
+- Model text is drawn, the runs and landings of a demolished stair are not, and neither are two records of the document that hold
+  geometry without being elements (`AllPlanTopologies`, `KeynotingSystem`; `ElementMeshes`, and so the scene and GLB).
+- A scene lists more of the values the file stores: `None` for an empty phase of demolition of a Revit 2022 element, an empty
+  connection of a beam or column and an empty mullion of a curtain wall type, `Default` for a mullion type without a profile, the
+  panel and the mullions of a curtain wall type by name, further texts of choices (justification, structural usage, attachment,
+  column style, thermal properties and others), and numbers in the units of section properties, heat transfer, apparent power, pipe
+  roughness and slope, and currency.
+- The type of a system curtain panel has its material in files of Revit 2023 and later too, as a mullion type has (scene, compact
+  and full JSON).
+- Both grids of a curtain wall and of its type have their own number, justification, angle, offset, layout and spacing; the vertical
+  grid had those of the horizontal one. A basic wall no longer has values of a grid (scene, full JSON).
+- A family instance takes values from its own symbol and its type only, no longer from the symbols of joined, hosted or nested
+  elements, and keeps a stored zero; a value is read from the slot its definition names (scene, full JSON). Any other
+  element (a level, a grid, a slab edge, a rail, a family type) no longer repeats the values of a symbol it only refers to.
+- A data type id in a symbol record is no longer taken for the value of a parameter (scene, full JSON, IFC property sets).
+- A beam or column has its connections also where the reader has no parameter for the symbolic representation of its family, and
+  a column that is not of steel no longer has them, as in Revit (scene, compact and full JSON, IFC with the Revit
+  parameters).
+- An element in a design option has the names of the option set and the option instead of `Main Model` (scene, full JSON, IFC with
+  the Revit parameters).
+- The cross-section rotation of a brace is a quarter turn from its stored angle, as in Revit (scene, full JSON, IFC with the Revit
+  parameters).
+- A type whose record stores its name no longer has a type comment or a keynote as its name (scene, GLB, names of ceilings and curtain
+  wall types in IFC).
+- A scene shows the category of the element header (a foundation slab, a wall used as a curtain panel), `<By Category>` for a
+  structural material the file stores so, `No` for the analytical model of a wall that is not structural, and the sill height, the
+  offset from the host and the stick symbol location only for the families that have them in Revit.
 - Cut the partition streams of files saved before Revit 2018 by their exact framing, and recognise the class tables of Revit
   2016, 2017, 2018 and 2019 by their ContentMarker class. These streams start with 7 instead of 9, have no signature block, and
   their segment size counts 4 more bytes per record. Before, such a stream had no exact framing, so the records of the loaded

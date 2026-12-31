@@ -21,7 +21,7 @@ internal static class StairComponentSource
         || CountsClassRoot(state, classId, owner);
 
     internal static void Record(ParsingState state, byte[] data, int start, uint size,
-        ushort classId, uint owner)
+        ushort classId, uint owner, bool preserveSourceMembership = false, bool preserveSourceClassRoot = false)
     {
         bool headerMatches = start >= 0 && start <= data.Length - 4
             && BitConverter.ToUInt32(data, start) == owner;
@@ -50,19 +50,27 @@ internal static class StairComponentSource
             state.RailingStairHostRoots[owner] = state.RailingStairHostRoots.TryGetValue(owner, out var priorHost)
                 ? (priorHost.BlockCount + 1, null) : (1, stair);
         }
-        if (classId == 3681)
+        if (classId == 3681 && !(preserveSourceMembership && state.StairMembershipRoots.ContainsKey(owner)))
         {
             var value = headerMatches
                 ? TfBlockDeserializer.ExtractStairComponentIds(data, start, size, classId) : null;
             state.StairMembershipRoots[owner] = state.StairMembershipRoots.TryGetValue(owner, out var prior)
                 ? new(prior.BlockCount + 1, null) : new(1, value);
         }
-        RecordClassRoot(state, data, start, size, classId, owner);
+        RecordClassRoot(state, data, start, size, classId, owner, preserveSourceClassRoot);
     }
 
-    internal static void RecordClassRoot(ParsingState state, byte[] data, int start, uint size, ushort classId, uint owner)
+    internal static void RecordClassRoot(ParsingState state, byte[] data, int start, uint size, ushort classId, uint owner,
+        bool preserveSourceClassRoot = false)
     {
         if (!CountsClassRoot(state, classId, owner)) return;
+        if (preserveSourceClassRoot && state.OwnedElementClassRoots.TryGetValue(owner, out var sourceRoot))
+        {
+            // The source schema already counted this frame and proved its class; only the framed count lacks it.
+            state.WalkedElementClassRoots[owner] = state.WalkedElementClassRoots.TryGetValue(owner, out var met)
+                ? new(met.BlockCount + 1, null) : new(1, sourceRoot.ClassId);
+            return;
+        }
         ushort? exactClass = TfBlockDeserializer.TryExtractOwnElementClass(data, start, size, classId, out int namedOwner)
             && namedOwner == owner ? classId : null;
         state.OwnedElementClassRoots[owner] = state.OwnedElementClassRoots.TryGetValue(owner, out var existing)
@@ -106,6 +114,7 @@ internal static class StairComponentSource
         {
             element.SerializedStairCore = null;
             element.SerializedStairCopyLevelIds = null;
+            element.StairSceneCopiesUnverified = false;
             element.SerializedOwnElementClassId = null;
             element.OwnClassRootSeededOnce = false;
             element.SerializedOwningElementId = null;
@@ -172,6 +181,8 @@ internal static class StairComponentSource
                     || element.SerializedOwnElementClassId != typed[child])) continue;
             parent.SerializedStairCore = listed.Select(child => new CoreComponent(child, typed[child])).ToArray();
             parent.SerializedStairCopyLevelIds = membership.MultistoryCopyLevelIds;
+            parent.StairSceneCopiesUnverified = state.StairRootCountIncomplete || state.UncountedRootOwners.Contains(id)
+                || state.UncountedRootOwners.Overlaps(owned);
         }
     }
 

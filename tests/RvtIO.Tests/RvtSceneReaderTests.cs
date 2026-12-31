@@ -1581,6 +1581,26 @@ public class RvtSceneReaderTests
         Assert.Empty(stream.ToArray());
     }
 
+    [Theory]
+    [InlineData(true, "Type name")]
+    [InlineData(false, "")]
+    public void AnElementWithoutAName_TakesItsTypesNameOnlyThroughAStoredTypeLink(bool stored, string expected)
+    {
+        var instance = new Element
+        {
+            Id = 40, UniqueId = "i", NativeMasterSymbolId = stored ? 11 : null,
+            Parameters = [BipHelpers.MakeBipParam(-1002050, "ELEM_TYPE_PARAM", StorageType.ElementId, 11)],
+        };
+        var document = RvtDocument.FromInfo(new RevitFileInfo { Elements = [new Element { Id = 11 }, instance] });
+        // named after the document copied type names to the instances, as a late reader pass does
+        document.GetElement(11)!.Name = "Type name";
+
+        var scene = RvtSceneReader.Read(document, new MeshSet { Elements = [new ElementMesh { ElementId = 40, Meshes = [Triangle(0, 0, 0)] }] },
+            new RvtSceneOptions { ModelKey = "m" }).Document;
+
+        Assert.Equal(expected, Assert.Single(scene.Elements).Name);
+    }
+
     /// <summary>The scene of one drawable element.</summary>
     private static SceneDocument MapOne(Element element) => RvtSceneReader.Read(RvtDocument.FromInfo(new RevitFileInfo { Elements = [element] }),
         new MeshSet { Elements = [new ElementMesh { ElementId = element.Id, Meshes = [Triangle(0, 0, 0)] }] }, new RvtSceneOptions { ModelKey = "m" }).Document;

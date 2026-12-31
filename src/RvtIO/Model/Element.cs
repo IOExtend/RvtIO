@@ -11,6 +11,9 @@ namespace RvtIO.Model
     /// and X / Y vectors, feet.</summary>
     internal sealed record GridPlaneData(double[] Envelope, double[] Origin, double[] XVector, double[] YVector);
 
+    /// <summary>What drives a family instance: no curve, a curve whose family has an offset from its host, or another curve.</summary>
+    internal enum FamilyCurveDriverKind : byte { None, Generic, Other }
+
     // A null Storage with Created == false means a later explicit rule owns the parameter.
     internal readonly record struct NativeTableOriginal(bool Created, StorageType? Storage = null,
         object? Value = null, bool HasNoRevitValue = false);
@@ -32,6 +35,7 @@ namespace RvtIO.Model
             internal ushort? TypeClassId;
             internal Internal.StairComponentSource.CoreComponent[]? Core;
             internal int[]? CopyLevelIds;
+            internal bool SceneCopiesUnverified;
             internal Parsing.TfBlockDeserializer.StairRunInput? RunInput;
             internal string? OccurrenceName;
             internal List<Parameter>? NameParameters;
@@ -205,6 +209,8 @@ namespace RvtIO.Model
             internal (double X, double Y)? InstanceOriginXY;
             internal double? InstanceOriginZ;
             internal bool? InstanceUsesOffsetPosition;
+            internal int? InstanceReferenceCount;
+            internal bool? InstanceIsAdaptiveComponent;
             internal bool? InstanceIsVertical;
             internal int? NativeStructuralType;
             internal (int BaseLevel, double BaseOffset, int TopLevel, double TopOffset)? FamilyLevelRefs;
@@ -357,6 +363,11 @@ namespace RvtIO.Model
             internal int? SymbolFamilyId;
             internal bool? FamilyIsHostBased;
             internal bool? FamilyAllowsRawHost;
+            internal bool? FamilyInstancesHaveHostOffset;
+            internal bool? FamilyInstancesHaveSill;
+            internal int? FamilySymbolicRepresentation;
+            internal int? FamilyStructuralMaterialType;
+            internal bool? InstancesHaveStructuralMaterial;
             internal GeometryData? FamilyCutGeometry;
             internal double[]? FamilyCutClosurePlaneOrigin;
             internal double[]? FamilyCutClosurePlaneNormal;
@@ -656,6 +667,9 @@ namespace RvtIO.Model
         /// <summary>The reader computed Sill Height without the elevation of a level: neither it nor Head Height is exact.</summary>
         internal bool SillLevelUnknown { get; set; }
 
+        /// <summary>The file stores no structural material ("&lt;By Category&gt;"), and the reader put a referenced one in its place.</summary>
+        internal bool StoresMaterialByCategory { get; set; }
+
         /// <summary>Start/end z of the FamInstCurveDriver drive curve (CurveDriver.m_pCrv GLine), project coordinates (feet).</summary>
         [JsonIgnore]
         internal (double StartZ, double EndZ)? CurveDriverLineZ
@@ -911,6 +925,28 @@ namespace RvtIO.Model
             }
         }
 
+        /// <summary>FamilyInstance.m_refs# as stored: the number of references of the instance.</summary>
+        [JsonIgnore]
+        internal int? InstanceReferenceCount
+        {
+            get => _familyPlacement?.InstanceReferenceCount;
+            set
+            {
+                if (value != null || _familyPlacement != null) (_familyPlacement ??= new()).InstanceReferenceCount = value;
+            }
+        }
+
+        /// <summary>Whether the first FamilyInstance.m_refs entry is a FlexGeomInstFamRef, as stored.</summary>
+        [JsonIgnore]
+        internal bool? InstanceIsAdaptiveComponent
+        {
+            get => _familyPlacement?.InstanceIsAdaptiveComponent;
+            set
+            {
+                if (value != null || _familyPlacement != null) (_familyPlacement ??= new()).InstanceIsAdaptiveComponent = value;
+            }
+        }
+
         /// <summary>FamilyInstance.m_instOrigin x and y as stored (project coordinates, feet).</summary>
         [JsonIgnore]
         internal (double X, double Y)? InstanceOriginXY
@@ -944,6 +980,10 @@ namespace RvtIO.Model
         /// <summary>The instance is a curtain cell or mullion (CurtainCellFamRef / MullionFamRef with its own m_hostId).</summary>
         [JsonIgnore]
         internal bool IsCurtainMemberInstance { get; set; }
+
+        /// <summary>The curve driver of a family instance (FamilyInstance.m_pCurveDriver).</summary>
+        [JsonIgnore]
+        internal FamilyCurveDriverKind FamilyCurveDriver { get; set; }
 
         /// <summary>FamilySymbol.m_familyId as stored.</summary>
         [JsonIgnore]
@@ -1000,6 +1040,61 @@ namespace RvtIO.Model
             set
             {
                 if (value != null || _familySymbol != null) FamilySymbolDataForWrite().FamilyIsHostBased = value;
+            }
+        }
+
+        /// <summary>Whether Revit lists "Offset from Host" for the instances of this family that no curve drives; see <c>ApplyFamilyPlacement</c>.</summary>
+        [JsonIgnore]
+        internal bool? FamilyInstancesHaveHostOffset
+        {
+            get => _familySymbol?.FamilyInstancesHaveHostOffset;
+            set
+            {
+                if (value != null || _familySymbol != null) FamilySymbolDataForWrite().FamilyInstancesHaveHostOffset = value;
+            }
+        }
+
+        /// <summary>Whether Revit lists "Sill Height" for the doors and windows of this family; see <c>ApplyFamilyPlacement</c>.</summary>
+        [JsonIgnore]
+        internal bool? FamilyInstancesHaveSill
+        {
+            get => _familySymbol?.FamilyInstancesHaveSill;
+            set
+            {
+                if (value != null || _familySymbol != null) FamilySymbolDataForWrite().FamilyInstancesHaveSill = value;
+            }
+        }
+
+        /// <summary>The symbolic representation a family stores (0: from the family), also where the reader has no parameter for it.</summary>
+        [JsonIgnore]
+        internal int? FamilySymbolicRepresentation
+        {
+            get => _familySymbol?.FamilySymbolicRepresentation;
+            set
+            {
+                if (value != null || _familySymbol != null) FamilySymbolDataForWrite().FamilySymbolicRepresentation = value;
+            }
+        }
+
+        /// <summary>The kind of structural material a family stores (1: steel).</summary>
+        [JsonIgnore]
+        internal int? FamilyStructuralMaterialType
+        {
+            get => _familySymbol?.FamilyStructuralMaterialType;
+            set
+            {
+                if (value != null || _familySymbol != null) FamilySymbolDataForWrite().FamilyStructuralMaterialType = value;
+            }
+        }
+
+        /// <summary>The structural material of this family type is a parameter of its instances: the value of the type is only their default.</summary>
+        [JsonIgnore]
+        internal bool? InstancesHaveStructuralMaterial
+        {
+            get => _familySymbol?.InstancesHaveStructuralMaterial;
+            set
+            {
+                if (value != null || _familySymbol != null) FamilySymbolDataForWrite().InstancesHaveStructuralMaterial = value;
             }
         }
 
@@ -2013,6 +2108,14 @@ namespace RvtIO.Model
         {
             get => _stairs?.CopyLevelIds;
             set => StairDataForWrite(value is not null)?.CopyLevelIds = value;
+        }
+
+        /// <summary>A competing root could not be ruled out; keep the stored levels for IFC, but do not repeat scene geometry.</summary>
+        [JsonIgnore]
+        internal bool StairSceneCopiesUnverified
+        {
+            get => _stairs?.SceneCopiesUnverified ?? false;
+            set => StairDataForWrite(value)?.SceneCopiesUnverified = value;
         }
 
         /// <summary>Single complete own run graph's native style and cached API path

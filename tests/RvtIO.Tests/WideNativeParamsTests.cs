@@ -16,12 +16,14 @@ public class WideNativeParamsTests
     private const int IdentifierId = 1, ElementIdId = 2, PlaneId = 3, LevelId = 4, PhasesId = 5, RoomId = 6, RootId = 7, SubRootId = 8, HolderId = 9,
         NamedParamId = 10, FamilyParamsId = 11, InlineParamsId = 12, QueuedParamsId = 13, XyzId = 14, CalculationPointId = 15, RegenHolderId = 16,
         PlainPointId = 17, PlanePointId = 18, BaseRailingAttrId = 19, StairsRailingAttrId = 20, OtherAttrId = 21,
-        SymbolId = 23, MullionTypeId = 24, SweepTypeId = 25, RectMullionProfileId = 26, CornerMullionProfileId = 27;
+        SymbolId = 23, MullionTypeId = 24, SweepTypeId = 25, PanelTypeId = 26,
+        SpacingInstanceId = 27, WallGridDriverId = 28, OtherGridDriverId = 29, SpacingRuleId = 30, DrivenId = 31, ArcWallGridDriverId = 32,
+        RectMullionProfileId = 33, CornerMullionProfileId = 34;
 
     private static SchemaField Field(string name, byte type, byte mods = 0, int? reference = null, int? fixedCount = null) =>
         new(name, type, mods, 0, fixedCount, reference, null, null);
 
-    private static SchemaDocument Schema(int xyzSize = 3) => new()
+    private static SchemaDocument Schema(int xyzSize = 3, bool spacingOrigin = true, bool spacingRuleFields = true) => new()
     {
         Classes =
         [
@@ -52,6 +54,15 @@ public class WideNativeParamsTests
             new(MullionTypeId, "SysMullionFamSym", SymbolId, 1,
                 [Field("m_sysProfile", 14, 1), Field("m_profileId", 14, 0, ElementIdId), Field("m_position", 1)], []),
             new(SweepTypeId, "CorniceAttr", SymbolId, 1, [], []),
+            new(PanelTypeId, "SysPanelFamSym", SymbolId, 1, [], []),
+            new(SpacingInstanceId, "SpacingRuleInst", 0, 1,
+                [Field("m_fixedNum", 4), Field("m_justify", 4), Field("m_angle", 7), .. (spacingOrigin ? new[] { Field("m_origin", 7) } : [])], []),
+            new(WallGridDriverId, "WallCGDriver", 0, 1, [Field("m_vertical", 14, 0, SpacingInstanceId), Field("m_horizontal", 14, 0, SpacingInstanceId)], []),
+            new(ArcWallGridDriverId, "ArcWallCGDriver", WallGridDriverId, 1, [], []),
+            new(OtherGridDriverId, "OtherCGDriver", 0, 1, [Field("m_vertical", 14, 0, SpacingInstanceId), Field("m_horizontal", 14, 0, SpacingInstanceId)], []),
+            new(SpacingRuleId, "SpacingRule", 0, 1,
+                spacingRuleFields ? [Field("m_layoutType", 4), Field("m_adjustBorder", 4), Field("m_spacing", 7)] : [], []),
+            new(DrivenId, "Driven", 0, 1, [Field("m_pDriver", 14, 2)], []),
         ],
     };
 
@@ -164,10 +175,12 @@ public class WideNativeParamsTests
         return stream.ToArray();
     }
 
-    private static WideBlockWalker.Walk Walk(int classId, Action<BinaryWriter> body)
+    private static WideBlockWalker.Walk Walk(int classId, Action<BinaryWriter> body) => Walk(Params, classId, body);
+
+    private static WideBlockWalker.Walk Walk(WideNativeParams parameters, int classId, Action<BinaryWriter> body)
     {
         var block = Block(classId, body);
-        var walk = Params.Walker.Run(block, 0, block.Length, classId);
+        var walk = parameters.Walker.Run(block, 0, block.Length, classId);
         Assert.True(walk.Exact, walk.Error);
         return walk;
     }
@@ -261,7 +274,7 @@ public class WideNativeParamsTests
     }
 
     [Fact]
-    public void Build_KeepsTheMaterialTheProfileAndThePositionOfAMullionType_AndNoMaterialOfAnotherType()
+    public void Build_KeepsTheMaterialTheProfileAndThePositionOfAMullionType_TheMaterialOfAPanelType_AndNoMaterialOfAnotherType()
     {
         var fields = Params.Build(Walk(MullionTypeId, w =>
         {
@@ -271,7 +284,67 @@ public class WideNativeParamsTests
         Assert.Equal(TfClassNames.IdOf("SysRectMullionProfile"), fields["3910:m_sysProfile"]);
         Assert.Equal(-3, fields["3910:m_profileId"]);
         Assert.Equal(1, fields["3910:m_position"]);
+        Assert.Equal(78, Params.Build(Walk(PanelTypeId, w => w.Write(78L)), PanelTypeId)!.Fields["106:m_renderStyleId"]);
         Assert.DoesNotContain(Params.Build(Walk(SweepTypeId, w => w.Write(77L)), SweepTypeId)!.Fields.Keys, key => key.Contains("m_renderStyleId"));
+    }
+
+    [Theory]
+    [InlineData(WallGridDriverId, true)]
+    [InlineData(ArcWallGridDriverId, true)]
+    [InlineData(OtherGridDriverId, false)]
+    public void Build_KeepsTheGridPairOfTheDriverOfACurtainWall(int driver, bool kept)
+    {
+        var np = Params.Build(Walk(DrivenId, w =>
+        {
+            w.Write(1u); w.Write((ushort)driver);
+            w.Write(4); w.Write(1); w.Write(0.5); w.Write(2.0);
+            w.Write(7); w.Write(2); w.Write(0.25); w.Write(3.0);
+        }))!;
+        Assert.Equal(kept, np.Fields.ContainsKey("368#0:m_fixedNum"));
+        if (!kept) return;
+        Assert.Equal((4, 1, 0.5, 2.0), Grid(0));
+        Assert.Equal((7, 2, 0.25, 3.0), Grid(1));
+
+        (int, int, double, double) Grid(int i) => (np.Fields[$"368#{i}:m_fixedNum"], np.Fields[$"368#{i}:m_justify"],
+            np.DoubleFields[$"368#{i}:m_angle"], np.DoubleFields[$"368#{i}:m_origin"]);
+    }
+
+    [Fact]
+    public void Build_KeepsTheSpacingRuleOfACurtainWallType()
+    {
+        var np = Params.Build(Walk(DrivenId, w => { w.Write(1u); w.Write((ushort)SpacingRuleId); w.Write(2); w.Write(1); w.Write(5.5); }))!;
+        Assert.Equal((2, 1, 5.5), (np.Fields["1169#0:m_layoutType"], np.Fields["1169#0:m_adjustBorder"], np.DoubleFields["1169#0:m_spacing"]));
+    }
+
+    [Fact]
+    public void Build_KeepsAMissingGridFieldApartFromAStoredZero()
+    {
+        var zero = Params.Build(Walk(DrivenId, w =>
+        {
+            w.Write(1u); w.Write((ushort)WallGridDriverId);
+            w.Write(4); w.Write(1); w.Write(0.5); w.Write(0.0);
+            w.Write(7); w.Write(2); w.Write(0.25); w.Write(0.0);
+        }))!;
+        Assert.Equal(0.0, zero.DoubleFields["368#0:m_origin"]);
+        Assert.Equal(0.0, zero.DoubleFields["368#1:m_origin"]);
+
+        var withoutOrigin = new WideNativeParams(Schema(spacingOrigin: false));
+        var np = withoutOrigin.Build(Walk(withoutOrigin, DrivenId, w =>
+        {
+            w.Write(1u); w.Write((ushort)WallGridDriverId);
+            w.Write(4); w.Write(1); w.Write(0.5);
+            w.Write(7); w.Write(2); w.Write(0.25);
+        }))!;
+        Assert.Equal((4, 1, 0.5), (np.Fields["368#0:m_fixedNum"], np.Fields["368#0:m_justify"], np.DoubleFields["368#0:m_angle"]));
+        Assert.Equal((7, 2, 0.25), (np.Fields["368#1:m_fixedNum"], np.Fields["368#1:m_justify"], np.DoubleFields["368#1:m_angle"]));
+        Assert.False(np.DoubleFields.ContainsKey("368#0:m_origin"));
+        Assert.False(np.DoubleFields.ContainsKey("368#1:m_origin"));
+
+        var withoutRuleFields = new WideNativeParams(Schema(spacingRuleFields: false));
+        var rule = withoutRuleFields.Build(Walk(withoutRuleFields, DrivenId, w => { w.Write(1u); w.Write((ushort)SpacingRuleId); }))!;
+        Assert.False(rule.Fields.ContainsKey("1169#0:m_layoutType"));
+        Assert.False(rule.Fields.ContainsKey("1169#0:m_adjustBorder"));
+        Assert.False(rule.DoubleFields.ContainsKey("1169#0:m_spacing"));
     }
 
     [Theory]

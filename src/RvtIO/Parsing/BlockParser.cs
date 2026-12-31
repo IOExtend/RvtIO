@@ -1445,9 +1445,10 @@ internal static class BlockParser
         for (int i = start; (i = FindParamSentinel(d, i, end - 8)) >= 0; i++)
         {
             int paramKey = LittleEndianBytes.I32(d, i + 4);
-            // Plausible param key: positive user param or BIP (-1000000..-1200000 range)
+            // Plausible param key: positive user param or a built-in one. Other negative numbers here
+            // head data type ids (autodesk.spec...), not values.
             bool isPositive = paramKey > 200;
-            bool isBip = paramKey > -2_000_000 && paramKey < -100;
+            bool isBip = paramKey < -100 && Lookup.BipNames.Lookup.ContainsKey(paramKey);
             if (!isPositive && !isBip) continue;
 
             // Walk back looking for the inner FFFFFFFF that separates the string from the outer

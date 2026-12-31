@@ -515,6 +515,8 @@ internal static partial class TfBlockDeserializer
         "2237:m_symbolId", "1419:m_buildingTypeId", "1709:m_rotation",
         "3795:m_SetBack", "3795:m_Length", "3795:m_StickSetBack", "3795:m_JoinCutback", "3795:m_Extension", "3795:m_endIdx",
         "369:m_angle", "369:m_origin", "369:m_belt", "369:m_fixedNum", "369:m_justify", "369:m_beltSet",
+        // Curtain wall type grids: a null line spec is layout None; the specs that exist follow in this order.
+        "513:m_oULineSpec", "513:m_oVLineSpec", "1169:m_layoutType", "1169:m_spacing", "1169:m_adjustBorder",
         "3789:m_connectionType@0", "3789:m_connectionType@1", "3775:m_connectionType@0", "3775:m_connectionType@1",
         // MEP: connector system data (SegmentConnectorCalculation / Position per connector, in stored order), the
         // duct taps' results and the system objects the connectors refer to.
@@ -1673,11 +1675,12 @@ internal static partial class TfBlockDeserializer
 
     /// <summary>Repeated deferred objects keep their stored order under "Class#k:field" keys: FamilyInstance.m_refs
     /// FamilyLevelRef (column base, then top), FamilySymbol.m_refs StructSetbackSymFamRef (framing start, then end)
-    /// and the curtain wall SpacingRuleInst pair (horizontal, then vertical grid). The connector calculations (2380,
+    /// the queued SpacingRuleInst pair of a curtain wall (horizontal, then vertical grid) and the SpacingRule of each grid of its
+    /// type (the U line spec, then the V one). The connector calculations (2380,
     /// 2381, 2382, 3556) are also numbered across the classes, as "calc#n:class" and "calc#n:occurrence".</summary>
     private static void CopyOccurrence(NativeParams target, List<TfField> fields, ushort cls, ref Dictionary<ushort, int>? occurrences)
     {
-        if (cls is not (1801 or 3795 or 369 or 3556 or 3558 or 3950 or 2381 or 2382 or 2380 or 771)) return;
+        if (cls is not (1801 or 3795 or 369 or 1169 or 3556 or 3558 or 3950 or 2381 or 2382 or 2380 or 771)) return;
         occurrences ??= new();
         int occurrence = occurrences.TryGetValue(cls, out int seen) ? seen : 0;
         occurrences[cls] = occurrence + 1;

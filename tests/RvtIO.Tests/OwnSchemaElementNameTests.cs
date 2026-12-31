@@ -177,7 +177,7 @@ public class OwnSchemaElementNameTests
     }
 
     /// <summary>A symbol names itself in its SymbolInfo, a tile pattern type by the pattern it holds; the string near the id is that of a
-    /// neighbour.</summary>
+    /// neighbour. The Revit 2022 reading takes the SymbolInfo name as it is stored and does not know the pattern.</summary>
     [Theory]
     [InlineData("3905:m_name", "FamilySymbol", 1829, "Type A ", "Type A")]
     [InlineData("3905:m_name", "FamilySymbol", 1829, " 1", " 1")]
@@ -197,7 +197,7 @@ public class OwnSchemaElementNameTests
         }
 
         Assert.Equal(expected, ElementBuilder.ResolveElementName(15, With(true)));
-        Assert.Equal("Neighbour", ElementBuilder.ResolveElementName(15, With(false)));
+        Assert.Equal(rootClass == "TilePatternType" ? "Neighbour" : stored, ElementBuilder.ResolveElementName(15, With(false)));
     }
 
     /// <summary>A filter of a view stores its name and has no type; a view that guessed the filter as its type does not take the name away

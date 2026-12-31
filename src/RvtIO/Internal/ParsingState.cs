@@ -813,7 +813,18 @@ internal class ParsingState : JsonReadFacts
 
     public Dictionary<uint, int>? ElemRecOwningElementIds { get; set; }
     public Dictionary<uint, StairComponentSource.MembershipRoot> StairMembershipRoots { get; } = new();
+    /// <summary>Set when a partition could not be counted for stair roots, so a competing root may be missing and
+    /// the stairs keep no copies on their levels.</summary>
+    internal bool StairRootCountIncomplete { get; set; }
+    /// <summary>Owners with a root of an unknown class, such as one a failed Revit 2022 rewrite leaves. Such a root is not
+    /// counted and may compete with the root of a stair or of one of its parts, so the copies of that stair are withheld.</summary>
+    internal HashSet<uint> UncountedRootOwners { get; } = [];
     public Dictionary<uint, StairComponentSource.ElementClassRoot> OwnedElementClassRoots { get; } = new();
+    /// <summary>Stair membership roots and class roots the source-schema walk seeded, and the partition of the one root it read
+    /// of each of those elements (null in a stream read without framing). The later framed walk counts that frame once; any other
+    /// root of the element counts beside it.</summary>
+    internal HashSet<uint> SourceSchemaStairMembershipOwners { get; } = [];
+    internal Dictionary<uint, int?> SourceSchemaClassRootPartitions { get; } = [];
 
     /// <summary>Root counts taken only from framed records in the project's own block.
     /// Unlike <see cref="OwnedElementClassRoots"/>, this table does not contain seeds from the native schema index.</summary>
