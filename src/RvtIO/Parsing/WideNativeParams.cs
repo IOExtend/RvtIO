@@ -500,7 +500,13 @@ internal sealed partial class WideNativeParams
                 if (value > 0)
                 {
                     value = R22Id(value);
-                    if (value == 0) continue;      // a class the 2022 table does not know: not decided
+                    if (value == 0)
+                    {
+                        // A curve unknown to the 2022 table is not a null driver curve in Scene.
+                        if (keyed && key == "87:m_pCrv" && _walker.Class((int)c.Integer) is { } curve)
+                            np.StringFields[key] = curve.Name;
+                        continue;
+                    }
                 }
                 if (keyed) np.Fields[key] = value;
                 continue;

@@ -5,6 +5,7 @@ using RvtIO.Internal;
 using RvtIO.Lookup;
 using RvtIO.Model;
 using RvtIO.Parsing;
+using RvtIO.Scene;
 using Xunit;
 
 namespace RvtIO.Tests;
@@ -723,6 +724,46 @@ public class WideElementRecordsTests
                 .. BitConverter.GetBytes(2), .. BitConverter.GetBytes(phase), .. BitConverter.GetBytes(0L)]);
             return new([header, block], [new(101, 1, 0, header.Length), new(102, 1, header.Length, block.Length)], 8, partition);
         }
+    }
+
+    [Theory]
+    [InlineData(null, "Horizontal")]
+    [InlineData("GLine", "Horizontal")]
+    [InlineData("GArc", null)]
+    [InlineData("FutureDriveCurve", null)]
+    public void FramingOrientationUsesTheCurveClassFromTheSourceSchema(string? curve, string? expected)
+    {
+        var w = new SchemaWriter();
+        int driver = w.Add("CurveDriver", 0, Pointer("m_pCrv"));
+        string familyDriverName = TfClassNames.NameOf(1708)!;
+        int familyDriver = w.Add(familyDriverName, driver, Scalar("m_orientation", 4));
+        int instance = w.Add("FamilyInstance", 0, Pointer("m_pCurveDriver"));
+        int curveClass = curve == null ? 0 : w.Add(curve, 0);
+        var fields = new WideNativeParams(FileSchema.Parse(w.ToArray())!.Document, captureSceneMetadata: true);
+        using var payload = new MemoryStream();
+        using var writer = new BinaryWriter(payload);
+        writer.Write((ushort)instance);
+        writer.Write(21u); writer.Write((ushort)familyDriver);
+        writer.Write(curveClass == 0 ? 0u : 22u);
+        if (curveClass != 0) writer.Write((ushort)curveClass);
+        writer.Write(1);
+        byte[] bytes = payload.ToArray();
+        var walk = fields.Walker.Run(bytes, 0, bytes.Length, instance);
+        Assert.True(walk.Exact, walk.Error);
+        var native = fields.Build(walk, instance)!;
+        Assert.Equal(1, native.Fields["1708:m_orientation"]);
+        var beam = new Element
+        {
+            Id = 1, NativeRootClassName = "FamilyInstance", CategoryId = (int)BuiltInCategory.OST_StructuralFraming,
+            AssocSketchPlaneId = 2,
+            Parameters = [new Parameter { Id = (int)BuiltInParameter.STRUCTURAL_BEAM_ORIENTATION,
+                Value = native.Fields["1708:m_orientation"], StorageType = StorageType.Integer, FromNativeFields = true }],
+        };
+        ElementBuilder.ApplyFamilyPlacement(native, beam);
+        var plane = new Element { Id = 2, NativeRootClassName = "SketchPlane", SketchPlaneDatumId = 7 };
+        var document = RvtDocument.FromInfo(new RevitFileInfo { Elements = [beam, plane] });
+        var orientation = new SceneParameters(document).Read(beam, isType: false).SingleOrDefault(p => p.Name == "Orientation");
+        Assert.Equal(expected, orientation?.Value.Text);
     }
 
     // CEILING_THICKNESS of a ceiling type needs a thick one without a vertical region grid; a source geometry read says so too.
