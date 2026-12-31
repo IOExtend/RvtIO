@@ -639,8 +639,9 @@ internal sealed partial class WideNativeParams
         AddDriveLine(np, walk, rootClassId);
         AddMullionAxis(np, walk, rootClassId);
         AddColumnLevels(np, walk);
-        // The Length of a framing member is the length of its drive curve. A key of its own: the exports do not read it.
-        if (_captureSceneMetadata && rootClassId >= 0 && R22Id(rootClassId) == 1794 && CurveElementLength(walk) is { } driveLength)
+        // Scene requires an exact drive-curve length; the general curve measurement approximates ellipses with chords.
+        if (_captureSceneMetadata && rootClassId >= 0 && R22Id(rootClassId) == 1794
+            && CurveElementLength(walk, allowApproximateEllipse: false) is { } driveLength)
             np.DoubleFields[DriveLengthKey] = driveLength;
         AddFlexCurveNodes(np, walk, rootClassId);
         AddSpotDimension(np, walk, rootClassId);
@@ -808,7 +809,7 @@ internal sealed partial class WideNativeParams
     }
 
     /// <summary>Length in feet of the curve owned by a CurveElem or a FamilyInstance through its serialized driver.</summary>
-    internal double? CurveElementLength(WideBlockWalker.Walk walk)
+    internal double? CurveElementLength(WideBlockWalker.Walk walk, bool allowApproximateEllipse = true)
     {
         if (!walk.Exact || walk.QueueLinks is not { } links || links.Count != walk.Queue.Count) return null;
         int driver = FindOwnedObject(-1, "m_pCurveDriver");
@@ -822,7 +823,8 @@ internal sealed partial class WideNativeParams
             "GLine" => Math.Abs(end - start),
             "GArc" when ReadValue("m_radius") is > 0 and double radius
                 => TfBlockDeserializer.MeasureCurveArc(start, end, radius),
-            "GEllipse" when ReadValue("m_xLen") is > 0 and double xRadius && ReadValue("m_yLen") is > 0 and double yRadius
+            "GEllipse" when allowApproximateEllipse && ReadValue("m_xLen") is > 0 and double xRadius
+                && ReadValue("m_yLen") is > 0 and double yRadius
                 => TfBlockDeserializer.MeasureCurveEllipse(start, end, xRadius, yRadius),
             _ => 0,
         };
