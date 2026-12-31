@@ -479,6 +479,8 @@ internal class ParsingState : JsonReadFacts
         OwnWallCutoutSteps { get; } = new();
     public Dictionary<uint, (int[] Instances, CurveDriverData Axis, int CrossSection)> OwnSourceWallPrimaryCuts { get; } = new();
     public Dictionary<uint, double> OwnSourceBasicWallWidths { get; } = new();
+    /// <summary>Wall types whose width in <see cref="OwnSourceBasicWallWidths"/> spans a grid with wall sweeps.</summary>
+    public HashSet<uint> OwnSourceSweptBasicWallTypes { get; } = new();
     public Dictionary<uint, string> OwnSourceIfcSymbolNames { get; } = new();
     /// <summary>Profile helper cell of each own wall root (<see cref="TfBlockDeserializer.ExtractOwnWallHelperInput"/>);
     /// a repeated root block clears the value.</summary>

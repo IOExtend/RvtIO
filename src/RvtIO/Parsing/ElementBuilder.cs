@@ -7961,9 +7961,10 @@ internal static partial class ElementBuilder
         foreach (var element in elements)
         {
             element.ValidatedWallTypeThicknessFeet = null;
-            // The type keeps its width whether or not a wall is linked to it.
+            // The type keeps its width whether or not a wall is linked to it. A swept envelope still measures the walls below,
+            // but one of its boundaries can be a sweep's, so it is no width of the type.
             element.ValidatedBasicWallTypeWidthFeet = element.Id > 0 && !element.IsBlockOnly && unique.ContainsKey(element.Id)
-                ? TypeWidth(element.Id) : null;
+                && !state.OwnSourceSweptBasicWallTypes.Contains((uint)element.Id) ? TypeWidth(element.Id) : null;
         }
         int applied = 0;
         foreach (var element in elements)

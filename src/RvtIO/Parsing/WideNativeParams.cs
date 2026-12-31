@@ -354,7 +354,7 @@ internal sealed partial class WideNativeParams
         if (walk.Captures.Where(c => c.QueueIndex == index && c.Key == VerticalStructure).Take(2).ToArray()
                 is [{ TargetQueueIndex: int gridOwner }])
         {
-            gridHasSweeps = walk.Captures.Any(c => c.QueueIndex == gridOwner && c.Key == HostStructureKeyPrefix + "m_wallSweeps#" && c.Integer > 0);
+            gridHasSweeps = HasWallSweeps(walk, gridOwner);
             var across = new List<double>();
             foreach (var record in walk.Records)
             {
@@ -371,6 +371,12 @@ internal sealed partial class WideNativeParams
         }
         return new(raw.ToArray(), variable, shell, verticalIsNull, isThick, gridWidth, gridWidthWhole, gridHasSweeps);
     }
+
+    /// <summary>Whether a vertical region structure of the record stores wall sweeps, of the one at a queue position when given:
+    /// a boundary of its grid can then be a sweep's and not a layer's.</summary>
+    internal static bool HasWallSweeps(WideBlockWalker.Walk walk, int? queueIndex = null) =>
+        walk.Captures.Any(c => (queueIndex == null || c.QueueIndex == queueIndex)
+            && c.Key == HostStructureKeyPrefix + "m_wallSweeps#" && c.Integer > 0);
 
     /// <summary>What <see cref="HostTypeStructure"/> reads of a host type.</summary>
     internal readonly record struct HostStructure(RawCompoundStructureLayer[] Layers, int? VariableLayerIndex,
