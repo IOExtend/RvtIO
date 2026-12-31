@@ -64,6 +64,8 @@ internal static partial class WallHeightWriter
         var globals = new HashSet<long>();
         var wallTypes = new HashSet<long>();
         var related = new HashSet<ulong>();
+        // Dependents whose header record belongs to no element in the element table.
+        var unlistedRelated = new HashSet<ulong>();
         var openingDependents = new HashSet<long>();
         var warnings = new Dictionary<long, byte[]>();
         ulong highestStoredOwner = 0;
@@ -81,6 +83,8 @@ internal static partial class WallHeightWriter
                 highestStoredOwner = Math.Max(highestStoredOwner, record.Owner);
             int classTag = record.Body.Length >= sizeof(ushort) ? BinaryPrimitives.ReadUInt16LittleEndian(record.Body.Span) : -1;
             string? name = walker.Class(classTag)?.Name;
+            // Only a record of an element in the current element table confirms that element; any other record may still belong to the project.
+            bool listed = elementIds.Contains((long)record.Owner);
             if (record.Owner == owner && !records.TryAdd(record.Channel, (partition, record.Body.ToArray())))
                 throw ParameterWriter.Unverified("The wall has duplicate project records.");
 
@@ -92,14 +96,15 @@ internal static partial class WallHeightWriter
                 else
                 {
                     long? category = UserParameterWriter.Integer(header, All + "ElementHeader.m_categroryId");
-                    hasSpatialContext |= category is (int)BuiltInCategory.OST_Rooms or (int)BuiltInCategory.OST_MEPSpaces
+                    bool spatial = category is (int)BuiltInCategory.OST_Rooms or (int)BuiltInCategory.OST_MEPSpaces
                         or (int)BuiltInCategory.OST_Areas;
-                    mayHaveSpatialContext |= category is null;
+                    hasSpatialContext |= listed && spatial;
+                    mayHaveSpatialContext |= category is null || spatial && !listed;
                     if (!hasOtherWall && category is null or (int)BuiltInCategory.OST_Walls)
                     {
                         long? elementClass = UserParameterWriter.Integer(header, All + "ClassDefinitionRef.m_ref");
                         int headerClass = elementClass is >= 0 and <= ushort.MaxValue and long tag ? (int)tag : -1;
-                        hasOtherWall |= walker.IsA(headerClass, "VWall");
+                        hasOtherWall |= listed && walker.IsA(headerClass, "VWall");
                         mayHaveOtherWall |= !walker.IsA(headerClass, "WallType");
                     }
                     foreach (var parent in header.Captures.Where(c => c.Kind == WideBlockWalker.CaptureKind.Integer
@@ -107,7 +112,11 @@ internal static partial class WallHeightWriter
                             || c.DeclaringClass == "ElementRegenerationInfo" && c.Field == "m_otherElementId")))
                     {
                         if (parent.Integer == edit.ElementId)
+                        {
                             related.Add(record.Owner);
+                            if (!listed)
+                                unlistedRelated.Add(record.Owner);
+                        }
                         if (openingEdit is { } opened && record.Owner != (ulong)opened.ElementId && parent.Integer == opened.ElementId)
                             openingDependents.Add((long)record.Owner);
                     }
@@ -115,15 +124,16 @@ internal static partial class WallHeightWriter
             }
             if (record.Channel == ElementChannel)
             {
-                hasOtherWall = hasOtherWall || (record.Owner != owner && walker.IsA(classTag, "VWall"));
-                mayHaveOtherWall |= record.Owner != owner && name is null;
-                hasSpatialContext |= name is "LevelRoomPlan" or "EnergyAnalysisSpaceElem";
-                mayHaveSpatialContext |= name is null;
+                bool otherWall = record.Owner != owner && walker.IsA(classTag, "VWall");
+                hasOtherWall |= listed && otherWall;
+                mayHaveOtherWall |= record.Owner != owner && (name is null || otherWall && !listed);
+                hasSpatialContext |= listed && name is "LevelRoomPlan" or "EnergyAnalysisSpaceElem";
+                mayHaveSpatialContext |= name is null || !listed && name is "LevelRoomPlan" or "EnergyAnalysisSpaceElem";
                 if (!hasSpatialContext && walker.IsA(classTag, "AreaPlanTopologiesInterface"))
                 {
                     var body = record.Body.ToArray();
                     long? topologies = PlanTopologyCount(planWalker.Run(body, 0, body.Length, classTag), planWalker);
-                    hasSpatialContext = topologies > 0;
+                    hasSpatialContext = listed && topologies > 0;
                     mayHaveSpatialContext |= topologies is not 0;
                 }
             }
@@ -228,7 +238,7 @@ internal static partial class WallHeightWriter
             throw new RvtWriteRefusedException("invalid-parameter-value", "The wall would extend beyond the verified model coordinate range.");
 
         bool moveOpenings = levelMove is not null || openingEdit is not null;
-        var openings = ReadOpenings(wall, walker, interval, edit.ElementId, related, openingRecords, moveOpenings);
+        var openings = ReadOpenings(wall, walker, interval, edit.ElementId, related, unlistedRelated, openingRecords, moveOpenings);
         if ((openingOnlyLevel && openings.Count == 0)
             || (openingEdit is { } target && !openings.Any(o => OpeningId(o) == target.ElementId)))
             throw Layout();
@@ -476,13 +486,16 @@ internal static partial class WallHeightWriter
         topElevation + topOffset - baseOffset - baseElevation;
 
     private static IReadOnlyList<OpeningInterval> ReadOpenings(Archive wall, WideBlockWalker walker, HeightInterval height,
-        long owner, IReadOnlySet<ulong> related, IReadOnlyDictionary<long, byte[]?> openingRecords, bool moveOpenings)
+        long owner, IReadOnlySet<ulong> related, IReadOnlySet<ulong> unlisted, IReadOnlyDictionary<long, byte[]?> openingRecords,
+        bool moveOpenings)
     {
         int[] steps = wall.Nodes("WallRectOpeningGStep").ToArray();
         var cutOwners = steps.Select(step => (ulong)wall.Integer(step, "WallCutoutGStepBase.m_instId")).ToHashSet();
         if (steps.Length != cutOwners.Count || !related.SetEquals(cutOwners))
             throw Dependencies(related.Except(cutOwners).Order().ToArray() is [var first, ..]
-                ? $"element {first} depends on it and has no matching rectangular opening cut in the wall record"
+                ? unlisted.Contains(first)
+                    ? $"a project record that may belong to element {first} depends on it and has no matching rectangular opening cut in the wall record"
+                    : $"element {first} depends on it and has no matching rectangular opening cut in the wall record"
                 : "its opening cuts do not match the openings that depend on it");
         if (steps.Length == 0)
             return [];

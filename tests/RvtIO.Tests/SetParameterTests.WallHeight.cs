@@ -26,7 +26,9 @@ public sealed partial class SetParameterTests
     private sealed record WallFixture(double Base = 0, double Height = 10, bool JoinsEnabled = false, bool OtherWall = false,
         int RoomBounding = 0, bool Room = false, WallDependent Dependent = WallDependent.None, bool Opening = false,
         bool OpeningWarning = false, bool Structural = false, int DesignOption = -1, bool EarlierRecord = false,
-        bool Grouped = false, bool LevelTop = false, bool OpeningCut = true, bool Unresolved = false);
+        bool Grouped = false, bool LevelTop = false, bool OpeningCut = true, bool Unresolved = false,
+        // Leaves the room, the other wall and the dependent out of Global/ElemTable; their project records are still written.
+        bool Unlisted = false);
 
     [Theory]
     [InlineData(false, false)]
@@ -138,6 +140,24 @@ public sealed partial class SetParameterTests
             new(WallId, (int)BuiltInParameter.WALL_USER_HEIGHT_PARAM, "4.99945 ft"),
             "The opening may change topology at the requested height.");
 
+    [Fact]
+    public void NamesAnUnlistedRoomAsAPossibleRoomWhenItsRecordIsNotInTheElementTable() =>
+        AssertWallRefused(new WallFixture(RoomBounding: 1, Room: true, Unlisted: true),
+            new(WallId, (int)BuiltInParameter.WALL_USER_HEIGHT_PARAM, "12 ft"),
+            "it is Room Bounding and the project has a record that may hold rooms, spaces, areas or spatial topology.");
+
+    [Fact]
+    public void NamesAnUnlistedWallAsAPossibleWallWhenItsRecordIsNotInTheElementTable() =>
+        AssertWallRefused(new WallFixture(JoinsEnabled: true, OtherWall: true, Unlisted: true),
+            new(WallId, (int)BuiltInParameter.WALL_BASE_OFFSET, "1.5 ft"),
+            "The wall allows a join at one of its ends and the project has a record that may be another wall. Both end joins must be disabled.");
+
+    [Fact]
+    public void NamesAnUnlistedDependentAsAPossibleDependentWhenItsRecordIsNotInTheElementTable() =>
+        AssertWallRefused(new WallFixture(Dependent: WallDependent.Linked, Unlisted: true),
+            new(WallId, (int)BuiltInParameter.WALL_BASE_OFFSET, "1.5 ft"),
+            $"a project record that may belong to element {WallDependentId} depends on it and has no matching rectangular opening cut in the wall record.");
+
     private void AssertWallRefused(WallFixture fixture, RvtParameterEdit edit, string message,
         string kind = "unverified-parameter-storage")
     {
@@ -228,11 +248,12 @@ public sealed partial class SetParameterTests
             info.Write(RvtWriterTests.BuildBasicFileInfoBytes(2022));
         using (var formats = root.CreateStorage("Formats").CreateStream("Latest"))
             formats.Write(PagedStreamCodec.Encode([], schema.Bytes));
-        byte[] table = new byte[6 + 28 * elements.Count];
+        var listed = elements.Where(e => !fixture.Unlisted || e.Id is not (WallRoomId or OtherWallId or WallDependentId)).ToList();
+        byte[] table = new byte[6 + 28 * listed.Count];
         table[0] = (byte)schema.Tag["ElemTable"];
-        table[2] = (byte)elements.Count;
-        for (int i = 0; i < elements.Count; i++)
-            BinaryPrimitives.WriteInt32LittleEndian(table.AsSpan(6 + 28 * i), (int)elements[i].Id);
+        table[2] = (byte)listed.Count;
+        for (int i = 0; i < listed.Count; i++)
+            BinaryPrimitives.WriteInt32LittleEndian(table.AsSpan(6 + 28 * i), (int)listed[i].Id);
         using (var elemTable = root.CreateStorage("Global").CreateStream("ElemTable"))
             elemTable.Write(PagedStreamCodec.Encode(new byte[8], table));
 
