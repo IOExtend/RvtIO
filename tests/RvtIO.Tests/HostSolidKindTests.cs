@@ -227,7 +227,10 @@ public class HostSolidKindTests
 
     private static Element Measure(string recordClass, BuiltInCategory category, GeometryData geometry, Action<ParsingState>? set = null)
     {
-        var element = new Element { Id = 1, NativeRootClassName = recordClass, CategoryId = (int)category, Geometry = geometry, CutOutSteps = [] };
+        var element = new Element
+        {
+            Id = 1, NativeRootClassName = recordClass, CategoryId = (int)category, Geometry = geometry, CutOutSteps = new HostCutSteps(),
+        };
         var state = new ParsingState();
         set?.Invoke(state);
         ElementBuilder.MeasureHostSolids(element, state);

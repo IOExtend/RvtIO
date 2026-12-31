@@ -8,7 +8,7 @@ namespace RvtIO.Parsing;
 
 internal static partial class ElementBuilder
 {
-    private const ushort CutoutStepClassId = 4137, CutPairStepClassId = 977, EmbedWallStepClassId = 4138, ShadowCutoutStepClassId = 4155;
+    private const ushort CutoutStepClassId = 4137;
 
     /// <summary>The volume of a framing member or column at the Medium detail level, where its section can differ from the drawn one.
     /// That level comes from the decoded blocks, which are at hand only while the element is built.</summary>
@@ -39,13 +39,6 @@ internal static partial class ElementBuilder
             : planar && solids.Count == 1 && geometry.GhostNodes is not { Count: > 0 } && faces.All(face => face.GeometryNode >= 0)
                 && geometry.NodeMeasures?.Any(measure => measure.Volume < 0) != true ? SolidQuantities.OfAllSolids(geometry)?.Volume : null;
     }
-
-    /// <summary>
-    /// Whether a step of the cut-out history removes material from its host: an inserted element's cut, or a pair step with another
-    /// host that opens it (CutPairGStep, EmbedWallGStep, ShadowCutoutGStep, as the IFC export reads them). A cleanup join does not.
-    /// </summary>
-    private static bool RemovesMaterial((ushort ClassId, int ElementId, bool Cutout) step) =>
-        step.Cutout || step.ClassId is CutPairStepClassId or EmbedWallStepClassId or ShadowCutoutStepClassId;
 
     private static bool IsMember(Element element) => (BuiltInCategory?)element.CategoryId is
         BuiltInCategory.OST_StructuralFraming or BuiltInCategory.OST_StructuralColumns;
@@ -97,7 +90,7 @@ internal static partial class ElementBuilder
                 element.SolidSizes = new(volume, width is double validatedWidth ? WallArea(geometry, validatedWidth,
                     evenSidesOnly: cuts == null || cuts.Exists(step => step.Cutout && step.ClassId == CutoutStepClassId)) : null);
         }
-        else if (slab) element.SolidSizes = SlabSizes(geometry, solids, volume, uncut: cuts != null && !cuts.Exists(RemovesMaterial),
+        else if (slab) element.SolidSizes = SlabSizes(geometry, solids, volume, uncut: cuts is HostCutSteps { MayCutOutline: false },
             elevations: state.ProjectBasePointElevation() is double z && Math.Abs(z) <= 1e-9);
         else if (member) element.SolidSizes = new(volume)
         {
@@ -331,6 +324,20 @@ internal static partial class ElementBuilder
 
         static bool IsParallel(double[] a, double[] b) => Math.Abs(a[0] * b[0] + a[1] * b[1]) > 1 - 1e-6;
     }
+}
+
+/// <summary>The steps of a host's cut-out history that name another element, with the proof a scene needs about all of its
+/// steps, also those the list leaves out.</summary>
+internal sealed class HostCutSteps : List<(ushort ClassId, int ElementId, bool Cutout)>
+{
+    // Only a cleanup join is known to leave the outline of its host as it is.
+    private const int CleanPairStepClassId = 677;
+
+    /// <summary>True when a step of the cut-out phases is not known to leave the outline of the host as it is.</summary>
+    public bool MayCutOutline { get; set; }
+
+    /// <summary>Takes note of one step of the cut-out phases by its Revit 2022 class number, 0 for a class that has none.</summary>
+    public void Classify(int classId) => MayCutOutline |= classId != CleanPairStepClassId;
 }
 
 /// <summary>Volume, area, perimeter, thickness and the elevations of the top and bottom faces, in internal units; null where unknown.</summary>

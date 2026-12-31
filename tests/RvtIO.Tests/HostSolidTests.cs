@@ -117,16 +117,23 @@ public class HostSolidTests
     }
 
     [Theory]
-    [InlineData((ushort)977, false)]
-    [InlineData((ushort)4138, false)]
+    // a cut pair and an embedded wall open the floor; a cut by sketch, listed by no step, notches it
+    [InlineData(977, false)]
+    [InlineData(4138, false)]
+    [InlineData(982, false)]
+    // a step of a class that Revit 2022 does not have
+    [InlineData(0, false)]
     // a cleanup join leaves the outline of the floor as it is
-    [InlineData((ushort)677, true)]
-    public void SlabWithAPairStepThatOpensItHasNoPerimeter(ushort classId, bool perimeter)
+    [InlineData(677, true)]
+    public void SlabHasAPerimeterOnlyWhereNoStepCanCutIt(int classId, bool perimeter)
     {
+        var steps = new HostCutSteps();
+        steps.Classify(677);
+        steps.Classify(classId);
         var floor = new Element
         {
             Id = 1, NativeRootClassName = "Floor", CategoryId = (int)BuiltInCategory.OST_Floors, Geometry = Box(10, 4, 1, volume: 40),
-            CutOutSteps = [(classId, 2, false)],
+            CutOutSteps = steps,
         };
         ElementBuilder.MeasureHostSolids(floor, new ParsingState());
         double? expected = perimeter ? 28 : null;
@@ -467,7 +474,16 @@ public class HostSolidTests
         bool? cutout = false, BuiltInCategory category = BuiltInCategory.OST_Floors, double? layerSum = null, bool releaseRecords = false)
     {
         var element = new Element { Id = 1, NativeRootClassName = recordClass, CategoryId = (int)category, Geometry = geometry };
-        if (cutout is { } cut) element.CutOutSteps = cut ? [(4137, 2, true)] : [];
+        if (cutout is { } cut)
+        {
+            var steps = new HostCutSteps();
+            if (cut)
+            {
+                steps.Classify(4137);
+                steps.Add((4137, 2, true));
+            }
+            element.CutOutSteps = steps;
+        }
         var state = new ParsingState();
         state.SystemOccurrenceTypeIds[1] = (1, 3524, (int)Type);
         if ((layerSum ?? width) is > 0 and var thickness)

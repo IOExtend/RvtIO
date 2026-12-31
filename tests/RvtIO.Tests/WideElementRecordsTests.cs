@@ -112,7 +112,10 @@ public class WideElementRecordsTests
             int step = w.Add("GeomStep", 0, ("m_pElem", 0x0E, 0x03, 0));
             int cutout = w.Add("WallCutoutGStepBase", step, Ref("m_instId", elementId));
             w.Add("WallCutoutGStep", cutout);
-            w.Add("PairBaseGStep", step, Ref("m_otherId", elementId));
+            int pairStep = w.Add("PairBaseGStep", step, Ref("m_otherId", elementId));
+            w.Add("CutPairGStep", pairStep);
+            w.Add("CleanPairGStep", pairStep);
+            w.Add("CutoutSketchGStep", step);
             int host = w.Add("HostObj", element);
             foreach (string name in new[] { "Floor", "Ceiling", "BuildingPad" }) w.Add(name, host);
         }
@@ -890,14 +893,42 @@ public class WideElementRecordsTests
     [InlineData("HostObj", false)]
     public void ASceneReadKeepsTheCutHistoryOfASlab(string recordClass, bool kept)
     {
+        var (state, _) = ReadSlab(recordClass, "WallCutoutGStep");
+
+        Assert.Equal(kept, state.HostCutOutSteps.ContainsKey(1));
+        if (!kept) return;
+        var step = Assert.Single(state.HostCutOutSteps[1]);
+        Assert.Equal((31, true), (step.ElementId, step.Cutout));
+        Assert.Same(state.HostCutOutSteps[1], ElementBuilder.CreateElemTableElement(1, 0, state, []).CutOutSteps);
+    }
+
+    // Every step of the cut-out phases counts, also one that names no other element and so is not listed.
+    [Theory]
+    [InlineData("WallCutoutGStep", 1, true)]
+    [InlineData("CutPairGStep", 1, true)]
+    [InlineData("CutoutSketchGStep", 0, true)]
+    [InlineData("CleanPairGStep", 1, false)]
+    public void ASceneReadTellsWhetherAStepCanCutASlab(string stepClass, int listed, bool mayCut)
+    {
+        var (state, _) = ReadSlab("Floor", stepClass);
+
+        var steps = Assert.IsType<HostCutSteps>(state.HostCutOutSteps[1]);
+        Assert.Equal((listed, mayCut), (steps.Count, steps.MayCutOutline));
+    }
+
+    // One floor whose cut-out phase holds one step of the class, read as a scene reads source geometry.
+    private static (ParsingState State, Ids Ids) ReadSlab(string recordClass, string stepClass)
+    {
         var (stream, ids) = BuildSchema(model: true, slab: true);
         var schema = FileSchema.Parse(stream)!;
         byte[] Id(string name) => BitConverter.GetBytes((ushort)schema.ByName(name)!.Id);
         var header = Record(ids, 1, [], -2000032);
+        // the back reference of the step, then the element it names where its class has one
+        byte[] named = stepClass == "CutoutSketchGStep" ? [] : BitConverter.GetBytes(31L);
         var block = Frame(1, 0, [.. Id(recordClass), .. BitConverter.GetBytes(1L),
             .. BitConverter.GetBytes(uint.MaxValue), .. Id("GeomStepList"),
-            .. BitConverter.GetBytes(1), .. BitConverter.GetBytes(uint.MaxValue), .. Id("WallCutoutGStep"),
-            .. BitConverter.GetBytes(0), .. BitConverter.GetBytes(0), .. BitConverter.GetBytes(2), .. BitConverter.GetBytes(31L)]);
+            .. BitConverter.GetBytes(1), .. BitConverter.GetBytes(uint.MaxValue), .. Id(stepClass),
+            .. BitConverter.GetBytes(0), .. BitConverter.GetBytes(0), .. BitConverter.GetBytes(2), .. named]);
         var part = new PartitionFraming.Framed([header, block],
             [new(101, 1, 0, header.Length), new(102, 1, header.Length, block.Length)], 8, 1);
         var state = new ParsingState { AllKnownIds = [1], ReadSourceSceneGeometry = true, KeepExportProvenance = false };
@@ -905,12 +936,7 @@ public class WideElementRecordsTests
         using var root = OpenMcdf.RootStorage.Create(container, OpenMcdf.Version.V3);
 
         RvtFileReader.ReadWideElementIndex(root, state, [part.Segments], [part], schema, null, readSceneGeometry: true, sceneOnly: true);
-
-        Assert.Equal(kept, state.HostCutOutSteps.ContainsKey(1));
-        if (!kept) return;
-        var step = Assert.Single(state.HostCutOutSteps[1]);
-        Assert.Equal((31, true), (step.ElementId, step.Cutout));
-        Assert.Same(state.HostCutOutSteps[1], ElementBuilder.CreateElemTableElement(1, 0, state, []).CutOutSteps);
+        return (state, ids);
     }
 
     // The IFC export of this layout takes the parts of a stair from sources of its own.

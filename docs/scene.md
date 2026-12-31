@@ -215,7 +215,8 @@ place of the stored one; where its solids cannot be measured the stored one stay
 releases a member drawn as a placed symbol has none, and one whose shape differs by detail level has the volume of the Medium level in
 Revit 2022 and none in the rest.
 `Area` needs flat faces, and a wall the thickness of its type between two sides. `Perimeter` needs a slab without holes that nothing
-cuts; one whose cut history was not decoded has none. The `Thickness` of a roof is the one of the layers of its type, where they are read.
+cuts: one whose cut history was not decoded, or holds a cut-out step other than a cleanup join, has none. The `Thickness` of a roof
+is the one of the layers of its type, where they are read.
 The elevations of a slab are listed only when the project base point is at elevation zero. For a stepped slab, the cap-derived values are
 omitted when finding the upper and lower faces would exceed the measurement work limit.
 

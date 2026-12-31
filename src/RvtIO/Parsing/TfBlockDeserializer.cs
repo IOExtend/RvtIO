@@ -3864,10 +3864,10 @@ internal static partial class TfBlockDeserializer
         byte[] d, int blockStart, uint dataSize, ushort classId,
         out List<(ushort ClassId, int ElementId, bool Cutout)>? steps)
     {
-        steps = new List<(ushort ClassId, int ElementId, bool Cutout)>();
+        var listed = new HostCutSteps();
         var cutters = ExtractCuttingElementIdsCore(
-            d, blockStart, dataSize, classId, collectDiagnostic: false, out _, steps);
-        if (cutters == null) steps = null;
+            d, blockStart, dataSize, classId, collectDiagnostic: false, out _, listed);
+        steps = cutters == null ? null : listed;
         return cutters;
     }
 
@@ -3886,7 +3886,7 @@ internal static partial class TfBlockDeserializer
         {
             var (mode, lastFlipped) = pending.Dequeue();
             var search = new StepLayoutSearch { Mode = mode };
-            var steps = new List<(ushort ClassId, int ElementId, bool Cutout)>();
+            var steps = new HostCutSteps();
             if (ExtractCuttingElementIdsCore(
                     d, blockStart, dataSize, classId, collectDiagnostic: false, out _, steps, search) != null)
                 return steps;
@@ -3931,7 +3931,7 @@ internal static partial class TfBlockDeserializer
     private static List<uint>? ExtractCuttingElementIdsCore(
         byte[] d, int blockStart, uint dataSize, ushort classId,
         bool collectDiagnostic, out string? diagnostic,
-        List<(ushort ClassId, int ElementId, bool Cutout)>? steps = null,
+        HostCutSteps? steps = null,
         StepLayoutSearch? search = null)
     {
         diagnostic = null;
@@ -4125,6 +4125,7 @@ internal static partial class TfBlockDeserializer
                     {
                         foreach (int index in tracked)
                         {
+                            steps.Classify(queue[index].Cls);
                             bool cutout = IsSubclassOf(queue[index].Cls, 1793);
                             if (cutout || IsSubclassOf(queue[index].Cls, 678))
                                 steps.Add((queue[index].Cls, cutout
