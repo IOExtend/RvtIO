@@ -29,7 +29,8 @@ public sealed partial class SetParameterTests
         bool Grouped = false, bool LevelTop = false, bool OpeningCut = true, bool Unresolved = false,
         // Leaves the room, the other wall and the dependent out of Global/ElemTable; their project records are still written.
         bool Unlisted = false,
-        // A later save in Partitions/1 holds a second copy of the dependent; the plan topology counts are one per saved copy.
+        // A later save in Partitions/1 holds a second copy of the dependent. Plan topology counts are one per saved copy;
+        // -1 stands for an unrecognized element body, not a stored count.
         WallDependent Resaved = WallDependent.None, int[]? PlanTopologies = null);
 
     [Theory]
@@ -187,17 +188,40 @@ public sealed partial class SetParameterTests
     [InlineData(new[] { 1, 1 }, true)]
     [InlineData(new[] { 1, 0 }, false)]
     [InlineData(new[] { 0, 1 }, false)]
-    public void ClaimsSavedTopologiesOnlyWhenEveryStoredCopyHoldsOne(int[] counts, bool confirmed) =>
-        AssertWallRefused(new WallFixture(RoomBounding: 1, PlanTopologies: counts),
+    [InlineData(new[] { 1, 2 }, true)]
+    [InlineData(new[] { 1, -1 }, false)]
+    [InlineData(new[] { -1, 1 }, false)]
+    public void ClaimsSavedTopologiesOnlyWhenEveryStoredCopyHoldsOne(int[] counts, bool confirmed)
+    {
+        string source = CreateWallSource(new WallFixture(RoomBounding: 1, PlanTopologies: counts));
+        if (counts is [var earlier, var later] && earlier != later)
+        {
+            using var root = RootStorage.OpenRead(source);
+            var reader = new RvtFileReader(new RvtReaderOptions { ResolveCurrentCopies = true });
+            reader.DecompressPartitions(root, null, out _, out _, out _, out bool stale, out var routing);
+            Assert.True(stale);
+            Assert.Equal(1, routing.Current![(ulong)WallTopologiesId]);
+        }
+
+        AssertWallRefused(source,
             new(WallId, (int)BuiltInParameter.WALL_BASE_OFFSET, "1.5 ft"),
             confirmed
                 ? "it is Room Bounding and the project has rooms, spaces, areas or saved spatial topology."
                 : "it is Room Bounding and the project has a record that may hold rooms, spaces, areas or spatial topology.");
+    }
+
+    [Fact]
+    public void ClaimsSavedTopologyDespiteAnUnrecognizedBodyOfAnotherElement() =>
+        AssertWallRefused(new WallFixture(RoomBounding: 1, Unresolved: true, PlanTopologies: [1]),
+            new(WallId, (int)BuiltInParameter.WALL_BASE_OFFSET, "1.5 ft"),
+            "it is Room Bounding and the project has rooms, spaces, areas or saved spatial topology.");
 
     private void AssertWallRefused(WallFixture fixture, RvtParameterEdit edit, string message,
+        string kind = "unverified-parameter-storage") => AssertWallRefused(CreateWallSource(fixture), edit, message, kind);
+
+    private void AssertWallRefused(string source, RvtParameterEdit edit, string message,
         string kind = "unverified-parameter-storage")
     {
-        string source = CreateWallSource(fixture);
         byte[] original = SHA256.HashData(File.ReadAllBytes(source));
 
         var error = Assert.Throws<RvtWriteRefusedException>(() => RvtWriter.SetParameters(source, Output, [edit]));
@@ -273,7 +297,7 @@ public sealed partial class SetParameterTests
                 link == WallDependent.Linked ? [WallId] : []), PlainElementBody("DependentElem", WallDependentId), Dummy());
         (long Id, byte[] Header, byte[] Element, byte[] Geometry) Topologies(int count) =>
             (WallTopologiesId, HeaderBody(BuiltInCategory.OST_GenericModel, "AreaPlanTopologiesInterface", []),
-                PlanTopologiesBody(count), Dummy());
+                count == -1 ? Pack(w => w.Write((ushort)0x7000)) : PlanTopologiesBody(count), Dummy());
 
         if (fixture.Dependent != WallDependent.None)
             elements.Add(Dependent(fixture.Dependent));
@@ -296,9 +320,15 @@ public sealed partial class SetParameterTests
         byte[] table = new byte[6 + 28 * listed.Count];
         table[0] = (byte)schema.Tag["ElemTable"];
         table[2] = (byte)listed.Count;
+        bool resavedTopologies = fixture.PlanTopologies is [_, _];
         for (int i = 0; i < listed.Count; i++)
+        {
             BinaryPrimitives.WriteInt32LittleEndian(table.AsSpan(6 + 28 * i), (int)listed[i].Id);
-        using (var elemTable = root.CreateStorage("Global").CreateStream("ElemTable"))
+            if (resavedTopologies && listed[i].Id == WallTopologiesId)
+                BinaryPrimitives.WriteInt32LittleEndian(table.AsSpan(6 + 28 * i + 12), 15); // last modification episode
+        }
+        var global = root.CreateStorage("Global");
+        using (var elemTable = global.CreateStream("ElemTable"))
             elemTable.Write(PagedStreamCodec.Encode(new byte[8], table));
 
         var partitions = root.CreateStorage("Partitions");
@@ -323,6 +353,14 @@ public sealed partial class SetParameterTests
             resaved.Add(Topologies(later));
         if (resaved.Count > 0)
             WritePartition("1", resaved);
+        if (resavedTopologies)
+        {
+            byte[] increments = RecordRoutingTests.Table(
+                [(10, elements.Count, [(-1, elements.Count)]), (20, resaved.Count, [(-1, resaved.Count)])]);
+            BinaryPrimitives.WriteUInt16LittleEndian(increments, schema.Tag["DocumentIncrementTable"]);
+            using var stream = global.CreateStream("DocumentIncrementTable");
+            stream.Write(PagedStreamCodec.Encode(new byte[8], increments));
+        }
         if (fixture.EarlierRecord)
         {
             byte[] wall = elements[0].Element;
@@ -430,6 +468,15 @@ public sealed partial class SetParameterTests
         Add("WallRectOpeningWarning", null, Ids("m_elemIds"));
         Add("PostedWarningElem", "Element", Own("m_failure"));
         Add("SerializedDummy", null);
+        Add("EpisodeId", null, Int("m_id"));
+        Add("DocumentIncrementVersion", null, Int("m_causedByIncrementNumber"), Int("m_totalElements"));
+        Add("DocumentIncrement", null, Inline("m_incrementVersions", "DocumentIncrementVersion", 0x50),
+            new Fld("m_userName", 8, 0x60), Inline("m_greatest", "EpisodeId"), Int("m_totalEpisodes"), Int("m_totalElements"),
+            new Fld("m_overwrite", 1));
+        const string permutationPair = "std::pair< EpisodeId, int >";
+        Add(permutationPair, null, Inline("first", "EpisodeId"), Int("second"));
+        Add("DocumentIncrementTable", null, Inline("m_increments", "DocumentIncrement", 0x50),
+            Inline("m_localIncrements", "DocumentIncrement", 0x50), Inline("m_permutation", permutationPair, 0x50));
         var tags = Tags(2022);
         for (int id = 12 + tag.Count; id < tags.ContentKey; id++)
             Add("Filler" + id, null);

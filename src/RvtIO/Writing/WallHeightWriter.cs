@@ -138,13 +138,19 @@ internal static partial class WallHeightWriter
                 mayHaveOtherWall |= record.Owner != owner && (name is null || otherWall && !listed);
                 hasSpatialContext |= listed && name is "LevelRoomPlan" or "EnergyAnalysisSpaceElem";
                 mayHaveSpatialContext |= name is null || !listed && name is "LevelRoomPlan" or "EnergyAnalysisSpaceElem";
-                if (!hasSpatialContext && walker.IsA(classTag, "AreaPlanTopologiesInterface"))
+                if (!hasSpatialContext)
                 {
-                    var body = record.Body.ToArray();
-                    long? topologies = PlanTopologyCount(planWalker.Run(body, 0, body.Length, classTag), planWalker);
+                    bool holdsTopology = false;
+                    if (walker.IsA(classTag, "AreaPlanTopologiesInterface"))
+                    {
+                        var body = record.Body.ToArray();
+                        long? topologies = PlanTopologyCount(planWalker.Run(body, 0, body.Length, classTag), planWalker);
+                        holdsTopology = topologies > 0;
+                        mayHaveSpatialContext |= topologies is not 0;
+                    }
+                    // An unrecognized or different body can be the current copy of this owner.
                     if (listed)
-                        listedTopologies[record.Owner] = topologies > 0 && listedTopologies.GetValueOrDefault(record.Owner, true);
-                    mayHaveSpatialContext |= topologies is not 0;
+                        listedTopologies[record.Owner] = holdsTopology && listedTopologies.GetValueOrDefault(record.Owner, true);
                 }
             }
             if (record.Channel == ElementChannel && elementIds.Contains((long)record.Owner))
