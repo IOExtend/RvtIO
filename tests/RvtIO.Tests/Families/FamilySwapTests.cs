@@ -31,7 +31,7 @@ public class FamilySwapTests
     private static (NestedShape? Shape, NestedFamilyData Chosen) Swap(double savedDepth = 3, double? chosenDepth = 3,
         string widthName = "Width", bool twice = false, bool otherBinding = false, bool finished = false, bool finishGiven = false,
         bool turned = false, string other = "", bool shared = false, string? spec = null, bool driven = false, bool reporting = false,
-        int? ownMaterial = null, int style = -1, int hostStyleMaterial = 0, bool undefinedSelfPairs = false,
+        int? ownMaterial = null, int style = -1, int? styleMaterial = null, bool undefinedSelfPairs = false,
         bool omitFirstDepth = false, int selector = 0)
     {
         var saved = Family(900, new() { [SavedWidth] = Width, [SavedDepth] = Depth },
@@ -76,6 +76,7 @@ public class FamilySwapTests
         var shape = new NestedShape
         {
             Link = chosen.Link, Model = model, Formulas = chosen.Formulas, TypeValues = new Dictionary<long, double>(),
+            Types = [new Dictionary<long, double> { [OtherWidth] = 2, [OtherDepth] = 3 }],
             Matched = other == "unmatched" ? [] : [(Form, default, new GeoFace([0, 0, 0], [0, 0, 1])
             {
                 RenderStyleId = ownMaterial, GeometryStyle = style,
@@ -115,7 +116,7 @@ public class FamilySwapTests
             TurnedBy = other == "turned profile" ? SavedDepth : null,
         };
         var swapped = FamilyNested.Swapped(shape, was, saved, chosen, symbol, placement, host,
-            face => face.GeometryStyle > 0 ? hostStyleMaterial : 0);
+            styleMaterial is int held ? new Dictionary<int, (int Material, int Category)> { [style] = (held, -2000151) } : null);
         if (selector != 0 && swapped != null)
         {
             // A selector of the newly chosen symbol is not a second choice for this placement.
@@ -239,13 +240,16 @@ public class FamilySwapTests
     public void AMaterialOfTheDocumentOfTheChosenFamilyIsRefused(int? own, int style, bool given, bool taken) =>
         Assert.Equal(taken, Swap(finished: given, finishGiven: given, ownMaterial: own, style: style).Shape != null);
 
-    // A graphics style names an element of the document of the chosen family; whether it gives a material there cannot be
-    // told from the host's style, so a chosen style is refused whatever a host style with that id gives.
+    // A graphics style of a chosen face may give a material in the document of the chosen family: the swap takes one only that
+    // the styles of the file hold as giving none. One they do not hold, or one with a material, is refused.
     [Theory]
-    [InlineData(0)]
-    [InlineData(900)]
-    public void AChosenGraphicsStyleIsRefusedWhateverTheHostStyleGives(int hostStyleMaterial) =>
-        Assert.Null(Swap(style: 68, hostStyleMaterial: hostStyleMaterial).Shape);
+    [InlineData(null, false)]
+    [InlineData(900, false)]
+    [InlineData(-4000010, false)]
+    [InlineData(-1, true)]
+    [InlineData(0, true)]
+    public void AChosenGraphicsStyleIsTakenOnlyWhereItGivesNoMaterial(int? material, bool taken) =>
+        Assert.Equal(taken, Swap(style: 68, styleMaterial: material).Shape != null);
 
     // A shared parameter that the chosen family does not define is still a self-pair of its record; the saved family's
     // parameter of that id is paired with the chosen one of its name, and the undefined self-pair is left out.

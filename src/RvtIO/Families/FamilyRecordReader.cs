@@ -39,8 +39,9 @@ internal static class FamilyRecordReader
 
         var records = new Dictionary<int, ElementRecord?>();
         bool recordsRead = false, formsListed = false;
+        var drawingFaces = new Dictionary<int, IReadOnlyList<GeoFace>>();
         int? standIn = null;
-        try { (recordsRead, formsListed, standIn) = ReadRecords(root, elements, ids, ownerId, currentCopies, records, block); }
+        try { (recordsRead, formsListed, standIn) = ReadRecords(root, elements, ids, ownerId, currentCopies, records, block, drawingFaces); }
         // What was read before the failure stands; every other element is reported as unrecognised below.
         catch (Exception ex) when (ex is RvtWriteRefusedException || MalformedInput.Is(ex)) { }
 
@@ -61,7 +62,7 @@ internal static class FamilyRecordReader
             {
                 var (shown, hidden) = record.IsCombination
                     ? Combined(element.Id, own, membersOf, elements, [])
-                    : Settings(element, record);
+                    : Settings(element, record.VisibilityFlags, record.VisibilityDriven);
                 bool member = combined.Contains(element.Id);
                 // A member whose combination was not read would be left out without the shape that replaces it.
                 if (record.IsMember && !member) shown = null;
@@ -93,7 +94,7 @@ internal static class FamilyRecordReader
         var (types, typesError) = ReadTypes(root, ownerId, ids, currentCopies, block);
         var relations = types is { Types.Count: > 0 }
             ? FamilyRelationReader.Read(root, elements, ids, ownerId, currentCopies, facts, block) : null;
-        bool elementsRead = recordsRead && formsListed;
+        bool elementsRead = recordsRead && formsListed && drawingFaces.Count == 0;
         // An instance that no type shows is none of the shape; the relations that only place it are left out where nothing else
         // stands on it (see FamilyEmptyContent.HideInstances).
         if (types is { Types.Count: > 0 } && relations?.Instances != null
@@ -138,11 +139,15 @@ internal static class FamilyRecordReader
         var unshown = block == 0 && relations?.Instances != null
             ? ReadUnshown(root, info, ids, ownerId, currentCopies, relations, nested) : null;
         if (types != null && (nested != null || unshown != null))
+        {
             relations = FamilyNested.WithoutIdleTexts(relations!, nested, types, unshown);
+            relations = relations with { ShapelessBindings = FamilyNested.ShapelessBindings(relations, [.. nested ?? [], .. unshown ?? []]) };
+        }
         return new FamilyData
         {
             Elements = facts, ElementRecordsRead = elementsRead, Types = types, TypesError = typesError, Records = relations,
             Nested = nested, NestedError = nestedError, Unshown = unshown, HostStandIn = standIn,
+            DrawingFaces = recordsRead && formsListed ? drawingFaces : new Dictionary<int, IReadOnlyList<GeoFace>>(),
         };
     }
 
@@ -550,7 +555,7 @@ internal static class FamilyRecordReader
             if (!own.TryGetValue(member, out var record)) return (null, null);
             if (record.Cutting) continue;
             var settings = record.IsCombination ? Combined(member, own, membersOf, elements, visited, depth + 1)
-                : Settings(elements[member], record);
+                : Settings(elements[member], record.VisibilityFlags, record.VisibilityDriven);
             // Only this rule says a combination is not shown; a form says so by its flags, not by its checkbox.
             if (record.IsCombination ? settings.Shown == false : (record.VisibilityFlags & FamilyRules.ShownInFineFlag) == 0)
             {
@@ -565,14 +570,16 @@ internal static class FamilyRecordReader
         return hidden == null ? (false, false) : (null, null);
     }
 
-    private static (bool? Shown, bool? Hidden) Settings(Element element, ElementRecord record)
+    private static (bool? Shown, bool? Hidden) Settings(Element element, long? visibility, bool driven)
     {
         object? visible = element.Parameters.FirstOrDefault(p => p.Id == (int)BuiltInParameter.IS_VISIBLE_PARAM)?.Value;
-        if (record.VisibilityFlags is not long flags || visible is not (0 or 1)) return (null, null);
+        if (visibility is not long flags || visible is not (0 or 1)) return (null, null);
         bool checkedOff = visible is 0;
-        return ((flags & FamilyRules.ShownInFineFlag) != 0 && (record.VisibilityDriven || !checkedOff),
-            record.VisibilityDriven && checkedOff);
+        return ((flags & FamilyRules.ShownInFineFlag) != 0 && (driven || !checkedOff), driven && checkedOff);
     }
+
+    /// <summary>Whether the saved type shows the faces of an imported drawing: it is on at Fine and checked as visible.</summary>
+    internal static bool ShowsFaces(Element element, long? visibility, bool driven) => Settings(element, visibility, driven) is (true, false);
 
     internal static GeometryData? Body(Element element) => element.SerializedComputedSymbolGeometry ?? element.Geometry;
 
@@ -589,7 +596,8 @@ internal static class FamilyRecordReader
     /// unless it is a form) or names another family, and the element that the record of the family
     /// <paramref name="ownerId"/> names as standing for its face (<see cref="FaceHost"/>).</summary>
     private static (bool Read, bool FormsListed, int? HostStandIn) ReadRecords(RootStorage root, Dictionary<int, Element> elements,
-        ElementIdMap? ids, long ownerId, IReadOnlyDictionary<ulong, int>? currentCopies, Dictionary<int, ElementRecord?> records, int block)
+        ElementIdMap? ids, long ownerId, IReadOnlyDictionary<ulong, int>? currentCopies, Dictionary<int, ElementRecord?> records, int block,
+        Dictionary<int, IReadOnlyList<GeoFace>> filled)
     {
         if (TfSchemaReader.Read(root) is not { } schema) return (false, false, null);
         var formats = new FormatsSchema(schema);
@@ -604,7 +612,7 @@ internal static class FamilyRecordReader
         bool familyCopiesDiffer = false;
         // The imported drawings listed without faces, and the stored geometry of each drawing and symbol of one (null where
         // copies differ).
-        var drawings = new List<int>();
+        var drawings = new List<(int Id, bool Shown)>();
         var graphics = new Dictionary<int, byte[]?>();
         ParameterWriter.ScanPartitions(root, tags, idWidth, (partition, record) =>
         {
@@ -638,7 +646,10 @@ internal static class FamilyRecordReader
                     var captures = walker.Run(record.Body.ToArray(), 0, record.Body.Length, cls).Captures;
                     bool elsewhere = captures.FirstOrDefault(c => c.Key == "Element.m_famId") is { Integer: > 0 } named && named.Integer != ownerId
                         || captures.FirstOrDefault(c => c.Key == "Element.m_unplacedOwnerId").Integer > 0;
-                    if (!elsewhere && element?.RootClassName == FamilyRules.ImportClass) drawings.Add(element.Id);
+                    if (!elsewhere && element?.RootClassName == FamilyRules.ImportClass)
+                        drawings.Add((element.Id, ShowsFaces(element,
+                            captures.Where(c => c.Key == "FamElemVisibility.m_flags").Select(c => (long?)c.Integer).FirstOrDefault(),
+                            captures.Any(c => c.Key == "ParamIdPair.m_elemPropId" && c.Integer == (int)BuiltInParameter.IS_VISIBLE_PARAM))));
                     else formsListed = elsewhere;
                 }
                 return;
@@ -676,8 +687,11 @@ internal static class FamilyRecordReader
                 walker.IsA(cls, "GeomCombination") ? VoidsOfSolids(walk.Captures) : null));
         }, new ParameterWriter.Pending());
 
-        // A drawing of curves alone has no shape to list.
-        formsListed = formsListed && drawings.All(id => IsLineDrawing(schema, walker, graphics, ids, id));
+        // A drawing of curves alone has no shape to list; one with filled faces has those, which are read here.
+        // Faces the saved type does not show are not taken: the drawing stays one whose shape is not listed.
+        foreach (var (drawing, shown) in drawings)
+            if (DrawingFaces(schema, walker, graphics, ids, drawing) is not { } faces || !TakesDrawing(faces, shown)) formsListed = false;
+            else if (faces.Count > 0) filled[drawing] = faces;
 
         int? standIn = null;
         if (family != null && !familyCopiesDiffer
@@ -687,15 +701,122 @@ internal static class FamilyRecordReader
         return (true, formsListed, standIn);
     }
 
-    // Whether the stored geometry of an imported drawing places one symbol whose own geometry has no face.
-    private static bool IsLineDrawing(SchemaDocument schema, WideBlockWalker walker, Dictionary<int, byte[]?> graphics,
-        ElementIdMap? ids, int drawing)
+    // The faces of an imported drawing whose stored geometry places one symbol of curves and flat filled faces, placed; none for
+    // one of curves alone, null for any other drawing.
+    private static IReadOnlyList<GeoFace>? DrawingFaces(SchemaDocument schema, WideBlockWalker walker,
+        Dictionary<int, byte[]?> graphics, ElementIdMap? ids, int drawing)
     {
+        var reader = new NativeGRepReader(schema);
         if (graphics.GetValueOrDefault(drawing) is not { } own
-            || new NativeGRepReader(schema).Read(own, 0, own.Length) is not { Instances: [var placed] }
-            || Key(ids, placed.SymbolId) is not int symbol || graphics.GetValueOrDefault(symbol) is not { } drawn) return false;
-        return NodeClasses(walker, own) is { } placement && NodeClasses(walker, drawn) is { } curves
-            && FamilyRules.IsLineDrawing(placement, curves);
+            || reader.Read(own, 0, own.Length) is not { Instances: [var placed] }
+            || Key(ids, placed.SymbolId) is not int symbol || graphics.GetValueOrDefault(symbol) is not { } drawn
+            || NodeClasses(walker, own) is not { } placement || NodeClasses(walker, drawn) is not { } nodes) return null;
+        if (FamilyRules.IsLineDrawing(placement, nodes)) return [];
+        if (!FamilyRules.IsFilledDrawing(placement, nodes) || reader.Read(drawn, 0, drawn.Length) is not { } read) return null;
+        return FilledFaces(read, nodes.Count(node => node == "Face"), placed.Transform, ids);
+    }
+
+    /// <summary>Whether a drawing with these faces counts as listed: one of curves alone has no shape, faces count where the
+    /// saved type shows them.</summary>
+    internal static bool TakesDrawing(IReadOnlyList<GeoFace> faces, bool shown) => faces.Count == 0 || shown;
+
+    /// <summary>The faces of the symbol of a drawing as polygons of the points of their edges, placed by
+    /// <paramref name="transform"/>; null unless the symbol has nothing but the <paramref name="count"/> faces it lists, all read, and
+    /// each is bounded by one loop whose edges follow on as stored and close.</summary>
+    internal static IReadOnlyList<GeoFace>? FilledFaces(NativeGRepReader.Geometry read, int count, double[] transform, ElementIdMap? ids = null)
+    {
+        // A face that was not read would be left out of the drawing.
+        if (transform.Length < 12 || read is not { Meshes.Count: 0, Instances.Count: 0 } || read.PlanarFaces.Count != count) return null;
+        var faces = new List<GeoFace>();
+        foreach (var face in read.PlanarFaces)
+        {
+            if (face.Surface.Orientation != 1 || face.Loops is not [{ Edges: { Count: > 0 } edges }]
+                || edges.Any(edge => edge.Points.Count < 2)
+                || edges.Where((edge, i) => !Meet(edge.Points[^1], edges[(i + 1) % edges.Count].Points[0])).Any()) return null;
+            var (o, x, y) = (face.Surface.Origin, face.Surface.X, face.Surface.Y);
+            // Place the plane before adding its UV offsets: a distant symbol origin can cancel with the placement's translation.
+            var origin = ElementBuilder.TransformGeometryPoint(o, transform);
+            var u = Turn(x, transform);
+            var v = Turn(y, transform);
+            var loop = edges.SelectMany(edge => edge.Points.SkipLast(1)).ToArray();
+            var placed = loop.Select(p => new[] { origin[0] + p.U * u[0] + p.V * v[0],
+                origin[1] + p.U * u[1] + p.V * v[1], origin[2] + p.U * u[2] + p.V * v[2] }).ToList();
+            if (placed.Count < 3 || placed.Any(p => !double.IsFinite(p[0]) || !double.IsFinite(p[1]) || !double.IsFinite(p[2]))
+                || Collapses(loop, placed, origin, u, v)) return null;
+            var normal = Turn([x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]], transform);
+            faces.Add(new((double[])placed[0].Clone(), normal)
+            {
+                OuterVertices = placed,
+                NestedRenderStyleId = face.RenderStyleId is > 0 and long style ? Key(ids, style) : null,
+            });
+        }
+        return faces.Count == 0 ? null : faces;
+
+        static bool Meet(NativeGRepReader.Uv a, NativeGRepReader.Uv b) => Math.Abs(a.U - b.U) < 1e-9 && Math.Abs(a.V - b.V) < 1e-9;
+        static double[] Turn(double[] p, double[] t) =>
+        [
+            t[0] * p[0] + t[1] * p[1] + t[2] * p[2],
+            t[3] * p[0] + t[4] * p[1] + t[5] * p[2],
+            t[6] * p[0] + t[7] * p[1] + t[8] * p[2],
+        ];
+
+        // Judge the stored area in UV, before either the plane or its placement can round the loop onto a line.
+        static bool Collapses(NativeGRepReader.Uv[] loop, IReadOnlyList<double[]> placed, double[] origin, double[] u, double[] v)
+        {
+            double storedArea = 0;
+            for (int i = 1; i + 1 < loop.Length; i++)
+                storedArea += (loop[i].U - loop[0].U) * (loop[i + 1].V - loop[0].V)
+                    - (loop[i].V - loop[0].V) * (loop[i + 1].U - loop[0].U);
+            if (storedArea == 0) return false;
+            // The loop turned and scaled as it is placed, but not moved: the face it should be.
+            var turned = new double[loop.Length][];
+            bool unchanged = true;
+            for (int i = 0; i < turned.Length; i++)
+            {
+                double a = loop[i].U - loop[0].U, b = loop[i].V - loop[0].V;
+                turned[i] = [a * u[0] + b * v[0], a * u[1] + b * v[1], a * u[2] + b * v[2]];
+                for (int k = 0; k < 3; k++) unchanged &= placed[i][k] - placed[0][k] == turned[i][k];
+            }
+            var square = VectorArea(turned);
+            double area = Length(square);
+            if (!(area > 0) || !double.IsFinite(area)) return true;
+            // A loop that matches in the same local frame need not clear a bound for rounding that did not change it.
+            if (unchanged) return false;
+            for (int k = 0; k < 3; k++) square[k] /= area;
+            // A coordinate is rounded as finely as the terms summed into it are large. A point moving changes the area by half
+            // the chord of its neighbours turned in the plane of the face, so a coordinate square to the face changes nothing.
+            double noise = 0;
+            for (int i = 0; i < loop.Length; i++)
+            {
+                double[] before = turned[(i + loop.Length - 1) % loop.Length], after = turned[(i + 1) % loop.Length];
+                for (int k = 0; k < 3; k++)
+                {
+                    int a = (k + 1) % 3, b = (k + 2) % 3;
+                    double change = (square[a] * (after[b] - before[b]) - square[b] * (after[a] - before[a])) / 2;
+                    double terms = Math.Abs(origin[k]) + Math.Abs(loop[i].U * u[k]) + Math.Abs(loop[i].V * v[k]);
+                    noise += Math.ScaleB(terms, -51) * Math.Abs(change);
+                }
+            }
+            var actual = VectorArea(placed);
+            return !(actual[0] * square[0] + actual[1] * square[1] + actual[2] * square[2] > noise);
+        }
+
+        // The area of a loop of points as a vector square to it, taken from its first point: zero for a loop on a line.
+        static double[] VectorArea(IReadOnlyList<double[]> loop)
+        {
+            double x = 0, y = 0, z = 0;
+            for (int i = 1; i + 1 < loop.Count; i++)
+            {
+                double ax = loop[i][0] - loop[0][0], ay = loop[i][1] - loop[0][1], az = loop[i][2] - loop[0][2];
+                double bx = loop[i + 1][0] - loop[0][0], by = loop[i + 1][1] - loop[0][1], bz = loop[i + 1][2] - loop[0][2];
+                x += ay * bz - az * by;
+                y += az * bx - ax * bz;
+                z += ax * by - ay * bx;
+            }
+            return [x / 2, y / 2, z / 2];
+        }
+
+        static double Length(double[] v) => Math.Sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
     }
 
     // The classes of the nodes of a stored geometry, null when it is not read to its end.

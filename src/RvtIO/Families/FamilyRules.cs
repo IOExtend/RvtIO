@@ -25,6 +25,9 @@ internal static class FamilyRules
     /// <summary>The class of the element that holds an imported drawing.</summary>
     internal const string ImportSymbolClass = "MasterImportSymbol";
 
+    /// <summary>A form imported or converted to a solid: it has no sketch and no parameter of its own shape.</summary>
+    internal const string FreeFormClass = "FreeFormElement";
+
     /// <summary>The fields of the record of an imported drawing that tie it to no place: its own id, its family, the level it
     /// is listed at, its subcategory, the drawing it places and the parameter that drives it.</summary>
     internal static bool TiesNoImport(string field) => field is "Element.m_id" or "Element.m_famId" or "Element.m_assocLevelId"
@@ -35,6 +38,12 @@ internal static class FamilyRules
     internal static bool IsLineDrawing(IReadOnlyList<string> placement, IReadOnlyList<string> symbol) =>
         placement is ["GInstance", "InstanceInfo"]
         && symbol.All(node => node is "GGroup" or "GFilter" or "GArc" or "GLine" or "GEllipse" or "GNurbSpline" or "GPolyLine");
+
+    /// <summary>Whether an imported drawing draws curves and filled faces only: as <see cref="IsLineDrawing"/>, with the nodes
+    /// of the faces and of their fill.</summary>
+    internal static bool IsFilledDrawing(IReadOnlyList<string> placement, IReadOnlyList<string> symbol) =>
+        IsLineDrawing(placement, [.. symbol.Where(node => node is not ("Geometry" or "Face" or "Edge" or "EdgeLoop" or "GFilling"
+            or "Plane"))]);
 
     /// <summary>A nested instance of a category that is not a physical object (annotations, detail items), or a drawing
     /// imported into one view: a 3D view does not draw it.</summary>
@@ -53,7 +62,7 @@ internal static class FamilyRules
 
     /// <summary>The other classes whose elements have a shape of their own: imported drawings, model text, free forms and
     /// direct shapes. A record of one that no element is listed for keeps its document from being taken to draw nothing.</summary>
-    internal static readonly string[] OtherShapeClasses = [ImportClass, TextClass, "FreeFormElement", "DirectShape"];
+    internal static readonly string[] OtherShapeClasses = [ImportClass, TextClass, FreeFormClass, "DirectShape"];
 
     /// <summary>The class of model text: letters cut from a solid, standing on a work plane.</summary>
     internal const string TextClass = "Text3dElem";

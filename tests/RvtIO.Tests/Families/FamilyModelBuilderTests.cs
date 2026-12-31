@@ -1096,6 +1096,31 @@ public class FamilyModelBuilderTests
         Assert.Equal(("unverified-anchor", "31"), (refusal?.Code, refusal?.Detail));
     }
 
+    // Where other relations place both sides, nothing is left for the unlocked alignment to hold: the right side and its plane are
+    // each the width from the left plane, so a type moves them together.
+    [Fact]
+    public void AnUnlockedAlignmentWhoseSidesOtherRelationsPlaceIsRead()
+    {
+        var records = Unlocked(31).Add(SyntheticFamily.Linear(35, 0, 8, [(2, 0, -1), (42, 0, -1)], [0], [Width], [3]))
+            .Add(new FamilyReferrer(35, "LinearDimString", "GeomSegInPlaneRef.GeomRef.m_elemId", 42));
+
+        var (corners, _, _) = Shape(records, width: 4);
+
+        Assert.Equal([(-2, -0.5), (2, -0.5), (2, 0.5), (-2, 0.5)], corners);
+    }
+
+    // A side an equality only ties to another free plane is related but not placed: the alignment still leaves it where it is.
+    [Fact]
+    public void AnUnlockedAlignmentWhoseSideIsRelatedButNotPlacedStillHoldsIt()
+    {
+        var leaf = Unlocked(31);
+        var records = (leaf with { Planes = [.. leaf.Planes, new(100, "RefPlane", 12, [-1.5, 0, 0], [1, 0, 0])] })
+            .Add(SyntheticFamily.Linear(35, 0, 136, [(100, 0, -1), (1, 0, -1), (42, 0, -1)], [2, 2], [-1, -1], [1.5, 1.5]))
+            .Add(new FamilyReferrer(35, "LinearDimString", "GeomSegInPlaneRef.GeomRef.m_elemId", 42));
+
+        Assert.Contains(Model(records).Stays, stay => stay.ElementId == 31);
+    }
+
     private const int RegionSketch = 90, RegionLine = 91, RegionDimension = 95;
 
     /// <summary>The leaf with a filled region (the sketch 90 of a FilledRegion, a line of it) and a locked alignment of that line to
@@ -1158,6 +1183,79 @@ public class FamilyModelBuilderTests
 
         Assert.Null(Solve(records).Refusal);
         Assert.Equal("inconsistent", Solve(records, width: 4).Refusal?.Code);
+    }
+
+    // Pairs of planes, each locked to one shared plane and aligned, unlocked, to each other. Where a locked length places the
+    // shared plane, it places every side; they are found together, not by solving the relations once for each alignment.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void UnlockedAlignmentsThatHangFromOnePlaneAreTestedTogether(bool placed)
+    {
+        const int pairs = 120, shared = 900, first = 400000;
+        var leaf = SyntheticFamily.Leaf();
+        var planes = leaf.Planes.ToList();
+        var dimensions = leaf.Dimensions.ToList();
+        void Plane(int id, double x) => planes.Add(new(id, "RefPlane", 12, [x, 0, 0], [1, 0, 0]));
+        void Lock(int id, int from, int to, double length) => dimensions.Add(SyntheticFamily.Linear(id, 0, 12,
+            [(from, 0, -1), (to, 0, -1)], [FamilyRules.LockedSegmentFlag], [-1], [length]));
+        Plane(shared, 4);
+        if (placed) Lock(901, 1, shared, 4);
+        for (int i = 0; i < pairs; i++)
+        {
+            int a = 1000 + 2 * i, b = a + 1;
+            double x = 5 + 0.01 * i;
+            Plane(a, x);
+            Plane(b, x);
+            Lock(2000 + i, shared, a, x - 4);
+            Lock(3000 + i, shared, b, x - 4);
+            dimensions.Add(SyntheticFamily.Alignment(first + i, 0, (a, 0, -1), (b, 0, -1))
+                with { SegmentFlags = [FamilyRules.UnlockedSegmentFlag] });
+        }
+        var records = leaf with { Planes = planes, Dimensions = dimensions };
+        Model(records);
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var model = Model(records);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(placed ? 0 : pairs, model.Stays.Count(stay => stay.ElementId >= first));
+        Assert.True(allocated < 20_000_000, $"allocated {allocated}");
+    }
+
+    [Fact]
+    public void A_single_unlocked_alignment_does_not_solve_unrelated_pairs_locked_to_the_same_fixed_plane()
+    {
+        const int pairs = 2000, first = 400000;
+        var leaf = SyntheticFamily.Leaf();
+        var planes = leaf.Planes.ToList();
+        var dimensions = leaf.Dimensions.ToList();
+        for (int i = 0; i < 2 * pairs; i++)
+        {
+            int id = 1000 + i;
+            double x = 5 + (i / 2) * 0.01;
+            planes.Add(new(id, "RefPlane", 12, [x, 0, 0], [1, 0, 0]));
+            dimensions.Add(SyntheticFamily.Linear(10000 + i, 0, 12,
+                [(1, 0, -1), (id, 0, -1)], [FamilyRules.LockedSegmentFlag], [-1], [x]));
+        }
+        var control = leaf with { Planes = planes, Dimensions = dimensions };
+        var alignment = SyntheticFamily.Alignment(first, 0, (1000, 0, -1), (1001, 0, -1))
+            with { SegmentFlags = [FamilyRules.UnlockedSegmentFlag] };
+        var aligned = control.Add(alignment);
+        Model(control);
+        Model(aligned);
+
+        long Measure(FamilyRecords records)
+        {
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            var model = Model(records);
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            Assert.DoesNotContain(model.Stays, stay => stay.ElementId == first);
+            return allocated;
+        }
+
+        long extra = Measure(aligned) - Measure(control);
+        Assert.True(extra < 2_000_000, $"the one unlocked alignment allocated {extra} extra bytes");
     }
 
     private static FamilyRecords Unlocked(int alignment)

@@ -8,9 +8,17 @@ API between minor releases.
 
 ### Added
 
+- The types shaped as the saved one are computed for a family whose imported drawing shows flat filled faces, and hold those faces.
+- A free form solid that nothing in the family refers to no longer refuses the types: it is drawn as the file stores it,
+  shown where a type shows it.
+- A loaded family that holds an instance which cannot be computed, and gives it no number, is computed with the faces its own
+  document stores for that instance; before, the instance of the loaded family was refused.
+- An unlocked alignment no longer refuses the types that move its sides where other relations place both of them.
 - An imported drawing of curves only no longer counts as content of a family that cannot be read, so the types shaped as the saved one are computed.
 - A family with a face splitter and paint marks is computed when every mark is on a combination and names no face in its history, so
   none of them is drawn; before, any mark refused the family.
+- A type that gives a nested instance a symbol that no type of its loaded family is like is computed when the symbol holds every
+  number of a type, and an extrusion that the saved type hides is drawn in the style of a like form or of its built-in category.
 - Every type of a family nothing of which can be drawn in any type, such as a family of 2D content only, is computed as empty;
   before, a relation of that content could refuse the type.
 - The types of a family are now computed, in C# and in the page, in these further cases; before, such a family kept the shape

@@ -4403,9 +4403,9 @@
       const wrong = check(shape, solved.positions, own);
       if (wrong !== null) return wrong;
       const inside = [];
-      // The placements of a family that holds an imported drawing alone are that drawing, not instances.
+      // The placements of a family that holds imported drawings or free forms alone are those, not instances.
       for (const placed of whole.imports === undefined ? whole.placements : []) {
-        if (!placementShown(placed, own)) continue;
+        if (!placementShown(placed, own) || whole.taken?.some((kept) => kept.id === placed.id)) continue;
         const stored = instance.inner?.[placed.id];
         const innerGiven = given.inner?.[placed.id];
         if (stored === undefined || innerGiven === undefined)
@@ -4501,6 +4501,22 @@
         for (const face of within) {
           cut.push({
             ...face, outer: ring(face.outer), inner: face.inner === null ? null : face.inner.map(ring), normal: direction(face.normal),
+          });
+        }
+      }
+      // The instances inside it taken from its document stand where the positions of the family put them.
+      const whole = shapes[instance.shape];
+      for (const kept of whole.taken ?? []) {
+        const placed = whole.placements.find((item) => item.id === kept.id);
+        if (!placementShown(placed, own)) continue;
+        if (kept.finish !== null && !own.has(kept.finish)) return null;
+        const chosen = kept.finish === null ? 0 : Math.trunc(own.get(kept.finish));
+        const by = placed.origin.map((variable) => solved.positions[variable] - whole.stored[variable]);
+        const shift = (corners) => ring(corners.map((corner) => corner.map((value, axis) => value + by[axis])));
+        for (const face of kept.faces) {
+          cut.push({
+            material: chosen > 0 && materials.has(chosen) ? chosen : face.material,
+            outer: shift(face.outer), inner: face.inner === null ? null : face.inner.map(shift), normal: direction(face.normal),
           });
         }
       }

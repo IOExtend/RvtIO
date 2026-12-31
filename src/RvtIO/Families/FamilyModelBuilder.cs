@@ -306,6 +306,8 @@ internal static class FamilyModelBuilder
         // The groups that stay where they are stored, by their nodes, and the oldest element of each, which holds it. A group whose
         // oldest is of a kind Revit was seen to hold it (Verified) stays where it is stored all the same but refuses no type.
         private readonly List<(List<int> Nodes, int Oldest, bool Verified)> _stays = [];
+        // The stays of unlocked alignments, each dropped where other relations place both its sides.
+        private readonly HashSet<List<int>> _unlocked = [];
         // Those of the profiles of loaded families, laid into the model (see Lay); the sweep holds each.
         private readonly List<FamilyStay> _laidStays = [];
         private readonly Dictionary<int, FamilyHeldPlane> _heldPlanes = [];
@@ -7422,13 +7424,17 @@ internal static class FamilyModelBuilder
         }
 
         // An imported drawing stands where the file has it: nothing may tie it to a place, and a parameter may only show or hide
-        // it. A dimension to it is refused as a reference to an element that takes no part.
+        // it. A dimension to it is refused as a reference to an element that takes no part. So does a free form, whose faces
+        // a dimension or an alignment could drag: nothing may refer to it at all.
         private void CheckImports()
         {
             foreach (int id in records.Imports ?? new HashSet<int>())
             {
                 if (records.Referrers.FirstOrDefault(r => r.RecordId == id && !FamilyRules.TiesNoImport(r.Field)) is { } tie)
                     throw Unrecognized($"{tie.Field} of import {id}");
+                if (records.FreeForms.Contains(id)
+                    && records.Referrers.FirstOrDefault(r => r.TargetId == id && r.RecordId != id) is { } use)
+                    throw Unrecognized($"{use.Field} of element {use.RecordId} to free form {id}");
                 if (records.Associations.FirstOrDefault(a => a.ElementId == id
                         && a.ElementPropertyId != (long)BuiltInParameter.IS_VISIBLE_PARAM) is { } driven)
                     throw Unrecognized($"association {driven.ElementPropertyId} of element {id}");
@@ -7933,7 +7939,9 @@ internal static class FamilyModelBuilder
                 // side, so what it holds is not known: both sides stay where they are, and a type that moves one is refused.
                 if (dimension.IsAlignment && dimension.SegmentFlags[i] == FamilyRules.UnlockedSegmentFlag)
                 {
-                    _stays.Add(([nodes[i], nodes[i + 1]], dimension.Id, false));
+                    List<int> sides = [nodes[i], nodes[i + 1]];
+                    _unlocked.Add(sides);
+                    _stays.Add((sides, dimension.Id, false));
                     continue;
                 }
                 (int, int)[] length = [(nodes[i + 1], 1), (nodes[i], -1)];
@@ -8228,10 +8236,15 @@ internal static class FamilyModelBuilder
                         foreach (int node in holders[i]) otherHolders[roots[node]] = mark;
                 bool Anchored(int root) => _nodes[root].Anchored || otherHolders[root] == mark;
                 var asked = candidates[candidate].Nodes.Select(node => roots[node]).Distinct().ToList();
+                var (model, queries) = ConnectedPlaces(asked, Anchored);
+                return !Undetermined(model, queries);
+            }
+            (FamilyModel Model, int[] Queries) ConnectedPlaces(List<int> asked, Func<int, bool> anchored)
+            {
                 var reachable = new HashSet<int>();
                 var pending = new Queue<int>();
                 foreach (int root in asked)
-                    if (reachable.Add(root) && !Anchored(root)) pending.Enqueue(root);
+                    if (reachable.Add(root) && !anchored(root)) pending.Enqueue(root);
                 var connected = new List<int>();
                 var seen = new HashSet<int>();
                 while (pending.Count > 0)
@@ -8242,7 +8255,7 @@ internal static class FamilyModelBuilder
                         if (!seen.Add(e)) continue;
                         connected.Add(e);
                         foreach (int next in equationPlaces[e])
-                            if (reachable.Add(next) && !Anchored(next)) pending.Enqueue(next);
+                            if (reachable.Add(next) && !anchored(next)) pending.Enqueue(next);
                     }
                 }
                 connected.Sort();
@@ -8251,13 +8264,12 @@ internal static class FamilyModelBuilder
                 var componentPlaces = connected.SelectMany(e => equationPlaces[e]).Concat(asked).Distinct().OrderBy(place => place).ToList();
                 var index = new Dictionary<int, int>(componentPlaces.Count);
                 for (int i = 0; i < componentPlaces.Count; i++) index[componentPlaces[i]] = i;
-                var variables = componentPlaces.Select(place => new FamilyVariable(_nodes[place].Stored, Anchored(place))).ToList();
+                var variables = componentPlaces.Select(place => new FamilyVariable(_nodes[place].Stored, anchored(place))).ToList();
                 var equations = connected.Select(e => strong[e] with
                 {
                     Terms = [.. strong[e].Terms.Select(term => new FamilyTerm(index[term.Variable], term.Coefficient))],
                 }).ToList();
-                var model = new FamilyModel(variables, equations, []);
-                return !Undetermined(model, [.. asked.Select(root => index[root])]);
+                return (new FamilyModel(variables, equations, []), [.. asked.Select(root => index[root])]);
             }
             var followed = new HashSet<int>();
             for (int i = 0; i < candidates.Count; i++)
@@ -8287,6 +8299,23 @@ internal static class FamilyModelBuilder
                     _stays.Add(([.. group.Union(ends)], oldest, false));
                 }
                 else _stays.Add(([.. group], oldest, Verified(oldest)));
+            }
+            // The sides of an unlocked alignment that other strong relations place go where those put them: nothing is left for
+            // the alignment to hold. All sides are asked in one pass: many alignments can hang from the same free place, and
+            // solving for each would eliminate its relations again every time.
+            if (_unlocked.Count > 0)
+            {
+                var asked = _stays.Where(stay => _unlocked.Contains(stay.Nodes) && stay.Nodes.All(node => incident[roots[node]] != null))
+                    .SelectMany(stay => stay.Nodes).Select(node => roots[node]).Distinct().ToList();
+                if (asked.Count > 0)
+                {
+                    var (places, queries) = ConnectedPlaces(asked, root => _nodes[root].Anchored);
+                    var any = places.Equations.SelectMany(equation => new[] { equation.ParameterId, equation.TrigParameterId }).OfType<long>()
+                        .Distinct().ToDictionary(id => id, _ => 0.0);
+                    var determined = FamilySolver.Determined(places, any, queries);
+                    var determinedRoots = asked.Where((_, i) => determined.Contains(queries[i])).ToHashSet();
+                    _stays.RemoveAll(stay => _unlocked.Contains(stay.Nodes) && stay.Nodes.All(node => determinedRoots.Contains(roots[node])));
+                }
             }
             // What stays only for want of a relation that holds it would stay by the left-out dimension too, or move with it.
             // A group that follows a profile is placed by it, not by what holds it where it is stored: the dimension may still be what moves it.
