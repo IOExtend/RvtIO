@@ -2652,7 +2652,7 @@ internal static partial class ElementBuilder
             if (state.IsSystemType(elemId) && StoredRecordName(elemId, state) is { } systemTypeName)
                 elem.Name = systemTypeName;
             // A scene measures the perimeter of a slab only where the history says that nothing cuts it.
-            if (state.NativeRootClassNames.GetValueOrDefault(elemId) is "Floor" or "Ceiling" or "BuildingPad"
+            if (state.NativeRootClassNames.GetValueOrDefault(elemId) is "Floor" or "Ceiling" or "RoofSoffit" or "BuildingPad"
                 && state.HostCutOutSteps.TryGetValue(elemId, out var slabCuts))
                 elem.CutOutSteps = slabCuts;
             if (state.ReadSourceSceneGeometry)

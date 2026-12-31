@@ -117,7 +117,7 @@ public class WideElementRecordsTests
             w.Add("CleanPairGStep", pairStep);
             w.Add("CutoutSketchGStep", step);
             int host = w.Add("HostObj", element);
-            foreach (string name in new[] { "Floor", "Ceiling", "BuildingPad" }) w.Add(name, host);
+            foreach (string name in new[] { "Floor", "Ceiling", "BuildingPad", "RoofSoffit" }) w.Add(name, host);
         }
         if (ceiling)
         {
@@ -950,6 +950,7 @@ public class WideElementRecordsTests
     [InlineData("Floor", true)]
     [InlineData("Ceiling", true)]
     [InlineData("BuildingPad", true)]
+    [InlineData("RoofSoffit", true)]
     [InlineData("HostObj", false)]
     public void ASceneReadKeepsTheCutHistoryOfASlab(string recordClass, bool kept)
     {
@@ -974,6 +975,22 @@ public class WideElementRecordsTests
 
         var steps = Assert.IsType<HostCutSteps>(state.HostCutOutSteps[1]);
         Assert.Equal((listed, mayCut), (steps.Count, steps.MayCutOutline));
+    }
+
+    [Theory]
+    [InlineData("Floor", "CleanPairGStep", "8534.4 mm")]
+    [InlineData("RoofSoffit", "CleanPairGStep", "8534.4 mm")]
+    [InlineData("RoofSoffit", "CutPairGStep", null)]
+    public void SourceSlabPerimeterUsesTheCutHistoryReadFromTheRecord(string recordClass, string stepClass, string? expected)
+    {
+        var (state, _) = ReadSlab(recordClass, stepClass);
+        var slab = ElementBuilder.CreateElemTableElement(1, 0, state, []);
+        slab.Geometry = HostSolidTests.Box(10, 4, 1, 40);
+        ElementBuilder.MeasureHostSolids(slab, state);
+        var document = RvtDocument.FromInfo(new RevitFileInfo { Elements = [slab] });
+        var properties = new SceneParameters(document).Read(slab, isType: false);
+        Assert.Contains(properties, p => p.Name == "Area");
+        Assert.Equal(expected, properties.SingleOrDefault(p => p.Name == "Perimeter")?.Value.Text);
     }
 
     // One floor whose cut-out phase holds one step of the class, read as a scene reads source geometry.

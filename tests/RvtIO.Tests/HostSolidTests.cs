@@ -510,7 +510,7 @@ public class HostSolidTests
             .Select(property => (property.Name, property.Value.Text)).ToList();
 
     /// <summary>A closed box: bottom, top and four sides, wound outward, with the volume of its geometry node.</summary>
-    private static GeometryData Box(double x, double y, double z, double volume)
+    internal static GeometryData Box(double x, double y, double z, double volume)
     {
         double[][] p = [[0, 0, 0], [x, 0, 0], [x, y, 0], [0, y, 0], [0, 0, z], [x, 0, z], [x, y, z], [0, y, z]];
         int[][] loops = [[0, 3, 2, 1], [4, 5, 6, 7], [0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7]];

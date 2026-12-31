@@ -2055,7 +2055,7 @@ public partial class RvtFileReader
                 bool keepUnits = fields.Walker.Class(cls)?.Name == "UnitsElem";
                 using var rental = fields.Walker.RentWalk(recycleRecordValues: !keepUnits);
                 // A scene measures the perimeter of a slab only where the history says that nothing cuts it.
-                bool sceneSlab = readSceneGeometry && fields.Walker.Class(cls)?.Name is "Floor" or "Ceiling" or "BuildingPad";
+                bool sceneSlab = readSceneGeometry && fields.Walker.Class(cls)?.Name is "Floor" or "Ceiling" or "RoofSoffit" or "BuildingPad";
                 var walk = fields.Walker.Run(data, offset, size, cls,
                     // A scene reads the history of a wall too, for its attachments.
                     trackQueueLinks: curveElement || sceneSlab || readSceneGeometry && fields.Walker.IsA(cls, "VWall") || captureIfcHosts && (fields.Walker.IsA(cls, "HostObj")
@@ -2223,7 +2223,7 @@ public partial class RvtFileReader
                         state.HostCuttingElementIds[id] = cuts.Cutters;
                         state.HostCutOutSteps[id] = cuts.Steps;
                     }
-                    else if (schema.Get(rootClass)?.Name is "Floor" or "Ceiling" or "BuildingPad")
+                    else if (schema.Get(rootClass)?.Name is "Floor" or "Ceiling" or "RoofSoffit" or "BuildingPad")
                         state.HostCutOutSteps[id] = cuts.Steps;
                     if (cuts.JoinedToTop is bool top) state.WallJoinedToTop[id] = (1, top, cuts.TopAttachmentTargets, cuts.JoinedToBase);
                 }
