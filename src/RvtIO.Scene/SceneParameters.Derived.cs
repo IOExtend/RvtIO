@@ -391,8 +391,8 @@ internal sealed partial class SceneParameters
     /// of the newer layout does not give the assets of its materials.</summary>
     private (double Resistance, double? Mass)? ThermalValues((double Width, int Material)[] layers)
     {
-        // Only the Revit 2022 layout gives the complete asset references of a material; other layouts may omit them silently.
-        if (Release != 2022 || _document.RawData.GeometryUndecoded || layers.Length == 0) return null;
+        // Other layouts may omit asset references silently; the saving year does not say which layout was read.
+        if (!_document.RawData.MaterialAssetsComplete || layers.Length == 0) return null;
         double resistance = 0, mass = 0;
         bool hasMass = true;
         foreach (var (width, id) in layers)

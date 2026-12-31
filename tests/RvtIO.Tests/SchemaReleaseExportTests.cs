@@ -32,6 +32,7 @@ public class SchemaReleaseExportTests
             Assert.NotEmpty(expected.Elements);
             Assert.Equal(expected.Elements.Select(e => e.Id), actual.Elements.Select(e => e.Id));
             Assert.Equal(expected.GeometryUndecoded, actual.GeometryUndecoded);
+            Assert.Equal(expected.MaterialAssetsComplete, actual.MaterialAssetsComplete);
             Assert.Equal(expected.WideLayoutNotRewritten, actual.WideLayoutNotRewritten);
 
             // The changed saving year is observable metadata (also used in the IFC application header).

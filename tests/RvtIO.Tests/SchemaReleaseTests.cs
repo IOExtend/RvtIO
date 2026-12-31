@@ -170,6 +170,37 @@ public class SchemaReleaseTests
         finally { File.Delete(path); }
     }
 
+    [Theory]
+    [InlineData(false, true, 817, 2022, true)]
+    [InlineData(false, true, 817, 2025, true)]   // saved by a newer release, schema of 2022
+    [InlineData(false, true, 817, null, true)]
+    [InlineData(false, true, 500, 2022, true)]   // unknown schema release: use the saving release
+    [InlineData(false, true, 500, null, false)]  // no release is known
+    [InlineData(false, true, 500, 2025, false)]
+    [InlineData(false, true, 801, 2022, false)]  // a 2021 schema
+    [InlineData(false, false, 817, 2022, false)] // an element table the shipped layout does not read: the file's own schema does
+    [InlineData(true, false, 891, 2022, false)]  // saved by an older release, schema of 2024
+    public void TheReadSaysWhetherMaterialAssetsAreCompleteByTheLayoutNotTheSavingYear(
+        bool wide, bool shippedTable, int marker, int? saved, bool complete)
+    {
+        string path = TestFiles.Scratch($"schema-assets-{Guid.NewGuid():N}.rvt");
+        try
+        {
+            var table = FormatsSchemaTests.Rows(wide, (0, 0, 0, 0, -1), (700, 500, 64, 7, 1));
+            // the rows of a 4-byte table match the shipped Revit 2022 layout, which also needs its class number
+            if (shippedTable) BitConverter.TryWriteBytes(table, ElementExportIds.ElemTableClassId);
+            WriteSyntheticFile(path, wide, marker, saved, table);
+            using (var root = RootStorage.Open(path, FileMode.Open))
+            {
+                using var partition = root.CreateStorage("Partitions").CreateStream("0");
+                partition.Write(PageCodec.EncodePadded(GzipMember.Write(new byte[64])));
+            }
+            Assert.Equal(complete, new RvtFileReader().Read(path).MaterialAssetsComplete);
+            Assert.Equal(complete, new RvtFileReader().ReadWithState(path).Info.MaterialAssetsComplete);
+        }
+        finally { File.Delete(path); }
+    }
+
     internal static void WriteSyntheticFile(string path, bool wide, int marker, int? saved, byte[]? elemTable = null)
     {
         using var root = RootStorage.Create(path, OpenMcdf.Version.V3);

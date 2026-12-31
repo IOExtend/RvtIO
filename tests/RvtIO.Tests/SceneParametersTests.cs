@@ -85,7 +85,7 @@ public class SceneParametersTests
             // the reader's estimate, which the stored structure replaces
             Parameters = [new Parameter { Id = (int)BuiltInParameter.ANALYTICAL_ROUGHNESS, Value = 3, IsApproximate = true, StorageType = StorageType.Integer }],
         };
-        var info = new RevitFileInfo { Elements = [type, .. others], Metadata = new() { RevitVersion = "2022" } };
+        var info = new RevitFileInfo { Elements = [type, .. others], Metadata = new() { RevitVersion = "2022" }, MaterialAssetsComplete = true };
         info.FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)> { [12] = ("Solid", []) };
         return new SceneParameters(RvtDocument.FromInfo(info)).Read(type, isType: true).Select(property => (property.Name, property.Value.Text)).ToList();
     }
@@ -124,21 +124,27 @@ public class SceneParametersTests
         Assert.Equal(["Thickness", "Coarse Scale Fill Color"], two.Select(p => p.Name));
     }
 
-    [Fact]
-    public void ThermalValuesAreLeftOutOfFilesOfTheNewerLayout()
+    [Theory]
+    [InlineData("2027", false)]
+    [InlineData("2022", false)] // the saving year does not say which layout was read
+    [InlineData("2025", true)]  // a later release saved the Revit 2022 layout
+    public void ThermalValuesFollowTheLayoutThatWasReadNotTheSavingYear(string savedRelease, bool assetsComplete)
     {
-        // a newer file does not give the assets of its materials: a material without references proves no asset is absent
+        // other layouts do not give the assets of their materials: a material without references proves no asset is absent
         var fields = new HostTypeFields(-1, 0, 2, 1, -1) { Layers = [(0.5, 20)] };
         var type = new Element
         {
             Id = 1, NativeRootClassName = "CompoundCeilingType", SerializedHostTypeFields = fields, SceneCeilingTypeThicknessFeet = 0.5,
         };
-        var info = new RevitFileInfo { Elements = [type, Material(20, "Wool")], Metadata = new() { RevitVersion = "2027" } };
+        var info = new RevitFileInfo
+        {
+            Elements = [type, Material(20, "Wool")], Metadata = new() { RevitVersion = savedRelease }, MaterialAssetsComplete = assetsComplete,
+        };
         var names = new SceneParameters(RvtDocument.FromInfo(info)).Read(type, isType: true).Select(p => p.Name).ToList();
         Assert.Contains("Thickness", names);
-        Assert.DoesNotContain("Thermal Resistance (R)", names);
-        Assert.DoesNotContain("Heat Transfer Coefficient (U)", names);
-        Assert.DoesNotContain("Thermal Mass", names);
+        Assert.Equal(assetsComplete, names.Contains("Thermal Resistance (R)"));
+        Assert.Equal(assetsComplete, names.Contains("Heat Transfer Coefficient (U)"));
+        Assert.Equal(assetsComplete, names.Contains("Thermal Mass"));
     }
 
     [Fact]

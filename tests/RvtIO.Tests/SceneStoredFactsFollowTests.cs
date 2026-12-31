@@ -50,7 +50,7 @@ public class SceneStoredFactsFollowTests
             Id = 1, NativeRootClassName = recordClass, SerializedHostTypeFields = fields,
             ValidatedBasicWallTypeWidthFeet = recordClass == "BasicWallType" ? validatedWidth : null,
         };
-        var info = new RevitFileInfo { Elements = [type, .. others], Metadata = new() { RevitVersion = "2022" } };
+        var info = new RevitFileInfo { Elements = [type, .. others], Metadata = new() { RevitVersion = "2022" }, MaterialAssetsComplete = true };
         info.FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)> { [12] = ("Solid", []) };
         return new SceneParameters(RvtDocument.FromInfo(info)).Read(type, isType: true).Select(property => (property.Name, property.Value.Text)).ToList();
     }
