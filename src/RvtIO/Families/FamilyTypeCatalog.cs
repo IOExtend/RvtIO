@@ -355,10 +355,12 @@ internal static class FamilyTypeCatalog
             return (new RvtFamilyType(row.Name, [.. saved.Parameters.Select(parameter => values[parameter.Id])]), null);
         }
 
-        // The parameter with the value given, the saved one itself where that is the value.
+        // The parameter with the value given, the saved one itself where that is the value. A number is the saved one only where the
+        // two differ by no more than the rounding of a unit conversion: a formula may magnify anything more.
         Parameter Given(Parameter held, object? value)
         {
-            if (value is double a && held.Value is double b ? Close(a, b) : Equals(value, held.Value)) return held;
+            if (value is double a && held.Value is double b ? Math.Abs(a - b) <= 1e-15 * Math.Abs(b) : Equals(value, held.Value))
+                return held;
             var copy = held.ShallowCopy(value);
             // The row gives the value, whether or not the saved type has one.
             copy.HasNoRevitValue = false;

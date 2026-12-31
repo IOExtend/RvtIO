@@ -96,6 +96,57 @@ public sealed partial class ParameterFormulaEvaluatorTests
         Assert.Contains("names no element", Assert.Single(made.Rows).Refusal!.Detail);
     }
 
+    private const int In = 103, Out = 104;
+
+    // "Out" is what the formula gives for the number "In"; the saved type holds the two as they are given here.
+    private static (FamilyTypeCatalog.Made Made, RvtFamilyType Saved) Formulated(Node formula, double savedIn, double savedOut, string cell,
+        StorageType storage = StorageType.Double, string column = "In##OTHER##", string spec = NumberSpec)
+    {
+        var (walk, root) = Tree(formula);
+        var formulas = new FamilyFormulas(Walker, walk, new Dictionary<long, FamilyFormulas.Row>
+        {
+            [In] = new(In, storage, null, false, new(savedIn)) { Name = "In", SpecType = spec },
+            [Out] = new(Out, storage, root, false, new(savedOut)) { Name = "Out", SpecType = spec },
+        }, []);
+        Parameter Stored(int id, double value) =>
+            new() { Id = id, StorageType = storage, Value = storage == StorageType.Integer ? (object)(int)value : value };
+        var saved = new RvtFamilyType("saved", [Stored(In, savedIn), Stored(Out, savedOut)]);
+        var (table, error) = FamilyTypeCatalog.Parse(System.Text.Encoding.UTF8.GetBytes($",{column}\nnew,{cell}"));
+        Assert.Null(error);
+        return (FamilyTypeCatalog.Synthesize(table!, FamilyTypeCatalogTests.Types(saved), formulas, [], null, id => (int)id, key => key),
+            saved);
+    }
+
+    private static object? Given(FamilyTypeCatalog.Made made, int parameter) =>
+        Assert.Single(made.Rows).Type!.Parameters.Single(item => item.Id == parameter).Value;
+
+    // A cell is the value of its parameter however little it differs from the saved one: a formula may magnify the difference.
+    [Theory]
+    [InlineData("0", 3)]
+    [InlineData("5e-10", 8)]
+    [InlineData("2e-9", 23)]
+    public void ACellCloseToTheSavedValueIsStillWhatTheFormulaIsGiven(string cell, double expected)
+    {
+        var (made, _) = Formulated(new Binary(Add, new Num(3), new Binary(Multiply, new Num(1e10), new Ref(In))), 0, 3, cell);
+
+        Assert.Equal(expected, (double)Given(made, Out)!, 9);
+    }
+
+    // A file may keep millimetres as feet divided by 304.8, which differs in the last bit from the cell times the unit: the row
+    // that names the saved value is the saved one, so a formula comparing it with that value still sees the two as equal.
+    [Fact]
+    public void ACellThatDiffersFromTheSavedValueByItsConversionOnlyKeepsTheSavedValue()
+    {
+        double saved = 13 / 304.8;
+        Assert.NotEqual(saved, 13 * FamilyTypeCatalog.Factor("MILLIMETERS")!.Value);
+
+        var (made, type) = Formulated(new Binary(Greater, new Ref(In), new Num(saved, LengthSpec)), saved, 0, "13",
+            column: "In##LENGTH##MILLIMETERS", spec: LengthSpec);
+
+        Assert.Same(type.Parameters[0], Assert.Single(made.Rows).Type!.Parameters[0]);
+        Assert.Equal(0.0, Given(made, Out));
+    }
+
     [Theory]
     [InlineData("none", null)]
     [InlineData("нет", "unsupported-construct")]
