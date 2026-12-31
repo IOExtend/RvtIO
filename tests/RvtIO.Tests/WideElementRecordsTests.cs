@@ -909,23 +909,61 @@ public class WideElementRecordsTests
         else Assert.Null(stair.SerializedStairCopyLevelIds);
     }
 
-    // The default scene read walks the frames of the rewritten file, where a partition without a framing has no frame.
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void ARewrittenStairKeepsNoCopiesWhileAPartitionCannotBeFramed(bool unframed)
+    public void AnUnframedPartitionWithholdsSceneCopiesButKeepsIfcCopies(bool rewritten)
     {
-        var state = ReadNarrowStair(1);
-        state.R22View = true;
-        var own = NarrowStairPartition(1, (102, 1, RootIdentityBlock(1, 3681, 1)), (102, 200, RootIdentityBlock(200, 3708, 1)));
-        state.FramedPartitions = unframed ? [own, null] : [own];
+        string path = TestFiles.Scratch($"stair-copies-{Guid.NewGuid():N}.ifc");
+        try
+        {
+            string framed = Export(unframed: false);
+            Assert.Equal(framed, Export(unframed: true));
+        }
+        finally { File.Delete(path); }
 
-        RvtFileReader.RunTfStreamWalk(state);
-        var stair = ApplyNarrowStair(state);
+        string Export(bool unframed)
+        {
+            var state = ReadNarrowStair(1);
+            state.R22View = rewritten;
+            var own = rewritten
+                ? NarrowStairPartition(1, (102, 1, RootIdentityBlock(1, 3681, 1)), (102, 200, RootIdentityBlock(200, 3708, 1)))
+                : state.FramedPartitions![0]!;
+            state.FramedPartitions = unframed ? [own, null] : [own];
+            RvtFileReader.RunTfStreamWalk(state);
+            Assert.Equal(unframed, state.StairRootCountIncomplete);
 
-        Assert.Single(stair.SerializedStairCore!);
-        if (unframed) Assert.Null(stair.SerializedStairCopyLevelIds);
-        else Assert.Equal(new[] { 300 }, stair.SerializedStairCopyLevelIds);
+            var stair = IfcExporterSlabCommonPropertySetTests.Slab(1, 101, "stair", -2000120, "OST_Stairs", null);
+            var run = IfcExporterSlabCommonPropertySetTests.Slab(200, 201, "run", -2000919, "OST_StairsRuns", null);
+            var info = new RevitFileInfo { Elements = [stair, run, Level(10, "base", 0), Level(300, "copy", 12.5)] };
+            StairComponentSource.Apply(info.Elements, state);
+            Assert.Single(stair.SerializedStairCore!);
+            stair.SerializedStairBaseLevelId = 10;
+            const int baseLevelParam = (int)BuiltInParameter.STAIRS_BASE_LEVEL_PARAM;
+            stair.Parameters.Add(new Parameter { Id = baseLevelParam, Definition = new Definition { Id = baseLevelParam }, StorageType = StorageType.ElementId, Value = 10 });
+
+            var meshes = RvtIO.Meshes.ElementMeshes.Extract(RvtDocument.FromInfo(info));
+            var drawn = Assert.Single(meshes.Elements, element => element.ElementId == 200);
+            Assert.Equal(unframed ? [3.7] : new[] { 3.7, 16.2 }, drawn.Meshes
+                .Select(mesh => Math.Round(mesh.Positions.Where((_, index) => index % 3 == 2).Min(), 9)).Distinct().Order());
+
+            new Ifc.IfcExporter { Profile = Ifc.IfcProfile.Current, Timestamp = DateTimeOffset.UnixEpoch }.Export(info, path);
+            string step = File.ReadAllText(path);
+            Assert.Equal(2, step.Split("=IFCSTAIR(", StringSplitOptions.None).Length - 1);
+            Assert.Equal(2, step.Split("=IFCSTAIRFLIGHT(", StringSplitOptions.None).Length - 1);
+            return step;
+        }
+
+        static Element Level(int id, string name, double feet) => new()
+        {
+            Id = id, Name = name, CategoryId = -2000240, Category = "OST_Levels", IsNativeLevel = true,
+            SerializedFamilyId = -1, SerializedUnplacedOwnerId = -1, SerializedOwnerDbViewId = -1,
+            Parameters =
+            [
+                new Parameter { Id = -1007102, Definition = new Definition { Id = -1007102, Name = "LEVEL_ELEV" }, StorageType = StorageType.Double, Value = feet },
+                new Parameter { Id = -1007111, StorageType = StorageType.Integer, Value = 1 },
+            ],
+        };
     }
 
     [Theory]
@@ -966,7 +1004,7 @@ public class WideElementRecordsTests
     }
 
     // A second root whose class tag is unknown is not counted, but it may compete with the root of the stair or of its run: the
-    // verified parts stay and the copy levels are withheld.
+    // verified parts stay and the scene copies are withheld.
     [Theory]
     [InlineData(1u, R22Transcoder.UnknownTag)]
     [InlineData(200u, R22Transcoder.UnknownTag)]
@@ -986,7 +1024,8 @@ public class WideElementRecordsTests
         var stair = ApplyNarrowStair(state);
 
         Assert.Single(stair.SerializedStairCore!);
-        Assert.Null(stair.SerializedStairCopyLevelIds);
+        Assert.True(stair.StairSceneCopiesUnverified);
+        Assert.Equal(new[] { 300 }, stair.SerializedStairCopyLevelIds);
     }
 
     [Theory]
@@ -1000,7 +1039,8 @@ public class WideElementRecordsTests
         var stair = ApplyNarrowStair(state);
 
         Assert.Single(stair.SerializedStairCore!);
-        Assert.Null(stair.SerializedStairCopyLevelIds);
+        Assert.True(stair.StairSceneCopiesUnverified);
+        Assert.Equal(new[] { 300 }, stair.SerializedStairCopyLevelIds);
     }
 
     private static Element ApplyNarrowStair(ParsingState state)

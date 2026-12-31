@@ -259,7 +259,8 @@ public static class ElementMeshes
         var rises = new Dictionary<int, double[]>();
         foreach (var stair in document.RawData.Elements)
         {
-            if (stair.SerializedStairCopyLevelIds is not { Length: > 0 } levels || stair.SerializedStairCore is not { } core
+            if (stair.StairSceneCopiesUnverified || stair.SerializedStairCopyLevelIds is not { Length: > 0 } levels
+                || stair.SerializedStairCore is not { } core
                 || stair.LookupParameter(BuiltInParameter.STAIRS_BASE_LEVEL_PARAM) is not
                     { StorageType: StorageType.ElementId, HasRevitValue: true, Value: int baseLevel }
                 || Elevation(baseLevel) is not double bottom) continue;
