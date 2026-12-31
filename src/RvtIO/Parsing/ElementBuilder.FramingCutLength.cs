@@ -1,3 +1,4 @@
+using RvtIO.Meshes;
 using RvtIO.Model;
 
 namespace RvtIO.Parsing;
@@ -20,9 +21,12 @@ internal static partial class ElementBuilder
             || e.Geometry is not { PlacedSymbolClipped: false, PlacedSymbolBox: false, UnresolvedSymbol: false, UntriangulatedFaces: 0 } geometry
             || e.ParameterById(IndependentJustificationParamId)?.Value is not (null or 0))
             return null;
+        // Only the faces that the drawing takes count, as in the mesh: an untaken node's faces are not drawn.
+        bool dropUntaken = geometry.GhostNodes is not { Count: > 0 } && geometry.HasTakenFaceNode;
         double min = double.MaxValue, max = double.MinValue;
         foreach (var face in geometry.PeekFaces())
-            foreach (var vertex in face.OuterVertices ?? [])
+            if (ElementMeshes.IsDrawnFace(face.DisplayFace, dropUntaken))
+                foreach (var vertex in face.DisplayFace.OuterVertices ?? [])
             {
                 double along = vertex[0] * direction.X + vertex[1] * direction.Y + vertex[2] * direction.Z;
                 if (along < min) min = along;

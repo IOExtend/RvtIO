@@ -172,6 +172,16 @@ public class FramingSceneParametersTests
     }
 
     [Fact]
+    public void FramingCutLengthIgnoresTheFacesOfAnUntakenNode()
+    {
+        var beam = CutBeam();
+        beam.Geometry!.Faces[0].GeometryNode = 1;
+        // An untaken node's face far away is not drawn, so it does not extend the member.
+        beam.Geometry.Faces.Add(new GeoFace([0, 0, 0], [0, 0, 1]) { OuterVertices = [[1, 0, 0], [100, 0, 0], [100, 1, 0]], GeometryNode = -1 });
+        Assert.Equal(8, ElementBuilder.FramingSolidLength(beam));
+    }
+
+    [Fact]
     public void ColumnGetsNoCutLength()
     {
         var column = CutBeam();
