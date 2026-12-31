@@ -38,7 +38,7 @@ internal static partial class ElementBuilder
             ? total.Volume / BrepMeasures.CubicFeetToCubicMetres
             // An own wall GRep without Geometry node ids is node 0, which keeps no integrals: its one shell of flat faces gives the volume.
             // Several shells may be a body and a void in it, and a negative node or measure is not a body Revit takes.
-            : planar && solids.Count == 1 && faces.All(face => face.GeometryNode >= 0)
+            : planar && solids.Count == 1 && geometry.GhostNodes is not { Count: > 0 } && faces.All(face => face.GeometryNode >= 0)
                 && geometry.NodeMeasures?.Any(measure => measure.Volume < 0) != true ? SolidQuantities.OfAllSolids(geometry)?.Volume : null;
         if (wall)
         {

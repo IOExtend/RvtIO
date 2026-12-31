@@ -140,6 +140,24 @@ public class HostSolidTests
         Assert.Equal(expected, area is { } value ? Math.Round(value, 6) : null);
     }
 
+    [Theory]
+    [InlineData(false, false, false, "2.26535 m³")]
+    [InlineData(true, false, false, null)]
+    [InlineData(true, true, false, null)]
+    [InlineData(true, true, true, "3.39802 m³")]
+    public void WallVolumeRequiresCoverageOfDisplayOnlyNodes(bool displayOnly, bool measuredShell, bool measuredDisplay, string? expected)
+    {
+        var geometry = Box(10, 1, 8, volume: 80);
+        if (!measuredShell) geometry.NodeMeasures = null;
+        if (displayOnly) geometry.GhostNodes = [(5, 0, 0)];
+        if (measuredDisplay) geometry.NodeMeasures!.Add(new MeshNodeMeasure(5, 0, 40));
+        var wall = Measure("SWall", geometry, width: 1, category: BuiltInCategory.OST_Walls);
+
+        var properties = Properties(wall);
+        Assert.Contains(properties, property => property.Name == "Area");
+        Assert.Equal(expected, properties.SingleOrDefault(property => property.Name == "Volume").Text);
+    }
+
     [Fact]
     public void SteppedWallHasNoArea()
     {

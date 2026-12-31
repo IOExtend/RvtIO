@@ -227,7 +227,7 @@ internal static class BrepMeasures
 
     /// <summary>Volume (m3) and surface area (m2) of the solid geometry nodes, summed from their surface integrals
     /// (a cutting node, whose measure has a negative volume, is not taken). The scene also requires a measure for faces
-    /// without a node assignment, so the result cannot be a subtotal of the measured shells.</summary>
+    /// without a node assignment and for nodes without polygons, so the result cannot be a subtotal.</summary>
     internal static (double Volume, double Area)? NodeSolidTotalsCurrent(GeometryData? geometry, bool requireUnassignedMeasure = false)
     {
         if (geometry?.NodeMeasures is not { Count: > 0 } measures || geometry.ReadFaces.Count == 0) return null;
@@ -236,6 +236,8 @@ internal static class BrepMeasures
         if (geometry.ReadFaces.Any(face => face.GeometryNode > 0 && !byNode.ContainsKey(face.GeometryNode)
             || requireUnassignedMeasure && face.GeometryNode == 0
                 && (!byNode.TryGetValue(0, out var measure) || !double.IsFinite(measure.Volume) || measure.Volume == 0))) return null;
+        if (requireUnassignedMeasure && geometry.GhostNodes?.Any(node => !byNode.TryGetValue(node.Node, out var measure)
+            || !double.IsFinite(measure.Volume) || measure.Volume == 0) == true) return null;
         var taken = byNode.Values.Where(measure => measure.Volume > 0).ToList();
         if (taken.Count == 0) return null;
         return (taken.Sum(measure => measure.Volume) * CubicFeetToCubicMetres, taken.Sum(measure => measure.Area) * SquareFeetToSquareMetres);
