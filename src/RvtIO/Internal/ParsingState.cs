@@ -272,6 +272,9 @@ internal class ParsingState : JsonReadFacts
 
     /// <summary>How many of the first <see cref="Chunks"/> are the chunks of the partition streams (the chunks of Formats and Global follow).</summary>
     public int PartitionChunkCount { get; set; }
+    /// <summary>Names and BIP strings were collected ahead of the chunk scans, from the project's own blocks
+    /// (<see cref="Parsing.PartitionFraming.Tags.Unsigned"/>): the scans leave it alone.</summary>
+    internal bool ProjectNamesAndBipStringsRead { get; set; }
     /// <summary>True when the streams of a file read by its own layout were let go once its element
     /// records were read, before the blocks were decoded (a read that releases its partitions).</summary>
     internal bool FileStreamsReleasedBeforeBlocks { get; set; }

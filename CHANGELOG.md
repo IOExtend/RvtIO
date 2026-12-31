@@ -16,6 +16,14 @@ API between minor releases.
   (`MULLION_POSITION`), in the scene and in the full JSON. In files of Revit 2023 and later it has its material too, also in the
   compact JSON; before, only a file of Revit 2022 had it. A position other than `Perpendicular to Face` is in the full JSON only,
   because the text Revit shows for it is not known.
+- Cut the partition streams of files saved before Revit 2018 by their exact framing, and recognise the class tables of Revit
+  2016, 2017, 2018 and 2019 by their ContentMarker class. These streams start with 7 instead of 9, have no signature block, and
+  their segment size counts 4 more bytes per record. Before, such a stream had no exact framing, so the records of the loaded
+  families were taken for elements of the project and records that are no longer current were read. In these streams the names
+  come from the project's own blocks, not from those of loaded families, which repeat element ids. Checked on templates that
+  Autodesk installs for 2014, 2015 and 2016; no file of 2017 or 2018 was available. Names and parameters of these
+  older files can still be missing or wrong, and the editors and the writer still refuse these streams. `rvtio downgrade`
+  still refuses a source or a profile saved before Revit 2019.
 
 ## [0.11.0] - 2026-12-30
 

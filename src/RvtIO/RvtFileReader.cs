@@ -359,6 +359,7 @@ public partial class RvtFileReader
                     state.FineCircularEdges, state.KeepSurfaces);
         }
         state.GrepBlocks.RecordProjectReferences = projectElementsOnly && elemTableIsExact && wideSchema is null;
+        ReadProjectNamesAndBipStrings(state, partitionStreams, framedStreams);
         progress?.Report(new("element-records"));
         var sourceRecordTimer = state.ReadSourceSceneGeometry && progress != null ? Stopwatch.StartNew() : null;
         long sourceRecordBytes = sourceRecordTimer == null ? 0 : GC.GetTotalAllocatedBytes(precise: false);
@@ -452,9 +453,10 @@ public partial class RvtFileReader
         var captionMatches = captionKeys == null ? null
             : new BrowserNameScan.CaptionMatches(captionKeys, scanIndex, isNonRecordChunk);
         BrowserNameScan.OrderedScan? names = null;
+        var keyedNames = UnsignedKeyedChunks(chunks, state.FramedPartitions);
         BrowserNameScan.OrderedScan NameScan() => names ??= new(chunks, scanIndex, state.ElemScanStrings,
             namesAndCaptionsOnly, state.PartitionScratch != null,
-            scanAlongsideNames, captionMatches);
+            scanAlongsideNames, captionMatches, keyedNames);
         bool AdvanceNames() => NameScan().Advance();
         var stringScan = blockGeometry != null ? Task.Run(ScanElementStrings) : null;
         // The anchored walk reaches blocks spanning chunks and decodes the native parameter stores.
@@ -1786,6 +1788,7 @@ public partial class RvtFileReader
             TableRoutedPartitions = LocalPartitionRoutes(routing.Table, ids),
             PartitionChunkCount = partitionChunkCount,
         };
+        ReadProjectNamesAndBipStrings(state, partitionStreams, framedStreams);
         ReadWideElementIndex(root, state, partitionStreams, framedStreams, wideSchema, diag);
         ReadRebarBars(root, state, partitionStreams, framedStreams, wideSchema);
         ClassifyAndParseRecords(chunks, state, diag);
@@ -2491,9 +2494,18 @@ public partial class RvtFileReader
         ownPartitionWallParts = null;
         // the exact framing of the partition streams (PartitionFraming), when the class table names its marker classes and the id width is known
         var formats = FormatsSchema.TryRead(root);
-        var framing = formats != null && PartitionFraming.TagsOf(formats) is { } framingTags
-            && SchemaRelease.IdWidth(SchemaRelease.Effective(SchemaRelease.Saved(BasicFileInfoReader.Read(root).GetValueOrDefault("RevitVersion")),
-                SchemaRelease.FromSchema(formats))) is int framingIdWidth ? (Tags: framingTags, IdWidth: framingIdWidth) : ((PartitionFraming.Tags Tags, int IdWidth)?)null;
+        var release = formats == null ? null : SchemaRelease.Effective(
+            SchemaRelease.Saved(BasicFileInfoReader.Read(root).GetValueOrDefault("RevitVersion")), SchemaRelease.FromSchema(formats));
+        var framingIdWidth = SchemaRelease.IdWidth(release);
+        var framingTags = formats == null ? null : PartitionFraming.TagsOf(formats, allowUnsigned: true);
+        if (formats != null && framingTags is { Unsigned: true })
+        {
+            // An older schema without a recognized release still declares the width of its element id.
+            if (ElemTableLayout.DisagreesWithRelease(formats)) framingIdWidth = null;
+            else if (framingIdWidth is null) framingIdWidth = ElemTableLayout.IdWidth(formats);
+        }
+        var framing = framingTags is { } tags && framingIdWidth is int width ? (Tags: tags, IdWidth: width)
+            : ((PartitionFraming.Tags Tags, int IdWidth)?)null;
 
         var routingLog = _options.ResolveCurrentCopies ? diag : null;
         var routingInputs = partEntries.Count > 1 ? ReadRoutingInputs(root, formats, routingLog) : null;
@@ -2694,7 +2706,7 @@ public partial class RvtFileReader
                 framed = new PartitionFraming.Framed(segments, items, idWidth)
                 {
                     FamilyEntityCandidates = familyItems, FamilyKeys = familyKeys, FamilyAnnotationItems = familyAnnotations,
-                    KeyedRecordCount = keyedRecords,
+                    KeyedRecordCount = keyedRecords, Unsigned = tags.Unsigned,
                 };
                 return segments;
             }
@@ -3206,7 +3218,7 @@ public partial class RvtFileReader
             // before the same bounded read buffer is returned to the pool.
             if (scanBlocks)
                 ScanScratchChunk(chunk.Span, isNonRecordChunk[index] ? otherScans! : recordScans!, knownIds: null,
-                    found?.Tables ?? BrowserRecordScan.Tables.All);
+                    found?.Tables ?? BrowserRecordScan.Tables.All, namesAndBipStrings: !state.ProjectNamesAndBipStringsRead);
         }
 
         internal (PartitionChunks NonRecords, bool[] IsNonRecordChunk, bool ScannedBlocks) Finish(TextWriter? diag,
@@ -5232,14 +5244,15 @@ public partial class RvtFileReader
         geometry != null && state.GrepBlocks.TryAdd(eid, geometry, state.PartitionScratch != null ? block : null, size, encoded);
 
     private static void ScanScratchChunk(ReadOnlySpan<byte> chunk, ParsingState state, HashSet<uint>? knownIds,
-        BrowserRecordScan.Tables tables = BrowserRecordScan.Tables.All)
+        BrowserRecordScan.Tables tables = BrowserRecordScan.Tables.All, bool namesAndBipStrings = true)
     {
-        if ((tables & BrowserRecordScan.Tables.Names) != 0) NameTableScanner.Scan(chunk, state);
+        if (namesAndBipStrings && (tables & BrowserRecordScan.Tables.Names) != 0) NameTableScanner.Scan(chunk, state);
         if ((tables & BrowserRecordScan.Tables.Shading) != 0 && TfBlockDeserializer.FileIdBytes == 4)
             BlockParser.CollectShadingEntries(chunk, state.ShadingEntries);
         if ((tables & BrowserRecordScan.Tables.Hvac) != 0)
             BlockParser.CollectHvacTables(chunk, knownIds, state.HvacSpaceTypeParams, state.HvacScheduleRefs);
-        if ((tables & BrowserRecordScan.Tables.LevelsAndStrings) != 0) BlockParser.CollectLevelElevationsAndBipStrings(chunk, state);
+        if ((tables & BrowserRecordScan.Tables.LevelsAndStrings) != 0)
+            BlockParser.CollectLevelElevationsAndBipStrings(chunk, state, collectStrings: namesAndBipStrings);
         if ((tables & BrowserRecordScan.Tables.TextNotes) != 0) BlockParser.CollectTextNotes(chunk, state);
     }
 
@@ -5256,6 +5269,125 @@ public partial class RvtFileReader
         if (state.LevelElevCandidates.Count + state.BipKeyedStrings.Count > 0) found |= BrowserRecordScan.Tables.LevelsAndStrings;
         if (state.TextNotes.Count > 0) found |= BrowserRecordScan.Tables.TextNotes;
         return found;
+    }
+
+    /// <summary>The segments of a verified framing that hold no record of the project's own block: those of the keyed blocks of
+    /// loaded family documents.</summary>
+    private static List<int> KeyedSegments(PartitionFraming.Framed frame)
+    {
+        var keyed = new List<int>();
+        long start = 0, coveredTo = 0;
+        int nextItem = 0;
+        for (int s = 0; s < frame.Segments.Count; s++)
+        {
+            long end = start + PartitionChunks.LengthAt(frame.Segments, s);
+            bool project = coveredTo > start;
+            while (nextItem < frame.Items.Count && frame.Items[nextItem].Offset < end)
+            {
+                var item = frame.Items[nextItem++];
+                if (item.Offset + item.Length > start) project = true;
+                coveredTo = Math.Max(coveredTo, item.Offset + item.Length);
+            }
+            if (!project) keyed.Add(s);
+            start = end;
+        }
+        return keyed;
+    }
+
+    /// <summary>The chunks of a verified unsigned partition framing that hold no record of the project's own block: the keyed blocks of
+    /// loaded family documents, whose element ids repeat those of the project. Null when there are none.</summary>
+    private static bool[]? UnsignedKeyedChunks(PartitionChunks chunks, IReadOnlyList<PartitionFraming.Framed?>? frames)
+    {
+        if (frames is null) return null;
+        var keyedRefs = new HashSet<PartitionChunks.Chunk>(ReferenceEqualityComparer.Instance);
+        var keyedArrays = new HashSet<byte[]>(ReferenceEqualityComparer.Instance);
+        foreach (var frame in frames)
+        {
+            if (frame is not { Unsigned: true } unsigned) continue;
+            foreach (int s in KeyedSegments(unsigned))
+            {
+                if (unsigned.Segments is PartitionChunks segments) keyedRefs.Add(segments.Reference(s));
+                else keyedArrays.Add(unsigned.Segments[s]);
+            }
+        }
+        if (keyedRefs.Count == 0 && keyedArrays.Count == 0) return null;
+        var keyed = new bool[chunks.Count];
+        for (int i = 0; i < keyed.Length; i++)
+            keyed[i] = keyedRefs.Count > 0 && keyedRefs.Contains(chunks.Reference(i))
+                || keyedArrays.Count > 0 && keyedArrays.Contains(chunks[i]);
+        return keyed;
+    }
+
+    /// <summary>With the framing of <see cref="PartitionFraming.Tags.Unsigned"/> a partition gives names and BIP strings from the
+    /// project's own block only: the keyed block of a family repeats element ids of the project. Read them from the original streams,
+    /// before the read releases them: a rewrite into the Revit 2022 layout puts both blocks into one chunk.</summary>
+    private static void ReadProjectNamesAndBipStrings(ParsingState state, IReadOnlyList<IReadOnlyList<byte[]>> partitionStreams,
+        IReadOnlyList<PartitionFraming.Framed?> framedStreams)
+    {
+        if (!framedStreams.Any(frame => frame is { Unsigned: true })) return;
+        var keyedSegments = new List<HashSet<int>>(partitionStreams.Count);
+        for (int index = 0; index < partitionStreams.Count; index++)
+            keyedSegments.Add(framedStreams[index] is { } frame ? KeyedSegments(frame).ToHashSet() : new HashSet<int>());
+        // As ParseBlocks orders the chunks of other files: first what has no record anchor (see RecordScan), then what has one, so an
+        // anchored record or chunk gives a name or a BIP string only where the rest gives none. Each group takes the partitions
+        // first, then the Formats and Global streams, which follow the partition chunks.
+        var anchoredSegments = new bool[partitionStreams.Count][];
+        for (int pass = 0; pass < 2; pass++)
+        {
+            bool anchoredPass = pass == 1;
+            for (int index = 0; index < partitionStreams.Count; index++)
+            {
+                if (framedStreams[index] is { Unsigned: true } projectFrame)
+                {
+                    ScanProjectItems(projectFrame, anchoredSegments[index] ??= AnchoredSegments(projectFrame.Segments), anchoredPass);
+                    continue;
+                }
+                var chunks = partitionStreams[index];
+                var keyed = keyedSegments[index];
+                for (int i = 0; i < chunks.Count; i++)
+                    if (!keyed.Contains(i)) ScanChunk(chunks[i], anchoredPass);
+            }
+            for (int i = state.PartitionChunkCount; i < state.Chunks.Count; i++)
+                ScanChunk(state.Chunks[i], anchoredPass);
+        }
+        state.ProjectNamesAndBipStringsRead = true;
+
+        bool Anchored(ReadOnlySpan<byte> bytes) => RecordScan.FindAnchor(bytes, state.AllKnownIds).Offset >= 0;
+
+        bool[] AnchoredSegments(IReadOnlyList<byte[]> segments)
+        {
+            var anchored = new bool[segments.Count];
+            PartitionChunks.ScanReadOnlyInOrder(segments, (i, bytes) => anchored[i] = Anchored(bytes));
+            return anchored;
+        }
+
+        void ScanChunk(byte[] bytes, bool anchoredPass)
+        {
+            if (Anchored(bytes) != anchoredPass) return;
+            NameTableScanner.Scan(bytes, state);
+            BlockParser.CollectBipStrings(bytes, state);
+        }
+
+        void ScanProjectItems(PartitionFraming.Framed projectFrame, bool[] anchored, bool anchoredPass)
+        {
+            // A name holder or string block can straddle segments. Scan only complete project items, never keyed items.
+            var buffer = new PartitionFraming.SegmentBuffer();
+            bool scanStrings = projectFrame.IdWidth == sizeof(uint);
+            // An item counts with the segment it starts in; the items are in file order.
+            int segment = -1;
+            long segmentEnd = 0;
+            foreach (var item in projectFrame.Items)
+            {
+                while (item.Offset >= segmentEnd) segmentEnd += PartitionChunks.LengthAt(projectFrame.Segments, ++segment);
+                if (anchored[segment] != anchoredPass) continue;
+                bool scanName = item.Channel != 101 || item.Length >= 56;
+                if (!scanName && !scanStrings) continue;
+                var (data, start, _) = projectFrame.Bytes(item, out _, boundUncachedRead: true, buffer: buffer);
+                var bytes = data.AsSpan(start, item.Length);
+                if (scanName) NameTableScanner.Scan(bytes, state);
+                if (scanStrings) BlockParser.CollectBipStrings(bytes, state);
+            }
+        }
     }
 
     private static void MergeSceneScans(ParsingState state, ParsingState scans)
@@ -5319,7 +5451,7 @@ public partial class RvtFileReader
         // Each scan owns its result maps and keeps the original order of its input chunks.
         var commonScans = new (string Name, Action<byte[]> Scan)[]
         {
-            ("name table", chunk => NameTableScanner.Scan(chunk, state)),
+            ("name table", chunk => { if (!state.ProjectNamesAndBipStringsRead) NameTableScanner.Scan(chunk, state); }),
             // the bytes the scan looks for are those of 32-bit identifiers; the material blocks of a 64-bit file gave its entries
             ("shading entries", chunk => { if (TfBlockDeserializer.FileIdBytes == 4) BlockParser.CollectShadingEntries(chunk, state.ShadingEntries); }),
             ("hvac tables", chunk => BlockParser.CollectHvacTables(
@@ -5332,7 +5464,7 @@ public partial class RvtFileReader
             {
                 ScanChunks(chunk =>
                 {
-                    ScanScratchChunk(chunk, state, state.AllKnownIds);
+                    ScanScratchChunk(chunk, state, state.AllKnownIds, namesAndBipStrings: !state.ProjectNamesAndBipStringsRead);
                     if (state.CollectPrintGraphics)
                         BlockParser.CollectViewPlanes(chunk, state, includeImages: true);
                 });
@@ -5348,7 +5480,7 @@ public partial class RvtFileReader
             [
                 .. commonScans,
                 ("level elevations", chunk => BlockParser.CollectLevelElevations(chunk, state)),
-                ("bip strings", chunk => BlockParser.CollectBipStrings(chunk, state)),
+                ("bip strings", chunk => { if (!state.ProjectNamesAndBipStringsRead) BlockParser.CollectBipStrings(chunk, state); }),
             ];
             var scanTimes = new TimeSpan[scans.Length + 1];
             TfBlockDeserializer.DecodeInOrderWhenMappingIds(scanTimes.Length, index =>
@@ -5414,11 +5546,38 @@ public partial class RvtFileReader
             list is PartitionChunks segments && partitionRefs != null
                 ? partitionRefs.Contains(segments.Reference(index)) : partitionArrays?.Contains(list[index]) == true;
 
+        // Chunks of a verified partition framing that hold no record of the project's own block (the keyed blocks of loaded
+        // family documents) are not scanned by the legacy fallback: their records are not project elements.
+        var keyedPartitionRefs = new HashSet<PartitionChunks.Chunk>(ReferenceEqualityComparer.Instance);
+        var keyedPartitionArrays = new HashSet<byte[]>(ReferenceEqualityComparer.Instance);
+        if (!skipPartitionScan && state.FramedPartitions is { Count: > 0 } framedPartitions)
+        {
+            foreach (var frame in framedPartitions)
+            {
+                if (frame == null) continue;
+                var segmentsList = frame.Segments;
+                foreach (int s in KeyedSegments(frame))
+                {
+                    if (segmentsList is PartitionChunks segments) keyedPartitionRefs.Add(segments.Reference(s));
+                    else keyedPartitionArrays.Add(segmentsList[s]);
+                }
+            }
+        }
+        bool IsKeyedPartitionChunk(IReadOnlyList<byte[]> list, int index) =>
+            list is PartitionChunks segments
+                ? keyedPartitionRefs.Contains(segments.Reference(index)) : keyedPartitionArrays.Contains(list[index]);
+
         IReadOnlyList<byte[]> GetLegacyScanChunks(IReadOnlyList<byte[]> list)
         {
-            if (!skipPartitionScan) return list;
-            if (list is PartitionChunks selected)
-                return selected.Select(Enumerable.Range(0, selected.Count).Where(i => !IsPartitionChunk(list, i)));
+            if (!skipPartitionScan)
+            {
+                if (keyedPartitionRefs.Count == 0 && keyedPartitionArrays.Count == 0) return list;
+                if (list is PartitionChunks selected)
+                    return selected.Select(Enumerable.Range(0, selected.Count).Where(i => !IsKeyedPartitionChunk(list, i)));
+                return list.Where((_, i) => !IsKeyedPartitionChunk(list, i)).ToArray();
+            }
+            if (list is PartitionChunks partitionList)
+                return partitionList.Select(Enumerable.Range(0, partitionList.Count).Where(i => !IsPartitionChunk(list, i)));
             return list.Where((_, i) => !IsPartitionChunk(list, i)).ToArray();
         }
         var nonRecordScan = GetLegacyScanChunks(state.NonRecordChunks);

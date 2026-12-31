@@ -13,7 +13,7 @@ namespace RvtIO.Parsing;
 /// schema instead of fixed class numbers (they differ per release: ContentMarker 779 in 2020, 817 in 2022, 869 in 2023, 891 in
 /// 2024, 913 in 2025, 931 in 2026).
 ///
-///   stream   := u32 9, u32 0, block*, terminal
+///   stream   := u32 9 (7 before Revit 2018), u32 0, block*, terminal
 ///   block    := u16 ContentMarker, u32 pointer (0 = the null-key map, 0xFFFFFFFF = a keyed block), [pointer != 0: u16 ContentKey],
 ///               u32 owner count, [pointer != 0: 16-byte key], segment*, empty segment, u16 SignatureMarker, u32 n, n bytes, u32 m, 2*m bytes
 ///   terminal := ContentMarker, pointer 0, owner count 0xFFFFFFFF
@@ -21,6 +21,10 @@ namespace RvtIO.Parsing;
 ///               u32 opaque, size - 8 bytes of one gzip member, u16 SegmentCheckback, u32 size]
 /// A chain of segments (flags bit 0 = continues the previous, bit 1 = continues the next) inflates to records
 /// [owner:W][channel != 101: u32 extra][u32 size][size bytes][u32 size] with W the byte width of the schema's element id.
+/// The record count of a chain is the sum of its segments' record counts, and the sum of their uncompressed lengths is the
+/// sum of the record sizes. Before Revit 2018 the schema has no SignatureMarker class, a block ends at its empty segment
+/// without a signature, and the uncompressed lengths count 4 more bytes per record (<see cref="Tags.Unsigned"/>; measured
+/// on files of 2014 to 2016, reported for 2017).
 /// The null-key map holds the project's own elements; each keyed block is the document of one loaded family, whose records
 /// must not be taken for project elements (the same element id occurs in several keyed blocks).
 /// Every length, count, CRC and ISIZE is checked; any violation fails the whole stream (null with a reason).
@@ -29,7 +33,12 @@ internal static partial class PartitionFraming
 {
     private static ReadOnlySpan<byte> GzipHeader => [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0x0b];
 
-    internal readonly record struct Tags(ushort ContentMarker, ushort ContentKey, ushort SegmentMarker, ushort SegmentCheckback, ushort SignatureMarker);
+    internal readonly record struct Tags(ushort ContentMarker, ushort ContentKey, ushort SegmentMarker, ushort SegmentCheckback, ushort SignatureMarker)
+    {
+        /// <summary>The framing of a schema without a SignatureMarker class (before Revit 2018): the stream starts with 7 instead
+        /// of 9, no block has a signature, and a chain's declared size is its record sizes plus 4 bytes per record. <see cref="SignatureMarker"/> is 0 then.</summary>
+        internal bool Unsigned { get; init; }
+    }
 
     /// <summary>One record of channel 101..103. <see cref="Block"/> is the index of the content block, 0 = the null-key map.</summary>
     /// <summary><see cref="Offset"/> is the position of the whole item (owner to closing size) in the partition's inflated stream,
@@ -107,6 +116,9 @@ internal static partial class PartitionFraming
         /// <summary>Records of channel 101 in the keyed blocks (loaded family documents), chain terminators left out; counted only
         /// when the walk is asked to.</summary>
         internal int KeyedRecordCount { get; init; }
+
+        /// <summary>The framing of <see cref="Tags.Unsigned"/>.</summary>
+        internal bool Unsigned { get; init; }
 
         private long[]? starts;
         internal List<(string Key, ProjectItem Item)>? FamilyAnnotationItems { get; init; }
@@ -215,12 +227,16 @@ internal static partial class PartitionFraming
         }
     }
 
-    internal static Tags? TagsOf(FormatsSchema schema)
+    /// <summary>The marker classes of the schema, or null when one is missing. A schema without SignatureMarker gives the
+    /// <see cref="Tags.Unsigned"/> framing only when <paramref name="allowUnsigned"/> is set: the editors and writers of partition
+    /// streams expect a signature in every block.</summary>
+    internal static Tags? TagsOf(FormatsSchema schema, bool allowUnsigned = false)
     {
         ushort? Id(string name) => schema.IdOf(name) is int id and <= ushort.MaxValue ? (ushort)id : null;
-        return Id("ContentMarker") is { } cm && Id("ContentKey") is { } ck && Id("SegmentMarker") is { } sm
-            && Id("SegmentCheckback") is { } sc && Id("SignatureMarker") is { } sig
-            ? new Tags(cm, ck, sm, sc, sig) : null;
+        if (Id("ContentMarker") is not { } cm || Id("ContentKey") is not { } ck || Id("SegmentMarker") is not { } sm
+            || Id("SegmentCheckback") is not { } sc) return null;
+        if (Id("SignatureMarker") is { } sig) return new Tags(cm, ck, sm, sc, sig);
+        return allowUnsigned && schema.IdOf("SignatureMarker") == null ? new Tags(cm, ck, sm, sc, 0) { Unsigned = true } : null;
     }
 
     /// <summary>Walks the stream; <paramref name="onRecord"/> sees every record of every block in file order. Returns false
@@ -300,7 +316,7 @@ internal static partial class PartitionFraming
         {
             var input = open();
             using var rented = input.Pages as IDisposable; // the pooled page window, returned when the walk ends
-            Require(input.U32() == 9 && input.U32() == 0, "format");
+            Require(input.U32() == (tags.Unsigned ? 7u : 9u) && input.U32() == 0, "format");
             var keys = new HashSet<string>();
             var scratch = new InflateScratch();
 #if RVTIO_EXACT_ZLIB
@@ -373,7 +389,7 @@ internal static partial class PartitionFraming
                         chain.SetLength(0);
                         chain.Position = 0;
                         if (mode is not (0 or 1)) continue;
-                        inflated += recordSequence.End(countSum, sizeSum);
+                        inflated += recordSequence.End(countSum, DeclaredBodies(tags, countSum, sizeSum));
                         onBlock?.EndChain();
                         chainIndex = null;
                         countSum = sizeSum = 0;
@@ -439,15 +455,18 @@ internal static partial class PartitionFraming
                     chain.SetLength(remaining);
                     chain.Position = chain.Length;
                     if (!final) continue;
-                    Require(actualCount == countSum && actualSize == sizeSum, "chain-counts");
+                    Require(actualCount == countSum && actualSize == DeclaredBodies(tags, countSum, sizeSum), "chain-counts");
                     onBlock?.EndChain();
                     chainIndex = null;
                     countSum = sizeSum = actualCount = actualSize = 0;
                 }
                 Require(owners[0].Count == expectedOwners && owners[0].SetEquals(owners[1]) && owners[0].SetEquals(owners[2]), "owner-census");
-                Require(input.U16() == tags.SignatureMarker, "signature-marker");
-                input.Skip(input.U32());
-                input.Skip(2L * input.U32());
+                if (!tags.Unsigned)
+                {
+                    Require(input.U16() == tags.SignatureMarker, "signature-marker");
+                    input.Skip(input.U32());
+                    input.Skip(2L * input.U32());
+                }
                 onBlock?.End();
                 blocks++;
             }
@@ -707,6 +726,10 @@ internal static partial class PartitionFraming
         Require(inflater.RemainingInput == 0 && length == expectedLength && crc.Value == expectedCrc, "gzip-crc-length-or-extent");
         return streamRecords ? chain.GetBuffer().AsMemory(0, (int)chain.Length) : default;
     }
+
+    /// <summary>The record sizes a chain declares: the sum of its segments' uncompressed lengths, less the closing length word
+    /// of every record in the framing of <see cref="Tags.Unsigned"/>.</summary>
+    private static long DeclaredBodies(Tags tags, long count, long size) => tags.Unsigned ? size - 4 * count : size;
 
     private static void Require(bool condition, string reason)
     {

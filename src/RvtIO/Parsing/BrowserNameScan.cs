@@ -85,9 +85,11 @@ internal static class BrowserNameScan
 
     // While geometry workers are busy the coordinator can consume a prefix locally.
     // Feed the suffix to the same merge in source order, including on worker failure.
+    // A chunk flagged in noNames (the keyed block of a family, of a verified unsigned partition) gives no names; its captions and
+    // properties are still read.
     internal sealed class OrderedScan(PartitionChunks chunks, StringScanner.ElementIdIndex index,
         Dictionary<uint, List<string>> destination, bool namesAndCaptionsOnly, bool paged,
-        PartitionChunks.ChunkScan? properties, CaptionMatches? captions)
+        PartitionChunks.ChunkScan? properties, CaptionMatches? captions, bool[]? noNames = null)
     {
         private readonly Dictionary<uint, List<string>>?[] results =
             new Dictionary<uint, List<string>>?[paged ? Math.Min(16, chunks.Count) : chunks.Count];
@@ -108,7 +110,7 @@ internal static class BrowserNameScan
         {
             try
             {
-                var pipeline = queue == null ? null : new Pipeline(chunks, Completed, queue, properties, captions);
+                var pipeline = queue == null ? null : new Pipeline(chunks, Completed, queue, properties, captions, noNames);
                 var clock = progress == null ? null : System.Diagnostics.Stopwatch.StartNew();
                 progress?.Report(new("element-properties", 0, chunks.Count));
                 if (Completed > 0) progress?.Report(new("element-properties", Completed, chunks.Count));
@@ -140,7 +142,7 @@ internal static class BrowserNameScan
         private void ScanLocally(int i, ReadOnlySpan<byte> chunk)
         {
             var local = new Dictionary<uint, List<string>>();
-            StringScanner.ScanChunkWithIndex(chunk, index, local, namesAndCaptionsOnly);
+            if (noNames?[i] != true) StringScanner.ScanChunkWithIndex(chunk, index, local, namesAndCaptionsOnly);
             results[i - Completed] = local.Count > 0 ? local : null;
             captions?.ScanLocally(i, chunk);
             properties?.Invoke(i, chunk);
@@ -158,7 +160,7 @@ internal static class BrowserNameScan
     // Keep the next chunks in flight across merge batches. Only tickets cross a batch
     // boundary. Local chunks are scanned when their result is due in the current batch.
     internal sealed class Pipeline(PartitionChunks chunks, int first, IQueue queue,
-        PartitionChunks.ChunkScan? scanAlongsideWorker = null, CaptionMatches? captions = null)
+        PartitionChunks.ChunkScan? scanAlongsideWorker = null, CaptionMatches? captions = null, bool[]? noNames = null)
     {
         // A queue that takes nothing leaves every chunk to the reader.
         private readonly int[] tickets = new int[Math.Max(queue.Capacity, 0)];
@@ -173,7 +175,8 @@ internal static class BrowserNameScan
                 {
                     int slot = submitted % tickets.Length;
                     tickets[slot] = -1;
-                    if (chunks.Reference(submitted).Length <= InputLimit)
+                    // A chunk without names is read locally, where its names are left out.
+                    if (chunks.Reference(submitted).Length <= InputLimit && noNames?[submitted] != true)
                         chunks.ScanChunk(submitted, Submit);
                     submitted++;
                 }
