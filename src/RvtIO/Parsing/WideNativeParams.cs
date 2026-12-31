@@ -842,9 +842,10 @@ internal sealed partial class WideNativeParams
         double length = _walker.Class(walk.Queue[curve])?.Name switch
         {
             "GLine" => Math.Abs(end - start),
-            // The radius must be stored: an unset one is a huge number. The stored sweep is used as it is; only an
-            // exactly equal pair of parameters is the full turn, so a tiny nonzero sweep keeps its length.
+            // The radius and both endpoints must be set before testing for a full turn. Only exactly equal
+            // endpoints imply a full turn, so a tiny nonzero sweep keeps its length.
             "GArc" when ReadValue("m_radius") is > 0 and < 1e29 and double radius
+                && Math.Abs(start) < 1e29 && Math.Abs(end) < 1e29
                 => (end == start ? 2 * Math.PI : Math.Abs(end - start)) * radius,
             "GEllipse" when allowApproximateEllipse && ReadValue("m_xLen") is > 0 and double xRadius
                 && ReadValue("m_yLen") is > 0 and double yRadius

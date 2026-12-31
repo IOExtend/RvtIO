@@ -207,10 +207,17 @@ public class WideSceneMetadataTests
 
     // Scene alone must keep the radius of a circular driver but not report the chord sum of an elliptical driver.
     [Theory]
-    [InlineData(true, false, "1219.2 mm")]
-    [InlineData(false, false, null)]
-    [InlineData(true, true, null)]
-    public void FramingReportsOnlyExactDriveCurveLengthInScene(bool scene, bool ellipse, string? expectedLength)
+    [InlineData(true, false, 0d, 1d, 4d, "1219.2 mm")]
+    [InlineData(false, false, 0d, 1d, 4d, null)]
+    [InlineData(true, true, 0d, 2 * Math.PI, 100d, null)]
+    [InlineData(true, false, 1e30, 1e30, 4d, null)]
+    [InlineData(true, false, 0d, 1e30, 4d, null)]
+    [InlineData(true, false, -1e30, 0d, 4d, null)]
+    [InlineData(true, false, 0d, 5e-13, 1e12, "152.4 mm")]
+    [InlineData(true, false, 0d, 2 * Math.PI, 4d, "7660.46 mm")]
+    [InlineData(true, false, 1d, 1d, 4d, "7660.46 mm")]
+    public void FramingReportsOnlyExactDriveCurveLengthInScene(bool scene, bool ellipse,
+        double start, double end, double radius, string? expectedLength)
     {
         var schema = new SchemaDocument
         {
@@ -231,8 +238,8 @@ public class WideSceneMetadataTests
         writer.Write((ushort)61);
         Pointer(62);                    // m_pCurveDriver, queued
         Pointer(ellipse ? (ushort)65 : (ushort)64);  // m_pCrv of the driver, queued
-        writer.Write(0d); writer.Write(ellipse ? 2 * Math.PI : 1d);
-        writer.Write(ellipse ? 100d : 4d);          // major semiaxis or circle radius, in feet
+        writer.Write(start); writer.Write(end);
+        writer.Write(radius);                     // major semiaxis or circle radius, in feet
         if (ellipse) writer.Write(50d);
         byte[] data = payload.ToArray();
         var walk = reader.Walker.Run(data, 0, data.Length, 61, trackQueueLinks: true);
