@@ -7,9 +7,10 @@ namespace RvtIO.Ifc;
 public partial class IfcExporter
 {
     /// <summary>A closed shell the faceted writer found: the faces of <c>GeometryData.Faces</c> it comes from, its oriented faces, the
-    /// faces it uses up and the face of <c>GeometryData.Faces</c> each oriented face was made of (null when that is not one to one).</summary>
+    /// faces it uses up and the face of <c>GeometryData.Faces</c> each oriented face was made of (null when that is not one to one).
+    /// <c>NodeState</c> is that of the solid it comes from (<c>GeoBrepSolid.NodeState</c>).</summary>
     internal sealed record ClosedComponentCurrent(List<int> SourceIndices, List<GeoFace> OrientedFaces, List<int> ConsumedIndices,
-        List<int>? OrientedSources);
+        List<int>? OrientedSources, sbyte? NodeState = null);
 
     /// <summary>An oriented face with the serialized Face it is a region of (0 and null when it is not known to be one).</summary>
     private sealed record PreparedFaceCurrent(GeoFace Face, uint SourceFace, IReadOnlyList<List<double[]>>? SourceLoops);

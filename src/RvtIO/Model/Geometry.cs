@@ -358,6 +358,10 @@ namespace RvtIO.Model
         /// they only count as pieces of the product's material list.</summary>
         internal List<(int Node, int Style, int RenderStyleId)>? GhostNodes { get; set; }
 
+        /// <summary>Whether a node of <see cref="GhostNodes"/> is a taken one that lost its polygons to those of another node, not
+        /// one of display surfaces only.</summary>
+        internal bool HasMergedTakenNode { get; set; }
+
         /// <summary>Object count per serialized class id of the same block; kept only while RVTIO_TYPEKEY_DIAG is set.</summary>
         internal Dictionary<ushort, int>? StoredClassCounts { get; set; }
     }
@@ -733,6 +737,11 @@ namespace RvtIO.Model
         public FaceIndexList FaceIndices { get; set; } = new();
         /// <summary>Whether the faces close the solid.</summary>
         public bool IsClosed { get; set; }
+
+        /// <summary>The Geometry node of the solid as the file stores it: 1 a taken node, -1 an untaken (hidden) one, 0 none; null
+        /// when it is not known. It is set before repeated faces are merged: afterwards a face can carry the node of another solid
+        /// that shares it, so the faces do not tell whether the solid itself is hidden.</summary>
+        internal sbyte? NodeState { get; set; }
     }
 
     /// <summary>

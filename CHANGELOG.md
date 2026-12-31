@@ -53,6 +53,8 @@ API between minor releases.
   still refuses a source or a profile saved before Revit 2019.
 - IFC export, current profile: a hidden solid of a family is left out also when the family holds identical solids. Before, a
   rectangular duct transition with three equal bodies got a fourth body, a hidden half of it.
+  A solid is hidden by its own Geometry node, not by that of a face it shares: a visible solid keeps a face it shares with a
+  hidden one, and the shared faces are not written a second time for the hidden solid.
 
 ## [0.11.0] - 2026-12-30
 
