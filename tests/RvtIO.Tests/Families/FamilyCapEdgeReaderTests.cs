@@ -108,6 +108,161 @@ public class FamilyCapEdgeReaderTests
         }
     }
 
+    // A type keeps a copy of what it places (a group type, its members), whose records name the family but not its elements: the
+    // copy is no form or line of the family, and leaves its content known. The record alone may name its owner where the
+    // element list does not.
+    [Theory]
+    [InlineData(-1, -1, true)]
+    [InlineData(500, 500, false)]
+    [InlineData(-1, 500, false)]
+    public void WhatATypeKeepsUnplacedIsNoElementOfTheFamily(int listedOwner, long recordOwner, bool read)
+    {
+        string path = TestFiles.Scratch($"cap-edge-reader-{Guid.NewGuid():N}.rfa");
+        try
+        {
+            SyntheticFamilyFile.Write(path, false, 61, 65, ProfileLineId, unplacedOwner: recordOwner);
+            using var root = RootStorage.OpenRead(path);
+            var elements = new[] { SweepId, 65 }.ToDictionary(id => id, id => new Element { Id = id, SerializedUnplacedOwnerId = listedOwner });
+            var info = new RevitFileInfo { Elements = [.. elements.Values] };
+
+            var family = FamilyRecordReader.Read(root, info, new ElementIdMap([]), OwnerId, null);
+            var records = FamilyRelationReader.Read(root, elements, new ElementIdMap([]), OwnerId, null, [])!;
+
+            Assert.True(family.ElementRecordsRead);
+            Assert.Equal(read ? [SweepId] : [], family.Elements.Select(fact => fact.ElementId));
+            Assert.Equal(read, records.Lines.Any(line => line.Id == 65));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    // Several partitions can hold an element with no route to its current record. Copies that disagree on whether a type keeps
+    // it leave it unrecognised, whichever the scan meets first.
+    [Theory]
+    [InlineData(null, 500, -1, true)]
+    [InlineData(null, -1, 500, true)]
+    [InlineData(500, 500, -1, true)]
+    [InlineData(500, -1, 500, true)]
+    [InlineData(null, 500, 500, false)]
+    [InlineData(500, 500, 500, false)]
+    public void CopiesThatDisagreeOnWhatATypeKeepsLeaveTheElementUnrecognised(
+        int? listedOwner, long first, long later, bool unrecognised)
+    {
+        string path = TestFiles.Scratch($"cap-edge-reader-{Guid.NewGuid():N}.rfa");
+        try
+        {
+            SyntheticFamilyFile.Write(path, false, 61, 65, ProfileLineId, unplacedOwner: first, laterUnplacedOwner: later);
+            using var root = RootStorage.OpenRead(path);
+            var elements = new[] { SweepId, 65 }.ToDictionary(id => id,
+                id => new Element
+                {
+                    Id = id, SerializedFamilyId = OwnerId, SerializedUnplacedOwnerId = listedOwner,
+                    NativeRootClassName = id == SweepId ? "SweepElem" : "CurveElem",
+                });
+            var info = new RevitFileInfo { Elements = [.. elements.Values] };
+
+            var family = FamilyRecordReader.Read(root, info, new ElementIdMap([]), OwnerId, null);
+            var records = FamilyRelationReader.Read(root, elements, new ElementIdMap([]), OwnerId, null, [])!;
+
+            Assert.True(family.ElementRecordsRead);
+            Assert.Equal(unrecognised ? [SweepId] : [], family.Elements.Select(fact => fact.ElementId));
+            Assert.All(family.Elements, fact => Assert.Null(fact.ShownInFine));
+            Assert.Equal(unrecognised, records.UnsupportedContent.Contains("record of CurveElem 65"));
+            Assert.DoesNotContain(records.Lines, line => line.Id == 65);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    // Copies of an element that differ only in their payload are judged by their placement alone: a type keeps the element
+    // when every copy names a positive owner. A copy that names none leaves the element unrecognised.
+    [Theory]
+    [InlineData(500, 500, false)]
+    [InlineData(500, 501, false)]
+    [InlineData(501, 500, false)]
+    [InlineData(500, -1, true)]
+    [InlineData(-1, -1, true)]
+    public void CopiesThatDifferOnlyInPayloadAgreeOnWhatATypeKeeps(long first, long later, bool unrecognised)
+    {
+        string path = TestFiles.Scratch($"cap-edge-reader-{Guid.NewGuid():N}.rfa");
+        try
+        {
+            SyntheticFamilyFile.Write(path, false, 61, 65, ProfileLineId, unplacedOwner: first, laterUnplacedOwner: later,
+                laterProfileOffset: 0.5);
+            using var root = RootStorage.OpenRead(path);
+            var elements = new[] { SweepId, 65 }.ToDictionary(id => id,
+                id => new Element
+                {
+                    Id = id, SerializedFamilyId = OwnerId, NativeRootClassName = id == SweepId ? "SweepElem" : "CurveElem",
+                });
+            var info = new RevitFileInfo { Elements = [.. elements.Values] };
+
+            var family = FamilyRecordReader.Read(root, info, new ElementIdMap([]), OwnerId, null);
+            var records = FamilyRelationReader.Read(root, elements, new ElementIdMap([]), OwnerId, null, [])!;
+
+            Assert.True(family.ElementRecordsRead);
+            Assert.Equal(unrecognised ? [SweepId] : [], family.Elements.Select(fact => fact.ElementId));
+            Assert.Equal(unrecognised, records.UnsupportedContent.Any(content => content == $"record of SweepElem {SweepId}"));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Theory]
+    [InlineData(500, false, true)]
+    [InlineData(500, true, false)]
+    [InlineData(-1, true, false)]
+    public void UnlistedSweepRequiresACompleteRecordToBeExcluded(long owner, bool truncate, bool complete)
+    {
+        string path = TestFiles.Scratch($"cap-edge-reader-{Guid.NewGuid():N}.rfa");
+        try
+        {
+            SyntheticFamilyFile.Write(path, false, 61, 65, ProfileLineId, unplacedOwner: owner, truncateSweep: truncate);
+            using var root = RootStorage.OpenRead(path);
+            var family = FamilyRecordReader.Read(root, new RevitFileInfo { Elements = [] }, new ElementIdMap([]), OwnerId, null);
+
+            Assert.Equal(complete, family.ElementRecordsRead);
+            Assert.Empty(family.Elements);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    // A material whose copies differ is left unread only where every copy is a material that walks exactly, whichever the
+    // scan meets first.
+    [Theory]
+    [InlineData("material", "other material", false)]
+    [InlineData("material", "truncated", true)]
+    [InlineData("truncated", "material", true)]
+    [InlineData("material", "sweep", true)]
+    [InlineData("sweep", "material", true)]
+    public void AMaterialIsLeftUnreadOnlyWhereEveryCopyIsOne(string first, string later, bool unrecognised)
+    {
+        string path = TestFiles.Scratch($"cap-edge-reader-{Guid.NewGuid():N}.rfa");
+        try
+        {
+            SyntheticFamilyFile.WriteCopies(path, first, later);
+            using var root = RootStorage.OpenRead(path);
+            var elements = new Dictionary<int, Element> { [65] = new() { Id = 65, SerializedFamilyId = OwnerId } };
+
+            var records = FamilyRelationReader.Read(root, elements, new ElementIdMap([]), OwnerId, null, [])!;
+
+            Assert.Equal(unrecognised, records.UnsupportedContent.Any(content => content.EndsWith(" 65", StringComparison.Ordinal)));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
     // The offset a profile is placed with is float noise when it is none; a real offset, or one that is not a number, is not computed.
     [Theory]
     [InlineData(0, true)]
@@ -385,6 +540,7 @@ public class FamilyCapEdgeReaderTests
         internal static int GeomGenerator, GeomStep, GenSweepGStep, ExtrusionGStep;
         internal static int ExtrusionHelper, ElementExtrusionHelper, ExtrusionElem, ParamValueDouble, ParamValueSetDouble;
         internal static int CurveHist, CurveHistEntry, RegenSketchCurvesGStep;
+        internal static int MaterialElem;
         internal static int RevolutionElem, RevolutionCurveData, IndexJoinPair;
     }
 
@@ -417,7 +573,7 @@ public class FamilyCapEdgeReaderTests
         Ids.SignatureMarker = Add("SignatureMarker", null);
 
         Ids.Element = Add("Element", null, Ptr("m_pParamValueSetDouble", 1), Ptr("m_cellList", 1),
-            Ref("m_famId", Ids.ElementId), B("m_locked"));
+            Ref("m_famId", Ids.ElementId), Ref("m_unplacedOwnerId", Ids.ElementId), B("m_locked"));
         Ids.FamilyBase = Add("FamilyBase", Ids.Element, Ptr("m_pFamilyTypes"));
         Ids.Family = Add("Family", Ids.FamilyBase);
         Ids.FamilyTypePair = Add("FamilyTypePair", null, new Fld("name", 8));
@@ -470,7 +626,8 @@ public class FamilyCapEdgeReaderTests
         profileFields.Add(Ref("m_fourthRefPlaneId", Ids.ElementId));
         profileFields.Add(B("m_flippedX"));
         Ids.ProfileData = Add("ProfileData", null, [.. profileFields]);
-        Ids.SweepElem = Add("SweepElem", Ids.Element, Inline("m_profileData", Ids.ProfileData),
+        int genSweep = Add("GenSweep", Ids.Element);
+        Ids.SweepElem = Add("SweepElem", genSweep, Inline("m_profileData", Ids.ProfileData),
             Ref("m_pathSketchId", Ids.ElementId), Ref("m_path3dId", Ids.ElementId), B("m_isTrajSegmented"), D("m_maxSegmentAngle"));
         Ids.SweptBlendElem = Add("SweptBlendElem", Ids.Element, InlineArray("m_profileData", Ids.ProfileData),
             Ref("m_pathSketchId", Ids.ElementId), Ref("m_path3dId", Ids.ElementId));
@@ -495,6 +652,7 @@ public class FamilyCapEdgeReaderTests
         Ids.RegenSketchCurvesGStep = Add("RegenSketchCurvesGStep", null, InlineArray("m_curves", Ids.CurveHistEntry));
         Ids.RevolutionElem = Add("RevolutionElem", Ids.Element, Ref("m_sketchId", Ids.ElementId));
         Ids.RevolutionCurveData = Add("RevolutionCurveData", null, B("m_axis"));
+        Ids.MaterialElem = Add("MaterialElem", Ids.Element, I("m_fill"));
         return schema.Build();
     }
 
@@ -550,7 +708,8 @@ public class FamilyCapEdgeReaderTests
         internal static void Write(string path, bool capEdge, long pathLineSource, long otherLineSource, long profileLineSource,
             long sweepProfileSketch = ProfileSketchId, long pathUser = SweepId, bool anchorMember = false,
             bool anchorInTable = false, bool picksAnchor = false, PathDefect defect = PathDefect.None, double profileOffset = 0, bool drawn = false,
-            int sketchPlaneOn = 0, double? maxSegment = null, bool spline = false)
+            int sketchPlaneOn = 0, double? maxSegment = null, bool spline = false, long unplacedOwner = -1,
+            long? laterUnplacedOwner = null, bool truncateSweep = false, double? laterProfileOffset = null)
         {
             byte[] schema = BuildSchema(defect == PathDefect.NoMemberTable);
             using var root = RootStorage.Create(path, OpenMcdf.Version.V4);
@@ -558,6 +717,7 @@ public class FamilyCapEdgeReaderTests
                 formats.Write(PagedStreamCodec.Encode([], schema));
             var tags = new PartitionFraming.Tags((ushort)Ids.ContentMarker, (ushort)Ids.ContentKey, (ushort)Ids.SegmentMarker,
                 (ushort)Ids.SegmentCheckback, (ushort)Ids.SignatureMarker);
+            byte[] sweep = Sweep(sweepProfileSketch, profileOffset, maxSegment, unplacedOwner);
             var records = new List<(ulong Owner, ushort ClassTag, byte[] Payload)>
             {
                 ((ulong)OwnerId, (ushort)Ids.Family, Family()),
@@ -568,7 +728,7 @@ public class FamilyCapEdgeReaderTests
                 ((ulong)ProfileSketchId, (ushort)Ids.Sketch,
                     Sketch(ProfileSketchId, capEdge, capEdge ? [ProfileCurveTag] : [], capEdge ? [profileLineSource] : [])),
                 ((ulong)profileLineSource, (ushort)Ids.CurveElem, Line(profileLineSource, ProfileSketchId, ProfileCurveTag, [0, 0, 0], [1, 0, 0])),
-                ((ulong)SweepId, (ushort)Ids.SweepElem, Sweep(sweepProfileSketch, profileOffset, maxSegment)),
+                ((ulong)SweepId, (ushort)Ids.SweepElem, truncateSweep ? sweep[..^1] : sweep),
                 ((ulong)PathId, (ushort)Ids.Path3d,
                     Path(pathUser, capEdge ? [0, 0, 0.5] : picksAnchor ? [0, 1, 0] : [0, 0, 0],
                         capEdge ? [1, 0, 0.5] : picksAnchor ? [1.5, 1, 0] : [1, 0, 0], anchorInTable, picksAnchor, defect)),
@@ -577,7 +737,7 @@ public class FamilyCapEdgeReaderTests
                     : Member(drawn ? MemberId : pathLineSource, 0, -1)),
                 ((ulong)otherLineSource, (ushort)Ids.CurveElem, anchorMember
                     ? Line(otherLineSource, PathSketchId, 0, [0, 1, 0], [1.5, 1, 0])
-                    : Line(otherLineSource, 62, 0, [3, 0, 0], [4, 0, 0])),
+                    : Line(otherLineSource, 62, 0, [3, 0, 0], [4, 0, 0], unplacedOwner: unplacedOwner)),
             };
             if (sketchPlaneOn == 1) records.Add(((ulong)ViewId, (ushort)Ids.DBViewPlan, View()));
             if (anchorMember)
@@ -590,8 +750,52 @@ public class FamilyCapEdgeReaderTests
             else
                 records.Add(((ulong)ExtrusionId, (ushort)Ids.ExtrusionElem, Extrusion(spline)));
             var block = PartitionStreamEditorTests.MakeStandardBlock(8, keyed: false, records.ToArray());
-            using (var part = root.CreateStorage("Partitions").CreateStream("0"))
+            var partitions = root.CreateStorage("Partitions");
+            using (var part = partitions.CreateStream("0"))
                 part.Write(PartitionStreamEditorTests.BuildPartitionStream(8, tags, block));
+            if (laterUnplacedOwner is not long later) return;
+            // A second partition that holds the sweep and the other line again.
+            var copies = PartitionStreamEditorTests.MakeStandardBlock(8, keyed: false,
+            [
+                ((ulong)SweepId, (ushort)Ids.SweepElem, Sweep(sweepProfileSketch, laterProfileOffset ?? profileOffset, maxSegment, later)),
+                ((ulong)otherLineSource, (ushort)Ids.CurveElem, Line(otherLineSource, 62, 0, [3, 0, 0], [4, 0, 0], unplacedOwner: later)),
+            ]);
+            using (var part = partitions.CreateStream("1"))
+                part.Write(PartitionStreamEditorTests.BuildPartitionStream(8, tags, copies));
+        }
+
+        /// <summary>A family with element 65 held by two partitions, each copy a material, a material cut short or a sweep.</summary>
+        internal static void WriteCopies(string path, string first, string later)
+        {
+            using var root = RootStorage.Create(path, OpenMcdf.Version.V4);
+            using (var formats = root.CreateStorage("Formats").CreateStream("Latest"))
+                formats.Write(PagedStreamCodec.Encode([], BuildSchema()));
+            var tags = new PartitionFraming.Tags((ushort)Ids.ContentMarker, (ushort)Ids.ContentKey, (ushort)Ids.SegmentMarker,
+                (ushort)Ids.SegmentCheckback, (ushort)Ids.SignatureMarker);
+            static byte[] Material(int fill) => Body.Root(b =>
+            {
+                b.NullPointer();
+                b.NullPointer();
+                b.Id(OwnerId);
+                b.Id(-1);
+                b.Bool(false);
+                b.Int(fill);
+            });
+            static (ulong Owner, ushort ClassTag, byte[] Payload) Record(string copy) => copy switch
+            {
+                "sweep" => (65, (ushort)Ids.SweepElem, Sweep(ProfileSketchId)),
+                "truncated" => (65, (ushort)Ids.MaterialElem, Material(2)[..^1]),
+                _ => (65, (ushort)Ids.MaterialElem, Material(copy == "material" ? 0 : 1)),
+            };
+            var partitions = root.CreateStorage("Partitions");
+            (ulong Owner, ushort ClassTag, byte[] Payload)[][] held =
+                [[((ulong)OwnerId, (ushort)Ids.Family, Family()), Record(first)], [Record(later)]];
+            for (int i = 0; i < held.Length; i++)
+            {
+                using var part = partitions.CreateStream(i.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                part.Write(PartitionStreamEditorTests.BuildPartitionStream(8, tags,
+                    PartitionStreamEditorTests.MakeStandardBlock(8, keyed: false, held[i])));
+            }
         }
 
         internal static void WriteBlend(string path, int thirdPlaneCopies)
@@ -645,6 +849,7 @@ public class FamilyCapEdgeReaderTests
                     }));
                     b.NullPointer();
                     b.Id(OwnerId);
+                    b.Id(-1);
                     b.Bool(false);
                     b.Id(ProfileSketchId);
                 })),
@@ -669,6 +874,7 @@ public class FamilyCapEdgeReaderTests
                 step.Count(0);
             })));
             b.Id(OwnerId);
+            b.Id(-1);
             b.Bool(false);
             b.Count(2);
             Profile(b, Plane0, 70, thirdPlaneCopies);
@@ -693,6 +899,7 @@ public class FamilyCapEdgeReaderTests
             b.NullPointer();
             b.NullPointer();
             b.Id(OwnerId);
+            b.Id(-1);
             b.Bool(false);
             b.Pointer(Ids.FamilyTypeTable, t =>
             {
@@ -710,6 +917,7 @@ public class FamilyCapEdgeReaderTests
             b.NullPointer();
             b.NullPointer();
             b.Id(OwnerId);
+            b.Id(-1);
             b.Bool(false);
             if (on == 0) b.Pointer(Ids.GeomOnPlaneRef, p => { p.Id(Plane0); p.Int(0); p.Int(-1); });
             else b.Pointer(Ids.OnDBViewPlaneRef, p => { p.Id(-1); p.Int(0); p.Int(-1); p.Id(on == 1 ? ViewId : Plane0); });
@@ -721,6 +929,7 @@ public class FamilyCapEdgeReaderTests
             b.NullPointer();
             b.NullPointer();
             b.Id(OwnerId);
+            b.Id(-1);
             b.Bool(false);
         });
 
@@ -732,6 +941,7 @@ public class FamilyCapEdgeReaderTests
                 b.NullPointer();
                 b.NullPointer();
                 b.Id(OwnerId);
+                b.Id(-1);
                 b.Bool(false);
                 b.Pointer(Ids.Plane, PlaneBody);
                 b.Int(12);
@@ -764,6 +974,7 @@ public class FamilyCapEdgeReaderTests
                     cells.Count(0);
             });
             b.Id(OwnerId);
+            b.Id(-1);
             b.Bool(false);
             b.Pointer(Ids.Plane, PlaneBody);
             b.Id(SketchPlaneId);
@@ -775,13 +986,14 @@ public class FamilyCapEdgeReaderTests
             b.Count(0);
         });
 
-        private static byte[] Line(long source, long sketch, int tag, double[] start, double[] end, bool axis = false, long? nextLine = null) => Body.Root(b =>
+        private static byte[] Line(long source, long sketch, int tag, double[] start, double[] end, bool axis = false, long? nextLine = null, long unplacedOwner = -1) => Body.Root(b =>
         {
             b.NullPointer();
             b.Pointer(Ids.CellList, cells => cells.PointerArray(axis
                 ? [(Ids.SketchMembership, m => m.Id(sketch)), (Ids.RevolutionCurveData, m => m.Bool(true))]
                 : [(Ids.SketchMembership, m => m.Id(sketch))]));
             b.Id(OwnerId);
+            b.Id(unplacedOwner);
             b.Bool(false);
             b.Pointer(Ids.CurveDriver, d =>
             {
@@ -807,6 +1019,7 @@ public class FamilyCapEdgeReaderTests
                 (Ids.Path3dMembership, m => m.Id(PathId)),
                 (Ids.EdgeRefCurveData, e => { e.Id(target); e.Int(geometryTag); e.Int(subTag); })));
             b.Id(OwnerId);
+            b.Id(-1);
             b.Bool(false);
             b.NullPointer();
         });
@@ -827,6 +1040,7 @@ public class FamilyCapEdgeReaderTests
                 }));
             })));
             b.Id(OwnerId);
+            b.Id(-1);
             b.Bool(false);
             b.Id(user);
             b.PointerArray((Ids.CurveLoop, loop =>
@@ -842,7 +1056,7 @@ public class FamilyCapEdgeReaderTests
             }));
         });
 
-        private static byte[] Sweep(long profileSketch, double profileOffset = 0, double? maxSegment = null) => Body.Root(b =>
+        private static byte[] Sweep(long profileSketch, double profileOffset = 0, double? maxSegment = null, long unplacedOwner = -1) => Body.Root(b =>
         {
             b.NullPointer();
             b.Pointer(Ids.CellList, cells => cells.PointerArray((Ids.GenSweepGStep, step =>
@@ -851,6 +1065,7 @@ public class FamilyCapEdgeReaderTests
                 step.Count(0);
             })));
             b.Id(OwnerId);
+            b.Id(unplacedOwner);
             b.Bool(false);
             b.Double(profileOffset); b.Double(0); b.Double(0);
             b.Id(profileSketch);
@@ -902,6 +1117,7 @@ public class FamilyCapEdgeReaderTests
                     });
                 })));
             b.Id(OwnerId);
+            b.Id(-1);
             b.Bool(false);
             b.Bool(false);
         });

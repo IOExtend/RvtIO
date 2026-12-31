@@ -15,7 +15,7 @@ public class FamilyNestedFormTests
     // NestedConcrete is what the loaded family's document calls its own copy of Concrete.
     private const int Instance = 80, SymbolId = 81, Form = 90, Concrete = 30, Steel = 31, NestedConcrete = 77;
     private const long Width = 100, Height = 101, Radius = 110, Shows = 111, Finish = 112;
-    private const long RadiusOfInstance = 555, ShowsOfInstance = 556, FinishOfInstance = 557, Chooser = 113;
+    private const long RadiusOfInstance = 555, ShowsOfInstance = 556, FinishOfInstance = 557, Chooser = 113, IdleOfHost = 116;
     private static readonly double[] Origin = [1.5, 0.25, 2];
     private static readonly double[][] Identity = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
 
@@ -309,6 +309,23 @@ public class FamilyNestedFormTests
         Assert.Equal($"plane 2 of instance {Instance} measured by 62", ElementMeshes.ComputeFamilyType(document, 1).Refusal?.Detail);
     }
 
+    // A plane held as saved stands for a type that gives the instance another number nothing in the loaded family reads. Where
+    // the records of the loaded family are not all read, that is not known.
+    [Theory]
+    [InlineData("idle number", null)]
+    [InlineData("idle number read", "plane 2 of instance 80 measured by 62")]
+    [InlineData("idle number, family read in part", "plane 2 of instance 80 measured by 62")]
+    public void AHeldPlaneStaysWhereATypeGivesTheInstanceANumberNothingReads(string tie, string? refusal)
+    {
+        RvtFamilyType Given(double number) => Type(radius: 3) is var type
+            ? type with { Parameters = [.. type.Parameters, Number(IdleOfHost, number)] } : type;
+        var document = AlignedHost(turned: false, numbered: false, hidden: false, asLine: false, sketch: null, centred: false,
+            tie, Given(1), Given(2));
+
+        Assert.Null(ElementMeshes.ComputeFamilyType(document, 0).Refusal);
+        Assert.Equal(refusal, ElementMeshes.ComputeFamilyType(document, 1).Refusal?.Detail);
+    }
+
     // A plane of a symbol that no number of its history names is the one reference plane of the loaded family that its tag
     // names: the tags 0 to 8 are the "Is Reference" settings, of which 2 is the right side.
     [Theory]
@@ -550,7 +567,8 @@ public class FamilyNestedFormTests
     /// pinned plane of the loaded family holds the centre by a locked relation, and with "centre pinned" the centre is pinned and
     /// aligned, without a lock, to another pinned plane (with "centre unpinned", to a plane that is not). With "master" a master
     /// symbol gives the width instead of the instance, one of another family with "apart". With "gap" the loaded family has a
-    /// form without geometry, and with "unread" one whose faces are not stored, so that it is not computed.</summary>
+    /// form without geometry, and with "unread" one whose faces are not stored, so that it is not computed. With "idle number" the
+    /// host gives the instance one more number, which the loaded family uses only with "read".</summary>
     private static RvtDocument AlignedHost(bool turned, bool numbered, bool hidden, bool asLine, FamilySketchPlane? sketch,
         bool centred, string tie, params RvtFamilyType[] types)
     {
@@ -774,11 +792,20 @@ public class FamilyNestedFormTests
             var text = new Parameter { Id = Caption, StorageType = StorageType.String, Value = "a" };
             types = [.. types.Select(type => type with { Parameters = [.. type.Parameters, text] })];
         }
+        if (tie.StartsWith("idle number", StringComparison.Ordinal))
+        {
+            const int Idle = 115, IdleOfInstance = 559;
+            loaded = loaded with { UsedParameters = tie.EndsWith("read", StringComparison.Ordinal) ? new HashSet<long> { Width, Height, Idle } : new HashSet<long> { Width, Height } };
+            map[IdleOfInstance] = Idle;
+            rows[Idle] = new(Idle, StorageType.Double, null, false, new(1));
+            host = host with { Associations = [.. host.Associations, new(Instance, IdleOfInstance, IdleOfHost)] };
+        }
         var nested = new NestedFamilyData(
             new LoadedFamily(999, 1, 5, map),
             new FamilyData
             {
                 Elements = [new(Form, "ExtrusionElem", true, !gap, false, true, false)],
+                ElementRecordsRead = !tie.EndsWith("read in part", StringComparison.Ordinal),
                 Types = new(0, [new("loaded", [Number(Width, 3), Number(Height, 2)])]),
                 Records = loaded,
             },
@@ -969,6 +996,7 @@ public class FamilyNestedFormTests
             new FamilyData
             {
                 Elements = [new(Form, swept ? "SweepElem" : "RevolutionElem", true, true, false, true, false)],
+                ElementRecordsRead = true,
                 Types = new(0, [new("loaded",
                     [Number(Width, first), Number(Height, 2), Number(Depth, 0.2), Whole(Shows, 1), Key(Finish, finish), .. extra ?? []])]),
                 Records = loaded,

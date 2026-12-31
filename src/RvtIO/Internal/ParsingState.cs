@@ -54,7 +54,8 @@ internal class ParsingState : JsonReadFacts
     /// (<see cref="Meshes.ElementMeshOptions.SmoothFamilySurfaces"/>).</summary>
     internal bool KeepSurfaces { get; init; }
 
-    /// <summary>Set for a family file of 32-bit element ids that is read in the <see cref="JsonReadFacts.R22View"/>.</summary>
+    /// <summary>Set for a family file read in the <see cref="JsonReadFacts.R22View"/> whose element ids all fit in 32 bits,
+    /// whatever width it stores them in.</summary>
     internal bool RewrittenFamily { get; init; }
 
     /// <summary>Whether elements are built for the records outside the element table. A file read by its own class schema
@@ -272,6 +273,9 @@ internal class ParsingState : JsonReadFacts
 
     /// <summary>How many of the first <see cref="Chunks"/> are the chunks of the partition streams (the chunks of Formats and Global follow).</summary>
     public int PartitionChunkCount { get; set; }
+    /// <summary>Names and BIP strings were collected ahead of the chunk scans, from the project's own blocks
+    /// (<see cref="Parsing.PartitionFraming.Tags.Unsigned"/>): the scans leave it alone.</summary>
+    internal bool ProjectNamesAndBipStringsRead { get; set; }
     /// <summary>True when the streams of a file read by its own layout were let go once its element
     /// records were read, before the blocks were decoded (a read that releases its partitions).</summary>
     internal bool FileStreamsReleasedBeforeBlocks { get; set; }
@@ -831,8 +835,8 @@ internal class ParsingState : JsonReadFacts
     /// <summary>Set when a partition could not be counted for stair roots, so a competing root may be missing and
     /// the stairs keep no copies on their levels.</summary>
     internal bool StairRootCountIncomplete { get; set; }
-    /// <summary>Owners with a root whose class the transcoder could not map, as a failed Revit 2022 rewrite leaves it. Such a root
-    /// is not counted and may compete with the root of a stair, so the copies of that stair are withheld.</summary>
+    /// <summary>Owners with a root of an unknown class, such as one a failed Revit 2022 rewrite leaves. Such a root is not
+    /// counted and may compete with the root of a stair or of one of its parts, so the copies of that stair are withheld.</summary>
     internal HashSet<uint> UncountedRootOwners { get; } = [];
     public Dictionary<uint, StairComponentSource.ElementClassRoot> OwnedElementClassRoots { get; } = new();
     /// <summary>Stair membership roots and class roots the source-schema walk seeded, and the partition of the one root it read

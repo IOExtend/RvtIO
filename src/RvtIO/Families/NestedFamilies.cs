@@ -14,11 +14,11 @@ internal static class NestedFamilies
 {
     private const string PairCount = "pairs", PairHost = "pair-host", PairNested = "pair-nested", OwnerOfElement = "owner";
 
-    private static string? CaptureKey(SchemaClass declaring, SchemaField field) => (declaring.Name, field.Name) switch
+    internal static string? CaptureKey(SchemaClass declaring, SchemaField field) => (declaring.Name, field.Name) switch
     {
         ("FamilyDocument", "m_big2SmallMap2") => PairCount,
         ("std::pair< ElementId, ForeignElemRef >", "first") => PairHost,
-        ("ForeignElemRef", "m_id") => PairNested,
+        ("ForeignElemRef", "m_id" or "m_id64") => PairNested, // files with 64-bit ids name the field for its width
         ("Element", "m_famId") => OwnerOfElement,
         _ => null,
     };

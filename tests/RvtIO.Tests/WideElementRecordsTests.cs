@@ -273,6 +273,46 @@ public class WideElementRecordsTests
         finally { File.Delete(path); }
     }
 
+    [Theory]
+    [InlineData(0x1_0000_04B1L)]
+    [InlineData(0x04B1L)]
+    public void StandaloneFamilyKeepsTheOwnerOfANarrowRecord(long sourceOwner)
+    {
+        // A wide owner of a narrow record must reach the element through a local key; a narrow owner needs no remapping.
+        var (schemaBytes, ids) = BuildSchema(model: true);
+        var schema = FileSchema.Parse(schemaBytes)!;
+        ushort Tag(string name) => (ushort)schema.ByName(name)!.Id;
+        ElementCensusTests.Rec Header(long id, long category) => new((ulong)id,
+            [.. BitConverter.GetBytes(Tag("ElementHeader")), .. BitConverter.GetBytes(0u), .. BitConverter.GetBytes(category)]);
+        ElementCensusTests.Rec Body(long owner, string name) => new((ulong)owner,
+            [.. BitConverter.GetBytes(Tag(name)), .. BitConverter.GetBytes(owner)]);
+        var part = ElementCensusTests.Partition(Tag, 8, (false, [[Header(9, -2000011)], [Body(9, "Wall")], []]));
+        static byte[] Paged(byte[] bytes) => RvtIO.Writing.PageCodec.EncodePadded(RvtIO.Writing.GzipMember.Write(bytes));
+        string path = TestFiles.Scratch($"wide-owner-family-{Guid.NewGuid():N}.rvt");
+        try
+        {
+            CoverageCensusTests.WriteFile(path,
+                ("BasicFileInfo", RvtWriterTests.BuildBasicFileInfoBytes(2027)),
+                ("PartAtom", "<entry/>"u8.ToArray()),
+                ("Formats/Latest", Paged(schemaBytes)),
+                ("Global/ElemTable", Paged(ElemTable(ids, (9, 0, 9, sourceOwner)))),
+                ("Partitions/0", part));
+            var reader = new RvtFileReader(new RvtReaderOptions());
+            reader.Read(path);
+            var state = reader.LastParsingState!;
+            Assert.NotNull(state.ElemRecOwningElementIds);
+            Assert.True(state.ElemRecOwningElementIds.TryGetValue(9, out int owner), "the owner of record 9 was dropped");
+            Assert.Equal(sourceOwner, state.ElementIds?.SourceId(owner) ?? owner);
+            if (sourceOwner > int.MaxValue)
+            {
+                Assert.NotNull(state.ElementIds);
+                Assert.True(state.ElementIds.TryGetKey(sourceOwner, out int ownerKey));
+                Assert.Equal(ownerKey, owner);
+            }
+        }
+        finally { File.Delete(path); }
+    }
+
     [Fact]
     public void WideProjectRetainsExactElementTypeAndHostIds()
     {
@@ -986,23 +1026,61 @@ public class WideElementRecordsTests
         else Assert.Null(stair.SerializedStairCopyLevelIds);
     }
 
-    // The default scene read walks the frames of the rewritten file, where a partition without a framing has no frame.
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void ARewrittenStairKeepsNoCopiesWhileAPartitionCannotBeFramed(bool unframed)
+    public void AnUnframedPartitionWithholdsSceneCopiesButKeepsIfcCopies(bool rewritten)
     {
-        var state = ReadNarrowStair(1);
-        state.R22View = true;
-        var own = NarrowStairPartition(1, (102, 1, RootIdentityBlock(1, 3681, 1)), (102, 200, RootIdentityBlock(200, 3708, 1)));
-        state.FramedPartitions = unframed ? [own, null] : [own];
+        string path = TestFiles.Scratch($"stair-copies-{Guid.NewGuid():N}.ifc");
+        try
+        {
+            string framed = Export(unframed: false);
+            Assert.Equal(framed, Export(unframed: true));
+        }
+        finally { File.Delete(path); }
 
-        RvtFileReader.RunTfStreamWalk(state);
-        var stair = ApplyNarrowStair(state);
+        string Export(bool unframed)
+        {
+            var state = ReadNarrowStair(1);
+            state.R22View = rewritten;
+            var own = rewritten
+                ? NarrowStairPartition(1, (102, 1, RootIdentityBlock(1, 3681, 1)), (102, 200, RootIdentityBlock(200, 3708, 1)))
+                : state.FramedPartitions![0]!;
+            state.FramedPartitions = unframed ? [own, null] : [own];
+            RvtFileReader.RunTfStreamWalk(state);
+            Assert.Equal(unframed, state.StairRootCountIncomplete);
 
-        Assert.Single(stair.SerializedStairCore!);
-        if (unframed) Assert.Null(stair.SerializedStairCopyLevelIds);
-        else Assert.Equal(new[] { 300 }, stair.SerializedStairCopyLevelIds);
+            var stair = IfcExporterSlabCommonPropertySetTests.Slab(1, 101, "stair", -2000120, "OST_Stairs", null);
+            var run = IfcExporterSlabCommonPropertySetTests.Slab(200, 201, "run", -2000919, "OST_StairsRuns", null);
+            var info = new RevitFileInfo { Elements = [stair, run, Level(10, "base", 0), Level(300, "copy", 12.5)] };
+            StairComponentSource.Apply(info.Elements, state);
+            Assert.Single(stair.SerializedStairCore!);
+            stair.SerializedStairBaseLevelId = 10;
+            const int baseLevelParam = (int)BuiltInParameter.STAIRS_BASE_LEVEL_PARAM;
+            stair.Parameters.Add(new Parameter { Id = baseLevelParam, Definition = new Definition { Id = baseLevelParam }, StorageType = StorageType.ElementId, Value = 10 });
+
+            var meshes = RvtIO.Meshes.ElementMeshes.Extract(RvtDocument.FromInfo(info));
+            var drawn = Assert.Single(meshes.Elements, element => element.ElementId == 200);
+            Assert.Equal(unframed ? [3.7] : new[] { 3.7, 16.2 }, drawn.Meshes
+                .Select(mesh => Math.Round(mesh.Positions.Where((_, index) => index % 3 == 2).Min(), 9)).Distinct().Order());
+
+            new Ifc.IfcExporter { Profile = Ifc.IfcProfile.Current, Timestamp = DateTimeOffset.UnixEpoch }.Export(info, path);
+            string step = File.ReadAllText(path);
+            Assert.Equal(2, step.Split("=IFCSTAIR(", StringSplitOptions.None).Length - 1);
+            Assert.Equal(2, step.Split("=IFCSTAIRFLIGHT(", StringSplitOptions.None).Length - 1);
+            return step;
+        }
+
+        static Element Level(int id, string name, double feet) => new()
+        {
+            Id = id, Name = name, CategoryId = -2000240, Category = "OST_Levels", IsNativeLevel = true,
+            SerializedFamilyId = -1, SerializedUnplacedOwnerId = -1, SerializedOwnerDbViewId = -1,
+            Parameters =
+            [
+                new Parameter { Id = -1007102, Definition = new Definition { Id = -1007102, Name = "LEVEL_ELEV" }, StorageType = StorageType.Double, Value = feet },
+                new Parameter { Id = -1007111, StorageType = StorageType.Integer, Value = 1 },
+            ],
+        };
     }
 
     [Theory]
@@ -1042,6 +1120,46 @@ public class WideElementRecordsTests
         else Assert.Equal(new[] { 300 }, stair.SerializedStairCopyLevelIds);
     }
 
+    // A second root whose class tag is unknown is not counted, but it may compete with the root of the stair or of its run: the
+    // verified parts stay and the scene copies are withheld.
+    [Theory]
+    [InlineData(1u, R22Transcoder.UnknownTag)]
+    [InlineData(200u, R22Transcoder.UnknownTag)]
+    [InlineData(200u, ushort.MaxValue)]
+    [InlineData(200u, (ushort)0x7FF0)]
+    public void ARewrittenStairKeepsNoCopiesBesideARootOfAnUnknownClass(uint owner, ushort tag)
+    {
+        var state = ReadNarrowStair(1);
+        state.R22View = true;
+        state.FramedPartitions =
+        [
+            NarrowStairPartition(1, (102, 1, RootIdentityBlock(1, 3681, 1)), (102, 200, RootIdentityBlock(200, 3708, 1))),
+            NarrowStairPartition(2, (102, owner, RootIdentityBlock(owner, tag, 1))),
+        ];
+
+        RvtFileReader.RunTfStreamWalk(state);
+        var stair = ApplyNarrowStair(state);
+
+        Assert.Single(stair.SerializedStairCore!);
+        Assert.True(stair.StairSceneCopiesUnverified);
+        Assert.Equal(new[] { 300 }, stair.SerializedStairCopyLevelIds);
+    }
+
+    [Theory]
+    [InlineData(1u)]
+    [InlineData(200u)]
+    public void SourceLayoutStairKeepsNoCopiesBesideARootOfAnUnknownClass(uint owner)
+    {
+        var state = ReadNarrowStair(1, duplicate: true, extraRoot: (owner, 0x7FF0));
+
+        RvtFileReader.RunTfStreamWalk(state);
+        var stair = ApplyNarrowStair(state);
+
+        Assert.Single(stair.SerializedStairCore!);
+        Assert.True(stair.StairSceneCopiesUnverified);
+        Assert.Equal(new[] { 300 }, stair.SerializedStairCopyLevelIds);
+    }
+
     private static Element ApplyNarrowStair(ParsingState state)
     {
         var stair = new Element { Id = 1, CategoryId = -2000120 };
@@ -1050,7 +1168,7 @@ public class WideElementRecordsTests
     }
 
     private static ParsingState ReadNarrowStair(int document, bool duplicate = false, bool secondHeader = false,
-        bool duplicateFirst = false, string? repeatRunAs = null)
+        bool duplicateFirst = false, string? repeatRunAs = null, (uint Owner, ushort Tag)? extraRoot = null)
     {
         var (stream, ids) = BuildSchema(model: true, stair: true, narrowStair: true);
         var schema = FileSchema.Parse(stream)!;
@@ -1071,7 +1189,9 @@ public class WideElementRecordsTests
         });
         var source = NarrowStairPartition(1, (101, 1, Header(1, -2000120)), (101, 200, Header(200, -2000919)),
             (102, 1, Stair(300)), (102, 200, RootIdentityBlock(200, Id("StairsRun"), document)));
-        var other = repeatRunAs != null
+        var other = extraRoot is var (extraOwner, tag)
+            ? NarrowStairPartition(2, (102, extraOwner, RootIdentityBlock(extraOwner, tag, document)))
+            : repeatRunAs != null
             ? NarrowStairPartition(2, (102, 200, RootIdentityBlock(200, Id(repeatRunAs), document)))
             : secondHeader
             ? NarrowStairPartition(2, (101, 1, Header(1, -2000120)), (102, 1, Stair(301)))

@@ -253,13 +253,14 @@ public static class ElementMeshes
 
     /// <summary>How far above (feet) the runs, landings and supports of a stair stand again on each level a multistory stair repeats
     /// it on, by element id. The file stores their geometry at the base level only. Railings are elements of their own, stored on
-    /// every level. A level without an elevation repeats nothing.</summary>
+    /// every level. A level whose elevation is unknown or only estimated repeats nothing.</summary>
     private static Dictionary<int, double[]> StairCopyRises(RvtDocument document)
     {
         var rises = new Dictionary<int, double[]>();
         foreach (var stair in document.RawData.Elements)
         {
-            if (stair.SerializedStairCopyLevelIds is not { Length: > 0 } levels || stair.SerializedStairCore is not { } core
+            if (stair.StairSceneCopiesUnverified || stair.SerializedStairCopyLevelIds is not { Length: > 0 } levels
+                || stair.SerializedStairCore is not { } core
                 || stair.LookupParameter(BuiltInParameter.STAIRS_BASE_LEVEL_PARAM) is not
                     { StorageType: StorageType.ElementId, HasRevitValue: true, Value: int baseLevel }
                 || Elevation(baseLevel) is not double bottom) continue;
@@ -525,7 +526,8 @@ public static class ElementMeshes
                 }
                 var (stood, standAt, unstood) = Stand(placement);
                 if (stood == null) return new(null, unstood);
-                placement = stood;
+                // A parameter that chooses the type may give the instance another loaded family in this type.
+                (instance, placement) = instance.For(stood, records!, values);
                 var (placed, why) = FamilyNested.Solve(instance.Shape, placement, records!, values, standAt!);
                 if (placed == null) return new(null, why);
                 if (DrawnInstance(instance, placed, placement, materialOf, facetsPerTurn) is not { } nestedFaces)
@@ -732,6 +734,11 @@ public static class ElementMeshes
 
     private static FamilyPreparation PrepareFamily(RvtDocument document, FamilyData family, RvtFamilyTypes types)
     {
+        // Where nothing of the family draws in any type, its relations place nothing: none of them can refuse a type. A void, and
+        // an instance that only cuts, count as drawn: they cut what the family is placed in.
+        if (family.ElementRecordsRead && family.Elements.All(fact => !fact.Cutting && !fact.OnlyCuts
+                && FamilyContent.Classify(fact).Kind == FamilyContentKind.Excluded))
+            return new(new FamilyModel([new(0, true)], [], []), new Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>(), [], null);
         var modelled = Modelled(document.RawData, face => MaterialOf(document, face), family, types);
         // Where the model refuses the saved type, the types shaped as saved are the shape the file stores and the others keep the
         // refusal.
@@ -1115,8 +1122,18 @@ public static class ElementMeshes
                     model.HeldPlanes.All(plane => plane.ElementId != placement.ElementId));
             if (state == null && shape.Shape != null) unmatched[placement.ElementId] = shape.Shape;
             if (state != null)
+            {
                 computed[placement.ElementId] = FamilyNested.WithStyleOfCategory(state, data.Data.Records!) with
-                    { Variants = Variants(placement, records, types, family, familyId, info, materialOf) };
+                {
+                    Variants = Variants(placement, records, types, family, familyId,
+                        CutOrJoined(family, placement.ElementId) ? null : state.Shape, info, materialOf),
+                };
+                if (model.HeldPlanes.Any(plane => plane.ElementId == placement.ElementId))
+                {
+                    model = FamilyNested.WithoutInputs(model, placement.ElementId, FamilyNested.MaterialsOf(data, info, standing, records).OnlyMaterial);
+                    prepared = prepared with { Model = model };
+                }
+            }
             // What a revolution cap or a labelled angle turns is the shape the file stores, turned (see Stand). What stands along a leg
             // is placed by planes the loaded family calculates, which are not proven to turn with it: it is not carried.
             else if (held != null && placement.Leg == null
@@ -1155,23 +1172,36 @@ public static class ElementMeshes
         family.Elements.Where(facts => facts.ElementId == element).ToList() is not [var only]
         || only.CombinationMember || only.CutByOwnStep;
 
-    /// <summary>The imported drawings that a parameter choosing the type of an instance gives it in some type, instead of what its
-    /// loaded family is, by the symbol chosen: a drawing is what its document stores, so it needs no proof against the file. A symbol
+    /// <summary>What a parameter choosing the type of an instance gives it in some type, instead of what its loaded family is, by
+    /// the symbol chosen: imported drawings, which are what their document stores and need no proof against the file, or the plain
+    /// forms of another loaded family that takes the place of <paramref name="shape"/> (<see cref="FamilyNested.Swapped"/>). A symbol
     /// of any other family is left out, and the type that chooses it is refused where the numbers of the instance are taken.</summary>
     private static Dictionary<int, NestedPlacementState> Variants(FamilyPlacement placement, FamilyRecords records, RvtFamilyTypes types,
-        FamilyData family, long familyId, RevitFileInfo info, Func<GeoFace, int> materialOf)
+        FamilyData family, long familyId, NestedShape? shape, RevitFileInfo info, Func<GeoFace, int> materialOf)
     {
         var variants = new Dictionary<int, NestedPlacementState>();
-        foreach (var association in FamilyNested.AssociationsOf(placement, records).Where(item => item.ElementPropertyId == -1))
+        foreach (var association in FamilyNested.TypeSelectors(placement, records))
             foreach (var type in types.Types)
                 if (type.Parameters.FirstOrDefault(item => item.Id == association.FamilyParameterId)?.Value is int symbolId
                     && !variants.ContainsKey(symbolId) && records.Symbols!.FirstOrDefault(item => item.Id == symbolId) is { } symbol
                     && symbol.FamilyId != familyId
                     && (family.Nested ?? []).Where(item => item.Link.HostFamilyId == symbol.FamilyId).ToList() is [var data]
-                    && FamilyNested.Prepare(data, info, materialOf).Shape is { Imports.Count: > 0 } shape)
-                    variants[symbolId] = new NestedPlacementState(shape, shape.Imports.SelectMany(import => shape.Stored[import]
-                        .Select((face, index) => (Key: (import, FamilyNested.ImportKey(index)), Face: face)))
-                        .ToDictionary(item => item.Key, item => item.Face));
+                    && FamilyNested.Prepare(data, info, materialOf).Shape is { } other)
+                {
+                    if (other.Imports.Count > 0)
+                        variants[symbolId] = new NestedPlacementState(other, other.Imports.SelectMany(import => other.Stored[import]
+                            .Select((face, index) => (Key: (import, FamilyNested.ImportKey(index)), Face: face)))
+                            .ToDictionary(item => item.Key, item => item.Face));
+                    else if (shape != null
+                        && (family.Nested ?? []).Where(item => item.Link.HostFamilyId == familyId).ToList() is [var saved]
+                        && FamilyNested.Swapped(other, shape, saved, data, symbol, placement, records, materialOf) is { } swapped)
+                    {
+                        var standing = placement with { SymbolId = symbolId, MasterSymbolId = symbolId };
+                        variants[symbolId] = FamilyNested.WithStyleOfCategory(new(swapped, swapped.Matched
+                                .GroupBy(face => (face.ElementId, face.Key)).ToDictionary(group => group.Key, group => group.First().Face))
+                            { Given = FamilyNested.GivenByHost(swapped, standing, records) }, data.Data.Records!);
+                    }
+                }
         return variants;
     }
 

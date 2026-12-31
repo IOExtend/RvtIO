@@ -584,12 +584,14 @@ internal static class FamilyModelBuilder
 
         private HashSet<int>? _stoodOn;
 
-        // Whether a form, an instance, a text, a connector or a sketch stands on the element: on a work plane that follows it, whose
+        // The elements that a form, an instance, a text, a connector or a sketch stands on: on a work plane that follows one, whose
         // record refers to it as the plane the sketch of a line is drawn on does.
-        private bool IsStoodOn(int id) => (_stoodOn ??= [.. HostReferences().Select(host => host.Reference.ElementId)
+        private HashSet<int> StoodOn => _stoodOn ??= [.. HostReferences().Select(host => host.Reference.ElementId)
             .Concat(records.Texts.Select(text => text.Host).Concat(records.SketchPlanes.Values.Select(plane => plane.Host))
                 .OfType<FamilyReference>().Select(host => host.ElementId))
-            .Concat((records.Connectors ?? new Dictionary<int, FamilyConnectorRecord>()).Values.Select(connector => connector.Host))]).Contains(id);
+            .Concat((records.Connectors ?? new Dictionary<int, FamilyConnectorRecord>()).Values.Select(connector => connector.Host))];
+
+        private bool IsStoodOn(int id) => StoodOn.Contains(id);
 
         // Whether the dimension is an angle that is read, and every segment of it is as asked.
         private bool EverySegment(int id, Func<FamilyAngularDimension, bool> asked) => _angles[id].Any() && _angles[id].All(asked);
@@ -4138,8 +4140,8 @@ internal static class FamilyModelBuilder
         /// shows, the instances are copies of one another that stand as the array turns the original about the circle of its
         /// radius (the saved state is checked here: the stored places and, where the members turn, the stored stands), and one
         /// dimension measures that radius and nothing else names a member. Nothing else holds a member where it stands in the
-        /// plane of the turn, so a type places them all from the radius (<see cref="RelateRadii"/>). The count and the angles are
-        /// those the file stores: a type that gives the count another number is refused (<see cref="FamilyArrayPlace"/>).</summary>
+        /// plane of the turn, so a type places them all from the radius (<see cref="RelateRadii"/>). The count and angles are
+        /// those the file stores; a different count is safe only when neither the members nor their placements are needed.</summary>
         private void CheckRadialArrays()
         {
             foreach (var array in records.RadialArrays)
@@ -4196,6 +4198,26 @@ internal static class FamilyModelBuilder
                     throw Unrecognized($"dimensions of radial array {array.Id}");
                 _radialArrays.Add(array.Id, array);
             }
+        }
+
+        // Arrays whose placements are needed even if the members are hidden. For a linear array held by its last member, only
+        // the interior positions change. A radial array stores angles only for its saved count, so guard every member it hosts on.
+        private HashSet<int> ReadBetween()
+        {
+            var between = _arrayGroups.Values
+                .Where(member => member.Array.LastHeld && member.Index > 0 && member.Index < member.Array.Groups.Count - 1)
+                .Select(member => (Instance: member.Instance.Id, Array: member.Array.Id))
+                .Concat(_radialGroups.Values
+                    .Select(member => (Instance: member.Instance.Id, Array: member.Array.Id)))
+                .ToDictionary(member => member.Instance, member => member.Array);
+            return [.. records.Dimensions.Where(d => !d.OnlyShows).SelectMany(d => d.References)
+                .Concat(Angles.SelectMany(angle => angle.References))
+                .Select(reference => reference.ElementId)
+                // What stands on a member moves with it.
+                .Concat(StoodOn)
+                // An instance on a plane that is not followed names its host alone.
+                .Concat((records.Instances ?? []).Where(instance => instance.Host == null).Select(instance => instance.HostId))
+                .Where(between.ContainsKey).Select(id => between[id])];
         }
 
         private bool IsArrayMember(int instance) => _arrayGroups.Values.Any(member => member.Instance.Id == instance)
@@ -7618,13 +7640,22 @@ internal static class FamilyModelBuilder
         }
 
         // A model group of straight-profile extrusions or blends moves as one piece. On each axis, tie the lines that run in
-        // the sketch plane to one translation; along each sketch's normal, use the form's sketch plane and caps instead.
+        // the sketch plane to one translation; along each sketch's normal, use the form's sketch plane and caps instead. Where
+        // one group of its type is placed and it holds one form, Revit moved the cap whose distance a parameter gives (PlaceCaps).
         private readonly HashSet<int> _rigidGroups = [];
-        private readonly Dictionary<int, (int Group, int[] Translation)> _groupedForms = [];
+        private readonly Dictionary<int, (int Group, int[] Translation, bool Alone)> _groupedForms = [];
 
         private void HoldGroups()
         {
             var classes = records.Referrers.DistinctBy(r => r.RecordId).ToDictionary(r => r.RecordId, r => r.ClassName);
+            var named = records.Referrers.Where(r => r is { ClassName: "ElementGroup", Field: "GroupAssocMembership.GroupMembership.m_groupId" })
+                .ToLookup(r => r.RecordId, r => r.TargetId);
+            // The type of each group of the family; null where it names none that is resolved: such a group could be of any type.
+            var groupTypes = records.Referrers.Where(r => r.ClassName == "ElementGroup").Select(r => r.RecordId).Distinct()
+                .ToDictionary(id => id, id => named[id].Distinct().ToList() is [var type] && records.GroupTypeIds.Contains(type)
+                    ? type : (int?)null);
+            bool typed = !groupTypes.ContainsValue(null);
+            var placed = groupTypes.Values.ToLookup(type => type);
             foreach (var group in records.Referrers.Where(r => r is { ClassName: "ElementGroup", Field: FamilyEmptyContent.GroupMemberField }
                          && !_arrayGroups.ContainsKey(r.RecordId) && !_radialGroups.ContainsKey(r.RecordId)).ToLookup(r => r.RecordId, r => r.TargetId))
             {
@@ -7647,7 +7678,8 @@ internal static class FamilyModelBuilder
                 if (normals.Keys.Any(sketch => !sketches.Contains(sketch))) continue;
                 _rigidGroups.Add(group.Key);
                 int[] translation = [Add(0), Add(0), Add(0)];
-                foreach (var form in forms) _groupedForms.Add(form.Id, (group.Key, translation));
+                bool alone = forms.Count == 1 && typed && placed[groupTypes[group.Key]].Count() == 1;
+                foreach (var form in forms) _groupedForms.Add(form.Id, (group.Key, translation, alone));
                 for (int axis = 0; axis < 3; axis++)
                     foreach (int node in lines.Where(line => normals[line.SketchId] != axis)
                                  .SelectMany(line => new[] { Slot(line, 0, axis), Slot(line, 1, axis) }).Select(Root).Distinct().Order())
@@ -8045,9 +8077,8 @@ internal static class FamilyModelBuilder
             PlaceArcPlane(extrusion.SketchId, axis, plane, extrusion.Id);
 
             int start = Cap(extrusion, false), end = Cap(extrusion, true);
-            if (_groupedForms.TryGetValue(extrusion.Id, out var group))
-                foreach (int node in new[] { plane, start, end })
-                    HoldGroupCoordinate(group.Group, node, group.Translation[axis]);
+            bool grouped = _groupedForms.TryGetValue(extrusion.Id, out var group);
+            if (grouped) HoldGroupCoordinate(group.Group, plane, group.Translation[axis]);
             bool blend = extrusion.Blend != null;
             foreach (var (cap, offset, property) in new[]
             {
@@ -8057,6 +8088,8 @@ internal static class FamilyModelBuilder
             {
                 long? bound = records.Associations.Where(a => a.ElementId == extrusion.Id
                     && a.ElementPropertyId == (long)property).Select(a => (long?)a.FamilyParameterId).FirstOrDefault();
+                if (grouped && (!group.Alone || _heldCaps.Contains(cap)))
+                    HoldGroupCoordinate(group.Group, cap, group.Translation[axis]);
                 if (bound != null || !_heldCaps.Contains(cap))
                     _equations.Add(new([(cap, 1), (plane, -1)], bound, bound != null ? way : 1,
                         bound != null ? 0 : way * offset, extrusion.Id, false, IsOffset: true));
@@ -8585,13 +8618,21 @@ internal static class FamilyModelBuilder
                     Voids = [.. combination.Voids ?? []], Spared = [.. combination.Spared ?? []],
                 }).ToList();
             CheckCutters();
+            var readBetween = ReadBetween();
             var members = _arrayGroups.Values.ToDictionary(member => member.Instance.Id, member => new FamilyArrayPlace(
                 member.Array.Id, member.Array.CountParameterId, member.Index, member.Array.Groups.Count, member.Array.LastHeld)
-                { Cutter = records.CutForms.Values.Any(cutters => cutters.Contains(member.Instance.Id)) });
-            // A radial array keeps the count the file stores, and a radius that has no size would put every member at the centre.
+            {
+                Cutter = records.CutForms.Values.Any(cutters => cutters.Contains(member.Instance.Id)),
+                BetweenRead = readBetween.Contains(member.Array.Id),
+            });
+            // A radial array places its members between the first and last, and needs a positive radius.
             foreach (var member in _radialGroups.Values)
                 members.Add(member.Instance.Id, new FamilyArrayPlace(member.Array.Id, member.Array.CountParameterId, member.Index,
-                    member.Array.Groups.Count, true) { RadiusParameterId = _radiusLabels[member.Array.Id] == -1 ? null : _radiusLabels[member.Array.Id] });
+                    member.Array.Groups.Count, true)
+                {
+                    RadiusParameterId = _radiusLabels[member.Array.Id] == -1 ? null : _radiusLabels[member.Array.Id],
+                    BetweenRead = readBetween.Contains(member.Array.Id),
+                });
             IEnumerable<int> FixedBy(FamilyStandTurn stand) =>
                 FamilySolver.UsedBy(revolutions.Single(form => form.ElementId == stand.RevolutionId)).Distinct().Order();
             var placements = _instances.Values.Where(instance => instance.Shown).Select(instance => new FamilyPlacement(

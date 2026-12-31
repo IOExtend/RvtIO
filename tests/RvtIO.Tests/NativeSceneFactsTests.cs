@@ -150,6 +150,35 @@ public class NativeSceneFactsTests
         Assert.Equal(0.25, Value(railing, -1152300));
     }
 
+    // A legacy railing keeps its stair in m_stairsComponentId with m_stairsId zero: the stair hosts it, whatever the level.
+    [Theory]
+    [InlineData(0, 576198, null)]
+    [InlineData(0, 0, 30)]
+    public void ALegacyRailingOnAStairHasNoBaseLevel(int stair, int component, int? level)
+    {
+        var railing = Apply(Railing, native =>
+        {
+            native.Fields["485:m_stairsId"] = stair;
+            native.Fields["485:m_stairsComponentId"] = component;
+            native.Fields["m_assocLevelId"] = 30;
+        }, category: -2000126);
+        Assert.Equal(level, Value(railing, -1008620));
+    }
+
+    // A stored driver whose curve was not read is unknown: it is not the null curve that a beam on a line lists.
+    [Fact]
+    public void AnUnreadDriverCurveIsNotANullCurve()
+    {
+        var native = new TfBlockDeserializer.NativeParams();
+        native.Fields["1794:m_pCurveDriver"] = 5;
+        var element = new Element { Id = 1 };
+        ElementBuilder.ApplyFamilyPlacement(native, element);
+        Assert.Equal("", element.FamilyDriverCurveClass);
+        native.Fields["87:m_pCrv"] = 0;
+        ElementBuilder.ApplyFamilyPlacement(native, element);
+        Assert.Null(element.FamilyDriverCurveClass);
+    }
+
     [Theory]
     [InlineData(1, false)]
     [InlineData(2, true)]

@@ -1,4 +1,5 @@
 using RvtIO.Families;
+using RvtIO.Model;
 using Xunit;
 
 namespace RvtIO.Tests.Families;
@@ -102,6 +103,27 @@ public class FamilyCutFormTests
         var place = new FamilyArrayPlace(CutterWorld.ArrayId, CutterWorld.Count, 0, 3, lastHeld) { Cutter = cutter };
 
         var refusal = place.Refusal(new Dictionary<long, double> { [CutterWorld.Count] = count });
+
+        Assert.Equal(taken, refusal == null);
+    }
+
+    // Only the spacings of an array name its members, so a type that hides all of them shows nothing of where they would be.
+    [Theory]
+    [InlineData(3, 0, true)]
+    [InlineData(3, 1, false)]
+    [InlineData(4, 0, true)]
+    [InlineData(1, 0, false)]
+    public void ACountBetweenTheFirstAndTheLastIsTakenWhereTheTypeHidesTheWholeArray(int count, int shown, bool taken)
+    {
+        const long visibility = CutterWorld.Shows;
+        var members = Enumerable.Range(0, 4).Select(index => new FamilyPlacement(Cutter + index, 61, 61, [0, 1, 2], [], visibility)
+        {
+            Array = new FamilyArrayPlace(CutterWorld.ArrayId, CutterWorld.Count, index, 4, true),
+        });
+        var family = new FamilyPreparation(new FamilyModel([], [], []) { Placements = [.. members] },
+            new Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>(), [], null);
+
+        var refusal = family.UnstoredCount(new Dictionary<long, double> { [CutterWorld.Count] = count, [visibility] = shown });
 
         Assert.Equal(taken, refusal == null);
     }

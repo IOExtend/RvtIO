@@ -79,7 +79,10 @@ internal sealed partial class SceneParameters
             if (Length(cellWidth) is { } width) yield return ((int)BuiltInParameter.CURTAIN_WALL_PANELS_WIDTH, "Width", width);
             if (Length(cellHeight) is { } height) yield return ((int)BuiltInParameter.CURTAIN_WALL_PANELS_HEIGHT, "Height", height);
             // A door that fills a cell takes its Width and Height, but Revit lists an Area only for a panel.
-            if (element.CategoryId == (int)BuiltInCategory.OST_CurtainWallPanels && Measure(cellWidth * cellHeight, "autodesk.spec.aec:area") is { } area)
+            // The cell is the opening, not the finished face: a measured area that the file stores stays as it is.
+            if (element.CategoryId == (int)BuiltInCategory.OST_CurtainWallPanels
+                && !parameters.Exists(parameter => parameter is { Id: (int)BuiltInParameter.HOST_AREA_COMPUTED, HasRevitValue: true } && IsStored(parameter))
+                && Measure(cellWidth * cellHeight, "autodesk.spec.aec:area") is { } area)
                 yield return ((int)BuiltInParameter.HOST_AREA_COMPUTED, "Area", area);
         }
 
@@ -102,6 +105,7 @@ internal sealed partial class SceneParameters
             if (plane.SketchPlaneDatumId == -1 && !parameters.Exists(parameter => parameter is { Id: (int)BuiltInParameter.SKETCH_PLANE_PARAM, Value: string }))
                 yield return ((int)BuiltInParameter.SKETCH_PLANE_PARAM, "Work Plane", "<not associated>");
             // A beam on an arc drive curve lists no Orientation; a curve of another class is not observed, so it is not listed either.
+            // A driver whose curve was not decoded is unknown (the empty class), not a null curve.
             if ((element.FamilyDriverCurveClass is null or "GLine") && parameters.Find(parameter => parameter.Id == (int)BuiltInParameter.STRUCTURAL_BEAM_ORIENTATION) is { Value: (0 or 1) and var side } orientation
                 && IsStored(orientation))
                 yield return ((int)BuiltInParameter.STRUCTURAL_BEAM_ORIENTATION, "Orientation", side is 0 ? "Normal" : "Horizontal");
@@ -299,7 +303,7 @@ internal sealed partial class SceneParameters
         bool wall = recordClass == "BasicWallType", floor = recordClass == "FloorAttributes";
         // The width of a wall is the one read from its own record: a vertically compound wall's layers do not add up to it.
         // Where that width is not verified, no width is listed.
-        if (wall && type.ValidatedBasicWallTypeWidthFeet is double wallFeet)
+        if (wall && type.ValidatedBasicWallTypeWidthFeet is double wallFeet && IsSetLength(wallFeet))
             yield return ((int)BuiltInParameter.WALL_ATTR_WIDTH_PARAM, Number(wallFeet * 304.8, "mm"));
         if (recordClass == "CompoundCeilingType" && type.SceneCeilingTypeThicknessFeet is double ceilingFeet && IsSetLength(ceilingFeet))
             yield return ((int)BuiltInParameter.CEILING_THICKNESS, Number(ceilingFeet * 304.8, "mm"));
@@ -310,7 +314,9 @@ internal sealed partial class SceneParameters
             "RoofAttributes" => (int)BuiltInParameter.ROOF_ATTR_DEFAULT_THICKNESS_PARAM,
             _ => null,
         };
-        if (thickness is int id) yield return (id, Number(layers.Sum(layer => layer.Width) * 304.8, "mm"));
+        // A layer whose width is unset adds no thickness; the other rows below do not depend on it.
+        if (thickness is int id && layers.All(layer => IsSetLength(layer.Width)))
+            yield return (id, Number(layers.Sum(layer => layer.Width) * 304.8, "mm"));
 
         yield return ((int)BuiltInParameter.COARSE_SCALE_FILL_PATTERN_COLOR, fields.Color.ToString(CultureInfo.InvariantCulture));
         // A pattern without line grids is the solid fill, which Revit shows by this text whatever its name.
@@ -361,6 +367,8 @@ internal sealed partial class SceneParameters
             double? Asset(BuiltInParameter parameter) =>
                 assets[0]!.ReadParameters.FirstOrDefault(p => p.Id == (int)parameter) is { HasRevitValue: true, Value: double v } && double.IsFinite(v) && v > 0 ? v : null;
             if (Asset(BuiltInParameter.PHY_MATERIAL_PARAM_THERMAL_CONDUCTIVITY) is not double conductivity) return null;
+            // An unset width would give a huge resistance; without it the resistance and the mass are not known.
+            if (!IsSetLength(width)) return null;
             // Feet over W/(m·K)/0.3048 is m²·K/W; feet times the stored density and specific heat is J/(m²·K).
             resistance += width / conductivity;
             if (Asset(BuiltInParameter.PHY_MATERIAL_PARAM_STRUCTURAL_DENSITY) is double density
