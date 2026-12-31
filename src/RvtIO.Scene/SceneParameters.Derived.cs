@@ -17,8 +17,8 @@ internal sealed partial class SceneParameters
         var values = isType ? TypeValues(element, recordClass)
             : InstanceValues(element, recordClass, parameters).Concat(SolidValues(element, recordClass, parameters)).Concat(StairValues(element))
                 .Concat(PanelValues(element)).Concat(AssemblyValues(element)).Concat(ModelSwitch(element, recordClass, parameters))
-                .Concat(PlacementValues(element, parameters)).Concat(FramingValues(element, recordClass, parameters));
-        return values.Concat(CoverValues(element)).Concat(PlacedValues(element, isType, recordClass, parameters));
+                .Concat(PlacementValues(element, parameters));
+        return values.Concat(CoverValues(element));
     }
 
     private IEnumerable<(int Id, string? Caption, string Text)> TypeValues(Element type, string? recordClass)

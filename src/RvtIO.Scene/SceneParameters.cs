@@ -86,7 +86,10 @@ internal sealed partial class SceneParameters
         // A column's stored FAMILY_LEVEL_PARAM is suppressed only when the associated level actually lists a Level.
         bool hasListedLevel = parameters.Exists(parameter => parameter is { Id: (int)BuiltInParameter.LEVEL_PARAM, Value: int level } && level > 0
             && Caption(parameter) != null && BuiltInText(element, parameter, isType, hasPhase, IsExact(parameter)) != null);
-        var derived = Derived(element, isType, recordClass, parameters).ToList();
+        // With the values of framing members and those of placed elements and opening types, which have files of their own.
+        var derived = Derived(element, isType, recordClass, parameters)
+            .Concat(isType ? [] : FramingValues(element, recordClass, parameters))
+            .Concat(PlacedValues(element, isType, recordClass, parameters)).ToList();
         // A displayable stored offset is the one Revit shows; the offset that follows from the placement is only its fallback.
         const int freeHostOffset = (int)BuiltInParameter.INSTANCE_FREE_HOST_OFFSET_PARAM;
         // Any displayable stored entry of the offset wins, whatever its position in the list; an unset entry is not one.

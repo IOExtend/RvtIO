@@ -5948,14 +5948,16 @@ internal static partial class ElementBuilder
             if (np.Fields.TryGetValue("m_WallAttributesId", out int wat) && wat > 0)
                 ApplyType(wat);
             if (np.Fields.TryGetValue("m_upToLevelId", out int upl))
-                Apply(-1001103, StorageType.ElementId, upl, force: upl == -1 && state.SceneOnly, // a stored -1 is "Unconnected"
-                    noRevitValue: upl <= 0); // WALL_HEIGHT_TYPE
+                Apply(-1001103, StorageType.ElementId, upl, noRevitValue: upl <= 0); // WALL_HEIGHT_TYPE (-1 = unconnected)
             if (np.Fields.TryGetValue("m_wallStructuralUsage", out int wsu))
                 Apply(-1001119, StorageType.Integer, wsu, force: state.ReadsOwnLayout); // WALL_STRUCTURAL_USAGE_PARAM, the stored value over the Revit 2022 vote
             if (np.Fields.TryGetValue("m_wallKeyRef", out int wkr))
                 Apply(-1001122, StorageType.Integer, wkr); // WALL_KEY_REF_PARAM
             if (np.Fields.TryGetValue("m_wallCrossSection", out int wcs))
                 Apply(-1019100, StorageType.Integer, wcs); // WALL_CROSS_SECTION
+            // In a scene a stored -1, "Unconnected", also replaces the default an earlier rule left as the top constraint.
+            if (state.SceneOnly && np.Fields.GetValueOrDefault("m_upToLevelId") == -1)
+                Apply(-1001103, StorageType.ElementId, -1, force: true, noRevitValue: true); // WALL_HEIGHT_TYPE
             // Floor / Roof / Level(Datum) type-attribute ids -> type params.
             foreach (var attrName in NativeTypeAttributeFields)
             {
