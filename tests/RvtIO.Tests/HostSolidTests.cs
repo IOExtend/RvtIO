@@ -178,6 +178,48 @@ public class HostSolidTests
     }
 
     [Fact]
+    public void WallWithoutNodeIntegralsTakesTheVolumeOfItsShell()
+    {
+        // an own wall without Geometry node ids is node 0, which keeps none
+        var geometry = Box(10, 1, 8, volume: 80);
+        geometry.NodeMeasures = null;
+        var wall = Measure("SWall", geometry, width: 1);
+        Assert.Equal((80d, 80d), Round(wall.SolidSizes!.Volume, wall.SolidSizes.Area));
+        Assert.Contains("Volume", Names(wall));
+    }
+
+    [Theory]
+    // a node Revit does not take
+    [InlineData("untaken node")]
+    [InlineData("cutting node")]
+    // the second shell can be a void in the first
+    [InlineData("two shells")]
+    [InlineData("curved face")]
+    public void ShellThatIsNotOneTakenBodyHasNoVolumeWithoutNodeIntegrals(string mutation)
+    {
+        var geometry = Box(10, 1, 8, volume: 80);
+        geometry.NodeMeasures = null;
+        switch (mutation)
+        {
+            case "untaken node":
+                foreach (var face in geometry.Faces) face.GeometryNode = -5;
+                break;
+            case "cutting node":
+                foreach (var face in geometry.Faces) face.GeometryNode = 5;
+                geometry.NodeMeasures = [new MeshNodeMeasure(5, 0, -80)];
+                break;
+            case "two shells":
+                geometry.Faces.AddRange(Box(1, 0.5, 1, volume: 0.5).Faces);
+                geometry.BrepSolids!.Add(new GeoBrepSolid { FaceIndices = [6, 7, 8, 9, 10, 11], IsClosed = true });
+                break;
+            case "curved face":
+                geometry.Faces[2].CurvedSurface = true;
+                break;
+        }
+        Assert.Null(Measure("SWall", geometry, width: 1).SolidSizes!.Volume);
+    }
+
+    [Fact]
     public void RoofAndMemberHaveOnlyVolume()
     {
         Assert.Equal(new HostSolidSizes(40), Rounded(Measure("Roof", Box(10, 4, 1, volume: 40))));
