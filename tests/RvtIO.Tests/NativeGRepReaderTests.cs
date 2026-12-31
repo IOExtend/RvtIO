@@ -318,10 +318,12 @@ public class NativeGRepReaderTests
     }
 
     [Theory]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    [InlineData(true, true)]
-    public void DetailHeadersPreserveAlternativeLookupAndMergedPlacements(bool coarse, bool medium)
+    [InlineData(true, false, true)]
+    [InlineData(false, true, true)]
+    [InlineData(true, true, true)]
+    [InlineData(false, false, true)]
+    [InlineData(false, false, false)]
+    public void DetailHeadersPreserveAlternativeLookupAndMergedPlacements(bool coarse, bool medium, bool conditional)
     {
         var detail = new GRepData { Instances = [new() { SymbolElemId = 31 }] };
         var geometry = new GRepData
@@ -330,6 +332,7 @@ public class NativeGRepReaderTests
             Faces = [new() { RenderStyleId = 12, Vertices = [[0, 1, 2]] }],
             Coarse = coarse ? detail : null,
             Medium = medium ? detail with { } : null,
+            HasDetailLevelAlternatives = conditional,
         };
         using var scratch = new MemoryStream();
         var backing = new PartitionChunks.Backing(scratch);
@@ -358,6 +361,8 @@ public class NativeGRepReaderTests
         Assert.Equal(1, batch.Deferred);
         Assert.Equal(coarse, blocks.HasDetailAlternative(19, GRepBlockStore.DetailAlternatives.Coarse, []));
         Assert.Equal(medium, blocks.HasDetailAlternative(19, GRepBlockStore.DetailAlternatives.Medium, []));
+        // A Fine-only worker does not build the alternative, but its header still rules out using Fine at Medium.
+        Assert.Equal(conditional, blocks.HasDetailAlternative(19, GRepBlockStore.DetailAlternatives.Conditional, []));
         Assert.False(blocks.HasDetailAlternative(19, GRepBlockStore.DetailAlternatives.CoarseQuantities, []));
         BlockParser.ApplyGRepBlock(blocks, 19, new() { Instances = [new() { SymbolElemId = 22 }] }, null, 0);
         var replay = blocks[19];

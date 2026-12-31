@@ -107,6 +107,30 @@ public class HostSolidKindTests
         Assert.Equal(expected, Text(column, "Volume", "2022"));
     }
 
+    [Theory]
+    [InlineData(false, false, "1.13267 m³")]
+    [InlineData(true, false, null)]
+    [InlineData(true, true, null)]
+    public void APlanarMemberCannotUseFineVolumeWhenDetailWasSkipped(bool conditional, bool placed, string? expected)
+    {
+        var geometry = Box();
+        var member = Measure("FamilyInstance", BuiltInCategory.OST_StructuralFraming, geometry, state =>
+        {
+            state.WideSchema = OwnSchema;
+            state.ReadSourceSceneGeometry = true;
+            var fine = Tetrahedron(40);
+            if (placed)
+            {
+                fine.Instances = [new GRepInstance { SymbolElemId = 2, Transform = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0] }];
+                state.GrepBlocks[2] = new GRepData { HasDetailLevelAlternatives = conditional };
+            }
+            else fine.HasDetailLevelAlternatives = conditional;
+            state.GrepBlocks[1] = fine;
+        }, sceneOnly: true);
+        Assert.Equal(expected, Text(member, "Volume", "2024"));
+        Assert.Equal("1.13267 m³", Text(member, "Volume", "2027"));
+    }
+
     [Fact]
     public void FacesLeftToDemandAreMeasuredAndStayLeft()
     {
@@ -209,19 +233,23 @@ public class HostSolidKindTests
         Assert.Equal(measured, state.MediumMemberVolumes[1].Volume != null);
     }
 
-    // The drawn (Fine) body lost its cap; the Medium one is whole and holds 30 cubic feet.
     [Theory]
-    [InlineData("2022", false, false, "0.849505 m³")]
-    [InlineData("2027", false, false, null)]
-    [InlineData("2024", false, false, null)]
+    [InlineData("2022", false, false, false, "0.849505 m³")]
+    [InlineData("2022", true, false, false, "0.849505 m³")]
+    [InlineData("2027", true, false, false, null)]
+    [InlineData("2024", true, false, false, null)]
     // Revit 2022 symbols can be out of date, at either level
-    [InlineData("2022", true, false, null)]
-    [InlineData("2022", false, true, null)]
-    public void MediumVolumeStandsWhereTheDrawnBodyCannotBeMeasured(string release, bool mediumPlaced, bool finePlaced, string? expected)
+    [InlineData("2022", true, true, false, null)]
+    [InlineData("2022", false, true, false, null)]
+    [InlineData("2022", true, false, true, null)]
+    public void MediumVolumeDoesNotDependOnTheFineCap(string release, bool openFine, bool mediumPlaced, bool finePlaced, string? expected)
     {
         var geometry = Box();
-        geometry.Faces.RemoveAt(5);
-        geometry.BrepSolids = [new GeoBrepSolid { FaceIndices = [0, 1, 2, 3, 4], IsClosed = false }];
+        if (openFine)
+        {
+            geometry.Faces.RemoveAt(5);
+            geometry.BrepSolids = [new GeoBrepSolid { FaceIndices = [0, 1, 2, 3, 4], IsClosed = false }];
+        }
         if (finePlaced) geometry.ExactMappedInstances = [new GeoInstance()];
         var beam = Measure("FamilyInstance", BuiltInCategory.OST_StructuralFraming, geometry,
             state => state.MediumMemberVolumes[1] = (30d, mediumPlaced));
@@ -273,13 +301,13 @@ public class HostSolidKindTests
         Assert.Null(Measure("Roof", BuiltInCategory.OST_Roofs, geometry).SolidSizes!.Volume);
     }
 
-    private static Element Measure(string recordClass, BuiltInCategory category, GeometryData geometry, Action<ParsingState>? set = null)
+    private static Element Measure(string recordClass, BuiltInCategory category, GeometryData geometry, Action<ParsingState>? set = null, bool sceneOnly = false)
     {
         var element = new Element
         {
             Id = 1, NativeRootClassName = recordClass, CategoryId = (int)category, Geometry = geometry, CutOutSteps = new HostCutSteps(),
         };
-        var state = new ParsingState();
+        var state = new ParsingState { SceneOnly = sceneOnly };
         set?.Invoke(state);
         ElementBuilder.MeasureHostSolids(element, state);
         return element;

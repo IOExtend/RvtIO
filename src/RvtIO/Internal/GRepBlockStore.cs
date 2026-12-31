@@ -12,7 +12,7 @@ internal sealed class GRepBlockStore(GeometryReplayArchive? archive = null, bool
     [Flags]
     internal enum DetailAlternatives : byte
     {
-        Coarse = 1, Medium = 2, CoarseQuantities = 4,
+        Coarse = 1, Medium = 2, CoarseQuantities = 4, Conditional = 8,
     }
 
     private readonly Dictionary<uint, Entry> entries = [];
@@ -34,6 +34,7 @@ internal sealed class GRepBlockStore(GeometryReplayArchive? archive = null, bool
         {
             if (Resident is not { } geometry) return Stored!.HasAlternative(alternatives);
             return (GetVisibleAlternatives(geometry) & alternatives) != 0
+                || (alternatives & DetailAlternatives.Conditional) != 0 && geometry.HasDetailLevelAlternatives
                 || (alternatives & DetailAlternatives.CoarseQuantities) != 0 && geometry.CoarseQuantities != null;
         }
     }
@@ -56,6 +57,7 @@ internal sealed class GRepBlockStore(GeometryReplayArchive? archive = null, bool
         internal readonly List<GRepInstance> Instances = decoded.Instances;
         private readonly DetailAlternatives visibleAlternatives =
             deferredSceneRank?.Alternatives ?? GetVisibleAlternatives(decoded);
+        private readonly bool detailConditional = deferredSceneRank?.DetailConditional ?? decoded.HasDetailLevelAlternatives;
         private int quantityAvailability = decoded.CoarseQuantityAvailability switch
         {
             true => HasQuantity, false => NoQuantity, null => DeferredQuantity,
@@ -97,6 +99,7 @@ internal sealed class GRepBlockStore(GeometryReplayArchive? archive = null, bool
         internal bool HasAlternative(DetailAlternatives alternatives)
         {
             if ((visibleAlternatives & alternatives) != 0) return true;
+            if ((alternatives & DetailAlternatives.Conditional) != 0 && detailConditional) return true;
             if ((alternatives & DetailAlternatives.CoarseQuantities) == 0) return false;
             int availability = Volatile.Read(ref quantityAvailability);
             if (availability == DeferredQuantity)
@@ -142,7 +145,8 @@ internal sealed class GRepBlockStore(GeometryReplayArchive? archive = null, bool
             }
             // A different mask may have already affected which quantities were requested.
             // Replaying the source cannot repair decisions made with an invalid header.
-            if (deferredSceneRank != null && GetVisibleAlternatives(geometry) != visibleAlternatives)
+            if (deferredSceneRank != null && (GetVisibleAlternatives(geometry) != visibleAlternatives
+                || geometry.HasDetailLevelAlternatives != detailConditional))
                 throw new InvalidDataException("Geometry detail levels differ from their header.");
             if (archived is not null && quantitySource != null)
                 geometry.SetCoarseQuantityFactory(ReadDeferredQuantities);
@@ -182,13 +186,15 @@ internal sealed class GRepBlockStore(GeometryReplayArchive? archive = null, bool
     internal readonly record struct Rank(int VertexCount, int FaceCount, bool Transformed, bool Angled, bool Mapped)
     {
         internal DetailAlternatives Alternatives { get; init; }
+        internal bool DetailConditional { get; init; }
 
         internal static Rank From(GRepData geometry) => new(
             geometry.Faces.Sum(face => face.Vertices?.Count ?? 0),
             geometry.Faces.Count,
             geometry.Transform != null,
             geometry.Faces.Any(face => Math.Abs(face.XVector[0]) > 0.01 && Math.Abs(face.XVector[1]) > 0.01),
-            geometry.Instances.Count != 0) { Alternatives = GetVisibleAlternatives(geometry) };
+            geometry.Instances.Count != 0)
+            { Alternatives = GetVisibleAlternatives(geometry), DetailConditional = geometry.HasDetailLevelAlternatives };
     }
 
     internal GRepData this[uint id]

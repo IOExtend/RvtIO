@@ -52,6 +52,18 @@ internal static partial class ElementBuilder
     private static bool IsMember(Element element) => (BuiltInCategory?)element.CategoryId is
         BuiltInCategory.OST_StructuralFraming or BuiltInCategory.OST_StructuralColumns;
 
+    private static bool SkippedMemberDetail(Element element, ParsingState state)
+    {
+        // Standalone source reads only build Fine. A planar component can still be filtered by detail level.
+        if (!state.ReadSourceSceneGeometry || !state.SceneOnly || element.Id <= 0) return false;
+        uint id = (uint)element.Id;
+        var visited = new HashSet<uint> { id };
+        const GRepBlockStore.DetailAlternatives conditional = GRepBlockStore.DetailAlternatives.Conditional;
+        return state.GrepBlocks.HasDetailAlternative(id, conditional, visited)
+            || state.FamilyInstanceTransforms.TryGetValue(id, out var placement) && placement.SymbolId > 0
+                && visited.Add((uint)placement.SymbolId) && state.GrepBlocks.HasDetailAlternative((uint)placement.SymbolId, conditional, visited);
+    }
+
     /// <summary>
     /// The quantities of walls, floors, ceilings, building pads, roofs, roof soffits, slab edges, framing members and columns
     /// that follow exactly from their own closed solids; every other shape gets none. Only the scene reads them.
@@ -66,6 +78,9 @@ internal static partial class ElementBuilder
         bool roof = recordClass is "Roof" or "ProfileRoof";
         bool slabEdge = recordClass == "SweepHost" && element.CategoryId == (int)BuiltInCategory.OST_EdgeSlab;
         if (!member && !wall && !slab && !roof && !slabEdge) return;
+        (double? Volume, bool PlacedSymbol) medium = default;
+        bool hasMedium = member && state.MediumMemberVolumes.TryGetValue(element.Id, out medium);
+        bool placedMember = member && (medium.PlacedSymbol || element.Geometry?.ExactMappedInstances is { Count: > 0 });
         var measured = element.Geometry;
         // The faces of a member that is one whole placement can be left to demand: they are built for the measurement only. A file
         // with 32-bit identifiers is of a release that lists no volume measured from a symbol.
@@ -80,10 +95,10 @@ internal static partial class ElementBuilder
         if (measured is not { } geometry || !IsWholeClosedBody(geometry) || !member && geometry.ExactMappedInstances is { Count: > 0 })
         {
             // The Medium level was measured from its own body, which stands where the drawn one cannot be measured.
-            if (member && state.MediumMemberVolumes.TryGetValue(element.Id, out var level) && level.Volume != null)
+            if (hasMedium && medium.Volume != null)
                 element.SolidSizes = new(null)
                 {
-                    Member = new(level.PlacedSymbol || element.Geometry?.ExactMappedInstances is { Count: > 0 }, true, level.Volume),
+                    Member = new(placedMember, true, medium.Volume),
                 };
             return;
         }
@@ -110,9 +125,8 @@ internal static partial class ElementBuilder
             elevations: state.ProjectBasePointElevation() is double z && Math.Abs(z) <= 1e-9);
         else if (member) element.SolidSizes = new(volume)
         {
-            // A read by the class schema of the file does not decode the levels; flat faces have no fillets for one to leave out.
-            Member = new(geometry.ExactMappedInstances is { Count: > 0 },
-                state.MediumMemberVolumes.TryGetValue(element.Id, out var medium) || !planar && state.WideSchema != null, medium.Volume),
+            // Do not use Fine as Medium when a different level is known or a detail condition was not evaluated.
+            Member = new(placedMember, hasMedium || SkippedMemberDetail(element, state) || !planar && state.WideSchema != null, medium.Volume),
         };
         else if (slabEdge) element.SolidSizes = new(volume);
         else
