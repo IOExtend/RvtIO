@@ -1858,13 +1858,13 @@ public partial class RvtFileReader
 
     /// <summary>Element table records of the file: the Revit 2022 layout (shipped schema tables) or, when that does not
     /// apply, the 64-bit layout declared by the file's own schema, in which case the schema is returned too. The release in force
-    /// (<see cref="SchemaRelease.Of"/>) is null when it is unknown or the file has no element table.</summary>
+    /// (<see cref="SchemaRelease.Of"/>) is determined even when no element table can be read.</summary>
     private static (Dictionary<uint, ElemRecHistory>? Histories, Dictionary<uint, int>? Owners, FileSchema? WideSchema, int? Release)
         ReadElemRecs(RootStorage root, ElementIdMap? ids)
     {
-        if (PagedGzipStream.Read(root, "Global", "ElemTable") is not { } bytes) return (null, null, null, null);
         var schema = FileSchema.Read(root);
         int? release = schema?.Release ?? SchemaRelease.Of(root, null);
+        if (PagedGzipStream.Read(root, "Global", "ElemTable") is not { } bytes) return (null, null, null, release);
         // the layout shipped for Revit 2022 applies to a file whose release in force (SchemaRelease.Of) is 2022 or unknown
         if (SchemaRelease.AllowsShipped(release, 2022)
             && ElementExportIds.ParseElemTable(bytes, out var owners) is { } histories) return (histories, owners, null, release);

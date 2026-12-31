@@ -201,6 +201,42 @@ public class SchemaReleaseTests
         finally { File.Delete(path); }
     }
 
+    [Theory]
+    [InlineData(false, false, 817, 2025, true)]  // no stream, but a stored 2022 schema
+    [InlineData(true, false, 817, 2025, true)]   // gzip decodes, but neither table parser accepts the payload
+    [InlineData(false, true, 891, 2022, false)]  // no stream must not enable the newer layout
+    [InlineData(true, true, 891, 2022, false)]
+    public void UnavailableElementTableDoesNotChangeMaterialAssetAvailability(
+        bool malformedTable, bool wide, int marker, int saved, bool complete)
+    {
+        string path = TestFiles.Scratch($"schema-assets-{Guid.NewGuid():N}.rvt");
+        try
+        {
+            byte[] invalidTable = [1, 2, 3];
+            WriteSyntheticFile(path, wide, marker, saved, invalidTable);
+            using (var root = RootStorage.Open(path, FileMode.Open))
+            {
+                if (!malformedTable) root.OpenStorage("Global").Delete("ElemTable");
+                using var partition = root.CreateStorage("Partitions").CreateStream("0");
+                partition.Write(PageCodec.EncodePadded(GzipMember.Write(new byte[64])));
+            }
+            using (var root = RootStorage.OpenRead(path))
+            {
+                var bytes = PagedGzipStream.Read(root, "Global", "ElemTable");
+                if (!malformedTable) Assert.Null(bytes);
+                else
+                {
+                    Assert.Equal(invalidTable, bytes);
+                    Assert.Null(ElementExportIds.ParseElemTable(bytes!, out _));
+                    Assert.Null(WideElementRecords.ParseElemTable(bytes!, FileSchema.Read(root)!));
+                }
+            }
+            Assert.Equal(complete, new RvtFileReader().Read(path).MaterialAssetsComplete);
+            Assert.Equal(complete, new RvtFileReader().ReadWithState(path).Info.MaterialAssetsComplete);
+        }
+        finally { File.Delete(path); }
+    }
+
     internal static void WriteSyntheticFile(string path, bool wide, int marker, int? saved, byte[]? elemTable = null)
     {
         using var root = RootStorage.Create(path, OpenMcdf.Version.V3);
