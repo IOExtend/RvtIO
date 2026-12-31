@@ -305,6 +305,29 @@ public class FamilyFormulaTests
         Assert.Equal(fits, FamilyFormulas.KeysFit(table, [new(key)]));
     }
 
+    // A blank cell stands for no number only in a column that is numbers in a known unit: beside text, beside a unit that is not
+    // known, or in a column with nothing else, the blank is not taken as a row that lacks the key.
+    [Theory]
+    [InlineData("1.0", true)]
+    [InlineData("text", false)]
+    [InlineData("nan", false)]
+    [InlineData("", false)]
+    public void ABlankCellFitsANumberKeyOnlyInAKnownNumberColumn(string other, bool fits)
+    {
+        object sibling = other switch { "nan" => double.NaN, "" => "", "text" => "x", _ => double.Parse(other, System.Globalization.CultureInfo.InvariantCulture) };
+        var table = new FamilyFormulas.SizeTable("sizes", ["", "outer"], [["a", sibling], ["b", ""]]);
+
+        Assert.Equal(fits, FamilyFormulas.KeysFit(table, [new(3)]));
+    }
+
+    [Fact]
+    public void ASingleBlankCellIsNoRowOfANumberKey()
+    {
+        var table = new FamilyFormulas.SizeTable("sizes", ["", "outer"], [["a", ""]]);
+
+        Assert.False(FamilyFormulas.KeysFit(table, [new(3)]));
+    }
+
     // The tolerance of a lookup is relative, so a key of zero with the noise of a sum is close to no zero: the row is there all the
     // same, and the default of the formula is not what the size gets.
     [Fact]

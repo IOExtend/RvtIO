@@ -454,10 +454,22 @@ internal sealed class FamilyFormulas
     /// (a text, or a number in a unit that is known), so that a key no row has is a size the table has none of and the default is
     /// the answer. An empty cell of a number column is a row without that number: no key but a zero is it, whatever it is read
     /// as.</summary>
-    internal static bool KeysFit(SizeTable table, IReadOnlyList<Val> keys) =>
-        table.Rows.All(row => keys.Select((key, index) => key.Text != null ? row[index + 1] is string
+    internal static bool KeysFit(SizeTable table, IReadOnlyList<Val> keys)
+    {
+        // A blank cell is no row only in a column whose kind is known to be numbers: a blank beside text or an unknown unit is not.
+        var numeric = keys.Select((_, index) => NumericColumn(table, index + 1)).ToArray();
+        return table.Rows.All(row => keys.Select((key, index) => key.Text != null ? row[index + 1] is string
             : row[index + 1] is double number && !double.IsNaN(number)
-                || row[index + 1] is "" && Math.Abs(key.Number) > Tolerance).All(fits => fits));
+                || row[index + 1] is "" && Math.Abs(key.Number) > Tolerance && numeric[index]).All(fits => fits));
+    }
+
+    /// <summary>Whether a column holds numbers in a unit that is known and no text: at least one number, and every other cell
+    /// that is not blank is one.</summary>
+    private static bool NumericColumn(SizeTable table, int column)
+    {
+        var cells = table.Rows.Select(row => row[column]).Where(cell => cell is not "").ToArray();
+        return cells.Length > 0 && cells.All(cell => cell is double number && !double.IsNaN(number));
+    }
 
     /// <summary>Whether a row of <paramref name="table"/> has the <paramref name="keys"/> but for a rounding of its numbers that the
     /// relative tolerance does not cover, as that of a zero.</summary>
