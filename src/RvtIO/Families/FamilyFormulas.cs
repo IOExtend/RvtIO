@@ -29,7 +29,11 @@ internal sealed class FamilyFormulas
     /// <summary>A size table: its columns by name and its rows of numbers and texts, in the order of the file; a number is in
     /// feet, or whatever internal unit its column measures, and not a number where the unit is not known. The first column names
     /// the row; the lookup keys of a formula are matched against the columns after it.</summary>
-    internal sealed record SizeTable(string Name, IReadOnlyList<string> Columns, IReadOnlyList<IReadOnlyList<object>> Rows);
+    internal sealed record SizeTable(string Name, IReadOnlyList<string> Columns, IReadOnlyList<IReadOnlyList<object>> Rows)
+    {
+        /// <summary>The columns of texts, which have neither a specification nor a unit: only these give a lookup a text.</summary>
+        public IReadOnlySet<int> TextColumns { get; init; } = new HashSet<int>();
+    }
 
     internal sealed record Row(long Id, StorageType Storage, int? Formula, bool Reporting, Val Stored)
     {
@@ -254,18 +258,20 @@ internal sealed class FamilyFormulas
             int columnCount = Count(Next(ColumnCount + "#").Integer, (items.Length - at) / 3);
             var columns = new string[columnCount];
             var factors = new double[columnCount];
+            var texts = new HashSet<int>();
             for (int c = 0; c < columnCount; c++)
             {
                 columns[c] = Next(ColumnName).Text ?? throw Bad();
                 // The specification of the column, then its unit: a column of texts has neither.
-                _ = Next(ColumnUnit);
+                bool specified = Next(ColumnUnit).Text is { Length: > 0 };
                 string unit = Next(ColumnUnit).Text ?? throw Bad();
+                if (!specified && unit.Length == 0) texts.Add(c);
                 // A column in a unit that is not known has no numbers; a lookup that asks for one of them is refused.
                 factors[c] = unit.Length == 0 ? 1 : ParameterMeasurement.InternalPerUnit(unit) ?? double.NaN;
             }
             if (rows.Any(row => row.Count != columns.Length)) throw Bad();
             rows = [.. rows.Select(row => (IReadOnlyList<object>)[.. row.Select((cell, c) => cell is double number ? number * factors[c] : cell)])];
-            tables.Add(new(name, columns, rows));
+            tables.Add(new(name, columns, rows) { TextColumns = texts });
         }
         return [.. tables];
 
@@ -453,8 +459,9 @@ internal sealed class FamilyFormulas
             {
                 double result => double.IsNaN(result) ? throw Unsupported("size table column " + columnName + " in a unit that is not known")
                     : new(result),
-                // An empty cell of a column of numbers is not a text: only a column that holds nothing but texts gives one.
-                string written when table.Rows.All(row => row[column] is string) => new(Text: written),
+                // An empty cell of a column of numbers is not a text, even where all of them are empty: only a column of texts
+                // gives one, and only where it holds nothing else.
+                string written when table.TextColumns.Contains(column) && table.Rows.All(row => row[column] is string) => new(Text: written),
                 _ => throw new Refused("underdetermined", $"row of {tableName} for {Keys()}"),
             };
         }

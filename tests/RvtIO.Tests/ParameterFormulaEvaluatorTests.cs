@@ -248,10 +248,12 @@ public sealed partial class ParameterFormulaEvaluatorTests
     private static FamilyFormulas Looking(StorageType storage, Node formula, string key)
     {
         var (walk, root) = Tree(formula);
-        var table = new FamilyFormulas.SizeTable("sizes", ["", "type", "word", "length", "gap"],
+        var table = new FamilyFormulas.SizeTable("sizes", ["", "type", "word", "length", "gap", "blank"],
         [
-            ["1", "a", "first", 2.0, ""], ["2", "b", "second", 3.0, 4.0], ["3", "c", "third", 5.0, 6.0], ["4", "c", "fourth", 7.0, 6.0],
-        ]);
+            ["1", "a", "first", 2.0, "", ""], ["2", "b", "second", 3.0, 4.0, ""], ["3", "c", "third", 5.0, 6.0, ""],
+            ["4", "c", "fourth", 7.0, 6.0, ""],
+        ])
+        { TextColumns = new HashSet<int> { 0, 1, 2 } };
         var rows = new Dictionary<long, FamilyFormulas.Row>
         {
             [1] = new(1, storage, root, false, default),
@@ -281,6 +283,8 @@ public sealed partial class ParameterFormulaEvaluatorTests
     [Theory]
     [InlineData(StorageType.String, "word", "c", "underdetermined")] // the rows disagree
     [InlineData(StorageType.String, "gap", "a", "underdetermined")] // an empty cell of a column of numbers is no text
+    [InlineData(StorageType.String, "blank", "a", "underdetermined")] // nor one of a column of numbers that are all empty
+    [InlineData(StorageType.Double, "blank", "a", "underdetermined")] // and no number either
     [InlineData(StorageType.String, "length", "a", "unsupported-construct")] // a number for a text
     [InlineData(StorageType.Double, "word", "a", "unsupported-construct")] // a text for a number
     [InlineData(StorageType.Integer, "word", "a", "unsupported-construct")]
