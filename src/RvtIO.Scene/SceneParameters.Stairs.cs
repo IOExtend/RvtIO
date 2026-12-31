@@ -9,9 +9,10 @@ internal sealed partial class SceneParameters
 {
     private IEnumerable<(int Id, string? Caption, string Text)> StairValues(Element element)
     {
-        if (element.SerializedStairRunInput is { Numbers: { } numbers } run)
+        if (element.SerializedStairRunInput is { } run)
         {
             foreach (var value in PhaseValues(run.CreatedPhaseId, run.DemolishedPhaseId)) yield return value;
+            if (run.Numbers is not { } numbers) yield break;
             bool sketched = run.Style == TfBlockDeserializer.StairRunStyle.Sketched;
             // A sketched run has no width, tread depth or location line in Revit, whatever its record keeps.
             Element? stair = _document.GetElement(run.StairsId);

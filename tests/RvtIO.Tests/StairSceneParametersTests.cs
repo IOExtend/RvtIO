@@ -97,6 +97,25 @@ public class StairSceneParametersTests
         }.Select(name => values.GetValueOrDefault(name, "-"))));
     }
 
+    [Theory]
+    [InlineData(4d, true)]
+    [InlineData(double.NaN, false)]
+    public void RunPhasesDoNotDependOnDecodingTheDimensions(double width, bool hasWidth)
+    {
+        var (bytes, positions) = StairRunInputTests.Build();
+        BitConverter.GetBytes(width).CopyTo(bytes, positions["-1/m_actualRunWidth"]);
+        BitConverter.GetBytes(11).CopyTo(bytes, positions["-1/m_createdPhaseId"]);
+        BitConverter.GetBytes(-1).CopyTo(bytes, positions["-1/m_demolishedPhaseId"]);
+        var input = TfBlockDeserializer.ExtractStairRunInput(bytes, 0, BitConverter.ToUInt32(bytes, 8), 3708);
+        Assert.NotNull(input);
+        Assert.Equal((11, -1), (input.CreatedPhaseId, input.DemolishedPhaseId));
+        var run = new Element { Id = 42, SerializedStairRunInput = input };
+        string values = Read(run, new Element { Id = 11, Name = "Construction", CategoryId = (int)BuiltInCategory.OST_Phases });
+        Assert.Contains("Phase Created=Construction", values);
+        Assert.Contains("Phase Demolished=None", values);
+        Assert.Equal(hasWidth, values.Contains("Actual Run Width=1219.2 mm", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void UnsetDimensionOfAStairOrLandingIsNotListed()
     {
