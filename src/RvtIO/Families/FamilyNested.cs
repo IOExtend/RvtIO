@@ -640,7 +640,12 @@ internal static class FamilyNested
             if (association.ElementPropertyId == -1)
             {
                 if (value != placement.SymbolId && value != placement.MasterSymbolId)
+                {
+                    // Two parameters that choose different symbols for one instance give it no one type: refused in either order.
+                    if (chooser != 0 && chosen != (int)value)
+                        return No("unsupported-construct", $"parameters {chooser} and {association.FamilyParameterId} choose different types for instance {instance}");
                     (chosen, chooser) = ((int)value, association.FamilyParameterId);
+                }
                 continue;
             }
             // A shared parameter is paired with itself whether or not the loaded family has it.
@@ -776,15 +781,19 @@ internal static class FamilyNested
 
     /// <summary>The symbol an instance is of for the numbers of a type of its host: the one a parameter that chooses its type gives it,
     /// or the one it is saved with.</summary>
-    internal static int Chosen(FamilyPlacement placement, FamilyRecords host, IReadOnlyDictionary<long, double> values)
+    /// <remarks>Null when two selectors choose different symbols: no one type is chosen then, and <see cref="Values"/> refuses it.</remarks>
+    internal static int? Chosen(FamilyPlacement placement, FamilyRecords host, IReadOnlyDictionary<long, double> values)
     {
         int chosen = placement.SymbolId;
+        bool picked = false;
         foreach (var association in TypeSelectors(placement, host))
         {
             // Leave an unresolved choice on the original placement, where Values reports the missing input.
             if (!values.TryGetValue(association.FamilyParameterId, out double value)) return placement.SymbolId;
-            if (value != placement.SymbolId && value != placement.MasterSymbolId)
-                chosen = (int)value;
+            if (value == placement.SymbolId || value == placement.MasterSymbolId) continue;
+            // Which selector comes last must not decide the type.
+            if (picked && chosen != (int)value) return null;
+            (chosen, picked) = ((int)value, true);
         }
         return chosen;
     }

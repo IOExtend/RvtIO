@@ -334,7 +334,7 @@ internal static class FamilyHeldPlaces
         // A type that gives the instance what the saved one does has it as saved, if it turns it as the saved one does.
         if (angle == 0 && held.Inputs.All(input => Of(values, input) == Of(saved, input))) return [.. held.Offsets.Select(offset => offset.Offset)];
         // Another loaded family chosen for the instance places them itself.
-        if (FamilyNested.Chosen(calc.Placement, records, values) is var chosen && chosen != calc.Placement.SymbolId
+        if (FamilyNested.Chosen(calc.Placement, records, values) is int chosen && chosen != calc.Placement.SymbolId
             && records.Symbols!.Any(symbol => symbol.Id == chosen && symbol.FamilyId != calc.Shape.Link.HostFamilyId))
         {
             if (stand != null || calc.Placement.Flex != null || !calc.Variants.TryGetValue(chosen, out var variant)) return null;
