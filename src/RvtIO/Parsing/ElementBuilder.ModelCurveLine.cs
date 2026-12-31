@@ -16,7 +16,8 @@ internal static partial class ElementBuilder
             if (!np.DoubleFields.TryGetValue("87:m_pCrv.origin@" + i, out origin[i])
                 || !np.DoubleFields.TryGetValue("87:m_pCrv.dirVec@" + i, out direction[i])) return;
         if (!np.DoubleFields.TryGetValue("87:m_pCrv.endParams@0", out double start)
-            || !np.DoubleFields.TryGetValue("87:m_pCrv.endParams@1", out double end) || start == end) return;
+            || !np.DoubleFields.TryGetValue("87:m_pCrv.endParams@1", out double end)
+            || !Parameter.IsSetDouble(start) || !Parameter.IsSetDouble(end) || start == end) return;
         element.Location = new LocationCurve
         {
             CurveType = "Line",

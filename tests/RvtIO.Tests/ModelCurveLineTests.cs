@@ -1,8 +1,10 @@
 using System.Text;
+using IOScene;
 using RvtIO.BuiltIns;
 using RvtIO.Internal;
 using RvtIO.Model;
 using RvtIO.Parsing;
+using RvtIO.Scene;
 using Xunit;
 
 namespace RvtIO.Tests;
@@ -27,7 +29,7 @@ public class ModelCurveLineTests
         ],
     };
 
-    private static TfBlockDeserializer.NativeParams Build(bool scene)
+    private static TfBlockDeserializer.NativeParams Build(bool scene, double start = 1, double end = 5)
     {
         var parameters = new WideNativeParams(Schema, captureSceneMetadata: scene);
         var stream = new MemoryStream();
@@ -35,7 +37,7 @@ public class ModelCurveLineTests
         w.Write((ushort)RootId);
         w.Write(0xFFFFFFFFu); w.Write((ushort)DriverId);
         w.Write(0xFFFFFFFFu); w.Write((ushort)LineId);
-        foreach (double value in (double[])[1, 5, 10, 20, 30, 0, 1, 0]) w.Write(value);
+        foreach (double value in (double[])[start, end, 10, 20, 30, 0, 1, 0]) w.Write(value);
         byte[] block = stream.ToArray();
         var walk = parameters.Walker.Run(block, 0, block.Length, RootId);
         Assert.True(walk.Exact, walk.Error);
@@ -56,6 +58,50 @@ public class ModelCurveLineTests
         Assert.Equal("Line", element.Location!.CurveType);
         Assert.Equal([10.0, 21.0, 30.0], element.Location.StartPoint!);
         Assert.Equal([10.0, 25.0, 30.0], element.Location.EndPoint!);
+    }
+
+    [Theory]
+    [InlineData(1, 5, true)]
+    [InlineData(1e30, 5, false)]
+    [InlineData(1, 1e30, false)]
+    [InlineData(1, -1e30, false)]
+    public void SourceSceneOmitsLinesWithUnsetBounds(double start, double end, bool drawn)
+    {
+        const int modelLineId = 10;
+        var element = new Element
+        {
+            Id = modelLineId,
+            CategoryId = (int)BuiltInCategory.OST_Lines,
+            NativeRootClassName = "CurveElem",
+            NativeRootClassChain = ["CurveElem"],
+            SerializedOwnerDbViewId = -1,
+            Parameters = [new() { Id = (int)BuiltInParameter.CURVE_IS_DETAIL, StorageType = StorageType.Integer, Value = 0 }],
+        };
+        var info = new RevitFileInfo { Elements = [element] };
+        var state = new ParsingState();
+        state.NativeParams[modelLineId] = Build(scene: true, start, end);
+        state.ElemClassIdx[modelLineId] = 838;
+        ElementBuilder.ApplyNativeParams(info, state);
+
+        var scene = RvtSceneReader.Read(RvtDocument.FromInfo(info), new()
+        {
+            ModelKey = "model",
+            IncludeModelLinesAndReinforcement = true,
+        }).Document;
+
+        if (!drawn)
+        {
+            Assert.Empty(scene.Instances);
+            Assert.Empty(scene.Geometries);
+            return;
+        }
+
+        var placement = Assert.Single(scene.Instances);
+        var geometry = Assert.Single(scene.Geometries, item => item.Id == placement.GeometryId);
+        Assert.Equal(SceneTopology.Lines, geometry.Topology);
+        Assert.Equal(21 * 0.3048, placement.Transform!.Value.Translation.Y, 12);
+        Assert.Collection(geometry.Vertices, point => Assert.Equal(Vector3d.Zero, point),
+            point => Assert.Equal(4 * 0.3048, point.Y, 12));
     }
 
     private static TfBlockDeserializer.NativeParams Line(double start, double end)
