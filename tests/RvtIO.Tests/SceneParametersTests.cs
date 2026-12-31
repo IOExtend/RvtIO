@@ -1152,10 +1152,16 @@ public class SceneParametersTests
     }
 
     [Theory]
-    [InlineData(true, true, "Lower", "Up to level: Upper", "3657.6 mm")]
-    [InlineData(false, true, null, "Up to level: Upper", null)]
-    [InlineData(true, false, "Lower", null, null)]
-    public void SceneNamesOnlyLevelsAsWallConstraints(bool baseIsLevel, bool topIsLevel, string? expectedBase,
+    [InlineData((int)BuiltInCategory.OST_Levels, (int)BuiltInCategory.OST_Levels, "Lower", "Up to level: Upper", "3657.6 mm")]
+    [InlineData((int)BuiltInCategory.OST_Phases, (int)BuiltInCategory.OST_Levels, null, "Up to level: Upper", null)]
+    [InlineData((int)BuiltInCategory.OST_Levels, (int)BuiltInCategory.OST_Phases, "Lower", null, null)]
+    // a target whose category was not read is shown by its id, without its name or its elevation
+    [InlineData(null, (int)BuiltInCategory.OST_Levels, "4294967341", "Up to level: Upper", null)]
+    [InlineData((int)BuiltInCategory.OST_Levels, null, "Lower", "4294967367", null)]
+    // a target whose record says it has no category is no level
+    [InlineData(-1, (int)BuiltInCategory.OST_Levels, null, "Up to level: Upper", null)]
+    [InlineData((int)BuiltInCategory.OST_Levels, -1, "Lower", null, null)]
+    public void SceneNamesOnlyLevelsAsWallConstraints(int? baseCategory, int? topCategory, string? expectedBase,
         string? expectedTop, string? expectedHeight)
     {
         var ids = new ElementIdMap([]);
@@ -1173,7 +1179,7 @@ public class SceneParametersTests
         };
         var document = RvtDocument.FromInfo(new RevitFileInfo
         {
-            ElementIds = ids, Elements = [wall, Target(baseKey, baseIsLevel, "Lower", 5.0), Target(topKey, topIsLevel, "Upper", 17.0)],
+            ElementIds = ids, Elements = [wall, Target(baseKey, baseCategory, "Lower", 5.0), Target(topKey, topCategory, "Upper", 17.0)],
         });
         var triangle = new TriangleMesh { Positions = [0, 0, 0, 1, 0, 0, 0, 2, 0], Indices = [0, 1, 2], Normals = [0, 0, 1, 0, 0, 1, 0, 0, 1] };
         var meshes = new MeshSet { Elements = [new ElementMesh { ElementId = wall.Id, Meshes = [triangle] }] };
@@ -1186,11 +1192,10 @@ public class SceneParametersTests
         Assert.Equal(expectedHeight, Text(BuiltInParameter.WALL_USER_HEIGHT_PARAM));
 
         string? Text(BuiltInParameter id) => properties.SingleOrDefault(property => property.Key == $"revit:bip:{(int)id}")?.Value.Text;
-        static Element Target(int key, bool isLevel, string name, double elevation) => new()
+        static Element Target(int key, int? category, string name, double elevation) => new()
         {
-            Id = key, Name = isLevel ? name : "Existing",
-            CategoryId = (int)(isLevel ? BuiltInCategory.OST_Levels : BuiltInCategory.OST_Phases),
-            Parameters = isLevel ? [Stored(BuiltInParameter.LEVEL_ELEV, elevation)] : [],
+            Id = key, Name = name, CategoryId = category == -1 ? null : category, NativeHeaderCategoryId = category,
+            Parameters = [Stored(BuiltInParameter.LEVEL_ELEV, elevation)],
         };
     }
 

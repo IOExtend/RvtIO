@@ -311,9 +311,11 @@ internal sealed partial class SceneParameters
         if (top || parameter.Id == (int)BuiltInParameter.WALL_BASE_CONSTRAINT)
         {
             var target = _document.GetElement(id);
-            // A known non-level is not a constraint; an unread target can still have a source id.
-            if (target is { CategoryId: not (int)BuiltInCategory.OST_Levels }) return null;
-            name = target is { Name.Length: > 0 } ? target.Name : null;
+            // A known non-level, or an element stored without a category (-1), is not a constraint; a target that was not read, or whose
+            // category was not, can still have a source id.
+            int? category = target?.CategoryId ?? target?.NativeHeaderCategoryId;
+            if (category is not (null or (int)BuiltInCategory.OST_Levels)) return null;
+            name = category != null && target is { Name.Length: > 0 } ? target.Name : null;
         }
         else name = IsFamilyTypeReference(parameter.Id) ? NameOfFamilyType(id) : NameOfReference(id);
         if (name == null) return sourceId;
