@@ -736,6 +736,13 @@ public class WideElementRecordsTests
     public void ACeilingTypeKeepsItsThicknessOnlyWhenThickAndWithoutAGrid(
         bool readSceneGeometry, bool thick, bool grid, double? expected)
     {
+        CheckCeilingTypeThickness(readSceneGeometry, thick, grid, expected, keepExportProvenance: true);
+        CheckCeilingTypeThickness(readSceneGeometry, thick, grid, expected, keepExportProvenance: false);
+    }
+
+    private static void CheckCeilingTypeThickness(bool readSceneGeometry, bool thick, bool grid, double? expected,
+        bool keepExportProvenance)
+    {
         var (stream, ids) = BuildSchema(model: true, ceiling: true);
         var schema = FileSchema.Parse(stream)!;
         ushort Id(string name) => (ushort)schema.ByName(name)!.Id;
@@ -759,7 +766,7 @@ public class WideElementRecordsTests
         var block = Frame(1, 0, payload.ToArray());
         var part = new PartitionFraming.Framed([header, block],
             [new(101, 1, 0, header.Length), new(102, 1, header.Length, block.Length)], 8, 1);
-        var state = new ParsingState { AllKnownIds = [1] };
+        var state = new ParsingState { AllKnownIds = [1], KeepExportProvenance = keepExportProvenance };
         using var container = new MemoryStream();
         using var root = OpenMcdf.RootStorage.Create(container, OpenMcdf.Version.V3);
 

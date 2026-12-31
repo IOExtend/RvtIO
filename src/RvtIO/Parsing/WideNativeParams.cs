@@ -151,9 +151,9 @@ internal sealed partial class WideNativeParams
         if (_captureSceneMetadata && SceneMetadataKey(declaring, field) is { } sceneMetadataKey) return sceneMetadataKey;
         if (_captureSceneMetadata && StairComponentKey(declaring, field) is { } stairComponentKey) return stairComponentKey;
         if ((_captureIfcHostMetadata || _captureSceneMetadata
-                // the history of a wall, for its attachments, and the vertical structure of a wall type, for its width
+                // Wall attachment history and the grid segments used to check wall width.
                 && declaring.Name is "Element" or "GeomStepList" or "GeomStep" or "JoinToRoofGStep" or "WallCutoutGStepBase" or "PairBaseGStep"
-                    or "CompoundStructure" or "RectangularGrid")
+                    or "RectangularGrid")
             && IfcHostKey(declaring, field) is { } ifcHostKey) return ifcHostKey;
         if (_captureIfcHostMetadata && IfcSymbolKey(declaring, field) is { } ifcSymbolKey) return ifcSymbolKey;
         // The System Length of a framing member (scene) needs the same curve fields as the curve-length option.
@@ -175,9 +175,9 @@ internal sealed partial class WideNativeParams
         if (field.Type is 9 or 13) return null;
         if (declaring.Name == "HostObjAttr" && field.Name == "m_pCompoundStructure") return HostLayerPointer;
         if (declaring.Name == "CompoundStructure" && field.Name == "m_layers") return HostLayerArray;
+        if (declaring.Name == "CompoundStructure" && field.Name == "m_oVertRegStructure") return VerticalStructure;
         // the own scalar fields of the compound structure a host type reads (HostTypeStructure), and the flag of a thick ceiling type
         if (declaring.Name == "CompoundStructure" && field.Name is "m_variableLayerIdx" or "m_numShellLayersExt" or "m_numShellLayersInt"
-                or "m_oVertRegStructure"
             || declaring.Name == "CompoundCeilingType" && field.Name == "m_isThick"
             || declaring.Name == "VerticalRegionsStructure" && field.Name == "m_wallSweeps")
             return HostStructureKeyPrefix + field.Name;
@@ -315,16 +315,14 @@ internal sealed partial class WideNativeParams
         int? variable = Own("m_variableLayerIdx") is long variableIndex && variableIndex >= 0 && variableIndex < raw.Count ? (int)variableIndex : null;
         (int, int)? shell = Own("m_numShellLayersExt") is long exterior && Own("m_numShellLayersInt") is long interior
             && exterior >= 0 && interior >= 0 && exterior + interior < raw.Count ? ((int)exterior, (int)interior) : null;
-        // the pointer of the vertical region structure is null (0) for a structure that is a plain sum of its layers; a read that
-        // keeps the IFC host facts records it under their key
-        bool? verticalIsNull = (_captureIfcHostMetadata ? Keyed(VerticalStructure) : Own("m_oVertRegStructure")) is long vertical
-            ? vertical == 0 : null;
+        // A structure without a vertical region grid is a plain sum of its layers.
+        bool? verticalIsNull = Keyed(VerticalStructure) is long vertical ? vertical == 0 : null;
         bool? isThick = walk.Captures.Where(c => c.AtRoot && c.Key == HostStructureKeyPrefix + "m_isThick").Take(2).ToArray() is [var thick]
             ? thick.Integer == 1 : null;
         // the width of a wall type with a vertical region grid: the extent of the grid's segments of orientation 0 (across the wall)
         double? gridWidth = null, gridWidthWhole = null;
         bool gridHasSweeps = false;
-        if (walk.Captures.Where(c => c.QueueIndex == index && c.Key == HostStructureKeyPrefix + "m_oVertRegStructure").Take(2).ToArray()
+        if (walk.Captures.Where(c => c.QueueIndex == index && c.Key == VerticalStructure).Take(2).ToArray()
                 is [{ TargetQueueIndex: int gridOwner }])
         {
             gridHasSweeps = walk.Captures.Any(c => c.QueueIndex == gridOwner && c.Key == HostStructureKeyPrefix + "m_wallSweeps#" && c.Integer > 0);
