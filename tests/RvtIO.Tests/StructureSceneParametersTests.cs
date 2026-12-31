@@ -18,8 +18,8 @@ public class StructureSceneParametersTests
     public void UntrimmedMullionHasTheLengthOfItsAxis(int start, int end, bool known)
     {
         var native = new TfBlockDeserializer.NativeParams();
-        native.Fields["2520:m_trimEnd0"] = start;
-        native.Fields["2520:m_trimEnd1"] = end;
+        native.Fields["2520#0:m_trimEnd0"] = start;
+        native.Fields["2520#0:m_trimEnd1"] = end;
         native.DoubleFields["2520:m_pCurve.endParams@0"] = 2;
         native.DoubleFields["2520:m_pCurve.endParams@1"] = 12;
         for (int axis = 0; axis < 3; axis++) native.DoubleFields["2520:m_pCurve.dirVec@" + axis] = axis == 2 ? 1 : 0;

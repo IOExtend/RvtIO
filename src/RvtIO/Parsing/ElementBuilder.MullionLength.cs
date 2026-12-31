@@ -31,13 +31,17 @@ internal static partial class ElementBuilder
         {
             if (element.CategoryId != -2000171 || element.InstanceSymbolId is not > 0
                 || !nativeParams.TryGetValue((uint)element.InstanceSymbolId.Value, out var symbol)) continue;
-            double? axisLength = LineLength(symbol, "2520:m_pCurve");
-            // The axis and the trims are both plain keys, which keep the same (last) reference. The wide axis is the first
-            // reference, whose trims are not kept, so it is not used: an axis without proven trims has no Length.
-            if (axisLength is not null && symbol.Fields.TryGetValue("2520:m_trimEnd0", out int trim0) && trim0 == 0
-                && symbol.Fields.TryGetValue("2520:m_trimEnd1", out int trim1) && trim1 == 0)
-                element.MullionAxisLength = axisLength;
-            if (axisLength is not { } length) continue;
+            // The wide axis of the first reference is kept only when both of its trims are decoded as null (WideNativeParams), so it
+            // is the length of the mullion. Without it, the plain axis, also that of the first reference, stays the length.
+            double? wideLength = LineLength(symbol, WideNativeParams.MullionAxisKey);
+            double? plainLength = LineLength(symbol, "2520:m_pCurve");
+            if (wideLength is not null) element.MullionAxisLength = wideLength;
+            // The trims of that first reference: the plain trim keys keep those of the last one.
+            else if (plainLength is not null && symbol.Fields.TryGetValue("2520#0:m_trimEnd0", out int trim0) && trim0 == 0
+                && symbol.Fields.TryGetValue("2520#0:m_trimEnd1", out int trim1) && trim1 == 0)
+                element.MullionAxisLength = plainLength;
+            // The exports take the plain axis only: the wide one is a value of the scene.
+            if (plainLength is not { } length) continue;
             SetParam(element, -1004005, "CURVE_ELEM_LENGTH", StorageType.Double, length);
             element.Parameters.First(parameter => parameter.Id == -1004005).IsApproximate = false;
             archiveParameters?.Invoke(element);

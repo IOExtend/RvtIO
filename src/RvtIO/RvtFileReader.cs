@@ -1961,6 +1961,7 @@ public partial class RvtFileReader
         public CurveDriverData? WallLine { get; init; }
         public int? WallCrossSection { get; init; }
         public double? BasicWallWidth { get; init; }
+        public bool BasicWallSwept { get; init; }
         public double? CurveLength { get; init; }
         public List<(string Class, Dictionary<string, object?> Values)>? UnitsRecords { get; init; }
     }
@@ -2135,6 +2136,7 @@ public partial class RvtFileReader
                     WallLine = captureIfcHosts && own ? fields.IfcWallLine(walk, np, cls) : null,
                     WallCrossSection = captureIfcHosts && own ? fields.IfcWallCrossSection(walk, cls) : null,
                     BasicWallWidth = readSceneGeometry && own ? fields.IfcBasicWallWidth(walk, cls, layers) : null,
+                    BasicWallSwept = readSceneGeometry && layers != null && WideNativeParams.HasWallSweeps(walk),
                     CurveLength = curveElement && own ? fields.CurveElementLength(walk) : null,
                     UnitsRecords = keepUnits
                         ? walk.Records.Select(record => (fields.Walker.Class(record.ClassId)!.Name, record.Values)).ToList() : null,
@@ -2245,7 +2247,12 @@ public partial class RvtFileReader
                     && source.HostCuts is { OwnPrimaryCutters.Length: > 0 } primaryCuts
                     && schema.Get(rootClass)?.Name is "SWall" or "VWall")
                     state.OwnSourceWallPrimaryCuts[id] = (primaryCuts.OwnPrimaryCutters, axis, section);
-                if (source.BasicWallWidth is double width) state.OwnSourceBasicWallWidths[id] = width;
+                if (source.BasicWallWidth is double width)
+                {
+                    state.OwnSourceBasicWallWidths[id] = width;
+                    if (source.BasicWallSwept) state.OwnSourceSweptBasicWallTypes.Add(id);
+                    else state.OwnSourceSweptBasicWallTypes.Remove(id);
+                }
                 if (source.IfcInstancePlacement is { } placement) state.FamilyInstanceTransforms[id] = placement;
                 if (source.IfcComputedSymbol is { } computed)
                     state.ComputedFamilySymbols[id] = (1, computed);

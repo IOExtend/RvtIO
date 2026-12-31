@@ -354,7 +354,7 @@ internal sealed partial class WideNativeParams
         if (walk.Captures.Where(c => c.QueueIndex == index && c.Key == VerticalStructure).Take(2).ToArray()
                 is [{ TargetQueueIndex: int gridOwner }])
         {
-            gridHasSweeps = walk.Captures.Any(c => c.QueueIndex == gridOwner && c.Key == HostStructureKeyPrefix + "m_wallSweeps#" && c.Integer > 0);
+            gridHasSweeps = HasWallSweeps(walk, gridOwner);
             var across = new List<double>();
             foreach (var record in walk.Records)
             {
@@ -371,6 +371,12 @@ internal sealed partial class WideNativeParams
         }
         return new(raw.ToArray(), variable, shell, verticalIsNull, isThick, gridWidth, gridWidthWhole, gridHasSweeps);
     }
+
+    /// <summary>Whether a vertical region structure of the record stores wall sweeps, of the one at a queue position when given:
+    /// a boundary of its grid can then be a sweep's and not a layer's.</summary>
+    internal static bool HasWallSweeps(WideBlockWalker.Walk walk, int? queueIndex = null) =>
+        walk.Captures.Any(c => (queueIndex == null || c.QueueIndex == queueIndex)
+            && c.Key == HostStructureKeyPrefix + "m_wallSweeps#" && c.Integer > 0);
 
     /// <summary>What <see cref="HostTypeStructure"/> reads of a host type.</summary>
     internal readonly record struct HostStructure(RawCompoundStructureLayer[] Layers, int? VariableLayerIndex,
@@ -804,11 +810,19 @@ internal sealed partial class WideNativeParams
             else if (reference >= 0 && links[i].Parent == reference && links[i].Field == "m_pCurve") line = i;
         }
         if (line < 0 || _walker.Class(walk.Queue[reference])?.Name != "MullionSymFamRef" || _walker.Class(walk.Queue[line])?.Name != "GLine") return;
+        // The axis is the length only when both trims of this same reference are decoded as null: a trimmed end shortens it,
+        // and a trim that was not decoded is not known to be absent.
+        if (!IsNullPointer(walk, reference, "m_trimEnd0") || !IsNullPointer(walk, reference, "m_trimEnd1")) return;
         foreach (var c in walk.Captures)
             if (c.QueueIndex == line && c.Kind == WideBlockWalker.CaptureKind.Real && c.Key.StartsWith(LineKeyPrefix, StringComparison.Ordinal)
                 && c.Key[LineKeyPrefix.Length..] is var part && (part.StartsWith("m_dirVec@", StringComparison.Ordinal) || part.StartsWith("m_endParams@", StringComparison.Ordinal)))
                 np.DoubleFields[MullionAxisKey + "." + part[2..]] = c.Real;
     }
+
+    /// <summary>Whether the pointer field of a queued object was decoded exactly once, as a null pointer.</summary>
+    private static bool IsNullPointer(WideBlockWalker.Walk walk, int queueIndex, string field) =>
+        walk.Captures.Where(c => c.QueueIndex == queueIndex && c.Field == field).ToList()
+            is [{ Kind: WideBlockWalker.CaptureKind.PointerClass, Integer: 0 }];
 
     /// <summary>Length in feet of the curve owned by a CurveElem or a FamilyInstance through its serialized driver.</summary>
     internal double? CurveElementLength(WideBlockWalker.Walk walk, bool allowApproximateEllipse = true)

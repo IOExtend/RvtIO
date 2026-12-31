@@ -1,6 +1,8 @@
 using System.Globalization;
 using RvtIO.Ifc;
+using RvtIO.Internal;
 using RvtIO.Model;
+using RvtIO.Parsing;
 using System.Text.RegularExpressions;
 using Xunit;
 
@@ -80,6 +82,44 @@ public class IfcExporterMemberPlateCommonPropertySetTests
             Assert.Equal($"IFCPOSITIVELENGTHMEASURE({expected})", ResolveProperties(ifc, valueIds)["Span"]);
         }
         finally { Cleanup(path); }
+    }
+
+    // A source capture adds the wide axis of the mullion symbol, which is not the length of the exported body.
+    [Theory]
+    [InlineData(IfcProfile.Legacy)]
+    [InlineData(IfcProfile.Current)]
+    public void TheWideAxisOfAMullionDoesNotChangeTheWrittenSpan(IfcProfile profile)
+    {
+        string Span(bool captured)
+        {
+            var mullion = LinearElement(
+                id: 300, typeId: 301, name: "Mullion_50x100", categoryId: MullionCategoryId,
+                category: "OST_CurtainWallMullions", centreX: 0, curveElemLengthFt: 9.2);
+            mullion.InstanceSymbolId = 20;
+            var symbol = new TfBlockDeserializer.NativeParams();
+            if (captured)
+            {
+                symbol.DoubleFields[WideNativeParams.MullionAxisKey + ".endParams@0"] = 0;
+                symbol.DoubleFields[WideNativeParams.MullionAxisKey + ".endParams@1"] = 10;
+                for (int axis = 0; axis < 3; axis++)
+                    symbol.DoubleFields[WideNativeParams.MullionAxisKey + ".dirVec@" + axis] = axis == 2 ? 1 : 0;
+            }
+            ElementBuilder.ApplyMullionSymbolLength([mullion], new FastMap<uint, TfBlockDeserializer.NativeParams> { [20] = symbol });
+            Assert.Equal(captured ? 10d : (double?)null, mullion.MullionAxisLength);
+            var info = new RevitFileInfo();
+            info.Elements.Add(mullion);
+            string path = TempIfcPath("member-wide-axis");
+            try
+            {
+                new IfcExporter { Profile = profile }.Export(info, path);
+                var (_, valueIds) = SolePsetOfName(File.ReadAllText(path), "Pset_MemberCommon");
+                return ResolveProperties(File.ReadAllText(path), valueIds)["Span"];
+            }
+            finally { Cleanup(path); }
+        }
+
+        Assert.StartsWith("IFCPOSITIVELENGTHMEASURE(2804.1", Span(captured: false));
+        Assert.Equal(Span(captured: false), Span(captured: true));
     }
 
     [Fact]

@@ -56,7 +56,7 @@ public class WideElementRecordsTests
 
     private static (byte[] Stream, Ids Ids) BuildSchema(
         string originalClassName = "OriginalElementId", bool model = false, bool routedRoots = false, bool stair = false,
-        bool narrowStair = false, bool ceiling = false, bool slab = false)
+        bool narrowStair = false, bool ceiling = false, bool slab = false, bool wallType = false)
     {
         var w = new SchemaWriter();
         int identifier = w.Add("Identifier", 0, narrowStair ? Scalar("m_id", 4) : Scalar("m_id64", 11));
@@ -130,7 +130,67 @@ public class WideElementRecordsTests
             int host = w.Add("HostObjAttr", element, Pointer("m_pCompoundStructure"));
             w.Add("CompoundCeilingType", host, Scalar("m_isThick", 1));
         }
+        if (wallType)
+        {
+            int layer = w.Add("CompoundStructureLayer", 0, Scalar("m_layerWidth", 7), Scalar("m_layerFunction", 4),
+                Scalar("m_embeddingType", 4), Ref("m_materialId", elementId), Ref("m_profileId", elementId), Scalar("m_layerId", 4),
+                Scalar("m_layerCapFlag", 1));
+            int segment = w.Add("GridSegment", 0, Scalar("m_coordinate", 7), Scalar("m_orientation", 4));
+            int grid = w.Add("RectangularGrid", 0, Array("m_segments", segment));
+            w.Add("CompoundStructure", 0, Array("m_layers", layer), Pointer("m_oVertRegStructure"),
+                Ref("m_coarseScaleFillPatternElemId", elementId), Scalar("m_coarseScaleFillColor", 4));
+            w.Add("VerticalRegionsStructure", 0, Ref("m_grid", grid), Array("m_wallSweeps", elementId));
+            int host = w.Add("HostObjAttr", element, Pointer("m_pCompoundStructure"));
+            w.Add("BasicWallType", host);
+        }
         return (w.ToArray(), new Ids(identifier, elementId, rec, table, header, element, wall, other, level));
+    }
+
+    // Grid boundaries at -1, 0 and 0.5 ft. With a wall sweep one of them can be the sweep's, so the type lists no Width in either
+    // read. The thickness of a wall of the type from a source read is still the whole envelope.
+    [Theory]
+    [InlineData(false, false, "457.2 mm", 1.5)]
+    [InlineData(false, true, null, null)]
+    [InlineData(true, false, "457.2 mm", 1.5)]
+    [InlineData(true, true, null, 1.5)]
+    public void ABasicWallTypeWithASweptGridListsNoWidth(bool readSceneGeometry, bool swept, string? width, double? thickness)
+    {
+        var (stream, ids) = BuildSchema(model: true, wallType: true);
+        var schema = FileSchema.Parse(stream)!;
+        ushort Id(string name) => (ushort)schema.ByName(name)!.Id;
+        using var payload = new MemoryStream();
+        using var writer = new BinaryWriter(payload);
+        writer.Write(Id("BasicWallType"));
+        writer.Write(1L);                                       // m_id
+        writer.Write(22u); writer.Write(Id("CompoundStructure"));
+        writer.Write(1);                                        // m_layers
+        writer.Write(0.5); writer.Write(1); writer.Write(0); writer.Write(-1L); writer.Write(-1L); writer.Write(0);
+        writer.Write(false);
+        writer.Write(23u); writer.Write(Id("VerticalRegionsStructure"));
+        writer.Write(-1L); writer.Write(0);                     // the coarse scale fill
+        writer.Write(3);                                        // m_segments of the grid
+        foreach (double coordinate in new[] { -1.0, 0.0, 0.5 }) { writer.Write(coordinate); writer.Write(0); }
+        writer.Write(swept ? 1 : 0);                            // m_wallSweeps
+        if (swept) writer.Write(7L);
+        var header = Record(ids, 1, [], -2000011);
+        var block = Frame(1, 0, payload.ToArray());
+        var part = new PartitionFraming.Framed([header, block],
+            [new(101, 1, 0, header.Length), new(102, 1, header.Length, block.Length)], 8, 1);
+        var state = new ParsingState { AllKnownIds = [1], KeepExportProvenance = true };
+        using var container = new MemoryStream();
+        using var root = OpenMcdf.RootStorage.Create(container, OpenMcdf.Version.V3);
+
+        RvtFileReader.ReadWideElementIndex(root, state, [part.Segments], [part], schema, null, readSceneGeometry,
+            sceneOnly: true);
+
+        var type = new Element { Id = 1, CategoryId = -2000011, NativeRootClassName = "BasicWallType" };
+        var occurrence = new Element { Id = 2, CategoryId = -2000011, SerializedSystemTypeId = 1 };
+        ElementBuilder.ApplyHostTypeCompoundStructures([type, occurrence], state);
+        ElementBuilder.ApplyBasicWallTypeThickness([type, occurrence], state);
+        var document = RvtDocument.FromInfo(new RevitFileInfo { Elements = [type, occurrence] });
+        var listed = new SceneParameters(document).Read(type, isType: true).SingleOrDefault(p => p.Name == "Width");
+        Assert.Equal(width, listed?.Value.Text);
+        Assert.Equal(thickness, occurrence.ValidatedWallTypeThicknessFeet);
     }
 
     [Fact]

@@ -1716,13 +1716,14 @@ internal static partial class TfBlockDeserializer
     private const ushort CalculationCounterKey = ushort.MaxValue;
 
     /// <summary>Repeated deferred objects keep their stored order under "Class#k:field" keys: FamilyInstance.m_refs
-    /// FamilyLevelRef (column base, then top), FamilySymbol.m_refs StructSetbackSymFamRef (framing start, then end)
+    /// FamilyLevelRef (column base, then top), FamilySymbol.m_refs StructSetbackSymFamRef (framing start, then end) and
+    /// MullionSymFamRef (the first one holds the axis of a mullion),
     /// the queued SpacingRuleInst pair of a curtain wall (horizontal, then vertical grid) and the SpacingRule of each grid of its
     /// type (the U line spec, then the V one). The connector calculations (2380,
     /// 2381, 2382, 3556) are also numbered across the classes, as "calc#n:class" and "calc#n:occurrence".</summary>
     private static void CopyOccurrence(NativeParams target, List<TfField> fields, ushort cls, ref Dictionary<ushort, int>? occurrences)
     {
-        if (cls is not (1801 or 3795 or 369 or 1169 or 3556 or 3558 or 3950 or 2381 or 2382 or 2380 or 771)) return;
+        if (cls is not (1801 or 3795 or 2520 or 369 or 1169 or 3556 or 3558 or 3950 or 2381 or 2382 or 2380 or 771)) return;
         occurrences ??= new();
         int occurrence = occurrences.TryGetValue(cls, out int seen) ? seen : 0;
         occurrences[cls] = occurrence + 1;

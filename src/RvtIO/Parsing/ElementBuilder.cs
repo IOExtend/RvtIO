@@ -7963,22 +7963,17 @@ internal static partial class ElementBuilder
         IReadOnlyDictionary<int, Element>? unique = null)
     {
         unique ??= BuildUniqueElementIndex(elements);
-        // The width of a basic wall type's layers: the extent of its grid from the origin where a boundary lies left of it, which is
-        // not the whole thickness that the occurrence reads. Otherwise the type's own width is its layers' width.
-        double? LayerWidth(int typeId)
-        {
-            if (!state.SystemTypeRoots.TryGetValue((uint)typeId, out var root)
-                || root.BlockCount != 1 || root.ClassId != 512) return null;
-            double? width = state.WallTypeLayerGridWidthFeet.TryGetValue((uint)typeId, out double layerGrid)
-                ? layerGrid : OwnBasicWallTypeWidth(state, (uint)typeId);
-            return width is double value && value > 0 && value < 1e29 ? value : null;
-        }
+        // The width of a basic wall type is the one its own record decodes. The extent of its layer grid from the origin is not
+        // that width: it leaves out the boundaries left of the origin, and a swept grid may not be validated at all.
+        double? TypeWidth(int typeId) =>
+            OwnBasicWallTypeWidth(state, (uint)typeId) is double value && value > 0 && value < 1e29 ? value : null;
         foreach (var element in elements)
         {
             element.ValidatedWallTypeThicknessFeet = null;
-            // The type keeps its width whether or not a wall is linked to it.
+            // The type keeps its width whether or not a wall is linked to it. A swept envelope still measures the walls below,
+            // but one of its boundaries can be a sweep's, so it is no width of the type.
             element.ValidatedBasicWallTypeWidthFeet = element.Id > 0 && !element.IsBlockOnly && unique.ContainsKey(element.Id)
-                ? LayerWidth(element.Id) : null;
+                && !state.OwnSourceSweptBasicWallTypes.Contains((uint)element.Id) ? TypeWidth(element.Id) : null;
         }
         int applied = 0;
         foreach (var element in elements)
