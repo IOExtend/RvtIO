@@ -767,7 +767,8 @@ internal static class FamilyRecordReader
             for (int i = 1; i + 1 < loop.Length; i++)
                 storedArea += (loop[i].U - loop[0].U) * (loop[i + 1].V - loop[0].V)
                     - (loop[i].V - loop[0].V) * (loop[i + 1].U - loop[0].U);
-            if (storedArea == 0) return false;
+            // A loop with no area in UV is a line, not a face: refuse it so the fill is not certified as complete with nothing drawn.
+            if (storedArea == 0) return true;
             // The loop turned and scaled as it is placed, but not moved: the face it should be.
             var turned = new double[loop.Length][];
             bool unchanged = true;

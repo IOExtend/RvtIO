@@ -891,4 +891,28 @@ public class NativeGRepReaderTests
         Assert.Equal(20, replayed.Coarse?.SymbolElemId);
         Assert.Equal(21, replayed.Medium?.SymbolElemId);
     }
+
+    // A fill whose loop has no area in its stored UV is a line: it must not pass as a face the drawing shows, whatever the placement.
+    [Theory]
+    [InlineData(0.0, false)]
+    [InlineData(1.0, true)]
+    public void AFillWhoseLoopHasNoStoredAreaIsRefused(double thirdV, bool drawn)
+    {
+        var plane = new NativeGRepReader.Plane([0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 0, 2, 2, 0], 1);
+        var corners = new[] { new NativeGRepReader.Uv(0, 0), new NativeGRepReader.Uv(2, 0), new NativeGRepReader.Uv(0, thirdV) };
+        var edges = new List<NativeGRepReader.PlanarEdge>
+        {
+            new(1, 1, 0, [corners[0], corners[1]]),
+            new(2, 1, 0, [corners[1], corners[2]]),
+            new(3, 1, 0, [corners[2], corners[0]]),
+        };
+        var face = new NativeGRepReader.PlanarFace(10, 0, 20, null, null, plane, [new NativeGRepReader.PlanarLoop(20, edges)]);
+        var read = new NativeGRepReader.Geometry(null, null, [], [], [face]);
+        double[] identity = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
+
+        var faces = FamilyRecordReader.FilledFaces(read, 1, identity);
+
+        if (drawn) Assert.Single(faces!);
+        else Assert.Null(faces);
+    }
 }
