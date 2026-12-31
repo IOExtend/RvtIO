@@ -16,7 +16,10 @@ internal static partial class ElementBuilder
                 && (np.Fields.GetValueOrDefault("1794:m_refs#") == 0 || np.Fields.GetValueOrDefault("1794:m_useOffsetPos") == 0)
                     ? FamilyCurveDriverKind.Generic : FamilyCurveDriverKind.Other;
         // The curve class decides whether a beam lists its Orientation (an arc does not); see the scene's framing rule.
-        if (np.Fields.TryGetValue("87:m_pCrv", out int curve)) element.FamilyDriverCurveClass = TfClassNames.NameOf(curve);
+        if (np.CapturedStringFields?.TryGetValue("87:m_pCrv", out string? sourceCurve) == true)
+            element.FamilyDriverCurveClass = sourceCurve;
+        else if (np.Fields.TryGetValue("87:m_pCrv", out int curve))
+            element.FamilyDriverCurveClass = curve == 0 ? null : TfClassNames.NameOf(curve) ?? "";
         if (np.Fields.TryGetValue("1794:m_refs#", out int referenceCount))
         {
             element.InstanceReferenceCount = referenceCount;

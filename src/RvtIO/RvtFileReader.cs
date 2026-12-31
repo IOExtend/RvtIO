@@ -1930,6 +1930,7 @@ public partial class RvtFileReader
         public int? SystemOccurrenceType { get; init; }
         public List<CompoundLayer>? Layers { get; init; }
         public HostTypeFields? TypeFields { get; init; }
+        public double? SceneCeilingThickness { get; init; }
         public WideNativeParams.SceneMetadata SceneMetadata { get; init; }
         public TfBlockDeserializer.StairComponentIds? StairComponents { get; init; }
         public WideNativeParams.HostCuts? HostCuts { get; init; }
@@ -2080,9 +2081,6 @@ public partial class RvtFileReader
                 var placement = captureIfcHosts && own ? fields.IfcInstancePlacement(walk, cls) : null;
                 var layers = own ? fields.HostTypeLayers(walk, cls) : null;
                 var typeFields = layers != null ? fields.HostTypeFields(walk, layers) : null;
-                // here, not from HostStructure below, which a source geometry read does not keep
-                if (typeFields is { } ceiling && fields.R22Id(cls) == 646)
-                    typeFields = ceiling with { CeilingThicknessFeet = fields.HostTypeStructure(walk, cls)?.CeilingThicknessFeet };
                 roots.Add(id, new(cls, partition, phaseOrder)
                 {
                     HasParameters = true,
@@ -2100,6 +2098,7 @@ public partial class RvtFileReader
                     SystemDiscriminator = systemDiscriminator,
                     Layers = layers,
                     TypeFields = typeFields,
+                    SceneCeilingThickness = own && !foreign && ruleClass == 646 ? fields.SceneCeilingThickness(walk) : null,
                     SceneMetadata = readSceneGeometry && own ? fields.ReadSceneMetadata(walk, cls) : default,
                     // Only a scene draws the repeated storeys from here: the IFC export of this layout has its own stair sources.
                     StairComponents = readSceneGeometry && sceneOnly && own && !foreign ? fields.ReadStairComponents(walk, cls, owner) : null,
@@ -2251,6 +2250,7 @@ public partial class RvtFileReader
                 if (fields.R22Id(rootClass) is > 0 and <= ushort.MaxValue and int r22)
                 {
                     state.ElemClassIdx[id] = (ushort)r22;
+                    if (r22 == 646) state.SceneCeilingTypeThicknessFeet[id] = source.SceneCeilingThickness;
                     if (source.HostStructure is { } structure && r22 is 512 or 1915 or 646 or 3452 or 571)
                         RecordWideHostTypeStructure(state, id, (ushort)r22, structure, state.WideNames.GetValueOrDefault(id));
                     // the element's own root (its m_id is the id): the class number of the Revit 2022 table, by class name
@@ -3981,15 +3981,20 @@ public partial class RvtFileReader
         else
             state.HostTypeVariableLayerIndices.Remove(owner);
         if (classId == 646 || state.CompoundCeilingTypeThicknessFeet.ContainsKey(owner))
-            state.CompoundCeilingTypeThicknessFeet[owner] = classId == 646
+        {
+            double thicknessFeet = 0;
+            bool allWidthsSet = false;
+            bool validated = classId == 646
                 && state.HostTypeCompoundStructures[owner].BlockCount == 1
                 && start >= 0 && start <= segment.Length - 16
                 && LittleEndianBytes.U32(segment, start) == owner
                 && TfBlockDeserializer.TryExtractCompoundCeilingTypeThicknessFeet(
-                    segment, start, size, classId, out double thicknessFeet)
-                    ? thicknessFeet : null;
-        if (classId == 646 && state.HostTypeFields.TryGetValue(owner, out var ceiling))
-            state.HostTypeFields[owner] = ceiling with { CeilingThicknessFeet = state.CompoundCeilingTypeThicknessFeet[owner] };
+                    segment, start, size, classId, out thicknessFeet, out allWidthsSet);
+            state.CompoundCeilingTypeThicknessFeet[owner] = validated ? thicknessFeet : null;
+            // The own-schema walk, when present, already resolved the exact source root for Scene.
+            if (!state.ReadsOwnLayout || state.NativeRootClassNames.GetValueOrDefault(owner) != "CompoundCeilingType")
+                state.SceneCeilingTypeThicknessFeet[owner] = validated && allWidthsSet ? thicknessFeet : null;
+        }
         if (classId == 512 || state.BasicWallTypeThicknessFeet.ContainsKey(owner))
             state.BasicWallTypeThicknessFeet[owner] = classId == 512
                 && state.HostTypeCompoundStructures[owner].BlockCount == 1

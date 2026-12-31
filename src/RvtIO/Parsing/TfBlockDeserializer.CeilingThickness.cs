@@ -1,4 +1,5 @@
 using RvtIO.Internal;
+using RvtIO.Model;
 
 namespace RvtIO.Parsing;
 
@@ -9,13 +10,17 @@ internal static partial class TfBlockDeserializer
     /// Later deferred objects are outside the complete own CompoundStructure prefix.</summary>
     internal static bool TryExtractCompoundCeilingTypeThicknessFeet(
         byte[] data, int start, uint size, ushort classId, out double thicknessFeet)
-        => TryExtractHostTotalLayersWidth(data, start, size, classId, 646, out thicknessFeet);
+        => TryExtractCompoundCeilingTypeThicknessFeet(data, start, size, classId, out thicknessFeet, out _);
+
+    internal static bool TryExtractCompoundCeilingTypeThicknessFeet(
+        byte[] data, int start, uint size, ushort classId, out double thicknessFeet, out bool allWidthsSet)
+        => TryExtractHostTotalLayersWidth(data, start, size, classId, 646, out thicknessFeet, out allWidthsSet);
 
     // Same getter as above; non-null vertical structures are not a layer sum.
     internal static bool TryExtractBasicWallTypeThicknessFeet(
         byte[] data, int start, uint size, ushort classId, out double thicknessFeet)
     {
-        if (TryExtractHostTotalLayersWidth(data, start, size, classId, 512, out thicknessFeet)) return true;
+        if (TryExtractHostTotalLayersWidth(data, start, size, classId, 512, out thicknessFeet, out _)) return true;
         if (classId != 512 || !TryExtractHostTypeVerticalRegions(data, start, size, classId, out var grid))
             return false;
         // The envelope of a rectangular grid uses orientation == 0 for U, +/-1e30 sentinels
@@ -32,9 +37,10 @@ internal static partial class TfBlockDeserializer
     }
 
     private static bool TryExtractHostTotalLayersWidth(
-        byte[] data, int start, uint size, ushort classId, ushort expectedClass, out double thicknessFeet)
+        byte[] data, int start, uint size, ushort classId, ushort expectedClass, out double thicknessFeet, out bool allWidthsSet)
     {
         thicknessFeet = 0;
+        allWidthsSet = true;
         if (classId != expectedClass || !HasExactOwnElementRoot(data, start, size, classId)) return false;
         var fields = SerializationFields(classId);
         if (fields == null
@@ -97,6 +103,7 @@ internal static partial class TfBlockDeserializer
             {
                 double width = BitConverter.Int64BitsToDouble(layer.LayerWidthBits);
                 if (!double.IsFinite(width)) return false;
+                allWidthsSet &= Parameter.IsSetDouble(width);
                 total += width; // source ADDSD, index 0..count-1; no decimal/rounding
                 if (!double.IsFinite(total)) return false;
             }
