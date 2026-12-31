@@ -343,6 +343,42 @@ public class FamilyFormulaTests
         Assert.False(FamilyFormulas.HasNear(table, [new(Text: "x"), new(1e-6)]));
     }
 
+    [Theory]
+    [InlineData("autodesk.spec.aec:length-1.0.0", "autodesk.unit.unit:millimeters-1.0.1", true, false)]
+    [InlineData("", "", false, true)]
+    [InlineData("autodesk.spec.aec:forcePerLength-1.0.0", "autodesk.unit.unit:kilonewtonsPerMeter-1.0.1", false, false)]
+    public void ABlankKeyCellUsesTheDeclaredColumnKind(string spec, string unit, bool numeric, bool text)
+    {
+        var walk = new WideBlockWalker.Walk();
+        walk.Queue.AddRange([1, 2, 2]);
+        void Field(string key, long integer = 0, string? value = null) => walk.Captures.Add(new(key,
+            value == null ? WideBlockWalker.CaptureKind.Integer : WideBlockWalker.CaptureKind.Text, integer, 0, value, false, 0, "x", key));
+        Field("size-tables#", 1);
+        Field("size-table-name", value: "sizes");
+        Field("size-table-rows#", 1);
+        Field("all:size-table-row#", 2);
+        for (int column = 0; column < 2; column++)
+        {
+            walk.Captures.Add(new("all:size-table-row@" + column, WideBlockWalker.CaptureKind.PointerClass, 2, 0, null, false, 0,
+                "x", "cell", QueuePosition: column + 1));
+            walk.Captures.Add(new("StringParameterValue.m_value", WideBlockWalker.CaptureKind.Text, 0, 0,
+                column == 0 ? "row" : "", false, column + 1, "StringParameterValue", "m_value"));
+        }
+        Field("size-table-columns#", 2);
+        Field("size-table-column-name", value: "");
+        Field("size-table-column-unit", value: "");
+        Field("size-table-column-unit", value: "");
+        Field("size-table-column-name", value: "key");
+        Field("size-table-column-unit", value: spec);
+        Field("size-table-column-unit", value: unit);
+
+        var table = Assert.Single(FamilyFormulas.ReadTables(walk));
+        Assert.Equal(numeric, FamilyFormulas.KeysFit(table, [new(3)]));
+        Assert.False(FamilyFormulas.KeysFit(table, [new(0)]));
+        Assert.Equal(text, FamilyFormulas.KeysFit(table, [new(Text: "missing")]));
+        Assert.Equal(text ? 1 : 0, FamilyFormulas.RowsOf(table, [new(Text: "")])!.Count);
+    }
+
     // The unit of a column nobody asks for need not be known: a force per metre is no length, but a table with such a column
     // still gives the sizes. Its numbers are none; a column in a unit that is known is read as ever.
     [Fact]
