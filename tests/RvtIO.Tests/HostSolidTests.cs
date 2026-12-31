@@ -177,6 +177,29 @@ public class HostSolidTests
         Assert.Null(Measure("Floor", open).SolidSizes);
     }
 
+    [Theory]
+    [InlineData(false, null)]
+    [InlineData(true, "0.679604 m³")]
+    public void FloorVolumeNeedsIntegralsForEveryShell(bool fullyMeasured, string? volume)
+    {
+        var geometry = Box(4, 3, 1, volume: 12);
+        foreach (var face in geometry.Faces) face.GeometryNode = 1;
+        var second = Box(4, 3, 1, volume: 12);
+        foreach (var face in second.Faces)
+        {
+            face.GeometryNode = fullyMeasured ? 2 : 0;
+            foreach (var point in face.OuterVertices!) point[0] += 10;
+        }
+        geometry.Faces.AddRange(second.Faces);
+        geometry.BrepSolids!.Add(new GeoBrepSolid { FaceIndices = [6, 7, 8, 9, 10, 11], IsClosed = true });
+        geometry.NodeMeasures = [new MeshNodeMeasure(1, 0, 12)];
+        if (fullyMeasured) geometry.NodeMeasures.Add(new MeshNodeMeasure(2, 0, 12));
+
+        var properties = Properties(Measure("Floor", geometry));
+        Assert.Contains(("Area", "2.22967 m²"), properties);
+        Assert.Equal(volume, properties.SingleOrDefault(property => property.Name == "Volume").Text);
+    }
+
     [Fact]
     public void WallWithoutNodeIntegralsTakesTheVolumeOfItsShell()
     {

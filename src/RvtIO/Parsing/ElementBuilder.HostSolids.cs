@@ -33,7 +33,8 @@ internal static partial class ElementBuilder
         bool planar = faces.All(face => face.PlaneSurface && !face.CurvedSurface);
         // Null where the history was not decoded, and in a scratch read of the 64-bit layouts: what depends on the cuts stays unknown.
         var cuts = element.CutOutSteps;
-        double? volume = BrepMeasures.NodeSolidTotalsCurrent(geometry) is { } total ? total.Volume / BrepMeasures.CubicFeetToCubicMetres
+        double? volume = BrepMeasures.NodeSolidTotalsCurrent(geometry, requireUnassignedMeasure: true) is { } total
+            ? total.Volume / BrepMeasures.CubicFeetToCubicMetres
             // An own wall GRep without Geometry node ids is node 0, which keeps no integrals: its one shell of flat faces gives the volume.
             // Several shells may be a body and a void in it, and a negative node or measure is not a body Revit takes.
             : planar && solids.Count == 1 && faces.All(face => face.GeometryNode >= 0)
