@@ -1072,6 +1072,36 @@ public class SceneParametersTests
     }
 
     [Theory]
+    // a level the file does not hold, under an id past 32 bits; the stored parameter names another level, which does not stand in
+    [InlineData(4_294_967_341L, 4_294_967_367L, "4294967341")]
+    // control: the stored parameter names the same missing level
+    [InlineData(4_294_967_341L, 4_294_967_341L, "4294967341")]
+    // a missing level whose id is its key has no text, and the id of the other level is not written for it
+    [InlineData(999L, 4_294_967_367L, null)]
+    public void TopOfAWallWithoutATextIsNotNamedByAnotherId(long decoded, long stored, string? expected)
+    {
+        var ids = new ElementIdMap([]);
+        int decodedKey = ids.Key(decoded), storedKey = ids.Key(stored);
+        var wall = new Element
+        {
+            Id = 1, CategoryId = (int)BuiltInCategory.OST_Walls, NativeRootClassName = "ArcWall",
+            Parameters = [Reference(BuiltInParameter.WALL_HEIGHT_TYPE, storedKey)],
+            SerializedUpToLevelId = decodedKey,
+        };
+        var info = new RevitFileInfo
+        {
+            ElementIds = ids,
+            Elements = [wall, new Element { Id = ids.Key(4_294_967_367L), Name = "Roof", CategoryId = (int)BuiltInCategory.OST_Levels }],
+        };
+
+        // the document holds copies; only theirs carry the source ids of their parameters
+        var document = RvtDocument.FromInfo(info);
+        var properties = new SceneParameters(document).Read(document.GetElement(1)!, isType: false);
+
+        Assert.Equal(expected, properties.SingleOrDefault(property => property.Key == $"revit:bip:{(int)BuiltInParameter.WALL_HEIGHT_TYPE}")?.Value.Text);
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public void HeightOfAWallIsNotTakenFromAConstraintThatIsNoLevel(bool wrongTop)
