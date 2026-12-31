@@ -32,24 +32,26 @@ internal static class FamilyEmptyContent
     {
         if (family.Data.Records is not { } records || records.Instances?.FirstOrDefault(i => i.Id == instanceId) is not { } instance)
             return false;
+        var symbols = (records.Symbols ?? []).ToDictionary(symbol => symbol.Id);
         var wanted = new HashSet<int> { instance.SymbolId, instance.MasterSymbolId };
         // A parameter that chooses the type of the instance (property -1) can give it any symbol a type of the family holds.
-        foreach (var association in records.Associations.Where(a => a.ElementId == instanceId && a.ElementPropertyId == -1))
+        var own = records.Associations.Where(a => a.ElementId == instanceId);
+        foreach (var association in FamilyNested.TypeSelectors(own, symbols.GetValueOrDefault(instance.SymbolId),
+                     symbols.GetValueOrDefault(instance.MasterSymbolId)))
         {
-            if (family.Data.Types is not { } types) return false;
+            if (family.Data.Types is not { Types.Count: > 0 } types) return false;
             foreach (var type in types.Types)
             {
                 if (type.Parameters.FirstOrDefault(p => p.Id == association.FamilyParameterId)?.Value is not int chosen) return false;
                 wanted.Add(chosen);
             }
         }
-        var symbols = (records.Symbols ?? []).ToDictionary(symbol => symbol.Id);
         // What the instance hands to its family can there choose the type of an instance, one that draws.
-        bool hands = records.Associations.Any(a => a.ElementId == instanceId
-                && a.ElementPropertyId is not -1 and not (long)BuiltInParameter.IS_VISIBLE_PARAM)
-            || wanted.Any(id => symbols.TryGetValue(id, out var symbol) && symbol.Associations.Count > 0);
+        bool hands = own.Any(a => a.ElementPropertyId is not -1 and not (long)BuiltInParameter.IS_VISIBLE_PARAM)
+            || wanted.Any(id => symbols.TryGetValue(id, out var symbol) && symbol.Associations.Any(a => a.ElementPropertyId != -1));
         return wanted.All(id => symbols.TryGetValue(id, out var symbol) && family.Loaded(symbol.FamilyId) is { } loaded
-            && !(hands && loaded.Data.Records?.Associations.Any(a => a.ElementPropertyId == -1) == true)
+            && !(hands && loaded.Data.Records is { } child && (child.Associations.Any(a => a.ElementPropertyId == -1)
+                || (child.Symbols ?? []).Any(s => s.Associations.Any(a => a.ElementPropertyId == -1))))
             && DrawsNothing(loaded, depth + 1));
     }
 
@@ -79,7 +81,7 @@ internal static class FamilyEmptyContent
     {
         // Taken from all the dimensions: one of those left out can be what ties a plane to a pinned one.
         var standing = Standing(records);
-        var placed = PruneGroups(PruneInstances(records, standing));
+        var placed = PruneStretched(PruneGroups(PruneInstances(records, standing)), standing);
         if (records.UndrawnForms is not { Count: > 0 } forms) return placed;
         // A form no type draws that a dimension names carries what that ties: it is computed with its sketches.
         var named = placed.Dimensions.Where(d => !d.OnlyShows).SelectMany(d => d.References).Select(r => r.ElementId)
@@ -274,6 +276,88 @@ internal static class FamilyEmptyContent
                 FamilyModelBuilder.AxisOf(planes[other].Normal) == axis
                 && FamilyModelBuilder.FindGroup(parents[axis], other) == FamilyModelBuilder.FindGroup(parents[axis], plane.ElementId)))
             .Select(plane => plane.ElementId).ToHashSet();
+    }
+
+    /// <summary>The records without the alignments that lock planes of an instance no type shows to planes of the family, where the
+    /// instance has a number of its own that moves two of them apart (its symbol has them another distance apart than the symbol it
+    /// was made from): it stretches with those planes and, showing nothing, is none of the shape. Only an instance that nothing else
+    /// names or stands on, and that only locks name. One that is bound to a family parameter other than its visibility, or that
+    /// is hosted on a work plane, is left as it is: what the host gives it can change its geometry or move its origin. What the
+    /// locks name has to stand without them (<see cref="FamilyRecords.LeftOut"/>), each plane standing or driven by the planes it
+    /// is measured to: whether Revit stretches the instance or carries with it a plane that nothing else drives is not known.</summary>
+    private static FamilyRecords PruneStretched(FamilyRecords records, HashSet<int> standing)
+    {
+        if (records.Instances is not { } instances) return records;
+        var planes = records.Planes.Select(plane => plane.ElementId).ToHashSet();
+        var symbols = (records.Symbols ?? []).ToDictionary(symbol => symbol.Id);
+        var dropped = new HashSet<FamilyDimensionRecord>(ReferenceEqualityComparer.Instance);
+        var left = new List<FamilyLeftOut>();
+        ILookup<int, FamilyDimensionRecord>? byWitness = null;
+        ILookup<int, FamilyReferrer>? outgoing = null, incoming = null;
+        foreach (var instance in instances.Where(instance => !instance.Shown && !instance.Pinned))
+        {
+            if (!symbols.TryGetValue(instance.SymbolId, out var own) || !symbols.TryGetValue(instance.MasterSymbolId, out var master))
+                continue;
+            // Index each dimension once per witness element; multiple tags of that element still name one dimension.
+            byWitness ??= records.Dimensions.SelectMany(d => d.References.Select(r => r.ElementId).Distinct(),
+                (dimension, id) => (dimension, id)).ToLookup(entry => entry.id, entry => entry.dimension);
+            if (!byWitness.Contains(instance.Id)) continue;
+            // Index the referrers once too: each instance reads only its own rows.
+            outgoing ??= records.Referrers.ToLookup(r => r.RecordId);
+            incoming ??= records.Referrers.ToLookup(r => r.TargetId);
+            var named = byWitness[instance.Id];
+            var ids = named.Select(d => d.Id).ToHashSet();
+            if (!named.All(d => d is { IsAlignment: true, References: [var x, var y], SegmentFlags: [FamilyRules.LockedSegmentFlag],
+                        SegmentValues: [var gap], DrivenSegments.Count: 0 } && d.HasKnownFlags && Math.Abs(gap) <= 1e-6
+                    && d.ParameterIds.All(parameter => parameter == -1) && FamilyModelBuilder.AxisOf(d.Axis) != null
+                    && x.SubTag == -1 && y.SubTag == -1 && (x.ElementId == instance.Id && planes.Contains(y.ElementId)
+                        || y.ElementId == instance.Id && planes.Contains(x.ElementId)))
+                || (records.AngularDimensions ?? []).Any(a => a.References.Any(r => r.ElementId == instance.Id))
+                || instance.HostId > 0 || instance.Host != null
+                || own.Associations.Count > 0 || master.Associations.Count > 0
+                || records.Associations.Any(a => a.ElementId == instance.Id && a.ElementPropertyId != (long)BuiltInParameter.IS_VISIBLE_PARAM)
+                || records.CutForms.Values.Any(cutters => cutters.Contains(instance.Id))
+                || instances.Any(other => other.Id != instance.Id && (other.HostId == instance.Id || other.Host?.ElementId == instance.Id))
+                || outgoing[instance.Id].Any(r => r.Field == FamilyRules.SuperInstanceField
+                    || r.Field == "ElementGroupMembership.GroupMembership.m_groupId")
+                || incoming[instance.Id].Any(r => r.RecordId != instance.Id && !ids.Contains(r.RecordId))
+                || records.Extrusions.Any(form => form.PlaneHost?.ElementId == instance.Id)
+                || (records.Revolutions ?? []).Any(form => form.PlaneHost?.ElementId == instance.Id)
+                || (records.Sweeps ?? []).Any(form => form.PathHost?.ElementId == instance.Id))
+                continue;
+            // Each lock: the axis, the tag of the plane of the instance and the plane of the family.
+            var locks = named.Select(d => (Axis: FamilyModelBuilder.AxisOf(d.Axis)!.Value,
+                Tag: d.References.Single(r => r.ElementId == instance.Id).GeometryTag,
+                Plane: d.References.Single(r => r.ElementId != instance.Id).ElementId)).ToList();
+            // Where the plane of a symbol is along an axis from the point the instance stands at; null when it is not square to it.
+            double? At(FamilySymbolRecord symbol, int tag, int axis)
+            {
+                if (!symbol.Planes.TryGetValue(tag, out var plane)) return null;
+                double turned = Enumerable.Range(0, 3).Sum(column => plane.Normal[column] * instance.Basis[column][axis]);
+                return Math.Abs(Math.Abs(turned) - 1) > 1e-6 ? null : turned * Enumerable.Range(0, 3).Sum(i => plane.Normal[i] * plane.Origin[i]);
+            }
+            var apart = locks.SelectMany(first => locks.Where(second => second.Axis == first.Axis && second.Plane > first.Plane)
+                .Select(second => (first, second))).ToList();
+            if (apart.Count == 0 || !apart.All(pair => At(own, pair.first.Tag, pair.first.Axis) is double a
+                    && At(own, pair.second.Tag, pair.first.Axis) is double b && At(master, pair.first.Tag, pair.first.Axis) is double c
+                    && At(master, pair.second.Tag, pair.first.Axis) is double d && Math.Abs((a - b) - (c - d)) > 1e-6))
+                continue;
+            // A label, a lock or an equality between planes drives them; an unlocked length does not.
+            if (!locks.All(held => standing.Contains(held.Plane) || byWitness[held.Plane].Any(d => !d.OnlyShows && !ids.Contains(d.Id)
+                    && d.References.All(r => planes.Contains(r.ElementId))
+                    && (d.IsEquality || d.ParameterIds.Any(parameter => parameter != -1)
+                        || d.SegmentFlags.Contains(FamilyRules.LockedSegmentFlag)))))
+                continue;
+            dropped.UnionWith(named);
+            left.AddRange(named.SelectMany(d => d.References.Where(r => r.ElementId != instance.Id).Select(r => new FamilyLeftOut(d.Id, r))));
+        }
+        if (dropped.Count == 0) return records;
+        var droppedIds = dropped.Select(d => d.Id).ToHashSet();
+        return Without(records, dropped) with
+        {
+            Referrers = [.. records.Referrers.Where(r => !droppedIds.Contains(r.RecordId))],
+            LeftOut = [.. records.LeftOut, .. left],
+        };
     }
 
     /// <summary>The records without the dimensions that only place instances no type shows, and the groups of such: those that
