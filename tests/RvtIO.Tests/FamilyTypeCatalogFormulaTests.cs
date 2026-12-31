@@ -232,6 +232,35 @@ public sealed partial class ParameterFormulaEvaluatorTests
         Assert.Equal(0.0, Given(made, Out));
     }
 
+    // However few digits it is written with, a cell that says another number than the saved one is that number: they are more
+    // than the roundoff of a conversion apart.
+    [Theory]
+    [InlineData("10", 20.0)]
+    [InlineData("10.0", 20.0)]
+    [InlineData("0", 0.0)]
+    [InlineData("0e309", 0.0)]
+    [InlineData("10.4", 20.8)]
+    public void ACoarselyWrittenCellDoesNotTakeTheSavedValue(string cell, double expected)
+    {
+        var (made, _) = Formulated(new Binary(Multiply, new Num(2), new Ref(In)), 10.4 / 304.8, 20.8 / 304.8, cell,
+            column: "In##LENGTH##MILLIMETERS", spec: LengthSpec);
+
+        Assert.Equal(expected, (double)Given(made, Out)! / Millimetre, 9);
+    }
+
+    // A zero with a huge exponent has no last digit that a number holds: it does not agree with what a formula gives as a
+    // zero written plainly may.
+    [Theory]
+    [InlineData("0", null)]
+    [InlineData("0e309", "catalog-conflict")]
+    [InlineData("0e9999999999", "catalog-conflict")]
+    public void AZeroOfAHugeExponentHasNoRoundingToAgreeWithin(string cell, string? code)
+    {
+        var made = Calculated($",Width##LENGTH##MILLIMETERS,Twice##LENGTH##MILLIMETERS\nnew,0.2,{cell}");
+
+        Assert.Equal(code, Assert.Single(made.Rows).Refusal?.Code);
+    }
+
     [Theory]
     [InlineData("1073741823", 2147483646)]
     [InlineData("-1073741824", int.MinValue)]

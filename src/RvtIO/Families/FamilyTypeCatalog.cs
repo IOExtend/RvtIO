@@ -290,6 +290,8 @@ internal static class FamilyTypeCatalog
                     continue;
                 }
                 object? value;
+                // Half of the last printed digit of a real number, in internal units.
+                double half = 0;
                 if (target.Elements is { } named)
                 {
                     if (named.Named == null) value = null;
@@ -317,12 +319,13 @@ internal static class FamilyTypeCatalog
                         double converted = number * target.Factor;
                         if (!double.IsFinite(converted)) return No($"{name}: \"{cell}\" is too large a number");
                         value = converted;
+                        // A zero with a huge exponent has no last digit that a number holds: such a bound shows nothing.
+                        half = Rounding(cell) * target.Factor is var last && double.IsFinite(last) ? last : 0;
                     }
-                    cells[target.Key] = new(value is int whole ? whole : (double)value,
-                        held.StorageType == StorageType.Integer ? 0 : Rounding(cell) * target.Factor);
+                    cells[target.Key] = new(value is int whole ? whole : (double)value, half);
                 }
-                // A converted cell is the saved number when its printed digits do not tell the two apart.
-                values[target.Key] = Given(held, value, target.Factor != 1 ? Rounding(cell) * target.Factor : 0);
+                // A converted cell is the saved number when they differ by no more than the conversion rounds.
+                values[target.Key] = Given(held, value, target.Factor != 1 ? half : 0);
             }
 
             var (computed, written, refused) = Evaluate(formulas, values, keyOf, sourceOf, table.EightBit);
@@ -368,12 +371,12 @@ internal static class FamilyTypeCatalog
             return (new RvtFamilyType(row.Name, [.. saved.Parameters.Select(parameter => values[parameter.Id])]), null);
         }
 
-        // Only a converted cell may reuse a saved number, and only within half the last digit it is printed with: that is the
-        // roundoff of its conversion, and a number the digits do not show to be the saved one is a value of its own.
+        // Only a converted cell may reuse a saved number, and only where the two differ by the roundoff of that conversion and
+        // the printed digits do not tell them apart: any other number is a value of its own.
         Parameter Given(Parameter held, object? value, double printed = 0)
         {
             if (Equals(value, held.Value)
-                || printed > 0 && value is double a && held.Value is double b && Math.Abs(a - b) <= printed)
+                || value is double a && held.Value is double b && Math.Abs(a - b) <= Math.Min(printed, 1e-15 * Math.Abs(b)))
                 return held;
             var copy = held.ShallowCopy(value);
             // The row gives the value, whether or not the saved type has one.
@@ -399,8 +402,9 @@ internal static class FamilyTypeCatalog
         var parts = cell.Trim().Split('e', 'E');
         int point = parts[0].IndexOf('.');
         int decimals = point < 0 ? 0 : parts[0].Length - point - 1;
-        int exponent = parts.Length > 1 && int.TryParse(parts[1], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int power)
-            ? power : 0;
+        // Read as a number, so that an exponent past every whole number is not taken for none.
+        double exponent = parts.Length > 1
+            && double.TryParse(parts[1], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out double power) ? power : 0;
         return 0.5 * Math.Pow(10, exponent - decimals);
     }
 

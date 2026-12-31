@@ -281,6 +281,7 @@ public class FamilyTypeCatalogTests
     // A converted cell is the saved number only where its printed digits do not tell it from that number.
     [Theory]
     [InlineData("304.8", true)]
+    [InlineData("304.80000000000018", false)]
     [InlineData("304.80000000000027", false)]
     [InlineData("304.80000000000055", false)]
     public void AConvertedCellIsTheSavedNumberOnlyWhereItsDigitsShowIt(string cell, bool saved)
