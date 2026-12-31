@@ -182,9 +182,10 @@ internal sealed partial class SceneParameters
     /// <summary>The height of a wall up to a level, which is the distance between its constraints. Attaching the wall does not change it.</summary>
     private IEnumerable<(int Id, string? Caption, string Text)> WallHeight(Element element, string? recordClass, List<Parameter> parameters)
     {
-        // The base of a wall is the level it is associated with. Some reads keep the stored one of an arc wall only as its Level.
+        // The base of a wall is the level it is associated with, which another parameter store need not agree with. Where that
+        // field was not read, some reads keep the stored one of an arc wall only as its Level.
         if (IsWallUpToLevel(element, recordClass, parameters)
-            && (Held(BuiltInParameter.WALL_BASE_CONSTRAINT) ?? Held(BuiltInParameter.LEVEL_PARAM)) is int baseLevel
+            && (element.SerializedWallBaseLevelId ?? Held(BuiltInParameter.WALL_BASE_CONSTRAINT) ?? Held(BuiltInParameter.LEVEL_PARAM)) is int baseLevel
             && UpToLevel(element, parameters) is int topLevel
             && Held(BuiltInParameter.WALL_BASE_OFFSET) is double baseOffset && Held(BuiltInParameter.WALL_TOP_OFFSET) is double topOffset
             && WallLevelElevation(baseLevel) is { } bottom && WallLevelElevation(topLevel) is { } top

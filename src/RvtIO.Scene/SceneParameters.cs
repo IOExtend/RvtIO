@@ -230,9 +230,11 @@ internal sealed partial class SceneParameters
         if (parameter.StorageType == StorageType.String) return parameter.HasRevitValue ? parameter.Value as string : null;
         // The file names its types and references by id; the names of the type are in the scene element.
         if (Parameter.IsTypeElementIdParameter(parameter.Id)) return parameter.SourceElementId;
-        // The top the file stores is the constraint Revit shows; a stored parameter an export rule replaced does not change it.
-        if (parameter.Id == (int)BuiltInParameter.WALL_HEIGHT_TYPE && element.SerializedUpToLevelId is int upTo)
-            return Reference(parameter, upTo, SourceId(upTo));
+        // The constraints a wall stores in fields of its own are the ones Revit shows; a parameter that an export rule or another
+        // parameter store put in their place does not change them.
+        int? constraint = parameter.Id == (int)BuiltInParameter.WALL_HEIGHT_TYPE ? element.SerializedUpToLevelId
+            : parameter.Id == (int)BuiltInParameter.WALL_BASE_CONSTRAINT ? element.SerializedWallBaseLevelId : null;
+        if (constraint is int level) return Reference(parameter, level, SourceId(level));
         if (!parameter.HasRevitValue)
             return parameter is { StorageType: StorageType.ElementId, Value: -1 } ? parameter.Id switch
             {

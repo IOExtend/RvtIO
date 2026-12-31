@@ -5898,6 +5898,8 @@ internal static partial class ElementBuilder
             // level, else -1.
             bool hasAssocLevel = np.Fields.TryGetValue("m_assocLevelId", out int assocLevel);
             bool hasScheduleLevel = np.Fields.TryGetValue("m_scheduleOnlyLevelId", out int scheduleLevel);
+            if (hasAssocLevel && recordClass is StraightWallClass or ArcWallClass)
+                e.SerializedWallBaseLevelId = assocLevel;
             if (hasAssocLevel || hasScheduleLevel)
             {
                 int resolvedScheduleLevel = assocLevel > 0 ? assocLevel : hasScheduleLevel && scheduleLevel > 0 ? scheduleLevel : -1;

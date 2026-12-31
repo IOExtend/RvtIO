@@ -1072,21 +1072,67 @@ public class SceneParametersTests
     }
 
     [Theory]
-    // a level the file does not hold, under an id past 32 bits; the stored parameter names another level, which does not stand in
+    [InlineData("ArcWall", 361, false, Level, "3962.4 mm", "Level 1")]
+    [InlineData("ArcWall", 361, true, Level, "3962.4 mm", "Level 1")]
+    [InlineData("SWall", 3524, false, Level, "3962.4 mm", "Level 1")]
+    [InlineData("SWall", 3524, true, Level, "3962.4 mm", "Level 1")]
+    // the association was not read: the stored parameter decides
+    [InlineData("ArcWall", 361, false, null, "3048 mm", "Other Base")]
+    // the wall is associated with no level
+    [InlineData("ArcWall", 361, false, -1, null, null)]
+    public void BaseOfACapturedWallIsTheLevelItIsAssociatedWithOverAStoredParameter(string recordClass, int classId, bool sourceGeometry,
+        int? associated, string? expectedHeight, string? expectedBase)
+    {
+        var wall = new Element
+        {
+            Id = 1, CategoryId = (int)BuiltInCategory.OST_Walls, NativeRootClassName = recordClass,
+            // another parameter store names a level at 8 ft as the base
+            Parameters = [Reference(BuiltInParameter.WALL_BASE_CONSTRAINT, Higher)],
+        };
+        var info = new RevitFileInfo
+        {
+            Elements =
+            [
+                wall,
+                new Element { Id = Level, Name = "Level 1", CategoryId = (int)BuiltInCategory.OST_Levels, Parameters = [Stored(BuiltInParameter.LEVEL_ELEV, 5.0)] },
+                new Element { Id = Other, Name = "Upper", CategoryId = (int)BuiltInCategory.OST_Levels, Parameters = [Stored(BuiltInParameter.LEVEL_ELEV, 17.0)] },
+                new Element { Id = Higher, Name = "Other Base", CategoryId = (int)BuiltInCategory.OST_Levels, Parameters = [Stored(BuiltInParameter.LEVEL_ELEV, 8.0)] },
+            ],
+        };
+        var state = new ParsingState { SceneOnly = true, ReadSourceSceneGeometry = sourceGeometry };
+        state.ElemClassIdx[1] = (ushort)classId;
+        var native = state.NativeParams[1] = new TfBlockDeserializer.NativeParams
+        {
+            Fields = { ["m_upToLevelId"] = Other, ["362:m_upToLevelId"] = Other },
+        };
+        if (associated is int level) native.Fields["m_assocLevelId"] = native.Fields["37:m_assocLevelId"] = level;
+        native.Doubles.Add(((int)BuiltInParameter.WALL_BASE_OFFSET, 1.0));
+        native.Doubles.Add(((int)BuiltInParameter.WALL_TOP_OFFSET, 2.0));
+        native.Doubles.Add(((int)BuiltInParameter.WALL_USER_HEIGHT_PARAM, 11.0));
+        ElementBuilder.PostProcess(info, state, sceneOnly: true);
+
+        var properties = new SceneParameters(RvtDocument.FromInfo(info)).Read(wall, isType: false);
+
+        Assert.Equal(expectedHeight, properties.SingleOrDefault(property => property.Name == "Unconnected Height")?.Value.Text);
+        Assert.Equal(expectedBase, properties.SingleOrDefault(property => property.Key == $"revit:bip:{(int)BuiltInParameter.WALL_BASE_CONSTRAINT}")?.Value.Text);
+    }
+
+    [Theory]
+    // a level the file does not hold, under an id past 32 bits; the stored parameters name another level, which does not stand in
     [InlineData(4_294_967_341L, 4_294_967_367L, "4294967341")]
-    // control: the stored parameter names the same missing level
+    // control: the stored parameters name the same missing level
     [InlineData(4_294_967_341L, 4_294_967_341L, "4294967341")]
     // a missing level whose id is its key has no text, and the id of the other level is not written for it
     [InlineData(999L, 4_294_967_367L, null)]
-    public void TopOfAWallWithoutATextIsNotNamedByAnotherId(long decoded, long stored, string? expected)
+    public void ConstraintOfAWallWithoutATextIsNotNamedByAnotherId(long decoded, long stored, string? expected)
     {
         var ids = new ElementIdMap([]);
         int decodedKey = ids.Key(decoded), storedKey = ids.Key(stored);
         var wall = new Element
         {
             Id = 1, CategoryId = (int)BuiltInCategory.OST_Walls, NativeRootClassName = "ArcWall",
-            Parameters = [Reference(BuiltInParameter.WALL_HEIGHT_TYPE, storedKey)],
-            SerializedUpToLevelId = decodedKey,
+            Parameters = [Reference(BuiltInParameter.WALL_BASE_CONSTRAINT, storedKey), Reference(BuiltInParameter.WALL_HEIGHT_TYPE, storedKey)],
+            SerializedWallBaseLevelId = decodedKey, SerializedUpToLevelId = decodedKey,
         };
         var info = new RevitFileInfo
         {
@@ -1098,7 +1144,8 @@ public class SceneParametersTests
         var document = RvtDocument.FromInfo(info);
         var properties = new SceneParameters(document).Read(document.GetElement(1)!, isType: false);
 
-        Assert.Equal(expected, properties.SingleOrDefault(property => property.Key == $"revit:bip:{(int)BuiltInParameter.WALL_HEIGHT_TYPE}")?.Value.Text);
+        foreach (var id in new[] { BuiltInParameter.WALL_BASE_CONSTRAINT, BuiltInParameter.WALL_HEIGHT_TYPE })
+            Assert.Equal(expected, properties.SingleOrDefault(property => property.Key == $"revit:bip:{(int)id}")?.Value.Text);
     }
 
     [Theory]
