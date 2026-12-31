@@ -331,7 +331,7 @@ namespace RvtIO.Model
             internal double? MullionAxisLength;
             internal double? WideDriveLength;
             internal double? LocationLength;
-            internal (double TopRailHeight, bool NoTopRail, bool NoHandrail, bool NoSecondHandrail)? RailingRails;
+            internal (double? TopRailHeight, bool NoTopRail, bool NoHandrail, bool NoSecondHandrail)? RailingRails;
             internal (double Width, double Height)? CurtainCellSize;
             internal Parsing.HostSolidSizes? SolidSizes;
             internal (int BaseLevel, double BaseOffset, int TopLevel, double TopOffset)? ColumnLevels;
@@ -879,7 +879,7 @@ namespace RvtIO.Model
 
         /// <summary>Top rail height in feet of a railing type, and which of its rails name no type.</summary>
         [JsonIgnore]
-        internal (double TopRailHeight, bool NoTopRail, bool NoHandrail, bool NoSecondHandrail)? RailingRails
+        internal (double? TopRailHeight, bool NoTopRail, bool NoHandrail, bool NoSecondHandrail)? RailingRails
         {
             get => _structure?.RailingRails;
             set

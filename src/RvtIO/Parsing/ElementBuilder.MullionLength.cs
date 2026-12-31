@@ -66,9 +66,11 @@ internal static partial class ElementBuilder
             if (element.NativeRootClassName == "SWall")
                 element.LocationLength = LineLength(np, "87:m_pCrv");
             // Revit lists the top rail and the handrails only for a railing type of version 6 on.
-            if (np.Fields.TryGetValue("m_baseRailingAttrVersion", out int version) && version >= 6
-                && np.DoubleFields.TryGetValue("m_topRailHeight", out double top) && double.IsFinite(top))
-                element.RailingRails = (top, None("m_topRailTypeId"), None("m_primaryHandRailTypeId"), None("m_secondaryHandRailTypeId"));
+            if (np.Fields.TryGetValue("m_baseRailingAttrVersion", out int version) && version >= 6)
+            {
+                double? height = np.DoubleFields.TryGetValue("m_topRailHeight", out double top) && double.IsFinite(top) ? top : null;
+                element.RailingRails = (height, None("m_topRailTypeId"), None("m_primaryHandRailTypeId"), None("m_secondaryHandRailTypeId"));
+            }
 
             bool None(string field) => np.Fields.TryGetValue(field, out int type) && type == -1;
         }

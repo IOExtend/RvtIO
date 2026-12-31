@@ -292,6 +292,8 @@ public class WideNativeParamsTests
     [InlineData(4, "1219.2 mm")]
     [InlineData(0, "0 mm")]
     [InlineData(1e30, null)]
+    [InlineData(double.NaN, null)]
+    [InlineData(double.PositiveInfinity, null)]
     public void SceneListsOnlyASetTopRailHeightAndKeepsTheRailStates(double height, string? expected)
     {
         var native = RailingType(height);
