@@ -68,9 +68,9 @@ internal sealed partial class SceneParameters
         if (element.MullionAxisLength is { } axis && Length(axis) is { } length)
             yield return ((int)BuiltInParameter.CURVE_ELEM_LENGTH, "Length", length);
 
-        // Where the reader holds the length of the location curve itself, it stays.
-        if ((element.LocationLength ?? element.ValidatedRailingLengthFeet) is { } line && !parameters.Exists(parameter => parameter.Id == (int)BuiltInParameter.CURVE_ELEM_LENGTH)
-            && Length(line) is { } curveLength)
+        // Where the reader holds an exact length of the location curve itself, it stays.
+        if ((element.LocationLength ?? element.ValidatedRailingLengthFeet) is { } line
+            && !HasExactQuantity(element, recordClass, parameters, BuiltInParameter.CURVE_ELEM_LENGTH) && Length(line) is { } curveLength)
             yield return ((int)BuiltInParameter.CURVE_ELEM_LENGTH, "Length", curveLength);
 
         if (element.CurtainCellSize is var (cellWidth, cellHeight))
@@ -134,16 +134,16 @@ internal sealed partial class SceneParameters
             (BuiltInParameter.STRUCTURAL_ELEVATION_AT_TOP, "Elevation at Top", recordClass == "Floor" ? sizes.Top : null, "autodesk.spec.aec:length"),
             (BuiltInParameter.STRUCTURAL_ELEVATION_AT_BOTTOM, "Elevation at Bottom", recordClass == "Floor" ? sizes.Bottom : null, "autodesk.spec.aec:length"),
         })
-            if (value is { } amount && !parameters.Exists(parameter => parameter.Id == (int)id && HasExactQuantity(parameter))
-                && Measure(amount, spec) is { } text)
+            if (value is { } amount && !HasExactQuantity(element, recordClass, parameters, id) && Measure(amount, spec) is { } text)
                 yield return ((int)id, caption, text);
+    }
 
-        // Match the ordinary mapper's exact-value gate for instance quantities, including its rule for derived values.
-        bool HasExactQuantity(Parameter parameter) => parameter is { StorageType: StorageType.Double, HasRevitValue: true }
+    // Match the ordinary mapper's exact-value gate for instance quantities, including its rule for derived values.
+    private bool HasExactQuantity(Element element, string? recordClass, List<Parameter> parameters, BuiltInParameter id) =>
+        parameters.Exists(parameter => parameter.Id == (int)id && parameter is { StorageType: StorageType.Double, HasRevitValue: true }
             && (IsStored(parameter) || !parameter.ReplacesNativeFields && IsDerived(element, recordClass, parameter.Id)
                 && parameters.Count(other => other.Id == parameter.Id) == 1)
-            && Caption(parameter) != null && BuiltInText(element, parameter, isType: false, hasPhase: false, isExact: true) != null;
-    }
+            && Caption(parameter) != null && BuiltInText(element, parameter, isType: false, hasPhase: false, isExact: true) != null);
 
     // A member of an assembly lists the name of that assembly, which is the one of its type. Without the type the reader names the
     // assembly after something else.

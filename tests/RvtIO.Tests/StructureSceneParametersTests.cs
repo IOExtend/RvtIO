@@ -107,6 +107,23 @@ public class StructureSceneParametersTests
     }
 
     [Theory]
+    // the unset value of a slot does not stand in the way of the drive line
+    [InlineData(1e30, false, "3048 mm")]
+    [InlineData(8d, false, "2438.4 mm")]
+    // neither does an estimate
+    [InlineData(8d, true, "3048 mm")]
+    public void OnlyAnExactStoredLengthTakesPrecedenceOverTheDriveLine(double stored, bool approximate, string expected)
+    {
+        var native = new TfBlockDeserializer.NativeParams();
+        Line(native, "87:m_pCrv", 2, 12);
+        var length = Stored(BuiltInParameter.CURVE_ELEM_LENGTH, stored);
+        length.IsApproximate = approximate;
+        var wall = new Element { Id = 1, NativeRootClassName = "SWall", Parameters = [length] };
+        ElementBuilder.ApplySceneCurveFacts([wall], new FastMap<uint, TfBlockDeserializer.NativeParams> { [1] = native });
+        Assert.Equal(expected, Assert.Single(Read(wall), property => property.Name == "Length").Text);
+    }
+
+    [Theory]
     [InlineData(5, 10, 10d)]
     // the symbol of another railing, and a length that needs the path
     [InlineData(6, 10, null)]
