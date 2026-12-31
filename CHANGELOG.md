@@ -8,6 +8,13 @@ API between minor releases.
 
 ### Added
 
+- The type catalogue of a family can be read (`RvtReaderOptions.FamilyTypeCatalog`): each row gives a type, listed beside the
+  stored ones and computed as they are, or refused with the reason.
+- The types of a family are computed where a formula looks up a text in a size table, or a number in a column of section
+  properties (square, cubic and fourth-power centimetres), megapascals, kilograms per square metre or cubic metres per hour.
+- The types of a family are computed where a formula has `and` or `or` of more than two conditions, or gives a whole-number
+  parameter a fraction, which is rounded as Revit does.
+- The types of a family are computed where a loaded profile has a sloped side that a tangent join splits into two lines, an arc tangent to a sloped side, or an angle with a label that no type changes or that follows the host, as long as the profile is drawn at the angle it is used at: a type that would change such an angle is refused.
 - The types shaped as the saved one are computed for a family whose imported drawing shows flat filled faces, and hold those faces.
 - A free form solid that nothing in the family refers to no longer refuses the types: it is drawn as the file stores it,
   shown where a type shows it.
@@ -53,6 +60,13 @@ API between minor releases.
 
 ### Fixed
 
+- A type that moves a sweep path away from a place of its profile that no relation ties to the path or to anything outside
+  the profile, such as the centre of a circle, is refused; it was built with the profile left behind.
+- The formulas of a loaded profile family are calculated for each type although its symbol holds another number than the
+  family does for a parameter the family gives the profile.
+- A whole number that the symbol of a loaded profile holds is no longer read as zero by the formulas of the profile.
+- A pinned plane at the origin of a loaded family that cannot be computed no longer refuses the types that change what its
+  instance is given: the plane stays where it is in every type.
 - A family with a model text aligned to another model text or to an imported drawing is refused instead of overflowing the stack.
 - More types of families that hold loaded families are computed: a size table column in kilograms per metre is read; an
   empty cell of a number column no longer refuses a lookup of a size the table lacks; the default elevation no longer

@@ -103,4 +103,154 @@ public class FamilyTangentHoldTests
 
         Assert.True(model == null && refusal != null, "a side that may move across its axis must not hold the end of the arc");
     }
+
+    // The leaning side of a profile cut into two sides on one line, which a tangent join holds; only the lower one has the angle.
+    private static FamilyRecords SplitSide(FamilyTangentJoin? join, double[]? far = null)
+    {
+        var leaning = SyntheticLoadedProfile.Leaning(-1).Records;
+        double[] middle = [0.1, 0.15, 0], top = far ?? [0.05, 0.3, 0];
+        return Extruded(leaning with
+        {
+            Lines =
+            [
+                .. leaning.Lines.Select(line => line.Id switch
+                {
+                    42 => line with { End = middle },
+                    43 => line with { Start = top },
+                    _ => line,
+                }),
+                new(45, 40, true, middle, top),
+            ],
+            Joints = [new(41, 1, 42, 0), new(42, 1, 45, 0), new(45, 1, 43, 0), new(43, 1, 44, 0), new(44, 1, 41, 0)],
+            Constraints = join == null ? leaning.Constraints : [.. leaning.Constraints, new(40, "VarSketchTangentJoinConstrObj", Tangent: join)],
+            Dimensions = [.. leaning.Dimensions, SyntheticFamily.Linear(39, 1, 12, [(4, 0, -1), (42, 0, 1)], [1], [-1], [0.15])],
+        }, 41, 42, 45, 43, 44);
+    }
+
+    private static FamilyRecords Extruded(FamilyRecords records, params int[] loop) => records with
+    {
+        LinesAreShape = true,
+        Extrusions =
+        [
+            new(40, 40, 0, 1, [0, 0, 0], [0, 0, 1], null, [[.. Enumerable.Range(0, loop.Length)]],
+                loop.Select((line, key) => (line, key)).ToDictionary(item => item.key, item => new FamilyProfileCurve(item.line, false)),
+                new Dictionary<int, int[]>(), new Dictionary<int, int[]>(), new Dictionary<int, int>()),
+        ],
+    };
+
+    private static (double X, double Y)[] Drawn(FamilyRecords records, params (long Parameter, double Value)[] changes)
+    {
+        var (model, refusal) = FamilyModelBuilder.Build(records, loaded: true);
+        Assert.Null(refusal);
+        var values = new Dictionary<long, double>
+        {
+            [SyntheticLoadedProfile.Inside] = 0.15, [SyntheticLoadedProfile.Thickness] = 0.3,
+        };
+        foreach (var (parameter, value) in changes) values[parameter] = value;
+        var solution = FamilySolver.Solve(model!, values);
+        Assert.Null(solution.Refusal);
+        return [.. model!.Extrusions[0].Loops[0].Select(vertex => (solution.Positions![vertex.X], solution.Positions[vertex.Y]))];
+    }
+
+    // The upper side keeps the slope of the lower one: its top follows the thickness along the one line.
+    [Theory]
+    [InlineData(0.3, 0.15)]
+    [InlineData(0.36, 0.18)]
+    public void ASideThatATangentJoinRunsOnKeepsTheSlopeOfTheOther(double thickness, double inside)
+    {
+        // The sides of the two are also aligned, which moves nothing for two halves of one side.
+        var split = SplitSide(new(42, 1, 45, 0)).Add(new FamilyReferrer(42, "CurveElem",
+            "CurveElemDriver.std::pair< ElementId, SideAlignment >.first", 45));
+
+        var corners = Drawn(split, (SyntheticLoadedProfile.Thickness, thickness),
+            (SyntheticLoadedProfile.Inside, inside));
+
+        // The line 3x + y = 3 * inside of the bottom corner holds both the cut and the top.
+        foreach (double y in new[] { 0.15, thickness })
+            Assert.Contains(corners, corner => Math.Abs(corner.Y - y) < 1e-9 && Math.Abs(3 * corner.X + corner.Y - 3 * inside) < 1e-9);
+    }
+
+    // A side that turns back on the other is no side that runs on, and nothing else says what it keeps.
+    [Fact]
+    public void ATangentJoinOfSidesThatDoNotRunOnIsRefused()
+    {
+        var (model, refusal) = FamilyModelBuilder.Build(SplitSide(new(42, 1, 45, 0), [0.15, 0.3, 0]), loaded: true);
+
+        Assert.Null(model);
+        Assert.NotNull(refusal);
+    }
+
+    // A side that has an angle of its own is not given the slope of the other: the join then holds nothing that is known.
+    [Fact]
+    public void ATangentJoinToASideThatHasAnAngleOfItsOwnIsRefused()
+    {
+        var split = SplitSide(new(42, 1, 45, 0));
+
+        var (model, refusal) = FamilyModelBuilder.Build(split with
+        {
+            AngularDimensions =
+            [
+                .. split.AngularDimensions!,
+                new(46, [new(45, 0, -1), new(4, 0, -1)], -1, Math.Atan(3), 12, FamilyRules.LockedSegmentFlag, false),
+            ],
+            Referrers = [.. split.Referrers, new(46, "AngularDim", "GeomSegInPlaneRef.GeomRef.m_elemId", 45)],
+        }, loaded: true);
+
+        Assert.Null(model);
+        Assert.Contains("VarSketchTangentJoinConstrObj", refusal!.Detail);
+    }
+
+    // The leaning side and the top rounded by an arc of the radius 0.03 that a tangent join holds at each of them.
+    private static FamilyRecords RoundedCorner(long label)
+    {
+        var leaning = SyntheticLoadedProfile.Leaning(label).Records;
+        const double r = 0.03;
+        double[] centre = [(0.45 - (0.3 - r) - r * Math.Sqrt(10)) / 3, 0.3 - r, 0];
+        double[] side = [centre[0] + 3 * r / Math.Sqrt(10), centre[1] + r / Math.Sqrt(10), 0], top = [centre[0], 0.3, 0];
+        var arc = new FamilyArc(centre, [1, 0, 0], [0, 1, 0], r, Math.Atan(1.0 / 3), Math.PI / 2);
+        return Extruded(leaning with
+        {
+            Lines =
+            [
+                .. leaning.Lines.Select(line => line.Id switch
+                {
+                    42 => line with { End = side },
+                    43 => line with { Start = top },
+                    _ => line,
+                }),
+                new(45, 40, false, side, top, arc),
+            ],
+            Joints = [new(41, 1, 42, 0), new(42, 1, 45, 0), new(45, 1, 43, 0), new(43, 1, 44, 0), new(44, 1, 41, 0)],
+            Constraints =
+            [
+                .. leaning.Constraints,
+                new(40, "VarSketchTangentJoinConstrObj", Tangent: new(45, 0, 42, 1)),
+                new(40, "VarSketchTangentJoinConstrObj", Tangent: new(45, 1, 43, 0)),
+            ],
+            RadialDimensions = [new(38, new(45, 0, -1), -1, r, 12, 1, false, 0)],
+        }, 41, 42, 45, 43, 44);
+    }
+
+    [Theory]
+    [InlineData(0.3, 0.15)]
+    [InlineData(0.36, 0.18)]
+    public void AnArcTangentToASideThatKeepsItsSlopeStaysTangent(double thickness, double inside)
+    {
+        var corners = Drawn(RoundedCorner(-1), (SyntheticLoadedProfile.Thickness, thickness), (SyntheticLoadedProfile.Inside, inside));
+
+        const double r = 0.03;
+        double x = (3 * inside - (thickness - r) - r * Math.Sqrt(10)) / 3;
+        Assert.Contains(corners, corner => Math.Abs(corner.X - x - 3 * r / Math.Sqrt(10)) < 1e-9
+            && Math.Abs(corner.Y - (thickness - r) - r / Math.Sqrt(10)) < 1e-9);
+    }
+
+    // A label turns the side in each type, and the arc would have to turn with it.
+    [Fact]
+    public void AnArcTangentToASideThatALabelTurnsIsRefused()
+    {
+        var (model, refusal) = FamilyModelBuilder.Build(RoundedCorner(203), loaded: true);
+
+        Assert.Null(model);
+        Assert.Contains("VarSketchTangentJoinConstrObj", refusal!.Detail);
+    }
 }

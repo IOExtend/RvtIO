@@ -286,6 +286,90 @@ public sealed class FamilySceneTests
         Assert.Null(c.Instances);
     }
 
+    // The rows of a catalogue beside the stored type: the second is refused as it was read.
+    private static RevitFileInfo Catalogued(params RvtFamilyType[] rows)
+    {
+        var info = Computed([Type("A", 3), Type("S", 7)]);
+        var family = info.Family!;
+        var types = FamilyTypeCatalog.Extended(family.Types!, rows);
+        var refused = new RvtFamilyRefusal("catalog-value", "made up");
+        info.FamilyCatalog = new(
+            [.. rows.Select(row => new RvtCatalogType(row.Name, row, null)), new RvtCatalogType("bad", null, refused)], null,
+            new FamilyData
+            {
+                Types = types, Records = family.Records, Elements = family.Elements, ElementRecordsRead = family.ElementRecordsRead,
+            },
+            [.. rows.Select((_, at) => at + 2), -1]);
+        return info;
+    }
+
+    [Fact]
+    public void TheTypesOfACatalogueAreListedApartFromTheStoredOnes()
+    {
+        var result = Scene(Catalogued(Type("B", 4), Type("C", 5)));
+
+        Assert.Equal(2, result.FamilyTypes!.Types.Count);
+        var stored = Assert.Single(result.FamilyTypes.Geometries);
+        var catalog = result.CatalogTypes!;
+        Assert.Equal(["B", "C", "bad"], catalog.Types.Select(type => type.Name));
+        Assert.Equal(2, catalog.Geometries.Count);
+        Assert.Equal(catalog.Geometries.Select(geometry => geometry.Id).Order(),
+            Enumerable.Range((int)stored.Id + 1, 2));
+        Assert.Null(catalog.Types[0].Refusal);
+        Assert.NotEmpty(catalog.Types[0].Instances!);
+        Assert.Equal("catalog-value", catalog.Types[2].Refusal!.Code);
+        Assert.Null(catalog.Types[2].Instances);
+        Assert.Empty(catalog.Types[2].Parameters);
+    }
+
+    [Fact]
+    public void TheProgramOfACatalogueNumbersItsRows()
+    {
+        var document = RvtDocument.FromInfo(Catalogued(Type("B", 4)));
+
+        var result = RvtSceneReader.Read(document, new RvtSceneOptions { ModelKey = "family.rfa", FamilyTypeProgram = true });
+
+        Assert.NotNull(result.CatalogTypes!.Program!.Data);
+        Assert.Null(result.CatalogTypes.Types[0].Instances);
+        Assert.Equal("catalog-value", result.CatalogTypes.Types[1].Refusal!.Code);
+
+        // Without a row that was read there is nothing to compute.
+        document.RawData.FamilyCatalog = document.RawData.FamilyCatalog! with { Data = null };
+        var none = ElementMeshes.BuildCatalogTypeProgram(document, [1], 1);
+        Assert.Null(none.Data);
+        Assert.Equal("catalog-value", none.Refusal!.Code);
+    }
+
+    // The scene holds no element of the meshes it is read from: the row shows the extrusion, which the scene leaves out. The
+    // row keeps it as an element of its own, and the scene does not gain it.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ACatalogueRowShowsAnElementTheSceneLeavesOut(bool program)
+    {
+        var document = RvtDocument.FromInfo(Catalogued(Type("B", 4)));
+
+        var result = RvtSceneReader.Read(document, new MeshSet { Elements = [] },
+            new RvtSceneOptions { ModelKey = "family.rfa", FamilyTypeProgram = program });
+
+        var row = result.CatalogTypes!.Types[0];
+        var element = Assert.Single(result.CatalogTypes.Elements);
+        Assert.Equal(SyntheticFamily.Extrusion, element.Id);
+        Assert.DoesNotContain(result.Document.Elements, scene => scene.Id == SyntheticFamily.Extrusion);
+        Assert.DoesNotContain(result.Document.Instances, instance => instance.ElementId == SyntheticFamily.Extrusion);
+        Assert.Null(row.Refusal);
+        if (program)
+        {
+            Assert.NotNull(result.CatalogTypes.Program!.Data);
+            Assert.Null(row.Instances);
+        }
+        else
+        {
+            Assert.All(row.Instances!, instance => Assert.Equal(SyntheticFamily.Extrusion, instance.ElementId));
+            Assert.NotEmpty(row.Instances!);
+        }
+    }
+
     [Fact]
     public void EqualTypesShareGeometry()
     {

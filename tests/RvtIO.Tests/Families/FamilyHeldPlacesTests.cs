@@ -299,6 +299,41 @@ public sealed class FamilyHeldPlacesTests
         Assert.Equal(released ? 0 : 1, left.HeldPlanes.Count);
     }
 
+    // A pinned plane stays where it is whatever names it, so a model of the relations alone proves it too, with or without a place
+    // in the host; a computed loaded family gives the offsets itself (Calculate).
+    [Theory]
+    [InlineData(true, true, false, true)]
+    [InlineData(true, true, true, true)]
+    [InlineData(false, true, true, false)]
+    [InlineData(true, false, true, false)]
+    public void APinnedPlaneThatRelationsNameIsReleasedFromAFamilyThatIsNotComputed(bool pinned, bool relationsOnly, bool placed, bool released)
+    {
+        const long PlaneNumber = 3002;
+        var nested = AtOrigin(records => records with
+        {
+            // A centre plane stays by its name, pinned or not.
+            Planes = [.. records.Planes.Select(plane => plane.ElementId == Front ? plane with { Pinned = pinned, ReferenceName = 4 } : plane)],
+            Numbered = new Dictionary<long, int> { [PlaneNumber] = Front },
+        });
+        var (host, shape, placement) = Setup(Stood, Stood);
+        // The plane has a variable, as one that a relation names does.
+        var places = shape.Model.Places.ToDictionary(item => item.Key, item => item.Value);
+        places[(Front, 1)] = shape.Model.Variables.Count;
+        var model = shape.Model with { Variables = [.. shape.Model.Variables, new(0, true)], Places = places };
+        shape = new NestedShape { Link = shape.Link, Model = model, Formulas = shape.Formulas, TypeValues = shape.TypeValues, RelationsOnly = relationsOnly };
+        host = host with
+        {
+            Symbols = [host.Symbols![0] with { PlaneNumbers = new Dictionary<int, long> { [CentreFrontBack] = PlaneNumber } }],
+        };
+        var document = new NestedFamilyData(shape.Link, new FamilyData { Elements = [], Records = nested }, shape.Formulas);
+        var family = new FamilyData { Elements = [], Records = host, Nested = [document] };
+        var holding = new FamilyModel([], [], []) { HeldPlanes = [Held(axis: 0)], Placements = placed ? [placement] : [] };
+
+        var left = FamilyHeldPlaces.WithoutFixedOrigins(holding, family, new RvtFamilyTypes(0, [new("T", [])]), _ => shape);
+
+        Assert.Equal(released ? 0 : 1, left.HeldPlanes.Count);
+    }
+
     // An end of a line away from its origin is no place the loaded family is asked for: it stays held as saved.
     [Fact]
     public void AnEndOfALineIsNotTakenForTheWholeLine()

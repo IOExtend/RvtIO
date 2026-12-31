@@ -339,6 +339,13 @@ internal sealed record FamilyLoadedFormulas(
     /// <summary>Whether a formula of the family takes a parameter into more than sums, differences, products and quotients: a
     /// function or a comparison of it bends or breaks somewhere, whatever it gives at the sizes it is tried at.</summary>
     public bool Bends { get; init; }
+
+    /// <summary>The parameters that hold a whole number (a yes/no, a count), which the symbol of the family keeps apart from the
+    /// others (<see cref="FamilySymbolRecord.Wholes"/>).</summary>
+    public IReadOnlySet<long> Wholes { get; init; } = new HashSet<long>();
+
+    /// <summary>The parameters the formulas calculate from one, through others; null where that is not known.</summary>
+    public Func<long, IReadOnlySet<long>?> CalculatedFrom { get; init; } = _ => null;
 }
 
 /// <summary>The face of a member of a combination that a face of the combination is: the member, and the tag its face has in it.</summary>
@@ -415,6 +422,9 @@ internal sealed record FamilySymbolRecord(int Id, long FamilyId, IReadOnlyList<F
 
     /// <summary>The whole numbers the symbol holds for its parameters (a yes/no, a count), by the id of each parameter in the file.</summary>
     public IReadOnlyDictionary<long, long> Wholes { get; init; } = new Dictionary<long, long>();
+
+    /// <summary>What the symbol holds for the parameter <paramref name="id"/>, a <paramref name="whole"/> number or another one.</summary>
+    public double NumberOf(long id, bool whole) => whole && Wholes.TryGetValue(id, out long count) ? count : Values[id];
 
     /// <summary>The texts the symbol holds for its parameters, by the id of each parameter in the file: a parameter that holds no
     /// text holds the empty one.</summary>

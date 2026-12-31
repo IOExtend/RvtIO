@@ -2688,8 +2688,8 @@ internal static class FamilyRelationReader
                     || !parameters.TryAdd(driven, association.FamilyParameterId))
                     throw new Unread($"association {association.ElementPropertyId} of the profile of sweep {key}");
             var values = new Dictionary<long, double>();
-            foreach (var (id, value) in symbol.Values)
-                if (link.HostToNested.TryGetValue(id, out long own)) values[own] = value;
+            foreach (long id in symbol.Values.Keys)
+                if (link.HostToNested.TryGetValue(id, out long own)) values[own] = symbol.NumberOf(id, formulas?.Wholes.Contains(own) == true);
 
             // The history of a face names the curve of the profile family by its tag there.
             var (sides, ends) = ofBlend == null ? SideFaces(sweep, family.OfTag, path.ByTag) : ofBlend.Faces(family.OfTag);
@@ -2761,7 +2761,9 @@ internal static class FamilyRelationReader
             {
                 var (formulas, error) = FamilyFormulas.Read(root, link.OwnerId, ids, currentCopies, link.Block);
                 result = formulas == null ? (null, error ?? "no formulas") : (new FamilyLoadedFormulas(
-                    (given, text) => formulas.Evaluate(given, text: text, givenOnly: true), formulas.Reporting) { Bends = formulas.Bends }, null);
+                    (given, text) => formulas.Evaluate(given, text: text, givenOnly: true), formulas.Reporting)
+                    { Bends = formulas.Bends, CalculatedFrom = formulas.CalculatedFrom,
+                        Wholes = formulas.Declarations.Values.Where(row => row.Storage == StorageType.Integer).Select(row => row.Id).ToHashSet() }, null);
             }
             catch (Exception ex) when (ex is RvtWriteRefusedException or Unread || MalformedInput.Is(ex))
             {

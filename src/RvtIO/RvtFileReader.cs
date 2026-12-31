@@ -212,7 +212,12 @@ public partial class RvtFileReader
         rvtInfo.FineCircularEdges = state.FineCircularEdges;
         if (!releasePartitions) storage = ExtensibleStorageReader.Read(root, elemTableIsExact, framedStreams);
         storage?.Apply(rvtInfo);
-        if (owner is long familyId) rvtInfo.Family = FamilyRecordReader.Read(root, rvtInfo, ids, familyId, routing.Current);
+        if (owner is long familyId)
+        {
+            rvtInfo.Family = FamilyRecordReader.Read(root, rvtInfo, ids, familyId, routing.Current);
+            if (_options.FamilyTypeCatalog is { } catalog)
+                rvtInfo.FamilyCatalog = FamilyTypeCatalog.Read(root, rvtInfo, ids, familyId, routing.Current, catalog);
+        }
         ElementBuilder.ReportUndrawnFacesBuiltAgain(state, diag);
         CaptureScratchExportFacts?.Invoke(state);
         LastParsingState = backing == null ? state : null;
