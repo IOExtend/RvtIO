@@ -177,6 +177,8 @@ internal sealed partial class SceneParameters
             yield return ((int)BuiltInParameter.RBS_ELEC_PANEL_LOCATION_PARAM, null, name + " " + number);
     }
 
+    private readonly Dictionary<int, double?> _wallLevelElevations = new();
+
     /// <summary>The height of a wall up to a level, which is the distance between its constraints. Attaching the wall does not change it.</summary>
     private IEnumerable<(int Id, string? Caption, string Text)> WallHeight(Element element, string? recordClass, List<Parameter> parameters)
     {
@@ -185,13 +187,21 @@ internal sealed partial class SceneParameters
             && (Held(BuiltInParameter.WALL_BASE_CONSTRAINT) ?? Held(BuiltInParameter.LEVEL_PARAM)) is int baseLevel
             && Held(BuiltInParameter.WALL_HEIGHT_TYPE) is int topLevel
             && Held(BuiltInParameter.WALL_BASE_OFFSET) is double baseOffset && Held(BuiltInParameter.WALL_TOP_OFFSET) is double topOffset
-            && LevelElevation(baseLevel) is { } bottom && LevelElevation(topLevel) is { } top
+            && WallLevelElevation(baseLevel) is { } bottom && WallLevelElevation(topLevel) is { } top
             && WallHeightWriter.ConstrainedHeight(bottom, baseOffset, top, topOffset) is > 0 and var height && Length(height) is { } text)
             yield return ((int)BuiltInParameter.WALL_USER_HEIGHT_PARAM, null, text);
 
         object? Held(BuiltInParameter id) => parameters.Find(parameter => parameter.Id == (int)id && parameter.HasRevitValue && IsStored(parameter))?.Value;
-        // Another element can store an elevation too, such as a sketch plane.
-        double? LevelElevation(int id) => _document.GetElement(id) is { CategoryId: (int)BuiltInCategory.OST_Levels } ? Elevation(id) : null;
+    }
+
+    private double? WallLevelElevation(int id)
+    {
+        if (_wallLevelElevations.TryGetValue(id, out double? elevation)) return elevation;
+        // Walls share levels. Remember missing elevations too, so each level's archived parameters are decoded at most once here.
+        // A sketch plane can store an elevation under the same parameter, but is not a level.
+        elevation = _document.GetElement(id) is { CategoryId: (int)BuiltInCategory.OST_Levels } ? Elevation(id) : null;
+        _wallLevelElevations.Add(id, elevation);
+        return elevation;
     }
 
     /// <summary>Whether a straight or arc wall is up to a level, so the height the file stores is not its height. The test

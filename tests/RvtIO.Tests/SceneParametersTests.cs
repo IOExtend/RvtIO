@@ -898,6 +898,64 @@ public class SceneParametersTests
     }
 
     [Theory]
+    [InlineData(true, true, "3962.4 mm")]
+    [InlineData(true, false, null)]
+    [InlineData(false, true, "3352.8 mm")]
+    public void WallsSharingLevelsReadEachArchivedElevationOnlyOnce(bool constrained, bool stored, string? expected)
+    {
+        const int wallCount = 32;
+        using var scratch = new LevelReadCountingStream();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var info = new RevitFileInfo { Elements = [NewLevel(Level, 5.0, true), NewLevel(Other, 17.0, stored)] };
+        for (int i = 1; i <= wallCount; i++)
+        {
+            var wall = new Element
+            {
+                Id = i, CategoryId = (int)BuiltInCategory.OST_Walls, NativeRootClassName = "SWall",
+                Parameters =
+                [
+                    Stored(BuiltInParameter.WALL_USER_HEIGHT_PARAM, 11.0),
+                    Reference(BuiltInParameter.WALL_BASE_CONSTRAINT, Level), Stored(BuiltInParameter.WALL_BASE_OFFSET, 1.0),
+                    Reference(BuiltInParameter.WALL_HEIGHT_TYPE, constrained ? Other : -1), Stored(BuiltInParameter.WALL_TOP_OFFSET, 2.0),
+                ],
+            };
+            info.Elements.Add(wall);
+        }
+
+        var document = RvtDocument.FromInfo(info);
+        foreach (var level in document.RawData.Elements.Take(2)) archive.Archive(level);
+        scratch.LevelBytes = scratch.Length;
+        foreach (var wall in document.RawData.Elements.Skip(2)) archive.Archive(wall);
+        var mapper = new SceneParameters(document);
+        foreach (var wall in document.RawData.Elements.Skip(2))
+            Assert.Equal(expected, mapper.Read(wall, isType: false)
+                .SingleOrDefault(property => property.Key == $"revit:bip:{(int)BuiltInParameter.WALL_USER_HEIGHT_PARAM}")?.Value.Text);
+        Assert.Equal(constrained ? 2 : 0, scratch.LevelReads);
+
+        static Element NewLevel(int id, double feet, bool fromFile)
+        {
+            var elevation = Stored(BuiltInParameter.LEVEL_ELEV, feet);
+            elevation.FromNativeFields = fromFile;
+            var level = new Element { Id = id, CategoryId = (int)BuiltInCategory.OST_Levels, Parameters = [elevation] };
+            for (int i = 0; i < 50; i++)
+                level.Parameters.Add(new Parameter { Id = 1000 + i, StorageType = StorageType.Double, Value = (double)i });
+            return level;
+        }
+    }
+
+    private sealed class LevelReadCountingStream : MemoryStream
+    {
+        public long LevelBytes { get; set; }
+        public int LevelReads { get; private set; }
+
+        public override int Read(Span<byte> buffer)
+        {
+            if (Position < LevelBytes) LevelReads++;
+            return base.Read(buffer);
+        }
+    }
+
+    [Theory]
     [InlineData("ArcWall", 361, false)]
     [InlineData("ArcWall", 361, true)]
     [InlineData("SWall", 3524, false)]
