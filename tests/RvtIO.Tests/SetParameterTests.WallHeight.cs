@@ -158,6 +158,12 @@ public sealed partial class SetParameterTests
             new(WallId, (int)BuiltInParameter.WALL_BASE_OFFSET, "1.5 ft"),
             $"a project record that may belong to element {WallDependentId} depends on it and has no matching rectangular opening cut in the wall record.");
 
+    [Fact]
+    public void NamesTheHostWallWhenOnlyTheHostFailsTheBasicWallCheckOfAnOpeningEdit() =>
+        AssertWallRefused(new WallFixture(Opening: true, DesignOption: 900),
+            new(WallOpeningId, (int)BuiltInParameter.WALL_BASE_OFFSET, "1 ft"),
+            $"The wall {WallId} is outside the verified basic wall context: it stores design option 900, not -1.");
+
     private void AssertWallRefused(WallFixture fixture, RvtParameterEdit edit, string message,
         string kind = "unverified-parameter-storage")
     {

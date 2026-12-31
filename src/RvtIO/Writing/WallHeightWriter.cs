@@ -162,7 +162,7 @@ internal static partial class WallHeightWriter
             : !wallTypes.Contains(wall.Integer(-1, "VWall.m_WallAttributesId")) ? "its type has no basic wall type record"
             : null;
         if (outside is not null)
-            throw ParameterWriter.Unverified($"The element is outside the verified basic wall context: {outside}.");
+            throw ParameterWriter.Unverified($"The wall {edit.ElementId} is outside the verified basic wall context: {outside}.");
 
         long topConstraint = wall.Integer(-1, "VWall.m_upToLevelId");
         if (openingEdit is null)
