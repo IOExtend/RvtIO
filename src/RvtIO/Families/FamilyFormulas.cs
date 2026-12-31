@@ -458,6 +458,9 @@ internal sealed class FamilyFormulas
             int column = IndexOf(table.Columns, columnName);
             Val[] keys = [.. Enumerable.Range(3, count - 3).Select(index => argument(index))];
             if (keys.Any(key => key.Text == null && !double.IsFinite(key.Number))) throw Unsupported("size_lookup non-finite key");
+            // A non-finite number of the table is no size that a key can be close to, so the table is not read.
+            if (table.Rows.Any(row => row.Skip(1).Take(keys.Length).Any(cell => cell is double number && !double.IsFinite(number))))
+                throw Unsupported("size_lookup non-finite table key");
             if (keys.Length >= table.Columns.Count) throw Unsupported("size_lookup keys");
             // Only a row that has every key is the row.
             var rows = RowsOf(table, keys, column) ?? throw Unsupported("size_lookup text of another case");
@@ -565,7 +568,9 @@ internal sealed class FamilyFormulas
     /// <summary>A yes or a no, as a yes/no parameter holds it.</summary>
     private static Val Truth(bool holds) => new(holds ? 1 : 0);
 
-    private static bool Close(double a, double b) => Math.Abs(a - b) <= Tolerance * (Math.Abs(a) + Math.Abs(b));
+    // Halved before the test so that large numbers do not overflow, and never close to a number that is not finite.
+    private static bool Close(double a, double b) => double.IsFinite(a) && double.IsFinite(b)
+        && Math.Abs(a / 2 - b / 2) <= Tolerance * (Math.Abs(a / 2) + Math.Abs(b / 2));
 
     // Two numbers that differ by no more than Revit's tolerance are not told apart the way it does: that is not established.
     private static int Compare(double a, double b)

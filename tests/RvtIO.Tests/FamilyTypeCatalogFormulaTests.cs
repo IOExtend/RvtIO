@@ -155,6 +155,42 @@ public sealed partial class ParameterFormulaEvaluatorTests
     private static object? Given(FamilyTypeCatalog.Made made, int parameter) =>
         Assert.Single(made.Rows).Type!.Parameters.Single(item => item.Id == parameter).Value;
 
+    // A key that is huge is compared as a number too: only the row of its own size is that size.
+    [Theory]
+    [InlineData("9e307", 3.0)]
+    [InlineData("-1e308", 3.0)]
+    [InlineData("1e308", 4.0)]
+    public void ALookupOfAHugeKeyMatchesOnlyItsOwnSize(string cell, double expected)
+    {
+        var formula = Call(21, new Str("sizes"), new Str("Width"), new Num(3), new Ref(In));
+        var (made, _) = Formulated(formula, 1e308, 4, cell, tables: [new("sizes", ["Name", "Key", "Width"], [["one", 1e308, 4.0]])]);
+
+        Assert.Null(made.Error);
+        Assert.Equal(expected, (double)Given(made, Out)!);
+    }
+
+    // A whole number of a formula is what the formula gives, not a number within the rounding of it: a row that lists one
+    // off from the formula is refused.
+    [Theory]
+    [InlineData("1000000001,1000000001", "catalog-conflict")]
+    [InlineData("1000000001,1000000002", null)]
+    public void AWholeNumberCellIsComparedExactlyWithWhatItsFormulaGives(string cells, string? code)
+    {
+        var (walk, root) = Tree(new Binary(Add, new Ref(In), new Num(1)));
+        var formulas = new FamilyFormulas(Walker, walk, new Dictionary<long, FamilyFormulas.Row>
+        {
+            [In] = new(In, StorageType.Integer, null, false, new(1000000000)) { Name = "In", SpecType = NumberSpec },
+            [Out] = new(Out, StorageType.Integer, root, false, new(1000000001)) { Name = "Out", SpecType = NumberSpec },
+        }, []);
+        Parameter Stored(int id, int value) => new() { Id = id, StorageType = StorageType.Integer, Value = value };
+        var saved = new RvtFamilyType("saved", [Stored(In, 1000000000), Stored(Out, 1000000001)]);
+        var (table, error) = FamilyTypeCatalog.Parse(System.Text.Encoding.UTF8.GetBytes($",In##OTHER##,Out##OTHER##\nnew,{cells}"));
+        Assert.Null(error);
+        var made = FamilyTypeCatalog.Synthesize(table!, FamilyTypeCatalogTests.Types(saved), formulas, [], null, id => (int)id, key => key);
+
+        Assert.Equal(code, Assert.Single(made.Rows).Refusal?.Code);
+    }
+
     // A cell is the value of its parameter however little it differs from the saved one: a formula may magnify the difference.
     [Theory]
     [InlineData("0", 3)]
