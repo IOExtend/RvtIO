@@ -16,7 +16,13 @@ internal static partial class ElementBuilder
                 && (np.Fields.GetValueOrDefault("1794:m_refs#") == 0 || np.Fields.GetValueOrDefault("1794:m_useOffsetPos") == 0)
                     ? FamilyCurveDriverKind.Generic : FamilyCurveDriverKind.Other;
         // The curve class decides whether a beam lists its Orientation (an arc does not); see the scene's framing rule.
-        if (np.Fields.TryGetValue("87:m_pCrv", out int curve)) element.FamilyDriverCurveClass = TfClassNames.NameOf(curve);
+        if (np.CapturedStringFields?.TryGetValue("87:m_pCrv", out string? sourceCurve) == true)
+            element.FamilyDriverCurveClass = sourceCurve;
+        else if (np.Fields.TryGetValue("87:m_pCrv", out int curve))
+            element.FamilyDriverCurveClass = curve == 0 ? null : TfClassNames.NameOf(curve) ?? "";
+        // A stored driver whose curve was not read is neither a null curve nor a known class: the empty name keeps it unknown.
+        else if (driver != 0)
+            element.FamilyDriverCurveClass = "";
         if (np.Fields.TryGetValue("1794:m_refs#", out int referenceCount))
         {
             element.InstanceReferenceCount = referenceCount;
@@ -43,7 +49,7 @@ internal static partial class ElementBuilder
             element.Placement = new Model.InstancePlacement(
                 np.CapturedDoubleFields?.TryGetValue("1795:m_elevation", out double elevation) == true && double.IsFinite(elevation) ? elevation : null,
                 Id("m_assocLevelId"), Id("m_scheduleOnlyLevelId"), Id("m_hostId"),
-                np.Fields.GetValueOrDefault("1794:m_workPlaneBased") != 0);
+                np.Fields.GetValueOrDefault("1794:m_workPlaneBased") != 0) { CurveDriverIsNull = StoredZero("1794:m_pCurveDriver") };
         if (np.Fields.TryGetValue("1773:m_lightSourceDefBits", out int light) && light != 0) element.FamilyLightSourceBits = light;
         element.FamilyElevationIsFixed = np.Fields.GetValueOrDefault("1772:m_elevationFixed") != 0 && np.Fields.GetValueOrDefault("1773:m_inPlace") == 0;
 

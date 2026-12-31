@@ -65,7 +65,8 @@ internal static partial class TfBlockDeserializer
                 if (field is { Declaring: 3686, Name: "m_baseElevation", Type: 7, Mods: 0 })
                 {
                     double elevation = BitConverter.ToDouble(data, position);
-                    return stairId > 0 && stairId != owner && double.IsFinite(elevation)
+                    // An unusable height does not invalidate the landing's independently stored phases or type.
+                    return stairId > 0 && stairId != owner
                         ? new(owner, stairId, elevation, created, demolished) : null;
                 }
             }

@@ -15,7 +15,12 @@ namespace RvtIO.Model
     internal enum FamilyCurveDriverKind : byte { None, Generic, Other }
 
     /// <summary>Where a family instance stands, as it stores it: FamInst.m_elevation, its level, schedule level and host.</summary>
-    internal sealed record InstancePlacement(double? Elevation, int? LevelId, int? ScheduleLevelId, int? HostId, bool OnWorkPlane);
+    internal sealed record InstancePlacement(double? Elevation, int? LevelId, int? ScheduleLevelId, int? HostId, bool OnWorkPlane)
+    {
+        /// <summary>The curve driver was decoded as a null pointer. One that was not decoded may drive the instance, and its
+        /// origin then tells no height.</summary>
+        public bool CurveDriverIsNull { get; init; }
+    }
 
     // A null Storage with Created == false means a later explicit rule owns the parameter.
     internal readonly record struct NativeTableOriginal(bool Created, StorageType? Storage = null,
@@ -38,6 +43,7 @@ namespace RvtIO.Model
             internal ushort? TypeClassId;
             internal Internal.StairComponentSource.CoreComponent[]? Core;
             internal int[]? CopyLevelIds;
+            internal bool SceneCopiesUnverified;
             internal Parsing.TfBlockDeserializer.StairRunInput? RunInput;
             internal Parsing.TfBlockDeserializer.StairLandingInput? LandingInput;
             internal StairRunTypeFacts? RunType;
@@ -328,7 +334,7 @@ namespace RvtIO.Model
             internal double? MullionAxisLength;
             internal double? WideDriveLength;
             internal double? LocationLength;
-            internal (double TopRailHeight, bool NoTopRail, bool NoHandrail, bool NoSecondHandrail)? RailingRails;
+            internal (double? TopRailHeight, bool NoTopRail, bool NoHandrail, bool NoSecondHandrail)? RailingRails;
             internal (double Width, double Height)? CurtainCellSize;
             internal Parsing.HostSolidSizes? SolidSizes;
             internal (int BaseLevel, double BaseOffset, int TopLevel, double TopOffset)? ColumnLevels;
@@ -378,6 +384,7 @@ namespace RvtIO.Model
             internal Internal.HostTypeFields? SerializedHostTypeFields;
             internal int? SerializedVariableLayerIndex;
             internal double? ValidatedCeilingTypeThicknessFeet;
+            internal double? SceneCeilingTypeThicknessFeet;
             internal string? ValidatedHostTypeLayerSetName;
             internal (int Profile, int Material)? SerializedSweepType;
 
@@ -875,7 +882,7 @@ namespace RvtIO.Model
 
         /// <summary>Top rail height in feet of a railing type, and which of its rails name no type.</summary>
         [JsonIgnore]
-        internal (double TopRailHeight, bool NoTopRail, bool NoHandrail, bool NoSecondHandrail)? RailingRails
+        internal (double? TopRailHeight, bool NoTopRail, bool NoHandrail, bool NoSecondHandrail)? RailingRails
         {
             get => _structure?.RailingRails;
             set
@@ -2301,6 +2308,14 @@ namespace RvtIO.Model
             set => StairDataForWrite(value is not null)?.CopyLevelIds = value;
         }
 
+        /// <summary>A competing root could not be ruled out; keep the stored levels for IFC, but do not repeat scene geometry.</summary>
+        [JsonIgnore]
+        internal bool StairSceneCopiesUnverified
+        {
+            get => _stairs?.SceneCopiesUnverified ?? false;
+            set => StairDataForWrite(value)?.SceneCopiesUnverified = value;
+        }
+
         /// <summary>Single complete own run graph's native style and cached API path
         /// directions, with independent semantic class and reciprocal ElemRec owner.</summary>
         [JsonIgnore]
@@ -2492,6 +2507,17 @@ namespace RvtIO.Model
             set
             {
                 if (value != null || _hostType != null) HostTypeDataForWrite().ValidatedCeilingTypeThicknessFeet = value;
+            }
+        }
+
+        /// <summary>Thickness of an own thick ceiling type for Scene, without unset layer widths.</summary>
+        [JsonIgnore]
+        internal double? SceneCeilingTypeThicknessFeet
+        {
+            get => _hostType?.SceneCeilingTypeThicknessFeet;
+            set
+            {
+                if (value != null || _hostType != null) HostTypeDataForWrite().SceneCeilingTypeThicknessFeet = value;
             }
         }
 

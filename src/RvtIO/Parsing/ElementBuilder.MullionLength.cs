@@ -31,12 +31,16 @@ internal static partial class ElementBuilder
         {
             if (element.CategoryId != -2000171 || element.InstanceSymbolId is not > 0
                 || !nativeParams.TryGetValue((uint)element.InstanceSymbolId.Value, out var symbol)) continue;
-            double? axisLength = LineLength(symbol, "2520:m_pCurve");
-            // The axis is the Length of Revit only where neither end is trimmed by a neighbour.
-            if (symbol.Fields.TryGetValue("2520:m_trimEnd0", out int trim0) && trim0 == 0
+            // The wide axis of the first reference is kept only when both of its trims are decoded as null (WideNativeParams), so it
+            // is the length of the mullion. Without it, the plain axis of the last reference stays the length, as before.
+            double? wideLength = LineLength(symbol, WideNativeParams.MullionAxisKey);
+            double? plainLength = LineLength(symbol, "2520:m_pCurve");
+            if (wideLength is not null) element.MullionAxisLength = wideLength;
+            // The axis and the trims are both plain keys, which keep the same (last) reference.
+            else if (plainLength is not null && symbol.Fields.TryGetValue("2520:m_trimEnd0", out int trim0) && trim0 == 0
                 && symbol.Fields.TryGetValue("2520:m_trimEnd1", out int trim1) && trim1 == 0)
-                element.MullionAxisLength = axisLength ?? LineLength(symbol, WideNativeParams.MullionAxisKey);
-            if (axisLength is not { } length) continue;
+                element.MullionAxisLength = plainLength;
+            if ((wideLength ?? plainLength) is not { } length) continue;
             SetParam(element, -1004005, "CURVE_ELEM_LENGTH", StorageType.Double, length);
             element.Parameters.First(parameter => parameter.Id == -1004005).IsApproximate = false;
             archiveParameters?.Invoke(element);
@@ -50,12 +54,12 @@ internal static partial class ElementBuilder
         foreach (var element in elements)
             if (element.InstanceSymbolId is > 0 and int id && nativeParams.TryGetValue((uint)id, out var symbol)
                 && symbol.Fields.TryGetValue("898:m_isRect", out int rect) && rect == 1
-                && symbol.DoubleFields.TryGetValue("898:m_width", out double width) && double.IsFinite(width) && width > 0
-                && symbol.DoubleFields.TryGetValue("898:m_height", out double height) && double.IsFinite(height) && height > 0)
+                && symbol.DoubleFields.TryGetValue("898:m_width", out double width) && width is > 0 and < 1e29
+                && symbol.DoubleFields.TryGetValue("898:m_height", out double height) && height is > 0 and < 1e29)
                 element.CurtainCellSize = (width, height);
     }
 
-    /// <summary>The lengths a scene lists where an element keeps no location curve, and the rails of a railing type.</summary>
+    /// <summary>The saved drive line length of a wall and the rails of a railing type.</summary>
     internal static void ApplySceneCurveFacts(
         IReadOnlyList<Element> elements, IReadOnlyDictionary<uint, TfBlockDeserializer.NativeParams> nativeParams)
     {
@@ -65,16 +69,12 @@ internal static partial class ElementBuilder
             // The drive line of a straight wall; an arc wall queues none.
             if (element.NativeRootClassName == "SWall")
                 element.LocationLength = LineLength(np, "87:m_pCrv");
-            // The length a railing keeps in its own symbol; a negative one needs the path.
-            else if (np.Fields.TryGetValue("m_baseRailingSymbolId", out int symbolId) && symbolId > 0
-                && nativeParams.TryGetValue((uint)symbolId, out var symbol)
-                && symbol.Fields.TryGetValue("m_baseRailingId", out int railing) && railing == element.Id
-                && symbol.DoubleFields.TryGetValue("m_approxLength", out double length) && double.IsFinite(length) && length > 0)
-                element.LocationLength = length;
             // Revit lists the top rail and the handrails only for a railing type of version 6 on.
-            if (np.Fields.TryGetValue("m_baseRailingAttrVersion", out int version) && version >= 6
-                && np.DoubleFields.TryGetValue("m_topRailHeight", out double top) && double.IsFinite(top))
-                element.RailingRails = (top, None("m_topRailTypeId"), None("m_primaryHandRailTypeId"), None("m_secondaryHandRailTypeId"));
+            if (np.Fields.TryGetValue("m_baseRailingAttrVersion", out int version) && version >= 6)
+            {
+                double? height = np.DoubleFields.TryGetValue("m_topRailHeight", out double top) && double.IsFinite(top) ? top : null;
+                element.RailingRails = (height, None("m_topRailTypeId"), None("m_primaryHandRailTypeId"), None("m_secondaryHandRailTypeId"));
+            }
 
             bool None(string field) => np.Fields.TryGetValue(field, out int type) && type == -1;
         }

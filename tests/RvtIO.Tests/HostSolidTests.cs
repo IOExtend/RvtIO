@@ -1,5 +1,6 @@
 using RvtIO.BuiltIns;
 using RvtIO.Internal;
+using RvtIO.Meshes;
 using RvtIO.Model;
 using RvtIO.Parsing;
 using RvtIO.Scene;
@@ -19,6 +20,51 @@ public class HostSolidTests
         Assert.Equal((80d, 80d), Round(wall.SolidSizes!.Volume, wall.SolidSizes.Area));
         Assert.Contains("Area", Names(wall));
         Assert.Contains("Volume", Names(wall));
+    }
+
+    [Theory]
+    [InlineData(null, 12, "7.43224 m²", "2.26535 m³")]
+    [InlineData(2, 24, "11.8916 m²", "3.62456 m³")]
+    [InlineData(-2, 12, "7.43224 m²", "2.26535 m³")]
+    public void WallAreaMeasuresTheSameShellsAsTheMesh(int? secondNode, int triangles, string area, string volume)
+    {
+        var geometry = Box(10, 1, 8, volume: 80);
+        foreach (var face in geometry.Faces) face.GeometryNode = 1;
+        geometry.NodeMeasures = [new MeshNodeMeasure(1, 0, 80)];
+        if (secondNode is int node)
+        {
+            var second = Box(6, 1, 8, volume: 48);
+            foreach (var face in second.Faces)
+            {
+                face.GeometryNode = node;
+                foreach (var point in face.OuterVertices!) point[0] += 20;
+            }
+            geometry.Faces.AddRange(second.Faces);
+            geometry.BrepSolids!.Add(new GeoBrepSolid { FaceIndices = [6, 7, 8, 9, 10, 11], IsClosed = true });
+            if (node > 0) geometry.NodeMeasures.Add(new MeshNodeMeasure(node, 0, 48));
+        }
+
+        var wall = Measure("SWall", geometry, width: 1, category: BuiltInCategory.OST_Walls);
+        wall.SerializedCreatedPhaseId = 9;
+        wall.Parameters = [new Parameter { Id = (int)BuiltInParameter.PHASE_CREATED, Value = 9 }];
+        var document = RvtDocument.FromInfo(new RevitFileInfo { Elements = [wall] });
+        var meshes = Assert.Single(ElementMeshes.Extract(document).Elements).Meshes;
+        Assert.Equal(triangles, meshes.Sum(mesh => mesh.Indices.Length / 3));
+        var properties = Properties(wall);
+        Assert.Contains(("Volume", volume), properties);
+        Assert.Contains(("Area", area), properties);
+    }
+
+    [Fact]
+    public void WallWithAnUndrawnSideHasNoArea()
+    {
+        var geometry = Box(10, 1, 8, volume: 80);
+        foreach (var face in geometry.Faces) face.GeometryNode = 1;
+        geometry.Faces[2].GeometryNode = -2;
+        geometry.NodeMeasures = [new MeshNodeMeasure(1, 0, 80)];
+        var wall = Measure("SWall", geometry, width: 1);
+        Assert.Contains("Volume", Names(wall));
+        Assert.DoesNotContain("Area", Names(wall));
     }
 
     [Fact]
@@ -92,6 +138,24 @@ public class HostSolidTests
         wall.Faces[2].InnerVertices = [[[4, 0, 2], [6, 0, 2], [6, 0, 3], [4, 0, 3]]];
         double? area = Measure("SWall", wall, width: 1, cutout: cutout).SolidSizes!.Area;
         Assert.Equal(expected, area is { } value ? Math.Round(value, 6) : null);
+    }
+
+    [Theory]
+    [InlineData(false, false, false, "2.26535 m³")]
+    [InlineData(true, false, false, null)]
+    [InlineData(true, true, false, null)]
+    [InlineData(true, true, true, "3.39802 m³")]
+    public void WallVolumeRequiresCoverageOfDisplayOnlyNodes(bool displayOnly, bool measuredShell, bool measuredDisplay, string? expected)
+    {
+        var geometry = Box(10, 1, 8, volume: 80);
+        if (!measuredShell) geometry.NodeMeasures = null;
+        if (displayOnly) geometry.GhostNodes = [(5, 0, 0)];
+        if (measuredDisplay) geometry.NodeMeasures!.Add(new MeshNodeMeasure(5, 0, 40));
+        var wall = Measure("SWall", geometry, width: 1, category: BuiltInCategory.OST_Walls);
+
+        var properties = Properties(wall);
+        Assert.Contains(properties, property => property.Name == "Area");
+        Assert.Equal(expected, properties.SingleOrDefault(property => property.Name == "Volume").Text);
     }
 
     [Fact]
@@ -175,6 +239,197 @@ public class HostSolidTests
         var open = Box(10, 4, 1, volume: 40);
         open.BrepSolids![0].IsClosed = false;
         Assert.Null(Measure("Floor", open).SolidSizes);
+    }
+
+    [Theory]
+    [InlineData(null, 12, "3.71612 m²", "1.13267 m³", "8534.4 mm")]
+    [InlineData(2, 24, "8.36127 m²", "2.54852 m³", null)]
+    [InlineData(-2, 12, "3.71612 m²", "1.13267 m³", "8534.4 mm")]
+    public void FloorCapsMeasureTheSameShellsAsTheMesh(int? secondNode, int triangles, string area, string volume, string? perimeter)
+    {
+        var geometry = Box(10, 4, 1, volume: 40);
+        foreach (var face in geometry.Faces) face.GeometryNode = 1;
+        geometry.NodeMeasures = [new MeshNodeMeasure(1, 0, 40)];
+        if (secondNode is int node)
+        {
+            var second = Box(10, 5, 1, volume: 50);
+            foreach (var face in second.Faces)
+            {
+                face.GeometryNode = node;
+                foreach (var point in face.OuterVertices!) point[0] += 20;
+            }
+            geometry.Faces.AddRange(second.Faces);
+            geometry.BrepSolids!.Add(new GeoBrepSolid { FaceIndices = [6, 7, 8, 9, 10, 11], IsClosed = true });
+            if (node > 0) geometry.NodeMeasures.Add(new MeshNodeMeasure(node, 0, 50));
+        }
+
+        var floor = Measure("Floor", geometry);
+        floor.SerializedCreatedPhaseId = 9;
+        floor.Parameters = [new Parameter { Id = (int)BuiltInParameter.PHASE_CREATED, Value = 9 }];
+        var document = RvtDocument.FromInfo(new RevitFileInfo { Elements = [floor] });
+        var meshes = Assert.Single(ElementMeshes.Extract(document).Elements).Meshes;
+        Assert.Equal(triangles, meshes.Sum(mesh => mesh.Indices.Length / 3));
+        var properties = Properties(floor);
+        Assert.Contains(("Area", area), properties);
+        Assert.Contains(("Volume", volume), properties);
+        Assert.Equal(perimeter, properties.SingleOrDefault(property => property.Name == "Perimeter").Text);
+    }
+
+    [Fact]
+    public void FloorWithAPartlyDrawnShellKeepsOnlyItsIndependentVolume()
+    {
+        var geometry = Box(10, 4, 1, volume: 40);
+        foreach (var face in geometry.Faces) face.GeometryNode = 1;
+        geometry.Faces[2].GeometryNode = -2;
+        geometry.NodeMeasures = [new MeshNodeMeasure(1, 0, 40)];
+
+        var floor = Measure("Floor", geometry);
+        Assert.Equal(new HostSolidSizes(40), floor.SolidSizes);
+    }
+
+    [Theory]
+    [InlineData(false, null)]
+    [InlineData(true, "0.679604 m³")]
+    public void FloorVolumeNeedsIntegralsForEveryShell(bool fullyMeasured, string? volume)
+    {
+        var geometry = Box(4, 3, 1, volume: 12);
+        foreach (var face in geometry.Faces) face.GeometryNode = 1;
+        var second = Box(4, 3, 1, volume: 12);
+        foreach (var face in second.Faces)
+        {
+            face.GeometryNode = fullyMeasured ? 2 : 0;
+            foreach (var point in face.OuterVertices!) point[0] += 10;
+        }
+        geometry.Faces.AddRange(second.Faces);
+        geometry.BrepSolids!.Add(new GeoBrepSolid { FaceIndices = [6, 7, 8, 9, 10, 11], IsClosed = true });
+        geometry.NodeMeasures = [new MeshNodeMeasure(1, 0, 12)];
+        if (fullyMeasured) geometry.NodeMeasures.Add(new MeshNodeMeasure(2, 0, 12));
+
+        var properties = Properties(Measure("Floor", geometry));
+        Assert.Contains(("Area", "2.22967 m²"), properties);
+        Assert.Equal(volume, properties.SingleOrDefault(property => property.Name == "Volume").Text);
+    }
+
+    [Fact]
+    public void WallWithoutNodeIntegralsTakesTheVolumeOfItsShell()
+    {
+        // an own wall without Geometry node ids is node 0, which keeps none
+        var geometry = Box(10, 1, 8, volume: 80);
+        geometry.NodeMeasures = null;
+        var wall = Measure("SWall", geometry, width: 1);
+        Assert.Equal((80d, 80d), Round(wall.SolidSizes!.Volume, wall.SolidSizes.Area));
+        Assert.Contains("Volume", Names(wall));
+    }
+
+    [Theory]
+    // a node Revit does not take
+    [InlineData("untaken node")]
+    [InlineData("cutting node")]
+    // the second shell can be a void in the first
+    [InlineData("two shells")]
+    [InlineData("curved face")]
+    public void ShellThatIsNotOneTakenBodyHasNoVolumeWithoutNodeIntegrals(string mutation)
+    {
+        var geometry = Box(10, 1, 8, volume: 80);
+        geometry.NodeMeasures = null;
+        switch (mutation)
+        {
+            case "untaken node":
+                foreach (var face in geometry.Faces) face.GeometryNode = -5;
+                break;
+            case "cutting node":
+                foreach (var face in geometry.Faces) face.GeometryNode = 5;
+                geometry.NodeMeasures = [new MeshNodeMeasure(5, 0, -80)];
+                break;
+            case "two shells":
+                geometry.Faces.AddRange(Box(1, 0.5, 1, volume: 0.5).Faces);
+                geometry.BrepSolids!.Add(new GeoBrepSolid { FaceIndices = [6, 7, 8, 9, 10, 11], IsClosed = true });
+                break;
+            case "curved face":
+                geometry.Faces[2].CurvedSurface = true;
+                break;
+        }
+        Assert.Null(Measure("SWall", geometry, width: 1).SolidSizes!.Volume);
+    }
+
+    [Theory]
+    [InlineData(new[] { 1 }, 0)]
+    [InlineData(new[] { 0 }, 0)]
+    [InlineData(new[] { 0, 1 }, 0)]
+    [InlineData(new[] { 1 }, 30)]
+    public void FloorWithAReversedCapHasTheSameSizes(int[] reversed, double degrees)
+    {
+        var floor = Box(10, 4, 1, volume: 40);
+        var (sin, cos) = Math.SinCos(degrees * Math.PI / 180);
+        foreach (var point in floor.Faces.SelectMany(face => face.OuterVertices!))
+            (point[0], point[1]) = (point[0] * cos - point[1] * sin, point[0] * sin + point[1] * cos);
+        foreach (int face in reversed) floor.Faces[face].OuterVertices!.Reverse();
+        var sizes = Measure("Floor", floor).SolidSizes!;
+        Assert.Equal((40d, 40d), Round(sizes.Volume, sizes.Area));
+        Assert.Equal((28d, 1d), Round(sizes.Perimeter, sizes.Thickness));
+        Assert.Equal((1d, 0d), Round(sizes.Top, sizes.Bottom));
+    }
+
+    [Theory]
+    [InlineData(500, false, 2000d, 1d)]
+    [InlineData(16, true, 64d, null)]
+    [InlineData(500, true, null, null)]
+    public void SubdividedFloorBoundsCapWork(int strips, bool recessed, double? area, double? thickness)
+    {
+        double volume = strips * 4 - (recessed ? 0.25 : 0);
+        var geometry = Box(strips, 4, 1, volume);
+        // A single closed shell, with matched strip edges on its caps and long sides.
+        geometry.Faces = [geometry.Faces[3], geometry.Faces[5]];
+        for (int i = 0; i < strips; i++)
+        {
+            var strip = Box(1, 4, 1, volume: 4);
+            foreach (int index in new[] { 0, 1, 2, 4 })
+            {
+                var face = strip.Faces[index];
+                foreach (var point in face.OuterVertices!) point[0] += i;
+                if (i % 2 == 0) face.OuterVertices!.Reverse();
+                geometry.Faces.Add(face);
+            }
+        }
+        if (recessed)
+        {
+            var recess = Box(0.5, 1, 0.5, volume: 0.25);
+            foreach (var point in recess.Faces.SelectMany(face => face.OuterVertices!))
+                (point[0], point[1], point[2]) = (point[0] + 0.25, point[1] + 1, point[2] + 0.5);
+            geometry.Faces[3].InnerVertices = [recess.Faces[1].OuterVertices!];
+            geometry.Faces.AddRange(recess.Faces.Where((_, index) => index != 1));
+        }
+        geometry.BrepSolids![0].FaceIndices = Enumerable.Range(0, geometry.Faces.Count).ToList();
+
+        var floor = new Element { Id = 1, NativeRootClassName = "Floor", Geometry = geometry };
+        var state = new ParsingState();
+        ElementBuilder.MeasureHostSolids(floor, state);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        ElementBuilder.MeasureHostSolids(floor, state);
+        long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(volume, floor.SolidSizes!.Volume!.Value, 6);
+        Assert.Equal(area, floor.SolidSizes.Area is double measured ? Math.Round(measured, 6) : null);
+        Assert.Equal(thickness, floor.SolidSizes.Thickness);
+        Assert.InRange(bytes, 0, 4_000_000);
+    }
+
+    [Theory]
+    [InlineData(new int[0])]
+    [InlineData(new[] { 0 })]
+    [InlineData(new[] { 1 })]
+    [InlineData(new[] { 6 })]
+    [InlineData(new[] { 0, 1, 6 })]
+    public void RecessedFloorCountsBothItsTops(int[] reversed)
+    {
+        // a recess of 2 x 2 x 0.5 in the top, its walls left out of the four sides of the box
+        var floor = Box(10, 4, 1, volume: 38);
+        floor.Faces[1].InnerVertices = [[[4, 1, 1], [4, 3, 1], [6, 3, 1], [6, 1, 1]]];
+        floor.Faces.Add(new GeoFace { PlaneSurface = true, OuterVertices = [[4, 1, 0.5], [6, 1, 0.5], [6, 3, 0.5], [4, 3, 0.5]] });
+        floor.BrepSolids![0].FaceIndices = [0, 1, 2, 3, 4, 5, 6];
+        foreach (int face in reversed) floor.Faces[face].OuterVertices!.Reverse();
+        var sizes = Measure("Floor", floor).SolidSizes!;
+        Assert.Equal((38d, 40d), Round(sizes.Volume, sizes.Area));
+        Assert.Equal((null, null, null, null), (sizes.Perimeter, sizes.Thickness, sizes.Top, sizes.Bottom));
     }
 
     [Fact]

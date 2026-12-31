@@ -73,6 +73,8 @@ public class FamilyPlacementFactsTests
     [InlineData("m_hostId", -1, -1, false)]
     [InlineData("m_assocLevelId", -1, -1, false)]
     [InlineData("m_scheduleOnlyLevelId", -1, -1, false)]
+    // a driver of a class without a mapping is not decoded: the instance may be driven
+    [InlineData("1794:m_pCurveDriver", -1, -1, false)]
     [InlineData(null, 5, -1, true)]
     [InlineData("m_hostId", 5, -1, false)]
     [InlineData("m_assocLevelId", 5, -1, false)]
@@ -84,6 +86,7 @@ public class FamilyPlacementFactsTests
         native.Fields["m_assocLevelId"] = level;
         native.Fields["m_scheduleOnlyLevelId"] = -1;
         native.Fields["m_hostId"] = host;
+        native.Fields["1794:m_pCurveDriver"] = 0;
         if (unread != null) Assert.True(native.Fields.Remove(unread));
         var element = new Element
         {
@@ -100,6 +103,31 @@ public class FamilyPlacementFactsTests
             Elements = [element, new Element { Id = symbol, SymbolFamilyId = family }, new Element { Id = family, FamilyElevationIsFixed = true }],
         });
         Assert.Equal(listed, new SceneParameters(document).Read(element, false).Any(property => property.Name == "Elevation from Level"));
+    }
+
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(null, false)]
+    public void OnlyADecodedNullDriverLetsTheOriginGiveTheOffsetFromHost(int? driver, bool listed)
+    {
+        var native = new TfBlockDeserializer.NativeParams();
+        native.Fields["1794:m_masterSymbolId"] = 2;
+        if (driver is int value) native.Fields["1794:m_pCurveDriver"] = value;
+        var element = new Element
+        {
+            Id = 1, TypeId = 2, CategoryId = (int)BuiltInCategory.OST_Furniture, InstanceOriginZ = 1,
+            Parameters = [new Parameter
+            {
+                Id = (int)BuiltInParameter.ELEM_TYPE_PARAM, Value = 2, StorageType = StorageType.ElementId,
+                Definition = new Definition { Id = (int)BuiltInParameter.ELEM_TYPE_PARAM, Name = "ELEM_TYPE_PARAM", BuiltInParameter = "ELEM_TYPE_PARAM" },
+            }],
+        };
+        ElementBuilder.ApplyFamilyPlacement(native, element);
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [element, new Element { Id = 2, SymbolFamilyId = 3 }, new Element { Id = 3, FamilyInstancesHaveHostOffset = true }],
+        });
+        Assert.Equal(listed, new SceneParameters(document).Read(element, false).Any(property => property.Name == "Offset from Host"));
     }
 
     [Theory]

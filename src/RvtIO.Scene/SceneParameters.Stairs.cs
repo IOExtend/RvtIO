@@ -9,15 +9,16 @@ internal sealed partial class SceneParameters
 {
     private IEnumerable<(int Id, string? Caption, string Text)> StairValues(Element element)
     {
-        if (element.SerializedStairRunInput is { Numbers: { } numbers } run)
+        if (element.SerializedStairRunInput is { } run)
         {
             foreach (var value in PhaseValues(run.CreatedPhaseId, run.DemolishedPhaseId)) yield return value;
+            if (run.Numbers is not { } numbers) yield break;
             bool sketched = run.Style == TfBlockDeserializer.StairRunStyle.Sketched;
             // A sketched run has no width, tread depth or location line in Revit, whatever its record keeps.
             Element? stair = _document.GetElement(run.StairsId);
-            if (Length(sketched ? 0 : numbers.ActualRunWidth) is { } width)
+            if (StoredLength(sketched ? 0 : numbers.ActualRunWidth) is { } width)
                 yield return ((int)BuiltInParameter.STAIRS_RUN_ACTUAL_RUN_WIDTH, null, width);
-            if ((sketched ? 0 : stair?.SerializedActualTreadDepthFeet) is { } depth && Length(depth) is { } tread)
+            if ((sketched ? 0 : stair?.SerializedActualTreadDepthFeet) is { } depth && StoredLength(depth) is { } tread)
                 yield return ((int)BuiltInParameter.STAIRS_RUN_ACTUAL_TREAD_DEPTH, null, tread);
             // Only the straight runs are read as far as the cell that holds the line; 2 is the one number seen.
             if (run.Style == TfBlockDeserializer.StairRunStyle.Straight && run.LocationJustification == 2)
@@ -29,29 +30,35 @@ internal sealed partial class SceneParameters
             // Seen: runs that begin with a riser, and sketched ones only without one at the end, which then counts one less.
             if (begin != 1 || end is not (0 or 1) || sketched && end == 1 || span <= 0) yield break;
             int risers = span - (sketched ? 1 : 0);
-            double riser = (numbers.TopElevation - numbers.BottomElevation) / span;
+            // Arithmetic can bring an unset elevation back into the range of a length, so the stored ones are checked.
+            double riser = IsSetLength(numbers.BottomElevation) && IsSetLength(numbers.TopElevation)
+                ? (numbers.TopElevation - numbers.BottomElevation) / span : double.NaN;
             yield return ((int)BuiltInParameter.STAIRS_RUN_ACTUAL_NUMBER_OF_RISERS, null, Count(risers));
             yield return ((int)BuiltInParameter.STAIRS_RUN_ACTUAL_NUMBER_OF_TREADS, null, Count(risers - end));
-            if (Length(riser) is { } riserHeight) yield return ((int)BuiltInParameter.STAIRS_RUN_ACTUAL_RISER_HEIGHT, null, riserHeight);
-            if (Length(riser * risers) is { } height) yield return ((int)BuiltInParameter.STAIRS_RUN_HEIGHT, null, height);
+            if (StoredLength(riser) is { } riserHeight) yield return ((int)BuiltInParameter.STAIRS_RUN_ACTUAL_RISER_HEIGHT, null, riserHeight);
+            if (StoredLength(riser * risers) is { } height) yield return ((int)BuiltInParameter.STAIRS_RUN_HEIGHT, null, height);
             if (StairBase(stair) is not { } floor) yield break;
-            double bottom = numbers.BottomElevation - floor;
+            double bottom = IsSetLength(numbers.BottomElevation) ? numbers.BottomElevation - floor : double.NaN;
             if (Length(bottom) is { } low) yield return ((int)BuiltInParameter.STAIRS_RUN_BOTTOM_ELEVATION, null, low);
             if (Length(bottom + riser * risers) is { } high) yield return ((int)BuiltInParameter.STAIRS_RUN_TOP_ELEVATION, null, high);
             // Listed for a run that starts at the base of its stair only.
-            if (Math.Abs(bottom) < 1e-6 && Length(numbers.ExtendBelowBase) is { } below)
+            if (Math.Abs(bottom) < 1e-6 && StoredLength(numbers.ExtendBelowBase) is { } below)
                 yield return ((int)BuiltInParameter.STAIRS_RUN_EXTEND_BELOW_RISER_BASE, null, below);
         }
         else if (element.SerializedStairLandingInput is { } landing)
         {
             foreach (var value in PhaseValues(landing.CreatedPhaseId, landing.DemolishedPhaseId)) yield return value;
-            if (StairBase(_document.GetElement(landing.StairsId)) is { } floor && Length(landing.BaseElevation - floor) is { } height)
+            if (StairBase(_document.GetElement(landing.StairsId)) is { } floor && IsSetLength(landing.BaseElevation)
+                && Length(landing.BaseElevation - floor) is { } height)
                 yield return ((int)BuiltInParameter.STAIRS_LANDING_BASE_ELEVATION, null, height);
             // The total thickness of a monolithic landing is the one of its type; only that kind was compared.
-            if (_document.GetTypeElement(element)?.SerializedStairLandingType is { Monolithic: true } type && Length(type.Thickness) is { } thickness)
+            if (_document.GetTypeElement(element)?.SerializedStairLandingType is { Monolithic: true } type && StoredLength(type.Thickness) is { } thickness)
                 yield return ((int)BuiltInParameter.STAIRS_LANDING_THICKNESS, null, thickness);
         }
     }
+
+    /// <summary>A stored dimension as a length; none for the unset value of a record, which is a finite number.</summary>
+    private static string? StoredLength(double feet) => IsSetLength(feet) ? Length(feet) : null;
 
     private static string Count(int value) => value.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
@@ -59,6 +66,7 @@ internal sealed partial class SceneParameters
     private double? StairBase(Element? stair) =>
         stair?.ReadParameters.FirstOrDefault(p => p.Id == (int)BuiltInParameter.STAIRS_BASE_LEVEL_PARAM && IsStored(p))?.Value is int level
         && stair.ReadParameters.FirstOrDefault(p => p.Id == (int)BuiltInParameter.STAIRS_BASE_OFFSET && IsStored(p))?.Value is double offset
+        && IsSetLength(offset)
             ? Elevation(level) + offset : null;
 
     private IEnumerable<(int Id, string? Caption, string Text)> PhaseValues(int? created, int? demolished)
@@ -96,19 +104,19 @@ internal sealed partial class SceneParameters
             foreach (var value in Choice(BuiltInParameter.STAIRS_TRISERTYPE_RISER_PROFILE, run.RiserProfile)) yield return value;
             foreach (var value in Material(BuiltInParameter.STAIRS_TRISERTYPE_TREAD_MATERIAL, run.TreadMaterial)) yield return value;
             foreach (var value in Material(BuiltInParameter.STAIRS_TRISERTYPE_RISER_MATERIAL, run.RiserMaterial)) yield return value;
-            if (Length(run.TreadThickness) is { } tread) yield return ((int)BuiltInParameter.STAIRS_TRISERTYPE_TREAD_THICKNESS, null, tread);
-            if (Length(run.RiserThickness) is { } riser) yield return ((int)BuiltInParameter.STAIRS_TRISERTYPE_RISER_THICKNESS, null, riser);
+            if (StoredLength(run.TreadThickness) is { } tread) yield return ((int)BuiltInParameter.STAIRS_TRISERTYPE_TREAD_THICKNESS, null, tread);
+            if (StoredLength(run.RiserThickness) is { } riser) yield return ((int)BuiltInParameter.STAIRS_TRISERTYPE_RISER_THICKNESS, null, riser);
             if (!run.Monolithic) yield break;
             foreach (var value in Choice(BuiltInParameter.STAIRS_RUNTYPE_UNDERSIDE_SURFACE_TYPE, run.Underside)) yield return value;
             foreach (var value in Material(BuiltInParameter.STAIRS_RUNTYPE_RUN_MATERIAL, run.Material)) yield return value;
-            if (Length(run.StructuralDepth) is { } depth) yield return ((int)BuiltInParameter.STAIRS_RUNTYPE_STRUCTURAL_DEPTH, null, depth);
+            if (StoredLength(run.StructuralDepth) is { } depth) yield return ((int)BuiltInParameter.STAIRS_RUNTYPE_STRUCTURAL_DEPTH, null, depth);
         }
         else if (type.SerializedStairLandingType is { } landing)
         {
             yield return ((int)BuiltInParameter.STAIRS_LANDINGTYPE_USE_SAME_TRISER_AS_RUN, null, landing.SameAsRun ? "Yes" : "No");
             if (!landing.Monolithic) yield break;
             foreach (var value in Material(BuiltInParameter.STAIRS_LANDINGTYPE_LANDING_MATERIAL, landing.Material)) yield return value;
-            if (Length(landing.Thickness) is { } thickness) yield return ((int)BuiltInParameter.STAIRS_LANDINGTYPE_THICKNESS, null, thickness);
+            if (StoredLength(landing.Thickness) is { } thickness) yield return ((int)BuiltInParameter.STAIRS_LANDINGTYPE_THICKNESS, null, thickness);
         }
 
         IEnumerable<(int, string?, string)> Choice(BuiltInParameter id, int stored)

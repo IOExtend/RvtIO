@@ -1,6 +1,7 @@
 using RvtIO.BuiltIns;
 using RvtIO.Geometry;
 using RvtIO.Internal;
+using RvtIO.Meshes;
 using RvtIO.Model;
 
 namespace RvtIO.Parsing;
@@ -33,7 +34,12 @@ internal static partial class ElementBuilder
         bool planar = faces.All(face => face.PlaneSurface && !face.CurvedSurface);
         // Null where the history was not decoded, and in a scratch read of the 64-bit layouts: what depends on the cuts stays unknown.
         var cuts = element.CutOutSteps;
-        double? volume = BrepMeasures.NodeSolidTotalsCurrent(geometry) is { } total ? total.Volume / BrepMeasures.CubicFeetToCubicMetres : null;
+        double? volume = BrepMeasures.NodeSolidTotalsCurrent(geometry, requireUnassignedMeasure: true) is { } total
+            ? total.Volume / BrepMeasures.CubicFeetToCubicMetres
+            // An own wall GRep without Geometry node ids is node 0, which keeps no integrals: its one shell of flat faces gives the volume.
+            // Several shells may be a body and a void in it, and a negative node or measure is not a body Revit takes.
+            : planar && solids.Count == 1 && geometry.GhostNodes is not { Count: > 0 } && faces.All(face => face.GeometryNode >= 0)
+                && geometry.NodeMeasures?.Any(measure => measure.Volume < 0) != true ? SolidQuantities.OfAllSolids(geometry)?.Volume : null;
         if (wall)
         {
             // Finalization assigns TypeId after archiving. The stored envelope need not equal the sum of vertically arranged layers.
@@ -43,24 +49,33 @@ internal static partial class ElementBuilder
                 ?? (state.WallTypeSweptGridWidthFeet.TryGetValue((uint)typeId, out double swept) ? swept : null);
             // A curtain wall type has neither a basic wall width nor layers, and Revit lists no Volume for its wall.
             if (width != null || (state.CompoundLayers.GetValueOrDefault((uint)typeId)?.Sum(layer => layer.ThicknessFt) > 0))
-                element.SolidSizes = new(volume, planar && width is double validatedWidth ? WallArea(faces, validatedWidth,
+                element.SolidSizes = new(volume, width is double validatedWidth ? WallArea(geometry, validatedWidth,
                     evenSidesOnly: cuts == null || cuts.Exists(step => step.Cutout && step.ClassId == CutoutStepClassId)) : null);
         }
-        else if (slab) element.SolidSizes = SlabSizes(faces, volume, uncut: cuts != null && !cuts.Exists(step => step.Cutout),
+        else if (slab) element.SolidSizes = SlabSizes(geometry, solids, volume, uncut: cuts != null && !cuts.Exists(step => step.Cutout),
             elevations: state.ProjectBasePointElevation() is double z && Math.Abs(z) <= 1e-9);
         // Curved roof surfaces and curved members are not reproduced by Revit's volume in every case.
         // A shell that does not orient as one polyhedron has no exact volume of its own.
         else if (planar && (member || SolidQuantities.OfAllSolids(geometry) != null)) element.SolidSizes = new(volume);
     }
 
-    private static HostSolidSizes? SlabSizes(IReadOnlyList<GeoFace> faces, double? volume, bool uncut, bool elevations)
+    private static HostSolidSizes? SlabSizes(GeometryData geometry, IReadOnlyList<GeoBrepSolid> solids, double? volume,
+        bool uncut, bool elevations)
     {
-        var top = new List<GeoFace>();
-        var bottom = new List<GeoFace>();
+        var faces = geometry.ReadFaces;
+        bool dropUntaken = geometry.GhostNodes is not { Count: > 0 } && geometry.HasTakenFaceNode;
+        HashSet<int>? undrawn = null;
+        var caps = new HashSet<int>();
         const double levelTolerance = 1e-6;
         bool curved = false;
-        foreach (var face in faces)
+        for (int index = 0; index < faces.Count; index++)
         {
+            var face = faces[index];
+            if (!ElementMeshes.IsDrawnFace(face.DisplayFace, dropUntaken))
+            {
+                (undrawn ??= []).Add(index);
+                continue;
+            }
             if (!face.PlaneSurface)
             {
                 if (face.AnalyticCylinderAxis is not { Length: >= 3 } axis || Math.Abs(Math.Abs(axis[2]) - 1) > 1e-9) return null;
@@ -76,10 +91,49 @@ internal static partial class ElementBuilder
                 if (face.InnerVertices is { } holes)
                     foreach (var hole in holes) ExtendZ(hole, ref min, ref max);
                 if (!(max - min <= levelTolerance)) return null;
-                (normal[2] > 0 ? top : bottom).Add(face);
+                caps.Add(index);
             }
             // A slab with a tilted face is shaped or sloped: Revit measures some of those by their top face, not by their solid.
             else if (Math.Abs(normal[2]) > 1e-7) return null;
+        }
+
+        var top = new List<GeoFace>();
+        var bottom = new List<GeoFace>();
+        var placed = new HashSet<int>();
+        // Bound the ray tests for stepped shells across the whole element, including the scans of hole vertices.
+        long remainingRayWork = 1_000_000;
+        foreach (var solid in solids)
+        {
+            // Ignore shells the mesh leaves out. A partially drawn shell cannot certify its cap orientation or area.
+            if (undrawn != null && solid.FaceIndices.Any(undrawn.Contains))
+            {
+                if (solid.FaceIndices.All(undrawn.Contains)) continue;
+                return volume is double known ? new(known) : null;
+            }
+            var own = solid.FaceIndices.Where(caps.Contains).ToList();
+            if (own.Count == 0) continue;
+            // With vertical sides and exactly two cap levels, any upper cap faces up and any lower cap faces down,
+            // regardless of subdivision or winding. Only stepping needs a ray through each face.
+            double lowerCap = own.Min(CapElevation), upperCap = own.Max(CapElevation);
+            bool twoLevels = upperCap > lowerCap + levelTolerance
+                && own.All(index => CapElevation(index) == lowerCap || CapElevation(index) == upperCap);
+            List<GeoFace>? steppedCaps = null;
+            if (!twoLevels)
+            {
+                steppedCaps = own.Select(index => faces[index]).ToList();
+                long vertices = steppedCaps.Sum(face => (long)face.OuterVertices!.Count
+                    + (face.InnerVertices?.Sum(loop => (long)loop.Count) ?? 0));
+                if (vertices > remainingRayWork / own.Count) return volume is double known ? new(known) : null;
+                remainingRayWork -= vertices * own.Count;
+            }
+            foreach (int index in own)
+            {
+                if (!placed.Add(index)) continue;
+                var face = faces[index];
+                bool? up = steppedCaps == null ? CapElevation(index) == upperCap : LooksUp(face, steppedCaps);
+                if (up == null) return null;
+                (up.Value ? top : bottom).Add(face);
+            }
         }
         if (top.Count == 0 || bottom.Count == 0) return null;
 
@@ -102,6 +156,8 @@ internal static partial class ElementBuilder
             if (elevations) (high, low) = (z1, z0);
         }
         return new(volume, area, perimeter, thickness, high, low);
+
+        double CapElevation(int index) => faces[index].OuterVertices![0][2];
 
         static double? Level(List<GeoFace> side)
         {
@@ -130,12 +186,59 @@ internal static partial class ElementBuilder
         }
     }
 
-    /// <summary>The larger side of a wall: the one pair of parallel vertical planes the width of its type apart.</summary>
-    private static double? WallArea(IReadOnlyList<GeoFace> faces, double width, bool evenSidesOnly)
+    /// <summary>Whether a horizontal face of a solid whose other faces are vertical looks up: an even number of its horizontal faces
+    /// is above a point inside the face. The winding of a decoded face does not say this. Null when no point inside is found.</summary>
+    private static bool? LooksUp(GeoFace face, List<GeoFace> caps)
     {
-        var sides = new List<(double[] Normal, GeoFace Face, double Area)>();
-        foreach (var face in faces)
+        // A line along X through the middle of the widest band between two vertex rows of the face: no edge ends on it.
+        double low = face.OuterVertices!.Min(point => point[1]), high = face.OuterVertices!.Max(point => point[1]);
+        var rows = caps.SelectMany(Loops).SelectMany(loop => loop).Select(point => point[1])
+            .Where(row => row >= low && row <= high).Order().ToList();
+        double y = low, band = 0;
+        for (int i = 1; i < rows.Count; i++)
+            if (rows[i] - rows[i - 1] > band) (y, band) = ((rows[i] + rows[i - 1]) / 2, rows[i] - rows[i - 1]);
+
+        // The point is in the middle of the widest stretch of that line that lies in the face and that no edge crosses.
+        var cuts = caps.SelectMany(other => Crossings(other, y)).Order().ToList();
+        var own = Crossings(face, y).Order().ToList();
+        double x = 0, stretch = 0;
+        int passed = 0;
+        for (int i = 1; i < cuts.Count; i++)
         {
+            double gap = cuts[i] - cuts[i - 1];
+            if (!(gap > stretch)) continue;
+            double mid = (cuts[i] + cuts[i - 1]) / 2;
+            while (passed < own.Count && own[passed] <= mid) passed++;
+            if ((own.Count - passed) % 2 == 1) (x, stretch) = (mid, gap);
+        }
+        if (stretch == 0) return null;
+        double height = face.OuterVertices![0][2] + 1e-6;
+        return caps.Count(other => other.OuterVertices![0][2] > height && Covers(Crossings(other, y), x)) % 2 == 0;
+
+        static IEnumerable<List<double[]>> Loops(GeoFace face) => (face.InnerVertices ?? []).Prepend(face.OuterVertices!);
+
+        static IEnumerable<double> Crossings(GeoFace face, double y)
+        {
+            foreach (var loop in Loops(face))
+                for (int i = 0; i < loop.Count; i++)
+                {
+                    double[] a = loop[i], b = loop[(i + 1) % loop.Count];
+                    if (a[1] > y != b[1] > y) yield return a[0] + (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]);
+                }
+        }
+
+        static bool Covers(IEnumerable<double> crossings, double x) => crossings.Count(cut => cut > x) % 2 == 1;
+    }
+
+    /// <summary>The larger side of a wall: the one pair of parallel vertical planes the width of its type apart.</summary>
+    private static double? WallArea(GeometryData geometry, double width, bool evenSidesOnly)
+    {
+        bool dropUntaken = geometry.GhostNodes is not { Count: > 0 } && geometry.HasTakenFaceNode;
+        var sides = new List<(double[] Normal, GeoFace Face, double Area)>();
+        foreach (var face in geometry.ReadFaces)
+        {
+            if (!ElementMeshes.IsDrawnFace(face.DisplayFace, dropUntaken)) continue;
+            if (!face.PlaneSurface || face.CurvedSurface) return null;
             if (BrepMeasures.FaceUnitNormal(face) is not { } normal || BrepMeasures.NetFaceArea(face) is not { } area) return null;
             if (Math.Abs(normal[2]) <= 1e-6) sides.Add((normal, face, area));
         }

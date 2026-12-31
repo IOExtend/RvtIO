@@ -213,4 +213,44 @@ public class BasicWallTypeThicknessTests
             .Read(type, isType: true), property => property.Name == "Width");
         Assert.Equal("114.3 mm", width.Value.Text);
     }
+
+    // The width of a type is its own decoded width, not the extent of its layer grid from the origin.
+    [Fact]
+    public void TheWidthOfATypeIsItsOwnWidthNotItsLayerGrid()
+    {
+        var state = new ParsingState();
+        state.SystemTypeRoots[500] = (1, 512, null);
+        state.OwnSourceBasicWallWidths[500] = 1.5;
+        state.WallTypeLayerGridWidthFeet[500] = 0.5;
+        var type = new Element { Id = 500, CategoryId = -2000011, NativeRootClassName = "BasicWallType" };
+        ElementBuilder.ApplyBasicWallTypeThickness([type], state);
+        Assert.Equal(1.5, type.ValidatedBasicWallTypeWidthFeet);
+    }
+
+    // A swept grid gives no width of a type: its thickness is not validated, and its layer grid is no width of the type.
+    [Fact]
+    public void ASweptGridGivesNoWidthOfATypeWithoutItsOwnWidth()
+    {
+        var state = new ParsingState();
+        state.SystemTypeRoots[500] = (1, 512, null);
+        state.WallTypeSweptGridWidthFeet[500] = 1.5;
+        state.WallTypeLayerGridWidthFeet[500] = 0.5;
+        var type = new Element { Id = 500, CategoryId = -2000011, NativeRootClassName = "BasicWallType" };
+        ElementBuilder.ApplyBasicWallTypeThickness([type], state);
+        Assert.Null(type.ValidatedBasicWallTypeWidthFeet);
+    }
+
+    // The unset sentinel of a double is no width of a type, with or without a grid.
+    [Theory]
+    [InlineData(1e30)]
+    [InlineData(-1e30)]
+    public void AnUnsetWidthOfATypeIsNotAWidth(double value)
+    {
+        var state = new ParsingState();
+        state.SystemTypeRoots[500] = (1, 512, null);
+        state.OwnSourceBasicWallWidths[500] = value;
+        var type = new Element { Id = 500, CategoryId = -2000011, NativeRootClassName = "BasicWallType" };
+        ElementBuilder.ApplyBasicWallTypeThickness([type], state);
+        Assert.Null(type.ValidatedBasicWallTypeWidthFeet);
+    }
 }

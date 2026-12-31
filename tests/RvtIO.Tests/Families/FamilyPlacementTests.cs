@@ -1,3 +1,4 @@
+using RvtIO.BuiltIns;
 using RvtIO.Families;
 using RvtIO.Model;
 using Xunit;
@@ -446,6 +447,29 @@ public class FamilyPlacementTests
         Assert.Equal(new[] { 1.5, 2, 2.5 }, placements.Select(placement => Math.Round(Solved(model, width: 3)[placement.Origin[0]], 9)));
         var moved = FamilySolver.Solve(model, new Dictionary<long, double> { [100] = 8, [101] = 2 });
         Assert.Equal("unverified-anchor", moved.Refusal?.Code);
+    }
+
+    // In an array that holds its last member, another count moves the members between: a type that hides them all may give one
+    // only while no relation reads where such a member stands.
+    [Theory]
+    [InlineData(true, 64, true)]
+    [InlineData(true, 63, false)]
+    [InlineData(false, 63, true)]
+    public void AHiddenArrayTakesAnotherCountOnlyWhereNothingReadsAMemberThatWouldMove(bool lastHeld, int aligned, bool taken)
+    {
+        const int Shows = 105;
+        var records = Arrayed([0, 1.5, 3], lastHeld, SyntheticFamily.Alignment(62, 0, (1, 0, -1), (Instance, 1, -1)),
+            SyntheticFamily.Alignment(65, 0, (3, 0, -1), (aligned, 1, -1)));
+        var model = Built(records with
+        {
+            Associations =
+                [.. records.Associations, .. Members.Select(id => new FamilyAssociation(id, (long)BuiltInParameter.IS_VISIBLE_PARAM, Shows))],
+        });
+        var family = new FamilyPreparation(model, new Dictionary<(int ElementId, FamilyFaceKey Face), RvtIO.Model.GeoFace>(), [], null);
+
+        var refusal = family.UnstoredCount(new Dictionary<long, double> { [102] = lastHeld ? 2 : 5, [Shows] = 0 });
+
+        Assert.Equal(taken, refusal == null);
     }
 
     // No array of Revit has one member, which spaces nothing: such a record is refused, not read past its members.

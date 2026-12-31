@@ -205,12 +205,12 @@ public class WideSceneMetadataTests
         Assert.Equal(related, element.ReadParameters.SingleOrDefault(parameter => parameter.Id == -1001713)?.Value);
     }
 
-    // A framing member on an arc drive curve: the scene reader asks for the curve length without the curve-length option,
-    // so the radius of the stored GArc must still be kept for the System Length of the member.
+    // Scene alone must keep the radius of a circular driver but not report the chord sum of an elliptical driver.
     [Theory]
-    [InlineData(true, "1219.2 mm")]
-    [InlineData(false, null)]
-    public void FramingOnAnArcKeepsTheLengthOfItsStoredDriveCurveForTheScene(bool scene, string? expectedLength)
+    [InlineData(true, false, "1219.2 mm")]
+    [InlineData(false, false, null)]
+    [InlineData(true, true, null)]
+    public void FramingReportsOnlyExactDriveCurveLengthInScene(bool scene, bool ellipse, string? expectedLength)
     {
         var schema = new SchemaDocument
         {
@@ -222,6 +222,7 @@ public class WideSceneMetadataTests
                 new SchemaClass(62, "CurveDriver", 0, 1, [Field("m_pCrv", 14, 1)], []),
                 new SchemaClass(63, "GCurve", 0, 1, [new SchemaField("m_endParams", 7, 16, 0, 2, null, null, null)], []),
                 new SchemaClass(64, "GArc", 63, 1, [Field("m_radius", 7)], []),
+                new SchemaClass(65, "GEllipse", 63, 1, [Field("m_xLen", 7), Field("m_yLen", 7)], []),
             ],
         };
         var reader = new WideNativeParams(schema, captureSceneMetadata: scene);
@@ -229,9 +230,10 @@ public class WideSceneMetadataTests
         using var writer = new BinaryWriter(payload);
         writer.Write((ushort)61);
         Pointer(62);                    // m_pCurveDriver, queued
-        Pointer(64);                    // m_pCrv of the driver, queued
-        writer.Write(0d); writer.Write(1d);   // m_endParams of the arc: one radian
-        writer.Write(4d);               // m_radius: 4 ft
+        Pointer(ellipse ? (ushort)65 : (ushort)64);  // m_pCrv of the driver, queued
+        writer.Write(0d); writer.Write(ellipse ? 2 * Math.PI : 1d);
+        writer.Write(ellipse ? 100d : 4d);          // major semiaxis or circle radius, in feet
+        if (ellipse) writer.Write(50d);
         byte[] data = payload.ToArray();
         var walk = reader.Walker.Run(data, 0, data.Length, 61, trackQueueLinks: true);
 

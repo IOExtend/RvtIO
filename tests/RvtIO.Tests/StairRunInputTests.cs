@@ -145,11 +145,11 @@ public class StairRunInputTests
         BitConverter.GetBytes(-1).CopyTo(bytes, positions["-1/m_demolishedPhaseId"]);
         Assert.Equal(new(42, 43, 7.5, 11, -1), Landing(bytes));
 
-        // the record of another class, one that ends before the elevation, and an elevation that is no number
+        // A different class, a truncated elevation and a self-referential stair are not owned landing records.
         Assert.Null(TfBlockDeserializer.ExtractStairLandingInput(bytes, 0, BitConverter.ToUInt32(bytes, 8), 3708));
         byte[] shortened = bytes[..(positions["-1/m_baseElevation"] + 4)].Concat(new byte[4]).ToArray(); Frame(shortened);
         Assert.Null(Landing(shortened));
-        BitConverter.GetBytes(double.NaN).CopyTo(bytes, positions["-1/m_baseElevation"]);
+        BitConverter.GetBytes(42).CopyTo(bytes, positions["-1/m_stairsId"]);
         Assert.Null(Landing(bytes));
 
         static TfBlockDeserializer.StairLandingInput? Landing(byte[] bytes)

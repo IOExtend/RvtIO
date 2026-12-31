@@ -1,6 +1,7 @@
 using RvtIO.Internal;
 using RvtIO.Model;
 using RvtIO.Parsing;
+using RvtIO.Scene;
 using Xunit;
 
 namespace RvtIO.Tests;
@@ -29,6 +30,32 @@ public class OwnSchemaRailingLengthTests
     }
 
     private static Element Rail() => new() { Id = Railing, CategoryId = -2000126 };
+
+    [Theory]
+    [InlineData(1, Railing, 10, "3048 mm")]
+    [InlineData(2, Railing, 10, null)]
+    [InlineData(1, Railing, 1e30, null)]
+    [InlineData(1, Railing, -10, null)]
+    [InlineData(1, 7, 10, null)]
+    public void SceneListsOnlyAValidatedRailingLength(int symbolRoots, int backlink, double feet, string? expected)
+    {
+        var state = State(true);
+        state.OwnedElementClassRoots[Symbol] = new(symbolRoots, 492);
+        var symbol = state.NativeParams[Symbol]!;
+        symbol.DoubleFields["492:m_approxLength"] = feet;
+        symbol.Fields["492:m_baseRailingId"] = backlink;
+        symbol.Fields["m_baseRailingId"] = backlink;
+        symbol.DoubleFields["m_approxLength"] = feet;
+        var railing = Rail();
+        var info = new RevitFileInfo { Elements = [railing] };
+
+        ElementBuilder.PostProcess(info, state, sceneOnly: true);
+
+        var length = new SceneParameters(RvtDocument.FromInfo(info)).Read(railing, isType: false)
+            .SingleOrDefault(property => property.Name == "Length");
+        Assert.Equal(expected, length?.Value.Text);
+        Assert.Equal(expected == null ? null : (double?)feet, railing.ValidatedRailingLengthFeet);
+    }
 
     [Fact]
     public void ApplyValidatedRailingLengths_OfAnOwnSchemaFile_ReadsTheStoredSymbolLength()

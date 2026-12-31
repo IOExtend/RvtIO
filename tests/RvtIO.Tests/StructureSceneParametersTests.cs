@@ -57,6 +57,22 @@ public class StructureSceneParametersTests
         Assert.Equal(names, string.Join(" ", Read(panel).Select(property => property.Name)));
     }
 
+    // the unset sentinel of a double is a finite number, and no side of a cell
+    [Theory]
+    [InlineData("898:m_width")]
+    [InlineData("898:m_height")]
+    public void ACellWithAnUnsetSideGivesNoSize(string unset)
+    {
+        var native = new TfBlockDeserializer.NativeParams();
+        native.Fields["898:m_isRect"] = 1;
+        native.DoubleFields["898:m_width"] = 4;
+        native.DoubleFields["898:m_height"] = 5;
+        native.DoubleFields[unset] = 1e30;
+        var panel = new Element { Id = 1, CategoryId = (int)BuiltInCategory.OST_CurtainWallPanels, InstanceSymbolId = 2 };
+        ElementBuilder.ApplyCurtainPanelCells([panel], new FastMap<uint, TfBlockDeserializer.NativeParams> { [2] = native });
+        Assert.Null(panel.CurtainCellSize);
+    }
+
     [Theory]
     [InlineData(3607, -1, 1, "Work Plane=<not associated>;Orientation=Horizontal")]
     [InlineData(3607, 7, 0, "Orientation=Normal")]
@@ -107,20 +123,20 @@ public class StructureSceneParametersTests
     }
 
     [Theory]
-    [InlineData(5, 10, 10d)]
-    // the symbol of another railing, and a length that needs the path
-    [InlineData(6, 10, null)]
-    [InlineData(5, -10, null)]
-    public void RailingHasTheLengthItsSymbolKeeps(int railing, double length, double? expected)
+    // the unset value of a slot does not stand in the way of the drive line
+    [InlineData(1e30, false, "3048 mm")]
+    [InlineData(8d, false, "2438.4 mm")]
+    // neither does an estimate
+    [InlineData(8d, true, "3048 mm")]
+    public void OnlyAnExactStoredLengthTakesPrecedenceOverTheDriveLine(double stored, bool approximate, string expected)
     {
-        var own = new TfBlockDeserializer.NativeParams();
-        own.Fields["m_baseRailingSymbolId"] = 6;
-        var symbol = new TfBlockDeserializer.NativeParams();
-        symbol.Fields["m_baseRailingId"] = railing;
-        symbol.DoubleFields["m_approxLength"] = length;
-        var element = new Element { Id = 5 };
-        ElementBuilder.ApplySceneCurveFacts([element], new FastMap<uint, TfBlockDeserializer.NativeParams> { [5] = own, [6] = symbol });
-        Assert.Equal(expected, element.LocationLength);
+        var native = new TfBlockDeserializer.NativeParams();
+        Line(native, "87:m_pCrv", 2, 12);
+        var length = Stored(BuiltInParameter.CURVE_ELEM_LENGTH, stored);
+        length.IsApproximate = approximate;
+        var wall = new Element { Id = 1, NativeRootClassName = "SWall", Parameters = [length] };
+        ElementBuilder.ApplySceneCurveFacts([wall], new FastMap<uint, TfBlockDeserializer.NativeParams> { [1] = native });
+        Assert.Equal(expected, Assert.Single(Read(wall), property => property.Name == "Length").Text);
     }
 
     [Theory]

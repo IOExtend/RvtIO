@@ -394,6 +394,9 @@ internal sealed record FamilyInstanceRecord(int Id, int SymbolId, int MasterSymb
 internal sealed record FamilySymbolRecord(int Id, long FamilyId, IReadOnlyList<FamilyAssociation> Associations,
     IReadOnlyDictionary<int, FamilyLocalPlane> Planes)
 {
+    /// <summary>The bindings before idle texts were removed, when pruning removed any.</summary>
+    internal IReadOnlyList<FamilyAssociation>? OriginalAssociations { get; init; }
+
     /// <summary>The name of the symbol, which is the name of the type of its loaded family it stands for; null when the file gives none.</summary>
     public string? Name { get; init; }
 
@@ -493,6 +496,9 @@ internal sealed record FamilyRecords(IReadOnlyList<FamilyDimensionRecord> Dimens
     /// <summary>The connectors on reference planes, on sketch lines or on the loop of edges of a face that a dimension names. Null
     /// when that is not read.</summary>
     public IReadOnlyDictionary<int, FamilyConnectorRecord>? Connectors { get; init; }
+
+    /// <summary>The local keys of the decoded group types of this family.</summary>
+    public IReadOnlySet<int> GroupTypeIds { get; init; } = new HashSet<int>();
 
     /// <summary>What the relations that <see cref="FamilyEmptyContent.HideInstances"/> left out, because they only placed an instance no type
     /// shows, name besides that instance. Each of those has to stand where it does without them (the model builder checks it): a

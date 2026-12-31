@@ -10,7 +10,7 @@ internal sealed partial class WideNativeParams
     private const string JoinedHost = "ifc:joined-host";
     private const string WallFunction = "ifc:wall-function";
     private const string WallCrossSection = "ifc:wall-cross-section";
-    private const string VerticalStructure = "ifc:vertical-structure";
+    private const string VerticalStructure = HostStructureKeyPrefix + "m_oVertRegStructure";
     private const string GridSegments = "ifc:wall-grid-segments";
     private const string OwnSymbolInfo = "ifc:own-symbol-info";
     private const string StairType = "ifc:stair-type";
@@ -37,7 +37,6 @@ internal sealed partial class WideNativeParams
         ("PairBaseGStep", "m_otherId") => JoinedHost,
         ("WallType", "m_function") => WallFunction,
         ("VWall", "m_wallCrossSection") => WallCrossSection,
-        ("CompoundStructure", "m_oVertRegStructure") => VerticalStructure,
         ("RectangularGrid", "m_segments") => GridSegments,
         ("Symbol", "m_symbolInfo") => OwnSymbolInfo,
         ("StairsElement", "m_typeId") => StairType,

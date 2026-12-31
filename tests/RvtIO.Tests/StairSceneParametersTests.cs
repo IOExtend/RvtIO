@@ -52,17 +52,104 @@ public class StairSceneParametersTests
         Assert.Equal(expected, Read(member, assembly, new Element { Id = 3, Name = "Wall 29", NativeRootClassName = "AssemblyType" }));
     }
 
-    [Fact]
-    public void LandingListsItsHeightAboveTheStairAndTheThicknessOfItsType()
+    [Theory]
+    [InlineData(7.5, ";Relative Height=1371.6 mm")]
+    [InlineData(double.NaN, "")]
+    [InlineData(double.PositiveInfinity, "")]
+    [InlineData(1e30, "")]
+    public void LandingListsPhasesAndTypeThicknessWithoutDependingOnItsElevation(double elevation, string height)
     {
-        var landing = new Element { Id = 1, Parameters = [Stored(BuiltInParameter.ELEM_TYPE_PARAM, 3)], SerializedStairLandingInput = new(1, 2, 6, null, -1) };
+        var (bytes, positions) = StairRunInputTests.Build(rootClass: 3686);
+        BitConverter.GetBytes(elevation).CopyTo(bytes, positions["-1/m_baseElevation"]);
+        BitConverter.GetBytes(11).CopyTo(bytes, positions["-1/m_createdPhaseId"]);
+        BitConverter.GetBytes(-1).CopyTo(bytes, positions["-1/m_demolishedPhaseId"]);
+        var landing = new Element { Id = 42, Parameters = [Stored(BuiltInParameter.ELEM_TYPE_PARAM, 3)],
+            SerializedStairLandingInput = TfBlockDeserializer.ExtractStairLandingInput(bytes, 0, BitConverter.ToUInt32(bytes, 8), 3686) };
+        var stair = new Element
+        {
+            Id = 43, Parameters = [Stored(BuiltInParameter.STAIRS_BASE_LEVEL_PARAM, 4), Stored(BuiltInParameter.STAIRS_BASE_OFFSET, 1d)],
+        };
+        var type = new Element { Id = 3, SerializedStairLandingType = new(Monolithic: true, Thickness: 0.5, Material: -1, SameAsRun: true) };
+        var level = new Element { Id = 4, Parameters = [Stored(BuiltInParameter.LEVEL_ELEV, 2d)] };
+        var phase = new Element { Id = 11, Name = "Construction", CategoryId = (int)BuiltInCategory.OST_Phases };
+        Assert.Equal($"Phase Created=Construction;Phase Demolished=None{height};Total Thickness=152.4 mm", Read(landing, stair, type, level, phase));
+    }
+
+    [Theory]
+    [InlineData(null, "1219.2 mm|152.4 mm|1524 mm|0 mm|1524 mm|76.2 mm")]
+    [InlineData("m_extendBelowBase", "1219.2 mm|152.4 mm|1524 mm|0 mm|1524 mm|-")]
+    [InlineData("m_actualRunWidth", "-|152.4 mm|1524 mm|0 mm|1524 mm|76.2 mm")]
+    // no riser or height follows from an unset elevation, although ten risers would bring it back into the range of a length
+    [InlineData("m_topElevation", "1219.2 mm|-|-|0 mm|-|76.2 mm")]
+    [InlineData("m_bottomElevation", "1219.2 mm|-|-|-|-|-")]
+    public void UnsetDimensionOfARunRecordIsNotListed(string? unset, string expected)
+    {
+        var (bytes, positions) = StairRunInputTests.Build();
+        void Number(string field, double value) => BitConverter.GetBytes(value).CopyTo(bytes, positions["-1/" + field]);
+        Number("m_bottomElevation", 0);
+        Number("m_topElevation", 5);
+        Number("m_actualRunWidth", 4);
+        Number("m_extendBelowBase", 0.25);
+        if (unset != null) Number(unset, 1e30);
+        BitConverter.GetBytes(10).CopyTo(bytes, positions["-1/m_topRiserIndex"]);
+        BitConverter.GetBytes(0).CopyTo(bytes, positions["-1/m_baseRiserIndex"]);
+        bytes[positions["-1/m_beginWithRiser"]] = 1;
+        var run = new Element { Id = 42, SerializedStairRunInput = TfBlockDeserializer.ExtractStairRunInput(bytes, 0, BitConverter.ToUInt32(bytes, 8), 3708) };
+        var stair = new Element
+        {
+            Id = 43, Parameters = [Stored(BuiltInParameter.STAIRS_BASE_LEVEL_PARAM, 4), Stored(BuiltInParameter.STAIRS_BASE_OFFSET, 0d)],
+        };
+        var level = new Element { Id = 4, Parameters = [Stored(BuiltInParameter.LEVEL_ELEV, 0d)] };
+        var values = Read(run, stair, level).Split(';').Select(property => property.Split('=')).ToDictionary(pair => pair[0], pair => pair[1]);
+        Assert.Equal(expected, string.Join("|", new[]
+        {
+            "Actual Run Width", "Actual Riser Height", "Run Height", "Relative Base Height", "Relative Top Height", "Extend Below Riser Base",
+        }.Select(name => values.GetValueOrDefault(name, "-"))));
+    }
+
+    [Theory]
+    [InlineData(4d, true)]
+    [InlineData(double.NaN, false)]
+    public void RunPhasesDoNotDependOnDecodingTheDimensions(double width, bool hasWidth)
+    {
+        var (bytes, positions) = StairRunInputTests.Build();
+        BitConverter.GetBytes(width).CopyTo(bytes, positions["-1/m_actualRunWidth"]);
+        BitConverter.GetBytes(11).CopyTo(bytes, positions["-1/m_createdPhaseId"]);
+        BitConverter.GetBytes(-1).CopyTo(bytes, positions["-1/m_demolishedPhaseId"]);
+        var input = TfBlockDeserializer.ExtractStairRunInput(bytes, 0, BitConverter.ToUInt32(bytes, 8), 3708);
+        Assert.NotNull(input);
+        Assert.Equal((11, -1), (input.CreatedPhaseId, input.DemolishedPhaseId));
+        var run = new Element { Id = 42, SerializedStairRunInput = input };
+        string values = Read(run, new Element { Id = 11, Name = "Construction", CategoryId = (int)BuiltInCategory.OST_Phases });
+        Assert.Contains("Phase Created=Construction", values);
+        Assert.Contains("Phase Demolished=None", values);
+        Assert.Equal(hasWidth, values.Contains("Actual Run Width=1219.2 mm", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void UnsetDimensionOfAStairOrLandingIsNotListed()
+    {
+        var landing = new Element { Id = 1, Parameters = [Stored(BuiltInParameter.ELEM_TYPE_PARAM, 3)], SerializedStairLandingInput = new(1, 2, 1e30, null, -1) };
         var stair = new Element
         {
             Id = 2, Parameters = [Stored(BuiltInParameter.STAIRS_BASE_LEVEL_PARAM, 4), Stored(BuiltInParameter.STAIRS_BASE_OFFSET, 1d)],
         };
-        var type = new Element { Id = 3, SerializedStairLandingType = new(Monolithic: true, Thickness: 0.5, Material: -1, SameAsRun: true) };
+        var type = new Element { Id = 3, SerializedStairLandingType = new(Monolithic: true, Thickness: 1e30, Material: -1, SameAsRun: true) };
         var level = new Element { Id = 4, Parameters = [Stored(BuiltInParameter.LEVEL_ELEV, 2d)] };
-        Assert.Equal("Phase Demolished=None;Relative Height=914.4 mm;Total Thickness=152.4 mm", Read(landing, stair, type, level));
+        Assert.Equal("Phase Demolished=None", Read(landing, stair, type, level));
+
+        // an unset base offset gives the stair no base
+        landing.SerializedStairLandingInput = new(1, 2, 6, null, -1);
+        stair.Parameters = [Stored(BuiltInParameter.STAIRS_BASE_LEVEL_PARAM, 4), Stored(BuiltInParameter.STAIRS_BASE_OFFSET, 1e30)];
+        Assert.Equal("Phase Demolished=None", Read(landing, stair, type, level));
+
+        var runType = new Element { Id = 5, SerializedStairRunType = new(true, 1e30, -1, 9, 9, -1, -1, -1, -1, -1, 1e30, 1e30) };
+        Assert.DoesNotContain("mm", Read(runType, isType: true));
+        Assert.DoesNotContain("mm", Read(type, isType: true));
+
+        var run = new Element { Id = 6, SerializedStairRunInput = new(6, 7, TfBlockDeserializer.StairRunStyle.Straight, [],
+            new(BottomElevation: 0, TopElevation: 5, ActualRunWidth: 1e30, BaseRiserIndex: 0, TopRiserIndex: 10)) };
+        Assert.Equal("", Read(run, new Element { Id = 7, SerializedActualTreadDepthFeet = 1e30 }));
     }
 
     [Theory]

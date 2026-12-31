@@ -55,6 +55,20 @@ public class MullionSymbolLengthTests
         Assert.All(type.Parameters.Where(p => p.Id is -1007362 or -1007361 or -1002107), p => Assert.True(p.FromNativeFields && p.HasRevitValue));
     }
 
+    // The wide axis is used only when the walker proved that both trims of its first reference are null (the walk tests).
+    [Fact]
+    public void AProvenWideAxisIsTheLengthOverThePlainAxis()
+    {
+        var own = Axis();
+        own.DoubleFields[WideNativeParams.MullionAxisKey + ".endParams@0"] = 0;
+        own.DoubleFields[WideNativeParams.MullionAxisKey + ".endParams@1"] = 4;
+        for (int axis = 0; axis < 3; axis++) own.DoubleFields[WideNativeParams.MullionAxisKey + ".dirVec@" + axis] = axis == 2 ? 1 : 0;
+        var mullion = new Element { Id = 10, CategoryId = -2000171, InstanceSymbolId = 20 };
+        ElementBuilder.ApplyMullionSymbolLength([mullion], new FastMap<uint, TfBlockDeserializer.NativeParams> { [20] = own });
+        Assert.Equal(4d, mullion.MullionAxisLength);
+        Assert.Equal(4d, Assert.Single(mullion.Parameters).Value);
+    }
+
     [Fact]
     public void Apply_UsesOwnSymbolAndReplacesApproximateLength()
     {
