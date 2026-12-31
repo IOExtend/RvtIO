@@ -37,14 +37,17 @@ public class CurtainAuxiliaryFieldTests
     // Vertical (0) and horizontal (1) of the driver; the queued pair of a wall whose driver was not read is the other way round,
     // and a basic wall can queue a pair without having a grid.
     [Theory]
-    [InlineData("368", 2559, 5, 4)]
-    [InlineData("369", 2559, 4, 5)]
-    [InlineData("369", 512, null, null)]
-    public void NumbersOfAWallGoToTheirGrids(string source, int typeClass, int? vertical, int? horizontal)
+    [InlineData(3524, "368", 2559, 5, 4)]
+    [InlineData(3524, "369", 2559, 4, 5)]
+    [InlineData(3524, "369", 512, null, null)]
+    [InlineData(361, "368", 2559, 5, 4)]
+    [InlineData(361, "369", 2559, 4, 5)]
+    [InlineData(361, "369", 512, null, null)]
+    public void NumbersOfAWallGoToTheirGrids(ushort wallClass, string source, int typeClass, int? vertical, int? horizontal)
     {
         var state = new ParsingState();
-        state.ElemClassIdx[102] = 3524;
-        state.SystemOccurrenceTypeIds[102] = (1, 3524, 7);
+        state.ElemClassIdx[102] = wallClass;
+        state.SystemOccurrenceTypeIds[102] = (1, wallClass, 7);
         state.SystemTypeRoots[7] = (1, (ushort)typeClass, null);
         var native = state.NativeParams[102] = new TfBlockDeserializer.NativeParams();
         for (int i = 0; i < 2; i++)
@@ -55,7 +58,9 @@ public class CurtainAuxiliaryFieldTests
             native.DoubleFields[$"{source}#{i}:m_origin"] = 35 - i;
         }
         var wall = new Element { Id = 102, CategoryId = -2000011 };
-        ElementBuilder.ApplyNativeParams(new RevitFileInfo { Elements = [wall] }, state);
+        var info = new RevitFileInfo { Elements = [wall] };
+        ElementBuilder.ApplyNativeParams(info, state);
+        ElementBuilder.PruneNativeFieldTableOutsideDomains(info, state.ElemClassIdx);
 
         object? Value(int id) => wall.ReadParameters.FirstOrDefault(parameter => parameter.Id == id)?.Value;
         foreach (var (verticalId, horizontalId, offset) in new[] { (-1013306, -1013307, 0), (-1013304, -1013305, 10) })

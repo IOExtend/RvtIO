@@ -10,8 +10,8 @@ public class FamilySymbolStringTests
     public void NumberThatIsNoBuiltInParameterIsNotTakenForTheKeyOfAString()
     {
         const int builtIn = (int)BuiltInParameter.ALL_MODEL_TYPE_COMMENTS;
-        var bytes = new MemoryStream();
-        var writer = new BinaryWriter(bytes);
+        using var bytes = new MemoryStream();
+        using var writer = new BinaryWriter(bytes);
         // [length][text][-1][marker][zeros][-1][key]; -62645 heads a data type id in the same shape
         foreach (var (key, text) in new[] { (builtIn, "Note"), (-62645, "autodesk.spec.aec:number-1.0.0"), (100001, "Own") })
         {

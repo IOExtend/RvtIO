@@ -43,6 +43,7 @@ namespace RvtIO.Model
             internal ushort? TypeClassId;
             internal Internal.StairComponentSource.CoreComponent[]? Core;
             internal int[]? CopyLevelIds;
+            internal bool SceneCopiesUnverified;
             internal Parsing.TfBlockDeserializer.StairRunInput? RunInput;
             internal string? OccurrenceName;
             internal List<Parameter>? NameParameters;
@@ -2249,6 +2250,14 @@ namespace RvtIO.Model
         {
             get => _stairs?.CopyLevelIds;
             set => StairDataForWrite(value is not null)?.CopyLevelIds = value;
+        }
+
+        /// <summary>A competing root could not be ruled out; keep the stored levels for IFC, but do not repeat scene geometry.</summary>
+        [JsonIgnore]
+        internal bool StairSceneCopiesUnverified
+        {
+            get => _stairs?.SceneCopiesUnverified ?? false;
+            set => StairDataForWrite(value)?.SceneCopiesUnverified = value;
         }
 
         /// <summary>Single complete own run graph's native style and cached API path

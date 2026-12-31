@@ -691,80 +691,160 @@ public class ElementMeshesTests
         Assert.Equal(new MeshVector(7, 0, 0), Assert.Single(elements[3].Placements).Transform.Origin);
     }
 
-    /// <summary>The stair of <see cref="MultistoryStair"/> on the levels 10 and 11, where level 11 has no stored elevation and a wall
-    /// based on it starts at 42 ft. Its base offset is <paramref name="offset"/>, or not read when it is null;
-    /// <paramref name="unavailable"/> marks a slot the file has no value for.</summary>
-    private static RvtDocument WallLevelledStair(double? offset, bool unavailable)
+    /// <summary>The stair of <see cref="MultistoryStair"/> on the levels 10 and 11, where one wall based on level 11 starts at each
+    /// of <paramref name="bottoms"/>. The base offset of the walls is <paramref name="offset"/>, or not read when it is null;
+    /// <paramref name="unavailable"/> marks a slot the file has no value for. Level 11 has no stored elevation unless
+    /// <paramref name="stored"/> keeps its 22.5 ft.</summary>
+    private static RvtDocument WallLevelledStair(double? offset, bool unavailable, bool stored, params double[] bottoms)
     {
         var document = MultistoryStair(10, 11);
         var info = document.RawData;
-        info.Elements.Single(element => element.Id == 11).Parameters.Clear();
-        var wallParameters = new List<Parameter> { new() { Id = -1001107, Value = 11 } };
-        if (offset is double value)
-            wallParameters.Add(new Parameter { Id = -1001108, StorageType = StorageType.Double, Value = value, HasNoRevitValue = unavailable });
-        info.Elements.Add(new Element
-        {
-            Id = 6, CategoryId = -2000011, Category = "OST_Walls",
-            Geometry = new GeometryData { BoundingBox = [0, 0, 42, 1, 1, 52] },
-            Parameters = wallParameters,
-        });
-        ElementBuilder.ApplyComputedHeights(info, null);
-        return document;
-    }
-
-    [Theory]
-    [InlineData(null, false, false)]  // the offset is not read: the wall is taken to start at 42 ft, which the file does not store
-    [InlineData(19.5, false, false)]  // one wall with its offset read is not enough: its bottom may have moved from the offset
-    [InlineData(0.0, false, false)]   // a stored zero of one wall is not enough either
-    [InlineData(0.0, true, false)]    // a zero the file has no value for is an assumed offset
-    public void AStairIsRepeatedOnALevelOnlyWhenItsElevationIsStoredOrRead(double? offset, bool unavailable, bool copied)
-    {
-        var document = WallLevelledStair(offset, unavailable);
-        var elements = ElementMeshes.Extract(document).Elements.ToDictionary(element => element.ElementId);
-
-        // The level reports the elevation the wall suggests either way; only the copy depends on the votes being trusted.
-        double elevation = 42 - (offset ?? 0);
-        Assert.Equal(elevation, document.GetElement(11)!.LookupParameter(BuiltInParameter.LEVEL_ELEV)!.Value);
-        double[] bottoms = copied ? [10, elevation] : [10];
-        Assert.Equal(bottoms, Bottoms(elements[2]));
-        Assert.Equal(copied ? 2 : 1, elements[3].Placements.Count);
-    }
-
-    [Theory]
-    [InlineData(22.5, 22.5, true)]    // two walls with read offsets agree on the level
-    [InlineData(22.5, 45.5, false)]   // two votes that disagree place no copy
-    public void AStairIsRepeatedOnALevelOnlyWhenTheWallVotesAgree(double first, double second, bool copied)
-    {
-        var document = WallsLevelledStair(first, second);
-        var elements = ElementMeshes.Extract(document).Elements.ToDictionary(element => element.ElementId);
-
-        double[] bottoms = copied ? [10, first] : [10];
-        Assert.Equal(bottoms, Bottoms(elements[2]));
-        Assert.Equal(copied ? 2 : 1, elements[3].Placements.Count);
-    }
-
-    /// <summary>The stair of <see cref="MultistoryStair"/> on the levels 10 and 11, where level 11 has no stored elevation and one
-    /// wall based on it starts at each of <paramref name="bottoms"/>, with its base offset read as zero.</summary>
-    private static RvtDocument WallsLevelledStair(params double[] bottoms)
-    {
-        var document = MultistoryStair(10, 11);
-        var info = document.RawData;
-        info.Elements.Single(element => element.Id == 11).Parameters.Clear();
+        if (!stored) info.Elements.Single(element => element.Id == 11).Parameters.Clear();
         for (int i = 0; i < bottoms.Length; i++)
         {
+            var wallParameters = new List<Parameter> { new() { Id = -1001107, Value = 11 } };
+            if (offset is double value)
+                wallParameters.Add(new Parameter { Id = -1001108, StorageType = StorageType.Double, Value = value, HasNoRevitValue = unavailable });
             info.Elements.Add(new Element
             {
                 Id = 6 + i, CategoryId = -2000011, Category = "OST_Walls",
                 Geometry = new GeometryData { BoundingBox = [0, 0, bottoms[i], 1, 1, bottoms[i] + 10] },
-                Parameters =
-                [
-                    new Parameter { Id = -1001107, Value = 11 },
-                    new Parameter { Id = -1001108, StorageType = StorageType.Double, Value = 0.0 },
-                ],
+                Parameters = wallParameters,
             });
         }
         ElementBuilder.ApplyComputedHeights(info, null);
         return document;
+    }
+
+    // The mesh bottom of a wall can be away from its base offset (an attached base, an edited profile), and two walls can share
+    // the cause, so a level known only from its walls places no copy.
+    [Theory]
+    [InlineData(null, false, 42.0, null)]   // one wall, its offset not read
+    [InlineData(19.5, false, 42.0, null)]   // one wall, its offset read
+    [InlineData(19.5, false, 42.0, 42.0)]   // two walls that agree
+    [InlineData(19.5, false, 50.0, 50.0)]   // two walls attached to one surface agree on a level that is not there
+    [InlineData(19.5, false, 42.0, 65.0)]   // two walls that disagree
+    [InlineData(0.0, false, 22.5, 22.5)]    // two walls with a stored zero offset
+    [InlineData(0.0, true, 42.0, 42.0)]     // a zero the file has no value for
+    public void AStairIsNotRepeatedOnALevelKnownOnlyFromItsWalls(double? offset, bool unavailable, double first, double? second)
+    {
+        var document = WallLevelledStair(offset, unavailable, stored: false, second is double other ? [first, other] : [first]);
+        var elements = ElementMeshes.Extract(document).Elements.ToDictionary(element => element.ElementId);
+
+        // The level still reports the median elevation the walls give.
+        double elevation = (second ?? first) - (offset ?? 0);
+        Assert.Equal(elevation, document.GetElement(11)!.LookupParameter(BuiltInParameter.LEVEL_ELEV)!.Value);
+        Assert.Equal([10], Bottoms(elements[2]));
+        Assert.Single(elements[3].Placements);
+    }
+
+    // A level that a wall of another level names first takes the elevation of that wall's level. The value is kept for the level
+    // it reports, but it is not the level's own, so no stair copy is placed on it. Where the level's own record comes after the
+    // fallback, its stored elevation is the one that places the copies.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AStairIsRepeatedOnALevelNamedFirstByAWallOnlyAtItsOwnElevation(bool ownRecord)
+    {
+        var document = MultistoryStair(10, 11);
+        var info = document.RawData;
+        var level = info.Elements.Single(element => element.Id == 11);
+        level.Parameters.Clear();
+        level.Parameters.Add(new Parameter { Id = -1012107, Value = (int)BuiltInCategory.OST_Levels });
+        var wall = new Element { Id = 6, CategoryId = -2000011, Category = "OST_Walls", Parameters = [Stored(BuiltInParameter.LEVEL_ELEV, StorageType.Double, 35.0)] };
+        wall.SetReferences([11, 12], editable: true);
+        info.Elements.Add(wall);
+        ElementBuilder.PostProcess(info);
+        // PostProcess clears the stair's reader-derived fields when it has no reader state. They are set again so that only the
+        // elevation of the level is under test.
+        var stair = document.GetElement(1)!;
+        stair.SerializedStairCore = [new(2, 3708), new(3, 3686)];
+        stair.SerializedStairCopyLevelIds = [11];
+        if (ownRecord)
+        {
+            var state = new ParsingState();
+            var native = state.NativeParams[11] = new TfBlockDeserializer.NativeParams();
+            native.Fields["__isLevel"] = 1;
+            native.DoubleFields["__levelElevation"] = 22.5;
+            ElementBuilder.ApplyNativeParams(info, state);
+        }
+        var elements = ElementMeshes.Extract(document).Elements.ToDictionary(element => element.ElementId);
+
+        if (ownRecord)
+        {
+            Assert.Equal(22.5, document.GetElement(11)!.LookupParameter(BuiltInParameter.LEVEL_ELEV)!.Value);
+            Assert.Equal([10, 22.5], Bottoms(elements[2]));
+            Assert.Equal(2, elements[3].Placements.Count);
+        }
+        else
+        {
+            Assert.Equal(35.0, document.GetElement(11)!.LookupParameter(BuiltInParameter.LEVEL_ELEV)!.Value);
+            Assert.Equal([10], Bottoms(elements[2]));
+            Assert.Single(elements[3].Placements);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void StoredLevelElevationsReplaceCrossReferenceGuessesBeforeWallVotes(bool serial)
+    {
+        const int groupSize = 512;
+        const int crossReferenceOnly = 2 * groupSize + 1;
+        var state = new ParsingState { ArchiveSceneParameters = serial ? _ => { } : null };
+        for (int id = 1; id <= groupSize; id++)
+        {
+            var native = state.NativeParams[(uint)id] = new TfBlockDeserializer.NativeParams();
+            native.Fields["__isLevel"] = 1;
+            native.DoubleFields["__levelElevation"] = 22.5;
+        }
+
+        // Give parallel ranges repeated chances to clear inferred marks at the same time.
+        int trials = serial ? 1 : 20;
+        for (int trial = 0; trial < trials; trial++)
+        {
+            var info = new RevitFileInfo();
+            for (int id = 1; id <= crossReferenceOnly; id++)
+            {
+                info.Elements.Add(new Element
+                {
+                    Id = id, CategoryId = (int)BuiltInCategory.OST_Levels,
+                    Parameters = [new Parameter { Id = -1012107, Value = (int)BuiltInCategory.OST_Levels }],
+                });
+                var wall = new Element { Id = crossReferenceOnly + id, CategoryId = (int)BuiltInCategory.OST_Walls };
+                if (id <= groupSize || id == crossReferenceOnly)
+                {
+                    wall.Parameters.Add(Stored(BuiltInParameter.LEVEL_ELEV, StorageType.Double, 35.0));
+                    wall.SetReferences([id], editable: true);
+                }
+                else
+                {
+                    wall.Parameters.Add(Stored(BuiltInParameter.WALL_BASE_CONSTRAINT, StorageType.ElementId, id));
+                    wall.Geometry = new GeometryData { BoundingBox = [0, 0, 50, 1, 1, 60] };
+                }
+                info.Elements.Add(wall);
+            }
+
+            ElementBuilder.PostProcess(info, state);
+
+            Assert.Equal(Enumerable.Range(groupSize + 1, groupSize + 1), info.InferredLevelElevationIds.Order());
+            for (int id = 1; id <= crossReferenceOnly; id++)
+            {
+                double expected = id <= groupSize ? 22.5 : id == crossReferenceOnly ? 35.0 : 50.0;
+                Assert.Equal(expected, info.Elements[(id - 1) * 2].LookupParameter(BuiltInParameter.LEVEL_ELEV)!.Value);
+                Assert.Equal(id > groupSize, info.InferredLevelElevationIds.Contains(id));
+            }
+        }
+    }
+
+    [Fact]
+    public void AStairIsRepeatedOnAStoredLevelWhateverItsWallsGive()
+    {
+        var document = WallLevelledStair(19.5, unavailable: false, stored: true, 50, 50);
+        var elements = ElementMeshes.Extract(document).Elements.ToDictionary(element => element.ElementId);
+
+        Assert.Equal([10, 22.5], Bottoms(elements[2]));
+        Assert.Equal(2, elements[3].Placements.Count);
     }
 
     [Fact]

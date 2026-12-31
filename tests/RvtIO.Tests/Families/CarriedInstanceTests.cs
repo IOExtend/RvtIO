@@ -413,7 +413,7 @@ public class CarriedInstanceTests
     private static FamilyAssociation Paints(int form, long parameter = Finish) => new(form, (long)BuiltInParameter.MATERIAL_ID_PARAM, parameter);
 
     private static FamilyNested.CarriedMaterials MaterialsOf(FamilyRecords inside, int[]? drawn = null, FamilyRecords? host = null,
-        Func<long, bool>? reads = null, params (long Property, long Own)[] link)
+        Func<long, IReadOnlySet<long>?>? calculates = null, params (long Property, long Own)[] link)
     {
         host ??= SyntheticFamily.Leaf() with
         {
@@ -421,7 +421,7 @@ public class CarriedInstanceTests
             Symbols = [new FamilySymbolRecord(Symbol, 999, [], new Dictionary<int, FamilyLocalPlane>())],
         };
         var placement = new FamilyPlacement(Instance, Symbol, Symbol, [0, 1, 2], Turn, Visible);
-        return FamilyNested.MaterialsOf(inside, reads ?? (_ => false),
+        return FamilyNested.MaterialsOf(inside, calculates ?? (_ => new HashSet<long>()),
             (link.Length == 0 ? [(OfTheInstance, Finish)] : link).ToDictionary(pair => pair.Property, pair => pair.Own),
             drawn ?? [Form], placement, host);
     }
@@ -448,10 +448,11 @@ public class CarriedInstanceTests
     // Each way the loaded family may read the parameter for more than a material leaves it an input of the shape.
     [Theory]
     [InlineData("a record reads it")]
-    [InlineData("a formula reads it")]
+    [InlineData("a formula calculates a number that is read from it")]
+    [InlineData("a formula calculates a material from it")]
+    [InlineData("a formula of nothing known reads it")]
     [InlineData("another property of an element is given by it")]
     [InlineData("a family inside follows it")]
-    [InlineData("no element uses it")]
     [InlineData("the loaded family holds paint")]
     [InlineData("the host holds paint")]
     public void AParameterTheLoadedFamilyReadsForMoreThanAMaterialIsStillAnInput(string reads)
@@ -463,24 +464,49 @@ public class CarriedInstanceTests
             Symbols = [new FamilySymbolRecord(Symbol, 999, [], new Dictionary<int, FamilyLocalPlane>())],
             HasPaint = reads == "the host holds paint",
         };
-        Func<long, bool>? formula = null;
+        Func<long, IReadOnlySet<long>?>? formula = null;
         switch (reads)
         {
             case "a record reads it": inside = inside with { UsedParameters = new HashSet<long> { Finish } }; break;
-            case "a formula reads it": formula = parameter => parameter == Finish; break;
+            case "a formula calculates a number that is read from it":
+                inside = inside with { UsedParameters = new HashSet<long> { Other } };
+                formula = _ => new HashSet<long> { Other };
+                break;
+            case "a formula calculates a material from it":
+                inside = inside with { Associations = [.. inside.Associations, Paints(Form + 1, Other)] };
+                formula = _ => new HashSet<long> { Other };
+                break;
+            case "a formula of nothing known reads it": formula = _ => null; break;
             case "another property of an element is given by it":
                 inside = inside with { Associations = [.. inside.Associations, new(Form + 1, (long)BuiltInParameter.IS_VISIBLE_PARAM, Finish)] };
                 break;
             case "a family inside follows it":
                 inside = inside with { Symbols = [new FamilySymbolRecord(9, 5, [new(9, 4000, Finish)], new Dictionary<int, FamilyLocalPlane>())] };
                 break;
-            case "no element uses it": inside = inside with { Associations = [] }; break;
             case "the loaded family holds paint": inside = inside with { HasPaint = true }; break;
         }
 
-        var materials = MaterialsOf(inside, host: host, reads: formula);
+        var materials = MaterialsOf(inside, host: host, calculates: formula);
 
         Assert.Empty(materials.OnlyMaterial);
+        Assert.Null(materials.Parameter);
+    }
+
+    // A parameter that nothing in the loaded family reads, nor what its formulas calculate from it, moves nothing: also where the
+    // forms drawn take two materials, which leaves a parameter that gives one of them an input.
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void AParameterTheLoadedFamilyDoesNothingWithIsNoInput(bool calculated, bool twoMaterials)
+    {
+        const long Idle = 302, Result = 303;
+        var inside = twoMaterials ? Inside(Paints(Form), Paints(Form + 1, Other)) : Inside();
+
+        var materials = MaterialsOf(inside, [Form, Form + 1], calculates: _ => calculated ? new HashSet<long> { Result } : new HashSet<long>(),
+            link: [(OfTheInstance, Idle)]);
+
+        Assert.Equal([Length], materials.OnlyMaterial);
         Assert.Null(materials.Parameter);
     }
 
@@ -532,8 +558,27 @@ public class CarriedInstanceTests
         Assert.Null(materials.Parameter);
     }
 
+    // A shared parameter is paired with itself for every loaded family: one the loaded family has not is bound to nothing
+    // there. Nor does a family whose records are not all read show what reads a parameter.
+    [Theory]
+    [InlineData(true, true, false, true)]
+    [InlineData(true, true, true, true)]
+    [InlineData(false, true, false, false)]
+    [InlineData(true, false, false, false)]
+    [InlineData(true, false, true, false)]
+    public void OnlyABoundParameterOfAFamilyReadWholeIsNoInput(bool has, bool read, bool painted, bool noInput)
+    {
+        var materials = LoadedMaterialsOf(painted ? Inside(Paints(Form, OfTheInstance), Paints(Form + 1, OfTheInstance)) : Inside(),
+            read: read, shared: has);
+        var carried = CarryOf([Painted(7)], new RvtFamilyTypes(0, [Type(7), Type(8)]), materials: materials, materialOf: Style)!;
+
+        Assert.Equal(noInput, materials.OnlyMaterial.Contains(Length));
+        Assert.Equal(noInput, carried.TakesTheSame(new Dictionary<long, double> { [Length] = 8 }));
+    }
+
+    // With <paramref name="shared"/> the parameter given is a shared one, which the loaded family has or has not.
     private static FamilyNested.CarriedMaterials LoadedMaterialsOf(FamilyRecords inside, FamilyRecords? host = null,
-        bool typed = true, bool hiddenForm = true, string? visibilitySource = null)
+        bool typed = true, bool hiddenForm = true, string? visibilitySource = null, bool read = true, bool? shared = null)
     {
         host ??= SyntheticFamily.Leaf() with
         {
@@ -546,6 +591,7 @@ public class CarriedInstanceTests
         var data = new FamilyData
         {
             Records = inside,
+            ElementRecordsRead = read,
             Types = new RvtFamilyTypes(0, typed ? [TypeWithVisibility("Saved", 0), TypeWithVisibility("Other", 1)] : [TypeWithVisibility("Saved", 0)]),
             Elements =
             [
@@ -554,12 +600,15 @@ public class CarriedInstanceTests
                 new(Form + 5, "RefPlane", false, false, false, true, false),
             ],
         };
-        var formulas = new FamilyFormulas(null!, new WideBlockWalker.Walk(), new Dictionary<long, FamilyFormulas.Row>
+        var rows = new Dictionary<long, FamilyFormulas.Row>
         {
             [Other] = new(Other, StorageType.Integer, visibilitySource == "formula" ? 1 : null, visibilitySource == "reporting", new(0))
                 { Instance = visibilitySource == "instance" },
-        }, []);
-        var nested = new NestedFamilyData(new LoadedFamily(999, 1, 5, new Dictionary<long, long> { [OfTheInstance] = Finish, [OfTheSymbol] = Other }), data, formulas);
+        };
+        if (shared == true) rows[OfTheInstance] = new(OfTheInstance, StorageType.ElementId, null, false, new(0));
+        var formulas = new FamilyFormulas(null!, new WideBlockWalker.Walk(), rows, []);
+        var nested = new NestedFamilyData(new LoadedFamily(999, 1, 5,
+            new Dictionary<long, long> { [OfTheInstance] = shared == null ? Finish : OfTheInstance, [OfTheSymbol] = Other }), data, formulas);
         return FamilyNested.MaterialsOf(nested, info, new FamilyPlacement(Instance, Symbol, Symbol, [0, 1, 2], Turn, Visible), host);
     }
 

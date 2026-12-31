@@ -67,6 +67,10 @@ internal static class DowngradePlanner
     /// <summary>The newest release tested as a source.</summary>
     internal const int NewestSourceRelease = 2027;
 
+    /// <summary>The oldest release planned as a source or a profile. Older class tables are named by their release so that
+    /// their files can be read, but a downgrade from or to them was never planned or tested.</summary>
+    internal const int OldestPlannedRelease = 2019;
+
     /// <summary>The plan from two parsed schemas. <paramref name="elementCounts"/> maps class names to the elements the source file holds
     /// (null: not counted).</summary>
     internal static DowngradePlan Compute(SchemaDocument source, SchemaDocument target, GuidRule rule, IReadOnlyDictionary<string, int>? elementCounts = null)
@@ -175,8 +179,12 @@ internal static class DowngradePlanner
 
         int sourceRelease = SchemaRelease.FromSchema(new FormatsSchema(sourceSchema))
             ?? throw new DowngradeRefusedException("source-release", "The release of the source file is not recognised from its class table.");
+        if (sourceRelease < OldestPlannedRelease)
+            throw new DowngradeRefusedException("source-release", $"The source file is from release {sourceRelease}; releases before {OldestPlannedRelease} are not planned.");
         int targetRelease = SchemaRelease.FromSchema(new FormatsSchema(profileSchema))
             ?? throw new DowngradeRefusedException("profile-release", "The release of the profile file is not recognised from its class table.");
+        if (targetRelease < OldestPlannedRelease)
+            throw new DowngradeRefusedException("profile-release", $"The profile file is from release {targetRelease}; releases before {OldestPlannedRelease} are not planned.");
         if (SchemaRelease.Saved(BasicFileInfoReader.Read(sourceRoot).GetValueOrDefault("RevitVersion")) is int saved && saved != sourceRelease)
             throw new DowngradeRefusedException("source-release", $"The source file is saved by release {saved} but carries the class table of release {sourceRelease}.");
         if (sourceRelease > NewestSourceRelease)

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Collections.Frozen;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -5582,11 +5583,16 @@ internal static partial class ElementBuilder
         var earlyDomains = sceneOnly && !state.ReadsOwnLayout && deferZeroElementIds && effectsScratch != null
             && Environment.GetEnvironmentVariable("RVTIO_TRACE_ID") == null
             ? new NativeTableDomains(state.ElemClassIdx) : null;
+        var replacedLevelGuesses = info.InferredLevelElevationIds.Count > 0 ? new ConcurrentQueue<int>() : null;
         if (state.ArchiveSceneParameters != null || effectsScratch != null)
             ApplyRange(0, info.Elements.Count);
         else if (info.Elements.Count > 0)
             Parallel.ForEach(System.Collections.Concurrent.Partitioner.Create(0, info.Elements.Count),
                 range => ApplyRange(range.Item1, range.Item2));
+        // Keep the shared set read-only while ranges look up inferred levels.
+        if (replacedLevelGuesses != null)
+            foreach (int id in replacedLevelGuesses)
+                info.InferredLevelElevationIds.Remove(id);
         if (!deferZeroElementIds) Parameter.ResolveZeroElementIds(info, state);
 
         void ApplyRange(int start, int end)
@@ -6202,8 +6208,8 @@ internal static partial class ElementBuilder
                 && !np.Fields.ContainsKey("1801#2:m_elemId"))
                 e.FamilyLevelRefs = (baseLevelRef, baseLevelOffset, topLevelRef, topLevelOffset);
             // A walk that does not reach the driver of a curtain wall leaves its queued pair: the horizontal grid, then the vertical one.
-            // A basic wall can queue such a pair too, without having a grid.
-            if (recordClass == 3524 && !np.Fields.ContainsKey("368#0:m_fixedNum") && np.Fields.ContainsKey("369#0:m_fixedNum")
+            // A basic wall can queue such a pair too, without having a grid. An arc wall stores the same fields.
+            if (recordClass is 3524 or 361 && !np.Fields.ContainsKey("368#0:m_fixedNum") && np.Fields.ContainsKey("369#0:m_fixedNum")
                 && np.Fields.ContainsKey("369#1:m_fixedNum") && !np.Fields.ContainsKey("369#2:m_fixedNum") && IsCurtainWall((uint)e.Id, state))
             {
                 foreach (var (occurrence, number, justification, angle, origin) in new[]
@@ -6303,7 +6309,12 @@ internal static partial class ElementBuilder
                 e.LevelPlane = state.LevelPlanes.GetValueOrDefault((uint)e.Id);
                 if (doubleFields.TryGetValue("__levelElevation", out double levelElevation)
                     && double.IsFinite(levelElevation))
+                {
                     Apply(-1007102, StorageType.Double, levelElevation, force: true);
+                    // The own record comes after the cross-reference fallback: its stored elevation places the copies.
+                    if (replacedLevelGuesses != null && info.InferredLevelElevationIds.Contains(e.Id))
+                        replacedLevelGuesses.Enqueue(e.Id);
+                }
                 if (JsonReadFacts.StoredLevelName(stringFields, state.ReadsOwnLayout) is { } levelName
                     && !string.IsNullOrWhiteSpace(levelName))
                 {
@@ -6665,30 +6676,24 @@ internal static partial class ElementBuilder
 
     internal static int WallHeightOverrides, WallHeightSkippedNoElev;
 
-    /// <summary>The largest spread, in feet, of the level elevations that the walls based on one level vote for, where they still agree.</summary>
-    private const double WallVoteAgreementFeet = 0.01;
-
     internal static void ApplyComputedHeights(RevitFileInfo info, ParsingState? state, bool sceneOnly = false)
     {
         // (1) level elevations - three sources in priority order: a) an already-decoded LEVEL_ELEV
         // parameter; b) the [elev][-0.0][-1.0] block-signature candidate; c) wall votes: for a wall
         // based on level L, bboxMinZ - baseOffset == elev(L).
         var wallVotes = new Dictionary<int, List<double>>();
-        // Levels with a vote whose base offset was not read: that vote assumes an offset of zero.
-        var assumedVoteLevels = new HashSet<int>();
         foreach (var e in CollectionsMarshal.AsSpan(info.Elements))
         {
             if (e.CategoryId != -2000011 || GeometryBox(e) is not { Length: 6 } wb) continue;
-            int baseId = -1; double bo = 0; bool offsetRead = false;
+            int baseId = -1; double bo = 0;
             foreach (var p in e.ReadParameters)
             {
                 if (p.Id == -1001107 && p.Value is int b && b > 0) baseId = b;
-                else if (p.Id == -1001108 && p.Value is double o1) { bo = o1; offsetRead = p.HasRevitValue; }
+                else if (p.Id == -1001108 && p.Value is double o1) bo = o1;
             }
             if (baseId <= 0) continue;
             if (!wallVotes.TryGetValue(baseId, out var list)) wallVotes[baseId] = list = new();
             list.Add(wb[2] - bo);
-            if (!offsetRead) assumedVoteLevels.Add(baseId);
         }
 
         var levelElev = new Dictionary<int, double>();
@@ -6704,11 +6709,9 @@ internal static partial class ElementBuilder
             {
                 IntegerSort.Sort(vs);
                 cand = vs[vs.Count / 2];
-                // Not a level the file stores: stair placement must not use it. A wall's base offset is read but its mesh
-                // bottom may have moved since, so one vote cannot place a copy; the votes must come from at least two walls
-                // with read offsets and agree.
-                if (assumedVoteLevels.Contains(e.Id) || vs.Count < 2 || vs[^1] - vs[0] > WallVoteAgreementFeet)
-                    info.InferredLevelElevationIds.Add(e.Id);
+                // Not a level the file stores: stair placement must not use it. The mesh bottom of a wall can be away from
+                // its base offset (an attached base, an edited profile), and walls that share the cause agree with each other.
+                info.InferredLevelElevationIds.Add(e.Id);
             }
             if (cand is double cv)
             {
@@ -9660,6 +9663,9 @@ internal static partial class ElementBuilder
                         IsReadOnly = BipHelpers.IsBipReadOnly(bipName),
                         Definition = new Definition { Id = BIP_LEVEL_ELEV, BuiltInParameter = bipName, Name = bipName }
                     });
+                    // The sample may belong to another level the element references first, so this is not the stored value
+                    // of this level. Stair placement must not use it.
+                    rvtInfo.InferredLevelElevationIds.Add(levelId);
                     archiveParameters?.Invoke(levelElem);
                 }
             }
