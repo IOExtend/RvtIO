@@ -132,6 +132,20 @@ public sealed partial class ParameterFormulaEvaluatorTests
         Assert.Equal(expected, (double)Given(made, Out)!, 9);
     }
 
+    [Theory]
+    [InlineData("1", 3)]
+    [InlineData("1.0000000000000009", 4)]
+    [InlineData("1.0000000000000018", 5)]
+    public void AUnitlessCellKeepsItsExactInput(string cell, double expected)
+    {
+        var formula = new Binary(Add, new Num(3),
+            new Binary(Multiply, new Binary(Subtract, new Ref(In), new Num(1)), new Num(1125899906842624)));
+        var (made, _) = Formulated(formula, 1, 3, cell, column: "In##NUMBER##GENERAL");
+
+        Assert.Equal(expected, Given(made, Out));
+        Assert.Equal(double.Parse(cell, System.Globalization.CultureInfo.InvariantCulture), Given(made, In));
+    }
+
     // A file may keep millimetres as feet divided by 304.8, which differs in the last bit from the cell times the unit: the row
     // that names the saved value is the saved one, so a formula comparing it with that value still sees the two as equal.
     [Fact]

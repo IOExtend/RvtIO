@@ -319,7 +319,7 @@ internal static class FamilyTypeCatalog
                     cells[target.Key] = new(value is int whole ? whole : (double)value,
                         held.StorageType == StorageType.Integer ? 0 : Rounding(cell) * target.Factor);
                 }
-                values[target.Key] = Given(held, value);
+                values[target.Key] = Given(held, value, convertedUnits: target.Factor != 1);
             }
 
             var (computed, written, refused) = Evaluate(formulas, values, keyOf, sourceOf, table.EightBit);
@@ -364,11 +364,11 @@ internal static class FamilyTypeCatalog
             return (new RvtFamilyType(row.Name, [.. saved.Parameters.Select(parameter => values[parameter.Id])]), null);
         }
 
-        // The parameter with the value given, the saved one itself where that is the value. A number is the saved one only where the
-        // two differ by no more than the rounding of a unit conversion: a formula may magnify anything more.
-        Parameter Given(Parameter held, object? value)
+        // Only a converted cell may reuse a nearby saved number to account for conversion roundoff.
+        Parameter Given(Parameter held, object? value, bool convertedUnits = false)
         {
-            if (value is double a && held.Value is double b ? Math.Abs(a - b) <= 1e-15 * Math.Abs(b) : Equals(value, held.Value))
+            if (Equals(value, held.Value)
+                || convertedUnits && value is double a && held.Value is double b && Math.Abs(a - b) <= 1e-15 * Math.Abs(b))
                 return held;
             var copy = held.ShallowCopy(value);
             // The row gives the value, whether or not the saved type has one.
