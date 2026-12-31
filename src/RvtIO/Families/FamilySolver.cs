@@ -749,8 +749,8 @@ internal static class FamilySolver
             .Select(extrusion => (long)extrusion.ElementId)
             .Concat(model.Revolutions.Where(revolution => !UsedBy(revolution).All(Determined)).Select(revolution => (long)revolution.ElementId))
             .Concat(model.Sweeps.Where(sweep => !UsedBy(sweep).All(Determined)).Select(sweep => (long)sweep.ElementId))
-            // A determination probe queries individual places; it does not require the kept forms to be placed.
-            .Concat(probe == null ? model.Stored.Where(form => !form.Value.Variables.All(Determined)).Select(form => (long)form.Key) : [])
+            // A structural query asks what the relations determine, not whether the kept forms are placed.
+            .Concat(!structureOnly ? model.Stored.Where(form => !form.Value.Variables.All(Determined)).Select(form => (long)form.Key) : [])
             .Concat(model.Placements.Where(placement => !placement.Origin.Concat(placement.Flex is { } flex ? [flex.Variable] : []).All(Determined))
                 .Select(placement => (long)placement.ElementId))
             .Concat((asked ?? []).Where(variable => !Determined(variable)).Select(variable => (long)variable))

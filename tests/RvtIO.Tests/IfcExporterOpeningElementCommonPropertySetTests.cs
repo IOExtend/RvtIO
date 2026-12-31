@@ -1413,7 +1413,7 @@ public class IfcExporterOpeningElementCommonPropertySetTests
         OuterVertices = vertices.Select(vertex => (double[])vertex.Clone()).ToList(),
     };
 
-    private static GeometryData BoxGeometry(
+    internal static GeometryData BoxGeometry(
         double x0, double y0, double z0, double x1, double y1, double z1)
     {
         double[][] points =

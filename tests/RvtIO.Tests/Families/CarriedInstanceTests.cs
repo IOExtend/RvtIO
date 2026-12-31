@@ -558,8 +558,27 @@ public class CarriedInstanceTests
         Assert.Null(materials.Parameter);
     }
 
+    // A shared parameter is paired with itself for every loaded family: one the loaded family has not is bound to nothing
+    // there. Nor does a family whose records are not all read show what reads a parameter.
+    [Theory]
+    [InlineData(true, true, false, true)]
+    [InlineData(true, true, true, true)]
+    [InlineData(false, true, false, false)]
+    [InlineData(true, false, false, false)]
+    [InlineData(true, false, true, false)]
+    public void OnlyABoundParameterOfAFamilyReadWholeIsNoInput(bool has, bool read, bool painted, bool noInput)
+    {
+        var materials = LoadedMaterialsOf(painted ? Inside(Paints(Form, OfTheInstance), Paints(Form + 1, OfTheInstance)) : Inside(),
+            read: read, shared: has);
+        var carried = CarryOf([Painted(7)], new RvtFamilyTypes(0, [Type(7), Type(8)]), materials: materials, materialOf: Style)!;
+
+        Assert.Equal(noInput, materials.OnlyMaterial.Contains(Length));
+        Assert.Equal(noInput, carried.TakesTheSame(new Dictionary<long, double> { [Length] = 8 }));
+    }
+
+    // With <paramref name="shared"/> the parameter given is a shared one, which the loaded family has or has not.
     private static FamilyNested.CarriedMaterials LoadedMaterialsOf(FamilyRecords inside, FamilyRecords? host = null,
-        bool typed = true, bool hiddenForm = true, string? visibilitySource = null)
+        bool typed = true, bool hiddenForm = true, string? visibilitySource = null, bool read = true, bool? shared = null)
     {
         host ??= SyntheticFamily.Leaf() with
         {
@@ -572,6 +591,7 @@ public class CarriedInstanceTests
         var data = new FamilyData
         {
             Records = inside,
+            ElementRecordsRead = read,
             Types = new RvtFamilyTypes(0, typed ? [TypeWithVisibility("Saved", 0), TypeWithVisibility("Other", 1)] : [TypeWithVisibility("Saved", 0)]),
             Elements =
             [
@@ -580,12 +600,15 @@ public class CarriedInstanceTests
                 new(Form + 5, "RefPlane", false, false, false, true, false),
             ],
         };
-        var formulas = new FamilyFormulas(null!, new WideBlockWalker.Walk(), new Dictionary<long, FamilyFormulas.Row>
+        var rows = new Dictionary<long, FamilyFormulas.Row>
         {
             [Other] = new(Other, StorageType.Integer, visibilitySource == "formula" ? 1 : null, visibilitySource == "reporting", new(0))
                 { Instance = visibilitySource == "instance" },
-        }, []);
-        var nested = new NestedFamilyData(new LoadedFamily(999, 1, 5, new Dictionary<long, long> { [OfTheInstance] = Finish, [OfTheSymbol] = Other }), data, formulas);
+        };
+        if (shared == true) rows[OfTheInstance] = new(OfTheInstance, StorageType.ElementId, null, false, new(0));
+        var formulas = new FamilyFormulas(null!, new WideBlockWalker.Walk(), rows, []);
+        var nested = new NestedFamilyData(new LoadedFamily(999, 1, 5,
+            new Dictionary<long, long> { [OfTheInstance] = shared == null ? Finish : OfTheInstance, [OfTheSymbol] = Other }), data, formulas);
         return FamilyNested.MaterialsOf(nested, info, new FamilyPlacement(Instance, Symbol, Symbol, [0, 1, 2], Turn, Visible), host);
     }
 

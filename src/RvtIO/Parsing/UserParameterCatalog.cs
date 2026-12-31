@@ -334,20 +334,8 @@ internal sealed class UserParameterCatalog
                 sectionViews.Add((id, viewerId));
             if (TfBlockDeserializer.IsSubclassOf(cls, ParamElemClass))
             {
-                if (np.StringFields.TryGetValue(TfClassNames.Key("ParamDef", "m_caption"), out string? caption)
-                    && np.Fields.TryGetValue("2870:m_pParamDef.class", out int defClass)
-                    && np.Fields.TryGetValue(TfClassNames.Key("ParamDef", "m_paramElemId"), out int paramElem) && paramElem == id)
-                {
-                    string? groupTypeId = null;
-                    if (!np.Fields.TryGetValue(TfClassNames.Key("ParamDef", "m_groupElemId"), out int group)
-                        && !np.StringFields.TryGetValue(WideNativeParams.GroupTypeKey, out groupTypeId)) continue;
-                    if (groupTypeId != null) group = -1;
-                    np.StringFields.TryGetValue(TfClassNames.Key("ParamDef", "m_typeId"), out string? typeId);
-                    np.StringFields.TryGetValue(TfClassNames.Key("ParamDefValue", "m_specTypeId"), out string? spec);
-                    definitions[id] = new UserParameterDefinition(id, cls, (ushort)defClass, caption, group, typeId, spec,
-                        np.Fields.GetValueOrDefault(TfClassNames.Key("ParamDef", "m_readOnly")) != 0, np.Fields.GetValueOrDefault(TfClassNames.Key("ParamDef", "m_userVisible")) != 0,
-                        np.Fields.TryGetValue(TfClassNames.Key("ParamElemFamily", "m_instanceParam"), out int instanceParam) ? instanceParam != 0 : null, groupTypeId);
-                }
+                if (DefinitionOf(id, cls, np) is not { } definition) continue;
+                definitions[id] = definition;
             }
             else if (cls == ParamBindingClass)
             {
@@ -395,6 +383,34 @@ internal sealed class UserParameterCatalog
             .ToDictionary(p => p.Section, p => p.View);
         return new UserParameterCatalog(definitions, bindings, familyParameters, familyCategory, symbolFamily, instanceSymbol,
             namedValues, storedValues, instanceInfoSymbol, sectionView);
+    }
+
+    /// <summary>The definitions alone, for a read that keeps the values with the elements: only the records of the parameter elements
+    /// are decoded, and no value is held.</summary>
+    internal static UserParameterCatalog BuildDefinitions(ParsingState state)
+    {
+        var definitions = new Dictionary<int, UserParameterDefinition>();
+        foreach (uint key in state.NativeParams.Keys)
+            if (state.ElemClassIdx.TryGetValue(key, out ushort cls) && TfBlockDeserializer.IsSubclassOf(cls, ParamElemClass)
+                && DefinitionOf((int)key, cls, state.NativeParams[key]) is { } definition)
+                definitions[(int)key] = definition;
+        return new UserParameterCatalog(definitions, [], [], [], [], [], [], [], [], []);
+    }
+
+    private static UserParameterDefinition? DefinitionOf(int id, ushort cls, TfBlockDeserializer.NativeParams np)
+    {
+        if (!np.StringFields.TryGetValue(TfClassNames.Key("ParamDef", "m_caption"), out string? caption)
+            || !np.Fields.TryGetValue("2870:m_pParamDef.class", out int defClass)
+            || !np.Fields.TryGetValue(TfClassNames.Key("ParamDef", "m_paramElemId"), out int paramElem) || paramElem != id) return null;
+        string? groupTypeId = null;
+        if (!np.Fields.TryGetValue(TfClassNames.Key("ParamDef", "m_groupElemId"), out int group)
+            && !np.StringFields.TryGetValue(WideNativeParams.GroupTypeKey, out groupTypeId)) return null;
+        if (groupTypeId != null) group = -1;
+        np.StringFields.TryGetValue(TfClassNames.Key("ParamDef", "m_typeId"), out string? typeId);
+        np.StringFields.TryGetValue(TfClassNames.Key("ParamDefValue", "m_specTypeId"), out string? spec);
+        return new UserParameterDefinition(id, cls, (ushort)defClass, caption, group, typeId, spec,
+            np.Fields.GetValueOrDefault(TfClassNames.Key("ParamDef", "m_readOnly")) != 0, np.Fields.GetValueOrDefault(TfClassNames.Key("ParamDef", "m_userVisible")) != 0,
+            np.Fields.TryGetValue(TfClassNames.Key("ParamElemFamily", "m_instanceParam"), out int instanceParam) ? instanceParam != 0 : null, groupTypeId);
     }
 
     private static UserParameterValue NamedValue(TfBlockDeserializer.NamedParamRecord r)

@@ -30,11 +30,10 @@ internal static class FamilyRecordReader
     internal static FamilyData Read(RootStorage root, RevitFileInfo info, ElementIdMap? ids, long ownerId,
         IReadOnlyDictionary<ulong, int>? currentCopies, int block = 0, int depth = 0)
     {
-        // What a type owns is not placed: a group type keeps a copy of its members, which Revit never shows.
+        // Keep inventory entries until the record scan can compare eligible copies and establish unplaced ownership.
         var elements = new Dictionary<int, Element>();
         foreach (var element in info.ElementsWithLoadedFamilies)
-            if (!element.IsBlockOnly && element.SerializedUnplacedOwnerId is not > 0
-                && !(info.ElemTableIsExact && element.IsDiscovered && block == 0))
+            if (!element.IsBlockOnly && !(info.ElemTableIsExact && element.IsDiscovered && block == 0))
                 elements.TryAdd(element.Id, element);
 
         var records = new Dictionary<int, ElementRecord?>();
@@ -614,6 +613,10 @@ internal static class FamilyRecordReader
         // copies differ).
         var drawings = new List<(int Id, bool Shown)>();
         var graphics = new Dictionary<int, byte[]?>();
+        // The elements that the first copy of their record says a type keeps.
+        var typeCopies = new List<int>();
+        // The placement of the first copy of each element; later copies are compared with it.
+        var placements = new Dictionary<int, (bool Exact, long Owner)>();
         ParameterWriter.ScanPartitions(root, tags, idWidth, (partition, record) =>
         {
             if (currentCopies != null && currentCopies.TryGetValue(record.Owner, out int current) && current != partition) return;
@@ -643,9 +646,10 @@ internal static class FamilyRecordReader
                     && !(element != null
                         && FamilyRules.IsDrawnInViewsOnly(walker.Class(cls)?.Name ?? "?", element.Category, element.OwnerViewId)))
                 {
-                    var captures = walker.Run(record.Body.ToArray(), 0, record.Body.Length, cls).Captures;
+                    var unlisted = walker.Run(record.Body.ToArray(), 0, record.Body.Length, cls);
+                    var captures = unlisted.Captures;
                     bool elsewhere = captures.FirstOrDefault(c => c.Key == "Element.m_famId") is { Integer: > 0 } named && named.Integer != ownerId
-                        || captures.FirstOrDefault(c => c.Key == "Element.m_unplacedOwnerId").Integer > 0;
+                        || unlisted.Exact && captures.Any(c => c.AtRoot && c.Key == "Element.m_unplacedOwnerId" && c.Integer > 0);
                     if (!elsewhere && element?.RootClassName == FamilyRules.ImportClass)
                         drawings.Add((element.Id, ShowsFaces(element,
                             captures.Where(c => c.Key == "FamElemVisibility.m_flags").Select(c => (long?)c.Integer).FirstOrDefault(),
@@ -656,18 +660,22 @@ internal static class FamilyRecordReader
             }
             int key = listed!.Value;
             byte[] data = record.Body.ToArray();
-            // Equal copies are interchangeable; copies that differ leave the element unrecognised.
+            // Equal copies are interchangeable. Copies that differ leave the element unrecognised, unless they agree that a
+            // type keeps it: the payload may differ while the placement agrees.
             if (!bodies.TryAdd(key, data))
             {
-                if (!data.AsSpan().SequenceEqual(bodies[key])) records[key] = null;
+                if (!data.AsSpan().SequenceEqual(bodies[key])
+                    && !(placements[key].Owner > 0 && AgreeOnPlacement(placements[key], UnplacedOwner(walker.Run(data, 0, data.Length, cls)))))
+                    records[key] = null;
                 return;
             }
             var walk = walker.Run(data, 0, data.Length, cls);
+            placements.Add(key, UnplacedOwner(walk));
             long? Value(string name) => walk.Captures.Where(c => c.Key == name).Select(c => (long?)c.Integer).FirstOrDefault();
             // A copy a type keeps is no element of the family, whether or not the element list names its owner.
-            if (walk.Exact && walk.Captures.Any(c => c.AtRoot && c.Key == "Element.m_unplacedOwnerId" && c.Integer > 0))
+            if (walk.Exact && placements[key].Owner > 0)
             {
-                elements.Remove(key);
+                typeCopies.Add(key);
                 return;
             }
             records.Add(key, new(walker.Class(cls)?.Name ?? "?", form, walker.IsA(cls, "GeomCombination"), walk.Exact,
@@ -686,6 +694,9 @@ internal static class FamilyRecordReader
                     .Sum(c => (int)c.Integer),
                 walker.IsA(cls, "GeomCombination") ? VoidsOfSolids(walk.Captures) : null));
         }, new ParameterWriter.Pending());
+        // Left out only once every copy is compared: copies that differ have a record here, and leave the element unrecognised.
+        foreach (int key in typeCopies)
+            if (!records.ContainsKey(key)) elements.Remove(key);
 
         // A drawing of curves alone has no shape to list; one with filled faces has those, which are read here.
         // Faces the saved type does not show are not taken: the drawing stays one whose shape is not listed.
@@ -828,6 +839,16 @@ internal static class FamilyRecordReader
         var walk = walker.Run(body, 0, body.Length, root);
         return walk.Exact ? [.. walk.Queue.Select(cls => walker.Class(cls)?.Name ?? "?")] : null;
     }
+
+    /// <summary>Where a record places its element: whether the walk of the record is exact, and the positive root
+    /// Element.m_unplacedOwnerId it names (0 when it names none). A type keeps the copies that name an owner.</summary>
+    internal static (bool Exact, long Owner) UnplacedOwner(WideBlockWalker.Walk walk) =>
+        (walk.Exact, walk.Captures.Where(c => c.AtRoot && c.Key.EndsWith("Element.m_unplacedOwnerId", StringComparison.Ordinal) && c.Integer > 0)
+            .Select(c => c.Integer).FirstOrDefault());
+
+    /// <summary>Whether two copies of one element place it alike. Copies whose records are not exact do not agree.</summary>
+    internal static bool AgreeOnPlacement((bool Exact, long Owner) first, (bool Exact, long Owner) other) =>
+        first.Exact && other.Exact && first.Owner == other.Owner;
 
     // The family parameter paired with the "Visible" property of the element, null when none is.
     internal static long? VisibilityParameter(IReadOnlyList<WideBlockWalker.Capture> captures)

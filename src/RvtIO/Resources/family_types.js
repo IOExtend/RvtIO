@@ -128,7 +128,7 @@
       const capStored = turn.atEnd ? turn.endStored : turn.startStored;
       // Allow only roundoff in the angle differences: a small mismatch can open a large gap along the line.
       const roundoff = 4 * Number.EPSILON * Math.max(Math.abs(label), Math.abs(turn.lineStored), Math.abs(cap), Math.abs(capStored));
-      if (!(Number.isFinite(label) && label >= -TOLERANCE && Math.abs(label - turn.lineStored + angle) <= roundoff)) {
+      if (!(Number.isFinite(label) && label >= 0 && Math.abs(label - turn.lineStored + angle) <= roundoff)) {
         return refusal('unsupported-construct', `angle ${turn.lineParameter} that turns a line of an instance`);
       }
     }
@@ -4533,14 +4533,14 @@
       for (const { visibility } of [...model.extrusions, ...model.revolutions, ...model.sweeps, ...model.placements]) {
         if (visibility !== null && !values.has(visibility)) return refusal('underdetermined', visibility);
       }
+      for (const form of model.kept ?? []) {
+        for (const [parameter] of form.held) if (!values.has(parameter)) return refusal('underdetermined', parameter);
+      }
       for (const parameter of Object.values(model.cuts ?? {})) if (!values.has(parameter)) return refusal('underdetermined', parameter);
       const shown = shownOf(model, values);
       // The combinations without the voids this type lets cut nothing with.
       const combinations = new Map(shown.combinations.map((combination) => [combination.id, combination]));
       const revolutions = new Map(shown.revolutions.map((revolution) => [revolution.id, revolution]));
-      for (const form of shown.kept ?? []) {
-        for (const [parameter] of form.held) if (!values.has(parameter)) return refusal('underdetermined', parameter);
-      }
       for (const { material } of [...shown.extrusions, ...shown.revolutions, ...shown.sweeps]) {
         if (material !== null && !values.has(material)) return refusal('underdetermined', material);
       }

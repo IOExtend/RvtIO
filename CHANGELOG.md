@@ -70,7 +70,8 @@ API between minor releases.
     face for the type, stands where that face is: it is the face the loaded family builds with the normal the file stores, turned
     and moved with the instance, and its other two coordinates must stay where the file has them or the type is refused (before, such
     a type was refused). A plane of the instance may be aligned to a line that a label turns with the cap: which way the label turns
-    it is read from the sector its angle is drawn in, and a type that turns the two apart is refused.
+    it is read from the sector its angle is drawn in, and a type that turns the two apart is refused. A family where something
+    stands on a work plane that follows that line or its sketch stays refused.
   - A sweep of a loaded family that has no stored face of its own takes its style from the stored sweeps that store the same
     category and material, a stored none included (before, only a category that names a record counted, and the type was refused).
   - A curved side of a sweep whose flat facets the file stores as more faces along one leg of the path than along another, because
@@ -483,6 +484,22 @@ API between minor releases.
 
 ### Changed
 
+- The parameters of a scene have the captions and the texts Revit shows: `Unconnected Height` instead of `WALL_USER_HEIGHT_PARAM`, and
+  `Yes`, `Exterior` or the name of a level, a material or a phase. Built-in lengths, areas, volumes and angles the file stores,
+  built-in Yes/No values and known choices, `IfcGUID` and `Export to IFC` are written now; before, all of them were left out. A Yes/No
+  parameter defined by the file is `Yes` or `No` (before, `1` or `0`), and one whose name is not known is left out. The keys and the
+  texts already written under them are the same, and so are the texts of `RvtSceneResult.FamilyTypes`. One
+  exception: a level, a material or a phase whose id does not fit 32 bits is its name (before, the id).
+- A runtime without vector instructions, such as the WebAssembly of NativeAOT, searches the streams of a model eight bytes at a
+  time instead of one. The results are the same.
+- In the browser the scan of the element records can run in the workers of the reader. Without them, or when they fail, the reader
+  scans the records itself.
+- With parameter records kept in scratch storage, the passes over family categories, family symbols and record names no longer decode
+  the records that hold none of them.
+- Reading a model takes less memory at its peak: the tables that hold an entry for nearly every record get their size before they
+  are filled, instead of growing by doubling, and a record itself takes fewer fields.
+- Copies of an element in several partitions are hashed only where another copy has the same length; the copy that is read stays
+  the same.
 - PDF printing no longer reads the fonts installed on the machine or measures text with Windows, so a print has the same text
   layout on Windows, Linux and macOS. It embeds the bundled Liberation Sans and Liberation Mono for Arial and Courier New.
   Arial Narrow is drawn with Liberation Sans at 82% of its width and Arial Black with its bold face at 115%, which keeps their
@@ -503,6 +520,19 @@ API between minor releases.
   32 bits still reads no such forms; the elements a file lists and its exports are unchanged.
 - A computed type of a family, and its saved one, no longer draws the copies of forms that a model group type keeps beside the groups
   placed: Revit shows none of them, and relations of such a copy no longer stop a type from being computed.
+- A scene read from a file or a stream (`RvtSceneReader.Read(path)`, `ReadStream`) lists the numbers and texts of the parameters a
+  family defines. The reader dropped them, because it told only a Yes/No and a material from the definition of such a parameter. A
+  scene of a document that is already open (`Read(RvtDocument)`, `--scene`) still leaves them out.
+- The IFC width, height and depth of a hosted opening describe the cut in the frame of its wall in two more cases. In a wall
+  written without an IFC axis the direction of the wall was turned twice. In a curved wall the sides of the opening were measured
+  along the model axes; they are now measured along the wall, vertically and across it. A door or window in a plain curved wall
+  whose family gives no opening now cuts it when it has a stored width: before, the wall stayed whole there. The depth of such an
+  opening is the thickness of the wall. The host keeps its gross quantities and omits net volume and net side area when the
+  new cut is not measured in the source solid. `--ifc-opening-legacy-axes` keeps the earlier choice of sides (#6).
+- A crafted file of a few kilobytes no longer ends the process with a stack overflow or keeps the reader busy without end. A class
+  table that nests its templates, inline definitions or classes held by value deeper than 64, or in which a class holds itself or more
+  than 100,000 parts by value, is refused like a damaged one, and a walk over a payload stops at a step budget set by its size, so
+  arrays of items without bytes end it. New tests: `CraftedFileTests`.
 - A family whose alignment or angle names one line twice no longer fails with an unhandled exception where the reader looks for
   the plane on its other side: such a relation holds nothing there, and the family is read by its other relations or refused.
 - A computed type of a family is no longer refused when a face of the file with a hair of warp and no stored surface is a facet
@@ -514,6 +544,8 @@ API between minor releases.
   with both its semi-axes, as C# does.
 - A type of a family whose dimension measures to an end of a whole circle of a profile is now refused. The dimension moved nothing of
   the circle, so a type with another value showed the shape of the saved one.
+- In the browser a trimmed curved face gets the same triangles with .NET 10 as with .NET 11. Before .NET 11 the comparison of its
+  points in decimal keeps 15 significant digits, so a few faces were cut into other, slightly coarser triangles.
 - A computed type of a family now draws a combination of forms without voids as the one solid its forms make, as Revit does, in C# and
   in the page. Before, each form was drawn whole, so the faces inside the solid were drawn too and counted in its area. Where the join
   gives no closed shape, or the forms differ in material, they are still drawn whole.
@@ -530,6 +562,17 @@ API between minor releases.
   when that was the face of the solid Revit does not take, the meshes and the IFC of the current profile left it out with that
   solid, so the visible one had a hole there, as an anchor bolt without the top of its shank. The face of the visible solid is
   kept beside it now.
+- `set-parameter` and `edit-parameters` write the Mark of a door to the door number that its instance keeps in an object of its own.
+  Before, the edit was reported as saved, but the value went to a new row of the parameter store, which is not read for such a door, so
+  the Mark did not change. A door that has both, as in a file written by an earlier version, is refused with
+  `unverified-parameter-storage`. Doors without that object, windows and other instances are written as before.
+- Fire Rating of a door type whose value comes from the loaded family is read. Before, it was read as empty, also after an edit that had
+  written it. JSON, IFC (`FireRating` in `Pset_DoorCommon`) and other outputs of such files now have the value. The family itself shows
+  it too where it holds one, as it does its other parameters.
+- `set-parameter` and `edit-parameters` on a project check the written file before it gets its name: it must hold every edited record,
+  and the text, Cost and image values of built-in parameters must be where the reader takes them from. Otherwise the whole edit is
+  refused with `unverified-parameter-storage`, no output is left, and nothing is reported as saved. A refusal names the element and the
+  parameter, so it says which edit of a batch failed.
 - A file saved in several increments: an element that neither the increment of its last modification nor the increment
   `Global/DocumentIncrementTable` names for it still holds is now read from the latest partition that holds it, when that partition is
   of a later save and its increment still counts elements. Before, the move also had to be recorded in the version histories, and in a

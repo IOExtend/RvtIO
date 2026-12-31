@@ -64,6 +64,84 @@ public class FamilyStoredFormTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AKeptFormOfCoincidentFacesEnclosesNoVolume(bool reversed)
+    {
+        GeoFace Face(double[] normal, params double[][] corners) => new(corners[0], normal) { OuterVertices = [.. corners] };
+        double[] a = [0, 0, 0], b = [1, 1, 2], c = [1, 3, 1];
+        GeoFace[] stored = reversed
+            ? [Face([1, 0, 0], a, c, b), Face([-1, 0, 0], c, a, b)]
+            : [Face([-1, 0, 0], a, b, c), Face([1, 0, 0], b, a, c)];
+
+        Assert.Null(FamilyCombine.Outward(stored));
+    }
+
+    [Fact]
+    public void AKeptFormOfFourFacesEnclosesItsVolume()
+    {
+        GeoFace Face(double[] normal, params double[][] corners) => new(corners[0], normal) { OuterVertices = [.. corners] };
+        double[] a = [0, 0, 0], b = [1, 1, 2], c = [1, 3, 1], d = [0, 0, 1];
+        GeoFace[] stored =
+        [
+            Face([-1, 0, 0], a, b, c), Face([1, 0, 0], a, c, d),
+            Face([-1, 0, 0], a, d, b), Face([1, 0, 0], b, d, c),
+        ];
+
+        var outward = FamilyCombine.Outward(stored);
+
+        Assert.NotNull(outward);
+        Assert.Equal(1.0 / 3, ClosedSolid.Volume(outward!), 9);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(6)]
+    public void AKeptFormMustEncloseVolume(int faceCount)
+    {
+        var records = TwoForms();
+        var model = Built(records);
+        var positions = model.Variables.Select(variable => variable.Stored).ToArray();
+        var leaf = new GeometryData();
+        leaf.Faces.AddRange(FamilyExtrusionBuilder.Faces(Assert.Single(model.Extrusions), positions, _ => 0));
+        GeoFace Face(double[] normal, params double[][] corners) => new(corners[0], normal) { OuterVertices = [.. corners] };
+        double[] a = [5, 0, 0], b = [6, 0, 0], c = [6, 1, 0], d = [5, 1, 0];
+        double[] e = [5, 0, 1], f = [6, 0, 1], g = [6, 1, 1], h = [5, 1, 1];
+        var stored = new GeometryData();
+        stored.Faces.Add(Face([0, 0, -1], a, d, c, b));
+        if (faceCount == 2)
+            stored.Faces.Add(Face([0, 0, 1], a, b, c, d));
+        else if (faceCount == 6)
+            stored.Faces.AddRange([Face([0, 0, 1], e, f, g, h), Face([0, -1, 0], a, b, f, e),
+                Face([1, 0, 0], b, c, g, f), Face([0, 1, 0], c, d, h, g), Face([-1, 0, 0], d, a, e, h)]);
+        var types = FamilyCombinationTests.CutTypes(1, (3, 1));
+        var info = new RevitFileInfo { FamilyOwnerId = 5, IsStandaloneFamily = true };
+        info.Elements.Add(new Element { Id = SyntheticFamily.Extrusion, UniqueId = "leaf", Geometry = leaf });
+        info.Elements.Add(new Element { Id = Form, UniqueId = "kept", Geometry = stored });
+        info.Family = new FamilyData
+        {
+            Elements = [new(SyntheticFamily.Extrusion, "ExtrusionElem", true, true, false, true, false),
+                new(Form, "ExtrusionElem", true, true, false, true, false)],
+            ElementRecordsRead = true, Records = records, Types = types,
+        };
+
+        var result = ElementMeshes.ComputeFamilyType(RvtDocument.FromInfo(info), 1);
+        if (faceCount == 6)
+        {
+            Assert.Null(result.Refusal);
+            Assert.Equal(3, FamilyCombinationTests.Highest(Assert.Single(result.Elements!, element => element.ElementId == SyntheticFamily.Extrusion)), 9);
+            var kept = Assert.Single(result.Elements!, element => element.ElementId == Form);
+            Assert.Equal(1, ClosedSolid.Volume(kept.Meshes, 1e-8), 9);
+        }
+        else
+        {
+            Assert.Null(result.Elements);
+            Assert.Equal(new RvtFamilyRefusal("saved-state-mismatch", $"element {Form}"), result.Refusal);
+        }
+    }
+
+    [Theory]
     [InlineData("parameter")]
     [InlineData("cut")]
     [InlineData("dimensioned face")]
@@ -229,6 +307,34 @@ public class FamilyStoredFormTests
     public void AKeptFormGivenAnotherMaterialIsRefusedAsInCSharp() =>
         Assert.Equal(["", "unsupported-construct", "underdetermined"], FamilyTypeProgramTests.AssertSame(Kept(follows: false, Finish),
             [(Width, 3), (Finish, 7)], [(Width, 3), (Finish, 9)], [(Width, 3)]));
+
+    // The two answers are compared whole, so the page has to name the same form.
+    [SkippableFact]
+    public void ThePageNamesTheKeptFormThatATypeLeavesFreeAsCSharpDoes()
+    {
+        const long total = 555;
+        var prepared = Kept(follows: false, null);
+        var kept = prepared.Model!;
+        // Two places nothing holds but their sum, stored as 3 and 9.
+        var model = kept with
+        {
+            Equations = [.. kept.Equations, new([new(6, 1), new(7, 1)], total, 1, 0, 72)],
+            Stored = new Dictionary<int, FamilyStoredPlaces> { [51] = kept.Stored[51] with { Variables = [6, 7] } },
+        };
+
+        Assert.Equal(["", "underdetermined"], FamilyTypeProgramTests.AssertSame(prepared with { Model = model },
+            [(Width, 3), (total, 12)], [(Width, 3), (total, 13)]));
+    }
+
+    [SkippableFact]
+    public void ThePageNamesTheMissingMaterialOfAKeptFormBeforeAMissingCutAsCSharpDoes()
+    {
+        const long cuts = 556;
+        var prepared = Kept(follows: false, Finish);
+        var model = prepared.Model! with { VoidCutParameters = new Dictionary<int, long> { [50] = cuts } };
+
+        Assert.Equal(["underdetermined"], FamilyTypeProgramTests.AssertSame(prepared with { Model = model }, [(Width, 3)]));
+    }
 
     // What Revit does with a semi-axis the relations leave free was not shown: only beside a kept form does an ellipse none of
     // whose places moved stay.

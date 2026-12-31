@@ -78,6 +78,98 @@ public class FamilyStandImageTests
         "sector-unknown", "sector-across", "sector-elsewhere", "sector-on-the-plane",
     };
 
+    // A work plane that follows the line, upright through it, with what stands on it: nothing, a form or an instance, or one
+    // of those on such a plane that follows the sketch of the line.
+    private static FamilyRecords OnAWorkPlane(string what)
+    {
+        const int WorkPlane = 95, ProfileSketch = 96, Form = 97, Second = 98;
+        var records = Imaged();
+        records = records with { Referrers = [.. records.Referrers, new(WorkPlane, "SketchPlane", "GeomRef.m_elemId", Line)] };
+        FamilyReference host = new(what.EndsWith("-on-the-sketch", StringComparison.Ordinal) ? Sketch : Line, 0, -1);
+        return what switch
+        {
+            "nothing" => records,
+            "form" or "form-on-the-sketch" => records with
+            {
+                Lines =
+                [
+                    .. records.Lines,
+                    new(131, ProfileSketch, true, [0, 0, 0], [0, 1, 0]), new(132, ProfileSketch, true, [0, 1, 0], [0, 1, 1]),
+                    new(133, ProfileSketch, true, [0, 1, 1], [0, 0, 1]), new(134, ProfileSketch, true, [0, 0, 1], [0, 0, 0]),
+                ],
+                Joints = [.. records.Joints, new(131, 1, 132, 0), new(132, 1, 133, 0), new(133, 1, 134, 0), new(134, 1, 131, 0)],
+                Extrusions =
+                [
+                    new FamilyExtrusionRecord(Form, ProfileSketch, 0, 1, [0, 0, 0], [1, 0, 0], host, [[0, 1, 2, 3]],
+                        new Dictionary<int, FamilyProfileCurve> { [0] = new(131, false), [1] = new(132, false), [2] = new(133, false), [3] = new(134, false) },
+                        new Dictionary<int, int[]>(), new Dictionary<int, int[]>(), new Dictionary<int, int>()),
+                ],
+            },
+            _ => records with
+            {
+                Instances =
+                [
+                    .. records.Instances!,
+                    new FamilyInstanceRecord(Second, Symbol, Symbol, [0, 0.5, 0.5], [[1, 0, 0], [0, 1, 0], [0, 0, 1]], WorkPlane,
+                        host, [1, 0, 0], Shown: true),
+                ],
+            },
+        };
+    }
+
+    // The label turns the line, and a work plane that follows it turns too, which what stands on it would have to follow.
+    [Theory]
+    [InlineData("form")]
+    [InlineData("instance")]
+    [InlineData("form-on-the-sketch")]
+    [InlineData("instance-on-the-sketch")]
+    public void WhatStandsOnAWorkPlaneOfTheTurnedLineIsRefused(string what)
+    {
+        var (model, refusal) = FamilyModelBuilder.Build(OnAWorkPlane(what));
+
+        Assert.Null(model);
+        Assert.Equal(new RvtFamilyRefusal("unsupported-construct", "measure of 300 to instance 60 that turns"), refusal);
+    }
+
+    [Fact]
+    public void AWorkPlaneOfTheTurnedLineThatNothingStandsOnIsRead()
+    {
+        var (model, refusal) = FamilyModelBuilder.Build(OnAWorkPlane("nothing"));
+
+        Assert.Null(refusal);
+        Assert.Equal(Label, Assert.Single(model!.Placements).Turn!.LineParameterId);
+    }
+
+    [Theory]
+    [InlineData(1, false, false)] // The line alone records the join at its moving end.
+    [InlineData(1, true, false)] // The profile alone records the same join.
+    [InlineData(0, false, true)] // A join at the fixed pivot does not have to turn.
+    public void AJoinToAnIndependentProfileMayNotDependOnTheMovingEnd(int end, bool incoming, bool supported)
+    {
+        const int ProfileLine = 131;
+        var records = OnAWorkPlane("form");
+        var extrusion = Assert.Single(records.Extrusions);
+        records = records with
+        {
+            Extrusions = [extrusion with { PlaneHost = null }],
+            Referrers = Imaged().Referrers,
+        };
+        Assert.Null(FamilyModelBuilder.Build(records).Refusal);
+
+        FamilySketchJoint joint = incoming ? new(ProfileLine, end, Line, end) : new(Line, end, ProfileLine, end);
+        var (model, refusal) = FamilyModelBuilder.Build(records with { Joints = [.. records.Joints, joint] });
+        if (supported)
+        {
+            Assert.Null(refusal);
+            Assert.Equal(Label, Assert.Single(model!.Placements).Turn!.LineParameterId);
+        }
+        else
+        {
+            Assert.Null(model);
+            Assert.Equal(new RvtFamilyRefusal("unsupported-construct", "measure of 300 to instance 60 that turns"), refusal);
+        }
+    }
+
     // A line drawn the other way from its start, the angle in the sector beside it: the label turns it the same way about.
     [Fact]
     public void ALineDrawnTheOtherWayIsReadWithItsOwnSector()

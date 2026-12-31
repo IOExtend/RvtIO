@@ -309,10 +309,12 @@ public class FamilyNestedFormTests
         Assert.Equal($"plane 2 of instance {Instance} measured by 62", ElementMeshes.ComputeFamilyType(document, 1).Refusal?.Detail);
     }
 
-    // A plane held as saved stands for a type that gives the instance another number nothing in the loaded family reads.
+    // A plane held as saved stands for a type that gives the instance another number nothing in the loaded family reads. Where
+    // the records of the loaded family are not all read, that is not known.
     [Theory]
     [InlineData("idle number", null)]
     [InlineData("idle number read", "plane 2 of instance 80 measured by 62")]
+    [InlineData("idle number, family read in part", "plane 2 of instance 80 measured by 62")]
     public void AHeldPlaneStaysWhereATypeGivesTheInstanceANumberNothingReads(string tie, string? refusal)
     {
         RvtFamilyType Given(double number) => Type(radius: 3) is var type
@@ -803,6 +805,7 @@ public class FamilyNestedFormTests
             new FamilyData
             {
                 Elements = [new(Form, "ExtrusionElem", true, !gap, false, true, false)],
+                ElementRecordsRead = !tie.EndsWith("read in part", StringComparison.Ordinal),
                 Types = new(0, [new("loaded", [Number(Width, 3), Number(Height, 2)])]),
                 Records = loaded,
             },
@@ -993,6 +996,7 @@ public class FamilyNestedFormTests
             new FamilyData
             {
                 Elements = [new(Form, swept ? "SweepElem" : "RevolutionElem", true, true, false, true, false)],
+                ElementRecordsRead = true,
                 Types = new(0, [new("loaded",
                     [Number(Width, first), Number(Height, 2), Number(Depth, 0.2), Whole(Shows, 1), Key(Finish, finish), .. extra ?? []])]),
                 Records = loaded,

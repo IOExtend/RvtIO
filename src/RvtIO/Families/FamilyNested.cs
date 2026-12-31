@@ -776,8 +776,7 @@ internal static class FamilyNested
                 continue;
             }
             // A shared parameter is paired with itself whether or not the loaded family has it.
-            if (!shape.Link.HostToNested.TryGetValue(association.ElementPropertyId, out long target)
-                || target == association.ElementPropertyId && !shape.Formulas.Defines(target))
+            if (!Binds(shape.Link, shape.Formulas, association.ElementPropertyId, out long target))
                 return No("unrecognized-reference", $"association {association.ElementPropertyId} of instance {instance}");
             if (input.TryGetValue(target, out double known) && known != value)
                 return No("unsupported-construct", $"two parameters of the host give parameter {target} of the loaded family");
@@ -981,20 +980,28 @@ internal static class FamilyNested
             : plane with { Inputs = [.. plane.Inputs.Where(input => !inputs.Contains(input))] })] };
 
     /// <summary>The <see cref="CarriedMaterials"/> of the instance <paramref name="placement"/> of the loaded family
-    /// <paramref name="data"/>: the listed forms, including ones hidden in the document whose visibility may differ in the instance.</summary>
+    /// <paramref name="data"/>: the listed forms, including ones hidden in the document whose visibility may differ in the instance.
+    /// None where the records of the loaded family are not all read, as one that is not may read any parameter.</summary>
     internal static CarriedMaterials MaterialsOf(NestedFamilyData data, RevitFileInfo info, FamilyPlacement placement, FamilyRecords host)
     {
         var (listed, hidden, gaps) = ElementMeshes.FamilyElements(info, data.Data);
-        if (gaps.Length > 0 || data.Data.Records is not { } inside) return CarriedMaterials.None;
+        if (!data.Data.ElementRecordsRead || gaps.Length > 0 || data.Data.Records is not { } inside) return CarriedMaterials.None;
         var drawn = listed.Select(item => item.Element.Id).Where(id => !hidden.Contains(id) && id != data.Data.HostStandIn).ToHashSet();
         if (data.Data.HostStandIn is int standIn) hidden.Remove(standIn);
         var types = data.Data.Types;
         var saved = types is { Types.Count: > 0 } ? ElementMeshes.ValuesOf(types.Types[types.CurrentIndex]) : null;
         var driven = data.Formulas.Driven;
         var reporting = data.Formulas.Reporting;
-        return MaterialsOf(inside, data.Formulas.CalculatedFrom, data.Link.HostToNested, drawn, placement, host, hidden,
+        var bound = data.Link.HostToNested.Keys.Where(property => Binds(data.Link, data.Formulas, property, out _))
+            .ToDictionary(property => property, property => data.Link.HostToNested[property]);
+        return MaterialsOf(inside, data.Formulas.CalculatedFrom, bound, drawn, placement, host, hidden,
             types is { Types.Count: 1 }, saved, id => !data.Formulas.IsWhole(id) || data.Formulas.IsInstance(id) || driven.Contains(id) || reporting.Contains(id));
     }
+
+    // The parameter of the loaded family that a property of its instance gives. A shared parameter is paired with itself whether
+    // or not the loaded family has it, and gives nothing where it has not.
+    private static bool Binds(LoadedFamily link, FamilyFormulas formulas, long property, out long target) =>
+        link.HostToNested.TryGetValue(property, out target) && (target != property || formulas.Defines(target));
 
     /// <summary>A parameter is only a material where every use of it in the loaded family (<paramref name="inside"/>), if any, is the
     /// material of an element: the family reads it nowhere else (no dimension, label, visibility or lookup names it, no loaded family
