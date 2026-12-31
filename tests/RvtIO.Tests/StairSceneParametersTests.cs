@@ -52,17 +52,27 @@ public class StairSceneParametersTests
         Assert.Equal(expected, Read(member, assembly, new Element { Id = 3, Name = "Wall 29", NativeRootClassName = "AssemblyType" }));
     }
 
-    [Fact]
-    public void LandingListsItsHeightAboveTheStairAndTheThicknessOfItsType()
+    [Theory]
+    [InlineData(7.5, ";Relative Height=1371.6 mm")]
+    [InlineData(double.NaN, "")]
+    [InlineData(double.PositiveInfinity, "")]
+    [InlineData(1e30, "")]
+    public void LandingListsPhasesAndTypeThicknessWithoutDependingOnItsElevation(double elevation, string height)
     {
-        var landing = new Element { Id = 1, Parameters = [Stored(BuiltInParameter.ELEM_TYPE_PARAM, 3)], SerializedStairLandingInput = new(1, 2, 6, null, -1) };
+        var (bytes, positions) = StairRunInputTests.Build(rootClass: 3686);
+        BitConverter.GetBytes(elevation).CopyTo(bytes, positions["-1/m_baseElevation"]);
+        BitConverter.GetBytes(11).CopyTo(bytes, positions["-1/m_createdPhaseId"]);
+        BitConverter.GetBytes(-1).CopyTo(bytes, positions["-1/m_demolishedPhaseId"]);
+        var landing = new Element { Id = 42, Parameters = [Stored(BuiltInParameter.ELEM_TYPE_PARAM, 3)],
+            SerializedStairLandingInput = TfBlockDeserializer.ExtractStairLandingInput(bytes, 0, BitConverter.ToUInt32(bytes, 8), 3686) };
         var stair = new Element
         {
-            Id = 2, Parameters = [Stored(BuiltInParameter.STAIRS_BASE_LEVEL_PARAM, 4), Stored(BuiltInParameter.STAIRS_BASE_OFFSET, 1d)],
+            Id = 43, Parameters = [Stored(BuiltInParameter.STAIRS_BASE_LEVEL_PARAM, 4), Stored(BuiltInParameter.STAIRS_BASE_OFFSET, 1d)],
         };
         var type = new Element { Id = 3, SerializedStairLandingType = new(Monolithic: true, Thickness: 0.5, Material: -1, SameAsRun: true) };
         var level = new Element { Id = 4, Parameters = [Stored(BuiltInParameter.LEVEL_ELEV, 2d)] };
-        Assert.Equal("Phase Demolished=None;Relative Height=914.4 mm;Total Thickness=152.4 mm", Read(landing, stair, type, level));
+        var phase = new Element { Id = 11, Name = "Construction", CategoryId = (int)BuiltInCategory.OST_Phases };
+        Assert.Equal($"Phase Created=Construction;Phase Demolished=None{height};Total Thickness=152.4 mm", Read(landing, stair, type, level, phase));
     }
 
     [Theory]
