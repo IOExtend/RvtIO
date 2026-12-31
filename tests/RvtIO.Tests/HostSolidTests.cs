@@ -261,6 +261,49 @@ public class HostSolidTests
     }
 
     [Theory]
+    [InlineData(500, false, 2000d, 1d)]
+    [InlineData(16, true, 64d, null)]
+    [InlineData(500, true, null, null)]
+    public void SubdividedFloorBoundsCapWork(int strips, bool recessed, double? area, double? thickness)
+    {
+        double volume = strips * 4 - (recessed ? 0.25 : 0);
+        var geometry = Box(strips, 4, 1, volume);
+        // A single closed shell, with matched strip edges on its caps and long sides.
+        geometry.Faces = [geometry.Faces[3], geometry.Faces[5]];
+        for (int i = 0; i < strips; i++)
+        {
+            var strip = Box(1, 4, 1, volume: 4);
+            foreach (int index in new[] { 0, 1, 2, 4 })
+            {
+                var face = strip.Faces[index];
+                foreach (var point in face.OuterVertices!) point[0] += i;
+                if (i % 2 == 0) face.OuterVertices!.Reverse();
+                geometry.Faces.Add(face);
+            }
+        }
+        if (recessed)
+        {
+            var recess = Box(0.5, 1, 0.5, volume: 0.25);
+            foreach (var point in recess.Faces.SelectMany(face => face.OuterVertices!))
+                (point[0], point[1], point[2]) = (point[0] + 0.25, point[1] + 1, point[2] + 0.5);
+            geometry.Faces[3].InnerVertices = [recess.Faces[1].OuterVertices!];
+            geometry.Faces.AddRange(recess.Faces.Where((_, index) => index != 1));
+        }
+        geometry.BrepSolids![0].FaceIndices = Enumerable.Range(0, geometry.Faces.Count).ToList();
+
+        var floor = new Element { Id = 1, NativeRootClassName = "Floor", Geometry = geometry };
+        var state = new ParsingState();
+        ElementBuilder.MeasureHostSolids(floor, state);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        ElementBuilder.MeasureHostSolids(floor, state);
+        long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(volume, floor.SolidSizes!.Volume!.Value, 6);
+        Assert.Equal(area, floor.SolidSizes.Area is double measured ? Math.Round(measured, 6) : null);
+        Assert.Equal(thickness, floor.SolidSizes.Thickness);
+        Assert.InRange(bytes, 0, 4_000_000);
+    }
+
+    [Theory]
     [InlineData(new int[0])]
     [InlineData(new[] { 0 })]
     [InlineData(new[] { 1 })]

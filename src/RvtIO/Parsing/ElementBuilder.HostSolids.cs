@@ -91,15 +91,34 @@ internal static partial class ElementBuilder
         var top = new List<GeoFace>();
         var bottom = new List<GeoFace>();
         var placed = new HashSet<int>();
+        // Bound the ray tests for stepped shells across the whole element, including the scans of hole vertices.
+        long remainingRayWork = 1_000_000;
         foreach (var solid in solids)
         {
-            var own = solid.FaceIndices.Where(caps.Contains).Select(index => faces[index]).ToList();
-            foreach (int index in solid.FaceIndices)
-                if (caps.Contains(index) && placed.Add(index))
-                {
-                    if (LooksUp(faces[index], own) is not { } up) return null;
-                    (up ? top : bottom).Add(faces[index]);
-                }
+            var own = solid.FaceIndices.Where(caps.Contains).ToList();
+            if (own.Count == 0) continue;
+            // With vertical sides and exactly two cap levels, any upper cap faces up and any lower cap faces down,
+            // regardless of subdivision or winding. Only stepping needs a ray through each face.
+            double lowerCap = own.Min(CapElevation), upperCap = own.Max(CapElevation);
+            bool twoLevels = upperCap > lowerCap + levelTolerance
+                && own.All(index => CapElevation(index) == lowerCap || CapElevation(index) == upperCap);
+            List<GeoFace>? steppedCaps = null;
+            if (!twoLevels)
+            {
+                steppedCaps = own.Select(index => faces[index]).ToList();
+                long vertices = steppedCaps.Sum(face => (long)face.OuterVertices!.Count
+                    + (face.InnerVertices?.Sum(loop => (long)loop.Count) ?? 0));
+                if (vertices > remainingRayWork / own.Count) return volume is double known ? new(known) : null;
+                remainingRayWork -= vertices * own.Count;
+            }
+            foreach (int index in own)
+            {
+                if (!placed.Add(index)) continue;
+                var face = faces[index];
+                bool? up = steppedCaps == null ? CapElevation(index) == upperCap : LooksUp(face, steppedCaps);
+                if (up == null) return null;
+                (up.Value ? top : bottom).Add(face);
+            }
         }
         if (top.Count == 0 || bottom.Count == 0) return null;
 
@@ -122,6 +141,8 @@ internal static partial class ElementBuilder
             if (elevations) (high, low) = (z1, z0);
         }
         return new(volume, area, perimeter, thickness, high, low);
+
+        double CapElevation(int index) => faces[index].OuterVertices![0][2];
 
         static double? Level(List<GeoFace> side)
         {
@@ -164,11 +185,17 @@ internal static partial class ElementBuilder
 
         // The point is in the middle of the widest stretch of that line that lies in the face and that no edge crosses.
         var cuts = caps.SelectMany(other => Crossings(other, y)).Order().ToList();
-        var own = Crossings(face, y).ToList();
+        var own = Crossings(face, y).Order().ToList();
         double x = 0, stretch = 0;
+        int passed = 0;
         for (int i = 1; i < cuts.Count; i++)
-            if (cuts[i] - cuts[i - 1] > stretch && Covers(own, (cuts[i] + cuts[i - 1]) / 2))
-                (x, stretch) = ((cuts[i] + cuts[i - 1]) / 2, cuts[i] - cuts[i - 1]);
+        {
+            double gap = cuts[i] - cuts[i - 1];
+            if (!(gap > stretch)) continue;
+            double mid = (cuts[i] + cuts[i - 1]) / 2;
+            while (passed < own.Count && own[passed] <= mid) passed++;
+            if ((own.Count - passed) % 2 == 1) (x, stretch) = (mid, gap);
+        }
         if (stretch == 0) return null;
         double height = face.OuterVertices![0][2] + 1e-6;
         return caps.Count(other => other.OuterVertices![0][2] > height && Covers(Crossings(other, y), x)) % 2 == 0;
