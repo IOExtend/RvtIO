@@ -17,20 +17,19 @@ internal static partial class ElementBuilder
         if (!IsMember(element)) return;
         var medium = GeometryAtDetailLevel(element, state, 2);
         if (!ReferenceEquals(medium, element.Geometry))
-            state.MediumMemberVolumes[element.Id] = ClosedBodyVolume(medium);
+            state.MediumMemberVolumes[element.Id] = (ClosedBodyVolume(medium), medium?.ExactMappedInstances is { Count: > 0 });
     }
 
     /// <summary>
-    /// The volume (feet³, the internal unit) of a body whose closed solids cover every face of its geometry: the sum of its node integrals, or, where those
-    /// are not stored, the volume of its shell of flat faces. Null otherwise. Both detail levels are measured this way, so the Medium
-    /// level is not taken from node integrals of an open shell.
+    /// The volume (feet³, the internal unit) of a whole body whose closed solids cover every face of its geometry: the sum of its node
+    /// integrals, or, where those are not stored, the volume of its shell of flat faces. Null otherwise. Both detail levels are measured
+    /// this way, so the Medium level is not taken from the shells that are left of an incomplete body.
     /// </summary>
     internal static double? ClosedBodyVolume(GeometryData? geometry)
     {
-        if (geometry?.BrepSolids is not { Count: > 0 } solids) return null;
+        if (geometry == null || !IsWholeClosedBody(geometry)) return null;
         var faces = geometry.ReadFaces;
-        if (solids.Any(solid => !solid.IsClosed) || solids.SelectMany(solid => solid.FaceIndices).Distinct().Count() != faces.Count)
-            return null;
+        var solids = geometry.BrepSolids!;
         bool planar = faces.All(face => face.PlaneSurface && !face.CurvedSurface);
         // An own wall GRep without Geometry node ids is node 0, which keeps no integrals: its one shell of flat faces gives the volume.
         // Several shells may be a body and a void in it, and a negative node or measure is not a body Revit takes.
@@ -38,6 +37,16 @@ internal static partial class ElementBuilder
             ? total.Volume / BrepMeasures.CubicFeetToCubicMetres
             : planar && solids.Count == 1 && geometry.GhostNodes is not { Count: > 0 } && faces.All(face => face.GeometryNode >= 0)
                 && geometry.NodeMeasures?.Any(measure => measure.Volume < 0) != true ? SolidQuantities.OfAllSolids(geometry)?.Volume : null;
+    }
+
+    // Whether closed solids cover every face of a body that was built whole: no part of it is missing, left out, clipped or
+    // replaced by a box.
+    private static bool IsWholeClosedBody(GeometryData geometry)
+    {
+        if (geometry is not { BrepSolids.Count: > 0, UntriangulatedFaces: 0, FacesOnDemand: null, PlacedSymbolClipped: false,
+                PlacedSymbolBox: false, UnresolvedSymbol: false }) return false;
+        return geometry.BrepSolids.All(solid => solid.IsClosed)
+            && geometry.BrepSolids.SelectMany(solid => solid.FaceIndices).Distinct().Count() == geometry.ReadFaces.Count;
     }
 
     private static bool IsMember(Element element) => (BuiltInCategory?)element.CategoryId is
@@ -68,11 +77,18 @@ internal static partial class ElementBuilder
                 ExactMappedInstances = measured.ExactMappedInstances, GhostNodes = measured.GhostNodes,
             };
         // A placed symbol is not the body of this element: its solids miss the cuts of the instance. Of a member the scene decides by release.
-        if (measured is not { BrepSolids.Count: > 0, UntriangulatedFaces: 0, FacesOnDemand: null, PlacedSymbolClipped: false, UnresolvedSymbol: false } geometry
-            || !member && geometry.ExactMappedInstances is { Count: > 0 }) return;
+        if (measured is not { } geometry || !IsWholeClosedBody(geometry) || !member && geometry.ExactMappedInstances is { Count: > 0 })
+        {
+            // The Medium level was measured from its own body, which stands where the drawn one cannot be measured.
+            if (member && state.MediumMemberVolumes.TryGetValue(element.Id, out var level) && level.Volume != null)
+                element.SolidSizes = new(null)
+                {
+                    Member = new(level.PlacedSymbol || element.Geometry?.ExactMappedInstances is { Count: > 0 }, true, level.Volume),
+                };
+            return;
+        }
         var faces = geometry.ReadFaces;
-        var solids = geometry.BrepSolids;
-        if (solids.Any(solid => !solid.IsClosed) || solids.SelectMany(solid => solid.FaceIndices).Distinct().Count() != faces.Count) return;
+        var solids = geometry.BrepSolids!;
 
         bool planar = faces.All(face => face.PlaneSurface && !face.CurvedSurface);
         // Null where the history was not decoded, and in a scratch read of the 64-bit layouts: what depends on the cuts stays unknown.
@@ -96,7 +112,7 @@ internal static partial class ElementBuilder
         {
             // A read by the class schema of the file does not decode the levels; flat faces have no fillets for one to leave out.
             Member = new(geometry.ExactMappedInstances is { Count: > 0 },
-                state.MediumMemberVolumes.TryGetValue(element.Id, out double? medium) || !planar && state.WideSchema != null, medium),
+                state.MediumMemberVolumes.TryGetValue(element.Id, out var medium) || !planar && state.WideSchema != null, medium.Volume),
         };
         else if (slabEdge) element.SolidSizes = new(volume);
         else

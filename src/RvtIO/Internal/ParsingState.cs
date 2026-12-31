@@ -732,8 +732,9 @@ internal class ParsingState : JsonReadFacts
     /// both its project-internal position and its transformed shared-coordinate position.</summary>
     public Dictionary<uint, (double[] Internal, double[] Shared)> BasePointCoordinates { get; } = new();
 
-    /// <summary>The volume at the Medium detail level of the framing members and columns that have their own geometry there.</summary>
-    public Dictionary<int, double?> MediumMemberVolumes { get; } = new();
+    /// <summary>The volume at the Medium detail level of the framing members and columns that have their own geometry there,
+    /// null where unknown, and whether that geometry is a placed symbol.</summary>
+    public Dictionary<int, (double? Volume, bool PlacedSymbol)> MediumMemberVolumes { get; } = new();
 
     /// <summary>Project locations (GeoLocation, class 2070) by element id: row-major Trf matrix,
     /// Trf origin (feet) and the id of the GeoSite symbol. A later block of an element replaces an earlier one.</summary>

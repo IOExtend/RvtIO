@@ -24,7 +24,7 @@ public class HostSolidKindTests
     {
         var geometry = Box();
         geometry.Faces[2].CurvedSurface = true;
-        var column = Measure("FamilyInstance", BuiltInCategory.OST_StructuralColumns, geometry, state => state.MediumMemberVolumes[1] = medium);
+        var column = Measure("FamilyInstance", BuiltInCategory.OST_StructuralColumns, geometry, state => state.MediumMemberVolumes[1] = (medium, false));
         Assert.Equal(expected, Text(column, "Volume", release));
         Assert.Equal("1.13267 m³", Text(Measure("FamilyInstance", BuiltInCategory.OST_StructuralColumns, geometry), "Volume", release));
     }
@@ -168,25 +168,73 @@ public class HostSolidKindTests
     [Fact]
     public void MediumVolumeIsReadFromTheMediumBlockOfAMember()
     {
-        // A closed tetrahedron: the body of the Medium level must be a closed shell to have a volume.
-        static GRepData Block(double volume) => new()
-        {
-            Faces =
-            [
-                new GRepFace { Vertices = [[0, 0, 0], [1, 0, 0], [0, 1, 0]], Origin = [0, 0, 0], XVector = [0, 0, 1] },
-                new GRepFace { Vertices = [[0, 0, 0], [1, 0, 0], [0, 0, 1]], Origin = [0, 0, 0], XVector = [0, 0, 1] },
-                new GRepFace { Vertices = [[0, 0, 0], [0, 1, 0], [0, 0, 1]], Origin = [0, 0, 0], XVector = [0, 0, 1] },
-                new GRepFace { Vertices = [[1, 0, 0], [0, 1, 0], [0, 0, 1]], Origin = [0, 0, 0], XVector = [0, 0, 1] },
-            ],
-            Solids = [new GRepSolid { FaceIndices = [0, 1, 2, 3], IsClosed = true }],
-            NodeMeasures = [new MeshNodeMeasure(0, 0, volume)],
-        };
-        var fine = Block(40);
-        fine.Medium = Block(30);
+        var fine = Tetrahedron(40);
+        fine.Medium = Tetrahedron(30);
         var state = new ParsingState();
         state.GrepBlocks[1] = fine;
         ElementBuilder.ReadMediumVolume(new Element { Id = 1, CategoryId = (int)BuiltInCategory.OST_StructuralFraming, Geometry = Box() }, state);
-        Assert.Equal(30, state.MediumMemberVolumes[1]!.Value, 9);
+        Assert.Equal(30, state.MediumMemberVolumes[1].Volume!.Value, 9);
+    }
+
+    [Theory]
+    [InlineData("unresolved symbol")]
+    [InlineData("untriangulated face")]
+    [InlineData("clipped symbol")]
+    [InlineData("placed box")]
+    public void IncompleteBodyHasNoVolume(string gap)
+    {
+        // the box that is there is closed and keeps its integral
+        var geometry = Box();
+        if (gap == "unresolved symbol") geometry.UnresolvedSymbol = true;
+        if (gap == "untriangulated face") geometry.UntriangulatedFaces = 1;
+        if (gap == "clipped symbol") geometry.PlacedSymbolClipped = true;
+        if (gap == "placed box") geometry.PlacedSymbolBox = true;
+        Assert.Null(ElementBuilder.ClosedBodyVolume(geometry));
+        Assert.Null(Measure("FamilyInstance", BuiltInCategory.OST_StructuralFraming, geometry).SolidSizes);
+    }
+
+    [Theory]
+    [InlineData(false, false, true)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    public void MediumBodyWithAMissingPartHasNoVolume(bool missingSymbol, bool untriangulated, bool measured)
+    {
+        var fine = Tetrahedron(40);
+        fine.Medium = Tetrahedron(30);
+        if (missingSymbol) fine.Medium.Instances = [new GRepInstance { SymbolElemId = 999, Transform = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0] }];
+        if (untriangulated) fine.Medium.UntriangulatedFaces = 1;
+        var state = new ParsingState();
+        state.GrepBlocks[1] = fine;
+        ElementBuilder.ReadMediumVolume(new Element { Id = 1, CategoryId = (int)BuiltInCategory.OST_StructuralFraming, Geometry = Box() }, state);
+        Assert.Equal(measured, state.MediumMemberVolumes[1].Volume != null);
+    }
+
+    // The drawn (Fine) body lost its cap; the Medium one is whole and holds 30 cubic feet.
+    [Theory]
+    [InlineData("2022", false, false, "0.849505 m³")]
+    [InlineData("2027", false, false, null)]
+    [InlineData("2024", false, false, null)]
+    // Revit 2022 symbols can be out of date, at either level
+    [InlineData("2022", true, false, null)]
+    [InlineData("2022", false, true, null)]
+    public void MediumVolumeStandsWhereTheDrawnBodyCannotBeMeasured(string release, bool mediumPlaced, bool finePlaced, string? expected)
+    {
+        var geometry = Box();
+        geometry.Faces.RemoveAt(5);
+        geometry.BrepSolids = [new GeoBrepSolid { FaceIndices = [0, 1, 2, 3, 4], IsClosed = false }];
+        if (finePlaced) geometry.ExactMappedInstances = [new GeoInstance()];
+        var beam = Measure("FamilyInstance", BuiltInCategory.OST_StructuralFraming, geometry,
+            state => state.MediumMemberVolumes[1] = (30d, mediumPlaced));
+        Assert.Equal(expected, Text(beam, "Volume", release));
+    }
+
+    [Fact]
+    public void MemberWithoutAWholeBodyAtEitherLevelHasNoSizes()
+    {
+        var geometry = Box();
+        geometry.UntriangulatedFaces = 1;
+        Assert.Null(Measure("FamilyInstance", BuiltInCategory.OST_StructuralFraming, geometry,
+            state => state.MediumMemberVolumes[1] = (null, false)).SolidSizes);
     }
 
     [Fact]
@@ -246,6 +294,20 @@ public class HostSolidKindTests
 
     private static List<string> Names(Element element) =>
         Properties(element).Select(property => property.Name).Where(name => name is "Volume" or "Area" or "Perimeter" or "Thickness").ToList();
+
+    // A closed tetrahedron: a body must be a closed shell to have a volume.
+    private static GRepData Tetrahedron(double volume) => new()
+    {
+        Faces =
+        [
+            new GRepFace { Vertices = [[0, 0, 0], [1, 0, 0], [0, 1, 0]], Origin = [0, 0, 0], XVector = [0, 0, 1] },
+            new GRepFace { Vertices = [[0, 0, 0], [1, 0, 0], [0, 0, 1]], Origin = [0, 0, 0], XVector = [0, 0, 1] },
+            new GRepFace { Vertices = [[0, 0, 0], [0, 1, 0], [0, 0, 1]], Origin = [0, 0, 0], XVector = [0, 0, 1] },
+            new GRepFace { Vertices = [[1, 0, 0], [0, 1, 0], [0, 0, 1]], Origin = [0, 0, 0], XVector = [0, 0, 1] },
+        ],
+        Solids = [new GRepSolid { FaceIndices = [0, 1, 2, 3], IsClosed = true }],
+        NodeMeasures = [new MeshNodeMeasure(0, 0, volume)],
+    };
 
     /// <summary>A closed box of 10 x 4 x 1, wound outward, with the volume of its geometry node.</summary>
     private static GeometryData Box()
