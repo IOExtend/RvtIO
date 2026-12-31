@@ -204,7 +204,8 @@ The IFC parameters Revit adds to every element are listed too: `IfcGUID` (`Type 
 These values need more than their own field and are left out where it is missing: `Offset from Host` and `Elevation from Level` of a
 family instance that does not store them (worked out only for the categories whose values were compared with Revit; neither from
 the origin of an instance whose curve driver was not decoded; the elevation also not on a floor with its own offset or on another
-kind of host), the `Thickness` of a ceiling type (only a thick one without a vertical region grid), `Length` of a mullion (not
+kind of host), the `Thickness` of a ceiling type (only a thick one without a vertical region grid or unset layer widths; a
+decoded null structure or empty layer list gives zero), `Length` of a mullion (not
 where a neighbour trims an end), the border mullions of a curtain wall type (only when all four are the same), and the attachment
 of a wall base, which files with 64-bit ids do not give in a scene read.
 

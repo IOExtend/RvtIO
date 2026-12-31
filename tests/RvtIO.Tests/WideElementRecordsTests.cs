@@ -768,14 +768,17 @@ public class WideElementRecordsTests
 
     // CEILING_THICKNESS of a ceiling type needs a thick one without a vertical region grid; a source geometry read says so too.
     [Theory]
-    [InlineData(false, true, false, 0.375)]
-    [InlineData(true, true, false, 0.375)]
-    [InlineData(false, false, false, null)]
-    [InlineData(true, false, false, null)]
-    [InlineData(false, true, true, null)]
-    [InlineData(true, true, true, null)]
+    [InlineData(false, true, false, 2, 0.25, "114.3 mm")]
+    [InlineData(true, true, false, 2, 0.25, "114.3 mm")]
+    [InlineData(false, false, false, 2, 0.25, null)]
+    [InlineData(true, false, false, 2, 0.25, null)]
+    [InlineData(false, true, true, 2, 0.25, null)]
+    [InlineData(true, true, true, 2, 0.25, null)]
+    [InlineData(true, true, false, null, 0, "0 mm")]
+    [InlineData(true, true, false, -1, 0, "0 mm")]
+    [InlineData(true, true, false, 2, 1e30, null)]
     public void ACeilingTypeKeepsItsThicknessOnlyWhenThickAndWithoutAGrid(
-        bool readSceneGeometry, bool thick, bool grid, double? expected)
+        bool readSceneGeometry, bool thick, bool grid, int? count, double firstWidth, string? expected)
     {
         var (stream, ids) = BuildSchema(model: true, ceiling: true);
         var schema = FileSchema.Parse(stream)!;
@@ -784,18 +787,23 @@ public class WideElementRecordsTests
         using var writer = new BinaryWriter(payload);
         writer.Write(Id("CompoundCeilingType"));
         writer.Write(1L);                                       // m_id
-        writer.Write(22u); writer.Write(Id("CompoundStructure"));
+        writer.Write(count.HasValue ? 22u : 0u);
+        if (count.HasValue) writer.Write(Id("CompoundStructure"));
         writer.Write(thick);
-        writer.Write(2u);                                       // m_layers
-        foreach (double width in new[] { 0.25, 0.125 })
+        if (count.HasValue)
         {
-            writer.Write(width); writer.Write(1); writer.Write(0); writer.Write(-1L); writer.Write(-1L); writer.Write(0);
-            writer.Write(false);
+            writer.Write(count.Value);                          // m_layers
+            if (count > 0)
+                foreach (double width in new[] { firstWidth, 0.125 })
+                {
+                    writer.Write(width); writer.Write(1); writer.Write(0); writer.Write(-1L); writer.Write(-1L); writer.Write(0);
+                    writer.Write(false);
+                }
+            if (grid) { writer.Write(23u); writer.Write(Id("VerticalRegionsStructure")); }
+            else writer.Write(0u);
+            writer.Write(-1L); writer.Write(0);                 // the coarse scale fill
+            if (grid) writer.Write(0);
         }
-        if (grid) { writer.Write(23u); writer.Write(Id("VerticalRegionsStructure")); }
-        else writer.Write(0u);
-        writer.Write(-1L); writer.Write(0);                     // the coarse scale fill
-        if (grid) writer.Write(0);
         var header = Record(ids, 1, [], -2000038);
         var block = Frame(1, 0, payload.ToArray());
         var part = new PartitionFraming.Framed([header, block],
@@ -807,9 +815,13 @@ public class WideElementRecordsTests
         RvtFileReader.ReadWideElementIndex(root, state, [part.Segments], [part], schema, null, readSceneGeometry,
             sceneOnly: true);
 
-        var fields = state.HostTypeFields[1];
-        Assert.Equal(2, fields.Layers!.Length);
-        Assert.Equal(expected, fields.CeilingThicknessFeet);
+        Assert.Equal(count > 0, state.HostTypeFields.ContainsKey(1));
+        if (count > 0) Assert.Equal(count, state.HostTypeFields[1].Layers!.Length);
+        var type = new Element { Id = 1, CategoryId = -2000038, NativeRootClassName = "CompoundCeilingType" };
+        ElementBuilder.ApplyHostTypeCompoundStructures([type], state);
+        var document = RvtDocument.FromInfo(new RevitFileInfo { Elements = [type] });
+        var thickness = new SceneParameters(document).Read(type, isType: true).SingleOrDefault(p => p.Name == "Thickness");
+        Assert.Equal(expected, thickness?.Value.Text);
     }
 
     // The IFC export of this layout takes the parts of a stair from sources of its own.

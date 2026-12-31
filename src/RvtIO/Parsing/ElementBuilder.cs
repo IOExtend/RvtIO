@@ -7888,9 +7888,15 @@ internal static partial class ElementBuilder
             element.SerializedHostTypeLayers = null;
             element.SerializedHostTypeShellLayers = null;
             element.SerializedHostTypeFields = null;
+            element.SceneCeilingTypeThicknessFeet = null;
             element.SerializedVariableLayerIndex = null;
             element.ValidatedHostTypeLayerSetName = null;
             if (!unique.ContainsKey(element.Id)) continue;
+            if (element.Id > 0 && !element.IsBlockOnly && element.CategoryId == -2000038
+                && state.SystemTypeRoots.TryGetValue((uint)element.Id, out var root)
+                && root is { BlockCount: 1, ClassId: 646 }
+                && state.SceneCeilingTypeThicknessFeet.TryGetValue((uint)element.Id, out var thickness))
+                element.SceneCeilingTypeThicknessFeet = thickness;
             bool agreed = TryGetAgreedHostType(element, 1, state, out var validation);
             // A wide file records the fields from the one own root of the type and keeps no validation of them.
             if (state.HostTypeFields.TryGetValue((uint)element.Id, out var typeFields)

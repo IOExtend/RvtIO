@@ -255,6 +255,36 @@ internal sealed partial class WideNativeParams
         return layers.Count == count.Integer ? layers : null;
     }
 
+    /// <summary>The scene thickness of an exact thick ceiling root, independent of its fill and layer metadata.</summary>
+    internal double? SceneCeilingThickness(WideBlockWalker.Walk walk)
+    {
+        if (!walk.Exact
+            || walk.Captures.Where(c => c.AtRoot && c.Key == HostStructureKeyPrefix + "m_isThick").Take(2).ToArray()
+                is not [{ Kind: WideBlockWalker.CaptureKind.Integer, Integer: 1 }]
+            || walk.Captures.Where(c => c.AtRoot && c.Key == HostLayerPointer).Take(2).ToArray()
+                is not [{ Kind: WideBlockWalker.CaptureKind.PointerClass } pointer]) return null;
+        if (pointer.Integer == 0) return 0;
+        if (pointer.TargetQueueIndex is not int index || _walker.Class(walk.Queue[index])?.Name != "CompoundStructure") return null;
+
+        string verticalKey = _captureIfcHostMetadata ? VerticalStructure : HostStructureKeyPrefix + "m_oVertRegStructure";
+        if (walk.Captures.Where(c => c.QueueIndex == index && c.Key == verticalKey).Take(2).ToArray()
+                is not [{ Kind: WideBlockWalker.CaptureKind.PointerClass, Integer: 0 }]
+            || walk.Captures.Where(c => c.QueueIndex == index && c.Key == HostLayerArray + "#").Take(2).ToArray()
+                is not [{ Kind: WideBlockWalker.CaptureKind.Integer } count]) return null;
+
+        double sum = 0;
+        int widths = 0;
+        foreach (var record in walk.Records)
+        {
+            if (record.QueueIndex != index || _walker.Class(record.ClassId)?.Name != "CompoundStructureLayer") continue;
+            if (record.Values.GetValueOrDefault("m_layerWidth") is not double width || width < 0 || !Model.Parameter.IsSetDouble(width))
+                return null;
+            sum += width;
+            widths++;
+        }
+        return widths == count.Integer ? sum : null;
+    }
+
     /// <summary>The fields of the type beside its layers, from its compound structure and its analytical properties.</summary>
     internal HostTypeFields? HostTypeFields(WideBlockWalker.Walk walk, List<CompoundLayer> layers)
     {

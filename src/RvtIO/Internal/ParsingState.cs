@@ -660,6 +660,8 @@ internal class ParsingState : JsonReadFacts
 
     // Named fields of a host type and its compound structure (coarse-scale fill, wrapping, analytical properties).
     public Dictionary<uint, HostTypeFields> HostTypeFields { get; } = new();
+    // Independent of the fill metadata; a validated empty structure still has a Scene thickness.
+    internal Dictionary<uint, double?> SceneCeilingTypeThicknessFeet { get; } = new();
 
     /// <summary>Exact name source from an element's own 0xFFFF0200 block.
     /// The continuous stream walk records every such block so consumers can require a

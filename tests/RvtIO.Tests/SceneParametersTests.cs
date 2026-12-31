@@ -78,7 +78,9 @@ public class SceneParametersTests
     {
         var type = new Element
         {
-            Id = 1, NativeRootClassName = recordClass, SerializedHostTypeFields = fields, ValidatedBasicWallTypeWidthFeet = validatedWidth,
+            Id = 1, NativeRootClassName = recordClass, SerializedHostTypeFields = fields,
+            ValidatedBasicWallTypeWidthFeet = recordClass == "BasicWallType" ? validatedWidth : null,
+            SceneCeilingTypeThicknessFeet = recordClass == "CompoundCeilingType" ? validatedWidth : null,
             // the reader's estimate, which the stored structure replaces
             Parameters = [new Parameter { Id = (int)BuiltInParameter.ANALYTICAL_ROUGHNESS, Value = 3, IsApproximate = true, StorageType = StorageType.Integer }],
         };
@@ -113,11 +115,11 @@ public class SceneParametersTests
     public void ThermalValuesAreZeroWithoutAssetsAndAbsentWhereTheyCannotBeTold()
     {
         // unseen wrapping numbers have no text, and a ceiling shows no structural material
-        var fields = new HostTypeFields(-1, 0, 2, 1, -1) { Layers = [(0.5, 20)], CeilingThicknessFeet = 0.5 };
-        var none = ReadType("CompoundCeilingType", fields, Material(20, "Wool"));
+        var fields = new HostTypeFields(-1, 0, 2, 1, -1) { Layers = [(0.5, 20)] };
+        var none = ReadTypeWithWidth("CompoundCeilingType", fields, 0.5, Material(20, "Wool"));
         Assert.Equal(["Thickness", "Coarse Scale Fill Color", "Thermal Resistance (R)", "Heat Transfer Coefficient (U)", "Thermal Mass"], none.Select(p => p.Name));
         Assert.Equal("0 W/(m\u00B2\u00B7K)", none[3].Text);
-        var two = ReadType("CompoundCeilingType", fields, Material(20, "Wool", 30, 31), ThermalAsset(30), ThermalAsset(31));
+        var two = ReadTypeWithWidth("CompoundCeilingType", fields, 0.5, Material(20, "Wool", 30, 31), ThermalAsset(30), ThermalAsset(31));
         Assert.Equal(["Thickness", "Coarse Scale Fill Color"], two.Select(p => p.Name));
     }
 

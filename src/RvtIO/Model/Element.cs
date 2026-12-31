@@ -362,6 +362,7 @@ namespace RvtIO.Model
             internal Internal.HostTypeFields? SerializedHostTypeFields;
             internal int? SerializedVariableLayerIndex;
             internal double? ValidatedCeilingTypeThicknessFeet;
+            internal double? SceneCeilingTypeThicknessFeet;
             internal string? ValidatedHostTypeLayerSetName;
 
             internal HostTypeData ShallowCopy() => (HostTypeData)MemberwiseClone();
@@ -2408,6 +2409,17 @@ namespace RvtIO.Model
             set
             {
                 if (value != null || _hostType != null) HostTypeDataForWrite().ValidatedCeilingTypeThicknessFeet = value;
+            }
+        }
+
+        /// <summary>Thickness of an own thick ceiling type for Scene, without unset layer widths.</summary>
+        [JsonIgnore]
+        internal double? SceneCeilingTypeThicknessFeet
+        {
+            get => _hostType?.SceneCeilingTypeThicknessFeet;
+            set
+            {
+                if (value != null || _hostType != null) HostTypeDataForWrite().SceneCeilingTypeThicknessFeet = value;
             }
         }
 

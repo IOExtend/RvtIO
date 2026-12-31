@@ -190,18 +190,16 @@ internal sealed partial class SceneParameters
         // Where that width is not verified, no width is listed.
         if (wall && type.ValidatedBasicWallTypeWidthFeet is double wallFeet)
             yield return ((int)BuiltInParameter.WALL_ATTR_WIDTH_PARAM, Number(wallFeet * 304.8, "mm"));
+        if (recordClass == "CompoundCeilingType" && type.SceneCeilingTypeThicknessFeet is double ceilingFeet && IsSetLength(ceilingFeet))
+            yield return ((int)BuiltInParameter.CEILING_THICKNESS, Number(ceilingFeet * 304.8, "mm"));
         if (type.SerializedHostTypeFields is not { } fields || fields.Layers is not { } layers) yield break;
-        double width = layers.Sum(layer => layer.Width);
         int? thickness = recordClass switch
         {
             "FloorAttributes" => (int)BuiltInParameter.FLOOR_ATTR_DEFAULT_THICKNESS_PARAM,
             "RoofAttributes" => (int)BuiltInParameter.ROOF_ATTR_DEFAULT_THICKNESS_PARAM,
-            "CompoundCeilingType" => (int)BuiltInParameter.CEILING_THICKNESS,
             _ => null,
         };
-        // A ceiling type has a thickness only where the reader validated one, which is not for every stored layer structure.
-        double? total = recordClass == "CompoundCeilingType" ? fields.CeilingThicknessFeet : width;
-        if (thickness is int id && total is double feet) yield return (id, Number(feet * 304.8, "mm"));
+        if (thickness is int id) yield return (id, Number(layers.Sum(layer => layer.Width) * 304.8, "mm"));
 
         yield return ((int)BuiltInParameter.COARSE_SCALE_FILL_PATTERN_COLOR, fields.Color.ToString(CultureInfo.InvariantCulture));
         // A pattern without line grids is the solid fill, which Revit shows by this text whatever its name.
