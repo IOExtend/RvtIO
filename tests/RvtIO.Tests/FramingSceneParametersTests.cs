@@ -71,6 +71,75 @@ public class FramingSceneParametersTests
     }
 
     [Theory]
+    // the datum of a source read, where the table of the base points is not filled
+    [InlineData(0d, "Elevation at Top=609.6 mm;Elevation at Bottom=304.8 mm")]
+    [InlineData(4d, "")]
+    [InlineData(null, "")]
+    public void SourceReadBasePointGivesTheFramingElevations(double? sourceZ, string expected)
+    {
+        var beam = Beam(new Parameter { Id = (int)BuiltInParameter.STRUCTURAL_ELEVATION_AT_TOP, Value = 2d, StorageType = StorageType.Double },
+            new Parameter { Id = (int)BuiltInParameter.STRUCTURAL_ELEVATION_AT_BOTTOM, Value = 1d, StorageType = StorageType.Double });
+        beam.CurveDriverLineZ = (10, 10);
+        var state = HeightState(null);
+        state.SourceProjectBasePointElevation = sourceZ;
+        Assert.Equal(expected, Text("2027", beam, other: null, heightState: state));
+    }
+
+    [Theory]
+    // the point of the project base point, and a point that is not finite
+    [InlineData(0d, 0d)]
+    [InlineData(4d, 4d)]
+    [InlineData(double.NaN, null)]
+    // no point, or two of them, tell no datum
+    [InlineData(null, null)]
+    public void BasePointElevationIsTheZOfItsQueuedPoint(double? z, double? expected)
+    {
+        double[] points = z is double value ? [value] : [];
+        Assert.Equal(expected, ReadBasePointElevation(points));
+    }
+
+    [Fact]
+    public void BasePointWithTwoQueuedPointsHasNoElevation()
+    {
+        Assert.Null(ReadBasePointElevation([0d, 0d]));
+    }
+
+    // Walks a base point record that queues one GPoint for each of its points, as a source read does.
+    private static double? ReadBasePointElevation(double[] points)
+    {
+        var schema = new SchemaDocument
+        {
+            Classes =
+            [
+                new(1, "BasePoint", 0, 1, [new("m_pointA", 14, 1, 0, null, null, null, null), new("m_pointB", 14, 1, 0, null, null, null, null)], []),
+                new(2, "GPoint", 0, 1, [new("m_coord", 7, 16, 0, 3, null, null, null)], []),
+            ],
+        };
+        var fields = new WideNativeParams(schema, captureSceneMetadata: true);
+        using var payload = new MemoryStream();
+        using (var writer = new BinaryWriter(payload, System.Text.Encoding.UTF8, leaveOpen: true))
+        {
+            // the class tag of the record leads the block
+            writer.Write((ushort)1);
+            // the pointers: a handle, and the class tag of the queued point; a null pointer has no handle
+            for (int i = 0; i < 2; i++)
+            {
+                if (i >= points.Length) { writer.Write(0u); continue; }
+                writer.Write(1u + (uint)i); writer.Write((ushort)2);
+            }
+            // the queued points in their order
+            foreach (double z in points)
+            {
+                writer.Write(0.0); writer.Write(0.0); writer.Write(z);
+            }
+        }
+        byte[] bytes = payload.ToArray();
+        var walk = fields.Walker.Run(bytes, 0, bytes.Length, 1);
+        Assert.True(walk.Exact, walk.Error);
+        return fields.ReadSceneMetadata(walk, 1).BasePointElevation;
+    }
+
+    [Theory]
     [InlineData(null, true, "3657.6 mm")]
     [InlineData(1e30, true, "3657.6 mm")]
     [InlineData(1e30, false, null)]

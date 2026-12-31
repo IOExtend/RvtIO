@@ -2211,6 +2211,10 @@ public partial class RvtFileReader
                     state.MaterialAppearances[id] = material;
                     state.MaterialNames[id] = (1, material.Name);
                 }
+                // The internal Z of the project base point of a source read, where no table of the points is filled.
+                if (!source.ForeignDocument && source.SceneMetadata.BasePointElevation is double baseElevation
+                    && state.HeaderCategories.GetValueOrDefault(id) == (int)BuiltIns.BuiltInCategory.OST_ProjectBasePoint)
+                    state.SourceProjectBasePointElevation = baseElevation;
                 if (source.StairComponents is { } stair)
                 {
                     state.StairMembershipRoots[id] = new(1, stair);

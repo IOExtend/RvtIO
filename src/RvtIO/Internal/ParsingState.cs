@@ -352,6 +352,10 @@ internal class ParsingState : JsonReadFacts
 
     private double? releasedProjectBasePointElevation;
 
+    /// <summary>The internal Z of the project base point as a source read of the geometry decoded it, where the table of the
+    /// base points is not filled. Null when that read did not reach the point.</summary>
+    internal double? SourceProjectBasePointElevation { get; set; }
+
     /// <summary>The decoded internal Z of the project base point, or null when it is unknown.</summary>
     internal double? ProjectBasePointElevation()
     {
