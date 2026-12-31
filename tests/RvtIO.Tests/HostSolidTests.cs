@@ -219,6 +219,43 @@ public class HostSolidTests
         Assert.Null(Measure("SWall", geometry, width: 1).SolidSizes!.Volume);
     }
 
+    [Theory]
+    [InlineData(new[] { 1 }, 0)]
+    [InlineData(new[] { 0 }, 0)]
+    [InlineData(new[] { 0, 1 }, 0)]
+    [InlineData(new[] { 1 }, 30)]
+    public void FloorWithAReversedCapHasTheSameSizes(int[] reversed, double degrees)
+    {
+        var floor = Box(10, 4, 1, volume: 40);
+        var (sin, cos) = Math.SinCos(degrees * Math.PI / 180);
+        foreach (var point in floor.Faces.SelectMany(face => face.OuterVertices!))
+            (point[0], point[1]) = (point[0] * cos - point[1] * sin, point[0] * sin + point[1] * cos);
+        foreach (int face in reversed) floor.Faces[face].OuterVertices!.Reverse();
+        var sizes = Measure("Floor", floor).SolidSizes!;
+        Assert.Equal((40d, 40d), Round(sizes.Volume, sizes.Area));
+        Assert.Equal((28d, 1d), Round(sizes.Perimeter, sizes.Thickness));
+        Assert.Equal((1d, 0d), Round(sizes.Top, sizes.Bottom));
+    }
+
+    [Theory]
+    [InlineData(new int[0])]
+    [InlineData(new[] { 0 })]
+    [InlineData(new[] { 1 })]
+    [InlineData(new[] { 6 })]
+    [InlineData(new[] { 0, 1, 6 })]
+    public void RecessedFloorCountsBothItsTops(int[] reversed)
+    {
+        // a recess of 2 x 2 x 0.5 in the top, its walls left out of the four sides of the box
+        var floor = Box(10, 4, 1, volume: 38);
+        floor.Faces[1].InnerVertices = [[[4, 1, 1], [4, 3, 1], [6, 3, 1], [6, 1, 1]]];
+        floor.Faces.Add(new GeoFace { PlaneSurface = true, OuterVertices = [[4, 1, 0.5], [6, 1, 0.5], [6, 3, 0.5], [4, 3, 0.5]] });
+        floor.BrepSolids![0].FaceIndices = [0, 1, 2, 3, 4, 5, 6];
+        foreach (int face in reversed) floor.Faces[face].OuterVertices!.Reverse();
+        var sizes = Measure("Floor", floor).SolidSizes!;
+        Assert.Equal((38d, 40d), Round(sizes.Volume, sizes.Area));
+        Assert.Equal((null, null, null, null), (sizes.Perimeter, sizes.Thickness, sizes.Top, sizes.Bottom));
+    }
+
     [Fact]
     public void RoofAndMemberHaveOnlyVolume()
     {

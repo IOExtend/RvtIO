@@ -50,21 +50,22 @@ internal static partial class ElementBuilder
                 element.SolidSizes = new(volume, planar && width is double validatedWidth ? WallArea(faces, validatedWidth,
                     evenSidesOnly: cuts == null || cuts.Exists(step => step.Cutout && step.ClassId == CutoutStepClassId)) : null);
         }
-        else if (slab) element.SolidSizes = SlabSizes(faces, volume, uncut: cuts != null && !cuts.Exists(step => step.Cutout),
+        else if (slab) element.SolidSizes = SlabSizes(faces, solids, volume, uncut: cuts != null && !cuts.Exists(step => step.Cutout),
             elevations: state.ProjectBasePointElevation() is double z && Math.Abs(z) <= 1e-9);
         // Curved roof surfaces and curved members are not reproduced by Revit's volume in every case.
         // A shell that does not orient as one polyhedron has no exact volume of its own.
         else if (planar && (member || SolidQuantities.OfAllSolids(geometry) != null)) element.SolidSizes = new(volume);
     }
 
-    private static HostSolidSizes? SlabSizes(IReadOnlyList<GeoFace> faces, double? volume, bool uncut, bool elevations)
+    private static HostSolidSizes? SlabSizes(IReadOnlyList<GeoFace> faces, IReadOnlyList<GeoBrepSolid> solids, double? volume,
+        bool uncut, bool elevations)
     {
-        var top = new List<GeoFace>();
-        var bottom = new List<GeoFace>();
+        var caps = new HashSet<int>();
         const double levelTolerance = 1e-6;
         bool curved = false;
-        foreach (var face in faces)
+        for (int index = 0; index < faces.Count; index++)
         {
+            var face = faces[index];
             if (!face.PlaneSurface)
             {
                 if (face.AnalyticCylinderAxis is not { Length: >= 3 } axis || Math.Abs(Math.Abs(axis[2]) - 1) > 1e-9) return null;
@@ -80,10 +81,24 @@ internal static partial class ElementBuilder
                 if (face.InnerVertices is { } holes)
                     foreach (var hole in holes) ExtendZ(hole, ref min, ref max);
                 if (!(max - min <= levelTolerance)) return null;
-                (normal[2] > 0 ? top : bottom).Add(face);
+                caps.Add(index);
             }
             // A slab with a tilted face is shaped or sloped: Revit measures some of those by their top face, not by their solid.
             else if (Math.Abs(normal[2]) > 1e-7) return null;
+        }
+
+        var top = new List<GeoFace>();
+        var bottom = new List<GeoFace>();
+        var placed = new HashSet<int>();
+        foreach (var solid in solids)
+        {
+            var own = solid.FaceIndices.Where(caps.Contains).Select(index => faces[index]).ToList();
+            foreach (int index in solid.FaceIndices)
+                if (caps.Contains(index) && placed.Add(index))
+                {
+                    if (LooksUp(faces[index], own) is not { } up) return null;
+                    (up ? top : bottom).Add(faces[index]);
+                }
         }
         if (top.Count == 0 || bottom.Count == 0) return null;
 
@@ -132,6 +147,44 @@ internal static partial class ElementBuilder
             }
             return length;
         }
+    }
+
+    /// <summary>Whether a horizontal face of a solid whose other faces are vertical looks up: an even number of its horizontal faces
+    /// is above a point inside the face. The winding of a decoded face does not say this. Null when no point inside is found.</summary>
+    private static bool? LooksUp(GeoFace face, List<GeoFace> caps)
+    {
+        // A line along X through the middle of the widest band between two vertex rows of the face: no edge ends on it.
+        double low = face.OuterVertices!.Min(point => point[1]), high = face.OuterVertices!.Max(point => point[1]);
+        var rows = caps.SelectMany(Loops).SelectMany(loop => loop).Select(point => point[1])
+            .Where(row => row >= low && row <= high).Order().ToList();
+        double y = low, band = 0;
+        for (int i = 1; i < rows.Count; i++)
+            if (rows[i] - rows[i - 1] > band) (y, band) = ((rows[i] + rows[i - 1]) / 2, rows[i] - rows[i - 1]);
+
+        // The point is in the middle of the widest stretch of that line that lies in the face and that no edge crosses.
+        var cuts = caps.SelectMany(other => Crossings(other, y)).Order().ToList();
+        var own = Crossings(face, y).ToList();
+        double x = 0, stretch = 0;
+        for (int i = 1; i < cuts.Count; i++)
+            if (cuts[i] - cuts[i - 1] > stretch && Covers(own, (cuts[i] + cuts[i - 1]) / 2))
+                (x, stretch) = ((cuts[i] + cuts[i - 1]) / 2, cuts[i] - cuts[i - 1]);
+        if (stretch == 0) return null;
+        double height = face.OuterVertices![0][2] + 1e-6;
+        return caps.Count(other => other.OuterVertices![0][2] > height && Covers(Crossings(other, y), x)) % 2 == 0;
+
+        static IEnumerable<List<double[]>> Loops(GeoFace face) => (face.InnerVertices ?? []).Prepend(face.OuterVertices!);
+
+        static IEnumerable<double> Crossings(GeoFace face, double y)
+        {
+            foreach (var loop in Loops(face))
+                for (int i = 0; i < loop.Count; i++)
+                {
+                    double[] a = loop[i], b = loop[(i + 1) % loop.Count];
+                    if (a[1] > y != b[1] > y) yield return a[0] + (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]);
+                }
+        }
+
+        static bool Covers(IEnumerable<double> crossings, double x) => crossings.Count(cut => cut > x) % 2 == 1;
     }
 
     /// <summary>The larger side of a wall: the one pair of parallel vertical planes the width of its type apart.</summary>
