@@ -1,6 +1,7 @@
 using RvtIO.BuiltIns;
 using RvtIO.Compact;
 using RvtIO.Internal;
+using RvtIO.Meshes;
 using RvtIO.Model;
 using RvtIO.Parsing;
 using RvtIO.Scene;
@@ -11,7 +12,7 @@ namespace RvtIO.Tests;
 /// <summary>The captions and texts of the parameters of a scene.</summary>
 public class SceneParametersTests
 {
-    private const int Level = 311, Oak = 312, Phase = 313, Other = 314, Profile = 315;
+    private const int Level = 311, Oak = 312, Phase = 313, Other = 314, Profile = 315, Higher = 330;
 
     private static Parameter Stored(BuiltInParameter id, object value) => new()
     {
@@ -827,9 +828,10 @@ public class SceneParametersTests
 
     [Theory]
     [InlineData(true, false, "3048 mm", 10.0)]
-    [InlineData(true, true, "3048 mm", 10.0)]
+    // between two levels Revit shows their distance, not the height the wall had without them
+    [InlineData(true, true, "3657.6 mm", 10.0)]
     [InlineData(false, false, null, 12.0)]
-    [InlineData(false, true, null, 12.0)]
+    [InlineData(false, true, "3657.6 mm", 12.0)]
     public void ComputedWallHeightDoesNotPassForTheStoredUnconnectedHeight(bool sceneOnly, bool constrained, string? text, double expected)
     {
         var wall = new Element
@@ -843,12 +845,390 @@ public class SceneParametersTests
         {
             wall.Parameters.Add(Reference(BuiltInParameter.WALL_BASE_CONSTRAINT, Level));
             wall.Parameters.Add(Reference(BuiltInParameter.WALL_HEIGHT_TYPE, Other));
+            wall.Parameters.Add(Stored(BuiltInParameter.WALL_BASE_OFFSET, 0.0));
+            wall.Parameters.Add(Stored(BuiltInParameter.WALL_TOP_OFFSET, 0.0));
         }
         var info = new RevitFileInfo { Elements = [wall, level, upper] };
         ElementBuilder.PostProcess(info, new ParsingState { SceneOnly = sceneOnly }, sceneOnly: sceneOnly);
 
         Assert.Equal(expected, wall.ParameterById((int)BuiltInParameter.WALL_USER_HEIGHT_PARAM)?.Value);
-        Assert.Equal(text, Read(wall).SingleOrDefault(property => property.Name == "Unconnected Height").Text);
+        Assert.Equal(text, new SceneParameters(RvtDocument.FromInfo(info)).Read(wall, isType: false)
+            .SingleOrDefault(property => property.Name == "Unconnected Height")?.Value.Text);
+    }
+
+    [Theory]
+    [InlineData(Level, Other, 1.0, 2.0, true, "3962.4 mm")]
+    // up to its own base level: the offsets alone
+    [InlineData(Level, Level, -1.0, 9.0, true, "3048 mm")]
+    // the top is not above the base
+    [InlineData(Other, Level, 0.0, 0.0, true, null)]
+    // an elevation the reader inferred is not the one of the file
+    [InlineData(Level, Other, 1.0, 2.0, false, null)]
+    // unconnected: the stored height is the one Revit shows
+    [InlineData(Level, -1, 1.0, 2.0, true, "3352.8 mm")]
+    // an opening stores the height between its edges
+    [InlineData(Level, Other, 1.0, 2.0, true, "3352.8 mm", "SWallRectOpening")]
+    // an arc wall has the same constraints as a straight one
+    [InlineData(Level, Other, 1.0, 2.0, true, "3962.4 mm", "ArcWall")]
+    // a straight wall that fills a removed opening takes its height from the opening, so the stored height stays
+    [InlineData(Level, Other, 1.0, 2.0, true, "3352.8 mm", "SWall", true)]
+    public void HeightOfAWallUpToALevelFollowsTheLevels(int bottom, int top, double baseOffset, double topOffset, bool stored, string? expected,
+        string recordClass = "SWall", bool fills = false)
+    {
+        var upper = Stored(BuiltInParameter.LEVEL_ELEV, 17.0);
+        upper.FromNativeFields = stored;
+        var wall = new Element
+        {
+            Id = 1, CategoryId = (int)BuiltInCategory.OST_Walls, NativeRootClassName = recordClass, FillsRemovedOpening = fills,
+            Parameters =
+            [
+                Stored(BuiltInParameter.WALL_USER_HEIGHT_PARAM, 11.0),
+                Reference(BuiltInParameter.WALL_BASE_CONSTRAINT, bottom), Stored(BuiltInParameter.WALL_BASE_OFFSET, baseOffset),
+                Reference(BuiltInParameter.WALL_HEIGHT_TYPE, top), Stored(BuiltInParameter.WALL_TOP_OFFSET, topOffset),
+            ],
+        };
+        var info = new RevitFileInfo
+        {
+            Elements =
+            [
+                wall,
+                new Element { Id = Level, CategoryId = (int)BuiltInCategory.OST_Levels, Parameters = [Stored(BuiltInParameter.LEVEL_ELEV, 5.0)] },
+                new Element { Id = Other, CategoryId = (int)BuiltInCategory.OST_Levels, Parameters = [upper] },
+            ],
+        };
+        Assert.Equal(expected, new SceneParameters(RvtDocument.FromInfo(info)).Read(wall, isType: false)
+            .SingleOrDefault(property => property.Name == "Unconnected Height")?.Value.Text);
+    }
+
+    [Theory]
+    [InlineData(true, true, "3962.4 mm")]
+    [InlineData(true, false, null)]
+    [InlineData(false, true, "3352.8 mm")]
+    public void WallsSharingLevelsReadEachArchivedElevationOnlyOnce(bool constrained, bool stored, string? expected)
+    {
+        const int wallCount = 32;
+        using var scratch = new LevelReadCountingStream();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var info = new RevitFileInfo { Elements = [NewLevel(Level, 5.0, true), NewLevel(Other, 17.0, stored)] };
+        for (int i = 1; i <= wallCount; i++)
+        {
+            var wall = new Element
+            {
+                Id = i, CategoryId = (int)BuiltInCategory.OST_Walls, NativeRootClassName = "SWall",
+                Parameters =
+                [
+                    Stored(BuiltInParameter.WALL_USER_HEIGHT_PARAM, 11.0),
+                    Reference(BuiltInParameter.WALL_BASE_CONSTRAINT, Level), Stored(BuiltInParameter.WALL_BASE_OFFSET, 1.0),
+                    Reference(BuiltInParameter.WALL_HEIGHT_TYPE, constrained ? Other : -1), Stored(BuiltInParameter.WALL_TOP_OFFSET, 2.0),
+                ],
+            };
+            info.Elements.Add(wall);
+        }
+
+        var document = RvtDocument.FromInfo(info);
+        foreach (var level in document.RawData.Elements.Take(2)) archive.Archive(level);
+        scratch.LevelBytes = scratch.Length;
+        foreach (var wall in document.RawData.Elements.Skip(2)) archive.Archive(wall);
+        var mapper = new SceneParameters(document);
+        foreach (var wall in document.RawData.Elements.Skip(2))
+            Assert.Equal(expected, mapper.Read(wall, isType: false)
+                .SingleOrDefault(property => property.Key == $"revit:bip:{(int)BuiltInParameter.WALL_USER_HEIGHT_PARAM}")?.Value.Text);
+        Assert.Equal(constrained ? 2 : 0, scratch.LevelReads);
+
+        static Element NewLevel(int id, double feet, bool fromFile)
+        {
+            var elevation = Stored(BuiltInParameter.LEVEL_ELEV, feet);
+            elevation.FromNativeFields = fromFile;
+            var level = new Element { Id = id, CategoryId = (int)BuiltInCategory.OST_Levels, Parameters = [elevation] };
+            for (int i = 0; i < 50; i++)
+                level.Parameters.Add(new Parameter { Id = 1000 + i, StorageType = StorageType.Double, Value = (double)i });
+            return level;
+        }
+    }
+
+    private sealed class LevelReadCountingStream : MemoryStream
+    {
+        public long LevelBytes { get; set; }
+        public int LevelReads { get; private set; }
+
+        public override int Read(Span<byte> buffer)
+        {
+            if (Position < LevelBytes) LevelReads++;
+            return base.Read(buffer);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, true, "3962.4 mm")]
+    [InlineData(true, true, "3962.4 mm")]
+    [InlineData(false, false, null)]
+    [InlineData(true, false, null)]
+    public void StoredHeightOfAWallWithAReplacedTopIsHiddenInBothReadModes(bool export, bool topPresent, string? expected)
+    {
+        // The stored top names a level that is not in the file. The export rule replaces it with the second level, which has no
+        // elevation, so the height is neither listed nor derived from that level. The authored top still hides the stored height.
+        const int missingTop = 999;
+        int top = topPresent ? Other : missingTop;
+        var wall = new Element
+        {
+            Id = 1, CategoryId = (int)BuiltInCategory.OST_Walls, NativeRootClassName = "SWall",
+            Parameters =
+            [
+                Stored(BuiltInParameter.WALL_USER_HEIGHT_PARAM, 11.0),
+                Reference(BuiltInParameter.WALL_BASE_CONSTRAINT, Level), Stored(BuiltInParameter.WALL_BASE_OFFSET, 1.0),
+                Reference(BuiltInParameter.WALL_HEIGHT_TYPE, top), Stored(BuiltInParameter.WALL_TOP_OFFSET, 2.0),
+            ],
+            References = [Level, Other],
+            SerializedUpToLevelId = top,
+        };
+        var info = new RevitFileInfo
+        {
+            Elements =
+            [
+                wall,
+                new Element { Id = Level, CategoryId = (int)BuiltInCategory.OST_Levels, Parameters = [Stored(BuiltInParameter.LEVEL_ELEV, 5.0)] },
+                new Element { Id = Other, CategoryId = (int)BuiltInCategory.OST_Levels, Parameters = topPresent ? [Stored(BuiltInParameter.LEVEL_ELEV, 17.0)] : [] },
+            ],
+        };
+        if (export)
+        {
+            var byId = info.Elements.ToDictionary(element => element.Id);
+            ElementBuilder.EnrichTypeLevelBips(info, new ParsingState(), byId);
+        }
+
+        Assert.Equal(expected, new SceneParameters(RvtDocument.FromInfo(info)).Read(wall, isType: false)
+            .SingleOrDefault(property => property.Name == "Unconnected Height")?.Value.Text);
+    }
+
+    [Theory]
+    // the decoded top is the level at 17 ft; the stored parameter names one at 31 ft, which an export rule may have put there
+    [InlineData(Other, Higher, "3962.4 mm", "Up to level: Upper")]
+    // control: the stored parameter agrees with the decoded top
+    [InlineData(Other, Other, "3962.4 mm", "Up to level: Upper")]
+    // unconnected: the stored height is the one Revit shows, not the height of the level the parameter names
+    [InlineData(-1, Higher, "3352.8 mm", "Unconnected")]
+    // control: the stored parameter is unconnected too
+    [InlineData(-1, -1, "3352.8 mm", "Unconnected")]
+    // no decoded top: the stored parameter decides, as before
+    [InlineData(null, Higher, "8229.6 mm", "Up to level: Roof")]
+    public void HeightOfAWallFollowsTheTopItStoresOverAnExportedParameter(int? decodedTop, int storedTop, string expectedHeight, string expectedTop)
+    {
+        var wall = new Element
+        {
+            Id = 1, CategoryId = (int)BuiltInCategory.OST_Walls, NativeRootClassName = "ArcWall",
+            Parameters =
+            [
+                Stored(BuiltInParameter.WALL_USER_HEIGHT_PARAM, 11.0),
+                Reference(BuiltInParameter.WALL_BASE_CONSTRAINT, Level), Stored(BuiltInParameter.WALL_BASE_OFFSET, 1.0),
+                Reference(BuiltInParameter.WALL_HEIGHT_TYPE, storedTop), Stored(BuiltInParameter.WALL_TOP_OFFSET, 2.0),
+            ],
+            References = [Level, Other, Higher],
+            SerializedUpToLevelId = decodedTop,
+        };
+        var info = new RevitFileInfo
+        {
+            Elements =
+            [
+                wall,
+                new Element { Id = Level, Name = "Level 1", CategoryId = (int)BuiltInCategory.OST_Levels, Parameters = [Stored(BuiltInParameter.LEVEL_ELEV, 5.0)] },
+                new Element { Id = Other, Name = "Upper", CategoryId = (int)BuiltInCategory.OST_Levels, Parameters = [Stored(BuiltInParameter.LEVEL_ELEV, 17.0)] },
+                new Element { Id = Higher, Name = "Roof", CategoryId = (int)BuiltInCategory.OST_Levels, Parameters = [Stored(BuiltInParameter.LEVEL_ELEV, 31.0)] },
+            ],
+        };
+        var properties = new SceneParameters(RvtDocument.FromInfo(info)).Read(wall, isType: false);
+
+        Assert.Equal(expectedHeight, properties.SingleOrDefault(property => property.Name is "Unconnected Height" or "Height")?.Value.Text);
+        Assert.Equal(expectedTop, properties.SingleOrDefault(property => property.Key == $"revit:bip:{(int)BuiltInParameter.WALL_HEIGHT_TYPE}")?.Value.Text);
+    }
+
+    [Theory]
+    [InlineData("ArcWall", 361, false)]
+    [InlineData("ArcWall", 361, true)]
+    [InlineData("SWall", 3524, false)]
+    [InlineData("SWall", 3524, true)]
+    public void HeightOfACapturedWallUpToALevelFollowsTheLevelItIsAssociatedWith(string recordClass, int classId, bool sourceGeometry)
+    {
+        var wall = new Element { Id = 1, CategoryId = (int)BuiltInCategory.OST_Walls, NativeRootClassName = recordClass };
+        var info = new RevitFileInfo
+        {
+            Elements =
+            [
+                wall,
+                new Element { Id = Level, CategoryId = (int)BuiltInCategory.OST_Levels, Parameters = [Stored(BuiltInParameter.LEVEL_ELEV, 5.0)] },
+                new Element { Id = Other, CategoryId = (int)BuiltInCategory.OST_Levels, Parameters = [Stored(BuiltInParameter.LEVEL_ELEV, 17.0)] },
+            ],
+        };
+        var state = new ParsingState { SceneOnly = true, ReadSourceSceneGeometry = sourceGeometry };
+        state.ElemClassIdx[1] = (ushort)classId;
+        // the fields of the record only: the base is the level of the element, not a parameter of its own
+        var native = state.NativeParams[1] = new TfBlockDeserializer.NativeParams
+        {
+            Fields = { ["m_assocLevelId"] = Level, ["37:m_assocLevelId"] = Level, ["m_upToLevelId"] = Other, ["362:m_upToLevelId"] = Other },
+        };
+        native.Doubles.Add(((int)BuiltInParameter.WALL_BASE_OFFSET, 1.0));
+        native.Doubles.Add(((int)BuiltInParameter.WALL_TOP_OFFSET, 2.0));
+        native.Doubles.Add(((int)BuiltInParameter.WALL_USER_HEIGHT_PARAM, 11.0));
+        ElementBuilder.PostProcess(info, state, sceneOnly: true);
+
+        Assert.Equal("3962.4 mm", new SceneParameters(RvtDocument.FromInfo(info)).Read(wall, isType: false)
+            .SingleOrDefault(property => property.Name == "Unconnected Height")?.Value.Text);
+    }
+
+    [Theory]
+    [InlineData("ArcWall", 361, false, Level, "3962.4 mm", "Level 1")]
+    [InlineData("ArcWall", 361, true, Level, "3962.4 mm", "Level 1")]
+    [InlineData("SWall", 3524, false, Level, "3962.4 mm", "Level 1")]
+    [InlineData("SWall", 3524, true, Level, "3962.4 mm", "Level 1")]
+    // the association was not read: the stored parameter decides
+    [InlineData("ArcWall", 361, false, null, "3048 mm", "Other Base")]
+    // the wall is associated with no level
+    [InlineData("ArcWall", 361, false, -1, null, null)]
+    public void BaseOfACapturedWallIsTheLevelItIsAssociatedWithOverAStoredParameter(string recordClass, int classId, bool sourceGeometry,
+        int? associated, string? expectedHeight, string? expectedBase)
+    {
+        var wall = new Element
+        {
+            Id = 1, CategoryId = (int)BuiltInCategory.OST_Walls, NativeRootClassName = recordClass,
+            // another parameter store names a level at 8 ft as the base
+            Parameters = [Reference(BuiltInParameter.WALL_BASE_CONSTRAINT, Higher)],
+        };
+        var info = new RevitFileInfo
+        {
+            Elements =
+            [
+                wall,
+                new Element { Id = Level, Name = "Level 1", CategoryId = (int)BuiltInCategory.OST_Levels, Parameters = [Stored(BuiltInParameter.LEVEL_ELEV, 5.0)] },
+                new Element { Id = Other, Name = "Upper", CategoryId = (int)BuiltInCategory.OST_Levels, Parameters = [Stored(BuiltInParameter.LEVEL_ELEV, 17.0)] },
+                new Element { Id = Higher, Name = "Other Base", CategoryId = (int)BuiltInCategory.OST_Levels, Parameters = [Stored(BuiltInParameter.LEVEL_ELEV, 8.0)] },
+            ],
+        };
+        var state = new ParsingState { SceneOnly = true, ReadSourceSceneGeometry = sourceGeometry };
+        state.ElemClassIdx[1] = (ushort)classId;
+        var native = state.NativeParams[1] = new TfBlockDeserializer.NativeParams
+        {
+            Fields = { ["m_upToLevelId"] = Other, ["362:m_upToLevelId"] = Other },
+        };
+        if (associated is int level) native.Fields["m_assocLevelId"] = native.Fields["37:m_assocLevelId"] = level;
+        native.Doubles.Add(((int)BuiltInParameter.WALL_BASE_OFFSET, 1.0));
+        native.Doubles.Add(((int)BuiltInParameter.WALL_TOP_OFFSET, 2.0));
+        native.Doubles.Add(((int)BuiltInParameter.WALL_USER_HEIGHT_PARAM, 11.0));
+        ElementBuilder.PostProcess(info, state, sceneOnly: true);
+
+        var properties = new SceneParameters(RvtDocument.FromInfo(info)).Read(wall, isType: false);
+
+        Assert.Equal(expectedHeight, properties.SingleOrDefault(property => property.Name == "Unconnected Height")?.Value.Text);
+        Assert.Equal(expectedBase, properties.SingleOrDefault(property => property.Key == $"revit:bip:{(int)BuiltInParameter.WALL_BASE_CONSTRAINT}")?.Value.Text);
+    }
+
+    [Theory]
+    // a level the file does not hold, under an id past 32 bits; the stored parameters name another level, which does not stand in
+    [InlineData(4_294_967_341L, 4_294_967_367L, "4294967341")]
+    // control: the stored parameters name the same missing level
+    [InlineData(4_294_967_341L, 4_294_967_341L, "4294967341")]
+    // a missing level whose id is its key has no text, and the id of the other level is not written for it
+    [InlineData(999L, 4_294_967_367L, null)]
+    public void ConstraintOfAWallWithoutATextIsNotNamedByAnotherId(long decoded, long stored, string? expected)
+    {
+        var ids = new ElementIdMap([]);
+        int decodedKey = ids.Key(decoded), storedKey = ids.Key(stored);
+        var wall = new Element
+        {
+            Id = 1, CategoryId = (int)BuiltInCategory.OST_Walls, NativeRootClassName = "ArcWall",
+            Parameters = [Reference(BuiltInParameter.WALL_BASE_CONSTRAINT, storedKey), Reference(BuiltInParameter.WALL_HEIGHT_TYPE, storedKey)],
+            SerializedWallBaseLevelId = decodedKey, SerializedUpToLevelId = decodedKey,
+        };
+        var info = new RevitFileInfo
+        {
+            ElementIds = ids,
+            Elements = [wall, new Element { Id = ids.Key(4_294_967_367L), Name = "Roof", CategoryId = (int)BuiltInCategory.OST_Levels }],
+        };
+
+        // the document holds copies; only theirs carry the source ids of their parameters
+        var document = RvtDocument.FromInfo(info);
+        var properties = new SceneParameters(document).Read(document.GetElement(1)!, isType: false);
+
+        foreach (var id in new[] { BuiltInParameter.WALL_BASE_CONSTRAINT, BuiltInParameter.WALL_HEIGHT_TYPE })
+            Assert.Equal(expected, properties.SingleOrDefault(property => property.Key == $"revit:bip:{(int)id}")?.Value.Text);
+    }
+
+    [Theory]
+    [InlineData((int)BuiltInCategory.OST_Levels, (int)BuiltInCategory.OST_Levels, "Lower", "Up to level: Upper", "3657.6 mm")]
+    [InlineData((int)BuiltInCategory.OST_Phases, (int)BuiltInCategory.OST_Levels, null, "Up to level: Upper", null)]
+    [InlineData((int)BuiltInCategory.OST_Levels, (int)BuiltInCategory.OST_Phases, "Lower", null, null)]
+    // a target whose category was not read is shown by its id, without its name or its elevation
+    [InlineData(null, (int)BuiltInCategory.OST_Levels, "4294967341", "Up to level: Upper", null)]
+    [InlineData((int)BuiltInCategory.OST_Levels, null, "Lower", "4294967367", null)]
+    // a target whose record says it has no category is no level
+    [InlineData(-1, (int)BuiltInCategory.OST_Levels, null, "Up to level: Upper", null)]
+    [InlineData((int)BuiltInCategory.OST_Levels, -1, "Lower", null, null)]
+    public void SceneNamesOnlyLevelsAsWallConstraints(int? baseCategory, int? topCategory, string? expectedBase,
+        string? expectedTop, string? expectedHeight)
+    {
+        var ids = new ElementIdMap([]);
+        int baseKey = ids.Key(4_294_967_341L), topKey = ids.Key(4_294_967_367L);
+        var wall = new Element
+        {
+            Id = 1, CategoryId = (int)BuiltInCategory.OST_Walls, NativeRootClassName = "ArcWall",
+            SerializedWallBaseLevelId = baseKey, SerializedUpToLevelId = topKey,
+            Parameters =
+            [
+                Reference(BuiltInParameter.WALL_BASE_CONSTRAINT, baseKey), Stored(BuiltInParameter.WALL_BASE_OFFSET, 0.0),
+                Reference(BuiltInParameter.WALL_HEIGHT_TYPE, topKey), Stored(BuiltInParameter.WALL_TOP_OFFSET, 0.0),
+                Stored(BuiltInParameter.WALL_USER_HEIGHT_PARAM, 11.0),
+            ],
+        };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            ElementIds = ids, Elements = [wall, Target(baseKey, baseCategory, "Lower", 5.0), Target(topKey, topCategory, "Upper", 17.0)],
+        });
+        var triangle = new TriangleMesh { Positions = [0, 0, 0, 1, 0, 0, 0, 2, 0], Indices = [0, 1, 2], Normals = [0, 0, 1, 0, 0, 1, 0, 0, 1] };
+        var meshes = new MeshSet { Elements = [new ElementMesh { ElementId = wall.Id, Meshes = [triangle] }] };
+        var scene = RvtSceneReader.Read(document, meshes, new RvtSceneOptions { ModelKey = "wall.rvt" }).Document;
+        var reopened = IOScene.SceneJson.Read(IOScene.SceneJson.Write(scene));
+        var properties = Assert.Single(reopened.PropertySets, set => set.Key == "revit:instance").Properties;
+
+        Assert.Equal(expectedBase, Text(BuiltInParameter.WALL_BASE_CONSTRAINT));
+        Assert.Equal(expectedTop, Text(BuiltInParameter.WALL_HEIGHT_TYPE));
+        Assert.Equal(expectedHeight, Text(BuiltInParameter.WALL_USER_HEIGHT_PARAM));
+
+        string? Text(BuiltInParameter id) => properties.SingleOrDefault(property => property.Key == $"revit:bip:{(int)id}")?.Value.Text;
+        static Element Target(int key, int? category, string name, double elevation) => new()
+        {
+            Id = key, Name = name, CategoryId = category == -1 ? null : category, NativeHeaderCategoryId = category,
+            Parameters = [Stored(BuiltInParameter.LEVEL_ELEV, elevation)],
+        };
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void HeightOfAWallIsNotTakenFromAConstraintThatIsNoLevel(bool wrongTop)
+    {
+        // a sketch plane stores an elevation under the same parameter as a level
+        var plane = new Element { Id = Oak, NativeRootClassName = "SketchPlane", Parameters = [Stored(BuiltInParameter.LEVEL_ELEV, wrongTop ? 17.0 : 5.0)] };
+        var wall = new Element
+        {
+            Id = 1, CategoryId = (int)BuiltInCategory.OST_Walls, NativeRootClassName = "ArcWall",
+            Parameters =
+            [
+                Stored(BuiltInParameter.WALL_USER_HEIGHT_PARAM, 11.0),
+                Reference(BuiltInParameter.WALL_BASE_CONSTRAINT, wrongTop ? Level : Oak), Stored(BuiltInParameter.WALL_BASE_OFFSET, 1.0),
+                Reference(BuiltInParameter.WALL_HEIGHT_TYPE, wrongTop ? Oak : Other), Stored(BuiltInParameter.WALL_TOP_OFFSET, 2.0),
+            ],
+        };
+        var info = new RevitFileInfo
+        {
+            Elements =
+            [
+                wall,
+                plane,
+                new Element { Id = Level, CategoryId = (int)BuiltInCategory.OST_Levels, Parameters = [Stored(BuiltInParameter.LEVEL_ELEV, 5.0)] },
+                new Element { Id = Other, CategoryId = (int)BuiltInCategory.OST_Levels, Parameters = [Stored(BuiltInParameter.LEVEL_ELEV, 17.0)] },
+            ],
+        };
+
+        Assert.DoesNotContain(new SceneParameters(RvtDocument.FromInfo(info)).Read(wall, isType: false),
+            property => property.Name == "Unconnected Height");
     }
 
     [Theory]

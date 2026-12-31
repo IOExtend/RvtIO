@@ -2,6 +2,7 @@ using System.Globalization;
 using RvtIO.BuiltIns;
 using RvtIO.Compact;
 using RvtIO.Model;
+using RvtIO.Writing;
 
 namespace RvtIO.Scene;
 
@@ -17,7 +18,7 @@ internal sealed partial class SceneParameters
         var values = isType ? TypeValues(element, recordClass)
             : InstanceValues(element, recordClass, parameters).Concat(SolidValues(element, recordClass, parameters)).Concat(StairValues(element))
                 .Concat(PanelValues(element)).Concat(AssemblyValues(element)).Concat(ModelSwitch(element, recordClass, parameters))
-                .Concat(PlacementValues(element, parameters));
+                .Concat(PlacementValues(element, parameters)).Concat(WallHeight(element, recordClass, parameters));
         return values.Concat(CoverValues(element));
     }
 
@@ -180,6 +181,49 @@ internal sealed partial class SceneParameters
             && RoomText(room, BuiltInParameter.ROOM_NAME) is { } name && RoomText(room, BuiltInParameter.ROOM_NUMBER) is { } number)
             yield return ((int)BuiltInParameter.RBS_ELEC_PANEL_LOCATION_PARAM, null, name + " " + number);
     }
+
+    private readonly Dictionary<int, double?> _wallLevelElevations = new();
+
+    /// <summary>The height of a wall up to a level, which is the distance between its constraints. Attaching the wall does not change it.</summary>
+    private IEnumerable<(int Id, string? Caption, string Text)> WallHeight(Element element, string? recordClass, List<Parameter> parameters)
+    {
+        // The base of a wall is the level it is associated with, which another parameter store need not agree with. Where that
+        // field was not read, some reads keep the stored one of an arc wall only as its Level.
+        if (IsWallUpToLevel(element, recordClass, parameters)
+            && (element.SerializedWallBaseLevelId ?? Held(BuiltInParameter.WALL_BASE_CONSTRAINT) ?? Held(BuiltInParameter.LEVEL_PARAM)) is int baseLevel
+            && UpToLevel(element, parameters) is int topLevel
+            && Held(BuiltInParameter.WALL_BASE_OFFSET) is double baseOffset && Held(BuiltInParameter.WALL_TOP_OFFSET) is double topOffset
+            && WallLevelElevation(baseLevel) is { } bottom && WallLevelElevation(topLevel) is { } top
+            && WallHeightWriter.ConstrainedHeight(bottom, baseOffset, top, topOffset) is > 0 and var height && Length(height) is { } text)
+            yield return ((int)BuiltInParameter.WALL_USER_HEIGHT_PARAM, null, text);
+
+        object? Held(BuiltInParameter id) => parameters.Find(parameter => parameter.Id == (int)id && parameter.HasRevitValue && IsStored(parameter))?.Value;
+    }
+
+    private double? WallLevelElevation(int id)
+    {
+        if (_wallLevelElevations.TryGetValue(id, out double? elevation)) return elevation;
+        // Walls share levels. Remember missing elevations too, so each level's archived parameters are decoded at most once here.
+        // A sketch plane can store an elevation under the same parameter, but is not a level.
+        elevation = _document.GetElement(id) is { CategoryId: (int)BuiltInCategory.OST_Levels } ? Elevation(id) : null;
+        _wallLevelElevations.Add(id, elevation);
+        return elevation;
+    }
+
+    /// <summary>The top a wall is up to, as the file stores it: the decoded m_upToLevelId (-1 when unconnected), which an export
+    /// rule cannot change. The parameter store is consulted only where the field could not be read.</summary>
+    private int? UpToLevel(Element element, IEnumerable<Parameter> parameters) =>
+        element.SerializedUpToLevelId ?? parameters.FirstOrDefault(parameter => parameter is { Id: (int)BuiltInParameter.WALL_HEIGHT_TYPE, HasRevitValue: true }
+            && IsStored(parameter))?.Value as int?;
+
+    /// <summary>Whether a straight or arc wall is up to a level, so the height the file stores is not its height. The test
+    /// needs only the top constraint: the stored height is hidden even where the offsets or elevations cannot be read.
+    /// A wall that fills an opening takes its height from the opening. The authored top constraint counts even where an export
+    /// rule replaced it with another level, so the stored height stays hidden; the height is then not derived from that level.</summary>
+    private bool IsWallUpToLevel(Element element, string? recordClass, IEnumerable<Parameter> parameters) =>
+        recordClass is "SWall" or "ArcWall" && !FillsAnOpening(element)
+        && (element.SerializedUpToLevelId is int upTo ? upTo > 0
+            : parameters.Any(parameter => parameter is { Id: (int)BuiltInParameter.WALL_HEIGHT_TYPE, HasRevitValue: true } && IsStored(parameter)));
 
     private static string? RoomText(Element room, BuiltInParameter id) =>
         room.ReadParameters.FirstOrDefault(parameter => parameter.Id == (int)id && IsStored(parameter))?.Value is string { Length: > 0 } text ? text : null;

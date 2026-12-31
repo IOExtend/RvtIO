@@ -99,6 +99,8 @@ API between minor releases.
     2022;
   - the circuit numbering, the location and, without any load, the totals of electrical equipment, `Assembly Name` of the members of an
     assembly, and the profile and material of gutter, fascia and slab edge types.
+- The `Unconnected Height` of a wall up to a level is the distance between its two constraints, as in Revit, and not the height the file
+  keeps from before the wall had a top level (scene).
 - A stair run whose type link names another element of its stair has its own run type (scene).
 - A stair has its `Base Offset` (scene, full JSON), and a wall lists the rows of a curtain grid only when its type is a curtain wall type
   (scene, full JSON).

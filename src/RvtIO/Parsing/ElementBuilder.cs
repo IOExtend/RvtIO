@@ -5904,6 +5904,8 @@ internal static partial class ElementBuilder
             // level, else -1.
             bool hasAssocLevel = np.Fields.TryGetValue("m_assocLevelId", out int assocLevel);
             bool hasScheduleLevel = np.Fields.TryGetValue("m_scheduleOnlyLevelId", out int scheduleLevel);
+            if (hasAssocLevel && recordClass is StraightWallClass or ArcWallClass)
+                e.SerializedWallBaseLevelId = assocLevel;
             if (hasAssocLevel || hasScheduleLevel)
             {
                 int resolvedScheduleLevel = assocLevel > 0 ? assocLevel : hasScheduleLevel && scheduleLevel > 0 ? scheduleLevel : -1;
@@ -5944,7 +5946,11 @@ internal static partial class ElementBuilder
             if (np.Fields.TryGetValue("m_WallAttributesId", out int wat) && wat > 0)
                 ApplyType(wat);
             if (np.Fields.TryGetValue("m_upToLevelId", out int upl))
+            {
                 Apply(-1001103, StorageType.ElementId, upl, noRevitValue: upl <= 0); // WALL_HEIGHT_TYPE (-1 = unconnected)
+                // The authored top stays known, unconnected (-1) included, when an export rule later replaces the constraint.
+                e.SerializedUpToLevelId = upl;
+            }
             if (np.Fields.TryGetValue("m_wallStructuralUsage", out int wsu))
                 Apply(-1001119, StorageType.Integer, wsu, force: state.ReadsOwnLayout); // WALL_STRUCTURAL_USAGE_PARAM, the stored value over the Revit 2022 vote
             if (np.Fields.TryGetValue("m_wallKeyRef", out int wkr))

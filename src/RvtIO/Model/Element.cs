@@ -118,6 +118,8 @@ namespace RvtIO.Model
             internal bool? SerializedWallFlipped;
             internal bool? SerializedWallJoinedToTop;
             internal bool? SerializedWallJoinedToBase;
+            internal int? SerializedUpToLevelId;
+            internal int? SerializedWallBaseLevelId;
             internal bool FillsRemovedOpening;
             internal IReadOnlyList<Parsing.TfBlockDeserializer.WallEndJoin>? SerializedWallEndJoins;
             internal int? SerializedCurtainWallFunction;
@@ -2842,6 +2844,30 @@ namespace RvtIO.Model
             set
             {
                 if (value != null || _wall != null) (_wall ??= new()).SerializedWallJoinedToBase = value;
+            }
+        }
+
+        /// <summary>The level a wall is up to as the file stores it (m_upToLevelId), kept apart from the top constraint an export
+        /// rule may replace with another level. Null when the file stores none.</summary>
+        [JsonIgnore]
+        internal int? SerializedUpToLevelId
+        {
+            get => _wall?.SerializedUpToLevelId;
+            set
+            {
+                if (value != null || _wall != null) (_wall ??= new()).SerializedUpToLevelId = value;
+            }
+        }
+
+        /// <summary>The level a wall stands on as the file stores it (m_assocLevelId, -1 for none), kept apart from the base
+        /// constraint another parameter store may hold. Null when the field was not read.</summary>
+        [JsonIgnore]
+        internal int? SerializedWallBaseLevelId
+        {
+            get => _wall?.SerializedWallBaseLevelId;
+            set
+            {
+                if (value != null || _wall != null) (_wall ??= new()).SerializedWallBaseLevelId = value;
             }
         }
 

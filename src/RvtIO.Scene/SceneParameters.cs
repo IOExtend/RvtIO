@@ -164,6 +164,8 @@ internal sealed partial class SceneParameters
             element.NativeStructuralType != 2 && FamilyOf(element)?.FamilySymbolicRepresentation is not (null or 0),
         // The stored flag of a roof soffit reads unset where Revit shows it set.
         (int)BuiltInParameter.WALL_ATTR_ROOM_BOUNDING => RecordClass(element) != "RoofSoffit",
+        // Up to a level the file keeps the height a wall had without one; Revit shows the one in WallHeight. An opening and a fill store their own.
+        (int)BuiltInParameter.WALL_USER_HEIGHT_PARAM => !IsWallUpToLevel(element, RecordClass(element), element.ReadParameters),
         // A wall that fills an opening has no attachment.
         (int)BuiltInParameter.WALL_TOP_IS_ATTACHED or (int)BuiltInParameter.WALL_BOTTOM_IS_ATTACHED => !FillsAnOpening(element),
         // The reader holds a default for every family instance; the ones that have it are in Derived.
@@ -229,6 +231,11 @@ internal sealed partial class SceneParameters
         if (parameter.StorageType == StorageType.String) return parameter.HasRevitValue ? parameter.Value as string : null;
         // The file names its types and references by id; the names of the type are in the scene element.
         if (Parameter.IsTypeElementIdParameter(parameter.Id)) return parameter.SourceElementId;
+        // The constraints a wall stores in fields of its own are the ones Revit shows; a parameter that an export rule or another
+        // parameter store put in their place does not change them.
+        int? constraint = parameter.Id == (int)BuiltInParameter.WALL_HEIGHT_TYPE ? element.SerializedUpToLevelId
+            : parameter.Id == (int)BuiltInParameter.WALL_BASE_CONSTRAINT ? element.SerializedWallBaseLevelId : null;
+        if (constraint is int level) return Reference(parameter, level, SourceId(level));
         if (!parameter.HasRevitValue)
             return parameter is { StorageType: StorageType.ElementId, Value: -1 } ? parameter.Id switch
             {
@@ -290,14 +297,34 @@ internal sealed partial class SceneParameters
         };
     }
 
-    private string? Reference(Parameter parameter)
+    private string? Reference(Parameter parameter) =>
+        parameter.Value is int id ? Reference(parameter, id, parameter.SourceElementId) : parameter.SourceElementId;
+
+    /// <summary>The text of a reference to <paramref name="id"/>. Where that element has none it is <paramref name="sourceId"/>, the
+    /// id of the same element in the file.</summary>
+    private string? Reference(Parameter parameter, int id, string? sourceId)
     {
-        if (parameter.Value is not int id) return parameter.SourceElementId;
         // A negative id is a choice of Revit, not an element.
         if (Choices.TryGetValue((parameter.Id, id), out string? choice)) return choice;
-        if ((IsFamilyTypeReference(parameter.Id) ? NameOfFamilyType(id) : NameOfReference(id)) is not { } name) return parameter.SourceElementId;
-        return parameter.Id == (int)BuiltInParameter.WALL_HEIGHT_TYPE ? "Up to level: " + name : name;
+        bool top = parameter.Id == (int)BuiltInParameter.WALL_HEIGHT_TYPE;
+        string? name;
+        if (top || parameter.Id == (int)BuiltInParameter.WALL_BASE_CONSTRAINT)
+        {
+            var target = _document.GetElement(id);
+            // A known non-level, or an element stored without a category (-1), is not a constraint; a target that was not read, or whose
+            // category was not, can still have a source id.
+            int? category = target?.CategoryId ?? target?.NativeHeaderCategoryId;
+            if (category is not (null or (int)BuiltInCategory.OST_Levels)) return null;
+            name = category != null && target is { Name.Length: > 0 } ? target.Name : null;
+        }
+        else name = IsFamilyTypeReference(parameter.Id) ? NameOfFamilyType(id) : NameOfReference(id);
+        if (name == null) return sourceId;
+        return top ? "Up to level: " + name : name;
     }
+
+    /// <summary>The id of an element in the file as text, where it differs from the key of the document; else null.</summary>
+    private string? SourceId(int key) => _document.RawData.GetSourceElementId(key) is var id && id != key
+        ? id.ToString(CultureInfo.InvariantCulture) : null;
 
     /// <summary>The profile of a mullion type, and the panel and the mullions of a curtain wall type.</summary>
     private static bool IsFamilyTypeReference(int id) => (BuiltInParameter)id is BuiltInParameter.MULLION_PROFILE or BuiltInParameter.AUTO_PANEL_WALL
