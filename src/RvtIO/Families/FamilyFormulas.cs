@@ -46,7 +46,14 @@ internal sealed class FamilyFormulas
         internal bool YesNo { get; init; }
     }
 
-    internal readonly record struct Val(double Number = 0, string? Text = null);
+    internal readonly record struct Val(double Number = 0, string? Text = null)
+    {
+        internal long? ElementId { get; init; }
+
+        internal static Val Reference(long id) => new(id) { ElementId = id };
+    }
+
+    internal const double ElementIdUpperBound = 9223372036854775808.0; // 2^63, exclusive
 
     private sealed class Refused(string code, string detail) : Exception
     {
@@ -186,7 +193,8 @@ internal sealed class FamilyFormulas
                 var stored = storage switch
                 {
                     StorageType.Double => new Val(named.Fields[2].Real),
-                    StorageType.Integer or StorageType.ElementId => new Val(named.Value(storage).Integer),
+                    StorageType.Integer => new Val(named.Value(storage).Integer),
+                    StorageType.ElementId => Val.Reference(named.Value(storage).Integer),
                     StorageType.String => new Val(Text: named.Fields[0].Text ?? ""),
                     _ => default,
                 };
@@ -305,10 +313,11 @@ internal sealed class FamilyFormulas
     /// that is given no value: it is refused, as the document may hold another type than the one the values are of. With
     /// <paramref name="writtenText"/> the text formulas are calculated too, and it is told the text of each once all of them and
     /// the numbers are. With <paramref name="asciiKeys"/> a text key outside ASCII that no row of its table has is refused instead
-    /// of taking the default: the key may have been read in the wrong code page. Or why it cannot be done.</summary>
+    /// of taking the default: the key may have been read in the wrong code page. <paramref name="elementId"/> supplies exact
+    /// element references so a formula can refuse an ID that it cannot represent. Or why it cannot be done.</summary>
     internal (Dictionary<long, double>? Values, RvtFamilyRefusal? Refusal) Evaluate(Func<long, double?> input, int maxDepth = MaxDepth,
         Func<long, string?>? text = null, bool givenOnly = false, Action<long, string>? writtenText = null,
-        bool asciiKeys = false)
+        bool asciiKeys = false, Func<long, long?>? elementId = null)
     {
         var memo = new Dictionary<long, Val>();
         var active = new HashSet<long>();
@@ -348,6 +357,8 @@ internal sealed class FamilyFormulas
             }
             else if (text?.Invoke(id) is string givenText)
                 value = row.Storage == StorageType.String ? new(Text: givenText) : throw Unsupported("a text where a number is");
+            else if (row.Storage == StorageType.ElementId && elementId?.Invoke(id) is long sourceId)
+                value = Val.Reference(sourceId);
             else if (input(id) is double given)
                 value = row.Storage != StorageType.String ? new(given) : throw Unsupported("a number where a text is");
             else if (row.Reporting) throw new Refused("underdetermined", "measured parameter " + Text(id));
@@ -369,7 +380,11 @@ internal sealed class FamilyFormulas
         {
             switch (_walker.Class(_walk.Queue[slot])?.Name)
             {
-                case "ParameterExpression": return Parameter(Field(slot, "formula-reference").Integer);
+                case "ParameterExpression":
+                    var referenced = Parameter(Field(slot, "formula-reference").Integer);
+                    if (referenced.ElementId is long id && (referenced.Number >= ElementIdUpperBound || (long)referenced.Number != id))
+                        throw Unsupported($"element ID {Text(id)} cannot be represented exactly in a formula");
+                    return referenced;
                 case "NumberConstantExpression": return new(Field(slot, "NumberConstantExpression.m_value").Real);
                 case "StringConstantExpression": return new(Text: Field(slot, "StringConstantExpression.m_value").Text ?? "");
                 case "ParenExpression": return Visit(Child(slot, "ParenExpression.m_pSubexpression"));

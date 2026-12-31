@@ -96,6 +96,40 @@ public sealed partial class ParameterFormulaEvaluatorTests
         Assert.Contains("names no element", Assert.Single(made.Rows).Refusal!.Detail);
     }
 
+    [Fact]
+    public void AFormulaDoesNotRoundAnElementIdToAnotherMaterial()
+    {
+        const long first = 9007199254740992, unrepresentable = first + 1, next = first + 2;
+        var (walk, root) = Tree(new Ref(Width));
+        var formulas = new FamilyFormulas(Walker, walk, new Dictionary<long, FamilyFormulas.Row>
+        {
+            [Width] = new(Width, StorageType.ElementId, null, false, new(first)) { Name = "Finish" },
+            [Double] = new(Double, StorageType.ElementId, root, false, new(first)),
+        }, []);
+        static Parameter Named(int id) => new() { Id = id, StorageType = StorageType.ElementId, Value = 201, NativeElementId = first };
+        var saved = new RvtFamilyType("saved", [Named(Width), Named(Double)]);
+        const int materials = (int)RvtIO.BuiltIns.BuiltInCategory.OST_Materials;
+        Element[] elements =
+        [
+            new() { Id = 201, Name = "First", CategoryId = materials },
+            new() { Id = 202, Name = "Second", CategoryId = materials },
+            new() { Id = 203, Name = "Third", CategoryId = materials },
+        ];
+        var (table, error) = FamilyTypeCatalog.Parse(",Finish##OTHER##\na,First\nb,Second\nc,Third"u8.ToArray());
+        Assert.Null(error);
+
+        var made = FamilyTypeCatalog.Synthesize(table!, FamilyTypeCatalogTests.Types(saved), formulas, elements, null,
+            id => id is >= first and <= next ? 201 + (int)(id - first) : (int)id,
+            key => key is >= 201 and <= 203 ? first + (key - 201) : key);
+
+        Assert.Null(made.Error);
+        Assert.Equal(first, made.Rows[0].Type!.Parameters[1].AsElementId64());
+        Assert.Null(made.Rows[1].Type);
+        Assert.Equal("unsupported-construct", made.Rows[1].Refusal?.Code);
+        Assert.Contains(unrepresentable.ToString(System.Globalization.CultureInfo.InvariantCulture), made.Rows[1].Refusal!.Detail);
+        Assert.Equal(next, made.Rows[2].Type!.Parameters[1].AsElementId64());
+    }
+
     private const int In = 103, Out = 104;
 
     // "Out" is what the formula gives for the number "In"; the saved type holds the two as they are given here.

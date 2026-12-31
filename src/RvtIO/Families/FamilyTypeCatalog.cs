@@ -229,7 +229,7 @@ internal static class FamilyTypeCatalog
                 StorageType.String => texts.GetValueOrDefault(source) == (held.Value as string ?? ""),
                 StorageType.Double => numbers.TryGetValue(source, out double given) && held.Value is double stored && Close(given, stored),
                 StorageType.Integer => numbers.TryGetValue(source, out double whole) && held.Value is int count && whole == count,
-                StorageType.ElementId => numbers.TryGetValue(source, out double element) && element == held.AsElementId64(),
+                StorageType.ElementId => numbers.TryGetValue(source, out double element) && ElementId(element) == held.AsElementId64(),
                 _ => true,
             };
             if (!reproduced)
@@ -342,7 +342,7 @@ internal static class FamilyTypeCatalog
                 else if (held.StorageType == StorageType.Integer) value = (int)number;
                 else if (held.StorageType == StorageType.ElementId)
                 {
-                    if ((number <= 0 ? (int)number : keyOf((long)number)) is not int element)
+                    if (ElementId(number) is not long id || (id <= 0 ? (int)id : keyOf(id)) is not int element)
                         return No($"the formula of {declarations[key].Name} names no element of the file");
                     value = element;
                 }
@@ -382,6 +382,9 @@ internal static class FamilyTypeCatalog
     private static bool Remark(int key) =>
         (BuiltInParameter)key is BuiltInParameter.ALL_MODEL_TYPE_COMMENTS or BuiltInParameter.ALL_MODEL_DESCRIPTION;
 
+    private static long? ElementId(double number) =>
+        number is >= int.MinValue and < FamilyFormulas.ElementIdUpperBound && double.IsInteger(number) ? (long)number : null;
+
     // Half of the last digit the number is written with.
     private static double Rounding(string cell)
     {
@@ -402,13 +405,14 @@ internal static class FamilyTypeCatalog
         var (numbers, refusal) = formulas.Evaluate(
             source => Of(source) switch
             {
-                { StorageType: StorageType.ElementId, Value: int key } => key > 0 ? sourceOf(key) : key,
                 { StorageType: StorageType.Double, Value: double real } => real,
                 { StorageType: StorageType.Integer, Value: int whole } => whole,
                 _ => null,
             },
             text: source => Of(source) is { StorageType: StorageType.String } held ? held.Value as string ?? "" : null,
-            writtenText: (id, text) => texts[id] = text, asciiKeys: asciiKeys);
+            writtenText: (id, text) => texts[id] = text, asciiKeys: asciiKeys,
+            elementId: source => Of(source) is { StorageType: StorageType.ElementId, Value: int key }
+                ? key > 0 ? sourceOf(key) : key : null);
         return (numbers, texts, refusal);
     }
 
