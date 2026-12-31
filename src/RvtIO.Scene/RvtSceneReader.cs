@@ -504,6 +504,8 @@ public static class RvtSceneReader
         if (document.FamilyCatalogError is { } unread)
             report.Add(new(SceneSeverity.Warning, "family-catalog-unreadable", $"The type catalogue was not read: {unread}"));
         var elementIds = scene.Elements.Select(element => element.Id).ToHashSet();
+        // The elements only the catalogue shows: an instance that every stored type hides is not in the scene, but a row may turn it on.
+        var catalogElements = new Dictionary<int, SceneElement>();
         var materialIds = scene.Materials.Select(material => (long)material.Id).ToHashSet();
         // Equal arrays have equal sums of their coordinates: only geometries of one key are compared value by value.
         var equalCandidates = scene.Geometries.GroupBy(Key).ToDictionary(group => group.Key, group => group.ToList());
@@ -529,7 +531,7 @@ public static class RvtSceneReader
                 if (current) saved = listed.Count;
                 var (instances, refusal) = current ? (null, null)
                     : inPage ? (null, unavailable)
-                    : Computed(ElementMeshes.ComputeFamilyType(document, index, smooth: true));
+                    : Computed(ElementMeshes.ComputeFamilyType(document, index, smooth: true), catalog: false);
                 listed.Add(Listed(type.Name, type, instances, refusal));
             }
             stored = new(saved, listed) { Geometries = geometries, Materials = materials, Program = program };
@@ -539,16 +541,21 @@ public static class RvtSceneReader
 
         if (document.FamilyCatalogTypes is not { Count: > 0 } rows) return (stored, null);
         var (catalogProgram, none) = inPage
-            ? Programmed(() => ElementMeshes.BuildCatalogTypeProgram(document, [.. Enumerable.Range(0, rows.Count)], MetresPerFoot))
+            ? Programmed(() => ElementMeshes.BuildCatalogTypeProgram(document, [.. Enumerable.Range(0, rows.Count)], MetresPerFoot),
+                catalog: true)
             : default;
         var cataloged = rows.Select((row, index) =>
         {
             var (instances, refusal) = row.Refusal != null ? (null, row.Refusal)
                 : inPage ? (null, none)
-                : Computed(ElementMeshes.ComputeCatalogType(document, index, smooth: true));
+                : Computed(ElementMeshes.ComputeCatalogType(document, index, smooth: true), catalog: true);
             return Listed(row.Name, row.Type, instances, refusal);
         }).ToList();
-        return (stored, new(cataloged) { Geometries = geometries, Materials = materials, Program = catalogProgram });
+        return (stored, new(cataloged)
+        {
+            Geometries = geometries, Materials = materials, Program = catalogProgram,
+            Elements = [.. catalogElements.OrderBy(element => element.Key).Select(element => element.Value)],
+        });
 
         RvtSceneFamilyType Listed(string name, RvtFamilyType? type, IReadOnlyList<SceneInstance>? instances, RvtFamilyRefusal? refusal) =>
             new(name, type?.Parameters.Select(parameter => new RvtSceneFamilyValue(
@@ -560,24 +567,27 @@ public static class RvtSceneReader
             };
 
         // The program for the listed types, or why they are not computed.
-        (RvtFamilyTypeProgram?, RvtFamilyRefusal?) Programmed(Func<RvtFamilyTypeProgram> build)
+        (RvtFamilyTypeProgram?, RvtFamilyRefusal?) Programmed(Func<RvtFamilyTypeProgram> build, bool catalog = false)
         {
             var built = build();
             if (built.Refusal is { } refused) return (null, refused);
-            // The program names the elements of the shape: the scene must hold them all.
+            // The program names the elements of the shape: the scene, or for a row the catalogue, must hold them all.
             foreach (int id in built.ElementIds)
-                if (!elementIds.Contains(id)) return (null, new("not-computed", $"element {id} is not in the scene"));
+                if (!Resolvable(id, catalog)) return (null, new("not-computed", $"element {id} is not in the scene"));
+            foreach (int id in built.ElementIds) Hold(id);
             foreach (int id in built.MaterialIds)
                 if (materialIds.Add(id)) materials.Add(Material(document, id));
             return (built, null);
         }
 
-        (IReadOnlyList<SceneInstance>?, RvtFamilyRefusal?) Computed(RvtFamilyTypeMeshes computed)
+        (IReadOnlyList<SceneInstance>?, RvtFamilyRefusal?) Computed(RvtFamilyTypeMeshes computed, bool catalog)
         {
             if (computed.Elements is not { } meshes) return (null, computed.Refusal);
             // Meshes the caller gave the scene may leave out elements: a type of them cannot be shown in this scene.
-            if (meshes.FirstOrDefault(mesh => mesh.Meshes.Count > 0 && !elementIds.Contains(mesh.ElementId)) is { } missing)
+            if (meshes.FirstOrDefault(mesh => mesh.Meshes.Count > 0 && !Resolvable(mesh.ElementId, catalog)) is { } missing)
                 return (null, new("not-computed", $"element {missing.ElementId} is not in the scene"));
+            foreach (var mesh in meshes)
+                if (mesh.Meshes.Count > 0) Hold(mesh.ElementId);
             var instances = new List<SceneInstance>();
             foreach (var mesh in meshes)
             {
@@ -595,6 +605,16 @@ public static class RvtSceneReader
                 }
             }
             return (instances, null);
+        }
+
+        // A catalogue row may show an element that the scene leaves out; it is named by the catalogue, not added to the scene.
+        bool Resolvable(int id, bool catalog) => elementIds.Contains(id) || catalogElements.ContainsKey(id)
+            || catalog && document.GetElement(id) != null;
+
+        void Hold(int id)
+        {
+            if (!elementIds.Contains(id) && !catalogElements.ContainsKey(id) && document.GetElement(id) is { } element)
+                catalogElements[id] = CatalogElement(document, element);
         }
 
         // The id of the geometry of the mesh: that of an equal one of the scene or of another type, else a new one.
@@ -685,6 +705,19 @@ public static class RvtSceneReader
             _ => (null, null),
         };
         return code == null ? null : new SceneDiagnostic(SceneSeverity.Warning, code, $"Element {mesh.ElementId} {text}.", sourceId);
+    }
+
+    /// <summary>An element a catalogue type shows that the scene does not hold: its facts, without the property sets the scene
+    /// keeps for its own elements.</summary>
+    private static SceneElement CatalogElement(RvtDocument document, Element element)
+    {
+        string? uniqueId = element.UniqueId;
+        return new SceneElement
+        {
+            Id = element.Id, ModelId = ModelId, SourceId = uniqueId, IfcGuid = IfcGuidOf(element, uniqueId), Kind = SceneNodeKind.Element,
+            Name = NameOf(document, element), Category = CategoryName(element),
+            TypeName = document.GetTypeElement(element)?.Name ?? string.Empty,
+        };
     }
 
     /// <summary>An instance without a name of its own has its type's name. Only a type link the element stores counts.</summary>

@@ -190,6 +190,8 @@ A family may have a type catalogue: a text file of the same name whose rows are 
 family. It is read only when its bytes are given (`RvtSceneOptions.FamilyTypeCatalog`, `RvtReaderOptions.FamilyTypeCatalog`).
 `RvtSceneResult.CatalogTypes` then lists one type for each row, in the order of the file, as `FamilyTypes` lists the stored
 ones: parameters, and instances or a program, or a refusal. The scene and the stored types are the same with and without it.
+A row may show an element that the scene leaves out, an instance that every stored type hides: the row then names it in
+`CatalogTypes.Elements` (its facts, without property sets), and the scene itself does not gain it.
 
 The text is UTF-16 or UTF-8 by its byte order mark, else UTF-8, else it is taken to be in code page 1251. That is an
 assumption: a caller whose catalogue is in another code page passes it converted to UTF-8. The first character of the header

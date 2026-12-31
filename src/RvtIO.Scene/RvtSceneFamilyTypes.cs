@@ -59,6 +59,11 @@ public sealed record RvtSceneCatalogTypes(IReadOnlyList<RvtSceneFamilyType> Type
 
     /// <summary>The program that computes the types in a page, in place of their instances
     /// (<see cref="RvtSceneOptions.FamilyTypeProgram"/>), numbering them as <see cref="Types"/> lists them; null otherwise and when
-    /// no type is computed.</summary>
+    /// no type is computed. Its elements are named by their ids in the scene or in <see cref="Elements"/>.</summary>
     public Meshes.RvtFamilyTypeProgram? Program { get; init; }
+
+    /// <summary>The elements the computed types show that the scene does not hold, by id: an instance that every stored type hides
+    /// is left out of the scene, and a row that turns it on gets it here. They have the facts of the element, without property
+    /// sets, which the scene keeps for its own elements. The scene itself is not changed.</summary>
+    public IReadOnlyList<SceneElement> Elements { get; init; } = [];
 }

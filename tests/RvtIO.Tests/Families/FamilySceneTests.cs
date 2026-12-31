@@ -340,6 +340,36 @@ public sealed class FamilySceneTests
         Assert.Equal("catalog-value", none.Refusal!.Code);
     }
 
+    // The scene holds no element of the meshes it is read from: the row shows the extrusion, which the scene leaves out. The
+    // row keeps it as an element of its own, and the scene does not gain it.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ACatalogueRowShowsAnElementTheSceneLeavesOut(bool program)
+    {
+        var document = RvtDocument.FromInfo(Catalogued(Type("B", 4)));
+
+        var result = RvtSceneReader.Read(document, new MeshSet { Elements = [] },
+            new RvtSceneOptions { ModelKey = "family.rfa", FamilyTypeProgram = program });
+
+        var row = result.CatalogTypes!.Types[0];
+        var element = Assert.Single(result.CatalogTypes.Elements);
+        Assert.Equal(SyntheticFamily.Extrusion, element.Id);
+        Assert.DoesNotContain(result.Document.Elements, scene => scene.Id == SyntheticFamily.Extrusion);
+        Assert.DoesNotContain(result.Document.Instances, instance => instance.ElementId == SyntheticFamily.Extrusion);
+        Assert.Null(row.Refusal);
+        if (program)
+        {
+            Assert.NotNull(result.CatalogTypes.Program!.Data);
+            Assert.Null(row.Instances);
+        }
+        else
+        {
+            Assert.All(row.Instances!, instance => Assert.Equal(SyntheticFamily.Extrusion, instance.ElementId));
+            Assert.NotEmpty(row.Instances!);
+        }
+    }
+
     [Fact]
     public void EqualTypesShareGeometry()
     {
