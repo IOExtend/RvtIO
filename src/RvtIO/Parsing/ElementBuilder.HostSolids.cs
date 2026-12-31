@@ -44,13 +44,17 @@ internal static partial class ElementBuilder
         {
             // Finalization assigns TypeId after archiving. The stored envelope need not equal the sum of vertically arranged layers.
             if (state.SystemOccurrenceTypeIds.GetValueOrDefault((uint)element.Id) is not { BlockCount: 1, TypeId: > 0 and int typeId }) return;
-            // The extent of a grid with sweeps counts only because WallArea needs two sides of the wall exactly that far apart.
-            double? width = OwnBasicWallTypeWidth(state, (uint)typeId)
-                ?? (state.WallTypeSweptGridWidthFeet.TryGetValue((uint)typeId, out double swept) ? swept : null);
+            double? width = OwnBasicWallTypeWidth(state, (uint)typeId);
+            bool sweptWidth = state.OwnSourceSweptBasicWallTypes.Contains((uint)typeId);
+            if (width == null && state.WallTypeSweptGridWidthFeet.TryGetValue((uint)typeId, out double swept))
+                (width, sweptWidth) = (swept, true);
+            // A swept grid can span the end planes by coincidence. Only use it across a decoded drive line.
+            (double X, double Y)? axis = sweptWidth ? WallDriveDirection(state, (uint)element.Id) : null;
             // A curtain wall type has neither a basic wall width nor layers, and Revit lists no Volume for its wall.
             if (width != null || (state.CompoundLayers.GetValueOrDefault((uint)typeId)?.Sum(layer => layer.ThicknessFt) > 0))
-                element.SolidSizes = new(volume, width is double validatedWidth ? WallArea(geometry, validatedWidth,
-                    evenSidesOnly: cuts == null || cuts.Exists(step => step.Cutout && step.ClassId == CutoutStepClassId)) : null);
+                element.SolidSizes = new(volume, width is double validatedWidth && (!sweptWidth || axis != null)
+                    ? WallArea(geometry, validatedWidth, axis,
+                        evenSidesOnly: cuts == null || cuts.Exists(step => step.Cutout && step.ClassId == CutoutStepClassId)) : null);
         }
         else if (slab) element.SolidSizes = SlabSizes(geometry, solids, volume, uncut: cuts != null && !cuts.Exists(step => step.Cutout),
             elevations: state.ProjectBasePointElevation() is double z && Math.Abs(z) <= 1e-9);
@@ -230,8 +234,15 @@ internal static partial class ElementBuilder
         static bool Covers(IEnumerable<double> crossings, double x) => crossings.Count(cut => cut > x) % 2 == 1;
     }
 
+    private static (double X, double Y)? WallDriveDirection(ParsingState state, uint id)
+    {
+        if (state.OwnWallLocationLines.GetValueOrDefault(id) is not { IsArc: false, DirectionVector: [var x, var y, var z] }) return null;
+        double length = double.Hypot(x, y);
+        return double.IsFinite(length) && length > 0 && Math.Abs(z / length) <= 1e-6 ? (x / length, y / length) : null;
+    }
+
     /// <summary>The larger side of a wall: the one pair of parallel vertical planes the width of its type apart.</summary>
-    private static double? WallArea(GeometryData geometry, double width, bool evenSidesOnly)
+    private static double? WallArea(GeometryData geometry, double width, (double X, double Y)? axis, bool evenSidesOnly)
     {
         bool dropUntaken = geometry.GhostNodes is not { Count: > 0 } && geometry.HasTakenFaceNode;
         var sides = new List<(double[] Normal, GeoFace Face, double Area)>();
@@ -240,7 +251,8 @@ internal static partial class ElementBuilder
             if (!ElementMeshes.IsDrawnFace(face.DisplayFace, dropUntaken)) continue;
             if (!face.PlaneSurface || face.CurvedSurface) return null;
             if (BrepMeasures.FaceUnitNormal(face) is not { } normal || BrepMeasures.NetFaceArea(face) is not { } area) return null;
-            if (Math.Abs(normal[2]) <= 1e-6) sides.Add((normal, face, area));
+            if (Math.Abs(normal[2]) <= 1e-6 && (axis is not { } along || Math.Abs(normal[0] * along.X + normal[1] * along.Y) <= 1e-6))
+                sides.Add((normal, face, area));
         }
 
         var directions = new List<double[]>();
