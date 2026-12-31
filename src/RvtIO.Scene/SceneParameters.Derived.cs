@@ -185,11 +185,13 @@ internal sealed partial class SceneParameters
             && (Held(BuiltInParameter.WALL_BASE_CONSTRAINT) ?? Held(BuiltInParameter.LEVEL_PARAM)) is int baseLevel
             && Held(BuiltInParameter.WALL_HEIGHT_TYPE) is int topLevel
             && Held(BuiltInParameter.WALL_BASE_OFFSET) is double baseOffset && Held(BuiltInParameter.WALL_TOP_OFFSET) is double topOffset
-            && Elevation(baseLevel) is { } bottom && Elevation(topLevel) is { } top
+            && LevelElevation(baseLevel) is { } bottom && LevelElevation(topLevel) is { } top
             && WallHeightWriter.ConstrainedHeight(bottom, baseOffset, top, topOffset) is > 0 and var height && Length(height) is { } text)
             yield return ((int)BuiltInParameter.WALL_USER_HEIGHT_PARAM, null, text);
 
         object? Held(BuiltInParameter id) => parameters.Find(parameter => parameter.Id == (int)id && parameter.HasRevitValue && IsStored(parameter))?.Value;
+        // Another element can store an elevation too, such as a sketch plane.
+        double? LevelElevation(int id) => _document.GetElement(id) is { CategoryId: (int)BuiltInCategory.OST_Levels } ? Elevation(id) : null;
     }
 
     /// <summary>Whether a straight or arc wall is up to a level, so the height the file stores is not its height. The test

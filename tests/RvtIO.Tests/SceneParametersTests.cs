@@ -931,6 +931,38 @@ public class SceneParametersTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void HeightOfAWallIsNotTakenFromAConstraintThatIsNoLevel(bool wrongTop)
+    {
+        // a sketch plane stores an elevation under the same parameter as a level
+        var plane = new Element { Id = Oak, NativeRootClassName = "SketchPlane", Parameters = [Stored(BuiltInParameter.LEVEL_ELEV, wrongTop ? 17.0 : 5.0)] };
+        var wall = new Element
+        {
+            Id = 1, CategoryId = (int)BuiltInCategory.OST_Walls, NativeRootClassName = "ArcWall",
+            Parameters =
+            [
+                Stored(BuiltInParameter.WALL_USER_HEIGHT_PARAM, 11.0),
+                Reference(BuiltInParameter.WALL_BASE_CONSTRAINT, wrongTop ? Level : Oak), Stored(BuiltInParameter.WALL_BASE_OFFSET, 1.0),
+                Reference(BuiltInParameter.WALL_HEIGHT_TYPE, wrongTop ? Oak : Other), Stored(BuiltInParameter.WALL_TOP_OFFSET, 2.0),
+            ],
+        };
+        var info = new RevitFileInfo
+        {
+            Elements =
+            [
+                wall,
+                plane,
+                new Element { Id = Level, CategoryId = (int)BuiltInCategory.OST_Levels, Parameters = [Stored(BuiltInParameter.LEVEL_ELEV, 5.0)] },
+                new Element { Id = Other, CategoryId = (int)BuiltInCategory.OST_Levels, Parameters = [Stored(BuiltInParameter.LEVEL_ELEV, 17.0)] },
+            ],
+        };
+
+        Assert.DoesNotContain(new SceneParameters(RvtDocument.FromInfo(info)).Read(wall, isType: false),
+            property => property.Name == "Unconnected Height");
+    }
+
+    [Theory]
     [InlineData(false, -1, true)]
     [InlineData(true, -1, true)]
     // a stored id that names no material is not "<By Category>"
