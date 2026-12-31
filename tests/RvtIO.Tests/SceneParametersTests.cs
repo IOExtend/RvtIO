@@ -125,6 +125,23 @@ public class SceneParametersTests
     }
 
     [Fact]
+    public void ThermalValuesAreLeftOutOfFilesOfTheNewerLayout()
+    {
+        // a newer file does not give the assets of its materials: a material without references proves no asset is absent
+        var fields = new HostTypeFields(-1, 0, 2, 1, -1) { Layers = [(0.5, 20)] };
+        var type = new Element
+        {
+            Id = 1, NativeRootClassName = "CompoundCeilingType", SerializedHostTypeFields = fields, SceneCeilingTypeThicknessFeet = 0.5,
+        };
+        var info = new RevitFileInfo { Elements = [type, Material(20, "Wool")], Metadata = new() { RevitVersion = "2027" } };
+        var names = new SceneParameters(RvtDocument.FromInfo(info)).Read(type, isType: true).Select(p => p.Name).ToList();
+        Assert.Contains("Thickness", names);
+        Assert.DoesNotContain("Thermal Resistance (R)", names);
+        Assert.DoesNotContain("Heat Transfer Coefficient (U)", names);
+        Assert.DoesNotContain("Thermal Mass", names);
+    }
+
+    [Fact]
     public void ThermalValuesAreAbsentWhenAnAssetIsNotReadOrHoldsTheUnsetSentinel()
     {
         var fields = new HostTypeFields(-1, 0, 2, 1, -1) { Layers = [(0.328, 20)] };
