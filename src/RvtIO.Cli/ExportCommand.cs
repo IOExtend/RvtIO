@@ -120,6 +120,7 @@ internal static partial class Program
             ExternalDumpClassPrefix = externalDumpClassPrefix,
             SystemFamilyNameLocale = profile == RvtIO.Ifc.IfcProfile.Current ? "ENU" : null,
             SeparateFacesWithDistinctOpenings = profile == RvtIO.Ifc.IfcProfile.Current,
+            ReadSceneHostQuantities = scenePath != null,
             ResolveCurrentCopies = RvtIO.Cli.CurrentCopiesOption.Resolve(args),
         };
         configureReader?.Invoke(options);

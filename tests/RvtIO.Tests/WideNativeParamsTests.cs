@@ -1,7 +1,9 @@
+using RvtIO.BuiltIns;
 using RvtIO.Internal;
 using System.Text;
 using RvtIO.Model;
 using RvtIO.Parsing;
+using RvtIO.Scene;
 using Xunit;
 
 namespace RvtIO.Tests;
@@ -18,7 +20,8 @@ public class WideNativeParamsTests
         PlainPointId = 17, PlanePointId = 18, BaseRailingAttrId = 19, StairsRailingAttrId = 20, OtherAttrId = 21,
         SymbolId = 23, MullionTypeId = 24, SweepTypeId = 25, PanelTypeId = 26,
         SpacingInstanceId = 27, WallGridDriverId = 28, OtherGridDriverId = 29, SpacingRuleId = 30, DrivenId = 31, ArcWallGridDriverId = 32,
-        RectMullionProfileId = 33, CornerMullionProfileId = 34;
+        RectMullionProfileId = 33, CornerMullionProfileId = 34, BaseRailingSymId = 35, MullionRefId = 36, LineId = 37,
+        FamilySymbolId = 38, CurveId = 39, MullionTrimId = 40;
 
     private static SchemaField Field(string name, byte type, byte mods = 0, int? reference = null, int? fixedCount = null) =>
         new(name, type, mods, 0, fixedCount, reference, null, null);
@@ -45,13 +48,22 @@ public class WideNativeParamsTests
             new(RegenHolderId, "RegenHolder", 0, 1, [Field("m_arrFamSymRegenData", 14, 81)], []),
             new(PlainPointId, "PlainPoint", 0, 1, [Field("m_position", 14, 0, XyzId)], []),
             new(PlanePointId, "PlanePoint", 0, 1, [Field("m_position", 14, 0, PlaneId)], []),
-            new(BaseRailingAttrId, "BaseRailingAttr", 0, 1, [Field("m_topRailHeight", 7)], []),
+            new(BaseRailingAttrId, "BaseRailingAttr", 0, 6,
+                [Field("m_baseRailingAttrVersion", 4), Field("m_topRailHeight", 7), Field("m_topRailTypeId", 14, 0, ElementIdId),
+                    Field("m_primaryHandRailTypeId", 14, 0, ElementIdId), Field("m_secondaryHandRailTypeId", 14, 0, ElementIdId)], []),
             new(StairsRailingAttrId, "StairsRailingAttr", BaseRailingAttrId, 1, [], []),
+            new(BaseRailingSymId, "BaseRailingSym", 0, 1, [Field("m_approxLength", 7), Field("m_baseRailingId", 14, 0, ElementIdId)], []),
             new(OtherAttrId, "OtherAttr", 0, 1, [Field("m_topRailHeight", 7)], []),
             new(SymbolId, "Symbol", 0, 1, [Field("m_renderStyleId", 14, 0, ElementIdId)], []),
             new(RectMullionProfileId, "SysRectMullionProfile", 0, 1, [], []),
             new(CornerMullionProfileId, "SysLMullionProfile", 0, 1, [], []),
-            new(MullionTypeId, "SysMullionFamSym", SymbolId, 1,
+            new(MullionRefId, "MullionSymFamRef", 0, 1,
+                [Field("m_pCurve", 14, 1), Field("m_trimEnd0", 14, 1), Field("m_trimEnd1", 14, 1)], []),
+            new(MullionTrimId, "MullionTrimNeighbor", 0, 1, [], []),
+            new(CurveId, "GCurve", 0, 1, [Field("m_endParams", 7, 16, fixedCount: 2)], []),
+            new(LineId, "GLine", CurveId, 1, [Field("m_dirVec", 7, 16, fixedCount: 3)], []),
+            new(FamilySymbolId, "FamilySymbol", SymbolId, 1, [Field("m_refs", 14, 81)], []),
+            new(MullionTypeId, "SysMullionFamSym", FamilySymbolId, 1,
                 [Field("m_sysProfile", 14, 1), Field("m_profileId", 14, 0, ElementIdId), Field("m_position", 1)], []),
             new(SweepTypeId, "CorniceAttr", SymbolId, 1, [], []),
             new(PanelTypeId, "SysPanelFamSym", SymbolId, 1, [], []),
@@ -236,6 +248,16 @@ public class WideNativeParamsTests
         Assert.Null(Params.SystemDiscriminator(Walk(RoomId, w => w.Write(5L)), RoomId));
     }
 
+    // The railing quantity reads the keyed names, the scene the bare ones that the Revit 2022 walk gives.
+    [Fact]
+    public void Build_KeepsTheLengthAndTheRailingOfARailingSymbolUnderBothNames()
+    {
+        var np = Params.Build(Walk(BaseRailingSymId, w => { w.Write(19.5); w.Write(700L); }), BaseRailingSymId);
+        Assert.NotNull(np);
+        Assert.Equal((19.5, 19.5), (np.DoubleFields["492:m_approxLength"], np.DoubleFields["m_approxLength"]));
+        Assert.Equal((700, 700), (np.Fields["492:m_baseRailingId"], np.Fields["m_baseRailingId"]));
+    }
+
     [Fact]
     public void Build_KeepsADemolishedPhaseOfMinusOneOfA64BitId()
     {
@@ -265,7 +287,7 @@ public class WideNativeParamsTests
     {
         // A railing type of a file read by its own schema (Revit 2020, 2024, ...): StairsRailingAttr inherits
         // BaseRailingAttr.m_topRailHeight, which ElementBuilder reads as DoubleFields["m_topRailHeight"].
-        var np = Params.Build(Walk(StairsRailingAttrId, w => w.Write(4.0)));
+        var np = RailingType(4);
         Assert.NotNull(np);
         Assert.Equal(4.0, np.DoubleFields["m_topRailHeight"]);
 
@@ -273,12 +295,38 @@ public class WideNativeParamsTests
         Assert.False(other?.DoubleFields.ContainsKey("m_topRailHeight") ?? false);
     }
 
+    [Theory]
+    [InlineData(4, "1219.2 mm")]
+    [InlineData(0, "0 mm")]
+    [InlineData(1e30, null)]
+    [InlineData(double.NaN, null)]
+    [InlineData(double.PositiveInfinity, null)]
+    public void SceneListsOnlyASetTopRailHeightAndKeepsTheRailStates(double height, string? expected)
+    {
+        var native = RailingType(height);
+        Assert.Equal(height, native.DoubleFields["m_topRailHeight"]);
+        var type = new Element { Id = 1, NativeRootClassName = "StairsRailingAttr" };
+        ElementBuilder.ApplySceneCurveFacts([type], new FastMap<uint, TfBlockDeserializer.NativeParams> { [1] = native });
+        var properties = new SceneParameters(RvtDocument.FromInfo(new RevitFileInfo { Elements = [type] })).Read(type, isType: true);
+        Assert.Equal(expected, Text(BuiltInParameter.RAILING_SYSTEM_TOP_RAIL_HEIGHT_PARAM));
+        Assert.Equal("No", Text(BuiltInParameter.RAILING_SYSTEM_HAS_TOP_RAIL));
+        Assert.Equal("None", Text(BuiltInParameter.RAILING_SYSTEM_HANDRAILS_POSITION_PARAM));
+        Assert.Equal("None", Text(BuiltInParameter.RAILING_SYSTEM_SECONDARY_HANDRAILS_POSITION_PARAM));
+
+        string? Text(BuiltInParameter id) => properties.SingleOrDefault(property => property.Key == $"revit:bip:{(int)id}")?.Value.Text;
+    }
+
+    private static TfBlockDeserializer.NativeParams RailingType(double height) => Params.Build(Walk(StairsRailingAttrId, w =>
+    {
+        w.Write(6); w.Write(height); w.Write(-1L); w.Write(-1L); w.Write(-1L);
+    }))!;
+
     [Fact]
     public void Build_KeepsTheMaterialTheProfileAndThePositionOfAMullionType_TheMaterialOfAPanelType_AndNoMaterialOfAnotherType()
     {
         var fields = Params.Build(Walk(MullionTypeId, w =>
         {
-            w.Write(77L); w.Write(1u); w.Write((ushort)RectMullionProfileId); w.Write(-3L); w.Write((byte)1);
+            w.Write(77L); w.Write(0u); w.Write(1u); w.Write((ushort)RectMullionProfileId); w.Write(-3L); w.Write((byte)1);
         }), MullionTypeId)!.Fields;
         Assert.Equal(77, fields["106:m_renderStyleId"]);
         Assert.Equal(TfClassNames.IdOf("SysRectMullionProfile"), fields["3910:m_sysProfile"]);
@@ -358,7 +406,7 @@ public class WideNativeParamsTests
     {
         var native = Params.Build(Walk(MullionTypeId, w =>
         {
-            w.Write(77L); w.Write(1u); w.Write((ushort)profileClass); w.Write(-3L); w.Write((byte)stored);
+            w.Write(77L); w.Write(0u); w.Write(1u); w.Write((ushort)profileClass); w.Write(-3L); w.Write((byte)stored);
         }), MullionTypeId)!;
         Assert.Equal(TfClassNames.IdOf(profileClass == RectMullionProfileId ? "SysRectMullionProfile" : "SysLMullionProfile"),
             native.Fields["3910:m_sysProfile"]);
@@ -374,6 +422,54 @@ public class WideNativeParamsTests
         Assert.Equal(position, type.Parameters.SingleOrDefault(p => p.Id == -1007362)?.Value);
         if (position == null) Assert.DoesNotContain(type.Parameters, p => p.Id == -1007362);
     }
+
+    // The axis of a mullion is its length only when both trims of its first reference are decoded as null; the trims of the
+    // second reference do not count.
+    [Theory]
+    [InlineData(false, false, 10d)]
+    [InlineData(false, true, 10d)]
+    [InlineData(true, false, null)]
+    [InlineData(true, true, null)]
+    [InlineData(null, false, null)]
+    public void AMullionAxisIsItsLengthOnlyWhenTheFirstReferenceIsUntrimmed(bool? firstTrimmed, bool secondTrimmed, double? length)
+    {
+        var block = Block(MullionTypeId, w =>
+        {
+            w.Write(77L); // Symbol.m_renderStyleId
+            w.Write(2u);
+            if (firstTrimmed.HasValue) Pointer(1, MullionRefId);
+            else w.Write(0u);
+            Pointer(2, MullionRefId);
+            w.Write(0u); w.Write(-3L); w.Write((byte)1); // profile and position
+
+            // Both references have their own line. The shorter one belongs to slot zero.
+            if (firstTrimmed is bool trimmed) Reference(3, trimmed);
+            Reference(4, secondTrimmed);
+            if (firstTrimmed.HasValue) Line(10);
+            Line(20);
+
+            void Pointer(uint handle, int tag) { w.Write(handle); w.Write((ushort)tag); }
+            void Reference(uint handle, bool trimmed)
+            {
+                Pointer(handle, LineId);
+                if (trimmed) Pointer(handle + 2, MullionTrimId);
+                else w.Write(0u);
+                w.Write(0u);
+            }
+            void Line(double span) { w.Write(2d); w.Write(2 + span); w.Write(0d); w.Write(0d); w.Write(1d); }
+        });
+        var walk = SceneParams.Walker.Run(block, 0, block.Length, MullionTypeId, trackQueueLinks: true);
+        Assert.True(walk.Exact, walk.Error);
+        var np = Assert.IsType<TfBlockDeserializer.NativeParams>(SceneParams.Build(walk, MullionTypeId));
+        var mullion = new Element { Id = 10, CategoryId = -2000171, InstanceSymbolId = 20 };
+        ElementBuilder.ApplyMullionSymbolLength([mullion], new FastMap<uint, TfBlockDeserializer.NativeParams> { [20] = np });
+        Assert.Equal(length, mullion.MullionAxisLength);
+        var document = RvtDocument.FromInfo(new RevitFileInfo { Elements = [mullion] });
+        var properties = new SceneParameters(document).Read(mullion, isType: false);
+        Assert.Equal(length.HasValue ? "3048 mm" : null, properties.SingleOrDefault(property => property.Name == "Length")?.Value.Text);
+    }
+
+    private static readonly WideNativeParams SceneParams = new(Schema(), captureSceneMetadata: true);
 
     [Fact]
     public void Walker_CapturesAStructFieldAsThreeDoublesOnlyWhenItIsKeyedAndAnXyzOfThreeDoubles()

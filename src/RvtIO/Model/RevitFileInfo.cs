@@ -101,6 +101,12 @@ namespace RvtIO.Model
         [System.Text.Json.Serialization.JsonIgnore]
         internal bool GeometryUndecoded { get; set; }
 
+        /// <summary>The elements were read by the Revit 2022 layout, the only one that gives every asset reference of a material, so
+        /// a material without one has no asset. The release is that of the stored layouts, which may be older than the saving
+        /// release in <see cref="FileMetadata.RevitVersion"/>.</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        internal bool MaterialAssetsComplete { get; set; }
+
         /// <summary>Puts the faces of an element back in the archive the reader left them in, once a reader has taken them out of it
         /// (<see cref="GeometryData.Faces"/> keeps a list it restores); null when the read archived no geometry.</summary>
         [System.Text.Json.Serialization.JsonIgnore]

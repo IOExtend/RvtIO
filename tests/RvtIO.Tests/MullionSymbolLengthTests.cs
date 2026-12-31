@@ -1,6 +1,7 @@
 using RvtIO.Internal;
 using RvtIO.Model;
 using RvtIO.Parsing;
+using RvtIO.Scene;
 using Xunit;
 
 namespace RvtIO.Tests;
@@ -55,6 +56,43 @@ public class MullionSymbolLengthTests
         Assert.All(type.Parameters.Where(p => p.Id is -1007362 or -1007361 or -1002107), p => Assert.True(p.FromNativeFields && p.HasRevitValue));
     }
 
+    // A mullion symbol holds two references. The axis is the first one's, so its trims decide, in either order.
+    [Theory]
+    [InlineData(false, false, true)]
+    [InlineData(false, true, true)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, false)]
+    public void Apply_TheTrimsAreThoseOfTheReferenceThatHoldsTheAxis(bool firstTrimmed, bool secondTrimmed, bool listed)
+    {
+        var own = Extract(SymbolBlock(references: [(true, firstTrimmed), (false, secondTrimmed)]));
+        Assert.True(own.TailWalkComplete);
+        var mullion = new Element { Id = 10, CategoryId = -2000171, InstanceSymbolId = 20 };
+        ElementBuilder.ApplyMullionSymbolLength([mullion], new FastMap<uint, TfBlockDeserializer.NativeParams> { [20] = own });
+        Assert.Equal(listed ? 10d : (double?)null, mullion.MullionAxisLength);
+        // The export parameter keeps the axis whatever the trims are.
+        Assert.Equal(10d, Assert.Single(mullion.Parameters).Value);
+    }
+
+    // The wide axis is used only when the walker proved that both trims of its first reference are null (the walk tests).
+    // It is a length for the scene; the export parameter stays what the body gave.
+    [Fact]
+    public void AProvenWideAxisIsTheSceneLengthAndLeavesTheExportParameter()
+    {
+        var own = new TfBlockDeserializer.NativeParams();
+        own.DoubleFields[WideNativeParams.MullionAxisKey + ".endParams@0"] = 0;
+        own.DoubleFields[WideNativeParams.MullionAxisKey + ".endParams@1"] = 10;
+        for (int axis = 0; axis < 3; axis++) own.DoubleFields[WideNativeParams.MullionAxisKey + ".dirVec@" + axis] = axis == 2 ? 1 : 0;
+        var mullion = new Element { Id = 10, CategoryId = -2000171, InstanceSymbolId = 20 };
+        mullion.Parameters.Add(new Parameter { Id = -1004005, Value = 9.2, StorageType = StorageType.Double, IsApproximate = true });
+        ElementBuilder.ApplyMullionSymbolLength([mullion], new FastMap<uint, TfBlockDeserializer.NativeParams> { [20] = own });
+        Assert.Equal(10d, mullion.MullionAxisLength);
+        var length = Assert.Single(mullion.Parameters);
+        Assert.Equal(9.2, length.Value);
+        Assert.True(length.IsApproximate);
+        var listed = new SceneParameters(RvtDocument.FromInfo(new RevitFileInfo { Elements = [mullion] })).Read(mullion, isType: false);
+        Assert.Equal("3048 mm", Assert.Single(listed, property => property.Name == "Length").Value.Text);
+    }
+
     [Fact]
     public void Apply_UsesOwnSymbolAndReplacesApproximateLength()
     {
@@ -103,32 +141,41 @@ public class MullionSymbolLengthTests
         TfBlockDeserializer.ExtractParams(block, 0, BitConverter.ToUInt32(block, 8), 3910)!;
 
     // profileClass null writes a null profile pointer; otherwise the owned profile is written as a tag and its payload.
+    // Each reference says whether it holds an axis and whether its first end is trimmed; the default is one trimmed reference.
     private static byte[] SymbolBlock(bool missingAxis = false, string? profileClass = "SysRectMullionProfile",
-        byte stored = 0, int profileId = 40)
+        byte stored = 0, int profileId = 40, (bool Axis, bool Trimmed)[]? references = null)
     {
+        references ??= [(!missingAxis, true)];
         using var stream = new MemoryStream();
         using var writer = new BinaryWriter(stream);
         writer.Write(20); writer.Write(0u); writer.Write(0u); writer.Write((ushort)3910);
         foreach (var field in TfBlockDeserializer.SerializationFields(3910)!)
         {
             if (field.Declaring == 1829 && field.Name == "m_refs")
-            { writer.Write(1u); Pointer(2520); }
+            {
+                writer.Write((uint)references.Length);
+                foreach (var _ in references) Pointer(2520);
+            }
             else if (field.Declaring == 3910 && field.Name == "m_sysProfile")
             { if (profileClass == null) writer.Write(0u); else Pointer((ushort)TfClassNames.IdOf(profileClass)); }
             else if (field.Declaring == 3910 && field.Name == "m_profileId") writer.Write(profileId);
             else if (field.Declaring == 3910 && field.Name == "m_position") writer.Write(stored);
             else Default(field);
         }
-        foreach (var field in TfBlockDeserializer.SerializationFields(2520)!)
-        {
-            if (field.Name == "m_pCurve") { if (missingAxis) writer.Write(0u); else Pointer(1736); }
-            else if (field.Name == "m_trimEnd0") Pointer(1736);
-            else Default(field);
-        }
+        foreach (var (axis, trimmed) in references)
+            foreach (var field in TfBlockDeserializer.SerializationFields(2520)!)
+            {
+                if (field.Name == "m_pCurve") { if (axis) Pointer(1736); else writer.Write(0u); }
+                else if (field.Name == "m_trimEnd0" && trimmed) Pointer(1736);
+                else Default(field);
+            }
         if (profileClass != null)
             foreach (var field in TfBlockDeserializer.SerializationFields(TfClassNames.IdOf(profileClass))!) Default(field);
-        if (!missingAxis) Line(2, 12);
-        Line(0, 99);
+        foreach (var (axis, trimmed) in references)
+        {
+            if (axis) Line(2, 12);
+            if (trimmed) Line(0, 99);
+        }
         writer.Write(0u);
         var block = stream.ToArray();
         uint size = (uint)block.Length - 16;

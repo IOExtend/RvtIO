@@ -780,6 +780,14 @@ internal sealed partial class WideBlockWalker
             c.Field = outerField;
             // the GUID of an entity schema is kept as its value in the record of the schema
             if (record != null && declaring.Name == "ESSchema" && f.Name == "m_guid" && c.Pos - structAt == 16) record[f.Name] = new Guid(c.D.AsSpan(structAt, 16));
+            // FaceRoof and FaceWall keep their mass faces inline: the count of them is the value of the field that holds them
+            if (key != null && Chain(reference) is [{ Field: { Name: "m_aFaces" } faceList }] && faceList.Mods >> 4 == 5
+                && _classes[reference].Name == "DefiningFaceRefs")
+            {
+                uint faces = BitConverter.ToUInt32(c.D, structAt);
+                walk.Captures.Add(new(key, CaptureKind.Integer, faces == uint.MaxValue ? 0 : faces, 0, null, c.AtRoot && depth == 0,
+                    c.QueueIndex, declaring.Name, f.Name));
+            }
             // a keyed XYZ field (SpatialElementCalculationPointRegenData.m_position) is captured as its three doubles
             if (key != null && _classes[reference].Name == "XYZ" && c.Pos - structAt == 24)
                 for (int i = 0; i < 3; i++)

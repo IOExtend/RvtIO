@@ -12,6 +12,14 @@ public class CurtainWallTypeNameSerializationTests
     private const string OwnName = "Витраж_В13*,Импосты 50х200";
 
     [Fact]
+    public void BorderMullionsOfACurtainWallTypeAreCapturedAsFourIds()
+    {
+        byte[] block = Block();
+        var fields = TfBlockDeserializer.ExtractParams(block, 0, Size(block), 2559)!.Fields;
+        Assert.All(new[] { "0/0", "0/1", "1/0", "1/1" }, entry => Assert.Equal(0, fields["513:m_bordMullions@" + entry]));
+    }
+
+    [Fact]
     public void OwnSymbolInfoName_IsNotAParameterMarkOrPublicName()
     {
         byte[] block = Block();

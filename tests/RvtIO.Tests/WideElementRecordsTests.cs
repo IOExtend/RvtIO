@@ -5,6 +5,7 @@ using RvtIO.Internal;
 using RvtIO.Lookup;
 using RvtIO.Model;
 using RvtIO.Parsing;
+using RvtIO.Scene;
 using Xunit;
 
 namespace RvtIO.Tests;
@@ -55,7 +56,7 @@ public class WideElementRecordsTests
 
     private static (byte[] Stream, Ids Ids) BuildSchema(
         string originalClassName = "OriginalElementId", bool model = false, bool routedRoots = false, bool stair = false,
-        bool narrowStair = false)
+        bool narrowStair = false, bool ceiling = false, bool wallType = false)
     {
         var w = new SchemaWriter();
         int identifier = w.Add("Identifier", 0, narrowStair ? Scalar("m_id", 4) : Scalar("m_id64", 11));
@@ -104,7 +105,78 @@ public class WideElementRecordsTests
             w.Add("StairsRun", element);
             w.Add("StairsSupport", element);
         }
+        if (ceiling)
+        {
+            int layer = w.Add("CompoundStructureLayer", 0, Scalar("m_layerWidth", 7), Scalar("m_layerFunction", 4),
+                Scalar("m_embeddingType", 4), Ref("m_materialId", elementId), Ref("m_profileId", elementId), Scalar("m_layerId", 4),
+                Scalar("m_layerCapFlag", 1));
+            w.Add("CompoundStructure", 0, Array("m_layers", layer), Pointer("m_oVertRegStructure"),
+                Ref("m_coarseScaleFillPatternElemId", elementId), Scalar("m_coarseScaleFillColor", 4));
+            w.Add("VerticalRegionsStructure", 0, Scalar("m_unused", 4));
+            int host = w.Add("HostObjAttr", element, Pointer("m_pCompoundStructure"));
+            w.Add("CompoundCeilingType", host, Scalar("m_isThick", 1));
+        }
+        if (wallType)
+        {
+            int layer = w.Add("CompoundStructureLayer", 0, Scalar("m_layerWidth", 7), Scalar("m_layerFunction", 4),
+                Scalar("m_embeddingType", 4), Ref("m_materialId", elementId), Ref("m_profileId", elementId), Scalar("m_layerId", 4),
+                Scalar("m_layerCapFlag", 1));
+            int segment = w.Add("GridSegment", 0, Scalar("m_coordinate", 7), Scalar("m_orientation", 4));
+            int grid = w.Add("RectangularGrid", 0, Array("m_segments", segment));
+            w.Add("CompoundStructure", 0, Array("m_layers", layer), Pointer("m_oVertRegStructure"),
+                Ref("m_coarseScaleFillPatternElemId", elementId), Scalar("m_coarseScaleFillColor", 4));
+            w.Add("VerticalRegionsStructure", 0, Ref("m_grid", grid), Array("m_wallSweeps", elementId));
+            int host = w.Add("HostObjAttr", element, Pointer("m_pCompoundStructure"));
+            w.Add("BasicWallType", host);
+        }
         return (w.ToArray(), new Ids(identifier, elementId, rec, table, header, element, wall, other, level));
+    }
+
+    // Grid boundaries at -1, 0 and 0.5 ft. With a wall sweep one of them can be the sweep's, so the type lists no Width in either
+    // read. The thickness of a wall of the type from a source read is still the whole envelope.
+    [Theory]
+    [InlineData(false, false, "457.2 mm", 1.5)]
+    [InlineData(false, true, null, null)]
+    [InlineData(true, false, "457.2 mm", 1.5)]
+    [InlineData(true, true, null, 1.5)]
+    public void ABasicWallTypeWithASweptGridListsNoWidth(bool readSceneGeometry, bool swept, string? width, double? thickness)
+    {
+        var (stream, ids) = BuildSchema(model: true, wallType: true);
+        var schema = FileSchema.Parse(stream)!;
+        ushort Id(string name) => (ushort)schema.ByName(name)!.Id;
+        using var payload = new MemoryStream();
+        using var writer = new BinaryWriter(payload);
+        writer.Write(Id("BasicWallType"));
+        writer.Write(1L);                                       // m_id
+        writer.Write(22u); writer.Write(Id("CompoundStructure"));
+        writer.Write(1);                                        // m_layers
+        writer.Write(0.5); writer.Write(1); writer.Write(0); writer.Write(-1L); writer.Write(-1L); writer.Write(0);
+        writer.Write(false);
+        writer.Write(23u); writer.Write(Id("VerticalRegionsStructure"));
+        writer.Write(-1L); writer.Write(0);                     // the coarse scale fill
+        writer.Write(3);                                        // m_segments of the grid
+        foreach (double coordinate in new[] { -1.0, 0.0, 0.5 }) { writer.Write(coordinate); writer.Write(0); }
+        writer.Write(swept ? 1 : 0);                            // m_wallSweeps
+        if (swept) writer.Write(7L);
+        var header = Record(ids, 1, [], -2000011);
+        var block = Frame(1, 0, payload.ToArray());
+        var part = new PartitionFraming.Framed([header, block],
+            [new(101, 1, 0, header.Length), new(102, 1, header.Length, block.Length)], 8, 1);
+        var state = new ParsingState { AllKnownIds = [1], KeepExportProvenance = true };
+        using var container = new MemoryStream();
+        using var root = OpenMcdf.RootStorage.Create(container, OpenMcdf.Version.V3);
+
+        RvtFileReader.ReadWideElementIndex(root, state, [part.Segments], [part], schema, null, readSceneGeometry,
+            sceneOnly: true);
+
+        var type = new Element { Id = 1, CategoryId = -2000011, NativeRootClassName = "BasicWallType" };
+        var occurrence = new Element { Id = 2, CategoryId = -2000011, SerializedSystemTypeId = 1 };
+        ElementBuilder.ApplyHostTypeCompoundStructures([type, occurrence], state);
+        ElementBuilder.ApplyBasicWallTypeThickness([type, occurrence], state);
+        var document = RvtDocument.FromInfo(new RevitFileInfo { Elements = [type, occurrence] });
+        var listed = new SceneParameters(document).Read(type, isType: true).SingleOrDefault(p => p.Name == "Width");
+        Assert.Equal(width, listed?.Value.Text);
+        Assert.Equal(thickness, occurrence.ValidatedWallTypeThicknessFeet);
     }
 
     [Fact]
@@ -752,6 +824,111 @@ public class WideElementRecordsTests
                 .. BitConverter.GetBytes(2), .. BitConverter.GetBytes(phase), .. BitConverter.GetBytes(0L)]);
             return new([header, block], [new(101, 1, 0, header.Length), new(102, 1, header.Length, block.Length)], 8, partition);
         }
+    }
+
+    [Theory]
+    [InlineData(null, "Horizontal")]
+    [InlineData("GLine", "Horizontal")]
+    [InlineData("GArc", null)]
+    [InlineData("FutureDriveCurve", null)]
+    public void FramingOrientationUsesTheCurveClassFromTheSourceSchema(string? curve, string? expected)
+    {
+        var w = new SchemaWriter();
+        int driver = w.Add("CurveDriver", 0, Pointer("m_pCrv"));
+        string familyDriverName = TfClassNames.NameOf(1708)!;
+        int familyDriver = w.Add(familyDriverName, driver, Scalar("m_orientation", 4));
+        int instance = w.Add("FamilyInstance", 0, Pointer("m_pCurveDriver"));
+        int curveClass = curve == null ? 0 : w.Add(curve, 0);
+        var fields = new WideNativeParams(FileSchema.Parse(w.ToArray())!.Document, captureSceneMetadata: true);
+        using var payload = new MemoryStream();
+        using var writer = new BinaryWriter(payload);
+        writer.Write((ushort)instance);
+        writer.Write(21u); writer.Write((ushort)familyDriver);
+        writer.Write(curveClass == 0 ? 0u : 22u);
+        if (curveClass != 0) writer.Write((ushort)curveClass);
+        writer.Write(1);
+        byte[] bytes = payload.ToArray();
+        var walk = fields.Walker.Run(bytes, 0, bytes.Length, instance);
+        Assert.True(walk.Exact, walk.Error);
+        var native = fields.Build(walk, instance)!;
+        Assert.Equal(1, native.Fields["1708:m_orientation"]);
+        var beam = new Element
+        {
+            Id = 1, NativeRootClassName = "FamilyInstance", CategoryId = (int)BuiltInCategory.OST_StructuralFraming,
+            AssocSketchPlaneId = 2,
+            Parameters = [new Parameter { Id = (int)BuiltInParameter.STRUCTURAL_BEAM_ORIENTATION,
+                Value = native.Fields["1708:m_orientation"], StorageType = StorageType.Integer, FromNativeFields = true }],
+        };
+        ElementBuilder.ApplyFamilyPlacement(native, beam);
+        var plane = new Element { Id = 2, NativeRootClassName = "SketchPlane", SketchPlaneDatumId = 7 };
+        var document = RvtDocument.FromInfo(new RevitFileInfo { Elements = [beam, plane] });
+        var orientation = new SceneParameters(document).Read(beam, isType: false).SingleOrDefault(p => p.Name == "Orientation");
+        Assert.Equal(expected, orientation?.Value.Text);
+    }
+
+    // CEILING_THICKNESS of a ceiling type needs a thick one without a vertical region grid; a source geometry read says so too.
+    [Theory]
+    [InlineData(false, true, false, 2, 0.25, "114.3 mm")]
+    [InlineData(true, true, false, 2, 0.25, "114.3 mm")]
+    [InlineData(false, false, false, 2, 0.25, null)]
+    [InlineData(true, false, false, 2, 0.25, null)]
+    [InlineData(false, true, true, 2, 0.25, null)]
+    [InlineData(true, true, true, 2, 0.25, null)]
+    [InlineData(true, true, false, null, 0, "0 mm")]
+    [InlineData(true, true, false, -1, 0, "0 mm")]
+    [InlineData(true, true, false, 2, 1e30, null)]
+    public void ACeilingTypeKeepsItsThicknessOnlyWhenThickAndWithoutAGrid(
+        bool readSceneGeometry, bool thick, bool grid, int? count, double firstWidth, string? expected)
+    {
+        CheckCeilingTypeThickness(readSceneGeometry, thick, grid, count, firstWidth, expected, keepExportProvenance: true);
+        CheckCeilingTypeThickness(readSceneGeometry, thick, grid, count, firstWidth, expected, keepExportProvenance: false);
+    }
+
+    private static void CheckCeilingTypeThickness(bool readSceneGeometry, bool thick, bool grid, int? count,
+        double firstWidth, string? expected, bool keepExportProvenance)
+    {
+        var (stream, ids) = BuildSchema(model: true, ceiling: true);
+        var schema = FileSchema.Parse(stream)!;
+        ushort Id(string name) => (ushort)schema.ByName(name)!.Id;
+        using var payload = new MemoryStream();
+        using var writer = new BinaryWriter(payload);
+        writer.Write(Id("CompoundCeilingType"));
+        writer.Write(1L);                                       // m_id
+        writer.Write(count.HasValue ? 22u : 0u);
+        if (count.HasValue) writer.Write(Id("CompoundStructure"));
+        writer.Write(thick);
+        if (count.HasValue)
+        {
+            writer.Write(count.Value);                          // m_layers
+            if (count > 0)
+                foreach (double width in new[] { firstWidth, 0.125 })
+                {
+                    writer.Write(width); writer.Write(1); writer.Write(0); writer.Write(-1L); writer.Write(-1L); writer.Write(0);
+                    writer.Write(false);
+                }
+            if (grid) { writer.Write(23u); writer.Write(Id("VerticalRegionsStructure")); }
+            else writer.Write(0u);
+            writer.Write(-1L); writer.Write(0);                 // the coarse scale fill
+            if (grid) writer.Write(0);
+        }
+        var header = Record(ids, 1, [], -2000038);
+        var block = Frame(1, 0, payload.ToArray());
+        var part = new PartitionFraming.Framed([header, block],
+            [new(101, 1, 0, header.Length), new(102, 1, header.Length, block.Length)], 8, 1);
+        var state = new ParsingState { AllKnownIds = [1], KeepExportProvenance = keepExportProvenance };
+        using var container = new MemoryStream();
+        using var root = OpenMcdf.RootStorage.Create(container, OpenMcdf.Version.V3);
+
+        RvtFileReader.ReadWideElementIndex(root, state, [part.Segments], [part], schema, null, readSceneGeometry,
+            sceneOnly: true);
+
+        Assert.Equal(count > 0, state.HostTypeFields.ContainsKey(1));
+        if (count > 0) Assert.Equal(count, state.HostTypeFields[1].Layers!.Length);
+        var type = new Element { Id = 1, CategoryId = -2000038, NativeRootClassName = "CompoundCeilingType" };
+        ElementBuilder.ApplyHostTypeCompoundStructures([type], state);
+        var document = RvtDocument.FromInfo(new RevitFileInfo { Elements = [type] });
+        var thickness = new SceneParameters(document).Read(type, isType: true).SingleOrDefault(p => p.Name == "Thickness");
+        Assert.Equal(expected, thickness?.Value.Text);
     }
 
     // The IFC export of this layout takes the parts of a stair from sources of its own.

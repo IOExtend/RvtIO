@@ -1810,6 +1810,11 @@ public static class ElementMeshes
     internal static bool DropsUntakenNodes(IReadOnlyList<GeoFace> faces, bool hasGhostNodes) =>
         !hasGhostNodes && faces.Any(face => face.HasTakenNode);
 
+    /// <summary>Whether a display face contributes to the mesh before triangulation.</summary>
+    internal static bool IsDrawnFace(GeoFace face, bool dropUntakenNodes) =>
+        !face.EarlierState && !(dropUntakenNodes && face.GeometryNode < 0)
+        && (!face.VoidForm || !dropUntakenNodes && face.VoidFormForUntakenNode);
+
     /// <summary>The drawable elements (see <see cref="ElementMeshes"/>) in document order, each with the geometry that is its body:
     /// the geometry of its computed symbol for a void helper that has one, its own geometry otherwise (null in a document whose
     /// geometry was not decoded).</summary>
@@ -1982,8 +1987,7 @@ public static class ElementMeshes
         foreach (var source in faces)
         {
             var face = source.DisplayFace;
-            if (dropUntakenNodes && face.GeometryNode < 0 || face.EarlierState
-                || face.VoidForm && (dropUntakenNodes || !face.VoidFormForUntakenNode)) continue;
+            if (!IsDrawnFace(face, dropUntakenNodes)) continue;
             int material = materialOf(face);
             if (first == null)
             {

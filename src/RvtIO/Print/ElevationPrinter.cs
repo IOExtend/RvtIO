@@ -2468,7 +2468,7 @@ public static partial class ElevationPrinter
             }
             // A coarse view draws a wall's cut with the fill its type names for coarse scale.
             if (cut && viewDetail == 1 && categoryId == (int)BuiltInCategory.OST_Walls && rawChords.Count > firstChord
-                && document.GetElement(element.TypeId)?.SerializedHostTypeCoarseFill is { } coarseFill
+                && document.GetElement(element.TypeId)?.SerializedHostTypeFields is { } coarseFill
                 && FillHatch.SolidFill(document, coarseFill.PatternId, coarseFill.Color) is { } coarseInk
                 && (wallCutRings ?? ClosedSectionWithOpenings(geometry.Faces, planeOrigin, D, H, V)) is { Count: > 0 } coarseRings)
                 solidCuts.Add((coarseInk, coarseRings));

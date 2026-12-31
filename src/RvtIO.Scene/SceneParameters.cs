@@ -10,7 +10,7 @@ namespace RvtIO.Scene;
 /// <summary>The parameters of the elements of a document as Revit's properties show them: the caption and the text.</summary>
 /// <remarks>Only a value the file stores, or one the reader derives exactly from what it stores, is written, and only where its text is
 /// known. The reader also holds estimates and defaults, which are often the value Revit shows and sometimes not.</remarks>
-internal sealed class SceneParameters
+internal sealed partial class SceneParameters
 {
     private readonly RvtDocument _document;
 
@@ -50,12 +50,13 @@ internal sealed class SceneParameters
     internal List<SceneProperty> Read(Element element, bool isType)
     {
         var properties = new List<SceneProperty>();
-        void Add(int id, string name, string text) => properties.Add(new SceneProperty
+        static SceneProperty Property(int id, string name, string text) => new()
         {
             Name = name,
             Key = id < 0 ? "revit:bip:" + id.ToString(CultureInfo.InvariantCulture) : null,
             Value = SceneValue.FromText(text),
-        });
+        };
+        void Add(int id, string name, string text) => properties.Add(Property(id, name, text));
 
         // Built-in parameters can share a caption and a text, and each has its own key. Only a repeated entry of one of them is left out.
         var written = new HashSet<(int Id, string Text)>();
@@ -85,22 +86,52 @@ internal sealed class SceneParameters
         // A column's stored FAMILY_LEVEL_PARAM is suppressed only when the associated level actually lists a Level.
         bool hasListedLevel = parameters.Exists(parameter => parameter is { Id: (int)BuiltInParameter.LEVEL_PARAM, Value: int level } && level > 0
             && Caption(parameter) != null && BuiltInText(element, parameter, isType, hasPhase, IsExact(parameter)) != null);
+        var derived = Derived(element, isType, recordClass, parameters).ToList();
+        // A displayable stored offset is the one Revit shows; the offset that follows from the placement is only its fallback.
+        const int freeHostOffset = (int)BuiltInParameter.INSTANCE_FREE_HOST_OFFSET_PARAM;
+        // Any displayable stored entry of the offset wins, whatever its position in the list; an unset entry is not one.
+        if (derived.Exists(value => value.Id == freeHostOffset)
+            && parameters.Exists(parameter => parameter.Id == freeHostOffset && IsStored(parameter)
+                && IsListed(element, freeHostOffset, hasListedLevel) && Caption(parameter) is not null
+                && BuiltInText(element, parameter, isType, hasPhase, IsExact(parameter)) is not null))
+            derived.RemoveAll(value => value.Id == freeHostOffset);
+        bool hostIsWorkPlane = HostIsWorkPlane(element);
+        // The host of a work plane as "Work Plane", and the place of that row; listed only where the element has no other.
+        (int Index, string Name, string Text)? hostPlane = null;
         foreach (var parameter in parameters)
         {
+            // Written below; what the reader holds under the same id is a default or an estimate.
+            if (derived.Exists(value => value.Id == parameter.Id)) continue;
             if (endsJustified && parameter.Id is (int)BuiltInParameter.Y_JUSTIFICATION or (int)BuiltInParameter.Z_JUSTIFICATION) continue;
             if (IsIfcParameter(parameter.Id) && parameter.Value is not string)
                 continue;
             if (!IsListed(element, parameter.Id, hasListedLevel) || Caption(parameter) is not { } caption) continue;
-            // A wall that is not structural has no analytical model, whatever its own flag stores.
-            bool noModel = recordClass == "SWall" && parameter.Id == (int)BuiltInParameter.STRUCTURAL_ANALYTICAL_MODEL && IsStored(parameter)
-                && parameters.Exists(other => other is { Id: (int)BuiltInParameter.WALL_STRUCTURAL_SIGNIFICANT, Value: 0 } && IsStored(other));
-            string? text = noModel ? "No" : parameter.Id < 0 ? BuiltInText(element, parameter, isType, hasPhase, IsExact(parameter)) : UserText(parameter, isType);
+            if (hostIsWorkPlane && parameter.Id == (int)BuiltInParameter.INSTANCE_FREE_HOST_PARAM)
+            {
+                if (Label((int)BuiltInParameter.SKETCH_PLANE_PARAM) is { } plane && BuiltInText(element, parameter, isType, hasPhase, IsExact(parameter)) is { } host)
+                    hostPlane = (properties.Count, plane, host);
+                continue;
+            }
+            string? text = parameter.Id < 0 ? BuiltInText(element, parameter, isType, hasPhase, IsExact(parameter)) : UserText(parameter, isType);
             if (text is { } && (parameter.Id > 0 || parameter.StorageType == StorageType.String || written.Add((parameter.Id, text))))
             {
                 Add(parameter.Id, caption, text);
                 if (parameter.Id < 0) (writtenBuiltIns ??= []).Add(parameter.Id);
             }
         }
+        const int workPlane = (int)BuiltInParameter.SKETCH_PLANE_PARAM;
+        if (hostPlane is var (at, hostCaption, hostLabel))
+        {
+            var row = Property(workPlane, hostCaption, hostLabel);
+            if (!properties.Exists(property => property.Key == row.Key))
+            {
+                properties.Insert(at, row);
+                // The host is the work plane: the plane is not also "<not associated>".
+                derived.RemoveAll(value => value.Id == workPlane);
+            }
+        }
+        foreach (var (id, caption, text) in derived)
+            if ((caption ?? Label(id)) is { Length: > 0 } name) Add(id, name, text);
         foreach (var (id, label, value) in IfcParameters(element))
         {
             if (writtenBuiltIns?.Contains(id) == true) continue;
@@ -131,6 +162,14 @@ internal sealed class SceneParameters
         // Listed with a symbolic representation of the family (CompactFramingUserData), but not for a brace.
         (int)BuiltInParameter.STRUCTURAL_STICK_SYMBOL_LOCATION =>
             element.NativeStructuralType != 2 && FamilyOf(element)?.FamilySymbolicRepresentation is not (null or 0),
+        // The stored flag of a roof soffit reads unset where Revit shows it set.
+        (int)BuiltInParameter.WALL_ATTR_ROOM_BOUNDING => RecordClass(element) != "RoofSoffit",
+        // Up to a level the file keeps the height a wall had without one; Revit shows the one in WallHeight. An opening and a fill store their own.
+        (int)BuiltInParameter.WALL_USER_HEIGHT_PARAM => !IsWallUpToLevel(element, RecordClass(element), element.ReadParameters),
+        // A wall that fills an opening has no attachment.
+        (int)BuiltInParameter.WALL_TOP_IS_ATTACHED or (int)BuiltInParameter.WALL_BOTTOM_IS_ATTACHED => !FillsAnOpening(element),
+        // The reader holds a default for every family instance; the ones that have it are in Derived.
+        (int)BuiltInParameter.INSTANCE_OFFSET_POS_PARAM => RecordClass(element) != "FamilyInstance",
         // A column has a base and a top level; a second "Level" beside the one it is associated with can be either.
         (int)BuiltInParameter.FAMILY_LEVEL_PARAM => element.CategoryId is not ((int)BuiltInCategory.OST_Columns or (int)BuiltInCategory.OST_StructuralColumns)
             || !hasListedLevel,
@@ -152,9 +191,10 @@ internal sealed class SceneParameters
             return id switch
             {
                 (int)BuiltInParameter.IFC_EXPORT_ELEMENT_AS => "Export to IFC As",
-                // The captions were observed before Revit renamed these two; they say OmniClass.
-                (int)BuiltInParameter.OMNICLASS_CODE => "Classification Number",
-                (int)BuiltInParameter.OMNICLASS_DESCRIPTION => "Classification Title",
+                // Revit renamed these after 2022, and the third in 2027; the labels were observed before.
+                (int)BuiltInParameter.OMNICLASS_CODE when Release is 0 or > 2022 => "Classification Number",
+                (int)BuiltInParameter.OMNICLASS_DESCRIPTION when Release is 0 or > 2022 => "Classification Title",
+                (int)BuiltInParameter.RBS_ELEC_APPARENT_LOAD when Release >= 2027 => "Apparent Power",
                 _ when Label(id) is { Length: > 0 } label => label,
                 _ => parameter.DefinitionName ?? id.ToString(CultureInfo.InvariantCulture),
             };
@@ -191,6 +231,11 @@ internal sealed class SceneParameters
         if (parameter.StorageType == StorageType.String) return parameter.HasRevitValue ? parameter.Value as string : null;
         // The file names its types and references by id; the names of the type are in the scene element.
         if (Parameter.IsTypeElementIdParameter(parameter.Id)) return parameter.SourceElementId;
+        // The constraints a wall stores in fields of its own are the ones Revit shows; a parameter that an export rule or another
+        // parameter store put in their place does not change them.
+        int? constraint = parameter.Id == (int)BuiltInParameter.WALL_HEIGHT_TYPE ? element.SerializedUpToLevelId
+            : parameter.Id == (int)BuiltInParameter.WALL_BASE_CONSTRAINT ? element.SerializedWallBaseLevelId : null;
+        if (constraint is int level) return Reference(parameter, level, SourceId(level));
         if (!parameter.HasRevitValue)
             return parameter is { StorageType: StorageType.ElementId, Value: -1 } ? parameter.Id switch
             {
@@ -236,7 +281,10 @@ internal sealed class SceneParameters
         if (recordClass == "SWall")
             // An attachment is known only where the record that tells it was read; the reader's default is No.
             return id == (int)BuiltInParameter.CURVE_ELEM_LENGTH || id == (int)BuiltInParameter.WALL_TOP_IS_ATTACHED && element.SerializedWallJoinedToTop != null
+                || id == (int)BuiltInParameter.WALL_BOTTOM_IS_ATTACHED && element.SerializedWallJoinedToBase != null
                 || IsGivenExactly(recordClass, id);
+        // A curved wall's base attachment is verified in the same record; its length is not derived, so only this flag is.
+        if (recordClass == "ArcWall" && id == (int)BuiltInParameter.WALL_BOTTOM_IS_ATTACHED && element.SerializedWallJoinedToBase != null) return true;
         if (!IsGivenExactly(recordClass, id)) return false;
         // The compact export takes these of a family instance from its solids and its stored fields; only the area of a system panel
         // is the one the reader holds.
@@ -249,14 +297,34 @@ internal sealed class SceneParameters
         };
     }
 
-    private string? Reference(Parameter parameter)
+    private string? Reference(Parameter parameter) =>
+        parameter.Value is int id ? Reference(parameter, id, parameter.SourceElementId) : parameter.SourceElementId;
+
+    /// <summary>The text of a reference to <paramref name="id"/>. Where that element has none it is <paramref name="sourceId"/>, the
+    /// id of the same element in the file.</summary>
+    private string? Reference(Parameter parameter, int id, string? sourceId)
     {
-        if (parameter.Value is not int id) return parameter.SourceElementId;
         // A negative id is a choice of Revit, not an element.
         if (Choices.TryGetValue((parameter.Id, id), out string? choice)) return choice;
-        if ((IsFamilyTypeReference(parameter.Id) ? NameOfFamilyType(id) : NameOfReference(id)) is not { } name) return parameter.SourceElementId;
-        return parameter.Id == (int)BuiltInParameter.WALL_HEIGHT_TYPE ? "Up to level: " + name : name;
+        bool top = parameter.Id == (int)BuiltInParameter.WALL_HEIGHT_TYPE;
+        string? name;
+        if (top || parameter.Id == (int)BuiltInParameter.WALL_BASE_CONSTRAINT)
+        {
+            var target = _document.GetElement(id);
+            // A known non-level, or an element stored without a category (-1), is not a constraint; a target that was not read, or whose
+            // category was not, can still have a source id.
+            int? category = target?.CategoryId ?? target?.NativeHeaderCategoryId;
+            if (category is not (null or (int)BuiltInCategory.OST_Levels)) return null;
+            name = category != null && target is { Name.Length: > 0 } ? target.Name : null;
+        }
+        else name = IsFamilyTypeReference(parameter.Id) ? NameOfFamilyType(id) : NameOfReference(id);
+        if (name == null) return sourceId;
+        return top ? "Up to level: " + name : name;
     }
+
+    /// <summary>The id of an element in the file as text, where it differs from the key of the document; else null.</summary>
+    private string? SourceId(int key) => _document.RawData.GetSourceElementId(key) is var id && id != key
+        ? id.ToString(CultureInfo.InvariantCulture) : null;
 
     /// <summary>The profile of a mullion type, and the panel and the mullions of a curtain wall type.</summary>
     private static bool IsFamilyTypeReference(int id) => (BuiltInParameter)id is BuiltInParameter.MULLION_PROFILE or BuiltInParameter.AUTO_PANEL_WALL
@@ -327,6 +395,8 @@ internal sealed class SceneParameters
     /// <summary>The texts Revit shows for the stored number of a choice, each seen in its output. A number not listed is left out.</summary>
     private static readonly Dictionary<(int Id, int Value), string> Choices = new()
     {
+        // Revit shows this color as its number; white is the only one seen.
+        [((int)BuiltInParameter.FBX_LIGHT_COLOR_FILTER, 16777215)] = "16777215",
         [((int)BuiltInParameter.FUNCTION_PARAM, 0)] = "Interior",
         [((int)BuiltInParameter.FUNCTION_PARAM, 1)] = "Exterior",
         [((int)BuiltInParameter.FUNCTION_PARAM, 3)] = "Retaining",
@@ -359,6 +429,9 @@ internal sealed class SceneParameters
         [((int)BuiltInParameter.AUTO_JOIN_CONDITION_WALL, 4)] = "Border and Horizontal Grid Continuous",
         [((int)BuiltInParameter.ANALYTICAL_DEFINE_THERMAL_PROPERTIES_BY, 0)] = "Building Type",
         [((int)BuiltInParameter.ANALYTICAL_DEFINE_THERMAL_PROPERTIES_BY, 1)] = "Schematic Type",
+        [((int)BuiltInParameter.STRUCTURAL_SECTION_SHAPE, 0)] = "Not Defined",
+        [((int)BuiltInParameter.STRUCTURAL_SECTION_SHAPE, 14)] = "Rectangular HSS",
+        [((int)BuiltInParameter.STRUCTURAL_SECTION_SHAPE, 31)] = "Rectangle",
         [((int)BuiltInParameter.MULLION_POSITION, -3)] = "Perpendicular to Face",
         [((int)BuiltInParameter.MULLION_PROFILE, -3)] = "System Mullion Profile: Rectangular",
         [((int)BuiltInParameter.MULLION_PROFILE, -1)] = "Default",
@@ -403,5 +476,11 @@ internal sealed class SceneParameters
         [((int)BuiltInParameter.RBS_CURVE_VERT_OFFSET_PARAM, 1)] = "Bottom",
         [((int)BuiltInParameter.RBS_CURVE_HOR_OFFSET_PARAM, 0)] = "Center",
         [((int)BuiltInParameter.ROOF_RAFTER_OR_TRUSS_PARAM, 0)] = "Truss",
+        [((int)BuiltInParameter.RBS_ELEC_CIRCUIT_NUMBERING_TYPE, 1)] = "Default",
+        [((int)BuiltInParameter.STAIRS_RUNTYPE_UNDERSIDE_SURFACE_TYPE, 1)] = "Smooth",
+        [((int)BuiltInParameter.STAIRS_TRISERTYPE_NOSING_PLACEMENT, 0)] = "Front Only",
+        [((int)BuiltInParameter.STAIRS_TRISERTYPE_NOSING_PROFILE, -1)] = "Default",
+        [((int)BuiltInParameter.STAIRS_TRISERTYPE_TREAD_PROFILE, -1)] = "Default",
+        [((int)BuiltInParameter.STAIRS_TRISERTYPE_RISER_PROFILE, -1)] = "Default",
     };
 }

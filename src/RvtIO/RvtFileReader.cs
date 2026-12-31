@@ -154,7 +154,7 @@ public partial class RvtFileReader
 
         progress?.Report(new("class-schema"));
         // Episode GUID table: nested stream Global/History (there is no top-level "History" storage).
-        var (elemRecHistories, elemRecOwners, wideSchema) = ReadElemRecs(root, ids);
+        var (elemRecHistories, elemRecOwners, wideSchema, release) = ReadElemRecs(root, ids);
         LogRelease(root, fileMetadata, wideSchema, diag);
         var episodeTable = ReadEpisodeTable(root, diag, wideSchema);
         bool r22View = false;
@@ -204,6 +204,7 @@ public partial class RvtFileReader
             familyDocument: familyOwnerId != null, progress);
         rvtInfo.IsStandaloneFamily = isStandaloneFamily;
         rvtInfo.FamilyOwnerId = familyOwnerId;
+        rvtInfo.MaterialAssetsComplete = wideSchema == null && release == 2022;
         // The image blocks are found later in the streams of the file, by the class tags and the identifier width the file stores.
         if (nativeLayout != null && nativeLayout.FileClassOf(2007) is > 0 and var placementsTag
             && nativeLayout.FileClassOf(2192) is > 0 and var holderTag)
@@ -1187,6 +1188,7 @@ public partial class RvtFileReader
         long elementsBuilt = 0;
         int archivedElements = 0;
         var archiveGeometry = _options.ArchiveSceneGeometry ?? _options.ArchiveExportGeometry;
+        bool measureHostSolids = _options.ReadSceneHostQuantities;
         var archiveParameters = _options.ArchiveSceneParameters;
         long geometryArchiveTicks = 0;
         long parameterArchiveTicks = 0;
@@ -1200,6 +1202,8 @@ public partial class RvtFileReader
         void ArchiveBuiltElement(Element element)
         {
             long geometryStart = traceBuild ? Stopwatch.GetTimestamp() : 0;
+            // The scene's quantities come from the faces, which are at hand until the element is archived.
+            if (measureHostSolids && archiveGeometry != null) ElementBuilder.MeasureHostSolids(element, state);
             archiveGeometry?.Invoke(element);
             long parameterStart = traceBuild ? Stopwatch.GetTimestamp() : 0;
             if (archivedParameterReferences != null)
@@ -1420,6 +1424,8 @@ public partial class RvtFileReader
             releaseExportData: releasePartitions, releaseDecodedGeometry: releaseReaderState,
             detailLevelQuantities: _options.DetailLevelQuantities, passCompleted: finalizationProgress,
             sceneOnly: _options.SceneOnly);
+        if (measureHostSolids && archiveGeometry == null)
+            foreach (var element in rvtInfo.Elements) ElementBuilder.MeasureHostSolids(element, state);
         // The elements of the loaded families are processed among themselves, after the listed ones: they get what the family
         // types are computed from (whether a form is visible, say), and the rules over all elements do not see them with the rest.
         if (rvtInfo.LoadedFamilyElements is { } loaded)
@@ -1759,7 +1765,7 @@ public partial class RvtFileReader
         var chunks = DecompressPartitions(root, diag, out var ownPartitionWallParts, out var partitionStreams, out var framedStreams, out bool staleCopiesRemoved, out var routing);
 
         // Episode GUID table: nested stream Global/History (see Read() above).
-        var (elemRecHistories, elemRecOwners, wideSchema) = ReadElemRecs(root, ids);
+        var (elemRecHistories, elemRecOwners, wideSchema, release) = ReadElemRecs(root, ids);
         var episodeTable = ReadEpisodeTable(root, diag, wideSchema);
         bool r22View = false;
         IReadOnlyList<PartitionFraming.Framed?> readFrames = framedStreams;
@@ -1815,6 +1821,7 @@ public partial class RvtFileReader
             ElemTableIsExact = elemTableIsExact,
             GeometryUndecoded = state.WideSchema != null,
             WideLayoutNotRewritten = state.WideSchema != null && !state.R22View,
+            MaterialAssetsComplete = wideSchema == null && release == 2022,
             Metadata = new FileMetadata
             {
                 StreamVersion = fileMetadata.GetValueOrDefault("StreamVersion"),
@@ -1855,15 +1862,17 @@ public partial class RvtFileReader
     }
 
     /// <summary>Element table records of the file: the Revit 2022 layout (shipped schema tables) or, when that does not
-    /// apply, the 64-bit layout declared by the file's own schema, in which case the schema is returned too.</summary>
-    private static (Dictionary<uint, ElemRecHistory>? Histories, Dictionary<uint, int>? Owners, FileSchema? WideSchema)
+    /// apply, the 64-bit layout declared by the file's own schema, in which case the schema is returned too. The release in force
+    /// (<see cref="SchemaRelease.Of"/>) is determined even when no element table can be read.</summary>
+    private static (Dictionary<uint, ElemRecHistory>? Histories, Dictionary<uint, int>? Owners, FileSchema? WideSchema, int? Release)
         ReadElemRecs(RootStorage root, ElementIdMap? ids)
     {
-        if (PagedGzipStream.Read(root, "Global", "ElemTable") is not { } bytes) return (null, null, null);
         var schema = FileSchema.Read(root);
+        int? release = schema?.Release ?? SchemaRelease.Of(root, null);
+        if (PagedGzipStream.Read(root, "Global", "ElemTable") is not { } bytes) return (null, null, null, release);
         // the layout shipped for Revit 2022 applies to a file whose release in force (SchemaRelease.Of) is 2022 or unknown
-        if (SchemaRelease.AllowsShipped(schema?.Release ?? SchemaRelease.Of(root, null), 2022)
-            && ElementExportIds.ParseElemTable(bytes, out var owners) is { } histories) return (histories, owners, null);
+        if (SchemaRelease.AllowsShipped(release, 2022)
+            && ElementExportIds.ParseElemTable(bytes, out var owners) is { } histories) return (histories, owners, null, release);
         if (schema != null && WideElementRecords.ParseElemTable(bytes, schema) is { } rows)
         {
             var wideHistories = new Dictionary<uint, ElemRecHistory>(rows.Count);
@@ -1878,9 +1887,9 @@ public partial class RvtFileReader
                 else if (row.OwningId is >= int.MinValue and <= int.MaxValue)
                     wideOwners[id] = (int)row.OwningId;
             }
-            return (wideHistories, wideOwners, schema);
+            return (wideHistories, wideOwners, schema, release);
         }
-        return (null, null, null);
+        return (null, null, null, release);
     }
 
     private static IReadOnlyDictionary<ulong, int>? LocalPartitionRoutes(IReadOnlyDictionary<ulong, int>? routes, ElementIdMap? ids)
@@ -1939,6 +1948,8 @@ public partial class RvtFileReader
         public int? SystemDiscriminator { get; init; }
         public int? SystemOccurrenceType { get; init; }
         public List<CompoundLayer>? Layers { get; init; }
+        public HostTypeFields? TypeFields { get; init; }
+        public double? SceneCeilingThickness { get; init; }
         public WideNativeParams.SceneMetadata SceneMetadata { get; init; }
         public TfBlockDeserializer.StairComponentIds? StairComponents { get; init; }
         public WideNativeParams.HostCuts? HostCuts { get; init; }
@@ -1952,6 +1963,7 @@ public partial class RvtFileReader
         public CurveDriverData? WallLine { get; init; }
         public int? WallCrossSection { get; init; }
         public double? BasicWallWidth { get; init; }
+        public bool BasicWallSwept { get; init; }
         public double? CurveLength { get; init; }
         public List<(string Class, Dictionary<string, object?> Values)>? UnitsRecords { get; init; }
     }
@@ -2044,8 +2056,10 @@ public partial class RvtFileReader
                 bool keepUnits = fields.Walker.Class(cls)?.Name == "UnitsElem";
                 using var rental = fields.Walker.RentWalk(recycleRecordValues: !keepUnits);
                 var walk = fields.Walker.Run(data, offset, size, cls,
-                    trackQueueLinks: curveElement || captureIfcHosts && (fields.Walker.IsA(cls, "HostObj")
-                        || fields.Walker.IsA(cls, "FamilySymbol") || fields.Walker.Class(cls)?.Name == "FamilyInstance"),
+                    // A scene reads the history of a wall too, for its attachments.
+                    trackQueueLinks: curveElement || readSceneGeometry && fields.Walker.IsA(cls, "VWall") || captureIfcHosts && (fields.Walker.IsA(cls, "HostObj")
+                        || fields.Walker.IsA(cls, "FamilySymbol") || fields.Walker.Class(cls)?.Name == "FamilyInstance")
+                        || readSceneGeometry && fields.Walker.Class(cls)?.Name is "SysMullionFamSym" or "FamilyInstance",
                     reusable: rental.Value);
                 var phaseOrder = fields.ProjectPhaseOrder(walk, cls);
                 if (prior != null)
@@ -2086,6 +2100,7 @@ public partial class RvtFileReader
                         : fields.SystemDiscriminator(walk, cls);
                 var placement = captureIfcHosts && own ? fields.IfcInstancePlacement(walk, cls) : null;
                 var layers = own ? fields.HostTypeLayers(walk, cls) : null;
+                var typeFields = layers != null ? fields.HostTypeFields(walk, layers) : null;
                 roots.Add(id, new(cls, partition, phaseOrder)
                 {
                     HasParameters = true,
@@ -2102,10 +2117,13 @@ public partial class RvtFileReader
                     SystemOccurrenceType = systemOccurrenceType,
                     SystemDiscriminator = systemDiscriminator,
                     Layers = layers,
+                    TypeFields = typeFields,
+                    SceneCeilingThickness = own && !foreign && ruleClass == 646 ? fields.SceneCeilingThickness(walk) : null,
                     SceneMetadata = readSceneGeometry && own ? fields.ReadSceneMetadata(walk, cls) : default,
                     // Only a scene draws the repeated storeys from here: the IFC export of this layout has its own stair sources.
                     StairComponents = readSceneGeometry && sceneOnly && own && !foreign ? fields.ReadStairComponents(walk, cls, owner) : null,
-                    HostCuts = captureIfcHosts && own ? fields.IfcHostCuts(walk, cls) : null,
+                    HostCuts = own && (captureIfcHosts || readSceneGeometry && fields.Walker.IsA(cls, "VWall"))
+                        ? fields.IfcHostCuts(walk, cls) : null,
                     SymbolCuts = captureIfcHosts && own ? fields.IfcSymbolCuts(walk, cls) : null,
                     IfcInstancePlacement = placement,
                     IfcComputedSymbol = placement != null ? fields.IfcComputedSymbol(walk, placement, offset) : null,
@@ -2116,7 +2134,8 @@ public partial class RvtFileReader
                     WallFunction = captureIfcHosts && own ? fields.IfcWallFunction(walk, cls) : null,
                     WallLine = captureIfcHosts && own ? fields.IfcWallLine(walk, np, cls) : null,
                     WallCrossSection = captureIfcHosts && own ? fields.IfcWallCrossSection(walk, cls) : null,
-                    BasicWallWidth = captureIfcHosts && own ? fields.IfcBasicWallWidth(walk, cls, layers) : null,
+                    BasicWallWidth = readSceneGeometry && own ? fields.IfcBasicWallWidth(walk, cls, layers) : null,
+                    BasicWallSwept = readSceneGeometry && layers != null && WideNativeParams.HasWallSweeps(walk),
                     CurveLength = curveElement && own ? fields.CurveElementLength(walk) : null,
                     UnitsRecords = keepUnits
                         ? walk.Records.Select(record => (fields.Walker.Class(record.ClassId)!.Name, record.Values)).ToList() : null,
@@ -2184,6 +2203,7 @@ public partial class RvtFileReader
                         state.RoofOrRailingTypeNames[id] = (1, (ushort)symbolClass, symbolName);
                 }
                 if (source.Layers is { } layers) state.CompoundLayers[id] = layers;
+                if (source.TypeFields is { } typeFields) state.HostTypeFields[id] = typeFields;
                 if (source.SceneMetadata.Style is { } style) state.GraphicsStyles[id] = (1, style.Material, style.Category);
                 if (source.SceneMetadata.Material is { } material)
                 {
@@ -2197,9 +2217,12 @@ public partial class RvtFileReader
                 }
                 if (source.HostCuts is { } cuts)
                 {
-                    state.HostCuttingElementIds[id] = cuts.Cutters;
-                    state.HostCutOutSteps[id] = cuts.Steps;
-                    if (cuts.JoinedToTop is bool top) state.WallJoinedToTop[id] = (1, top, cuts.TopAttachmentTargets);
+                    if (captureIfcHosts)
+                    {
+                        state.HostCuttingElementIds[id] = cuts.Cutters;
+                        state.HostCutOutSteps[id] = cuts.Steps;
+                    }
+                    if (cuts.JoinedToTop is bool top) state.WallJoinedToTop[id] = (1, top, cuts.TopAttachmentTargets, cuts.JoinedToBase);
                 }
                 if (source.SymbolCuts is { } symbolCuts)
                 {
@@ -2221,7 +2244,12 @@ public partial class RvtFileReader
                     && source.HostCuts is { OwnPrimaryCutters.Length: > 0 } primaryCuts
                     && schema.Get(rootClass)?.Name is "SWall" or "VWall")
                     state.OwnSourceWallPrimaryCuts[id] = (primaryCuts.OwnPrimaryCutters, axis, section);
-                if (source.BasicWallWidth is double width) state.OwnSourceBasicWallWidths[id] = width;
+                if (source.BasicWallWidth is double width)
+                {
+                    state.OwnSourceBasicWallWidths[id] = width;
+                    if (source.BasicWallSwept) state.OwnSourceSweptBasicWallTypes.Add(id);
+                    else state.OwnSourceSweptBasicWallTypes.Remove(id);
+                }
                 if (source.IfcInstancePlacement is { } placement) state.FamilyInstanceTransforms[id] = placement;
                 if (source.IfcComputedSymbol is { } computed)
                     state.ComputedFamilySymbols[id] = (1, computed);
@@ -2248,6 +2276,7 @@ public partial class RvtFileReader
                 if (fields.R22Id(rootClass) is > 0 and <= ushort.MaxValue and int r22)
                 {
                     state.ElemClassIdx[id] = (ushort)r22;
+                    if (r22 == 646) state.SceneCeilingTypeThicknessFeet[id] = source.SceneCeilingThickness;
                     if (source.HostStructure is { } structure && r22 is 512 or 1915 or 646 or 3452 or 571)
                         RecordWideHostTypeStructure(state, id, (ushort)r22, structure, state.WideNames.GetValueOrDefault(id));
                     // the element's own root (its m_id is the id): the class number of the Revit 2022 table, by class name
@@ -3794,15 +3823,15 @@ public partial class RvtFileReader
     {
         if (classId is not (3524 or 361)) return;
         int[]? targets = null;
-        bool? joinedToTop = null;
+        bool? joinedToTop = null, joinedToBase = null;
         if (start >= 0 && start <= data.Length - 4 && LittleEndianBytes.U32(data, start) == owner)
         {
-            if (host != null) (joinedToTop, targets) = (host.JoinedToTop, host.Targets);
-            else joinedToTop = TfBlockDeserializer.ExtractWallJoinedToTop(data, start, size, classId, out _, out targets);
+            if (host != null) (joinedToTop, targets, joinedToBase) = (host.JoinedToTop, host.Targets, host.JoinedToBase);
+            else joinedToTop = TfBlockDeserializer.ExtractWallJoinedToTop(data, start, size, classId, out _, out targets, out joinedToBase);
         }
         state.WallJoinedToTop[owner] = state.WallJoinedToTop.TryGetValue(owner, out var old)
-            ? (old.BlockCount + 1, null, null)
-            : (1, joinedToTop, targets);
+            ? (old.BlockCount + 1, null, null, null)
+            : (1, joinedToTop, targets, joinedToBase);
     }
 
     internal static void RecordWallEndJoins(
@@ -3959,11 +3988,11 @@ public partial class RvtFileReader
         string? name = null;
         int? variableLayerIndex = null;
         (int Exterior, int Interior)? shellLayers = null;
-        (int PatternId, int Color)? coarseFill = null;
+        HostTypeFields? typeFields = null;
         if (start >= 0 && start <= segment.Length - 16
             && LittleEndianBytes.U32(segment, start) == owner
             && TfBlockDeserializer.TryExtractHostTypeLayers(segment, start, size, classId, out var decoded,
-                out variableLayerIndex, out shellLayers, out coarseFill))
+                out variableLayerIndex, out shellLayers, out typeFields))
         {
             layers = decoded;
             name = TfBlockDeserializer.ExtractHostTypeOwnName(segment, start, size, classId);
@@ -3974,23 +4003,33 @@ public partial class RvtFileReader
             state.HostTypeShellLayers[owner] = shell;
         else
             state.HostTypeShellLayers.Remove(owner);
-        if (classId == 512 && state.HostTypeCompoundStructures[owner].BlockCount == 1 && coarseFill is { } fill)
-            state.HostTypeCoarseFills[owner] = fill;
+        if (state.HostTypeCompoundStructures[owner].BlockCount == 1 && typeFields is { } own)
+            state.HostTypeFields[owner] = own with
+            {
+                Layers = layers?.Select(layer => (BitConverter.Int64BitsToDouble(layer.LayerWidthBits), layer.RawMaterialId)).ToArray(),
+            };
         else
-            state.HostTypeCoarseFills.Remove(owner);
+            state.HostTypeFields.Remove(owner);
         if (classId is 3452 or 1915 && state.HostTypeCompoundStructures[owner].BlockCount == 1
             && variableLayerIndex is int index)
             state.HostTypeVariableLayerIndices[owner] = index;
         else
             state.HostTypeVariableLayerIndices.Remove(owner);
         if (classId == 646 || state.CompoundCeilingTypeThicknessFeet.ContainsKey(owner))
-            state.CompoundCeilingTypeThicknessFeet[owner] = classId == 646
+        {
+            double thicknessFeet = 0;
+            bool allWidthsSet = false;
+            bool validated = classId == 646
                 && state.HostTypeCompoundStructures[owner].BlockCount == 1
                 && start >= 0 && start <= segment.Length - 16
                 && LittleEndianBytes.U32(segment, start) == owner
                 && TfBlockDeserializer.TryExtractCompoundCeilingTypeThicknessFeet(
-                    segment, start, size, classId, out double thicknessFeet)
-                    ? thicknessFeet : null;
+                    segment, start, size, classId, out thicknessFeet, out allWidthsSet);
+            state.CompoundCeilingTypeThicknessFeet[owner] = validated ? thicknessFeet : null;
+            // The own-schema walk, when present, already resolved the exact source root for Scene.
+            if (!state.ReadsOwnLayout || state.NativeRootClassNames.GetValueOrDefault(owner) != "CompoundCeilingType")
+                state.SceneCeilingTypeThicknessFeet[owner] = validated && allWidthsSet ? thicknessFeet : null;
+        }
         if (classId == 512 || state.BasicWallTypeThicknessFeet.ContainsKey(owner))
             state.BasicWallTypeThicknessFeet[owner] = classId == 512
                 && state.HostTypeCompoundStructures[owner].BlockCount == 1
@@ -4008,19 +4047,14 @@ public partial class RvtFileReader
     {
         state.HostTypeCompoundStructures[owner] = (1, classId, structure.Layers, name);
         state.HostTypeShellLayers.Remove(owner);
-        state.HostTypeCoarseFills.Remove(owner);
         state.HostTypeVariableLayerIndices.Remove(owner);
         if (classId is 512 or 3452 && structure.ShellLayers is { } shell) state.HostTypeShellLayers[owner] = shell;
-        if (classId == 512 && structure.CoarseFill is { } fill) state.HostTypeCoarseFills[owner] = fill;
         if (classId is 3452 or 1915 && structure.VariableLayerIndex is int variable) state.HostTypeVariableLayerIndices[owner] = variable;
-        // the getters of the thickness add the layers in order; a structure with a vertical region grid is not a layer sum
-        double layerSum = 0;
-        foreach (var layer in structure.Layers) layerSum += BitConverter.Int64BitsToDouble(layer.LayerWidthBits);
-        double? sum = structure.VerticalRegionsAreNull == true && double.IsFinite(layerSum) ? layerSum : null;
+        double? sum = structure.PlainLayerSumFeet;
         if (classId == 646)
         {
             state.CeilingCompoundStructureLayerSource[owner] = (1, structure.Layers);
-            state.CompoundCeilingTypeThicknessFeet[owner] = structure.IsThick == true ? sum : null;
+            state.CompoundCeilingTypeThicknessFeet[owner] = structure.CeilingThicknessFeet;
         }
         // a wall type's thickness is the layer sum, or the extent of its vertical region grid when it has one; a grid with wall sweeps
         // gives none, as in the Revit 2022 read: its boundaries can be those of the sweeps and not of the layers
@@ -4032,6 +4066,8 @@ public partial class RvtFileReader
             if (sum == null && structure.VerticalGridWidthFeet is { } layers && layers != thickness)
                 state.WallTypeLayerGridWidthFeet[owner] = layers;
             else state.WallTypeLayerGridWidthFeet.Remove(owner);
+            if (thickness == null && structure.VerticalGridWidthWholeFeet is { } swept) state.WallTypeSweptGridWidthFeet[owner] = swept;
+            else state.WallTypeSweptGridWidthFeet.Remove(owner);
         }
     }
 

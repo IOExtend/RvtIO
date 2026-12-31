@@ -39,7 +39,8 @@ public partial class RvtFileReader
     private const int HostRow = 1 << 29;
 
     internal sealed record HostData(List<uint>? Cutters, List<(ushort ClassId, int ElementId, bool Cutout)>? Steps,
-        bool? JoinedToTop, int[]? Targets, List<WallEndJoin>? Joins, string? JoinFailure);
+        bool? JoinedToTop, int[]? Targets, List<WallEndJoin>? Joins, string? JoinFailure,
+        bool? JoinedToBase);
 
     private static byte[] DecodeBrowserParameterBatch(byte[] input, bool queued)
     {
@@ -114,8 +115,9 @@ public partial class RvtFileReader
                 writer.Write(step.ElementId);
             }
         if (cls is not (3524 or 361)) return;
-        var top = ExtractWallJoinedToTop(data, start, size, cls, out _, out var targets);
+        var top = ExtractWallJoinedToTop(data, start, size, cls, out _, out var targets, out var bottom);
         writer.Write((byte)(top == null ? 0 : top.Value ? 2 : 1));
+        writer.Write((byte)(bottom == null ? 0 : bottom.Value ? 2 : 1));
         writer.Write(targets?.Length ?? -1);
         if (targets != null)
             foreach (int id in targets) writer.Write(id);
@@ -153,8 +155,13 @@ public partial class RvtFileReader
                 throw new InvalidDataException("Invalid host step.");
             steps!.Add(((ushort)kind, reader.ReadInt32(), cutout));
         }
-        if (cls is not (3524 or 361)) return new(ids, steps, null, null, null, null);
+        if (cls is not (3524 or 361)) return new(ids, steps, null, null, null, null, null);
         bool? top = reader.ReadByte() switch
+        {
+            0 => null, 1 => false, 2 => true,
+            _ => throw new InvalidDataException("Invalid wall attachment."),
+        };
+        bool? bottom = reader.ReadByte() switch
         {
             0 => null, 1 => false, 2 => true,
             _ => throw new InvalidDataException("Invalid wall attachment."),
@@ -173,7 +180,7 @@ public partial class RvtFileReader
         for (int i = 0; i < count; i++)
             joins!.Add(new(reader.ReadInt32(), reader.ReadInt32(), reader.ReadInt32(), reader.ReadInt32()));
         string? failure = joins == null ? ReadBrowserString(ref reader, strings) : null;
-        return new(ids, steps, top, targets, joins, failure is "" ? null : failure);
+        return new(ids, steps, top, targets, joins, failure is "" ? null : failure, bottom);
     }
 
     // Only the source queue understands dimension rows. The public decoder keeps

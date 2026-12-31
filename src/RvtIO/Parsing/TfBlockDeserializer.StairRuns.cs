@@ -7,13 +7,74 @@ internal static partial class TfBlockDeserializer
     /// <summary>StairsRun.m_bottomElevation / m_topElevation / m_actualRunWidth in feet and the base and top
     /// riser indices (StairsRunAndLanding.m_baseRiserIndex, StairsRun.m_topRiserIndex).</summary>
     internal sealed record StairRunNumbers(double BottomElevation, double TopElevation, double ActualRunWidth,
-        int BaseRiserIndex, int TopRiserIndex, int BeginWithRiser = -1, int EndWithRiser = -1);
+        int BaseRiserIndex, int TopRiserIndex, int BeginWithRiser = -1, int EndWithRiser = -1, double ExtendBelowBase = double.NaN);
     internal sealed record StairRunInput(int OwnerId, int StairsId, StairRunStyle Style,
-        StairPathDirection[] Directions, StairRunNumbers? Numbers = null, StairPlanInput? Plan = null);
+        StairPathDirection[] Directions, StairRunNumbers? Numbers = null, StairPlanInput? Plan = null,
+        int? CreatedPhaseId = null, int? DemolishedPhaseId = null, int? LocationJustification = null);
+    /// <summary>StairsLanding.m_baseElevation in feet and what a landing shares with a run.</summary>
+    internal sealed record StairLandingInput(int OwnerId, int StairsId, double BaseElevation,
+        int? CreatedPhaseId, int? DemolishedPhaseId);
     internal readonly record struct StairPlanLine(double X1, double Y1, double X2, double Y2, double Elevation,
         double DashProjection = 1);
     internal sealed record StairPlanInput(StairPlanLine[] Treads, StairPlanLine[] Left, StairPlanLine[] Right,
         StairPlanLine[] Center);
+
+    private static void ReadStairRootField(Cursor cursor, TfField field, List<(ushort Cls, uint Id)> queue)
+    {
+        if (field is { Declaring: 3687, Name: "m_compatibleCrvInfo", Type: 14, Mods: 0, Ref: null, FileRef: int fileLayout }
+            && s_view.Value is { IdWidth: 8 })
+            // the file stores the layout as a class of its own, with 8-byte identifiers: read by that class
+            ReadField(cursor, field with { Ref = fileLayout, FileRef = null }, queue, 0, null);
+        else if (field is { Declaring: 3687, Name: "m_compatibleCrvInfo", Type: 14, Mods: 0, Ref: null })
+        {
+            if (!StairGraphLayout.TryLayoutInfo(cursor.D, cursor.Pos, cursor.End, out int finish, out _, out var additions)) throw Fail;
+            cursor.Pos = finish;
+            queue.AddRange(additions);
+        }
+        else if (field is { Declaring: 3687, Name: "m_logicJoinInfo", Type: 14, Mods: 0, Ref: null, FileRef: int fileJoin }
+            && s_view.Value is { IdWidth: 8 })
+            ReadField(cursor, field with { Ref = fileJoin, FileRef = null }, queue, 0, null);
+        else if (field is { Declaring: 3687, Name: "m_logicJoinInfo", Type: 14, Mods: 0, Ref: null })
+        {
+            uint count = ReadU32(cursor);
+            if (count == uint.MaxValue) count = 0;
+            if (count > 100_000 || count * 16L > cursor.End - cursor.Pos) throw Fail;
+            cursor.Pos += checked((int)count * 16);
+        }
+        else ReadField(cursor, field, queue, 0, null);
+    }
+
+    /// <summary>The root of a R22 StairsLanding up to its elevation; nothing behind it is read.</summary>
+    internal static StairLandingInput? ExtractStairLandingInput(byte[] data, int start, uint size, ushort classId)
+    {
+        if (classId != 3686 || !TryExtractOwnElementClass(data, start, size, classId, out int owner)) return null;
+        var cursor = new Cursor { D = data, Pos = start + 14, End = checked((int)((long)start + 12 + size)), RootClassId = classId };
+        var queue = new List<(ushort Cls, uint Id)>();
+        int stairId = 0;
+        int? created = null, demolished = null;
+        try
+        {
+            foreach (var field in SerializationFields(classId) ?? throw Fail)
+            {
+                int position = cursor.Pos;
+                ReadStairRootField(cursor, field, queue);
+                if (field is { Declaring: 37, Type: 14, Name: "m_createdPhaseId" }) created = ReadIdAt(data, position);
+                if (field is { Declaring: 37, Type: 14, Name: "m_demolishedPhaseId" }) demolished = ReadIdAt(data, position);
+                if (field is { Declaring: 3687, Name: "m_stairsId", Type: 14, Mods: 0, Ref: 20 })
+                    stairId = ReadIdAt(data, position);
+                if (field is { Declaring: 3686, Name: "m_baseElevation", Type: 7, Mods: 0 })
+                {
+                    double elevation = BitConverter.ToDouble(data, position);
+                    // An unusable height does not invalidate the landing's independently stored phases or type.
+                    return stairId > 0 && stairId != owner
+                        ? new(owner, stairId, elevation, created, demolished) : null;
+                }
+            }
+            return null;
+        }
+        catch (DecodeFail) { return null; }
+        catch (OverflowException) { return null; }
+    }
 
     /// <summary>Own R22 StairsRun graph, exact FIFO and footer. getRunType checks the own CellList run cell;
     /// getStairsPath2D uses m_oRefCurvesArr[0], not the cell's base lines. Only Straight/Sketched runs and
@@ -30,6 +91,8 @@ internal static partial class TfBlockDeserializer
         double bottom = double.NaN, top = double.NaN, width = double.NaN;
         int baseIndex = int.MinValue, topIndex = int.MinValue;
         int beginRiser = -1, endRiser = -1;
+        double extendBelow = double.NaN;
+        int? created = null, demolished = null, justification = null;
         var directions = new Dictionary<int, StairPathDirection>();
         var origins = new Dictionary<int, StairPathDirection>();
         var bounds = new Dictionary<int, (double First, double Last)>();
@@ -38,33 +101,16 @@ internal static partial class TfBlockDeserializer
             foreach (var field in SerializationFields(classId) ?? throw Fail)
             {
                 int position = cursor.Pos, before = queue.Count;
-                if (field is { Declaring: 3687, Name: "m_compatibleCrvInfo", Type: 14, Mods: 0, Ref: null, FileRef: int fileLayout }
-                    && s_view.Value is { IdWidth: 8 })
-                    // the file stores the layout as a class of its own, with 8-byte identifiers: read by that class
-                    ReadField(cursor, field with { Ref = fileLayout, FileRef = null }, queue, 0, null);
-                else if (field is { Declaring: 3687, Name: "m_compatibleCrvInfo", Type: 14, Mods: 0, Ref: null })
-                {
-                    if (!StairGraphLayout.TryLayoutInfo(data, position, cursor.End, out int finish, out _, out var additions)) throw Fail;
-                    cursor.Pos = finish;
-                    queue.AddRange(additions);
-                }
-                else if (field is { Declaring: 3687, Name: "m_logicJoinInfo", Type: 14, Mods: 0, Ref: null, FileRef: int fileJoin }
-                    && s_view.Value is { IdWidth: 8 })
-                    ReadField(cursor, field with { Ref = fileJoin, FileRef = null }, queue, 0, null);
-                else if (field is { Declaring: 3687, Name: "m_logicJoinInfo", Type: 14, Mods: 0, Ref: null })
-                {
-                    uint count = ReadU32(cursor);
-                    if (count == uint.MaxValue) count = 0;
-                    if (count > 100_000 || count * 16L > cursor.End - cursor.Pos) throw Fail;
-                    cursor.Pos += checked((int)count * 16);
-                }
-                else ReadField(cursor, field, queue, 0, null);
+                ReadStairRootField(cursor, field, queue);
+                if (field is { Declaring: 37, Type: 14, Name: "m_createdPhaseId" }) created = ReadIdAt(data, position);
+                if (field is { Declaring: 37, Type: 14, Name: "m_demolishedPhaseId" }) demolished = ReadIdAt(data, position);
                 if (field is { Declaring: 3708, Type: 7, Mods: 0 } && cursor.Pos - position == 8)
                 {
                     double value = BitConverter.ToDouble(data, position);
                     if (field.Name == "m_bottomElevation") bottom = value;
                     else if (field.Name == "m_topElevation") top = value;
                     else if (field.Name == "m_actualRunWidth") width = value;
+                    else if (field.Name == "m_extendBelowBase") extendBelow = value;
                 }
                 else if (field is { Declaring: 3708, Type: 1, Mods: 0 } && cursor.Pos - position == 1
                     && field.Name is "m_beginWithRiser" or "m_endWithRiser")
@@ -114,7 +160,7 @@ internal static partial class TfBlockDeserializer
                 if (queue.Count > 100_000) throw Fail;
                 ushort cls = queue[index].Cls;
                 bool step = IsSubclassOf(cls, 96);
-                bool direct = step || cls is 653 or 3682 or 3712 or 938
+                bool direct = step || cls is 653 or 3682 or 3712 or 938 || index == cell
                     || IsSubclassOf(cls, 1246) || IsSubclassOf(cls, 523) || IsSubclassOf(cls, 70);
                 if (!direct) { ReadDeferredObject(cursor, cls, queue); continue; }
                 // a file with 8-byte identifiers stores the four history tables with its own records: they are read as fields
@@ -155,6 +201,8 @@ internal static partial class TfBlockDeserializer
                         if (cells.Length != 1 || queue[cells[0]].Cls is not (3725 or 3721 or 3723)) throw Fail;
                         cell = cells[0];
                     }
+                    if (index == cell && sourceField is { Declaring: 3675, Name: "m_locationPathJustification", Type: 4, Mods: 0 })
+                        justification = BitConverter.ToInt32(data, position);
                     if (index == cachedLoop && sourceField is { Declaring: 938, Name: "m_open", Type: 1, Mods: 0 })
                     {
                         if (data[position] > 1) throw Fail;
@@ -199,7 +247,7 @@ internal static partial class TfBlockDeserializer
                 || direction.Z != 0 || direction.X == 0 && direction.Y == 0)) throw Fail;
             var numbers = double.IsFinite(bottom) && double.IsFinite(top) && double.IsFinite(width)
                 && baseIndex != int.MinValue && topIndex != int.MinValue
-                ? new StairRunNumbers(bottom, top, width, baseIndex, topIndex, beginRiser, endRiser) : null;
+                ? new StairRunNumbers(bottom, top, width, baseIndex, topIndex, beginRiser, endRiser, extendBelow) : null;
             StairPlanInput? plan = null;
             if (!spiral && outlineLoops is [int left, int right] && pastLastTread - firstTread > 1
                 && ReadPlanLines([left]) is { } leftSide && ReadPlanLines([right]) is { } rightSide)
@@ -217,7 +265,7 @@ internal static partial class TfBlockDeserializer
                 }
             }
             return new(owner, stairId, queue[cell].Cls switch { 3725 => StairRunStyle.Straight, 3723 => StairRunStyle.Spiral, _ => StairRunStyle.Sketched },
-                path, numbers, plan);
+                path, numbers, plan, created, demolished, justification);
         }
         catch (DecodeFail) { return null; }
         catch (OverflowException) { return null; }

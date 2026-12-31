@@ -120,6 +120,40 @@ API between minor releases.
 - A scene shows the category of the element header (a foundation slab, a wall used as a curtain panel), `<By Category>` for a
   structural material the file stores so, `No` for the analytical model of a wall that is not structural, and the sill height, the
   offset from the host and the stick symbol location only for the families that have them in Revit.
+- A scene lists more values that follow exactly from what the file stores:
+  - of a wall, floor, roof or ceiling type: the width or thickness, the coarse scale fill, the wrapping, the structural material, the
+    roughness and absorptance, and, in files of Revit 2022 layout, the thermal resistance, transmittance and mass of its layers;
+  - the length of a mullion whose ends are not trimmed, the size of a rectangular curtain panel, and whether a mullion type is a corner
+    one;
+  - the style, the base offset and, in Revit 2027, the length of a vertical structural column, and the orientation of framing on a
+    sketch plane;
+  - the elevation from the level and the offset from the host of a family instance, for the categories compared with Revit;
+  - the rebar covers of a host, the classification number and the light source of a family.
+- A scene lists these values too, each only where it follows exactly from what the file stores:
+  - `Volume` of walls, floors, ceilings and flat-faced roofs, framing members and columns, `Area` of straight walls, `Area` and
+    `Perimeter` of flat floors and ceilings, and `Thickness`, `Elevation at Top` and `Elevation at Bottom` of flat floors, measured
+    from their closed solids where the file stores none;
+  - `Section Shape` of framing members and columns, and the length of a framing member (Revit 2022 and 2027);
+  - the length of a straight wall and of a railing, the rails of a railing type that has none, and the attachments of a wall in files
+    with 64-bit ids;
+  - `Schedule Level` of a family instance on a work plane and its elevation from that level;
+  - of stair runs and landings the phases, the risers and treads, the heights and the values of their types, mostly in files of Revit
+    2022;
+  - the circuit numbering, the location and, without any load, the totals of electrical equipment, `Assembly Name` of the members of an
+    assembly, and the profile and material of gutter, fascia and slab edge types.
+- The `Unconnected Height` of a wall up to a level is the distance between its two constraints, as in Revit, and not the height the file
+  keeps from before the wall had a top level (scene).
+- A stair run whose type link names another element of its stair has its own run type (scene).
+- A stair has its `Base Offset` (scene, full JSON), and a wall lists the rows of a curtain grid only when its type is a curtain wall type
+  (scene, full JSON).
+- A family instance lists `Moves With Nearby Elements` only when it refers to no other element or its family is in place (scene).
+- The host of an unhosted family on a work plane is listed as its `Work Plane`, a wall that fills an opening lists no attachment, a roof
+  soffit no longer lists its room bounding, and `Classification Number`, `OmniClass Number` and `Apparent Power` follow the release of
+  the file (scene).
+- A wall, floor, ceiling or roof has `Related to Mass`, a wall attached at its base says so, a railing that is not on a stair has its
+  base level, a railing its offset from the path, and a curtain wall type `Automatically Embed` and, when all four are the same, its
+  border mullions (scene, full JSON).
+- The orientation of a beam is that of its curve driver, not the unused one of the instance (scene, compact and full JSON).
 - Cut the partition streams of files saved before Revit 2018 by their exact framing, and recognise the class tables of Revit
   2016, 2017, 2018 and 2019 by their ContentMarker class. These streams start with 7 instead of 9, have no signature block, and
   their segment size counts 4 more bytes per record. Before, such a stream had no exact framing, so the records of the loaded

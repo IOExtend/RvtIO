@@ -124,10 +124,11 @@ internal sealed partial class WideNativeParams
         _namedParam = schema.Classes.FirstOrDefault(c => c.Name == "NamedParam")?.Id ?? -1;
         _walker = new WideBlockWalker(schema, KeyOf,
             ["ParamValueDouble", "ParamValueInt", "ParamValueAString", "ParamValueElementId", "NamedParam", "ForgeTypeId", "FormatOptions", "AUnits",
-                "CompoundStructureLayer", "GridSegment", "Connector", "ConnectorId", "SegmentConnectorCalculation", "MEPFamilyConnectorCalculationHvac",
+                "CompoundStructureLayer", "CompoundStructure", "AnalyticalPropertiesCell", "GridSegment", "Connector", "ConnectorId", "SegmentConnectorCalculation", "MEPFamilyConnectorCalculationHvac",
                 "MEPFamilyConnectorCalculationPiping", "MEPFamilyConnectorCalculationElectrical", "SegmentConnectorPosition",
-                "DimSegInfo", "DimSegValue", "SpacingRuleInst", "SpacingRule",
-                .. (captureIfcHostMetadata ? new[] { "GridSegment" } : Array.Empty<string>())], ids: ids);
+                "DimSegInfo", "DimSegValue", "SpacingRuleInst", "SpacingRule", "HostFaceInfo",
+                .. (captureIfcHostMetadata || captureSceneMetadata ? new[] { "GridSegment" } : Array.Empty<string>()),
+                .. (captureSceneMetadata ? new[] { "FamilyLevelRef" } : Array.Empty<string>())], ids: ids);
     }
 
     /// <summary>The class number of the Revit 2022 table for a class of the file, 0 when that class has none.</summary>
@@ -147,11 +148,17 @@ internal sealed partial class WideNativeParams
     /// <summary>The key of a field that a read of the source geometry, of the IFC hosts or of the curve lengths reads.</summary>
     private string? ExtraKey(SchemaClass declaring, SchemaField field)
     {
+        if (_captureSceneMetadata && (declaring.Name, field.Name) == ("FamilySymbol", "m_refs")) return MullionReferencesKey;
         if (_captureSceneMetadata && SceneMetadataKey(declaring, field) is { } sceneMetadataKey) return sceneMetadataKey;
         if (_captureSceneMetadata && StairComponentKey(declaring, field) is { } stairComponentKey) return stairComponentKey;
-        if (_captureIfcHostMetadata && IfcHostKey(declaring, field) is { } ifcHostKey) return ifcHostKey;
+        if ((_captureIfcHostMetadata || _captureSceneMetadata
+                // Wall attachment history and the grid segments used to check wall width.
+                && declaring.Name is "Element" or "GeomStepList" or "GeomStep" or "JoinToRoofGStep" or "WallCutoutGStepBase" or "PairBaseGStep"
+                    or "RectangularGrid")
+            && IfcHostKey(declaring, field) is { } ifcHostKey) return ifcHostKey;
         if (_captureIfcHostMetadata && IfcSymbolKey(declaring, field) is { } ifcSymbolKey) return ifcSymbolKey;
-        if (_captureCurveLengths && (declaring.Name, field.Name) is
+        // The System Length of a framing member (scene) needs the same curve fields as the curve-length option.
+        if ((_captureCurveLengths || _captureSceneMetadata) && (declaring.Name, field.Name) is
             ("GCurve", "m_endParams") or ("GArc", "m_radius") or ("GEllipse", "m_xLen" or "m_yLen"))
             return field.Name == "m_endParams" ? LineKeyPrefix + field.Name : field.Name;
         return null;
@@ -163,13 +170,15 @@ internal sealed partial class WideNativeParams
         // the point of a spot dimension and the length format of a dimension type (AddSpotDimension, AddLinearFormatDefault)
         if ((declaring.Name, field.Name) == ("Dimension", "m_refPnts")) return DimensionPointsKey;
         if ((declaring.Name, field.Name) == ("DimensionStyle", "m_oLinFormatOptions")) return LinearFormatKey;
+        // the border mullion types of a curtain wall type: a template field, keyed as the captured "key@entry/id"
+        if (field.Name == "m_bordMullions" && _toR22.GetValueOrDefault(declaring.Id) == 513) return "513:m_bordMullions";
         if (RoomPlanKeyOf(declaring, field) is { } roomPlanKey) return roomPlanKey;
         if (field.Type is 9 or 13) return null;
         if (declaring.Name == "HostObjAttr" && field.Name == "m_pCompoundStructure") return HostLayerPointer;
         if (declaring.Name == "CompoundStructure" && field.Name == "m_layers") return HostLayerArray;
+        if (declaring.Name == "CompoundStructure" && field.Name == "m_oVertRegStructure") return VerticalStructure;
         // the own scalar fields of the compound structure a host type reads (HostTypeStructure), and the flag of a thick ceiling type
         if (declaring.Name == "CompoundStructure" && field.Name is "m_variableLayerIdx" or "m_numShellLayersExt" or "m_numShellLayersInt"
-                or "m_coarseScaleFillPatternElemId" or "m_coarseScaleFillColor" or "m_oVertRegStructure"
             || declaring.Name == "CompoundCeilingType" && field.Name == "m_isThick"
             || declaring.Name == "VerticalRegionsStructure" && field.Name == "m_wallSweeps")
             return HostStructureKeyPrefix + field.Name;
@@ -252,8 +261,58 @@ internal sealed partial class WideNativeParams
         return layers.Count == count.Integer ? layers : null;
     }
 
+    /// <summary>The scene thickness of an exact thick ceiling root, independent of its fill and layer metadata.</summary>
+    internal double? SceneCeilingThickness(WideBlockWalker.Walk walk)
+    {
+        if (!walk.Exact
+            || walk.Captures.Where(c => c.AtRoot && c.Key == HostStructureKeyPrefix + "m_isThick").Take(2).ToArray()
+                is not [{ Kind: WideBlockWalker.CaptureKind.Integer, Integer: 1 }]
+            || walk.Captures.Where(c => c.AtRoot && c.Key == HostLayerPointer).Take(2).ToArray()
+                is not [{ Kind: WideBlockWalker.CaptureKind.PointerClass } pointer]) return null;
+        if (pointer.Integer == 0) return 0;
+        if (pointer.TargetQueueIndex is not int index || _walker.Class(walk.Queue[index])?.Name != "CompoundStructure") return null;
+
+        if (walk.Captures.Where(c => c.QueueIndex == index && c.Key == VerticalStructure).Take(2).ToArray()
+                is not [{ Kind: WideBlockWalker.CaptureKind.PointerClass, Integer: 0 }]
+            || walk.Captures.Where(c => c.QueueIndex == index && c.Key == HostLayerArray + "#").Take(2).ToArray()
+                is not [{ Kind: WideBlockWalker.CaptureKind.Integer } count]) return null;
+
+        double sum = 0;
+        int widths = 0;
+        foreach (var record in walk.Records)
+        {
+            if (record.QueueIndex != index || _walker.Class(record.ClassId)?.Name != "CompoundStructureLayer") continue;
+            if (record.Values.GetValueOrDefault("m_layerWidth") is not double width || width < 0 || !Model.Parameter.IsSetDouble(width))
+                return null;
+            sum += width;
+            widths++;
+        }
+        return widths == count.Integer ? sum : null;
+    }
+
+    /// <summary>The fields of the type beside its layers, from its compound structure and its analytical properties.</summary>
+    internal HostTypeFields? HostTypeFields(WideBlockWalker.Walk walk, List<CompoundLayer> layers)
+    {
+        var structures = walk.Records.Where(r => _walker.Class(r.ClassId)?.Name == "CompoundStructure").Take(2).ToArray();
+        if (structures is not [{ Values: var values }] || Int(values, "m_coarseScaleFillPatternElemId") is not int pattern
+            || Int(values, "m_coarseScaleFillColor") is not int color)
+            return null;
+        var cells = walk.Records.Where(r => _walker.Class(r.ClassId)?.Name == "AnalyticalPropertiesCell").Take(2).ToArray();
+        double? absorptance = cells is [var cell] && cell.Values.GetValueOrDefault("m_absorptance") is double a and >= 0 and <= 1 ? a : null;
+        int? roughness = cells is [var other] && Int(other.Values, "m_roughness") is int r and >= 1 and <= 6 ? r : null;
+        return new(pattern, color, Int(values, "m_endCap"), Int(values, "m_openingWrapping"), Int(values, "m_structuralMaterialLayerIndex"))
+        {
+            Absorptance = absorptance,
+            Roughness = roughness,
+            Layers = layers.Select(l => (l.ThicknessFt, l.MaterialId)).ToArray(),
+        };
+
+        static int? Int(Dictionary<string, object?> record, string name) =>
+            record.GetValueOrDefault(name) is long value and >= int.MinValue and <= int.MaxValue ? (int)value : null;
+    }
+
     /// <summary>The compound structure of a host type as the Revit 2022 reader keeps it (TfBlockDeserializer.TryExtractHostTypeLayers):
-    /// every stored field of each layer, the shell layer counts, the coarse fill, the variable layer and the ceiling's thick flag.
+    /// every stored field of each layer, the shell layer counts, the variable layer and the ceiling's thick flag.
     /// Null as <see cref="HostTypeLayers"/> is: the walk must be exact and the type's own structure unique.</summary>
     internal HostStructure? HostTypeStructure(WideBlockWalker.Walk walk, int rootClassId)
     {
@@ -280,25 +339,23 @@ internal sealed partial class WideNativeParams
         }
 
         // a field the structure's own record stores once; absent or repeated is not read
-        long? Own(string field) =>
-            walk.Captures.Where(c => c.QueueIndex == index && c.Key == HostStructureKeyPrefix + field).Take(2).ToArray() is [var only]
-                ? only.Integer : null;
+        long? Keyed(string key) =>
+            walk.Captures.Where(c => c.QueueIndex == index && c.Key == key).Take(2).ToArray() is [var only] ? only.Integer : null;
+        long? Own(string field) => Keyed(HostStructureKeyPrefix + field);
         int? variable = Own("m_variableLayerIdx") is long variableIndex && variableIndex >= 0 && variableIndex < raw.Count ? (int)variableIndex : null;
         (int, int)? shell = Own("m_numShellLayersExt") is long exterior && Own("m_numShellLayersInt") is long interior
             && exterior >= 0 && interior >= 0 && exterior + interior < raw.Count ? ((int)exterior, (int)interior) : null;
-        (int, int)? coarse = Own("m_coarseScaleFillPatternElemId") is long pattern && Own("m_coarseScaleFillColor") is long color
-            && pattern is >= int.MinValue and <= int.MaxValue && color is >= int.MinValue and <= int.MaxValue ? ((int)pattern, (int)color) : null;
-        // the pointer of the vertical region structure is null (0) for a structure that is a plain sum of its layers
-        bool? verticalIsNull = Own("m_oVertRegStructure") is long vertical ? vertical == 0 : null;
+        // A structure without a vertical region grid is a plain sum of its layers.
+        bool? verticalIsNull = Keyed(VerticalStructure) is long vertical ? vertical == 0 : null;
         bool? isThick = walk.Captures.Where(c => c.AtRoot && c.Key == HostStructureKeyPrefix + "m_isThick").Take(2).ToArray() is [var thick]
             ? thick.Integer == 1 : null;
         // the width of a wall type with a vertical region grid: the extent of the grid's segments of orientation 0 (across the wall)
         double? gridWidth = null, gridWidthWhole = null;
         bool gridHasSweeps = false;
-        if (walk.Captures.Where(c => c.QueueIndex == index && c.Key == HostStructureKeyPrefix + "m_oVertRegStructure").Take(2).ToArray()
+        if (walk.Captures.Where(c => c.QueueIndex == index && c.Key == VerticalStructure).Take(2).ToArray()
                 is [{ TargetQueueIndex: int gridOwner }])
         {
-            gridHasSweeps = walk.Captures.Any(c => c.QueueIndex == gridOwner && c.Key == HostStructureKeyPrefix + "m_wallSweeps#" && c.Integer > 0);
+            gridHasSweeps = HasWallSweeps(walk, gridOwner);
             var across = new List<double>();
             foreach (var record in walk.Records)
             {
@@ -313,13 +370,36 @@ internal sealed partial class WideNativeParams
             if (across.Contains(0)) across.RemoveAll(coordinate => coordinate < 0);
             if (across.Count > 0) gridWidth = across.Max() - across.Min();
         }
-        return new(raw.ToArray(), variable, shell, coarse, verticalIsNull, isThick, gridWidth, gridWidthWhole, gridHasSweeps);
+        return new(raw.ToArray(), variable, shell, verticalIsNull, isThick, gridWidth, gridWidthWhole, gridHasSweeps);
     }
+
+    /// <summary>Whether a vertical region structure of the record stores wall sweeps, of the one at a queue position when given:
+    /// a boundary of its grid can then be a sweep's and not a layer's.</summary>
+    internal static bool HasWallSweeps(WideBlockWalker.Walk walk, int? queueIndex = null) =>
+        walk.Captures.Any(c => (queueIndex == null || c.QueueIndex == queueIndex)
+            && c.Key == HostStructureKeyPrefix + "m_wallSweeps#" && c.Integer > 0);
 
     /// <summary>What <see cref="HostTypeStructure"/> reads of a host type.</summary>
     internal readonly record struct HostStructure(RawCompoundStructureLayer[] Layers, int? VariableLayerIndex,
-        (int Exterior, int Interior)? ShellLayers, (int PatternId, int Color)? CoarseFill, bool? VerticalRegionsAreNull, bool? IsThick,
-        double? VerticalGridWidthFeet, double? VerticalGridWidthWholeFeet, bool VerticalGridHasSweeps);
+        (int Exterior, int Interior)? ShellLayers, bool? VerticalRegionsAreNull, bool? IsThick,
+        double? VerticalGridWidthFeet, double? VerticalGridWidthWholeFeet, bool VerticalGridHasSweeps)
+    {
+        /// <summary>The getters of the thickness add the layers in order; a structure with a vertical region grid is not a layer
+        /// sum.</summary>
+        internal double? PlainLayerSumFeet
+        {
+            get
+            {
+                if (VerticalRegionsAreNull != true) return null;
+                double sum = 0;
+                foreach (var layer in Layers) sum += BitConverter.Int64BitsToDouble(layer.LayerWidthBits);
+                return double.IsFinite(sum) ? sum : null;
+            }
+        }
+
+        /// <summary>CEILING_THICKNESS of a ceiling type: only a thick one adds up its layers.</summary>
+        internal double? CeilingThicknessFeet => IsThick == true ? PlainLayerSumFeet : null;
+    }
 
     /// <summary>The own name of the element: the first non-empty text at the first <see cref="NameFields"/> field the walk reached.</summary>
     internal string? OwnName(WideBlockWalker.Walk walk, int rootClassId)
@@ -459,7 +539,13 @@ internal sealed partial class WideNativeParams
                 if (value > 0)
                 {
                     value = R22Id(value);
-                    if (value == 0) continue;      // a class the 2022 table does not know: not decided
+                    if (value == 0)
+                    {
+                        // A curve unknown to the 2022 table is not a null driver curve in Scene.
+                        if (keyed && key == "87:m_pCrv" && _walker.Class((int)c.Integer) is { } curve)
+                            np.StringFields[key] = curve.Name;
+                        continue;
+                    }
                 }
                 if (keyed) np.Fields[key] = value;
                 continue;
@@ -483,6 +569,7 @@ internal sealed partial class WideNativeParams
                 if (keyed) np.DoubleFields[key] = c.Real;
                 if (bare != null) np.DoubleFields[bare] = c.Real;
                 if (c.AtRoot && key == RailTopHeightKey) np.DoubleFields["m_topRailHeight"] = c.Real;
+                if (c.AtRoot && key == RailApproxLengthKey) np.DoubleFields["m_approxLength"] = c.Real;
             }
             else if (c.Text != null)
             {
@@ -522,6 +609,12 @@ internal sealed partial class WideNativeParams
         np.RootParameterStoresComplete = !laterStore && finished >= leading;
         foreach (var (classId, queueIndex, values) in walk.Records)
         {
+            if (_walker.Class(classId)!.Name == "HostFaceInfo")
+            {
+                // the CoverType of one face (CoverSettingsCell.m_stableFaceRefsMap)
+                TfBlockDeserializer.KeepRebarCover(np, Int(values, "m_paramId", 0), Int(values, "m_setting", 0));
+                continue;
+            }
             if (queueIndex >= 0 && (queueIndex < leading || IsOwnLaterStore(classId, values, propertySet, material)))
             {
                 string name = _walker.Class(classId)!.Name;
@@ -551,6 +644,12 @@ internal sealed partial class WideNativeParams
         AddConnectorRecords(np, walk);
         AddCurtainGridRecords(np, walk);
         AddDriveLine(np, walk, rootClassId);
+        AddMullionAxis(np, walk, rootClassId);
+        AddColumnLevels(np, walk);
+        // Scene requires an exact drive-curve length; the general curve measurement approximates ellipses with chords.
+        if (_captureSceneMetadata && rootClassId >= 0 && R22Id(rootClassId) == 1794
+            && CurveElementLength(walk, allowApproximateEllipse: false) is { } driveLength)
+            np.DoubleFields[DriveLengthKey] = driveLength;
         AddFlexCurveNodes(np, walk, rootClassId);
         AddSpotDimension(np, walk, rootClassId);
         AddLinearFormatDefault(np, walk, rootClassId);
@@ -670,8 +769,68 @@ internal sealed partial class WideNativeParams
                 np.DoubleFields[$"87:m_pCrv.{targets[part]}@{i}"] = values[$"{sources[part]}@{i}"];
     }
 
-    /// <summary>Length in feet of the curve owned by a CurveElem through its serialized driver.</summary>
-    internal double? CurveElementLength(WideBlockWalker.Walk walk)
+    internal const string MullionAxisKey = "wide:m_pCurve";
+    private const string MullionReferencesKey = "scene:mullionRefs";
+
+    /// <summary>The base and top level references of a column (FamilyInstance.m_refs, in that order), when neither end is
+    /// attached to another element. The plain keys above keep only the last of the two.</summary>
+    private void AddColumnLevels(TfBlockDeserializer.NativeParams np, WideBlockWalker.Walk walk)
+    {
+        if (!_captureSceneMetadata) return;
+        var ends = walk.Records.Where(r => _walker.Class(r.ClassId)!.Name == "FamilyLevelRef").Select(r => r.Values).ToList();
+        if (ends.Count != 2) return;
+        // Each end must say whether it is attached: a field the schema did not decode is not an unattached end.
+        if (ends.Exists(end => !TryInt(end, "m_attachedId", out int attached) || attached > 0)) return;
+        // The level and the offset are stored only when decoded; a missing offset is not zero.
+        var levels = new int[2];
+        var offsets = new double[2];
+        for (int i = 0; i < 2; i++)
+            if (!TryInt(ends[i], "m_elemId", out levels[i]) || !TryReal(ends[i], "m_offset", out offsets[i]) || !double.IsFinite(offsets[i])) return;
+        for (int i = 0; i < 2; i++)
+        {
+            np.Fields[ColumnLevelKey + i + ".level"] = levels[i];
+            np.DoubleFields[ColumnLevelKey + i + ".offset"] = offsets[i];
+        }
+    }
+
+    internal const string ColumnLevelKey = "wide:columnLevel";
+
+    internal const string DriveLengthKey = "wide:driveLength";
+
+    /// <summary>The nominal axis of a mullion for the scene: the GLine of the first reference (MullionSymFamRef) of its own symbol.
+    /// Kept under a key of its own, which the parameter rules of the exports do not read.</summary>
+    private void AddMullionAxis(TfBlockDeserializer.NativeParams np, WideBlockWalker.Walk walk, int rootClassId)
+    {
+        // A null slot does not queue an object. The first queue link can therefore belong to a later reference.
+        if (!_captureSceneMetadata || rootClassId < 0 || _walker.Class(rootClassId)?.Name != "SysMullionFamSym"
+            || walk.QueueLinks is not { } links
+            || walk.Captures.Where(c => c.AtRoot && c.Key == MullionReferencesKey + "@0").Take(2).ToArray()
+                is not [{ Kind: WideBlockWalker.CaptureKind.PointerClass, TargetQueueIndex: int reference }]
+            || (uint)reference >= (uint)walk.Queue.Count || _walker.Class(walk.Queue[reference])?.Name != "MullionSymFamRef") return;
+        int line = -1;
+        for (int i = 0; i < links.Count && i < walk.Queue.Count; i++)
+        {
+            if (links[i].Parent != reference || links[i].Field != "m_pCurve") continue;
+            if (line >= 0) return;
+            line = i;
+        }
+        if (line < 0 || _walker.Class(walk.Queue[line])?.Name != "GLine") return;
+        // The axis is the length only when both trims of this same reference are decoded as null: a trimmed end shortens it,
+        // and a trim that was not decoded is not known to be absent.
+        if (!IsNullPointer(walk, reference, "m_trimEnd0") || !IsNullPointer(walk, reference, "m_trimEnd1")) return;
+        foreach (var c in walk.Captures)
+            if (c.QueueIndex == line && c.Kind == WideBlockWalker.CaptureKind.Real && c.Key.StartsWith(LineKeyPrefix, StringComparison.Ordinal)
+                && c.Key[LineKeyPrefix.Length..] is var part && (part.StartsWith("m_dirVec@", StringComparison.Ordinal) || part.StartsWith("m_endParams@", StringComparison.Ordinal)))
+                np.DoubleFields[MullionAxisKey + "." + part[2..]] = c.Real;
+    }
+
+    /// <summary>Whether the pointer field of a queued object was decoded exactly once, as a null pointer.</summary>
+    private static bool IsNullPointer(WideBlockWalker.Walk walk, int queueIndex, string field) =>
+        walk.Captures.Where(c => c.QueueIndex == queueIndex && c.Field == field).ToList()
+            is [{ Kind: WideBlockWalker.CaptureKind.PointerClass, Integer: 0 }];
+
+    /// <summary>Length in feet of the curve owned by a CurveElem or a FamilyInstance through its serialized driver.</summary>
+    internal double? CurveElementLength(WideBlockWalker.Walk walk, bool allowApproximateEllipse = true)
     {
         if (!walk.Exact || walk.QueueLinks is not { } links || links.Count != walk.Queue.Count) return null;
         int driver = FindOwnedObject(-1, "m_pCurveDriver");
@@ -683,9 +842,13 @@ internal sealed partial class WideNativeParams
         double length = _walker.Class(walk.Queue[curve])?.Name switch
         {
             "GLine" => Math.Abs(end - start),
-            "GArc" when ReadValue("m_radius") is > 0 and double radius
-                => TfBlockDeserializer.MeasureCurveArc(start, end, radius),
-            "GEllipse" when ReadValue("m_xLen") is > 0 and double xRadius && ReadValue("m_yLen") is > 0 and double yRadius
+            // The radius and both endpoints must be set before testing for a full turn. Only exactly equal
+            // endpoints imply a full turn, so a tiny nonzero sweep keeps its length.
+            "GArc" when ReadValue("m_radius") is > 0 and < 1e29 and double radius
+                && Math.Abs(start) < 1e29 && Math.Abs(end) < 1e29
+                => (end == start ? 2 * Math.PI : Math.Abs(end - start)) * radius,
+            "GEllipse" when allowApproximateEllipse && ReadValue("m_xLen") is > 0 and double xRadius
+                && ReadValue("m_yLen") is > 0 and double yRadius
                 => TfBlockDeserializer.MeasureCurveEllipse(start, end, xRadius, yRadius),
             _ => 0,
         };

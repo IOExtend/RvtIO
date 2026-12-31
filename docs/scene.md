@@ -84,7 +84,7 @@ rvtio project.rvt --ifc project.ifc --compact-json project.compact.json --scene 
 | `Name`, `Category`, `TypeName` | `Element.Name`, else the name of the type the element stores; the English name of the built-in category of the element header (else of `Element.CategoryId`, else `Element.Category`); the name of the type element. |
 | `SceneGeometry`, `SceneInstance` | A symbol placed whole is one geometry per mesh in the frame of its family, and each placement is one instance per mesh with the placement's transform. A mirrored placement keeps its transform as it is: the winding of the triangles is not changed. A mesh of an element's own is a geometry used once, with vertices relative to the lowest corner of the element's meshes, which is the translation of its instances. All lengths are feet x 0.3048, in the internal coordinates of the document, Z up. |
 | `SceneMaterial` | One per material element that a mesh uses: its name and its colour (`MATERIAL_PARAM_COLOR`, alpha from `MATERIAL_PARAM_TRANSPARENCY`), else a neutral grey. |
-| `ScenePropertySet` | `revit:instance`: the parameters of the element. `revit:type`: the parameters of its type, one set shared by every element of the type. A parameter that carries no value in Revit (`!parameter.HasRevitValue`, covering unset sentinels such as `Double` `>= 1e29`, `ElementId` `-1` or uninitialized `0` without a resolved id-0 target, and unhosted host-id pointers, as well as unstored default placeholders synthesized by the reader) is left out, and so is one whose value the reader only estimates (`Parameter.IsApproximate`), such as the fixed thermal values of a wall. References without a target that have a text of their own in Revit are written: a wall top without a level, a phase of demolition of an element that has a phase, a connection of a beam or column, the profile of a mullion type, the mullions of a curtain wall type, and a material parameter of the file. Stored `0`, `0.0`, `""`, valid resolved id-0 references such as project phase `0`, and valid negative `ElementId` option or category values are kept. |
+| `ScenePropertySet` | `revit:instance`: the parameters of the element. `revit:type`: the parameters of its type, one set shared by every element of the type. A parameter that carries no value in Revit (`!parameter.HasRevitValue`, covering unset sentinels such as `Double` `>= 1e29`, `ElementId` `-1` or uninitialized `0` without a resolved id-0 target, and unhosted host-id pointers, as well as unstored default placeholders synthesized by the reader) is left out, and so is one whose value the reader only estimates (`Parameter.IsApproximate`). The thermal values of a wall, floor, roof or ceiling type are computed from the thermal assets of its layer materials in files of Revit 2022 layout, and left out where an asset cannot be told. References without a target that have a text of their own in Revit are written: a wall top without a level, a phase of demolition of an element that has a phase, a connection of a beam or column, the profile of a mullion type, the mullions of a curtain wall type, and a material parameter of the file. Stored `0`, `0.0`, `""`, valid resolved id-0 references such as project phase `0`, and valid negative `ElementId` option or category values are kept. |
 | `SceneProperty` | Name: the caption Revit shows in English (`Unconnected Height`); a parameter defined by the file whose name is not known is left out. Key: `revit:bip:<id>` for a built-in parameter, none for the others. Value: the text Revit shows (see below). Built-in parameters can share a caption and a text (the level of an instance is stored under up to three of them); each is written under its own key. |
 
 ### Families
@@ -218,7 +218,7 @@ what it stores, and for one row where they cannot be calculated for its values. 
 
 A value is written as the text Revit shows, in English, with the invariant culture and metric units whatever units the project
 shows, and only when that text is known; any other value is left out. A built-in number, integer or reference is written only when
-the file stores it or the reader derives it exactly from what the file stores (the length of a wall): a default or an estimate of the
+the file stores it or the reader derives it exactly from what the file stores (the length of a wall, the thickness of a type): a default or an estimate of the
 reader is left out. By storage type:
 
 | Storage | Text |
@@ -230,6 +230,25 @@ reader is left out. By storage type:
 
 The IFC parameters Revit adds to every element are listed too: `IfcGUID` (`Type IfcGUID`), and `Export to IFC` with `By Type`
 (`Export Type to IFC` with `Default`) unless the file stores a choice.
+
+These values need more than their own field and are left out where it is missing: `Offset from Host` and `Elevation from Level` of a
+family instance that does not store them (worked out only for the categories whose values were compared with Revit; neither from
+the origin of an instance whose curve driver was not decoded; the elevation also not on a floor with its own offset or on another
+kind of host), the `Thickness` of a ceiling type (only a thick one without a vertical region grid or unset layer widths; a
+decoded null structure or empty layer list gives zero), `Length` of a mullion (not where a neighbour trims an end), and
+the border mullions of a curtain wall type (only when all four are the same).
+
+Where the file stores no quantity of a wall, floor, ceiling, roof, framing member or column, the scene measures it from the closed
+solids of the element. `Volume` is omitted when any contributing shell cannot be measured. Sloped and shape-edited slabs,
+curved roofs and members, and members drawn as a placed symbol have none.
+`Area` needs flat faces, and a wall the thickness of its type between two sides. `Perimeter` needs a floor or ceiling without holes that
+nothing cuts: a read of a file with 64-bit ids that keeps the partitions on scratch does not know the cuts and lists none. The elevations
+of a slab are listed only when the project base point is at elevation zero. For a stepped slab, the cap-derived values are
+omitted when finding the upper and lower faces would exceed the measurement work limit.
+
+The length of a framing member is listed for Revit 2022 (`Length`) and 2027 (`System Length`), the releases whose caption was compared.
+The runs and landings of a stair are read in full from files of Revit 2022; with partition scratch other releases give only a part of
+their values or none. The load totals of electrical equipment are listed only when all of them are zero.
 
 The text a value is written with under a key is frozen with the key: changing it is a breaking release.
 
