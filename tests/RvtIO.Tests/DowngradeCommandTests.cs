@@ -28,7 +28,7 @@ public sealed class DowngradeCommandTests : IDisposable
     private static Cls C(string name, uint version, params string[] guids) => new(name, new NoRef(), version, [], guids);
 
     /// <summary>The class ids of the framing marker per release (the same numbers the schema reader uses to name the release).</summary>
-    private const int Marker2025 = 913, Marker2026 = 931, Marker2027 = 951;
+    private const int Marker2018 = 771, Marker2025 = 913, Marker2026 = 931, Marker2027 = 951;
 
     /// <summary>A class table whose ContentMarker has the given class id (no marker when it is negative), followed by the given classes.</summary>
     private static byte[] Table(int markerId, params Cls[] classes)
@@ -195,6 +195,9 @@ public sealed class DowngradeCommandTests : IDisposable
     [InlineData(Marker2025, Marker2026, "profile-not-older")]
     [InlineData(Marker2026, -1, "profile-release")]
     [InlineData(-1, Marker2025, "source-release")]
+    // a release before 2019 is named from its class table, but a downgrade from or to it is still out of scope
+    [InlineData(Marker2026, Marker2018, "profile-release")]
+    [InlineData(Marker2018, Marker2025, "source-release")]
     public void ReleaseOutOfScope_IsRefused_WithOneLineAndExitCode5_AndNothingIsWritten(int sourceMarker, int profileMarker, string kind)
     {
         string source = File_("source.rvt", sourceMarker, [C("A", 2)]);

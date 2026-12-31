@@ -30,6 +30,17 @@ public class FamilyRelationReaderTests
     [Fact]
     public void AClassTheSchemaLacksIsNotMissed() => Assert.Null(FamilyRelationReader.MissingField(Schema("Other", "m_a")));
 
+    // The copies of a material record can differ in a fill pattern, which no face depends on; any other record that differs, or
+    // one that does not walk exactly, is still refused.
+    [Theory]
+    [InlineData("MaterialElem", true, true, true)]
+    [InlineData("MaterialElem", false, true, false)]
+    [InlineData("MaterialElem", true, false, false)]
+    [InlineData("LinearDimString", true, true, false)]
+    [InlineData("RefPlane", true, true, false)]
+    public void OnlyAMaterialWhoseCopiesDifferIsLeftUnread(string className, bool exact, bool differing, bool left) =>
+        Assert.Equal(left, FamilyRelationReader.LeftUnread(className, exact, differing));
+
     // The offsets of an extrusion run along the normal of its sketch, turned about by a flipped sketch plane, and, for an
     // extrusion that keeps to the normal of its sketch plane, by a plane that faces against the sketch.
     [Theory]

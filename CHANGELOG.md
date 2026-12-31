@@ -6,16 +6,51 @@ API between minor releases.
 
 ## [Unreleased]
 
+### Added
+
+- Every type of a family nothing of which can be drawn in any type, such as a family of 2D content only, is computed as empty;
+  before, a relation of that content could refuse the type.
+- The types of a family are now computed, in C# and in the page, in these further cases; before, such a family kept the shape
+  stored for every type:
+  - An instance that no type shows and that stretches with the planes of the family it is locked to (its symbol has them another
+    distance apart than the symbol it was made from) no longer holds those planes where they are saved, where each of them
+    stands or is driven by the planes it is measured to.
+  - A type that hides every member of an array may give it a count the file does not store the members for, where no relation
+    reads a member that such a count would move and nothing stands on one.
+  - A parameter of the type that gives an instance a type of another loaded family gives it that family's plain forms, placed
+    in the family itself too: what the host gives the instance goes to the parameters of the same name, and a type is refused
+    where a number or a material the instance then has is not known. A loaded family that stores no types is read as one type.
+  - A type may give an instance of a loaded family another value of a parameter that nothing in the loaded family reads, nor what its
+    formulas calculate from it, where a relation of the host measures to a plane of the instance.
+  - The one form of a model group is as long as the parameter tied to its start or end makes it, where every group of the family
+    resolves to one group type and no other group of that type is placed (before, a type that gives that parameter another value was refused).
+
 ### Changed
 
 - Full JSON dumps (`--json-full` and `--full-json`) omit indentation by default. Add `--json-indent` for the previous formatting; JSON values and order are unchanged (#491).
 
 ### Fixed
 
+- A family type is no longer refused because the two stored copies of a material differ, in a fill pattern for example:
+  a material holds no relation of the family and moves no face.
+- The families loaded into a family of a newer file, which names the 64-bit id of each loaded document for its width, are linked
+  to their documents again, and the forms of those families are read for the type computation, as they are for older files. The
+  types that change what such a family is given were refused before. A file with an id of more than 32 bits still reads no such
+  forms; the elements a file lists and its exports are unchanged.
+- A computed type of a family, and its saved one, no longer draws the copies of forms that a model group type keeps beside the groups
+  placed: Revit shows none of them, and relations of such a copy no longer stop a type from being computed.
 - The type of a curtain wall mullion has its profile (`MULLION_PROFILE`) and, unless it is a corner mullion, its position
   (`MULLION_POSITION`), in the scene and in the full JSON. In files of Revit 2023 and later it has its material too, also in the
   compact JSON; before, only a file of Revit 2022 had it. A position other than `Perpendicular to Face` is in the full JSON only,
   because the text Revit shows for it is not known.
+- Cut the partition streams of files saved before Revit 2018 by their exact framing, and recognise the class tables of Revit
+  2016, 2017, 2018 and 2019 by their ContentMarker class. These streams start with 7 instead of 9, have no signature block, and
+  their segment size counts 4 more bytes per record. Before, such a stream had no exact framing, so the records of the loaded
+  families were taken for elements of the project and records that are no longer current were read. In these streams the names
+  come from the project's own blocks, not from those of loaded families, which repeat element ids. Checked on templates that
+  Autodesk installs for 2014, 2015 and 2016; no file of 2017 or 2018 was available. Names and parameters of these
+  older files can still be missing or wrong, and the editors and the writer still refuse these streams. `rvtio downgrade`
+  still refuses a source or a profile saved before Revit 2019.
 - IFC export, current profile: a hidden solid of a family is left out also when the family holds identical solids. Before, a
   rectangular duct transition with three equal bodies got a fourth body, a hidden half of it.
 

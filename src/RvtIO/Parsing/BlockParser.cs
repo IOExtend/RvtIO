@@ -2972,7 +2972,7 @@ internal static class BlockParser
     /// [bipId:i32 (negative built-in parameter id)][len:u32][UTF-16 value].
     /// Source of per-element string parameters (marks, descriptions, comments, keynotes).
     /// </summary>
-    internal static void CollectBipStrings(byte[] d, ParsingState state) =>
+    internal static void CollectBipStrings(ReadOnlySpan<byte> d, ParsingState state) =>
         CollectLevelAndBipBlocks(d, state, collectLevels: false, collectStrings: true);
 
     /// <summary>
@@ -2982,8 +2982,8 @@ internal static class BlockParser
     internal static void CollectLevelElevations(byte[] d, ParsingState state) =>
         CollectLevelAndBipBlocks(d, state, collectLevels: true, collectStrings: false);
 
-    internal static void CollectLevelElevationsAndBipStrings(ReadOnlySpan<byte> d, ParsingState state) =>
-        CollectLevelAndBipBlocks(d, state, collectLevels: true, collectStrings: true);
+    internal static void CollectLevelElevationsAndBipStrings(ReadOnlySpan<byte> d, ParsingState state, bool collectStrings = true) =>
+        CollectLevelAndBipBlocks(d, state, collectLevels: true, collectStrings);
 
     private static void CollectLevelAndBipBlocks(ReadOnlySpan<byte> d, ParsingState state, bool collectLevels, bool collectStrings)
     {

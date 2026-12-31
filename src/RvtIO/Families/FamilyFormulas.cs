@@ -35,6 +35,9 @@ internal sealed class FamilyFormulas
     {
         /// <summary>The parameter is one of the instance, whose value an instance keeps when its type changes.</summary>
         internal bool Instance { get; init; } = true;
+
+        internal string? Name { get; init; }
+        internal string? SpecType { get; init; }
     }
 
     internal readonly record struct Val(double Number = 0, string? Text = null);
@@ -44,10 +47,15 @@ internal sealed class FamilyFormulas
         public RvtFamilyRefusal Refusal { get; } = new(code, detail);
     }
 
+    // The expressions by the ones they are in, the parameters by their formulas (null where these are not read), and the expressions
+    // that name a parameter.
+    private sealed record Calculations(ILookup<int, int> Holders, ILookup<int, long>? Formulas, ILookup<long, int> References);
+
     private readonly WideBlockWalker _walker;
     private readonly WideBlockWalker.Walk _walk;
     private readonly Dictionary<long, Row> _rows;
     private ILookup<int, WideBlockWalker.Capture>? _slots;
+    private Calculations? _calculations;
 
     internal FamilyFormulas(WideBlockWalker walker, WideBlockWalker.Walk walk, Dictionary<long, Row> rows, SizeTable[] tables)
     {
@@ -59,6 +67,9 @@ internal sealed class FamilyFormulas
 
     /// <summary>Whether the document has the parameter.</summary>
     internal bool Defines(long id) => _rows.ContainsKey(id);
+
+    /// <summary>The declarations of the family, even when a type omits a value for one of them.</summary>
+    internal IReadOnlyDictionary<long, Row> Declarations => _rows;
 
     /// <summary>Whether <paramref name="id"/> is a parameter of the instance: unknown parameters count as such.</summary>
     internal bool IsInstance(long id) => !_rows.TryGetValue(id, out var row) || row.Instance;
@@ -74,6 +85,50 @@ internal sealed class FamilyFormulas
 
     /// <summary>Whether a formula names <paramref name="id"/>, in whichever branch of it.</summary>
     internal bool Reads(long id) => _walk.Captures.Any(c => c.Key == "formula-reference" && c.Integer == id);
+
+    /// <summary>The parameters formulas calculate from <paramref name="id"/>, in whichever branch and through others; null where a
+    /// reference to one is in no formula of a parameter, as what it gives is then not known.</summary>
+    internal IReadOnlySet<long>? CalculatedFrom(long id)
+    {
+        var (holders, formulas, references) = _calculations ??= ReadCalculations();
+        if (formulas == null) return null;
+        var calculated = new HashSet<long>();
+        var open = new Stack<long>([id]);
+        while (open.TryPop(out long read))
+            foreach (int reference in references[read])
+            {
+                var above = new HashSet<int>();
+                var slots = new Stack<int>([reference]);
+                while (slots.TryPop(out int slot))
+                    if (above.Add(slot))
+                        foreach (int holder in holders[slot]) slots.Push(holder);
+                var given = above.SelectMany(slot => formulas[slot]).ToList();
+                if (given.Count == 0) return null;
+                foreach (long parameter in given)
+                    if (calculated.Add(parameter)) open.Push(parameter);
+            }
+        return calculated;
+    }
+
+    private Calculations ReadCalculations()
+    {
+        ILookup<int, long>? formulas = Array.Empty<(int Key, long Value)>().ToLookup(pair => pair.Key, pair => pair.Value);
+        try
+        {
+            // Each type keeps a copy of the formulas beside those of the family. A record without any parameter store
+            // captures none, and has no formula to read.
+            if (_walk.Captures.Any(c => c.Key == "FamilyParams.m_params#"))
+            {
+                var stores = ReadStore(_walker, _walk, "FamilyBase.m_familyParams").Rows
+                    .Concat(FamilyTypeTable.Read(_walker, _walk).Types.SelectMany(type => type.Values.Rows));
+                formulas = stores.Where(row => row.Fields[1].Integer != 0)
+                    .ToLookup(row => row.Fields[1].QueuePosition, row => row.Id);
+            }
+        }
+        catch (RvtWriteRefusedException) { formulas = null; }
+        return new(_walk.Captures.Where(c => c.QueuePosition > 0).ToLookup(c => c.QueuePosition, c => c.QueueIndex), formulas,
+            _walk.Captures.Where(c => c.Key == "formula-reference").ToLookup(c => c.Integer, c => c.QueueIndex));
+    }
 
     /// <summary>Whether a formula takes a parameter into more than sums, differences, products and quotients (see
     /// <see cref="FamilyLoadedFormulas.Bends"/>). The sine of a number is a number.</summary>
@@ -117,7 +172,8 @@ internal sealed class FamilyFormulas
             var rows = new Dictionary<long, Row>();
             foreach (var named in store.Rows)
             {
-                var storage = FamilyRecordReader.StorageOf(walker, bodies, ids, named.Id);
+                var parameter = FamilyRecordReader.Describe(walker, bodies, ids, named.Id);
+                var storage = parameter.Storage;
                 int? formula = named.Fields[1].Integer != 0 ? ParameterFormulaEvaluator.ChildSlot(named.Fields[1], family) : null;
                 var stored = storage switch
                 {
@@ -126,7 +182,8 @@ internal sealed class FamilyFormulas
                     StorageType.String => new Val(Text: named.Fields[0].Text ?? ""),
                     _ => default,
                 };
-                if (!rows.TryAdd(named.Id, new(named.Id, storage, formula, named.Fields[7].Integer != 0, stored) { Instance = named.Instance != 0 }))
+                if (!rows.TryAdd(named.Id, new(named.Id, storage, formula, named.Fields[7].Integer != 0, stored)
+                    { Instance = named.Instance != 0, Name = parameter.Definition.Name, SpecType = parameter.Units?.SpecType }))
                     throw ParameterWriter.Unverified($"The family stores parameter {named.Id} twice.");
             }
             return (new FamilyFormulas(walker, family, rows, ReadTables(family)), null);

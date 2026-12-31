@@ -12,8 +12,11 @@ internal sealed class ElementIdMap
     // of several threads ask for keys, and only an identifier above it needs the tables and the lock.
     private const int OwnKeyLimit = int.MaxValue - (1 << 28);
 
-    internal ElementIdMap(IReadOnlyList<ElemTableLayout.Row> rows)
+    internal ElementIdMap(IReadOnlyList<ElemTableLayout.Row> rows, IEnumerable<uint>? recoveredKeys = null)
     {
+        if (recoveredKeys != null)
+            foreach (uint key in recoveredKeys)
+                if (key <= int.MaxValue) _occupied.Add((int)key);
         foreach (var row in rows)
             if (row.Id <= int.MaxValue) _occupied.Add((int)row.Id);
         foreach (var row in rows)
@@ -21,7 +24,7 @@ internal sealed class ElementIdMap
         foreach (var row in rows)
             if (row.Id > int.MaxValue) Key(row.Id);
         foreach (var row in rows)
-            if (row.OwningId > int.MaxValue) Key(row.OwningId);
+            if (row.OwningId is < int.MinValue or > int.MaxValue) Key(row.OwningId);
     }
 
     internal long SourceId(int key)
@@ -34,6 +37,12 @@ internal sealed class ElementIdMap
     internal bool Names(int key)
     {
         lock (_keys) return _occupied.Contains(key);
+    }
+
+    /// <summary>True when some source id was replaced by a document-local key (a 64-bit id beyond int32).</summary>
+    internal bool HasMappings
+    {
+        get { lock (_keys) return _sourceIds.Count > 0; }
     }
 
     // Preview decoding can encounter references before the primary reader reaches them.

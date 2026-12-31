@@ -30,6 +30,7 @@ internal static class FamilyRecordReader
     internal static FamilyData Read(RootStorage root, RevitFileInfo info, ElementIdMap? ids, long ownerId,
         IReadOnlyDictionary<ulong, int>? currentCopies, int block = 0, int depth = 0)
     {
+        // Keep inventory entries until the record scan can compare eligible copies and establish unplaced ownership.
         var elements = new Dictionary<int, Element>();
         foreach (var element in info.ElementsWithLoadedFamilies)
             if (!element.IsBlockOnly && !(info.ElemTableIsExact && element.IsDiscovered && block == 0))
@@ -242,7 +243,8 @@ internal static class FamilyRecordReader
     {
         var symbols = (relations.Symbols ?? []).ToDictionary(symbol => symbol.Id);
         var wanted = new SortedSet<long>();
-        foreach (var instance in relations.Instances!.Where(instance => instance.Shown))
+        var shown = relations.Instances!.Where(instance => instance.Shown).ToList();
+        foreach (var instance in shown)
             foreach (int id in new[] { instance.SymbolId, instance.MasterSymbolId }.Distinct())
             {
                 if (!symbols.TryGetValue(id, out var symbol)) return (null, $"symbol {id} of the instance {instance.Id} is not read");
@@ -251,12 +253,13 @@ internal static class FamilyRecordReader
         // A parameter that chooses the type of an instance can give it a symbol of another family: that family is read too, where it
         // can be, and an instance that is given it in a type the family is not read for is refused there.
         var chosen = new SortedSet<long>();
-        foreach (var association in relations.Associations.Where(a => a.ElementPropertyId == -1
-                     && relations.Instances!.Any(instance => instance.Shown && instance.Id == a.ElementId)))
-            foreach (var type in types?.Types ?? [])
-                if (type.Parameters.FirstOrDefault(p => p.Id == association.FamilyParameterId)?.Value is int symbolId
-                        && symbols.TryGetValue(symbolId, out var other) && !wanted.Contains(other.FamilyId))
-                    chosen.Add(other.FamilyId);
+        var selectors = relations.Associations.Where(a => a.ElementPropertyId == -1).ToLookup(a => a.ElementId);
+        foreach (var instance in shown)
+            foreach (var association in FamilyNested.TypeSelectors(selectors[instance.Id], symbols[instance.SymbolId], symbols[instance.MasterSymbolId]))
+                foreach (var type in types?.Types ?? [])
+                    if (type.Parameters.FirstOrDefault(p => p.Id == association.FamilyParameterId)?.Value is int symbolId
+                            && symbols.TryGetValue(symbolId, out var other) && !wanted.Contains(other.FamilyId))
+                        chosen.Add(other.FamilyId);
         var (loaded, error) = NestedFamilies.Read(root, currentCopies, ownerId, block);
         if (error != null) return (null, "the families loaded into the family are not read: " + error);
 
@@ -335,6 +338,8 @@ internal static class FamilyRecordReader
             var (walker, family, bodies) = WalkFamilyRecord(root, ownerId, currentCopies, block, StandaloneFamilyParameterWriter.CaptureKey);
 
             var (stored, saved) = FamilyTypeTable.Read(walker, family);
+            (stored, saved) = FamilyTypeTable.OfLoaded(stored, saved, block,
+                () => LoadedFamilyParameterWriter.ReadStore(walker, family, "FamilyBase.m_familyParams"));
             if (stored.Length == 0) return (null, null);
             var definitions = new Dictionary<long, TypeParameter>();
             var types = stored.Select(type =>
@@ -378,16 +383,12 @@ internal static class FamilyRecordReader
             && value.Value(StorageType.Integer).Integer == other.Value(StorageType.Integer).Integer;
     }
 
-    /// <summary>The kind of value a parameter of the document holds (none when its definition is not read exactly).</summary>
-    internal static StorageType StorageOf(WideBlockWalker walker, Dictionary<long, byte[]?> bodies, ElementIdMap? ids, long id) =>
-        Describe(walker, bodies, ids, id).Storage;
-
     /// <summary>What every type says alike about one parameter.</summary>
-    private sealed record TypeParameter(int Key, Definition Definition, StorageType Storage, Parameter.Metadata? Units);
+    internal sealed record TypeParameter(int Key, Definition Definition, StorageType Storage, Parameter.Metadata? Units);
 
     /// <summary>A parameter of the family is described by its definition record; one that is not read exactly keeps only its
     /// id. A built-in parameter has a kind of value only when that kind is established.</summary>
-    private static TypeParameter Describe(WideBlockWalker walker, Dictionary<long, byte[]?> bodies, ElementIdMap? ids, long id)
+    internal static TypeParameter Describe(WideBlockWalker walker, Dictionary<long, byte[]?> bodies, ElementIdMap? ids, long id)
     {
         if (id < 0)
         {
@@ -598,6 +599,10 @@ internal static class FamilyRecordReader
         // The record of the family itself; copies that differ name no face.
         byte[]? family = null;
         bool familyCopiesDiffer = false;
+        // The elements that the first copy of their record says a type keeps.
+        var typeCopies = new List<int>();
+        // The placement of the first copy of each element; later copies are compared with it.
+        var placements = new Dictionary<int, (bool Exact, long Owner)>();
         ParameterWriter.ScanPartitions(root, tags, idWidth, (partition, record) =>
         {
             if (currentCopies != null && currentCopies.TryGetValue(record.Owner, out int current) && current != partition) return;
@@ -618,20 +623,35 @@ internal static class FamilyRecordReader
                 if (formsListed && (form || FamilyRules.OtherShapeClasses.Any(name => walker.IsA(cls, name)))
                     && !(element != null
                         && FamilyRules.IsDrawnInViewsOnly(walker.Class(cls)?.Name ?? "?", element.Category, element.OwnerViewId)))
-                    formsListed = walker.Run(record.Body.ToArray(), 0, record.Body.Length, cls).Captures
-                        .FirstOrDefault(c => c.Key == "Element.m_famId") is { Integer: > 0 } named && named.Integer != ownerId;
+                {
+                    var unlisted = walker.Run(record.Body.ToArray(), 0, record.Body.Length, cls);
+                    formsListed = unlisted.Captures.FirstOrDefault(c => c.Key == "Element.m_famId") is { Integer: > 0 } named
+                        && named.Integer != ownerId
+                        || unlisted.Exact && unlisted.Captures.Any(c => c.AtRoot && c.Key == "Element.m_unplacedOwnerId" && c.Integer > 0);
+                }
                 return;
             }
             int key = listed!.Value;
             byte[] data = record.Body.ToArray();
-            // Equal copies are interchangeable; copies that differ leave the element unrecognised.
+            // Equal copies are interchangeable. Copies that differ leave the element unrecognised, unless they agree that a
+            // type keeps it: the payload may differ while the placement agrees.
             if (!bodies.TryAdd(key, data))
             {
-                if (!data.AsSpan().SequenceEqual(bodies[key])) records[key] = null;
+                if (!data.AsSpan().SequenceEqual(bodies[key])
+                    && !(placements[key] is { Exact: true, Owner: > 0 } first
+                        && BothUnplaced(first, UnplacedOwner(walker.Run(data, 0, data.Length, cls)))))
+                    records[key] = null;
                 return;
             }
             var walk = walker.Run(data, 0, data.Length, cls);
+            placements.Add(key, UnplacedOwner(walk));
             long? Value(string name) => walk.Captures.Where(c => c.Key == name).Select(c => (long?)c.Integer).FirstOrDefault();
+            // A copy a type keeps is no element of the family, whether or not the element list names its owner.
+            if (walk.Exact && placements[key].Owner > 0)
+            {
+                typeCopies.Add(key);
+                return;
+            }
             records.Add(key, new(walker.Class(cls)?.Name ?? "?", form, walker.IsA(cls, "GeomCombination"), walk.Exact,
                 Value("Element.m_famId"), Value("GenSweep.m_cutting") is not (null or 0),
                 Value("FamElemVisibility.m_flags"),
@@ -648,6 +668,9 @@ internal static class FamilyRecordReader
                     .Sum(c => (int)c.Integer),
                 walker.IsA(cls, "GeomCombination") ? VoidsOfSolids(walk.Captures) : null));
         }, new ParameterWriter.Pending());
+        // Left out only once every copy is compared: copies that differ have a record here, and leave the element unrecognised.
+        foreach (int key in typeCopies)
+            if (!records.ContainsKey(key)) elements.Remove(key);
 
         int? standIn = null;
         if (family != null && !familyCopiesDiffer
@@ -656,6 +679,16 @@ internal static class FamilyRecordReader
             standIn = Key(ids, named);
         return (true, formsListed, standIn);
     }
+
+    /// <summary>Where a record places its element: whether the walk of the record is exact, and the positive root
+    /// Element.m_unplacedOwnerId it names (0 when it names none). A type keeps the copies that name an owner.</summary>
+    internal static (bool Exact, long Owner) UnplacedOwner(WideBlockWalker.Walk walk) =>
+        (walk.Exact, walk.Captures.Where(c => c.AtRoot && c.Key.EndsWith("Element.m_unplacedOwnerId", StringComparison.Ordinal) && c.Integer > 0)
+            .Select(c => c.Integer).FirstOrDefault());
+
+    /// <summary>Whether both copies are known to be unplaced, regardless of which type keeps each copy.</summary>
+    internal static bool BothUnplaced((bool Exact, long Owner) first, (bool Exact, long Owner) other) =>
+        first is { Exact: true, Owner: > 0 } && other is { Exact: true, Owner: > 0 };
 
     // The family parameter paired with the "Visible" property of the element, null when none is.
     internal static long? VisibilityParameter(IReadOnlyList<WideBlockWalker.Capture> captures)
@@ -696,7 +729,7 @@ internal static class FamilyRecordReader
         // Which voids cut which solid of a combination.
         ("ElementIdSetWrapper", "m_set") => WideBlockWalker.AllItemsKeyPrefix + declaring.Name + "." + field.Name,
         ("std::pair< ElementId, ElementIdSetWrapper >", "first") => declaring.Name + "." + field.Name,
-        ("Element", "m_famId") or ("GenSweep", "m_cutting") or ("FamElemVisibility", "m_flags") or
+        ("Element", "m_famId" or "m_unplacedOwnerId") or ("GenSweep", "m_cutting") or ("FamElemVisibility", "m_flags") or
         ("ParamIdPair", "m_famParamId") or ("ParamIdPair", "m_elemPropId") or ("GroupMembership", "m_groupId") or
         ("GeomCombinationMembership", "m_alwaysVisible") or ("AddGeomToCombinationGStep", "m_memberId") or
         ("GeomStepList", "m_bRepCutOutGList" or "m_bRepPostCutOutGList") => declaring.Name + "." + field.Name,

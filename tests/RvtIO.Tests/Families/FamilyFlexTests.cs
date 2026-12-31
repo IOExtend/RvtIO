@@ -116,6 +116,38 @@ public partial class FamilyTypeProgramTests
         Assert.Null(FamilyHeldPlaces.FlexOf(calc, host, saved, stored));
     }
 
+    // Another loaded family chosen for the instance places its planes itself, but has no parameter to take a length the host
+    // stretches the saved one by.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AStretchedHoldIsNotPlacedByAnotherChosenFamily(bool stretched)
+    {
+        var (calc, host, saved, stored) = Stretchable();
+        const long Chooser = 701;
+        const int Other = NestedSymbol + 1;
+        var records = host with
+        {
+            Associations = [.. host.Associations, new(Standing, -1, Chooser)],
+            Symbols = [.. host.Symbols!, new FamilySymbolRecord(Other, 998, [], new Dictionary<int, FamilyLocalPlane>())],
+        };
+        var variant = calc with
+        {
+            Placement = calc.Placement with { SymbolId = Other, MasterSymbolId = Other },
+            Shape = calc.Shape.Relinked(calc.Shape.Link with { HostFamilyId = 998 }),
+        };
+        calc = calc with
+        {
+            Held = calc.Held with { Inputs = [Chooser] },
+            Placement = stretched ? calc.Placement with { Flex = new(SyntheticSweep.Height, 3) } : calc.Placement,
+            Variants = new Dictionary<int, FamilyHeldPlaces.HeldCalc> { [Other] = variant },
+        };
+
+        var found = FamilyHeldPlaces.OffsetsAt(calc, records, new Dictionary<long, double>(saved) { [Chooser] = Other }, saved, stored);
+
+        Assert.Equal(stretched, found == null);
+    }
+
     // A hold that follows no number of the loaded family has none to stretch.
     [Fact]
     public void AHoldThatNoNumberMovesHasNoStretch()

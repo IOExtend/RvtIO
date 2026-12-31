@@ -54,7 +54,8 @@ internal sealed record NestedPlacementState(NestedShape Shape,
     public IReadOnlySet<long> Given { get; init; } = new HashSet<long>();
 
     /// <summary>What an instance is where a parameter that chooses its type gives it a symbol of another loaded family, by that
-    /// symbol: an imported drawing, which its document alone says (<see cref="NestedShape.Imports"/>).</summary>
+    /// symbol: an imported drawing, which its document alone says (<see cref="NestedShape.Imports"/>), or the plain forms of
+    /// that family (<see cref="FamilyNested.Swapped"/>).</summary>
     internal IReadOnlyDictionary<int, NestedPlacementState> Variants { get; init; } = new Dictionary<int, NestedPlacementState>();
 
     /// <summary>The state the instance has for the values of its host: itself, or the variant of the family its chooser gives it a
@@ -62,9 +63,12 @@ internal sealed record NestedPlacementState(NestedShape Shape,
     internal (NestedPlacementState State, FamilyPlacement Placement) For(FamilyPlacement placement, FamilyRecords host,
         IReadOnlyDictionary<long, double> values)
     {
-        if (Variants.Count == 0) return (this, placement);
-        int chosen = FamilyNested.Chosen(placement, host, values);
-        return Variants.TryGetValue(chosen, out var variant) ? (variant, placement with { SymbolId = chosen, MasterSymbolId = chosen })
+        // A length the host stretches is one of the stored family: another family chosen has none to take it. An instance that cuts
+        // is cut with as the void it was read as, so a type that chooses another family for it is refused.
+        if (Variants.Count == 0 || placement.Flex != null || Shape.IsCutter) return (this, placement);
+        // Choices that disagree stand on the original placement, where Values refuses them.
+        if (FamilyNested.Chosen(placement, host, values) is not int chosen) return (this, placement);
+        return Variants.TryGetValue(chosen, out var variant) ? (variant, placement.WithSelectedSymbol(chosen))
             : (this, placement);
     }
 
@@ -141,9 +145,29 @@ internal sealed record FamilyPreparation(FamilyModel? Model,
     }
 
     /// <summary>The refusal of a type that gives an array a count the file does not store the members for
-    /// (<see cref="FamilyArrayPlace"/>); null when it gives none such.</summary>
-    public RvtFamilyRefusal? UnstoredCount(IReadOnlyDictionary<long, double> values) =>
-        Model?.Placements.Select(placement => placement.Array?.Refusal(values)).FirstOrDefault(refusal => refusal != null);
+    /// (<see cref="FamilyArrayPlace"/>); null when it gives none such. Where the type hides every member of an array, any count
+    /// Revit has an array of is taken: it shows none of them. Not where another count would move a member that a relation reads
+    /// (<see cref="FamilyArrayPlace.BetweenRead"/>), which would move what is tied to it.</summary>
+    public RvtFamilyRefusal? UnstoredCount(IReadOnlyDictionary<long, double> values)
+    {
+        if (Model is not { } model) return null;
+        // Most types need no hidden-array exception. Look up members only on the first eligible mismatch.
+        ILookup<int, FamilyPlacement>? members = null;
+        HashSet<int>? hidden = null;
+        bool Unseen(int arrayId)
+        {
+            hidden ??= [];
+            if (hidden.Contains(arrayId)) return true;
+            members ??= model.Placements.Where(member => member.Array != null).ToLookup(member => member.Array!.ArrayId);
+            // A visible array ends validation immediately, so only hidden arrays need caching.
+            return members[arrayId].All(member => !Meshes.ElementMeshes.IsShown(member.VisibilityParameterId, values))
+                && hidden.Add(arrayId);
+        }
+        Func<int, bool> unseen = Unseen;
+        foreach (var placement in model.Placements)
+            if (placement.Array?.Refusal(values, unseen) is { } refusal) return refusal;
+        return null;
+    }
 
     /// <summary>The refusal of a type that gives a revolution no turn (<see cref="FamilyRevolution.TurnedBy"/>), whether it
     /// shows it or not; null when it gives each one.</summary>
