@@ -398,6 +398,19 @@ public class FamilySweepTests
         Assert.Equal("unverified-anchor", Compute(records, (Width, 2), (Height, 2), (Depth, 0.2), (Offset, 2)).Refusal?.Code);
     }
 
+    // A bend of the path that is not where the profile stands moves nothing the profile holds: its radius may change while the
+    // place of the profile stays where it is, and only a change of that place is refused.
+    [Theory]
+    [InlineData(84)]
+    [InlineData(86)]
+    public void ARadiusOfABendAwayFromTheProfileDoesNotRefuseTheType(int alignment)
+    {
+        var records = Bent().Without(alignment);
+
+        Assert.Null(Compute(records, (Width, 2), (Height, 2), (Depth, 0.2), (Bend, 0.5)).Refusal);
+        Assert.Null(Compute(records, (Width, 2), (Height, 2), (Depth, 0.2), (Bend, 0.8)).Refusal);
+    }
+
     // An end of an arc that no angle holds is tied to the centre by the circle alone, which is no linear relation: the centre,
     // and the corner level with it, still go where that end does.
     [Fact]

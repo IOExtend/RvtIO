@@ -306,6 +306,8 @@ internal static class FamilyModelBuilder
         // The groups that stay where they are stored, by their nodes, and the oldest element of each, which holds it. A group whose
         // oldest is of a kind Revit was seen to hold it (Verified) stays where it is stored all the same but refuses no type.
         private readonly List<(List<int> Nodes, int Oldest, bool Verified)> _stays = [];
+        // The stays that hold only the place of a profile on its path (by the list of its node): they take no bends with them.
+        private readonly HashSet<List<int>> _stationStays = new(ReferenceEqualityComparer.Instance);
         // The stays of unlocked alignments, each dropped where other relations place both its sides.
         private readonly HashSet<List<int>> _unlocked = [];
         // Those of the profiles of loaded families, laid into the model (see Lay); the sweep holds each.
@@ -942,7 +944,13 @@ internal static class FamilyModelBuilder
                 foreach (var (axis, path) in across)
                     if (loops.SelectMany(loop => loop).Select(corner => corner[axis]).Where(node => node >= 0)
                         .Any(node => !outside.Contains(Find(node))))
-                        _stays.Add(([Root(path)], id, false));
+                    {
+                        // Only the place of the profile is held: the bends of the path move with their own radii, and a radius
+                        // matters here only where it moves that place, which the solver checks.
+                        var station = new List<int> { Root(path) };
+                        _stays.Add((station, id, false));
+                        _stationStays.Add(station);
+                    }
             }
         }
 
@@ -8904,7 +8912,8 @@ internal static class FamilyModelBuilder
                     // Only a plane was seen to stay where it is when the relations leave the group free (the lines and path of a group with no anchor at all are not that case).
                     .Select(hold => new FamilyHold(hold.Variable, _planes.ContainsKey(hold.Oldest)))],
                 Stays = [.. _stays.Select(stay => new FamilyStay(
-                    [.. stay.Nodes.Concat(Shaping(stay.Nodes)).Select(Variable).Distinct().Order()], stay.Oldest, stay.Verified)), .. _laidStays,
+                    [.. (_stationStays.Contains(stay.Nodes) ? stay.Nodes : stay.Nodes.Concat(Shaping(stay.Nodes))).Select(Variable).Distinct().Order()],
+                    stay.Oldest, stay.Verified)), .. _laidStays,
                     .. _outletCuffs.OrderBy(cuff => cuff.Key).Select(cuff => new FamilyStay([Variable(origins[cuff.Key][cuff.Value.Normal])], cuff.Key))],
                 HeldPlanes = [.. _heldPlanes.Values.OrderBy(plane => plane.ElementId).Select(plane => plane with
                 {
