@@ -711,7 +711,7 @@ internal static class FamilyRecordReader
             || NodeClasses(walker, own) is not { } placement || NodeClasses(walker, drawn) is not { } nodes) return null;
         if (FamilyRules.IsLineDrawing(placement, nodes)) return [];
         if (!FamilyRules.IsFilledDrawing(placement, nodes) || reader.Read(drawn, 0, drawn.Length) is not { } read) return null;
-        return FilledFaces(read, nodes.Count(node => node == "Face"), placed.Transform);
+        return FilledFaces(read, nodes.Count(node => node == "Face"), placed.Transform, ids);
     }
 
     /// <summary>Whether a drawing with these faces counts as listed: one of curves alone has no shape, faces count where the
@@ -721,10 +721,10 @@ internal static class FamilyRecordReader
     /// <summary>The faces of the symbol of a drawing as polygons of the points of their edges, placed by
     /// <paramref name="transform"/>; null unless the symbol has nothing but the <paramref name="count"/> faces it lists, all read, and
     /// each is bounded by one loop whose edges follow on as stored and close.</summary>
-    internal static IReadOnlyList<GeoFace>? FilledFaces(NativeGRepReader.Geometry read, int count, double[] transform)
+    internal static IReadOnlyList<GeoFace>? FilledFaces(NativeGRepReader.Geometry read, int count, double[] transform, ElementIdMap? ids = null)
     {
         // A face that was not read would be left out of the drawing.
-        if (read is not { Meshes.Count: 0, Instances.Count: 0 } || read.PlanarFaces.Count != count) return null;
+        if (transform.Length < 12 || read is not { Meshes.Count: 0, Instances.Count: 0 } || read.PlanarFaces.Count != count) return null;
         var faces = new List<GeoFace>();
         foreach (var face in read.PlanarFaces)
         {
@@ -732,51 +732,66 @@ internal static class FamilyRecordReader
                 || edges.Any(edge => edge.Points.Count < 2)
                 || edges.Where((edge, i) => !Meet(edge.Points[^1], edges[(i + 1) % edges.Count].Points[0])).Any()) return null;
             var (o, x, y) = (face.Surface.Origin, face.Surface.X, face.Surface.Y);
-            var normal = new[] { x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0] };
-            faces.Add(new(o, x, y, normal)
+            // Place the plane before adding its UV offsets: a distant symbol origin can cancel with the placement's translation.
+            var origin = ElementBuilder.TransformGeometryPoint(o, transform);
+            var u = Turn(x, transform);
+            var v = Turn(y, transform);
+            var loop = edges.SelectMany(edge => edge.Points.SkipLast(1)).ToArray();
+            var placed = loop.Select(p => new[] { origin[0] + p.U * u[0] + p.V * v[0],
+                origin[1] + p.U * u[1] + p.V * v[1], origin[2] + p.U * u[2] + p.V * v[2] }).ToList();
+            if (placed.Count < 3 || placed.Any(p => !double.IsFinite(p[0]) || !double.IsFinite(p[1]) || !double.IsFinite(p[2]))
+                || Collapses(loop, placed, origin, u, v)) return null;
+            var normal = Turn([x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]], transform);
+            faces.Add(new((double[])placed[0].Clone(), normal)
             {
-                OuterVertices = [.. edges.SelectMany(edge => edge.Points.SkipLast(1))
-                    .Select(p => new[] { o[0] + p.U * x[0] + p.V * y[0], o[1] + p.U * x[1] + p.V * y[1], o[2] + p.U * x[2] + p.V * y[2] })],
-                RenderStyleId = face.RenderStyleId is > 0 and <= int.MaxValue ? (int)face.RenderStyleId.Value : null,
+                OuterVertices = placed,
+                NestedRenderStyleId = face.RenderStyleId is > 0 and long style ? Key(ids, style) : null,
             });
         }
-        if (ElementBuilder.TransformGeometry(new GeometryData { Faces = faces }, transform)?.Faces is not { } placed
-            || placed.Count != faces.Count) return null;
-        // A face keeps its area where it is placed: rounding can squeeze a fill onto a line, and it then draws nothing.
-        for (int i = 0; i < faces.Count; i++)
-            if (Collapses(faces[i].OuterVertices!, placed[i].OuterVertices!, transform)) return null;
-        return placed;
+        return faces.Count == 0 ? null : faces;
 
         static bool Meet(NativeGRepReader.Uv a, NativeGRepReader.Uv b) => Math.Abs(a.U - b.U) < 1e-9 && Math.Abs(a.V - b.V) < 1e-9;
+        static double[] Turn(double[] p, double[] t) =>
+        [
+            t[0] * p[0] + t[1] * p[1] + t[2] * p[2],
+            t[3] * p[0] + t[4] * p[1] + t[5] * p[2],
+            t[6] * p[0] + t[7] * p[1] + t[8] * p[2],
+        ];
 
-        // Whether a loop with area keeps none once placed. The areas are measured from the first point of each loop, so that
-        // where the face stands does not count by itself: only what rounding its coordinates can add up to is no face.
-        static bool Collapses(IReadOnlyList<double[]> loop, IReadOnlyList<double[]> placed, double[] t)
+        // Judge the stored area in UV, before either the plane or its placement can round the loop onto a line.
+        static bool Collapses(NativeGRepReader.Uv[] loop, IReadOnlyList<double[]> placed, double[] origin, double[] u, double[] v)
         {
-            if (!(Length(VectorArea(loop)) > 0)) return false;
+            double storedArea = 0;
+            for (int i = 1; i + 1 < loop.Length; i++)
+                storedArea += (loop[i].U - loop[0].U) * (loop[i + 1].V - loop[0].V)
+                    - (loop[i].V - loop[0].V) * (loop[i + 1].U - loop[0].U);
+            if (storedArea == 0) return false;
             // The loop turned and scaled as it is placed, but not moved: the face it should be.
-            var turned = new double[loop.Count][];
+            var turned = new double[loop.Length][];
+            bool unchanged = true;
             for (int i = 0; i < turned.Length; i++)
             {
-                double x = loop[i][0] - loop[0][0], y = loop[i][1] - loop[0][1], z = loop[i][2] - loop[0][2];
-                turned[i] = [t[0] * x + t[1] * y + t[2] * z, t[3] * x + t[4] * y + t[5] * z, t[6] * x + t[7] * y + t[8] * z];
+                double a = loop[i].U - loop[0].U, b = loop[i].V - loop[0].V;
+                turned[i] = [a * u[0] + b * v[0], a * u[1] + b * v[1], a * u[2] + b * v[2]];
+                for (int k = 0; k < 3; k++) unchanged &= placed[i][k] - placed[0][k] == turned[i][k];
             }
             var square = VectorArea(turned);
             double area = Length(square);
-            if (!(area > 0)) return true;
+            if (!(area > 0) || !double.IsFinite(area)) return true;
+            // A loop that matches in the same local frame need not clear a bound for rounding that did not change it.
+            if (unchanged) return false;
             for (int k = 0; k < 3; k++) square[k] /= area;
             // A coordinate is rounded as finely as the terms summed into it are large. A point moving changes the area by half
             // the chord of its neighbours turned in the plane of the face, so a coordinate square to the face changes nothing.
             double noise = 0;
-            for (int i = 0; i < loop.Count; i++)
+            for (int i = 0; i < loop.Length; i++)
             {
-                double[] p = loop[i], before = turned[(i + loop.Count - 1) % loop.Count], after = turned[(i + 1) % loop.Count];
+                double[] before = turned[(i + loop.Length - 1) % loop.Length], after = turned[(i + 1) % loop.Length];
                 for (int k = 0; k < 3; k++)
                 {
-                    int u = (k + 1) % 3, v = (k + 2) % 3;
-                    double change = (square[u] * (after[v] - before[v]) - square[v] * (after[u] - before[u])) / 2;
-                    double terms = Math.Abs(t[9 + k]) + Math.Abs(t[3 * k] * p[0]) + Math.Abs(t[3 * k + 1] * p[1])
-                        + Math.Abs(t[3 * k + 2] * p[2]);
+                    int a = (k + 1) % 3, b = (k + 2) % 3;
+                    double change = (square[a] * (after[b] - before[b]) - square[b] * (after[a] - before[a])) / 2;
+                    double terms = Math.Abs(origin[k]) + Math.Abs(loop[i].U * u[k]) + Math.Abs(loop[i].V * v[k]);
                     noise += Math.ScaleB(terms, -51) * Math.Abs(change);
                 }
             }

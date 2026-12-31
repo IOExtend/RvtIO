@@ -1,3 +1,4 @@
+using RvtIO.Families;
 using RvtIO.Internal;
 using RvtIO.Parsing;
 using Xunit;
@@ -768,6 +769,12 @@ public class NativeGRepReaderTests
             edge => Assert.Equal(new NativeGRepReader.Uv[] { new(0, 0), new(2, 0), new(4, 0) }, edge.Points),
             edge => { Assert.Equal(1, edge.FaceSide); Assert.Equal(new NativeGRepReader.Uv(4, 6), edge.Points[1]); },
             edge => Assert.Equal(62u, edge.Handle));
+
+        var ids = new ElementIdMap([]);
+        int localStyle = ids.Key(style);
+        double[] identity = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
+        Assert.Null(Assert.Single(FamilyRecordReader.FilledFaces(geometry, 1, identity)!).NestedRenderStyleId);
+        Assert.Equal(localStyle, Assert.Single(FamilyRecordReader.FilledFaces(geometry, 1, identity, ids)!).NestedRenderStyleId);
 
         void Pointer(uint handle, ushort type) { writer.Write(handle); writer.Write(type); }
 

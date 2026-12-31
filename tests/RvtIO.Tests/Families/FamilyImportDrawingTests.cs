@@ -13,6 +13,38 @@ public partial class FamilyTypeProgramTests
     private const int DrawingElement = 91, DrawingSymbolA = 72, DrawingSymbolB = 73, ImportElement = 7;
     private const long DrawingChooser = 720, HostChooser = 721, OfTheInstanceChooser = 557;
 
+    [SkippableTheory]
+    [InlineData(4e-10, 8192, 4194304, 5_181_200_999L, int.MaxValue)]
+    [InlineData(3.0 / (1 << 30), 4, 4194304, 5_181_200_999L, int.MaxValue)]
+    [InlineData(3.0 / (1 << 30), 4, 0, 9000L, 9000)]
+    public void Saved_drawing_fills_preserve_area_and_material_in_the_page(double width, double height, double offset, long style, int material)
+    {
+        var document = FamilyImportTests.SavedDrawing(width, height, offset, style);
+        var expected = ElementMeshes.ComputeFamilyType(document, 0, smooth: true);
+        Assert.Null(expected.Refusal);
+        var mesh = Assert.Single(Assert.Single(expected.Elements!, e => e.ElementId == FamilyImportTests.SavedDrawingId).Meshes);
+        Assert.Equal(material, mesh.MaterialId);
+        CheckTriangle(mesh.Positions, mesh.Indices);
+
+        var program = ElementMeshes.BuildFamilyTypeProgram(document, [0], 1);
+        Assert.Null(program.Refusal);
+        Assert.Contains(material, program.MaterialIds);
+        var actual = Assert.Single(Run(program.Data!));
+        Assert.Null(actual.Refusal);
+        var pageMesh = Assert.Single(Assert.Single(actual.Elements!, e => e.Id == FamilyImportTests.SavedDrawingId).Meshes);
+        Assert.Equal(material, pageMesh.Material);
+        CheckTriangle(pageMesh.Positions, pageMesh.Indices);
+
+        void CheckTriangle(double[] positions, int[] indices)
+        {
+            Assert.Equal(3, indices.Length);
+            int a = 3 * indices[0], b = 3 * indices[1], c = 3 * indices[2];
+            double area = Math.Abs((positions[b] - positions[a]) * (positions[c + 1] - positions[a + 1])
+                - (positions[b + 1] - positions[a + 1]) * (positions[c] - positions[a])) / 2;
+            Assert.InRange(area / (width * height / 2), 1 - 1e-12, 1 + 1e-12);
+        }
+    }
+
     private static GeoFace Square(double side, int style) => new([0, 0, 0], [0, 0, 1])
     {
         OuterVertices = [[0, 0, 0], [side, 0, 0], [side, side, 0], [0, side, 0]], RenderStyleId = style,

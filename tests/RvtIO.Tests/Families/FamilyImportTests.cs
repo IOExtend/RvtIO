@@ -351,6 +351,22 @@ public class FamilyImportTests
 
     private static readonly double[] Unmoved = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
 
+    [Theory]
+    [InlineData(4e-10, 8192)]
+    [InlineData(3.0 / (1 << 30), 4)]
+    public void A_filled_face_keeps_its_corners_when_the_plane_and_placement_offsets_cancel(double width, double height)
+    {
+        const double offset = 4194304;
+        var triangle = Triangle(width, height);
+        var distant = triangle with { Surface = triangle.Surface with { Origin = [offset, 0, 0] } };
+        var control = Assert.Single(FamilyRecordReader.FilledFaces(Read(triangle), 1, Unmoved)!);
+        var placed = Assert.Single(FamilyRecordReader.FilledFaces(Read(distant), 1, [.. Unmoved[..9], -offset, 0, 0])!);
+
+        Assert.Equal([[0, 0, 0], [width, 0, 0], [0, height, 0]], control.OuterVertices!);
+        Assert.Equal(control.OuterVertices!, placed.OuterVertices!);
+        Assert.Null(FamilyRecordReader.FilledFaces(Read(distant), 1, [.. Unmoved[..9], offset, 0, 0]));
+    }
+
     // A closed triangle with the legs given, its edges following on as stored.
     private static NativeGRepReader.PlanarFace Triangle(double across, double up)
     {
@@ -382,14 +398,37 @@ public class FamilyImportTests
             [scale, 0, 0, 0, scale, 0, 0, 0, scale, 0, y, z])!);
     }
 
+    [Fact]
+    public void An_exactly_placed_fill_is_kept_even_when_the_rounding_bound_exceeds_its_area()
+    {
+        const double offset = 4194304, width = 3.0 / (1 << 30);
+        var face = Assert.Single(FamilyRecordReader.FilledFaces(Read(Triangle(width, 4)), 1, [.. Unmoved[..9], offset, 0, 0])!);
+        Assert.Equal([[offset, 0, 0], [offset + width, 0, 0], [offset, 4, 0]], face.OuterVertices!);
+    }
+
     // A drawing with filled faces is shown by the one saved type, as it is by two alike types.
     [Fact]
     public void A_drawing_with_filled_faces_is_shown_by_the_only_saved_type()
     {
-        const int Drawing = 901;
+        var shape = ElementMeshes.ComputeFamilyType(SavedDrawing(), 0);
+        Assert.Null(shape.Refusal);
+        Assert.Contains(shape.Elements!, element => element.Meshes.Count > 0 && element.ElementId == SavedDrawingId);
+    }
+
+    internal const int SavedDrawingId = 901;
+
+    internal static RvtDocument SavedDrawing(double width = 2, double height = 1, double offset = 0, long style = -1)
+    {
+        var triangle = Triangle(width, height) with { RenderStyleId = style };
+        triangle = triangle with { Surface = triangle.Surface with { Origin = [offset, 0, 0] } };
+        var ids = new ElementIdMap([]);
+        int material = ids.Key(style);
+        var faces = FamilyRecordReader.FilledFaces(Read(triangle), 1, [.. Unmoved[..9], -offset, 0, 0], ids);
+        Assert.NotNull(faces);
         var (info, read) = Stored(freeForm: true);
-        var face = info.Elements.Single(element => element.Id == Import).Geometry!.Faces[0];
-        info.Elements.Add(new Element { Id = Drawing, UniqueId = "drawing" });
+        info.Elements.Add(new Element { Id = SavedDrawingId, UniqueId = "drawing" });
+        if (material > 0)
+            info.Elements.Add(new Element { Id = material, CategoryId = (int)BuiltInCategory.OST_Materials });
         var types = new RvtFamilyTypes(0, [Type("Saved", 3)])
         {
             StoredAlike = new HashSet<long> { 100, 101, 102 },
@@ -398,13 +437,9 @@ public class FamilyImportTests
         info.Family = new FamilyData
         {
             Elements = read.Elements, Types = types, Records = read.Records! with { Associations = [] },
-            DrawingFaces = new Dictionary<int, IReadOnlyList<GeoFace>> { [Drawing] = [face] },
+            DrawingFaces = new Dictionary<int, IReadOnlyList<GeoFace>> { [SavedDrawingId] = faces },
         };
-
-        var shape = ElementMeshes.ComputeFamilyType(RvtDocument.FromInfo(info), 0);
-
-        Assert.Null(shape.Refusal);
-        Assert.Contains(shape.Elements!, element => element.Meshes.Count > 0 && element.ElementId == Drawing);
+        return RvtDocument.FromInfo(info);
     }
 
     // Eligibility to be taken along does not depend on whether the faces are refined: only a drawing is kept out of it.
