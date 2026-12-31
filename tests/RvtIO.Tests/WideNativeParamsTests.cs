@@ -20,7 +20,8 @@ public class WideNativeParamsTests
         PlainPointId = 17, PlanePointId = 18, BaseRailingAttrId = 19, StairsRailingAttrId = 20, OtherAttrId = 21,
         SymbolId = 23, MullionTypeId = 24, SweepTypeId = 25, PanelTypeId = 26,
         SpacingInstanceId = 27, WallGridDriverId = 28, OtherGridDriverId = 29, SpacingRuleId = 30, DrivenId = 31, ArcWallGridDriverId = 32,
-        RectMullionProfileId = 33, CornerMullionProfileId = 34, BaseRailingSymId = 35, MullionRefId = 36, LineId = 37;
+        RectMullionProfileId = 33, CornerMullionProfileId = 34, BaseRailingSymId = 35, MullionRefId = 36, LineId = 37,
+        FamilySymbolId = 38, CurveId = 39, MullionTrimId = 40;
 
     private static SchemaField Field(string name, byte type, byte mods = 0, int? reference = null, int? fixedCount = null) =>
         new(name, type, mods, 0, fixedCount, reference, null, null);
@@ -56,9 +57,13 @@ public class WideNativeParamsTests
             new(SymbolId, "Symbol", 0, 1, [Field("m_renderStyleId", 14, 0, ElementIdId)], []),
             new(RectMullionProfileId, "SysRectMullionProfile", 0, 1, [], []),
             new(CornerMullionProfileId, "SysLMullionProfile", 0, 1, [], []),
-            new(MullionRefId, "MullionSymFamRef", 0, 1, [], []),
-            new(LineId, "GLine", 0, 1, [], []),
-            new(MullionTypeId, "SysMullionFamSym", SymbolId, 1,
+            new(MullionRefId, "MullionSymFamRef", 0, 1,
+                [Field("m_pCurve", 14, 1), Field("m_trimEnd0", 14, 1), Field("m_trimEnd1", 14, 1)], []),
+            new(MullionTrimId, "MullionTrimNeighbor", 0, 1, [], []),
+            new(CurveId, "GCurve", 0, 1, [Field("m_endParams", 7, 16, fixedCount: 2)], []),
+            new(LineId, "GLine", CurveId, 1, [Field("m_dirVec", 7, 16, fixedCount: 3)], []),
+            new(FamilySymbolId, "FamilySymbol", SymbolId, 1, [Field("m_refs", 14, 81)], []),
+            new(MullionTypeId, "SysMullionFamSym", FamilySymbolId, 1,
                 [Field("m_sysProfile", 14, 1), Field("m_profileId", 14, 0, ElementIdId), Field("m_position", 1)], []),
             new(SweepTypeId, "CorniceAttr", SymbolId, 1, [], []),
             new(PanelTypeId, "SysPanelFamSym", SymbolId, 1, [], []),
@@ -321,7 +326,7 @@ public class WideNativeParamsTests
     {
         var fields = Params.Build(Walk(MullionTypeId, w =>
         {
-            w.Write(77L); w.Write(1u); w.Write((ushort)RectMullionProfileId); w.Write(-3L); w.Write((byte)1);
+            w.Write(77L); w.Write(0u); w.Write(1u); w.Write((ushort)RectMullionProfileId); w.Write(-3L); w.Write((byte)1);
         }), MullionTypeId)!.Fields;
         Assert.Equal(77, fields["106:m_renderStyleId"]);
         Assert.Equal(TfClassNames.IdOf("SysRectMullionProfile"), fields["3910:m_sysProfile"]);
@@ -401,7 +406,7 @@ public class WideNativeParamsTests
     {
         var native = Params.Build(Walk(MullionTypeId, w =>
         {
-            w.Write(77L); w.Write(1u); w.Write((ushort)profileClass); w.Write(-3L); w.Write((byte)stored);
+            w.Write(77L); w.Write(0u); w.Write(1u); w.Write((ushort)profileClass); w.Write(-3L); w.Write((byte)stored);
         }), MullionTypeId)!;
         Assert.Equal(TfClassNames.IdOf(profileClass == RectMullionProfileId ? "SysRectMullionProfile" : "SysLMullionProfile"),
             native.Fields["3910:m_sysProfile"]);
@@ -421,37 +426,47 @@ public class WideNativeParamsTests
     // The axis of a mullion is its length only when both trims of its first reference are decoded as null; the trims of the
     // second reference do not count.
     [Theory]
-    [InlineData(false, false, true)]
-    [InlineData(false, true, true)]
-    [InlineData(true, false, false)]
-    [InlineData(true, true, false)]
-    public void AMullionAxisIsItsLengthOnlyWhenTheFirstReferenceIsUntrimmed(bool firstTrimmed, bool secondTrimmed, bool kept)
+    [InlineData(false, false, 10d)]
+    [InlineData(false, true, 10d)]
+    [InlineData(true, false, null)]
+    [InlineData(true, true, null)]
+    [InlineData(null, false, null)]
+    public void AMullionAxisIsItsLengthOnlyWhenTheFirstReferenceIsUntrimmed(bool? firstTrimmed, bool secondTrimmed, double? length)
     {
-        var np = SceneParams.Build(MullionWalk(firstTrimmed, secondTrimmed), MullionTypeId)!;
-        Assert.Equal(kept, np.DoubleFields.ContainsKey(WideNativeParams.MullionAxisKey + ".endParams@1"));
+        var block = Block(MullionTypeId, w =>
+        {
+            w.Write(77L); // Symbol.m_renderStyleId
+            w.Write(2u);
+            if (firstTrimmed.HasValue) Pointer(1, MullionRefId);
+            else w.Write(0u);
+            Pointer(2, MullionRefId);
+            w.Write(0u); w.Write(-3L); w.Write((byte)1); // profile and position
+
+            // Both references have their own line. The shorter one belongs to slot zero.
+            if (firstTrimmed is bool trimmed) Reference(3, trimmed);
+            Reference(4, secondTrimmed);
+            if (firstTrimmed.HasValue) Line(10);
+            Line(20);
+
+            void Pointer(uint handle, int tag) { w.Write(handle); w.Write((ushort)tag); }
+            void Reference(uint handle, bool trimmed)
+            {
+                Pointer(handle, LineId);
+                if (trimmed) Pointer(handle + 2, MullionTrimId);
+                else w.Write(0u);
+                w.Write(0u);
+            }
+            void Line(double span) { w.Write(2d); w.Write(2 + span); w.Write(0d); w.Write(0d); w.Write(1d); }
+        });
+        var walk = SceneParams.Walker.Run(block, 0, block.Length, MullionTypeId, trackQueueLinks: true);
+        Assert.True(walk.Exact, walk.Error);
+        var np = Assert.IsType<TfBlockDeserializer.NativeParams>(SceneParams.Build(walk, MullionTypeId));
         var mullion = new Element { Id = 10, CategoryId = -2000171, InstanceSymbolId = 20 };
         ElementBuilder.ApplyMullionSymbolLength([mullion], new FastMap<uint, TfBlockDeserializer.NativeParams> { [20] = np });
-        Assert.Equal(kept ? 10d : (double?)null, mullion.MullionAxisLength);
-    }
-
-    // Queue: 0 the first MullionSymFamRef, 1 the second, 2 the GLine axis of the first (10 ft along Z). Trims are pointer captures
-    // of their reference; a non-null trim names a class.
-    private static WideBlockWalker.Walk MullionWalk(bool firstTrimmed, bool secondTrimmed)
-    {
-        var walk = new WideBlockWalker.Walk { RootRead = true, Exact = true };
-        walk.Queue.AddRange([MullionRefId, MullionRefId, LineId]);
-        walk.QueueLinks = [new(-1, "m_refs", 1), new(-1, "m_refs", 2), new(0, "m_pCurve", 3)];
-        const string Ref = "MullionSymFamRef";
-        foreach (var (reference, trimmed) in new[] { (0, firstTrimmed), (1, secondTrimmed) })
-            foreach (var field in new[] { "m_trimEnd0", "m_trimEnd1" })
-                walk.Captures.Add(new("2520:" + field, WideBlockWalker.CaptureKind.PointerClass, trimmed ? LineId : 0, 0, null, false,
-                    reference, Ref, field));
-        walk.Captures.Add(new("gline:m_endParams@0", WideBlockWalker.CaptureKind.Real, 0, 2, null, false, 2, "GCurve", "m_endParams"));
-        walk.Captures.Add(new("gline:m_endParams@1", WideBlockWalker.CaptureKind.Real, 0, 12, null, false, 2, "GCurve", "m_endParams"));
-        for (int axis = 0; axis < 3; axis++)
-            walk.Captures.Add(new("gline:m_dirVec@" + axis, WideBlockWalker.CaptureKind.Real, 0, axis == 2 ? 1 : 0, null, false, 2,
-                "GLine", "m_dirVec"));
-        return walk;
+        Assert.Equal(length, mullion.MullionAxisLength);
+        var document = RvtDocument.FromInfo(new RevitFileInfo { Elements = [mullion] });
+        var properties = new SceneParameters(document).Read(mullion, isType: false);
+        Assert.Equal(length.HasValue ? "3048 mm" : null, properties.SingleOrDefault(property => property.Name == "Length")?.Value.Text);
     }
 
     private static readonly WideNativeParams SceneParams = new(Schema(), captureSceneMetadata: true);

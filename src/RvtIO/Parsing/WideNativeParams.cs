@@ -148,6 +148,7 @@ internal sealed partial class WideNativeParams
     /// <summary>The key of a field that a read of the source geometry, of the IFC hosts or of the curve lengths reads.</summary>
     private string? ExtraKey(SchemaClass declaring, SchemaField field)
     {
+        if (_captureSceneMetadata && (declaring.Name, field.Name) == ("FamilySymbol", "m_refs")) return MullionReferencesKey;
         if (_captureSceneMetadata && SceneMetadataKey(declaring, field) is { } sceneMetadataKey) return sceneMetadataKey;
         if (_captureSceneMetadata && StairComponentKey(declaring, field) is { } stairComponentKey) return stairComponentKey;
         if ((_captureIfcHostMetadata || _captureSceneMetadata
@@ -769,6 +770,7 @@ internal sealed partial class WideNativeParams
     }
 
     internal const string MullionAxisKey = "wide:m_pCurve";
+    private const string MullionReferencesKey = "scene:mullionRefs";
 
     /// <summary>The base and top level references of a column (FamilyInstance.m_refs, in that order), when neither end is
     /// attached to another element. The plain keys above keep only the last of the two.</summary>
@@ -799,15 +801,20 @@ internal sealed partial class WideNativeParams
     /// Kept under a key of its own, which the parameter rules of the exports do not read.</summary>
     private void AddMullionAxis(TfBlockDeserializer.NativeParams np, WideBlockWalker.Walk walk, int rootClassId)
     {
+        // A null slot does not queue an object. The first queue link can therefore belong to a later reference.
         if (!_captureSceneMetadata || rootClassId < 0 || _walker.Class(rootClassId)?.Name != "SysMullionFamSym"
-            || walk.QueueLinks is not { } links) return;
-        int reference = -1, line = -1;
+            || walk.QueueLinks is not { } links
+            || walk.Captures.Where(c => c.AtRoot && c.Key == MullionReferencesKey + "@0").Take(2).ToArray()
+                is not [{ Kind: WideBlockWalker.CaptureKind.PointerClass, TargetQueueIndex: int reference }]
+            || (uint)reference >= (uint)walk.Queue.Count || _walker.Class(walk.Queue[reference])?.Name != "MullionSymFamRef") return;
+        int line = -1;
         for (int i = 0; i < links.Count && i < walk.Queue.Count; i++)
         {
-            if (reference < 0 && links[i] is { Parent: -1, Field: "m_refs" }) reference = i;
-            else if (reference >= 0 && links[i].Parent == reference && links[i].Field == "m_pCurve") line = i;
+            if (links[i].Parent != reference || links[i].Field != "m_pCurve") continue;
+            if (line >= 0) return;
+            line = i;
         }
-        if (line < 0 || _walker.Class(walk.Queue[reference])?.Name != "MullionSymFamRef" || _walker.Class(walk.Queue[line])?.Name != "GLine") return;
+        if (line < 0 || _walker.Class(walk.Queue[line])?.Name != "GLine") return;
         // The axis is the length only when both trims of this same reference are decoded as null: a trimmed end shortens it,
         // and a trim that was not decoded is not known to be absent.
         if (!IsNullPointer(walk, reference, "m_trimEnd0") || !IsNullPointer(walk, reference, "m_trimEnd1")) return;
