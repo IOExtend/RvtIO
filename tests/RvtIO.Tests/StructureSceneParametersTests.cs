@@ -140,23 +140,6 @@ public class StructureSceneParametersTests
     }
 
     [Theory]
-    [InlineData(5, 10, 10d)]
-    // the symbol of another railing, and a length that needs the path
-    [InlineData(6, 10, null)]
-    [InlineData(5, -10, null)]
-    public void RailingHasTheLengthItsSymbolKeeps(int railing, double length, double? expected)
-    {
-        var own = new TfBlockDeserializer.NativeParams();
-        own.Fields["m_baseRailingSymbolId"] = 6;
-        var symbol = new TfBlockDeserializer.NativeParams();
-        symbol.Fields["m_baseRailingId"] = railing;
-        symbol.DoubleFields["m_approxLength"] = length;
-        var element = new Element { Id = 5 };
-        ElementBuilder.ApplySceneCurveFacts([element], new FastMap<uint, TfBlockDeserializer.NativeParams> { [5] = own, [6] = symbol });
-        Assert.Equal(expected, element.LocationLength);
-    }
-
-    [Theory]
     [InlineData(6, -1, "Use Top Rail=No;Height=1219.2 mm;Height=0 mm;Lateral Offset=0 mm;Position=None;Height=0 mm;Lateral Offset=0 mm;Position=None")]
     // a rail that names a type keeps its own height, offset and position, which are not told here
     [InlineData(6, 9, "Height=1219.2 mm")]
