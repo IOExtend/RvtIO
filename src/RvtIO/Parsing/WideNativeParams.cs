@@ -842,8 +842,10 @@ internal sealed partial class WideNativeParams
         double length = _walker.Class(walk.Queue[curve])?.Name switch
         {
             "GLine" => Math.Abs(end - start),
-            "GArc" when ReadValue("m_radius") is > 0 and double radius
-                => TfBlockDeserializer.MeasureCurveArc(start, end, radius),
+            // The radius must be stored: an unset one is a huge number. The stored sweep is used as it is; only an
+            // exactly equal pair of parameters is the full turn, so a tiny nonzero sweep keeps its length.
+            "GArc" when ReadValue("m_radius") is > 0 and < 1e29 and double radius
+                => (end == start ? 2 * Math.PI : Math.Abs(end - start)) * radius,
             "GEllipse" when allowApproximateEllipse && ReadValue("m_xLen") is > 0 and double xRadius
                 && ReadValue("m_yLen") is > 0 and double yRadius
                 => TfBlockDeserializer.MeasureCurveEllipse(start, end, xRadius, yRadius),
