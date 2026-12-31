@@ -260,7 +260,8 @@ registries in the same batch. [Autodesk built-in parameter reference](https://he
 
 For Unconnected Height, pass a finite length of at least `0.1 ft` in `mm`, `cm`, `m`, `in`, or `ft`. Revit exposes it as
 read-only on the tested level-constrained walls. RvtIO also refuses ambiguous positions near a cut boundary,
-unverified dependencies such as a dimension or room topology, and unverified joins and geometry.
+unverified dependencies such as a dimension or room topology, and unverified joins and geometry. The message names the
+condition that was not met, where the writer can tell it apart. Only the first one found is named.
 
 Base Offset changes the elevation above or below the base level. For an unconnected wall, the whole wall moves
 and its unconnected height is preserved. When the top has a level constraint, the new base changes the computed
