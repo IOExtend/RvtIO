@@ -463,7 +463,24 @@ public class IfcExporterCurrentCurtainStyleTests
 
         string ifc = ExportProduct(IfcProfile.Current, product);
 
-        Assert.Equal(4, Regex.Matches(ifc, @"=IFCFACETEDBREP\(").Count);   // as before: every shell, the untaken node too
+        Assert.Equal(3, Regex.Matches(ifc, @"=IFCFACETEDBREP\(").Count);   // every shell of the taken nodes; a ghost node makes no hidden node visible
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ExportCurrent_LeavesOutAnUntakenSolidThatSharesItsFirstFaceWithATakenOne(bool ghost)
+    {
+        var product = FourBoxes();
+        var geometry = product.Geometry!;
+        // The polygon the hidden solid shares with a taken one is kept once, under the taken node.
+        geometry.Faces[18].GeometryNode = 2;
+        if (ghost) geometry.GhostNodes = [(5, -1, 0)];
+
+        string ifc = ExportProduct(IfcProfile.Current, product);
+
+        var shells = Regex.Matches(ifc, @"=IFCCLOSEDSHELL\(\(([^)]*)\)\);").Select(match => match.Groups[1].Value.Split(',').Length).ToList();
+        Assert.Equal(ghost ? [6, 6, 6] : [12, 6], shells);
     }
 
 

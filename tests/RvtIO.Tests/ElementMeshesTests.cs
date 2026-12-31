@@ -709,7 +709,7 @@ public class ElementMeshesTests
         Assert.Equal(0.5 + 4.5, Area(ElementMeshes.Triangulate([taken, untaken, unnumbered], _ => 0).Meshes), 12);
         // Without a taken node the untaken one is all the element has.
         Assert.Equal(2, Area(ElementMeshes.Triangulate([untaken], _ => 0).Meshes), 12);
-        // Beside a ghost node (exported, with no polygon here) the IFC export keeps the untaken nodes too.
+        // Beside a ghost node (exported, with no polygon here) the meshes keep the untaken nodes too.
         Assert.Equal(0.5 + 2 + 4.5, Area(ElementMeshes.Triangulate([taken, untaken, unnumbered], _ => 0, hasGhostNodes: true).Meshes), 12);
     }
 

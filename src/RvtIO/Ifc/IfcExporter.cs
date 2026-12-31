@@ -9390,7 +9390,8 @@ public partial class IfcExporter
         //: the faces of a node it does not take
         // (a negative node id, for example the same body at another detail level) are not part of
         bool perNode = CurrentProfile && geo.GhostNodes is not { Count: > 0 };
-        bool dropUntakenNodes = perNode && sourceFaces.Any(face => face.GeometryNode > 0);
+        // Ghost nodes say that taken nodes share their polygons. They do not make a hidden node visible.
+        bool dropUntakenNodes = CurrentProfile && sourceFaces.Any(face => face.GeometryNode > 0);
         bool geometryHasNodeIds = sourceFaces.Any(face => face.GeometryNode != 0);
         if (dropUntakenNodes)
             for (int faceIndex = 0; faceIndex < sourceFaces.Count; faceIndex++)
@@ -9408,8 +9409,9 @@ public partial class IfcExporter
         {
             int componentNodeId = ComponentNode(component);
             if (referenceWritten.Contains(componentNodeId == int.MaxValue ? 0 : Math.Abs(componentNodeId))) continue;
-            if (dropUntakenNodes && component.SourceIndices.Count > 0 && (uint)component.SourceIndices[0] < sourceFaces.Count
-                && sourceFaces[component.SourceIndices[0]].GeometryNode < 0)
+            // A hidden solid can share a face with a taken one, and the shared face keeps the taken node: any face can tell.
+            if (dropUntakenNodes && component.SourceIndices.Any(index =>
+                    (uint)index < sourceFaces.Count && sourceFaces[index].GeometryNode < 0))
                 continue;
             var emittedFaces = PrepareFaces(component)
                 .Select(face => (Face: face, Valid: CanEmitFace(face.Face),

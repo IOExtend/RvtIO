@@ -16,6 +16,8 @@ API between minor releases.
   (`MULLION_POSITION`), in the scene and in the full JSON. In files of Revit 2023 and later it has its material too, also in the
   compact JSON; before, only a file of Revit 2022 had it. A position other than `Perpendicular to Face` is in the full JSON only,
   because the text Revit shows for it is not known.
+- IFC export, current profile: a hidden solid of a family is left out also when the family holds identical solids. Before, a
+  rectangular duct transition with three equal bodies got a fourth body, a hidden half of it.
 
 ## [0.11.0] - 2026-12-30
 
