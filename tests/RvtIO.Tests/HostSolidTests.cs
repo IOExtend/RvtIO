@@ -1,5 +1,6 @@
 using RvtIO.BuiltIns;
 using RvtIO.Internal;
+using RvtIO.Meshes;
 using RvtIO.Model;
 using RvtIO.Parsing;
 using RvtIO.Scene;
@@ -175,6 +176,52 @@ public class HostSolidTests
         var open = Box(10, 4, 1, volume: 40);
         open.BrepSolids![0].IsClosed = false;
         Assert.Null(Measure("Floor", open).SolidSizes);
+    }
+
+    [Theory]
+    [InlineData(null, 12, "3.71612 m²", "1.13267 m³", "8534.4 mm")]
+    [InlineData(2, 24, "8.36127 m²", "2.54852 m³", null)]
+    [InlineData(-2, 12, "3.71612 m²", "1.13267 m³", "8534.4 mm")]
+    public void FloorCapsMeasureTheSameShellsAsTheMesh(int? secondNode, int triangles, string area, string volume, string? perimeter)
+    {
+        var geometry = Box(10, 4, 1, volume: 40);
+        foreach (var face in geometry.Faces) face.GeometryNode = 1;
+        geometry.NodeMeasures = [new MeshNodeMeasure(1, 0, 40)];
+        if (secondNode is int node)
+        {
+            var second = Box(10, 5, 1, volume: 50);
+            foreach (var face in second.Faces)
+            {
+                face.GeometryNode = node;
+                foreach (var point in face.OuterVertices!) point[0] += 20;
+            }
+            geometry.Faces.AddRange(second.Faces);
+            geometry.BrepSolids!.Add(new GeoBrepSolid { FaceIndices = [6, 7, 8, 9, 10, 11], IsClosed = true });
+            if (node > 0) geometry.NodeMeasures.Add(new MeshNodeMeasure(node, 0, 50));
+        }
+
+        var floor = Measure("Floor", geometry);
+        floor.SerializedCreatedPhaseId = 9;
+        floor.Parameters = [new Parameter { Id = (int)BuiltInParameter.PHASE_CREATED, Value = 9 }];
+        var document = RvtDocument.FromInfo(new RevitFileInfo { Elements = [floor] });
+        var meshes = Assert.Single(ElementMeshes.Extract(document).Elements).Meshes;
+        Assert.Equal(triangles, meshes.Sum(mesh => mesh.Indices.Length / 3));
+        var properties = Properties(floor);
+        Assert.Contains(("Area", area), properties);
+        Assert.Contains(("Volume", volume), properties);
+        Assert.Equal(perimeter, properties.SingleOrDefault(property => property.Name == "Perimeter").Text);
+    }
+
+    [Fact]
+    public void FloorWithAPartlyDrawnShellKeepsOnlyItsIndependentVolume()
+    {
+        var geometry = Box(10, 4, 1, volume: 40);
+        foreach (var face in geometry.Faces) face.GeometryNode = 1;
+        geometry.Faces[2].GeometryNode = -2;
+        geometry.NodeMeasures = [new MeshNodeMeasure(1, 0, 40)];
+
+        var floor = Measure("Floor", geometry);
+        Assert.Equal(new HostSolidSizes(40), floor.SolidSizes);
     }
 
     [Theory]

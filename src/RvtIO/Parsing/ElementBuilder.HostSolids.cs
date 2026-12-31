@@ -1,6 +1,7 @@
 using RvtIO.BuiltIns;
 using RvtIO.Geometry;
 using RvtIO.Internal;
+using RvtIO.Meshes;
 using RvtIO.Model;
 
 namespace RvtIO.Parsing;
@@ -51,22 +52,30 @@ internal static partial class ElementBuilder
                 element.SolidSizes = new(volume, planar && width is double validatedWidth ? WallArea(faces, validatedWidth,
                     evenSidesOnly: cuts == null || cuts.Exists(step => step.Cutout && step.ClassId == CutoutStepClassId)) : null);
         }
-        else if (slab) element.SolidSizes = SlabSizes(faces, solids, volume, uncut: cuts != null && !cuts.Exists(step => step.Cutout),
+        else if (slab) element.SolidSizes = SlabSizes(geometry, solids, volume, uncut: cuts != null && !cuts.Exists(step => step.Cutout),
             elevations: state.ProjectBasePointElevation() is double z && Math.Abs(z) <= 1e-9);
         // Curved roof surfaces and curved members are not reproduced by Revit's volume in every case.
         // A shell that does not orient as one polyhedron has no exact volume of its own.
         else if (planar && (member || SolidQuantities.OfAllSolids(geometry) != null)) element.SolidSizes = new(volume);
     }
 
-    private static HostSolidSizes? SlabSizes(IReadOnlyList<GeoFace> faces, IReadOnlyList<GeoBrepSolid> solids, double? volume,
+    private static HostSolidSizes? SlabSizes(GeometryData geometry, IReadOnlyList<GeoBrepSolid> solids, double? volume,
         bool uncut, bool elevations)
     {
+        var faces = geometry.ReadFaces;
+        bool dropUntaken = geometry.GhostNodes is not { Count: > 0 } && geometry.HasTakenFaceNode;
+        HashSet<int>? undrawn = null;
         var caps = new HashSet<int>();
         const double levelTolerance = 1e-6;
         bool curved = false;
         for (int index = 0; index < faces.Count; index++)
         {
             var face = faces[index];
+            if (!ElementMeshes.IsDrawnFace(face.DisplayFace, dropUntaken))
+            {
+                (undrawn ??= []).Add(index);
+                continue;
+            }
             if (!face.PlaneSurface)
             {
                 if (face.AnalyticCylinderAxis is not { Length: >= 3 } axis || Math.Abs(Math.Abs(axis[2]) - 1) > 1e-9) return null;
@@ -95,6 +104,12 @@ internal static partial class ElementBuilder
         long remainingRayWork = 1_000_000;
         foreach (var solid in solids)
         {
+            // Ignore shells the mesh leaves out. A partially drawn shell cannot certify its cap orientation or area.
+            if (undrawn != null && solid.FaceIndices.Any(undrawn.Contains))
+            {
+                if (solid.FaceIndices.All(undrawn.Contains)) continue;
+                return volume is double known ? new(known) : null;
+            }
             var own = solid.FaceIndices.Where(caps.Contains).ToList();
             if (own.Count == 0) continue;
             // With vertical sides and exactly two cap levels, any upper cap faces up and any lower cap faces down,
