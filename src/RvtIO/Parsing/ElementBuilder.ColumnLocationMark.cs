@@ -121,10 +121,12 @@ internal static partial class ElementBuilder
             if (Math.Abs(denominator) < 1e-9) return null;
             double t = ((other.X1 - X1) * other.Dy - (other.Y1 - Y1) * other.Dx) / denominator;
             double u = ((other.X1 - X1) * Dy - (other.Y1 - Y1) * Dx) / denominator;
-            if (Bounded && t is < -PlanTouchTolerance or > 1 + PlanTouchTolerance
-                || other.Bounded && u is < -PlanTouchTolerance or > 1 + PlanTouchTolerance) return null;
+            if (Bounded && PastItsEnds(t) || other.Bounded && other.PastItsEnds(u)) return null;
             return (X1 + t * Dx, Y1 + t * Dy);
         }
+
+        // Whether a fraction of the segment lies beyond an end by more than the tolerance, which is in feet.
+        private bool PastItsEnds(double fraction) => Math.Max(-fraction, fraction - 1) * Span > PlanTouchTolerance;
     }
 
     private static int NameClass(string name) => name[0] == '.' ? 0 : char.IsLetter(name[0]) ? 1 : char.IsDigit(name[0]) ? 2 : 3;

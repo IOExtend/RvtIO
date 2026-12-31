@@ -209,6 +209,30 @@ public class PlacedValueSceneParametersTests
         Assert.DoesNotContain("A-A", (string)Mark(column)!);
     }
 
+    // Grid 1 crosses the line of the 1000 ft segment of "A" at, or just past, its end; grid 2 crosses it 10 ft before.
+    [Theory]
+    [InlineData(5e-7, false, false, "A-1")]
+    [InlineData(0.0005, false, false, "A-2(3.048)")]
+    [InlineData(0.0005, true, false, "A-2(3.048)")]
+    [InlineData(0.0005, false, true, "A-2(3.048)")]
+    [InlineData(0.0005, true, true, "A-2(3.048)")]
+    public void EndOfALongSegmentIsMeasuredInFeet(double past, bool reversed, bool segmentLast, string expected)
+    {
+        var column = Column(1000, 0);
+        var segment = reversed ? Grid(5, "A", 1000, 0, 0, 0) : Grid(5, "A", 0, 0, 1000, 0);
+        if (segmentLast) segment.Id = 7;
+        ElementBuilder.ApplyColumnLocationMarks(new RevitFileInfo
+        {
+            Elements =
+            [
+                segment, Grid(8, "A", 1000, 0, 980, 20),
+                Grid(6, "1", 1000 + past, -50, 1000 + past, 50), Grid(9, "2", 990, -50, 990, 50), column,
+            ],
+        }, Metres(0, 0.001), new());
+
+        Assert.Equal(expected, Mark(column));
+    }
+
     // How Revit writes a fraction in a project with a decimal comma was not compared.
     [Theory]
     [InlineData(0, 20, 0.001, "A(6.096)-1")]
