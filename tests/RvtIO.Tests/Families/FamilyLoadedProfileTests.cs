@@ -678,6 +678,25 @@ public class FamilyLoadedProfileTests
         AssertSameFaces(locked, Faces(Swept(Leaning(label)), (Width, 3), (Height, 4), (Depth, 0.3)));
     }
 
+    // Only a segment that is read is taken for a lock: the flags of any other are not known to mean what a lock does.
+    [Theory]
+    [InlineData(2L)]
+    [InlineData(3L)]
+    [InlineData(255L)]
+    public void ALabelOfAnAngleOfASegmentThatIsNotReadIsRefused(long segment)
+    {
+        var profile = Leaning(203);
+        var angle = profile.Records.AngularDimensions![0] with { SegmentFlags = segment };
+
+        var (model, refusal) = FamilyModelBuilder.Build(Swept(profile with
+        {
+            Records = profile.Records with { AngularDimensions = [angle] },
+        }));
+
+        Assert.Null(model);
+        Assert.Equal(("unsupported-construct", "profile of 50: unrecognized-reference AngularDim 37"), (refusal!.Code, refusal.Detail));
+    }
+
     // A formula that is not read may give the label anything in another type.
     [Fact]
     public void ALabelOfAnAngleWhoseFormulaIsNotReadIsRefused()

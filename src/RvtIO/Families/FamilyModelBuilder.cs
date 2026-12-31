@@ -2335,7 +2335,8 @@ internal static class FamilyModelBuilder
             {
                 AngularDimensions = [.. angles.Select(angle =>
                 {
-                    if (angle.ParameterId == -1 || angle.Driven || !angle.References.Any(r => sides.Contains(r.ElementId))
+                    if (angle.ParameterId == -1 || angle.Driven || !IsReadAngle(angle)
+                        || !angle.References.Any(r => sides.Contains(r.ElementId))
                         || Follows(angle.ParameterId) is not bool follows
                         || !loaded.Values.TryGetValue(angle.ParameterId, out double used) || !(Math.Abs(used - angle.Value) <= Tolerance))
                         return angle;
