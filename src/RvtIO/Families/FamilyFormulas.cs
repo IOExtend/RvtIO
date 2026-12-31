@@ -457,6 +457,7 @@ internal sealed class FamilyFormulas
                 ?? throw new Refused("unrecognized-reference", "size table " + tableName);
             int column = IndexOf(table.Columns, columnName);
             Val[] keys = [.. Enumerable.Range(3, count - 3).Select(index => argument(index))];
+            if (keys.Any(key => key.Text == null && !double.IsFinite(key.Number))) throw Unsupported("size_lookup non-finite key");
             if (keys.Length >= table.Columns.Count) throw Unsupported("size_lookup keys");
             // Only a row that has every key is the row.
             var rows = RowsOf(table, keys, column) ?? throw Unsupported("size_lookup text of another case");

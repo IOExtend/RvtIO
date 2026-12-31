@@ -134,14 +134,15 @@ public sealed partial class ParameterFormulaEvaluatorTests
 
     // "Out" is what the formula gives for the number "In"; the saved type holds the two as they are given here.
     private static (FamilyTypeCatalog.Made Made, RvtFamilyType Saved) Formulated(Node formula, double savedIn, double savedOut, string cell,
-        StorageType storage = StorageType.Double, string column = "In##OTHER##", string spec = NumberSpec)
+        StorageType storage = StorageType.Double, string column = "In##OTHER##", string spec = NumberSpec,
+        FamilyFormulas.SizeTable[]? tables = null)
     {
         var (walk, root) = Tree(formula);
         var formulas = new FamilyFormulas(Walker, walk, new Dictionary<long, FamilyFormulas.Row>
         {
             [In] = new(In, storage, null, false, new(savedIn)) { Name = "In", SpecType = spec },
             [Out] = new(Out, storage, root, false, new(savedOut)) { Name = "Out", SpecType = spec },
-        }, []);
+        }, tables ?? []);
         Parameter Stored(int id, double value) =>
             new() { Id = id, StorageType = storage, Value = storage == StorageType.Integer ? (object)(int)value : value };
         var saved = new RvtFamilyType("saved", [Stored(In, savedIn), Stored(Out, savedOut)]);
@@ -222,6 +223,25 @@ public sealed partial class ParameterFormulaEvaluatorTests
 
         Assert.Equal("the formula of Out gives a number the parameter cannot hold", Assert.Single(made.Rows).Refusal!.Detail);
         Assert.Empty(made.Added);
+    }
+
+    [Theory]
+    [InlineData("1e-300", 4.0)]
+    [InlineData("2e-300", 3.0)]
+    [InlineData("1e10", null)]
+    [InlineData("-1e10", null)]
+    public void ALookupRefusesNonFiniteKeys(string cell, double? expected)
+    {
+        var formula = Call(21, new Str("sizes"), new Str("Width"), new Num(3), new Binary(Multiply, new Num(1e300), new Ref(In)));
+        var (made, _) = Formulated(formula, 1e-300, 4, cell, tables: [new("sizes", ["Name", "Key", "Width"], [["one", 1.0, 4.0]])]);
+
+        Assert.Null(made.Error);
+        if (expected is double width) Assert.Equal(width, Given(made, Out));
+        else
+        {
+            Assert.Equal("unsupported-construct", Assert.Single(made.Rows).Refusal?.Code);
+            Assert.Empty(made.Added);
+        }
     }
 
     [Theory]
