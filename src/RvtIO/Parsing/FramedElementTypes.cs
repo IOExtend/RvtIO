@@ -261,6 +261,19 @@ internal sealed class FramedElementTypes
         return reader;
     }
 
+    /// <summary>Keeps, of the ids with parameters from their root class, those the application of the types will ask about: its own
+    /// sources of a kind the walk may anchor. A file of Revit 2027 keeps all: <see cref="Revit2027ApiValues"/> asks for them.</summary>
+    internal static void KeepRootAnswers(FramedElementTypes? types, ParsingState state)
+    {
+        if (state.WideSchema?.Release == 2027) return;
+        var asked = new HashSet<uint>();
+        if (types != null)
+            foreach (var (owner, copies) in types._sources)
+                if (UnanchoredTypes.ContainsKey(copies[0].Class.Name) && LocalId(state.ElementIds, owner, out int key)) asked.Add((uint)key);
+        state.NativeParamsFromRootClass.IntersectWith(asked);
+        state.NativeParamsFromRootClass.TrimExcess();
+    }
+
     internal int Apply(ParsingState state, IReadOnlyList<Element> elements,
         IReadOnlyDictionary<ulong, int>? unroutedTypePartitions, bool recoverUnanchoredTypes, HashSet<long>? details = null)
     {

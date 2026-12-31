@@ -1835,6 +1835,37 @@ public class RvtSceneReaderTests
     }
 
     [Fact]
+    public void AReadIntoScratchSharesEqualProperties()
+    {
+        Element Wall(int id, string rating, params Parameter[] own) => new()
+        {
+            Id = id, UniqueId = "w" + id, Parameters = [Length(910, "Clear height", 10.5), User(900, "Fire rating", rating), .. own],
+        };
+        SceneDocument Read(bool intoScratch)
+        {
+            var info = new RevitFileInfo
+            {
+                Elements = [Wall(1, "EI 60"), Wall(2, "EI 60", User(911, "Fire rating", "EI 60")), Wall(3, "EI 90")],
+            };
+            var meshes = new MeshSet
+            {
+                Elements = [.. info.Elements.Select(element => new ElementMesh { ElementId = element.Id, Meshes = [Triangle(0, 0, 0)] })],
+            };
+            return RvtSceneReader.Map(RvtDocument.FromInfo(info), meshes, "m",
+                scratch: intoScratch ? new SceneMeshScratch(new MemoryStream()) : null).Document;
+        }
+        var shared = Read(intoScratch: true);
+        Assert.Equal(SceneJson.Write(Read(intoScratch: false)), SceneJson.Write(shared));
+
+        var sets = shared.PropertySets.Select(set => set.Properties).ToArray();
+        Assert.Same(sets[0][0], sets[2][0]);
+        Assert.Same(sets[0][1], sets[1][1]);
+        Assert.NotSame(sets[0][1], sets[2][1]);
+        Assert.NotSame(sets[1][1], sets[1][2]);     // another parameter with the same name and text
+        Assert.NotSame(Read(intoScratch: false).PropertySets[0].Properties[0], sets[0][0]);
+    }
+
+    [Fact]
     public void ApproximateParametersAreLeftOut()
     {
         var estimate = Bip(BuiltInParameter.ANALYTICAL_THERMAL_MASS, 453330.0);

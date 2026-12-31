@@ -75,8 +75,10 @@ public static class RvtSceneReader
     public static RvtSceneResult ReadStream(Stream stream, RvtSceneOptions options) =>
         ReadStreamCore(stream, options, null);
 
-    /// <summary>Reads a scene and keeps its triangle buffers, intermediate faces and element parameters in a separate temporary stream.
+    /// <summary>Reads a scene and keeps its triangle buffers, intermediate faces, waiting geometry records and
+    /// element parameters in a separate temporary stream.
     /// The caller owns that stream and keeps it open until the scene is no longer needed.</summary>
+    /// <remarks>Equal properties of the scene are one <see cref="SceneProperty"/> object: do not change it in place.</remarks>
     /// <param name="stream">The readable, seekable RVT input.</param>
     /// <param name="options">The options of the read, including the required model key.</param>
     /// <param name="triangleScratch">An empty, readable, writable, seekable stream distinct from the input
@@ -112,6 +114,7 @@ public static class RvtSceneReader
         if (scratch != null)
         {
             readerOptions.ArchiveSceneGeometry = scratch.ArchiveGeometry;
+            readerOptions.SceneStorage = scratch.Storage;
             readerOptions.ArchiveSceneParameters = scratch.ArchiveParameters;
         }
         var document = RvtDocument.OpenStream(stream, readerOptions);
@@ -327,7 +330,7 @@ public static class RvtSceneReader
             symbols[symbolId] = AddGeometries(scene, symbolMeshes, default, scratch)
                 .Select(mesh => (mesh.GeometryId, MaterialOf(mesh.MaterialId))).ToList();
 
-        var parameters = new SceneParameters(document);
+        var parameters = new SceneParameters(document, shareEqual: scratch != null);
         var typeSets = new Dictionary<int, int?>();
         var coverage = new Dictionary<MeshCoverage, int>();
         var incomplete = new List<string>(meshes.FamilyGaps);
@@ -678,7 +681,7 @@ public static class RvtSceneReader
     private static int? AddPropertySet(SceneDocument scene, string name, string key, List<SceneProperty> parameters,
         Element? source = null)
     {
-        var properties = new List<SceneProperty>();
+        var properties = new List<SceneProperty>(parameters.Count + (source == null ? 0 : 3));
         AddSourceId("Revit Element ID", source?.SourceElementId);
         AddSourceId("Revit Type ID", source?.SourceTypeId);
         AddSourceId("Revit Host ID", source?.SourceHostId);

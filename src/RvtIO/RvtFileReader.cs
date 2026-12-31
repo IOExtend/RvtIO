@@ -350,6 +350,7 @@ public partial class RvtFileReader
             // The scratch IFC export needs every geometry detail level and export provenance,
             // but no drawing views. This lets the record scan collect block data in the same pass.
             CollectPrintGraphics = !_options.SceneOnly && _options.ArchiveExportGeometry == null,
+            SceneDimensions = _options.SceneOnly ? new DimensionData?[BlockParser.MaxDimensionPoints + 1] : null,
             StaleCopiesRemoved = staleCopiesRemoved,
             FramedPartitions = readFrames,
             IncrementRoutedPartitions = LocalPartitionRoutes(routing.Current, ids),
@@ -360,9 +361,10 @@ public partial class RvtFileReader
         {
             bool archive = state.ReadSourceSceneGeometry || Environment.GetEnvironmentVariable("RVTIO_GEOMETRY_REPLAY_ARCHIVE") == "1";
             if (archive || state.FineCircularEdges || state.KeepSurfaces)
-                state.GrepBlocks = new(archive ? new GeometryReplayArchive(geometryBacking,
+                state.GrepBlocks = new(archive ? new GeometryReplayArchive(_options.SceneStorage ?? geometryBacking,
                     largeSourceRecords: state.ReadSourceSceneGeometry,
-                    sceneMeshFactsOnly: _options.SceneOnly && _options.ArchiveSceneGeometry != null) : null,
+                    sceneMeshFactsOnly: _options.SceneOnly && _options.ArchiveSceneGeometry != null,
+                    outlivesRead: _options.SceneStorage != null) : null,
                     state.FineCircularEdges, state.KeepSurfaces);
         }
         state.GrepBlocks.RecordProjectReferences = projectElementsOnly && elemTableIsExact && wideSchema is null;
@@ -430,6 +432,7 @@ public partial class RvtFileReader
                 && !OperatingSystem.IsBrowser() && !TfBlockDeserializer.RequiresOrderedIdReads
                 && (state.WideSchema == null || state.R22View),
             scannedBlocks: scannedBlocks);
+        if (state.PartitionScratch != null) ElementBuilder.CompactBlockStrings(state);
         // ParseBlocks has finished adding record/block-only IDs. The scalar walk and
         // geometry recovery only read that set; neither consumes the scanned strings.
         // Snapshot the ID set: the background geometry decode still runs while the scan reads it.
@@ -1145,6 +1148,7 @@ public partial class RvtFileReader
 
         LogPhase("Parameter keys remapped");
         if (!releasePartitions) ApplyWallFunctions();
+        state.KeepKnownScheduleRefs();
 
         // of the releases other than 2022 a file lists the elements of its element table only (the record and stream heuristics
         // also find ids of the loaded families' own documents); a family in the 2022 layout, none of whose ids needs more than 32 bits, builds the others apart
@@ -1178,6 +1182,12 @@ public partial class RvtFileReader
                 && !state.Records.ContainsKey(familySymbolId))
                 state.BlockOnlyIds.Add(familySymbolId);
 
+        if (releasePartitions && state.PartitionScratch != null)
+        {
+            state.ReleaseUnusedWalkRows();
+            FramedElementTypes.KeepRootAnswers(retainedTypes, state);
+        }
+
         long elementJobs = (long)state.ElemTable.Count + extraRecordIds.Count + state.BlockOnlyIds.Count;
         long elementsBuilt = 0;
         int archivedElements = 0;
@@ -1192,13 +1202,41 @@ public partial class RvtFileReader
         var buildClock = progress == null ? null : System.Diagnostics.Stopwatch.StartNew();
         if (elementJobs > 0) progress?.Report(new("build-model", 0, elementJobs));
 
+        // Nothing but the walk over the references of the elements and the repair of the wall functions asks for the record of a
+        // built element of the table: with both noted here it goes at once, and the elements take the place of the records.
+        var wallFunctionFallbacks = archivedParameterReferences != null && releasePartitions && state.PartitionScratch != null
+            && ElementBuilder.SymbolDiagPath == null && CaptureRecordWalk == null ? new HashSet<uint>() : null;
+        uint recordOwner = 0;
+        bool keepRecord = false;
+        Action<long> noteReference = id =>
+        {
+            if (id > int.MaxValue) keepRecord = true;
+            else if (id > 0 && NeedsProjectReference(state, (uint)id, recordOwner)) archivedParameterReferences!.Add((int)id);
+        };
+
+        void ReleaseRecord(Element element)
+        {
+            uint id = (uint)element.Id;
+            if (element.Id <= 0 || !state.ElemTable.ContainsKey(id) || familyContent?.ContainsKey(id) == true
+                || !state.Records.TryGetValue(id, out var record)) return;
+            recordOwner = id;
+            keepRecord = false;
+            record.VisitProjectReferences(noteReference);
+            if (keepRecord) return;
+            if (ElementBuilder.HasWallFunctionBodyFallback(record)) wallFunctionFallbacks!.Add(id);
+            state.Records.Remove(id);
+        }
+
         void ArchiveBuiltElement(Element element)
         {
             long geometryStart = traceBuild ? Stopwatch.GetTimestamp() : 0;
             archiveGeometry?.Invoke(element);
             long parameterStart = traceBuild ? Stopwatch.GetTimestamp() : 0;
             if (archivedParameterReferences != null)
+            {
                 CollectParameterReferences(state, element, archivedParameterReferences);
+                if (wallFunctionFallbacks != null) ReleaseRecord(element);
+            }
             archiveParameters?.Invoke(element);
             if (traceBuild)
             {
@@ -1404,7 +1442,7 @@ public partial class RvtFileReader
         if (releaseRecordWalkTables)
         {
             if (!releasePartitions) earlyLocation = ReadLocation(recordLocationLog);
-            state.ReleaseRecordWalkTables();
+            state.ReleaseRecordWalkTables(wallFunctionFallbacks);
         }
         const int finalizationPasses = 7;
         int completedFinalizationPasses = 0;
@@ -2127,8 +2165,8 @@ public partial class RvtFileReader
         }
         foreach (var (id, category) in index.HeaderCategories) state.HeaderCategories[Key(id)] = category;
         foreach (var (id, option) in index.HeaderDesignOptions)
-            state.HeaderDesignOptions[Key(id)] = option is long value && ids != null ? ids.Key(value)
-                : option is >= int.MinValue and <= int.MaxValue ? (int)option : null;
+            state.SetHeaderDesignOption(Key(id), option is long value && ids != null ? ids.Key(value)
+                : option is >= int.MinValue and <= int.MaxValue ? (int)option : null);
         foreach (var (id, box) in index.HeaderBoundingBoxes) state.HeaderBoundingBoxes[Key(id)] = box;
         foreach (var (id, classId) in index.RootClasses) state.NativeRootClassNames[Key(id)] = schema.Get(classId)!.Name;
         int walked = 0, exact = 0;
@@ -2357,7 +2395,7 @@ public partial class RvtFileReader
                 && (geometry.Faces.Count > 0 || !encoded.IsEmpty)
                 && state.ElemTable.ContainsKey((uint)owner)
                 && state.HeaderCategories.TryGetValue((uint)owner, out var category) && category is int categoryId
-                && state.HeaderDesignOptions.GetValueOrDefault((uint)owner) == -1
+                && state.HeaderDesignOption((uint)owner) == -1
                 && state.NativeRootClassNames.TryGetValue((uint)owner, out string? className)
                 && previewSchema!.ByName(className) is { } rootClass && !previewSchema.IsSubclassOf(rootClass.Id, previewSymbol.Id)
                 && state.NativeParams.TryGetValue((uint)owner, out var native)
@@ -3602,7 +3640,8 @@ public partial class RvtFileReader
     {
         if (classId != 2050) return;
         bool hasStyle = state.GraphicsStyles.TryGetValue(owner, out var old);
-        bool hasPen = state.GraphicsStylePens.TryGetValue(owner, out var oldPen);
+        // Only a drawing takes the pens.
+        bool hasPen = state.GraphicsStylePens.TryGetValue(owner, out var oldPen) || state.SceneOnly;
         int category = 0, styleOwner = 0, type = 0, pen = 0, color = 0, pattern = 0, material = 0;
         bool read = (!hasStyle || !hasPen) && start >= 0 && start <= data.Length - 4
             && LittleEndianBytes.U32(data, start) == owner
@@ -3611,6 +3650,7 @@ public partial class RvtFileReader
         state.GraphicsStyles[owner] = hasStyle
             ? (old.BlockCount + 1, null, 0)
             : (1, read ? material : null, read ? category : 0);
+        if (state.SceneOnly) return;
         state.GraphicsStylePens[owner] = hasPen
             ? (oldPen.BlockCount + 1, null, null, null, null, null, null)
             : (1, read ? category : null, read ? styleOwner : null, read ? type : null,
@@ -4493,7 +4533,7 @@ public partial class RvtFileReader
             state.NativeParams.TryGetValue(owner, out var native);
             if ((state.ElemClassIdx.TryGetValue(owner, out ushort classHint) && classHint != 1012)
                 || (native?.Fields.GetValueOrDefault(typeField) ?? 0) > 0
-                || state.WalkedElementClassRoots.GetValueOrDefault(owner)?.BlockCount != schedule.Count())
+                || state.WalkedElementClassRoots.GetValueOrDefault(owner).BlockCount != schedule.Count())
                 continue;
 
             // Copies cannot seed a unique class hint, but they can each prove the
@@ -5720,6 +5760,7 @@ public partial class RvtFileReader
             if (framedBlocks) ParseFramedBlocks(state, collectBlockOnlyIds, pending, repeatOfFirstPass: !collectBlockOnlyIds);
             Scan(nonRecordScan);
             Scan(recordScan);
+            pending.TrimExcess();
             return pending;
 
             void Scan(IReadOnlyList<byte[]> chunks)

@@ -34,7 +34,7 @@ public partial class RvtFileReader
         }
 
         ((int First, int Second) Tags, CurveDriverData Axis)? TrimInput(uint owner) =>
-            state.OwnWallBaseFaces.TryGetValue(owner, out var table) &&
+            !state.SceneOnly && state.OwnWallBaseFaces.TryGetValue(owner, out var table) &&
             state.OwnWallCutoutSteps.TryGetValue(owner, out var location) &&
             location is { BlockCount: 1, Axis: { IsArc: false, EndParams.Length: 2 } axis } &&
             TfBlockDeserializer.SelectOwnWallSideTags(table) is { } tags ? (tags, axis) : null;

@@ -28,6 +28,9 @@ API between minor releases.
 ### Changed
 
 - Full JSON dumps (`--json-full` and `--full-json`) omit indentation by default. Add `--json-indent` for the previous formatting; JSON values and order are unchanged (#491).
+- Building a scene keeps less in memory: tables only the record walk needs are released after it, elements create their part and
+  location fields when these are used, equal properties, shapes and transforms are shared, and with scratch storage the geometry
+  waits there. The elements, geometry and exports stay the same.
 
 ### Fixed
 

@@ -34,7 +34,7 @@ internal class ParsingState : JsonReadFacts
 
     /// <summary>The placements of the instances of the read: instances that stand at the same place hold one
     /// <see cref="Model.PlacementMatrix"/> (a model places very many symbols and most of them repeat a few hundred turns).</summary>
-    internal Model.PlacementMatrix.Pool Placements { get; } = new();
+    internal Model.PlacementMatrix.Pool Placements { get; private set; } = new();
 
     /// <summary>The directions of the straight curves of the read: curves that run the same way hold one
     /// <see cref="Model.DirectionVector"/>.</summary>
@@ -224,8 +224,20 @@ internal class ParsingState : JsonReadFacts
     // Categories proved by the current project's own framed header and a compatible root.
     internal Dictionary<uint, int?> CurrentFramedCategories { get; } = new();
 
-    /// <summary>ElementHeader.m_designOptionId per element id (files with 64-bit ids; null: the records of the id disagree).</summary>
+    /// <summary>ElementHeader.m_designOptionId per element id (null: the records of the id disagree). An id of
+    /// <see cref="HeaderCategories"/> that is not here has none (-1), as nearly every element has: read it with
+    /// <see cref="HeaderDesignOption"/>.</summary>
     public Dictionary<uint, int?> HeaderDesignOptions { get; private set; } = new();
+
+    /// <summary>The design option the header of the element names, -1 for none, null when no header was read or its records disagree.</summary>
+    internal int? HeaderDesignOption(uint id) => HeaderDesignOptions.TryGetValue(id, out int? option) ? option
+        : HeaderCategories.ContainsKey(id) ? -1 : null;
+
+    internal void SetHeaderDesignOption(uint id, int? option)
+    {
+        if (option == -1) HeaderDesignOptions.Remove(id);
+        else HeaderDesignOptions[id] = option;
+    }
 
     /// <summary>The axis-aligned outline the ElementHeader of the element's records stores (see <see cref="Parsing.ElementHeaderCategory"/>):
     /// a verdict when the records agree it is there or agree there is none, null when they disagree or no record was read.</summary>
@@ -238,7 +250,6 @@ internal class ParsingState : JsonReadFacts
     {
         int records = Records.Count;
         HeaderCategories.EnsureCapacity(records);
-        HeaderDesignOptions.EnsureCapacity(records);
         HeaderBoundingBoxes.EnsureCapacity(records);
     }
 
@@ -318,6 +329,9 @@ internal class ParsingState : JsonReadFacts
     public Dictionary<uint, List<double>> ElemDoubles { get; set; } = new();
     public Dictionary<uint, Dictionary<int, double>> ElemBipDoubles { get; set; } = new();
     public Dictionary<uint, Dictionary<uint, string>> ElemParamStrings { get; set; } = new();
+    /// <summary>The distinct texts of <see cref="ElemParamStrings"/> while the blocks are scanned: millions of values of a large
+    /// model repeat a few hundred texts.</summary>
+    internal HashSet<string> ParamTexts { get; } = new(StringComparer.Ordinal);
     public Dictionary<uint, Dictionary<int, int>> ElemBipInts { get; set; } = new();
     internal ElementValueStore<int, double>? StoredBipDoubles { get; private set; }
     private ElementValueStore<int, int>? storedBipInts;
@@ -353,16 +367,59 @@ internal class ParsingState : JsonReadFacts
     /// <summary>Drops the tables of the record walk that the finalization does not read: the strings of the records, the
     /// records themselves, and the ids and routes the walk used to choose what to read. The names of the parameter definitions
     /// and the one fact the finalization reads from the records are kept. Only for a read that keeps no state after it returns,
-    /// once every element is built and when no second finalization follows.</summary>
-    internal void ReleaseRecordWalkTables()
+    /// once every element is built and when no second finalization follows. <paramref name="wallFunctionFallbacks"/>: the same
+    /// fact of the records that went before.</summary>
+    internal void ReleaseRecordWalkTables(HashSet<uint>? wallFunctionFallbacks = null)
     {
         SceneParameterNames ??= Parsing.ElementBuilder.CollectParameterDefinitionNames(this);
         WallFunctionBodyFallbacks = Parsing.ElementBuilder.WallFunctionBodyFallbacks(this);
+        if (wallFunctionFallbacks != null) WallFunctionBodyFallbacks.UnionWith(wallFunctionFallbacks);
         ElemStrings = new();
         ElemScanStrings = new();
         Records = new();
+        // The elements hold their placements; the pool only finds equal ones while they are built.
+        Placements = new();
         if (RecordsNotReferredTo != null) RecordsNotReferredTo = new();
         TableRoutedPartitions = null;
+    }
+
+    /// <summary>A scene asks a dimension only how many points it has: one object without coordinates per count. Null outside a scene read.</summary>
+    internal Model.DimensionData?[]? SceneDimensions { get; init; }
+
+    /// <summary>Drops, before the elements are built, the rows of the walk's tables that no later reader can use: these tables
+    /// have a row for nearly every record. Only for a read that keeps no state after it returns.</summary>
+    internal void ReleaseUnusedWalkRows()
+    {
+        // The later readers ask for the one root of one of these classes. A row that is not there gives the same answer.
+        foreach (var (id, root) in ComputedSymbolTargetClasses)
+            if (root is not { BlockCount: 1, ClassId: 361 or 1772 or 1794 or 1829 or 3524 }) ComputedSymbolTargetClasses.Remove(id);
+        ComputedSymbolTargetClasses.TrimExcess();
+        // Only the one named root of a type gives a name.
+        foreach (var (id, type) in CorniceTypeNames)
+            if (type.BlockCount != 1 || string.IsNullOrWhiteSpace(type.Name)) CorniceTypeNames.Remove(id);
+        CorniceTypeNames.TrimExcess();
+        // An instance has its placement in two records and in its geometry block: one array for all when the numbers are the same.
+        foreach (var (id, placement) in FamilyInstanceTransforms)
+        {
+            if (ComputedFamilySymbols.TryGetValue(id, out var computed) && computed.Symbol?.Transform is { } transform
+                && System.Runtime.InteropServices.MemoryMarshal.AsBytes(transform.AsSpan()).SequenceEqual(
+                    System.Runtime.InteropServices.MemoryMarshal.AsBytes(placement.Trf.AsSpan())))
+                placement.Trf = transform;
+            GrepBlocks.ShareTransform(id, placement.Trf);
+        }
+        // KeepKnownScheduleRefs has asked the last question.
+        AllKnownIds = new();
+    }
+
+    /// <summary>Clears the schedule references of the spaces that name no known id.</summary>
+    internal void KeepKnownScheduleRefs()
+    {
+        int Known(int id) => id > 0 && AllKnownIds.Contains((uint)id) ? id : 0;
+        foreach (uint space in HvacScheduleRefs.Keys)
+        {
+            var (power, occupancy, lighting) = HvacScheduleRefs[space];
+            HvacScheduleRefs[space] = (Known(power), Known(occupancy), Known(lighting));
+        }
     }
 
     internal void ReleaseElementBuildInputs()
@@ -833,7 +890,7 @@ internal class ParsingState : JsonReadFacts
     /// <summary>The framed root count when available, otherwise the native schema seed.</summary>
     internal StairComponentSource.ElementClassRoot? StairClassRoot(uint id) =>
         WalkedElementClassRoots.TryGetValue(id, out var walked) ? walked
-        : OwnedElementClassRoots.TryGetValue(id, out var seeded) ? seeded : null;
+        : OwnedElementClassRoots.TryGetValue(id, out var seeded) ? seeded : (StairComponentSource.ElementClassRoot?)null;
     internal bool IsParameterElement(uint id) => OwnedElementClassRoots.TryGetValue(id, out var root)
         && root.BlockCount == 1 && root.ClassId is ushort cls && TfBlockDeserializer.IsSubclassOf(cls, 2870);
     public Dictionary<uint, (int BlockCount, int? StairId)> RailingStairHostRoots { get; } = new();

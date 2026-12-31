@@ -183,7 +183,8 @@ public class ElementHeaderCategoryTests
         RvtFileReader.RunTfStreamWalk(state);
 
         Assert.Equal(new Dictionary<uint, int?> { [51] = -2000011, [52] = -2000035 }, state.HeaderCategories);
-        Assert.Equal([51u, 52u], state.HeaderDesignOptions.Keys.Order());
+        Assert.Empty(state.HeaderDesignOptions);
+        Assert.Equal([null, -1, -1], new uint[] { 50, 51, 52 }.Select(state.HeaderDesignOption));
     }
 
     [Fact]

@@ -75,7 +75,7 @@ public class DerivedInstanceParamsTests
             Assert.Equal(before.Concat(added), element.Parameters.Select(p => p.Id));
             for (int k = 0; k < 3; k++)
                 Assert.Equal((present & 1 << k) != 0 ? 9.0 : estimates[k].Value, Value(element, estimates[k].Id));
-            Assert.Equal(added.Length == 0 ? null : added.ToHashSet(), element.BoundingBoxDimensionParamIds);
+            Assert.Equal(added.Length == 0 ? null : added, element.BoundingBoxDimensionParamIds);
         }
     }
 

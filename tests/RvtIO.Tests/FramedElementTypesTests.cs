@@ -9,6 +9,20 @@ namespace RvtIO.Tests;
 public class FramedElementTypesTests
 {
     [Theory]
+    [InlineData(2026, false)]
+    [InlineData(2027, true)]
+    public void RootAnswersStayForAFileOfRevit2027WhoseApiValuesAskForThem(int release, bool stays)
+    {
+        var schema = new FileSchema(new SchemaDocument());
+        typeof(FileSchema).GetProperty(nameof(FileSchema.Release), System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .SetValue(schema, release);
+        var state = new ParsingState { WideSchema = schema, R22View = true };
+        state.NativeParamsFromRootClass.Add(10);
+        FramedElementTypes.KeepRootAnswers(null, state);
+        Assert.Equal(stays, state.NativeParamsFromRootClass.Contains(10));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void ScratchTypeSourcesSurviveReleaseWithoutReadingDuringPreparation(bool crossesSegments)
@@ -680,7 +694,13 @@ public class FramedElementTypesTests
             var entities = new Dictionary<Guid, SchemaField[]?>();
             var retained = FramedElementTypes.Prepare(_schema, entities, _frames, state, typePartitions, recoverUnanchoredTypes);
             var copy = element.ShallowCopy();
+            // A scene read keeps of these ids only what the retained types can ask for.
+            uint[] fromRoot = [.. state.NativeParamsFromRootClass];
+            state.NativeParamsFromRootClass.Add(uint.MaxValue);
+            FramedElementTypes.KeepRootAnswers(retained, state);
+            Assert.DoesNotContain(uint.MaxValue, state.NativeParamsFromRootClass);
             int lateChanges = retained?.Apply(state, [copy], typePartitions, recoverUnanchoredTypes) ?? 0;
+            state.NativeParamsFromRootClass.UnionWith(fromRoot);
             Assert.Equal(FramedElementTypes.Apply(_schema, entities, _frames, state, [element], typePartitions, recoverUnanchoredTypes), lateChanges);
             Assert.Equal(element.TypeId, copy.TypeId);
             return ids.SourceId(element.TypeId);

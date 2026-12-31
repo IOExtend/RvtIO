@@ -725,7 +725,7 @@ public class OwnElementClassTests
         Assert.Equal(3524, state.ElemClassIdx[123]);
         Assert.Equal(-2000011, element.CategoryId);
         // the own class is still only read from a unique, verified root
-        Assert.Equal(copies == 1 && tableOwner ? (ushort?)3524 : null, state.WalkedElementClassRoots.GetValueOrDefault(123u)?.ClassId);
+        Assert.Equal(copies == 1 && tableOwner ? (ushort?)3524 : null, state.WalkedElementClassRoots.GetValueOrDefault(123u).ClassId);
     }
 
     [Fact]

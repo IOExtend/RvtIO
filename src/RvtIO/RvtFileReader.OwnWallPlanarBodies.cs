@@ -56,7 +56,8 @@ public partial class RvtFileReader
                 groups![index] = TfBlockDeserializer.SelectOwnPostCutFaceGroups(graph,
                     bodyResult.Body.Faces.Select(face => face.SourceFace).ToArray());
             }
-            if (graph != null && grepCounts[owner] == 1 && bodyResult.Body is { } trimmedBody
+            // Only the IFC export takes the trimmed axis.
+            if (!state.SceneOnly && graph != null && grepCounts[owner] == 1 && bodyResult.Body is { } trimmedBody
                 && state.OwnWallBaseFaces.TryGetValue(owner, out var baseFaces)
                 && state.OwnWallCutoutSteps.TryGetValue(owner, out var location) && location.BlockCount == 1
                 && location.Axis is { } locationAxis)

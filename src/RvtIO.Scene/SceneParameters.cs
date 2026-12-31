@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.InteropServices;
 using IOScene;
 using RvtIO.BuiltIns;
 using RvtIO.Compact;
@@ -13,10 +14,15 @@ namespace RvtIO.Scene;
 internal sealed class SceneParameters
 {
     private readonly RvtDocument _document;
+    private readonly Dictionary<(int Id, string Name, string Text), SceneProperty>? _shared;
 
-    internal SceneParameters(RvtDocument document)
+    /// <param name="document">The document.</param>
+    /// <param name="shareEqual">Nearly all properties of a large model repeat, and each would hold its own object, key and text.
+    /// Equal properties are one object then, for reads into scratch, made for models that hardly fit in memory.</param>
+    internal SceneParameters(RvtDocument document, bool shareEqual = false)
     {
         _document = document;
+        _shared = shareEqual ? new() : null;
 #if !RVTIO_NATIVE_CORE
         _gate = CompactValueGate.ForLayout(document.RawData.GeometryUndecoded);
 #endif
@@ -50,12 +56,15 @@ internal sealed class SceneParameters
     internal List<SceneProperty> Read(Element element, bool isType)
     {
         var properties = new List<SceneProperty>();
-        void Add(int id, string name, string text) => properties.Add(new SceneProperty
+        void Add(int id, string name, string text)
         {
-            Name = name,
-            Key = id < 0 ? "revit:bip:" + id.ToString(CultureInfo.InvariantCulture) : null,
-            Value = SceneValue.FromText(text),
-        });
+            if (_shared == null) properties.Add(Property(id, name, text));
+            else
+            {
+                ref var property = ref CollectionsMarshal.GetValueRefOrAddDefault(_shared, (id, name, text), out _);
+                properties.Add(property ??= Property(id, name, text));
+            }
+        }
 
         // Built-in parameters can share a caption and a text, and each has its own key. Only a repeated entry of one of them is left out.
         var written = new HashSet<(int Id, string Text)>();
@@ -143,6 +152,13 @@ internal sealed class SceneParameters
     // and, with references, not one that keeps its offset position.
     private static bool PlacementAllowsHostHeights(Element element) => element.InstanceIsAdaptiveComponent != true
         && !(element.InstanceReferenceCount is > 0 && element.InstanceUsesOffsetPosition == true);
+
+    private static SceneProperty Property(int id, string name, string text) => new()
+    {
+        Name = name,
+        Key = id < 0 ? "revit:bip:" + id.ToString(CultureInfo.InvariantCulture) : null,
+        Value = SceneValue.FromText(text),
+    };
 
     /// <summary>The caption Revit shows, else the name the reader has; null for a parameter of the file whose name is not known.</summary>
     private string? Caption(Parameter parameter)

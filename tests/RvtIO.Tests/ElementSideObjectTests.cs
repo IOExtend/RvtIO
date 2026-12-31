@@ -11,6 +11,14 @@ public class ElementSideObjectTests
     private static readonly string[] SideObjects =
         ["_view", "_detail", "_planGraphics", "_structure", "_material", "_hostType", "_familySymbol", "_detailLevel", "_rare", "_sourceIds", "_sparse"];
 
+    // One reference of the element holds all of them but the last.
+    private static object? SideObject(Element element, string name) => typeof(Element)
+        .GetMember(name, BindingFlags.Instance | BindingFlags.NonPublic).Single() switch
+        {
+            FieldInfo field => field.GetValue(element),
+            var member => ((PropertyInfo)member).GetValue(element),
+        };
+
     [Fact]
     public void ShallowCopyKeepsRareFieldsAndChangesThemIndependently()
     {
@@ -111,10 +119,16 @@ public class ElementSideObjectTests
             NativeNamedParameters = null,
             CuttingElementIds = null,
             CutOutSteps = null,
+            Layers = null,
+            Transform = null,
+            LevelShells = new Element().LevelShells,
+            LevelSolidCounts = new Element().LevelSolidCounts,
         };
 
-        foreach (string name in SideObjects)
-            Assert.Null(typeof(Element).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(element));
+        foreach (string name in (string[])["_parts", .. SideObjects])
+            Assert.Null(SideObject(element, name));
+        Assert.Equal([null, null, null], element.LevelShells);
+        Assert.Equal([0, 0, 0], element.LevelSolidCounts);
         Assert.False(element.HasSavedOrthographicProjection);
         Assert.False(element.HasShadingAppearance);
         Assert.False(element.HasMediumAlternatives);
@@ -133,7 +147,7 @@ public class ElementSideObjectTests
         var loops = new List<List<double[]>> { new() { new[] { 1.0, 2.0, 3.0 } } };
         var cuts = new List<int> { 4, 5 };
         var steps = new List<(ushort ClassId, int ElementId, bool Cutout)> { (6, 7, true) };
-        var dimensions = new HashSet<int> { 8 };
+        int[] dimensions = new int[] { 8 };
         var named = new[] { (-9, true) };
         var source = new Element
         {
@@ -212,14 +226,21 @@ public class ElementSideObjectTests
             SerializedGroupFamilyLabel = "g",
             NativeTypeId = 10L + int.MaxValue,
             SuperInstanceId = 11,
+            Layers = [],
+            Transform = new(),
+            LevelSolidCounts = [1, 2, 3],
         };
         var copy = source.ShallowCopy();
+        Assert.Same(source.Layers, copy.Layers);
+        Assert.Same(source.Transform, copy.Transform);
+        Assert.Same(source.LevelSolidCounts, copy.LevelSolidCounts);
+        copy.Layers = null;
+        Assert.NotNull(source.Layers);
 
         foreach (string name in SideObjects)
         {
-            var field = typeof(Element).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!;
-            object? original = field.GetValue(source);
-            object? copied = field.GetValue(copy);
+            object? original = SideObject(source, name);
+            object? copied = SideObject(copy, name);
             Assert.NotNull(original);
             Assert.NotNull(copied);
             Assert.NotSame(original, copied);

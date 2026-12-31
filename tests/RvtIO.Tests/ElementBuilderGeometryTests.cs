@@ -1280,6 +1280,22 @@ public class ElementBuilderGeometryTests
     }
 
     [Fact]
+    public void RecordsInTheStorageOfTheSceneAreHeldWithoutACopy()
+    {
+        using var scratch = new PlacementReadStream();
+        var blocks = new GRepBlockStore(new GeometryReplayArchive(new PartitionChunks.Backing(scratch),
+            sceneMeshFactsOnly: true, outlivesRead: true));
+        blocks.Set(1, TriangleAt(2), new PartitionChunks.Block([], 0, 0, null));
+        Assert.True(GRepBlockStore.Kept.TryGet(blocks, 1, keepSourceBytes: true, out var kept));
+
+        var held = GRepBlockStore.Kept.Hold([new(1, kept)]);
+
+        Assert.Equal(0, scratch.BytesRead);
+        Assert.Equal(2d, Assert.Single(held[1].Faces).Vertices[0][0]);
+        Assert.True(scratch.BytesRead > 0);
+    }
+
+    [Fact]
     public void NarrowSceneReusesLocalFacesForDeferredAndClippedPlacements()
     {
         using var scratch = new MemoryStream();

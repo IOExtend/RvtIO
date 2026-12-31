@@ -66,9 +66,10 @@ public class ElementRecordFieldStoreTests
         for (uint id = 1; id <= 5000; id++) state.Records[id] = new ElementRecord { ElemId = id };
         state.ReserveWalkTables();
         Assert.InRange(state.HeaderCategories.EnsureCapacity(0), 5000, 7500);
-        Assert.InRange(state.HeaderDesignOptions.EnsureCapacity(0), 5000, 7500);
         Assert.InRange(state.HeaderBoundingBoxes.EnsureCapacity(0), 5000, 7500);
-        // Roots populate these two tables and their number is not known from the headers.
+        // Few elements have a design option.
+        Assert.InRange(state.HeaderDesignOptions.EnsureCapacity(0), 0, 100);
+        // Roots populate this table and their number is not known from the headers.
         Assert.InRange(state.ComputedSymbolTargetClasses.EnsureCapacity(0), 0, 100);
     }
 
