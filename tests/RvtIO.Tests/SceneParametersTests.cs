@@ -865,14 +865,18 @@ public class SceneParametersTests
     [InlineData(Level, -1, 1.0, 2.0, true, "3352.8 mm")]
     // an opening stores the height between its edges
     [InlineData(Level, Other, 1.0, 2.0, true, "3352.8 mm", "SWallRectOpening")]
+    // an arc wall has the same constraints as a straight one
+    [InlineData(Level, Other, 1.0, 2.0, true, "3962.4 mm", "ArcWall")]
+    // a straight wall that fills a removed opening takes its height from the opening, so the stored height stays
+    [InlineData(Level, Other, 1.0, 2.0, true, "3352.8 mm", "SWall", true)]
     public void HeightOfAWallUpToALevelFollowsTheLevels(int bottom, int top, double baseOffset, double topOffset, bool stored, string? expected,
-        string recordClass = "SWall")
+        string recordClass = "SWall", bool fills = false)
     {
         var upper = Stored(BuiltInParameter.LEVEL_ELEV, 17.0);
         upper.FromNativeFields = stored;
         var wall = new Element
         {
-            Id = 1, CategoryId = (int)BuiltInCategory.OST_Walls, NativeRootClassName = recordClass,
+            Id = 1, CategoryId = (int)BuiltInCategory.OST_Walls, NativeRootClassName = recordClass, FillsRemovedOpening = fills,
             Parameters =
             [
                 Stored(BuiltInParameter.WALL_USER_HEIGHT_PARAM, 11.0),

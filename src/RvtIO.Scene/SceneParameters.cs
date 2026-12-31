@@ -163,9 +163,8 @@ internal sealed partial class SceneParameters
             element.NativeStructuralType != 2 && FamilyOf(element)?.FamilySymbolicRepresentation is not (null or 0),
         // The stored flag of a roof soffit reads unset where Revit shows it set.
         (int)BuiltInParameter.WALL_ATTR_ROOM_BOUNDING => RecordClass(element) != "RoofSoffit",
-        // Up to a level the file keeps the height a wall had without one; Revit shows the one in WallHeight. An opening stores its own.
-        (int)BuiltInParameter.WALL_USER_HEIGHT_PARAM => RecordClass(element) != "SWall" || !element.ReadParameters.Any(parameter =>
-            parameter is { Id: (int)BuiltInParameter.WALL_HEIGHT_TYPE, HasRevitValue: true } && IsStored(parameter)),
+        // Up to a level the file keeps the height a wall had without one; Revit shows the one in WallHeight. An opening and a fill store their own.
+        (int)BuiltInParameter.WALL_USER_HEIGHT_PARAM => !IsWallUpToLevel(element, RecordClass(element), element.ReadParameters),
         // A wall that fills an opening has no attachment.
         (int)BuiltInParameter.WALL_TOP_IS_ATTACHED or (int)BuiltInParameter.WALL_BOTTOM_IS_ATTACHED => !FillsAnOpening(element),
         // The reader holds a default for every family instance; the ones that have it are in Derived.

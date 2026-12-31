@@ -18,7 +18,7 @@ internal sealed partial class SceneParameters
         var values = isType ? TypeValues(element, recordClass)
             : InstanceValues(element, recordClass, parameters).Concat(SolidValues(element, recordClass, parameters)).Concat(StairValues(element))
                 .Concat(PanelValues(element)).Concat(AssemblyValues(element)).Concat(ModelSwitch(element, recordClass, parameters))
-                .Concat(PlacementValues(element, parameters)).Concat(WallHeight(recordClass, parameters));
+                .Concat(PlacementValues(element, parameters)).Concat(WallHeight(element, recordClass, parameters));
         return values.Concat(CoverValues(element));
     }
 
@@ -178,9 +178,9 @@ internal sealed partial class SceneParameters
     }
 
     /// <summary>The height of a wall up to a level, which is the distance between its constraints. Attaching the wall does not change it.</summary>
-    private IEnumerable<(int Id, string? Caption, string Text)> WallHeight(string? recordClass, List<Parameter> parameters)
+    private IEnumerable<(int Id, string? Caption, string Text)> WallHeight(Element element, string? recordClass, List<Parameter> parameters)
     {
-        if (recordClass == "SWall" && Held(BuiltInParameter.WALL_BASE_CONSTRAINT) is int baseLevel && Held(BuiltInParameter.WALL_HEIGHT_TYPE) is int topLevel
+        if (IsWallUpToLevel(element, recordClass, parameters) && Held(BuiltInParameter.WALL_BASE_CONSTRAINT) is int baseLevel && Held(BuiltInParameter.WALL_HEIGHT_TYPE) is int topLevel
             && Held(BuiltInParameter.WALL_BASE_OFFSET) is double baseOffset && Held(BuiltInParameter.WALL_TOP_OFFSET) is double topOffset
             && Elevation(baseLevel) is { } bottom && Elevation(topLevel) is { } top
             && WallHeightWriter.ConstrainedHeight(bottom, baseOffset, top, topOffset) is > 0 and var height && Length(height) is { } text)
@@ -188,6 +188,13 @@ internal sealed partial class SceneParameters
 
         object? Held(BuiltInParameter id) => parameters.Find(parameter => parameter.Id == (int)id && parameter.HasRevitValue && IsStored(parameter))?.Value;
     }
+
+    /// <summary>Whether a straight or arc wall is up to a level, so the height the file stores is not its height. The test
+    /// needs only the top constraint: the stored height is hidden even where the offsets or elevations cannot be read.
+    /// A wall that fills an opening takes its height from the opening.</summary>
+    private bool IsWallUpToLevel(Element element, string? recordClass, IEnumerable<Parameter> parameters) =>
+        recordClass is "SWall" or "ArcWall" && !FillsAnOpening(element)
+        && parameters.Any(parameter => parameter is { Id: (int)BuiltInParameter.WALL_HEIGHT_TYPE, HasRevitValue: true } && IsStored(parameter));
 
     private static string? RoomText(Element room, BuiltInParameter id) =>
         room.ReadParameters.FirstOrDefault(parameter => parameter.Id == (int)id && IsStored(parameter))?.Value is string { Length: > 0 } text ? text : null;
