@@ -8,7 +8,7 @@ namespace RvtIO.Parsing;
 
 internal static partial class ElementBuilder
 {
-    private const ushort CutoutStepClassId = 4137;
+    private const ushort CutoutStepClassId = 4137, CutPairStepClassId = 977, EmbedWallStepClassId = 4138, ShadowCutoutStepClassId = 4155;
 
     /// <summary>The volume of a framing member or column at the Medium detail level, where its section can differ from the drawn one.
     /// That level comes from the decoded blocks, which are at hand only while the element is built.</summary>
@@ -17,9 +17,35 @@ internal static partial class ElementBuilder
         if (!IsMember(element)) return;
         var medium = GeometryAtDetailLevel(element, state, 2);
         if (!ReferenceEquals(medium, element.Geometry))
-            state.MediumMemberVolumes[element.Id] = BrepMeasures.NodeSolidTotalsCurrent(medium, requireUnassignedMeasure: true)?.Volume
-                / BrepMeasures.CubicFeetToCubicMetres;
+            state.MediumMemberVolumes[element.Id] = ClosedBodyVolume(medium);
     }
+
+    /// <summary>
+    /// The volume (feet³, the internal unit) of a body whose closed solids cover every face of its geometry: the sum of its node integrals, or, where those
+    /// are not stored, the volume of its shell of flat faces. Null otherwise. Both detail levels are measured this way, so the Medium
+    /// level is not taken from node integrals of an open shell.
+    /// </summary>
+    internal static double? ClosedBodyVolume(GeometryData? geometry)
+    {
+        if (geometry?.BrepSolids is not { Count: > 0 } solids) return null;
+        var faces = geometry.ReadFaces;
+        if (solids.Any(solid => !solid.IsClosed) || solids.SelectMany(solid => solid.FaceIndices).Distinct().Count() != faces.Count)
+            return null;
+        bool planar = faces.All(face => face.PlaneSurface && !face.CurvedSurface);
+        // An own wall GRep without Geometry node ids is node 0, which keeps no integrals: its one shell of flat faces gives the volume.
+        // Several shells may be a body and a void in it, and a negative node or measure is not a body Revit takes.
+        return BrepMeasures.NodeSolidTotalsCurrent(geometry, requireUnassignedMeasure: true) is { } total
+            ? total.Volume / BrepMeasures.CubicFeetToCubicMetres
+            : planar && solids.Count == 1 && geometry.GhostNodes is not { Count: > 0 } && faces.All(face => face.GeometryNode >= 0)
+                && geometry.NodeMeasures?.Any(measure => measure.Volume < 0) != true ? SolidQuantities.OfAllSolids(geometry)?.Volume : null;
+    }
+
+    /// <summary>
+    /// Whether a step of the cut-out history removes material from its host: an inserted element's cut, or a pair step with another
+    /// host that opens it (CutPairGStep, EmbedWallGStep, ShadowCutoutGStep, as the IFC export reads them). A cleanup join does not.
+    /// </summary>
+    private static bool RemovesMaterial((ushort ClassId, int ElementId, bool Cutout) step) =>
+        step.Cutout || step.ClassId is CutPairStepClassId or EmbedWallStepClassId or ShadowCutoutStepClassId;
 
     private static bool IsMember(Element element) => (BuiltInCategory?)element.CategoryId is
         BuiltInCategory.OST_StructuralFraming or BuiltInCategory.OST_StructuralColumns;
@@ -58,12 +84,7 @@ internal static partial class ElementBuilder
         bool planar = faces.All(face => face.PlaneSurface && !face.CurvedSurface);
         // Null where the history was not decoded, and in a scratch read of the 64-bit layouts: what depends on the cuts stays unknown.
         var cuts = element.CutOutSteps;
-        double? volume = BrepMeasures.NodeSolidTotalsCurrent(geometry, requireUnassignedMeasure: true) is { } total
-            ? total.Volume / BrepMeasures.CubicFeetToCubicMetres
-            // An own wall GRep without Geometry node ids is node 0, which keeps no integrals: its one shell of flat faces gives the volume.
-            // Several shells may be a body and a void in it, and a negative node or measure is not a body Revit takes.
-            : planar && solids.Count == 1 && geometry.GhostNodes is not { Count: > 0 } && faces.All(face => face.GeometryNode >= 0)
-                && geometry.NodeMeasures?.Any(measure => measure.Volume < 0) != true ? SolidQuantities.OfAllSolids(geometry)?.Volume : null;
+        double? volume = ClosedBodyVolume(geometry);
         if (wall)
         {
             // Finalization assigns TypeId after archiving. The stored envelope need not equal the sum of vertically arranged layers.
@@ -76,7 +97,7 @@ internal static partial class ElementBuilder
                 element.SolidSizes = new(volume, width is double validatedWidth ? WallArea(geometry, validatedWidth,
                     evenSidesOnly: cuts == null || cuts.Exists(step => step.Cutout && step.ClassId == CutoutStepClassId)) : null);
         }
-        else if (slab) element.SolidSizes = SlabSizes(geometry, solids, volume, uncut: cuts != null && !cuts.Exists(step => step.Cutout),
+        else if (slab) element.SolidSizes = SlabSizes(geometry, solids, volume, uncut: cuts != null && !cuts.Exists(RemovesMaterial),
             elevations: state.ProjectBasePointElevation() is double z && Math.Abs(z) <= 1e-9);
         else if (member) element.SolidSizes = new(volume)
         {

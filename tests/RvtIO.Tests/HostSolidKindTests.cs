@@ -139,11 +139,46 @@ public class HostSolidKindTests
     }
 
     [Fact]
+    public void MediumVolumeOfAClosedBodyIsItsNodeIntegral()
+    {
+        var geometry = Box();
+        geometry.NodeMeasures = [new MeshNodeMeasure(0, 0, 30)];
+        Assert.Equal(30, ElementBuilder.ClosedBodyVolume(geometry)!.Value, 6);
+    }
+
+    [Fact]
+    public void MediumVolumeOfAClosedBodyWithoutIntegralIsItsShellVolume()
+    {
+        var geometry = Box();
+        geometry.NodeMeasures = null;
+        Assert.Equal(40, ElementBuilder.ClosedBodyVolume(geometry)!.Value, 6);
+    }
+
+    [Fact]
+    public void MediumVolumeOfAnOpenShellIsUnknown()
+    {
+        // The integral of the node is there, but the shell is missing a face: it is not a body.
+        var geometry = Box();
+        geometry.NodeMeasures = [new MeshNodeMeasure(0, 0, 30)];
+        geometry.Faces.RemoveAt(5);
+        geometry.BrepSolids = [new GeoBrepSolid { FaceIndices = [0, 1, 2, 3, 4], IsClosed = false }];
+        Assert.Null(ElementBuilder.ClosedBodyVolume(geometry));
+    }
+
+    [Fact]
     public void MediumVolumeIsReadFromTheMediumBlockOfAMember()
     {
+        // A closed tetrahedron: the body of the Medium level must be a closed shell to have a volume.
         static GRepData Block(double volume) => new()
         {
-            Faces = [new GRepFace { Vertices = [[0, 0, 0], [1, 0, 0], [0, 1, 0]], Origin = [0, 0, 0], XVector = [0, 0, 1] }],
+            Faces =
+            [
+                new GRepFace { Vertices = [[0, 0, 0], [1, 0, 0], [0, 1, 0]], Origin = [0, 0, 0], XVector = [0, 0, 1] },
+                new GRepFace { Vertices = [[0, 0, 0], [1, 0, 0], [0, 0, 1]], Origin = [0, 0, 0], XVector = [0, 0, 1] },
+                new GRepFace { Vertices = [[0, 0, 0], [0, 1, 0], [0, 0, 1]], Origin = [0, 0, 0], XVector = [0, 0, 1] },
+                new GRepFace { Vertices = [[1, 0, 0], [0, 1, 0], [0, 0, 1]], Origin = [0, 0, 0], XVector = [0, 0, 1] },
+            ],
+            Solids = [new GRepSolid { FaceIndices = [0, 1, 2, 3], IsClosed = true }],
             NodeMeasures = [new MeshNodeMeasure(0, 0, volume)],
         };
         var fine = Block(40);

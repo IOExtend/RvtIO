@@ -116,6 +116,24 @@ public class HostSolidTests
         Assert.Null(sizes.Perimeter);
     }
 
+    [Theory]
+    [InlineData((ushort)977, false)]
+    [InlineData((ushort)4138, false)]
+    // a cleanup join leaves the outline of the floor as it is
+    [InlineData((ushort)677, true)]
+    public void SlabWithAPairStepThatOpensItHasNoPerimeter(ushort classId, bool perimeter)
+    {
+        var floor = new Element
+        {
+            Id = 1, NativeRootClassName = "Floor", CategoryId = (int)BuiltInCategory.OST_Floors, Geometry = Box(10, 4, 1, volume: 40),
+            CutOutSteps = [(classId, 2, false)],
+        };
+        ElementBuilder.MeasureHostSolids(floor, new ParsingState());
+        double? expected = perimeter ? 28 : null;
+        double? actual = floor.SolidSizes!.Perimeter is { } length ? Math.Round(length, 6) : null;
+        Assert.Equal(expected, actual);
+    }
+
     [Fact]
     public void FloorWithAHoleHasNoPerimeter()
     {
