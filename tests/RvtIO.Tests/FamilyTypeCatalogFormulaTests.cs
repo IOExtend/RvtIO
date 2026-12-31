@@ -261,6 +261,48 @@ public sealed partial class ParameterFormulaEvaluatorTests
         Assert.Equal(code, Assert.Single(made.Rows).Refusal?.Code);
     }
 
+    // The smallest numbers are not zero: one is only within rounding of the row of zero, as any other noise is.
+    [Theory]
+    [InlineData("0", null)]
+    [InlineData("5e-324", "size_lookup keys within rounding of a row")]
+    [InlineData("-5e-324", "size_lookup keys within rounding of a row")]
+    [InlineData("1e-323", "size_lookup keys within rounding of a row")]
+    public void ALookupOfTheSmallestNumberIsNotThatOfZero(string cell, string? refusal)
+    {
+        var formula = Call(21, new Str("sizes"), new Str("Width"), new Num(3), new Ref(In));
+        var (made, _) = Formulated(formula, 0, 4, cell, tables: [new("sizes", ["Name", "Key", "Width"], [["one", 0.0, 4.0]])]);
+
+        var row = Assert.Single(made.Rows);
+        Assert.Equal(refusal, row.Refusal?.Detail);
+        if (refusal == null) Assert.Equal(4.0, Given(made, Out));
+    }
+
+    // A product past every number is on no side of a comparison: which branch of the formula it takes is not established.
+    [Theory]
+    [InlineData(Greater, false, 3, "1e-300", 3.0)]
+    [InlineData(Greater, false, 3, "2e-300", 4.0)]
+    [InlineData(Greater, false, 3, "1e10", null)]
+    [InlineData(Greater, false, 3, "-1e10", null)]
+    [InlineData(Less, false, 4, "1e10", null)]
+    [InlineData(Less, true, 3, "1e10", null)]
+    [InlineData(Equal, false, 3, "1e10", null)]
+    public void AComparisonOfANumberPastEveryNumberRefusesTheRow(long comparison, bool mirrored, double savedOut, string cell,
+        double? expected)
+    {
+        var product = new Binary(Multiply, new Num(1e300), new Ref(In));
+        var limit = new Num(1.5);
+        var condition = mirrored ? new Binary(comparison, limit, product) : new Binary(comparison, product, limit);
+        var (made, _) = Formulated(Call(If, condition, new Num(4), new Num(3)), 1e-300, savedOut, cell);
+
+        Assert.Null(made.Error);
+        if (expected is double branch) Assert.Equal(branch, Given(made, Out));
+        else
+        {
+            Assert.Equal("unsupported-construct", Assert.Single(made.Rows).Refusal?.Code);
+            Assert.Empty(made.Added);
+        }
+    }
+
     [Theory]
     [InlineData("1073741823", 2147483646)]
     [InlineData("-1073741824", int.MinValue)]

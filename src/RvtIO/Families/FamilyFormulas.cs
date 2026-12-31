@@ -568,13 +568,17 @@ internal sealed class FamilyFormulas
     /// <summary>A yes or a no, as a yes/no parameter holds it.</summary>
     private static Val Truth(bool holds) => new(holds ? 1 : 0);
 
-    // Halved before the test so that large numbers do not overflow, and never close to a number that is not finite.
+    // The magnitudes are scaled one by one only where their sum overflows, so that small numbers are compared as they are.
+    // Never close to a number that is not finite.
     private static bool Close(double a, double b) => double.IsFinite(a) && double.IsFinite(b)
-        && Math.Abs(a / 2 - b / 2) <= Tolerance * (Math.Abs(a / 2) + Math.Abs(b / 2));
+        && Math.Abs(a - b) <= (Math.Abs(a) + Math.Abs(b) is var sum && double.IsFinite(sum)
+            ? Tolerance * sum : Tolerance * Math.Abs(a) + Tolerance * Math.Abs(b));
 
     // Two numbers that differ by no more than Revit's tolerance are not told apart the way it does: that is not established.
+    // Nor is the order of a number too large to be held.
     private static int Compare(double a, double b)
     {
+        if (!double.IsFinite(a) || !double.IsFinite(b)) throw Unsupported("a comparison of a number that is not finite");
         if (a == b) return 0;
         if (Close(a, b)) throw Unsupported("a comparison within Revit's tolerance");
         return a < b ? -1 : 1;
