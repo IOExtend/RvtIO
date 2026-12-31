@@ -10,9 +10,7 @@ internal sealed partial class SceneParameters
     private IEnumerable<(int Id, string? Caption, string Text)> PlacedValues(Element element, bool isType, string? recordClass, List<Parameter> parameters)
     {
         // A generic model on a driving line keeps its offset with its placement. Framing members of that kind list none.
-        if (!isType && element.FamilyCurveDriver == FamilyCurveDriverKind.Other && element.FamilyDriverCurveClass == "GLine"
-            && element.Placement?.Elevation is { } feet
-            && (CompactHeaderCategory.Of(element) ?? element.CategoryId) == (int)BuiltInCategory.OST_GenericModel
+        if (!isType && IsGenericModelOnALine(element) && element.Placement?.Elevation is { } feet
             && IsSetLength(feet) && Length(feet) is { } offset)
             yield return ((int)BuiltInParameter.INSTANCE_FREE_HOST_OFFSET_PARAM, null, offset);
 
@@ -31,6 +29,12 @@ internal sealed partial class SceneParameters
                 yield return ((int)BuiltInParameter.ANALYTICAL_THERMAL_RESISTANCE, null, Number(resistance, "(m²·K)/W"));
         }
     }
+
+    /// <summary>A generic model on a straight driving line: the offset it keeps is the elevation of its placement, and the
+    /// stored offset of the same row wins over it.</summary>
+    private static bool IsGenericModelOnALine(Element element) =>
+        element.FamilyCurveDriver == FamilyCurveDriverKind.Other && element.FamilyDriverCurveClass == "GLine"
+        && (CompactHeaderCategory.Of(element) ?? element.CategoryId) == (int)BuiltInCategory.OST_GenericModel;
 
     /// <summary>A door or window type that does not store how its thermal properties are defined shows none of them, although
     /// the record keeps the values of a construction.</summary>

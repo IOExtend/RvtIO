@@ -155,7 +155,7 @@ internal sealed partial class SceneParameters
             && element.FamilyCurveDriver == FamilyCurveDriverKind.None && FamilyOf(element)?.FamilyInstancesHaveSill == true
             && PlacementAllowsHostHeights(element),
         (int)BuiltInParameter.INSTANCE_FREE_HOST_OFFSET_PARAM =>
-            element.FamilyCurveDriver == FamilyCurveDriverKind.Generic
+            element.FamilyCurveDriver == FamilyCurveDriverKind.Generic || IsGenericModelOnALine(element)
             || element.FamilyCurveDriver == FamilyCurveDriverKind.None && FamilyOf(element)?.FamilyInstancesHaveHostOffset == true
                 && PlacementAllowsHostHeights(element)
                 && CompactHeaderCategory.Of(element) != (int)BuiltInCategory.OST_StructuralFoundation,

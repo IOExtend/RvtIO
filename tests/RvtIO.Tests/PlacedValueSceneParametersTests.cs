@@ -134,6 +134,25 @@ public class PlacedValueSceneParametersTests
     }
 
     [Theory]
+    // the stored offset of the file is the one Revit shows, and it conflicts with the placement
+    [InlineData(0.5, "152.4 mm")]
+    // an offset that is not set, or none stored, leaves the placement
+    [InlineData(1e30, "609.6 mm")]
+    [InlineData(null, "609.6 mm")]
+    public void StoredOffsetOfAStraightGenericModelWinsOverItsPlacement(double? stored, string expected)
+    {
+        var instance = new Element
+        {
+            Id = 1, NativeRootClassName = "FamilyInstance", CategoryId = (int)BuiltInCategory.OST_GenericModel,
+            FamilyCurveDriver = FamilyCurveDriverKind.Other, FamilyDriverCurveClass = "GLine",
+            Placement = new InstancePlacement(2, -1, -1, -1, false),
+            Parameters = stored is double value ? [Stored(BuiltInParameter.INSTANCE_FREE_HOST_OFFSET_PARAM, value)] : [],
+        };
+
+        Assert.Equal(expected, Read(instance, isType: false).GetValueOrDefault(Key(BuiltInParameter.INSTANCE_FREE_HOST_OFFSET_PARAM)));
+    }
+
+    [Theory]
     [InlineData(true, StorageType.ElementId)]
     [InlineData(false, StorageType.Integer)]
     public void OnlyASceneReadReplacesTheDefaultTopConstraint(bool scene, StorageType expected)
