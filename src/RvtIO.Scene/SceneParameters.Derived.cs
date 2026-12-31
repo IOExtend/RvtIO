@@ -206,10 +206,12 @@ internal sealed partial class SceneParameters
 
     /// <summary>Whether a straight or arc wall is up to a level, so the height the file stores is not its height. The test
     /// needs only the top constraint: the stored height is hidden even where the offsets or elevations cannot be read.
-    /// A wall that fills an opening takes its height from the opening.</summary>
+    /// A wall that fills an opening takes its height from the opening. The authored top constraint counts even where an export
+    /// rule replaced it with another level, so the stored height stays hidden; the height is then not derived from that level.</summary>
     private bool IsWallUpToLevel(Element element, string? recordClass, IEnumerable<Parameter> parameters) =>
         recordClass is "SWall" or "ArcWall" && !FillsAnOpening(element)
-        && parameters.Any(parameter => parameter is { Id: (int)BuiltInParameter.WALL_HEIGHT_TYPE, HasRevitValue: true } && IsStored(parameter));
+        && (element.SerializedUpToLevelId is > 0
+            || parameters.Any(parameter => parameter is { Id: (int)BuiltInParameter.WALL_HEIGHT_TYPE, HasRevitValue: true } && IsStored(parameter)));
 
     private static string? RoomText(Element room, BuiltInParameter id) =>
         room.ReadParameters.FirstOrDefault(parameter => parameter.Id == (int)id && IsStored(parameter))?.Value is string { Length: > 0 } text ? text : null;

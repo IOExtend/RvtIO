@@ -956,6 +956,48 @@ public class SceneParametersTests
     }
 
     [Theory]
+    [InlineData(false, true, "3962.4 mm")]
+    [InlineData(true, true, "3962.4 mm")]
+    [InlineData(false, false, null)]
+    [InlineData(true, false, null)]
+    public void StoredHeightOfAWallWithAReplacedTopIsHiddenInBothReadModes(bool export, bool topPresent, string? expected)
+    {
+        // The stored top names a level that is not in the file. The export rule replaces it with the second level, which has no
+        // elevation, so the height is neither listed nor derived from that level. The authored top still hides the stored height.
+        const int missingTop = 999;
+        int top = topPresent ? Other : missingTop;
+        var wall = new Element
+        {
+            Id = 1, CategoryId = (int)BuiltInCategory.OST_Walls, NativeRootClassName = "SWall",
+            Parameters =
+            [
+                Stored(BuiltInParameter.WALL_USER_HEIGHT_PARAM, 11.0),
+                Reference(BuiltInParameter.WALL_BASE_CONSTRAINT, Level), Stored(BuiltInParameter.WALL_BASE_OFFSET, 1.0),
+                Reference(BuiltInParameter.WALL_HEIGHT_TYPE, top), Stored(BuiltInParameter.WALL_TOP_OFFSET, 2.0),
+            ],
+            References = [Level, Other],
+            SerializedUpToLevelId = top,
+        };
+        var info = new RevitFileInfo
+        {
+            Elements =
+            [
+                wall,
+                new Element { Id = Level, CategoryId = (int)BuiltInCategory.OST_Levels, Parameters = [Stored(BuiltInParameter.LEVEL_ELEV, 5.0)] },
+                new Element { Id = Other, CategoryId = (int)BuiltInCategory.OST_Levels, Parameters = topPresent ? [Stored(BuiltInParameter.LEVEL_ELEV, 17.0)] : [] },
+            ],
+        };
+        if (export)
+        {
+            var byId = info.Elements.ToDictionary(element => element.Id);
+            ElementBuilder.EnrichTypeLevelBips(info, new ParsingState(), byId);
+        }
+
+        Assert.Equal(expected, new SceneParameters(RvtDocument.FromInfo(info)).Read(wall, isType: false)
+            .SingleOrDefault(property => property.Name == "Unconnected Height")?.Value.Text);
+    }
+
+    [Theory]
     [InlineData("ArcWall", 361, false)]
     [InlineData("ArcWall", 361, true)]
     [InlineData("SWall", 3524, false)]
