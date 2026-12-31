@@ -293,6 +293,7 @@ internal static class FamilyEmptyContent
         var dropped = new HashSet<FamilyDimensionRecord>(ReferenceEqualityComparer.Instance);
         var left = new List<FamilyLeftOut>();
         ILookup<int, FamilyDimensionRecord>? byWitness = null;
+        ILookup<int, FamilyReferrer>? outgoing = null, incoming = null;
         foreach (var instance in instances.Where(instance => !instance.Shown && !instance.Pinned))
         {
             if (!symbols.TryGetValue(instance.SymbolId, out var own) || !symbols.TryGetValue(instance.MasterSymbolId, out var master))
@@ -301,6 +302,9 @@ internal static class FamilyEmptyContent
             byWitness ??= records.Dimensions.SelectMany(d => d.References.Select(r => r.ElementId).Distinct(),
                 (dimension, id) => (dimension, id)).ToLookup(entry => entry.id, entry => entry.dimension);
             if (!byWitness.Contains(instance.Id)) continue;
+            // Index the referrers once too: each instance reads only its own rows.
+            outgoing ??= records.Referrers.ToLookup(r => r.RecordId);
+            incoming ??= records.Referrers.ToLookup(r => r.TargetId);
             var named = byWitness[instance.Id];
             var ids = named.Select(d => d.Id).ToHashSet();
             if (!named.All(d => d is { IsAlignment: true, References: [var x, var y], SegmentFlags: [FamilyRules.LockedSegmentFlag],
@@ -314,9 +318,9 @@ internal static class FamilyEmptyContent
                 || records.Associations.Any(a => a.ElementId == instance.Id && a.ElementPropertyId != (long)BuiltInParameter.IS_VISIBLE_PARAM)
                 || records.CutForms.Values.Any(cutters => cutters.Contains(instance.Id))
                 || instances.Any(other => other.Id != instance.Id && (other.HostId == instance.Id || other.Host?.ElementId == instance.Id))
-                || records.Referrers.Any(r => r.RecordId == instance.Id && (r.Field == FamilyRules.SuperInstanceField
-                    || r.Field == "ElementGroupMembership.GroupMembership.m_groupId"))
-                || records.Referrers.Any(r => r.TargetId == instance.Id && r.RecordId != instance.Id && !ids.Contains(r.RecordId))
+                || outgoing[instance.Id].Any(r => r.Field == FamilyRules.SuperInstanceField
+                    || r.Field == "ElementGroupMembership.GroupMembership.m_groupId")
+                || incoming[instance.Id].Any(r => r.RecordId != instance.Id && !ids.Contains(r.RecordId))
                 || records.Extrusions.Any(form => form.PlaneHost?.ElementId == instance.Id)
                 || (records.Revolutions ?? []).Any(form => form.PlaneHost?.ElementId == instance.Id)
                 || (records.Sweeps ?? []).Any(form => form.PathHost?.ElementId == instance.Id))
@@ -347,9 +351,11 @@ internal static class FamilyEmptyContent
             dropped.UnionWith(named);
             left.AddRange(named.SelectMany(d => d.References.Where(r => r.ElementId != instance.Id).Select(r => new FamilyLeftOut(d.Id, r))));
         }
-        return dropped.Count == 0 ? records : Without(records, dropped) with
+        if (dropped.Count == 0) return records;
+        var droppedIds = dropped.Select(d => d.Id).ToHashSet();
+        return Without(records, dropped) with
         {
-            Referrers = [.. records.Referrers.Where(r => dropped.All(d => d.Id != r.RecordId))],
+            Referrers = [.. records.Referrers.Where(r => !droppedIds.Contains(r.RecordId))],
             LeftOut = [.. records.LeftOut, .. left],
         };
     }

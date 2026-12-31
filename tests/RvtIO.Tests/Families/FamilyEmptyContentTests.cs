@@ -314,6 +314,36 @@ public class FamilyEmptyContentTests
         Assert.True(references.Reads < 32 * Count, $"Pruning read {references.Reads} unrelated witnesses.");
     }
 
+    // Many stretched instances, each named by its own locks, beside many referrers that name none of them: each is pruned as one
+    // instance is, and the referrers of a dropped dimension go with it. An instance another element refers to keeps its locks.
+    [Fact]
+    public void ManyStretchedInstancesAmongUnrelatedReferrersArePrunedAsOne()
+    {
+        const int Count = 1000;
+        var records = Stretched();
+        var copies = Enumerable.Range(0, Count).Select(i => 1000 + i).ToArray();
+        FamilyDimensionRecord[] locks = [.. copies.SelectMany((id, i) =>
+            new[] { SyntheticFamily.Alignment(3000 + 2 * i, 0, (2, 0, -1), (id, 1, -1)), SyntheticFamily.Alignment(3001 + 2 * i, 0, (3, 0, -1), (id, 2, -1)) })];
+        var unrelated = Enumerable.Range(0, 8 * Count).Select(i => new FamilyReferrer(5000 + i, "Other", "Other.m_field", 6000 + i)).ToArray();
+        var keeper = new FamilyReferrer(7777, "Other", "Other.m_field", copies[0]);
+        // A row of a lock that is dropped (the second copy's first lock) goes with it.
+        var named = new FamilyReferrer(3002, "Dimension", "Dimension.m_ref", 1);
+        var pruned = FamilyEmptyContent.Prune(records with
+        {
+            Instances = [.. records.Instances!, .. copies.Select(id => Placed(id) with { SymbolId = 67 })],
+            Dimensions = [.. records.Dimensions, .. locks],
+            Referrers = [.. records.Referrers, .. unrelated, keeper, named],
+        });
+
+        // The first copy stays with its locks, the others lose theirs as the one instance does.
+        var kept = locks.Take(2).Select(d => d.Id);
+        Assert.Equal(records.Dimensions.Where(d => d.Id is not (62 or 63)).Select(d => d.Id).Concat(kept),
+            pruned.Dimensions.Select(d => d.Id));
+        Assert.Equal(records.Referrers.Count + unrelated.Length + 1, pruned.Referrers.Count);
+        Assert.Contains(keeper, pruned.Referrers);
+        Assert.DoesNotContain(named, pruned.Referrers);
+    }
+
     private sealed class CountedWitnesses(IReadOnlyList<FamilyReference> source) : IReadOnlyList<FamilyReference>
     {
         public int Reads { get; private set; }
