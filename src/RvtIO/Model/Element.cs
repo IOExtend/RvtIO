@@ -45,6 +45,9 @@ namespace RvtIO.Model
             internal int[]? CopyLevelIds;
             internal bool SceneCopiesUnverified;
             internal Parsing.TfBlockDeserializer.StairRunInput? RunInput;
+            internal Parsing.TfBlockDeserializer.StairLandingInput? LandingInput;
+            internal StairRunTypeFacts? RunType;
+            internal StairLandingTypeFacts? LandingType;
             internal string? OccurrenceName;
             internal List<Parameter>? NameParameters;
             internal int? RailingHostId;
@@ -143,6 +146,7 @@ namespace RvtIO.Model
             internal string? ValidatedMepTypeName;
             internal string? ValidatedMepFamilyName;
             internal int? SerializedMepCurveTypeId;
+            internal ElectricalPanelFacts? SerializedElectricalPanel;
 
             internal MepData ShallowCopy() => (MepData)MemberwiseClone();
         }
@@ -326,10 +330,25 @@ namespace RvtIO.Model
             internal Parsing.JoistSystemData? JoistSystem;
             internal (int First, int Second)? StructuralConnectionTypes;
             internal double? MullionAxisLength;
+            internal double? WideDriveLength;
+            internal double? LocationLength;
+            internal (double? TopRailHeight, bool NoTopRail, bool NoHandrail, bool NoSecondHandrail)? RailingRails;
             internal (double Width, double Height)? CurtainCellSize;
+            internal Parsing.HostSolidSizes? SolidSizes;
             internal (int BaseLevel, double BaseOffset, int TopLevel, double TopOffset)? ColumnLevels;
 
             internal StructureData ShallowCopy() => (StructureData)MemberwiseClone();
+        }
+
+        /// <summary>Quantities measured from the closed solids of a host or a structural member, in internal units; see
+        /// <c>ElementBuilder.MeasureHostSolids</c>.</summary>
+        internal Parsing.HostSolidSizes? SolidSizes
+        {
+            get => _structure?.SolidSizes;
+            set
+            {
+                if (value != null || _structure != null) StructureDataForWrite().SolidSizes = value;
+            }
         }
 
         // Fields of material elements.
@@ -365,6 +384,7 @@ namespace RvtIO.Model
             internal double? ValidatedCeilingTypeThicknessFeet;
             internal double? SceneCeilingTypeThicknessFeet;
             internal string? ValidatedHostTypeLayerSetName;
+            internal (int Profile, int Material)? SerializedSweepType;
 
             internal HostTypeData ShallowCopy() => (HostTypeData)MemberwiseClone();
         }
@@ -832,6 +852,40 @@ namespace RvtIO.Model
             set
             {
                 if (value != null || _structure != null) StructureDataForWrite().MullionAxisLength = value;
+            }
+        }
+
+        /// <summary>Length in feet of the drive curve of a family instance of the wide layout; the narrow one keeps
+        /// <see cref="CurveDriverLineLength"/>, which the exports read.</summary>
+        [JsonIgnore]
+        internal double? WideDriveLength
+        {
+            get => _structure?.WideDriveLength;
+            set
+            {
+                if (value != null || _structure != null) StructureDataForWrite().WideDriveLength = value;
+            }
+        }
+
+        /// <summary>Length in feet of a straight wall or a railing, which keeps no location curve.</summary>
+        [JsonIgnore]
+        internal double? LocationLength
+        {
+            get => _structure?.LocationLength;
+            set
+            {
+                if (value != null || _structure != null) StructureDataForWrite().LocationLength = value;
+            }
+        }
+
+        /// <summary>Top rail height in feet of a railing type, and which of its rails name no type.</summary>
+        [JsonIgnore]
+        internal (double? TopRailHeight, bool NoTopRail, bool NoHandrail, bool NoSecondHandrail)? RailingRails
+        {
+            get => _structure?.RailingRails;
+            set
+            {
+                if (value != null || _structure != null) StructureDataForWrite().RailingRails = value;
             }
         }
 
@@ -2269,6 +2323,28 @@ namespace RvtIO.Model
             set => StairDataForWrite(value is not null)?.RunInput = value;
         }
 
+        /// <summary>What a landing's own record stores of its place in its stair.</summary>
+        [JsonIgnore]
+        internal Parsing.TfBlockDeserializer.StairLandingInput? SerializedStairLandingInput
+        {
+            get => _stairs?.LandingInput;
+            set => StairDataForWrite(value is not null)?.LandingInput = value;
+        }
+
+        [JsonIgnore]
+        internal StairRunTypeFacts? SerializedStairRunType
+        {
+            get => _stairs?.RunType;
+            set => StairDataForWrite(value is not null)?.RunType = value;
+        }
+
+        [JsonIgnore]
+        internal StairLandingTypeFacts? SerializedStairLandingType
+        {
+            get => _stairs?.LandingType;
+            set => StairDataForWrite(value is not null)?.LandingType = value;
+        }
+
         /// <summary>Native IDS_STAIR instance name from the saved locale's resource,
         /// admitted only for a complete own native stair/type/core. Not the type Name.</summary>
         [JsonIgnore]
@@ -2383,6 +2459,17 @@ namespace RvtIO.Model
             set
             {
                 if (value != null || _hostType != null) HostTypeDataForWrite().SerializedHostTypeShellLayers = value;
+            }
+        }
+
+        /// <summary>SweepHostAttr.m_profileId and Symbol.m_renderStyleId of a gutter, fascia or slab edge type.</summary>
+        [JsonIgnore]
+        internal (int Profile, int Material)? SerializedSweepType
+        {
+            get => _hostType?.SerializedSweepType;
+            set
+            {
+                if (value != null || _hostType != null) HostTypeDataForWrite().SerializedSweepType = value;
             }
         }
 
@@ -2506,6 +2593,20 @@ namespace RvtIO.Model
             set => WritePacked(Present.SerializedGroupId, ref _serializedGroupId, value);
         }
 
+        /// <summary>ElectricalFamInstDesignPropertyManager's own numbers, which only electrical equipment keeps.</summary>
+        internal sealed record ElectricalPanelFacts(int CircuitNumbering, double ApparentLoad, double DemandLoad,
+            double ApparentCurrent, double DemandCurrent);
+
+        [JsonIgnore]
+        internal ElectricalPanelFacts? SerializedElectricalPanel
+        {
+            get => _mep?.SerializedElectricalPanel;
+            set
+            {
+                if (value != null || _mep != null) (_mep ??= new()).SerializedElectricalPanel = value;
+            }
+        }
+
         /// <summary>FamInstDesignPropertyManager.m_idRoom of a family instance: the room it is in.</summary>
         [JsonIgnore]
         internal int? SerializedRoomId
@@ -2574,6 +2675,14 @@ namespace RvtIO.Model
             get => _stairs?.MinInsideTreadFeet;
             set => StairDataForWrite(value is not null)?.MinInsideTreadFeet = value;
         }
+
+        /// <summary>StairsRunType's own fields in feet and element ids; the thickness of a tread or riser it has not is 0.</summary>
+        internal sealed record StairRunTypeFacts(bool Monolithic, double StructuralDepth, int Material, int Underside,
+            int NosingPlacement, int NosingProfile, int TreadProfile, int RiserProfile, int TreadMaterial, int RiserMaterial,
+            double TreadThickness, double RiserThickness);
+
+        /// <summary>StairsLandingType's own fields, the thickness in feet.</summary>
+        internal sealed record StairLandingTypeFacts(bool Monolithic, double Thickness, int Material, bool SameAsRun);
 
         /// <summary>StairsRunType.m_nosingLength in feet (own stairs run type root).</summary>
         [JsonIgnore]

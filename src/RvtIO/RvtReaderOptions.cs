@@ -132,6 +132,8 @@ public class RvtReaderOptions
     public Func<Stream>? CreatePartitionScratch { get; set; }
 
     internal bool SceneOnly { get; set; }
+    // Scene quantities are also needed in shared reads that cannot use the scene-only shortcuts.
+    internal bool ReadSceneHostQuantities { get; set; }
 
     internal Func<int, int, RvtIO.Internal.GRepData, bool>? PreviewOwnGeometry { get; set; }
     internal bool ReadSourceSceneGeometry { get; set; }

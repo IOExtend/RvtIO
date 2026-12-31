@@ -402,6 +402,9 @@ internal sealed partial class SceneParameters
         [((int)BuiltInParameter.AUTO_JOIN_CONDITION_WALL, 4)] = "Border and Horizontal Grid Continuous",
         [((int)BuiltInParameter.ANALYTICAL_DEFINE_THERMAL_PROPERTIES_BY, 0)] = "Building Type",
         [((int)BuiltInParameter.ANALYTICAL_DEFINE_THERMAL_PROPERTIES_BY, 1)] = "Schematic Type",
+        [((int)BuiltInParameter.STRUCTURAL_SECTION_SHAPE, 0)] = "Not Defined",
+        [((int)BuiltInParameter.STRUCTURAL_SECTION_SHAPE, 14)] = "Rectangular HSS",
+        [((int)BuiltInParameter.STRUCTURAL_SECTION_SHAPE, 31)] = "Rectangle",
         [((int)BuiltInParameter.MULLION_POSITION, -3)] = "Perpendicular to Face",
         [((int)BuiltInParameter.MULLION_PROFILE, -3)] = "System Mullion Profile: Rectangular",
         [((int)BuiltInParameter.MULLION_PROFILE, -1)] = "Default",
@@ -446,5 +449,11 @@ internal sealed partial class SceneParameters
         [((int)BuiltInParameter.RBS_CURVE_VERT_OFFSET_PARAM, 1)] = "Bottom",
         [((int)BuiltInParameter.RBS_CURVE_HOR_OFFSET_PARAM, 0)] = "Center",
         [((int)BuiltInParameter.ROOF_RAFTER_OR_TRUSS_PARAM, 0)] = "Truss",
+        [((int)BuiltInParameter.RBS_ELEC_CIRCUIT_NUMBERING_TYPE, 1)] = "Default",
+        [((int)BuiltInParameter.STAIRS_RUNTYPE_UNDERSIDE_SURFACE_TYPE, 1)] = "Smooth",
+        [((int)BuiltInParameter.STAIRS_TRISERTYPE_NOSING_PLACEMENT, 0)] = "Front Only",
+        [((int)BuiltInParameter.STAIRS_TRISERTYPE_NOSING_PROFILE, -1)] = "Default",
+        [((int)BuiltInParameter.STAIRS_TRISERTYPE_TREAD_PROFILE, -1)] = "Default",
+        [((int)BuiltInParameter.STAIRS_TRISERTYPE_RISER_PROFILE, -1)] = "Default",
     };
 }

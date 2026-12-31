@@ -87,6 +87,21 @@ API between minor releases.
     sketch plane;
   - the elevation from the level and the offset from the host of a family instance, for the categories compared with Revit;
   - the rebar covers of a host, the classification number and the light source of a family.
+- A scene lists these values too, each only where it follows exactly from what the file stores:
+  - `Volume` of walls, floors, ceilings and flat-faced roofs, framing members and columns, `Area` of straight walls, `Area` and
+    `Perimeter` of flat floors and ceilings, and `Thickness`, `Elevation at Top` and `Elevation at Bottom` of flat floors, measured
+    from their closed solids where the file stores none;
+  - `Section Shape` of framing members and columns, and the length of a framing member (Revit 2022 and 2027);
+  - the length of a straight wall and of a railing, the rails of a railing type that has none, and the attachments of a wall in files
+    with 64-bit ids;
+  - `Schedule Level` of a family instance on a work plane and its elevation from that level;
+  - of stair runs and landings the phases, the risers and treads, the heights and the values of their types, mostly in files of Revit
+    2022;
+  - the circuit numbering, the location and, without any load, the totals of electrical equipment, `Assembly Name` of the members of an
+    assembly, and the profile and material of gutter, fascia and slab edge types.
+- A stair run whose type link names another element of its stair has its own run type (scene).
+- A stair has its `Base Offset` (scene, full JSON), and a wall lists the rows of a curtain grid only when its type is a curtain wall type
+  (scene, full JSON).
 - A family instance lists `Moves With Nearby Elements` only when it refers to no other element or its family is in place (scene).
 - The host of an unhosted family on a work plane is listed as its `Work Plane`, a wall that fills an opening lists no attachment, a roof
   soffit no longer lists its room bounding, and `Classification Number`, `OmniClass Number` and `Apparent Power` follow the release of

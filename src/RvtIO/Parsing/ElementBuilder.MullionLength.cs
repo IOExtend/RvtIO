@@ -56,6 +56,27 @@ internal static partial class ElementBuilder
                 element.CurtainCellSize = (width, height);
     }
 
+    /// <summary>The saved drive line length of a wall and the rails of a railing type.</summary>
+    internal static void ApplySceneCurveFacts(
+        IReadOnlyList<Element> elements, IReadOnlyDictionary<uint, TfBlockDeserializer.NativeParams> nativeParams)
+    {
+        foreach (var element in elements)
+        {
+            if (!nativeParams.TryGetValue((uint)element.Id, out var np)) continue;
+            // The drive line of a straight wall; an arc wall queues none.
+            if (element.NativeRootClassName == "SWall")
+                element.LocationLength = LineLength(np, "87:m_pCrv");
+            // Revit lists the top rail and the handrails only for a railing type of version 6 on.
+            if (np.Fields.TryGetValue("m_baseRailingAttrVersion", out int version) && version >= 6)
+            {
+                double? height = np.DoubleFields.TryGetValue("m_topRailHeight", out double top) && double.IsFinite(top) ? top : null;
+                element.RailingRails = (height, None("m_topRailTypeId"), None("m_primaryHandRailTypeId"), None("m_secondaryHandRailTypeId"));
+            }
+
+            bool None(string field) => np.Fields.TryGetValue(field, out int type) && type == -1;
+        }
+    }
+
     private static double? LineLength(TfBlockDeserializer.NativeParams symbol, string prefix)
     {
         var fields = symbol.DoubleFields;

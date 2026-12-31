@@ -22,6 +22,23 @@ public class NativeSceneFactsTests
         return element;
     }
 
+    [Theory]
+    [InlineData(true, false, new[] { "F90" })]
+    [InlineData(false, false, new[] { "F90" })]
+    // a value of the instances is not the type's
+    [InlineData(true, true, new string[0])]
+    public void FireRatingOfAFamilyTypeIsReadFromItsTable(bool sceneOnly, bool ofInstances, string[] expected)
+    {
+        var type = new Element { Id = 10, CategoryId = -2000014 };
+        var native = new TfBlockDeserializer.NativeParams();
+        native.NamedParams.Add(new(-1001206, "F90", 0, -1, 0, ofInstances, false));
+        var state = new ParsingState();
+        state.NativeParams[10] = native;
+        state.ElemClassIdx[10] = 1829;
+        ElementBuilder.ApplyNativeParams(new RevitFileInfo { Elements = [type] }, state, sceneOnly: sceneOnly);
+        Assert.Equal(expected, type.ReadParameters.Where(parameter => parameter.Id == -1001206 && !parameter.HasNoRevitValue).Select(parameter => parameter.Value));
+    }
+
     private static object? Value(Element element, int id) => element.ReadParameters.SingleOrDefault(parameter => parameter.Id == id)?.Value;
 
     [Theory]

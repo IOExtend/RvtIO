@@ -53,7 +53,7 @@ internal static partial class ElementBuilder
                 || state.StairClassRoot((uint)own.SymbolId.Value) is not { BlockCount: 1, ClassId: 492 }
                 || RailingInputOf(state, (uint)own.SymbolId.Value, 492) is not { BlockCount: 1, Input: { ClassId: 492, LengthFeet: > 0 } source }
                 || source.OwnerId != own.SymbolId || source.RailingId != element.Id
-                || !double.IsFinite(source.LengthFeet.Value)) continue;
+                || !Parameter.IsSetDouble(source.LengthFeet.Value)) continue;
             // Native CURVE_ELEM_LENGTH reads this stored value; a negative value needs the separate
             // path calculator.
             element.ValidatedRailingLengthFeet = source.LengthFeet.Value;

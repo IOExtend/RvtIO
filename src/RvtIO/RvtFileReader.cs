@@ -1182,6 +1182,7 @@ public partial class RvtFileReader
         long elementsBuilt = 0;
         int archivedElements = 0;
         var archiveGeometry = _options.ArchiveSceneGeometry ?? _options.ArchiveExportGeometry;
+        bool measureHostSolids = _options.ReadSceneHostQuantities;
         var archiveParameters = _options.ArchiveSceneParameters;
         long geometryArchiveTicks = 0;
         long parameterArchiveTicks = 0;
@@ -1195,6 +1196,8 @@ public partial class RvtFileReader
         void ArchiveBuiltElement(Element element)
         {
             long geometryStart = traceBuild ? Stopwatch.GetTimestamp() : 0;
+            // The scene's quantities come from the faces, which are at hand until the element is archived.
+            if (measureHostSolids && archiveGeometry != null) ElementBuilder.MeasureHostSolids(element, state);
             archiveGeometry?.Invoke(element);
             long parameterStart = traceBuild ? Stopwatch.GetTimestamp() : 0;
             if (archivedParameterReferences != null)
@@ -1415,6 +1418,8 @@ public partial class RvtFileReader
             releaseExportData: releasePartitions, releaseDecodedGeometry: releaseReaderState,
             detailLevelQuantities: _options.DetailLevelQuantities, passCompleted: finalizationProgress,
             sceneOnly: _options.SceneOnly);
+        if (measureHostSolids && archiveGeometry == null)
+            foreach (var element in rvtInfo.Elements) ElementBuilder.MeasureHostSolids(element, state);
         // The elements of the loaded families are processed among themselves, after the listed ones: they get what the family
         // types are computed from (whether a form is visible, say), and the rules over all elements do not see them with the rest.
         if (rvtInfo.LoadedFamilyElements is { } loaded)
@@ -2041,9 +2046,10 @@ public partial class RvtFileReader
                 bool keepUnits = fields.Walker.Class(cls)?.Name == "UnitsElem";
                 using var rental = fields.Walker.RentWalk(recycleRecordValues: !keepUnits);
                 var walk = fields.Walker.Run(data, offset, size, cls,
-                    trackQueueLinks: curveElement || captureIfcHosts && (fields.Walker.IsA(cls, "HostObj")
+                    // A scene reads the history of a wall too, for its attachments.
+                    trackQueueLinks: curveElement || readSceneGeometry && fields.Walker.IsA(cls, "VWall") || captureIfcHosts && (fields.Walker.IsA(cls, "HostObj")
                         || fields.Walker.IsA(cls, "FamilySymbol") || fields.Walker.Class(cls)?.Name == "FamilyInstance")
-                        || readSceneGeometry && fields.Walker.Class(cls)?.Name == "SysMullionFamSym",
+                        || readSceneGeometry && fields.Walker.Class(cls)?.Name is "SysMullionFamSym" or "FamilyInstance",
                     reusable: rental.Value);
                 var phaseOrder = fields.ProjectPhaseOrder(walk, cls);
                 if (prior != null)
@@ -2106,7 +2112,8 @@ public partial class RvtFileReader
                     SceneMetadata = readSceneGeometry && own ? fields.ReadSceneMetadata(walk, cls) : default,
                     // Only a scene draws the repeated storeys from here: the IFC export of this layout has its own stair sources.
                     StairComponents = readSceneGeometry && sceneOnly && own && !foreign ? fields.ReadStairComponents(walk, cls, owner) : null,
-                    HostCuts = captureIfcHosts && own ? fields.IfcHostCuts(walk, cls) : null,
+                    HostCuts = own && (captureIfcHosts || readSceneGeometry && fields.Walker.IsA(cls, "VWall"))
+                        ? fields.IfcHostCuts(walk, cls) : null,
                     SymbolCuts = captureIfcHosts && own ? fields.IfcSymbolCuts(walk, cls) : null,
                     IfcInstancePlacement = placement,
                     IfcComputedSymbol = placement != null ? fields.IfcComputedSymbol(walk, placement, offset) : null,
@@ -2199,8 +2206,11 @@ public partial class RvtFileReader
                 }
                 if (source.HostCuts is { } cuts)
                 {
-                    state.HostCuttingElementIds[id] = cuts.Cutters;
-                    state.HostCutOutSteps[id] = cuts.Steps;
+                    if (captureIfcHosts)
+                    {
+                        state.HostCuttingElementIds[id] = cuts.Cutters;
+                        state.HostCutOutSteps[id] = cuts.Steps;
+                    }
                     if (cuts.JoinedToTop is bool top) state.WallJoinedToTop[id] = (1, top, cuts.TopAttachmentTargets, cuts.JoinedToBase);
                 }
                 if (source.SymbolCuts is { } symbolCuts)
@@ -4040,6 +4050,8 @@ public partial class RvtFileReader
             if (sum == null && structure.VerticalGridWidthFeet is { } layers && layers != thickness)
                 state.WallTypeLayerGridWidthFeet[owner] = layers;
             else state.WallTypeLayerGridWidthFeet.Remove(owner);
+            if (thickness == null && structure.VerticalGridWidthWholeFeet is { } swept) state.WallTypeSweptGridWidthFeet[owner] = swept;
+            else state.WallTypeSweptGridWidthFeet.Remove(owner);
         }
     }
 

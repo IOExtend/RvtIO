@@ -542,12 +542,22 @@ internal static partial class TfBlockDeserializer
         "771:m_nIndex", "2380:m_idDownstreamCircuit",
         // Stair type lengths used by the stair flight properties.
         "3742:m_minTreadWidthOnInsideBoundary", "3718:m_nosingLength",
+        // What a stair run or landing type shows.
+        "3718:m_structuralDepth", "3718:m_runMaterialId", "3718:m_undersideSurfaceType", "3718:m_nosingPlacement",
+        "3718:m_nosingProfileTypeId", "3718:m_treadProfileTypeId", "3718:m_riserProfileTypeId", "3718:m_treadMaterialId",
+        "3718:m_riserMaterialId", "3718:m_treadThickness", "3718:m_riserThickness",
+        "3697:m_hasMonolithicSupport", "3697:m_thickness", "3697:m_landingMaterialId", "3697:m_useSameTriserAsRun",
         // Group membership of an element (ElementGroupMembership).
         "422:m_groupId",
         // The defining (template) group instance of a group type: neither it nor its members are model elements.
         "1333:m_definingGroupInstId",
         // The room of a family instance (FamInstDesignPropertyManager).
         "1286:m_idRoom",
+        // The profile and the material of a gutter, fascia or slab edge type.
+        "1262:m_profileId", "106:m_renderStyleId",
+        // What electrical equipment shows of its own.
+        "1285:m_eCircuitNumberingOption", "1285:m_dApparentLoad", "1285:m_dDemandLoad", "1285:m_dApparentCurrent",
+        "1285:m_dDemandCurrent",
         "388:m_areaElemName", "388:m_areaElemDescription",
         // Design options: the primary option of a set, the name of an option or set and the set of an option (DesignOptionSet, DesignOption).
         "1080:m_mainDesignOption", "1080:m_strName", "1074:m_strName", "1074:m_DesignOptionSetId",
@@ -703,6 +713,8 @@ internal static partial class TfBlockDeserializer
         "m_floorAttributesId", "m_ceilingAttributesId", "m_roofAttributesId", "m_attrId", "m_buildingPadTypeId",
         // BaseRailing occurrence -> generated symbol and authored railing attributes.
         "m_baseRailingSymbolId", "m_stairsRailingAttrId",
+        // BaseRailingSym and BaseRailingAttr, for the Length and the rails of a railing in a scene
+        "m_baseRailingAttrVersion", "m_baseRailingId", "m_topRailTypeId", "m_primaryHandRailTypeId", "m_secondaryHandRailTypeId",
         "m_analyzesAs", "m_isBuildingStory",
         // DBView
         "m_dbViewTypeId", "m_defaultTemplateId", "m_partsVisibility", "m_viewerId",
@@ -733,7 +745,7 @@ internal static partial class TfBlockDeserializer
     /// <summary>f64 schema fields captured into DoubleFields.</summary>
     private static readonly HashSet<string> CapturedDoubleFields = new()
     {
-        "m_scale", "m_topRailHeight", "m_keyRefOffset",
+        "m_scale", "m_topRailHeight", "m_approxLength", "m_keyRefOffset",
         // GeoSite (project location symbol): latitude / longitude in radians.
         "m_dLatitude", "m_dLongitude", "m_dTimeZone",
     };

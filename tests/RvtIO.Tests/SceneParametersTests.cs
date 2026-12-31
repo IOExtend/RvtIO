@@ -897,6 +897,38 @@ public class SceneParametersTests
     }
 
     [Theory]
+    // on a work plane: the elevation is measured from the schedule level, which is the stored one
+    [InlineData((int)BuiltInCategory.OST_Furniture, true, -1, 3, "304.8 mm", "L1")]
+    // the elevation of electrical equipment follows another rule, which is not known
+    [InlineData((int)BuiltInCategory.OST_ElectricalEquipment, true, -1, 3, null, "L1")]
+    // without one stored the own level is the schedule level
+    [InlineData((int)BuiltInCategory.OST_Furniture, true, 3, -1, "0 mm", "L1")]
+    // one that was not read is not known to be none
+    [InlineData((int)BuiltInCategory.OST_Furniture, true, 3, null, "0 mm", null)]
+    // not on a work plane
+    [InlineData((int)BuiltInCategory.OST_Furniture, false, -1, 3, null, null)]
+    public void WorkPlaneInstanceListsItsScheduleLevel(int category, bool onWorkPlane, int level, int? scheduleLevel, string? elevation, string? name)
+    {
+        var instance = new Element
+        {
+            Id = 1, CategoryId = category, NativeHeaderCategoryId = category, InstanceOriginZ = 0,
+            Transform = new InstanceTransform { Origin = [0, 0, 11] },
+            Placement = new(null, level, scheduleLevel, -1, onWorkPlane) { CurveDriverIsNull = true },
+            Parameters = [Reference(BuiltInParameter.ELEM_TYPE_PARAM, 2), Stored(BuiltInParameter.FAMILY_LEVEL_PARAM, level)],
+        };
+        var family = new Element { Id = 4, FamilyInstancesHaveHostOffset = true };
+        var floor = new Element
+        {
+            Id = 3, Name = "L1", CategoryId = (int)BuiltInCategory.OST_Levels, Parameters = [Stored(BuiltInParameter.LEVEL_ELEV, 10.0)],
+        };
+        var info = new RevitFileInfo { Elements = [instance, new Element { Id = 2, SymbolFamilyId = 4 }, floor, family] };
+        var values = new SceneParameters(RvtDocument.FromInfo(info)).Read(instance, isType: false)
+            .ToDictionary(property => property.Name, property => property.Value.Text);
+        Assert.Equal(elevation, values.GetValueOrDefault("Elevation from Level"));
+        Assert.Equal(name, values.GetValueOrDefault("Schedule Level"));
+    }
+
+    [Theory]
     [InlineData((int)BuiltInCategory.OST_Doors, "sill", true, false)]
     // a sill is that of a door or a window
     [InlineData((int)BuiltInCategory.OST_Furniture, "sill", false, false)]

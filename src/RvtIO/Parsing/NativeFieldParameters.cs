@@ -352,6 +352,7 @@ internal static class NativeFieldParameters
         new(-1007363, StorageType.Double, "3910:m_angle", ["3910/-2000171"], null), // Angle
         new(-1007361, StorageType.ElementId, "3910:m_profileId", ["3910"], null), // Profile
         new(-1007219, StorageType.Double, "3681:m_topLevelOffset", ["3681"], []), // Top Offset
+        new(-1007218, StorageType.Double, "3681:m_baseLevelOffset", ["3681"], []), // Base Offset
         new(-1007203, StorageType.Double, "3742:m_minTreadDepth", ["3742"], null), // Minimum Tread Depth
         new(-1007202, StorageType.Double, "3742:m_maxRiserHeight", ["3742"], null), // Maximum Riser Height
         new(-1007201, StorageType.ElementId, "3681:m_topLevelId", ["3681"], ["3681"]), // Top Level

@@ -62,6 +62,10 @@ public class OwnSchemaHostTypeStructureTests
 
         Assert.Equal(0.75, withGrid.BasicWallTypeThicknessFeet[Type]);
         Assert.Null(withSweeps.BasicWallTypeThicknessFeet[Type]);
+        Assert.Empty(withGrid.WallTypeSweptGridWidthFeet);
+        Assert.Equal(0.75, withSweeps.WallTypeSweptGridWidthFeet[Type]);
+        Read(withSweeps, Wall, Structure());
+        Assert.Empty(withSweeps.WallTypeSweptGridWidthFeet);
     }
 
     [Fact]

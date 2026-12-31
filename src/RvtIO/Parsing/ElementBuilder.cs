@@ -5625,6 +5625,7 @@ internal static partial class ElementBuilder
             e.SerializedStairRunTypeNosingFeet = null;
             e.IsGroupTemplate = templateIds.Contains(e.Id);
             e.SerializedRoomId = null;
+            e.SerializedElectricalPanel = null;
             e.SerializedAreaScheme = null;
             e.SerializedRoomIsLocationless = null;
             e.NativePrimaryDesignOptionId = null;
@@ -5705,10 +5706,20 @@ internal static partial class ElementBuilder
                 e.NativeDesignOptionName = setName;
             if (np.Fields.TryGetValue("1286:m_idRoom", out int roomId))
                 e.SerializedRoomId = roomId;
+            if ((Compact.CompactHeaderCategory.Of(e) ?? e.CategoryId) == -2001040
+                && np.Fields.TryGetValue("1285:m_eCircuitNumberingOption", out int numbering)
+                && doubleFields.TryGetValue("1285:m_dApparentLoad", out double apparent)
+                && doubleFields.TryGetValue("1285:m_dDemandLoad", out double demand)
+                && doubleFields.TryGetValue("1285:m_dApparentCurrent", out double apparentCurrent)
+                && doubleFields.TryGetValue("1285:m_dDemandCurrent", out double demandCurrent))
+                e.SerializedElectricalPanel = new(numbering, apparent, demand, apparentCurrent, demandCurrent);
             if (doubleFields.TryGetValue("3742:m_minTreadWidthOnInsideBoundary", out double insideTread) && double.IsFinite(insideTread))
                 e.SerializedStairsTypeMinInsideTreadFeet = insideTread;
             if (doubleFields.TryGetValue("3718:m_nosingLength", out double nosing) && double.IsFinite(nosing))
                 e.SerializedStairRunTypeNosingFeet = nosing;
+            CaptureStairTypeFacts(e, np.Fields, doubleFields);
+            if (np.Fields.TryGetValue("1262:m_profileId", out int sweepProfile))
+                e.SerializedSweepType = (sweepProfile, np.Fields.GetValueOrDefault("106:m_renderStyleId"));
             if (e.CategoryId == -2000011 && np.Fields.TryGetValue("362:m_isFlipped", out int wallFlipped))
                 e.SerializedWallFlipped = wallFlipped != 0;
             byId.Clear();
@@ -6099,6 +6110,8 @@ internal static partial class ElementBuilder
             foreach (int row in nativeFieldRows)
             {
                 var entry = NativeFieldParameters.All[row];
+                // A stacked wall stores a grid driver too; only a curtain wall type has the grid.
+                if (entry.ParamId is >= -1013313 and <= -1013304 && !IsCurtainWall((uint)e.Id, state)) { nativeFieldValues[row] = null; continue; }
                 var tableValue = nativeFieldValues[row];
                 nativeFieldValues[row] = null;
                 if (tableValue == null || (np.RootParameterStoresComplete && entry.RequiresIncompleteStores)) continue;
@@ -6151,6 +6164,8 @@ internal static partial class ElementBuilder
                 && np.Fields.TryGetValue(WideNativeParams.ColumnLevelKey + "1.level", out int columnTop))
                 e.ColumnLevels = (columnBase, doubleFields[WideNativeParams.ColumnLevelKey + "0.offset"],
                     columnTop, doubleFields[WideNativeParams.ColumnLevelKey + "1.offset"]);
+            if (e.CategoryId == -2001320 && doubleFields.TryGetValue(WideNativeParams.DriveLengthKey, out double driveLength))
+                e.WideDriveLength = driveLength;
             if (recordClass == 3910) e.IsCornerMullion = IsCornerMullion(np);
             // A host made from mass faces keeps them; a sketched or extruded roof has no place for them.
             foreach (string key in MassFaceKeys)
@@ -7919,32 +7934,34 @@ internal static partial class ElementBuilder
         return applied;
     }
 
+    // The width a basic wall type decodes from its own record; null for any other element.
+    private static double? OwnBasicWallTypeWidth(ParsingState state, uint typeId)
+    {
+        if (!state.SystemTypeRoots.TryGetValue(typeId, out var root)
+            || root.BlockCount != 1 || root.ClassId != 512) return null;
+        if (!state.OwnSourceBasicWallWidths.TryGetValue(typeId, out double width))
+        {
+            if (!state.HostTypeCompoundStructures.TryGetValue(typeId, out var host)
+                || host.BlockCount != 1 || host.ClassId != 512
+                || !state.BasicWallTypeThicknessFeet.TryGetValue(typeId, out double? value)
+                || value is not double stored) return null;
+            width = stored;
+        }
+        return double.IsFinite(width) && width > 0 ? width : null;
+    }
+
     internal static int ApplyBasicWallTypeThickness(IReadOnlyList<Element> elements, ParsingState state,
         IReadOnlyDictionary<int, Element>? unique = null)
     {
         unique ??= BuildUniqueElementIndex(elements);
-        // The width a basic wall type decodes from its own record; null for any other element.
-        double? OwnWidth(int typeId)
-        {
-            if (!state.SystemTypeRoots.TryGetValue((uint)typeId, out var root)
-                || root.BlockCount != 1 || root.ClassId != 512) return null;
-            if (!state.OwnSourceBasicWallWidths.TryGetValue((uint)typeId, out double width))
-            {
-                if (!state.HostTypeCompoundStructures.TryGetValue((uint)typeId, out var host)
-                    || host.BlockCount != 1 || host.ClassId != 512
-                    || !state.BasicWallTypeThicknessFeet.TryGetValue((uint)typeId, out double? value)
-                    || value is not double stored) return null;
-                width = stored;
-            }
-            return double.IsFinite(width) && width > 0 ? width : null;
-        }
         // The width of a basic wall type's layers: the extent of its grid from the origin where a boundary lies left of it, which is
         // not the whole thickness that the occurrence reads. Otherwise the type's own width is its layers' width.
         double? LayerWidth(int typeId)
         {
             if (!state.SystemTypeRoots.TryGetValue((uint)typeId, out var root)
                 || root.BlockCount != 1 || root.ClassId != 512) return null;
-            double? width = state.WallTypeLayerGridWidthFeet.TryGetValue((uint)typeId, out double layerGrid) ? layerGrid : OwnWidth(typeId);
+            double? width = state.WallTypeLayerGridWidthFeet.TryGetValue((uint)typeId, out double layerGrid)
+                ? layerGrid : OwnBasicWallTypeWidth(state, (uint)typeId);
             return width is double value && value > 0 && value < 1e29 ? value : null;
         }
         foreach (var element in elements)
@@ -7960,7 +7977,7 @@ internal static partial class ElementBuilder
             if (element.Id <= 0 || !unique.ContainsKey(element.Id) || element.IsBlockOnly
                 || element.CategoryId != -2000011 || element.SerializedSystemTypeId is not int typeId
                 || !unique.ContainsKey(typeId)
-                || OwnWidth(typeId) is not double width) continue;
+                || OwnBasicWallTypeWidth(state, (uint)typeId) is not double width) continue;
             element.ValidatedWallTypeThicknessFeet = width;
             applied++;
         }
@@ -8076,6 +8093,33 @@ internal static partial class ElementBuilder
             }
             if (valid) element.SerializedStairNameParameters = scope;
         }
+    }
+
+    // All fields of a kind or nothing: a record read in part must not pass for one that stores zeros.
+    private static void CaptureStairTypeFacts(Element element, NativeFieldMap<int> fields,
+        IReadOnlyDictionary<string, double> doubles)
+    {
+        if (fields.TryGetValue("3718:m_hasMonolithicSupport", out int monolithic)
+            && fields.TryGetValue("3718:m_runMaterialId", out int material)
+            && fields.TryGetValue("3718:m_undersideSurfaceType", out int underside)
+            && fields.TryGetValue("3718:m_nosingPlacement", out int placement)
+            && fields.TryGetValue("3718:m_nosingProfileTypeId", out int nosing)
+            && fields.TryGetValue("3718:m_treadProfileTypeId", out int tread)
+            && fields.TryGetValue("3718:m_riserProfileTypeId", out int riser)
+            && fields.TryGetValue("3718:m_treadMaterialId", out int treadMaterial)
+            && fields.TryGetValue("3718:m_riserMaterialId", out int riserMaterial)
+            && fields.TryGetValue("3718:m_hasTread", out int hasTread)
+            && fields.TryGetValue("3718:m_hasRiser", out int hasRiser)
+            && doubles.TryGetValue("3718:m_structuralDepth", out double depth)
+            && doubles.TryGetValue("3718:m_treadThickness", out double treadThickness)
+            && doubles.TryGetValue("3718:m_riserThickness", out double riserThickness))
+            element.SerializedStairRunType = new(monolithic != 0, depth, material, underside, placement, nosing, tread, riser,
+                treadMaterial, riserMaterial, hasTread != 0 ? treadThickness : 0, hasRiser != 0 ? riserThickness : 0);
+        if (fields.TryGetValue("3697:m_hasMonolithicSupport", out int solid)
+            && fields.TryGetValue("3697:m_landingMaterialId", out int body)
+            && fields.TryGetValue("3697:m_useSameTriserAsRun", out int sameAsRun)
+            && doubles.TryGetValue("3697:m_thickness", out double thickness))
+            element.SerializedStairLandingType = new(solid != 0, thickness, body, sameAsRun != 0);
     }
 
     internal static void ApplyValidatedStairComponentTypeNames(IReadOnlyList<Element> elements, ParsingState state,
@@ -9992,6 +10036,7 @@ internal static partial class ElementBuilder
             ApplyFramingSymbolLength(rvtInfo, elemByIdLookup, archiveParameters);
             if (state != null) ApplyMullionSymbolLength(rvtInfo.Elements, state.NativeParams, archiveParameters);
             if (state != null) ApplyCurtainPanelCells(rvtInfo.Elements, state.NativeParams);
+            if (state != null) ApplySceneCurveFacts(rvtInfo.Elements, state.NativeParams);
             ApplyRoomBuildingTypeLoads(rvtInfo, archiveParameters);
             ApplyHeadHeight(rvtInfo, elemByIdLookup, archiveParameters, sceneOnly);
             ApplyStructuralConnectionParams(rvtInfo, elemByIdLookup, archiveParameters);
