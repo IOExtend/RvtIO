@@ -55,19 +55,18 @@ public class MullionSymbolLengthTests
         Assert.All(type.Parameters.Where(p => p.Id is -1007362 or -1007361 or -1002107), p => Assert.True(p.FromNativeFields && p.HasRevitValue));
     }
 
-    // The wide axis is the first reference's, and its trims are not kept: unproven ownership leaves the length out.
+    // The wide axis is used only when the walker proved that both trims of its first reference are null (the walk tests).
     [Fact]
-    public void AWideOnlyAxisWithUnprovenTrimsHasNoLength()
+    public void AProvenWideAxisIsTheLengthOverThePlainAxis()
     {
-        var own = new TfBlockDeserializer.NativeParams();
-        own.DoubleFields[WideNativeParams.MullionAxisKey + ".endParams@0"] = 2;
-        own.DoubleFields[WideNativeParams.MullionAxisKey + ".endParams@1"] = 12;
+        var own = Axis();
+        own.DoubleFields[WideNativeParams.MullionAxisKey + ".endParams@0"] = 0;
+        own.DoubleFields[WideNativeParams.MullionAxisKey + ".endParams@1"] = 4;
         for (int axis = 0; axis < 3; axis++) own.DoubleFields[WideNativeParams.MullionAxisKey + ".dirVec@" + axis] = axis == 2 ? 1 : 0;
-        own.Fields["2520:m_trimEnd0"] = 0;
-        own.Fields["2520:m_trimEnd1"] = 0;
         var mullion = new Element { Id = 10, CategoryId = -2000171, InstanceSymbolId = 20 };
         ElementBuilder.ApplyMullionSymbolLength([mullion], new FastMap<uint, TfBlockDeserializer.NativeParams> { [20] = own });
-        Assert.Null(mullion.MullionAxisLength);
+        Assert.Equal(4d, mullion.MullionAxisLength);
+        Assert.Equal(4d, Assert.Single(mullion.Parameters).Value);
     }
 
     [Fact]

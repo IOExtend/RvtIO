@@ -802,11 +802,19 @@ internal sealed partial class WideNativeParams
             else if (reference >= 0 && links[i].Parent == reference && links[i].Field == "m_pCurve") line = i;
         }
         if (line < 0 || _walker.Class(walk.Queue[reference])?.Name != "MullionSymFamRef" || _walker.Class(walk.Queue[line])?.Name != "GLine") return;
+        // The axis is the length only when both trims of this same reference are decoded as null: a trimmed end shortens it,
+        // and a trim that was not decoded is not known to be absent.
+        if (!IsNullPointer(walk, reference, "m_trimEnd0") || !IsNullPointer(walk, reference, "m_trimEnd1")) return;
         foreach (var c in walk.Captures)
             if (c.QueueIndex == line && c.Kind == WideBlockWalker.CaptureKind.Real && c.Key.StartsWith(LineKeyPrefix, StringComparison.Ordinal)
                 && c.Key[LineKeyPrefix.Length..] is var part && (part.StartsWith("m_dirVec@", StringComparison.Ordinal) || part.StartsWith("m_endParams@", StringComparison.Ordinal)))
                 np.DoubleFields[MullionAxisKey + "." + part[2..]] = c.Real;
     }
+
+    /// <summary>Whether the pointer field of a queued object was decoded exactly once, as a null pointer.</summary>
+    private static bool IsNullPointer(WideBlockWalker.Walk walk, int queueIndex, string field) =>
+        walk.Captures.Where(c => c.QueueIndex == queueIndex && c.Field == field).ToList()
+            is [{ Kind: WideBlockWalker.CaptureKind.PointerClass, Integer: 0 }];
 
     /// <summary>Length in feet of the curve owned by a CurveElem or a FamilyInstance through its serialized driver.</summary>
     internal double? CurveElementLength(WideBlockWalker.Walk walk, bool allowApproximateEllipse = true)
