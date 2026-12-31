@@ -17,6 +17,7 @@ public partial class FamilyTypeProgramTests
     [InlineData(4e-10, 8192, 4194304, 5_181_200_999L, int.MaxValue)]
     [InlineData(3.0 / (1 << 30), 4, 4194304, 5_181_200_999L, int.MaxValue)]
     [InlineData(3.0 / (1 << 30), 4, 0, 9000L, 9000)]
+    [InlineData(2e-10, 1, 0, 9000L, 9000)]
     public void Saved_drawing_fills_preserve_area_and_material_in_the_page(double width, double height, double offset, long style, int material)
     {
         var document = FamilyImportTests.SavedDrawing(width, height, offset, style);
@@ -43,6 +44,19 @@ public partial class FamilyTypeProgramTests
                 - (positions[b + 1] - positions[a + 1]) * (positions[c] - positions[a])) / 2;
             Assert.InRange(area / (width * height / 2), 1 - 1e-12, 1 + 1e-12);
         }
+    }
+
+    [Fact]
+    public void APositiveAreaFillThatCannotBeTriangulatedRefusesTheSavedTypeAndThePage()
+    {
+        var document = FamilyImportTests.SavedDrawing(5e-13);
+        var shape = ElementMeshes.ComputeFamilyType(document, 0);
+        Assert.Equal("unsupported-construct", shape.Refusal?.Code);
+        Assert.Null(shape.Elements);
+
+        var program = ElementMeshes.BuildFamilyTypeProgram(document, [0], 1);
+        Assert.Equal(shape.Refusal, program.Refusal);
+        Assert.Null(program.Data);
     }
 
     private static GeoFace Square(double side, int style) => new([0, 0, 0], [0, 0, 1])
