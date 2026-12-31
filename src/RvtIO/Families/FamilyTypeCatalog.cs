@@ -309,7 +309,13 @@ internal static class FamilyTypeCatalog
                             return No($"{name}: \"{cell}\" is neither yes (1) nor no (0)");
                         value = (int)number;
                     }
-                    else value = number * target.Factor;
+                    else
+                    {
+                        // The unit can take a finite number past every number that is stored.
+                        double converted = number * target.Factor;
+                        if (!double.IsFinite(converted)) return No($"{name}: \"{cell}\" is too large a number");
+                        value = converted;
+                    }
                     cells[target.Key] = new(value is int whole ? whole : (double)value,
                         held.StorageType == StorageType.Integer ? 0 : Rounding(cell) * target.Factor);
                 }
@@ -329,6 +335,9 @@ internal static class FamilyTypeCatalog
                     value = text;
                 }
                 else if (!computed.TryGetValue(source, out double number)) continue;
+                else if (held.StorageType == StorageType.Double && !double.IsFinite(number)
+                    || held.StorageType == StorageType.Integer && number is not (>= int.MinValue and <= int.MaxValue))
+                    return No($"the formula of {declarations[key].Name} gives a number the parameter cannot hold");
                 else if (held.StorageType == StorageType.Double) value = number;
                 else if (held.StorageType == StorageType.Integer) value = (int)number;
                 else if (held.StorageType == StorageType.ElementId)

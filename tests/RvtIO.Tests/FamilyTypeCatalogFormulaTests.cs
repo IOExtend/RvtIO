@@ -148,6 +148,35 @@ public sealed partial class ParameterFormulaEvaluatorTests
     }
 
     [Theory]
+    [InlineData("1073741823", 2147483646)]
+    [InlineData("-1073741824", int.MinValue)]
+    [InlineData("1073741824", null)]
+    [InlineData("-1073741825", null)]
+    public void AFormulaThatGivesAWholeNumberPastWhatIsStoredRefusesTheRow(string cell, int? expected)
+    {
+        var (made, _) = Formulated(new Binary(Multiply, new Num(2), new Ref(In)), 1, 2, cell, StorageType.Integer);
+
+        if (expected is int whole) Assert.Equal(whole, Given(made, Out));
+        else
+        {
+            var refusal = Assert.Single(made.Rows).Refusal!;
+            Assert.Equal(("catalog-value", "the formula of Out gives a number the parameter cannot hold"), (refusal.Code, refusal.Detail));
+            Assert.Empty(made.Added);
+        }
+    }
+
+    [Theory]
+    [InlineData("1e10")]
+    [InlineData("-1e10")]
+    public void AFormulaThatGivesNoFiniteNumberRefusesTheRow(string cell)
+    {
+        var (made, _) = Formulated(new Binary(Multiply, new Num(1e300), new Ref(In)), 1, 1e300, cell);
+
+        Assert.Equal("the formula of Out gives a number the parameter cannot hold", Assert.Single(made.Rows).Refusal!.Detail);
+        Assert.Empty(made.Added);
+    }
+
+    [Theory]
     [InlineData("none", null)]
     [InlineData("нет", "unsupported-construct")]
     public void ATextKeyOutsideAsciiThatNoRowHasIsNotGivenTheDefaultOfAnEightBitText(string key, string? refused)

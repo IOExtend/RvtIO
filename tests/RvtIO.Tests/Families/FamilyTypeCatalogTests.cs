@@ -275,6 +275,9 @@ public class FamilyTypeCatalogTests
     [InlineData("Finish##OTHER##", "Twin", "does not name one element")]
     [InlineData("Part##OTHER##", "Handle : Huge", "does not name one element")]
     [InlineData("Width##LENGTH##MILLIMETERS", "1,2", "cells")]
+    // A finite number of metres that is no finite number of feet.
+    [InlineData("Width##LENGTH##METERS", "1e308", "too large")]
+    [InlineData("Width##LENGTH##METERS", "-1e308", "too large")]
     public void ACellThatIsNotUnderstoodRefusesItsRow(string column, string cell, string why)
     {
         var made = Made($",{column}\nbad,{cell}");
