@@ -823,6 +823,7 @@ internal static class FamilyModelBuilder
                 foreach (int node in loose) _nodes[node].Anchored = true;
                 _stays.Add((across, id, false));
             }
+            KeepPathsOnProfiles(profiles);
             // The two ends of an arc of a sweep profile and its angle at one of them give a circle of another radius when they move
             // apart. Revit was not seen to do that to such an arc: unless something else gives the radius, a type that changes it is
             // refused.
@@ -891,6 +892,58 @@ internal static class FamilyModelBuilder
             }
             CheckGuides(model);
             return KeepLooseEllipses(CheckUnheldEnds(model));
+        }
+
+        // A slope ties the run of a line along one axis to its run along another, which leaves each axis free to move as a
+        // whole: it ties the two ends along each axis, not the axes. A place along a direction that is along no axis ties the
+        // places of no two axes either: it settles one of its three coordinates when it finds the others settled.
+        private static IEnumerable<IEnumerable<(int Node, double Coefficient)>> Parts(Equation equation) =>
+            equation.IsSlope ? [equation.Terms.Take(2), equation.Terms.Skip(2)]
+            : equation.IsMixed ? equation.Terms.Select(term => (IEnumerable<(int Node, double Coefficient)>)new[] { term })
+            : [equation.Terms];
+
+        // A profile is drawn about its path, but nothing here moves a place of it with the path unless a relation does: one that
+        // the relations tie only to other places of the profile (the circle its arcs make, say) stands where the file left it while
+        // the path goes, a shape Revit was not seen to make. So a type that moves the path across such a place is refused. A place
+        // tied to what lies outside the profile stands where that puts it.
+        private void KeepPathsOnProfiles(IEnumerable<(int Sweep, int Normal, int PathNode, IEnumerable<int[][]> Loops)> profiles)
+        {
+            var parent = new Dictionary<int, int>();
+            int Find(int node) => FindGroup(parent, Root(node));
+            void Join(int first, int second) => parent[Find(first)] = Find(second);
+            // An unlocked alignment ties nothing: nothing shows that it keeps a place of the profile where it is while the path goes.
+            foreach (var part in _equations.SelectMany(Parts))
+            {
+                var places = part.Select(term => Root(term.Node)).Where(node => !_nodes[node].Length).ToList();
+                foreach (int node in places) Join(node, places[0]);
+            }
+            foreach (var end in _arcEnds)
+            {
+                Join(end.U, end.CentreU);
+                Join(end.V, end.CentreV);
+            }
+            foreach (var (id, normal, pathNode, loops) in profiles.ToList())
+            {
+                int sketch = _sweeps.TryGetValue(id, out var sweep) ? sweep.ProfileSketchId : _rings[id].Sweep.ProfileSketchId;
+                var own = _lines.Values.Where(line => line.SketchId == sketch)
+                    .SelectMany(line => new[] { line.Id, line.CircleId ?? line.Id, line.Member ?? line.Id }).Append(sketch).ToHashSet();
+                var outside = Enumerable.Range(0, _nodes.Count).Where(node => Root(node) == node
+                    && (_nodes[node].Elements.Count == 0 ? _nodes[node].Anchored : !_nodes[node].Elements.All(own.Contains)))
+                    .Select(Find).ToHashSet();
+                // Across the plane of the path, and also across the segment the profile stands on, or along the radius of a ring.
+                var across = new List<(int Axis, int Path)> { (normal, pathNode) };
+                if (sweep != null && sweep.Loaded == null)
+                {
+                    int side = 3 - normal - _shapes[id].Along;
+                    across.Add((side, OnPath(sweep, side)));
+                }
+                else if (_rings.TryGetValue(id, out var ring))
+                    across.Add((ring.Out, OnRingPlane(ring, ring.Sweep.ProfilePlanes.First(plane => AxisOf(plane.Normal) == ring.Out), ring.Out, id)));
+                foreach (var (axis, path) in across)
+                    if (loops.SelectMany(loop => loop).Select(corner => corner[axis]).Where(node => node >= 0)
+                        .Any(node => !outside.Contains(Find(node))))
+                        _stays.Add(([Root(path)], id, false));
+            }
         }
 
         /// <summary>A locked alignment of a whole straight line of a form's sketch to a side face of a swept blend: the line is held in
@@ -8272,13 +8325,6 @@ internal static class FamilyModelBuilder
                 if (_keys.TryGetValue(("datum", plane), out int datum)) _nodes[Root(datum)].Elements.Add(element);
             var parent = new Dictionary<int, int>();
             int Find(int node) => FindGroup(parent, node);
-            // A slope ties the run of a line along one axis to its run along another, which leaves each axis free to move as a
-            // whole: it ties the two ends along each axis, not the axes. A place along a direction that is along no axis ties the
-            // places of no two axes either: it settles one of its three coordinates when it finds the others settled.
-            static IEnumerable<IEnumerable<(int Node, double Coefficient)>> Parts(Equation equation) =>
-                equation.IsSlope ? [equation.Terms.Take(2), equation.Terms.Skip(2)]
-                : equation.IsMixed ? equation.Terms.Select(term => (IEnumerable<(int Node, double Coefficient)>)new[] { term })
-                : [equation.Terms];
             foreach (var part in _equations.SelectMany(Parts))
             {
                 var places = part.Select(term => Root(term.Node)).Where(node => !_nodes[node].Length).ToList();

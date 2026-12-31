@@ -264,6 +264,34 @@ public class FamilyRingSweepTests
         Assert.Equal(Math.PI * radius * radius * 2 * Math.PI * 1.5, Turned(ring, 3), 1e-3);
     }
 
+    // A hole of the profile that nothing ties to it along the radius: nothing shows that it goes out with the ring, so a type that
+    // gives the ring another radius is refused.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AHoleOfTheProfileThatNothingTiesToTheRingIsRefusedWhereTheRadiusChanges(bool tied)
+    {
+        const int circle = 75;
+        double[] east = [-0.9, 0.1, 0], west = [-1, 0.1, 0];
+        FamilySketchLine Half(int id, double[] from, double[] to, double start) => new(id, 70, false, from, to,
+            new FamilyArc([-0.95, 0.1, 0], [1, 0, 0], [0, 1, 0], 0.05, start, start + Math.PI), circle);
+        var ring = Ring();
+        ring = (ring with
+        {
+            Lines = [.. ring.Lines, Half(circle, east, east, 0) with { CircleId = null }, Half(-1, east, west, 0), Half(-2, west, east, Math.PI)],
+            Joints = [.. ring.Joints, new(-1, 1, -2, 0), new(-2, 1, -1, 0)],
+            Constraints = [.. ring.Constraints, new(70, "VarSketchPPConstrObj")],
+            Sweeps = [ring.Sweeps![0] with { Loops = [.. ring.Sweeps[0].Loops, [new(-1, false), new(-2, false)]] }],
+        }).Add(SyntheticFamily.Linear(88, 1, 28, [(81, 0, -1), (circle, 1, -1)], [FamilyRules.LockedSegmentFlag], [-1], [0.1]));
+        if (tied) ring = ring.Add(SyntheticFamily.Linear(89, 0, 28, [(82, 0, -1), (circle, 1, -1)], [FamilyRules.LockedSegmentFlag], [-1], [0.05]));
+        var model = Built(ring);
+        string? Refusal(double width) =>
+            FamilySolver.Solve(model, new Dictionary<long, double> { [Width] = width, [Depth] = 0.2 }).Refusal?.Code;
+
+        Assert.Null(Refusal(2));
+        Assert.Equal(tied ? null : "unverified-anchor", Refusal(3));
+    }
+
     // The profile is carried with its ring: an unlocked length to it from a plane that stays holds nothing.
     [Fact]
     public void AnUnlockedLengthToTheProfileFromElsewhereDoesNotHoldIt()
