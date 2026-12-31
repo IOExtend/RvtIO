@@ -47,6 +47,9 @@ API between minor releases.
 ### Changed
 
 - Full JSON dumps (`--json-full` and `--full-json`) omit indentation by default. Add `--json-indent` for the previous formatting; JSON values and order are unchanged (#491).
+- A refused edit of a wall's height or offsets names the condition that was not met, such as Room Bounding in a project with
+  rooms, an allowed end join, or an element that depends on the wall. Before, several conditions shared one message. Refusal
+  codes and written files are unchanged.
 
 ### Fixed
 

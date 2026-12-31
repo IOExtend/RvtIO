@@ -25,7 +25,7 @@ public sealed partial class SetParameterTests
 
     private sealed record WallFixture(double Base = 0, double Height = 10, bool JoinsEnabled = false, bool OtherWall = false,
         int RoomBounding = 0, bool Room = false, WallDependent Dependent = WallDependent.None, bool Opening = false,
-        bool OpeningWarning = false);
+        bool OpeningWarning = false, bool Structural = false, int DesignOption = -1, bool EarlierRecord = false);
 
     [Theory]
     [InlineData(false, false)]
@@ -60,17 +60,35 @@ public sealed partial class SetParameterTests
     [Fact]
     public void RefusesAHeightChangeWhenTheWallCanJoinAnotherWall() =>
         AssertWallRefused(new WallFixture(JoinsEnabled: true, OtherWall: true),
-            new(WallId, (int)BuiltInParameter.WALL_USER_HEIGHT_PARAM, "12 ft"), "does not have a verified layout");
+            new(WallId, (int)BuiltInParameter.WALL_USER_HEIGHT_PARAM, "12 ft"), "Both end joins must be disabled.");
 
     [Fact]
     public void RefusesAHeightChangeOfARoomBoundingWallInAProjectWithRooms() =>
         AssertWallRefused(new WallFixture(RoomBounding: 1, Room: true),
-            new(WallId, (int)BuiltInParameter.WALL_USER_HEIGHT_PARAM, "12 ft"), "dependencies that have not been verified");
+            new(WallId, (int)BuiltInParameter.WALL_USER_HEIGHT_PARAM, "12 ft"),
+            "dependencies that have not been verified for height changes: it is Room Bounding and the project has rooms");
 
     [Fact]
     public void RefusesAHeightChangeWhenAnotherElementDependsOnTheWall() =>
         AssertWallRefused(new WallFixture(Dependent: WallDependent.Linked),
-            new(WallId, (int)BuiltInParameter.WALL_BASE_OFFSET, "1.5 ft"), "dependencies that have not been verified");
+            new(WallId, (int)BuiltInParameter.WALL_BASE_OFFSET, "1.5 ft"),
+            $"dependencies that have not been verified for height changes: element {WallDependentId} depends on it");
+
+    [Fact]
+    public void NamesAStructuralWallAsTheReasonForARefusal() =>
+        AssertWallRefused(new WallFixture(Structural: true),
+            new(WallId, (int)BuiltInParameter.WALL_BASE_OFFSET, "1.5 ft"), "it is a structural wall.");
+
+    [Fact]
+    public void NamesTheDesignOptionAsTheReasonForARefusal() =>
+        AssertWallRefused(new WallFixture(DesignOption: 900),
+            new(WallId, (int)BuiltInParameter.WALL_BASE_OFFSET, "1.5 ft"),
+            "outside the verified basic wall context: it stores design option 900, not -1.");
+
+    [Fact]
+    public void NamesASecondProjectRecordAsTheReasonForARefusal() =>
+        AssertWallRefused(new WallFixture(EarlierRecord: true),
+            new(WallId, (int)BuiltInParameter.WALL_BASE_OFFSET, "1.5 ft"), "The element has more than one project record.");
 
     [Fact]
     public void RefusesAnOpeningOffsetWhenAWarningSaysTheCuttingOpeningDoesNotCut() =>
@@ -184,8 +202,17 @@ public sealed partial class SetParameterTests
             block.Chains[0].Records[i] = new((ulong)elements[i].Id, elements[i].Header);
             block.Chains[2].Records[i] = new((ulong)elements[i].Id, elements[i].Geometry);
         }
-        using var partition = root.CreateStorage("Partitions").CreateStream("0");
-        partition.Write(PartitionStreamEditorTests.BuildPartitionStream(4, tags, block));
+        var partitions = root.CreateStorage("Partitions");
+        using (var partition = partitions.CreateStream("0"))
+            partition.Write(PartitionStreamEditorTests.BuildPartitionStream(4, tags, block));
+        if (fixture.EarlierRecord)
+        {
+            byte[] wall = elements[0].Element;
+            var earlier = PartitionStreamEditorTests.MakeStandardBlock(4, keyed: false,
+                [((ulong)WallId, BinaryPrimitives.ReadUInt16LittleEndian(wall), wall[2..])]);
+            using var second = partitions.CreateStream("1");
+            second.Write(PartitionStreamEditorTests.BuildPartitionStream(4, tags, earlier));
+        }
         return file;
     }
 
@@ -364,10 +391,11 @@ public sealed partial class SetParameterTests
                 W.Write(value);
         }
 
-        internal void Element(long id, long level = -1, ArchiveNode? steps = null, ArchiveNode? parameters = null)
+        internal void Element(long id, long level = -1, ArchiveNode? steps = null, ArchiveNode? parameters = null,
+            int designOption = -1)
         {
             W.Write((int)id);
-            W.Write(-1);
+            W.Write(designOption);
             W.Write((int)level);
             W.Write(0);
             W.Write(0);
@@ -617,13 +645,13 @@ public sealed partial class SetParameterTests
 
         root.Fields = a =>
         {
-            a.Element(id, WallLevelId, steps, parameters);
+            a.Element(id, WallLevelId, steps, parameters, fixture.DesignOption);
             a.W.Write(fixture.RoomBounding);
             a.W.Write(0);
             a.W.Write(WallTypeId);
             a.W.Write(-1);
             a.Ints();
-            a.W.Write(0);
+            a.W.Write(fixture.Structural ? 1 : 0);
             a.OwnAll(referenceFaces.Select(r => r.Face).ToArray());
             a.W.Write(0);
             a.Own(driver);

@@ -137,12 +137,16 @@ internal static partial class WallHeightWriter
 
         var wall = Read(ElementChannel, "SWall");
         var headerRecord = Read(HeaderChannel, "ElementHeader");
-        if (wall.Integer(-1, "Element.m_id") != edit.ElementId
-            || wall.Integer(-1, "Element.m_designOptionId") != -1
-            || headerRecord.Integer(-1, "ElementHeader.m_designOptionId") != -1
-            || headerRecord.Integer(-1, "ElementHeader.m_categroryId") != (int)BuiltInCategory.OST_Walls
-            || !wallTypes.Contains(wall.Integer(-1, "VWall.m_WallAttributesId")))
-            throw ParameterWriter.Unverified("The element is outside the verified basic wall context.");
+        // The first condition that does not hold names the refusal, so that the user or a report can tell them apart.
+        string? outside = wall.Integer(-1, "Element.m_id") != edit.ElementId ? "its record holds another element ID"
+            : wall.Walk.Queue.Any(tag => walker.IsA(tag, "GroupMembership")) ? "it belongs to a group"
+            : wall.Integer(-1, "Element.m_designOptionId") is not -1 and var option ? $"it stores design option {option}, not -1"
+            : headerRecord.Integer(-1, "ElementHeader.m_designOptionId") is not -1 and var headerOption ? $"its header stores design option {headerOption}, not -1"
+            : headerRecord.Integer(-1, "ElementHeader.m_categroryId") != (int)BuiltInCategory.OST_Walls ? "its category is not Walls"
+            : !wallTypes.Contains(wall.Integer(-1, "VWall.m_WallAttributesId")) ? "its type is not a basic wall type"
+            : null;
+        if (outside is not null)
+            throw ParameterWriter.Unverified($"The element is outside the verified basic wall context: {outside}.");
 
         long topConstraint = wall.Integer(-1, "VWall.m_upToLevelId");
         if (openingEdit is null)
@@ -154,12 +158,16 @@ internal static partial class WallHeightWriter
             GlobalParameterWriter.VerifyElementParameter(walker, wall.Walk, idWidth, elementIds, globals, edit.ParameterId);
         }
         long roomBounding = wall.Integer(-1, "HostObj.m_roomBounding");
-        if (topConstraint is 0 or < -1 || wall.Walk.Queue.Any(tag => walker.IsA(tag, "GroupMembership"))
-            || roomBounding is not (0 or 1) || (roomBounding == 1 && hasSpatialContext)
-            || wall.Integer(-1, "Element.m_constrInfo#") != 0
-            || wall.Integer(-1, "VWall.m_embeddedTo#") != 0 || wall.Integer(-1, "VWall.m_isStructuralSignificant") != 0
-            || incompleteDependencies)
-            throw ParameterWriter.Unverified("The wall has dependencies that have not been verified for height changes.");
+        string? dependency = topConstraint is 0 or < -1 ? "its top constraint is not a level"
+            : roomBounding is not (0 or 1) ? "its Room Bounding value is not 0 or 1"
+            : roomBounding == 1 && hasSpatialContext ? "it is Room Bounding and the project has rooms, spaces, areas or saved spatial topology"
+            : wall.Integer(-1, "Element.m_constrInfo#") != 0 ? "it holds constraint records"
+            : wall.Integer(-1, "VWall.m_embeddedTo#") != 0 ? "it is embedded in another element"
+            : wall.Integer(-1, "VWall.m_isStructuralSignificant") != 0 ? "it is a structural wall"
+            : incompleteDependencies ? "the header of another element could not be read exactly"
+            : null;
+        if (dependency is not null)
+            throw Dependencies(dependency);
 
         int parents = headerRecord.Target(-1, "ElementHeader.m_parents", "ElementParents");
         if (headerRecord.Integer(parents, "ElementParents.m_hasNonDetermRegenChildren") != 0
@@ -464,7 +472,9 @@ internal static partial class WallHeightWriter
         int[] steps = wall.Nodes("WallRectOpeningGStep").ToArray();
         var cutOwners = steps.Select(step => (ulong)wall.Integer(step, "WallCutoutGStepBase.m_instId")).ToHashSet();
         if (steps.Length != cutOwners.Count || !related.SetEquals(cutOwners))
-            throw ParameterWriter.Unverified("The wall has dependencies that have not been verified for height changes.");
+            throw Dependencies(related.Except(cutOwners).Order().ToArray() is [var first, ..]
+                ? $"element {first} depends on it and is not one of its rectangular openings"
+                : "its opening cuts do not match the openings that depend on it");
         if (steps.Length == 0)
             return [];
 
@@ -681,7 +691,9 @@ internal static partial class WallHeightWriter
         long endJoinDisabled = wall.Integer(driver, "VWallDriver.m_noJoinAtEnd@1");
         bool allowsEndJoins = startJoinDisabled == 0 || endJoinDisabled == 0;
         // Extending a wall into the elevation of another wall can create a join at unchanged plan endpoints.
-        if (startJoinDisabled is not (0 or 1) || endJoinDisabled is not (0 or 1) || (allowsEndJoins && hasOtherWall)
+        if (allowsEndJoins && hasOtherWall)
+            throw ParameterWriter.Unverified("The wall allows a join at one of its ends and the project has other walls. Both end joins must be disabled.");
+        if (startJoinDisabled is not (0 or 1) || endJoinDisabled is not (0 or 1)
             || wall.Integer(driver, "CurveDriver.m_sideJoins#") != 0 || wall.Integer(driver, "CurveDriver.m_controlJoinsSet#") != 0
             || wall.Integer(driver, "CurveDriver.m_sideAlignments#") != 0 || wall.Integer(-1, "VWall.m_pRefFaces#") != 4
             || wall.Integer(-1, "VWall.m_oDefiningFaceRefs") != 0 || wall.Integer(-1, "HostObj.m_oGeomToElemMap") != 0
@@ -1246,6 +1258,9 @@ internal static partial class WallHeightWriter
 
     private static string CaptureKey(SchemaClass declaring, SchemaField field) =>
         GlobalParameterWriter.CaptureKey(declaring, field) ?? All + declaring.Name + "." + field.Name;
+
+    private static RvtWriteRefusedException Dependencies(string condition) =>
+        ParameterWriter.Unverified($"The wall has dependencies that have not been verified for height changes: {condition}.");
 
     private static RvtWriteRefusedException Layout() =>
         ParameterWriter.Unverified("The wall height or dependent geometry does not have a verified layout.");
