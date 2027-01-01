@@ -245,6 +245,20 @@ public sealed partial class ParameterFormulaEvaluatorTests
         Assert.Equal(next, made.Rows[2].Type!.Parameters[1].AsElementId64());
     }
 
+    [Theory]
+    [InlineData(5, null)]
+    [InlineData(6, "parameter 104 is 5, stored 6")]
+    public void AFormulaOnAReportingRowIsCheckedAgainstItsStoredValue(double stored, string? mismatch)
+    {
+        var (walk, root) = Tree(new Num(5));
+        var formulas = new FamilyFormulas(Walker, walk, new Dictionary<long, FamilyFormulas.Row>
+        {
+            [Out] = new(Out, StorageType.Double, root, true, new(stored)),
+        }, []);
+
+        Assert.Equal(mismatch, formulas.CheckStored());
+    }
+
     private const int In = 103, Out = 104;
 
     // "Out" is what the formula gives for the number "In"; the saved type holds the two as they are given here.
