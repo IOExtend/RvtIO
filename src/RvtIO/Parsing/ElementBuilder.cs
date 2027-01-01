@@ -3149,7 +3149,7 @@ internal static partial class ElementBuilder
     }
 
     /// <summary>Start/end z of the FamInstCurveDriver drive line: origin + dirVec * endParam.</summary>
-    private static bool TryCurveDriverLineZ(Dictionary<string, double>? fields, out (double StartZ, double EndZ) z)
+    internal static bool TryCurveDriverLineZ(Dictionary<string, double>? fields, out (double StartZ, double EndZ) z)
     {
         z = default;
         if (fields == null || !fields.TryGetValue("87:m_pCrv.origin@2", out double originZ)
@@ -3157,6 +3157,8 @@ internal static partial class ElementBuilder
             || !fields.TryGetValue("87:m_pCrv.endParams@0", out double start)
             || !fields.TryGetValue("87:m_pCrv.endParams@1", out double end))
             return false;
+        // An unset parameter (1e30 in Revit) is no position. Multiplying it by a zero direction would hide it after projection.
+        if (!(Math.Abs(start) < 1e29 && Math.Abs(end) < 1e29)) return false;
         z = (originZ + directionZ * start, originZ + directionZ * end);
         return double.IsFinite(z.StartZ) && double.IsFinite(z.EndZ);
     }
