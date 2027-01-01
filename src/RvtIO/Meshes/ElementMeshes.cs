@@ -60,7 +60,8 @@ public static class ElementMeshes
             info.Family is { } family ? FamilyElements(info, family) : null;
         bool smooth = familyShape != null && options.SmoothFamilySurfaces;
         if (familyShape != null) options = new ElementMeshOptions { UseSymbolPlacements = options.UseSymbolPlacements };
-        var drawable = familyShape?.Listed ?? DrawableElements(info, options.IncludeModelLinesAndReinforcement);
+        bool reinforcement = options.IncludeModelLinesAndReinforcement || options.IncludeReinforcementMeshes;
+        var drawable = familyShape?.Listed ?? DrawableElements(info, options.IncludeModelLinesAndReinforcement, reinforcement);
         var drawableIds = drawable.Select(item => item.Element.Id).ToHashSet();
         var symbolCache = new Dictionary<int, SymbolMeshes?>();
         var placedSymbols = new Dictionary<int, IReadOnlyList<TriangleMesh>>();
@@ -169,7 +170,7 @@ public static class ElementMeshes
                 var linePairs = options.IncludeModelLinesAndReinforcement && AreaReinforcementBounds(element) is { } bounds
                     && element.SerializedHostId is int hostId && document.GetElement(hostId)?.Geometry is { } host
                     ? AreaReinforcementOutline(element.AreaReinforcementPlane!, host, bounds) : null;
-                var rebar = options.IncludeModelLinesAndReinforcement && element.RebarBars is { } bars ? ReinforcementMeshes.Build(bars) : null;
+                var rebar = reinforcement && element.RebarBars is { } bars ? ReinforcementMeshes.Build(bars) : null;
                 elements.Add(new ElementMesh
                 {
                     ElementId = element.Id,
@@ -1908,7 +1909,8 @@ public static class ElementMeshes
     /// <summary>The drawable elements (see <see cref="ElementMeshes"/>) in document order, each with the geometry that is its body:
     /// the geometry of its computed symbol for a void helper that has one, its own geometry otherwise (null in a document whose
     /// geometry was not decoded).</summary>
-    internal static List<(Element Element, GeometryData? Body)> DrawableElements(RevitFileInfo info, bool includeModelLinesAndReinforcement = false)
+    internal static List<(Element Element, GeometryData? Body)> DrawableElements(RevitFileInfo info, bool includeModelLines = false,
+        bool includeReinforcement = false)
     {
         var designOptions = DesignOptions.Of(info.Elements);
         var phaseFilter = ProductRules.BuildExportPhaseFilter(info, exportPhaseId: null, lastPhaseByDefault: true);
@@ -1918,10 +1920,10 @@ public static class ElementMeshes
         var drawable = new List<(Element, GeometryData?)>();
         foreach (var element in info.Elements)
         {
-            var curve = includeModelLinesAndReinforcement ? ModelCurve(element) : null;
+            var curve = includeModelLines ? ModelCurve(element) : null;
             bool modelLine = curve?.CurveType == "Arc" || ModelLine(curve) != null;
-            bool areaReinforcement = includeModelLinesAndReinforcement && AreaReinforcementBounds(element) != null;
-            bool rebar = includeModelLinesAndReinforcement && element.RebarBars is { Bars.Count: > 0 } or { Items.Count: > 0 };
+            bool areaReinforcement = includeModelLines && AreaReinforcementBounds(element) != null;
+            bool rebar = includeReinforcement && element.RebarBars is { Bars.Count: > 0 } or { Items.Count: > 0 };
             if (element.IsBlockOnly || element.IsGroupTemplate || IsSystemRecord(element) || LeftOut(element)
                 || element.CategoryId == RevealsCategoryId || ProductRules.IsWallRectangularOpening(element)
                 || ProductRules.IsValidatedStackedWallContainer(element, elementsById)
@@ -1948,7 +1950,7 @@ public static class ElementMeshes
         var ids = drawable.Select(item => item.Item1.Id).ToHashSet();
         return drawable.Where(item => item.Item2?.ExactMappedInstances is not { Count: > 0 } mapped
             || !mapped.All(instance => ids.Contains(instance.SymbolId))
-            || includeModelLinesAndReinforcement && IsStairContainer(item.Item1, item.Item2, ids)).ToList();
+            || includeModelLines && IsStairContainer(item.Item1, item.Item2, ids)).ToList();
 
         // A stair or railing that is left out takes its parts with it: they store no phase of demolition of their own.
         bool LeftOut(Element? element)

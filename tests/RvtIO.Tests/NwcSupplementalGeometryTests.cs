@@ -38,6 +38,49 @@ public class NwcSupplementalGeometryTests
     }
 
     [Fact]
+    public void ReinforcementMeshesComeWithoutAnyLines()
+    {
+        var (area, host) = AreaReinforcement();
+        var bar = RebarReaderTests.Bar(4, systemId: 0);
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [Line(3, BuiltInCategory.OST_Lines, detail: false), area, host, bar],
+        });
+        var all = RvtSceneReader.Read(document, new() { ModelKey = "model", IncludeModelLinesAndReinforcement = true }).Document;
+        Assert.Equal(new long[] { 1, 3, 4 }, all.Elements.Select(item => item.Id).Order());
+
+        var scene = RvtSceneReader.Read(document, new() { ModelKey = "model", IncludeReinforcementMeshes = true }).Document;
+
+        Assert.Equal(bar.Id, Assert.Single(scene.Elements).Id);
+        var geometry = Assert.Single(scene.Geometries);
+        Assert.Equal(SceneTopology.Triangles, geometry.Topology);
+        var same = Assert.Single(all.Geometries, item => item.Topology == SceneTopology.Triangles);
+        Assert.Equal(same.Vertices, geometry.Vertices);
+        Assert.Equal(same.Indices, geometry.Indices);
+        Assert.Equal(all.Instances.Single(item => item.ElementId == bar.Id).Transform, Assert.Single(scene.Instances).Transform);
+    }
+
+    // The element of a bar and that of its type can have the name of a hook, a string found near their ids, and the bar no type parameter.
+    [Fact]
+    public void ABarHasTheNameAndTheTypeOfItsStoredBarType()
+    {
+        var bar = RebarReaderTests.Bar(4, systemId: 0);
+        bar.Name = "Hook 90";
+        var type = new Element { Id = bar.TypeId, Name = "Hook 90" };
+        type.Parameters.Add(new Parameter { Id = (int)BuiltInParameter.ALL_MODEL_TYPE_MARK, StorageType = StorageType.String, Value = "T8" });
+        var document = RvtDocument.FromInfo(new RevitFileInfo { Elements = [bar, type] });
+        Assert.Null(document.GetTypeElement(bar));
+
+        var scene = RvtSceneReader.Read(document, new() { ModelKey = "model", IncludeReinforcementMeshes = true }).Document;
+
+        var element = Assert.Single(scene.Elements);
+        Assert.Equal("Rebar 8", element.Name);
+        Assert.Equal("Rebar 8", element.TypeName);
+        var typeSet = Assert.Single(scene.PropertySets, set => set.Name == "Type" && element.PropertySetIds.Contains(set.Id));
+        Assert.Contains(typeSet.Properties, property => property.Value.Text == "T8");
+    }
+
+    [Fact]
     public void NativeExportKeepsTheStairIdAboveItsAlreadyDrawnComponents()
     {
         var triangle = new GeoFace
@@ -55,6 +98,8 @@ public class NwcSupplementalGeometryTests
         var document = RvtDocument.FromInfo(new RevitFileInfo { Elements = [run, stair] });
 
         Assert.Equal(run.Id, Assert.Single(RvtSceneReader.Read(document, new() { ModelKey = "model" }).Document.Elements).Id);
+        Assert.Equal(run.Id, Assert.Single(RvtSceneReader.Read(document, new() { ModelKey = "model", IncludeReinforcementMeshes = true })
+            .Document.Elements).Id);
         var scene = RvtSceneReader.Read(document, new() { ModelKey = "model", IncludeModelLinesAndReinforcement = true }).Document;
         Assert.Equal(stair.Id, scene.Elements.Single(e => e.Id == run.Id).ParentId);
         Assert.Single(scene.Instances);
@@ -122,25 +167,7 @@ public class NwcSupplementalGeometryTests
     [Fact]
     public void NativeAreaReinforcementKeepsBothCopiesOfTheHostOutline()
     {
-        var host = new Element
-        {
-            Id = 2,
-            Geometry = new()
-            {
-                Faces = [new() { OuterVertices = [[1, 2, 3], [4, 2, 3], [1, 5, 3]], Normal = [0, 0, 1] }],
-            },
-        };
-        var area = new Element
-        {
-            Id = 1,
-            CategoryId = (int)BuiltInCategory.OST_AreaRein,
-            Category = nameof(BuiltInCategory.OST_AreaRein),
-            NativeRootClassName = "RebarSystem",
-            NativeRootClassChain = ["RebarSystem"],
-            SerializedHostId = host.Id,
-            AreaReinforcementPlane = new([1, 2, 3], [1, 0, 0], [0, 1, 0]),
-            BoundingBox = [1, 2, 3, 4, 5, 6],
-        };
+        var (area, host) = AreaReinforcement();
         var document = RvtDocument.FromInfo(new RevitFileInfo { Elements = [area, host] });
         Assert.Empty(RvtSceneReader.Read(document, new() { ModelKey = "model" }).Document.Elements);
 
@@ -204,6 +231,30 @@ public class NwcSupplementalGeometryTests
         Assert.Equal(6, points.Min(p => p[2]), 12);
         Assert.Equal(16, points.Max(p => p[2]), 12);
         Assert.All(mesh.Indices, i => Assert.InRange(i, 0, points.Length - 1));
+    }
+
+    private static (Element Area, Element Host) AreaReinforcement()
+    {
+        var host = new Element
+        {
+            Id = 2,
+            Geometry = new()
+            {
+                Faces = [new() { OuterVertices = [[1, 2, 3], [4, 2, 3], [1, 5, 3]], Normal = [0, 0, 1] }],
+            },
+        };
+        var area = new Element
+        {
+            Id = 1,
+            CategoryId = (int)BuiltInCategory.OST_AreaRein,
+            Category = nameof(BuiltInCategory.OST_AreaRein),
+            NativeRootClassName = "RebarSystem",
+            NativeRootClassChain = ["RebarSystem"],
+            SerializedHostId = host.Id,
+            AreaReinforcementPlane = new([1, 2, 3], [1, 0, 0], [0, 1, 0]),
+            BoundingBox = [1, 2, 3, 4, 5, 6],
+        };
+        return (area, host);
     }
 
     private static Element Line(int id, BuiltInCategory category, bool detail) => new()
