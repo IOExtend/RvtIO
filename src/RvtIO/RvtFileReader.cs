@@ -1603,6 +1603,7 @@ public partial class RvtFileReader
 
         // The values are with the elements now; only an export looks them up again.
         rvtInfo.UserParameters = state.UserParameters = state.KeepExportProvenance ? userParameters : userParameters?.DefinitionsOnly();
+        rvtInfo.RebarStoredValues = state.RebarStoredValues;
         rvtInfo.LeftOutByView.Clear();
         rvtInfo.PhaseGroups = null;
         finalizationProgress?.Invoke();
@@ -1912,8 +1913,11 @@ public partial class RvtFileReader
         if ((wideSchema ?? FileSchema.Read(root)) is not { } schema) return;
         var reinforcement = RebarReader.Read(partitionStreams, schema, state.AllKnownIds, EntitySchemaReader.Read(root, schema.Document), passUnknownEntities: true,
             framed: framedStreams, ids: state.ElementIds, collectPrintGraphics: state.CollectPrintGraphics,
-            readSceneTables: state.ReadSceneTables);
+            readSceneTables: state.ReadSceneTables,
+            // the bars of cut layers and of varying sets were compared with Revit's in this release only
+            readSceneBars: state.ReadSceneTables && SchemaRelease.Saved(BasicFileInfoReader.Read(root).GetValueOrDefault("RevitVersion")) == 2022);
         foreach (var (id, bars) in reinforcement.Bars) state.RebarBars[id] = bars;
+        state.SceneReinforcement = reinforcement.Scene;
         foreach (var (id, plane) in reinforcement.AreaPlanes) state.AreaReinforcementPlanes[id] = plane;
         foreach (var (id, showPatterns) in reinforcement.WireframePlans) state.WireframePlans[id] = showPatterns;
         foreach (var (id, display) in reinforcement.ThreeDimensionalDisplay) state.ThreeDimensionalDisplay[id] = display;
@@ -1925,6 +1929,7 @@ public partial class RvtFileReader
         state.AssemblyDescriptions = reinforcement.AssemblyDescriptions;
         state.FillPatternCaptions = reinforcement.FillPatternCaptions;
         state.KeyNames = reinforcement.KeyNames;
+        state.RebarStoredValues = reinforcement.StoredValues;
         state.PipeFittingAnnotationSize = reinforcement.PipeFittingAnnotationSize;
         state.DuctFittingAnnotationSize = reinforcement.DuctFittingAnnotationSize;
         state.ConduitRiseDropSymbol = reinforcement.ConduitRiseDropSymbol;

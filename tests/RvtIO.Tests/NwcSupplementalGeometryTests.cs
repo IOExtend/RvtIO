@@ -51,7 +51,9 @@ public class NwcSupplementalGeometryTests
 
         var scene = RvtSceneReader.Read(document, new() { ModelKey = "model", IncludeReinforcementMeshes = true }).Document;
 
-        Assert.Equal(bar.Id, Assert.Single(scene.Elements).Id);
+        // the area reinforcement is listed, without its outline
+        Assert.Equal(new long[] { area.Id, bar.Id }, scene.Elements.Select(item => item.Id).Order());
+        Assert.DoesNotContain(scene.Instances, item => item.ElementId == area.Id);
         var geometry = Assert.Single(scene.Geometries);
         Assert.Equal(SceneTopology.Triangles, geometry.Topology);
         var same = Assert.Single(all.Geometries, item => item.Topology == SceneTopology.Triangles);

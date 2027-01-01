@@ -38,6 +38,17 @@ API between minor releases.
 - `RvtSceneOptions.IncludeReinforcementMeshes` and `ElementMeshOptions.IncludeReinforcementMeshes` add reinforcement with decoded bar
   paths as triangles without the model lines and outlines that `IncludeModelLinesAndReinforcement` adds too, for a viewer that
   draws triangles alone.
+- A scene with reinforcement lists the elements without bars to draw (area reinforcement, fabric areas and sheets, a bar whose
+  path is not decoded) without geometry. In files of Revit 2022 it draws the bars of area reinforcement that the host cuts
+  into parts and those of sets whose bars vary in length.
+- The scene lists what reinforcement stores: the diameters, bend diameters and radius, deformation, material, subcategory and
+  name of a bar type; the shared parameters, image, assembly name, host category and host mark, numbering partition and number
+  of bars; the sizes, overhangs, spacings, wires and mass of a fabric sheet type; for Revit 2022 the layers, layout rule and
+  cover offsets of the area reinforcement of walls and the sheet, lap splices and cover offset of fabric areas.
+- The scene lists the geometry kind, layout rule, spacing, shape, style, hooks, end treatments of None, quantity, segment
+  dimensions and bar length of a rebar set, and for Revit 2022 the total bar length, the reinforcement volume and the
+  stirrup attachment. A free form set and a container have none of these, and a container no longer shows the type properties
+  of a bar type.
 - The type catalogue of a family can be read (`RvtReaderOptions.FamilyTypeCatalog`): each row gives a type, listed beside the
   stored ones and computed as they are, or refused with the reason.
 - A catalogue row of an 8-bit text whose key in another alphabet is in no row of a size table takes the default of the formula

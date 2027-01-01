@@ -335,6 +335,7 @@ namespace RvtIO.Model
         private sealed class StructureData
         {
             internal Parsing.RebarBars? RebarBars;
+            internal Parsing.SceneReinforcement? SceneReinforcement;
             internal Parsing.AreaSketchPlane? AreaReinforcementPlane;
             internal Parsing.JoistSystemData? JoistSystem;
             internal (int First, int Second)? StructuralConnectionTypes;
@@ -2262,6 +2263,19 @@ namespace RvtIO.Model
                 if (value != null || _structure != null) StructureDataForWrite().RebarBars = value;
             }
         }
+        /// <summary>What only a scene reads of a reinforcement element; see <see cref="Parsing.SceneReinforcement"/>.</summary>
+        [JsonIgnore]
+        internal Parsing.SceneReinforcement? SceneReinforcement
+        {
+            get => _structure?.SceneReinforcement;
+            set
+            {
+                if (value != null || _structure != null) StructureDataForWrite().SceneReinforcement = value;
+            }
+        }
+        /// <summary>The bars a viewer shows: those only a scene reads, else <see cref="RebarBars"/>.</summary>
+        [JsonIgnore]
+        internal Parsing.RebarBars? ViewerRebarBars => SceneReinforcement?.Bars ?? RebarBars;
         internal Parsing.PlanWire? PlanWire
         {
             get => _detail?.PlanWire;

@@ -739,19 +739,22 @@ public static class RvtSceneReader
     // The name of the element can be a string found near its id, such as that of a hook.
     private static string? BarTypeName(RvtDocument document, Element? element)
     {
-        if (element?.RebarBars is not { } bars) return null;
+        if (element?.ViewerRebarBars is not { } bars) return null;
         if (bars.BarTypeName is { Length: > 0 } captured) return captured;
         return StoredBarType(document, element) is { Name.Length: > 0 } type ? type.Name : null;
     }
 
     // The bar type a bar stores. Its name and its properties come from this one element; no other type stands in for it.
     private static Element? StoredBarType(RvtDocument document, Element element) =>
-        element.RebarBars is { BarTypeId: > 0 } bars ? document.GetElement(bars.BarTypeId) : null;
+        element.ViewerRebarBars is { BarTypeId: > 0 } bars ? document.GetElement(bars.BarTypeId) : null;
 
     // The type link of a stair run can name another element of its stair; the type of its element record is then the run type.
     // A bar stores the type it is made of, also where it has no type parameter.
+    // A rebar container is not of a bar type; the type element found for it is one of its items' or another.
     private static Element? TypeOf(RvtDocument document, Element element) =>
-        element.RebarBars is { BarTypeId: > 0 } ? StoredBarType(document, element)
+        element.RootClassName == "RebarContainer" ? null
+        : element.SceneReinforcement?.SheetTypeId is int sheet && document.GetElement(sheet) is { } sheetType ? sheetType
+        : element.ViewerRebarBars is { BarTypeId: > 0 } ? StoredBarType(document, element)
         : element.SerializedStairRunInput != null && document.GetElement(element.TypeId) is { SerializedStairRunType: not null } own
             ? own : document.GetTypeElement(element);
 

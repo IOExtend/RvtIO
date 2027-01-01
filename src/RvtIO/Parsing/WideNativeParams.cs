@@ -15,6 +15,7 @@ namespace RvtIO.Parsing;
 internal sealed partial class WideNativeParams
 {
     private static readonly string[] StoreNames = ["ParamValueSetDouble", "ParamValueSetInt", "ParamValueSetAString", "ParamValueSetElementId"];
+    internal static readonly string[] StoreRowClasses = ["ParamValueDouble", "ParamValueInt", "ParamValueAString", "ParamValueElementId"];
 
     /// <summary>The text fields that hold the own name of an element, as "Declaring.field", in the order they are tried. Each is
     /// exact for every root class that has it in the Revit 2025 files checked; the fields that were not exact

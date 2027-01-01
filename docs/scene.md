@@ -48,6 +48,8 @@ Set `RvtSceneOptions.IncludeModelLinesAndReinforcement` to include straight mode
 
 Set `RvtSceneOptions.IncludeReinforcementMeshes` to include that reinforcement alone. It adds no lines, neither model lines nor the outlines of area reinforcement, so a scene of triangles stays one. A viewer that pages triangles sets it.
 
+With either option a reinforcement element without bars to draw (area reinforcement, a fabric area, a fabric sheet, a bar whose path is not decoded) is listed without geometry. In a file of Revit 2022 the scene also draws the bars of area reinforcement that the host cuts into parts and those of sets whose bars vary in length.
+
 Set `RvtSceneOptions.FineCircularEdges` to draw the circular edges of cylinders with the points the file stores. By default a circle
 is sampled as Revit's low detail level samples it, about eight points for a pipe of the size of a hand, so the scene equals what the IFC
 export builds; with the option the circle looks round and more triangles are built. A viewer of one family file sets it.

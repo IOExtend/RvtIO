@@ -11,7 +11,8 @@ public sealed class ElementMeshOptions
     public bool IncludeModelLinesAndReinforcement { get; set; }
 
     /// <summary>Includes the meshes of reinforcement described by its centre lines, without any lines: no model lines and no outlines of
-    /// area reinforcement. <see cref="IncludeModelLinesAndReinforcement"/> includes these meshes too.</summary>
+    /// area reinforcement. <see cref="IncludeModelLinesAndReinforcement"/> includes these meshes too. A reinforcement element without
+    /// bars to draw is listed without geometry.</summary>
     public bool IncludeReinforcementMeshes { get; set; }
 
     /// <summary>Includes the finite reference lines of grids and levels for native cache export.</summary>
