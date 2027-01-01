@@ -80,6 +80,46 @@ public class NwcSupplementalGeometryTests
         Assert.Contains(typeSet.Properties, property => property.Value.Text == "T8");
     }
 
+    // A body that supplies no surface leaves a bar to its centre lines when only the triangle meshes are asked for.
+    [Fact]
+    public void ABarWithoutASurfaceIsDrawnFromItsCentreLines()
+    {
+        var plain = RvtDocument.FromInfo(new RevitFileInfo { Elements = [RebarReaderTests.Bar(4, systemId: 0)] });
+        var expected = Assert.Single(RvtSceneReader.Read(plain, new() { ModelKey = "model", IncludeReinforcementMeshes = true })
+            .Document.Geometries);
+
+        var empty = RebarReaderTests.Bar(4, systemId: 0);
+        empty.Geometry = new();
+        var scene = RvtSceneReader.Read(RvtDocument.FromInfo(new RevitFileInfo { Elements = [empty] }),
+            new() { ModelKey = "model", IncludeReinforcementMeshes = true }).Document;
+
+        Assert.Equal(empty.Id, Assert.Single(scene.Elements).Id);
+        var geometry = Assert.Single(scene.Geometries);
+        Assert.Equal(SceneTopology.Triangles, geometry.Topology);
+        Assert.Equal(expected.Vertices, geometry.Vertices);
+        Assert.Equal(expected.Indices, geometry.Indices);
+    }
+
+    // A body with a drawn face keeps that face when only the triangle meshes are asked for.
+    [Fact]
+    public void ABarWithADrawnFaceKeepsItsBody()
+    {
+        var plain = RvtDocument.FromInfo(new RevitFileInfo { Elements = [RebarReaderTests.Bar(4, systemId: 0)] });
+        var centre = Assert.Single(RvtSceneReader.Read(plain, new() { ModelKey = "model", IncludeReinforcementMeshes = true })
+            .Document.Geometries);
+
+        var bar = RebarReaderTests.Bar(4, systemId: 0);
+        bar.Geometry = new()
+        {
+            Faces = [new() { OuterVertices = [[0, 0, 0], [1, 0, 0], [1, 1, 0]], Normal = [0, 0, 1], GeometryNode = 1 }],
+        };
+        var scene = RvtSceneReader.Read(RvtDocument.FromInfo(new RevitFileInfo { Elements = [bar] }),
+            new() { ModelKey = "model", IncludeReinforcementMeshes = true }).Document;
+
+        var geometry = Assert.Single(scene.Geometries);
+        Assert.NotEqual(centre.Vertices, geometry.Vertices);
+    }
+
     [Fact]
     public void NativeExportKeepsTheStairIdAboveItsAlreadyDrawnComponents()
     {

@@ -72,6 +72,11 @@ public static class ElementMeshes
         IReadOnlyList<TriangleMesh> Keep(IReadOnlyList<TriangleMesh> meshes) =>
             store != null && meshes.Count > 0 ? store(meshes) : meshes;
 
+        // Whether the body can draw something: a placed symbol, or a face that is drawn (not unfilled, retired or a void form).
+        static bool SuppliesSurfaces(GeometryData body) =>
+            body.ExactMappedInstances is { Count: > 0 }
+            || body.ReadFaces.Any(face => !face.DisplayFace.EarlierState && !face.VoidForm && !ProductRules.IsUnfilledFace(face));
+
         int MaterialOf(GeoFace face) => ElementMeshes.MaterialOf(document, face);
 
         (List<TriangleMesh> Meshes, int Failed) Draw(GeometryData geometry, bool cut)
@@ -161,7 +166,11 @@ public static class ElementMeshes
                 });
                 continue;
             }
-            if (body == null)
+            // With only the triangle meshes asked for, a bar whose body supplies no surface (a bounds-only or unfilled body)
+            // is drawn from its centre lines. The legacy option keeps the body as it was.
+            bool centrelineBar = body != null && element.RebarBars != null && options.IncludeReinforcementMeshes
+                && !options.IncludeModelLinesAndReinforcement && !SuppliesSurfaces(body);
+            if (body == null || centrelineBar)
             {
                 var curve = options.IncludeModelLinesAndReinforcement ? ModelCurve(element) : null;
                 var line = ModelLine(curve);
