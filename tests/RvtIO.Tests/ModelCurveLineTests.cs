@@ -39,7 +39,7 @@ public class ModelCurveLineTests
         w.Write(0xFFFFFFFFu); w.Write((ushort)LineId);
         foreach (double value in (double[])[start, end, 10, 20, 30, 0, 1, 0]) w.Write(value);
         byte[] block = stream.ToArray();
-        var walk = parameters.Walker.Run(block, 0, block.Length, RootId);
+        var walk = parameters.Walker.Run(block, 0, block.Length, RootId, trackQueueLinks: true);
         Assert.True(walk.Exact, walk.Error);
         return parameters.Build(walk, RootId)!;
     }
@@ -128,6 +128,79 @@ public class ModelCurveLineTests
         ElementBuilder.ApplyNativeParams(new RevitFileInfo { Elements = [element] }, state);
 
         Assert.Equal(4, element.Location?.Length);
+    }
+
+    [Theory]
+    [InlineData("87:m_pCrv.origin@1", 20.0, true)]
+    [InlineData("87:m_pCrv.origin@1", 1e30, false)]
+    [InlineData("87:m_pCrv.dirVec@1", 1e30, false)]
+    public void AnUnsetOriginOrDirectionGivesNoLine(string key, double value, bool placed)
+    {
+        var native = Line(1, 5);
+        native.DoubleFields[key] = value;
+        var element = new Element { Id = 1, CategoryId = (int)BuiltInCategory.OST_Lines };
+
+        ElementBuilder.ApplyModelCurveLine(native, element);
+
+        Assert.Equal(placed, element.Location != null);
+    }
+
+    private static readonly SchemaDocument TwoCurveSchema = new()
+    {
+        Classes =
+        [
+            new(RootId, "CurveElem", 0, 1, [Field("m_pCurveDriver", 14, 2)], []),
+            // the driver queues two curves: the one of m_pCrv and another one in m_pOther
+            new(DriverId, "CurveDriver", 0, 1, [Field("m_pCrv", 14, 2), Field("m_pOther", 14, 2)], []),
+            new(CurveId, "GCurve", 0, 1, [Field("m_endParams", 7, 16, 2)], []),
+            new(LineId, "GLine", CurveId, 1, [Field("m_origin", 7, 16, 3), Field("m_dirVec", 7, 16, 3)], []),
+            new(ArcId, "GArc", CurveId, 1, [Field("m_radius", 7)], []),
+        ],
+    };
+
+    private const int ArcId = 5;
+
+    private static void WritePointer(BinaryWriter w, int classId) { w.Write(0xFFFFFFFFu); w.Write((ushort)classId); }
+
+    private static TfBlockDeserializer.NativeParams BuildTwoCurves(Action<BinaryWriter> queue)
+    {
+        var parameters = new WideNativeParams(TwoCurveSchema, captureSceneMetadata: true);
+        var stream = new MemoryStream();
+        var w = new BinaryWriter(stream, Encoding.Unicode);
+        w.Write((ushort)RootId);
+        WritePointer(w, DriverId);
+        queue(w);
+        byte[] block = stream.ToArray();
+        var walk = parameters.Walker.Run(block, 0, block.Length, RootId, trackQueueLinks: true);
+        Assert.True(walk.Exact, walk.Error);
+        return parameters.Build(walk, RootId)!;
+    }
+
+    [Fact]
+    public void TheLineOfTheDriverCurveIsUsedNotAnotherLineOfTheDriver()
+    {
+        var native = BuildTwoCurves(w =>
+        {
+            WritePointer(w, LineId); WritePointer(w, LineId);
+            w.Write(1.0); w.Write(5.0); foreach (double v in (double[])[10, 20, 30, 1, 0, 0]) w.Write(v);
+            w.Write(0.0); w.Write(9.0); foreach (double v in (double[])[0, 0, 0, 0, 1, 0]) w.Write(v);
+        });
+
+        Assert.Equal([10.0, 20.0, 30.0], Enumerable.Range(0, 3).Select(i => native.DoubleFields[$"87:m_pCrv.origin@{i}"]));
+        Assert.Equal([1.0, 5.0], Enumerable.Range(0, 2).Select(i => native.DoubleFields[$"87:m_pCrv.endParams@{i}"]));
+    }
+
+    [Fact]
+    public void AnArcAtTheDriverCurveGivesNoLineEvenWithALineElsewhereInTheDriver()
+    {
+        var native = BuildTwoCurves(w =>
+        {
+            WritePointer(w, ArcId); WritePointer(w, LineId);
+            w.Write(0.0); w.Write(1.0); w.Write(2.5);                               // arc: end parameters and radius
+            w.Write(0.0); w.Write(3.0); foreach (double v in (double[])[30, 0, 0, 1, 0, 0]) w.Write(v);
+        });
+
+        Assert.DoesNotContain(native.DoubleFields.Keys, key => key.StartsWith("87:m_pCrv.", StringComparison.Ordinal));
     }
 
     [Fact]

@@ -2072,7 +2072,9 @@ public partial class RvtFileReader
                 bool sceneSlab = readSceneGeometry && fields.Walker.Class(cls)?.Name is "Floor" or "Ceiling" or "RoofSoffit" or "BuildingPad";
                 var walk = fields.Walker.Run(data, offset, size, cls,
                     // A scene reads the history of a wall too, for its attachments.
-                    trackQueueLinks: curveElement || sceneSlab || readSceneGeometry && fields.Walker.IsA(cls, "VWall") || captureIfcHosts && (fields.Walker.IsA(cls, "HostObj")
+                    // A scene follows the driver pointers of a model line to its curve.
+                    trackQueueLinks: curveElement || sceneSlab || readSceneGeometry && fields.Walker.IsA(cls, "VWall")
+                        || readSceneGeometry && fields.Walker.Class(cls)?.Name == "CurveElem" || captureIfcHosts && (fields.Walker.IsA(cls, "HostObj")
                         || fields.Walker.IsA(cls, "FamilySymbol") || fields.Walker.Class(cls)?.Name == "FamilyInstance")
                         || readSceneGeometry && fields.Walker.Class(cls)?.Name is "SysMullionFamSym" or "FamilyInstance",
                     reusable: rental.Value);

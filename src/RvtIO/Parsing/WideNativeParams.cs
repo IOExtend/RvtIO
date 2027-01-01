@@ -730,6 +730,16 @@ internal sealed partial class WideNativeParams
             && !(_captureSceneMetadata && R22Id(rootClassId) == 838)) return;
         bool wall = R22Id(rootClassId) == 3524;
         int line = -1;
+        if (!framing && R22Id(rootClassId) == 838)
+        {
+            // A model or separation line owns its driver through m_pCurveDriver, and the driver owns its curve through m_pCrv.
+            // The driver may queue other lines; only the target of m_pCrv is the curve, as in CurveElementLength.
+            int driver = SingleLinkedObject(walk, -1, "m_pCurveDriver");
+            int curve = driver >= 0 && _walker.IsA(walk.Queue[driver], "CurveDriver") ? SingleLinkedObject(walk, driver, "m_pCrv") : -1;
+            if (curve < 0 || _walker.Class(walk.Queue[curve])?.Name != "GLine") return;
+            line = curve;
+        }
+        else
         for (int owner = 0; owner < walk.QueueEnd.Count; owner++)
         {
             if (!_walker.IsA(walk.Queue[owner], "CurveDriver")) continue;
@@ -769,6 +779,21 @@ internal sealed partial class WideNativeParams
         for (int part = 0; part < 3; part++)
             for (int i = 0; i < counts[part]; i++)
                 np.DoubleFields[$"87:m_pCrv.{targets[part]}@{i}"] = values[$"{sources[part]}@{i}"];
+    }
+
+    /// <summary>The single queued object linked to <paramref name="parent"/> (-1 for the root) through <paramref name="field"/>, or -1
+    /// when there is none or more than one.</summary>
+    private static int SingleLinkedObject(WideBlockWalker.Walk walk, int parent, string field)
+    {
+        if (walk.QueueLinks is not { } links || links.Count != walk.Queue.Count) return -1;
+        int match = -1;
+        for (int i = 0; i < links.Count; i++)
+        {
+            if (links[i].Parent != parent || links[i].Field != field) continue;
+            if (match >= 0) return -1;
+            match = i;
+        }
+        return match;
     }
 
     internal const string MullionAxisKey = "wide:m_pCurve";
