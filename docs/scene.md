@@ -240,7 +240,8 @@ the border mullions of a curtain wall type (only when all four are the same).
 
 `Reference Level` of structural framing (files of Revit 2022 and 2027) is the level of its drive curve, else of the plane it
 is on, else the only level among the elements its header records it regenerates from; `Start Level Offset` and `End Level
-Offset` are the heights of the ends of its drive line above that level, and are not listed for a brace.
+Offset` are the heights of the decoded ends of its drive line above that level. These offsets are not derived for a brace or when
+the stored reference level disagrees with the recovered one.
 
 Where the file stores no quantity of a wall, floor, ceiling, building pad, roof, roof soffit, slab edge, framing member or column, the
 scene measures it from the closed solids of the element. `Volume` is omitted when any contributing shell cannot be measured. Sloped and

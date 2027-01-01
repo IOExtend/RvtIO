@@ -37,11 +37,14 @@ internal sealed partial class SceneParameters
         // (its own or its joist system's). The offsets are the heights of the drive line's ends above it.
         if (Release is 2022 or 2027 && ReferenceLevel(element) is { } referenceLevel)
         {
-            if (!parameters.Exists(parameter => parameter.Id == (int)BuiltInParameter.INSTANCE_REFERENCE_LEVEL_PARAM && IsStored(parameter))
+            if (!parameters.Exists(IsStoredReferenceLevel)
                 && NameOfReference(referenceLevel) is { } levelName)
                 yield return ((int)BuiltInParameter.INSTANCE_REFERENCE_LEVEL_PARAM, "Reference Level", levelName);
-            // A brace lists no offsets.
-            if (element.NativeStructuralType is { } kind && kind != BraceType && Elevation(referenceLevel) is { } height)
+            // A brace lists no offsets. Don't derive offsets from a different level than the stored reference.
+            if (element.NativeStructuralType is { } kind && kind != BraceType
+                && !parameters.Exists(parameter => IsStoredReferenceLevel(parameter)
+                    && (parameter is not { HasRevitValue: true, StorageType: StorageType.ElementId, Value: int id } || id != referenceLevel))
+                && Elevation(referenceLevel) is { } height)
             {
                 var (lineStart, lineEnd) = element.CurveDriverEndZ;
                 if (lineStart - height is { } fromStart && Length(fromStart) is { } startOffset)
@@ -50,6 +53,9 @@ internal sealed partial class SceneParameters
                     yield return ((int)BuiltInParameter.STRUCTURAL_BEAM_END1_ELEVATION, "End Level Offset", endOffset);
             }
         }
+
+        static bool IsStoredReferenceLevel(Parameter parameter) =>
+            parameter.Id == (int)BuiltInParameter.INSTANCE_REFERENCE_LEVEL_PARAM && IsStored(parameter);
 
         // Only for Revit 2027: a file of Revit 2022 can keep solids cut by rules Revit has since changed, and nothing tells which.
         if (Release == 2027 && ElementBuilder.FramingSolidLength(element) is { } solid && Length(solid) is { } cut)

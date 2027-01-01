@@ -113,6 +113,29 @@ public class PlacementSceneParametersTests
     }
 
     [Theory]
+    [InlineData(Level, "L1", "609.6 mm", "914.4 mm")]
+    [InlineData(Higher, "L2", null, null)]
+    public void FramingDerivedOffsetsRequireTheListedLevel(int storedLevel, string name, string? start, string? end)
+    {
+        var beam = new Element
+        {
+            Id = Instance, NativeRootClassName = "FamilyInstance", CategoryId = (int)BuiltInCategory.OST_StructuralFraming,
+            RegenOnlyParents = [Level], NativeStructuralType = 1, CurveDriverLineZ = (12, 13),
+            Parameters = [new Parameter { Id = (int)BuiltInParameter.INSTANCE_REFERENCE_LEVEL_PARAM,
+                Value = storedLevel, StorageType = StorageType.ElementId, FromNativeFields = true }],
+        };
+        var higher = new Element
+        {
+            Id = Higher, Name = "L2", CategoryId = (int)BuiltInCategory.OST_Levels,
+            Parameters = [new Parameter { Id = (int)BuiltInParameter.LEVEL_ELEV, Value = 30.0, StorageType = StorageType.Double }],
+        };
+        var values = Read(beam, higher);
+        Assert.Equal(name, values.GetValueOrDefault("Reference Level"));
+        Assert.Equal(start, values.GetValueOrDefault("Start Level Offset"));
+        Assert.Equal(end, values.GetValueOrDefault("End Level Offset"));
+    }
+
+    [Theory]
     [InlineData(1, 10, 1, 5, "182.88 mm", "914.4 mm")]
     // a brace lists no offsets, also not the ones the reader keeps as parameters
     [InlineData(2, 10, 1, 5, null, null)]
