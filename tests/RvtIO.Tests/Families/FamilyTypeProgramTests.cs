@@ -44,7 +44,7 @@ public partial class FamilyTypeProgramTests
     // refusal for each type, as it does for a type that gives another text to one of them (MovedTexts). The shape the file stores,
     // for the types shaped as saved that the model does not compute (StoredShape), is written as a program of its own. The holds
     // whose offsets a loaded family places (HeldCalcs) are solved in C# only.
-    [InlineData(typeof(FamilyPreparation), "Carried ComputedValues Elements Faces HeldCalcs Model MovedTexts Nested Refusal SavedValues StoredShape")]
+    [InlineData(typeof(FamilyPreparation), "Carried ComputedValues Elements Faces HeldCalcs MeasurementBaseline Model MovedTexts Nested Refusal SavedValues StoredShape")]
     // The faces of a carried instance, cut or not, are triangulated in C#, which writes the triangles. Whether it is a drawing is
     // read in C# only, where it decides whether the instance is taken along (IsTakenAlong).
     [InlineData(typeof(CarriedInstance), "Cut Drawing Faces Inputs Material Why")]
@@ -872,20 +872,27 @@ public partial class FamilyTypeProgramTests
         }
     }
 
-    [SkippableFact]
-    public void EvenASmallWitnessMoveInvalidatesAReusedMeasurement()
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void EvenASmallWitnessMoveInvalidatesAReusedMeasurement(bool rounded)
     {
         var leaf = Model(SyntheticFamily.Leaf());
         int witness = leaf.Variables.Count;
         var model = leaf with
         {
-            Variables = [.. leaf.Variables, new(1, false)],
+            Variables = [.. leaf.Variables, new(rounded ? Math.BitIncrement(1) : 1, false)],
             Equations = [.. leaf.Equations, new([new(witness, 1)], Offset, 1, 0, 300)],
             Measured = [new([witness], new("underdetermined", "measured parameter 200"))],
         };
         // Height is the formula result from the saved one-foot measurement. Re-evaluating after the small move would give 33 ft.
-        Assert.Equal(["", "underdetermined", "underdetermined"], AssertSame(Prepared(model),
+        var prepared = ElementMeshes.WithMeasurementBaseline(Prepared(model), new Dictionary<long, double>
+        {
+            [Width] = 3, [Height] = 1, [Offset] = 1,
+        });
+        Assert.Equal(["", "", "underdetermined", "underdetermined"], AssertSame(prepared,
             [(Width, 3), (Height, 1), (Offset, 1)],
+            [(Width, 4), (Height, 1), (Offset, 1)],
             [(Width, 3), (Height, 1), (Offset, 1 + Math.ScaleB(1, -21))],
             [(Width, 3), (Height, 1), (Offset, 1 + Math.ScaleB(1, -19))]));
     }

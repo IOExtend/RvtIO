@@ -172,6 +172,8 @@ internal static class FamilyTypeProgram
             Integers("materials", candidates.Select(id => (long)id));
             json.WritePropertyName("model");
             WriteModel(model);
+            if (prepared.MeasurementBaseline is { } baseline)
+                Values("measurementInputs", read.Where(baseline.Values.ContainsKey).Select(id => KeyValuePair.Create(id, baseline.Values[id])));
             Integers("elements", prepared.Elements.Select(id => (long)id));
             json.WriteStartObject("faces");
             foreach (var element in faces.GroupBy(face => face.Element))

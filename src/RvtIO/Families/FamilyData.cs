@@ -123,6 +123,9 @@ internal sealed record FamilyPreparation(FamilyModel? Model,
     /// model holds as saved (<see cref="FamilyModel.HeldPlanes"/>) or is refused; null for a model that holds none.</summary>
     public IReadOnlyDictionary<long, double>? SavedValues { get; init; }
 
+    /// <summary>The saved type's inputs and its solved positions, used to distinguish witness motion from reconstruction roundoff.</summary>
+    public (IReadOnlyDictionary<long, double> Values, Lazy<double[]?> Positions)? MeasurementBaseline { get; init; }
+
     /// <summary>For each type of the family, by its index, the refusal of a type that gives another text than the saved type to an
     /// input of a plane held as saved (<see cref="FamilyHeldPlane"/>), assigns a combination face material, has refused profile formulas
     /// (<see cref="FamilyProfileValues"/>) or for which a loaded family does not place a plane it places for others

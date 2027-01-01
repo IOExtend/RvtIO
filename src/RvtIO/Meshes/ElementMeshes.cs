@@ -486,10 +486,20 @@ public static class ElementMeshes
                     !(Math.Abs(positions[variable] - shown.Variables[variable].Stored) <= StoredTolerance))
                 || stored.Parameters.Any(parameter => values[parameter] != prepared.SavedValues![parameter])) is { } shifted)
             return new(null, shifted.Why);
-        // A saved measurement can feed a formula that amplifies even a tiny witness move. Reuse it only at the stored places.
-        if (shown.Measured.FirstOrDefault(measured => measured.Variables.Any(variable =>
-                positions[variable] != shown.Variables[variable].Stored)) is { } remeasured)
-            return new(null, remeasured.Why);
+        // A saved measurement can feed a formula that amplifies even a tiny witness move. Allow reconstruction roundoff only
+        // between the stored position and the saved solve, never between the saved solve and this type.
+        if (shown.Measured.Count > 0)
+        {
+            var baseline = prepared.MeasurementBaseline?.Positions.Value;
+            foreach (var measured in shown.Measured)
+                foreach (int variable in measured.Variables)
+                {
+                    double stored = shown.Variables[variable].Stored;
+                    double saved = prepared.MeasurementBaseline == null ? stored : baseline?[variable] ?? double.NaN;
+                    if (!(Math.Abs(saved - stored) <= StoredTolerance) || positions[variable] != saved)
+                        return new(null, measured.Why);
+                }
+        }
         if (FamilyContourChecks.Check(shown, positions, values) is { } degenerate) return new(null, degenerate);
 
         var material = MaterialIn(values);
@@ -1166,7 +1176,20 @@ public static class ElementMeshes
                     (model.ProfileFormulas.Count == 0 ? new Dictionary<long, double>() : new Dictionary<long, double>(profile.Values[index]))
                         .Concat(TextNumbers(records, type)).ToDictionary(pair => pair.Key, pair => pair.Value))],
         };
-        return model.Placements.Count == 0 && model.HeldPlanes.Count == 0 ? preparation : PrepareInstances(info, materialOf, family, types, preparation, storedFaces);
+        if (model.Placements.Count > 0 || model.HeldPlanes.Count > 0)
+            preparation = PrepareInstances(info, materialOf, family, types, preparation, storedFaces);
+        return preparation.Model is { Measured.Count: > 0 }
+            ? WithMeasurementBaseline(preparation, ValuesIn(preparation, types, types.CurrentIndex)) : preparation;
+    }
+
+    internal static FamilyPreparation WithMeasurementBaseline(FamilyPreparation prepared, IReadOnlyDictionary<long, double> saved)
+    {
+        var model = prepared.Model!;
+        return prepared with
+        {
+            MeasurementBaseline = (saved, new(() => ShownModel(model, saved).Shown is { } shown
+                ? FamilySolver.Solve(shown, saved, keepStored: true, holdsOf: model).Positions : null)),
+        };
     }
 
     /// <summary>The family with each instance placed in it: computed from its loaded family, or taken as the file stores it where

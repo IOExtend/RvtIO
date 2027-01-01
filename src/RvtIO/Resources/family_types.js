@@ -4634,13 +4634,7 @@
       return cut;
     };
 
-    const compute = (index) => {
-      const type = data.types[index];
-      if (type === undefined) throw new RangeError(`The family has no type ${index}.`);
-      // A type that moves a plane of an instance or the profile of a sweep the model holds where the saved type has it, as C#
-      // finds.
-      if (type.refusal) return { refusal: type.refusal };
-      const values = mapOf(type.values);
+    const solveType = (values) => {
       for (const { visibility } of [...model.extrusions, ...model.revolutions, ...model.sweeps, ...model.placements]) {
         if (visibility !== null && !values.has(visibility)) return refusal('underdetermined', visibility);
       }
@@ -4649,23 +4643,38 @@
       }
       for (const parameter of Object.values(model.cuts ?? {})) if (!values.has(parameter)) return refusal('underdetermined', parameter);
       const shown = shownOf(model, values);
-      // The combinations without the voids this type lets cut nothing with.
-      const combinations = new Map(shown.combinations.map((combination) => [combination.id, combination]));
-      const revolutions = new Map(shown.revolutions.map((revolution) => [revolution.id, revolution]));
       for (const { material } of [...shown.extrusions, ...shown.revolutions, ...shown.sweeps]) {
         if (material !== null && !values.has(material)) return refusal('underdetermined', material);
       }
       const solution = solve(shown, values, true);
       if (solution.refusal) return solution;
-      const { positions } = solution;
+      return { shown, positions: solution.positions };
+    };
+    let measurementBaseline;
+    const compute = (index) => {
+      const type = data.types[index];
+      if (type === undefined) throw new RangeError(`The family has no type ${index}.`);
+      // A type that moves a plane of an instance or the profile of a sweep the model holds where the saved type has it, as C#
+      // finds.
+      if (type.refusal) return { refusal: type.refusal };
+      const values = mapOf(type.values);
+      const solution = solveType(values);
+      if (solution.refusal) return solution;
+      const { shown, positions } = solution;
+      // The combinations without the voids this type lets cut nothing with.
+      const combinations = new Map(shown.combinations.map((combination) => [combination.id, combination]));
+      const revolutions = new Map(shown.revolutions.map((revolution) => [revolution.id, revolution]));
       // A form kept as the file stores it is drawn so only where none of its places has moved and its parameters are as saved.
       for (const form of shown.kept ?? []) {
         if (!form.variables.every((variable) => Math.abs(positions[variable] - shown.stored[variable]) <= 1e-6)
           || !form.held.every(([parameter, saved]) => values.get(parameter) === saved)) return refusal(form.code, form.detail);
       }
-      // A saved measurement can feed a formula that amplifies even a tiny witness move. Reuse it only at the stored places.
+      // Compare with this solver's reconstruction of the saved witnesses, not the rounded coordinates from the file.
       for (const places of shown.measured ?? []) {
-        if (!places.variables.every((variable) => positions[variable] === shown.stored[variable])) {
+        measurementBaseline ??= data.measurementInputs === undefined ? shown.stored
+          : solveType(mapOf(data.measurementInputs)).positions ?? [];
+        if (!places.variables.every((variable) => Math.abs(measurementBaseline[variable] - shown.stored[variable]) <= TOLERANCE
+          && positions[variable] === measurementBaseline[variable])) {
           return refusal(places.code, places.detail);
         }
       }
