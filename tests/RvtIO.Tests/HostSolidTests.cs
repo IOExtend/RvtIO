@@ -535,6 +535,33 @@ public class HostSolidTests
         Assert.Equal(spacing, ElementBuilder.CapSpacing(box));
     }
 
+    [Theory]
+    // two wedges whose bottoms, and whose tops, are a foot apart: neither has a constant thickness
+    [InlineData("Floor", true, false)]
+    [InlineData("Roof", true, false)]
+    // two bodies on the same two planes that each have it
+    [InlineData("Floor", false, true)]
+    [InlineData("Roof", false, true)]
+    public void SeparateShellsProveTheirThicknessEach(string recordClass, bool wedges, bool listed)
+    {
+        // the top rises from 2 ft by 3 ft over 4 ft, above a flat bottom or parallel to the bottom a foot below it
+        double width = wedges ? 1 : 0.8;
+        var geometry = Box(4, 1, 2, volume: 14);
+        var second = Box(4, 1, 2, volume: 14);
+        foreach (var body in new[] { geometry, second })
+            foreach (var point in body.Faces.SelectMany(face => face.OuterVertices!))
+                point[2] = point[2] > 0 ? 2 + 0.75 * point[0] : wedges ? 0 : 1 + 0.75 * point[0];
+        var (dx, dz) = wedges ? (-1.0 / 3, 1.0) : (0.0, 0.0);
+        foreach (var point in second.Faces.SelectMany(face => face.OuterVertices!))
+            (point[0], point[1], point[2]) = (point[0] + dx, point[1] + 5, point[2] + dz);
+        geometry.Faces.AddRange(second.Faces);
+        geometry.BrepSolids!.Add(new GeoBrepSolid { FaceIndices = [6, 7, 8, 9, 10, 11], IsClosed = true });
+
+        var host = Measure(recordClass, geometry, typeLayers: width);
+
+        Assert.Equal(listed, Names(host).Contains("Thickness"));
+    }
+
     // A planar cap of the given slope (z = z0 + slope * x) over a span of the given length.
     private static GeoFace SlopedCap(double slope, double z0, double length = 1) => new()
     {

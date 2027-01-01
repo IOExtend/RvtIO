@@ -170,48 +170,54 @@ internal static partial class ElementBuilder
     internal static double? CapSpacing(GeometryData geometry)
     {
         bool dropUntaken = geometry.GhostNodes is not { Count: > 0 } && geometry.HasTakenFaceNode;
-        // Each group holds the offsets of its caps along the group normal: one per cap, once the cap is flat in that direction.
-        var groups = new List<(double[] Normal, List<double> Offsets)>();
-        foreach (var face in geometry.ReadFaces)
-        {
-            if (!ElementMeshes.IsDrawnFace(face.DisplayFace, dropUntaken)) continue;
-            if (!face.PlaneSurface)
-            {
-                if (face.AnalyticCylinderAxis is { Length: >= 3 } axis && Math.Abs(Math.Abs(axis[2]) - 1) <= 1e-9) continue;
-                return null;
-            }
-            if (BrepMeasures.FaceUnitNormal(face) is not { } normal) return null;
-            if (Math.Abs(normal[2]) <= 1e-7) continue;
-            if (normal[2] < 0) normal = [-normal[0], -normal[1], -normal[2]];
-            int index = groups.FindIndex(group =>
-                group.Normal[0] * normal[0] + group.Normal[1] * normal[1] + group.Normal[2] * normal[2] > 1 - 1e-10);
-            if (index < 0)
-            {
-                groups.Add((normal, new List<double>()));
-                index = groups.Count - 1;
-            }
-            // An angular match alone lets a cap tilt against the group by a small angle, which the extrema would hide.
-            // Every vertex of the cap must sit at one offset, so the cap lies on a single plane of the group.
-            var groupNormal = groups[index].Normal;
-            double low = double.MaxValue, high = double.MinValue;
-            foreach (var point in face.OuterVertices!)
-            {
-                double offset = point[0] * groupNormal[0] + point[1] * groupNormal[1] + point[2] * groupNormal[2];
-                (low, high) = (Math.Min(low, offset), Math.Max(high, offset));
-            }
-            if (high - low > 1e-6) return null;
-            groups[index].Offsets.Add((low + high) / 2);
-        }
-        if (groups.Count == 0) return null;
-        // Every cap of every group must lie on one of the two planes the group spans, and those planes must be the same
-        // distance apart in every group. A stepped or tapered body has caps in between or at another distance.
+        var faces = geometry.ReadFaces;
         double? spacing = null;
-        foreach (var (_, offsets) in groups)
+        // The body as a whole and then each shell by itself: caps of separate shells can lie a distance apart that is no shell's thickness.
+        var shells = (geometry.BrepSolids ?? []).Select(solid => (IEnumerable<int>)solid.FaceIndices);
+        foreach (var shell in shells.Prepend(Enumerable.Range(0, faces.Count)))
         {
-            double low = offsets.Min(), high = offsets.Max(), gap = high - low;
-            if (gap <= 1e-6 || offsets.Any(offset => Math.Min(offset - low, high - offset) > 1e-6)) return null;
-            if (spacing is double known && Math.Abs(gap - known) > 1e-6) return null;
-            spacing = gap;
+            // Each group holds the offsets of its caps along the group normal: one per cap, once the cap is flat in that direction.
+            var groups = new List<(double[] Normal, List<double> Offsets)>();
+            foreach (int faceIndex in shell)
+            {
+                var face = faces[faceIndex];
+                if (!ElementMeshes.IsDrawnFace(face.DisplayFace, dropUntaken)) continue;
+                if (!face.PlaneSurface)
+                {
+                    if (face.AnalyticCylinderAxis is { Length: >= 3 } axis && Math.Abs(Math.Abs(axis[2]) - 1) <= 1e-9) continue;
+                    return null;
+                }
+                if (BrepMeasures.FaceUnitNormal(face) is not { } normal) return null;
+                if (Math.Abs(normal[2]) <= 1e-7) continue;
+                if (normal[2] < 0) normal = [-normal[0], -normal[1], -normal[2]];
+                int index = groups.FindIndex(group =>
+                    group.Normal[0] * normal[0] + group.Normal[1] * normal[1] + group.Normal[2] * normal[2] > 1 - 1e-10);
+                if (index < 0)
+                {
+                    groups.Add((normal, new List<double>()));
+                    index = groups.Count - 1;
+                }
+                // An angular match alone lets a cap tilt against the group by a small angle, which the extrema would hide.
+                // Every vertex of the cap must sit at one offset, so the cap lies on a single plane of the group.
+                var groupNormal = groups[index].Normal;
+                double low = double.MaxValue, high = double.MinValue;
+                foreach (var point in face.OuterVertices!)
+                {
+                    double offset = point[0] * groupNormal[0] + point[1] * groupNormal[1] + point[2] * groupNormal[2];
+                    (low, high) = (Math.Min(low, offset), Math.Max(high, offset));
+                }
+                if (high - low > 1e-6) return null;
+                groups[index].Offsets.Add((low + high) / 2);
+            }
+            // Every cap of every group must lie on one of the two planes the group spans, and those planes must be the same
+            // distance apart in all of them. A stepped or tapered body has caps in between or at another distance.
+            foreach (var (_, offsets) in groups)
+            {
+                double low = offsets.Min(), high = offsets.Max(), gap = high - low;
+                if (gap <= 1e-6 || offsets.Any(offset => Math.Min(offset - low, high - offset) > 1e-6)) return null;
+                if (spacing is double known && Math.Abs(gap - known) > 1e-6) return null;
+                spacing = gap;
+            }
         }
         return spacing;
     }
