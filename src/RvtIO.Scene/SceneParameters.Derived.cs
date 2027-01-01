@@ -26,7 +26,7 @@ internal sealed partial class SceneParameters
     private IEnumerable<(int Id, string? Caption, string Text)> KeyValues(List<Parameter> parameters)
     {
         foreach (var parameter in parameters)
-            if (parameter is { Id: > 0, StorageType: StorageType.ElementId, Value: int row }
+            if (parameter is { Id: > 0, StorageType: StorageType.ElementId, Value: int row, HasRevitValue: true }
                 && _document.RawData.KeyNames?.GetValueOrDefault(row) is { Length: > 0 } name
                 && _document.GetElement(parameter.Id) is { Name: { Length: > 0 } caption } definition
                 && RecordClass(definition) == "ParamElemRefTableEntry")
@@ -36,7 +36,7 @@ internal sealed partial class SceneParameters
     /// <summary>The description the file's assembly code table gives the stored code.</summary>
     private IEnumerable<(int Id, string? Caption, string Text)> AssemblyDescription(Element element)
     {
-        if (element.ParameterById((int)BuiltInParameter.UNIFORMAT_CODE) is { Value: string code } stored && IsStored(stored)
+        if (element.ParameterById((int)BuiltInParameter.UNIFORMAT_CODE) is { Value: string code, HasRevitValue: true } stored && IsStored(stored)
             && _document.RawData.AssemblyDescriptions?.GetValueOrDefault(code) is { Length: > 0 } description)
             yield return ((int)BuiltInParameter.UNIFORMAT_DESCRIPTION, null, description);
     }

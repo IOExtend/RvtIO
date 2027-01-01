@@ -66,9 +66,10 @@ public class SceneTableParametersTests
             .Select(property => (property.Name, property.Value.Text)).ToList();
     }
 
-    private static Parameter Code(string code, bool stored = true) => new()
+    private static Parameter Code(string code, bool stored = true, bool noValue = false) => new()
     {
         Id = (int)BuiltInParameter.UNIFORMAT_CODE, Value = code, FromNativeFields = stored, StorageType = StorageType.String,
+        HasNoRevitValue = noValue,
     };
 
     [Theory]
@@ -77,8 +78,35 @@ public class SceneTableParametersTests
     [InlineData("B10", true, null)]
     [InlineData("Z99", true, null)]
     [InlineData("", true, null)]
-    public void AssemblyDescription_FollowsOnlyAStoredCodeOfTheTable(string code, bool stored, string? expected) =>
-        Assert.Equal(expected, Read(Code(code, stored)).SingleOrDefault(row => row.Name == "Assembly Description").Text);
+    [InlineData("A10", true, null, true)]
+    public void AssemblyDescription_FollowsOnlyAStoredCodeOfTheTable(string code, bool stored, string? expected, bool noValue = false) =>
+        Assert.Equal(expected, Read(Code(code, stored, noValue)).SingleOrDefault(row => row.Name == "Assembly Description").Text);
+
+    [Fact]
+    public void KeyScheduleParameter_OfATypeLeavesOutAnInstanceDefault()
+    {
+        const int DefaultOnly = 22;
+        // The same row id: as the type's own value, and as the default the type only holds for its instances.
+        static Parameter Key(int definition, bool instanceDefault) => new()
+        {
+            Id = definition, Value = Row, StorageType = StorageType.ElementId, FromNativeFields = true, HasNoRevitValue = instanceDefault,
+        };
+        var type = new Element { Id = 10, Parameters = [Key(Definition, false), Key(DefaultOnly, true)] };
+        var info = new RevitFileInfo
+        {
+            Elements =
+            [
+                type,
+                new Element { Id = Definition, Name = "Hardware Group", NativeRootClassName = "ParamElemRefTableEntry" },
+                new Element { Id = DefaultOnly, Name = "Finish Group", NativeRootClassName = "ParamElemRefTableEntry" },
+            ],
+            KeyNames = new Dictionary<int, string?> { [Row] = "3" },
+        };
+
+        var rows = new SceneParameters(RvtDocument.FromInfo(info)).Read(type, isType: true);
+
+        Assert.Equal([("Hardware Group", "3")], rows.Select(row => (row.Name, row.Value.Text)));
+    }
 
     [Theory]
     [InlineData(Row, "ParamElemRefTableEntry", "3")]
