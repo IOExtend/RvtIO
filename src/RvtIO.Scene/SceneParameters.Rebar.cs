@@ -25,7 +25,7 @@ internal sealed partial class SceneParameters
         {
             yield return Row(BuiltInParameter.REBAR_ELEM_LAYOUT_RULE, "Layout Rule", LayoutRules[rule]);
             // a single bar and a fixed number keep a spacing in the record that Revit does not show
-            if (rule >= 2 && set.MaxSpacing is { } spacing && Length(spacing) is { } spacingText)
+            if (rule >= 2 && set.MaxSpacing is { } spacing && StoredLength(spacing) is { } spacingText)
                 yield return Row(BuiltInParameter.REBAR_ELEM_BAR_SPACING, "Spacing", spacingText);
         }
         if (set.ShapeName is { Length: > 0 } shape) yield return Row(BuiltInParameter.REBAR_SHAPE, "Shape", shape);
@@ -59,9 +59,9 @@ internal sealed partial class SceneParameters
             if (DefinitionOf(id) is { Caption.Length: > 0, Spec: { } spec } definition
                 // a reinforcement length is a length, whatever unit the project rounds it in
                 && (spec.StartsWith("autodesk.spec.aec.structural:reinforcementLength-", StringComparison.Ordinal)
-                    ? Length(value) : Measure(value, spec)) is { } dimension)
+                    ? StoredLength(value) : Measure(value, spec)) is { } dimension)
                 yield return (id, definition.Caption, dimension);
-        if (set.BarLength is not { } length || Length(length) is not { } lengthText) yield break;
+        if (set.BarLength is not { } length || StoredLength(length) is not { } lengthText) yield break;
         yield return Row(BuiltInParameter.REBAR_ELEM_LENGTH, "Bar Length", lengthText);
 
         // The total is the count times the length of a bar as the document rounds it.
@@ -72,7 +72,7 @@ internal sealed partial class SceneParameters
         yield return Row(BuiltInParameter.REBAR_ELEM_TOTAL_LENGTH, "Total Bar Length", totalText);
         // Which of the two diameters the volume takes is not known where they differ.
         double diameter = bars.NominalDiameter;
-        if (diameter > 0 && diameter == bars.ModelDiameter
+        if (diameter > 0 && diameter == bars.ModelDiameter && IsSetLength(diameter)
             && Measure(total * Math.PI * diameter * diameter / 4, "autodesk.spec.aec.structural:reinforcementVolume") is { } volume)
             yield return Row(BuiltInParameter.REINFORCEMENT_VOLUME, "Reinforcement Volume", volume);
     }

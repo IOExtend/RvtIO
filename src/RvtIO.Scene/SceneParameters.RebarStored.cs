@@ -41,7 +41,8 @@ internal sealed partial class SceneParameters
         // The units of bars are not in the shared table: other elements list numbers of these specs that were not compared.
         if (stored.Value is double length && (id > 0 || isType) && IsBarLength(id))
         {
-            yield return (id, DefinitionOf(id)?.Caption, Number(length * 304.8, "mm"));
+            // the unset sentinel of a length is not a length
+            if (IsSetLength(length)) yield return (id, DefinitionOf(id)?.Caption, Number(length * 304.8, "mm"));
             yield break;
         }
         if (id is (int)BuiltInParameter.PHASE_CREATED or (int)BuiltInParameter.PHASE_DEMOLISHED)
