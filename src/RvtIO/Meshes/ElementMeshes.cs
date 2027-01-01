@@ -166,11 +166,12 @@ public static class ElementMeshes
                 });
                 continue;
             }
-            // With only the triangle meshes asked for, a bar whose body supplies no surface (a bounds-only or unfilled body)
-            // is drawn from its centre lines. The legacy option keeps the body as it was.
-            bool centrelineBar = body != null && element.RebarBars != null && options.IncludeReinforcementMeshes
-                && !options.IncludeModelLinesAndReinforcement && !SuppliesSurfaces(body);
-            if (body == null || centrelineBar)
+            // With only the triangle meshes asked for, a bar whose body gives no triangle is drawn from its centre lines. The
+            // legacy option keeps the body as it was. A body that supplies no surface is not triangulated at all: that would
+            // draw the unfilled faces of a computed symbol.
+            var centrelineBars = options.IncludeReinforcementMeshes && !options.IncludeModelLinesAndReinforcement
+                ? element.RebarBars : null;
+            if (body == null || centrelineBars != null && !SuppliesSurfaces(body))
             {
                 var curve = options.IncludeModelLinesAndReinforcement ? ModelCurve(element) : null;
                 var line = ModelLine(curve);
@@ -219,6 +220,12 @@ public static class ElementMeshes
                 continue;
             }
             var (meshes, failed) = Draw(body, element.RootClassName != FamilyRules.ImportClass);
+            // Faces that supply a surface can still give nothing to see: they have no area, or cannot be triangulated.
+            if (centrelineBars != null && !meshes.Exists(HasArea) && ReinforcementMeshes.Build(centrelineBars) is { } tube)
+            {
+                elements.Add(new ElementMesh { ElementId = element.Id, Meshes = Keep([tube]), Coverage = MeshCoverage.Complete });
+                continue;
+            }
             // A face left out of the reader's triangulation of its trim loops (see GeometryData.UntriangulatedFaces).
             failed += body.UntriangulatedFaces;
             if (stairCopies.TryGetValue(element.Id, out var rises))
@@ -300,6 +307,22 @@ public static class ElementMeshes
     }
 
     private static bool IsMaterial(RvtDocument document, int id) => document.GetElement(id)?.CategoryId == MaterialsCategoryId;
+
+    // Whether a triangle of the mesh is wider than a rounding error: corners of one line that round apart still give a
+    // triangle, of no area.
+    private static bool HasArea(TriangleMesh mesh)
+    {
+        const double flatFeet = 1e-6;
+        Pt3 At(int index) => new(mesh.Positions[3 * index], mesh.Positions[3 * index + 1], mesh.Positions[3 * index + 2]);
+        for (int i = 0; i + 2 < mesh.Indices.Length; i += 3)
+        {
+            var corner = At(mesh.Indices[i]);
+            Pt3 first = At(mesh.Indices[i + 1]) - corner, second = At(mesh.Indices[i + 2]) - corner;
+            double longest = Math.Max(Math.Max(first.Norm, second.Norm), (second - first).Norm);
+            if (Pt3.Cross(first, second).Norm > flatFeet * longest) return true;
+        }
+        return false;
+    }
 
     /// <summary>The shape of a family file in the type <paramref name="typeIndex"/> of <see cref="RvtDocument.FamilyTypes"/>,
     /// computed from the relations of the family, or why it is not computed. The relations are used only when they and the
@@ -1917,7 +1940,7 @@ public static class ElementMeshes
 
     /// <summary>The drawable elements (see <see cref="ElementMeshes"/>) in document order, each with the geometry that is its body:
     /// the geometry of its computed symbol for a void helper that has one, its own geometry otherwise (null in a document whose
-    /// geometry was not decoded).</summary>
+    /// geometry was not decoded, and for an outline-only bar listed for its centre lines).</summary>
     internal static List<(Element Element, GeometryData? Body)> DrawableElements(RevitFileInfo info, bool includeModelLines = false,
         bool includeReinforcement = false)
     {
@@ -1950,7 +1973,13 @@ public static class ElementMeshes
             GeometryData? body = element.Geometry;
             if (element.SerializedComputedSymbolGeometry is { } computed) body = computed;
             // The faces of model text never have the fill bit.
-            else if (ProductRules.HasOnlyUnfilledFaces(element) && !element.RootClassIs("Text3dElem")) continue;
+            else if (ProductRules.HasOnlyUnfilledFaces(element) && !element.RootClassIs("Text3dElem"))
+            {
+                // Where only the meshes of reinforcement are added, an outline-only bar is listed for its centre lines, without
+                // its outline as a body.
+                if (!rebar || includeModelLines) continue;
+                body = null;
+            }
             if (body != null || modelLine || rebar || areaReinforcement
                 || info.WideLayoutNotRewritten && !info.SourceSchemaSceneGeometry && element.BoundingBox != null)
                 drawable.Add((element, body));

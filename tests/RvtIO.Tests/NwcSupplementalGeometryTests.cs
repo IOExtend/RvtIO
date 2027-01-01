@@ -119,24 +119,52 @@ public class NwcSupplementalGeometryTests
         Assert.DoesNotContain(scene.PropertySets, set => set.Name == "Type" && element.PropertySetIds.Contains(set.Id));
     }
 
-    // A body that supplies no surface leaves a bar to its centre lines when only the triangle meshes are asked for.
-    [Fact]
-    public void ABarWithoutASurfaceIsDrawnFromItsCentreLines()
+    // A body that gives no triangle leaves a bar to its centre lines when only the triangle meshes are asked for. The legacy
+    // option keeps what the body gives, also where both are set.
+    [Theory]
+    [InlineData("bounds only", 1, 0)]
+    [InlineData("outline only", 0, 0)]
+    [InlineData("face of no area", 1, 0)]
+    [InlineData("sliver of rounded corners", 1, 1)]
+    [InlineData("computed outline", 1, 1)]
+    public void ABarWithoutASurfaceIsDrawnFromItsCentreLines(string body, int legacyElements, int legacyGeometries)
     {
         var plain = RvtDocument.FromInfo(new RevitFileInfo { Elements = [RebarReaderTests.Bar(4, systemId: 0)] });
         var expected = Assert.Single(RvtSceneReader.Read(plain, new() { ModelKey = "model", IncludeReinforcementMeshes = true })
             .Document.Geometries);
 
-        var empty = RebarReaderTests.Bar(4, systemId: 0);
-        empty.Geometry = new();
-        var scene = RvtSceneReader.Read(RvtDocument.FromInfo(new RevitFileInfo { Elements = [empty] }),
-            new() { ModelKey = "model", IncludeReinforcementMeshes = true }).Document;
+        static GeometryData Face(uint flags, double[] second, double[] third) => new()
+        {
+            Faces = [new() { OuterVertices = [[0, 0, 0], second, third], Normal = [0, 0, 1], GeometryNode = 1, GInfoFlags = flags }],
+        };
+        const uint Outline = ProductRules.FaceActiveFlag, Filled = Outline | ProductRules.FaceFillFlag;
+        var bar = RebarReaderTests.Bar(4, systemId: 0);
+        bar.Geometry = body switch
+        {
+            "outline only" => Face(Outline, [1, 0, 0], [1, 1, 0]),
+            "face of no area" => Face(Filled, [1, 0, 0], [2, 0, 0]),
+            "sliver of rounded corners" => Face(Filled, [0.1, 0.7, 0.3], [0.3, 2.1, 0.9]),
+            _ => new(),
+        };
+        if (body == "computed outline") bar.SerializedComputedSymbolGeometry = Face(Outline, [1, 0, 0], [1, 1, 0]);
+        var document = RvtDocument.FromInfo(new RevitFileInfo { Elements = [bar] });
 
-        Assert.Equal(empty.Id, Assert.Single(scene.Elements).Id);
+        var scene = RvtSceneReader.Read(document, new() { ModelKey = "model", IncludeReinforcementMeshes = true }).Document;
+
+        Assert.Equal(bar.Id, Assert.Single(scene.Elements).Id);
         var geometry = Assert.Single(scene.Geometries);
         Assert.Equal(SceneTopology.Triangles, geometry.Topology);
         Assert.Equal(expected.Vertices, geometry.Vertices);
         Assert.Equal(expected.Indices, geometry.Indices);
+        var mesh = Assert.Single(ElementMeshes.Extract(document, new() { IncludeReinforcementMeshes = true }).Elements);
+        Assert.Equal(MeshCoverage.Complete, mesh.Coverage);
+
+        var legacy = RvtSceneReader.Read(document,
+            new() { ModelKey = "model", IncludeReinforcementMeshes = true, IncludeModelLinesAndReinforcement = true }).Document;
+
+        Assert.Equal(legacyElements, legacy.Elements.Count);
+        Assert.Equal(legacyGeometries, legacy.Geometries.Count);
+        Assert.All(legacy.Geometries, item => Assert.NotEqual(expected.Vertices, item.Vertices));
     }
 
     // A body with a drawn face keeps that face when only the triangle meshes are asked for.
