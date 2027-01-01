@@ -8,6 +8,8 @@ namespace RvtIO.Model
 
         internal IReadOnlyList<GridAxis> CurvedGridAxes { get; set; } = [];
         internal IReadOnlySet<int>? GridChainMemberIds { get; set; }
+        /// <summary>The decoded internal elevation of the project base point, in feet; null if not read.</summary>
+        internal double? ProjectBasePointElevationFeet { get; set; }
         /// <summary>Levels whose elevation <c>ApplyComputedHeights</c> inferred from the walls based on them. The value is an
         /// estimate, not a stored Revit value, so the placement of stair copies does not use it.</summary>
         internal HashSet<int> InferredLevelElevationIds { get; } = [];

@@ -116,6 +116,31 @@ public class HostSolidTests
         Assert.Null(sizes.Perimeter);
     }
 
+    [Theory]
+    // a cut pair and an embedded wall open the floor; a cut by sketch, listed by no step, notches it
+    [InlineData(977, false)]
+    [InlineData(4138, false)]
+    [InlineData(982, false)]
+    // a step of a class that Revit 2022 does not have
+    [InlineData(0, false)]
+    // a cleanup join leaves the outline of the floor as it is
+    [InlineData(677, true)]
+    public void SlabHasAPerimeterOnlyWhereNoStepCanCutIt(int classId, bool perimeter)
+    {
+        var steps = new HostCutSteps();
+        steps.Classify(677);
+        steps.Classify(classId);
+        var floor = new Element
+        {
+            Id = 1, NativeRootClassName = "Floor", CategoryId = (int)BuiltInCategory.OST_Floors, Geometry = Box(10, 4, 1, volume: 40),
+            CutOutSteps = steps,
+        };
+        ElementBuilder.MeasureHostSolids(floor, new ParsingState());
+        double? expected = perimeter ? 28 : null;
+        double? actual = floor.SolidSizes!.Perimeter is { } length ? Math.Round(length, 6) : null;
+        Assert.Equal(expected, actual);
+    }
+
     [Fact]
     public void FloorWithAHoleHasNoPerimeter()
     {
@@ -204,7 +229,7 @@ public class HostSolidTests
     {
         var mapped = Box(10, 4, 1, volume: 40);
         mapped.ExactMappedInstances = [new GeoInstance()];
-        Assert.Null(Measure("FamilyInstance", mapped, category: BuiltInCategory.OST_StructuralFraming).SolidSizes);
+        Assert.Null(Measure("Floor", mapped).SolidSizes);
         var clipped = Box(10, 4, 1, volume: 40);
         clipped.PlacedSymbolClipped = true;
         // faces of its own beside a nested symbol that placed nothing
@@ -463,7 +488,16 @@ public class HostSolidTests
         bool? cutout = false, BuiltInCategory category = BuiltInCategory.OST_Floors, double? layerSum = null, bool releaseRecords = false)
     {
         var element = new Element { Id = 1, NativeRootClassName = recordClass, CategoryId = (int)category, Geometry = geometry };
-        if (cutout is { } cut) element.CutOutSteps = cut ? [(4137, 2, true)] : [];
+        if (cutout is { } cut)
+        {
+            var steps = new HostCutSteps();
+            if (cut)
+            {
+                steps.Classify(4137);
+                steps.Add((4137, 2, true));
+            }
+            element.CutOutSteps = steps;
+        }
         var state = new ParsingState();
         state.SystemOccurrenceTypeIds[1] = (1, 3524, (int)Type);
         if ((layerSum ?? width) is > 0 and var thickness)
@@ -490,7 +524,7 @@ public class HostSolidTests
             .Select(property => (property.Name, property.Value.Text)).ToList();
 
     /// <summary>A closed box: bottom, top and four sides, wound outward, with the volume of its geometry node.</summary>
-    private static GeometryData Box(double x, double y, double z, double volume)
+    internal static GeometryData Box(double x, double y, double z, double volume)
     {
         double[][] p = [[0, 0, 0], [x, 0, 0], [x, y, 0], [0, y, 0], [0, 0, z], [x, 0, z], [x, y, z], [0, y, z]];
         int[][] loops = [[0, 3, 2, 1], [4, 5, 6, 7], [0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7]];

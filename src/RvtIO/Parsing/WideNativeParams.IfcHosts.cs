@@ -159,7 +159,7 @@ internal sealed partial class WideNativeParams
             return null;
 
         var cutters = new List<uint>();
-        var steps = new List<(ushort ClassId, int ElementId, bool Cutout)>();
+        var steps = new HostCutSteps();
         var primary = new List<int>();
         var seenCutters = new HashSet<uint>();
         int actualCutCount = 0, actualPostCutCount = 0;
@@ -172,6 +172,7 @@ internal sealed partial class WideNativeParams
             if (!ReadInteger(node, StepOwner, out _)) return null;
 
             int type = walk.Queue[node];
+            steps.Classify(R22Id(type));
             bool cutout = _walker.IsA(type, "WallCutoutGStepBase");
             if (!cutout && !_walker.IsA(type, "PairBaseGStep")) continue;
             if (!ReadInteger(node, cutout ? CutInstance : JoinedHost, out int element)) return null;

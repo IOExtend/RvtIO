@@ -4,11 +4,15 @@ namespace RvtIO.Parsing;
 
 internal sealed partial class WideNativeParams
 {
-    internal readonly record struct SceneMetadata((int Material, int Category)? Style, MaterialAppearance? Material);
+    internal readonly record struct SceneMetadata((int Material, int Category)? Style, MaterialAppearance? Material,
+        double? BasePointElevation = null);
+
+    private const string BasePointKey = "scene:point";
 
     private static string? SceneMetadataKey(SchemaClass declaring, SchemaField field) => (declaring.Name, field.Name) switch
     {
         ("GStyleElem", "m_pGStyle") => "scene:style",
+        ("GPoint", "m_coord") => BasePointKey,
         ("GStyleElem", "m_categoryId") => "scene:m_categoryId",
         ("MaterialElem", "m_pMaterial") => "scene:material",
         ("Material", "m_name") => "scene:m_name",
@@ -25,6 +29,18 @@ internal sealed partial class WideNativeParams
         if (!walk.Exact) return default;
         switch (_walker.Class(rootClass)?.Name)
         {
+            case "BasePoint":
+            {
+                // The point in internal coordinates. More than one point tells nothing.
+                double? z = null;
+                foreach (var c in walk.Captures)
+                    if (c.Key == BasePointKey + "@2" && c.Kind == WideBlockWalker.CaptureKind.Real)
+                    {
+                        if (z != null || !double.IsFinite(c.Real)) return default;
+                        z = c.Real;
+                    }
+                return new(null, null, z);
+            }
             case "GStyleElem":
             {
                 int? node = OwnedSceneNode(walk, "scene:style", "GStyle");

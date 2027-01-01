@@ -1203,7 +1203,11 @@ public partial class RvtFileReader
         {
             long geometryStart = traceBuild ? Stopwatch.GetTimestamp() : 0;
             // The scene's quantities come from the faces, which are at hand until the element is archived.
-            if (measureHostSolids && archiveGeometry != null) ElementBuilder.MeasureHostSolids(element, state);
+            if (measureHostSolids && archiveGeometry != null)
+            {
+                ElementBuilder.ReadMediumVolume(element, state);
+                ElementBuilder.MeasureHostSolids(element, state);
+            }
             archiveGeometry?.Invoke(element);
             long parameterStart = traceBuild ? Stopwatch.GetTimestamp() : 0;
             if (archivedParameterReferences != null)
@@ -1331,6 +1335,9 @@ public partial class RvtFileReader
             ElementBuilt();
         }
         state.GrepBlocks.EndFinePlacementCache(report: progress != null);
+        // A read that archives no geometry measures after finalization, when the decoded blocks may be gone.
+        if (measureHostSolids && archiveGeometry == null)
+            foreach (var element in rvtInfo.Elements) ElementBuilder.ReadMediumVolume(element, state);
         // A caller of the public option keeps only the model, so the state of the read goes at its last reader. The Compact JSON
         // export and the command line tool read the state after the read and keep all of it.
         bool releaseReaderState = _options.ReleasePartitions && !ReleaseExportPartitions;
@@ -1484,7 +1491,7 @@ public partial class RvtFileReader
         ElementBuilder.ApplyHostLabels(rvtInfo, systemFamilyNames, state.ElemClassIdx, elementsById, archiveParameters,
             useStoredLevelHosts: _options.SceneOnly && state.ReadSourceSceneGeometry && state.WideSchema != null);
         ElementBuilder.ApplyWorkPlaneLabels(rvtInfo, systemFamilyNames, elementsById, archiveParameters);
-        ElementBuilder.ApplyColumnLocationMarks(rvtInfo, state.OwnDocumentUnitOptions?.Value, state.ElemClassIdx);
+        ElementBuilder.ApplyColumnLocationMarks(rvtInfo, state.OwnDocumentUnitOptions?.Value, state.ElemClassIdx, state.SourceGridLines);
         ElementBuilder.ApplyMepSystemParams(rvtInfo, state, systemFamilyNames);
         if (!_options.SceneOnly)
         {
@@ -1989,6 +1996,7 @@ public partial class RvtFileReader
             trace?.Invoke("geometry from source schema");
         }
         if (summary.Grids != null) state.GridAxes = summary.Grids.Build();
+        state.SourceGridLines = summary.Grids?.StraightLines;
         diag?.WriteLine($"Wide element records: {summary.Records} headers, {summary.Blocks} blocks, "
             + $"categories={summary.Categories}, root classes={summary.RootClasses} of {state.AllKnownIds.Count} elements");
     }
@@ -2055,9 +2063,13 @@ public partial class RvtFileReader
                 bool curveElement = captureCurveLengths && schema.Get(cls)?.Name == "CurveElem";
                 bool keepUnits = fields.Walker.Class(cls)?.Name == "UnitsElem";
                 using var rental = fields.Walker.RentWalk(recycleRecordValues: !keepUnits);
+                // A scene measures the perimeter of a slab only where the history says that nothing cuts it.
+                bool sceneSlab = readSceneGeometry && fields.Walker.Class(cls)?.Name is "Floor" or "Ceiling" or "RoofSoffit" or "BuildingPad";
                 var walk = fields.Walker.Run(data, offset, size, cls,
                     // A scene reads the history of a wall too, for its attachments.
-                    trackQueueLinks: curveElement || readSceneGeometry && fields.Walker.IsA(cls, "VWall") || captureIfcHosts && (fields.Walker.IsA(cls, "HostObj")
+                    // A scene follows the driver pointers of a model line to its curve.
+                    trackQueueLinks: curveElement || sceneSlab || readSceneGeometry && fields.Walker.IsA(cls, "VWall")
+                        || readSceneGeometry && fields.Walker.Class(cls)?.Name == "CurveElem" || captureIfcHosts && (fields.Walker.IsA(cls, "HostObj")
                         || fields.Walker.IsA(cls, "FamilySymbol") || fields.Walker.Class(cls)?.Name == "FamilyInstance")
                         || readSceneGeometry && fields.Walker.Class(cls)?.Name is "SysMullionFamSym" or "FamilyInstance",
                     reusable: rental.Value);
@@ -2122,7 +2134,7 @@ public partial class RvtFileReader
                     SceneMetadata = readSceneGeometry && own ? fields.ReadSceneMetadata(walk, cls) : default,
                     // Only a scene draws the repeated storeys from here: the IFC export of this layout has its own stair sources.
                     StairComponents = readSceneGeometry && sceneOnly && own && !foreign ? fields.ReadStairComponents(walk, cls, owner) : null,
-                    HostCuts = own && (captureIfcHosts || readSceneGeometry && fields.Walker.IsA(cls, "VWall"))
+                    HostCuts = own && (captureIfcHosts || sceneSlab || readSceneGeometry && fields.Walker.IsA(cls, "VWall"))
                         ? fields.IfcHostCuts(walk, cls) : null,
                     SymbolCuts = captureIfcHosts && own ? fields.IfcSymbolCuts(walk, cls) : null,
                     IfcInstancePlacement = placement,
@@ -2210,6 +2222,10 @@ public partial class RvtFileReader
                     state.MaterialAppearances[id] = material;
                     state.MaterialNames[id] = (1, material.Name);
                 }
+                // The internal Z of the project base point of a source read, where no table of the points is filled.
+                if (!source.ForeignDocument && source.SceneMetadata.BasePointElevation is double baseElevation
+                    && state.HeaderCategories.GetValueOrDefault(id) == (int)BuiltIns.BuiltInCategory.OST_ProjectBasePoint)
+                    state.SourceProjectBasePointElevation = baseElevation;
                 if (source.StairComponents is { } stair)
                 {
                     state.StairMembershipRoots[id] = new(1, stair);
@@ -2222,6 +2238,8 @@ public partial class RvtFileReader
                         state.HostCuttingElementIds[id] = cuts.Cutters;
                         state.HostCutOutSteps[id] = cuts.Steps;
                     }
+                    else if (schema.Get(rootClass)?.Name is "Floor" or "Ceiling" or "RoofSoffit" or "BuildingPad")
+                        state.HostCutOutSteps[id] = cuts.Steps;
                     if (cuts.JoinedToTop is bool top) state.WallJoinedToTop[id] = (1, top, cuts.TopAttachmentTargets, cuts.JoinedToBase);
                 }
                 if (source.SymbolCuts is { } symbolCuts)

@@ -10,36 +10,108 @@ internal static partial class ElementBuilder
 {
     private const ushort CutoutStepClassId = 4137;
 
+    /// <summary>The volume of a framing member or column at the Medium detail level, where its section can differ from the drawn one.
+    /// That level comes from the decoded blocks, which are at hand only while the element is built.</summary>
+    internal static void ReadMediumVolume(Element element, ParsingState state)
+    {
+        if (!IsMember(element)) return;
+        var medium = GeometryAtDetailLevel(element, state, 2);
+        if (!ReferenceEquals(medium, element.Geometry))
+            state.MediumMemberVolumes[element.Id] = (ClosedBodyVolume(medium), medium?.ExactMappedInstances is { Count: > 0 });
+        // The detail condition is read from the decoded blocks, which a later measurement may no longer have.
+        else if (SkippedMemberDetail(element, state))
+            state.MediumMemberVolumes[element.Id] = (null, false); // another shape that was not read
+    }
+
     /// <summary>
-    /// The quantities of walls, floors, ceilings, roofs, framing members and columns that follow exactly from their own closed
-    /// solids; every other shape gets none. Only the scene reads them.
+    /// The volume (feet³, the internal unit) of a whole body whose closed solids cover every face of its geometry: the sum of its node
+    /// integrals, or, where those are not stored, the volume of its shell of flat faces. Null otherwise. Both detail levels are measured
+    /// this way, so the Medium level is not taken from the shells that are left of an incomplete body.
+    /// </summary>
+    internal static double? ClosedBodyVolume(GeometryData? geometry)
+    {
+        if (geometry == null || !IsWholeClosedBody(geometry)) return null;
+        var faces = geometry.ReadFaces;
+        var solids = geometry.BrepSolids!;
+        bool planar = faces.All(face => face.PlaneSurface && !face.CurvedSurface);
+        // An own wall GRep without Geometry node ids is node 0, which keeps no integrals: its one shell of flat faces gives the volume.
+        // Several shells may be a body and a void in it, and a negative node or measure is not a body Revit takes.
+        return BrepMeasures.NodeSolidTotalsCurrent(geometry, requireUnassignedMeasure: true) is { } total
+            ? total.Volume / BrepMeasures.CubicFeetToCubicMetres
+            : planar && solids.Count == 1 && geometry.GhostNodes is not { Count: > 0 } && faces.All(face => face.GeometryNode >= 0)
+                && geometry.NodeMeasures?.Any(measure => measure.Volume < 0) != true ? SolidQuantities.OfAllSolids(geometry)?.Volume : null;
+    }
+
+    // Whether closed solids cover every face of a body that was built whole: no part of it is missing, left out, clipped or
+    // replaced by a box.
+    private static bool IsWholeClosedBody(GeometryData geometry)
+    {
+        if (geometry is not { BrepSolids.Count: > 0, UntriangulatedFaces: 0, FacesOnDemand: null, PlacedSymbolClipped: false,
+                PlacedSymbolBox: false, UnresolvedSymbol: false }) return false;
+        return geometry.BrepSolids.All(solid => solid.IsClosed)
+            && geometry.BrepSolids.SelectMany(solid => solid.FaceIndices).Distinct().Count() == geometry.ReadFaces.Count;
+    }
+
+    private static bool IsMember(Element element) => (BuiltInCategory?)element.CategoryId is
+        BuiltInCategory.OST_StructuralFraming or BuiltInCategory.OST_StructuralColumns;
+
+    private static bool SkippedMemberDetail(Element element, ParsingState state)
+    {
+        // Standalone source reads only build Fine. A planar component can still be filtered by detail level.
+        if (!state.ReadSourceSceneGeometry || !state.SceneOnly || element.Id <= 0) return false;
+        uint id = (uint)element.Id;
+        var visited = new HashSet<uint> { id };
+        const GRepBlockStore.DetailAlternatives conditional = GRepBlockStore.DetailAlternatives.Conditional;
+        return state.GrepBlocks.HasDetailAlternative(id, conditional, visited)
+            || state.FamilyInstanceTransforms.TryGetValue(id, out var placement) && placement.SymbolId > 0
+                && visited.Add((uint)placement.SymbolId) && state.GrepBlocks.HasDetailAlternative((uint)placement.SymbolId, conditional, visited);
+    }
+
+    /// <summary>
+    /// The quantities of walls, floors, ceilings, building pads, roofs, roof soffits, slab edges, framing members and columns
+    /// that follow exactly from their own closed solids; every other shape gets none. Only the scene reads them.
     /// </summary>
     internal static void MeasureHostSolids(Element element, ParsingState state)
     {
         // The record class of a 2022 file is not on the element yet.
         string? recordClass = element.NativeRootClassName
             ?? (state.ElemClassIdx.TryGetValue((uint)element.Id, out ushort tag) && TfBlockDeserializer.TryGetClass(tag, out var schema) ? schema.Name : null);
-        bool member = recordClass == "FamilyInstance" && (BuiltInCategory?)element.CategoryId is
-            BuiltInCategory.OST_StructuralFraming or BuiltInCategory.OST_StructuralColumns;
-        bool wall = recordClass == "SWall", slab = recordClass is "Floor" or "Ceiling";
+        bool member = recordClass == "FamilyInstance" && IsMember(element);
+        bool wall = recordClass == "SWall", slab = recordClass is "Floor" or "Ceiling" or "RoofSoffit" or "BuildingPad";
         bool roof = recordClass is "Roof" or "ProfileRoof";
-        if (!member && !wall && !slab && !roof) return;
-        // A placed symbol is not the body of this element: its solids miss the cuts of the instance.
-        if (element.Geometry is not { BrepSolids.Count: > 0, UntriangulatedFaces: 0, FacesOnDemand: null, PlacedSymbolClipped: false, UnresolvedSymbol: false } geometry
-            || geometry.ExactMappedInstances is { Count: > 0 }) return;
+        bool slabEdge = recordClass == "SweepHost" && element.CategoryId == (int)BuiltInCategory.OST_EdgeSlab;
+        if (!member && !wall && !slab && !roof && !slabEdge) return;
+        (double? Volume, bool PlacedSymbol) medium = default;
+        bool hasMedium = member && state.MediumMemberVolumes.TryGetValue(element.Id, out medium);
+        bool placedMember = member && (medium.PlacedSymbol || element.Geometry?.ExactMappedInstances is { Count: > 0 });
+        var measured = element.Geometry;
+        // The faces of a member that is one whole placement can be left to demand: they are built for the measurement only. A file
+        // with 32-bit identifiers is of a release that lists no volume measured from a symbol.
+        if (member && state.WideSchema != null && measured is { FacesOnDemand: not null, ExactMappedInstances.Count: > 0, UntriangulatedFaces: 0,
+            PlacedSymbolClipped: false, UnresolvedSymbol: false })
+            measured = new GeometryData
+            {
+                Faces = [.. measured.PeekFaces()], BrepSolids = measured.BrepSolids, NodeMeasures = measured.NodeMeasures,
+                ExactMappedInstances = measured.ExactMappedInstances, GhostNodes = measured.GhostNodes,
+            };
+        // A placed symbol is not the body of this element: its solids miss the cuts of the instance. Of a member the scene decides by release.
+        if (measured is not { } geometry || !IsWholeClosedBody(geometry) || !member && geometry.ExactMappedInstances is { Count: > 0 })
+        {
+            // The Medium level was measured from its own body, which stands where the drawn one cannot be measured.
+            if (hasMedium && medium.Volume != null)
+                element.SolidSizes = new(null)
+                {
+                    Member = new(placedMember, true, medium.Volume),
+                };
+            return;
+        }
         var faces = geometry.ReadFaces;
-        var solids = geometry.BrepSolids;
-        if (solids.Any(solid => !solid.IsClosed) || solids.SelectMany(solid => solid.FaceIndices).Distinct().Count() != faces.Count) return;
+        var solids = geometry.BrepSolids!;
 
         bool planar = faces.All(face => face.PlaneSurface && !face.CurvedSurface);
         // Null where the history was not decoded, and in a scratch read of the 64-bit layouts: what depends on the cuts stays unknown.
         var cuts = element.CutOutSteps;
-        double? volume = BrepMeasures.NodeSolidTotalsCurrent(geometry, requireUnassignedMeasure: true) is { } total
-            ? total.Volume / BrepMeasures.CubicFeetToCubicMetres
-            // An own wall GRep without Geometry node ids is node 0, which keeps no integrals: its one shell of flat faces gives the volume.
-            // Several shells may be a body and a void in it, and a negative node or measure is not a body Revit takes.
-            : planar && solids.Count == 1 && geometry.GhostNodes is not { Count: > 0 } && faces.All(face => face.GeometryNode >= 0)
-                && geometry.NodeMeasures?.Any(measure => measure.Volume < 0) != true ? SolidQuantities.OfAllSolids(geometry)?.Volume : null;
+        double? volume = ClosedBodyVolume(geometry);
         if (wall)
         {
             // Finalization assigns TypeId after archiving. The stored envelope need not equal the sum of vertically arranged layers.
@@ -56,11 +128,24 @@ internal static partial class ElementBuilder
                     ? WallArea(geometry, validatedWidth, axis,
                         evenSidesOnly: cuts == null || cuts.Exists(step => step.Cutout && step.ClassId == CutoutStepClassId)) : null);
         }
-        else if (slab) element.SolidSizes = SlabSizes(geometry, solids, volume, uncut: cuts != null && !cuts.Exists(step => step.Cutout),
+        else if (slab) element.SolidSizes = SlabSizes(geometry, solids, volume, uncut: cuts is HostCutSteps { MayCutOutline: false },
             elevations: state.ProjectBasePointElevation() is double z && Math.Abs(z) <= 1e-9);
-        // Curved roof surfaces and curved members are not reproduced by Revit's volume in every case.
-        // A shell that does not orient as one polyhedron has no exact volume of its own.
-        else if (planar && (member || SolidQuantities.OfAllSolids(geometry) != null)) element.SolidSizes = new(volume);
+        else if (member) element.SolidSizes = new(volume)
+        {
+            // Do not use Fine as Medium when a different level is known or a detail condition was not evaluated (ReadMediumVolume).
+            Member = new(placedMember, hasMedium || !planar && state.WideSchema != null, medium.Volume),
+        };
+        else if (slabEdge) element.SolidSizes = new(volume);
+        else
+        {
+            // Curved roof surfaces are not reproduced by Revit's volume in every case, and a shell that does not orient as one
+            // polyhedron has no exact volume of its own. The thickness of a roof is the one of the layers of its type;
+            // a layer of unset width (1e30) leaves it unknown.
+            double? layers = state.SystemOccurrenceTypeIds.GetValueOrDefault((uint)element.Id) is { BlockCount: 1, TypeId: > 0 and int roofType }
+                ? state.CompoundLayers.GetValueOrDefault((uint)roofType)?.Sum(layer => layer.ThicknessFt) : null;
+            element.SolidSizes = new(planar && SolidQuantities.OfAllSolids(geometry) != null ? volume : null,
+                Thickness: layers is > 0 and < 1e29 ? layers : null);
+        }
     }
 
     private static HostSolidSizes? SlabSizes(GeometryData geometry, IReadOnlyList<GeoBrepSolid> solids, double? volume,
@@ -286,6 +371,28 @@ internal static partial class ElementBuilder
     }
 }
 
+/// <summary>The steps of a host's cut-out history that name another element, with the proof a scene needs about all of its
+/// steps, also those the list leaves out.</summary>
+internal sealed class HostCutSteps : List<(ushort ClassId, int ElementId, bool Cutout)>
+{
+    // Only a cleanup join is known to leave the outline of its host as it is.
+    private const int CleanPairStepClassId = 677;
+
+    /// <summary>True when a step of the cut-out phases is not known to leave the outline of the host as it is.</summary>
+    public bool MayCutOutline { get; set; }
+
+    /// <summary>Takes note of one step of the cut-out phases by its Revit 2022 class number, 0 for a class that has none.</summary>
+    public void Classify(int classId) => MayCutOutline |= classId != CleanPairStepClassId;
+}
+
 /// <summary>Volume, area, perimeter, thickness and the elevations of the top and bottom faces, in internal units; null where unknown.</summary>
 internal sealed record HostSolidSizes(double? Volume, double? Area = null, double? Perimeter = null, double? Thickness = null,
-    double? Top = null, double? Bottom = null);
+    double? Top = null, double? Bottom = null)
+{
+    /// <summary>Set for a framing member or column, whose <see cref="Volume"/> is the one of the drawn (Fine) detail level.</summary>
+    internal MemberSolids? Member { get; init; }
+}
+
+/// <summary>Whether a framing member or column is drawn as a placed symbol, whether its shape can be another one at the Medium detail
+/// level, and the volume of that level, null where unknown.</summary>
+internal sealed record MemberSolids(bool PlacedSymbol, bool MediumDiffers, double? MediumVolume);

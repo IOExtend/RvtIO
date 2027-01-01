@@ -109,11 +109,14 @@ public partial class RvtFileReader
             foreach (uint id in ids) writer.Write(id);
         writer.Write(steps?.Count ?? -1);
         if (steps != null)
+        {
+            writer.Write(steps is not HostCutSteps { MayCutOutline: false });
             foreach (var step in steps)
             {
                 writer.Write((int)step.ClassId);
                 writer.Write(step.ElementId);
             }
+        }
         if (cls is not (3524 or 361)) return;
         var top = ExtractWallJoinedToTop(data, start, size, cls, out _, out var targets, out var bottom);
         writer.Write((byte)(top == null ? 0 : top.Value ? 2 : 1));
@@ -146,7 +149,7 @@ public partial class RvtFileReader
         }
         count = ReadCount(ref reader, 8, optional: true);
         if (count >= 0 && ids == null) throw new InvalidDataException("Missing host cutters.");
-        List<(ushort, int, bool)>? steps = count < 0 ? null : new(count);
+        HostCutSteps? steps = count < 0 ? null : new() { MayCutOutline = reader.ReadBoolean() };
         for (int i = 0; i < count; i++)
         {
             int kind = reader.ReadInt32();

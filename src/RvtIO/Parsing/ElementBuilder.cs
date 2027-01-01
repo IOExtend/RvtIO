@@ -2651,6 +2651,10 @@ internal static partial class ElementBuilder
             // stores, which the IFC export gives as the object type of its systems
             if (state.IsSystemType(elemId) && StoredRecordName(elemId, state) is { } systemTypeName)
                 elem.Name = systemTypeName;
+            // A scene measures the perimeter of a slab only where the history says that nothing cuts it.
+            if (state.NativeRootClassNames.GetValueOrDefault(elemId) is "Floor" or "Ceiling" or "RoofSoffit" or "BuildingPad"
+                && state.HostCutOutSteps.TryGetValue(elemId, out var slabCuts))
+                elem.CutOutSteps = slabCuts;
             if (state.ReadSourceSceneGeometry)
             {
                 elem.Name ??= ResolveElementName(elemId, state);
@@ -5957,6 +5961,9 @@ internal static partial class ElementBuilder
                 Apply(-1001122, StorageType.Integer, wkr); // WALL_KEY_REF_PARAM
             if (np.Fields.TryGetValue("m_wallCrossSection", out int wcs))
                 Apply(-1019100, StorageType.Integer, wcs); // WALL_CROSS_SECTION
+            // In a scene a stored -1, "Unconnected", also replaces the default an earlier rule left as the top constraint.
+            if (state.SceneOnly && np.Fields.GetValueOrDefault("m_upToLevelId") == -1)
+                Apply(-1001103, StorageType.ElementId, -1, force: true, noRevitValue: true); // WALL_HEIGHT_TYPE
             // Floor / Roof / Level(Datum) type-attribute ids -> type params.
             foreach (var attrName in NativeTypeAttributeFields)
             {
@@ -6163,6 +6170,8 @@ internal static partial class ElementBuilder
                 ApplyMepCurveGeometry(np, recordClass, (pid, st, val, force) => Apply(pid, st, val, force), e);
             else if (recordClass is 3177 or 3180)
                 ApplyFlexCurveGeometry(np, recordClass, (pid, st, val, force) => Apply(pid, st, val, force), e);
+            else if (recordClass == 838)
+                ApplyModelCurveLine(np, e);
             else if (recordClass == 3910 && MullionPosition(np) is { } mullionPosition)
                 Apply(-1007362, StorageType.ElementId, mullionPosition, force: true); // MULLION_POSITION
             if (e.CategoryId == -2001330
@@ -6305,6 +6314,8 @@ internal static partial class ElementBuilder
             }
             if (doubleFields.TryGetValue("3789:m_copingDistance", out double copingDistance) && double.IsFinite(copingDistance))
                 e.FramingCopingDistance = copingDistance;
+            if (FramingEnd(np, doubleFields, 0) is { } startEnd && FramingEnd(np, doubleFields, 1) is { } finishEnd)
+                e.FramingEnds = (startEnd, finishEnd);
             if (np.Fields.TryGetValue("699:m_baseOrTop", out int baseOrTop) && baseOrTop is 0 or 1
                 && doubleFields.TryGetValue("699:m_attachOffset", out double attachOffset) && double.IsFinite(attachOffset)
                 && np.Fields.TryGetValue("699:m_justification", out int attachJustification))
@@ -6700,6 +6711,7 @@ internal static partial class ElementBuilder
 
     internal static void ApplyComputedHeights(RevitFileInfo info, ParsingState? state, bool sceneOnly = false)
     {
+        if (state != null) info.ProjectBasePointElevationFeet = state.ProjectBasePointElevation() ?? state.SourceProjectBasePointElevation;
         // (1) level elevations - three sources in priority order: a) an already-decoded LEVEL_ELEV
         // parameter; b) the [elev][-0.0][-1.0] block-signature candidate; c) wall votes: for a wall
         // based on level L, bboxMinZ - baseOffset == elev(L).

@@ -69,9 +69,10 @@ public class BrowserParameterBatchTests
     [InlineData(4, false)]
     [InlineData(0, true)]
     [InlineData(4, true)]
-    public void HostRowsKeepCuttersSeparateFromTheOptionalStepSequence(int count, bool damagedPair)
+    [InlineData(4, false, false)]
+    public void HostRowsKeepCuttersSeparateFromTheOptionalStepSequence(int count, bool damagedPair, bool cutPair = true)
     {
-        var (block, size) = TfBlockDeserializerGridTests.CreateCachedHostCutOutBlock(count);
+        var (block, size) = TfBlockDeserializerGridTests.CreateCachedHostCutOutBlock(count, cutPair: cutPair);
         if (damagedPair)
         {
             size -= 16;
@@ -91,9 +92,11 @@ public class BrowserParameterBatchTests
         else
         {
             var steps = state.HostCutOutSteps[42];
-            Assert.Equal(count + 1, steps.Count);
-            Assert.False(steps[^1].Cutout);
-            Assert.Equal(2005, steps[^1].ElementId);
+            // the cut pair, and the cut-outs before it, can cut the host
+            Assert.True(Assert.IsType<HostCutSteps>(steps).MayCutOutline);
+            Assert.Equal(count + (cutPair ? 1 : 0), steps.Count);
+            Assert.Equal(!cutPair, steps[^1].Cutout);
+            Assert.Equal(cutPair ? 2005 : 2004, steps[^1].ElementId);
         }
     }
 

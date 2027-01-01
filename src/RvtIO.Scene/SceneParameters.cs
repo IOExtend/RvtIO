@@ -86,7 +86,10 @@ internal sealed partial class SceneParameters
         // A column's stored FAMILY_LEVEL_PARAM is suppressed only when the associated level actually lists a Level.
         bool hasListedLevel = parameters.Exists(parameter => parameter is { Id: (int)BuiltInParameter.LEVEL_PARAM, Value: int level } && level > 0
             && Caption(parameter) != null && BuiltInText(element, parameter, isType, hasPhase, IsExact(parameter)) != null);
-        var derived = Derived(element, isType, recordClass, parameters).ToList();
+        // With the values of framing members and those of placed elements and opening types, which have files of their own.
+        var derived = Derived(element, isType, recordClass, parameters)
+            .Concat(isType ? [] : FramingValues(element, recordClass, parameters))
+            .Concat(PlacedValues(element, isType, recordClass, parameters)).ToList();
         // A displayable stored offset is the one Revit shows; the offset that follows from the placement is only its fallback.
         const int freeHostOffset = (int)BuiltInParameter.INSTANCE_FREE_HOST_OFFSET_PARAM;
         // Any displayable stored entry of the offset wins, whatever its position in the list; an unset entry is not one.
@@ -155,7 +158,7 @@ internal sealed partial class SceneParameters
             && element.FamilyCurveDriver == FamilyCurveDriverKind.None && FamilyOf(element)?.FamilyInstancesHaveSill == true
             && PlacementAllowsHostHeights(element),
         (int)BuiltInParameter.INSTANCE_FREE_HOST_OFFSET_PARAM =>
-            element.FamilyCurveDriver == FamilyCurveDriverKind.Generic
+            element.FamilyCurveDriver == FamilyCurveDriverKind.Generic || IsGenericModelOnALine(element)
             || element.FamilyCurveDriver == FamilyCurveDriverKind.None && FamilyOf(element)?.FamilyInstancesHaveHostOffset == true
                 && PlacementAllowsHostHeights(element)
                 && CompactHeaderCategory.Of(element) != (int)BuiltInCategory.OST_StructuralFoundation,
@@ -167,13 +170,17 @@ internal sealed partial class SceneParameters
         // Up to a level the file keeps the height a wall had without one; Revit shows the one in WallHeight. An opening and a fill store their own.
         (int)BuiltInParameter.WALL_USER_HEIGHT_PARAM => !IsWallUpToLevel(element, RecordClass(element), element.ReadParameters),
         // A wall that fills an opening has no attachment.
-        (int)BuiltInParameter.WALL_TOP_IS_ATTACHED or (int)BuiltInParameter.WALL_BOTTOM_IS_ATTACHED => !FillsAnOpening(element),
+        (int)BuiltInParameter.WALL_TOP_IS_ATTACHED or (int)BuiltInParameter.WALL_BOTTOM_IS_ATTACHED
+            or (int)BuiltInParameter.WALL_HEIGHT_TYPE => !FillsAnOpening(element),
         // The reader holds a default for every family instance; the ones that have it are in Derived.
         (int)BuiltInParameter.INSTANCE_OFFSET_POS_PARAM => RecordClass(element) != "FamilyInstance",
+        // Framing elevations are only written by FramingValues, which checks the project datum and drive line.
+        (int)BuiltInParameter.STRUCTURAL_ELEVATION_AT_TOP or (int)BuiltInParameter.STRUCTURAL_ELEVATION_AT_BOTTOM
+            when element.CategoryId == (int)BuiltInCategory.OST_StructuralFraming && RecordClass(element) == "FamilyInstance" => false,
         // A column has a base and a top level; a second "Level" beside the one it is associated with can be either.
         (int)BuiltInParameter.FAMILY_LEVEL_PARAM => element.CategoryId is not ((int)BuiltInCategory.OST_Columns or (int)BuiltInCategory.OST_StructuralColumns)
             || !hasListedLevel,
-        _ => true,
+        _ => !HidesThermalValue(element, id),
     };
 
     private Element? FamilyOf(Element element) => _document.GetTypeElement(element)?.SymbolFamilyId is int family ? _document.GetElement(family) : null;

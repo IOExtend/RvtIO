@@ -292,7 +292,8 @@ internal static class BrowserSourceGeometry
                         else
                         {
                             var geometry = wire.ReadRecord(payloadOffset, encoding.Length);
-                            if (GRepBlockStore.GetVisibleAlternatives(geometry) != alternatives) return null;
+                            if (GRepBlockStore.GetVisibleAlternatives(geometry) != alternatives
+                                || geometry.HasDetailLevelAlternatives != rank.DetailConditional) return null;
                             result = new Result(geometry, default);
                         }
                     }

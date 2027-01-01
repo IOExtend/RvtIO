@@ -139,6 +139,10 @@ namespace RvtIO.Model
 
         internal IReadOnlyList<GeoFace> ReadFaces => storedFaces ?? Faces;
 
+        /// <summary>The faces for one look: those of a whole placement left to demand are built and stay left to demand.</summary>
+        internal IReadOnlyList<GeoFace> PeekFaces() =>
+            _restOnDemand || Volatile.Read(ref _facesOnDemand) is not { } build ? ReadFaces : build();
+
         // Give readers fast indexed access without replacing the archive with a resident list.
         internal IReadOnlyList<GeoFace> SnapshotFaces()
         {
