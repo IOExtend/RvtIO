@@ -4663,9 +4663,9 @@
         if (!form.variables.every((variable) => Math.abs(positions[variable] - shown.stored[variable]) <= 1e-6)
           || !form.held.every(([parameter, saved]) => values.get(parameter) === saved)) return refusal(form.code, form.detail);
       }
-      // A measured value given as the saved type has it is one only while what it measures stays where it is stored.
+      // A saved measurement can feed a formula that amplifies even a tiny witness move. Reuse it only at the stored places.
       for (const places of shown.measured ?? []) {
-        if (!places.variables.every((variable) => Math.abs(positions[variable] - shown.stored[variable]) <= 1e-6)) {
+        if (!places.variables.every((variable) => positions[variable] === shown.stored[variable])) {
           return refusal(places.code, places.detail);
         }
       }

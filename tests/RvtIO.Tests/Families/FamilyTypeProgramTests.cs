@@ -872,6 +872,24 @@ public partial class FamilyTypeProgramTests
         }
     }
 
+    [SkippableFact]
+    public void EvenASmallWitnessMoveInvalidatesAReusedMeasurement()
+    {
+        var leaf = Model(SyntheticFamily.Leaf());
+        int witness = leaf.Variables.Count;
+        var model = leaf with
+        {
+            Variables = [.. leaf.Variables, new(1, false)],
+            Equations = [.. leaf.Equations, new([new(witness, 1)], Offset, 1, 0, 300)],
+            Measured = [new([witness], new("underdetermined", "measured parameter 200"))],
+        };
+        // Height is the formula result from the saved one-foot measurement. Re-evaluating after the small move would give 33 ft.
+        Assert.Equal(["", "underdetermined", "underdetermined"], AssertSame(Prepared(model),
+            [(Width, 3), (Height, 1), (Offset, 1)],
+            [(Width, 3), (Height, 1), (Offset, 1 + Math.ScaleB(1, -21))],
+            [(Width, 3), (Height, 1), (Offset, 1 + Math.ScaleB(1, -19))]));
+    }
+
     // Two slanted sides at a right angle keep the directions they are drawn at, on the page as in C#, and take no other length.
     [SkippableFact]
     public void ARightAngleBetweenSlantedSidesHoldsThemOnThePageAndInCSharp()

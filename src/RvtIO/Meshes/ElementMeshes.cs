@@ -486,9 +486,9 @@ public static class ElementMeshes
                     !(Math.Abs(positions[variable] - shown.Variables[variable].Stored) <= StoredTolerance))
                 || stored.Parameters.Any(parameter => values[parameter] != prepared.SavedValues![parameter])) is { } shifted)
             return new(null, shifted.Why);
-        // A measured value given as the saved type has it is one only while what it measures stays where it is stored.
+        // A saved measurement can feed a formula that amplifies even a tiny witness move. Reuse it only at the stored places.
         if (shown.Measured.FirstOrDefault(measured => measured.Variables.Any(variable =>
-                !(Math.Abs(positions[variable] - shown.Variables[variable].Stored) <= StoredTolerance))) is { } remeasured)
+                positions[variable] != shown.Variables[variable].Stored)) is { } remeasured)
             return new(null, remeasured.Why);
         if (FamilyContourChecks.Check(shown, positions, values) is { } degenerate) return new(null, degenerate);
 
