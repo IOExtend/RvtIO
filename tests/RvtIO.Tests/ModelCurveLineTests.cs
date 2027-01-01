@@ -117,6 +117,21 @@ public class ModelCurveLineTests
         return native;
     }
 
+    [Theory]
+    [InlineData("87:m_pCrv.origin@1", 20.0, true)]
+    [InlineData("87:m_pCrv.origin@1", 1e30, false)]
+    [InlineData("87:m_pCrv.dirVec@1", 1e30, false)]
+    public void AnUnsetOriginOrDirectionGivesNoLine(string key, double value, bool placed)
+    {
+        var native = Line(1, 5);
+        native.DoubleFields[key] = value;
+        var element = new Element { Id = 1, CategoryId = (int)BuiltInCategory.OST_Lines };
+
+        ElementBuilder.ApplyModelCurveLine(native, element);
+
+        Assert.Equal(placed, element.Location != null);
+    }
+
     [Fact]
     public void CurveElementRecordPlacesItsLine()
     {
