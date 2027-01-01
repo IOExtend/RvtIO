@@ -61,6 +61,7 @@ public static class ElementMeshes
         bool smooth = familyShape != null && options.SmoothFamilySurfaces;
         if (familyShape != null) options = new ElementMeshOptions { UseSymbolPlacements = options.UseSymbolPlacements };
         bool reinforcement = options.IncludeModelLinesAndReinforcement || options.IncludeReinforcementMeshes;
+        bool reinforcementOnly = options.IncludeReinforcementMeshes && !options.IncludeModelLinesAndReinforcement;
         var drawable = familyShape?.Listed ?? DrawableElements(info, options.IncludeModelLinesAndReinforcement, reinforcement);
         var drawableIds = drawable.Select(item => item.Element.Id).ToHashSet();
         var symbolCache = new Dictionary<int, SymbolMeshes?>();
@@ -75,11 +76,11 @@ public static class ElementMeshes
         // Whether the body can draw something: a placed symbol, or a face that is drawn (not unfilled, retired or a void form).
         static bool SuppliesSurfaces(GeometryData body) =>
             body.ExactMappedInstances is { Count: > 0 }
-            || body.ReadFaces.Any(face => !face.DisplayFace.EarlierState && !face.VoidForm && !ProductRules.IsUnfilledFace(face));
+            || body.ReadFaces.Any(face => !face.DisplayFace.EarlierState && !face.VoidForm && !face.DisplayFace.KnownUnfilled);
 
         int MaterialOf(GeoFace face) => ElementMeshes.MaterialOf(document, face);
 
-        (List<TriangleMesh> Meshes, int Failed) Draw(GeometryData geometry, bool cut)
+        (List<TriangleMesh> Meshes, int Failed) Draw(GeometryData geometry, bool cut, bool filledOnly = false)
         {
             var faces = geometry.ReadFaces;
             bool ghosts = geometry.GhostNodes is { Count: > 0 };
@@ -88,9 +89,9 @@ public static class ElementMeshes
             if (smooth && cut)
             {
                 var refined = SurfaceRefinement.Refine(faces, out bool hasTakenNode);
-                return TriangulateCore(refined, MaterialOf, !ghosts && hasTakenNode, smooth, firstBuilder);
+                return TriangulateCore(refined, MaterialOf, !ghosts && hasTakenNode, smooth, firstBuilder, filledOnly);
             }
-            return TriangulateCore(faces, MaterialOf, !ghosts && geometry.HasTakenFaceNode, smooth, firstBuilder);
+            return TriangulateCore(faces, MaterialOf, !ghosts && geometry.HasTakenFaceNode, smooth, firstBuilder, filledOnly);
         }
 
         SymbolMeshes? SymbolOf(int symbolId)
@@ -106,14 +107,14 @@ public static class ElementMeshes
                 var (meshes, failed) = Draw(geometry, of.RootClassName != FamilyRules.ImportSymbolClass);
                 if (meshes.Count > 0)
                     symbol = new SymbolMeshes(Keep(meshes), failed + geometry.UntriangulatedFaces, geometry.UntriangulatedFaces,
-                        dropsUntaken, geometry.HasUntakenFaceNode, ghosts);
+                        dropsUntaken, geometry.HasUntakenFaceNode, ghosts, reinforcementOnly && meshes.Exists(HasArea));
             }
             symbolCache[symbolId] = symbol;
             return symbol;
         }
 
         // The placements of an element whose geometry is exactly its symbols placed, or null.
-        (List<SymbolPlacement> Placements, int Failed, int UntriangulatedInSymbols, bool Ghosts)? PlacementsOf(GeometryData geometry)
+        (List<SymbolPlacement> Placements, int Failed, int UntriangulatedInSymbols, bool Ghosts)? PlacementsOf(GeometryData geometry, bool filledOnly)
         {
             if (geometry.ExactMappedInstances is not { Count: > 0 } mapped || geometry.PlacedSymbolClipped || geometry.PlacedSymbolBox)
                 return null;
@@ -131,6 +132,13 @@ public static class ElementMeshes
                 if (SymbolOf(instance.SymbolId) is not { } symbol) return null;
                 // The hidden nodes of the symbol must be dropped in the element exactly when they are in the symbol alone.
                 if (symbol.HasHiddenNode && symbol.DropsUntakenNodes != dropsUntaken) return null;
+                if (filledOnly)
+                {
+                    // One shared mesh per symbol also serves non-bars. Use the expanded instance faces if the bar must filter it.
+                    symbol.HasDrawnUnfilledFaces ??= document.GetElement(instance.SymbolId)!.Geometry!.ReadFaces.Any(source =>
+                        IsDrawnFace(source.DisplayFace, symbol.DropsUntakenNodes) && source.DisplayFace.KnownUnfilled);
+                    if (symbol.HasDrawnUnfilledFaces == true) return null;
+                }
                 placements.Add(new SymbolPlacement(instance.SymbolId, transform));
                 failed += symbol.Failed;
                 untriangulatedInSymbols += symbol.UntriangulatedFaces;
@@ -169,8 +177,7 @@ public static class ElementMeshes
             // With only the triangle meshes asked for, a bar whose body gives no triangle is drawn from its centre lines. The
             // legacy option keeps the body as it was. A body that supplies no surface is not triangulated at all: that would
             // draw the unfilled faces of a computed symbol.
-            var centrelineBars = options.IncludeReinforcementMeshes && !options.IncludeModelLinesAndReinforcement
-                ? element.RebarBars : null;
+            var centrelineBars = reinforcementOnly ? element.RebarBars : null;
             if (body == null || centrelineBars != null && !SuppliesSurfaces(body))
             {
                 var curve = options.IncludeModelLinesAndReinforcement ? ModelCurve(element) : null;
@@ -193,7 +200,10 @@ public static class ElementMeshes
                 });
                 continue;
             }
-            if (options.UseSymbolPlacements && ReferenceEquals(body, element.Geometry) && PlacementsOf(body) is var (placements, failedInSymbols, untriangulatedInSymbols, symbolGhosts))
+            if (options.UseSymbolPlacements && ReferenceEquals(body, element.Geometry)
+                && PlacementsOf(body, centrelineBars != null) is var (placements, failedInSymbols, untriangulatedInSymbols, symbolGhosts)
+                // These placements are rigid, so area is checked once in the shared symbol's frame.
+                && (centrelineBars == null || placements.Exists(placement => symbolCache[placement.SymbolId]!.HasUsableArea)))
             {
                 foreach (var placement in placements)
                     placedSymbols.TryAdd(placement.SymbolId, symbolCache[placement.SymbolId]!.Meshes);
@@ -219,7 +229,7 @@ public static class ElementMeshes
                 });
                 continue;
             }
-            var (meshes, failed) = Draw(body, element.RootClassName != FamilyRules.ImportClass);
+            var (meshes, failed) = Draw(body, element.RootClassName != FamilyRules.ImportClass, filledOnly: centrelineBars != null);
             // Faces that supply a surface can still give nothing to see: they have no area, or cannot be triangulated.
             if (centrelineBars != null && !meshes.Exists(HasArea) && ReinforcementMeshes.Build(centrelineBars) is { } tube)
             {
@@ -1926,7 +1936,10 @@ public static class ElementMeshes
         : MeshCoverage.Complete;
 
     private sealed record SymbolMeshes(IReadOnlyList<TriangleMesh> Meshes, int Failed, int UntriangulatedFaces, bool DropsUntakenNodes, bool HasHiddenNode,
-        bool HasGhostNodes);
+        bool HasGhostNodes, bool HasUsableArea)
+    {
+        public bool? HasDrawnUnfilledFaces { get; set; }
+    }
 
     /// <summary>Whether the faces of untaken Geometry nodes are left out: when a face of a taken node is there and the geometry has
     /// no ghost node, the rule of the IFC export of the current profile.</summary>
@@ -2107,7 +2120,7 @@ public static class ElementMeshes
         TriangulateCore(faces, materialOf, DropsUntakenNodes(faces, hasGhostNodes), smoothNormals);
 
     private static (List<TriangleMesh> Meshes, int Failed) TriangulateCore(IReadOnlyList<GeoFace> faces,
-        Func<GeoFace, int> materialOf, bool dropUntakenNodes, bool smoothNormals, MeshBuilder? reusable = null)
+        Func<GeoFace, int> materialOf, bool dropUntakenNodes, bool smoothNormals, MeshBuilder? reusable = null, bool filledOnly = false)
     {
         MeshBuilder? first = null;
         int firstMaterial = 0;
@@ -2117,7 +2130,7 @@ public static class ElementMeshes
         foreach (var source in faces)
         {
             var face = source.DisplayFace;
-            if (!IsDrawnFace(face, dropUntakenNodes)) continue;
+            if (!IsDrawnFace(face, dropUntakenNodes) || filledOnly && face.KnownUnfilled) continue;
             int material = materialOf(face);
             if (first == null)
             {

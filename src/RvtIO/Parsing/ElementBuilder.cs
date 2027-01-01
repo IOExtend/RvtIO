@@ -1207,6 +1207,7 @@ internal static partial class ElementBuilder
                 MeshMarker = f.SourceFace != 0 ? f.SourceFace : f.MeshMarker,
                 PlacedFromRetired = f.Retired,
                 PlacedFromHidden = f.HiddenByVisibility,
+                PlacedFromUnfilled = f.KnownUnfilled,
                 VoidForm = f.VoidForm,
                 VoidFormForUntakenNode = f.VoidFormForUntakenNode,
                 MeshArcs = rigid ? PlaceArcs(f.MeshArcs) : null,
@@ -1501,6 +1502,7 @@ internal static partial class ElementBuilder
                     MeshMarker = face.SourceFace != 0 ? face.SourceFace : face.MeshMarker,
                     PlacedFromRetired = face.Retired,
                     PlacedFromHidden = face.HiddenByVisibility,
+                    PlacedFromUnfilled = face.KnownUnfilled,
                     VoidForm = face.VoidForm,
                     VoidFormForUntakenNode = face.VoidFormForUntakenNode,
                 });
