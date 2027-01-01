@@ -80,6 +80,45 @@ public class NwcSupplementalGeometryTests
         Assert.Contains(typeSet.Properties, property => property.Value.Text == "T8");
     }
 
+    // A bar without a captured name takes the name and the properties of the bar type it stores, not its occurrence name.
+    [Fact]
+    public void ABarWithoutACapturedNameTakesTheNameOfItsStoredType()
+    {
+        var bar = RebarReaderTests.Bar(4, systemId: 0);
+        bar.Name = "Hook 90";
+        bar.RebarBars = bar.RebarBars! with { BarTypeName = null };
+        var type = new Element { Id = bar.RebarBars.BarTypeId, Name = "Rebar 8" };
+        type.Parameters.Add(new Parameter { Id = (int)BuiltInParameter.ALL_MODEL_TYPE_MARK, StorageType = StorageType.String, Value = "T8" });
+        var document = RvtDocument.FromInfo(new RevitFileInfo { Elements = [bar, type] });
+
+        var scene = RvtSceneReader.Read(document, new() { ModelKey = "model", IncludeReinforcementMeshes = true }).Document;
+
+        var element = Assert.Single(scene.Elements);
+        Assert.Equal("Rebar 8", element.Name);
+        Assert.Equal("Rebar 8", element.TypeName);
+        var typeSet = Assert.Single(scene.PropertySets, set => set.Name == "Type" && element.PropertySetIds.Contains(set.Id));
+        Assert.Contains(typeSet.Properties, property => property.Value.Text == "T8");
+    }
+
+    // A bar whose stored type is missing keeps its captured name, and takes no properties from another type.
+    [Fact]
+    public void ABarWithAMissingStoredTypeTakesNoPropertiesOfAnotherType()
+    {
+        var bar = RebarReaderTests.Bar(4, systemId: 0);
+        bar.Name = "Hook 90";
+        bar.RebarBars = bar.RebarBars! with { BarTypeId = 901 };
+        var hook = new Element { Id = bar.TypeId, Name = "Hook 90" };
+        hook.Parameters.Add(new Parameter { Id = (int)BuiltInParameter.ALL_MODEL_TYPE_MARK, StorageType = StorageType.String, Value = "T8" });
+        var document = RvtDocument.FromInfo(new RevitFileInfo { Elements = [bar, hook] });
+
+        var scene = RvtSceneReader.Read(document, new() { ModelKey = "model", IncludeReinforcementMeshes = true }).Document;
+
+        var element = Assert.Single(scene.Elements);
+        Assert.Equal("Rebar 8", element.Name);
+        Assert.Equal("Rebar 8", element.TypeName);
+        Assert.DoesNotContain(scene.PropertySets, set => set.Name == "Type" && element.PropertySetIds.Contains(set.Id));
+    }
+
     // A body that supplies no surface leaves a bar to its centre lines when only the triangle meshes are asked for.
     [Fact]
     public void ABarWithoutASurfaceIsDrawnFromItsCentreLines()
