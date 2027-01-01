@@ -451,8 +451,11 @@ internal static class FamilyTypeCatalog
                     && Drives(key))
                     return (null, new("catalog-conflict", string.Create(CultureInfo.InvariantCulture,
                         $"the formula of {declarations[key].Name} gives {value} (internal units), not its cell \"{row.Cells[targets.FindIndex(target => target?.Key == key)]}\"")));
-                // A formula carries the roundoff of the cells it reads; a held number is compared exactly (FamilyPreparation.MovedPlane).
-                values[key] = Given(savedById[key], value, double.PositiveInfinity);
+                // Reuse the stored number only if the same evaluation on the saved inputs gives the same result. A real change
+                // can be very small, even when the inputs were converted to internal units before the evaluation.
+                bool sameResult = value is double result && numbers.TryGetValue(source, out double baseline)
+                    && BitConverter.DoubleToInt64Bits(result) == BitConverter.DoubleToInt64Bits(baseline);
+                values[key] = Given(savedById[key], value, sameResult ? double.PositiveInfinity : 0);
             }
             // Any other measured value is that of the geometry of the type, which the file does not hold for a row. No formula reads
             // it: the saved one stood in for it above.

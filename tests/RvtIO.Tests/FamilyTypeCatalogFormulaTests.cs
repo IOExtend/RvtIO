@@ -483,6 +483,51 @@ public sealed partial class ParameterFormulaEvaluatorTests
         Assert.NotEqual(type.Parameters[1].Value, Assert.Single(made.Rows).Type!.Parameters[1].Value);
     }
 
+    // A unitless input that the row changes is a real change: its formula result is not snapped to the saved one, however
+    // little it differs. The exact input keeps the saved result.
+    [Fact]
+    public void AUnitlessInputChangedByOneBitIsNotSnappedAwayByItsFormulaResult()
+    {
+        var (made, _) = Formulated(new Binary(Multiply, new Num(2), new Ref(In)), 1, 2, "1.0000000000000002",
+            column: "In##NUMBER##GENERAL");
+
+        Assert.Equal(Math.BitIncrement(1.0), Given(made, In));
+        Assert.Equal(Math.BitIncrement(2.0), Given(made, Out));
+    }
+
+    [Fact]
+    public void AnExactUnitlessInputKeepsTheSavedFormulaResult()
+    {
+        var (made, type) = Formulated(new Binary(Multiply, new Num(2), new Ref(In)), 1, 2, "1",
+            column: "In##NUMBER##GENERAL");
+
+        Assert.Same(type.Parameters[0], Assert.Single(made.Rows).Type!.Parameters[0]);
+        Assert.Same(type.Parameters[1], Assert.Single(made.Rows).Type!.Parameters[1]);
+    }
+
+    [Fact]
+    public void AnUnchangedConvertedInputKeepsTheSavedFormulaResultWithinItsRoundoff()
+    {
+        double factor = FamilyTypeCatalog.Factor("MILLIMETERS")!.Value;
+        double converted = 10 * factor;
+        var (made, type) = Formulated(new Binary(Add, new Ref(In), new Num(0)), Math.BitIncrement(converted),
+            Math.BitIncrement(converted), "10", column: "In##LENGTH##MILLIMETERS", spec: LengthSpec);
+
+        Assert.Same(type.Parameters[0], Assert.Single(made.Rows).Type!.Parameters[0]);
+        Assert.Same(type.Parameters[1], Assert.Single(made.Rows).Type!.Parameters[1]);
+    }
+
+    [Fact]
+    public void AChangedConvertedInputDoesNotSnapItsFormulaResultToTheSavedValue()
+    {
+        double factor = FamilyTypeCatalog.Factor("MILLIMETERS")!.Value;
+        double changed = 10.0000001 * factor;
+        var (made, _) = Formulated(new Binary(Add, new Ref(In), new Num(0)), 10 * factor,
+            Math.BitIncrement(changed), "10.0000001", column: "In##LENGTH##MILLIMETERS", spec: LengthSpec);
+        Assert.Equal(changed, Given(made, In));
+        Assert.Equal(changed, Given(made, Out));
+    }
+
     [Theory]
     [InlineData("1073741823", 2147483646)]
     [InlineData("-1073741824", int.MinValue)]
