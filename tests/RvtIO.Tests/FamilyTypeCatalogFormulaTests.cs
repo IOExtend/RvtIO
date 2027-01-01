@@ -67,6 +67,41 @@ public sealed partial class ParameterFormulaEvaluatorTests
         Assert.Equal(50, Millimetres(made, Double), 9);
     }
 
+    // A saved parameter whose definition was not read has no name to compare a column with: a column that names nothing may be
+    // it. A family that reads such a parameter refuses the catalogue; once its name is read the row can set it.
+    [Theory]
+    [InlineData(false, true, false)]
+    [InlineData(false, false, true)]
+    [InlineData(true, true, true)]
+    public void AColumnThatMayBeAnUnreadParameterIsNotPassedOver(bool named, bool used, bool built)
+    {
+        const int hidden = 120;
+        var declarations = new Dictionary<long, FamilyFormulas.Row>
+        {
+            [Width] = new(Width, StorageType.Double, null, false, default) { Name = "Width" },
+            [Note] = new(Note, StorageType.String, null, false, default) { Name = "Note" },
+        };
+        if (named) declarations[hidden] = new(hidden, StorageType.Double, null, false, default)
+            { Name = "Input", SpecType = NumberSpec };
+        var formulas = new FamilyFormulas(Walker, new WideBlockWalker.Walk(), declarations, []);
+        List<Parameter> saved =
+        [
+            new() { Id = Width, StorageType = StorageType.Double, Value = 1.0 },
+            new() { Id = Note, StorageType = StorageType.String, Value = "a" },
+            new() { Id = hidden, StorageType = named ? StorageType.Double : StorageType.None, Value = named ? 1.0 : null },
+        ];
+        var (table, error) = FamilyTypeCatalog.Parse(",Input##OTHER##\nnew,3"u8.ToArray());
+        Assert.Null(error);
+        var made = FamilyTypeCatalog.Synthesize(table!, FamilyTypeCatalogTests.Types(new RvtFamilyType("saved", saved)), formulas, [],
+            SyntheticFamily.Leaf() with { Associations = [], UsedParameters = used ? new HashSet<long> { hidden } : new HashSet<long>() },
+            id => (int)id, key => key);
+
+        Assert.Equal(built, made.Error == null);
+        if (!built) Assert.Equal("catalog-column", Assert.Single(made.Rows).Refusal?.Code);
+        else if (named) Assert.Equal(3.0, Given(made, hidden));
+        else Assert.Null(Given(made, hidden));
+    }
+
     // A column of no parameter, and one that differs from a name only in a space or a case: passed over where nothing it could
     // be shapes anything. -1001 is a built-in parameter the types store.
     [Theory]

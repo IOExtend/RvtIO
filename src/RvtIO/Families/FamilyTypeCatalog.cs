@@ -251,10 +251,16 @@ internal static class FamilyTypeCatalog
             var near = declarations.Where(pair => string.Equals(pair.Value.Name?.Trim(), written.Trim(), StringComparison.OrdinalIgnoreCase))
                 .ToList();
             if (near.Count == 0)
-                return !savedById.Values.Any(held => held.Id < 0 && !captioned.Contains(held.Id)
-                    // Only a number takes a column that is a measure.
-                    && (spec is "OTHER" or "" && unit.Length == 0 || held.StorageType is StorageType.Double or StorageType.Integer)
-                    && (used.Contains(held.Id) || formulas.Reads(held.Id)));
+                return !savedById.Values.Any(held =>
+                {
+                    long source = sourceOf(held.Id);
+                    if (!used.Contains(held.Id) && !used.Contains(source) && !formulas.Reads(source)) return false;
+                    // An unread family definition can match the column even if its name and kind are not known.
+                    if (source > 0) return string.IsNullOrWhiteSpace(declarations.GetValueOrDefault(held.Id)?.Name);
+                    // An uncaptioned built-in can take a measure only when it is numeric.
+                    return source < 0 && !captioned.Contains(held.Id)
+                        && (spec is "OTHER" or "" && unit.Length == 0 || held.StorageType is StorageType.Double or StorageType.Integer);
+                });
             foreach (var (key, declared) in near)
             {
                 if (savedById.GetValueOrDefault(key) is { } held
