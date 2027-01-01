@@ -8,6 +8,9 @@ API between minor releases.
 
 ### Added
 
+- Rows of a type catalogue are computed as Revit loads them where they were refused: a formula gives its parameter the value,
+  whatever value the cell gives, a parameter the catalogue does not list is that of the current type, the first of the rows of one
+  name is the type, and a text is stored without the blanks around it. A size table that lists a size twice gives the first.
 - Family types: the locked thickness of a bent sheet, drawn across two parallel sides that lean, and a measured length that
   no formula reads no longer refuse the family.
 - Family types: a loaded family with instances of its own is computed where it holds, inside, instances that draw nothing

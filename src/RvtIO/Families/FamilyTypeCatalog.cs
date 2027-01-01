@@ -192,9 +192,6 @@ internal static class FamilyTypeCatalog
     // nothing and are left out.
     private sealed record ElementValues(ILookup<string, int>? Named);
 
-    // A cell as it was read: the number as printed and how far the parameter's value may be from it.
-    private readonly record struct Printed(double Number, double Tolerance);
-
     /// <summary>The types of the rows of <paramref name="table"/> over the saved type of <paramref name="types"/>.</summary>
     /// <param name="table">The catalogue.</param>
     /// <param name="types">The stored types of the family.</param>
@@ -318,31 +315,18 @@ internal static class FamilyTypeCatalog
                 is var unvalued && unvalued != 0)
             return Refused(table, new("underdetermined", "the value of the calculated parameter " + Invariant(unvalued) + " is not known"));
 
-        // Which type Revit puts the cells of a row over has not been measured: it has to be the same whichever it is.
-        var listed = targets.OfType<Target>().Select(target => target.Key).ToHashSet();
         var reporting = declarations.Where(pair => pair.Value.Reporting).Select(pair => pair.Key).ToHashSet();
-        // StoredAlike tolerates small differences in reals; a formula can magnify even those differences.
-        bool SameBaseValue(Parameter parameter) => types.StoredAlike.Contains(parameter.Id)
-            && (parameter.StorageType != StorageType.Double || parameter.Value is double value
-                && savedById.GetValueOrDefault(parameter.Id)?.Value is double savedValue
-                && BitConverter.DoubleToInt64Bits(value) == BitConverter.DoubleToInt64Bits(savedValue));
-        if (types.Types.SelectMany(type => type.Parameters).FirstOrDefault(parameter => !listed.Contains(parameter.Id)
-                && !driven.Contains(parameter.Id) && !reporting.Contains(parameter.Id) && !SameBaseValue(parameter)) is { } unlike)
-            return Refused(table, new("catalog-base",
-                $"the stored types differ in {unlike.Definition.Name ?? Invariant(unlike.Id)}, which the catalogue does not list"));
 
-        // Two rows of one name that say different things: which of them Revit loads is not known.
-        var twice = table.Rows.GroupBy(row => row.Name, StringComparer.Ordinal)
-            .Where(group => group.Skip(1).Any(row => !row.Cells.SequenceEqual(group.First().Cells)))
-            .Select(group => group.Key).ToHashSet(StringComparer.Ordinal);
+        // Of the rows of one name Revit loads the first.
+        var first = new Dictionary<string, Row>(StringComparer.Ordinal);
         var rows = new List<RvtCatalogType>(table.Rows.Count);
         var added = new List<RvtFamilyType>();
         var index = new List<int>(table.Rows.Count);
         foreach (var row in table.Rows)
         {
-            var (type, why) = twice.Contains(row.Name)
-                ? (null, new RvtFamilyRefusal("catalog-value", "two rows of this name differ"))
-                : Synthesized(row);
+            var (type, why) = first.TryAdd(row.Name, row) || row.Cells.SequenceEqual(first[row.Name].Cells)
+                ? Synthesized(row)
+                : (null, new RvtFamilyRefusal("catalog-value", "an earlier row has this name, and Revit loads that one"));
             rows.Add(new(row.Name, type, why));
             index.Add(type == null ? -1 : types.Types.Count + added.Count);
             if (type != null) added.Add(type);
@@ -356,12 +340,12 @@ internal static class FamilyTypeCatalog
             if (row.Cells.Count != table.Columns.Count)
                 return No($"the row has {row.Cells.Count + 1} cells and the header {table.Columns.Count + 1}");
             var values = new Dictionary<int, Parameter>(savedById);
-            var cells = new Dictionary<int, Printed>();
             for (int column = 0; column < targets.Count; column++)
             {
                 if (targets[column] is not { } target || reporting.Contains(target.Key)) continue;
                 string cell = row.Cells[column], name = target.Column.Name;
                 var held = target.Saved;
+                if (held.StorageType == StorageType.String) cell = cell.Trim(' ', '\t'); // as Revit stores it
                 bool formula = driven.Contains(target.Key);
                 if (cell.Length == 0)
                 {
@@ -417,7 +401,6 @@ internal static class FamilyTypeCatalog
                         // A zero with a huge exponent has no last digit that a number holds: such a bound shows nothing.
                         half = Rounding(cell) * target.Factor is var last && double.IsFinite(last) ? last : 0;
                     }
-                    cells[target.Key] = new(value is int whole ? whole : (double)value, half);
                 }
                 // A converted cell is the saved number when they differ by no more than the conversion rounds.
                 values[target.Key] = Given(held, value, target.Factor != 1 ? half : 0);
@@ -448,15 +431,6 @@ internal static class FamilyTypeCatalog
                     value = element;
                 }
                 else continue;
-                // The formula gives the value; a cell that says otherwise for what shapes the family leaves open which Revit keeps.
-                if (listed.Contains(key) && row.Cells[targets.FindIndex(target => target?.Key == key)].Length > 0
-                    && !(cells.TryGetValue(key, out var cell) ? Math.Abs(Convert.ToDouble(value, CultureInfo.InvariantCulture) - cell.Number)
-                            // A whole number has no rounding to allow for, so it is compared exactly.
-                            <= cell.Tolerance + (cell.Tolerance == 0 ? 0 : 1e-9 * Math.Max(1, Math.Abs(cell.Number)))
-                        : Equals(value, values[key].Value))
-                    && Drives(key))
-                    return (null, new("catalog-conflict", string.Create(CultureInfo.InvariantCulture,
-                        $"the formula of {declarations[key].Name} gives {value} (internal units), not its cell \"{row.Cells[targets.FindIndex(target => target?.Key == key)]}\"")));
                 // Reuse the stored number only if the same evaluation on the saved inputs gives the same result. A real change
                 // can be very small, even when the inputs were converted to internal units before the evaluation.
                 bool sameResult = value is double result && numbers.TryGetValue(source, out double baseline)

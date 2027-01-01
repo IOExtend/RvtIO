@@ -41,28 +41,10 @@ public sealed partial class ParameterFormulaEvaluatorTests
         Assert.Equal(50, Millimetres(made, Double), 9);
     }
 
-    // The cell is within half of its last digit of what the formula gives.
     [Fact]
-    public void ACellRoundedFromWhatTheFormulaGivesAgreesWithIt()
-    {
-        var made = Calculated(",Width##LENGTH##MILLIMETERS,Twice##LENGTH##MILLIMETERS\nnew,25.02,50.0");
-
-        Assert.Equal(50.04, Millimetres(made, Double), 9);
-    }
-
-    [Fact]
-    public void ACellThatOpposesTheFormulaOfAShapingParameterRefusesTheRow()
+    public void TheFormulaStandsOverTheCellOfItsParameter()
     {
         var made = Calculated(",Width##LENGTH##MILLIMETERS,Twice##LENGTH##MILLIMETERS\nnew,25,60");
-
-        Assert.Equal("catalog-conflict", Assert.Single(made.Rows).Refusal!.Code);
-    }
-
-    [Fact]
-    public void TheFormulaStandsOverTheCellOfAParameterTheGeometryDoesNotRead()
-    {
-        var made = Calculated(",Width##LENGTH##MILLIMETERS,Twice##LENGTH##MILLIMETERS\nnew,25,60",
-            records: SyntheticFamily.Leaf() with { Associations = [], UsedParameters = new HashSet<long> { Width } });
 
         Assert.Equal(50, Millimetres(made, Double), 9);
     }
@@ -299,10 +281,9 @@ public sealed partial class ParameterFormulaEvaluatorTests
         Assert.Single(made.Rows).Type!.Parameters.Single(item => item.Id == parameter).Value;
 
     [Theory]
-    [InlineData(1.0000000005, false, null)]
+    [InlineData(1.0000000005, false, 3.0)]
     [InlineData(1.0000000005, true, 8.0)]
-    [InlineData(1.0, false, 3.0)]
-    public void AnOmittedFormulaInputMustBeIdenticalAcrossStoredTypes(double otherInput, bool listed, double? expected)
+    public void AnOmittedFormulaInputIsThatOfTheCurrentType(double otherInput, bool listed, double expected)
     {
         const int count = 105;
         var (walk, root) = Tree(new Binary(Add, new Num(3),
@@ -330,19 +311,21 @@ public sealed partial class ParameterFormulaEvaluatorTests
         Assert.Null(error);
 
         var made = FamilyTypeCatalog.Synthesize(table!, types, formulas, [], null, id => (int)id, key => key);
-        if (expected is double output)
-        {
-            Assert.Null(made.Error);
-            Assert.Equal(listed ? otherInput : 1, Given(made, In));
-            Assert.Equal(output, (double)Given(made, Out)!, 6);
-        }
-        else
-        {
-            var row = Assert.Single(made.Rows);
-            Assert.Equal("catalog-base", row.Refusal?.Code);
-            Assert.Null(row.Type);
-            Assert.Empty(made.Added);
-        }
+        Assert.Null(made.Error);
+        Assert.Equal(listed ? otherInput : 1, Given(made, In));
+        Assert.Equal(expected, (double)Given(made, Out)!, 6);
+    }
+
+    // A table may list a size twice.
+    [Fact]
+    public void OfTheRowsThatHaveTheKeysTheFirstGivesTheValue()
+    {
+        var formula = Call(21, new Str("sizes"), new Str("Width"), new Num(3), new Ref(In));
+        var (made, _) = Formulated(formula, 1, 3, "5",
+            tables: [new("sizes", ["Name", "Key", "Width"], [["one", 6.0, 9.0], ["two", 5.0, 4.0], ["three", 5.0, 7.0]])]);
+
+        Assert.Null(made.Error);
+        Assert.Equal(4.0, Given(made, Out));
     }
 
     // A key that is huge is compared as a number too: only the row of its own size is that size.
@@ -357,28 +340,6 @@ public sealed partial class ParameterFormulaEvaluatorTests
 
         Assert.Null(made.Error);
         Assert.Equal(expected, (double)Given(made, Out)!);
-    }
-
-    // A whole number of a formula is what the formula gives, not a number within the rounding of it: a row that lists one
-    // off from the formula is refused.
-    [Theory]
-    [InlineData("1000000001,1000000001", "catalog-conflict")]
-    [InlineData("1000000001,1000000002", null)]
-    public void AWholeNumberCellIsComparedExactlyWithWhatItsFormulaGives(string cells, string? code)
-    {
-        var (walk, root) = Tree(new Binary(Add, new Ref(In), new Num(1)));
-        var formulas = new FamilyFormulas(Walker, walk, new Dictionary<long, FamilyFormulas.Row>
-        {
-            [In] = new(In, StorageType.Integer, null, false, new(1000000000)) { Name = "In", SpecType = NumberSpec },
-            [Out] = new(Out, StorageType.Integer, root, false, new(1000000001)) { Name = "Out", SpecType = NumberSpec },
-        }, []);
-        Parameter Stored(int id, int value) => new() { Id = id, StorageType = StorageType.Integer, Value = value };
-        var saved = new RvtFamilyType("saved", [Stored(In, 1000000000), Stored(Out, 1000000001)]);
-        var (table, error) = FamilyTypeCatalog.Parse(System.Text.Encoding.UTF8.GetBytes($",In##OTHER##,Out##OTHER##\nnew,{cells}"));
-        Assert.Null(error);
-        var made = FamilyTypeCatalog.Synthesize(table!, FamilyTypeCatalogTests.Types(saved), formulas, [], null, id => (int)id, key => key);
-
-        Assert.Equal(code, Assert.Single(made.Rows).Refusal?.Code);
     }
 
     // A cell is the value of its parameter however little it differs from the saved one: a formula may magnify the difference.
@@ -436,19 +397,6 @@ public sealed partial class ParameterFormulaEvaluatorTests
             column: "In##LENGTH##MILLIMETERS", spec: LengthSpec);
 
         Assert.Equal(expected, (double)Given(made, Out)! / Millimetre, 9);
-    }
-
-    // A zero with a huge exponent has no last digit that a number holds: it does not agree with what a formula gives as a
-    // zero written plainly may.
-    [Theory]
-    [InlineData("0", null)]
-    [InlineData("0e309", "catalog-conflict")]
-    [InlineData("0e9999999999", "catalog-conflict")]
-    public void AZeroOfAHugeExponentHasNoRoundingToAgreeWithin(string cell, string? code)
-    {
-        var made = Calculated($",Width##LENGTH##MILLIMETERS,Twice##LENGTH##MILLIMETERS\nnew,0.2,{cell}");
-
-        Assert.Equal(code, Assert.Single(made.Rows).Refusal?.Code);
     }
 
     // The smallest numbers are not zero: one is only within rounding of the row of zero, as any other noise is.

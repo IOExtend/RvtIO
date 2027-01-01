@@ -483,7 +483,7 @@ internal sealed class FamilyFormulas
                 if (HasNear(table, keys)) throw Unsupported("size_lookup keys within rounding of a row");
                 return argument(2);
             }
-            if (!Agree(rows, column)) throw new Refused("underdetermined", $"row of {tableName} for {Keys()}");
+            // Of several rows with the keys Revit takes the first.
             return rows[0][column] switch
             {
                 double result => double.IsNaN(result) ? throw Unsupported("size table column " + columnName + " in a unit that is not known")
@@ -556,10 +556,6 @@ internal sealed class FamilyFormulas
         var anyCase = table.Rows.Where(row => Has(row, StringComparison.OrdinalIgnoreCase)).ToArray();
         return anyCase.Length == rows.Length || column >= 0 && rows.Length > 0 && anyCase.All(row => Equals(row[column], rows[0][column])) ? rows : null;
     }
-
-    /// <summary>Whether the rows that have the keys all give <paramref name="column"/> the same value: a table may repeat a row (a
-    /// size listed twice), and every one of them then gives the value of the formula.</summary>
-    internal static bool Agree(IReadOnlyList<IReadOnlyList<object>> rows, int column) => rows.All(row => Equals(row[column], rows[0][column]));
 
     private static int IndexOf(IReadOnlyList<string> columns, string name)
     {
