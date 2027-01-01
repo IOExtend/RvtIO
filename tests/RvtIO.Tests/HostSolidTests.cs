@@ -596,35 +596,31 @@ public class HostSolidTests
     }
 
     [Theory]
-    [InlineData("Floor", 0d, 2d, true)]
-    [InlineData("Floor", 3d, 2d, false)]
-    [InlineData("Floor", null, 2d, false)]
-    // an unset level
-    [InlineData("Floor", 0d, -1e30, false)]
-    [InlineData("FamilyInstance", 0d, 2d, false)]
-    // a value that no field of the floor holds, and one the file marks as none
-    [InlineData("Floor", 0d, 2d, false, false)]
-    [InlineData("Floor", 0d, 2d, false, true, true)]
-    public void SteppedFloorShowsItsStoredLevelsAboveABasePointAtZero(string recordClass, double? basePoint, double level, bool listed,
-        bool fromFields = true, bool noValue = false)
+    [InlineData(false, 100d, null, null)]
+    [InlineData(false, 0d, null, null)]
+    [InlineData(true, 100d, "3657.6 mm", "3352.8 mm")]
+    public void FloorProjectElevationsDoNotUseStoredSurveyElevations(bool measured, double surveyShift, string? top, string? bottom)
     {
         Parameter Stored(BuiltInParameter id, double value) => new()
         {
-            Id = (int)id, Value = value, StorageType = StorageType.Double, FromNativeFields = fromFields, HasNoRevitValue = noValue,
+            Id = (int)id, Value = value, StorageType = StorageType.Double, FromNativeFields = true,
         };
         var floor = new Element
         {
-            Id = 1, NativeRootClassName = recordClass, CategoryId = (int)BuiltInCategory.OST_Floors,
+            Id = 1, NativeRootClassName = "Floor", CategoryId = (int)BuiltInCategory.OST_Floors,
+            SolidSizes = measured ? new HostSolidSizes(1, Top: 12, Bottom: 11) : null,
             Parameters =
             [
-                Stored(BuiltInParameter.STRUCTURAL_ELEVATION_AT_TOP_SURVEY, level),
-                Stored(BuiltInParameter.STRUCTURAL_ELEVATION_AT_BOTTOM_SURVEY, level - 1),
+                Stored(BuiltInParameter.STRUCTURAL_ELEVATION_AT_TOP_SURVEY, 12 + surveyShift),
+                Stored(BuiltInParameter.STRUCTURAL_ELEVATION_AT_BOTTOM_SURVEY, 11 + surveyShift),
             ],
         };
-        var document = RvtDocument.FromInfo(new RevitFileInfo { Elements = [floor], ProjectBasePointElevationFeet = basePoint });
-        var names = new SceneParameters(document).Read(floor, isType: false).Select(property => property.Name).ToList();
+        var document = RvtDocument.FromInfo(new RevitFileInfo { Elements = [floor], ProjectBasePointElevationFeet = 0 });
+        var properties = new SceneParameters(document).Read(floor, isType: false);
+        string? Text(BuiltInParameter id) => properties.SingleOrDefault(property => property.Key == $"revit:bip:{(int)id}")?.Value.Text;
 
-        Assert.Equal((listed, listed), (names.Contains("Elevation at Top"), names.Contains("Elevation at Bottom")));
+        Assert.Equal(top, Text(BuiltInParameter.STRUCTURAL_ELEVATION_AT_TOP));
+        Assert.Equal(bottom, Text(BuiltInParameter.STRUCTURAL_ELEVATION_AT_BOTTOM));
     }
 
     private static Element Measure(string recordClass, GeometryData geometry, double width = 0, double? basePoint = 0,

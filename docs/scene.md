@@ -251,8 +251,9 @@ Revit 2022 and none in the rest.
 `Area` needs flat faces, and a wall the thickness of its type between two sides. `Perimeter` needs a slab without holes that nothing
 cuts: one whose cut history was not decoded, or holds a cut-out step other than a cleanup join, has none. The `Thickness` of a roof
 is the one of the layers of its type, where they are read.
-The elevations of a slab are listed only when the project base point is at elevation zero. For a stepped slab, the cap-derived values are
-omitted when finding the upper and lower faces would exceed the measurement work limit.
+Slab elevations derived from geometry require a project base point at elevation zero. For a stepped slab, the cap-derived values are
+omitted when finding the upper and lower faces would exceed the measurement work limit. Stored survey elevations do not substitute
+for project elevations.
 
 The length of a framing member is listed for Revit 2022 (`Length`) and 2027 (`System Length`), the releases whose caption was compared.
 In these releases a level framing member lists `Elevation at Top` and `Elevation at Bottom` when the project base point is at elevation

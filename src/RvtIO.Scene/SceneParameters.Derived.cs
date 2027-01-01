@@ -149,14 +149,7 @@ internal sealed partial class SceneParameters
     /// <summary>Quantities measured from the solids, where the reader holds no exact value of its own.</summary>
     private IEnumerable<(int Id, string? Caption, string Text)> SolidValues(Element element, string? recordClass, List<Parameter> parameters)
     {
-        // A floor stores the levels of its top and bottom, also where its solids are stepped and give none. They are levels
-        // above the project base point only where that point is at zero.
-        bool atZero = recordClass == "Floor" && _document.RawData.ProjectBasePointElevationFeet is double baseZ && Math.Abs(baseZ) <= 1e-9;
-        double? StoredLevel(BuiltInParameter id) => atZero && parameters.Find(parameter => parameter.Id == (int)id
-            && parameter is { HasRevitValue: true, StorageType: StorageType.Double } && IsStored(parameter))?.Value is double level ? level : null;
-        double? storedTop = StoredLevel(BuiltInParameter.STRUCTURAL_ELEVATION_AT_TOP_SURVEY);
-        double? storedBottom = StoredLevel(BuiltInParameter.STRUCTURAL_ELEVATION_AT_BOTTOM_SURVEY);
-        if ((element.SolidSizes ?? (storedTop ?? storedBottom) switch { null => null, _ => new Parsing.HostSolidSizes(null) }) is not { } sizes) yield break;
+        if (element.SolidSizes is not { } sizes) yield break;
         // Revit 2027 shows the volume of a framing member or column at the Fine detail level, also of a placed symbol and also where the
         // file keeps the one of the Medium level. Revit 2022 measures at Medium, and its symbols can be out of date.
         // For another release the volume is known only where both levels have the same one.
@@ -181,8 +174,9 @@ internal sealed partial class SceneParameters
             (BuiltInParameter.HOST_AREA_COMPUTED, "Area", sizes.Area, "autodesk.spec.aec:area"),
             (BuiltInParameter.HOST_PERIMETER_COMPUTED, "Perimeter", sizes.Perimeter, "autodesk.spec.aec:length"),
             (thickness ?? BuiltInParameter.FLOOR_ATTR_THICKNESS_PARAM, "Thickness", thickness == null ? null : sizes.Thickness, "autodesk.spec.aec:length"),
-            (BuiltInParameter.STRUCTURAL_ELEVATION_AT_TOP, "Elevation at Top", recordClass == "Floor" ? sizes.Top ?? storedTop : null, "autodesk.spec.aec:length"),
-            (BuiltInParameter.STRUCTURAL_ELEVATION_AT_BOTTOM, "Elevation at Bottom", recordClass == "Floor" ? sizes.Bottom ?? storedBottom : null, "autodesk.spec.aec:length"),
+            // Survey elevations use a different datum, even when the project base point sits at the internal origin.
+            (BuiltInParameter.STRUCTURAL_ELEVATION_AT_TOP, "Elevation at Top", recordClass == "Floor" ? sizes.Top : null, "autodesk.spec.aec:length"),
+            (BuiltInParameter.STRUCTURAL_ELEVATION_AT_BOTTOM, "Elevation at Bottom", recordClass == "Floor" ? sizes.Bottom : null, "autodesk.spec.aec:length"),
         })
             if (value is { } amount && (showsFine && id == BuiltInParameter.HOST_VOLUME_COMPUTED || !HasExactQuantity(element, recordClass, parameters, id))
                 && Measure(amount, spec) is { } text)
