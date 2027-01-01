@@ -379,6 +379,8 @@ internal static class FamilyTypeCatalog
                 if (target.Elements is { } named)
                 {
                     if (named.Named == null) value = null;
+                    // A match under the assumed code page can name a different element from the one written.
+                    else if (codePageUnsure && Foreign(cell)) return No($"{name}: the code page of \"{cell}\" is not known");
                     else if (named.Named[cell].ToArray() is [var only]) value = only;
                     else return No($"{name}: \"{cell}\" does not name one element of the file");
                 }

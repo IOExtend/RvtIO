@@ -191,6 +191,36 @@ public class FamilyTypeCatalogTests
     }
 
     [Theory]
+    [InlineData(false, "Finish", "Brass é", Material, 205)]
+    [InlineData(true, "Finish", "Brass é", Material, 205)]
+    [InlineData(false, "Part", "Handle : Café", Part, 223)]
+    [InlineData(true, "Part", "Handle : Café", Part, 223)]
+    [InlineData(true, "Finish", "Brass", Material, 202)]
+    public void AnUnverifiedElementNameCannotSelectADifferentElement(bool eightBit, string column, string name, int key, int id)
+    {
+        Element[] elements = [.. Elements,
+            new() { Id = 205, Name = "Brass é", CategoryId = Materials },
+            new() { Id = 206, Name = "Brass й", CategoryId = Materials },
+            new() { Id = 223, Name = "Café", SymbolFamilyId = 220 },
+            new() { Id = 224, Name = "Cafй", SymbolFamilyId = 220 }];
+        // The second row forces the 8-bit fallback even when the first row's cell is ASCII.
+        string text = $",{column}##OTHER##\nnew,{name}\ncafé,{name}\n";
+        var (table, error) = FamilyTypeCatalog.Parse((eightBit ? Encoding.Latin1 : Encoding.UTF8).GetBytes(text));
+        Assert.Null(error);
+        Assert.Equal(eightBit, table!.EightBit);
+        var made = FamilyTypeCatalog.Synthesize(table, Types(Saved()), Declared(), elements, null, id => (int)id, key => key);
+        Assert.Null(made.Error);
+        var row = made.Rows[0];
+        if (eightBit && name.Contains('é'))
+        {
+            Assert.Null(row.Type);
+            Assert.Equal("catalog-value", row.Refusal?.Code);
+            Assert.Contains("code page", row.Refusal!.Detail);
+        }
+        else Assert.Equal(id, Of(row, key));
+    }
+
+    [Theory]
     [InlineData("Unknown##OTHER##", "no parameter is named")]
     [InlineData("Width##LENGTH##MILLIMETERS,Width##LENGTH##MILLIMETERS", "two columns")]
     [InlineData("Width##ANGLE##DEGREES", "is a ANGLE")]
