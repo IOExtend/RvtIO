@@ -300,7 +300,7 @@ internal sealed class FamilyFormulas
     /// <summary>Why a formula does not reproduce the value the document stores for its parameter; null when every one does.</summary>
     internal string? CheckStored()
     {
-        var (values, refusal) = Evaluate(_ => null);
+        var (values, refusal) = Evaluate(_ => null, skipMeasured: true);
         if (values == null) return $"{refusal!.Code}: {refusal.Detail}";
         foreach (var row in _rows.Values.Where(row => row.Formula != null && row.Storage is StorageType.Double or StorageType.Integer))
             if (!Close(values[row.Id], row.Stored.Number)) return $"parameter {row.Id} is {values[row.Id]:R}, stored {row.Stored.Number:R}";
@@ -314,18 +314,20 @@ internal sealed class FamilyFormulas
     /// <paramref name="writtenText"/> the text formulas are calculated too, and it is told the text of each once all of them and
     /// the numbers are. With <paramref name="asciiKeys"/> a text key outside ASCII that no row of its table has is refused instead
     /// of taking the default: the key may have been read in the wrong code page. <paramref name="elementId"/> supplies exact
-    /// element references so a formula can refuse an ID that it cannot represent. Or why it cannot be done.</summary>
+    /// element references so a formula can refuse an ID that it cannot represent. With <paramref name="skipMeasured"/> a measured
+    /// length or angle that is given no value and that no formula reads is left out. Or why it cannot be done.</summary>
     internal (Dictionary<long, double>? Values, RvtFamilyRefusal? Refusal) Evaluate(Func<long, double?> input, int maxDepth = MaxDepth,
         Func<long, string?>? text = null, bool givenOnly = false, Action<long, string>? writtenText = null,
-        bool asciiKeys = false, Func<long, long?>? elementId = null)
+        bool asciiKeys = false, Func<long, long?>? elementId = null, bool skipMeasured = false)
     {
         var memo = new Dictionary<long, Val>();
         var active = new HashSet<long>();
         int depth = 0;
         try
         {
+            // Nothing gives a measured length or angle a value: only what reads it needs one, and is refused for it then.
             foreach (var row in _rows.Values.Where(row => row.Storage is StorageType.Double or StorageType.Integer or StorageType.ElementId))
-                Parameter(row.Id);
+                if (!skipMeasured || !row.Reporting || row.Storage != StorageType.Double || input(row.Id) != null) Parameter(row.Id);
             // A caller that asks for no texts is not refused for a text formula that no number is calculated from.
             if (writtenText != null)
                 foreach (var (id, written) in _rows.Values.Where(row => row.Storage == StorageType.String && row.Formula != null)

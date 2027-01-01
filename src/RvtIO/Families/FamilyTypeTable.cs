@@ -11,9 +11,9 @@ internal static class FamilyTypeTable
     internal sealed record StoredType(string Name, FamilyStore Values);
 
     /// <summary>A loaded family (one of a block other than the first) may store no types: it is then one type, the current one, with
-    /// the values its family parameters store.</summary>
-    internal static (StoredType[] Types, int Current) OfLoaded(StoredType[] types, int current, int block, Func<FamilyStore> parameters) =>
-        types.Length == 0 && block != 0 ? ([new("", parameters())], 0) : (types, current);
+    /// the values its family parameters store. So does the family of the file, where <paramref name="loaded"/> asks for that.</summary>
+    internal static (StoredType[] Types, int Current) OfLoaded(StoredType[] types, int current, bool loaded, Func<FamilyStore> parameters) =>
+        types.Length == 0 && loaded ? ([new("", parameters())], 0) : (types, current);
 
     /// <summary>The types in stored order and the index of the current one; a family that stores no types has none and the
     /// index -1. Throws <see cref="RvtWriteRefusedException"/> for a table that is not read exactly.</summary>

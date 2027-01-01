@@ -68,11 +68,12 @@ public class FamilyTypeCatalogTests
         }, []);
     }
 
-    private static FamilyTypeCatalog.Made Made(string catalogue, RvtFamilyTypes? types = null, FamilyFormulas? formulas = null)
+    private static FamilyTypeCatalog.Made Made(string catalogue, RvtFamilyTypes? types = null, FamilyFormulas? formulas = null,
+        FamilyRecords? records = null)
     {
         var (table, error) = FamilyTypeCatalog.Parse(Encoding.UTF8.GetBytes(catalogue));
         Assert.Null(error);
-        return FamilyTypeCatalog.Synthesize(table!, types ?? Types(Saved()), formulas ?? Declared(), Elements, null,
+        return FamilyTypeCatalog.Synthesize(table!, types ?? Types(Saved()), formulas ?? Declared(), Elements, records,
             id => (int)id, key => key);
     }
 
@@ -413,6 +414,53 @@ public class FamilyTypeCatalogTests
         Assert.Equal("underdetermined", made.Rows[0].Refusal?.Code);
     }
 
+    // The measured value shapes the row and labels a dimension: the row is given the saved one, which its computation checks.
+    [Theory]
+    [InlineData(10, false, null)]
+    [InlineData(11, false, "underdetermined")]
+    [InlineData(10, true, "underdetermined")]
+    public void AMeasuredParameterOfADimensionIsGivenAsSaved(int drawn, bool alignment, string? code)
+    {
+        var records = SyntheticFamily.Leaf() with
+        {
+            Dimensions =
+            [
+                new(70, alignment, [1, 0, 0], 12, [0], [new(2, 0, -1), new(3, 0, -1)], [Width], [drawn * Millimetre],
+                    new HashSet<int>()),
+            ],
+        };
+
+        var made = Made(",Count##OTHER##\nnew,3", formulas: Declared(reporting: true, read: true), records: records);
+
+        Assert.Equal(code, made.Rows[0].Refusal?.Code);
+        if (code != null) return;
+        Assert.Equal([Width], made.Measured);
+        Assert.Equal(10 * Millimetre, Of(made.Rows[0], Width));
+    }
+
+    // What a formula or the geometry gives a parameter of an unknown kind in a row is not known: where the geometry reads it, the
+    // row is not shaped as the saved type.
+    [Theory]
+    [InlineData(true, false, true)]
+    [InlineData(false, true, true)]
+    [InlineData(true, false, false)]
+    public void ACalculatedParameterOfAnUnknownKindThatTheGeometryReadsRefusesTheRows(bool formula, bool reporting, bool used)
+    {
+        const int unknown = 110;
+        var saved = Types(new RvtFamilyType("saved", [.. Saved().Parameters, Value(unknown, StorageType.None, null)]));
+        var declared = Declared();
+        var formulas = new FamilyFormulas(null!, new RvtIO.Parsing.WideBlockWalker.Walk(),
+            new Dictionary<long, FamilyFormulas.Row>(declared.Declarations)
+            {
+                [unknown] = new(unknown, StorageType.None, formula ? 0 : null, reporting, default),
+            }, []);
+        var records = SyntheticFamily.Leaf() with { UsedParameters = used ? new HashSet<long> { unknown } : new HashSet<long>() };
+
+        var made = Made(",Count##OTHER##\nnew,3", saved, formulas, records);
+
+        Assert.Equal(used ? "underdetermined" : null, made.Rows[0].Refusal?.Code);
+    }
+
     // An instance is left out of the relations where no listed type shows it: the types of the rows are listed with the stored ones.
     [Fact]
     public void ARowThatShowsAnInstanceNoStoredTypeShowsKeepsIt()
@@ -458,6 +506,24 @@ public class FamilyTypeCatalogTests
         Assert.Equal(document.FamilyCatalogError == null, row.Refusal == null);
         Assert.Throws<ArgumentOutOfRangeException>(() => ElementMeshes.ComputeCatalogType(document, 1));
         Assert.Throws<ArgumentOutOfRangeException>(() => ElementMeshes.BuildCatalogTypeProgram(document, [1], 1));
+    }
+
+    // A family saved without a type of its own still says that it has none: only its catalogue stands on what its parameters hold.
+    [Fact]
+    public void ACatalogueOfAFamilyWithoutTypesStandsOnTheValuesOfItsParameters()
+    {
+        using var source = new StandaloneFamilyParameterTests();
+        var document = RvtDocument.Open(source.CreateSource(typeTable: (-1, null)), new RvtReaderOptions
+        {
+            FamilyTypeCatalog = Encoding.UTF8.GetBytes(",Proof##OTHER##\nnew,catalogued\n"),
+        });
+
+        Assert.Null(document.FamilyTypes);
+        Assert.Null(document.FamilyTypesError);
+        Assert.Null(document.FamilyCatalogError);
+        var row = Assert.Single(document.FamilyCatalogTypes!);
+        Assert.Null(row.Refusal);
+        Assert.Equal("catalogued", row.Type!.Parameters.Single(parameter => parameter.Definition.Name == "Proof").Value);
     }
 
     [Fact]

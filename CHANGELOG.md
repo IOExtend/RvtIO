@@ -8,8 +8,40 @@ API between minor releases.
 
 ### Added
 
+- Family types: the locked thickness of a bent sheet, drawn across two parallel sides that lean, and a measured length that
+  no formula reads no longer refuse the family.
+- Family types: a loaded family with instances of its own is computed where it holds, inside, instances that draw nothing
+  and reference arcs that follow planes the family already holds to each other, and where a material parameter of its own
+  holds none; such a family was taken as stored, and a type that changed it was refused.
+- Family types are computed where paint is on a part of a face that a face splitter with a straight line parts: each type draws
+  the painted part between the lines where the type puts them, and a type whose lines part the faces otherwise is refused.
+- Family types: a dimension inside the profile sketch of a sweep that no type draws no longer refuses the family.
+- Family types: a sketch of reference lines that only shows distances to the rest of the family, with lines a parameter shows or hides, no longer refuses the family.
+- A sweep path that goes round a side face of an extrusion, along the edges of both caps and the edges between its sides,
+  follows the profile and the depth of the extrusion in every type; such a family was refused before.
+- Family types are computed past several references that were not recognised: the end of a circle half or of a blend edge
+  that a dimension keeps a point for, an end of a reference line a connector is placed at, and a reference plane drawn in a
+  reference sketch; and past dimensions that hold nothing of the shape: one that only shows a connector, one between the
+  members of arrays no type shows, and the alignment of a younger reference line to a face of a form no type draws.
+- Rows of a type catalogue are computed where a formula or a loaded family takes a measured parameter whose dimension stands
+  between places the row does not move; the row has the value of the saved type. The dimension of such a parameter holds
+  nothing in a row, so a row whose other relations would move either place is refused.
+- The types of a family are computed where they give another diameter to a labelled circle whose centre nothing holds: the
+  circle stays by its centre.
+- Family types are computed where a parameter gives the material of chosen faces of a sweep or an extrusion, and where a
+  face splitter cuts a face of a sweep; a type that gives that parameter a material is refused.
+- A catalogue row where a formula gives the saved number but for the last bit holds the saved number, so the row is no longer
+  refused as moving what is held as saved.
+- The types of a family whose size tables hold more than a million cells are read.
+- The type catalogue of a family that is saved without a type of its own is read: its rows stand on the values the parameters
+  of the family hold. Such a family still lists no stored types.
 - The type catalogue of a family can be read (`RvtReaderOptions.FamilyTypeCatalog`): each row gives a type, listed beside the
   stored ones and computed as they are, or refused with the reason.
+- A catalogue row of an 8-bit text whose key in another alphabet is in no row of a size table takes the default of the formula
+  when a Cyrillic column name of the header is exactly that of a parameter or a known caption, which shows the code page of
+  the text. In an 8-bit text without such a column, a column name outside ASCII is not passed over, and a text cell outside
+  ASCII that is not the saved text refuses a row where the family may read it, and has no value elsewhere.
+- A catalogue column that names no parameter of the family is passed over, as Revit does, where it cannot reach the geometry.
 - The types of a family are computed where a formula looks up a text in a size table, or a number in a column of section
   properties (square, cubic and fourth-power centimetres), megapascals, kilograms per square metre or cubic metres per hour.
 - The types of a family are computed where a formula has `and` or `or` of more than two conditions, or gives a whole-number

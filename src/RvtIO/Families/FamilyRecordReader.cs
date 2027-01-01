@@ -108,10 +108,10 @@ internal static class FamilyRecordReader
                 facts = facts.Select(fact => hidden.Contains(fact.ElementId) ? fact with { DrawsNothing = true } : fact).ToList();
             }
         }
-        if (block == 0 && relations?.Instances != null)
+        if (relations?.Instances != null)
         {
             var host = new FamilyData { Elements = facts, ElementRecordsRead = elementsRead, Types = types, Records = relations };
-            var empty = EmptyInstances(Documents(root, info, ids, currentCopies, host, ownerId, block, []));
+            var empty = EmptyInstances(Documents(root, info, ids, currentCopies, host, ownerId, block, []), block != 0);
             if (empty.Count > 0)
             {
                 facts = facts.Select(fact => empty.Contains(fact.ElementId) ? fact with { DrawsNothing = true } : fact).ToList();
@@ -217,11 +217,17 @@ internal static class FamilyRecordReader
         && data.Elements.Any(fact => fact is { IsForm: true, Cutting: true })
         && data.Elements.All(fact => fact.Cutting || FamilyContent.Classify(fact).Kind == FamilyContentKind.Excluded);
 
-    /// <summary>The shown instances without geometry whose loaded families draw nothing in any type.</summary>
-    private static HashSet<int> EmptyInstances(FamilyDocumentTree host)
+    /// <summary>The shown instances without geometry whose loaded families draw nothing in any type. The family that holds a
+    /// <paramref name="loaded"/> one can give it a type its own types do not list, so there an instance whose type a parameter
+    /// chooses is not taken.</summary>
+    internal static HashSet<int> EmptyInstances(FamilyDocumentTree host, bool loaded)
     {
+        var records = host.Data.Records!;
         var bare = host.Data.Elements.Where(fact => !fact.HasGeometry).Select(fact => fact.ElementId).ToHashSet();
-        return host.Data.Records!.Instances!.Where(instance => instance.Shown && bare.Contains(instance.Id)
+        var symbols = (records.Symbols ?? []).ToDictionary(symbol => symbol.Id);
+        bool Chosen(FamilyInstanceRecord instance) => FamilyNested.TypeSelectors(records.Associations.Where(a => a.ElementId == instance.Id),
+            symbols.GetValueOrDefault(instance.SymbolId), symbols.GetValueOrDefault(instance.MasterSymbolId)).Any();
+        return records.Instances!.Where(instance => instance.Shown && bare.Contains(instance.Id) && !(loaded && Chosen(instance))
             && FamilyEmptyContent.InstanceDrawsNothing(host, instance.Id)).Select(instance => instance.Id).ToHashSet();
     }
 
@@ -336,16 +342,17 @@ internal static class FamilyRecordReader
     }
 
     /// <summary>The types of the family <paramref name="ownerId"/> from its record, with their parameters. A family that stores
-    /// no types gives neither types nor a reason; a table that is not read exactly gives no types and the reason.</summary>
+    /// no types gives neither types nor a reason, or with <paramref name="nameless"/> one type without a name, with the values its
+    /// parameters have; a table that is not read exactly gives no types and the reason.</summary>
     internal static (RvtFamilyTypes? Types, string? Error) ReadTypes(RootStorage root, long ownerId, ElementIdMap? ids,
-        IReadOnlyDictionary<ulong, int>? currentCopies, int block = 0)
+        IReadOnlyDictionary<ulong, int>? currentCopies, int block = 0, bool nameless = false)
     {
         try
         {
             var (walker, family, bodies) = WalkFamilyRecord(root, ownerId, currentCopies, block, StandaloneFamilyParameterWriter.CaptureKey);
 
             var (stored, saved) = FamilyTypeTable.Read(walker, family);
-            (stored, saved) = FamilyTypeTable.OfLoaded(stored, saved, block,
+            (stored, saved) = FamilyTypeTable.OfLoaded(stored, saved, block != 0 || nameless,
                 () => LoadedFamilyParameterWriter.ReadStore(walker, family, "FamilyBase.m_familyParams"));
             if (stored.Length == 0) return (null, null);
             var definitions = new Dictionary<long, TypeParameter>();

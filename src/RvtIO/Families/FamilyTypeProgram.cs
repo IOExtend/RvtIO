@@ -159,6 +159,7 @@ internal static class FamilyTypeProgram
                 face.Parameter == null ? new[] { face.Material } : [face.Fallback])))
             .Concat(carried.Values.SelectMany(instance => instance.Meshes.Select(mesh => mesh.MaterialId)))
             .Concat(model.Frozen.Values.SelectMany(held => held.Select(materialOf)))
+            .Concat(model.Combinations.SelectMany(combination => combination.Paint).SelectMany(paint => paint.Regions).Select(region => region.Material))
             .Concat(variantFaces.SelectMany(instance => instance.Select(face => face.Parameter == null ? face.Material : face.Fallback)))
             .Where(id => id > 0).Distinct().Order().ToList();
 
@@ -598,6 +599,20 @@ internal static class FamilyTypeProgram
                     json.WriteEndArray();
                 }
                 json.WriteEndArray();
+                // [u, v of the two ends of the leading side, the same of the side it holds, offset, source]
+                if (written.Parallels.Count > 0)
+                {
+                    json.WriteStartArray("parallels");
+                    foreach (var parallel in written.Parallels)
+                    {
+                        json.WriteStartArray();
+                        foreach (int item in parallel.Leader.Concat(parallel.Follower)) json.WriteNumberValue(item);
+                        Number(null, parallel.Offset);
+                        json.WriteNumberValue(parallel.SourceElementId);
+                        json.WriteEndArray();
+                    }
+                    json.WriteEndArray();
+                }
                 // What the relations place that something not written here reads (FamilySolver.UsedUnseen).
                 if (FamilySolver.UsedUnseen(written) is { Count: > 0 } unseen) Integers("used", unseen.Where(variable => variable >= 0).Order().Select(variable => (long)variable));
                 // The places a host may read of a loaded family: one that depends on a choice nothing shows refuses it (FamilyNested.Solve).
@@ -773,6 +788,41 @@ internal static class FamilyTypeProgram
                     Integers("voids", combination.Voids.Select(id => (long)id));
                     if (combination.Spared.Count > 0)
                         Integers("spared", combination.Spared.SelectMany(pair => new long[] { pair.Solid, pair.Void }));
+                    if (combination.Paint.Count > 0)
+                    {
+                        json.WriteStartArray("paint");
+                        foreach (var paint in combination.Paint)
+                        {
+                            json.WriteStartObject();
+                            json.WriteNumber("axis", paint.Axis);
+                            json.WriteNumber("looks", paint.Looks);
+                            json.WriteNumber("pieces", paint.Pieces);
+                            Integers("runs", paint.Runs.Select(run => (long)run));
+                            Integers("order", paint.Order.Select(way => (long)way));
+                            json.WriteStartArray("lines");
+                            foreach (var line in paint.Lines)
+                            {
+                                json.WriteStartObject();
+                                Integers("from", [line.Start.X, line.Start.Y, line.Start.Z]);
+                                Integers("to", [line.End.X, line.End.Y, line.End.Z]);
+                                json.WriteNumber("along", line.Along);
+                                json.WriteNumber("way", line.Way);
+                                json.WriteEndObject();
+                            }
+                            json.WriteEndArray();
+                            json.WriteStartArray("regions");
+                            foreach (var (material, along) in paint.Regions)
+                            {
+                                json.WriteStartObject();
+                                json.WriteNumber("material", material);
+                                Integers("along", along.Select(number => (long)number));
+                                json.WriteEndObject();
+                            }
+                            json.WriteEndArray();
+                            json.WriteEndObject();
+                        }
+                        json.WriteEndArray();
+                    }
                     json.WriteEndObject();
                 }
                 json.WriteEndArray();
@@ -821,6 +871,20 @@ internal static class FamilyTypeProgram
                         json.WriteEndArray();
                         json.WriteString("code", form.Why.Code);
                         json.WriteString("detail", form.Why.Detail);
+                        json.WriteEndObject();
+                    }
+                    json.WriteEndArray();
+                }
+                // What each measured parameter given as saved measures, which no type may move; data without any has none.
+                if (written.Measured.Count > 0)
+                {
+                    json.WriteStartArray("measured");
+                    foreach (var places in written.Measured)
+                    {
+                        json.WriteStartObject();
+                        Integers("variables", places.Variables.Select(variable => (long)variable));
+                        json.WriteString("code", places.Why.Code);
+                        json.WriteString("detail", places.Why.Detail);
                         json.WriteEndObject();
                     }
                     json.WriteEndArray();

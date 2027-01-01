@@ -1,4 +1,4 @@
-using RvtIO.BuiltIns;
+﻿using RvtIO.BuiltIns;
 using RvtIO.Families;
 using RvtIO.Internal;
 using RvtIO.Meshes;
@@ -246,6 +246,37 @@ public class FamilyImportTests
             FamilyExtrusionBuilder.Faces(model.Extrusions[0], positions, _ => 0));
         var types = new RvtFamilyTypes(0, [Type("Saved", 3)]);
         return (info, new FamilyData { Elements = facts, ElementRecordsRead = true, Types = types, Records = records, Nested = [] });
+    }
+
+    // A loaded family may hold no material for a parameter that its host gives one, and store its faces in any.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Only_a_loaded_family_stores_any_material_where_its_parameter_holds_none(bool loaded)
+    {
+        const int Material = 103;
+        var records = SyntheticFamily.Leaf() with
+        {
+            UsedParameters = new HashSet<long> { 100, 101, Material },
+            Associations = [new(SyntheticFamily.Extrusion, (long)BuiltInParameter.MATERIAL_ID_PARAM, Material)],
+        };
+        var model = FamilyModelBuilder.Build(records).Model!;
+        var geometry = new GeometryData();
+        geometry.Faces.AddRange(FamilyExtrusionBuilder.Faces(model.Extrusions[0],
+            model.Variables.Select(variable => variable.Stored).ToArray(), _ => 0));
+        foreach (var face in geometry.Faces) face.RenderStyleId = 7;
+        var info = new RevitFileInfo { Elements = [new Element { Id = SyntheticFamily.Extrusion, UniqueId = "x", Geometry = geometry }] };
+        var type = new RvtFamilyType("Saved", [.. Type("", 3).Parameters,
+            new Parameter { Id = Material, StorageType = StorageType.ElementId, Value = -1 }]);
+        var family = new FamilyData
+        {
+            Elements = [new(SyntheticFamily.Extrusion, "ExtrusionElem", true, true, false, true, false)], ElementRecordsRead = true,
+            Types = new RvtFamilyTypes(0, [type]), Records = records, Nested = [],
+        };
+
+        var prepared = ElementMeshes.Modelled(info, face => face.RenderStyleId ?? 0, family, family.Types, loaded);
+
+        Assert.Equal(loaded ? null : "saved-state-mismatch", prepared.Refusal?.Code);
     }
 
     private static RvtFamilyType Type(string name, double width, double unread = 0) => new(name,

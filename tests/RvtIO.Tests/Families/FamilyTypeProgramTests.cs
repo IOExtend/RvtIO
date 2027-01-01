@@ -24,7 +24,7 @@ public partial class FamilyTypeProgramTests
     // The materials of the synthetic families, and the graphics style 5 that gives material 9.
     private static bool IsMaterial(int id) => id is 7 or 8 or 9;
 
-    private static int MaterialOf(GeoFace face) =>
+    internal static int MaterialOf(GeoFace face) =>
         face.RenderStyleId is { } own && IsMaterial(own) ? own
         : face.NestedRenderStyleId is { } nested && IsMaterial(nested) ? nested
         : face.GeometryStyle == 5 ? 9 : 0;
@@ -56,7 +56,7 @@ public partial class FamilyTypeProgramTests
     // (FaceMaterialParameters) are checked in C#, which writes the refusal of each type that stores a material for one. The places a
     // type holds where they are stored (HoldOrder) are found in C#, which writes them as "holds"; the page anchors them.
     [InlineData(typeof(FamilyModel),
-        "Apart ArcEnds Combinations CutForms Equations Extrusions FaceMaterialParameters Frozen Guides HeldPlanes HoldOrder Meetings Placements Places ProfileFormulas Revolutions Stays Stored Sweeps TurnedLegs UnseenExtrusions UnseenRevolutions UnseenSweeps Variables VoidCutParameters")]
+        "Apart ArcEnds Combinations CutForms Equations Extrusions FaceMaterialParameters Frozen Guides HeldPlanes HoldOrder Measured Meetings Parallels Placements Places ProfileFormulas Revolutions Stays Stored Sweeps TurnedLegs UnseenExtrusions UnseenRevolutions UnseenSweeps Variables VoidCutParameters")]
     [InlineData(typeof(FamilyArcEnd), "Angle CenterU CenterV Radius SourceElementId Span U V")]
     // The angle that measures an arc is a variable the page is given, which puts the ends from the way the arc is drawn (Base).
     [InlineData(typeof(FamilyArcSpan), "Base Factor Variable")]
@@ -81,7 +81,10 @@ public partial class FamilyTypeProgramTests
     [InlineData(typeof(FamilyArcSegment), "CenterU CenterV Facets Quarters Radius RadiusV StartQuarter Way")]
     // A whole turn is one whose angles the page is not given.
     [InlineData(typeof(FamilyRevolution), "Arcs Axis AxisAlong AxisPosition ElementId EndAngle EndAngleParameterId Gaps IsWholeTurn Lean Loops MaterialParameterId Materials Normal PlanePosition Sense StartAngle StartAngleParameterId VisibilityParameterId")]
-    [InlineData(typeof(FamilyCombination), "ElementId Members Spared Voids")]
+    [InlineData(typeof(FamilyCombination), "ElementId Members Paint Spared Voids")]
+    // What the marks of a combination say (Marks) is matched to the pieces of the saved state in C#, which writes the pieces.
+    [InlineData(typeof(FamilySplitPaint), "Axis Lines Looks Marks Order Pieces Regions Runs Used")]
+    [InlineData(typeof(FamilySplitLine), "Along End Start Way")]
     [InlineData(typeof(FamilyStoredPlaces), "MaterialParameterId Parameters Variables VisibilityParameterId Why")]
     // The symbols and the resolved selection are read in C#. The page gets the result for each type.
     [InlineData(typeof(FamilyPlacement), "Array Basis ElementId Flex Leg MasterSymbolId Origin SelectionResolved Spin SymbolId Turn VisibilityParameterId")]
@@ -523,6 +526,30 @@ public partial class FamilyTypeProgramTests
             [(Width, 4), (Height, 2), (Depth, 1), (103, Math.Atan(1))]);
 
         Assert.Equal(["", "inconsistent", "inconsistent"], codes);
+    }
+
+    // A thickness places a leaning side after the relations: the page places it as C# does, and refuses the same type. The third
+    // type runs the side it is measured from the other way.
+    [SkippableFact]
+    public void AThicknessAcrossLeaningSidesIsComputedAsInCSharp()
+    {
+        (long, double)[] Type(double width, double depth) => [(FamilySheetThicknessTests.Width, width),
+            (FamilySheetThicknessTests.Height, 2), (FamilySheetThicknessTests.Depth, depth)];
+        var codes = AssertSame(Prepared(Model(FamilySheetThicknessTests.Sheet())), Type(4, 1), Type(3, 2), Type(3, -1));
+
+        Assert.Equal(["", "", "inconsistent"], codes);
+    }
+
+    // A second thickness that puts the same side elsewhere cannot hold with the first.
+    [SkippableFact]
+    public void ASecondThicknessThatPutsTheSideElsewhereIsRefusedAsInCSharp()
+    {
+        var model = Model(FamilySheetThicknessTests.Sheet());
+        var held = Assert.Single(model.Parallels);
+        (long, double)[] type = [(FamilySheetThicknessTests.Width, 4), (FamilySheetThicknessTests.Height, 2), (FamilySheetThicknessTests.Depth, 1)];
+
+        Assert.Equal([""], AssertSame(Prepared(model with { Parallels = [held, held] }), type));
+        Assert.Equal(["inconsistent"], AssertSame(Prepared(model with { Parallels = [held, held with { Offset = 2 * held.Offset }] }), type));
     }
 
     // The place of a side along its normal is a sum of two coordinates against a point a plane keeps: the page eliminates it as
@@ -2771,7 +2798,7 @@ public partial class FamilyTypeProgramTests
             new Dictionary<FamilyFaceKey, int>(), null, null);
 
     // The model with every stored face of a form giving it the material the form is given, and the combination as its one element.
-    private static FamilyPreparation Cut(FamilyModel model, Func<int, int> material)
+    internal static FamilyPreparation Cut(FamilyModel model, Func<int, int> material)
     {
         var prepared = Prepared(model);
         return prepared with

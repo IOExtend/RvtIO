@@ -490,6 +490,35 @@ internal static class FamilyRelationReader
     internal static bool PaintsNothing(string className, IReadOnlyList<long> marks, IReadOnlySet<long> faces) =>
         className == "FamilyGeomCombination" && faces.Count > 0 && !marks.Any(faces.Contains);
 
+    /// <summary>The marks of a combination on pieces of split faces
+    /// (<see cref="FamilyCombinationRecord.SplitMarks"/>), from the keys each tag has in its history with the splitter of its step.</summary>
+    internal static List<FamilySplitMark>? SplitMarks(IReadOnlyDictionary<long, (List<long> Keys, int? Splitter)> made,
+        IReadOnlyList<(long Tag, int Material)> painted)
+    {
+        // Without a history nothing tells what a mark paints.
+        if (made.Count == 0 && painted.Count > 0) return null;
+        // A piece a later step parted is no longer one.
+        var parted = made.Values.Where(piece => piece.Keys is [20 or 21, _, _]).Select(piece => piece.Keys[1]).ToHashSet();
+        var marks = new List<FamilySplitMark>();
+        foreach (var (mark, material) in painted)
+        {
+            long tag = mark;
+            // A mark whose tag no step made paints nothing (see PaintsNothing).
+            if (!made.TryGetValue(tag, out var piece)) continue;
+            if (parted.Contains(tag)) return null;
+            var splitters = new List<int>();
+            for (int steps = 0; piece.Keys is [20 or 21, var whole, _]; steps++)
+            {
+                if (piece.Splitter is int splitter) splitters.Add(splitter);
+                tag = whole;
+                if (steps > made.Count || !made.TryGetValue(tag, out piece)) return null;
+            }
+            if (piece.Keys is not [5, _, _] || splitters.Count == 0) return null;
+            marks.Add(new(material, (int)tag, [.. splitters.Distinct()]));
+        }
+        return marks;
+    }
+
     /// <summary>The fields read of a sweep or a blend besides its references. A schema that lacks one refuses the forms that need
     /// it, so <see cref="MissingField"/> does not ask for them.</summary>
     private static readonly HashSet<string> SweepFields =
@@ -669,6 +698,7 @@ internal static class FamilyRelationReader
         // a sweep that is not read yet.
         private readonly Dictionary<int, FamilySweepRecord> _readSweeps = [];
         private readonly Dictionary<int, FamilySweepEdge> _sweepEdges = [];
+        private readonly Dictionary<int, FamilySideEdge> _sideEdges = [];
         private readonly HashSet<int> _sweepsReading = [];
         private Func<int, FamilySweepRecord?> _readSweepOnDemand = _ => null;
         private readonly Dictionary<int, long> _styleTypes = [];
@@ -863,7 +893,10 @@ internal static class FamilyRelationReader
             var combinations = facts.Where(fact => IsJoinedShape(fact, factsById)).Select(fact => new FamilyCombinationRecord(
                 fact.ElementId, fact.Members!, _own.TryGetValue(fact.ElementId, out var holder) ? CombinationFaces(holder, fact.Members!) : null,
                 [.. fact.Members!.Where(member => factsById[member].Cutting)], fact.Spared)
-                { Edges = _own.TryGetValue(fact.ElementId, out var edgeHolder) ? CombinationEdges(edgeHolder, fact.Members!) : null })
+                {
+                    Edges = _own.TryGetValue(fact.ElementId, out var edgeHolder) ? CombinationEdges(edgeHolder, fact.Members!) : null,
+                    SplitMarks = edgeHolder == null ? null : SplitMarks(edgeHolder),
+                })
                 .ToList();
             _combinations = combinations;
             var cuts = combinations.SelectMany(combination => combination.Voids!).ToHashSet();
@@ -989,8 +1022,11 @@ internal static class FamilyRelationReader
                 UnlockedArcAlignments = unlockedArcs,
                 HasPaint = _own.Values.Any(record => record.Slots.Any(slot => record.SlotClass(slot) == "GeomMaterialMarker")),
                 PaintIsDead = _own.Values.All(PaintsNoFace),
+                PaintIsSplit = _own.Values.All(record => PaintsNoFace(record)
+                    || combinations.Any(combination => combination.Id == record.Key && combination.SplitMarks != null)),
                 EdgeCopies = _edgeCopies,
                 SweepEdges = _sweepEdges,
+                SideEdges = _sideEdges,
                 PathPicks = undrawn.Count == 0 ? new Dictionary<int, IReadOnlySet<int>>() : ReadPathPicks(referrers, byId),
                 LoadedBlends = loadedBlends,
                 UnreadMembers = unreadMembers,
@@ -2360,6 +2396,27 @@ internal static class FamilyRelationReader
                 .Where(field => field.Name == "FaceHistEntry.m_id").Select(field => field.Value.Integer).ToHashSet());
         }
 
+        /// <summary>The marks of a combination on pieces of split faces (<see cref="FamilyCombinationRecord.SplitMarks"/>). The history of
+        /// a face names what a step made it of: <c>[5, ..]</c> a face of a member, <c>[20, piece, edge]</c> the part of a piece that has
+        /// the edge, <c>[21, piece, -1]</c> what is left of it.</summary>
+        private List<FamilySplitMark>? SplitMarks(Record record)
+        {
+            var made = new Dictionary<long, (List<long> Keys, int? Splitter)>();
+            foreach (int slot in record.Slots)
+            {
+                var entries = new List<(long Tag, List<long> Keys)>();
+                int? splitter = null;
+                foreach (var (name, value) in record.In(slot))
+                    if (name == "FaceHistEntry.m_id") entries.Add((value.Integer, []));
+                    else if (name.StartsWith("FaceHist.m_keys@", StringComparison.Ordinal) && entries.Count > 0) entries[^1].Keys.Add(value.Integer);
+                    else if (name == "FaceSplittingGStep.m_faceSplitterId") splitter = Referenced(value.Integer);
+                foreach (var (tag, keys) in entries)
+                    if (!made.TryAdd(tag, (keys, splitter))) return null;
+            }
+            return FamilyRelationReader.SplitMarks(made, [.. record.Slots.Where(slot => record.SlotClass(slot) == "GeomMaterialMarker").Select(mark =>
+                (record.Integer("GeomMaterialMarker.m_geomTag", mark), Referenced(record.Integer("GeomMaterialMarker.m_materialId", mark))))]);
+        }
+
         /// <summary>The material each paint mark of a form puts over a face, by the tag of the face; null when it has none.
         /// Marks that give one face two materials leave it without a known one.</summary>
         private Dictionary<int, int>? Paint(Record record)
@@ -2612,6 +2669,7 @@ internal static class FamilyRelationReader
                 joints.AddRange(copies.Joints);
                 foreach (var (line, copy) in copies.Edges) _edgeCopies.Add(line, copy);
                 foreach (var (line, edge) in copies.SweepEdges ?? new Dictionary<int, FamilySweepEdge>()) _sweepEdges.Add(line, edge);
+                foreach (var (line, edge) in copies.SideEdges ?? new Dictionary<int, FamilySideEdge>()) _sideEdges.Add(line, edge);
             }
             if (symbol > 0)
             {
@@ -2864,7 +2922,8 @@ internal static class FamilyRelationReader
         /// <summary>The lines of a path picked from the edges of a cap of an extrusion, which no sketch holds, the joins of their
         /// ends, and what each is the edge of (<see cref="FamilyEdgeCopy"/>), by the id of the line.</summary>
         private sealed record PathCopies(IReadOnlyList<FamilySketchLine> Lines, IReadOnlyList<FamilySketchJoint> Joints,
-            IReadOnlyDictionary<int, FamilyEdgeCopy> Edges, IReadOnlyDictionary<int, FamilySweepEdge>? SweepEdges = null);
+            IReadOnlyDictionary<int, FamilyEdgeCopy> Edges, IReadOnlyDictionary<int, FamilySweepEdge>? SweepEdges = null,
+            IReadOnlyDictionary<int, FamilySideEdge>? SideEdges = null);
 
         /// <summary>What a member of a 3D path was picked from: a line (<c>Edge</c> null), or the edge of an extrusion with that
         /// tag (<c>Element</c> is the extrusion).</summary>
@@ -2928,6 +2987,7 @@ internal static class FamilyRelationReader
             var ofMember = new Dictionary<int, int>();
             var copies = new Dictionary<int, FamilyEdgeCopy>();
             var sweepEdges = new Dictionary<int, FamilySweepEdge>();
+            var sideEdges = new Dictionary<int, FamilySideEdge>();
             int edgeNormal = -1;
             var copied = new List<FamilySketchLine>();
             var drawn = new List<FamilySketchLine>();
@@ -2954,7 +3014,7 @@ internal static class FamilyRelationReader
                 {
                     // The id of a copy is the id of no element and of no half of a circle, whether that is made yet or only when the
                     // profile of this sweep is read, and no other copy has it.
-                    int copy = FamilyCapEdge.CopyIdBelow(all.Select(existing => existing.Id), [.. _edgeCopies.Keys, .. copies.Keys], 1)
+                    int copy = FamilyCapEdge.CopyIdBelow(all.Select(existing => existing.Id), [.. _edgeCopies.Keys, .. copies.Keys, .. sideEdges.Keys], 1)
                         ?? throw new Unread($"ids of the path of sweep {sweep}");
                     if (_readSweeps.TryGetValue(pick.Element, out var swept))
                     {
@@ -2964,6 +3024,14 @@ internal static class FamilyRelationReader
                         copied.Add(onSweep.Line);
                         sweepEdges.Add(line, onSweep.Edge);
                         edgeNormal = onSweep.Normal;
+                    }
+                    else if (_readExtrusions[pick.Element].EdgeHistory.GetValueOrDefault(edge) is [2, ..])
+                    {
+                        var side = FamilyCapEdge.PickSide(_readExtrusions[pick.Element], edge, all, joints, copy, key, member, start, end,
+                            out string? notSide) ?? throw new Unread($"path of sweep {sweep}: {notSide}");
+                        line = side.Line.Id;
+                        copied.Add(side.Line);
+                        sideEdges.Add(line, side.Edge);
                     }
                     else
                     {
@@ -2977,7 +3045,7 @@ internal static class FamilyRelationReader
                 if (!picks.TryAdd(tag, line)) throw new Unread($"path of sweep {sweep}");
                 ofMember[member] = line;
             }
-            if (copies.Count > 0 && copies.Count != picks.Count) throw new Unread($"path of sweep {sweep} of edges and lines");
+            if (copies.Count > 0 && copies.Count + sideEdges.Count != picks.Count) throw new Unread($"path of sweep {sweep} of edges and lines");
             // The one edge of a sweep is the whole path; the corner of a path of several is not read.
             if (sweepEdges.Count > 0 && (sweepEdges.Count != picks.Count || picks.Count != 1 || copies.Count > 0))
                 throw new Unread($"path of sweep {sweep} of edges of a sweep");
@@ -2993,6 +3061,18 @@ internal static class FamilyRelationReader
                 return new(path, flat.Origin, flat.Normal, picked.Curves, picked.Closed, tag => picks.TryGetValue((int)tag, out int line) ? line : null,
                     member => ofMember.TryGetValue(member, out int line) ? line : null,
                     new PathCopies(drawn, FamilyPickedPath.Joins(picked.Curves, picked.Closed), new Dictionary<int, FamilyEdgeCopy>()));
+            }
+            // Side edges, with cap edges between them: round one side face of one extrusion, in the plane the curves of the path lie in.
+            if (sideEdges.Count > 0)
+            {
+                if (copies.Count + sideEdges.Count != picks.Count || picks.Count < 2 || arcs.Count > 0
+                    || sideEdges.Values.Select(side => side.ExtrusionId).Concat(copies.Values.Select(copy => copy.ExtrusionId)).Distinct().Count() != 1
+                    || !FamilyCapEdge.FaceCorners(picked.Curves, picked.Closed, copies, sideEdges, joints))
+                    throw new Unread($"path of sweep {sweep}: edges round no side face");
+                var face = FamilyPickedPath.Plane(curves, out string? bent) ?? throw new Unread($"path of sweep {sweep}: {bent}");
+                return new(path, face.Origin, face.Normal, picked.Curves, picked.Closed, tag => picks.TryGetValue((int)tag, out int line) ? line : null,
+                    member => ofMember.TryGetValue(member, out int line) ? line : null,
+                    new PathCopies(copied, FamilyPickedPath.Joins(picked.Curves, picked.Closed), copies, SideEdges: sideEdges));
             }
             if (sweepEdges.Count > 0)
             {

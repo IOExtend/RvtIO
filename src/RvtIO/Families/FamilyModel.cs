@@ -335,10 +335,40 @@ internal sealed record FamilyCombination(int ElementId, IReadOnlyList<int> Membe
     /// <summary>The solids a void is not taken off, though it reaches into them: a void cuts every other solid.</summary>
     public IReadOnlyList<(int Solid, int Void)> Spared { get; init; } = [];
 
+    /// <summary>What paints pieces of its faces, for each plane that has such pieces.</summary>
+    public IReadOnlyList<FamilySplitPaint> Paint { get; init; } = [];
+
     /// <summary><see cref="Spared"/> by the numbers of the forms in lists of the solids and of the voids that cut.</summary>
     internal List<(int Solid, int Void)> SparedIn(List<int> solids, List<int> voids) =>
         [.. Spared.Select(pair => (solids.IndexOf(pair.Solid), voids.IndexOf(pair.Void))).Where(pair => pair is (>= 0, >= 0))];
 }
+
+/// <summary>
+/// Paint on pieces of the faces of a combination that lie in one plane, square to <c>Axis</c>. The <c>Lines</c> of face splitters part
+/// the faces (<see cref="FamilyCombine.Paint"/>), and each of the <c>Marks</c> gives a piece between some of them its material. Which piece
+/// is told by the saved state: <c>Looks</c> is the side of the plane the faces look to, <c>Pieces</c> how many pieces all the faces there
+/// have, <c>Runs</c> how many pairs of pieces each line parts, <c>Order</c> how each two lines of one direction stand, and <c>Regions</c> the material of a painted piece and what it is of
+/// and lies along: the number of its face, then for each line the number of the line, that of the pair along the line and 0 on the left
+/// of the line, 1 on its right.
+/// </summary>
+internal sealed record FamilySplitPaint(int Axis, IReadOnlyList<FamilySplitLine> Lines,
+    IReadOnlyList<(int Material, IReadOnlyList<int> Lines)> Marks)
+{
+    public int Looks { get; init; }
+    public int Pieces { get; init; }
+    public IReadOnlyList<int> Runs { get; init; } = [];
+    public IReadOnlyList<int> Order { get; init; } = [];
+    public IReadOnlyList<(int Material, IReadOnlyList<int> Along)> Regions { get; init; } = [];
+
+    /// <summary>The refusal of a type, or a family, whose painted pieces are not known.</summary>
+    internal static readonly RvtFamilyRefusal Unknown = new("unsupported-construct", "paint of the faces of a split combination");
+
+    internal IEnumerable<int> Used => Lines.SelectMany(line => new[] { line.Start, line.End })
+        .SelectMany(end => new[] { end.X, end.Y, end.Z });
+}
+
+/// <summary>The line of a face splitter, which runs along <c>Along</c>, up it (<c>Way</c> 1) or down (-1) in every type.</summary>
+internal sealed record FamilySplitLine(FamilyVertex Start, FamilyVertex End, int Along, int Way);
 
 /// <summary>
 /// A family loaded into the family and placed in it. <c>Origin</c> holds the variables of the three coordinates of the point
@@ -704,6 +734,11 @@ internal sealed record FamilyProfileFormulas(int SweepId, FamilyLoadedFormulas F
     public bool Inverse { get; init; }
 }
 
+/// <summary>A side of a profile that a locked thickness holds beside another side: it runs as that side runs in the type, at
+/// <c>Offset</c> from it, square to both. <c>Leader</c> and <c>Follower</c> are u and v of the two ends of each line; the u of the
+/// follower is placed by the relations and its v by this.</summary>
+internal sealed record FamilyParallel(IReadOnlyList<int> Leader, IReadOnlyList<int> Follower, double Offset, int SourceElementId);
+
 /// <summary>The forms of a family and the relations that place them.</summary>
 internal sealed record FamilyModel(IReadOnlyList<FamilyVariable> Variables, IReadOnlyList<FamilyEquation> Equations,
     IReadOnlyList<FamilyExtrusion> Extrusions)
@@ -738,6 +773,10 @@ internal sealed record FamilyModel(IReadOnlyList<FamilyVariable> Variables, IRea
     /// for the reason the form was not built where it moves any.</summary>
     public IReadOnlyDictionary<int, FamilyStoredPlaces> Stored { get; init; } = new Dictionary<int, FamilyStoredPlaces>();
 
+    /// <summary>For each measured parameter that a catalogue row is given as the saved type has it: the places it measures, which a
+    /// type may not move, as the value would then be another one.</summary>
+    public IReadOnlyList<FamilyStoredPlaces> Measured { get; init; } = [];
+
     /// <summary>The forms that are cut by instances of loaded families, with the elements of those instances. The file stores such
     /// a form cut; it is computed whole and cut by the voids of the instances (FamilyCutForms), in the page as well.</summary>
     public IReadOnlyDictionary<int, IReadOnlyList<int>> CutForms { get; init; } = new Dictionary<int, IReadOnlyList<int>>();
@@ -748,7 +787,7 @@ internal sealed record FamilyModel(IReadOnlyList<FamilyVariable> Variables, IRea
 
     public IReadOnlyList<FamilyPlacement> Placements { get; init; } = [];
 
-    /// <summary>The parameters that give faces of combinations their material: a type that stores a material for one is not
+    /// <summary>The parameters that give faces of forms their material: a type that stores a material for one is not
     /// read, as which faces get it is not.</summary>
     public IReadOnlyList<long> FaceMaterialParameters { get; init; } = [];
 
@@ -758,6 +797,9 @@ internal sealed record FamilyModel(IReadOnlyList<FamilyVariable> Variables, IRea
 
     /// <summary>The ends of arcs that lie on their circles where the relations alone do not put them (see <see cref="FamilyArcEnd"/>).</summary>
     public IReadOnlyList<FamilyArcEnd> ArcEnds { get; init; } = [];
+
+    /// <summary>The sides that a thickness holds beside a side that turns with the type (see <see cref="FamilyParallel"/>).</summary>
+    public IReadOnlyList<FamilyParallel> Parallels { get; init; } = [];
 
     /// <summary>The groups of related coordinates that no element of a checked kind holds (see <see cref="FamilyStay"/>).</summary>
     public IReadOnlyList<FamilyStay> Stays { get; init; } = [];

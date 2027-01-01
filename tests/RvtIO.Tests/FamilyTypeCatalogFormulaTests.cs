@@ -67,6 +67,86 @@ public sealed partial class ParameterFormulaEvaluatorTests
         Assert.Equal(50, Millimetres(made, Double), 9);
     }
 
+    // A column of no parameter, and one that differs from a name only in a space or a case: passed over where nothing it could
+    // be shapes anything. -1001 is a built-in parameter the types store.
+    [Theory]
+    [InlineData("Other##OTHER##", "x", Width, true, true)]
+    [InlineData("Other##OTHER##", "x", -1001, true, false)]
+    [InlineData("Other##OTHER##", "x", -1001, false, true)]
+    [InlineData(" Width##OTHER##", "x", Width, true, false)]
+    [InlineData(" note##OTHER##", "a", Note, true, true)]
+    [InlineData(" note##OTHER##", "b", Note, true, false)]
+    [InlineData(" note##OTHER##", "a\nsecond,b", Note, true, false)]
+    [InlineData("Other##LENGTH##METERS", "1", -1002, true, true)]
+    [InlineData("Other##OTHER##", "x", -1002, true, false)]
+    public void AColumnOfNoParameterIsPassedOverWhereItCanShapeNothing(string column, string cell, int read, bool stored, bool built)
+    {
+        var made = Passed($",{column}\nnew,{cell}", read, stored);
+
+        Assert.Equal(built, made.Error == null);
+    }
+
+    [Fact]
+    public void ARowHasNoValueForAParameterAColumnMayBeTakenFor()
+    {
+        var made = Passed(",note##OTHER##\nnew,b", Width, stored: false);
+
+        Assert.Null(Assert.Single(made.Rows).Type!.Parameters.Single(item => item.Id == Note).Value);
+    }
+
+    // In an 8-bit text that may be in another code page a name outside ASCII is not said to name nothing. A Cyrillic column
+    // shows the code page only where it is exactly a name or a caption.
+    [Theory]
+    [InlineData("Grцяe##OTHER##", false, true)]
+    [InlineData("Grцяe##OTHER##", true, false)]
+    [InlineData("Other##OTHER##", true, true)]
+    [InlineData("Прочее##OTHER##", true, false)]
+    [InlineData("Grцяe##OTHER##,Описание##OTHER##", true, true)]
+    [InlineData("Grцяe##OTHER##,Прочее##OTHER##", true, false)]
+    public void AColumnOutsideAsciiOfAnUnsureCodePageIsNotPassedOver(string columns, bool eightBit, bool built)
+    {
+        var made = Passed($",{columns}\nnew{string.Concat(columns.Split(',').Select(_ => ",x"))}", Width, stored: false, eightBit);
+
+        Assert.Equal(built, made.Error == null);
+    }
+
+    // A text outside ASCII of such a file is not known: it refuses the row where the family may read it.
+    [Theory]
+    [InlineData("Maя", Note, "catalog-value")]
+    [InlineData("Maя", Width, null)]
+    [InlineData("plain", Note, null)]
+    public void ATextOutsideAsciiOfAnUnsureCodePageIsNotTaken(string cell, int read, string? code)
+    {
+        var made = Passed($",Note##OTHER##\nnew,{cell}", read, stored: false, eightBit: true);
+
+        var row = Assert.Single(made.Rows);
+        Assert.Equal(code, row.Refusal?.Code);
+        if (code != null) return;
+        Assert.Equal(cell == "plain" ? cell : null, row.Type!.Parameters.Single(item => item.Id == Note).Value);
+    }
+
+    private const int Note = 103;
+
+    private static FamilyTypeCatalog.Made Passed(string catalogue, int read, bool stored, bool eightBit = false)
+    {
+        var formulas = new FamilyFormulas(Walker, new WideBlockWalker.Walk(), new Dictionary<long, FamilyFormulas.Row>
+        {
+            [Width] = new(Width, StorageType.Double, null, false, default) { Name = "Width" },
+            [Note] = new(Note, StorageType.String, null, false, default) { Name = "Note" },
+        }, []);
+        List<Parameter> saved =
+        [
+            new() { Id = Width, StorageType = StorageType.Double, Value = 1.0 },
+            new() { Id = Note, StorageType = StorageType.String, Value = "a" },
+        ];
+        if (stored) saved.Add(new() { Id = -1001, StorageType = StorageType.Double, Value = 1.0 });
+        if (stored) saved.Add(new() { Id = -1002, StorageType = StorageType.ElementId, Value = -1 });
+        var (table, error) = FamilyTypeCatalog.Parse(System.Text.Encoding.UTF8.GetBytes(catalogue));
+        Assert.Null(error);
+        return FamilyTypeCatalog.Synthesize(table! with { EightBit = eightBit }, FamilyTypeCatalogTests.Types(new RvtFamilyType("saved", saved)), formulas, [],
+            SyntheticFamily.Leaf() with { Associations = [], UsedParameters = new HashSet<long> { read } }, id => (int)id, key => key);
+    }
+
     [Fact]
     public void FormulasThatDoNotGiveTheSavedTypeRefuseEveryRow()
     {
@@ -350,6 +430,24 @@ public sealed partial class ParameterFormulaEvaluatorTests
         }
     }
 
+    // What a formula gives carries that roundoff too: a row the formula gives the saved number but for the last bit holds the saved
+    // one, so that what is held as saved is not taken to move.
+    [Fact]
+    public void AFormulaResultThatDiffersFromTheSavedValueByRoundoffOnlyKeepsTheSavedValue()
+    {
+        var (made, type) = Formulated(new Binary(Multiply, new Num(2), new Ref(In)), 1, Math.BitIncrement(2.0), "1");
+
+        Assert.Same(type.Parameters[1], Assert.Single(made.Rows).Type!.Parameters[1]);
+    }
+
+    [Fact]
+    public void AFormulaResultThatDiffersFromTheSavedValueByMoreThanRoundoffIsTheValueOfTheRow()
+    {
+        var (made, type) = Formulated(new Binary(Multiply, new Num(2), new Ref(In)), 1, 2 * (1 + 1e-14), "1");
+
+        Assert.NotEqual(type.Parameters[1].Value, Assert.Single(made.Rows).Type!.Parameters[1].Value);
+    }
+
     [Theory]
     [InlineData("1073741823", 2147483646)]
     [InlineData("-1073741824", int.MinValue)]
@@ -430,5 +528,25 @@ public sealed partial class ParameterFormulaEvaluatorTests
         var (_, refusal) = formulas.Evaluate(_ => null, writtenText: (_, _) => { }, asciiKeys: true);
 
         Assert.Equal(refused, refusal?.Code);
+    }
+
+    [Theory]
+    [InlineData("Key", "unsupported-construct")]
+    [InlineData("Ключ", null)]
+    public void AColumnNameInCyrillicShowsTheCodePageOfAnEightBitText(string column, string? refused)
+    {
+        var (walk, root) = Tree(Looked("word"));
+        var formulas = new FamilyFormulas(Walker, walk, new Dictionary<long, FamilyFormulas.Row>
+        {
+            [1] = new(1, StorageType.String, root, false, default) { Name = "Word" },
+            [9] = new(9, StorageType.String, null, false, new(Text: "нет")) { Name = column },
+        }, [new("sizes", ["", "type", "word"], [["1", "a", "first"]])]);
+        static Parameter Text(int id, string value) => new() { Id = id, StorageType = StorageType.String, Value = value };
+        var types = FamilyTypeCatalogTests.Types(new RvtFamilyType("saved", [Text(1, "none"), Text(9, "нет")]));
+        var (table, _) = FamilyTypeCatalog.Parse(System.Text.Encoding.UTF8.GetBytes($",{column}##OTHER##\nnew,нет"));
+
+        var made = FamilyTypeCatalog.Synthesize(table! with { EightBit = true }, types, formulas, [], null, id => (int)id, key => key);
+
+        Assert.Equal(refused, Assert.Single(made.Rows).Refusal?.Code);
     }
 }
