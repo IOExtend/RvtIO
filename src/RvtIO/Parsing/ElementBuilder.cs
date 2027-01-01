@@ -689,6 +689,29 @@ internal static partial class ElementBuilder
         return ref CollectionsMarshal.GetValueRefOrAddDefault(takenFaces ??= [], index, out exists);
     }
 
+    /// <summary>As <see cref="StandingFace"/>, for two drawn solids that touch along a whole flat face: each of them has the face,
+    /// looking its own way, so the first that looks the other way is kept too and stands for the later ones that do.</summary>
+    private static ref int OpposedFace(ref int index, scoped ref bool exists, int node, bool plain, double[] normal,
+        List<GeoFace> faces, scoped ref Dictionary<int, int>? opposed)
+    {
+        if (!exists || node <= 0 || !plain) return ref index;
+        var first = faces[index];
+        if (first.GeometryNode <= 0 || first.GeometryNode == node || !IsPlain(first) || first.DrawnDuplicate != null
+            || !Opposite(first.Normal, normal)) return ref index;
+        return ref CollectionsMarshal.GetValueRefOrAddDefault(opposed ??= [], index, out exists);
+    }
+
+    // Whether the face is drawn and not known to be curved: the normal of a patch is only that of its outline.
+    private static bool IsPlain(GeoFace face) => face is { EarlierState: false, VoidForm: false, CurvedSurface: false };
+
+    // A face that was placed for its area alone has no normal, and is merged.
+    private static bool Opposite(double[] a, double[] b)
+    {
+        if (a.Length < 3 || b.Length < 3) return false;
+        double dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        return dot < 0 && dot * dot > 0.999 * (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]) * (b[0] * b[0] + b[1] * b[1] + b[2] * b[2]);
+    }
+
     // A void form face that a filled face is left out as a repeat of is drawn in its place. Whether that of an untaken node is
     // drawn is known only with all the nodes: the repeats can still make ghost nodes, and a placed copy gets other neighbours.
     private static void StandForRepeated(GeoFace voidFace, int repeatedNode)
@@ -726,13 +749,15 @@ internal static partial class ElementBuilder
         var solids = geometry.BrepSolids;
         int[]? oldToNew = null;
         List<GeoFace>? uniqueFaces = null;
-        Dictionary<int, int>? takenFaces = null;
+        Dictionary<int, int>? takenFaces = null, opposedFaces = null;
         for (int oldIndex = 0; oldIndex < sourceFaces.Count; oldIndex++)
         {
             var face = sourceFaces[oldIndex];
             ref int newIndex = ref System.Runtime.InteropServices.CollectionsMarshal.GetValueRefOrAddDefault(
                 faceByKey, face, out bool exists);
             newIndex = ref StandingFace(ref newIndex, ref exists, face.GeometryNode, uniqueFaces ?? sourceFaces, ref takenFaces);
+            newIndex = ref OpposedFace(ref newIndex, ref exists, face.GeometryNode, IsPlain(face), face.Normal,
+                uniqueFaces ?? sourceFaces, ref opposedFaces);
             if (!exists)
             {
                 newIndex = uniqueFaces?.Count ?? oldIndex;
@@ -896,7 +921,7 @@ internal static partial class ElementBuilder
             if (count < 3) return null;
             shortened |= count != outer.Count;
             sum = unchecked(sum + (uint)count);
-            // Equal faces necessarily have the same unordered outer corners. A
+            // Equal faces necessarily have the same unordered outer corners, as have the two of solids that touch. A
             // collision only sends this placement through the ordinary comparer.
             if (!rings.Add(sum)) return null;
             if (face.InnerVertices != null)
@@ -1756,7 +1781,7 @@ internal static partial class ElementBuilder
         // Rings stay unchanged during this loop. Only matching hashes need a sorted key.
         Dictionary<List<double[]>, int>? seenFaces = null;
         Dictionary<string, int>? seenFacesWithOpenings = null;
-        Dictionary<int, int>? takenFaces = null;
+        Dictionary<int, int>? takenFaces = null, opposedFaces = null;
         ref int FaceIndex(List<double[]> ring, List<List<double[]>>? openings, out bool exists)
         {
             if (openings is not { Count: > 0 })
@@ -1864,6 +1889,8 @@ internal static partial class ElementBuilder
                 {
                     ref int index = ref FaceIndex(poly, openings, out bool exists);
                     index = ref StandingFace(ref index, ref exists, fp.GeometryNode, geo.Faces, ref takenFaces);
+                    index = ref OpposedFace(ref index, ref exists, fp.GeometryNode,
+                        !IsUndrawn(fp) && !ProductRules.IsVoidFormFace(fp) && !fp.CurvedSurface, fp.XVector, geo.Faces, ref opposedFaces);
                     if (!preserveSourceFaces && exists)
                     {
                         RecordDuplicate(grepFaceIndex, index);

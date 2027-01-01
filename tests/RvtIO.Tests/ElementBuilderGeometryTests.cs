@@ -614,6 +614,80 @@ public class ElementBuilderGeometryTests
         Assert.Equal(firstNode < 0 ? [firstNode, secondNode] : [firstNode], geometry.Faces.Select(face => face.GeometryNode));
     }
 
+    // Two solids that touch along a whole face each have it, and it looks out of both: with one copy the other solid is open.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SolidsThatTouchAlongAWholeFaceEachKeepIt(bool placed)
+    {
+        // Three boxes in a row, the last one beside the repeat of its own cap that a second representation leaves.
+        static List<double[]> Cap(int x) => [[x, 0, 0], [x, 1, 0], [x, 1, 1], [x, 0, 1]];
+        var faces = new List<(List<double[]> Ring, double[] Normal, int Node)>();
+        foreach (int x in new[] { 0, 1, 2 })
+        {
+            faces.Add((Cap(x), [-1, 0, 0], x + 1));
+            faces.Add((Cap(x + 1), [1, 0, 0], x + 1));
+            faces.Add(([[x, 0, 0], [x + 1, 0, 0], [x + 1, 1, 0], [x, 1, 0]], [0, 0, -1], x + 1));
+            faces.Add(([[x, 0, 1], [x + 1, 0, 1], [x + 1, 1, 1], [x, 1, 1]], [0, 0, 1], x + 1));
+        }
+        faces.Add((Cap(3), [1, 0, 0], 4));
+        GeometryData geometry;
+        if (placed)
+        {
+            geometry = new GeometryData
+            {
+                Faces = [.. faces.Select(face => new GeoFace([0, 0, 0], face.Normal) { OuterVertices = face.Ring, GeometryNode = face.Node })],
+                BrepSolids = [.. Enumerable.Range(0, 3).Select(solid => new GeoBrepSolid { IsClosed = true, FaceIndices = Enumerable.Range(4 * solid, 4).ToList() })],
+            };
+            ElementBuilder.DeduplicateExactFaces(geometry);
+        }
+        else
+        {
+            geometry = ElementBuilder.BuildGeometryData(new GRepData
+            {
+                BoundingBox = [0, 0, 0, 3, 1, 1],
+                Faces = [.. faces.Select(face => new GRepFace { XVector = face.Normal, Vertices = face.Ring, GeometryNode = face.Node })],
+                Solids = [.. Enumerable.Range(0, 3).Select(solid => new GRepSolid { IsClosed = true, FaceIndices = Enumerable.Range(4 * solid, 4).ToList() })],
+            })!;
+        }
+
+        Assert.Equal([1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3], geometry.Faces.Select(face => face.GeometryNode));
+        Assert.Equal([1, 2, 3], geometry.BrepSolids!.Select(solid =>
+            Assert.Single(solid.FaceIndices.Select(index => geometry.Faces[index].GeometryNode).Distinct())));
+    }
+
+    [Fact]
+    public void AFacePlacedForItsAreaAloneIsMerged()
+    {
+        static GeoFace Face(int node) => new() { Normal = [], OuterVertices = [[0, 0, 0], [1, 0, 0], [0, 1, 0]], GeometryNode = node };
+        var geometry = new GeometryData { Faces = [Face(1), Face(2)] };
+
+        ElementBuilder.DeduplicateExactFaces(geometry);
+
+        Assert.Single(geometry.Faces);
+    }
+
+    // Only what is drawn needs its own copy: a hidden or void face, or one of a curved surface, is merged as before.
+    [Theory]
+    [InlineData(5, "plain", 2)]
+    [InlineData(2, "plain", 1)]
+    [InlineData(5, "same way", 1)]
+    [InlineData(5, "curved", 1)]
+    [InlineData(5, "void", 1)]
+    public void AnOpposedFaceIsKeptOnlyForAnotherDrawnSolid(int node, string kind, int kept)
+    {
+        GRepFace Face(int of, double side) => new()
+        {
+            XVector = [0, 0, side], Vertices = [[0, 0, 0], [3, 0, 0], [3, 3, 0]], GeometryNode = of, CurvedSurface = kind == "curved",
+            // The style of a void form, whose faces are not filled.
+            RenderStyleId = kind == "void" && of == node ? -4000010 : null,
+            GInfoFlags = kind == "void" ? ProductRules.FaceActiveFlag | (of == node ? 0 : ProductRules.FaceFillFlag) : null,
+        };
+        var grep = new GRepData { BoundingBox = [0, 0, 0, 3, 3, 0], Faces = [Face(2, 1), Face(node, kind == "same way" ? 1 : -1)] };
+
+        Assert.Equal(kept, ElementBuilder.BuildGeometryData(grep)!.Faces.Count);
+    }
+
     // A curtain wall keeps an unfilled box where its body was, which no view draws.
     [Theory]
     [InlineData(0x000880E4u)]
