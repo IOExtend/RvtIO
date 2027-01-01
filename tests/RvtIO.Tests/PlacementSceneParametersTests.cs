@@ -114,6 +114,9 @@ public class PlacementSceneParametersTests
 
     [Theory]
     [InlineData(1, 10, 1, 5, "182.88 mm", "914.4 mm")]
+    // a brace lists no offsets, also not the ones the reader keeps as parameters
+    [InlineData(2, 10, 1, 5, null, null)]
+    [InlineData(2, 10, 1, 5, null, null, "2024")]
     // an unset end leaves the other one
     [InlineData(1, 10, 1, 1e30, "182.88 mm", null)]
     [InlineData(1, 10, 1e30, 5, null, "914.4 mm")]

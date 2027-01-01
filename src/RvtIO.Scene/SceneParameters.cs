@@ -164,7 +164,10 @@ internal sealed partial class SceneParameters
                 && CompactHeaderCategory.Of(element) != (int)BuiltInCategory.OST_StructuralFoundation,
         // Listed with a symbolic representation of the family (CompactFramingUserData), but not for a brace.
         (int)BuiltInParameter.STRUCTURAL_STICK_SYMBOL_LOCATION =>
-            element.NativeStructuralType != 2 && FamilyOf(element)?.FamilySymbolicRepresentation is not (null or 0),
+            element.NativeStructuralType != BraceType && FamilyOf(element)?.FamilySymbolicRepresentation is not (null or 0),
+        // A brace lists no level offsets; the reader fills them for every member on a level.
+        (int)BuiltInParameter.STRUCTURAL_BEAM_END0_ELEVATION or (int)BuiltInParameter.STRUCTURAL_BEAM_END1_ELEVATION =>
+            element.NativeStructuralType != BraceType,
         // The stored flag of a roof soffit reads unset where Revit shows it set.
         (int)BuiltInParameter.WALL_ATTR_ROOM_BOUNDING => RecordClass(element) != "RoofSoffit",
         // Up to a level the file keeps the height a wall had without one; Revit shows the one in WallHeight. An opening and a fill store their own.
