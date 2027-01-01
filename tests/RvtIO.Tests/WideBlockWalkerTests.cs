@@ -196,6 +196,35 @@ public class WideBlockWalkerTests
         Assert.Equal(exact ? null : "end of payload", walk.Error);
     }
 
+    // The size tables of one family may hold more than a million cells, each an object of its own.
+    [Fact]
+    public void Walk_ReadsMoreThanAMillionQueuedObjects()
+    {
+        const int half = 600_000;
+        var schema = new SchemaDocument
+        {
+            Classes =
+            [
+                new(1, "Cell", 0, 1, [Field("m_value", 1)], []),
+                new(2, "Table", 0, 1, [Field("m_first", 14, 0x51), Field("m_second", 14, 0x51)], []),
+            ],
+        };
+        var block = Block(2, w =>
+        {
+            for (int array = 0; array < 2; array++)
+            {
+                w.Write(half);
+                for (int i = 0; i < half; i++) { w.Write(0xFFFFFFFFu); w.Write((ushort)1); }
+            }
+            w.Write(new byte[2 * half]);
+        });
+
+        var walk = new WideBlockWalker(schema, (_, _) => null, []).Run(block, 0, block.Length, 2);
+
+        Assert.True(walk.Exact, walk.Error);
+        Assert.Equal(2 * half, walk.Queue.Count);
+    }
+
     [Fact]
     public void Walk_ReadsAClassReferenceAsATwoByteClassTag()
     {

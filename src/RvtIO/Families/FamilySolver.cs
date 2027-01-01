@@ -728,6 +728,7 @@ internal static class FamilySolver
                 && model.ArcEnds.All(end => OnCircle(end, at) && (new[] { end.U, end.V, end.CenterU, end.CenterV, end.Radius }.All(Determined) || Untouched(end)))
                 && model.Extrusions.All(form => Whole(UsedBy(form))) && model.Revolutions.All(form => Whole(UsedBy(form)))
                 && model.Sweeps.All(form => Whole(UsedBy(form))) && model.Stored.Values.All(form => Whole(form.Variables))
+                && model.Combinations.All(form => form.Paint.All(paint => paint.Used.All(Determined)))
                 // Where an instance of a loaded family stands with a free place, the host that moves it was not shown.
                 && model.Placements.All(placement => placement.Origin.Concat(placement.Flex is { } flex ? [flex.Variable] : []).All(Determined))
                 // What Revit does with a semi-axis the relations leave free was not shown (see KeepLooseEllipses). A family with a form
@@ -737,6 +738,20 @@ internal static class FamilySolver
         }
         if (yielded != null) yielded.AddRange(all.Where(yielding.Contains));
         if (PlaceArcEnds(true) is { } weakMiss) return weakMiss;
+        // The slope a side takes is that of places the relations have found by now, which is no linear relation.
+        foreach (var parallel in model.Parallels)
+        {
+            var (leader, follower) = (parallel.Leader, parallel.Follower);
+            if (!leader.Concat([follower[0], follower[2]]).All(Determined)) continue;
+            double run = Value(leader[2]) - Value(leader[0]);
+            // A side that stands upright or turns over puts the other one on a side of it that was not seen.
+            if (!structureOnly && !(run * Math.Sign(model.Variables[leader[2]].Stored - model.Variables[leader[0]].Stored) > Tolerance))
+                return Refused("inconsistent", [parallel.SourceElementId]);
+            double slope = run == 0 ? 0 : (Value(leader[3]) - Value(leader[1])) / run;
+            for (int end = 0; end < 4; end += 2)
+                Place(follower[end + 1], Value(leader[1]) + slope * (Value(follower[end]) - Value(leader[0]))
+                    + parallel.Offset * Math.Sqrt(1 + slope * slope));
+        }
         // Asked after the ends are placed through their circles, as a query for one variable is: that pass finds the radius and the
         // centre of an arc from its ends, and what they place of other arcs follows.
         if (probe != null)
@@ -753,6 +768,7 @@ internal static class FamilySolver
             .Concat(!structureOnly ? model.Stored.Where(form => !form.Value.Variables.All(Determined)).Select(form => (long)form.Key) : [])
             .Concat(model.Placements.Where(placement => !placement.Origin.Concat(placement.Flex is { } flex ? [flex.Variable] : []).All(Determined))
                 .Select(placement => (long)placement.ElementId))
+            .Concat(!structureOnly ? model.Combinations.Where(form => !form.Paint.All(paint => paint.Used.All(Determined))).Select(form => (long)form.ElementId) : [])
             .Concat((asked ?? []).Where(variable => !Determined(variable)).Select(variable => (long)variable))
             .ToList();
         if (undetermined.Count > 0 && (structureOnly || !keepStored || !HoldsWhereStored())) return Refused("underdetermined", undetermined);
@@ -786,6 +802,8 @@ internal static class FamilySolver
             // Two places a relation reads one from the other may not be one.
             .Concat(model.Apart.Where(apart => !structureOnly && !(Math.Abs(positions[apart.First] - positions[apart.Second]) > Tolerance))
                 .Select(apart => (long)apart.SourceElementId))
+            // Another thickness or an arc may have placed the side already: it must still run beside its leader.
+            .Concat(model.Parallels.Where(parallel => !structureOnly && !Beside(parallel, positions)).Select(parallel => (long)parallel.SourceElementId))
             // An end the relations place must be on its circle, and at its angle when the sketch holds it there.
             .Concat(model.ArcEnds.Where(end => new[] { end.U, end.V, end.CenterU, end.CenterV, end.Radius }.All(Determined)
                     && !OnCircle(end, positions))
@@ -891,6 +909,16 @@ internal static class FamilySolver
             if (key < count) positions[key] += row.Right;
     }
 
+    // Whether both ends of the follower are at the offset from the line of the leader, square to it, on the side it is on.
+    private static bool Beside(FamilyParallel parallel, double[] positions)
+    {
+        var (leader, follower) = (parallel.Leader, parallel.Follower);
+        double run = positions[leader[2]] - positions[leader[0]], rise = positions[leader[3]] - positions[leader[1]];
+        return Enumerable.Range(0, 2).All(end => Math.Abs((run * (positions[follower[2 * end + 1]] - positions[leader[1]])
+            - rise * (positions[follower[2 * end]] - positions[leader[0]])) / Math.Sqrt(run * run + rise * rise)
+            - parallel.Offset * Math.Sign(run)) <= Tolerance);
+    }
+
     private static bool OnCircle(FamilyArcEnd end, double[] positions)
     {
         double du = positions[end.U] - positions[end.CenterU], dv = positions[end.V] - positions[end.CenterV];
@@ -926,6 +954,7 @@ internal static class FamilySolver
         .. model.Meetings.SelectMany(gap => new[] { gap.First.X, gap.First.Y, gap.First.Z, gap.Second.X, gap.Second.Y, gap.Second.Z }),
         .. model.HeldPlanes.SelectMany(plane => plane.Offsets).SelectMany(offset => model.Equations[offset.Equation].Terms).Select(term => term.Variable),
         .. model.Stays.SelectMany(stay => stay.Variables),
+        .. model.Combinations.SelectMany(combination => combination.Paint).SelectMany(paint => paint.Used),
     ];
 
     // The place of every variable when the rows held are all there is: a pivot is what its row says of the free ones, which stand

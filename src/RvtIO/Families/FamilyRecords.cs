@@ -363,7 +363,15 @@ internal sealed record FamilyCombinationRecord(int Id, IReadOnlyList<int> Member
     /// that add the members list them (<c>[3, the tag the edge has in the member, the place of the step, -1]</c>); an edge a step
     /// lists otherwise is left out, and null when none reads.</summary>
     public IReadOnlyDictionary<int, FamilyFaceOrigin>? Edges { get; init; }
+
+    /// <summary>The paint marks that name a face the combination has, each on a piece that face splitters part off a face of a member;
+    /// null when one of them does not read so.</summary>
+    public IReadOnlyList<FamilySplitMark>? SplitMarks { get; init; }
 }
+
+/// <summary>A paint mark on a piece of a split face: its material, the face of the combination the piece is of
+/// (<see cref="FamilyCombinationRecord.Faces"/>), and the face splitters whose steps lead to the piece.</summary>
+internal sealed record FamilySplitMark(int Material, int Face, IReadOnlyList<int> Splitters);
 
 /// <summary>A field of a record of the family that refers to another element.</summary>
 internal sealed record FamilyReferrer(int RecordId, string ClassName, string Field, int TargetId);
@@ -558,6 +566,9 @@ internal sealed record FamilyRecords(IReadOnlyList<FamilyDimensionRecord> Dimens
     /// <summary>Whether no paint mark of the family names a face its element has, so the paint is not drawn anywhere.</summary>
     public bool PaintIsDead { get; init; }
 
+    /// <summary>Whether every paint mark that names a face of its element is one of <see cref="FamilyCombinationRecord.SplitMarks"/>.</summary>
+    public bool PaintIsSplit { get; init; }
+
     /// <summary>The distinct texts the types of the family give each text parameter that a loaded family uses through an
     /// association, by the id of the parameter, in the order of the types. A type gives the instance the text it has by its place in
     /// the list, which the numbers of the type hold for the parameter (<c>ElementMeshes.ValuesIn</c>).</summary>
@@ -568,6 +579,13 @@ internal sealed record FamilyRecords(IReadOnlyList<FamilyDimensionRecord> Dimens
 
     /// <summary>The lines of the path of a sweep that are copies of an edge of a sweep of a loaded profile, by the id of the line.</summary>
     public IReadOnlyDictionary<int, FamilySweepEdge> SweepEdges { get; init; } = new Dictionary<int, FamilySweepEdge>();
+
+    /// <summary>The lines of paths that are edges between two sides of an extrusion (<see cref="FamilySideEdge"/>).</summary>
+    public IReadOnlyDictionary<int, FamilySideEdge> SideEdges { get; init; } = new Dictionary<int, FamilySideEdge>();
+
+    /// <summary>The measured parameters that the types are given as the saved type has them: their dimensions hold nothing, and
+    /// the places they measure become <see cref="FamilyModel.Measured"/>.</summary>
+    public IReadOnlySet<int> AssumedMeasured { get; init; } = new HashSet<int>();
 
     /// <summary>The branch whose records are turned into a frame of its own, null for a family without one.</summary>
     public FamilyTurnedSet? Turned { get; init; }
@@ -620,6 +638,11 @@ internal readonly record struct FamilyEdgeCopy(int ExtrusionId, bool EndCap, int
 /// runs between the corners <c>First</c> and <c>Second</c> of the loop <c>Loop</c> of the profile, in one order or the other. An
 /// edge along the path is where the corner <c>First</c> is swept along it, a <c>Backward</c> one running from the end of the path to its start. The line has the id of no element.</summary>
 internal readonly record struct FamilySweepEdge(int Sweep, int Loop, int First, int Second, bool Cap, bool AtEnd, bool Backward = false);
+
+/// <summary>A line of a path that stands for an edge between two sides of an extrusion: it runs from cap to cap through the corner
+/// where the end <c>End</c> of the profile line <c>Line</c> is joined to another, a <c>Backward</c> one from the end cap to the start
+/// cap. It has the id of no element.</summary>
+internal readonly record struct FamilySideEdge(int ExtrusionId, int Line, int End, bool Backward);
 
 /// <summary>A form of a family that the model keeps as the file stores it: its extrusion, revolution or sweep record, and why its
 /// shape is not rebuilt (the reason a type that moves it is refused with).</summary>

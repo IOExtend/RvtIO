@@ -9,9 +9,22 @@ internal static class PlanarPredicates
         UvPoint u = a - c, v = b - c;
         double left = u.X * v.Y, right = u.Y * v.X, area = left - right;
         if (Math.Abs(area) > 1e-14 * (Math.Abs(left) + Math.Abs(right))) return area;
-        var (n, exponent) = Exact(a, b, c);
-        BigInteger exact = (n[0] - n[4]) * (n[3] - n[5]) - (n[1] - n[5]) * (n[2] - n[4]);
+        var (exact, exponent) = ExactOrientation(a, b, c);
         return Math.ScaleB((double)exact, 2 * exponent);
+    }
+
+    /// <summary>The orientation without rounding a nonzero determinant to zero.</summary>
+    internal static int OrientationSign(UvPoint a, UvPoint b, UvPoint c)
+    {
+        UvPoint u = a - c, v = b - c;
+        double left = u.X * v.Y, right = u.Y * v.X, area = left - right;
+        return Math.Abs(area) > 1e-14 * (Math.Abs(left) + Math.Abs(right)) ? Math.Sign(area) : ExactOrientation(a, b, c).Value.Sign;
+    }
+
+    private static (BigInteger Value, int Exponent) ExactOrientation(UvPoint a, UvPoint b, UvPoint c)
+    {
+        var (n, exponent) = Exact(a, b, c);
+        return ((n[0] - n[4]) * (n[3] - n[5]) - (n[1] - n[5]) * (n[2] - n[4]), exponent);
     }
 
     internal static double Disk(UvPoint a, UvPoint b, UvPoint c, UvPoint d)

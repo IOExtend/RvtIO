@@ -47,26 +47,44 @@ internal static class FamilyTypeCatalog
         static FamilyCatalog Unread(string why) => new(null, why, null, []);
         var (table, error) = Parse(bytes);
         if (table == null) return Unread(error!);
-        if (info.Family?.Types is not { Types.Count: > 0 } types)
-            return Unread("The types of the family were not read, so the catalogue has no type to stand on.");
+        var family = info.Family;
         try
         {
+            // A family may be saved with no type of its own, for the catalogue to give them: what its parameters hold is then the
+            // state the file stores the shape of.
+            if (family is { Types: null, TypesError: null }
+                && FamilyRecordReader.ReadTypes(root, ownerId, ids, currentCopies, nameless: true).Types is { } nameless)
+                family = FamilyRecordReader.Read(root, info, ids, ownerId, currentCopies, catalog: nameless);
+            if (family?.Types is not { Types.Count: > 0 } types)
+                return Unread("The types of the family were not read, so the catalogue has no type to stand on.");
             var (formulas, unread) = FamilyFormulas.Read(root, ownerId, ids, currentCopies, 0);
             var made = formulas == null
                 ? Refused(table, new("unsupported-construct", "the formulas of the family were not read: " + unread))
-                : Synthesize(table, types, formulas, info.Elements, info.Family.Records,
+                : Synthesize(table, types, formulas, info.Elements, family.Records,
                     id => ids == null ? id is > 0 and <= int.MaxValue ? (int)id : null : ids.TryGetKey(id, out int key) ? key : null,
                     info.GetSourceElementId);
             if (made.Added.Count == 0) return new(made.Rows, made.Error, null, made.TypeIndex);
             var data = FamilyRecordReader.Read(root, info, ids, ownerId, currentCopies,
                 catalog: Extended(types, made.Added));
-            return new(made.Rows, made.Error, data, made.TypeIndex);
+            return Handed(made, data);
         }
         catch (Exception ex) when (ex is RvtWriteRefusedException || MalformedInput.Is(ex)) { return Unread(ex.Message); }
     }
 
+    /// <summary>The catalogue of the rows made and the family read for their types, which is given the measured parameters the
+    /// rows have as saved: the file does not say which they are.</summary>
+    internal static FamilyCatalog Handed(Made made, FamilyData? data)
+    {
+        if (data != null) data.AssumedMeasured = made.Measured;
+        return new(made.Rows, made.Error, data, made.TypeIndex);
+    }
+
     internal sealed record Made(IReadOnlyList<RvtCatalogType> Rows, string? Error, IReadOnlyList<RvtFamilyType> Added,
-        IReadOnlyList<int> TypeIndex);
+        IReadOnlyList<int> TypeIndex)
+    {
+        /// <summary>The measured parameters the rows are given as the saved type has them.</summary>
+        public IReadOnlySet<int> Measured { get; init; } = new HashSet<int>();
+    }
 
     private static Made Refused(Table table, RvtFamilyRefusal why) =>
         new([.. table.Rows.Select(row => new RvtCatalogType(row.Name, null, why))], $"{why.Code}: {why.Detail}", [],
@@ -212,10 +230,66 @@ internal static class FamilyTypeCatalog
             return drivingBy[key] = Read(row.Id) || formulas.CalculatedFrom(row.Id) is not { } calculated || calculated.Any(Read);
         }
 
-        var (targets, unknown) = Targets(table, types, declarations, savedById, elements);
+        // Revit warns about a column that names no parameter and ignores it. A parameter that differs from the column only in
+        // case or spaces may be taken for it: unless every cell repeats what it stores, it must shape nothing, and its value in
+        // a row is not known. With no such parameter the column may name an unread family definition or a stored built-in
+        // under an unknown caption. The family must read none that could take the column, and their values in a row are not known.
+        var captioned = Captions.Values.Select(builtIn => (int)builtIn).ToHashSet();
+        var unsure = new HashSet<int>();
+        // An 8-bit text was taken to be in code page 1251. Only a Cyrillic column that is exactly the name of a parameter or a
+        // known caption shows that it was written in it; in another code page every letter outside ASCII is another one.
+        bool codePageUnsure = table.EightBit && !table.Columns.Any(column =>
+            column.Name.Any(letter => letter is >= '\u0400' and <= '\u04FF')
+            && (Captions.ContainsKey(column.Name) || declarations.Any(pair => pair.Key > 0 && pair.Value.Name == column.Name)));
+        static bool Foreign(string text) => text.Any(letter => letter > '\x7F');
+        bool Passed(int column)
+        {
+            if (used == null) return false;
+            var (written, spec, unit) = table.Columns[column];
+            // A name that may not be what was written cannot be said to name nothing.
+            if (codePageUnsure && Foreign(written)) return false;
+            var near = declarations.Where(pair => string.Equals(pair.Value.Name?.Trim(), written.Trim(), StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            if (near.Count == 0)
+            {
+                foreach (var held in savedById.Values)
+                {
+                    long source = sourceOf(held.Id);
+                    // An uncaptioned built-in can take a measure only when it is numeric.
+                    bool possible = source > 0 ? string.IsNullOrWhiteSpace(declarations.GetValueOrDefault(held.Id)?.Name)
+                        : source < 0 && !captioned.Contains(held.Id)
+                        && (spec is "OTHER" or "" && unit.Length == 0 || held.StorageType is StorageType.Double or StorageType.Integer);
+                    if (!possible) continue;
+                    if (used.Contains(held.Id) || used.Contains(source) || formulas.Reads(source)) return false;
+                    unsure.Add(held.Id);
+                }
+                return true;
+            }
+            foreach (var (key, declared) in near)
+            {
+                if (savedById.GetValueOrDefault(key) is { } held
+                    && table.Rows.All(row => Repeats(row.Cells.ElementAtOrDefault(column), held, declared.SpecType))) continue;
+                if (Drives(key) || formulas.Reads(declared.Id)) return false;
+                unsure.Add(key);
+            }
+            return true;
+        }
+
+        var (targets, unknown) = Targets(table, types, declarations, savedById, elements, Passed);
         if (targets == null) return Refused(table, new("catalog-column", unknown!));
 
-        if (formulas.Reporting.FirstOrDefault(formulas.Reads) is var measured && measured != 0)
+        // A measured value that shapes the type is the saved one where the dimension it labels stands between places that the row
+        // does not move, which the computation of each row checks (FamilyModel.Measured).
+        var measuredAsSaved = declarations.Where(pair => pair.Value.Reporting
+                && (formulas.Reads(pair.Value.Id)
+                    || records?.Associations.Any(association => association.FamilyParameterId == pair.Key) == true)
+                && savedById.GetValueOrDefault(pair.Key)?.Value is double value
+                && records?.Dimensions.Where(dimension => dimension.ParameterIds.Contains(pair.Key)).ToList() is { Count: > 0 } labelled
+                && labelled.All(dimension => !dimension.IsAlignment && dimension is { References.Count: 2, SegmentValues: [var drawn] }
+                    && Close(drawn, value)))
+            .Select(pair => pair.Key).ToHashSet();
+        if (formulas.Reporting.FirstOrDefault(id => formulas.Reads(id) && !(keyOf(id) is int key && measuredAsSaved.Contains(key)))
+                is var measured && measured != 0)
             return Refused(table, new("underdetermined", "a formula reads the measured parameter " + Invariant(measured)));
 
         // The formulas of the family have to give the saved type what it stores.
@@ -237,6 +311,12 @@ internal static class FamilyTypeCatalog
                 return Refused(table, new("saved-state-mismatch",
                     $"the formula of {declarations[key].Name} does not give what the saved type stores"));
         }
+
+        // A formula or the geometry gives such a parameter another value in a row, which is not known: the row cannot say it is as saved.
+        if (driven.Concat(declarations.Where(pair => pair.Value.Reporting).Select(pair => pair.Key))
+                .FirstOrDefault(key => used?.Contains(key) == true && (savedById.GetValueOrDefault(key)?.StorageType ?? StorageType.None) == StorageType.None)
+                is var unvalued && unvalued != 0)
+            return Refused(table, new("underdetermined", "the value of the calculated parameter " + Invariant(unvalued) + " is not known"));
 
         // Which type Revit puts the cells of a row over has not been measured: it has to be the same whichever it is.
         var listed = targets.OfType<Target>().Select(target => target.Key).ToHashSet();
@@ -267,7 +347,7 @@ internal static class FamilyTypeCatalog
             index.Add(type == null ? -1 : types.Types.Count + added.Count);
             if (type != null) added.Add(type);
         }
-        return new(rows, null, added, index);
+        return new(rows, null, added, index) { Measured = measuredAsSaved };
 
         (RvtFamilyType?, RvtFamilyRefusal?) Synthesized(Row row)
         {
@@ -287,8 +367,7 @@ internal static class FamilyTypeCatalog
                 {
                     if (formula) continue;
                     // A comment or a description shapes nothing, declared or not.
-                    bool declared = declarations.TryGetValue(target.Key, out var read);
-                    if (declared && formulas.Reads(read!.Id) || !Remark(target.Key) && (!declared || Drives(target.Key)))
+                    if (Shapes(target.Key))
                         return No($"no value for {name}, which the family reads");
                     // An empty cell of a text is the empty text; a number or an element has none.
                     values[target.Key] = Given(held, held.StorageType == StorageType.String ? "" : null);
@@ -300,10 +379,21 @@ internal static class FamilyTypeCatalog
                 if (target.Elements is { } named)
                 {
                     if (named.Named == null) value = null;
+                    // A match under the assumed code page can name a different element from the one written.
+                    else if (codePageUnsure && Foreign(cell)) return No($"{name}: the code page of \"{cell}\" is not known");
                     else if (named.Named[cell].ToArray() is [var only]) value = only;
                     else return No($"{name}: \"{cell}\" does not name one element of the file");
                 }
-                else if (held.StorageType == StorageType.String) value = cell;
+                else if (held.StorageType == StorageType.String)
+                {
+                    value = cell;
+                    // Such a text is not known, unless it is the one the saved type stores.
+                    if (codePageUnsure && Foreign(cell) && cell != held.Value as string)
+                    {
+                        if (Shapes(target.Key)) return No($"{name}: the code page of \"{cell}\" is not known");
+                        value = null;
+                    }
+                }
                 else
                 {
                     // A number is written with a point; a comma is not read as one or the other.
@@ -333,7 +423,7 @@ internal static class FamilyTypeCatalog
                 values[target.Key] = Given(held, value, target.Factor != 1 ? half : 0);
             }
 
-            var (computed, written, refused) = Evaluate(formulas, values, keyOf, sourceOf, table.EightBit);
+            var (computed, written, refused) = Evaluate(formulas, values, keyOf, sourceOf, codePageUnsure);
             if (computed == null) return (null, refused);
             foreach (int key in driven)
             {
@@ -367,17 +457,28 @@ internal static class FamilyTypeCatalog
                     && Drives(key))
                     return (null, new("catalog-conflict", string.Create(CultureInfo.InvariantCulture,
                         $"the formula of {declarations[key].Name} gives {value} (internal units), not its cell \"{row.Cells[targets.FindIndex(target => target?.Key == key)]}\"")));
-                values[key] = Given(savedById[key], value);
+                // Reuse the stored number only if the same evaluation on the saved inputs gives the same result. A real change
+                // can be very small, even when the inputs were converted to internal units before the evaluation.
+                bool sameResult = value is double result && numbers.TryGetValue(source, out double baseline)
+                    && BitConverter.DoubleToInt64Bits(result) == BitConverter.DoubleToInt64Bits(baseline);
+                values[key] = Given(savedById[key], value, sameResult ? double.PositiveInfinity : 0);
             }
-            // A measured value is that of the geometry of the type, which the file does not hold for a row. No formula reads it:
-            // the saved one stood in for it above.
-            foreach (int key in reporting)
+            // Any other measured value is that of the geometry of the type, which the file does not hold for a row. No formula reads
+            // it: the saved one stood in for it above.
+            foreach (int key in reporting.Except(measuredAsSaved).Union(unsure))
                 if (values.TryGetValue(key, out var held)) values[key] = Given(held, null);
             return (new RvtFamilyType(row.Name, [.. saved.Parameters.Select(parameter => values[parameter.Id])]), null);
         }
 
-        // Only a converted cell may reuse a saved number, and only where the two differ by the roundoff of that conversion and
-        // the printed digits do not tell them apart: any other number is a value of its own.
+        // Whether a formula reads the parameter or it may shape the family.
+        bool Shapes(int key)
+        {
+            bool declared = declarations.TryGetValue(key, out var read);
+            return declared && formulas.Reads(read!.Id) || !Remark(key) && (!declared || Drives(key));
+        }
+
+        // Only a converted cell or what a formula gives may reuse a saved number, and only where the two differ by the roundoff of
+        // that calculation and the printed digits of a cell do not tell them apart: any other number is a value of its own.
         Parameter Given(Parameter held, object? value, double printed = 0)
         {
             if (Equals(value, held.Value)
@@ -394,6 +495,16 @@ internal static class FamilyTypeCatalog
 
     // The digits of a whole number, with the blanks a cell may carry around them.
     private const NumberStyles WholeStyles = NumberStyles.AllowLeadingSign | NumberStyles.AllowLeadingWhite | NumberStyles.AllowTrailingWhite;
+
+    // Whether the cell is the stored value written out, for a value that has no unit.
+    private static bool Repeats(string? cell, Parameter held, string? spec) => held.StorageType switch
+    {
+        StorageType.String => cell == held.Value as string,
+        StorageType.Integer => held.Value is int whole && cell == whole.ToString(CultureInfo.InvariantCulture),
+        StorageType.Double => spec != null && SpecNames(spec, "NUMBER") && held.Value is double real
+            && cell == real.ToString(CultureInfo.InvariantCulture),
+        _ => false,
+    };
 
     private static bool Remark(int key) =>
         (BuiltInParameter)key is BuiltInParameter.ALL_MODEL_TYPE_COMMENTS or BuiltInParameter.ALL_MODEL_DESCRIPTION;
@@ -435,7 +546,8 @@ internal static class FamilyTypeCatalog
 
     // What each column goes to, null for a column that goes to nothing that could shape the family; or why one is not understood.
     private static (List<Target?>? Targets, string? Error) Targets(Table table, RvtFamilyTypes types,
-        Dictionary<int, FamilyFormulas.Row> declarations, Dictionary<int, Parameter> saved, IReadOnlyList<Element> elements)
+        Dictionary<int, FamilyFormulas.Row> declarations, Dictionary<int, Parameter> saved, IReadOnlyList<Element> elements,
+        Func<int, bool> passed)
     {
         var targets = new List<Target?>();
         var seen = new HashSet<int>();
@@ -447,6 +559,11 @@ internal static class FamilyTypeCatalog
             int key;
             if (own.Count == 1) key = own[0];
             else if (Captions.TryGetValue(column.Name, out var builtIn)) key = (int)builtIn;
+            else if (passed(targets.Count))
+            {
+                targets.Add(null);
+                continue;
+            }
             else return No($"no parameter is named {column.Name}");
             if (!seen.Add(key)) return No($"two columns give {column.Name}");
             // These say something of the type and shape nothing.

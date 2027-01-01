@@ -23,6 +23,54 @@ public class FamilySweepTests
         Assert.Equal(0.4 * 0.25 * (2 * 4 + 3 - 4 * 0.1), Volume(faces), 1e-9);
     }
 
+    // A splitter cuts a face of the sweep into regions and moves nothing; only a paint mark could tell the regions apart.
+    [Fact]
+    public void AFaceSplitterOfASweepMovesNoForm()
+    {
+        var (model, refusal) = FamilyModelBuilder.Build(SyntheticSweep.Split());
+
+        Assert.Null(refusal?.Detail);
+        Assert.Contains(model!.Equations, equation => equation.SourceElementId == 35);
+        Assert.Equal("paint of the faces of a split combination",
+            FamilyModelBuilder.Build(SyntheticSweep.Split() with { HasPaint = true }).Refusal?.Detail);
+    }
+
+    // On the back of the first leg of the joined sweep the line runs from its outer to its inner side: its ends, which the sketch only
+    // keeps a length without a label to those sides for, go with the profile.
+    [Fact]
+    public void ThePaintedPieceOfASweepIsBoundedWhereItsSidesAre()
+    {
+        const int Combination = 160, Splitter = 171, Line = 172;
+        var split = SyntheticSweep.Split();
+        var records = split with
+        {
+            HasPaint = true, PaintIsSplit = true,
+            Combinations = [new(Combination, [SyntheticSweep.Sweep], new Dictionary<int, FamilyFaceOrigin>
+            {
+                [10] = new(SyntheticSweep.Sweep, SyntheticSweep.SideTag(73, 61)), [11] = new(SyntheticSweep.Sweep, SyntheticSweep.SideTag(74, 61)),
+                [12] = new(SyntheticSweep.Sweep, SyntheticSweep.SideTag(72, 61)),
+            }) { SplitMarks = [new(8, 10, [Splitter])] }],
+            Lines = [.. split.Lines.Where(line => line.Id != Line), new(Line, 170, true, [-1.1, 0.25, 1], [-0.8, 0.25, 1])],
+            SketchPlanes = new Dictionary<int, FamilySketchPlane>(split.SketchPlanes) { [170] = new([0, 1, 0], new(4, 0, -1)) },
+            Dimensions =
+            [
+                .. split.Dimensions.Where(dimension => dimension.Id != 35), SyntheticFamily.Linear(35, 2, 8, [(7, 0, -1), (Splitter, 0, -1)], [0], [300], [1]),
+                SyntheticFamily.Linear(36, 0, 12, [(Line, 0, 0), (Combination, 11, -1)], [0], [-1], [0]),
+                SyntheticFamily.Linear(37, 0, 12, [(Combination, 12, -1), (Line, 0, 1)], [0], [-1], [0]),
+            ],
+            Referrers = [.. split.Referrers.Select(referrer => referrer.TargetId == SyntheticSweep.Sweep && referrer.RecordId is Splitter or Line ? referrer with { TargetId = Combination } : referrer)],
+        };
+
+        var (model, refusal) = FamilyModelBuilder.Build(records);
+
+        Assert.Null(refusal?.Detail);
+        var line = Assert.Single(Assert.Single(Assert.Single(model!.Combinations).Paint).Lines);
+        var solution = FamilySolver.Solve(model, new Dictionary<long, double> { [Width] = 3, [Height] = 4, [Depth] = 0.3, [300] = 2.5 });
+        Assert.Null(solution.Refusal?.Detail);
+        Assert.Equal([-1.6, 0.25, 2.5, -1.2, 0.25, 2.5], new[] { line.Start.X, line.Start.Y, line.Start.Z, line.End.X, line.End.Y, line.End.Z }
+            .Select(variable => solution.Positions![variable]), (first, second) => Math.Abs(first - second) <= 1e-9);
+    }
+
     [Fact]
     public void AClosedPathMakesARing()
     {
@@ -374,7 +422,7 @@ public class FamilySweepTests
         var loose = tied.Without(alignment);
 
         Assert.Null(Compute(tied, (Width, 3), (Height, 2), (Depth, 0.2), (Offset, 2)).Refusal);
-        Assert.Null(Compute(loose, (Width, 2), (Height, 2), (Depth, 0.2), (Offset, 1)).Refusal);
+        Assert.Null(Compute(loose, (Width, 2), (Height, 2), (Depth, 0.3), (Offset, 1)).Refusal);
         Assert.Equal("unverified-anchor", Compute(loose, (Width, width), (Height, 2), (Depth, 0.2), (Offset, offset)).Refusal?.Code);
     }
 
@@ -554,6 +602,15 @@ public class FamilySweepTests
         AssertRefused(straight, "unsupported-construct", "path of 50");
         AssertRefused(Pi() with { Joints = Pi().Joints.Where(joint => joint.LineId != 61).ToList() },
             "unsupported-construct", "path of 50");
+    }
+
+    // A parameter that gives faces of a sweep their material is carried, as on a combination: it moves nothing.
+    [Fact]
+    public void AParameterThatGivesFacesOfASweepTheirMaterialIsCarried()
+    {
+        var model = Built(Pi() with { Associations = [new(Sweep, -1, 201), new(Sweep, -1, 201)] });
+
+        Assert.Equal([201L], model.FaceMaterialParameters);
     }
 
     [Fact]
@@ -3115,6 +3172,26 @@ internal static class SyntheticSweep
     public static int SideTag(int profile, int path) => 10 + Array.IndexOf(Sides, (profile, path));
 
     public static FamilyRecords Pi() => Records(false);
+
+    // A face splitter on the sweep: a sketch of one straight line, the ends of which stick to its faces.
+    public static FamilyRecords Split()
+    {
+        const int Splitter = 171, SplitterSketch = 170, SplitterLine = 172;
+        var records = Pi();
+        return records with
+        {
+            Lines = [.. records.Lines, new(SplitterLine, SplitterSketch, true, [-1, 0, 2], [1, 0, 2])],
+            Dimensions = [.. records.Dimensions, SyntheticFamily.Alignment(35, 2, (8, 0, -1), (Splitter, 0, -1))],
+            Referrers =
+            [
+                .. records.Referrers,
+                new(Splitter, "FaceSplitter", "FaceSplitter.m_sketchId", SplitterSketch),
+                new(Splitter, "FaceSplitter", "Pick.ElemPick.m_elemId", Sweep),
+                new(SplitterLine, "CurveElem", "SketchStickToEndRefCurveData.GeomRef.m_elemId", Sweep),
+                new(SplitterLine, "CurveElem", "SketchMembership.GroupMembership.m_groupId", SplitterSketch),
+            ],
+        };
+    }
 
     public static FamilyRecords Frame() => Records(true);
 

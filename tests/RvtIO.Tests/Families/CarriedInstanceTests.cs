@@ -77,6 +77,31 @@ public class CarriedInstanceTests
             new Dictionary<long, double> { [Length] = 3, [Visible] = 1 }).Refusal?.Code);
     }
 
+    // A material a parameter gives faces of a loaded family is not read, as in a family document: an instance is computed only
+    // where that parameter gives none.
+    [Theory]
+    [InlineData(-1.0, null)]
+    [InlineData(7.0, "unsupported-construct")]
+    [InlineData(null, "unsupported-construct")]
+    public void AnInstanceThatGivesFacesAMaterialIsRefused(double? material, string? code)
+    {
+        const long OfTheFaces = 300;
+        var shape = new NestedShape
+        {
+            Link = new(999, 1, 5, new Dictionary<long, long>()),
+            Model = new FamilyModel([], [], []) { FaceMaterialParameters = [OfTheFaces] },
+            Formulas = new FamilyFormulas(null!, null!,
+                material is double held ? new Dictionary<long, FamilyFormulas.Row> { [OfTheFaces] = new(OfTheFaces, StorageType.ElementId, null, false, new(held)) } : [], []),
+            TypeValues = material is double saved ? new Dictionary<long, double> { [OfTheFaces] = saved } : [],
+            Types = [material is double typed ? new Dictionary<long, double> { [OfTheFaces] = typed } : []],
+            TypeNames = ["T"],
+        };
+        var host = SyntheticFamily.Leaf() with { Symbols = [new FamilySymbolRecord(Symbol, 999, [], new Dictionary<int, FamilyLocalPlane>())] };
+        var placement = new FamilyPlacement(Instance, Symbol, Symbol, [0, 1, 2], Turn, null);
+
+        Assert.Equal(code, FamilyNested.Values(shape, placement, host, new Dictionary<long, double>()).Refusal?.Code);
+    }
+
     // A shared parameter is paired with itself for every loaded family, also one that has no such parameter.
     [Theory]
     [InlineData(true, null)]
@@ -130,6 +155,19 @@ public class CarriedInstanceTests
         var held = new List<GeoFace> { Placed(3), Placed(), new GeoFace([0, 0, 0], [0, 0, 1]) { OuterVertices = [[0, 0, 0], [1, 0, 0], [1, 1, 0]] } };
 
         Assert.Equal(held, Carry(held, Type(1))!.Faces);
+    }
+
+    [Fact]
+    public void APaintedRegionOfAStoredFaceIsDrawnWithItsMaterial()
+    {
+        static List<double[]> Strip(double from, double to) => [[0, from, 1], [4, from, 1], [4, to, 1], [0, to, 1]];
+        var face = new GeoFace([0, 0, 1], [0, 0, 1])
+        {
+            OuterVertices = Strip(0, 2), NestedRenderStyleId = 7, SurfaceRegions = [new(8, Strip(1, 2), []), new(7, Strip(0, 1), [])],
+        };
+        var carried = CarryOf([face], new RvtFamilyTypes(0, [Type(1)]), materialOf: FamilyTypeProgramTests.MaterialOf)!;
+
+        Assert.Equal([7, 8], ElementMeshes.CarriedMeshes(carried, FamilyTypeProgramTests.MaterialOf, false).Meshes.Select(mesh => mesh.MaterialId).Order());
     }
 
     [Fact]

@@ -200,14 +200,16 @@ as in CSV. Numbers are written with a point.
 
 A column is the parameter of the family with exactly that name. A few built-in parameters are also known by their Russian and
 English captions (section area, rough width and height, type comments, description). The type of a row is the saved type with
-the cells over it and the formulas of the family calculated. An image column is not read: the parameter has no value. What is
-not established is refused:
+the cells over it and the formulas of the family calculated. A family saved without a type of its own takes the values its
+parameters hold, and `FamilyTypes` stays empty. An image column is not read: the parameter has no value. A column that names no
+parameter is passed over, as Revit does, where it cannot reach the geometry. A measured (reporting) parameter that shapes the
+family keeps its saved value, and a row that moves what it measures is refused. What is not established is refused:
 
 | Code | Meaning |
 |---|---|
-| `catalog-column` | A column names no parameter or several, its type is not that of the parameter or its unit does not measure that type. Every row is refused. |
+| `catalog-column` | A column names several parameters, or none and may still reach the geometry or be misread from its code page. Or its type is not that of the parameter or its unit does not measure that type. Every row is refused. |
 | `catalog-base` | The stored types differ in a parameter that is neither listed, given by a formula nor measured, so which of them Revit puts a row over would matter and is not known. Every row is refused. |
-| `catalog-value` | A cell of the row is not understood: not a number, neither 1 nor 0 for a yes or no, no single element of that name, empty where the family reads the value. A number is too large to be stored, converted from the cell or given by a formula. Or the row has no name, another number of cells than the header, or the name of another row that differs. |
+| `catalog-value` | A cell of the row is not understood: not a number, neither 1 nor 0 for a yes or no, no single element of that name, empty where the family reads the value, or an element name or shaping text whose code page is not known. A number is too large to be stored, converted from the cell or given by a formula. Or the row has no name, another number of cells than the header, or the name of another row that differs. |
 | `catalog-conflict` | A formula gives a parameter that shapes the family another value than its cell. Where the parameter shapes nothing, the value of the formula is kept. |
 
 The formulas refuse with their own codes: for every row where the family's formulas are not read or do not give the saved type

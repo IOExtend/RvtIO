@@ -1,3 +1,4 @@
+﻿using RvtIO.BuiltIns;
 using RvtIO.Families;
 using Xunit;
 
@@ -79,12 +80,73 @@ public class FamilyDraggedSketchTests
         AssertRead(records);
     }
 
+    // The line again follows both sides, which the labelled width of the box holds to each other: with no length of its own it
+    // holds nothing. A warning on it and a parameter that shows it change no form.
+    private static FamilyRecords BetweenTheSides()
+    {
+        var records = Dragged().WithLine(Line, line => line with
+        {
+            IsStraight = false, Arc = new([0, 0, 0], [1, 0, 0], [0, 1, 0], 1.5, Math.PI, 2 * Math.PI),
+        });
+        return (records with
+            {
+                Dimensions = [.. records.Dimensions.Where(dimension => dimension.Id is not (71 or 72)), SyntheticFamily.Alignment(73, 0, (2, 0, -1), (Line, 0, 0))],
+                Referrers = [.. records.Referrers.Where(referrer => referrer.RecordId is not (71 or 72))],
+                Constraints = [.. records.Constraints, new(Sketch, "VarSketchArcEndAngleConstrObj")],
+                Associations = [.. records.Associations, new(Line, (long)BuiltInParameter.IS_VISIBLE_PARAM, 77)],
+                // The sketch is older than the sides it follows; its line is younger.
+                SourceIds = new Dictionary<int, long> { [Sketch] = 1, [Line] = 20 },
+            })
+            .Add(new FamilyReferrer(73, "Alignment", Ends, 2)).Add(new FamilyReferrer(73, "Alignment", Ends, Line))
+            .Add(new FamilyReferrer(91, "PostedWarningElem", "ElemsOverlapWarning.m_overlappingElems", Line));
+    }
+
+    [Fact]
+    public void ALineBetweenTwoPlanesTheFamilyHoldsTogetherIsReadByNothing() =>
+        Assert.True(IsInert(BetweenTheSides(), out var refused), refused);
+
+    // The planes a label only measures between are held by nothing: the line may be what holds them.
+    [Fact]
+    public void ALineBetweenTwoPlanesALabelOnlyMeasuresIsRead()
+    {
+        static FamilyModel? Measured(FamilyRecords records) => FamilyModelBuilder.Build(records with { AssumedMeasured = new HashSet<int> { 100 } }).Model;
+
+        // The measured label gives no equation, so the box to compare with is measured too.
+        Assert.False(Measured(BetweenTheSides()) is { } model && model.Variables.Count == Measured(SyntheticFamily.Leaf())!.Variables.Count);
+    }
+
+    // With a held end angle, a straight line beside it can make a guide, which is read.
+    [Fact]
+    public void AStraightLineWithAHeldArcEndAngleIsRead() =>
+        Assert.False(IsInert(BetweenTheSides().WithLine(Line, line => line with { IsStraight = true, Arc = null })));
+
+    // A plane no dimension ties to the right side: the line may be what holds the two.
+    [Fact]
+    public void ALineBetweenTwoPlanesNothingElseHoldsIsRead()
+    {
+        var records = BetweenTheSides();
+        records = records with
+        {
+            Planes = [.. records.Planes, new(9, "RefPlane", 12, [-1.5, 0, 0], [1, 0, 0], Pinned: true)],
+            Dimensions = [.. records.Dimensions.Where(dimension => dimension.Id != 73), SyntheticFamily.Alignment(73, 0, (9, 0, -1), (Line, 0, 0))],
+            Referrers = [.. records.Referrers.Where(referrer => referrer.TargetId != 2 || referrer.RecordId != 73),
+                new(73, "Alignment", Ends, 9)],
+        };
+
+        AssertRead(records);
+    }
+
     // The line is older than a plane it is aligned to: it does not follow that plane, the plane follows it.
     [Theory]
     [InlineData(3)]
     [InlineData(4)]
     public void ALineOlderThanAPlaneItIsAlignedToIsRead(int plane) =>
         AssertRead(Dragged() with { SourceIds = new Dictionary<int, long> { [Line] = plane - 1 } });
+
+    // A sketch older than a plane its younger line follows may hold that plane, where nothing else holds it with another.
+    [Fact]
+    public void ASketchOlderThanTheOnlyPlaneOfAnAxisIsRead() =>
+        Assert.False(IsInert(Dragged() with { SourceIds = new Dictionary<int, long> { [Sketch] = 1, [Line] = 9 } }));
 
     // A connector that stands on the line follows it, and nothing names it: the line stays read by nothing.
     [Fact]
@@ -181,6 +243,117 @@ public class FamilyDraggedSketchTests
         });
 
         Assert.False(IsInert(records));
+    }
+
+    // The line with its ends shown, not held, to the two older planes: it follows them, whatever the age of its sketch, and a
+    // parameter may show or hide it.
+    private static FamilyRecords Scaffold()
+    {
+        var records = Dragged();
+        return records with
+        {
+            Dimensions =
+            [
+                .. records.Dimensions.Where(dimension => dimension.Id is not (70 or 71)),
+                SyntheticFamily.Linear(70, 0, 12, [(3, 0, -1), (Line, 0, 1)], [0], [-1], [0]),
+                SyntheticFamily.Linear(71, 1, 12, [(4, 0, -1), (Line, 0, 0)], [0], [-1], [0]),
+            ],
+            Associations = [.. records.Associations, new(Line, (long)BuiltInParameter.IS_VISIBLE_PARAM, 77)],
+            SourceIds = new Dictionary<int, long> { [Sketch] = 2 },
+        };
+    }
+
+    [Fact]
+    public void AScaffoldThatOnlyShowsDistancesIsReadByNothing() => Assert.True(IsInert(Scaffold(), out var refused), refused);
+
+    [Fact]
+    public void AScaffoldAlignedToAPlaneIsRead()
+    {
+        var records = Scaffold();
+
+        Assert.False(IsInert(records with
+        {
+            Dimensions = [.. records.Dimensions.Where(dimension => dimension.Id != 71), SyntheticFamily.Alignment(71, 1, (4, 0, -1), (Line, 0, 0))],
+        }));
+    }
+
+    [Fact]
+    public void AScaffoldWithAnotherParameterOnItsLineIsRead()
+    {
+        var records = Scaffold();
+
+        Assert.False(IsInert(records with { Associations = [new(Line, 5, 77)] }));
+    }
+
+    // Lines that are the shape of a loaded profile are shown and hidden with it.
+    [Fact]
+    public void AScaffoldOfAFamilyWhoseLinesAreItsShapeIsRead() => Assert.False(IsInert(Scaffold() with { LinesAreShape = true }));
+
+    // An unlocked length keeps the younger of its two ends at the older one: the right side, held by nothing but the unlocked lengths
+    // from the driven left side to the line and from the line to it, goes with the line that is older than it.
+    [Theory]
+    [InlineData(2, 500, 1000)]
+    [InlineData(500, 2, 1000)]
+    public void APlaneThatFollowsAnOlderLineOfAScaffoldMovesWithIt(int left, int line, int right)
+    {
+        var leaf = SyntheticFamily.Leaf();
+        var records = leaf with
+        {
+            Lines = [.. leaf.Lines, new(Line, Sketch, true, [0.5, 0, 0], [0.5, 5, 0])],
+            Dimensions =
+            [
+                .. leaf.Dimensions.Where(dimension => dimension.Id is not (20 or 21)),
+                SyntheticFamily.Linear(21, 0, 8, [(2, 0, -1), (1, 0, -1)], [0], [100], [1.5]),
+                SyntheticFamily.Linear(70, 0, 12, [(2, 0, -1), (Line, 0, 0)], [0], [-1], [2]),
+                SyntheticFamily.Linear(71, 0, 12, [(Line, 0, 0), (3, 0, -1)], [0], [-1], [1]),
+            ],
+            SketchPlanes = new Dictionary<int, FamilySketchPlane> { [Sketch] = new([0, 0, 1], new(7, -1, -1)) },
+            SourceIds = new Dictionary<int, long> { [2] = left, [Line] = line, [Sketch] = line, [3] = right },
+            Referrers =
+            [
+                .. leaf.Referrers.Where(referrer => referrer.RecordId != 20),
+                new(70, "LinearDimString", Ends, 2), new(70, "LinearDimString", Ends, Line),
+                new(71, "LinearDimString", Ends, 3), new(71, "LinearDimString", Ends, Line),
+                new(SketchPlane, "SketchPlane", "OnDatumPlaneRef.OneElementMovablePlaneRef.m_datumPlaneId", 7),
+                new(Line, "CurveElem", "CurveElem.m_sketchPlaneId", SketchPlane),
+                new(Sketch, "VarSketch", "ElementIdIndexPairSet.ElementIdPlusIndex.m_elementId", Line),
+            ],
+        };
+
+        var model = FamilyModelBuilder.Build(records).Model!;
+        var positions = FamilySolver.Solve(model, new Dictionary<long, double> { [100] = 2.5, [101] = 2 }, keepStored: true).Positions!;
+        var x = FamilyExtrusionBuilder.Faces(Assert.Single(model.Extrusions), positions, _ => 0)
+            .SelectMany(face => face.OuterVertices!).Select(vertex => vertex[0]).ToList();
+
+        Assert.Equal((-2.5, 0.5), (Math.Round(x.Min(), 9), Math.Round(x.Max(), 9)));
+    }
+
+    // A radius of an arc of the sketch is read, so its lines are no scaffold.
+    [Fact]
+    public void AnArcSketchWithARadiusIsNoScaffold()
+    {
+        var records = Scaffold().WithLine(Line, line => line with
+        {
+            IsStraight = false, Arc = new([0, -1, 0], [1, 0, 0], [0, 1, 0], 1.5, Math.PI, 2 * Math.PI),
+        });
+
+        Assert.False(IsInert((records with { RadialDimensions = [new(75, new(Line, 0, -1), -1, 1.5, 12, 0, false, 0)] })
+            .Add(new FamilyReferrer(75, "RadialDim", Ends, Line))));
+    }
+
+    // Where an arc is drawn an angle of the sketch is read, so its lines are no scaffold.
+    [Fact]
+    public void AnArcSketchWithAnAngleIsNoScaffold()
+    {
+        var records = Scaffold().WithLine(Line, line => line with
+        {
+            IsStraight = false, Arc = new([0, -1, 0], [1, 0, 0], [0, 1, 0], 1.5, Math.PI, 2 * Math.PI),
+        });
+
+        Assert.False(IsInert((records with
+        {
+            AngularDimensions = [new(75, [new(3, 0, -1), new(Line, 0, -1)], -1, 0, 12, FamilyRules.LockedSegmentFlag, false)],
+        }).Add(new FamilyReferrer(75, "AngularDim", Ends, 3)).Add(new FamilyReferrer(75, "AngularDim", Ends, Line))));
     }
 
     private const int Hosted = 80, HostedSymbol = 81, WorkPlane = 82;

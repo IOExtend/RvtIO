@@ -273,6 +273,8 @@
   };
   // The path whole, the corners of the profile but for the coordinate along the segment it is drawn on.
   // The places of the forms kept as the file stores them (FamilySolver.UsedByStored); data written before there were any has none.
+  // The places of the lines that part the painted faces of a combination.
+  const paintPlaces = (form) => (form.paint ?? []).flatMap((paint) => paint.lines.flatMap((line) => [...line.from, ...line.to]));
   const usedByKept = (model) => (model.kept ?? []).flatMap((form) => form.variables);
 
   const usedBySweep = (sweep) => {
@@ -798,12 +800,23 @@
     }
     const weakMiss = placeArcEnds(true);
     if (weakMiss !== null) return weakMiss;
+    // The slope a side takes is that of places the relations have found by now, which is no linear relation.
+    for (const [u0, v0, u1, v1, u2, v2, u3, v3, offset, source] of model.parallels ?? []) {
+      if (![u0, v0, u1, v1, u2, u3].every(determined)) continue;
+      const run = valueOf(u1) - valueOf(u0);
+      // A side that stands upright or turns over puts the other one on a side of it that was not seen.
+      if (!(run * Math.sign(model.stored[u1] - model.stored[u0]) > TOLERANCE)) return refusalOfIds('inconsistent', [source]);
+      const slope = run === 0 ? 0 : (valueOf(v1) - valueOf(v0)) / run;
+      for (const [along, across] of [[u2, v2], [u3, v3]])
+        place(across, valueOf(v0) + slope * (valueOf(along) - valueOf(u0)) + offset * Math.sqrt(1 + slope * slope));
+    }
     const undetermined = [
       ...model.extrusions.filter((extrusion) => !usedByExtrusion(extrusion).every(determined)),
       ...model.revolutions.filter((revolution) => !usedByRevolution(revolution).every(determined)),
       ...model.sweeps.filter((sweep) => !usedBySweep(sweep).every(determined)),
       ...(model.kept ?? []).filter((form) => !form.variables.every(determined)),
       ...model.placements.filter((placement) => !placement.origin.every(determined) || (placement.flex !== undefined && !determined(placement.flex.variable))),
+      ...(model.combinations ?? []).filter((form) => !paintPlaces(form).every(determined)),
     ].map((item) => item.id)
       // The variables a loaded family that cuts what it stands on has to determine for its voids.
       .concat((model.asked ?? []).filter((variable) => !determined(variable)));
@@ -829,6 +842,7 @@
       if (!model.extrusions.every((extrusion) => whole(usedByExtrusion(extrusion)))
         || !model.revolutions.every((revolution) => whole(usedByRevolution(revolution)))
         || !model.sweeps.every((sweep) => whole(usedBySweep(sweep)))
+        || !(model.combinations ?? []).every((form) => paintPlaces(form).every(determined))
         || !(model.kept ?? []).every((form) => whole(form.variables))) return false;
       // Where an instance of a loaded family stands with a free place, the host that moves it was not shown.
       if (!model.placements.every((placement) => placement.origin.every(determined)
@@ -883,6 +897,13 @@
     // Two places a relation reads one from the other may not be one.
     for (const [first, second, source] of model.apart ?? []) {
       if (!(Math.abs(positions[first] - positions[second]) > TOLERANCE)) broken.push(source);
+    }
+    // Another thickness or an arc may have placed the side already: it must still run beside its leader (FamilySolver.Beside).
+    for (const [u0, v0, u1, v1, u2, v2, u3, v3, offset, source] of model.parallels ?? []) {
+      const run = positions[u1] - positions[u0];
+      const rise = positions[v1] - positions[v0];
+      if (![[u2, v2], [u3, v3]].every(([along, across]) => Math.abs((run * (positions[across] - positions[v0])
+        - rise * (positions[along] - positions[u0])) / Math.sqrt(run * run + rise * rise) - offset * Math.sign(run)) <= TOLERANCE)) broken.push(source);
     }
     // An end the relations place must be on its circle, and at its angle when the sketch holds it there.
     for (const [u, v, centreU, centreV, radiusOf, ownAngle, source, span] of arcEnds) {
@@ -3742,6 +3763,14 @@
         // The outline of the piece of a cycle and its holes.
         loopsOf: (outline) => [outline, ...cycles.map((_, cycle) => cycle).filter((cycle) => cycle !== outline && region[cycle] === outline)]
           .map((cycle) => flatOf(cycles[cycle])),
+        // The pieces on the left and on the right of each side that lies along a segment, in its order.
+        along: (from, to) => {
+          const run = (corner) => (points[corner].flat[0] - from[0]) * (to[0] - from[0]) + (points[corner].flat[1] - from[1]) * (to[1] - from[1]);
+          const on = points.map((_, corner) => corner).filter((corner) => fromSide(points[corner].flat, from, to) <= SAME)
+            .sort((a, b) => run(a) - run(b));
+          return on.flatMap((a) => next[a].filter((b) => on.includes(b) && run(b) > run(a))
+            .map((b) => [region[cycleOf.get(sideName(a, b))], region[cycleOf.get(sideName(b, a))]]));
+        },
         // The loops around the pieces of a kind, joined where they share a side.
         boundaries: (kind, number) => {
           const kept = (a, b) => {
@@ -3784,6 +3813,105 @@
         outer: ringOf(outline), inner: holes.length > 0 ? holes.map(ringOf) : null,
         normal: [side * face.normal[0], side * face.normal[1], side * face.normal[2]], material,
       };
+    };
+
+    // Adds the pieces of a kind as faces, those that share a side as one.
+    const addKind = (graph, kind, number, face, side, material, result) => {
+      const outlines = [];
+      const holes = [];
+      for (const loop of graph.boundaries(kind, number)) {
+        const area = graph.areaOf(loop);
+        if (area > 0) outlines.push({ corners: loop, area, holes: [] });
+        else if (area < 0) holes.push(loop);
+      }
+      for (const hole of holes) {
+        const a = graph.points[hole[0]].flat;
+        const b = graph.points[hole[1]].flat;
+        const middle = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+        let held = null;
+        for (const outline of outlines) {
+          if ((held === null || outline.area < held.area) && insideEvenOdd(middle, graph.flatOf(outline.corners))) held = outline;
+        }
+        if (held === null) return false;
+        held.holes.push(hole.map((corner) => graph.points[corner].space));
+      }
+      for (const outline of outlines) {
+        result.push(piece(face, outline.corners.map((corner) => graph.points[corner].space), outline.holes, side, material));
+      }
+      return true;
+    };
+
+    // The faces of a combination with the pieces a paint gives another material as faces of their own (FamilyCombine.Paint); null
+    // where the lines of its splitters do not part the faces as they do in the saved state.
+    const paintPieces = (faces, solids, paint, positions) => {
+      const lines = paint.lines.map((line) => [line.from.map((at) => positions[at]), line.to.map((at) => positions[at])]);
+      const level = lines[0][0][paint.axis];
+      if (lines.some(([from, to], i) => !(Math.abs(from[paint.axis] - level) <= SAME) || !(Math.abs(to[paint.axis] - level) <= SAME)
+        || !(paint.lines[i].way * (to[paint.lines[i].along] - from[paint.lines[i].along]) > SAME))) return null;
+      const inPlane = (of) => read(of.filter((face) => face.normal[paint.axis] * paint.looks > 0
+        && face.outer.every((point) => Math.abs(point[paint.axis] - level) <= SAME)), false).faces;
+      const there = inPlane(faces);
+      if (there.length === 0) return null;
+      const on = (point) => ({ flat: project(there[0], point), space: point });
+      const segments = there.flatMap((face) => face.loops).flatMap((ring) => ring.map((point, i) => [on(point), on(ring[(i + 1) % ring.length])]));
+      const graph = arrange([...segments, ...lines.map(([from, to]) => [on(from), on(to)])]);
+      const flatOf = (of) => of.map((face) => face.loops.map((ring) => ring.map((point) => on(point).flat)));
+      const flat = flatOf(there);
+      const pieces = new Map();
+      const middles = new Map();
+      for (let cycle = 0; cycle < graph.cycles.length; cycle++) {
+        if (graph.region[cycle] !== cycle) continue;
+        const loops = graph.loopsOf(cycle);
+        const middle = inner(loops, (at) => (insideLoops(at, loops) ? 1 : 0));
+        const held = middle === null ? -1 : flat.findIndex((face) => insideLoops(middle, face));
+        if (held < 0) continue;
+        pieces.set(cycle, [held]);
+        middles.set(cycle, middle);
+      }
+      const runs = lines.map(([from, to], line) => {
+        const met = [];
+        for (const [left, right] of graph.along(on(from).flat, on(to).flat)) {
+          if (left === right || met.some((sides) => sides[0] === left && sides[1] === right) || !pieces.has(left) || !pieces.has(right)
+            || pieces.get(left)[0] !== pieces.get(right)[0]) continue;
+          pieces.get(left).push(line, met.length, 0);
+          pieces.get(right).push(line, met.length, 1);
+          met.push([left, right]);
+        }
+        return met.length;
+      });
+      // Which face of the plane a piece is of does not tell the solid: one may be covered where another comes to light.
+      const bounds = solids.map((solid) => flatOf(inPlane(solid)));
+      for (const [piece, along] of pieces) along.push(bounds.findIndex((solid) => solid.some((face) => insideLoops(middles.get(piece), face))));
+      const same = (first, second) => first.length === second.length && first.every((number, i) => number === second[i]);
+      if (pieces.size !== paint.pieces || !same(runs, paint.runs)) return null;
+      // Two lines that change places across a ring keep every count (FamilyCombine.Order).
+      const order = paint.lines.flatMap((a) => paint.lines.filter((b) => b !== a).flatMap((b) => [b.from, b.to])
+        .map((end) => positions[end[3 - paint.axis - a.along]] - positions[a.from[3 - paint.axis - a.along]]))
+        .map((further) => (further > SAME ? 1 : further < -SAME ? -1 : 0));
+      if (!same(order, paint.order)) return null;
+      const rest = paint.regions.length + 1;
+      const kind = graph.cycles.map(() => 0);
+      for (const [cycle, [face]] of pieces) kind[cycle] = rest + face;
+      const painted = [];
+      for (const [number, region] of paint.regions.entries()) {
+        const only = [...pieces].filter(([, along]) => same(along, region.along));
+        if (only.length !== 1) return null;
+        kind[only[0][0]] = number + 1;
+        painted.push(only[0][1][0]);
+      }
+      const result = [];
+      for (const face of faces) {
+        const number = there.findIndex((held) => held.source === face);
+        if (!painted.includes(number)) {
+          result.push(face);
+          continue;
+        }
+        if (!addKind(graph, kind, rest + number, there[number], 1, face.material, result)) return null;
+        for (let region = 0; region < painted.length; region++) {
+          if (painted[region] === number && !addKind(graph, kind, region + 1, there[number], 1, paint.regions[region].material, result)) return null;
+        }
+      }
+      return result;
     };
 
     const addPieces = (bodies, own, face, finely, result) => {
@@ -3870,27 +3998,7 @@
       }
       for (let number = 1; number <= kinds.length; number++) {
         const { side, material } = kinds[number - 1];
-        const outlines = [];
-        const holes = [];
-        for (const loop of graph.boundaries(kind, number)) {
-          const area = graph.areaOf(loop);
-          if (area > 0) outlines.push({ corners: loop, area, holes: [] });
-          else if (area < 0) holes.push(loop);
-        }
-        for (const hole of holes) {
-          const a = graph.points[hole[0]].flat;
-          const b = graph.points[hole[1]].flat;
-          const middle = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
-          let held = null;
-          for (const outline of outlines) {
-            if ((held === null || outline.area < held.area) && insideEvenOdd(middle, graph.flatOf(outline.corners))) held = outline;
-          }
-          if (held === null) return false;
-          held.holes.push(hole.map((corner) => graph.points[corner].space));
-        }
-        for (const outline of outlines) {
-          result.push(piece(face, outline.corners.map((corner) => graph.points[corner].space), outline.holes, side, material));
-        }
+        if (!addKind(graph, kind, number, face, side, material, result)) return false;
       }
       return true;
     };
@@ -4077,7 +4185,7 @@
     };
 
     // A void is not taken off the solids `spared` pairs with it, by their numbers in the two lists.
-    return (solids, voids, spared = []) => {
+    const join = (solids, voids, spared = []) => {
       const bodies = [...solids.map((faces) => read(flat(faces), false)), ...voids.map((faces) => read(flat(faces), true))];
       for (const [solid, hole] of spared) (bodies[solid].sparedBy ??= new Set()).add(solids.length + hole);
       const pieces = (finely) => {
@@ -4104,6 +4212,9 @@
       }
       return null;
     };
+    join.paint = (faces, solids, paints, positions) =>
+      (paints ?? []).reduce((painted, paint) => (painted === null ? null : paintPieces(painted, solids, paint, positions)), faces);
+    return join;
   })();
 
   // ---- Meshes (ElementMeshes.AppendFace and Triangulate).
@@ -4523,13 +4634,7 @@
       return cut;
     };
 
-    const compute = (index) => {
-      const type = data.types[index];
-      if (type === undefined) throw new RangeError(`The family has no type ${index}.`);
-      // A type that moves a plane of an instance or the profile of a sweep the model holds where the saved type has it, as C#
-      // finds.
-      if (type.refusal) return { refusal: type.refusal };
-      const values = mapOf(type.values);
+    const solveType = (values) => {
       for (const { visibility } of [...model.extrusions, ...model.revolutions, ...model.sweeps, ...model.placements]) {
         if (visibility !== null && !values.has(visibility)) return refusal('underdetermined', visibility);
       }
@@ -4538,19 +4643,40 @@
       }
       for (const parameter of Object.values(model.cuts ?? {})) if (!values.has(parameter)) return refusal('underdetermined', parameter);
       const shown = shownOf(model, values);
-      // The combinations without the voids this type lets cut nothing with.
-      const combinations = new Map(shown.combinations.map((combination) => [combination.id, combination]));
-      const revolutions = new Map(shown.revolutions.map((revolution) => [revolution.id, revolution]));
       for (const { material } of [...shown.extrusions, ...shown.revolutions, ...shown.sweeps]) {
         if (material !== null && !values.has(material)) return refusal('underdetermined', material);
       }
       const solution = solve(shown, values, true);
       if (solution.refusal) return solution;
-      const { positions } = solution;
+      return { shown, positions: solution.positions };
+    };
+    let measurementBaseline;
+    const compute = (index) => {
+      const type = data.types[index];
+      if (type === undefined) throw new RangeError(`The family has no type ${index}.`);
+      // A type that moves a plane of an instance or the profile of a sweep the model holds where the saved type has it, as C#
+      // finds.
+      if (type.refusal) return { refusal: type.refusal };
+      const values = mapOf(type.values);
+      const solution = solveType(values);
+      if (solution.refusal) return solution;
+      const { shown, positions } = solution;
+      // The combinations without the voids this type lets cut nothing with.
+      const combinations = new Map(shown.combinations.map((combination) => [combination.id, combination]));
+      const revolutions = new Map(shown.revolutions.map((revolution) => [revolution.id, revolution]));
       // A form kept as the file stores it is drawn so only where none of its places has moved and its parameters are as saved.
       for (const form of shown.kept ?? []) {
         if (!form.variables.every((variable) => Math.abs(positions[variable] - shown.stored[variable]) <= 1e-6)
           || !form.held.every(([parameter, saved]) => values.get(parameter) === saved)) return refusal(form.code, form.detail);
+      }
+      // Compare with this solver's reconstruction of the saved witnesses, not the rounded coordinates from the file.
+      for (const places of shown.measured ?? []) {
+        measurementBaseline ??= data.measurementInputs === undefined ? shown.stored
+          : solveType(mapOf(data.measurementInputs)).positions ?? [];
+        if (!places.variables.every((variable) => Math.abs(measurementBaseline[variable] - shown.stored[variable]) <= TOLERANCE
+          && positions[variable] === measurementBaseline[variable])) {
+          return refusal(places.code, places.detail);
+        }
       }
       const degenerate = check(shown, positions, values);
       if (degenerate !== null) return degenerate;
@@ -4696,16 +4822,21 @@
           const { solids } = solidsOf(true);
           const one = solids !== undefined && new Set(solids.flat().map((face) => face.material)).size === 1;
           const union = one ? joinForms(solids, []) : null;
-          const unionMeshes = union === null || union.length === 0 ? null : meshesOf(union, (face) => face.material, scale);
+          const painted = union === null || union.length === 0 ? null : joinForms.paint(union, solids, combination.paint, positions);
+          const unionMeshes = painted === null ? null : meshesOf(painted, (face) => face.material, scale);
           if (unionMeshes !== null) {
             elements.push({ id, meshes: unionMeshes });
             continue;
           }
+          // The painted pieces are those of the joined faces.
+          if (combination.paint !== undefined) return refusal('unsupported-construct', 'paint of the faces of a split combination');
         }
         const { solids, without } = solidsOf(join);
         if (solids === undefined) return refusal('degenerate-geometry', without);
-        const faces = join ? joinForms(solids, voids.map((part) => shapeOf(part, true)[1]), sparedOf(combination)) : solids.flat();
-        if (faces === null) return refusal('degenerate-geometry', id);
+        const joined = join ? joinForms(solids, voids.map((part) => shapeOf(part, true)[1]), sparedOf(combination)) : solids.flat();
+        if (joined === null) return refusal('degenerate-geometry', id);
+        const faces = joinForms.paint(joined, solids, combination?.paint, positions);
+        if (faces === null) return refusal('unsupported-construct', 'paint of the faces of a split combination');
         const meshes = meshesOf(faces, (face) => face.material, scale);
         if (meshes === null) return refusal('degenerate-geometry', id);
         elements.push({ id, meshes });

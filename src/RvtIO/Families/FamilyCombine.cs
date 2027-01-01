@@ -650,32 +650,262 @@ internal static class FamilyCombine
             kind[cycle] = known + 1;
         }
         for (int number = 1; number <= kinds.Count; number++)
-        {
-            var (side, style) = kinds[number - 1];
-            var outlines = new List<(List<int> Corners, double Area)>();
-            var holes = new List<List<int>>();
-            foreach (var loop in graph.Boundaries(kind, number))
-            {
-                double area = graph.Area(loop);
-                if (area > 0) outlines.Add((loop, area));
-                else if (area < 0) holes.Add(loop);
-            }
-            var inside = outlines.Select(_ => new List<List<double[]>>()).ToList();
-            foreach (var hole in holes)
-            {
-                var (a, b) = (graph.Points[hole[0]].Flat, graph.Points[hole[1]].Flat);
-                var middle = ((a.X + b.X) / 2, (a.Y + b.Y) / 2);
-                int held = -1;
-                for (int i = 0; i < outlines.Count; i++)
-                    if ((held < 0 || outlines[i].Area < outlines[held].Area) && GeTess.InsideEvenOdd(middle, [graph.Flat(outlines[i].Corners)]))
-                        held = i;
-                if (held < 0) return false;
-                inside[held].Add([.. hole.Select(corner => graph.Points[corner].Space)]);
-            }
-            for (int i = 0; i < outlines.Count; i++)
-                result.Add(Piece(face, [.. outlines[i].Corners.Select(corner => graph.Points[corner].Space)], inside[i], side, style));
-        }
+            if (!AddKind(graph, kind, number, face, kinds[number - 1].Side, kinds[number - 1].Style, result)) return false;
         return true;
+    }
+
+    // Adds the pieces of a kind as faces, those that share a side as one.
+    private static bool AddKind(Arrangement graph, int[] kind, int number, Polygon face, int side, GeoFace style, List<GeoFace> result)
+    {
+        var outlines = new List<(List<int> Corners, double Area)>();
+        var holes = new List<List<int>>();
+        foreach (var loop in graph.Boundaries(kind, number))
+        {
+            double area = graph.Area(loop);
+            if (area > 0) outlines.Add((loop, area));
+            else if (area < 0) holes.Add(loop);
+        }
+        var inside = outlines.Select(_ => new List<List<double[]>>()).ToList();
+        foreach (var hole in holes)
+        {
+            var (a, b) = (graph.Points[hole[0]].Flat, graph.Points[hole[1]].Flat);
+            var middle = ((a.X + b.X) / 2, (a.Y + b.Y) / 2);
+            int held = -1;
+            for (int i = 0; i < outlines.Count; i++)
+                if ((held < 0 || outlines[i].Area < outlines[held].Area) && GeTess.InsideEvenOdd(middle, [graph.Flat(outlines[i].Corners)]))
+                    held = i;
+            if (held < 0) return false;
+            inside[held].Add([.. hole.Select(corner => graph.Points[corner].Space)]);
+        }
+        for (int i = 0; i < outlines.Count; i++)
+            result.Add(Piece(face, [.. outlines[i].Corners.Select(corner => graph.Points[corner].Space)], inside[i], side, style));
+        return true;
+    }
+
+    /// <summary>The faces that lie in the plane of a paint and look the way it does, parted by its lines.</summary>
+    private sealed class SplitPlane
+    {
+        public required List<Polygon> Faces;
+        public required Arrangement Graph;
+        public readonly Dictionary<int, List<int>> Pieces = []; // by its outline, the face a piece is of, the sides of lines it lies along and the solid that bounds it
+        public readonly List<int> Runs = [];
+    }
+
+    // Null where a line is not in the plane of the others or runs another way than in the saved state.
+    private static SplitPlane? Split(IReadOnlyList<GeoFace> faces, IReadOnlyList<IReadOnlyList<GeoFace>> solids, FamilySplitPaint paint,
+        IReadOnlyList<double> positions)
+    {
+        double[] At(FamilyVertex end) => [positions[end.X], positions[end.Y], positions[end.Z]];
+        var lines = paint.Lines.Select(line => (A: At(line.Start), B: At(line.End))).ToList();
+        double level = lines[0].A[paint.Axis];
+        if (paint.Lines.Zip(lines).Any(line => !(Math.Abs(line.Second.A[paint.Axis] - level) <= Same) || !(Math.Abs(line.Second.B[paint.Axis] - level) <= Same)
+                || !(line.First.Way * (line.Second.B[line.First.Along] - line.Second.A[line.First.Along]) > Same))) return null;
+        List<Polygon> InPlane(IReadOnlyList<GeoFace> of) => Read([.. of.Where(face => face.Normal[paint.Axis] * paint.Looks > 0
+            && face.OuterVertices!.TrueForAll(point => Math.Abs(point[paint.Axis] - level) <= Same))], false, _ => 0).Faces;
+        var there = InPlane(faces);
+        if (there.Count == 0) return null;
+        Point On(double[] point) => new(Project(there[0], point), point);
+        var segments = there.SelectMany(face => face.Loops).SelectMany(ring => ring.Select((point, i) => (On(point), On(ring[(i + 1) % ring.Count])))).ToList();
+        segments.AddRange(lines.Select(line => (On(line.A), On(line.B))));
+        var split = new SplitPlane { Faces = there, Graph = new Arrangement(segments) };
+        List<List<(double X, double Y)>[]> Flat(List<Polygon> of) => of.ConvertAll(face => Array.ConvertAll(face.Loops, ring => ring.ConvertAll(point => On(point).Flat)));
+        var flat = Flat(there);
+        var middles = new Dictionary<int, (double X, double Y)>();
+        for (int cycle = 0; cycle < split.Graph.Cycles.Count; cycle++)
+        {
+            if (split.Graph.Region[cycle] != cycle) continue;
+            var loops = split.Graph.Loops(cycle);
+            if (Inner(loops, at => GeTess.InsideEvenOdd(at, loops) ? 1 : 0) is not { } middle) continue;
+            int held = flat.FindIndex(face => GeTess.InsideEvenOdd(middle, face));
+            if (held < 0) continue;
+            split.Pieces.Add(cycle, [held]);
+            middles.Add(cycle, middle);
+        }
+        // A side of a line parts two pieces of one face; along the edge of a face it parts none. Two pieces that meet along a line on
+        // both sides of a hole meet once.
+        for (int line = 0; line < lines.Count; line++)
+        {
+            var met = new List<(int Left, int Right)>();
+            foreach (var sides in split.Graph.Along(On(lines[line].A).Flat, On(lines[line].B).Flat))
+            {
+                if (sides.Left == sides.Right || met.Contains(sides) || !split.Pieces.TryGetValue(sides.Left, out var left)
+                    || !split.Pieces.TryGetValue(sides.Right, out var right) || left[0] != right[0]) continue;
+                left.AddRange([line, met.Count, 0]);
+                right.AddRange([line, met.Count, 1]);
+                met.Add(sides);
+            }
+            split.Runs.Add(met.Count);
+        }
+        // Which face of the plane a piece is of does not tell the solid: one may be covered where another comes to light.
+        var bounds = solids.Select(solid => Flat(InPlane(solid))).ToList();
+        foreach (var (piece, along) in split.Pieces)
+            along.Add(bounds.FindIndex(solid => solid.Exists(face => GeTess.InsideEvenOdd(middles[piece], face))));
+        return split;
+    }
+
+    /// <summary>The faces with the painted pieces of a plane as faces of their own, with the material of the paint; the rest of a face
+    /// keeps its style. Null where the lines do not part the faces as they do in the saved state: which piece is painted is then not known.</summary>
+    internal static List<GeoFace>? Paint(IReadOnlyList<GeoFace> faces, IReadOnlyList<IReadOnlyList<GeoFace>> solids, FamilySplitPaint paint,
+        IReadOnlyList<double> positions)
+    {
+        if (Split(faces, solids, paint, positions) is not { } split || split.Pieces.Count != paint.Pieces || !split.Runs.SequenceEqual(paint.Runs)
+            || !Order(paint, positions).SequenceEqual(paint.Order)) return null;
+        // The kind of a piece: the number of its paint, or that of the faces when it has none.
+        var kind = new int[split.Graph.Cycles.Count];
+        foreach (int piece in split.Pieces.Keys) kind[piece] = paint.Regions.Count + 1 + split.Pieces[piece][0];
+        var painted = new List<int>();
+        for (int region = 0; region < paint.Regions.Count; region++)
+        {
+            if (split.Pieces.Where(piece => piece.Value.SequenceEqual(paint.Regions[region].Along)).ToList() is not [var only]) return null;
+            kind[only.Key] = region + 1;
+            painted.Add(only.Value[0]);
+        }
+        var result = new List<GeoFace>();
+        foreach (var face in faces)
+        {
+            int number = split.Faces.FindIndex(held => held.Source == face);
+            if (!painted.Contains(number))
+            {
+                result.Add(face);
+                continue;
+            }
+            if (!AddKind(split.Graph, kind, paint.Regions.Count + 1 + number, split.Faces[number], 1, face, result)) return null;
+            for (int region = 0; region < painted.Count; region++)
+                if (painted[region] == number && !AddKind(split.Graph, kind, region + 1, split.Faces[number], 1,
+                        Meshes.ElementMeshes.Finished(face, paint.Regions[region].Material), result)) return null;
+        }
+        return result;
+    }
+
+    /// <summary>The paint with what tells its pieces in the saved state, whose faces are <paramref name="faces"/>: the regions the file
+    /// stores for its faces (<paramref name="stored"/>). Each mark has to name a piece between its lines that is such a region with its
+    /// material, and each region that looks unlike its face has to be named; null otherwise.</summary>
+    internal static FamilySplitPaint? Told(FamilySplitPaint paint, IReadOnlyList<GeoFace> faces, IReadOnlyList<IReadOnlyList<GeoFace>> solids,
+        IReadOnlyList<GeoFace> stored, IReadOnlyList<double> positions, Func<GeoFace, int> materialOf)
+    {
+        var here = stored.Where(face => face.SurfaceRegions is { Count: > 0 } && InPlane(face, paint, positions)).ToList();
+        if (here.Select(face => Math.Sign(face.Normal[paint.Axis])).Distinct().ToList() is not [var looks]) return null;
+        paint = paint with { Looks = looks };
+        if (Split(faces, solids, paint, positions) is not { } split) return null;
+        var frame = split.Faces[0];
+        int u = (paint.Axis + 1) % 3, v = (paint.Axis + 2) % 3;
+        // Drop the paint axis to keep shared outline coordinates exact.
+        UvPoint[][] Flat(IEnumerable<List<double[]>> loops) => [.. loops.Select(ring =>
+            ring.Select(point => new UvPoint(point[u], point[v])).ToArray())];
+        var regions = new Dictionary<int, int>(); // the material of the stored region each piece is
+        foreach (var face in here)
+        {
+            UvPoint[][]? outline = null;
+            foreach (var region in face.SurfaceRegions!)
+            {
+                List<(double X, double Y)>[] rings = [.. region.Holes.Prepend(region.Outer).Select(ring => ring.ConvertAll(point => Project(frame, point)))];
+                int piece = split.Pieces.Keys.Append(-1).First(piece => piece < 0 || Alike(rings, split.Graph.Loops(piece)));
+                if (piece >= 0)
+                {
+                    // Two stored outlines may repeat evidence, but cannot assign different materials to one piece.
+                    if (!regions.TryAdd(piece, region.MaterialId) && regions[piece] != region.MaterialId) return null;
+                }
+                // The base material needs no mark. Different paint can belong to another outline only if it covers none of this face.
+                else if (materialOf(Meshes.ElementMeshes.Finished(face, region.MaterialId)) != materialOf(face)
+                    && !PlanarPartition.Disjoint(outline ??= Flat((face.InnerVertices ?? []).Prepend(face.OuterVertices!)),
+                        Flat(region.Holes.Prepend(region.Outer)))) return null;
+            }
+        }
+        var named = new HashSet<int>();
+        foreach (var marks in paint.Marks.GroupBy(mark => mark.Material))
+        {
+            bool Between(int piece, IReadOnlyList<int> lines) => split.Pieces[piece] is { Count: > 2 } along
+                && Enumerable.Range(0, along.Count / 3).All(i => lines.Contains(along[3 * i + 1]));
+            var can = marks.Select(mark => regions.Where(region => region.Value == marks.Key && Between(region.Key, mark.Lines)).Select(region => region.Key).ToList()).ToList();
+            var pieces = can.SelectMany(own => own).Distinct().ToList();
+            if (pieces.Count != can.Count || can.Exists(own => own.Count == 0)) return null;
+            named.UnionWith(pieces);
+        }
+        foreach (var (piece, material) in regions)
+            if (materialOf(Meshes.ElementMeshes.Finished(split.Faces[split.Pieces[piece][0]].Source, material)) is var own
+                && (named.Contains(piece) ? own != material : own != materialOf(split.Faces[split.Pieces[piece][0]].Source))) return null;
+        return paint with
+        {
+            Pieces = split.Pieces.Count, Runs = split.Runs, Order = Order(paint, positions),
+            Regions = [.. named.Order().Select(piece => (regions[piece], (IReadOnlyList<int>)split.Pieces[piece]))],
+        };
+    }
+
+    // On which side of each line every other one starts and ends: across a ring, two that change places keep every count, and what was
+    // between them is then the rest. Two on one line, each placed by relations of its own, differ by a rounding.
+    private static List<int> Order(FamilySplitPaint paint, IReadOnlyList<double> positions) =>
+        [.. from a in paint.Lines from b in paint.Lines where !ReferenceEquals(a, b)
+            from end in new[] { b.Start, b.End }
+            let across = 3 - paint.Axis - a.Along
+            let further = positions[Component(end, across)] - positions[Component(a.Start, across)]
+            select further > Same ? 1 : further < -Same ? -1 : 0];
+
+    /// <summary>Whether a flat face lies in the plane of the lines of a paint.</summary>
+    internal static bool InPlane(GeoFace face, FamilySplitPaint paint, IReadOnlyList<double> positions) =>
+        Math.Abs(Math.Abs(face.Normal[paint.Axis]) - 1) <= Same
+            && Math.Abs(face.OuterVertices![0][paint.Axis] - positions[Component(paint.Lines[0].Start, paint.Axis)]) <= Aside;
+
+    /// <summary>The faces a file stores with the regions face splitters part them into as faces of their own, where paint makes one look
+    /// unlike its face. Null where the regions of such a face do not make up the face.</summary>
+    internal static IReadOnlyList<GeoFace>? InRegions(IReadOnlyList<GeoFace> faces, Func<GeoFace, int> materialOf)
+    {
+        bool Painted(GeoFace face) => face.SurfaceRegions?.Any(region =>
+            materialOf(Meshes.ElementMeshes.Finished(face, region.MaterialId)) != materialOf(face)) == true;
+        var result = new List<GeoFace>();
+        foreach (var face in faces)
+        {
+            if (!Painted(face))
+            {
+                result.Add(face);
+                continue;
+            }
+            var regions = face.SurfaceRegions!;
+            static long Edges(List<double[]>? outer, IEnumerable<List<double[]>> holes) =>
+                (outer?.Count ?? 0) + holes.Sum(hole => (long)hole.Count);
+            if (Edges(face.OuterVertices, face.InnerVertices ?? []) + regions.Sum(region => Edges(region.Outer, region.Holes))
+                    > PlanarPartition.MaxEdges || Read([face], false, _ => 0).Faces is not [var whole]) return null;
+
+            // Dropping one axis preserves shared points and avoids rounding edges through a rotation into the face plane.
+            int drop = Enumerable.Range(0, 3).MaxBy(axis => Math.Abs(whole.Normal[axis]));
+            UvPoint[][] Flat(Polygon polygon) => [.. polygon.Loops.Select(ring =>
+                ring.ConvertAll(point => new UvPoint(point[(drop + 1) % 3], point[(drop + 2) % 3])).ToArray())];
+            var coverage = new List<(UvPoint[][] Rings, bool Owned)>();
+            var pieces = new List<GeoFace>();
+            foreach (var region in regions)
+            {
+                var own = face.Copy();
+                (own.OuterVertices, own.InnerVertices) = (region.Outer, region.Holes.Count > 0 ? region.Holes : null);
+                if (Read([own], false, _ => 0).Faces is not [var part] || part.Loops.Length != region.Holes.Count + 1
+                    || part.Loops.Any(ring => ring.Any(point => !(Math.Abs(Dot(Minus(point, whole.Origin), whole.Normal)) <= Same))))
+                    return null;
+                List<(double X, double Y)>[] rings = [.. part.Loops.Select(ring => ring.ConvertAll(point => Project(whole, point)))];
+                // A face of two outlines has the regions of both on each.
+                if (Inner(rings) is not { } middle) return null;
+                bool owned = GeTess.InsideEvenOdd(middle, whole.Flat);
+                coverage.Add((Flat(part), owned));
+                if (!owned) continue;
+                // Read turned the rings the way the face looks.
+                (own.OuterVertices, own.InnerVertices) = (part.Loops[0], part.Loops.Length > 1 ? [.. part.Loops.Skip(1)] : null);
+                (own.RenderStyleId, own.SurfaceRegions, own.StoredPoints, own.Area) = (region.MaterialId, null, null, null);
+                pieces.Add(own);
+            }
+            if (pieces.Count == 0 || !PlanarPartition.Covers(Flat(whole), coverage)) return null;
+            result.AddRange(pieces);
+        }
+        return result;
+    }
+
+    private static double Area(IReadOnlyList<(double X, double Y)>[] rings) =>
+        Math.Abs(GeTess.SignedArea(rings[0])) - rings.Skip(1).Sum(ring => Math.Abs(GeTess.SignedArea(ring)));
+
+    private static int Component(FamilyVertex vertex, int axis) => axis == 0 ? vertex.X : axis == 1 ? vertex.Y : vertex.Z;
+
+    // Whether two pieces have one area and every corner of each lies on the outline of the other.
+    private static bool Alike(IReadOnlyList<(double X, double Y)>[] first, IReadOnlyList<(double X, double Y)>[] second)
+    {
+        static bool Holds(IReadOnlyList<(double X, double Y)>[] rings, IReadOnlyList<(double X, double Y)>[] others) =>
+            rings.SelectMany(ring => ring).All(point => others.Any(ring => Enumerable.Range(0, ring.Count).Any(i => Distance(point, ring[i], ring[(i + 1) % ring.Count]) <= Aside)));
+        return Math.Abs(Area(first) - Area(second)) <= Aside && Holds(first, second) && Holds(second, first);
     }
 
     private static GeoFace Piece(Polygon face, IEnumerable<double[]> outline, IEnumerable<IReadOnlyList<double[]>> holes, int side,
@@ -957,6 +1187,14 @@ internal static class FamilyCombine
         public List<(double X, double Y)> Flat(List<int> loop) => loop.ConvertAll(corner => Points[corner].Flat);
 
         public double Area(List<int> loop) => GeTess.SignedArea(Flat(loop));
+
+        /// <summary>The pieces on the left and on the right of each side that lies along a segment, in its order.</summary>
+        public IEnumerable<(int Left, int Right)> Along((double X, double Y) from, (double X, double Y) to)
+        {
+            double Run(int corner) => (Points[corner].Flat.X - from.X) * (to.X - from.X) + (Points[corner].Flat.Y - from.Y) * (to.Y - from.Y);
+            var on = Enumerable.Range(0, Points.Count).Where(corner => Distance(Points[corner].Flat, from, to) <= Same).OrderBy(Run).ToList();
+            return on.SelectMany(a => _next[a].Where(b => on.Contains(b) && Run(b) > Run(a)).Select(b => (Region[_cycleOf[(a, b)]], Region[_cycleOf[(b, a)]])));
+        }
 
         /// <summary>The outline of the piece of a cycle and its holes.</summary>
         public IReadOnlyList<(double X, double Y)>[] Loops(int outline) =>

@@ -65,6 +65,66 @@ internal static class FamilyCapEdge
             new FamilyEdgeCopy(extrusion.Id, atEnd, source.Id));
     }
 
+    /// <summary>The line a member of a 3D path stands for when it was picked from an edge between two sides of
+    /// <paramref name="extrusion"/>, which the history gives as 2 and the two profile curves. The curve of the path
+    /// (<paramref name="start"/> to <paramref name="end"/>) must run from one cap to the other through the one corner where
+    /// <paramref name="joints"/> join an end of the one line to an end of the other.
+    /// Null with <paramref name="why"/> otherwise.</summary>
+    internal static (FamilySketchLine Line, FamilySideEdge Edge)? PickSide(FamilyExtrusionRecord extrusion, int edgeTag,
+        IReadOnlyList<FamilySketchLine> lines, IReadOnlyList<FamilySketchJoint> joints, int lineId, int sketchId, int member,
+        double[] start, double[] end, out string? why)
+    {
+        why = $"edge {edgeTag} of {extrusion.Id} is no edge between two straight sides";
+        if (extrusion.Blend != null || Axis(extrusion.PlaneNormal) is not int axis
+            || !extrusion.EdgeHistory.TryGetValue(edgeTag, out var edge) || edge is not [2, var one, var other]
+            || !extrusion.ProfileCurves.TryGetValue(one, out var first) || !extrusion.ProfileCurves.TryGetValue(other, out var second)
+            || first.LineId == second.LineId
+            || lines.FirstOrDefault(line => line.Id == first.LineId) is not { IsStraight: true, Arc: null, Ellipse: null } a
+            || lines.FirstOrDefault(line => line.Id == second.LineId) is not { IsStraight: true, Arc: null, Ellipse: null } b)
+            return null;
+        bool At(double[] point, double[] corner) => Enumerable.Range(0, 3).All(i => i == axis || Math.Abs(point[i] - corner[i]) <= Tolerance);
+        var corners = joints.SelectMany(j => new[] { (j.LineId, j.End, j.OtherLineId, j.OtherEnd), (j.OtherLineId, j.OtherEnd, j.LineId, j.End) })
+            .Where(j => j.Item1 == a.Id && j.Item3 == b.Id && j.Item2 is 0 or 1 && j.Item4 is 0 or 1
+                && At(j.Item2 == 0 ? a.Start : a.End, start) && At(j.Item4 == 0 ? b.Start : b.End, start) && At(end, start))
+            .Select(j => j.Item2).Distinct().ToList();
+        if (corners.Count != 1)
+        {
+            why = $"the curve of edge {edgeTag} of {extrusion.Id} is not at the corner of its sides";
+            return null;
+        }
+        double low = CapAt(extrusion, axis, extrusion.Start), high = CapAt(extrusion, axis, extrusion.End);
+        bool Is(double[] point, double cap) => Math.Abs(point[axis] - cap) <= Tolerance;
+        bool forward = Is(start, low) && Is(end, high), backward = Is(start, high) && Is(end, low);
+        if (forward == backward)
+        {
+            why = $"the curve of edge {edgeTag} of {extrusion.Id} does not run from cap to cap";
+            return null;
+        }
+        why = null;
+        return (new FamilySketchLine(lineId, sketchId, true, start, end) { Member = member },
+            new FamilySideEdge(extrusion.Id, a.Id, corners[0], backward));
+    }
+
+    /// <summary>Whether consecutive curves of a path of edges round a side face of one extrusion meet at one corner of it: the same
+    /// cap, at ends of profile lines that are one or that <paramref name="joints"/> join. A side edge is at the joined end of its
+    /// line on the start cap where the path line starts, on the end cap where it stops, or the other way round.</summary>
+    internal static bool FaceCorners(IReadOnlyList<FamilyProfileCurve> path, bool closed, IReadOnlyDictionary<int, FamilyEdgeCopy> copies,
+        IReadOnlyDictionary<int, FamilySideEdge> sides, IReadOnlyList<FamilySketchJoint> joints)
+    {
+        (int Line, int End, bool Cap) Corner(int id, int end) => sides.TryGetValue(id, out var side)
+            ? (side.Line, side.End, (end == 1) != side.Backward) : (copies[id].SourceLine, end, copies[id].EndCap);
+        for (int i = 0; i + (closed ? 0 : 1) < path.Count; i++)
+        {
+            var (before, after) = (path[i], path[(i + 1) % path.Count]);
+            var (one, two) = (Corner(before.LineId, before.Reversed ? 0 : 1), Corner(after.LineId, after.Reversed ? 1 : 0));
+            if (one.Cap != two.Cap || (one.Line, one.End) != (two.Line, two.End)
+                && !joints.Any(j => j.LineId == one.Line && j.End == one.End && j.OtherLineId == two.Line && j.OtherEnd == two.End
+                    || j.LineId == two.Line && j.End == two.End && j.OtherLineId == one.Line && j.OtherEnd == one.End))
+                return false;
+        }
+        return true;
+    }
+
     /// <summary>The line a member of a 3D path stands for when it was picked from the edge <paramref name="edgeTag"/> of the sweep
     /// <paramref name="sweep"/>, which sweeps a loaded profile along one straight line along an axis. The history gives the edge as
     /// the line of a profile curve on the cap at the start (0) or at the end (1) of that line, or as the corner two curves meet at,

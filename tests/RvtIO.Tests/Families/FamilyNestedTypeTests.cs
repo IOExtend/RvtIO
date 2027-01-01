@@ -676,6 +676,32 @@ public sealed class FamilyNestedTypeTests
         Assert.Equal("underdetermined", refusal!.Code);
     }
 
+    // A length that the loaded family only measures and that no formula reads is given by no one and keeps no type from it.
+    [Fact]
+    public void AMeasuredLengthThatNoFormulaReadsIsLeftOut()
+    {
+        const long Gap = 900;
+        var shape = Shape([(0.5, 3)]);
+        shape = new NestedShape
+        {
+            Link = shape.Link, Model = shape.Model, TypeValues = shape.TypeValues, Types = shape.Types,
+            Formulas = new FamilyFormulas(null!, new WideBlockWalker.Walk(), new Dictionary<long, FamilyFormulas.Row>
+            {
+                [Width] = new(Width, StorageType.Double, null, false, new(9)),
+                [Depth] = new(Depth, StorageType.Double, null, false, new(9)),
+                [Angle] = new(Angle, StorageType.Double, null, false, new(0)),
+                [Caption] = new(Caption, StorageType.String, null, false, new(Text: "a")),
+                [Count] = new(Count, StorageType.Integer, null, false, new(3)),
+                [Gap] = new(Gap, StorageType.Double, null, true, new(2)),
+            }, []),
+        };
+
+        var (values, refusal) = Values(shape, WithWholes(Host((Saved, 0.5)), (HostCount, 3)));
+
+        Assert.Null(refusal);
+        Assert.DoesNotContain(Gap, values!.Keys);
+    }
+
     // Two parameters of the host that give one text of the loaded family give it one only where they give the same.
     [Theory]
     [InlineData(1, true)]

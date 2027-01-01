@@ -288,6 +288,27 @@ public class FamilyStoredFormTests
         Assert.Equal(["", ""], FamilyTypeProgramTests.AssertSame(Kept(follows: false, null), [(Width, 3)], [(Width, 4)]));
     }
 
+    // A measured value given as saved is that of the type only while what it measures stays where it is stored.
+    [SkippableFact]
+    public void ATypeThatMovesWhatAMeasuredParameterMeasuresIsRefusedAsInCSharp()
+    {
+        foreach (var (place, refusal) in new[] { (6, "underdetermined"), (7, "") })
+        {
+            var prepared = Kept(follows: true, null);
+            prepared = prepared with
+            {
+                Model = prepared.Model! with
+                {
+                    Stored = new Dictionary<int, FamilyStoredPlaces>(), Frozen = new Dictionary<int, IReadOnlyList<GeoFace>>(),
+                    Combinations = [], Measured = [new([place], new("underdetermined", "measured"))],
+                },
+                Elements = [50],
+            };
+
+            Assert.Equal(["", refusal], FamilyTypeProgramTests.AssertSame(prepared, [(Width, 3)], [(Width, 4)]));
+        }
+    }
+
     [SkippableFact]
     public void ThePageCanResizeAnAdjacentBoxWithAVerifiedHold()
     {

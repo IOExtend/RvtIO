@@ -21,6 +21,10 @@ internal sealed class FamilyData
     /// <summary>The types of the family; null when the type table was not read exactly.</summary>
     internal RvtFamilyTypes? Types { get; init; }
 
+    /// <summary>The measured parameters that the types of catalogue rows are given as the saved type has them
+    /// (<c>FamilyTypeCatalog</c>).</summary>
+    internal IReadOnlySet<int> AssumedMeasured { get; set; } = new HashSet<int>();
+
     /// <summary>Why <see cref="Types"/> is null for a table that exists.</summary>
     internal string? TypesError { get; init; }
 
@@ -118,6 +122,9 @@ internal sealed record FamilyPreparation(FamilyModel? Model,
     /// <summary>The values of the saved type, which a type gives the instances whose planes, and the sweeps whose profiles, the
     /// model holds as saved (<see cref="FamilyModel.HeldPlanes"/>) or is refused; null for a model that holds none.</summary>
     public IReadOnlyDictionary<long, double>? SavedValues { get; init; }
+
+    /// <summary>The saved type's inputs and its solved positions, used to distinguish witness motion from reconstruction roundoff.</summary>
+    public (IReadOnlyDictionary<long, double> Values, Lazy<double[]?> Positions)? MeasurementBaseline { get; init; }
 
     /// <summary>For each type of the family, by its index, the refusal of a type that gives another text than the saved type to an
     /// input of a plane held as saved (<see cref="FamilyHeldPlane"/>), assigns a combination face material, has refused profile formulas
