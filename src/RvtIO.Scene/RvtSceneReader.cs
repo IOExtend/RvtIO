@@ -751,12 +751,18 @@ public static class RvtSceneReader
     // The type link of a stair run can name another element of its stair; the type of its element record is then the run type.
     // A bar stores the type it is made of, also where it has no type parameter.
     // A rebar container is not of a bar type; the type element found for it is one of its items' or another.
-    private static Element? TypeOf(RvtDocument document, Element element) =>
-        element.RootClassName == "RebarContainer" ? null
-        : element.SceneReinforcement?.SheetTypeId is int sheet && document.GetElement(sheet) is { } sheetType ? sheetType
-        : element.ViewerRebarBars is { BarTypeId: > 0 } ? StoredBarType(document, element)
-        : element.SerializedStairRunInput != null && document.GetElement(element.TypeId) is { SerializedStairRunType: not null } own
-            ? own : document.GetTypeElement(element);
+    private static Element? TypeOf(RvtDocument document, Element element)
+    {
+        // A rebar container takes its container type only: the bar type of its items is not its type.
+        if (element.RootClassName == "RebarContainer")
+            return document.GetTypeElement(element) is { RootClassName: "RebarContainerType" } containerType ? containerType : null;
+        // A stored sheet type is the type of the sheet; one that is missing or of another class is not replaced by another type.
+        if (element.SceneReinforcement?.SheetTypeId is int sheet)
+            return document.GetElement(sheet) is { RootClassName: "FabricSheetType" } sheetType ? sheetType : null;
+        return element.ViewerRebarBars is { BarTypeId: > 0 } ? StoredBarType(document, element)
+            : element.SerializedStairRunInput != null && document.GetElement(element.TypeId) is { SerializedStairRunType: not null } own
+                ? own : document.GetTypeElement(element);
+    }
 
     // The category of the element header is the one Revit shows. The record of a Revit 2022 element can give the one of its class
     // instead: a foundation slab reads as a floor, a wall used as a curtain panel as a wall.
