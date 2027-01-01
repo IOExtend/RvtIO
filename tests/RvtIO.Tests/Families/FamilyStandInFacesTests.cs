@@ -68,6 +68,58 @@ public class FamilyStandInFacesTests
         Assert.Null(FamilyNested.RevolvedFaces(both, Placement(), held, (_, _, _, _) => true, (_, _, _) => true));
     }
 
+    // Revit closes a tiny round shape with patches that repeat a corner, which opens no edge between them.
+    [Fact]
+    public void AHeldFaceThatRepeatsACornerIsStillClosed()
+    {
+        FamilyVariable[] variables = [new(0, true), new(1, true), new(-1, true), new(0, true)];
+        var cylinder = new FamilyRevolution(Turn, [[new(0, 0, 2), new(1, 0, 2), new(1, 0, 3), new(0, 0, 3)]], 2, 1, 0, 0,
+            new Dictionary<FamilyFaceKey, int>(), null, null);
+        double[] positions = [.. variables.Select(variable => variable.Stored)];
+        var held = FamilyRevolutionBuilder.Faces(cylinder, positions, _ => 0);
+        foreach (var face in held.Where(face => Math.Abs(face.Normal[2]) < 0.5))
+            face.Surface = RvtIO.Internal.ExactSurface.Cylinder([0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], 1);
+        held[0].OuterVertices!.Insert(1, held[0].OuterVertices![0]);
+        var solution = Solution(new FamilyModel(variables, [], []) { Revolutions = [cylinder] }) with { Positions = positions };
+
+        Assert.NotNull(FamilyNested.RevolvedFaces(solution, Placement(), held, (_, _, _, _) => true, (_, _, _) => true));
+    }
+
+    // A split edge whose two ends the shell checker keys apart is no repeat, however short it is. The rim lies just above a lattice
+    // midpoint (30480 bins to the foot), so the point 5e-7 ft below it is in the bin under: both adjoining patches take the split.
+    [Fact]
+    public void AShortSplitEdgeWithDistinctLatticeKeysIsStillClosed()
+    {
+        double top = 3 + 0.5 / 30480 + 1e-7;
+        FamilyVariable[] variables = [new(0, true), new(1, true), new(-1, true), new(top, true)];
+        var cylinder = new FamilyRevolution(Turn, [[new(0, 0, 2), new(1, 0, 2), new(1, 0, 3), new(0, 0, 3)]], 2, 1, 0, 0,
+            new Dictionary<FamilyFaceKey, int>(), null, null);
+        double[] positions = [.. variables.Select(variable => variable.Stored)];
+        var held = FamilyRevolutionBuilder.Faces(cylinder, positions, _ => 0);
+        foreach (var face in held.Where(face => Math.Abs(face.Normal[2]) < 0.5))
+            face.Surface = RvtIO.Internal.ExactSurface.Cylinder([0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], 1);
+        var solution = Solution(new FamilyModel(variables, [], []) { Revolutions = [cylinder] }) with { Positions = positions };
+        Assert.NotNull(FamilyNested.RevolvedFaces(solution, Placement(), held, (_, _, _, _) => true, (_, _, _) => true));
+
+        // The vertical edge at the top rim, in every patch that has it, is split 5e-7 ft below the rim.
+        int split = 0;
+        foreach (var face in held)
+        {
+            var ring = face.OuterVertices!;
+            for (int i = 0; i < ring.Count; i++)
+            {
+                var (a, b) = (ring[i], ring[(i + 1) % ring.Count]);
+                bool vertical = a[0] == b[0] && a[1] == b[1] && Math.Abs(a[2] - b[2]) > 0.5;
+                if (!vertical || Math.Max(a[2], b[2]) != top) continue;
+                ring.Insert(i + 1, [a[0], a[1], top - 5e-7]);
+                split++;
+                break;
+            }
+        }
+        Assert.Equal(held.Count(face => face.Normal[2] == 0), split);
+        Assert.NotNull(FamilyNested.RevolvedFaces(solution, Placement(), held, (_, _, _, _) => true, (_, _, _) => true));
+    }
+
     // Several revolutions are told apart by the surfaces the held faces are on: a face on the surfaces of two of them is the face of
     // each, as two forms may share a surface, and a face on those of none is no face of the instance.
     [Fact]

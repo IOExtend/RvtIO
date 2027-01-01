@@ -102,12 +102,12 @@ public sealed class FamilyHeldPlacesTests
         return change == null ? nested : change(nested);
     }
 
-    private static List<FamilyHeldPlaces.Source>? LineSources(FamilyRecords nested)
+    private static List<FamilyHeldPlaces.Source>? LineSources(FamilyRecords nested, bool planesOnly = false)
     {
         var (host, shape, placement) = Setup([[Math.Cos(Turn), Math.Sin(Turn), 0], [-Math.Sin(Turn), Math.Cos(Turn), 0], [0, 0, 1]], Stood);
         var (model, refusal) = FamilyModelBuilder.Build(nested);
         Assert.True(refusal is null, refusal?.Detail);
-        shape = new NestedShape { Link = shape.Link, Model = model!, Formulas = shape.Formulas, TypeValues = shape.TypeValues };
+        shape = new NestedShape { Link = shape.Link, Model = model!, Formulas = shape.Formulas, TypeValues = shape.TypeValues, PlanesOnly = planesOnly };
         host = host with
         {
             Symbols = [host.Symbols![0] with
@@ -129,6 +129,10 @@ public sealed class FamilyHeldPlacesTests
         Assert.Null(source.Variable);
         Assert.Equal(0, source.Stored);
     }
+
+    // A model of the planes alone names no line, so it does not say that the planes holding one stay.
+    [Fact]
+    public void TheStartOfALineIsNotPlacedByThePlanesAlone() => Assert.Null(LineSources(AtOrigin(), planesOnly: true));
 
     // A relation that names one line twice says nothing of a plane: the others still hold the line.
     [Theory]
@@ -295,6 +299,41 @@ public sealed class FamilyHeldPlacesTests
         Assert.Equal(released ? 0 : 1, left.HeldPlanes.Count);
     }
 
+    // A pinned plane stays where it is whatever names it, so a model of the relations alone proves it too, with or without a place
+    // in the host; a computed loaded family gives the offsets itself (Calculate).
+    [Theory]
+    [InlineData(true, true, false, true)]
+    [InlineData(true, true, true, true)]
+    [InlineData(false, true, true, false)]
+    [InlineData(true, false, true, false)]
+    public void APinnedPlaneThatRelationsNameIsReleasedFromAFamilyThatIsNotComputed(bool pinned, bool relationsOnly, bool placed, bool released)
+    {
+        const long PlaneNumber = 3002;
+        var nested = AtOrigin(records => records with
+        {
+            // A centre plane stays by its name, pinned or not.
+            Planes = [.. records.Planes.Select(plane => plane.ElementId == Front ? plane with { Pinned = pinned, ReferenceName = 4 } : plane)],
+            Numbered = new Dictionary<long, int> { [PlaneNumber] = Front },
+        });
+        var (host, shape, placement) = Setup(Stood, Stood);
+        // The plane has a variable, as one that a relation names does.
+        var places = shape.Model.Places.ToDictionary(item => item.Key, item => item.Value);
+        places[(Front, 1)] = shape.Model.Variables.Count;
+        var model = shape.Model with { Variables = [.. shape.Model.Variables, new(0, true)], Places = places };
+        shape = new NestedShape { Link = shape.Link, Model = model, Formulas = shape.Formulas, TypeValues = shape.TypeValues, RelationsOnly = relationsOnly };
+        host = host with
+        {
+            Symbols = [host.Symbols![0] with { PlaneNumbers = new Dictionary<int, long> { [CentreFrontBack] = PlaneNumber } }],
+        };
+        var document = new NestedFamilyData(shape.Link, new FamilyData { Elements = [], Records = nested }, shape.Formulas);
+        var family = new FamilyData { Elements = [], Records = host, Nested = [document] };
+        var holding = new FamilyModel([], [], []) { HeldPlanes = [Held(axis: 0)], Placements = placed ? [placement] : [] };
+
+        var left = FamilyHeldPlaces.WithoutFixedOrigins(holding, family, new RvtFamilyTypes(0, [new("T", [])]), _ => shape);
+
+        Assert.Equal(released ? 0 : 1, left.HeldPlanes.Count);
+    }
+
     // An end of a line away from its origin is no place the loaded family is asked for: it stays held as saved.
     [Fact]
     public void AnEndOfALineIsNotTakenForTheWholeLine()
@@ -304,6 +343,61 @@ public sealed class FamilyHeldPlacesTests
 
         Assert.NotNull(FamilyHeldPlaces.Sources(host, placement, held, shape, LoadedRecords()));
         Assert.Null(FamilyHeldPlaces.Sources(host, placement, held with { Offsets = [held.Offsets[0] with { End = 1 }] }, shape, LoadedRecords()));
+    }
+
+    // A plane the model gives no variable stays where it is only when every relation was read to say so.
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void APlaneThatTheRelationsAmongPlanesAloneDoNotPlaceIsNotFound(bool planesOnly, bool found)
+    {
+        var (host, shape, placement) = Setup(Stood, Stood);
+        var model = shape.Model with
+        {
+            Places = shape.Model.Places.Where(item => item.Key != (CentreFrontBack, 1)).ToDictionary(item => item.Key, item => item.Value),
+        };
+        shape = new NestedShape { Link = shape.Link, Model = model, Formulas = shape.Formulas, TypeValues = shape.TypeValues, PlanesOnly = planesOnly };
+
+        Assert.Equal(found, FamilyHeldPlaces.Sources(host, placement, Held(axis: 0), shape, LoadedRecords()) != null);
+    }
+
+    // A level stays where it is whether or not it is pinned, so the relations among the planes alone need not name it. A
+    // reference plane none of them names is taken only where it is pinned, though its name keeps it in every type.
+    [Theory]
+    [InlineData("Level", 0, false, true)]
+    [InlineData("RefPlane", 12, true, true)]
+    [InlineData("RefPlane", 1, false, false)]
+    public void APlaneNoRelationAmongPlanesNamesIsTakenOnlyWhereItCannotMove(string className, int name, bool pinned, bool taken)
+    {
+        const int Unnamed = 90, Tag = 20;
+        const long Number = 3002;
+        var nested = SyntheticFamily.Leaf();
+        nested = nested with
+        {
+            Planes = [.. nested.Planes, new(Unnamed, className, name, [0, 0, 1], [0, 0, 1], Pinned: pinned)],
+            Numbered = new Dictionary<long, int> { [Number] = Unnamed },
+        };
+        var (host, shape, placement) = Setup(Stood, Stood);
+        host = host with
+        {
+            Symbols = [host.Symbols![0] with
+            {
+                Planes = new Dictionary<int, FamilyLocalPlane> { [Tag] = new([0, 0, 1], [0, 0, 1]) },
+                PlaneNumbers = new Dictionary<int, long> { [Tag] = Number },
+            }],
+        };
+        var (model, refusal) = FamilyModelBuilder.Build(nested);
+        Assert.True(refusal is null, refusal?.Detail);
+        shape = new NestedShape { Link = shape.Link, Model = model!, Formulas = shape.Formulas, TypeValues = shape.TypeValues, PlanesOnly = true };
+        var held = new FamilyHeldPlane(Instance, [], $"plane {Tag} of instance {Instance} measured by 1") { Offsets = [new(Tag, 2, 0, 0)] };
+
+        var sources = FamilyHeldPlaces.Sources(host, placement, held, shape, nested);
+
+        Assert.Equal(taken, sources != null);
+        if (sources == null) return;
+        var source = Assert.Single(sources);
+        Assert.Equal(1, source.Stored);
+        Assert.Null(source.Variable);
     }
 
     private static FamilyRecords LoadedRecords() => SyntheticFamily.Leaf();

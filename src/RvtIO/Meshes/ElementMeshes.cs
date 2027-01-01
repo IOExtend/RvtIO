@@ -318,9 +318,28 @@ public static class ElementMeshes
     public static RvtFamilyTypeMeshes ComputeFamilyType(RvtDocument document, int typeIndex, bool smooth)
     {
         ArgumentNullException.ThrowIfNull(document);
-        int facetsPerTurn = smooth ? SmoothFacets : 0;
         if (document.RawData.Family is not { Types: { } types } family || typeIndex < 0 || typeIndex >= types.Types.Count)
             throw new ArgumentOutOfRangeException(nameof(typeIndex), typeIndex, "The document has no family type of this index.");
+        return Compute(document, family, types, typeIndex, smooth);
+    }
+
+    /// <summary>The shape of a family file in the type of the row <paramref name="rowIndex"/> of
+    /// <see cref="RvtDocument.FamilyCatalogTypes"/>, computed as <see cref="ComputeFamilyType(RvtDocument, int, bool)"/> computes a
+    /// stored type, or why it is not computed.</summary>
+    /// <exception cref="ArgumentNullException"><paramref name="document"/> is null.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">The document has no catalogue row of that index.</exception>
+    public static RvtFamilyTypeMeshes ComputeCatalogType(RvtDocument document, int rowIndex, bool smooth = false)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        if (document.RawData.FamilyCatalog is not { Types: { } rows } catalog || rowIndex < 0 || rowIndex >= rows.Count)
+            throw new ArgumentOutOfRangeException(nameof(rowIndex), rowIndex, "The document has no catalogue row of this index.");
+        if (rows[rowIndex].Refusal is { } refused) return new(null, refused);
+        return Compute(document, catalog.Data!, catalog.Data!.Types!, catalog.TypeIndex[rowIndex], smooth);
+    }
+
+    private static RvtFamilyTypeMeshes Compute(RvtDocument document, FamilyData family, RvtFamilyTypes types, int typeIndex, bool smooth)
+    {
+        int facetsPerTurn = smooth ? SmoothFacets : 0;
         var prepared = family.Prepared ??= PrepareFamily(document, family, types);
         if (prepared.Refusal is { } refused) return new(null, refused);
         var computed = ComputeShape(prepared, family.Records, ValuesIn(prepared, types, typeIndex), face => MaterialOf(document, face),
@@ -341,17 +360,52 @@ public static class ElementMeshes
     {
         ArgumentNullException.ThrowIfNull(document);
         ArgumentNullException.ThrowIfNull(typeIndexes);
-        if (!(unitsPerFoot > 0 && double.IsFinite(unitsPerFoot)))
-            throw new ArgumentOutOfRangeException(nameof(unitsPerFoot), unitsPerFoot, "Not a positive number.");
+        ThrowUnlessPositive(unitsPerFoot);
         if (document.RawData.Family is not { Types: { } types } family
             || typeIndexes.Any(index => index < 0 || index >= types.Types.Count))
             throw new ArgumentOutOfRangeException(nameof(typeIndexes), "The document has no family type of an index.");
+        return Programmed(document, family, types, typeIndexes, unitsPerFoot, null);
+    }
+
+    /// <summary>What a page needs to compute the types of the rows <paramref name="rowIndexes"/> of
+    /// <see cref="RvtDocument.FamilyCatalogTypes"/> itself, as <see cref="BuildFamilyTypeProgram"/> does for stored types. The page
+    /// numbers the types as <paramref name="rowIndexes"/> lists them; a refused row is refused there with its refusal.</summary>
+    /// <exception cref="ArgumentNullException"><paramref name="document"/> or <paramref name="rowIndexes"/> is null.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">The document has no catalogue row of one of the indexes, or
+    /// <paramref name="unitsPerFoot"/> is not a positive number.</exception>
+    public static RvtFamilyTypeProgram BuildCatalogTypeProgram(RvtDocument document, IReadOnlyList<int> rowIndexes, double unitsPerFoot)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        ArgumentNullException.ThrowIfNull(rowIndexes);
+        ThrowUnlessPositive(unitsPerFoot);
+        if (document.RawData.FamilyCatalog is not { Types: { } rows } catalog
+            || rowIndexes.Any(index => index < 0 || index >= rows.Count))
+            throw new ArgumentOutOfRangeException(nameof(rowIndexes), "The document has no catalogue row of an index.");
+        // Without a row that was read there is nothing to compute: the refusal of the first one says why.
+        if (catalog.Data is not { Types: { } types } family)
+            return new(null, [], [], rowIndexes.Count > 0 ? rows[rowIndexes[0]].Refusal : new("not-computed"));
+        // A refused row takes the place of the saved type in the data and is refused by its own refusal.
+        return Programmed(document, family, types,
+            [.. rowIndexes.Select(row => catalog.TypeIndex[row] is >= 0 and var at ? at : types.CurrentIndex)], unitsPerFoot,
+            [.. rowIndexes.Select(row => rows[row].Refusal)]);
+    }
+
+    private static void ThrowUnlessPositive(double unitsPerFoot)
+    {
+        if (!(unitsPerFoot > 0 && double.IsFinite(unitsPerFoot)))
+            throw new ArgumentOutOfRangeException(nameof(unitsPerFoot), unitsPerFoot, "Not a positive number.");
+    }
+
+    private static RvtFamilyTypeProgram Programmed(RvtDocument document, FamilyData family, RvtFamilyTypes types,
+        IReadOnlyList<int> typeIndexes, double unitsPerFoot, IReadOnlyList<RvtFamilyRefusal?>? refusals)
+    {
         var prepared = family.Prepared ??= PrepareFamily(document, family, types);
         if (prepared.Refusal is { } refused) return new(null, [], [], refused);
         Func<GeoFace, int> materialOf = face => MaterialOf(document, face);
         IReadOnlyList<IReadOnlyDictionary<long, double>> values = [.. typeIndexes.Select(index => ValuesIn(prepared, types, index))];
         // The page computes each type; one that may be the shape the file stores falls back to it where the model refuses it.
         var (fromStored, stored) = MayBeStored(prepared, types, family.Records, typeIndexes, values, materialOf);
+        if (refusals != null) fromStored = [.. fromStored.Select((maybe, at) => maybe && refusals[at] == null)];
         string? storedData = null;
         IReadOnlyList<int> storedMaterials = [];
         if (stored != null)
@@ -360,7 +414,7 @@ public static class ElementMeshes
                 unitsPerFoot, SmoothFacets);
         var (data, materials) = FamilyTypeProgram.Describe(prepared, family.Records, values, materialOf,
             id => IsMaterial(document, id), unitsPerFoot, SmoothFacets,
-            [.. typeIndexes.Select(index => prepared.MovedTexts.ElementAtOrDefault(index))], storedData, fromStored);
+            [.. typeIndexes.Select((index, at) => refusals?[at] ?? prepared.MovedTexts.ElementAtOrDefault(index))], storedData, fromStored);
         return new(data, prepared.Elements, [.. materials.Union(storedMaterials).Order()], null);
     }
 
@@ -685,6 +739,11 @@ public static class ElementMeshes
         return result;
     }
 
+    /// <summary>The faces an instance taken from the file has: its curved ones refined where drawn smooth and the instance is one
+    /// to cut finer (<see cref="CarriedInstance.Cut"/>).</summary>
+    internal static IReadOnlyList<GeoFace> KeptFaces(CarriedInstance instance, bool smooth) =>
+        smooth && instance.Cut ? SurfaceRefinement.Refine(instance.Faces) : instance.Faces;
+
     /// <summary>The triangles of an instance taken from the file, where the file has it; smooth as the saved shape of a family
     /// is drawn.</summary>
     internal static (List<TriangleMesh> Meshes, int Failed) CarriedMeshes(CarriedInstance instance, Func<GeoFace, int> materialOf,
@@ -740,6 +799,9 @@ public static class ElementMeshes
                 && FamilyContent.Classify(fact).Kind == FamilyContentKind.Excluded))
             return new(new FamilyModel([new(0, true)], [], []), new Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>(), [], null);
         var modelled = Modelled(document.RawData, face => MaterialOf(document, face), family, types);
+        // The model holds no face of a drawing that only the shape as saved takes.
+        if (modelled.Refusal == null && family.DrawingFaces.Count > 0)
+            modelled = new(null, null, [], new("unsupported-construct", "imported drawing with filled faces"));
         // Where the model refuses the saved type, the types shaped as saved are the shape the file stores and the others keep the
         // refusal.
         if (modelled.Refusal != null) return AsSaved(document, family, types, modelled.Refusal) ?? modelled;
@@ -819,9 +881,11 @@ public static class ElementMeshes
     /// material is not known to do so (<see cref="Switches"/>, <see cref="Finishes"/>).</summary>
     private static FamilyPreparation? SavedShape(RvtDocument document, FamilyData family, RvtFamilyTypes types)
     {
-        if (!family.ElementRecordsRead || family.Records is not { } records) return null;
-        // There have to be types to switch between; the saved type is not shaped as saved where what the family reads is unknown.
-        if (types.Types.Count < 2 || !ShapedAsSaved(types, records, types.CurrentIndex)) return null;
+        // A drawing with filled faces counts as not read everywhere but here, where its faces are added as the file has them.
+        if (!family.ElementRecordsRead && family.DrawingFaces.Count == 0 || family.Records is not { } records) return null;
+        // There have to be types to switch between, unless a filled drawing is what the family shows: its faces are the same in the one
+        // saved type. The saved type is not shaped as saved where what the family reads is unknown.
+        if (types.Types.Count < 2 && family.DrawingFaces.Count == 0 || !ShapedAsSaved(types, records, types.CurrentIndex)) return null;
         var (listed, hidden, gaps) = FamilyElements(document.RawData, family);
         if (gaps.Length > 0) return null;
         if (Switches(records, types, family.Elements, listed.Select(item => item.Element.Id).ToHashSet(), hidden)
@@ -838,12 +902,27 @@ public static class ElementMeshes
             // No type gives it anything, so none is refused with this. Faces read without the stored points of their circles
             // are not cut finer: the cut can open them, and the shape here has to stay the one of the file.
             carried[element.Id] = new(faces, new Dictionary<long, double?>(), new("unsupported-construct", $"element {element.Id}"),
-                Cut: document.RawData.FineCircularEdges && element.RootClassName != FamilyRules.ImportClass);
+                Cut: document.RawData.FineCircularEdges && element.RootClassName != FamilyRules.ImportClass,
+                Drawing: element.RootClassName == FamilyRules.ImportClass);
         }
         if (Finishes(records, types, family.Elements, carried.ToDictionary(pair => pair.Key, pair => pair.Value.Faces),
                 face => MaterialOf(document, face)) is not { } finishes) return null;
         foreach (var (id, parameter) in finishes) carried[id] = carried[id] with { Material = parameter };
-        int[] elements = [.. listed.Select(item => item.Element.Id)];
+        MeshBuilder? fill = null;
+        foreach (var (id, drawn) in family.DrawingFaces)
+        {
+            // A parameter that shows, hides or paints the drawing is not followed.
+            if (records.Associations.Any(association => association.ElementId == id)) return null;
+            // Triangulation may accept a negligible polygon without drawing it. A saved fill must produce triangles in both outputs.
+            fill ??= new MeshBuilder(0);
+            foreach (var face in drawn)
+            {
+                fill.Reset(0);
+                if (!AppendFace(face, fill) || fill.Indices.Count == 0) return null;
+            }
+            carried[id] = new(drawn, new Dictionary<long, double?>(), new("unsupported-construct", $"imported drawing {id}"), Cut: false, Drawing: true);
+        }
+        int[] elements = [.. listed.Select(item => item.Element.Id).Union(family.DrawingFaces.Keys)];
         // Each element stands where the file has it: the one variable is the place of them all, and nothing moves it.
         var model = new FamilyModel([new(0, true)], [], [])
         {
@@ -1080,13 +1159,17 @@ public static class ElementMeshes
         var cutting = model.CutForms.Values.SelectMany(ids => ids).ToHashSet();
         foreach (var placement in model.Placements)
         {
-            // An imported drawing is the same in every type that shows it; so is a model text, whose words no parameter gives.
+            // An imported drawing or a free form is the same in every type that shows it; so is a model text, whose words no parameter gives.
             bool text = records.Texts.Any(item => item.Id == placement.ElementId);
             if (text || records.Imports?.Contains(placement.ElementId) == true)
             {
-                var drawing = new RvtFamilyRefusal("unsupported-construct", $"{(text ? "model text" : "imported drawing")} {placement.ElementId}");
+                string kind = text ? "model text" : records.FreeForms.Contains(placement.ElementId) ? "free form" : "imported drawing";
+                var drawing = new RvtFamilyRefusal("unsupported-construct", $"{kind} {placement.ElementId}");
                 if (!storedFaces.TryGetValue(placement.ElementId, out var drawn)) return No(drawing);
-                carried[placement.ElementId] = new(drawn, new Dictionary<long, double?>(), drawing, Cut: false);
+                // A free form is cut finer as any other form of the family is.
+                carried[placement.ElementId] = new(drawn, new Dictionary<long, double?>(), drawing,
+                    Cut: info.FineCircularEdges && records.FreeForms.Contains(placement.ElementId),
+                    Drawing: !records.FreeForms.Contains(placement.ElementId));
                 continue;
             }
             var families = records.Symbols!.Where(symbol => symbol.Id == placement.SymbolId || symbol.Id == placement.MasterSymbolId)
@@ -1123,7 +1206,7 @@ public static class ElementMeshes
             if (state == null && shape.Shape != null) unmatched[placement.ElementId] = shape.Shape;
             if (state != null)
             {
-                computed[placement.ElementId] = FamilyNested.WithStyleOfCategory(state, data.Data.Records!) with
+                computed[placement.ElementId] = FamilyNested.WithStyleOfCategory(state, data.Data.Records!, info.GraphicsStyles) with
                 {
                     Variants = Variants(placement, records, types, family, familyId,
                         CutOrJoined(family, placement.ElementId) ? null : state.Shape, info, materialOf),
@@ -1156,7 +1239,7 @@ public static class ElementMeshes
         // An instance no type shows is neither computed nor carried: its loaded family is read only for the planes of it that are held.
         foreach (var held in model.HeldPlanes.Where(plane => plane.Offsets.Count > 0 && model.Placements.All(item => item.ElementId != plane.ElementId)))
             if (FamilyHeldPlaces.UnshownDocument(family, records, held.ElementId) is { } hiddenData
-                && FamilyNested.Prepare(hiddenData, info, materialOf).Shape is { } hiddenShape)
+                && (FamilyNested.Prepare(hiddenData, info, materialOf).Shape ?? FamilyNested.PreparePlanes(hiddenData)) is { } hiddenShape)
                 unmatched[held.ElementId] = hiddenShape;
         prepared = prepared with { Nested = computed, Carried = carried };
         // A form cut by instances is stored cut: the cut they make must be the stored one.
@@ -1194,12 +1277,12 @@ public static class ElementMeshes
                             .ToDictionary(item => item.Key, item => item.Face));
                     else if (shape != null
                         && (family.Nested ?? []).Where(item => item.Link.HostFamilyId == familyId).ToList() is [var saved]
-                        && FamilyNested.Swapped(other, shape, saved, data, symbol, placement, records, materialOf) is { } swapped)
+                        && FamilyNested.Swapped(other, shape, saved, data, symbol, placement, records, info.GraphicsStyles) is { } swapped)
                     {
                         var standing = placement with { SymbolId = symbolId, MasterSymbolId = symbolId };
                         variants[symbolId] = FamilyNested.WithStyleOfCategory(new(swapped, swapped.Matched
                                 .GroupBy(face => (face.ElementId, face.Key)).ToDictionary(group => group.Key, group => group.First().Face))
-                            { Given = FamilyNested.GivenByHost(swapped, standing, records) }, data.Data.Records!);
+                            { Given = FamilyNested.GivenByHost(swapped, standing, records) }, data.Data.Records!, info.GraphicsStyles);
                     }
                 }
         return variants;
@@ -1272,6 +1355,28 @@ public static class ElementMeshes
             {
                 var moved = FamilyNested.Place(placement.Basis, placed.Origin, face.Normal, face.OuterVertices!, face.InnerVertices);
                 moved.RenderStyleId = face.RenderStyleId;
+                moved.GeometryStyle = face.GeometryStyle;
+                moved.NestedRenderStyleId = face.NestedRenderStyleId;
+                nestedFaces.Add(moved);
+            }
+        }
+        foreach (var (inner, carried, finish) in instance.Shape.Kept)
+        {
+            if (!IsShown(inner, placed.Values)) continue;
+            int chosen = 0;
+            if (finish is long parameter)
+            {
+                if (!placed.Values.TryGetValue(parameter, out double given)) return null;
+                chosen = (int)given;
+            }
+            var stored = instance.Shape.Inner!.Prepared.Model!.Variables;
+            double[] by = [.. inner.Origin.Select(variable => placed.Positions[variable] - stored[variable].Stored)];
+            double[] Shift(double[] point) => [point[0] + by[0], point[1] + by[1], point[2] + by[2]];
+            foreach (var face in KeptFaces(carried, facetsPerTurn > 0))
+            {
+                var moved = FamilyNested.Place(placement.Basis, placed.Origin, face.Normal, [.. face.OuterVertices!.Select(Shift)],
+                    face.InnerVertices?.Select(ring => ring.Select(Shift).ToList()).ToList());
+                moved.RenderStyleId = finish == null ? face.RenderStyleId : chosen;
                 moved.GeometryStyle = face.GeometryStyle;
                 moved.NestedRenderStyleId = face.NestedRenderStyleId;
                 nestedFaces.Add(moved);
@@ -1705,6 +1810,11 @@ public static class ElementMeshes
     internal static bool DropsUntakenNodes(IReadOnlyList<GeoFace> faces, bool hasGhostNodes) =>
         !hasGhostNodes && faces.Any(face => face.HasTakenNode);
 
+    /// <summary>Whether a display face contributes to the mesh before triangulation.</summary>
+    internal static bool IsDrawnFace(GeoFace face, bool dropUntakenNodes) =>
+        !face.EarlierState && !(dropUntakenNodes && face.GeometryNode < 0)
+        && (!face.VoidForm || !dropUntakenNodes && face.VoidFormForUntakenNode);
+
     /// <summary>The drawable elements (see <see cref="ElementMeshes"/>) in document order, each with the geometry that is its body:
     /// the geometry of its computed symbol for a void helper that has one, its own geometry otherwise (null in a document whose
     /// geometry was not decoded).</summary>
@@ -1877,8 +1987,7 @@ public static class ElementMeshes
         foreach (var source in faces)
         {
             var face = source.DisplayFace;
-            if (dropUntakenNodes && face.GeometryNode < 0 || face.EarlierState
-                || face.VoidForm && (dropUntakenNodes || !face.VoidFormForUntakenNode)) continue;
+            if (!IsDrawnFace(face, dropUntakenNodes)) continue;
             int material = materialOf(face);
             if (first == null)
             {

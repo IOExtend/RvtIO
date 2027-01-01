@@ -364,14 +364,31 @@ internal class ParsingState : JsonReadFacts
     /// noted when <see cref="ReleaseRecordWalkTables"/> drops the records. Null while the records are kept.</summary>
     internal HashSet<uint>? WallFunctionBodyFallbacks { get; private set; }
 
+    private double? releasedProjectBasePointElevation;
+
+    /// <summary>The internal Z of the project base point as a source read of the geometry decoded it, where the table of the
+    /// base points is not filled. Null when that read did not reach the point.</summary>
+    internal double? SourceProjectBasePointElevation { get; set; }
+
+    /// <summary>The decoded internal Z of the project base point, or null when it is unknown.</summary>
+    internal double? ProjectBasePointElevation()
+    {
+        if (releasedProjectBasePointElevation is double elevation) return elevation;
+        foreach (var (id, point) in BasePointCoordinates)
+            if (Records.TryGetValue(id, out var record) && record.CategoryId == (int)BuiltIns.BuiltInCategory.OST_ProjectBasePoint)
+                return point.Internal is { Length: >= 3 } at && double.IsFinite(at[2]) ? at[2] : null;
+        return null;
+    }
+
     /// <summary>Drops the tables of the record walk that the finalization does not read: the strings of the records, the
     /// records themselves, and the ids and routes the walk used to choose what to read. The names of the parameter definitions
-    /// and the one fact the finalization reads from the records are kept. Only for a read that keeps no state after it returns,
-    /// once every element is built and when no second finalization follows. <paramref name="wallFunctionFallbacks"/>: the same
-    /// fact of the records that went before.</summary>
+    /// and the facts the finalization reads from the records are kept. Only for a read that keeps no state after it returns,
+    /// once every element is built and when no second finalization follows. <paramref name="wallFunctionFallbacks"/>: the
+    /// walls that the records which went before noted.</summary>
     internal void ReleaseRecordWalkTables(HashSet<uint>? wallFunctionFallbacks = null)
     {
         SceneParameterNames ??= Parsing.ElementBuilder.CollectParameterDefinitionNames(this);
+        releasedProjectBasePointElevation = ProjectBasePointElevation();
         WallFunctionBodyFallbacks = Parsing.ElementBuilder.WallFunctionBodyFallbacks(this);
         if (wallFunctionFallbacks != null) WallFunctionBodyFallbacks.UnionWith(wallFunctionFallbacks);
         ElemStrings = new();
@@ -523,6 +540,8 @@ internal class ParsingState : JsonReadFacts
         OwnWallCutoutSteps { get; } = new();
     public Dictionary<uint, (int[] Instances, CurveDriverData Axis, int CrossSection)> OwnSourceWallPrimaryCuts { get; } = new();
     public Dictionary<uint, double> OwnSourceBasicWallWidths { get; } = new();
+    /// <summary>Wall types whose width in <see cref="OwnSourceBasicWallWidths"/> spans a grid with wall sweeps.</summary>
+    public HashSet<uint> OwnSourceSweptBasicWallTypes { get; } = new();
     public Dictionary<uint, string> OwnSourceIfcSymbolNames { get; } = new();
     /// <summary>Profile helper cell of each own wall root (<see cref="TfBlockDeserializer.ExtractOwnWallHelperInput"/>);
     /// a repeated root block clears the value.</summary>
@@ -555,6 +574,10 @@ internal class ParsingState : JsonReadFacts
     /// <summary>The wall types whose vertical region grid has a boundary left of the origin: the extent of the grid from the origin.
     /// <see cref="BasicWallTypeThicknessFeet"/> holds the extent of the whole grid.</summary>
     internal Dictionary<uint, double> WallTypeLayerGridWidthFeet { get; } = new();
+
+    /// <summary>The extent of the whole vertical region grid of a wall type whose grid has wall sweeps. Its boundaries can be those of the
+    /// sweeps, so it is no thickness of the type.</summary>
+    internal Dictionary<uint, double> WallTypeSweptGridWidthFeet { get; } = new();
 
     /// <summary>Wall function enum extracted from classIdx=0x00012100 blocks at offset 0x18.
     /// Values: 0=Interior, 1=Exterior, 2=Foundation, 3=Retaining, 4=Soffit, 5=CoreShaft.</summary>
@@ -689,7 +712,7 @@ internal class ParsingState : JsonReadFacts
 
     /// <summary>Own wall-root (SWall/ArcWall) top-attachment source: every root counts;
     /// an unreadable root records null. Duplicates clear the value.</summary>
-    public Dictionary<uint, (int BlockCount, bool? JoinedToTop, int[]? Targets)> WallJoinedToTop { get; } = new();
+    public Dictionary<uint, (int BlockCount, bool? JoinedToTop, int[]? Targets, bool? JoinedToBase)> WallJoinedToTop { get; } = new();
 
     /// <summary>Control joins of each wall's own driver
     /// (<see cref="Parsing.TfBlockDeserializer.ExtractWallEndJoins"/>); null when the block is
@@ -719,8 +742,10 @@ internal class ParsingState : JsonReadFacts
     public Dictionary<uint, int> HostTypeVariableLayerIndices { get; } = new();
     public Dictionary<uint, (int Exterior, int Interior)> HostTypeShellLayers { get; } = new();
 
-    // Named m_coarseScaleFillPatternElemId / m_coarseScaleFillColor of a wall type's compound structure.
-    public Dictionary<uint, (int PatternId, int Color)> HostTypeCoarseFills { get; } = new();
+    // Named fields of a host type and its compound structure (coarse-scale fill, wrapping, analytical properties).
+    public Dictionary<uint, HostTypeFields> HostTypeFields { get; } = new();
+    // Independent of the fill metadata; a validated empty structure still has a Scene thickness.
+    internal Dictionary<uint, double?> SceneCeilingTypeThicknessFeet { get; } = new();
 
     /// <summary>Exact name source from an element's own 0xFFFF0200 block.
     /// The continuous stream walk records every such block so consumers can require a
@@ -770,6 +795,10 @@ internal class ParsingState : JsonReadFacts
     /// both its project-internal position and its transformed shared-coordinate position.</summary>
     public Dictionary<uint, (double[] Internal, double[] Shared)> BasePointCoordinates { get; } = new();
 
+    /// <summary>The volume at the Medium detail level of the framing members and columns that have their own geometry there,
+    /// null where unknown, and whether that geometry is a placed symbol.</summary>
+    public Dictionary<int, (double? Volume, bool PlacedSymbol)> MediumMemberVolumes { get; } = new();
+
     /// <summary>Project locations (GeoLocation, class 2070) by element id: row-major Trf matrix,
     /// Trf origin (feet) and the id of the GeoSite symbol. A later block of an element replaces an earlier one.</summary>
     internal Dictionary<uint, (double[] Rotation, double[] Origin, int SymbolId)> GeoLocations { get; } = new();
@@ -807,6 +836,9 @@ internal class ParsingState : JsonReadFacts
     public IReadOnlyDictionary<int, GraphicalColumnSchedule>? GraphicalColumnSchedules { get; set; }
     public IReadOnlyDictionary<int, GraphicalColumnPlacement>? GraphicalColumnPlacements { get; set; }
     public (List<Model.GridAxis> Paths, HashSet<int> Members)? GridAxes { get; set; }
+
+    /// <summary>The straight grids a source-schema read found, which gets no datum from the byte walk.</summary>
+    public IReadOnlyDictionary<int, (string Name, double[] Start, double[] End)>? SourceGridLines { get; set; }
 
     /// <summary>Datum plane of a Level block (class 2299): envelope, origin and X / Y vectors (feet).
     /// Null when the block did not decode; a repeated block clears it.</summary>
@@ -895,6 +927,7 @@ internal class ParsingState : JsonReadFacts
         && root.BlockCount == 1 && root.ClassId is ushort cls && TfBlockDeserializer.IsSubclassOf(cls, 2870);
     public Dictionary<uint, (int BlockCount, int? StairId)> RailingStairHostRoots { get; } = new();
     public Dictionary<uint, (int BlockCount, Parsing.TfBlockDeserializer.StairRunInput? Input)> StairRunInputRoots { get; } = new();
+    public Dictionary<uint, (int BlockCount, Parsing.TfBlockDeserializer.StairLandingInput? Input)> StairLandingInputRoots { get; } = new();
     public Dictionary<uint, (int Count, TfBlockDeserializer.LegacyStairRoot? Root)> LegacyStairRoots { get; } = new();
     public Dictionary<uint, (int Count, TfBlockDeserializer.LegacyStairSymbol? Symbol)> LegacyStairSymbols { get; } = new();
     public Dictionary<uint, (int BlockCount, Parsing.TfBlockDeserializer.StairNameParameters? Input)> StairNameParameterRoots { get; } = new();

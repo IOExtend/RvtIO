@@ -143,6 +143,28 @@ public class SceneGridPathTests
         else Assert.Equal(new[] { 201, 202 }, members.Order());
     }
 
+    [Fact]
+    public void AStraightGridKeepsItsSourceLine()
+    {
+        var reader = new GridAxisReader(GridSchema(false), new Dictionary<Guid, SchemaField[]?>());
+        using var bytes = new MemoryStream();
+        using var w = new BinaryWriter(bytes);
+        w.Write((ushort)5);
+        w.Write(400);
+        Text(w, "Straight");
+        Pointer(w, 7); Pointer(w, 7); Pointer(w, 0);
+        double[] surface = [0, -1, 10, 1, 1, 2, 0, 1, 0, 0];
+        foreach (double _ in surface) w.Write(0.0);
+        foreach (double value in surface) w.Write(value);
+        reader.Read(400, bytes.ToArray(), 0, (int)bytes.Length, 5);
+        reader.Build();
+
+        var line = reader.StraightLines[400];
+        Assert.Equal("Straight", line.Name);
+        Assert.Equal(new double[] { 1, 2, 0 }, line.Start);
+        Assert.Equal(new double[] { 11, 2, 0 }, line.End);
+    }
+
     private static Element LineElement(int id, string name) => new()
     {
         Id = id, Name = name, CategoryId = -2000220,

@@ -1,3 +1,4 @@
+using RvtIO.Families;
 using RvtIO.Internal;
 using RvtIO.Parsing;
 using Xunit;
@@ -318,10 +319,12 @@ public class NativeGRepReaderTests
     }
 
     [Theory]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    [InlineData(true, true)]
-    public void DetailHeadersPreserveAlternativeLookupAndMergedPlacements(bool coarse, bool medium)
+    [InlineData(true, false, true)]
+    [InlineData(false, true, true)]
+    [InlineData(true, true, true)]
+    [InlineData(false, false, true)]
+    [InlineData(false, false, false)]
+    public void DetailHeadersPreserveAlternativeLookupAndMergedPlacements(bool coarse, bool medium, bool conditional)
     {
         var detail = new GRepData { Instances = [new() { SymbolElemId = 31 }] };
         var geometry = new GRepData
@@ -330,6 +333,7 @@ public class NativeGRepReaderTests
             Faces = [new() { RenderStyleId = 12, Vertices = [[0, 1, 2]] }],
             Coarse = coarse ? detail : null,
             Medium = medium ? detail with { } : null,
+            HasDetailLevelAlternatives = conditional,
         };
         using var scratch = new MemoryStream();
         var backing = new PartitionChunks.Backing(scratch);
@@ -358,6 +362,8 @@ public class NativeGRepReaderTests
         Assert.Equal(1, batch.Deferred);
         Assert.Equal(coarse, blocks.HasDetailAlternative(19, GRepBlockStore.DetailAlternatives.Coarse, []));
         Assert.Equal(medium, blocks.HasDetailAlternative(19, GRepBlockStore.DetailAlternatives.Medium, []));
+        // A Fine-only worker does not build the alternative, but its header still rules out using Fine at Medium.
+        Assert.Equal(conditional, blocks.HasDetailAlternative(19, GRepBlockStore.DetailAlternatives.Conditional, []));
         Assert.False(blocks.HasDetailAlternative(19, GRepBlockStore.DetailAlternatives.CoarseQuantities, []));
         BlockParser.ApplyGRepBlock(blocks, 19, new() { Instances = [new() { SymbolElemId = 22 }] }, null, 0);
         var replay = blocks[19];
@@ -769,6 +775,12 @@ public class NativeGRepReaderTests
             edge => { Assert.Equal(1, edge.FaceSide); Assert.Equal(new NativeGRepReader.Uv(4, 6), edge.Points[1]); },
             edge => Assert.Equal(62u, edge.Handle));
 
+        var ids = new ElementIdMap([]);
+        int localStyle = ids.Key(style);
+        double[] identity = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
+        Assert.Null(Assert.Single(FamilyRecordReader.FilledFaces(geometry, 1, identity)!).NestedRenderStyleId);
+        Assert.Equal(localStyle, Assert.Single(FamilyRecordReader.FilledFaces(geometry, 1, identity, ids)!).NestedRenderStyleId);
+
         void Pointer(uint handle, ushort type) { writer.Write(handle); writer.Write(type); }
 
         void Edge(int side, uint next, uint previous, (double U, double V) start, (double U, double V) end,
@@ -986,5 +998,29 @@ public class NativeGRepReaderTests
         var replayed = new BrowserGRepWire(decoded.Encoding).ReadRecord(0, decoded.Encoding.Length);
         Assert.Equal(20, replayed.Coarse?.SymbolElemId);
         Assert.Equal(21, replayed.Medium?.SymbolElemId);
+    }
+
+    // A fill whose loop has no area in its stored UV is a line: it must not pass as a face the drawing shows, whatever the placement.
+    [Theory]
+    [InlineData(0.0, false)]
+    [InlineData(1.0, true)]
+    public void AFillWhoseLoopHasNoStoredAreaIsRefused(double thirdV, bool drawn)
+    {
+        var plane = new NativeGRepReader.Plane([0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 0, 2, 2, 0], 1);
+        var corners = new[] { new NativeGRepReader.Uv(0, 0), new NativeGRepReader.Uv(2, 0), new NativeGRepReader.Uv(0, thirdV) };
+        var edges = new List<NativeGRepReader.PlanarEdge>
+        {
+            new(1, 1, 0, [corners[0], corners[1]]),
+            new(2, 1, 0, [corners[1], corners[2]]),
+            new(3, 1, 0, [corners[2], corners[0]]),
+        };
+        var face = new NativeGRepReader.PlanarFace(10, 0, 20, null, null, plane, [new NativeGRepReader.PlanarLoop(20, edges)]);
+        var read = new NativeGRepReader.Geometry(null, null, [], [], [face]);
+        double[] identity = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
+
+        var faces = FamilyRecordReader.FilledFaces(read, 1, identity);
+
+        if (drawn) Assert.Single(faces!);
+        else Assert.Null(faces);
     }
 }

@@ -35,8 +35,9 @@ public class WallTopAttachmentTests
         Assert.Equal(16, BitConverter.ToInt32(block, JoinToRoofVersionOffset));
         Assert.Equal(1, BitConverter.ToInt32(block, JoinToRoofBaseOrTopOffset));
         Assert.True(TfBlockDeserializer.ExtractWallJoinedToTop(block, 0, BitConverter.ToUInt32(block, 8),
-            BitConverter.ToUInt16(block, 12), out _, out var targets));
+            BitConverter.ToUInt16(block, 12), out _, out var targets, out var joinedToBase));
         Assert.Equal(new[] { 243274 }, targets);
+        Assert.False(joinedToBase);
     }
 
     [Fact]
@@ -74,14 +75,45 @@ public class WallTopAttachmentTests
         Assert.False(Extract(block));
     }
 
-    [Fact]
-    public void BaseAttachment_IsNotJoinedToTop()
+    // The block is one of Revit 2022: a file whose own schema is that one reads it through the field walk.
+    private static IDisposable? OwnSchema(bool own)
     {
+        if (!own) return null;
+        using var stream = typeof(RvtFileReader).Assembly.GetManifestResourceStream("RvtIO.Resources.r22_schemas.json")!;
+        var shipped = TfSchemaReader.ReadShipped2022(stream);
+        return TfBlockDeserializer.UseFile(new FileLayout(shipped, shipped, 4), null);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void BaseAttachment_IsNotJoinedToTop(bool ownSchema)
+    {
+        using var scope = OwnSchema(ownSchema);
         byte[] block = Convert.FromBase64String(TopAttachedWall);
         BitConverter.GetBytes(0).CopyTo(block, JoinToRoofBaseOrTopOffset);
         Assert.False(TfBlockDeserializer.ExtractWallJoinedToTop(block, 0, BitConverter.ToUInt32(block, 8),
-            BitConverter.ToUInt16(block, 12), out _, out var targets));
+            BitConverter.ToUInt16(block, 12), out _, out var targets, out var joinedToBase));
         Assert.Null(targets);
+        Assert.True(joinedToBase);
+    }
+
+    [Theory]
+    [InlineData(-1, false)]
+    [InlineData(0, false)]
+    [InlineData(-1, true)]
+    [InlineData(0, true)]
+    public void BaseAttachment_WithoutAValidTarget_IsUnknown(int target, bool ownSchema)
+    {
+        using var scope = OwnSchema(ownSchema);
+        byte[] block = Convert.FromBase64String(TopAttachedWall);
+        BitConverter.GetBytes(0).CopyTo(block, JoinToRoofBaseOrTopOffset);
+        // The one target of the step stands just before m_baseOrTop.
+        Assert.Equal(243274, BitConverter.ToInt32(block, JoinToRoofBaseOrTopOffset - 4));
+        BitConverter.GetBytes(target).CopyTo(block, JoinToRoofBaseOrTopOffset - 4);
+        Assert.False(TfBlockDeserializer.ExtractWallJoinedToTop(block, 0, BitConverter.ToUInt32(block, 8),
+            BitConverter.ToUInt16(block, 12), out _, out _, out var joinedToBase));
+        Assert.Null(joinedToBase);
     }
 
     [Theory]
@@ -144,12 +176,12 @@ public class WallTopAttachmentTests
     public void Apply_SetsOnlyUniqueWallsWithSingleReadableRoot()
     {
         var state = new ParsingState();
-        state.WallJoinedToTop[1] = (1, true, [12]);
-        state.WallJoinedToTop[2] = (1, false, null);
-        state.WallJoinedToTop[3] = (2, null, null);
-        state.WallJoinedToTop[4] = (1, null, null);
-        state.WallJoinedToTop[5] = (1, true, [12]);
-        state.WallJoinedToTop[6] = (1, true, [12]);
+        state.WallJoinedToTop[1] = (1, true, [12], null);
+        state.WallJoinedToTop[2] = (1, false, null, null);
+        state.WallJoinedToTop[3] = (2, null, null, null);
+        state.WallJoinedToTop[4] = (1, null, null, null);
+        state.WallJoinedToTop[5] = (1, true, [12], null);
+        state.WallJoinedToTop[6] = (1, true, [12], null);
         var top = Wall(1);
         var unattached = Wall(2);
         var duplicateRoot = Wall(3);

@@ -8,10 +8,36 @@ API between minor releases.
 
 ### Added
 
+- The type catalogue of a family can be read (`RvtReaderOptions.FamilyTypeCatalog`): each row gives a type, listed beside the
+  stored ones and computed as they are, or refused with the reason.
+- The types of a family are computed where a formula looks up a text in a size table, or a number in a column of section
+  properties (square, cubic and fourth-power centimetres), megapascals, kilograms per square metre or cubic metres per hour.
+- The types of a family are computed where a formula has `and` or `or` of more than two conditions, or gives a whole-number
+  parameter a fraction, which is rounded as Revit does.
+- The types of a family are computed where a loaded profile has a sloped side that a tangent join splits into two lines, an arc tangent to a sloped side, or an angle with a label that no type changes or that follows the host, as long as the profile is drawn at the angle it is used at: a type that would change such an angle is refused.
+- The types shaped as the saved one are computed for a family whose imported drawing shows flat filled faces, and hold those faces.
+- A free form solid that nothing in the family refers to no longer refuses the types: it is drawn as the file stores it,
+  shown where a type shows it.
+- A loaded family that holds an instance which cannot be computed, and gives it no number, is computed with the faces its own
+  document stores for that instance; before, the instance of the loaded family was refused.
+- An unlocked alignment no longer refuses the types that move its sides where other relations place both of them.
+- An imported drawing of curves only no longer counts as content of a family that cannot be read, so the types shaped as the saved one are computed.
+- A family with a face splitter and paint marks is computed when every mark is on a combination and names no face in its history, so
+  none of them is drawn; before, any mark refused the family.
+- A type that gives a nested instance a symbol that no type of its loaded family is like is computed when the symbol holds every
+  number of a type, and an extrusion that the saved type hides is drawn in the style of a like form or of its built-in category.
 - Every type of a family nothing of which can be drawn in any type, such as a family of 2D content only, is computed as empty;
   before, a relation of that content could refuse the type.
 - The types of a family are now computed, in C# and in the page, in these further cases; before, such a family kept the shape
   stored for every type:
+  - A locked alignment to a face or an edge of an instance that the type of the instance hides: the instance goes with it.
+  - A dimension labelled with a reporting parameter that no formula or association reads only measures: it holds
+    nothing, whatever number a type stores for the parameter.
+  - An instance that no type shows and that holds planes of the family places them by the reference planes of its
+    loaded family and the locked and labelled relations among them, when the rest of that family is not computed.
+  - A loaded family whose faces store another material than its own, where the parameter of the form holds none, is
+    computed.
+  - A member of a combination that is not read and that nothing can move is joined by the faces the file stores for it.
   - An instance that no type shows and that stretches with the planes of the family it is locked to (its symbol has them another
     distance apart than the symbol it was made from) no longer holds those planes where they are saved, where each of them
     stands or is driven by the planes it is measured to.
@@ -31,9 +57,25 @@ API between minor releases.
 - Building a scene keeps less in memory: tables only the record walk needs are released after it, elements create their part and
   location fields when these are used, equal properties, shapes and transforms are shared, and with scratch storage the geometry
   waits there. The elements, geometry and exports stay the same.
+- A refused edit of a wall's height or offsets names the condition that was not met, such as Room Bounding in a project with
+  rooms, an allowed end join, or an element that depends on the wall. Before, several conditions shared one message. Refusal
+  codes and written files are unchanged.
 
 ### Fixed
 
+- A type that moves a sweep path away from a place of its profile that no relation ties to the path or to anything outside
+  the profile, such as the centre of a circle, is refused; it was built with the profile left behind.
+- The formulas of a loaded profile family are calculated for each type although its symbol holds another number than the
+  family does for a parameter the family gives the profile.
+- A whole number that the symbol of a loaded profile holds is no longer read as zero by the formulas of the profile.
+- A pinned plane at the origin of a loaded family that cannot be computed no longer refuses the types that change what its
+  instance is given: the plane stays where it is in every type.
+- A family with a model text aligned to another model text or to an imported drawing is refused instead of overflowing the stack.
+- More types of families that hold loaded families are computed: a size table column in kilograms per metre is read; an
+  empty cell of a number column no longer refuses a lookup of a size the table lacks; the default elevation no longer
+  tells the types of a loaded family apart; a text that differs between those types is taken from the symbol of the
+  instance; a tiny round shape whose stored faces repeat a corner is matched; and an alignment moves an instance off a
+  work plane that follows nothing.
 - A family type is no longer refused because the two stored copies of a material differ, in a fill pattern for example:
   a material holds no relation of the family and moves no face.
 - The families loaded into a family of a newer file, which names the 64-bit id of each loaded document for its width, are linked
@@ -81,6 +123,40 @@ API between minor releases.
 - A scene shows the category of the element header (a foundation slab, a wall used as a curtain panel), `<By Category>` for a
   structural material the file stores so, `No` for the analytical model of a wall that is not structural, and the sill height, the
   offset from the host and the stick symbol location only for the families that have them in Revit.
+- A scene lists more values that follow exactly from what the file stores:
+  - of a wall, floor, roof or ceiling type: the width or thickness, the coarse scale fill, the wrapping, the structural material, the
+    roughness and absorptance, and, in files of Revit 2022 layout, the thermal resistance, transmittance and mass of its layers;
+  - the length of a mullion whose ends are not trimmed, the size of a rectangular curtain panel, and whether a mullion type is a corner
+    one;
+  - the style, the base offset and, in Revit 2027, the length of a vertical structural column, and the orientation of framing on a
+    sketch plane;
+  - the elevation from the level and the offset from the host of a family instance, for the categories compared with Revit;
+  - the rebar covers of a host, the classification number and the light source of a family.
+- A scene lists these values too, each only where it follows exactly from what the file stores:
+  - `Volume` of walls, floors, ceilings and flat-faced roofs, framing members and columns, `Area` of straight walls, `Area` and
+    `Perimeter` of flat floors and ceilings, and `Thickness`, `Elevation at Top` and `Elevation at Bottom` of flat floors, measured
+    from their closed solids where the file stores none;
+  - `Section Shape` of framing members and columns, and the length of a framing member (Revit 2022 and 2027);
+  - the length of a straight wall and of a railing, the rails of a railing type that has none, and the attachments of a wall in files
+    with 64-bit ids;
+  - `Schedule Level` of a family instance on a work plane and its elevation from that level;
+  - of stair runs and landings the phases, the risers and treads, the heights and the values of their types, mostly in files of Revit
+    2022;
+  - the circuit numbering, the location and, without any load, the totals of electrical equipment, `Assembly Name` of the members of an
+    assembly, and the profile and material of gutter, fascia and slab edge types.
+- The `Unconnected Height` of a wall up to a level is the distance between its two constraints, as in Revit, and not the height the file
+  keeps from before the wall had a top level (scene).
+- A stair run whose type link names another element of its stair has its own run type (scene).
+- A stair has its `Base Offset` (scene, full JSON), and a wall lists the rows of a curtain grid only when its type is a curtain wall type
+  (scene, full JSON).
+- A family instance lists `Moves With Nearby Elements` only when it refers to no other element or its family is in place (scene).
+- The host of an unhosted family on a work plane is listed as its `Work Plane`, a wall that fills an opening lists no attachment, a roof
+  soffit no longer lists its room bounding, and `Classification Number`, `OmniClass Number` and `Apparent Power` follow the release of
+  the file (scene).
+- A wall, floor, ceiling or roof has `Related to Mass`, a wall attached at its base says so, a railing that is not on a stair has its
+  base level, a railing its offset from the path, and a curtain wall type `Automatically Embed` and, when all four are the same, its
+  border mullions (scene, full JSON).
+- The orientation of a beam is that of its curve driver, not the unused one of the instance (scene, compact and full JSON).
 - Cut the partition streams of files saved before Revit 2018 by their exact framing, and recognise the class tables of Revit
   2016, 2017, 2018 and 2019 by their ContentMarker class. These streams start with 7 instead of 9, have no signature block, and
   their segment size counts 4 more bytes per record. Before, such a stream had no exact framing, so the records of the loaded
@@ -89,6 +165,22 @@ API between minor releases.
   Autodesk installs for 2014, 2015 and 2016; no file of 2017 or 2018 was available. Names and parameters of these
   older files can still be missing or wrong, and the editors and the writer still refuse these streams. `rvtio downgrade`
   still refuses a source or a profile saved before Revit 2019.
+- A scene lists more values that follow exactly from what the file stores:
+  - of framing members: `Elevation at Top` and `Elevation at Bottom` of a level one, `Cut Length` (Revit 2027), and for each end its
+    justification and attachment (Revit 2022);
+  - the `Volume` of curved framing members and columns, of roof soffits and slab edges, the `Area`, `Perimeter` and `Thickness` of roof
+    soffits, the `Thickness` of roofs and building pads, and the `Perimeter` of floors, ceilings and pads in files with 64-bit ids;
+  - the thermal resistance of a door or window type, `Unconnected` as the top constraint of a wall in more files of Revit 2022, and there
+    `<By Category>` as the structural material of a curtain wall, and the offset from the host of a generic model on a driving line.
+- A framing member or column has the `Volume` of the detail level Revit measures (scene): Fine in Revit 2027, where a bar joist had the
+  stored volume without its webs, and Medium in Revit 2022. In other releases one with curved faces has none unless both levels are the same.
+- A door or window type that does not store how its thermal properties are defined lists none of them, and a wall that fills an opening
+  lists no top constraint (scene).
+- `Column Location Mark` is also worked out in a scene read with `RvtSceneOptions.ReadSourceSceneGeometry`, in a project with a comma as
+  decimal symbol where the offsets are whole, and from the segments of a grid of several segments, which were taken for endless lines
+  (scene, full JSON, IFC with the Revit parameters).
+- Straight room and space separation lines and model lines are drawn with `RvtSceneOptions.IncludeModelLinesAndReinforcement` also when the
+  scene is read with `ReadSourceSceneGeometry`.
 
 ## [0.11.0] - 2026-12-30
 

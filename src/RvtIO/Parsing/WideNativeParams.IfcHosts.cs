@@ -10,7 +10,7 @@ internal sealed partial class WideNativeParams
     private const string JoinedHost = "ifc:joined-host";
     private const string WallFunction = "ifc:wall-function";
     private const string WallCrossSection = "ifc:wall-cross-section";
-    private const string VerticalStructure = "ifc:vertical-structure";
+    private const string VerticalStructure = HostStructureKeyPrefix + "m_oVertRegStructure";
     private const string GridSegments = "ifc:wall-grid-segments";
     private const string OwnSymbolInfo = "ifc:own-symbol-info";
     private const string StairType = "ifc:stair-type";
@@ -24,7 +24,7 @@ internal sealed partial class WideNativeParams
         ["m_nonBRepGList", "m_bRepFormGList", "m_bRepAdjustGList", CutPhase, PostCutPhase, "m_bRepTweakGList"];
 
     internal sealed record HostCuts(List<uint> Cutters, List<(ushort ClassId, int ElementId, bool Cutout)> Steps,
-        int[] OwnPrimaryCutters, bool? JoinedToTop, int[]? TopAttachmentTargets);
+        int[] OwnPrimaryCutters, bool? JoinedToTop, int[]? TopAttachmentTargets, bool? JoinedToBase);
 
     private static string? IfcHostKey(SchemaClass declaring, SchemaField field) => (declaring.Name, field.Name) switch
     {
@@ -37,7 +37,6 @@ internal sealed partial class WideNativeParams
         ("PairBaseGStep", "m_otherId") => JoinedHost,
         ("WallType", "m_function") => WallFunction,
         ("VWall", "m_wallCrossSection") => WallCrossSection,
-        ("CompoundStructure", "m_oVertRegStructure") => VerticalStructure,
         ("RectangularGrid", "m_segments") => GridSegments,
         ("Symbol", "m_symbolInfo") => OwnSymbolInfo,
         ("StairsElement", "m_typeId") => StairType,
@@ -160,7 +159,7 @@ internal sealed partial class WideNativeParams
             return null;
 
         var cutters = new List<uint>();
-        var steps = new List<(ushort ClassId, int ElementId, bool Cutout)>();
+        var steps = new HostCutSteps();
         var primary = new List<int>();
         var seenCutters = new HashSet<uint>();
         int actualCutCount = 0, actualPostCutCount = 0;
@@ -173,6 +172,7 @@ internal sealed partial class WideNativeParams
             if (!ReadInteger(node, StepOwner, out _)) return null;
 
             int type = walk.Queue[node];
+            steps.Classify(R22Id(type));
             bool cutout = _walker.IsA(type, "WallCutoutGStepBase");
             if (!cutout && !_walker.IsA(type, "PairBaseGStep")) continue;
             if (!ReadInteger(node, cutout ? CutInstance : JoinedHost, out int element)) return null;
@@ -183,17 +183,17 @@ internal sealed partial class WideNativeParams
             if (cutout && element > 0 && seenCutters.Add((uint)element)) cutters.Add((uint)element);
         }
         if (actualCutCount != cutCount || actualPostCutCount != postCutCount) return null;
-        var (top, topTargets) = _walker.Class(rootClass)?.Name is "SWall" or "ArcWall" ? ReadTopAttachment() : default;
-        return new(cutters, steps, primary.ToArray(), top, topTargets);
+        var (top, topTargets, bottom) = _walker.Class(rootClass)?.Name is "SWall" or "ArcWall" ? ReadTopAttachment() : default;
+        return new(cutters, steps, primary.ToArray(), top, topTargets, bottom);
 
-        (bool? Attached, int[]? Targets) ReadTopAttachment()
+        (bool? Attached, int[]? Targets, bool? Below) ReadTopAttachment()
         {
             var wallFields = walk.Captures.Where(c => c.Kind == WideBlockWalker.CaptureKind.Integer
                 && (c.Key is StepOwner or AttachEnd || c.Key.StartsWith(AttachTargets, StringComparison.Ordinal)
                     || c.QueueIndex == list && c.Key.EndsWith('#'))).ToLookup(c => c.QueueIndex);
             var actual = new int[WallStepPhases.Length];
             long? owner = null;
-            bool attached = false;
+            bool attached = false, below = false;
             List<int>? topIds = null;
             for (int node = list + 1; node < links.Count; node++)
             {
@@ -216,6 +216,7 @@ internal sealed partial class WideNativeParams
                     return default;
                 var targetIds = wallFields[node].Where(c => c.Key.StartsWith(AttachTargets + "@", StringComparison.Ordinal)).ToArray();
                 if (targetIds.Length != targets.Integer || !targetIds.Any(c => c.Integer > 0)) return default;
+                if (end.Integer == 0) below = true;
                 if (end.Integer == 1)
                 {
                     attached = true;
@@ -227,7 +228,7 @@ internal sealed partial class WideNativeParams
                 if (wallFields[list].Where(c => c.Key == WallStepPhases[phase] + "#").Take(2).ToArray()
                     is not [{ } count] || count.Integer != actual[phase])
                     return default;
-            return (attached, topIds?.Distinct().ToArray());
+            return (attached, topIds?.Distinct().ToArray(), below);
         }
 
         bool ReadInteger(int node, string key, out int number)

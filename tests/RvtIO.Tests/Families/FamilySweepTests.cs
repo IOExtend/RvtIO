@@ -356,6 +356,77 @@ public class FamilySweepTests
         Assert.Equal("unverified-anchor", Compute(records, (Width, 3), (Height, 4), (Depth, 0.2), (Offset, 2)).Refusal?.Code);
     }
 
+    // The centre of the circle is tied across the path to nothing: nothing shows that it goes with the path, so a type that moves
+    // the plane of the path, or the segment the circle stands on, away from it is refused. An alignment to the plane the profile
+    // is drawn from, which goes with the path, ties it.
+    [Theory]
+    [InlineData(84, 3, 2)]
+    [InlineData(86, 4, 1)]
+    public void ATypeThatMovesThePathAwayFromACircleNothingTiesToItIsRefused(int alignment, double width, double offset)
+    {
+        var tied = Round();
+        tied = (tied with
+        {
+            Planes = [.. tied.Planes.Select(plane => plane.ElementId == 4 ? plane with { Origin = [0, -1, 0] } : plane),
+                new(9, "RefPlane", 12, [0, 0, 0], [0, 1, 0])],
+            Sweeps = [tied.Sweeps![0] with { PathHost = new(9, -1, -1) }],
+        }).Add(SyntheticFamily.Linear(40, 1, 8, [(4, 0, -1), (9, 0, -1)], [0], [Offset], [1]));
+        var loose = tied.Without(alignment);
+
+        Assert.Null(Compute(tied, (Width, 3), (Height, 2), (Depth, 0.2), (Offset, 2)).Refusal);
+        Assert.Null(Compute(loose, (Width, 2), (Height, 2), (Depth, 0.2), (Offset, 1)).Refusal);
+        Assert.Equal("unverified-anchor", Compute(loose, (Width, width), (Height, 2), (Depth, 0.2), (Offset, offset)).Refusal?.Code);
+    }
+
+    // A circle tied to the centre plane of the family stands where that puts it, wherever the plane of the path goes.
+    [Fact]
+    public void ACircleTiedOutsideTheProfileDoesNotHoldThePlaneOfThePath()
+    {
+        var records = Round();
+        records = (records with
+        {
+            Planes = [.. records.Planes.Select(plane => plane.ElementId == 4 ? plane with { Origin = [0, -1, 0] } : plane),
+                new(9, "RefPlane", 12, [0, 0, 0], [0, 1, 0]), new(10, "RefPlane", 4, [0, 0, 0], [0, 1, 0])],
+            Sweeps = [records.Sweeps![0] with { PathHost = new(9, -1, -1) }],
+        }).Without(84).Add(SyntheticFamily.Linear(40, 1, 8, [(4, 0, -1), (9, 0, -1)], [0], [Offset], [1]))
+            .Add(SyntheticFamily.Alignment(84, 1, (10, 0, -1), (77, 1, -1)));
+
+        Assert.Null(Compute(records, (Width, 2), (Height, 2), (Depth, 0.2), (Offset, 2)).Refusal);
+        // An unlocked alignment ties it to nothing.
+        records = records.Without(84).Add(SyntheticFamily.Alignment(84, 1, (10, 0, -1), (77, 1, -1)) with { SegmentFlags = [FamilyRules.UnlockedSegmentFlag] });
+        Assert.Null(Compute(records, (Width, 2), (Height, 2), (Depth, 0.2), (Offset, 1)).Refusal);
+        Assert.Equal("unverified-anchor", Compute(records, (Width, 2), (Height, 2), (Depth, 0.2), (Offset, 2)).Refusal?.Code);
+    }
+
+    // A bend of the path that is not where the profile stands moves nothing the profile holds: its radius may change while the
+    // place of the profile stays where it is, and only a change of that place is refused.
+    [Theory]
+    [InlineData(84)]
+    [InlineData(86)]
+    public void ARadiusOfABendAwayFromTheProfileDoesNotRefuseTheType(int alignment)
+    {
+        var records = Bent().Without(alignment);
+
+        Assert.Null(Compute(records, (Width, 2), (Height, 2), (Depth, 0.2), (Bend, 0.5)).Refusal);
+        Assert.Null(Compute(records, (Width, 2), (Height, 2), (Depth, 0.2), (Bend, 0.8)).Refusal);
+    }
+
+    // An end of an arc that no angle holds is tied to the centre by the circle alone, which is no linear relation: the centre,
+    // and the corner level with it, still go where that end does.
+    [Fact]
+    public void TheCentreOfAnArcGoesWithTheEndTheSketchHoldsAtNoAngle()
+    {
+        var records = HalfHeld(1.4);
+        records = (records with
+        {
+            Planes = [.. records.Planes.Select(plane => plane.ElementId == 4 ? plane with { Origin = [0, -1, 0] } : plane),
+                new(9, "RefPlane", 12, [0, 0, 0], [0, 1, 0])],
+            Sweeps = [records.Sweeps![0] with { PathHost = new(9, -1, -1) }],
+        }).Add(SyntheticFamily.Linear(40, 1, 8, [(4, 0, -1), (9, 0, -1)], [0], [Bend], [1]));
+
+        Assert.Null(Compute(records, (Width, 40), (Height, 40), (Depth, 0.2), (Offset, 0.1 + 0.1 * Math.Cos(1.4)), (Bend, 2)).Refusal);
+    }
+
     // The sketch holds the arc of the profile at one end and gives it neither a radius nor a centre: the arc goes with its two ends
     // as the file draws it, and a type that moves them apart is refused.
     [Fact]
@@ -441,15 +512,17 @@ public class FamilySweepTests
         Assert.Equal("unverified-anchor", Compute(records, (Width, 2), (Height, 3), (Depth, 0.2), (Offset, 0.1)).Refusal?.Code);
     }
 
-    // An unlocked alignment leaves the top where it is, as it did before a loose top was held: the plane of the path may move.
+    // An unlocked alignment is of no plane that goes with the path: it leaves the top where the file draws it, and nothing shows
+    // that Revit leaves it there when the plane of the path moves. So that type is refused, as it is without the alignment.
     [Fact]
-    public void ATopThatAnUnlockedAlignmentLeavesInPlaceDoesNotHoldThePlaneOfThePath()
+    public void ATopThatOnlyAnUnlockedAlignmentHoldsIsRefusedWhereThePlaneOfThePathMoves()
     {
         var records = LooseTop().Without(41);
         records = (records with { Planes = [.. records.Planes, new(10, "RefPlane", 12, [0, 0.25, 0], [0, 1, 0])] })
             .Add(SyntheticFamily.Alignment(41, 1, (10, 0, -1), (73, 0, -1)) with { SegmentFlags = [0] });
 
-        Assert.Null(Compute(records, (Width, 3), (Height, 4), (Depth, 0.2), (Offset, 1.1)).Refusal);
+        Assert.Null(Compute(records, (Width, 3), (Height, 4), (Depth, 0.2), (Offset, 1)).Refusal);
+        Assert.Equal("unverified-anchor", Compute(records, (Width, 3), (Height, 4), (Depth, 0.2), (Offset, 1.1)).Refusal?.Code);
     }
 
     // The inner side of the profile is an arc that reaches 0.285 inside the path between corners 0.2 inside it.
@@ -937,6 +1010,27 @@ public class FamilySweepTests
             face.Surface = RvtIO.Internal.ExactSurface.RevolvedCircle([-0.5, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 1, 0], 0.55, 0, 0.1);
         Assert.NotNull(Matched(wrong));
         Assert.NotNull(Matched([.. stored.Where(face => !Curved(face) || face.OuterVertices!.All(corner => corner[2] < 0.4))]));
+    }
+
+    // In the document of a loaded family a sweep whose parameter holds no material may store the one the host gives.
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public void ASweepOfALoadedFamilyWithoutAMaterialMayStoreAny(bool loaded, bool reproduced)
+    {
+        var built = Built(Elbow());
+        var sweep = Assert.Single(built.Sweeps);
+        var model = built with { Sweeps = [sweep with { MaterialParameterId = 200 }] };
+        var stored = FamilySweepBuilder.Faces(sweep, [.. built.Variables.Select(variable => variable.Stored)]);
+        foreach (var face in stored.Where(Curved))
+            face.Surface = RvtIO.Internal.ExactSurface.RevolvedCircle([-0.5, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 1, 0], 0.5, 0, 0.1);
+        foreach (var face in stored) face.RenderStyleId = 7;
+
+        var refusal = FamilySavedState.Match(model,
+            new Dictionary<long, double> { [Width] = 2, [Height] = 2, [Depth] = 0.2, [Bend] = 0.5, [200] = -1 }, (_, _) => 0,
+            new Dictionary<int, IReadOnlyList<GeoFace>> { [Sweep] = stored }, loaded: loaded).Refusal;
+
+        Assert.Equal(reproduced, refusal == null);
     }
 
     // The faces of a leaning branch are built in its turned frame and turned back: the stored ones, in the frame of the family,

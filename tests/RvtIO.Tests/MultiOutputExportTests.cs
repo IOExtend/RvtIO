@@ -58,6 +58,45 @@ public class MultiOutputExportTests
         }
     }
 
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SceneExportMeasuresFloorWithOrWithoutFullJson(bool fullJson)
+    {
+        // Public RE1 architectural model, with download and SHA-256 documented in docs/measure.md.
+        string rvt = TestFiles.Find("RE1-Architecture.rvt");
+        string scene = TestFiles.Scratch("floor.scene.json");
+        string full = TestFiles.Scratch("floor.full.json");
+        try
+        {
+            var (exit, error, _) = fullJson
+                ? Run(rvt, "--scene", scene, "--full-json", full)
+                : Run(rvt, "--scene", scene);
+            Assert.True(exit == 0, error);
+            Assert.Equal(fullJson, File.Exists(full));
+
+            using var document = JsonDocument.Parse(File.ReadAllText(scene));
+            var model = document.RootElement;
+            var sets = model.GetProperty("PropertySets").EnumerateArray().ToDictionary(set => set.GetProperty("Id").GetInt32());
+            Assert.Contains(model.GetProperty("Elements").EnumerateArray(), element =>
+            {
+                if (element.GetProperty("Category").GetString() != "Floors") return false;
+                var instance = element.GetProperty("PropertySetIds").EnumerateArray().Select(id => sets[id.GetInt32()])
+                    .Single(set => set.GetProperty("Key").GetString() == "revit:instance");
+                var properties = instance.GetProperty("Properties").EnumerateArray();
+                return HasQuantity("Area", "20.0362 m²") && HasQuantity("Volume", "0.400724 m³");
+
+                bool HasQuantity(string name, string text) => properties.Any(property => property.GetProperty("Name").GetString() == name
+                    && property.GetProperty("Value").GetProperty("Text").GetString() == text);
+            });
+        }
+        finally
+        {
+            File.Delete(scene);
+            File.Delete(full);
+        }
+    }
+
     [Fact]
     public void MultiOutput_IfcLengthUnitChoiceAppliesAlongsideJsonAndScene()
     {

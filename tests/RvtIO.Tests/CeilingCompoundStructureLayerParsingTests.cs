@@ -44,8 +44,8 @@ public sealed class CeilingCompoundStructureLayerParsingTests
             [Layer(0.125, 4, 10)], coarsePatternId: 3, coarseColor: 0xC0C0C0);
 
         Assert.True(TfBlockDeserializer.TryExtractHostTypeLayers(
-            block, 0, dataSize, CompoundCeilingTypeClassId, out _, out _, out _, out var coarseFill));
-        Assert.Equal((3, 0xC0C0C0), coarseFill);
+            block, 0, dataSize, CompoundCeilingTypeClassId, out _, out _, out _, out var fields));
+        Assert.Equal((3, 0xC0C0C0), (fields!.Value.PatternId, fields.Value.Color));
     }
 
     [Fact]

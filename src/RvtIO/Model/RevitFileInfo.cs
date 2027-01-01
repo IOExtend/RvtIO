@@ -8,6 +8,8 @@ namespace RvtIO.Model
 
         internal IReadOnlyList<GridAxis> CurvedGridAxes { get; set; } = [];
         internal IReadOnlySet<int>? GridChainMemberIds { get; set; }
+        /// <summary>The decoded internal elevation of the project base point, in feet; null if not read.</summary>
+        internal double? ProjectBasePointElevationFeet { get; set; }
         /// <summary>Levels whose elevation <c>ApplyComputedHeights</c> inferred from the walls based on them. The value is an
         /// estimate, not a stored Revit value, so the placement of stair copies does not use it.</summary>
         internal HashSet<int> InferredLevelElevationIds { get; } = [];
@@ -16,6 +18,9 @@ namespace RvtIO.Model
         internal int? FamilyOwnerId { get; set; }
         /// <summary>What the family document records about its own elements; null for a project.</summary>
         internal Families.FamilyData? Family { get; set; }
+
+        /// <summary>The type catalogue given for a family document (<see cref="RvtReaderOptions.FamilyTypeCatalog"/>).</summary>
+        internal Families.FamilyCatalog? FamilyCatalog { get; set; }
         /// <summary>The elements of the records outside the element table of a family file that lists those of its table only
         /// (one of another release than 2022 read in the 2022 layout): the forms of the families loaded into it, for the
         /// computation of its types. Null otherwise.</summary>
@@ -97,6 +102,12 @@ namespace RvtIO.Model
         /// that have no bounding box as they are, without a representation.</summary>
         [System.Text.Json.Serialization.JsonIgnore]
         internal bool GeometryUndecoded { get; set; }
+
+        /// <summary>The elements were read by the Revit 2022 layout, the only one that gives every asset reference of a material, so
+        /// a material without one has no asset. The release is that of the stored layouts, which may be older than the saving
+        /// release in <see cref="FileMetadata.RevitVersion"/>.</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        internal bool MaterialAssetsComplete { get; set; }
 
         /// <summary>Puts the faces of an element back in the archive the reader left them in, once a reader has taken them out of it
         /// (<see cref="GeometryData.Faces"/> keeps a list it restores); null when the read archived no geometry.</summary>

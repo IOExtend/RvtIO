@@ -18,9 +18,9 @@ public class OwnSchemaHostTypeStructureTests
     private static RawCompoundStructureLayer Layer(double width) => new(BitConverter.DoubleToInt64Bits(width), 1, 0, 7, -1, 0, 0);
 
     private static WideNativeParams.HostStructure Structure(double[]? widths = null, int? variable = null,
-        (int, int)? shell = null, (int, int)? coarse = null, bool? verticalNull = true, bool? thick = null,
+        (int, int)? shell = null, bool? verticalNull = true, bool? thick = null,
         double? grid = null, double? gridWhole = null, bool sweeps = false) =>
-        new((widths ?? [0.25, 0.125]).Select(Layer).ToArray(), variable, shell, coarse, verticalNull, thick, grid, gridWhole, sweeps);
+        new((widths ?? [0.25, 0.125]).Select(Layer).ToArray(), variable, shell, verticalNull, thick, grid, gridWhole, sweeps);
 
     private static void Read(ParsingState state, ushort cls, WideNativeParams.HostStructure structure, string? name = "Type") =>
         Record.Invoke(null, [state, Type, cls, structure, name]);
@@ -62,6 +62,10 @@ public class OwnSchemaHostTypeStructureTests
 
         Assert.Equal(0.75, withGrid.BasicWallTypeThicknessFeet[Type]);
         Assert.Null(withSweeps.BasicWallTypeThicknessFeet[Type]);
+        Assert.Empty(withGrid.WallTypeSweptGridWidthFeet);
+        Assert.Equal(0.75, withSweeps.WallTypeSweptGridWidthFeet[Type]);
+        Read(withSweeps, Wall, Structure());
+        Assert.Empty(withSweeps.WallTypeSweptGridWidthFeet);
     }
 
     [Fact]
@@ -126,17 +130,17 @@ public class OwnSchemaHostTypeStructureTests
         Assert.DoesNotContain(Type, state.HostTypeShellLayers.Keys);
     }
 
-    [Theory]
-    [InlineData(Wall, true)]
-    [InlineData(Roof, false)]
-    public void ACoarseFillIsKeptForAWallOnly(ushort cls, bool kept)
+    // The record walk records the fields of the type apart from its structure (WideNativeParams.HostTypeFields).
+    [Fact]
+    public void TheFieldsOfTheTypeStayAsTheWalkReadThem()
     {
         var state = Own();
-        state.HostTypeCoarseFills[Type] = (9, 9);
+        var fields = state.HostTypeFields[Type] = new(9, 8, 1, 2, 0);
 
-        Read(state, cls, Structure(coarse: (4, 5)));
+        Read(state, Wall, Structure());
+        RvtFileReader.RecordHostTypeCompoundStructure(state, new byte[32], 0, 32, Wall, Type);
 
-        Assert.Equal(kept ? ((int, int)?)(4, 5) : null, state.HostTypeCoarseFills.TryGetValue(Type, out var fill) ? fill : ((int, int)?)null);
+        Assert.Equal(fields, state.HostTypeFields[Type]);
     }
 
     [Theory]

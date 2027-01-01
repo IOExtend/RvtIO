@@ -18,9 +18,21 @@ public sealed class ParameterMeasurementTests
     [Theory]
     [InlineData("autodesk.unit.unit:general-1.0.1", 1.0)]
     [InlineData("autodesk.unit.unit:millimeters-1.0.1", 0.001 / 0.3048)]
+    [InlineData("autodesk.unit.unit:kilogramsPerMeter-1.0.1", 0.3048)]
+    [InlineData("autodesk.unit.unit:squareCentimeters-1.0.1", 0.0001 / (0.3048 * 0.3048))]
+    [InlineData("autodesk.unit.unit:cubicCentimeters-1.0.1", 0.000001 / (0.3048 * 0.3048 * 0.3048))]
+    [InlineData("autodesk.unit.unit:centimetersToTheFourthPower-1.0.1", 0.00000001 / (0.3048 * 0.3048 * 0.3048 * 0.3048))]
+    [InlineData("autodesk.unit.unit:kilogramsPerSquareMeter-1.0.1", 0.3048 * 0.3048)]
+    [InlineData("autodesk.unit.unit:megapascals-1.0.1", 304800.0)]
+    [InlineData("autodesk.unit.unit:cubicMetersPerHour-1.0.1", 1 / (3600 * 0.3048 * 0.3048 * 0.3048))]
     [InlineData("autodesk.unit.unit:gradians-1.0.1", null)]
-    public void AUnitGivesHowManyInternalUnitsItIs(string unit, double? factor) =>
-        Assert.Equal(factor, ParameterMeasurement.InternalPerUnit(unit));
+    public void AUnitGivesHowManyInternalUnitsItIs(string unit, double? factor)
+    {
+        double? actual = ParameterMeasurement.InternalPerUnit(unit);
+
+        if (factor is double expected) Assert.Equal(expected, actual!.Value, expected * 1e-12);
+        else Assert.Null(actual);
+    }
 
     [Theory]
     [InlineData(UnitType.UT_Length, "feet", DisplayUnitType.DUT_DECIMAL_FEET, "footSingleQuote", UnitSymbolType.UST_FOOT_SINGLE_QUOTE, "'", "ft", "'")]

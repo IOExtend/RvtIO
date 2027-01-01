@@ -1096,6 +1096,31 @@ public class FamilyModelBuilderTests
         Assert.Equal(("unverified-anchor", "31"), (refusal?.Code, refusal?.Detail));
     }
 
+    // Where other relations place both sides, nothing is left for the unlocked alignment to hold: the right side and its plane are
+    // each the width from the left plane, so a type moves them together.
+    [Fact]
+    public void AnUnlockedAlignmentWhoseSidesOtherRelationsPlaceIsRead()
+    {
+        var records = Unlocked(31).Add(SyntheticFamily.Linear(35, 0, 8, [(2, 0, -1), (42, 0, -1)], [0], [Width], [3]))
+            .Add(new FamilyReferrer(35, "LinearDimString", "GeomSegInPlaneRef.GeomRef.m_elemId", 42));
+
+        var (corners, _, _) = Shape(records, width: 4);
+
+        Assert.Equal([(-2, -0.5), (2, -0.5), (2, 0.5), (-2, 0.5)], corners);
+    }
+
+    // A side an equality only ties to another free plane is related but not placed: the alignment still leaves it where it is.
+    [Fact]
+    public void AnUnlockedAlignmentWhoseSideIsRelatedButNotPlacedStillHoldsIt()
+    {
+        var leaf = Unlocked(31);
+        var records = (leaf with { Planes = [.. leaf.Planes, new(100, "RefPlane", 12, [-1.5, 0, 0], [1, 0, 0])] })
+            .Add(SyntheticFamily.Linear(35, 0, 136, [(100, 0, -1), (1, 0, -1), (42, 0, -1)], [2, 2], [-1, -1], [1.5, 1.5]))
+            .Add(new FamilyReferrer(35, "LinearDimString", "GeomSegInPlaneRef.GeomRef.m_elemId", 42));
+
+        Assert.Contains(Model(records).Stays, stay => stay.ElementId == 31);
+    }
+
     private const int RegionSketch = 90, RegionLine = 91, RegionDimension = 95;
 
     /// <summary>The leaf with a filled region (the sketch 90 of a FilledRegion, a line of it) and a locked alignment of that line to
@@ -1158,6 +1183,79 @@ public class FamilyModelBuilderTests
 
         Assert.Null(Solve(records).Refusal);
         Assert.Equal("inconsistent", Solve(records, width: 4).Refusal?.Code);
+    }
+
+    // Pairs of planes, each locked to one shared plane and aligned, unlocked, to each other. Where a locked length places the
+    // shared plane, it places every side; they are found together, not by solving the relations once for each alignment.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void UnlockedAlignmentsThatHangFromOnePlaneAreTestedTogether(bool placed)
+    {
+        const int pairs = 120, shared = 900, first = 400000;
+        var leaf = SyntheticFamily.Leaf();
+        var planes = leaf.Planes.ToList();
+        var dimensions = leaf.Dimensions.ToList();
+        void Plane(int id, double x) => planes.Add(new(id, "RefPlane", 12, [x, 0, 0], [1, 0, 0]));
+        void Lock(int id, int from, int to, double length) => dimensions.Add(SyntheticFamily.Linear(id, 0, 12,
+            [(from, 0, -1), (to, 0, -1)], [FamilyRules.LockedSegmentFlag], [-1], [length]));
+        Plane(shared, 4);
+        if (placed) Lock(901, 1, shared, 4);
+        for (int i = 0; i < pairs; i++)
+        {
+            int a = 1000 + 2 * i, b = a + 1;
+            double x = 5 + 0.01 * i;
+            Plane(a, x);
+            Plane(b, x);
+            Lock(2000 + i, shared, a, x - 4);
+            Lock(3000 + i, shared, b, x - 4);
+            dimensions.Add(SyntheticFamily.Alignment(first + i, 0, (a, 0, -1), (b, 0, -1))
+                with { SegmentFlags = [FamilyRules.UnlockedSegmentFlag] });
+        }
+        var records = leaf with { Planes = planes, Dimensions = dimensions };
+        Model(records);
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var model = Model(records);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(placed ? 0 : pairs, model.Stays.Count(stay => stay.ElementId >= first));
+        Assert.True(allocated < 20_000_000, $"allocated {allocated}");
+    }
+
+    [Fact]
+    public void A_single_unlocked_alignment_does_not_solve_unrelated_pairs_locked_to_the_same_fixed_plane()
+    {
+        const int pairs = 2000, first = 400000;
+        var leaf = SyntheticFamily.Leaf();
+        var planes = leaf.Planes.ToList();
+        var dimensions = leaf.Dimensions.ToList();
+        for (int i = 0; i < 2 * pairs; i++)
+        {
+            int id = 1000 + i;
+            double x = 5 + (i / 2) * 0.01;
+            planes.Add(new(id, "RefPlane", 12, [x, 0, 0], [1, 0, 0]));
+            dimensions.Add(SyntheticFamily.Linear(10000 + i, 0, 12,
+                [(1, 0, -1), (id, 0, -1)], [FamilyRules.LockedSegmentFlag], [-1], [x]));
+        }
+        var control = leaf with { Planes = planes, Dimensions = dimensions };
+        var alignment = SyntheticFamily.Alignment(first, 0, (1000, 0, -1), (1001, 0, -1))
+            with { SegmentFlags = [FamilyRules.UnlockedSegmentFlag] };
+        var aligned = control.Add(alignment);
+        Model(control);
+        Model(aligned);
+
+        long Measure(FamilyRecords records)
+        {
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            var model = Model(records);
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            Assert.DoesNotContain(model.Stays, stay => stay.ElementId == first);
+            return allocated;
+        }
+
+        long extra = Measure(aligned) - Measure(control);
+        Assert.True(extra < 2_000_000, $"the one unlocked alignment allocated {extra} extra bytes");
     }
 
     private static FamilyRecords Unlocked(int alignment)
@@ -2191,6 +2289,20 @@ public class FamilyModelBuilderTests
     public void AModelTextWhoseWordsAParameterDrivesIsUnrecognized() =>
         AssertRefused(WithModelText([0, 0, 1], new FamilyAssociation(Text, 123, 200)), "unrecognized-reference", $"association 123 of element {Text}");
 
+    // Each of the two would be asked for its place by the other, without end.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AModelTextAlignedToAnotherOrToAnImportedDrawingIsRefused(bool import)
+    {
+        const int Other = Text + 1;
+        var records = WithModelText([0, 0, 1]).Add(SyntheticFamily.Alignment(37, 0, (Other, 9, -1), (Text, 9, -1)));
+        records = import ? records with { Imports = new HashSet<int> { Other } }
+            : records with { Texts = [records.Texts![0], records.Texts[0] with { Id = Other }] };
+
+        AssertRefused(records, "unrecognized-reference", "reference of 37 to tag 9 of element");
+    }
+
     private static FamilyRecords WithHiddenText(params FamilyDimensionRecord[] dimensions) => WithHiddenText(false, dimensions);
 
     private static FamilyRecords WithHiddenText(bool pinned, params FamilyDimensionRecord[] dimensions) =>
@@ -2276,6 +2388,77 @@ public class FamilyModelBuilderTests
         var positions = FamilySolver.Solve(model, new Dictionary<long, double> { [Width] = 5, [Height] = 2 }).Positions!;
 
         Assert.Equal(2.5, positions[Assert.Single(model.Placements!).Origin[0]], 1e-9);
+    }
+
+    // The symbol stores no face of a form its type hides: the locked alignment says where it is, and the instance goes with it.
+    private static FamilyRecords WithHiddenFace(FamilyDimensionRecord alignment, int tag = 9) =>
+        WithInstance(Instance() with { Origin = [1, 0, 0], Shown = true }, alignment) with
+        {
+            Symbols = [new(70, 999, [], new Dictionary<int, FamilyLocalPlane>())
+                { FormParts = new Dictionary<int, FamilyFormPart> { [tag] = new(1200, 5, false) } }],
+        };
+
+    [Fact]
+    public void TheHistoryOfASymbolNamesTheFacesAndEdgesOfForms()
+    {
+        var parts = FamilyRelationReader.FormParts([(4, false, [5, 3, 1200]), (5, true, [3, 7, 1200]),
+            // A reference plane, keys that are of neither, and a tag given two parts.
+            (6, false, [5, 0, 1300]), (7, false, [3, 1, 1200]), (8, true, [5, 1, 1200]), (9, false, [5, 1, 1200]),
+            (9, true, [3, 1, 1200]), (4, false, [5, 3, 1200])]);
+
+        Assert.Equal([4, 5], parts.Keys.Order());
+        Assert.Equal(new FamilyFormPart(1200, 3, false), parts[4]);
+        Assert.Equal(new FamilyFormPart(1200, 7, true), parts[5]);
+    }
+
+    [Fact]
+    public void AnInstanceFollowsAFaceThatItsTypeHides()
+    {
+        var model = FamilyModelBuilder.Build(WithHiddenFace(SyntheticFamily.Alignment(37, 0, (3, 0, -1), (Free, 9, -1)))).Model!;
+
+        var positions = FamilySolver.Solve(model, new Dictionary<long, double> { [Width] = 5, [Height] = 2 }).Positions!;
+
+        Assert.Equal(2, positions[Assert.Single(model.Placements!).Origin[0]], 1e-9);
+    }
+
+    [Theory]
+    // No history of the symbol names the tag.
+    [InlineData("unknown")]
+    // An unlocked alignment or one with a gap does not say where the face is.
+    [InlineData("unlocked")]
+    [InlineData("apart")]
+    public void AHiddenFaceThatNoLockedAlignmentPlacesIsUnrecognized(string placing)
+    {
+        var alignment = SyntheticFamily.Alignment(37, 0, (3, 0, -1), (Free, 9, -1));
+        var records = WithHiddenFace(placing switch
+        {
+            "unlocked" => alignment with { SegmentFlags = [0] },
+            "apart" => alignment with { SegmentValues = [0.5] },
+            _ => alignment,
+        }, placing == "unknown" ? 8 : 9);
+
+        AssertRefused(records, "unrecognized-reference", "reference of 37 to tag 9 of element 63");
+    }
+
+    // A partner that asks an alignment for its own place would ask for this one in turn; a face of the host has no saved place.
+    [Theory]
+    [InlineData("another instance", "unrecognized-reference")]
+    [InlineData("model text", "unrecognized-reference")]
+    [InlineData("imported drawing", "unrecognized-reference")]
+    [InlineData("host face", "unsupported-construct")]
+    public void AHiddenFaceWhosePartnerNamesNoPlaceIsRefused(string partner, string reason)
+    {
+        int other = partner switch { "another instance" => Free + 1, "model text" => Text, "imported drawing" => 61, _ => 60 };
+        var records = WithHiddenFace(SyntheticFamily.Alignment(37, 0, (other, 9, -1), (Free, 9, -1)));
+        records = partner switch
+        {
+            "another instance" => records with { Instances = [.. records.Instances!, records.Instances![0] with { Id = other }] },
+            "model text" => records with { Texts = [records.Instances![0] with { Id = other, SymbolId = -1, MasterSymbolId = -1, Host = null, HostNormal = [0, 0, 1] }] },
+            "imported drawing" => records with { Imports = new HashSet<int> { other } },
+            _ => records with { Planes = [.. records.Planes, new FamilyPlaneRecord(other, "SWall", 0, [], [])] },
+        };
+
+        AssertRefused(records, reason, partner == "host face" ? "form part 9 of instance 63" : "reference of 37 to tag 9 of element");
     }
 
     [Fact]

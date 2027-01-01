@@ -13,6 +13,10 @@ internal sealed class GridAxisReader
     private readonly Dictionary<int, (string? Name, int? Owner, LocationCurve? Curve)> _segments = [];
     private readonly Dictionary<int, (string Name, int[] Members)> _chains = [];
 
+    /// <summary>The straight grids: the ends of the stored datum plane of each grid outside a chain, which no grid path holds, and the
+    /// segments of each complete chain of straight segments, named by the chain. Filled by <see cref="Build"/>.</summary>
+    internal Dictionary<int, (string Name, double[] Start, double[] End)> StraightLines { get; } = [];
+
     internal GridAxisReader(SchemaDocument schema, IReadOnlyDictionary<Guid, SchemaField[]?> entities, ElementIdMap? ids = null)
     {
         _walker = new(schema, static (type, field) => type.Name switch
@@ -64,6 +68,14 @@ internal sealed class GridAxisReader
                     curve = Arc(Vector("CylSurf.m_center", surface), Vector("CylSurf.m_xVec", surface),
                         Vector("CylSurf.m_yVec", surface), Vector("CylSurf.m_zVec", surface),
                         Real("CylSurf.m_radius", surface), start, end);
+                else if (type == "Plane" && chainId == null && !string.IsNullOrWhiteSpace(name))
+                {
+                    var origin = Vector("Plane.m_origin", surface);
+                    var direction = Vector("Plane.m_xVec", surface);
+                    double[] Point(double t) => [origin[0] + t * direction[0], origin[1] + t * direction[1], origin[2] + t * direction[2]];
+                    double[] a = Point(start), b = Point(end);
+                    if (a.Concat(b).All(double.IsFinite) && !a.SequenceEqual(b)) StraightLines[(int)id] = (name, a, b);
+                }
                 else if (type == "Plane" && chainId != null)
                 {
                     var origin = Vector("Plane.m_origin", surface);
@@ -123,7 +135,13 @@ internal sealed class GridAxisReader
                 curves.Add(segment.Curve);
             }
             if (curves.Count == chain.Members.Length && Orient(curves))
+            {
                 paths.Add(new GridAxis(id, chain.Name, curves.ToArray()));
+                // A complete chain of straight segments gives each segment its finite span to the mark pass, under the name of the grid.
+                if (curves.TrueForAll(curve => curve.CurveType == "Line"))
+                    for (int i = 0; i < curves.Count; i++)
+                        StraightLines[chain.Members[i]] = (chain.Name, curves[i].StartPoint, curves[i].EndPoint);
+            }
         }
         return (paths, members);
     }

@@ -208,8 +208,13 @@ public class WideIfcHostTests
         var result = fields.IfcHostCuts(walk, 5);
         Assert.NotNull(result);
         Assert.Equal(expected, result.JoinedToTop);
+        Assert.Equal(expected == null ? null : end == 0, result.JoinedToBase);
         if (expected == true) Assert.Equal(new[] { 12 }, result.TopAttachmentTargets);
         else Assert.Null(result.TopAttachmentTargets);
+        // a scene reads the attachments of a wall from the same history
+        var scene = new WideNativeParams(schema, captureSceneMetadata: true);
+        var inScene = scene.IfcHostCuts(scene.Walker.Run(payload, 0, payload.Length, 5, trackQueueLinks: true), 5);
+        Assert.Equal((result.JoinedToTop, result.JoinedToBase), (inScene!.JoinedToTop, inScene.JoinedToBase));
     }
 
     [Theory]
@@ -286,6 +291,10 @@ public class WideIfcHostTests
         var layers = fields.HostTypeLayers(walk, 4);
         Assert.NotNull(layers);
         Assert.Equal(expected, fields.IfcBasicWallWidth(walk, 4, layers));
+        // a scene reads the same width
+        var scene = new WideNativeParams(schema, captureSceneMetadata: true);
+        walk = scene.Walker.Run(payload, 0, payload.Length, 4);
+        Assert.Equal(expected, scene.IfcBasicWallWidth(walk, 4, scene.HostTypeLayers(walk, 4)));
     }
 
     [Theory]

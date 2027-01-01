@@ -55,6 +55,7 @@ internal sealed partial class BrowserGRepWire
         Writer.Write(rank.FaceCount);
         Writer.Write(rank.Transformed);
         Writer.Write(rank.Angled);
+        Writer.Write(rank.DetailConditional);
         Writer.Write(geometry.SymbolElemId);
         WriteDoubles(geometry.InstanceTransform);
         WriteDoubles(geometry.BoundingBox);
@@ -67,10 +68,11 @@ internal sealed partial class BrowserGRepWire
         Reader.BeginRecord(offset, size);
         _read.Clear();
         int vertices = Reader.ReadInt32(), faces = Reader.ReadInt32();
-        bool transformed = Reader.ReadBoolean(), angled = Reader.ReadBoolean();
+        bool transformed = Reader.ReadBoolean(), angled = Reader.ReadBoolean(), detailConditional = Reader.ReadBoolean();
         if (vertices < 0 || faces < 0) throw new InvalidDataException("Invalid scene geometry counts.");
         var geometry = new GRepData
         {
+            HasDetailLevelAlternatives = detailConditional,
             SymbolElemId = Reader.ReadInt32(),
             InstanceTransform = ReadDoubles(),
             BoundingBox = ReadDoubles(),
@@ -84,7 +86,7 @@ internal sealed partial class BrowserGRepWire
         if (headerOnly) Reader.EndRecord();
         else if (Reader.Remaining == 0) throw new InvalidDataException("Missing scene geometry body.");
         _read.Clear();
-        return (geometry, new(vertices, faces, transformed, angled, count > 0), Reader.Position);
+        return (geometry, new(vertices, faces, transformed, angled, count > 0) { DetailConditional = detailConditional }, Reader.Position);
     }
 
     internal void WritePendingHeader(GRepData geometry)

@@ -1,6 +1,7 @@
 using RvtIO.Families;
 using RvtIO.Meshes;
 using RvtIO.Model;
+using RvtIO.Parsing;
 using Xunit;
 
 namespace RvtIO.Tests.Families;
@@ -1433,10 +1434,14 @@ public class FamilyArcTests
         Assert.Equal("element 50", refusal?.Detail);
     }
 
-    // A loaded family whose saved type stores the caps of its circles looking out is prepared.
-    [Fact]
-    public void ALoadedFamilyWhoseCirclesLookOutIsPrepared()
+    // A loaded family whose saved type stores the caps of its circles looking out is prepared. A text that a formula of it reads
+    // and its types give differently is then asked of each instance.
+    [Theory]
+    [InlineData(7L)]
+    [InlineData(8589934592L)]
+    public void ALoadedFamilyWhoseCirclesLookOutIsPrepared(long sourceCaption)
     {
+        const long Caption = 7;
         var records = SyntheticArcs.Disc();
         var model = Model(records);
         var geometry = new GeometryData();
@@ -1447,23 +1452,56 @@ public class FamilyArcTests
         info.Family = new FamilyData
         {
             Elements = [new(50, "ExtrusionElem", true, true, false, true, false)],
-            Types = new(0,
-            [
-                new("saved",
-                [
-                    new Parameter { Id = (int)Height, StorageType = StorageType.Double, Value = 2.0 },
-                    new Parameter { Id = (int)Diameter, StorageType = StorageType.Double, Value = 2.0 },
-                ]),
-            ]),
+            Types = new(0, [Type("saved", "a"), Type("other", "b")])
+            {
+                SourceParameterIds = new Dictionary<long, long> { [Caption] = sourceCaption },
+            },
             Records = records,
         };
-        var nested = new NestedFamilyData(new LoadedFamily(999, 1, 5, new Dictionary<long, long>()), info.Family,
-            new FamilyFormulas(null!, null!, new Dictionary<long, FamilyFormulas.Row>(), []));
+        var walker = new WideBlockWalker(new SchemaDocument
+        {
+            Classes = [new(1, "FunctionExpression", 0, 0, [], []), new(2, "StringConstantExpression", 0, 0, [], []),
+                new(3, "NumberConstantExpression", 0, 0, [], []), new(4, "ParameterExpression", 0, 0, [], [])],
+        }, (_, _) => null, []);
+        var walk = new WideBlockWalker.Walk();
+        walk.Queue.AddRange([1, 2, 2, 3, 4]);
+        string arguments = WideBlockWalker.AllItemsKeyPrefix + "FunctionExpression.m_subexpressions";
+        walk.Captures.Add(new("FunctionExpression.m_function", default, 21, 0, null, true, 0, "FunctionExpression", "m_function"));
+        walk.Captures.Add(new(arguments + "#", default, 4, 0, null, true, 0, "FunctionExpression", "m_subexpressions"));
+        for (int i = 1; i <= 4; i++)
+            walk.Captures.Add(new(arguments + "@" + (i - 1), WideBlockWalker.CaptureKind.PointerClass, walk.Queue[i], 0,
+                null, true, 0, "FunctionExpression", "m_subexpressions", QueuePosition: i));
+        walk.Captures.Add(new("StringConstantExpression.m_value", default, 0, 0, "sizes", false, 1, "StringConstantExpression", "m_value"));
+        walk.Captures.Add(new("StringConstantExpression.m_value", default, 0, 0, "diameter", false, 2, "StringConstantExpression", "m_value"));
+        walk.Captures.Add(new("NumberConstantExpression.m_value", default, 0, 1, null, false, 3, "NumberConstantExpression", "m_value"));
+        walk.Captures.Add(new("formula-reference", default, sourceCaption, 0, null, false, 4, "ParameterExpression", "formula-reference"));
+        var nested = new NestedFamilyData(new LoadedFamily(999, 1, 5, new Dictionary<long, long> { [Caption] = sourceCaption }), info.Family,
+            new FamilyFormulas(walker, walk, new Dictionary<long, FamilyFormulas.Row>
+            {
+                [sourceCaption] = new(sourceCaption, StorageType.String, null, false, new(Text: "a")),
+                [Diameter] = new(Diameter, StorageType.Double, 0, false, new(2)),
+            }, [new("sizes", ["", "caption", "diameter"], [["first", "a", 2d], ["second", "b", 4d]])]));
 
         var (shape, refusal) = FamilyNested.Prepare(nested, info);
 
         Assert.True(refusal == null, refusal?.Detail);
         Assert.NotNull(shape);
+        var placement = new FamilyPlacement(60, 61, 61, [0, 1, 2], [[1, 0, 0], [0, 1, 0], [0, 0, 1]], null);
+        var symbol = new FamilySymbolRecord(61, 999, [], new Dictionary<int, FamilyLocalPlane>()) { Name = "other" };
+        var host = SyntheticFamily.Leaf() with { Symbols = [symbol] };
+        var input = new Dictionary<long, double>();
+        Assert.Contains("differs between the types", FamilyNested.Values(shape, placement, host, input).Refusal?.Detail);
+        host = host with { Symbols = [symbol with { Texts = new Dictionary<long, string> { [Caption] = "b" } }] };
+        var (values, failure) = FamilyNested.Values(shape, placement, host, input);
+        Assert.Null(failure);
+        Assert.Equal(4d, values![Diameter]);
+
+        static RvtFamilyType Type(string name, string caption) => new(name,
+        [
+            new Parameter { Id = (int)Height, StorageType = StorageType.Double, Value = 2.0 },
+            new Parameter { Id = (int)Diameter, StorageType = StorageType.Double, Value = 2.0 },
+            new Parameter { Id = (int)Caption, StorageType = StorageType.String, Value = caption },
+        ]);
     }
 
     // The right side of the leaf bulges out as an arc about the origin of no whole quarters, whose ends the sketch holds at no

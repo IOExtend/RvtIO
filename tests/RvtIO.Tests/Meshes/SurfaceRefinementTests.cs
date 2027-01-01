@@ -1,3 +1,4 @@
+using RvtIO.Families;
 using RvtIO.Internal;
 using RvtIO.Meshes;
 using RvtIO.Model;
@@ -87,6 +88,22 @@ public class SurfaceRefinementTests
         Assert.All(triangles.SelectMany(t => t), p => Assert.True(Math.Sqrt(p[0] * p[0] + p[1] * p[1]) < 1 + 1e-6));
         // Eight sides lose a tenth of the volume, sixty lose less than a five hundredth.
         Assert.Equal(2 * Math.PI, Volume(triangles), 2 * Math.PI * 2e-3);
+    }
+
+    // An instance taken as the file stores it is cut finer only where it is to be, for the page and the triangles alike.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AStoredInstanceIsRefinedOnlyWhereItIsCut(bool cut)
+    {
+        var faces = Turned(ExactSurface.Cylinder(O, X, Y, Z, 1)!, (1, 0), (1, 2), 8);
+        var instance = new CarriedInstance(faces, new Dictionary<long, double?>(), new("unsupported-construct", "x"), Cut: cut);
+
+        var kept = Triangles(ElementMeshes.KeptFaces(instance, smooth: true));
+        var carried = ElementMeshes.CarriedMeshes(instance, _ => 0, smooth: true).Meshes.SelectMany(Triangles);
+
+        Assert.Equal(cut, kept.Count > Triangles(faces).Count);
+        Assert.Equal(kept.Count, carried.Count());
     }
 
     [Fact]

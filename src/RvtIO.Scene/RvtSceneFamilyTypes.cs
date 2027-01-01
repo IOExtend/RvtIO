@@ -44,3 +44,26 @@ public sealed record RvtSceneFamilyTypes(int SavedIndex, IReadOnlyList<RvtSceneF
     /// are metres of the scene and its elements and materials are named by their ids in the scene.</summary>
     public Meshes.RvtFamilyTypeProgram? Program { get; init; }
 }
+
+/// <summary>The types of the type catalogue of a family, in the order of its rows. The scene itself holds the saved type only,
+/// and <see cref="RvtSceneResult.FamilyTypes"/> the stored types.</summary>
+/// <param name="Types">One type for each row. A row that is not understood has no parameters and its refusal.</param>
+public sealed record RvtSceneCatalogTypes(IReadOnlyList<RvtSceneFamilyType> Types)
+{
+    /// <summary>The geometries of the computed types that equal none of the scene and of
+    /// <see cref="RvtSceneResult.FamilyTypes"/>, with ids that follow theirs.</summary>
+    public IReadOnlyList<SceneGeometry> Geometries { get; init; } = [];
+
+    /// <summary>The materials of the computed types that neither the scene nor <see cref="RvtSceneResult.FamilyTypes"/> holds.</summary>
+    public IReadOnlyList<SceneMaterial> Materials { get; init; } = [];
+
+    /// <summary>The program that computes the types in a page, in place of their instances
+    /// (<see cref="RvtSceneOptions.FamilyTypeProgram"/>), numbering them as <see cref="Types"/> lists them; null otherwise and when
+    /// no type is computed. Its elements are named by their ids in the scene or in <see cref="Elements"/>.</summary>
+    public Meshes.RvtFamilyTypeProgram? Program { get; init; }
+
+    /// <summary>The elements the computed types show that the scene does not hold, by id: an instance that every stored type hides
+    /// is left out of the scene, and a row that turns it on gets it here. They have the facts of the element, without property
+    /// sets, which the scene keeps for its own elements. The scene itself is not changed.</summary>
+    public IReadOnlyList<SceneElement> Elements { get; init; } = [];
+}

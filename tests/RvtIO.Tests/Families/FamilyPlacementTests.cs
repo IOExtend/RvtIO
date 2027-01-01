@@ -135,6 +135,22 @@ public class FamilyPlacementTests
         Assert.Equal(4, Solved(model, width: 8)[placement.Origin[0]], 1e-9);
     }
 
+    // So does one whose work plane follows nothing: without the alignment it keeps its place.
+    [Theory]
+    [InlineData(true, false, 4.0)]
+    [InlineData(false, false, 1.5)]
+    [InlineData(true, true, 1.5)]
+    public void AnAlignmentMovesAnInstanceOffAWorkPlaneThatFollowsNothing(bool aligned, bool pinned, double wide)
+    {
+        var onPlane = new FamilyInstanceRecord(Instance, Symbol, Symbol, [1.5, 0.25, 2], Identity, Host, HostNormal: [1, 0, 0],
+            Shown: true) { Pinned = pinned };
+        var model = Built(WithInstance(SyntheticFamily.Leaf(),
+            aligned ? SyntheticFamily.Alignment(62, 0, (3, 0, -1), (Instance, 1, -1)) : null, onPlane));
+
+        var placement = Assert.Single(model.Placements);
+        Assert.Equal(wide, Solved(model, width: 8)[placement.Origin[0]], 1e-9);
+    }
+
     // An instance that is not shown in any type is no part of the shape: what places it places nothing.
     [Fact]
     public void AnInstanceNoTypeShowsIsNotPlaced()
@@ -447,6 +463,26 @@ public class FamilyPlacementTests
         Assert.Equal(new[] { 1.5, 2, 2.5 }, placements.Select(placement => Math.Round(Solved(model, width: 3)[placement.Origin[0]], 9)));
         var moved = FamilySolver.Solve(model, new Dictionary<long, double> { [100] = 8, [101] = 2 });
         Assert.Equal("unverified-anchor", moved.Refusal?.Code);
+    }
+
+    // The same for members on a work plane that follows nothing: that each would rather stay places none of them, so a type that
+    // moves the aligned one is refused.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void MembersOnAWorkPlaneThatFollowsNothingAreNotSpreadByATypeThatMovesOne(bool lastHeld)
+    {
+        var records = Arrayed([1.5, 2, 2.5], lastHeld, SyntheticFamily.Alignment(62, 0, (3, 0, -1), (Instance, 1, -1)));
+        var model = Built(records with
+        {
+            Instances = [.. records.Instances!.Select(member => member with { HostId = Host, HostNormal = [1, 0, 0] })],
+        });
+
+        Assert.Equal(new[] { 1.5, 2, 2.5 }, Members.Select(id =>
+            Math.Round(Solved(model, width: 3)[model.Placements.Single(placement => placement.ElementId == id).Origin[0]], 9)));
+        var moved = FamilySolver.Solve(model, new Dictionary<long, double> { [100] = 8, [101] = 2 });
+        Assert.True(moved.Refusal != null, string.Join(' ', Members.Select(id =>
+            moved.Positions?[model.Placements.Single(placement => placement.ElementId == id).Origin[0]])));
     }
 
     // In an array that holds its last member, another count moves the members between: a type that hides them all may give one

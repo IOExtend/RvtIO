@@ -44,7 +44,7 @@ Set `RvtSceneOptions.ReadProgress` to observe the reader phases and work counts 
 Pass an `IProgress<RvtReadProgress>` of your own when order matters, as `Progress<T>` can deliver updates late and out of order.
 The final reader update, `complete`, marks the end of the file read. Mesh extraction and scene mapping follow it and report nothing.
 
-Set `RvtSceneOptions.IncludeModelLinesAndReinforcement` to include straight model lines as line primitives and reinforcement with decoded bar paths as triangles. The native RVT-to-NWC tool enables this option.
+Set `RvtSceneOptions.IncludeModelLinesAndReinforcement` to include straight model lines as line primitives and reinforcement with decoded bar paths as triangles. An arc has no line when the geometry is read from the source records (`RvtSceneOptions.ReadSourceSceneGeometry`). The native RVT-to-NWC tool enables this option.
 
 Set `RvtSceneOptions.FineCircularEdges` to draw the circular edges of cylinders with the points the file stores. By default a circle
 is sampled as Revit's low detail level samples it, about eight points for a pipe of the size of a hand, so the scene equals what the IFC
@@ -84,7 +84,7 @@ rvtio project.rvt --ifc project.ifc --compact-json project.compact.json --scene 
 | `Name`, `Category`, `TypeName` | `Element.Name`, else the name of the type the element stores; the English name of the built-in category of the element header (else of `Element.CategoryId`, else `Element.Category`); the name of the type element. |
 | `SceneGeometry`, `SceneInstance` | A symbol placed whole is one geometry per mesh in the frame of its family, and each placement is one instance per mesh with the placement's transform. A mirrored placement keeps its transform as it is: the winding of the triangles is not changed. A mesh of an element's own is a geometry used once, with vertices relative to the lowest corner of the element's meshes, which is the translation of its instances. All lengths are feet x 0.3048, in the internal coordinates of the document, Z up. |
 | `SceneMaterial` | One per material element that a mesh uses: its name and its colour (`MATERIAL_PARAM_COLOR`, alpha from `MATERIAL_PARAM_TRANSPARENCY`), else a neutral grey. |
-| `ScenePropertySet` | `revit:instance`: the parameters of the element. `revit:type`: the parameters of its type, one set shared by every element of the type. A parameter that carries no value in Revit (`!parameter.HasRevitValue`, covering unset sentinels such as `Double` `>= 1e29`, `ElementId` `-1` or uninitialized `0` without a resolved id-0 target, and unhosted host-id pointers, as well as unstored default placeholders synthesized by the reader) is left out, and so is one whose value the reader only estimates (`Parameter.IsApproximate`), such as the fixed thermal values of a wall. References without a target that have a text of their own in Revit are written: a wall top without a level, a phase of demolition of an element that has a phase, a connection of a beam or column, the profile of a mullion type, the mullions of a curtain wall type, and a material parameter of the file. Stored `0`, `0.0`, `""`, valid resolved id-0 references such as project phase `0`, and valid negative `ElementId` option or category values are kept. |
+| `ScenePropertySet` | `revit:instance`: the parameters of the element. `revit:type`: the parameters of its type, one set shared by every element of the type. A parameter that carries no value in Revit (`!parameter.HasRevitValue`, covering unset sentinels such as `Double` `>= 1e29`, `ElementId` `-1` or uninitialized `0` without a resolved id-0 target, and unhosted host-id pointers, as well as unstored default placeholders synthesized by the reader) is left out, and so is one whose value the reader only estimates (`Parameter.IsApproximate`). The thermal values of a wall, floor, roof or ceiling type are computed from the thermal assets of its layer materials in files of Revit 2022 layout, and left out where an asset cannot be told. References without a target that have a text of their own in Revit are written: a wall top without a level, a phase of demolition of an element that has a phase, a connection of a beam or column, the profile of a mullion type, the mullions of a curtain wall type, and a material parameter of the file. Stored `0`, `0.0`, `""`, valid resolved id-0 references such as project phase `0`, and valid negative `ElementId` option or category values are kept. |
 | `SceneProperty` | Name: the caption Revit shows in English (`Unconnected Height`); a parameter defined by the file whose name is not known is left out. Key: `revit:bip:<id>` for a built-in parameter, none for the others. Value: the text Revit shows (see below). Built-in parameters can share a caption and a text (the level of an instance is stored under up to three of them); each is written under its own key. |
 
 ### Families
@@ -184,11 +184,41 @@ text (a parameter whose spec is length, and the family width, height and default
 the instance of a beam or of a line-based family) its millimetres,
 the conversion from feet being exact; otherwise none, and the parameter is still listed.
 
+### Type catalogues
+
+A family may have a type catalogue: a text file of the same name whose rows are types that Revit creates when it loads the
+family. It is read only when its bytes are given (`RvtSceneOptions.FamilyTypeCatalog`, `RvtReaderOptions.FamilyTypeCatalog`).
+`RvtSceneResult.CatalogTypes` then lists one type for each row, in the order of the file, as `FamilyTypes` lists the stored
+ones: parameters, and instances or a program, or a refusal. The scene and the stored types are the same with and without it.
+A row may show an element that the scene leaves out, an instance that every stored type hides: the row then names it in
+`CatalogTypes.Elements` (its facts, without property sets), and the scene itself does not gain it.
+
+The text is UTF-16 or UTF-8 by its byte order mark, else UTF-8, else it is taken to be in code page 1251. That is an
+assumption: a caller whose catalogue is in another code page passes it converted to UTF-8. The first character of the header
+is the delimiter (`,`, `;` or `|`), the first header cell is empty, and the others are `name##type##units`. Cells are quoted
+as in CSV. Numbers are written with a point.
+
+A column is the parameter of the family with exactly that name. A few built-in parameters are also known by their Russian and
+English captions (section area, rough width and height, type comments, description). The type of a row is the saved type with
+the cells over it and the formulas of the family calculated. An image column is not read: the parameter has no value. What is
+not established is refused:
+
+| Code | Meaning |
+|---|---|
+| `catalog-column` | A column names no parameter or several, its type is not that of the parameter or its unit does not measure that type. Every row is refused. |
+| `catalog-base` | The stored types differ in a parameter that is neither listed, given by a formula nor measured, so which of them Revit puts a row over would matter and is not known. Every row is refused. |
+| `catalog-value` | A cell of the row is not understood: not a number, neither 1 nor 0 for a yes or no, no single element of that name, empty where the family reads the value. A number is too large to be stored, converted from the cell or given by a formula. Or the row has no name, another number of cells than the header, or the name of another row that differs. |
+| `catalog-conflict` | A formula gives a parameter that shapes the family another value than its cell. Where the parameter shapes nothing, the value of the formula is kept. |
+
+The formulas refuse with their own codes: for every row where the family's formulas are not read or do not give the saved type
+what it stores, and for one row where they cannot be calculated for its values. `RvtDocument.FamilyCatalogError` and the
+`family-catalog-unreadable` diagnostic say why a catalogue was not read as a whole.
+
 ### Property text
 
 A value is written as the text Revit shows, in English, with the invariant culture and metric units whatever units the project
 shows, and only when that text is known; any other value is left out. A built-in number, integer or reference is written only when
-the file stores it or the reader derives it exactly from what the file stores (the length of a wall): a default or an estimate of the
+the file stores it or the reader derives it exactly from what the file stores (the length of a wall, the thickness of a type): a default or an estimate of the
 reader is left out. By storage type:
 
 | Storage | Text |
@@ -200,6 +230,36 @@ reader is left out. By storage type:
 
 The IFC parameters Revit adds to every element are listed too: `IfcGUID` (`Type IfcGUID`), and `Export to IFC` with `By Type`
 (`Export Type to IFC` with `Default`) unless the file stores a choice.
+
+These values need more than their own field and are left out where it is missing: `Offset from Host` and `Elevation from Level` of a
+family instance that does not store them (worked out only for the categories whose values were compared with Revit; neither from
+the origin of an instance whose curve driver was not decoded; the elevation also not on a floor with its own offset or on another
+kind of host), the `Thickness` of a ceiling type (only a thick one without a vertical region grid or unset layer widths; a
+decoded null structure or empty layer list gives zero), `Length` of a mullion (not where a neighbour trims an end), and
+the border mullions of a curtain wall type (only when all four are the same).
+
+Where the file stores no quantity of a wall, floor, ceiling, building pad, roof, roof soffit, slab edge, framing member or column, the
+scene measures it from the closed solids of the element. `Volume` is omitted when any contributing shell cannot be measured. Sloped and
+shape-edited slabs and curved roofs have none. A framing member or column of Revit 2027 has the volume of the Fine detail level, also in
+place of the stored one; where its solids cannot be measured the stored one stays, which can be that of another level. In other
+releases a member drawn as a placed symbol has none, and one whose shape differs by detail level has the volume of the Medium level in
+Revit 2022 and none in the rest.
+`Area` needs flat faces, and a wall the thickness of its type between two sides. `Perimeter` needs a slab without holes that nothing
+cuts: one whose cut history was not decoded, or holds a cut-out step other than a cleanup join, has none. The `Thickness` of a roof
+is the one of the layers of its type, where they are read.
+The elevations of a slab are listed only when the project base point is at elevation zero. For a stepped slab, the cap-derived values are
+omitted when finding the upper and lower faces would exceed the measurement work limit.
+
+The length of a framing member is listed for Revit 2022 (`Length`) and 2027 (`System Length`), the releases whose caption was compared.
+In these releases a level framing member lists `Elevation at Top` and `Elevation at Bottom` when the project base point is at elevation
+zero. For Revit 2027 a straight member with no coped end and one justification for both ends lists its `Cut Length`, the extent of its
+solids along its drive line; a file of Revit 2022 can keep solids cut by rules that have since changed, so it lists none. For Revit 2022
+a member with independent justification lists that of each end, and an end attached at a distance lists either the level and the
+elevation above it or the end of the referenced member; an end exactly on its level lists neither.
+The runs and landings of a stair are read in full from files of Revit 2022; with partition scratch other releases give only a part of
+their values or none. The load totals of electrical equipment are listed only when all of them are zero.
+A door or window type lists thermal values only when it stores how they are defined; its thermal resistance is the inverse of the stored
+transmittance. The `Column Location Mark` needs straight grids and, in a project with another decimal symbol than the point, whole offsets.
 
 The text a value is written with under a key is frozen with the key: changing it is a breaking release.
 
@@ -220,6 +280,7 @@ The text a value is written with under a key is frozen with the key: changing it
 | `no-source-id` | warning | Elements without a UniqueId; they cannot be identified outside the scene. |
 | `family-incomplete` | warning | The shape of a family may be incomplete. The message lists the reasons: the codes of `MeshSet.FamilyGaps` and of the element diagnostics of this table. One per scene. |
 | `family-types-unreadable` | warning | The type table of a family was not read exactly; the scene has no list of types. The message says why. One per scene. |
+| `family-catalog-unreadable` | warning | The type catalogue was not read as a whole (see [type catalogues](#type-catalogues)). The message says why. One per scene. |
 
 ## Limits
 

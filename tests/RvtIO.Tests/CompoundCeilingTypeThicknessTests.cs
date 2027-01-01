@@ -2,6 +2,7 @@ using System.Text.Json;
 using RvtIO.Internal;
 using RvtIO.Model;
 using RvtIO.Parsing;
+using RvtIO.Scene;
 using Xunit;
 
 namespace RvtIO.Tests;
@@ -99,6 +100,62 @@ public class CompoundCeilingTypeThicknessTests
         Assert.False(TfBlockDeserializer.TryExtractCompoundCeilingTypeThicknessFeet(padded, 9, uint.MaxValue, 646, out _));
     }
 
+    // The scene lists the thickness CEILING_THICKNESS gives, and none for a type that reader leaves without one.
+    [Theory]
+    [InlineData(1, null, "114.3 mm")]
+    [InlineData(0, null, null)]
+    [InlineData(1, 737, null)]
+    public void Scene_ListsOnlyTheValidatedThickness(byte thick, int? vertical, string? expected)
+    {
+        var state = new ParsingState();
+        var (block, size) = Block(thick: thick, vertical: (ushort?)vertical);
+        RvtFileReader.RecordHostTypeCompoundStructure(state, block, 0, size, 646, 501);
+        state.SystemTypeRoots[501] = (1, 646, null);
+        var type = new Element { Id = 501, CategoryId = -2000038, NativeRootClassName = "CompoundCeilingType" };
+        ElementBuilder.ApplyHostTypeCompoundStructures([type], state);
+        var document = RvtDocument.FromInfo(new RevitFileInfo { Elements = [type] });
+        var properties = new SceneParameters(document).Read(type, isType: true);
+        Assert.Contains(properties, property => property.Name == "Coarse Scale Fill Color"); // the type's fields were read
+        Assert.Equal(expected, properties.SingleOrDefault(property => property.Name == "Thickness")?.Value.Text);
+    }
+
+    [Theory]
+    [InlineData(null, 1, "0 mm")]
+    [InlineData(-1, 1, "0 mm")]
+    [InlineData(0, 1, "0 mm")]
+    [InlineData(null, 0, null)]
+    [InlineData(-1, 0, null)]
+    public void Scene_ListsThickEmptyStructuresWithoutNeedingLayerMetadata(int? count, byte thick, string? expected)
+    {
+        var (block, size) = Block([], thick: thick, compound: count == null ? null : (ushort)737, count: count);
+        Assert.Equal(expected, ReadSceneThickness(block, size, thick == 1 ? 0 : null));
+    }
+
+    [Theory]
+    [InlineData(new double[] { 0.25 }, 0.25, "76.2 mm")]
+    [InlineData(new double[] { 0 }, 0, "0 mm")]
+    [InlineData(new double[] { 1e30 }, 1e30, null)]
+    [InlineData(new double[] { 1e30, -1e30, 0.25 }, 0.25, null)]
+    [InlineData(new double[] { 6e28, 6e28 }, 1.2e29, null)]
+    public void Scene_OmitsUnsetLayerWidthsAndUnsetTotalsWithoutChangingTheGetter(double[] widths, double getter, string? expected)
+    {
+        var (block, size) = Block(widths);
+        Assert.Equal(expected, ReadSceneThickness(block, size, getter));
+    }
+
+    private static string? ReadSceneThickness(byte[] block, uint size, double? getter)
+    {
+        var state = new ParsingState();
+        RvtFileReader.RecordHostTypeCompoundStructure(state, block, 0, size, 646, 501);
+        state.SystemTypeRoots[501] = (1, 646, null);
+        var type = new Element { Id = 501, CategoryId = -2000038, NativeRootClassName = "CompoundCeilingType" };
+        ElementBuilder.ApplyHostTypeCompoundStructures([type], state);
+        ElementBuilder.ApplyCompoundCeilingTypeThickness([type], state);
+        Assert.Equal(getter, type.ValidatedCeilingTypeThicknessFeet);
+        var document = RvtDocument.FromInfo(new RevitFileInfo { Elements = [type] });
+        return new SceneParameters(document).Read(type, isType: true).SingleOrDefault(p => p.Name == "Thickness")?.Value.Text;
+    }
+
     private static ParsingState State()
     {
         var state = new ParsingState();
@@ -161,6 +218,7 @@ public class CompoundCeilingTypeThicknessTests
             RvtFileReader.RecordHostTypeCompoundStructure(state, block, 0, size, 646, 501);
         Assert.Equal(2, state.HostTypeCompoundStructures[501].BlockCount);
         Assert.Null(state.CompoundCeilingTypeThicknessFeet[501]);
+        Assert.Null(state.SceneCeilingTypeThicknessFeet[501]);
     }
 
     [Theory]
@@ -172,6 +230,7 @@ public class CompoundCeilingTypeThicknessTests
             RvtFileReader.RecordHostTypeCompoundStructure(state, block, 0, size, cls, 501);
         Assert.Equal(2, state.HostTypeCompoundStructures[501].BlockCount);
         Assert.Null(state.CompoundCeilingTypeThicknessFeet[501]);
+        Assert.Null(state.SceneCeilingTypeThicknessFeet[501]);
     }
 
     [Theory]

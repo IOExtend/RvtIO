@@ -13,6 +13,10 @@ public sealed class RvtSceneResult
     /// <c>family-types-unreadable</c> diagnostic then says.</summary>
     public RvtSceneFamilyTypes? FamilyTypes { get; init; }
 
+    /// <summary>The types of the rows of the type catalogue given (<see cref="RvtSceneOptions.FamilyTypeCatalog"/>); null without
+    /// one and when no row was read, which a <c>family-catalog-unreadable</c> diagnostic then says.</summary>
+    public RvtSceneCatalogTypes? CatalogTypes { get; init; }
+
     /// <summary>What the conversion could not carry over: an error when the geometry of the file was not decoded or the read was
     /// cut by a reader limit, and a warning for every element whose geometry is incomplete or missing. Empty when nothing was lost.
     /// <c>SourceId</c> names the element (its Revit UniqueId) where there is one.</summary>

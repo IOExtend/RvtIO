@@ -110,6 +110,21 @@ public class TfBlockDeserializerGridTests
     }
 
     [Theory]
+    [InlineData(0, false, false)]
+    [InlineData(0, true, true)]
+    [InlineData(4, false, true)]
+    public void GeomStepList_StepsSayWhetherTheyCanCutTheHost(int cutterCount, bool cutPair, bool mayCut)
+    {
+        var (block, size) = CreateCachedHostCutOutBlock(wallCutoutCount: cutterCount, cutPair: cutPair);
+
+        Assert.NotNull(TfBlockDeserializer.ExtractCuttingElementIdsAndSteps(block, 0, size, 363, out var exact));
+        var searched = TfBlockDeserializer.ExtractCutOutStepsWithLayoutSearch(block, 0, size, 363);
+
+        foreach (var steps in new[] { exact, searched })
+            Assert.Equal(mayCut, Assert.IsType<HostCutSteps>(steps).MayCutOutline);
+    }
+
+    [Theory]
     [InlineData(0)]
     [InlineData(4)]
     public void GeomStepList_OnlyStepModeNeedsTheTrailingPair(int cutterCount)
@@ -522,7 +537,7 @@ public class TfBlockDeserializerGridTests
 
     internal static (byte[] Block, uint DataSize) CreateCachedHostCutOutBlock(
         int wallCutoutCount = 4, uint coincidentCurveCount = 0,
-        uint coincidentOwner = 2)
+        uint coincidentOwner = 2, bool cutPair = true)
     {
         using var payload = new MemoryStream();
         using var writer = new BinaryWriter(payload, System.Text.Encoding.Unicode,
@@ -550,14 +565,17 @@ public class TfBlockDeserializerGridTests
         writer.Write(1u);
         writer.Write((ushort)2256); // cached JoinEndGStep
         writer.Write(0u); // m_bRepAdjustGList
-        writer.Write((uint)(wallCutoutCount + 1)); // m_bRepCutOutGList
+        writer.Write((uint)(wallCutoutCount + (cutPair ? 1 : 0))); // m_bRepCutOutGList
         for (int index = 0; index < wallCutoutCount; index++)
         {
             writer.Write(1u);
             writer.Write((ushort)4137);
         }
-        writer.Write(1u);
-        writer.Write((ushort)977); // CutPairGStep
+        if (cutPair)
+        {
+            writer.Write(1u);
+            writer.Write((ushort)977); // CutPairGStep
+        }
         writer.Write(0u); // m_bRepPostCutOutGList
         writer.Write(0u); // m_bRepTweakGList
         writer.Write(0u); // m_bRepFormSnapshot
@@ -578,7 +596,7 @@ public class TfBlockDeserializerGridTests
         if (wallCutoutCount > 4)
             WriteCoincidentFaceHistoryGeomStep(writer, 2006,
                 coincidentCurveCount, coincidentOwner);
-        WriteCutPairGeomStep(writer, 2005);
+        if (cutPair) WriteCutPairGeomStep(writer, 2005);
 
         byte[] fields = payload.ToArray();
         uint dataSize = checked((uint)fields.Length + 2);

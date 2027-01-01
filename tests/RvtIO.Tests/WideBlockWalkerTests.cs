@@ -125,13 +125,20 @@ public class WideBlockWalkerTests
     }
 
     [Theory]
-    [InlineData(4, 9d, 2d, 7d)]
-    [InlineData(5, 0.5d, 1d, 2d)]
-    [InlineData(5, 1d, 1d, 8 * Math.PI)]
-    [InlineData(6, 0, Math.PI, 12.5663508238776)]
-    [InlineData(4, double.NaN, 2d, null)]
+    [InlineData(4, 9d, 2d, 4d, 7d)]
+    [InlineData(5, 0.5d, 1d, 4d, 2d)]
+    // equal parameters are the full turn; an explicit full curve gives the same length
+    [InlineData(5, 1d, 1d, 4d, 8 * Math.PI)]
+    [InlineData(5, 0d, 2 * Math.PI, 4d, 8 * Math.PI)]
+    // a tiny sweep keeps its stored length: 0.5 ft and 2 ft, the 152.4 mm and 609.6 mm of the report
+    [InlineData(5, 0d, 5e-13, 1e12, 0.5)]
+    [InlineData(5, 0d, 2e-12, 1e12, 2d)]
+    // an unset radius is not a length
+    [InlineData(5, 0d, 1d, 1e30, null)]
+    [InlineData(6, 0, Math.PI, 4d, 12.5663508238776)]
+    [InlineData(4, double.NaN, 2d, 4d, null)]
     public void CurveElementLength_UsesItsOwnedCurveFromTheSourceSchema(int curveClass, double start,
-        double end, double? expected)
+        double end, double radius, double? expected)
     {
         var schema = new SchemaDocument
         {
@@ -160,8 +167,8 @@ public class WideBlockWalkerTests
             Pointer(w, curveClass);
             w.Write(start);
             w.Write(end);
-            if (curveClass is 5 or 6) w.Write(4d);
-            if (curveClass == 6) w.Write(4d);
+            if (curveClass == 5) w.Write(radius);
+            if (curveClass == 6) { w.Write(4d); w.Write(4d); }
         });
         var reader = new WideNativeParams(schema, captureCurveLengths: true);
         var walk = reader.Walker.Run(block, 0, block.Length, 1, trackQueueLinks: true);

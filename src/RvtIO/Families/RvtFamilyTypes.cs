@@ -9,11 +9,21 @@ namespace RvtIO;
 /// kind of value is not established has <see cref="StorageType.None"/> and no value.</param>
 public sealed record RvtFamilyType(string Name, IReadOnlyList<Parameter> Parameters);
 
+/// <summary>One row of the type catalogue of a family: the type Revit would load from it.</summary>
+/// <param name="Name">The name of the type the row gives.</param>
+/// <param name="Type">The values of the type: the saved type with the cells of the row over it and the formulas calculated. A
+/// parameter the row leaves open, such as a measured one, has no value. Null when the row is refused.</param>
+/// <param name="Refusal">Why the row is not understood; null when <paramref name="Type"/> is given.</param>
+public sealed record RvtCatalogType(string Name, RvtFamilyType? Type, Families.RvtFamilyRefusal? Refusal);
+
 /// <summary>The types of the family of a family document, in stored order.</summary>
 /// <param name="CurrentIndex">The type the file was saved at, whose geometry the file holds.</param>
 /// <param name="Types">The types.</param>
 public sealed record RvtFamilyTypes(int CurrentIndex, IReadOnlyList<RvtFamilyType> Types)
 {
+    /// <summary>The source parameter ids that differ from their document-local keys.</summary>
+    internal IReadOnlyDictionary<long, long> SourceParameterIds { get; init; } = new Dictionary<long, long>();
+
     /// <summary>The parameters every type stores the same value for, read or not.</summary>
     internal IReadOnlySet<long> StoredAlike { get; init; } = new HashSet<long>();
 

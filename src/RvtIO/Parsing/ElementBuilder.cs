@@ -2686,6 +2686,10 @@ internal static partial class ElementBuilder
             // stores, which the IFC export gives as the object type of its systems
             if (state.IsSystemType(elemId) && StoredRecordName(elemId, state) is { } systemTypeName)
                 elem.Name = systemTypeName;
+            // A scene measures the perimeter of a slab only where the history says that nothing cuts it.
+            if (state.NativeRootClassNames.GetValueOrDefault(elemId) is "Floor" or "Ceiling" or "RoofSoffit" or "BuildingPad"
+                && state.HostCutOutSteps.TryGetValue(elemId, out var slabCuts))
+                elem.CutOutSteps = slabCuts;
             if (state.ReadSourceSceneGeometry)
             {
                 elem.Name ??= ResolveElementName(elemId, state);
@@ -5660,6 +5664,7 @@ internal static partial class ElementBuilder
             e.SerializedStairRunTypeNosingFeet = null;
             e.IsGroupTemplate = templateIds.Contains(e.Id);
             e.SerializedRoomId = null;
+            e.SerializedElectricalPanel = null;
             e.SerializedAreaScheme = null;
             e.SerializedRoomIsLocationless = null;
             e.NativePrimaryDesignOptionId = null;
@@ -5740,10 +5745,20 @@ internal static partial class ElementBuilder
                 e.NativeDesignOptionName = setName;
             if (np.Fields.TryGetValue("1286:m_idRoom", out int roomId))
                 e.SerializedRoomId = roomId;
+            if ((Compact.CompactHeaderCategory.Of(e) ?? e.CategoryId) == -2001040
+                && np.Fields.TryGetValue("1285:m_eCircuitNumberingOption", out int numbering)
+                && doubleFields.TryGetValue("1285:m_dApparentLoad", out double apparent)
+                && doubleFields.TryGetValue("1285:m_dDemandLoad", out double demand)
+                && doubleFields.TryGetValue("1285:m_dApparentCurrent", out double apparentCurrent)
+                && doubleFields.TryGetValue("1285:m_dDemandCurrent", out double demandCurrent))
+                e.SerializedElectricalPanel = new(numbering, apparent, demand, apparentCurrent, demandCurrent);
             if (doubleFields.TryGetValue("3742:m_minTreadWidthOnInsideBoundary", out double insideTread) && double.IsFinite(insideTread))
                 e.SerializedStairsTypeMinInsideTreadFeet = insideTread;
             if (doubleFields.TryGetValue("3718:m_nosingLength", out double nosing) && double.IsFinite(nosing))
                 e.SerializedStairRunTypeNosingFeet = nosing;
+            CaptureStairTypeFacts(e, np.Fields, doubleFields);
+            if (np.Fields.TryGetValue("1262:m_profileId", out int sweepProfile))
+                e.SerializedSweepType = (sweepProfile, np.Fields.GetValueOrDefault("106:m_renderStyleId"));
             if (e.CategoryId == -2000011 && np.Fields.TryGetValue("362:m_isFlipped", out int wallFlipped))
                 e.SerializedWallFlipped = wallFlipped != 0;
             byId.Clear();
@@ -5757,6 +5772,8 @@ internal static partial class ElementBuilder
                 indexed = true;
             }
 
+            if (stringFields.TryGetValue("1773:m_omniClassCode", out string? omniClassCode) && omniClassCode.Length > 0)
+                e.FamilyOmniClassCode = omniClassCode;
             e.ExtensibleStorage = np.ExtensibleStorage;
             // The scene projection consumes the parameter values, but has no use for the
             // source lists, room rules and store provenance used by document exports.
@@ -5926,6 +5943,8 @@ internal static partial class ElementBuilder
             // level, else -1.
             bool hasAssocLevel = np.Fields.TryGetValue("m_assocLevelId", out int assocLevel);
             bool hasScheduleLevel = np.Fields.TryGetValue("m_scheduleOnlyLevelId", out int scheduleLevel);
+            if (hasAssocLevel && recordClass is StraightWallClass or ArcWallClass)
+                e.SerializedWallBaseLevelId = assocLevel;
             if (hasAssocLevel || hasScheduleLevel)
             {
                 int resolvedScheduleLevel = assocLevel > 0 ? assocLevel : hasScheduleLevel && scheduleLevel > 0 ? scheduleLevel : -1;
@@ -5966,13 +5985,20 @@ internal static partial class ElementBuilder
             if (np.Fields.TryGetValue("m_WallAttributesId", out int wat) && wat > 0)
                 ApplyType(wat);
             if (np.Fields.TryGetValue("m_upToLevelId", out int upl))
+            {
                 Apply(-1001103, StorageType.ElementId, upl, noRevitValue: upl <= 0); // WALL_HEIGHT_TYPE (-1 = unconnected)
+                // The authored top stays known, unconnected (-1) included, when an export rule later replaces the constraint.
+                e.SerializedUpToLevelId = upl;
+            }
             if (np.Fields.TryGetValue("m_wallStructuralUsage", out int wsu))
                 Apply(-1001119, StorageType.Integer, wsu, force: state.ReadsOwnLayout); // WALL_STRUCTURAL_USAGE_PARAM, the stored value over the Revit 2022 vote
             if (np.Fields.TryGetValue("m_wallKeyRef", out int wkr))
                 Apply(-1001122, StorageType.Integer, wkr); // WALL_KEY_REF_PARAM
             if (np.Fields.TryGetValue("m_wallCrossSection", out int wcs))
                 Apply(-1019100, StorageType.Integer, wcs); // WALL_CROSS_SECTION
+            // In a scene a stored -1, "Unconnected", also replaces the default an earlier rule left as the top constraint.
+            if (state.SceneOnly && np.Fields.GetValueOrDefault("m_upToLevelId") == -1)
+                Apply(-1001103, StorageType.ElementId, -1, force: true, noRevitValue: true); // WALL_HEIGHT_TYPE
             // Floor / Roof / Level(Datum) type-attribute ids -> type params.
             foreach (var attrName in NativeTypeAttributeFields)
             {
@@ -6060,12 +6086,15 @@ internal static partial class ElementBuilder
                     existing.StorageType = namedStorage;
                     existing.Value = namedValue;
                     existing.HasNoRevitValue = namedUnset;
+                    // A scene read keeps the element's own value over the family's tables.
+                    if (sceneOnly) existing.FromNativeFields = true;
                     continue;
                 }
                 var parameter = CreateUserParameter((uint)named.ParamId, state);
                 parameter.StorageType = namedStorage;
                 parameter.Value = namedValue;
                 parameter.HasNoRevitValue = namedUnset;
+                parameter.FromNativeFields = sceneOnly;
                 e.Parameters.Add(parameter);
                 byId[named.ParamId] = parameter;
             }
@@ -6129,6 +6158,8 @@ internal static partial class ElementBuilder
             foreach (int row in nativeFieldRows)
             {
                 var entry = NativeFieldParameters.All[row];
+                // A stacked wall stores a grid driver too; only a curtain wall type has the grid.
+                if (entry.ParamId is >= -1013313 and <= -1013304 && !IsCurtainWall((uint)e.Id, state)) { nativeFieldValues[row] = null; continue; }
                 var tableValue = nativeFieldValues[row];
                 nativeFieldValues[row] = null;
                 if (tableValue == null || (np.RootParameterStoresComplete && entry.RequiresIncompleteStores)) continue;
@@ -6174,8 +6205,47 @@ internal static partial class ElementBuilder
                 ApplyMepCurveGeometry(np, recordClass, (pid, st, val, force) => Apply(pid, st, val, force), e);
             else if (recordClass is 3177 or 3180)
                 ApplyFlexCurveGeometry(np, recordClass, (pid, st, val, force) => Apply(pid, st, val, force), e);
+            else if (recordClass == 838)
+                ApplyModelCurveLine(np, e);
             else if (recordClass == 3910 && MullionPosition(np) is { } mullionPosition)
                 Apply(-1007362, StorageType.ElementId, mullionPosition, force: true); // MULLION_POSITION
+            if (e.CategoryId == -2001330
+                && np.Fields.TryGetValue(WideNativeParams.ColumnLevelKey + "0.level", out int columnBase)
+                && np.Fields.TryGetValue(WideNativeParams.ColumnLevelKey + "1.level", out int columnTop))
+                e.ColumnLevels = (columnBase, doubleFields[WideNativeParams.ColumnLevelKey + "0.offset"],
+                    columnTop, doubleFields[WideNativeParams.ColumnLevelKey + "1.offset"]);
+            if (e.CategoryId == -2001320 && doubleFields.TryGetValue(WideNativeParams.DriveLengthKey, out double driveLength))
+                e.WideDriveLength = driveLength;
+            if (recordClass == 3910) e.IsCornerMullion = IsCornerMullion(np);
+            // A host made from mass faces keeps them; a sketched or extruded roof has no place for them.
+            foreach (string key in MassFaceKeys)
+                if (np.Fields.TryGetValue(key, out int faces))
+                    Apply(-1001713, StorageType.Integer, faces != 0 ? 1 : 0, force: true, fromTable: true); // RELATED_TO_MASS
+            if (recordClass is 3054 or 3451)
+                Apply(-1001713, StorageType.Integer, 0, force: true, fromTable: true);
+            // Which of the two entries is which grid or border is not told apart: only four equal ids are certain.
+            if (recordClass == 2559 && np.Fields.TryGetValue("513:m_bordMullions@0/0", out int borderMullion)
+                && np.Fields.GetValueOrDefault("513:m_bordMullions@0/1") == borderMullion
+                && np.Fields.GetValueOrDefault("513:m_bordMullions@1/0") == borderMullion
+                && np.Fields.GetValueOrDefault("513:m_bordMullions@1/1") == borderMullion)
+                for (int id = -1007394; id <= -1007391; id++) // AUTO_MULLION_BORDER*
+                    Apply(id, StorageType.ElementId, borderMullion, force: true, fromTable: true);
+            // 2: the opening of a removed door or window; what 1 is was not seen.
+            if (np.Fields.GetValueOrDefault("2231:m_type") == 2) e.FillsRemovedOpening = true;
+            // A railing on a stair has no level of its own. The legacy format keeps the stair in m_stairsComponentId, so a positive one hosts it too.
+            if (recordClass == 485 && np.Fields.TryGetValue("485:m_stairsId", out int stair) && stair <= 0
+                && (!np.Fields.TryGetValue("485:m_stairsComponentId", out int stairComponent) || stairComponent <= 0)
+                && np.Fields.TryGetValue("m_assocLevelId", out int railingLevel) && railingLevel > 0)
+                Apply(-1008620, StorageType.ElementId, railingLevel, force: true, fromTable: true); // STAIRS_RAILING_BASE_LEVEL_PARAM
+            if (recordClass == 1913 && np.Fields.TryGetValue("308:m_enableAnalyticalModel", out int analytical))
+                e.FloorAnalyticalModel = analytical != 0;
+            if (np.Fields.GetValueOrDefault("877:m_active") != 0 && RebarCovers(np) is { } covers)
+                e.RebarCovers = covers;
+            // The unset sentinel of a double, 1e30, is a finite number; the bound is that of the placement lengths of the scene.
+            if (doubleFields.TryGetValue("880:m_length", out double coverDistance) && Math.Abs(coverDistance) < 1e29)
+                e.RebarCoverDistance = coverDistance;
+            if (recordClass == 3073 && np.Fields.TryGetValue("3073:m_propertySetType", out int propertySetType))
+                e.PropertySetType = propertySetType;
             if (recordClass == 2559)
                 foreach (var (horizontal, layout, spacing, adjust) in CurtainTypeGrids(np))
                 {
@@ -6195,7 +6265,7 @@ internal static partial class ElementBuilder
             if (recordClass == 3607) // SketchPlane: on a datum plane, or on the plane reference Revit makes for a level or reference plane
             {
                 if (np.Fields.TryGetValue("2604:m_datumPlaneId", out int datumPlane)) e.SketchPlaneDatumId = datumPlane;
-                else if (np.Fields.TryGetValue("140:m_elemId", out int referencedDatum) && referencedDatum > 0) e.SketchPlaneDatumId = referencedDatum;
+                else if (np.Fields.TryGetValue("140:m_elemId", out int referencedDatum) && referencedDatum is > 0 or -1) e.SketchPlaneDatumId = referencedDatum;
             }
             if (np.Fields.TryGetValue("1801#0:m_elemId", out int baseLevelRef)
                 && doubleFields.TryGetValue("1801#0:m_offset", out double baseLevelOffset)
@@ -6279,6 +6349,8 @@ internal static partial class ElementBuilder
             }
             if (doubleFields.TryGetValue("3789:m_copingDistance", out double copingDistance) && double.IsFinite(copingDistance))
                 e.FramingCopingDistance = copingDistance;
+            if (FramingEnd(np, doubleFields, 0) is { } startEnd && FramingEnd(np, doubleFields, 1) is { } finishEnd)
+                e.FramingEnds = (startEnd, finishEnd);
             if (np.Fields.TryGetValue("699:m_baseOrTop", out int baseOrTop) && baseOrTop is 0 or 1
                 && doubleFields.TryGetValue("699:m_attachOffset", out double attachOffset) && double.IsFinite(attachOffset)
                 && np.Fields.TryGetValue("699:m_justification", out int attachJustification))
@@ -6674,6 +6746,7 @@ internal static partial class ElementBuilder
 
     internal static void ApplyComputedHeights(RevitFileInfo info, ParsingState? state, bool sceneOnly = false)
     {
+        if (state != null) info.ProjectBasePointElevationFeet = state.ProjectBasePointElevation() ?? state.SourceProjectBasePointElevation;
         // (1) level elevations - three sources in priority order: a) an already-decoded LEVEL_ELEV
         // parameter; b) the [elev][-0.0][-1.0] block-signature candidate; c) wall votes: for a wall
         // based on level L, bboxMinZ - baseOffset == elev(L).
@@ -7706,6 +7779,21 @@ internal static partial class ElementBuilder
         }
     }
 
+    private static readonly string[] MassFaceKeys =
+        ["362:m_oDefiningFaceRefs", "1913:m_oDefiningFaceRefs", "1604:m_definingFaceRefs", "1623:m_definingFaceRefs"];
+
+    /// <summary>The CoverType of each cover parameter that all of its faces agree on.</summary>
+    private static (int ParamId, int TypeId)[]? RebarCovers(TfBlockDeserializer.NativeParams np)
+    {
+        List<(int, int)>? covers = null;
+        foreach (var field in np.Fields)
+            if (field.Value > 0 && field.Key.StartsWith(TfBlockDeserializer.RebarCoverKey, StringComparison.Ordinal))
+                (covers ??= []).Add((int.Parse(field.Key.AsSpan(TfBlockDeserializer.RebarCoverKey.Length),
+                    System.Globalization.CultureInfo.InvariantCulture), field.Value));
+        covers?.Sort();
+        return covers?.ToArray();
+    }
+
     /// <summary>
     /// Attaches the own-root top-attachment flag to each uniquely materialized wall whose single
     /// SWall/ArcWall root was read exactly. Returns how many walls received a value.
@@ -7718,6 +7806,7 @@ internal static partial class ElementBuilder
         foreach (Element element in elements)
         {
             element.SerializedWallJoinedToTop = null;
+            element.SerializedWallJoinedToBase = null;
             element.SerializedWallTopAttachmentTargets = null;
             if (element.Id <= 0
                 || element.CategoryId != -2000011
@@ -7732,6 +7821,9 @@ internal static partial class ElementBuilder
                 read = native.Fields.GetValueOrDefault("2262:m_baseOrTop") == 1;
             if (read is not bool joinedToTop) continue;
             element.SerializedWallJoinedToTop = joinedToTop;
+            element.SerializedWallJoinedToBase = source.JoinedToBase;
+            if (source.JoinedToBase == true)
+                SetParam(element, -1001118, "WALL_BOTTOM_IS_ATTACHED", StorageType.Integer, 1);
             if (joinedToTop) element.SerializedWallTopAttachmentTargets = source.Targets;
             if (joinedToTop)
                 SetParam(element, -1001117, "WALL_TOP_IS_ATTACHED", StorageType.Integer, 1);
@@ -7867,15 +7959,25 @@ internal static partial class ElementBuilder
         {
             element.SerializedHostTypeLayers = null;
             element.SerializedHostTypeShellLayers = null;
-            element.SerializedHostTypeCoarseFill = null;
+            element.SerializedHostTypeFields = null;
+            element.SceneCeilingTypeThicknessFeet = null;
             element.SerializedVariableLayerIndex = null;
             element.ValidatedHostTypeLayerSetName = null;
-            if (!unique.ContainsKey(element.Id) || !TryGetAgreedHostType(element, 1, state, out var validation)) continue;
+            if (!unique.ContainsKey(element.Id)) continue;
+            if (element.Id > 0 && !element.IsBlockOnly && element.CategoryId == -2000038
+                && state.SystemTypeRoots.TryGetValue((uint)element.Id, out var root)
+                && root is { BlockCount: 1, ClassId: 646 }
+                && state.SceneCeilingTypeThicknessFeet.TryGetValue((uint)element.Id, out var thickness))
+                element.SceneCeilingTypeThicknessFeet = thickness;
+            bool agreed = TryGetAgreedHostType(element, 1, state, out var validation);
+            // A wide file records the fields from the one own root of the type and keeps no validation of them.
+            if (state.HostTypeFields.TryGetValue((uint)element.Id, out var typeFields)
+                && (agreed || !state.HostTypeCompoundStructures.ContainsKey((uint)element.Id)))
+                element.SerializedHostTypeFields = typeFields;
+            if (!agreed) continue;
             element.SerializedHostTypeLayers = validation.Layers;
             if (state.HostTypeShellLayers.TryGetValue((uint)element.Id, out var shell))
                 element.SerializedHostTypeShellLayers = shell;
-            if (state.HostTypeCoarseFills.TryGetValue((uint)element.Id, out var coarseFill))
-                element.SerializedHostTypeCoarseFill = coarseFill;
             if (validation.ClassId is 3452 or 1915 && state.HostTypeVariableLayerIndices.TryGetValue((uint)element.Id, out int index))
                 element.SerializedVariableLayerIndex = index;
             if (!string.IsNullOrWhiteSpace(validation.TypeName) && !string.IsNullOrEmpty(element.ValidatedSystemFamilyName))
@@ -7885,13 +7987,37 @@ internal static partial class ElementBuilder
         return applied;
     }
 
+    // The width a basic wall type decodes from its own record; null for any other element.
+    private static double? OwnBasicWallTypeWidth(ParsingState state, uint typeId)
+    {
+        if (!state.SystemTypeRoots.TryGetValue(typeId, out var root)
+            || root.BlockCount != 1 || root.ClassId != 512) return null;
+        if (!state.OwnSourceBasicWallWidths.TryGetValue(typeId, out double width))
+        {
+            if (!state.HostTypeCompoundStructures.TryGetValue(typeId, out var host)
+                || host.BlockCount != 1 || host.ClassId != 512
+                || !state.BasicWallTypeThicknessFeet.TryGetValue(typeId, out double? value)
+                || value is not double stored) return null;
+            width = stored;
+        }
+        return double.IsFinite(width) && width > 0 ? width : null;
+    }
+
     internal static int ApplyBasicWallTypeThickness(IReadOnlyList<Element> elements, ParsingState state,
         IReadOnlyDictionary<int, Element>? unique = null)
     {
         unique ??= BuildUniqueElementIndex(elements);
+        // The width of a basic wall type is the one its own record decodes. The extent of its layer grid from the origin is not
+        // that width: it leaves out the boundaries left of the origin, and a swept grid may not be validated at all.
+        double? TypeWidth(int typeId) =>
+            OwnBasicWallTypeWidth(state, (uint)typeId) is double value && value > 0 && value < 1e29 ? value : null;
         foreach (var element in elements)
         {
             element.ValidatedWallTypeThicknessFeet = null;
+            // The type keeps its width whether or not a wall is linked to it. A swept envelope still measures the walls below,
+            // but one of its boundaries can be a sweep's, so it is no width of the type.
+            element.ValidatedBasicWallTypeWidthFeet = element.Id > 0 && !element.IsBlockOnly && unique.ContainsKey(element.Id)
+                && !state.OwnSourceSweptBasicWallTypes.Contains((uint)element.Id) ? TypeWidth(element.Id) : null;
         }
         int applied = 0;
         foreach (var element in elements)
@@ -7899,17 +8025,7 @@ internal static partial class ElementBuilder
             if (element.Id <= 0 || !unique.ContainsKey(element.Id) || element.IsBlockOnly
                 || element.CategoryId != -2000011 || element.SerializedSystemTypeId is not int typeId
                 || !unique.ContainsKey(typeId)
-                || !state.SystemTypeRoots.TryGetValue((uint)typeId, out var root)
-                || root.BlockCount != 1 || root.ClassId != 512) continue;
-            if (!state.OwnSourceBasicWallWidths.TryGetValue((uint)typeId, out double width))
-            {
-                if (!state.HostTypeCompoundStructures.TryGetValue((uint)typeId, out var host)
-                    || host.BlockCount != 1 || host.ClassId != 512
-                    || !state.BasicWallTypeThicknessFeet.TryGetValue((uint)typeId, out double? value)
-                    || value is not double stored) continue;
-                width = stored;
-            }
-            if (!double.IsFinite(width) || width <= 0) continue;
+                || OwnBasicWallTypeWidth(state, (uint)typeId) is not double width) continue;
             element.ValidatedWallTypeThicknessFeet = width;
             applied++;
         }
@@ -8025,6 +8141,33 @@ internal static partial class ElementBuilder
             }
             if (valid) element.SerializedStairNameParameters = scope;
         }
+    }
+
+    // All fields of a kind or nothing: a record read in part must not pass for one that stores zeros.
+    private static void CaptureStairTypeFacts(Element element, NativeFieldMap<int> fields,
+        IReadOnlyDictionary<string, double> doubles)
+    {
+        if (fields.TryGetValue("3718:m_hasMonolithicSupport", out int monolithic)
+            && fields.TryGetValue("3718:m_runMaterialId", out int material)
+            && fields.TryGetValue("3718:m_undersideSurfaceType", out int underside)
+            && fields.TryGetValue("3718:m_nosingPlacement", out int placement)
+            && fields.TryGetValue("3718:m_nosingProfileTypeId", out int nosing)
+            && fields.TryGetValue("3718:m_treadProfileTypeId", out int tread)
+            && fields.TryGetValue("3718:m_riserProfileTypeId", out int riser)
+            && fields.TryGetValue("3718:m_treadMaterialId", out int treadMaterial)
+            && fields.TryGetValue("3718:m_riserMaterialId", out int riserMaterial)
+            && fields.TryGetValue("3718:m_hasTread", out int hasTread)
+            && fields.TryGetValue("3718:m_hasRiser", out int hasRiser)
+            && doubles.TryGetValue("3718:m_structuralDepth", out double depth)
+            && doubles.TryGetValue("3718:m_treadThickness", out double treadThickness)
+            && doubles.TryGetValue("3718:m_riserThickness", out double riserThickness))
+            element.SerializedStairRunType = new(monolithic != 0, depth, material, underside, placement, nosing, tread, riser,
+                treadMaterial, riserMaterial, hasTread != 0 ? treadThickness : 0, hasRiser != 0 ? riserThickness : 0);
+        if (fields.TryGetValue("3697:m_hasMonolithicSupport", out int solid)
+            && fields.TryGetValue("3697:m_landingMaterialId", out int body)
+            && fields.TryGetValue("3697:m_useSameTriserAsRun", out int sameAsRun)
+            && doubles.TryGetValue("3697:m_thickness", out double thickness))
+            element.SerializedStairLandingType = new(solid != 0, thickness, body, sameAsRun != 0);
     }
 
     internal static void ApplyValidatedStairComponentTypeNames(IReadOnlyList<Element> elements, ParsingState state,
@@ -9940,6 +10083,8 @@ internal static partial class ElementBuilder
             ApplyRoomLevelParams(rvtInfo, elemByIdLookup, archiveParameters);
             ApplyFramingSymbolLength(rvtInfo, elemByIdLookup, archiveParameters);
             if (state != null) ApplyMullionSymbolLength(rvtInfo.Elements, state.NativeParams, archiveParameters);
+            if (state != null) ApplyCurtainPanelCells(rvtInfo.Elements, state.NativeParams);
+            if (state != null) ApplySceneCurveFacts(rvtInfo.Elements, state.NativeParams);
             ApplyRoomBuildingTypeLoads(rvtInfo, archiveParameters);
             ApplyHeadHeight(rvtInfo, elemByIdLookup, archiveParameters, sceneOnly);
             ApplyStructuralConnectionParams(rvtInfo, elemByIdLookup, archiveParameters);
@@ -11164,7 +11309,7 @@ internal static partial class ElementBuilder
         List<Action<Element>>? edits = archive == null ? null : new(4);
         PropagateChainPlaceholders(info, state, definitions, edits);
         PropagateTypeElementIdParams(info, state, elementsById, edits);
-        PropagateFamilySymbolParameters(info, state, definitions, elementsById, edits);
+        PropagateFamilySymbolParameters(info, state, definitions, elementsById, edits, keepStored: state?.SceneOnly == true);
         FillInstanceValuesOfOwnSymbols(info, state, edits);
         CoerceParamStorageByForge(info, state, edits);
         if (edits == null) return;
@@ -11355,7 +11500,7 @@ internal static partial class ElementBuilder
 
     internal static void PropagateFamilySymbolParameters(RevitFileInfo rvtInfo, ParsingState? state,
         Dictionary<uint, Parameter.DefinitionData> definitions, IReadOnlyDictionary<int, Element> elementsById,
-        List<Action<Element>>? edits = null)
+        List<Action<Element>>? edits = null, bool keepStored = false)
     {
         if (state == null) return;
         if (state.ReadsOwnLayout) state.FamilySymbolBlockDoubles = StoredSymbolDoubles(state);
@@ -11467,6 +11612,7 @@ internal static partial class ElementBuilder
                     int index = slots.Find(e, projKey);
                     if (index < 0) continue;
                     var existing = e.ReadParameters[index];
+                    if (keepStored && existing.FromNativeFields) continue;
                     if (StoredIntegerStands(e.Id, existing, state)) continue;
                     if (existing.Value == null || existing.Value is int iv && (iv == 0 || iv == -1)
                         || existing.Value is string s && (string.IsNullOrEmpty(s) || s == "-1"))

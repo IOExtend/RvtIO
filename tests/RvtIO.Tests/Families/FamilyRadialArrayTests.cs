@@ -82,6 +82,27 @@ public class FamilyRadialArrayTests
         Assert.All(model.Placements, placement => Assert.True(placement.Array!.LastHeld));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ACountOnlyArrayKeepsItsStoredPlacementsEvenOnATiltedCircle(bool tilted)
+    {
+        double y = tilted ? Math.Sqrt(0.5) : 1, z = tilted ? Math.Sqrt(0.5) : 0;
+        double[][] origins = [[2, 0, 2], [0, 2 * y, 2 + 2 * z], [-2, 0, 2]];
+        var records = Radial(array => array with { Circle = array.Circle with { YAxis = [0, y, z] } }, origins: origins)
+            with { RadialDimensions = [] };
+        var model = Built(records);
+        var family = new FamilyPreparation(model, null, [], null);
+        var values = new Dictionary<long, double> { [Count] = 3, [100] = 3, [101] = 2 };
+        Assert.Null(family.UnstoredCount(values));
+        var solved = FamilySolver.Solve(model, values);
+        Assert.Null(solved.Refusal);
+        Assert.Equal(origins.Select(origin => origin.Select(value => Math.Round(value, 9)).ToArray()),
+            Members.Select(member => Origin(model, solved.Positions!, member)));
+        values[Count] = 4;
+        Assert.Equal("count of array 80", family.UnstoredCount(values)?.Detail);
+    }
+
     // The stored count is the one the members are stored for, and a radius that is not above zero puts every member at the
     // centre: both are refused for the type.
     [Fact]
@@ -93,6 +114,27 @@ public class FamilyRadialArrayTests
         Assert.Equal("count of array 80", array.Refusal(new Dictionary<long, double> { [Radius] = 3, [Count] = 2 })?.Detail);
         Assert.Equal("radius of array 80", array.Refusal(new Dictionary<long, double> { [Radius] = 0, [Count] = 3 })?.Detail);
         Assert.Equal("radius of array 80", array.Refusal(new Dictionary<long, double> { [Count] = 3 })?.Detail);
+    }
+
+    [Theory]
+    [InlineData(false, 3d)]
+    [InlineData(true, 2d)]
+    public void TheCountIsCheckedEvenWhenTheRadiusOnlyMeasures(bool reporting, double distance)
+    {
+        var records = Radial();
+        var formulas = new FamilyFormulas(null!, new RvtIO.Parsing.WideBlockWalker.Walk(), new Dictionary<long, FamilyFormulas.Row>
+        {
+            [Radius] = new(Radius, RvtIO.Model.StorageType.Double, null, reporting, new(2)),
+        }, []);
+        var model = Built(FamilyRelationReader.WithoutMeasuring(records, formulas));
+        var family = new FamilyPreparation(model, null, [], null);
+        var values = new Dictionary<long, double> { [Radius] = 3, [Count] = 3, [100] = 3, [101] = 2 };
+        Assert.Null(family.UnstoredCount(values));
+        var stored = FamilySolver.Solve(model, values);
+        Assert.Null(stored.Refusal);
+        Assert.Equal([[distance, 0, 2], [0, distance, 2], [-distance, 0, 2]], Members.Select(member => Origin(model, stored.Positions!, member)));
+        values[Count] = 4;
+        Assert.Equal("count of array 80", family.UnstoredCount(values)?.Detail);
     }
 
     [Theory]
@@ -148,6 +190,30 @@ public class FamilyRadialArrayTests
 
         values[Count] = 4;
         Assert.Equal(detail, family.UnstoredCount(values)?.Detail);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AHiddenRadialArrayCannotMoveAMemberThatHostsModelText(bool hosted)
+    {
+        const int Text = 65;
+        const long Shows = 105;
+        var records = Radial();
+        var model = Built(records with
+        {
+            Texts = [new FamilyInstanceRecord(Text, -1, -1, [0, 2, 2], Identity, hosted ? Members[1] : -1,
+                Host: hosted ? new(Members[1], 3, -1) : null, HostNormal: [0, 1, 0], Shown: true)],
+            Associations = [.. Members.Select(id => new FamilyAssociation(id, (long)BuiltInParameter.IS_VISIBLE_PARAM, Shows))],
+        });
+        var family = new FamilyPreparation(model, null, [], null);
+        var values = new Dictionary<long, double> { [Radius] = 2, [Count] = 3, [100] = 3, [101] = 2, [Shows] = 0 };
+        Assert.Null(family.UnstoredCount(values));
+        var stored = FamilySolver.Solve(model, values);
+        Assert.Null(stored.Refusal);
+        Assert.Equal([0d, 2, 2], Origin(model, stored.Positions!, Text));
+        values[Count] = 4;
+        Assert.Equal(hosted ? "count of array 80" : null, family.UnstoredCount(values)?.Detail);
     }
 
     [Theory]
