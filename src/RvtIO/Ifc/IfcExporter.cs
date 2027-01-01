@@ -9056,7 +9056,11 @@ public partial class IfcExporter
         // of untaken faces. Keep mixed solids intact: their faces can affect the same shell.
         bool canSkip = dropUntakenNodes || writtenNodes is { Count: > 0 };
         bool Covered(int node) => node < 0 ? dropUntakenNodes : node != int.MaxValue && writtenNodes?.Contains(node) == true;
-        if (canSkip && faces.All(face => Covered(face.GeometryNode))) return closedComponents;
+        // A taken solid can stand on faces that carry untaken nodes: those faces do not cover it.
+        bool SolidCovered(GeoBrepSolid solid) => dropUntakenNodes && solid.NodeState < 0
+            || solid.FaceIndices.All(index => (uint)index < faces.Count && Covered(faces[index].GeometryNode)
+                && !(solid.NodeState > 0 && faces[index].GeometryNode < 0));
+        if (canSkip && solids is not { Count: > 0 } && faces.All(face => Covered(face.GeometryNode))) return closedComponents;
 
         // The source index of each oriented face, when the oriented list is the
         // sorted source faces one for one.
@@ -9072,8 +9076,7 @@ public partial class IfcExporter
             // their shared boundary.
             foreach (var solid in serializedSolids)
             {
-                if (canSkip && solid.FaceIndices.All(index => (uint)index < faces.Count && Covered(faces[index].GeometryNode)))
-                    continue;
+                if (canSkip && SolidCovered(solid)) continue;
                 if (!solid.IsClosed && !(currentProfile && IsExactClosedDespiteOpenTopologyCurrent(faces, solid, preserveValidatedPlanarFaces)))
                     continue;
                 var sourceIndices = solid.FaceIndices.Distinct()
@@ -9103,7 +9106,7 @@ public partial class IfcExporter
                     // A serialized Face can own several disconnected coplanar regions.
                     foreach (var shell in exactShells)
                         closedComponents.Add(new(shell.Indices, shell.Faces, shell.Indices,
-                            OrientedSources(shell.Indices, shell.Faces.Count)));
+                            OrientedSources(shell.Indices, shell.Faces.Count), solid.NodeState));
                     continue;
                 }
                 if (exactShells.Count == 1)
@@ -9119,7 +9122,7 @@ public partial class IfcExporter
                         && crossings.Values.All(crossing => crossing))
                     {
                         closedComponents.Add(new(shell.Indices, shell.Faces, sourceIndices,
-                            OrientedSources(shell.Indices, shell.Faces.Count)));
+                            OrientedSources(shell.Indices, shell.Faces.Count), solid.NodeState));
                         continue;
                     }
                 }
@@ -9147,10 +9150,10 @@ public partial class IfcExporter
                         for (int shellIndex = 0; shellIndex < contractedShells.Count; shellIndex++)
                             closedComponents.Add(new(contractedIndices,
                                 contractedShells[shellIndex].Faces,
-                                shellIndex == 0 ? sourceIndices : [], null));
+                                shellIndex == 0 ? sourceIndices : [], null, solid.NodeState));
                         continue;
                     }
-                    closedComponents.Add(new(contractedIndices, contractedFaces, sourceIndices, null));
+                    closedComponents.Add(new(contractedIndices, contractedFaces, sourceIndices, null, solid.NodeState));
                     continue;
                 }
 
@@ -9162,7 +9165,7 @@ public partial class IfcExporter
                     orientedFaces = facetedIndices.Select(index => faces[index]).ToList();
                 // Two independently authored BReps may share source faces.
                 closedComponents.Add(new(facetedIndices, orientedFaces, sourceIndices,
-                    OrientedSources(facetedIndices, orientedFaces.Count)));
+                    OrientedSources(facetedIndices, orientedFaces.Count), solid.NodeState));
             }
         }
         else
@@ -9390,16 +9393,29 @@ public partial class IfcExporter
         //: the faces of a node it does not take
         // (a negative node id, for example the same body at another detail level) are not part of
         bool perNode = CurrentProfile && geo.GhostNodes is not { Count: > 0 };
-        bool dropUntakenNodes = perNode && sourceFaces.Any(face => face.GeometryNode > 0);
+        // Ghost nodes say that taken nodes share their polygons. They do not make a hidden node visible.
+        // A taken node can lose every polygon to faces of no node, so the faces alone do not tell that there is one.
+        bool dropUntakenNodes = CurrentProfile && (geo.HasMergedTakenNode || sourceFaces.Any(face => face.GeometryNode > 0)
+            || geo.BrepSolids?.Any(solid => solid.NodeState > 0) == true);
+        bool IsHiddenSolid(GeoBrepSolid solid) => dropUntakenNodes && solid.NodeState < 0;
         bool geometryHasNodeIds = sourceFaces.Any(face => face.GeometryNode != 0);
-        if (dropUntakenNodes)
-            for (int faceIndex = 0; faceIndex < sourceFaces.Count; faceIndex++)
-                if (sourceFaces[faceIndex].GeometryNode < 0) assignedFaces.Add(faceIndex);
         var referenceWritten = keepClosedComponentsSeparate
             ? [] : WriteTriangleNodes(w, geo, sourceFaces, offX, offY, offZ, localFrame, shellItems);
         if (referenceWritten.Count > 0)
             for (int faceIndex = 0; faceIndex < sourceFaces.Count; faceIndex++)
                 if (referenceWritten.Contains(Math.Abs(sourceFaces[faceIndex].GeometryNode))) assignedFaces.Add(faceIndex);
+        if (dropUntakenNodes)
+        {
+            // An untaken face can be the boundary a taken solid shares with a hidden one: it is left for the taken solid,
+            // unless the triangles of its node are written already.
+            var takenBoundary = new HashSet<int>();
+            foreach (var solid in geo.BrepSolids ?? [])
+                if (solid.NodeState > 0 && !solid.FaceIndices.Any(index => (uint)index < sourceFaces.Count
+                        && sourceFaces[index].GeometryNode > 0 && referenceWritten.Contains(sourceFaces[index].GeometryNode)))
+                    takenBoundary.UnionWith(solid.FaceIndices);
+            for (int faceIndex = 0; faceIndex < sourceFaces.Count; faceIndex++)
+                if (sourceFaces[faceIndex].GeometryNode < 0 && !takenBoundary.Contains(faceIndex)) assignedFaces.Add(faceIndex);
+        }
         // Only a successfully written triangle node can replace its dense faceted representation.
         var closedComponents = precomputedComponents
             ?? ComputeClosedComponentsFromFaces(sourceFaces, geo.BrepSolids, preserveValidatedPlanarFaces, CurrentProfile,
@@ -9408,8 +9424,11 @@ public partial class IfcExporter
         {
             int componentNodeId = ComponentNode(component);
             if (referenceWritten.Contains(componentNodeId == int.MaxValue ? 0 : Math.Abs(componentNodeId))) continue;
-            if (dropUntakenNodes && component.SourceIndices.Count > 0 && (uint)component.SourceIndices[0] < sourceFaces.Count
-                && sourceFaces[component.SourceIndices[0]].GeometryNode < 0)
+            // A shared face carries the node of one of its solids, so the solid itself tells whether it is hidden. Only a
+            // component of no known node is judged by its faces.
+            if (dropUntakenNodes && (component.NodeState is { } state and not 0 ? state < 0
+                    : component.SourceIndices.Count > 0 && (uint)component.SourceIndices[0] < sourceFaces.Count
+                        && sourceFaces[component.SourceIndices[0]].GeometryNode < 0))
                 continue;
             var emittedFaces = PrepareFaces(component)
                 .Select(face => (Face: face, Valid: CanEmitFace(face.Face),
@@ -9496,6 +9515,8 @@ public partial class IfcExporter
             {
                 foreach (var solid in geo.BrepSolids!)
                 {
+                    // The faces a hidden solid shares are written with the taken solid.
+                    if (IsHiddenSolid(solid)) continue;
                     var component = solid.FaceIndices.Distinct()
                         .Where(index => !assignedFaces.Contains(index)
                             && faceEntityByIndex.ContainsKey(index))
@@ -9506,7 +9527,8 @@ public partial class IfcExporter
                     emittedOpenShellFaceCount += component.Count;
                     foreach (int faceIndex in component) { surfaceFaces.Add(faceIndex); surfaceNodes.Add(sourceFaces[faceIndex].GeometryNode); }
                 }
-                if (CurrentProfile && LooseMeshFaces(geo, faceEntityByIndex.Keys.Where(index => !assignedFaces.Contains(index) && !surfaceFaces.Contains(index))) is { Count: > 0 } looseFaces)
+                if (CurrentProfile && LooseMeshFaces(geo, faceEntityByIndex.Keys.Where(index => !assignedFaces.Contains(index) && !surfaceFaces.Contains(index)),
+                        IsHiddenSolid) is { Count: > 0 } looseFaces)
                 {
                     // Revit's exporter writes the open mesh of a family (faces that belong to no Geometry node and to no solid) as a
                     // surface of its own beside the solids (an IfcFaceBasedSurfaceModel of connected face sets, as Revit writes a
@@ -9597,12 +9619,14 @@ public partial class IfcExporter
     /// <summary>The faces among <paramref name="candidates"/> (indices into the faces of <paramref name="geo"/>) that the explicit
     /// topology of the geometry leaves out: they have no Geometry node, are in no solid and are not hidden (the triangles of an
     /// open mesh). Without any Geometry node in the geometry a face of no node says nothing, so none is taken; a face whose
-    /// GInfo flags carry a visibility bit (0x1E0, as <c>ResolveGeometryNodes</c> reads them) is not drawn.</summary>
-    internal static List<int> LooseMeshFaces(GeometryData geo, IEnumerable<int> candidates)
+    /// GInfo flags carry a visibility bit (0x1E0, as <c>ResolveGeometryNodes</c> reads them) is not drawn. A solid that
+    /// <paramref name="leftOut"/> says is not written holds no face.</summary>
+    internal static List<int> LooseMeshFaces(GeometryData geo, IEnumerable<int> candidates, Func<GeoBrepSolid, bool>? leftOut = null)
     {
         const uint visibilityBits = 0x1E0;
         if (!geo.Faces.Any(face => face.GeometryNode != 0)) return [];
-        var inSolid = new HashSet<int>((geo.BrepSolids ?? []).SelectMany(solid => solid.FaceIndices));
+        var inSolid = new HashSet<int>((geo.BrepSolids ?? [])
+            .Where(solid => leftOut?.Invoke(solid) != true).SelectMany(solid => solid.FaceIndices));
         return candidates.Where(index => geo.Faces[index].GeometryNode == 0 && !inSolid.Contains(index)
                 && ((geo.Faces[index].GInfoFlags ?? 0) & visibilityBits) == 0)
             .OrderBy(index => index).ToList();

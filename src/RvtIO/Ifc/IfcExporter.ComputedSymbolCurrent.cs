@@ -62,7 +62,7 @@ public partial class IfcExporter
         result.Faces = faces;
         var solids = new List<GeoBrepSolid>(result.BrepSolids ?? []);
         foreach (var solid in light.BrepSolids ?? [])
-            solids.Add(new GeoBrepSolid { FaceIndices = solid.FaceIndices.Select(index => index + faceOffset).ToList(), IsClosed = solid.IsClosed });
+            solids.Add(new GeoBrepSolid { FaceIndices = solid.FaceIndices.Select(index => index + faceOffset).ToList(), IsClosed = solid.IsClosed, NodeState = solid.NodeState });
         result.BrepSolids = solids;
         if (light.BoundingBox is { Length: 6 } box)
             result.BoundingBox = result.BoundingBox is { Length: 6 } own6
@@ -125,6 +125,7 @@ public partial class IfcExporter
         {
             FaceIndices = solid.FaceIndices.Where(newIndex.ContainsKey).Select(index => newIndex[index]).ToList(),
             IsClosed = solid.IsClosed,
+            NodeState = solid.NodeState,
         }).ToList();
         result.BoundingBox = bounds[0] <= bounds[3] ? bounds : null;
         return result;

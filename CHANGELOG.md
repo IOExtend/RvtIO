@@ -162,6 +162,10 @@ API between minor releases.
   Autodesk installs for 2014, 2015 and 2016; no file of 2017 or 2018 was available. Names and parameters of these
   older files can still be missing or wrong, and the editors and the writer still refuse these streams. `rvtio downgrade`
   still refuses a source or a profile saved before Revit 2019.
+- IFC export, current profile: a hidden solid of a family is left out also when the family holds identical solids. Before, a
+  rectangular duct transition with three equal bodies got a fourth body, a hidden half of it.
+  A solid is hidden by its own Geometry node, not by that of a face it shares: a visible solid keeps a face it shares with a
+  hidden one, and the shared faces are not written a second time for the hidden solid.
 
 ## [0.11.0] - 2026-12-30
 

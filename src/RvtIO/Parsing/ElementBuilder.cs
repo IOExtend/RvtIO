@@ -767,7 +767,7 @@ internal static partial class ElementBuilder
         geometry.Faces = uniqueFaces;
 
         if (oldToNew == null) return;
-        var solidKeys = new HashSet<string>(StringComparer.Ordinal);
+        var solidByKey = new Dictionary<string, GeoBrepSolid>(StringComparer.Ordinal);
         var uniqueSolids = new List<GeoBrepSolid>();
         var taken = new HashSet<int>();
         foreach (var solid in solids!)
@@ -779,8 +779,14 @@ internal static partial class ElementBuilder
             Ordering.Ascending(CollectionsMarshal.AsSpan(mapped));
             if (mapped.Count < 4) continue;
             string key = $"{solid.IsClosed}:{string.Join(',', mapped)}";
-            if (solidKeys.Add(key))
-                uniqueSolids.Add(new GeoBrepSolid { FaceIndices = Exact(mapped), IsClosed = solid.IsClosed });
+            if (!solidByKey.TryGetValue(key, out var kept))
+            {
+                kept = new GeoBrepSolid { FaceIndices = Exact(mapped), IsClosed = solid.IsClosed, NodeState = solid.NodeState };
+                solidByKey.Add(key, kept);
+                uniqueSolids.Add(kept);
+            }
+            // The one solid that stays for several equal ones is hidden only when all of them are.
+            else if (solid.NodeState is { } state && !(kept.NodeState >= state)) kept.NodeState = state;
         }
         geometry.BrepSolids = uniqueSolids.Count > 0 ? uniqueSolids : null;
     }
@@ -1256,6 +1262,7 @@ internal static partial class ElementBuilder
                     {
                         FaceIndices = FaceIndexList.Run(indices[0], indices.Count),
                         IsClosed = solid.IsClosed,
+                        NodeState = solid.NodeState,
                     });
                     continue;
                 }
@@ -1268,7 +1275,7 @@ internal static partial class ElementBuilder
                     if (index >= 0 && taken.Add(index)) mapped.Add(index);
                 }
                 if (mapped.Count >= 4)
-                    outGeo.BrepSolids.Add(new GeoBrepSolid { FaceIndices = Exact(mapped), IsClosed = solid.IsClosed });
+                    outGeo.BrepSolids.Add(new GeoBrepSolid { FaceIndices = Exact(mapped), IsClosed = solid.IsClosed, NodeState = solid.NodeState });
             }
             if (outGeo.BrepSolids.Count == 0) outGeo.BrepSolids = null;
         }
@@ -1544,7 +1551,7 @@ internal static partial class ElementBuilder
                     anyClipped |= clippedFaces?[index] == true;
                 }
                 if (mapped.Count >= 4)
-                    result.BrepSolids.Add(new GeoBrepSolid { FaceIndices = Exact(mapped), IsClosed = solid.IsClosed && !anyClipped });
+                    result.BrepSolids.Add(new GeoBrepSolid { FaceIndices = Exact(mapped), IsClosed = solid.IsClosed && !anyClipped, NodeState = solid.NodeState });
             }
             if (result.BrepSolids.Count == 0) result.BrepSolids = null;
         }
@@ -2019,6 +2026,7 @@ internal static partial class ElementBuilder
                         .GroupBy(id => id).OrderByDescending(ids => ids.Count()).ThenBy(ids => ids.Key)
                         .Select(ids => ids.Key).FirstOrDefault())).ToList();
         }
+        geo.HasMergedTakenNode = ghostNodes.Count > 0;
         if (grep.DisplayOnlyNodes is { Count: > 0 } displayOnlyNodes) ghostNodes.AddRange(displayOnlyNodes);
         if (ghostNodes.Count > 0) geo.GhostNodes = ghostNodes;
         // the curved ghost nodes are written as triangle sets (face meshes need no polygon): the
@@ -2035,6 +2043,19 @@ internal static partial class ElementBuilder
                 return grepFaceToGeoFace == null ? i : grepFaceToGeoFace[i];
             }
 
+            // The state of the solid itself: a face that stands for a repeated one can be of another node.
+            sbyte NodeStateOf(IReadOnlyList<int> indices)
+            {
+                int state = 0;
+                foreach (int i in indices)
+                {
+                    if ((uint)i >= (uint)faces.Count) continue;
+                    if (faces[i].GeometryNode > 0) return 1;
+                    if (faces[i].GeometryNode < 0) state = -1;
+                }
+                return (sbyte)state;
+            }
+
             geo.BrepSolids = new();
             HashSet<int>? taken = null;
             foreach (var solid in solids)
@@ -2049,7 +2070,7 @@ internal static partial class ElementBuilder
                     while (length < indices.Count && MappedFace(indices[length]) == first + length) length++;
                     if (length == indices.Count)
                     {
-                        geo.BrepSolids.Add(new GeoBrepSolid { FaceIndices = FaceIndexList.Run(first, length), IsClosed = solid.IsClosed });
+                        geo.BrepSolids.Add(new GeoBrepSolid { FaceIndices = FaceIndexList.Run(first, length), IsClosed = solid.IsClosed, NodeState = NodeStateOf(indices) });
                         continue;
                     }
                 }
@@ -2061,7 +2082,7 @@ internal static partial class ElementBuilder
                     if (index >= 0 && taken.Add(index)) mapped.Add(index);
                 }
                 if (mapped.Count >= 4)
-                    geo.BrepSolids.Add(new GeoBrepSolid { FaceIndices = Exact(mapped), IsClosed = solid.IsClosed });
+                    geo.BrepSolids.Add(new GeoBrepSolid { FaceIndices = Exact(mapped), IsClosed = solid.IsClosed, NodeState = NodeStateOf(indices) });
             }
             if (geo.BrepSolids.Count == 0) geo.BrepSolids = null;
         }

@@ -1,6 +1,8 @@
 using System.Text.RegularExpressions;
 using RvtIO.Ifc;
+using RvtIO.Internal;
 using RvtIO.Model;
+using RvtIO.Parsing;
 using Xunit;
 
 namespace RvtIO.Tests;
@@ -463,9 +465,168 @@ public class IfcExporterCurrentCurtainStyleTests
 
         string ifc = ExportProduct(IfcProfile.Current, product);
 
-        Assert.Equal(4, Regex.Matches(ifc, @"=IFCFACETEDBREP\(").Count);   // as before: every shell, the untaken node too
+        Assert.Equal(3, Regex.Matches(ifc, @"=IFCFACETEDBREP\(").Count);   // every shell of the taken nodes; a ghost node makes no hidden node visible
     }
 
+    private const uint RetiredFace = 0x00008204, ActiveFace = 0x00088204;
+
+    // The six faces of a box whose top slopes (see FourBoxes), as the file stores them.
+    private static List<GRepFace> StoredBox(int node, double x = 0, double z = 0, uint flags = ActiveFace)
+    {
+        double[][] corners = [[0, 0, 0], [4, 0, 0], [4, 3, 0], [0, 3, 0], [0, 0, 2], [4, 0, 2], [4, 3, 3], [0, 3, 3]];
+        int[][] rings = [[0, 3, 2, 1], [4, 5, 6, 7], [0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7]];
+        return rings.Select((ring, side) => new GRepFace
+        {
+            XVector = [0, 0, 1], GeometryNode = node, GInfoFlags = flags, SourceFace = (uint)(1000 * Math.Abs(node) + side + 1),
+            Vertices = ring.Select(index => new[] { corners[index][0] + x, corners[index][1], corners[index][2] + z }).ToList(),
+        }).ToList();
+    }
+
+    /// <summary>The faces of each written closed and open shell, for a body that is read from <paramref name="solids"/>.</summary>
+    private static (List<int> Closed, List<int> Open) ExportStored(IfcSchema schema, bool deduplicateAgain,
+        params (List<GRepFace> Faces, bool IsClosed)[] solids)
+    {
+        var stored = new GRepData { BoundingBox = [0, 0, 0, 34, 3, 6], Faces = [], Solids = [] };
+        foreach (var (faces, isClosed) in solids)
+        {
+            stored.Solids.Add(new GRepSolid { IsClosed = isClosed, FaceIndices = Enumerable.Range(stored.Faces.Count, faces.Count).ToList() });
+            stored.Faces.AddRange(faces);
+        }
+        var product = FourBoxes();
+        product.Geometry = ElementBuilder.BuildGeometryData(stored)!;
+        if (deduplicateAgain) ElementBuilder.DeduplicateExactFaces(product.Geometry);   // as after a placement
+        var info = new RevitFileInfo();
+        info.Elements.Add(product);
+        string path = Path.Combine(Path.GetTempPath(), $"revitreader-stored-{Guid.NewGuid():N}.ifc");
+        try
+        {
+            new IfcExporter { Profile = IfcProfile.Current, Schema = schema }.Export(info, path);
+            string ifc = File.ReadAllText(path);
+            List<int> Sizes(string pattern) => Regex.Matches(ifc, pattern).Select(match => match.Groups[1].Value.Split(',').Length).ToList();
+            return schema == IfcSchema.Ifc4
+                ? (Sizes(@"=IFCPOLYGONALFACESET\(#\d+,\.T\.,\(([^)]*)\)"), Sizes(@"=IFCPOLYGONALFACESET\(#\d+,\.F\.,\(([^)]*)\)"))
+                : (Sizes(@"=IFCCLOSEDSHELL\(\(([^)]*)\)\);"), Sizes(@"=IFC(?:OPENSHELL|CONNECTEDFACESET)\(\(([^)]*)\)\);"));
+        }
+        finally { if (File.Exists(path)) File.Delete(path); }
+    }
+
+    // A hidden solid under a taken one: both have the slanted face between them, and it is kept once, under the taken node.
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    public void ExportCurrent_LeavesOutAHiddenSolidThatSharesAFaceWithATakenOne(IfcSchema schema, bool twin)
+    {
+        var hidden = StoredBox(-3, x: 10);
+        hidden[0] = hidden[0] with { Vertices = StoredBox(1)[0].Vertices };
+        List<(List<GRepFace>, bool)> solids = [(StoredBox(1), true), (hidden, true)];
+        if (twin) solids.Insert(1, (StoredBox(2), true));   // an identical solid leaves a ghost node
+
+        var (closed, open) = ExportStored(schema, false, [.. solids]);
+
+        Assert.Equal(twin ? [6, 6] : [6], closed);
+        Assert.Empty(open);
+    }
+
+    // The cap a cut retired is replaced by the same outline of a hidden solid: it is still the boundary of the taken solid.
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    public void ExportCurrent_KeepsATakenSolidWhoseCapCarriesAHiddenNode(IfcSchema schema, bool again)
+    {
+        var taken = StoredBox(1);
+        taken[1] = taken[1] with { GInfoFlags = RetiredFace };
+        var hidden = StoredBox(-3, x: 10);
+        hidden[0] = hidden[0] with { Vertices = taken[1].Vertices };
+
+        var (closed, open) = ExportStored(schema, again, (taken, true), (hidden, true));
+
+        Assert.Equal([6], closed);
+        Assert.Empty(open);
+    }
+
+    // The same cap on a taken body that is not closed: the open shell keeps it.
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3)]
+    [InlineData(IfcSchema.Ifc4)]
+    public void ExportCurrent_KeepsTheCapWithAHiddenNodeOfAnOpenTakenBody(IfcSchema schema)
+    {
+        var taken = StoredBox(1).Take(5).ToList();
+        taken[1] = taken[1] with { GInfoFlags = RetiredFace };
+        var hidden = StoredBox(-3, x: 10);
+        hidden[0] = hidden[0] with { Vertices = taken[1].Vertices };
+
+        var (closed, open) = ExportStored(schema, false, (taken, false), (hidden, true));
+
+        Assert.Empty(closed);
+        Assert.Equal([5], open);
+    }
+
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    public void ExportCurrent_WritesTheFacesAHiddenSolidSharesWithAnOpenTakenBodyOnce(IfcSchema schema, bool again)
+    {
+        var (closed, open) = ExportStored(schema, again, (StoredBox(1).Take(4).ToList(), false), (StoredBox(-3), true));
+
+        Assert.Empty(closed);
+        Assert.Equal([4], open);
+    }
+
+    // Every polygon of the taken node repeats one of no node, so no kept face carries a taken node.
+    [Theory]
+    [InlineData(IfcSchema.Ifc2x3, false)]
+    [InlineData(IfcSchema.Ifc2x3, true)]
+    [InlineData(IfcSchema.Ifc4, false)]
+    [InlineData(IfcSchema.Ifc4, true)]
+    public void ExportCurrent_LeavesOutAHiddenSolidBesideATakenNodeThatKeepsNoPolygon(IfcSchema schema, bool again)
+    {
+        var (closed, open) = ExportStored(schema, again, (StoredBox(0), true), (StoredBox(1), true), (StoredBox(-3, x: 10), true));
+
+        Assert.Equal([6, 6], closed);   // the solid of no node and the taken one; the hidden one is gone
+        Assert.Empty(open);
+    }
+
+    // Surfaces for display only are no taken node: the hidden solid is all the body has, so it stays.
+    [Fact]
+    public void ExportCurrent_KeepsAHiddenSolidBesideDisplayOnlyNodes()
+    {
+        var product = FourBoxes();
+        foreach (var face in product.Geometry!.Faces) face.GeometryNode = -3;
+        foreach (var solid in product.Geometry.BrepSolids!) solid.NodeState = -1;
+        product.Geometry.GhostNodes = [(5, -1, 0)];
+
+        string ifc = ExportProduct(IfcProfile.Current, product);
+
+        Assert.Equal(4, Regex.Matches(ifc, @"=IFCFACETEDBREP\(").Count);
+    }
+
+    [Theory]
+    [InlineData(-3, 5, 1)]
+    [InlineData(5, -3, 1)]
+    [InlineData(-3, -4, -1)]
+    [InlineData(0, -3, 0)]
+    public void DeduplicateExactFaces_HidesTheSolidThatStaysForEqualOnesOnlyWhenAllAreHidden(int first, int second, int state)
+    {
+        static GeoBrepSolid Solid(int node, int start) => new()
+        {
+            IsClosed = true, FaceIndices = Enumerable.Range(start, 4).ToList(), NodeState = (sbyte)Math.Sign(node),
+        };
+        var geometry = new GeometryData
+        {
+            Faces = Enumerable.Range(0, 8).Select(i => new GeoFace { OuterVertices = [[0, 0, i % 4], [1, 0, i % 4], [0, 1, i % 4]] }).ToList(),
+            BrepSolids = [Solid(first, 0), Solid(second, 4)],
+        };
+
+        ElementBuilder.DeduplicateExactFaces(geometry);
+
+        Assert.Equal(state, Assert.Single(geometry.BrepSolids!).NodeState!.Value);
+    }
 
     private static Element GridLine(int id, string label, double x0, double y0, double x1, double y1, double? low, double? high, bool discovered = false) => new()
     {

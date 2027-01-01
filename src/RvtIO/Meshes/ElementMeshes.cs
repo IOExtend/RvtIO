@@ -1806,7 +1806,7 @@ public static class ElementMeshes
         bool HasGhostNodes);
 
     /// <summary>Whether the faces of untaken Geometry nodes are left out: when a face of a taken node is there and the geometry has
-    /// no ghost node, the rule of the IFC export of the current profile.</summary>
+    /// no ghost node. The IFC export of the current profile leaves them out beside a ghost node too.</summary>
     internal static bool DropsUntakenNodes(IReadOnlyList<GeoFace> faces, bool hasGhostNodes) =>
         !hasGhostNodes && faces.Any(face => face.HasTakenNode);
 
