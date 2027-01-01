@@ -25,7 +25,8 @@ namespace RvtIO.Scene;
 /// gives it, its colour (else a neutral grey).</para>
 /// <para>An element's <c>SourceId</c> is its Revit UniqueId, <c>IfcGuid</c> the GlobalId Revit's IFC export gives it (its valid
 /// built-in IfcGUID parameter, else the export id of its UniqueId), <c>Category</c> the English name of its built-in category (else the
-/// category the reader gives), <c>TypeName</c> the name of its type element. Its parameters are the property set
+/// category the reader gives), <c>TypeName</c> the name of its type element; a
+/// reinforcing bar has the name of its stored bar type as both its name and its type name. Its parameters are the property set
 /// <c>revit:instance</c>; the parameters of its type are the property set <c>revit:type</c>, one set shared by every element of
 /// the type. A parameter whose value the reader only estimates (<see cref="Parameter.IsApproximate"/>) is left out. The key of
 /// a built-in parameter is <c>revit:bip:&lt;id&gt;</c>, other parameters have no key.</para>
@@ -282,6 +283,7 @@ public static class RvtSceneReader
         options is null ? null : new()
         {
             IncludeModelLinesAndReinforcement = options.IncludeModelLinesAndReinforcement,
+            IncludeReinforcementMeshes = options.IncludeReinforcementMeshes,
             IncludeDatumGeometry = options.IncludeDatumGeometry,
             // Who asks for round circles gets the other round faces of a family round too.
             SmoothFamilySurfaces = options.FineCircularEdges,
@@ -348,7 +350,7 @@ public static class RvtSceneReader
                 Kind = SceneNodeKind.Element,
                 Name = (mesh.Line != null || mesh.Arc != null) && string.IsNullOrWhiteSpace(element?.Name) ? "Model Lines" : NameOf(document, element),
                 Category = CategoryName(element),
-                TypeName = element != null ? TypeOf(document, element)?.Name ?? string.Empty : string.Empty,
+                TypeName = BarTypeName(document, element) ?? (element != null ? TypeOf(document, element)?.Name : null) ?? string.Empty,
             };
             if (sceneElement.SourceId == null) withoutUniqueId++;
             if (element != null)
@@ -725,15 +727,32 @@ public static class RvtSceneReader
     private static string NameOf(RvtDocument document, Element? element)
     {
         if (element == null) return string.Empty;
+        if (BarTypeName(document, element) is { } barTypeName) return barTypeName;
         if (!string.IsNullOrEmpty(element.Name)) return element.Name;
         int typeId = element.FamilyTypeId;
         return typeId > 0 && (typeId == element.NativeMasterSymbolId || typeId == element.SerializedSystemTypeId)
             ? document.GetElement(typeId)?.Name ?? string.Empty : string.Empty;
     }
 
+    // The name a bar shows: the name its reinforcement record captured, else the name of the bar type it stores. Null for
+    // other elements, and for a bar whose stored type is not in the file: its occurrence name then stays the name of the bar.
+    // The name of the element can be a string found near its id, such as that of a hook.
+    private static string? BarTypeName(RvtDocument document, Element? element)
+    {
+        if (element?.RebarBars is not { } bars) return null;
+        if (bars.BarTypeName is { Length: > 0 } captured) return captured;
+        return StoredBarType(document, element) is { Name.Length: > 0 } type ? type.Name : null;
+    }
+
+    // The bar type a bar stores. Its name and its properties come from this one element; no other type stands in for it.
+    private static Element? StoredBarType(RvtDocument document, Element element) =>
+        element.RebarBars is { BarTypeId: > 0 } bars ? document.GetElement(bars.BarTypeId) : null;
+
     // The type link of a stair run can name another element of its stair; the type of its element record is then the run type.
+    // A bar stores the type it is made of, also where it has no type parameter.
     private static Element? TypeOf(RvtDocument document, Element element) =>
-        element.SerializedStairRunInput != null && document.GetElement(element.TypeId) is { SerializedStairRunType: not null } own
+        element.RebarBars is { BarTypeId: > 0 } ? StoredBarType(document, element)
+        : element.SerializedStairRunInput != null && document.GetElement(element.TypeId) is { SerializedStairRunType: not null } own
             ? own : document.GetTypeElement(element);
 
     // The category of the element header is the one Revit shows. The record of a Revit 2022 element can give the one of its class

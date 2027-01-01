@@ -35,6 +35,9 @@ API between minor releases.
 - The types of a family whose size tables hold more than a million cells are read.
 - The type catalogue of a family that is saved without a type of its own is read: its rows stand on the values the parameters
   of the family hold. Such a family still lists no stored types.
+- `RvtSceneOptions.IncludeReinforcementMeshes` and `ElementMeshOptions.IncludeReinforcementMeshes` add reinforcement with decoded bar
+  paths as triangles without the model lines and outlines that `IncludeModelLinesAndReinforcement` adds too, for a viewer that
+  draws triangles alone.
 - The type catalogue of a family can be read (`RvtReaderOptions.FamilyTypeCatalog`): each row gives a type, listed beside the
   stored ones and computed as they are, or refused with the reason.
 - A catalogue row of an 8-bit text whose key in another alphabet is in no row of a size table takes the default of the formula
@@ -98,6 +101,8 @@ API between minor releases.
 
 ### Fixed
 
+- A reinforcing bar in a scene has the name of its stored bar type and the parameters of that type. It could have the name of
+  a hook, or no type at all.
 - A type that moves a sweep path away from a place of its profile that no relation ties to the path or to anything outside
   the profile, such as the centre of a circle, is refused; it was built with the profile left behind.
 - The formulas of a loaded profile family are calculated for each type although its symbol holds another number than the
