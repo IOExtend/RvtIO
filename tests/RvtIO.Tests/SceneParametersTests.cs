@@ -1789,9 +1789,9 @@ public class SceneParametersTests
     [Theory]
     // on a level: the height of the origin
     [InlineData("Level", (int)BuiltInCategory.OST_Levels, 0.0, 5, 1.0)]
-    // on a floor of the same level only, and without an offset of the floor
+    // on a floor of the same level only, above the top that the offset of the floor gives
     [InlineData("Floor", (int)BuiltInCategory.OST_Floors, 0.0, 5, 1.0)]
-    [InlineData("Floor", (int)BuiltInCategory.OST_Floors, 0.5, 5, null)]
+    [InlineData("Floor", (int)BuiltInCategory.OST_Floors, 0.5, 5, 1.5)]
     [InlineData("Floor", (int)BuiltInCategory.OST_Floors, 0.0, 6, null)]
     // in a wall: what the instance stores
     [InlineData("SWall", (int)BuiltInCategory.OST_Walls, 0.0, 5, 2.0)]

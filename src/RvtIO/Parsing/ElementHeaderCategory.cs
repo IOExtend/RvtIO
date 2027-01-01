@@ -89,7 +89,8 @@ internal static class ElementHeaderCategory
         long categoryOffset = (long)recordStart + RegenCountOffset + 4
             + entryLength * (long)LittleEndianBytes.U32(buffer, recordStart + RegenCountOffset);
         // a file read by its own layout stores the tags of its own class numbers
-        return ReadOutline(buffer, categoryOffset, recordEnd, idWidth, TfBlockDeserializer.FileTagOf(OutlineTag.Value), TfBlockDeserializer.FileTagOf(ParentsTag.Value));
+        return ReadOutline(buffer, categoryOffset, recordEnd, idWidth, TfBlockDeserializer.FileTagOf(OutlineTag.Value), TfBlockDeserializer.FileTagOf(ParentsTag.Value),
+            withRegenOnly: Read(buffer, recordStart) == FramingCategory);
     }
 
     /// <summary>Where the object of m_parents starts in the bytes behind the size and the class tag of a record, and whether the six
@@ -122,7 +123,8 @@ internal static class ElementHeaderCategory
     /// where it is. Null when the bytes do not have the structure, or when the six doubles do not form a box
     /// (a counter must not be taken for one, so only finite ordered values count).
     /// </summary>
-    internal static ElementHeaderBox? ReadOutline(byte[] buffer, long categoryAt, long recordEnd, int idWidth, int outlineTag, int parentsTag)
+    internal static ElementHeaderBox? ReadOutline(byte[] buffer, long categoryAt, long recordEnd, int idWidth, int outlineTag, int parentsTag,
+        bool withRegenOnly = false)
     {
         if (recordEnd > buffer.Length) return null;
         long at = categoryAt + (long)IdFieldsBeforeViewRules * idWidth;
@@ -142,12 +144,36 @@ internal static class ElementHeaderCategory
             return null;
         at += 6;
 
-        if (!present) return AbsentOutline;
+        long[]? regenOnly = withRegenOnly ? ReadRegenOnly(buffer, at + (present ? OutlineLength : 0), recordEnd, idWidth) : null;
+        if (!present) return regenOnly == null ? AbsentOutline : AbsentOutline with { RegenOnly = regenOnly };
         if (at + OutlineLength > recordEnd) return null;
         var box = new double[6];
         for (int d = 0; d < 6; d++) box[d] = LittleEndianBytes.F64(buffer, (int)at + sizeof(double) * d);
         if (box.Any(value => !double.IsFinite(value)) || box[0] > box[3] || box[1] > box[4] || box[2] > box[5]) return null;
-        return new ElementHeaderBox(true, box);
+        return new ElementHeaderBox(true, box) { RegenOnly = regenOnly };
+    }
+
+    internal const int FramingCategory = -2001320;
+
+    /// <summary>ElementParents.m_regenOnly, the second list behind the outline (m_deletion is the first); null where the two
+    /// lists do not fit the record.</summary>
+    private static long[]? ReadRegenOnly(byte[] buffer, long at, long recordEnd, int idWidth)
+    {
+        for (int list = 0; ; list++)
+        {
+            if (at + 4 > recordEnd) return null;
+            long count = LittleEndianBytes.U32(buffer, (int)at);
+            at += 4;
+            if (count > (recordEnd - at) / idWidth) return null;
+            if (list == 1)
+            {
+                var ids = new long[count];
+                for (int i = 0; i < ids.Length; i++)
+                    ids[i] = idWidth == 8 ? LittleEndianBytes.I64(buffer, (int)at + 8 * i) : LittleEndianBytes.I32(buffer, (int)at + 4 * i);
+                return ids;
+            }
+            at += count * idWidth;
+        }
     }
 
     /// <summary>
@@ -175,6 +201,9 @@ internal static class ElementHeaderCategory
     {
         if (!boxes.TryGetValue(elementId, out ElementHeaderBox? previousBox)) boxes[elementId] = box;
         else if (!SameBox(previousBox, box)) boxes[elementId] = null;
+        // Records that differ in the parents alone keep the box and lose the parents.
+        else if (previousBox?.RegenOnly != null && !(box!.RegenOnly is { } parents && parents.SequenceEqual(previousBox.RegenOnly)))
+            boxes[elementId] = previousBox with { RegenOnly = null };
     }
 
     private static bool SameBox(ElementHeaderBox? first, ElementHeaderBox? second)
@@ -188,4 +217,8 @@ internal static class ElementHeaderCategory
 }
 
 /// <summary>The outline verdict of an element's header records: a stored box, or the absence of one.</summary>
-internal sealed record ElementHeaderBox(bool Present, double[]? Box);
+internal sealed record ElementHeaderBox(bool Present, double[]? Box)
+{
+    /// <summary>The elements whose change regenerates a framing member, its level among them; null for another category.</summary>
+    public long[]? RegenOnly { get; init; }
+}

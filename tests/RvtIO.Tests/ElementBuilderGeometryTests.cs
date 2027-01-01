@@ -7,6 +7,21 @@ namespace RvtIO.Tests;
 
 public class ElementBuilderGeometryTests
 {
+    [Theory]
+    [InlineData(0, 1, 12.0)]
+    // faces of its own, or more than one placement, do not say where the instance stands
+    [InlineData(1, 1, null)]
+    [InlineData(0, 2, null)]
+    public void OnlyGraphicsThatAreOnePlacementGiveTheOriginHeight(int faces, int instances, double? z)
+    {
+        var graphics = new GRepData
+        {
+            Faces = [.. Enumerable.Range(0, faces).Select(_ => new GRepFace())],
+            Instances = [.. Enumerable.Range(0, instances).Select(_ => new GRepInstance { Transform = [1, 0, 0, 0, 1, 0, 0, 0, 1, 3, 4, 12] })],
+        };
+        Assert.Equal(z, ElementBuilder.PlacementOriginZ(graphics));
+    }
+
     [Fact]
     public void PlacedFaceAxesRemainIndependentlyWritableAfterConcurrentAccess()
     {

@@ -76,6 +76,10 @@ internal sealed record ReinforcementData(Dictionary<uint, RebarBars> Bars, Dicti
     Dictionary<int, GraphicalColumnSchedule> ColumnSchedules, Dictionary<int, GraphicalColumnPlacement> ColumnPlacements,
     Dictionary<uint, PlanWire> PlanWires, Dictionary<uint, IReadOnlyList<MatchlineSegment>> Matchlines)
 {
+    /// <summary>Assembly code to description; null for a code the file describes in more than one way.</summary>
+    internal Dictionary<string, string?> AssemblyDescriptions { get; } = new(StringComparer.Ordinal);
+    internal Dictionary<int, string?> FillPatternCaptions { get; } = new();
+    internal Dictionary<int, string?> KeyNames { get; } = new();
     internal double? PipeFittingAnnotationSize { get; set; }
     internal double? DuctFittingAnnotationSize { get; set; }
     internal (double PaperSize, int Drop, int Rise)? ConduitRiseDropSymbol { get; set; }
@@ -149,6 +153,8 @@ internal static partial class RebarReader
             "JoistSystem" => field.Name == "m_symbolId",
             "HeldBeam" => field.Name is "m_existingBeamId" or "m_beamDeleted",
             "ForgeTypeId" => field.Name == "m_typeId",
+            "FillPattern" => field.Name == "m_name" || field is { Name: "m_grids" or "m_gridsArr", Type: 14, Mods: 0x51 },
+            "RefTableElem" => field.Name == "m_name",
             "RebarRoundingDataItem" => field.Name is "m_totalLengthRounding" or "m_totalLengthRoundingMethod",
             "RbsPipeSettingsElem" => field.Name is "m_bPipeUseAnnoScaleFor1LineFittings" or "m_dPipeFittingAnnotationSize",
             "RbsDuctSettingsElem" => field.Name == "m_dDuctFittingAnnotationSize",
@@ -164,6 +170,44 @@ internal static partial class RebarReader
         return field.Name is "m_includedBars" or "m_includedUncutBars" or "m_doubles" or "m_absorbedCurves"
             or "m_showSolidViewIds" or "m_detailViewIds"
             ? WideBlockWalker.AllItemsKeyPrefix + key : key;
+    }
+
+    internal static WideBlockWalker CreateWalker(SchemaDocument schema, ElementIdMap? ids = null) =>
+        new(schema, Key, ["ClassificationEntry"], captureRootPointers: true, ids: ids);
+
+    /// <summary>The entries of an assembly code table. Copies or tables that give a code different descriptions
+    /// leave it null: which one is current is not known.</summary>
+    internal static void AddAssemblyCodes(Dictionary<string, string?> codes, WideBlockWalker.Walk table)
+    {
+        foreach (var (_, _, values) in table.Records)
+            if (values.GetValueOrDefault("m_key") is string { Length: > 0 } key
+                && values.GetValueOrDefault("m_description") is string description)
+                codes[key] = codes.TryGetValue(key, out var prior) && prior != description ? null : description;
+    }
+
+    /// <summary>The text Revit shows for a fill pattern: its name, or the solid fill for a pattern without line grids.
+    /// Copies that disagree or have an unread grid array leave it null.</summary>
+    internal static void AddFillPatternCaption(Dictionary<int, string?> captions, int id, WideBlockWalker walker, WideBlockWalker.Walk pattern)
+    {
+        var names = pattern.Captures.Where(c => c.Key == "FillPattern.m_name").Take(2).ToArray();
+        if (names is not [{ Text: { } name, QueueIndex: var owner }]) return;
+        var counts = pattern.Captures.Where(c => c.QueueIndex == owner && c.Kind == WideBlockWalker.CaptureKind.Integer
+            && c.Key is "FillPattern.m_grids#" or "FillPattern.m_gridsArr#").Take(2).ToArray();
+        string? caption = null;
+        // Null slots do not queue a grid. Match the decoded grids of this array to its stored count.
+        if (counts is [{ Integer: var count, Field: var field }] && pattern.QueueLinks is { } links
+            && count == Enumerable.Range(0, links.Count).Count(i => links[i].Parent == owner && links[i].Field == field
+                && walker.Class(pattern.Queue[i])?.Name == "FillGrid"))
+            caption = count == 0 ? "<Solid fill>" : name;
+        captions[id] = captions.TryGetValue(id, out var prior) && prior != caption ? null : caption;
+    }
+
+    /// <summary>The name of a key schedule row, which is what a parameter referring to the row shows. Copies that disagree
+    /// leave it null.</summary>
+    internal static void AddKeyName(Dictionary<int, string?> names, int id, WideBlockWalker.Walk entry)
+    {
+        if (entry.Captures.Where(c => c.Key == "RefTableElem.m_name").Take(2).ToArray() is not [{ Text: { } name }]) return;
+        names[id] = names.TryGetValue(id, out var prior) && prior != name ? null : name;
     }
 
     /// <summary>The lighting of a 3D view's display manager, read from the fields the manager itself or its inline lighting
@@ -187,7 +231,8 @@ internal static partial class RebarReader
     internal static ReinforcementData Read(
         IReadOnlyList<IReadOnlyList<byte[]>> streams, FileSchema schema, IReadOnlySet<uint> wanted,
         IReadOnlyDictionary<Guid, SchemaField[]?>? entitySchemas = null, bool passUnknownEntities = false,
-        IReadOnlyList<PartitionFraming.Framed?>? framed = null, ElementIdMap? ids = null, bool collectPrintGraphics = true)
+        IReadOnlyList<PartitionFraming.Framed?>? framed = null, ElementIdMap? ids = null, bool collectPrintGraphics = true,
+        bool readSceneTables = false)
     {
         var result = new Dictionary<uint, RebarBars>();
         var joists = new Dictionary<uint, JoistSystemData>();
@@ -226,7 +271,10 @@ internal static partial class RebarReader
         var conduitSettings = schema.ByName("ConduitSettingsElem")?.Id;
         var traySettings = schema.ByName("CableTraySettingsElem")?.Id;
         if (rebar == null || system == null || inSystem == null || barType == null || settings == null || shape == null || joist == null || joistType == null) return reinforcement;
-        var walker = new WideBlockWalker(schema.Document, Key, [], captureRootPointers: true, ids: ids);
+        var assemblyCodes = readSceneTables ? schema.ByName("AssemblyCodeTable")?.Id : null;
+        var fillPattern = readSceneTables ? schema.ByName("FillPatternElem")?.Id : null;
+        var keyEntry = readSceneTables ? schema.ByName("RefTableElem")?.Id : null;
+        var walker = CreateWalker(schema.Document, ids);
         if (entitySchemas != null) walker.UseEntitySchemas(entitySchemas, passUnknownEntities);
         var layers = new Dictionary<uint, List<Layer>>();
         var members = new Dictionary<uint, (int System, int Layer, int Index, bool InAssembly)>();
@@ -250,13 +298,31 @@ internal static partial class RebarReader
             if (excluded == true) reinforcement.ViewsWithoutAnalyticalModels.Add((int)viewId);
             if (ViewPlaneReader.Read(view) is { } viewPlane) reinforcement.ViewPlanes.TryAdd(viewId, viewPlane);
         }
-        bool ReadClass(int cls) => cls == rebar || cls == system || cls == inSystem || cls == barType || cls == settings
+        bool ReadClass(int cls) => cls == assemblyCodes || cls == fillPattern || cls == keyEntry || cls == rebar || cls == system || cls == inSystem || cls == barType || cls == settings
             || cls == shape || cls == joist || cls == joistType || cls == hookType || cls == container || cls == containerType
             || collectPrintGraphics && (cls == ductSettings || cls == pipeSettings || cls == conduitSettings || cls == traySettings
                 || cls == wire || cls == circuit || cls == wireSettings || cls == matchline
                 || cls == graphicalView || cls == graphicalViewport || cls == plan || cls == threeDimensionalView || cls == sectionView);
         WideElementRecords.VisitRoots(streams, schema, wanted, ReadClass, (id, data, offset, size, cls) =>
         {
+            if (cls == assemblyCodes)
+            {
+                var table = walker.Run(data, offset, size, cls);
+                if (table.Exact) AddAssemblyCodes(reinforcement.AssemblyDescriptions, table);
+                return;
+            }
+            if (cls == fillPattern)
+            {
+                var pattern = walker.Run(data, offset, size, cls, trackQueueLinks: true);
+                if (pattern.Exact) AddFillPatternCaption(reinforcement.FillPatternCaptions, (int)id, walker, pattern);
+                return;
+            }
+            if (cls == keyEntry)
+            {
+                var entry = walker.Run(data, offset, size, cls);
+                if (entry.Exact) AddKeyName(reinforcement.KeyNames, (int)id, entry);
+                return;
+            }
             if (cls == ductSettings)
             {
                 var settingsWalk = walker.Run(data, offset, size, cls);

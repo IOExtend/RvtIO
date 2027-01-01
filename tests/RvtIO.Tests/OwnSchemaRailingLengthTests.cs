@@ -12,9 +12,9 @@ public class OwnSchemaRailingLengthTests
 {
     private const int Railing = 100, Symbol = 101;
 
-    private static ParsingState State(bool ownSchema)
+    private static ParsingState State(bool ownSchema, bool r22View = true, bool sceneOnly = false)
     {
-        var state = new ParsingState { WideSchema = ownSchema ? new FileSchema(new SchemaDocument()) : null, R22View = true };
+        var state = new ParsingState { WideSchema = ownSchema ? new FileSchema(new SchemaDocument()) : null, R22View = r22View, SceneOnly = sceneOnly };
         state.OwnedElementClassRoots[Railing] = new(1, 485);
         state.OwnedElementClassRoots[Symbol] = new(1, 492);
         var railing = new TfBlockDeserializer.NativeParams();
@@ -63,6 +63,17 @@ public class OwnSchemaRailingLengthTests
         var element = Rail();
         ElementBuilder.ApplyValidatedRailingLengths([element], State(true));
         Assert.Equal(19.5, element.ValidatedRailingLengthFeet);
+    }
+
+    // The IFC export of a source geometry read takes the same value, so only a scene read widens the rule.
+    [Theory]
+    [InlineData(true, 19.5)]
+    [InlineData(false, null)]
+    public void ApplyValidatedRailingLengths_OfAReadOfThePartitionsAlone_ReadsTheStoredSymbolLengthForAScene(bool sceneOnly, double? expected)
+    {
+        var element = Rail();
+        ElementBuilder.ApplyValidatedRailingLengths([element], State(true, r22View: false, sceneOnly));
+        Assert.Equal(expected, element.ValidatedRailingLengthFeet);
     }
 
     [Fact]

@@ -73,8 +73,12 @@ internal static partial class GRepParserV2
             try
             {
                 var geometry = BuildRepresentation(cursor);
-                if (includeDetailLevels && geometry is { HasDetailLevelAlternatives: true })
-                    PopulateVisibleDetailLevels(cursor, geometry, replay: null);
+                if (geometry is { HasDetailLevelAlternatives: true })
+                {
+                    if (includeDetailLevels) PopulateVisibleDetailLevels(cursor, geometry, replay: null);
+                    // Medium is left unbuilt here: a condition that treats it like Fine gives no other body.
+                    else geometry.HasDetailLevelAlternatives = !SameDetailFilters(cursor, FineDetailLevel, MediumDetailLevel);
+                }
                 return geometry;
             }
             finally

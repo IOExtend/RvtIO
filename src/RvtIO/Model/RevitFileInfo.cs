@@ -428,6 +428,12 @@ namespace RvtIO.Model
         internal IReadOnlySet<int>? ShadedVerticalViewsWithSurfacePatterns { get; set; }
         internal IReadOnlySet<int>? ShadedVerticalViewsWithAmbientLighting { get; set; }
         internal (int Brightness, int PenNumber)? HalftoneUnderlay { get; set; }
+        /// <summary>The stored assembly code table, read for a scene only.</summary>
+        internal IReadOnlyDictionary<string, string?>? AssemblyDescriptions { get; set; }
+        /// <summary>The captions of the fill patterns by the file's own class schema, read for a scene only.</summary>
+        internal IReadOnlyDictionary<int, string?>? FillPatternCaptions { get; set; }
+        /// <summary>The names of the key schedule rows, read for a scene only.</summary>
+        internal IReadOnlyDictionary<int, string?>? KeyNames { get; set; }
         internal double? PipeFittingAnnotationSize { get; set; }
         internal double? DuctFittingAnnotationSize { get; set; }
         /// <summary>The one-line symbols of conduits and cable trays seen end-on: the size on paper in feet and the saved

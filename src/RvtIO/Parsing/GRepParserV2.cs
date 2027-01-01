@@ -1067,6 +1067,7 @@ internal static partial class GRepParserV2
             if (medium == null && requireCompleteWalk) return null;
             medium ??= new GRepData();
             if (!IsSameDetailLevelGeometry(fine, medium)) fine.Medium = medium;
+            fine.HasDetailLevelAlternatives = fine.Medium != null;
         }
         finally { t_detailLevel = 0; }
         return fine;
@@ -1450,25 +1451,24 @@ internal static partial class GRepParserV2
         {
             var coarse = BuildAtLevel(CoarseDetailLevel);
             if (!ReferenceEquals(built, coarse) && !IsSameDetailLevelGeometry(built, coarse)) built.Coarse = coarse;
-            if (replay == null && SameFilters(CoarseDetailLevel, MediumDetailLevel))
+            if (replay == null && SameDetailFilters(c, CoarseDetailLevel, MediumDetailLevel))
             {
                 // Keep separate level identities for quantity checks while sharing their decoded geometry.
                 if (built.Coarse != null) built.Medium = coarse with { };
+                built.HasDetailLevelAlternatives = built.Medium != null;
                 return;
             }
 
             var medium = BuildAtLevel(MediumDetailLevel);
             if (!ReferenceEquals(built, medium) && !IsSameDetailLevelGeometry(built, medium)) built.Medium = medium;
+            // The flag stays only for a Medium body that differs; an equal one is proven by the comparison above.
+            built.HasDetailLevelAlternatives = built.Medium != null;
         }
         finally { t_detailLevel = previousLevel; }
 
-        // The first differing branch must be at a filter the reference level visited.
-        bool SameFilters(int reference, int level) =>
-            c.ModelFilters != null && c.ModelFilters.Values.All(filter => filter.Allows(reference) == filter.Allows(level));
-
         GRepData BuildAtLevel(int level)
         {
-            if (replay == null && SameFilters(FineDetailLevel, level)) return built;
+            if (replay == null && SameDetailFilters(c, FineDetailLevel, level)) return built;
             t_detailLevel = level;
             c.SawDetailCondition = false;
             if (replay != null) return replay() ?? new GRepData();
@@ -1488,6 +1488,10 @@ internal static partial class GRepParserV2
             return BuildRepresentation(c) ?? new GRepData();
         }
     }
+
+    // The first differing branch must be at a filter the reference level visited.
+    private static bool SameDetailFilters(Cur c, int reference, int level) =>
+        c.ModelFilters != null && c.ModelFilters.Values.All(filter => filter.Allows(reference) == filter.Allows(level));
 
     private static GRepData? BuildRepresentation(Cur c, bool requireCompleteWalk = false,
         bool measureSourceNodes = false, bool measureLighting = false, bool measureFills = false,

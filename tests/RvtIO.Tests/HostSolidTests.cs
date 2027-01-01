@@ -484,8 +484,148 @@ public class HostSolidTests
 
     private static (double, double) Round(double? first, double? second) => (Math.Round(first!.Value, 6), Math.Round(second!.Value, 6));
 
+    [Theory]
+    // the faces of a sloped slab are the width of its type apart, measured across them
+    [InlineData("Floor", 1, false, true)]
+    [InlineData("Roof", 1, false, true)]
+    [InlineData("Floor", 2, false, false)]
+    // a slab shaped by points has caps of another distance
+    [InlineData("Floor", 1, true, false)]
+    // a type or an occurrence read from two blocks proves nothing
+    [InlineData("Floor", 1, false, false, 2)]
+    [InlineData("Floor", 1, false, false, 1, 2)]
+    public void SlopedSlabHasTheThicknessOfItsTypeOnlyWhereItsFacesProveIt(string recordClass, double width, bool shaped, bool listed,
+        int typeBlocks = 1, int occurrenceBlocks = 1)
+    {
+        var box = Box(10, 4, 1, volume: 40);
+        // sheared, so the sides stay vertical and the faces are closer than the box is high
+        const double slope = 0.1;
+        foreach (var point in box.Faces.SelectMany(face => face.OuterVertices!))
+            point[2] += point[0] * slope + (shaped && point[2] > 0 && point[0] > 0 ? 0.5 : 0);
+        var slab = Measure(recordClass, box, typeLayers: width / Math.Sqrt(1 + slope * slope),
+            typeBlocks: typeBlocks, occurrenceBlocks: occurrenceBlocks);
+
+        Assert.Equal(listed, Names(slab).Contains("Thickness"));
+    }
+
+    [Theory]
+    [InlineData(null, 1d)]
+    // the caps of one direction are the width apart, but another direction has one face only
+    [InlineData("tilted face", null)]
+    // or two faces another distance apart
+    [InlineData("tilted pair", null)]
+    [InlineData("upright cylinder", 1d)]
+    [InlineData("lying cylinder", null)]
+    [InlineData("free surface", null)]
+    public void CapSpacingIsGivenOnlyWhereEveryCapAgrees(string? extra, double? spacing)
+    {
+        var box = Box(10, 4, 1, volume: 40);
+        GeoFace Tilted(double z) => new() { PlaneSurface = true, OuterVertices = [[0, 0, z], [1, 0, z + 1], [1, 1, z + 1], [0, 1, z]] };
+        GeoFace Curved(double[]? axis) => new() { AnalyticCylinderAxis = axis, OuterVertices = [[0, 0, 0], [1, 0, 0], [1, 0, 1]] };
+        box.Faces.AddRange(extra switch
+        {
+            "tilted face" => [Tilted(0)],
+            "tilted pair" => [Tilted(0), Tilted(2)],
+            "upright cylinder" => [Curved([0, 0, -1])],
+            "lying cylinder" => [Curved([1, 0, 0])],
+            "free surface" => [Curved(null)],
+            _ => Array.Empty<GeoFace>(),
+        });
+
+        Assert.Equal(spacing, ElementBuilder.CapSpacing(box));
+    }
+
+    [Theory]
+    // two wedges whose bottoms, and whose tops, are a foot apart: neither has a constant thickness
+    [InlineData("Floor", true, false)]
+    [InlineData("Roof", true, false)]
+    // two bodies on the same two planes that each have it
+    [InlineData("Floor", false, true)]
+    [InlineData("Roof", false, true)]
+    public void SeparateShellsProveTheirThicknessEach(string recordClass, bool wedges, bool listed)
+    {
+        // the top rises from 2 ft by 3 ft over 4 ft, above a flat bottom or parallel to the bottom a foot below it
+        double width = wedges ? 1 : 0.8;
+        var geometry = Box(4, 1, 2, volume: 14);
+        var second = Box(4, 1, 2, volume: 14);
+        foreach (var body in new[] { geometry, second })
+            foreach (var point in body.Faces.SelectMany(face => face.OuterVertices!))
+                point[2] = point[2] > 0 ? 2 + 0.75 * point[0] : wedges ? 0 : 1 + 0.75 * point[0];
+        var (dx, dz) = wedges ? (-1.0 / 3, 1.0) : (0.0, 0.0);
+        foreach (var point in second.Faces.SelectMany(face => face.OuterVertices!))
+            (point[0], point[1], point[2]) = (point[0] + dx, point[1] + 5, point[2] + dz);
+        geometry.Faces.AddRange(second.Faces);
+        geometry.BrepSolids!.Add(new GeoBrepSolid { FaceIndices = [6, 7, 8, 9, 10, 11], IsClosed = true });
+
+        var host = Measure(recordClass, geometry, typeLayers: width);
+
+        Assert.Equal(listed, Names(host).Contains("Thickness"));
+    }
+
+    // A planar cap of the given slope (z = z0 + slope * x) over a span of the given length.
+    private static GeoFace SlopedCap(double slope, double z0, double length = 1) => new()
+    {
+        PlaneSurface = true,
+        OuterVertices = [[0, 0, z0], [length, 0, z0 + slope * length], [length, 1, z0 + slope * length], [0, 1, z0]],
+    };
+
+    [Fact]
+    public void ParallelSlopedCapsAreMeasuredAcrossTheirNormal()
+    {
+        var geometry = new GeometryData { Faces = [SlopedCap(0.1, 0), SlopedCap(0.1, 1)] };
+
+        Assert.Equal(1 / Math.Sqrt(1.01), ElementBuilder.CapSpacing(geometry)!.Value, 9);
+    }
+
+    [Fact]
+    public void NearlyParallelCapsOfAnOpenSpanHaveNoConstantSeparation()
+    {
+        // The normals differ by about 1e-5 rad, inside the angular match, yet the caps part by about 0.1 ft over the span.
+        var geometry = new GeometryData { Faces = [SlopedCap(0.1, 0, 10000), SlopedCap(0.10001, 1, 10000)] };
+
+        Assert.Null(ElementBuilder.CapSpacing(geometry));
+    }
+
+    [Fact]
+    public void CapBetweenTwoPlanesOfAGroupHasNoConstantSeparation()
+    {
+        // The two outer caps are a foot apart, but the cap at half a foot lies between them and is not at that separation.
+        var geometry = new GeometryData { Faces = [SlopedCap(0, 0), SlopedCap(0, 1), SlopedCap(0, 0.5)] };
+
+        Assert.Null(ElementBuilder.CapSpacing(geometry));
+    }
+
+    [Theory]
+    [InlineData(false, 100d, null, null)]
+    [InlineData(false, 0d, null, null)]
+    [InlineData(true, 100d, "3657.6 mm", "3352.8 mm")]
+    public void FloorProjectElevationsDoNotUseStoredSurveyElevations(bool measured, double surveyShift, string? top, string? bottom)
+    {
+        Parameter Stored(BuiltInParameter id, double value) => new()
+        {
+            Id = (int)id, Value = value, StorageType = StorageType.Double, FromNativeFields = true,
+        };
+        var floor = new Element
+        {
+            Id = 1, NativeRootClassName = "Floor", CategoryId = (int)BuiltInCategory.OST_Floors,
+            SolidSizes = measured ? new HostSolidSizes(1, Top: 12, Bottom: 11) : null,
+            Parameters =
+            [
+                Stored(BuiltInParameter.STRUCTURAL_ELEVATION_AT_TOP_SURVEY, 12 + surveyShift),
+                Stored(BuiltInParameter.STRUCTURAL_ELEVATION_AT_BOTTOM_SURVEY, 11 + surveyShift),
+            ],
+        };
+        var document = RvtDocument.FromInfo(new RevitFileInfo { Elements = [floor], ProjectBasePointElevationFeet = 0 });
+        var properties = new SceneParameters(document).Read(floor, isType: false);
+        string? Text(BuiltInParameter id) => properties.SingleOrDefault(property => property.Key == $"revit:bip:{(int)id}")?.Value.Text;
+
+        Assert.Equal(top, Text(BuiltInParameter.STRUCTURAL_ELEVATION_AT_TOP));
+        Assert.Equal(bottom, Text(BuiltInParameter.STRUCTURAL_ELEVATION_AT_BOTTOM));
+    }
+
     private static Element Measure(string recordClass, GeometryData geometry, double width = 0, double? basePoint = 0,
-        bool? cutout = false, BuiltInCategory category = BuiltInCategory.OST_Floors, double? layerSum = null, bool releaseRecords = false)
+        bool? cutout = false, BuiltInCategory category = BuiltInCategory.OST_Floors, double? layerSum = null, bool releaseRecords = false, double? typeLayers = null,
+        int typeBlocks = 1, int occurrenceBlocks = 1)
     {
         var element = new Element { Id = 1, NativeRootClassName = recordClass, CategoryId = (int)category, Geometry = geometry };
         if (cutout is { } cut)
@@ -499,7 +639,10 @@ public class HostSolidTests
             element.CutOutSteps = steps;
         }
         var state = new ParsingState();
-        state.SystemOccurrenceTypeIds[1] = (1, 3524, (int)Type);
+        state.SystemOccurrenceTypeIds[1] = (occurrenceBlocks, 3524, (int)Type);
+        if (typeLayers is double layer)
+            state.HostTypeCompoundStructures[Type] = (typeBlocks, 1915,
+                [new RawCompoundStructureLayer(BitConverter.DoubleToInt64Bits(layer), 0, 0, -1, -1, 0, 0)], null);
         if ((layerSum ?? width) is > 0 and var thickness)
             state.CompoundLayers[Type] = [new CompoundLayer { ThicknessFt = thickness }];
         if (width > 0)

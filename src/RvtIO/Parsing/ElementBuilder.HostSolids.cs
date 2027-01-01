@@ -128,8 +128,14 @@ internal static partial class ElementBuilder
                     ? WallArea(geometry, validatedWidth, axis,
                         evenSidesOnly: cuts == null || cuts.Exists(step => step.Cutout && step.ClassId == CutoutStepClassId)) : null);
         }
-        else if (slab) element.SolidSizes = SlabSizes(geometry, solids, volume, uncut: cuts is HostCutSteps { MayCutOutline: false },
-            elevations: state.ProjectBasePointElevation() is double z && Math.Abs(z) <= 1e-9);
+        else if (slab)
+        {
+            var sizes = SlabSizes(geometry, solids, volume, uncut: cuts is HostCutSteps { MayCutOutline: false },
+                elevations: state.ProjectBasePointElevation() is double z && Math.Abs(z) <= 1e-9);
+            // Where the solid alone gives no thickness, its faces can still be the width of the type apart.
+            element.SolidSizes = sizes?.Thickness == null && SpacedThickness(element, state, geometry) is double spaced
+                ? (sizes ?? new(null)) with { Thickness = spaced } : sizes;
+        }
         else if (member) element.SolidSizes = new(volume)
         {
             // Do not use Fine as Medium when a different level is known or a detail condition was not evaluated (ReadMediumVolume).
@@ -144,8 +150,76 @@ internal static partial class ElementBuilder
             double? layers = state.SystemOccurrenceTypeIds.GetValueOrDefault((uint)element.Id) is { BlockCount: 1, TypeId: > 0 and int roofType }
                 ? state.CompoundLayers.GetValueOrDefault((uint)roofType)?.Sum(layer => layer.ThicknessFt) : null;
             element.SolidSizes = new(planar && SolidQuantities.OfAllSolids(geometry) != null ? volume : null,
-                Thickness: layers is > 0 and < 1e29 ? layers : null);
+                Thickness: layers is > 0 and < 1e29 ? layers : SpacedThickness(element, state, geometry));
         }
+    }
+
+    // The stored width of the layers of the type, where the parallel faces of the body are exactly that far apart.
+    private static double? SpacedThickness(Element element, ParsingState state, GeometryData geometry)
+    {
+        if (state.SystemOccurrenceTypeIds.GetValueOrDefault((uint)element.Id) is not { BlockCount: 1, TypeId: > 0 and int typeId }
+            || !state.HostTypeCompoundStructures.TryGetValue((uint)typeId, out var type)
+            || type is not { BlockCount: 1, Layers.Length: > 0 } || CapSpacing(geometry) is not double spacing) return null;
+        double width = type.Layers.Sum(layer => BitConverter.Int64BitsToDouble(layer.LayerWidthBits));
+        return Math.Abs(width - spacing) <= 1e-6 ? spacing : null;
+    }
+
+    /// <summary>The one distance that separates the parallel caps of a slab or roof in every direction its caps face, measured across
+    /// the faces; null where a direction has another distance, as a slab shaped by points has, or a face is curved in plan and
+    /// height. It proves a thickness only when it equals the width of the type.</summary>
+    internal static double? CapSpacing(GeometryData geometry)
+    {
+        bool dropUntaken = geometry.GhostNodes is not { Count: > 0 } && geometry.HasTakenFaceNode;
+        var faces = geometry.ReadFaces;
+        double? spacing = null;
+        // The body as a whole and then each shell by itself: caps of separate shells can lie a distance apart that is no shell's thickness.
+        var shells = (geometry.BrepSolids ?? []).Select(solid => (IEnumerable<int>)solid.FaceIndices);
+        foreach (var shell in shells.Prepend(Enumerable.Range(0, faces.Count)))
+        {
+            // Each group holds the offsets of its caps along the group normal: one per cap, once the cap is flat in that direction.
+            var groups = new List<(double[] Normal, List<double> Offsets)>();
+            foreach (int faceIndex in shell)
+            {
+                var face = faces[faceIndex];
+                if (!ElementMeshes.IsDrawnFace(face.DisplayFace, dropUntaken)) continue;
+                if (!face.PlaneSurface)
+                {
+                    if (face.AnalyticCylinderAxis is { Length: >= 3 } axis && Math.Abs(Math.Abs(axis[2]) - 1) <= 1e-9) continue;
+                    return null;
+                }
+                if (BrepMeasures.FaceUnitNormal(face) is not { } normal) return null;
+                if (Math.Abs(normal[2]) <= 1e-7) continue;
+                if (normal[2] < 0) normal = [-normal[0], -normal[1], -normal[2]];
+                int index = groups.FindIndex(group =>
+                    group.Normal[0] * normal[0] + group.Normal[1] * normal[1] + group.Normal[2] * normal[2] > 1 - 1e-10);
+                if (index < 0)
+                {
+                    groups.Add((normal, new List<double>()));
+                    index = groups.Count - 1;
+                }
+                // An angular match alone lets a cap tilt against the group by a small angle, which the extrema would hide.
+                // Every vertex of the cap must sit at one offset, so the cap lies on a single plane of the group.
+                var groupNormal = groups[index].Normal;
+                double low = double.MaxValue, high = double.MinValue;
+                foreach (var point in face.OuterVertices!)
+                {
+                    double offset = point[0] * groupNormal[0] + point[1] * groupNormal[1] + point[2] * groupNormal[2];
+                    (low, high) = (Math.Min(low, offset), Math.Max(high, offset));
+                }
+                if (high - low > 1e-6) return null;
+                groups[index].Offsets.Add((low + high) / 2);
+            }
+            // Every cap of every group must lie on one of the two planes the group spans, and those planes must be the same
+            // distance apart in all of them. A stepped or tapered body has caps in between or at another distance.
+            foreach (var (_, offsets) in groups)
+            {
+                double low = offsets.Min(), high = offsets.Max(), gap = high - low;
+                if (gap <= 1e-6 || offsets.Any(offset => Math.Min(offset - low, high - offset) > 1e-6)) return null;
+                if (spacing is double known && Math.Abs(gap - known) > 1e-6) return null;
+                spacing = gap;
+            }
+        }
+        return spacing;
     }
 
     private static HostSolidSizes? SlabSizes(GeometryData geometry, IReadOnlyList<GeoBrepSolid> solids, double? volume,

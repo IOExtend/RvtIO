@@ -26,6 +26,75 @@ public class PlacedValueSceneParametersTests
 
     private static string Key(BuiltInParameter id) => "revit:bip:" + (int)id;
 
+    // A value the reader took through a reference: not marked as a field of the element itself.
+    private static Parameter Referenced(BuiltInParameter id, int value, StorageType storage = StorageType.ElementId) => new()
+    {
+        Id = (int)id, Value = value, StorageType = storage, HasNoRevitValue = value == -1,
+        Definition = new Definition { Id = (int)id, BuiltInParameter = id.ToString(), Name = id.ToString() },
+    };
+
+    [Theory]
+    [InlineData("RbsPipeCurve", true)]
+    [InlineData("RbsDuctCurve", false)]
+    public void PipeListsItsSystemAndTheValuesOfItsSegment(string recordClass, bool listed)
+    {
+        var pipe = new Element
+        {
+            Id = 1, NativeRootClassName = recordClass,
+            Parameters =
+            [
+                Referenced(BuiltInParameter.RBS_PIPING_SYSTEM_TYPE_PARAM, 2), Referenced(BuiltInParameter.RBS_PIPE_CLASS_PARAM, 3),
+                Referenced(BuiltInParameter.RBS_PIPE_SEGMENT_PARAM, 4), Referenced(BuiltInParameter.RBS_SECTION, 1, StorageType.Integer),
+                Referenced(BuiltInParameter.RBS_PIPE_MATERIAL_PARAM, -1),
+            ],
+        };
+        pipe.Parameters[2].FromNativeFields = true;
+
+        var values = Read(pipe, isType: false, others:
+        [
+            new Element { Id = 2, Name = "Supply", CategoryId = (int)BuiltInCategory.OST_PipingSystem },
+            new Element { Id = 3, Name = "40", CategoryId = (int)BuiltInCategory.OST_PipeSchedules },
+            new Element { Id = 4, Name = "Iron - 40", CategoryId = (int)BuiltInCategory.OST_PipeSegments },
+        ]);
+
+        Assert.Equal(listed ? "Supply" : null, values.GetValueOrDefault(Key(BuiltInParameter.RBS_PIPING_SYSTEM_TYPE_PARAM)));
+        Assert.Equal(listed ? "40" : null, values.GetValueOrDefault(Key(BuiltInParameter.RBS_PIPE_CLASS_PARAM)));
+        Assert.Equal(listed ? "1" : null, values.GetValueOrDefault(Key(BuiltInParameter.RBS_SECTION)));
+        Assert.Equal(listed ? "<By Category>" : null, values.GetValueOrDefault(Key(BuiltInParameter.RBS_PIPE_MATERIAL_PARAM)));
+        Assert.Equal("Iron - 40", values[Key(BuiltInParameter.RBS_PIPE_SEGMENT_PARAM)]);
+    }
+
+    [Theory]
+    [InlineData(2, "Waste")]
+    // connectors on more than one system
+    [InlineData(-1, null)]
+    public void FittingListsTheTypeOfItsOneSystem(int system, string? expected)
+    {
+        var fitting = new Element
+        {
+            Id = 1, NativeRootClassName = "FamilyInstance", CategoryId = (int)BuiltInCategory.OST_PipeFitting,
+            Parameters = [Referenced(BuiltInParameter.RBS_PIPING_SYSTEM_TYPE_PARAM, system)],
+        };
+
+        var values = Read(fitting, isType: false, others: new Element { Id = 2, Name = "Waste", CategoryId = (int)BuiltInCategory.OST_PipingSystem });
+
+        Assert.Equal(expected, values.GetValueOrDefault(Key(BuiltInParameter.RBS_PIPING_SYSTEM_TYPE_PARAM)));
+    }
+
+    [Theory]
+    [InlineData("Basic Wall", "Basic Wall : Infill 100")]
+    [InlineData(null, null)]
+    public void CurtainWallTypeNamesAWallTypeAsItsPanel(string? family, string? expected)
+    {
+        var type = new Element { Id = 1, NativeRootClassName = "NewCurtainWallType", Parameters = [Stored(BuiltInParameter.AUTO_PANEL_WALL, 2)] };
+        type.Parameters[0].StorageType = StorageType.ElementId;
+        var panel = new Element { Id = 2, Name = "Infill 100", ValidatedSystemFamilyName = family };
+
+        var values = Read(type, isType: true, others: panel);
+
+        Assert.Equal(expected, values.GetValueOrDefault(Key(BuiltInParameter.AUTO_PANEL_WALL)));
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

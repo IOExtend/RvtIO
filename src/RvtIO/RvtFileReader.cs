@@ -341,6 +341,7 @@ public partial class RvtFileReader
             NativeParams = new(chunks.Store),
             KeepExportProvenance = _options.ArchiveSceneGeometry == null,
             SceneOnly = _options.SceneOnly,
+            ReadSceneTables = _options.ReadSceneHostQuantities,
             ArchiveSceneParameters = _options.ArchiveSceneParameters,
             OwnPartitionWallParts = ownPartitionWallParts,
             TfClassSchemas = tfSchemas ?? new(),
@@ -1910,7 +1911,8 @@ public partial class RvtFileReader
     {
         if ((wideSchema ?? FileSchema.Read(root)) is not { } schema) return;
         var reinforcement = RebarReader.Read(partitionStreams, schema, state.AllKnownIds, EntitySchemaReader.Read(root, schema.Document), passUnknownEntities: true,
-            framed: framedStreams, ids: state.ElementIds, collectPrintGraphics: state.CollectPrintGraphics);
+            framed: framedStreams, ids: state.ElementIds, collectPrintGraphics: state.CollectPrintGraphics,
+            readSceneTables: state.ReadSceneTables);
         foreach (var (id, bars) in reinforcement.Bars) state.RebarBars[id] = bars;
         foreach (var (id, plane) in reinforcement.AreaPlanes) state.AreaReinforcementPlanes[id] = plane;
         foreach (var (id, showPatterns) in reinforcement.WireframePlans) state.WireframePlans[id] = showPatterns;
@@ -1920,6 +1922,9 @@ public partial class RvtFileReader
         state.PlanWires = reinforcement.PlanWires;
         state.ElectricalCircuits = reinforcement.Circuits;
         state.HomeRunArrows = reinforcement.HomeRunArrows;
+        state.AssemblyDescriptions = reinforcement.AssemblyDescriptions;
+        state.FillPatternCaptions = reinforcement.FillPatternCaptions;
+        state.KeyNames = reinforcement.KeyNames;
         state.PipeFittingAnnotationSize = reinforcement.PipeFittingAnnotationSize;
         state.DuctFittingAnnotationSize = reinforcement.DuctFittingAnnotationSize;
         state.ConduitRiseDropSymbol = reinforcement.ConduitRiseDropSymbol;
@@ -2165,7 +2170,9 @@ public partial class RvtFileReader
         foreach (var (id, option) in index.HeaderDesignOptions)
             state.HeaderDesignOptions[Key(id)] = option is long value && ids != null ? ids.Key(value)
                 : option is >= int.MinValue and <= int.MaxValue ? (int)option : null;
-        foreach (var (id, box) in index.HeaderBoundingBoxes) state.HeaderBoundingBoxes[Key(id)] = box;
+        foreach (var (id, box) in index.HeaderBoundingBoxes)
+            state.HeaderBoundingBoxes[Key(id)] = box?.RegenOnly is { } parents && ids != null
+                ? box with { RegenOnly = Array.ConvertAll(parents, parent => (long)ids.Key(parent)) } : box;
         foreach (var (id, classId) in index.RootClasses) state.NativeRootClassNames[Key(id)] = schema.Get(classId)!.Name;
         int walked = 0, exact = 0;
         var walkFailures = new Dictionary<string, int>();

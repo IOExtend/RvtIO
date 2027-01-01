@@ -15,6 +15,10 @@ internal static partial class ElementBuilder
 
     internal enum GeometryDetail { Fine, Coarse, Medium, CoarseQuantities }
 
+    /// <summary>Graphics that are one placement and no faces of their own place the instance; a site read builds no transform for it.</summary>
+    internal static double? PlacementOriginZ(GRepData source) =>
+        source is { FaceCount: 0, Instances: [{ Transform.Length: >= 12 } own] } ? own.Transform[11] : null;
+
     internal static void AttachGRepGeometry(Element element, GRepData source, ParsingState state, DirectSymbol? directSymbol = null)
     {
         // ApplyHeaderBoundingBoxes uses the element header outline. The tight box stays on the geometry.
@@ -2663,6 +2667,7 @@ internal static partial class ElementBuilder
                 if (timing != null) timing.GeometryRead += TableElementTiming.Advance(ref started);
                 if (hasSourceGeometry && sourceGeometry != null)
                 {
+                    elem.PlacementOriginZ = PlacementOriginZ(sourceGeometry);
                     AttachGRepGeometry(elem, sourceGeometry, state, directSymbol);
                     if (timing != null) timing.GeometryCount++;
                 }
@@ -3143,17 +3148,19 @@ internal static partial class ElementBuilder
         return StorageType.String;
     }
 
-    /// <summary>Start/end z of the FamInstCurveDriver drive line: origin + dirVec * endParam.</summary>
-    private static bool TryCurveDriverLineZ(Dictionary<string, double>? fields, out (double StartZ, double EndZ) z)
+    /// <summary>Z of each end of the FamInstCurveDriver drive line: origin + dirVec * endParam. Null for an end with no position.</summary>
+    internal static (double? StartZ, double? EndZ) CurveDriverEndZ(Dictionary<string, double>? fields)
     {
-        z = default;
         if (fields == null || !fields.TryGetValue("87:m_pCrv.origin@2", out double originZ)
             || !fields.TryGetValue("87:m_pCrv.dirVec@2", out double directionZ)
-            || !fields.TryGetValue("87:m_pCrv.endParams@0", out double start)
-            || !fields.TryGetValue("87:m_pCrv.endParams@1", out double end))
-            return false;
-        z = (originZ + directionZ * start, originZ + directionZ * end);
-        return double.IsFinite(z.StartZ) && double.IsFinite(z.EndZ);
+            // An unset value (1e30 in Revit) is checked before projection: a zero direction would hide an unset parameter.
+            || !Parameter.IsSetDouble(originZ) || !Parameter.IsSetDouble(directionZ))
+            return default;
+        return (fields.TryGetValue("87:m_pCrv.endParams@0", out double start) ? At(start) : null,
+            fields.TryGetValue("87:m_pCrv.endParams@1", out double end) ? At(end) : null);
+
+        double? At(double parameter) => Parameter.IsSetDouble(parameter)
+            && originZ + directionZ * parameter is var z && Parameter.IsSetDouble(z) ? z : null;
     }
 
     // An archived null includes a missing or malformed first LEVEL_ELEV. Later duplicates never replace it.
@@ -3188,11 +3195,9 @@ internal static partial class ElementBuilder
             if (!byId.TryGetValue(level, out var levelElement) || FirstLevelElevation(levelElement) is not double elevation)
                 continue;
             SetDouble(e, -1001653, "STRUCTURAL_REFERENCE_LEVEL_ELEVATION", elevation);
-            if (e.CurveDriverLineZ is { } z)
-            {
-                SetDouble(e, -1001571, "STRUCTURAL_BEAM_END0_ELEVATION", z.StartZ - elevation);
-                SetDouble(e, -1001572, "STRUCTURAL_BEAM_END1_ELEVATION", z.EndZ - elevation);
-            }
+            var (startZ, endZ) = e.CurveDriverEndZ;
+            if (startZ is { } start) SetDouble(e, -1001571, "STRUCTURAL_BEAM_END0_ELEVATION", start - elevation);
+            if (endZ is { } end) SetDouble(e, -1001572, "STRUCTURAL_BEAM_END1_ELEVATION", end - elevation);
         }
 
         static void SetDouble(Element e, int id, string name, double value)
@@ -3537,7 +3542,10 @@ internal static partial class ElementBuilder
         string? typeName = panelName ?? ownName;
         string? family = NonEmpty(type.ValidatedSystemFamilyName)
             ?? NonEmpty(type.ReadParameters.FirstOrDefault(p => p.Id == -1002002)?.Value as string)
-            ?? NonEmpty(type.FamilyName) ?? NonEmpty(element.FamilyName);
+            ?? NonEmpty(type.FamilyName) ?? NonEmpty(element.FamilyName)
+            // A read without the name tables still knows the family a symbol stores (FamilySymbol.m_familyId).
+            ?? (type.SymbolFamilyId is int familyId && byId.TryGetValue(familyId, out var owner)
+                && owner.NativeRootClassName == "Family" ? NonEmpty(owner.Name) : null);
         return typeName == null || family == null ? null : family + " : " + typeName;
     }
 
@@ -6296,8 +6304,8 @@ internal static partial class ElementBuilder
                 && np.Fields.TryGetValue("1773:m_isCrvDriven", out int curveDriven))
                 e.FamilyAllowsRawHost = firstHostType != 0 || curtainPanel != 0 || familyCategory == -2000171
                     || curveDriven != 0 && familyCategory == -2001320;
-            if (TryCurveDriverLineZ(np.CapturedDoubleFields, out var lineZ))
-                e.CurveDriverLineZ = lineZ;
+            if (CurveDriverEndZ(np.CapturedDoubleFields) is var endZ && endZ != default)
+                e.CurveDriverEndZ = endZ;
             if (doubleFields.TryGetValue("87:m_pCrv.dirVec@0", out double lineX)
                 && doubleFields.TryGetValue("87:m_pCrv.dirVec@1", out double lineY)
                 && doubleFields.TryGetValue("87:m_pCrv.dirVec@2", out double lineDirZ))
@@ -8798,6 +8806,9 @@ internal static partial class ElementBuilder
         rvtInfo.MaterialCutPatternColors = state?.MaterialPatterns
             .Where(pair => pair.Value is { BlockCount: 1, CutPatternId: > 0, CutPatternColor: >= 0 and <= 0xffffff })
             .ToDictionary(pair => (int)pair.Key, pair => pair.Value.CutPatternColor!.Value);
+        rvtInfo.AssemblyDescriptions = state?.AssemblyDescriptions;
+        rvtInfo.FillPatternCaptions = state?.FillPatternCaptions;
+        rvtInfo.KeyNames = state?.KeyNames;
         rvtInfo.FillPatterns = state?.FillPatterns
             .Where(pair => pair.Value is { Name: not null, Grids: not null })
             .ToDictionary(pair => (int)pair.Key,
@@ -10130,6 +10141,7 @@ internal static partial class ElementBuilder
             {
                 e.BoundingBox = box.Present ? box.Box : null;
                 e.BoundingBoxIsHeaderOutline = box.Present;
+                if (box.RegenOnly is { } parents) e.RegenOnlyParents = Array.ConvertAll(parents, parent => unchecked((int)parent));
             }
         state.ReleaseSceneHeaderBoundingBoxes();
     }
