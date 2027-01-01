@@ -30,7 +30,8 @@ internal static class FamilyRecordReader
     /// type gives a text, is then told over all of them.
     /// A file whose records cannot be read gives facts without settings, which leaves the shape incomplete and says so.</summary>
     internal static FamilyData Read(RootStorage root, RevitFileInfo info, ElementIdMap? ids, long ownerId,
-        IReadOnlyDictionary<ulong, int>? currentCopies, int block = 0, int depth = 0, RvtFamilyTypes? catalog = null)
+        IReadOnlyDictionary<ulong, int>? currentCopies, int block = 0, int depth = 0, RvtFamilyTypes? catalog = null,
+        bool raw = false)
     {
         // Keep inventory entries until the record scan can compare eligible copies and establish unplaced ownership.
         var elements = new Dictionary<int, Element>();
@@ -108,7 +109,9 @@ internal static class FamilyRecordReader
                 facts = facts.Select(fact => hidden.Contains(fact.ElementId) ? fact with { DrawsNothing = true } : fact).ToList();
             }
         }
-        if (relations?.Instances != null)
+        // A loaded document read for the emptiness of its host is raw: the host's pass follows its instances into it, sharing
+        // one cache and one depth, so the document does not run a pass of its own.
+        if (!raw && relations?.Instances != null)
         {
             var host = new FamilyData { Elements = facts, ElementRecordsRead = elementsRead, Types = types, Records = relations };
             var empty = EmptyInstances(Documents(root, info, ids, currentCopies, host, ownerId, block, []), block != 0);
@@ -231,20 +234,30 @@ internal static class FamilyRecordReader
             && FamilyEmptyContent.InstanceDrawsNothing(host, instance.Id)).Select(instance => instance.Id).ToHashSet();
     }
 
-    /// <summary>The document of a family and, as they are asked for, those of the families loaded into it; <paramref name="read"/>
-    /// keeps the data of the documents read already. Two documents can have the same block number.</summary>
+    /// <summary>The document of a family read from the file. The families loaded into it are read raw (see <see cref="Read"/>).</summary>
     internal static FamilyDocumentTree Documents(RootStorage root, RevitFileInfo info, ElementIdMap? ids,
         IReadOnlyDictionary<ulong, int>? currentCopies, FamilyData data, long ownerId, int block,
+        Dictionary<(int Block, long OwnerId), FamilyData> read) =>
+        Documents((owner, loadBlock) => NestedFamilies.Read(root, currentCopies, owner, loadBlock).Families,
+            link => Read(root, info, ids, link.OwnerId, currentCopies, link.Block, MaxNestedDepth, raw: true),
+            data, ownerId, block, read);
+
+    /// <summary>The document of a family and, as they are asked for, those of the families loaded into it. The links of a family
+    /// come from <paramref name="linksOf"/> and the raw read of a loaded document from <paramref name="loadRaw"/>, called once per
+    /// document: <paramref name="read"/> keeps the data of the documents read already. Two documents can have the same block
+    /// number.</summary>
+    internal static FamilyDocumentTree Documents(Func<long, int, IReadOnlyList<LoadedFamily>> linksOf,
+        Func<LoadedFamily, FamilyData> loadRaw, FamilyData data, long ownerId, int block,
         Dictionary<(int Block, long OwnerId), FamilyData> read)
     {
         IReadOnlyList<LoadedFamily>? links = null;
         return new(data, family =>
         {
-            links ??= NestedFamilies.Read(root, currentCopies, ownerId, block).Families;
+            links ??= linksOf(ownerId, block);
             if (links.Where(link => link.HostFamilyId == family).ToList() is not [var link]) return null;
             if (!read.TryGetValue((link.Block, link.OwnerId), out var loaded))
-                read.Add((link.Block, link.OwnerId), loaded = Read(root, info, ids, link.OwnerId, currentCopies, link.Block, MaxNestedDepth));
-            return Documents(root, info, ids, currentCopies, loaded, link.OwnerId, link.Block, read);
+                read.Add((link.Block, link.OwnerId), loaded = loadRaw(link));
+            return Documents(linksOf, loadRaw, loaded, link.OwnerId, link.Block, read);
         });
     }
 
