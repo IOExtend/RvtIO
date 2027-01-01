@@ -847,23 +847,38 @@ internal static class FamilyCombine
                 result.Add(face);
                 continue;
             }
-            if (Read([face], false, _ => 0).Faces is not [var whole]) return null;
-            double left = Area(whole.Flat);
-            foreach (var region in face.SurfaceRegions!)
+            var regions = face.SurfaceRegions!;
+            static long Edges(List<double[]>? outer, IEnumerable<List<double[]>> holes) =>
+                (outer?.Count ?? 0) + holes.Sum(hole => (long)hole.Count);
+            if (Edges(face.OuterVertices, face.InnerVertices ?? []) + regions.Sum(region => Edges(region.Outer, region.Holes))
+                    > PlanarPartition.MaxEdges || Read([face], false, _ => 0).Faces is not [var whole]) return null;
+
+            // Dropping one axis preserves shared points and avoids rounding edges through a rotation into the face plane.
+            int drop = Enumerable.Range(0, 3).MaxBy(axis => Math.Abs(whole.Normal[axis]));
+            UvPoint[][] Flat(Polygon polygon) => [.. polygon.Loops.Select(ring =>
+                ring.ConvertAll(point => new UvPoint(point[(drop + 1) % 3], point[(drop + 2) % 3])).ToArray())];
+            var coverage = new List<(UvPoint[][] Rings, bool Owned)>();
+            var pieces = new List<GeoFace>();
+            foreach (var region in regions)
             {
                 var own = face.Copy();
                 (own.OuterVertices, own.InnerVertices) = (region.Outer, region.Holes.Count > 0 ? region.Holes : null);
-                if (Read([own], false, _ => 0).Faces is not [var part]) return null;
+                if (Read([own], false, _ => 0).Faces is not [var part] || part.Loops.Length != region.Holes.Count + 1
+                    || part.Loops.Any(ring => ring.Any(point => !(Math.Abs(Dot(Minus(point, whole.Origin), whole.Normal)) <= Same))))
+                    return null;
                 List<(double X, double Y)>[] rings = [.. part.Loops.Select(ring => ring.ConvertAll(point => Project(whole, point)))];
                 // A face of two outlines has the regions of both on each.
-                if (Inner(rings) is not { } middle || !GeTess.InsideEvenOdd(middle, whole.Flat)) continue;
-                left -= Area(rings);
+                if (Inner(rings) is not { } middle) return null;
+                bool owned = GeTess.InsideEvenOdd(middle, whole.Flat);
+                coverage.Add((Flat(part), owned));
+                if (!owned) continue;
                 // Read turned the rings the way the face looks.
                 (own.OuterVertices, own.InnerVertices) = (part.Loops[0], part.Loops.Length > 1 ? [.. part.Loops.Skip(1)] : null);
                 (own.RenderStyleId, own.SurfaceRegions, own.StoredPoints, own.Area) = (region.MaterialId, null, null, null);
-                result.Add(own);
+                pieces.Add(own);
             }
-            if (!(Math.Abs(left) <= Aside)) return null;
+            if (pieces.Count == 0 || !PlanarPartition.Covers(Flat(whole), coverage)) return null;
+            result.AddRange(pieces);
         }
         return result;
     }
