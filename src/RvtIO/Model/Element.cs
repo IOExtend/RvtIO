@@ -214,7 +214,7 @@ namespace RvtIO.Model
         private sealed class CurveDriverData
         {
             internal LocationCurve? NativeModelArc;
-            internal (double StartZ, double EndZ)? CurveDriverLineZ;
+            internal (double? StartZ, double? EndZ) CurveDriverEndZ;
             internal (double X, double Y, double Z)? CurveDriverLineDirection;
             internal double? CurveDriverLineLength;
             internal int? CurveDriverRefLevelId;
@@ -725,15 +725,24 @@ namespace RvtIO.Model
         /// <summary>The file stores no structural material ("&lt;By Category&gt;"), and the reader put a referenced one in its place.</summary>
         internal bool StoresMaterialByCategory { get; set; }
 
-        /// <summary>Start/end z of the FamInstCurveDriver drive curve (CurveDriver.m_pCrv GLine), project coordinates (feet).</summary>
+        /// <summary>Z of each end of the FamInstCurveDriver drive curve (CurveDriver.m_pCrv GLine), project coordinates (feet).
+        /// Null for an end with no position.</summary>
+        [JsonIgnore]
+        internal (double? StartZ, double? EndZ) CurveDriverEndZ
+        {
+            get => _curveDriver?.CurveDriverEndZ ?? default;
+            set
+            {
+                if (value != default || _curveDriver != null) (_curveDriver ??= new()).CurveDriverEndZ = value;
+            }
+        }
+
+        /// <summary><see cref="CurveDriverEndZ"/> of a line with both ends, for what needs the whole line.</summary>
         [JsonIgnore]
         internal (double StartZ, double EndZ)? CurveDriverLineZ
         {
-            get => _curveDriver?.CurveDriverLineZ;
-            set
-            {
-                if (value != null || _curveDriver != null) (_curveDriver ??= new()).CurveDriverLineZ = value;
-            }
+            get => CurveDriverEndZ is (double start, double end) ? (start, end) : null;
+            set => CurveDriverEndZ = value is { } line ? (line.StartZ, line.EndZ) : (null, null);
         }
 
         /// <summary>The circular drive curve owned by this curve element, in internal coordinates.</summary>

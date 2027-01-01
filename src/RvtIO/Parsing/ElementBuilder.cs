@@ -3148,19 +3148,20 @@ internal static partial class ElementBuilder
         return StorageType.String;
     }
 
-    /// <summary>Start/end z of the FamInstCurveDriver drive line: origin + dirVec * endParam.</summary>
-    internal static bool TryCurveDriverLineZ(Dictionary<string, double>? fields, out (double StartZ, double EndZ) z)
+    /// <summary>Z of each end of the FamInstCurveDriver drive line: origin + dirVec * endParam. Null for an end with no position.</summary>
+    internal static (double? StartZ, double? EndZ) CurveDriverEndZ(Dictionary<string, double>? fields)
     {
-        z = default;
         if (fields == null || !fields.TryGetValue("87:m_pCrv.origin@2", out double originZ)
             || !fields.TryGetValue("87:m_pCrv.dirVec@2", out double directionZ)
             || !fields.TryGetValue("87:m_pCrv.endParams@0", out double start)
-            || !fields.TryGetValue("87:m_pCrv.endParams@1", out double end))
-            return false;
-        // An unset parameter (1e30 in Revit) is no position. Multiplying it by a zero direction would hide it after projection.
-        if (!(Math.Abs(start) < 1e29 && Math.Abs(end) < 1e29)) return false;
-        z = (originZ + directionZ * start, originZ + directionZ * end);
-        return double.IsFinite(z.StartZ) && double.IsFinite(z.EndZ);
+            || !fields.TryGetValue("87:m_pCrv.endParams@1", out double end)
+            // An unset value (1e30 in Revit) is checked before projection: a zero direction would hide an unset parameter.
+            || !Parameter.IsSetDouble(originZ) || !Parameter.IsSetDouble(directionZ))
+            return default;
+        return (At(start), At(end));
+
+        double? At(double parameter) => Parameter.IsSetDouble(parameter)
+            && originZ + directionZ * parameter is var z && Parameter.IsSetDouble(z) ? z : null;
     }
 
     // An archived null includes a missing or malformed first LEVEL_ELEV. Later duplicates never replace it.
@@ -3195,11 +3196,9 @@ internal static partial class ElementBuilder
             if (!byId.TryGetValue(level, out var levelElement) || FirstLevelElevation(levelElement) is not double elevation)
                 continue;
             SetDouble(e, -1001653, "STRUCTURAL_REFERENCE_LEVEL_ELEVATION", elevation);
-            if (e.CurveDriverLineZ is { } z)
-            {
-                SetDouble(e, -1001571, "STRUCTURAL_BEAM_END0_ELEVATION", z.StartZ - elevation);
-                SetDouble(e, -1001572, "STRUCTURAL_BEAM_END1_ELEVATION", z.EndZ - elevation);
-            }
+            var (startZ, endZ) = e.CurveDriverEndZ;
+            if (startZ is { } start) SetDouble(e, -1001571, "STRUCTURAL_BEAM_END0_ELEVATION", start - elevation);
+            if (endZ is { } end) SetDouble(e, -1001572, "STRUCTURAL_BEAM_END1_ELEVATION", end - elevation);
         }
 
         static void SetDouble(Element e, int id, string name, double value)
@@ -6306,8 +6305,8 @@ internal static partial class ElementBuilder
                 && np.Fields.TryGetValue("1773:m_isCrvDriven", out int curveDriven))
                 e.FamilyAllowsRawHost = firstHostType != 0 || curtainPanel != 0 || familyCategory == -2000171
                     || curveDriven != 0 && familyCategory == -2001320;
-            if (TryCurveDriverLineZ(np.CapturedDoubleFields, out var lineZ))
-                e.CurveDriverLineZ = lineZ;
+            if (CurveDriverEndZ(np.CapturedDoubleFields) is var endZ && endZ != default)
+                e.CurveDriverEndZ = endZ;
             if (doubleFields.TryGetValue("87:m_pCrv.dirVec@0", out double lineX)
                 && doubleFields.TryGetValue("87:m_pCrv.dirVec@1", out double lineY)
                 && doubleFields.TryGetValue("87:m_pCrv.dirVec@2", out double lineDirZ))

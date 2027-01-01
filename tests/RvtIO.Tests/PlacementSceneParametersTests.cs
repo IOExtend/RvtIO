@@ -113,6 +113,41 @@ public class PlacementSceneParametersTests
     }
 
     [Theory]
+    [InlineData(1, 10, 1, 5, "182.88 mm", "914.4 mm")]
+    // an unset end leaves the other one
+    [InlineData(1, 10, 1, 1e30, "182.88 mm", null)]
+    [InlineData(1, 10, 1e30, 5, null, "914.4 mm")]
+    [InlineData(1, 10, 1, 1e30, "182.88 mm", null, "2024")]
+    // an unset origin leaves neither
+    [InlineData(1, 1e30, 1, 5, null, null)]
+    [InlineData(1, 1e30, 1, 5, null, null, "2024")]
+    public void FramingLevelOffsetsAfterTheLevelParameters(int structuralType, double originZ, double start, double end,
+        string? startOffset, string? endOffset, string release = "2027")
+    {
+        var beam = new Element
+        {
+            Id = Instance, NativeRootClassName = "FamilyInstance", CategoryId = (int)BuiltInCategory.OST_StructuralFraming,
+            CurveDriverRefLevelId = Level, NativeStructuralType = structuralType,
+            CurveDriverEndZ = ElementBuilder.CurveDriverEndZ(new()
+            {
+                ["87:m_pCrv.origin@2"] = originZ, ["87:m_pCrv.dirVec@2"] = 0.6,
+                ["87:m_pCrv.endParams@0"] = start, ["87:m_pCrv.endParams@1"] = end,
+            }),
+        };
+        var level = new Element
+        {
+            Id = Level, CategoryId = (int)BuiltInCategory.OST_Levels,
+            Parameters = [new Parameter { Id = (int)BuiltInParameter.LEVEL_ELEV, Value = 10.0, StorageType = StorageType.Double }],
+        };
+        ElementBuilder.ApplyCurveDriverLevelParams(new RevitFileInfo { Elements = [beam, level] });
+
+        var values = ReadIn(release, beam);
+
+        Assert.Equal(startOffset, values.GetValueOrDefault("Start Level Offset"));
+        Assert.Equal(endOffset, values.GetValueOrDefault("End Level Offset"));
+    }
+
+    [Theory]
     [InlineData("Family", "Panel : 600 mm")]
     // the id names an element that is not a family
     [InlineData("Level", null)]

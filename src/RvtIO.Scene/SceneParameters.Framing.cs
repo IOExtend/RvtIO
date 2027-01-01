@@ -41,12 +41,12 @@ internal sealed partial class SceneParameters
                 && NameOfReference(referenceLevel) is { } levelName)
                 yield return ((int)BuiltInParameter.INSTANCE_REFERENCE_LEVEL_PARAM, "Reference Level", levelName);
             // A brace lists no offsets.
-            if (element.NativeStructuralType is { } kind && kind != BraceType
-                && element.CurveDriverLineZ is var (lineStart, lineEnd) && Elevation(referenceLevel) is { } height)
+            if (element.NativeStructuralType is { } kind && kind != BraceType && Elevation(referenceLevel) is { } height)
             {
-                if (Length(lineStart - height) is { } startOffset)
+                var (lineStart, lineEnd) = element.CurveDriverEndZ;
+                if (lineStart - height is { } fromStart && Length(fromStart) is { } startOffset)
                     yield return ((int)BuiltInParameter.STRUCTURAL_BEAM_END0_ELEVATION, "Start Level Offset", startOffset);
-                if (Length(lineEnd - height) is { } endOffset)
+                if (lineEnd - height is { } fromEnd && Length(fromEnd) is { } endOffset)
                     yield return ((int)BuiltInParameter.STRUCTURAL_BEAM_END1_ELEVATION, "End Level Offset", endOffset);
             }
         }
@@ -59,7 +59,7 @@ internal sealed partial class SceneParameters
         if (Release != 2022 || element.FramingEnds is not var (start, end)) yield break;
 
         bool independent = parameters.Exists(parameter => parameter is { Id: (int)BuiltInParameter.YZ_JUSTIFICATION, Value: 1 } && IsStored(parameter));
-        foreach (var (stored, z, isStart) in new[] { (start, element.CurveDriverLineZ?.StartZ, true), (end, element.CurveDriverLineZ?.EndZ, false) })
+        foreach (var (stored, z, isStart) in new[] { (start, element.CurveDriverEndZ.StartZ, true), (end, element.CurveDriverEndZ.EndZ, false) })
         {
             if (independent)
                 foreach (var (id, caption, value, choices) in new[]
