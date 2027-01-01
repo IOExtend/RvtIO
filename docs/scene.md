@@ -226,17 +226,21 @@ reader is left out. By storage type:
 | String | The stored text, also an empty one. |
 | Double | The value converted from Revit's internal unit to the unit of its spec, six significant digits (whole from 100000 on), and the unit symbol (`3200.4 mm`). Units: mm, m², m³, °, V, A, VA, W, L/s, kN, cm to cm⁴ for the properties of a section, cm³ for the volume of reinforcement, m²/m, kgf/m, W/(m²·K), % for the slope of a pipe, and a plain number without a unit. Left out: a value of any other unit, and a stationing, stationing interval, distance, roughness of a duct, reinforcement area, site angle or rotation, although the reader has a unit for it: its label follows the document's format of the spec, such as a station `1+024.555`, or degrees, minutes and seconds. |
 | Integer | `Yes` or `No`; the number in decimal; for a built-in choice (`Location Line`, `Function`, ...) the text Revit shows, where it is known for the stored number. A parameter defined by the file whose definition is not read is the number. |
-| ElementId | The name of the referenced level, material or phase; `Up to level: <name>` or `Unconnected` for the `Top Constraint` of a wall; `None` for `Phase Demolished`, a connection of a beam or column and a mullion of a curtain wall type; `<By Category>` for a structural material or a material parameter of the file without a material. The panel and the mullions of a curtain wall type are `<family> : <type>`. The `Profile` of a curtain wall mullion is `<family> : <type>` or `System Mullion Profile: Rectangular` (`Default` without one), and its `Position` is `Perpendicular to Face`; the other position, whose text is not known, is left out. Any other reference is left out, except one whose id in the file does not fit 32 bits, which is that id in decimal. |
+| ElementId | The name of the referenced level, material, phase, pipe segment, pipe schedule or piping system, or of the key schedule row a parameter refers to; `Up to level: <name>` or `Unconnected` for the `Top Constraint` of a wall; `None` for `Phase Demolished`, a connection of a beam or column and a mullion of a curtain wall type; `<By Category>` for a structural material, a pipe segment or a material parameter of the file without a material. The panel and the mullions of a curtain wall type are `<family> : <type>`. The `Profile` of a curtain wall mullion is `<family> : <type>` or `System Mullion Profile: Rectangular` (`Default` without one), and its `Position` is `Perpendicular to Face`; the other position, whose text is not known, is left out. Any other reference is left out, except one whose id in the file does not fit 32 bits, which is that id in decimal. |
 
 The IFC parameters Revit adds to every element are listed too: `IfcGUID` (`Type IfcGUID`), and `Export to IFC` with `By Type`
 (`Export Type to IFC` with `Default`) unless the file stores a choice.
 
 These values need more than their own field and are left out where it is missing: `Offset from Host` and `Elevation from Level` of a
 family instance that does not store them (worked out only for the categories whose values were compared with Revit; neither from
-the origin of an instance whose curve driver was not decoded; the elevation also not on a floor with its own offset or on another
-kind of host), the `Thickness` of a ceiling type (only a thick one without a vertical region grid or unset layer widths; a
+the origin of an instance whose curve driver was not decoded; the elevation also not on a floor whose offset or level is not
+stored or is another level, or on a kind of host that was not compared), the `Thickness` of a ceiling type (only a thick one without a vertical region grid or unset layer widths; a
 decoded null structure or empty layer list gives zero), `Length` of a mullion (not where a neighbour trims an end), and
 the border mullions of a curtain wall type (only when all four are the same).
+
+`Reference Level` of structural framing (files of Revit 2022 and 2027) is the level of its drive curve, else of the plane it
+is on, else the only level among the elements its header records it regenerates from; `Start Level Offset` and `End Level
+Offset` are the heights of the ends of its drive line above that level, and are not listed for a brace.
 
 Where the file stores no quantity of a wall, floor, ceiling, building pad, roof, roof soffit, slab edge, framing member or column, the
 scene measures it from the closed solids of the element. `Volume` is omitted when any contributing shell cannot be measured. Sloped and

@@ -484,8 +484,92 @@ public class HostSolidTests
 
     private static (double, double) Round(double? first, double? second) => (Math.Round(first!.Value, 6), Math.Round(second!.Value, 6));
 
+    [Theory]
+    // the faces of a sloped slab are the width of its type apart, measured across them
+    [InlineData("Floor", 1, false, true)]
+    [InlineData("Roof", 1, false, true)]
+    [InlineData("Floor", 2, false, false)]
+    // a slab shaped by points has caps of another distance
+    [InlineData("Floor", 1, true, false)]
+    // a type or an occurrence read from two blocks proves nothing
+    [InlineData("Floor", 1, false, false, 2)]
+    [InlineData("Floor", 1, false, false, 1, 2)]
+    public void SlopedSlabHasTheThicknessOfItsTypeOnlyWhereItsFacesProveIt(string recordClass, double width, bool shaped, bool listed,
+        int typeBlocks = 1, int occurrenceBlocks = 1)
+    {
+        var box = Box(10, 4, 1, volume: 40);
+        // sheared, so the sides stay vertical and the faces are closer than the box is high
+        const double slope = 0.1;
+        foreach (var point in box.Faces.SelectMany(face => face.OuterVertices!))
+            point[2] += point[0] * slope + (shaped && point[2] > 0 && point[0] > 0 ? 0.5 : 0);
+        var slab = Measure(recordClass, box, typeLayers: width / Math.Sqrt(1 + slope * slope),
+            typeBlocks: typeBlocks, occurrenceBlocks: occurrenceBlocks);
+
+        Assert.Equal(listed, Names(slab).Contains("Thickness"));
+    }
+
+    [Theory]
+    [InlineData(null, 1d)]
+    // the caps of one direction are the width apart, but another direction has one face only
+    [InlineData("tilted face", null)]
+    // or two faces another distance apart
+    [InlineData("tilted pair", null)]
+    [InlineData("upright cylinder", 1d)]
+    [InlineData("lying cylinder", null)]
+    [InlineData("free surface", null)]
+    public void CapSpacingIsGivenOnlyWhereEveryCapAgrees(string? extra, double? spacing)
+    {
+        var box = Box(10, 4, 1, volume: 40);
+        GeoFace Tilted(double z) => new() { PlaneSurface = true, OuterVertices = [[0, 0, z], [1, 0, z + 1], [1, 1, z + 1], [0, 1, z]] };
+        GeoFace Curved(double[]? axis) => new() { AnalyticCylinderAxis = axis, OuterVertices = [[0, 0, 0], [1, 0, 0], [1, 0, 1]] };
+        box.Faces.AddRange(extra switch
+        {
+            "tilted face" => [Tilted(0)],
+            "tilted pair" => [Tilted(0), Tilted(2)],
+            "upright cylinder" => [Curved([0, 0, -1])],
+            "lying cylinder" => [Curved([1, 0, 0])],
+            "free surface" => [Curved(null)],
+            _ => Array.Empty<GeoFace>(),
+        });
+
+        Assert.Equal(spacing, ElementBuilder.CapSpacing(box));
+    }
+
+    [Theory]
+    [InlineData("Floor", 0d, 2d, true)]
+    [InlineData("Floor", 3d, 2d, false)]
+    [InlineData("Floor", null, 2d, false)]
+    // an unset level
+    [InlineData("Floor", 0d, -1e30, false)]
+    [InlineData("FamilyInstance", 0d, 2d, false)]
+    // a value that no field of the floor holds, and one the file marks as none
+    [InlineData("Floor", 0d, 2d, false, false)]
+    [InlineData("Floor", 0d, 2d, false, true, true)]
+    public void SteppedFloorShowsItsStoredLevelsAboveABasePointAtZero(string recordClass, double? basePoint, double level, bool listed,
+        bool fromFields = true, bool noValue = false)
+    {
+        Parameter Stored(BuiltInParameter id, double value) => new()
+        {
+            Id = (int)id, Value = value, StorageType = StorageType.Double, FromNativeFields = fromFields, HasNoRevitValue = noValue,
+        };
+        var floor = new Element
+        {
+            Id = 1, NativeRootClassName = recordClass, CategoryId = (int)BuiltInCategory.OST_Floors,
+            Parameters =
+            [
+                Stored(BuiltInParameter.STRUCTURAL_ELEVATION_AT_TOP_SURVEY, level),
+                Stored(BuiltInParameter.STRUCTURAL_ELEVATION_AT_BOTTOM_SURVEY, level - 1),
+            ],
+        };
+        var document = RvtDocument.FromInfo(new RevitFileInfo { Elements = [floor], ProjectBasePointElevationFeet = basePoint });
+        var names = new SceneParameters(document).Read(floor, isType: false).Select(property => property.Name).ToList();
+
+        Assert.Equal((listed, listed), (names.Contains("Elevation at Top"), names.Contains("Elevation at Bottom")));
+    }
+
     private static Element Measure(string recordClass, GeometryData geometry, double width = 0, double? basePoint = 0,
-        bool? cutout = false, BuiltInCategory category = BuiltInCategory.OST_Floors, double? layerSum = null, bool releaseRecords = false)
+        bool? cutout = false, BuiltInCategory category = BuiltInCategory.OST_Floors, double? layerSum = null, bool releaseRecords = false, double? typeLayers = null,
+        int typeBlocks = 1, int occurrenceBlocks = 1)
     {
         var element = new Element { Id = 1, NativeRootClassName = recordClass, CategoryId = (int)category, Geometry = geometry };
         if (cutout is { } cut)
@@ -499,7 +583,10 @@ public class HostSolidTests
             element.CutOutSteps = steps;
         }
         var state = new ParsingState();
-        state.SystemOccurrenceTypeIds[1] = (1, 3524, (int)Type);
+        state.SystemOccurrenceTypeIds[1] = (occurrenceBlocks, 3524, (int)Type);
+        if (typeLayers is double layer)
+            state.HostTypeCompoundStructures[Type] = (typeBlocks, 1915,
+                [new RawCompoundStructureLayer(BitConverter.DoubleToInt64Bits(layer), 0, 0, -1, -1, 0, 0)], null);
         if ((layerSum ?? width) is > 0 and var thickness)
             state.CompoundLayers[Type] = [new CompoundLayer { ThicknessFt = thickness }];
         if (width > 0)

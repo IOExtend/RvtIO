@@ -1658,7 +1658,7 @@ public class WideElementRecordsTests
     /// <summary>A header record of the 64-bit layout whose outline is <paramref name="box"/> (none when null), tagged with the classes
     /// of the schema it is written for.</summary>
     private static byte[] OutlineRecord(OutlineIds ids, ulong id, double[]? box, int regenEntries = 0, int? outlineTag = null,
-        long designOption = -1)
+        long designOption = -1, long category = -2000011, long[]? regenOnly = null)
     {
         var p = new MemoryStream();
         p.Write(BitConverter.GetBytes((ushort)ids.Header));
@@ -1669,7 +1669,7 @@ public class WideElementRecordsTests
             p.Write(new byte[] { 0, 0, 0xFF, 0xFF, 0xFF, 0xFF, (byte)ids.Parents, (byte)(ids.Parents >> 8) });
             p.Write(new byte[22 - 8]);
         }
-        p.Write(BitConverter.GetBytes(-2000011L));            // m_categroryId
+        p.Write(BitConverter.GetBytes(category));             // m_categroryId
         p.Write(BitConverter.GetBytes(-1L));                 // m_familyId
         p.Write(BitConverter.GetBytes(-1L));                 // m_ownerViewId
         p.Write(BitConverter.GetBytes(designOption));
@@ -1687,7 +1687,41 @@ public class WideElementRecordsTests
         p.Write(BitConverter.GetBytes(0xFFFFFFFFu));
         p.Write(BitConverter.GetBytes((ushort)ids.Parents));
         foreach (double value in box ?? []) p.Write(BitConverter.GetBytes(value));
+        if (regenOnly != null)
+        {
+            p.Write(BitConverter.GetBytes(0u));                   // m_deletion
+            p.Write(BitConverter.GetBytes((uint)regenOnly.Length));
+            foreach (long parent in regenOnly) p.Write(BitConverter.GetBytes(parent));
+        }
         return Frame(id, null, p.ToArray());
+    }
+
+    [Theory]
+    [InlineData(ElementHeaderCategory.FramingCategory, true)]
+    [InlineData(-2000011, false)]
+    public void BuildIndex_TakesTheRegenOnlyParentsOfAFramingRecordAlone(int category, bool framing)
+    {
+        var (stream, ids) = BuildOutlineSchema();
+        byte[] record = OutlineRecord(ids, 10, [0, 0, 0, 1, 1, 1], category: category, regenOnly: [5, 6]);
+        var index = WideElementRecords.BuildIndex([[record]], FileSchema.Parse(stream)!, new HashSet<uint> { 10 })!;
+        Assert.Equal(framing ? [5L, 6L] : null, index.HeaderBoundingBoxes[10]!.RegenOnly);
+    }
+
+    [Fact]
+    public void ReadWideElementIndex_GivesARegenOnlyParentBeyond32BitsItsDocumentKey()
+    {
+        var (stream, ids) = BuildOutlineSchema();
+        const long wide = 0x20_0000_0000_0009L;
+        byte[] record = OutlineRecord(ids, 10, [0, 0, 0, 1, 1, 1], category: ElementHeaderCategory.FramingCategory, regenOnly: [5, wide]);
+        var state = new ParsingState { AllKnownIds = [10], ElementIds = new ElementIdMap([]) };
+        using var container = new MemoryStream();
+        using var root = OpenMcdf.RootStorage.Create(container, OpenMcdf.Version.V3);
+
+        RvtFileReader.ReadWideElementIndex(root, state, [[record]], [null], FileSchema.Parse(stream)!, null);
+
+        long key = state.ElementIds.Key(wide);
+        Assert.NotEqual(wide, key);
+        Assert.Equal([5L, key], state.HeaderBoundingBoxes[10]!.RegenOnly!);
     }
 
     [Fact]

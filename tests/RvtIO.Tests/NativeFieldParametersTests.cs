@@ -1,3 +1,4 @@
+using RvtIO.Internal;
 using RvtIO.Model;
 using RvtIO.Parsing;
 using Xunit;
@@ -49,8 +50,33 @@ public class NativeFieldParametersTests
     [InlineData(-1001381, "1794:m_structUsage")] // Structural Usage
     [InlineData(-1001552, "308:m_enableAnalyticalModel")] // Enable Analytical Model
     [InlineData(-1010303, "1795:m_hostId")]      // Host Id
+    [InlineData(-1001569, "1913:m_length")]      // Length of a foundation slab
+    [InlineData(-1001568, "1913:m_width")]       // Width of a foundation slab
     public void KnownApiVerifiedRows_ArePresent(int parameterId, string key) =>
         Assert.Contains(NativeFieldParameters.All, e => e.ParamId == parameterId && e.Key == key);
+
+    [Theory]
+    [InlineData(-1001569, "1913:m_length", 12.5, true)]
+    [InlineData(-1001568, "1913:m_width", 3.5, true)]
+    // any other floor stores the field unset and must not get the parameter at all
+    [InlineData(-1001569, "1913:m_length", -1e30, false)]
+    [InlineData(-1001568, "1913:m_width", -1e30, false)]
+    public void FoundationSlabSizes_AreCreatedOnlyWhereSet(int parameterId, string key, double stored, bool created)
+    {
+        var state = new ParsingState();
+        state.ElemClassIdx[102] = 1913;
+        var native = state.NativeParams[102] = new TfBlockDeserializer.NativeParams();
+        native.Fields[key] = 0;
+        native.DoubleFields[key] = stored;
+        var slab = new Element { Id = 102, CategoryId = -2000032 };
+        var info = new RevitFileInfo { Elements = [slab] };
+
+        ElementBuilder.ApplyNativeParams(info, state);
+        ElementBuilder.PruneNativeFieldTableOutsideDomains(info, state.ElemClassIdx);
+
+        Assert.Equal(created ? [stored] : Array.Empty<object>(),
+            slab.ReadParameters.Where(parameter => parameter.Id == parameterId).Select(parameter => parameter.Value!));
+    }
 
     [Theory]
     [InlineData(-1150350, "835:m_endExtensionLength")]   // End/Top extension length

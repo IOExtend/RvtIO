@@ -15,6 +15,10 @@ internal static partial class ElementBuilder
 
     internal enum GeometryDetail { Fine, Coarse, Medium, CoarseQuantities }
 
+    /// <summary>Graphics that are one placement and no faces of their own place the instance; a site read builds no transform for it.</summary>
+    internal static double? PlacementOriginZ(GRepData source) =>
+        source is { FaceCount: 0, Instances: [{ Transform.Length: >= 12 } own] } ? own.Transform[11] : null;
+
     internal static void AttachGRepGeometry(Element element, GRepData source, ParsingState state, DirectSymbol? directSymbol = null)
     {
         // ApplyHeaderBoundingBoxes uses the element header outline. The tight box stays on the geometry.
@@ -2663,6 +2667,7 @@ internal static partial class ElementBuilder
                 if (timing != null) timing.GeometryRead += TableElementTiming.Advance(ref started);
                 if (hasSourceGeometry && sourceGeometry != null)
                 {
+                    elem.PlacementOriginZ = PlacementOriginZ(sourceGeometry);
                     AttachGRepGeometry(elem, sourceGeometry, state, directSymbol);
                     if (timing != null) timing.GeometryCount++;
                 }
@@ -3537,7 +3542,10 @@ internal static partial class ElementBuilder
         string? typeName = panelName ?? ownName;
         string? family = NonEmpty(type.ValidatedSystemFamilyName)
             ?? NonEmpty(type.ReadParameters.FirstOrDefault(p => p.Id == -1002002)?.Value as string)
-            ?? NonEmpty(type.FamilyName) ?? NonEmpty(element.FamilyName);
+            ?? NonEmpty(type.FamilyName) ?? NonEmpty(element.FamilyName)
+            // A read without the name tables still knows the family a symbol stores (FamilySymbol.m_familyId).
+            ?? (type.SymbolFamilyId is int familyId && byId.TryGetValue(familyId, out var owner)
+                && owner.NativeRootClassName == "Family" ? NonEmpty(owner.Name) : null);
         return typeName == null || family == null ? null : family + " : " + typeName;
     }
 
@@ -8798,6 +8806,9 @@ internal static partial class ElementBuilder
         rvtInfo.MaterialCutPatternColors = state?.MaterialPatterns
             .Where(pair => pair.Value is { BlockCount: 1, CutPatternId: > 0, CutPatternColor: >= 0 and <= 0xffffff })
             .ToDictionary(pair => (int)pair.Key, pair => pair.Value.CutPatternColor!.Value);
+        rvtInfo.AssemblyDescriptions = state?.AssemblyDescriptions;
+        rvtInfo.FillPatternCaptions = state?.FillPatternCaptions;
+        rvtInfo.KeyNames = state?.KeyNames;
         rvtInfo.FillPatterns = state?.FillPatterns
             .Where(pair => pair.Value is { Name: not null, Grids: not null })
             .ToDictionary(pair => (int)pair.Key,
@@ -10130,6 +10141,7 @@ internal static partial class ElementBuilder
             {
                 e.BoundingBox = box.Present ? box.Box : null;
                 e.BoundingBoxIsHeaderOutline = box.Present;
+                if (box.RegenOnly is { } parents) e.RegenOnlyParents = Array.ConvertAll(parents, parent => unchecked((int)parent));
             }
         state.ReleaseSceneHeaderBoundingBoxes();
     }

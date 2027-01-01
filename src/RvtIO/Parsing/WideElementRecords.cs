@@ -381,6 +381,7 @@ internal static class WideElementRecords
         if (outlineTags is var (outlineTag, parentsTag))
             ElementHeaderCategory.Merge(index.HeaderBoundingBoxes, id,
                 categoryAt + categoryWidth <= p + 12L + size
-                    ? ElementHeaderCategory.ReadOutline(b, categoryAt, p + 12L + size, categoryWidth, outlineTag, parentsTag) : null);
+                    ? ElementHeaderCategory.ReadOutline(b, categoryAt, p + 12L + size, categoryWidth, outlineTag, parentsTag,
+                        withRegenOnly: value == ElementHeaderCategory.FramingCategory) : null);
     }
 }

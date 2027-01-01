@@ -28,7 +28,7 @@ internal static partial class ElementBuilder
     private static (int BlockCount, TfBlockDeserializer.OwnRailingQuantityInput? Input) RailingInputOf(ParsingState state, uint id, ushort classId)
     {
         var walked = state.RailingQuantityInputs.GetValueOrDefault(id);
-        if (walked.Input != null || walked.BlockCount > 1 || !state.ReadsOwnLayout
+        if (walked.Input != null || walked.BlockCount > 1 || !(state.ReadsOwnLayout || state.SceneOnly && state.WideSchema != null)
             || state.NativeParams.GetValueOrDefault(id) is not { } stored
             || !stored.Fields.TryGetValue("m_id", out int owner) || owner != (int)id)
             return walked;

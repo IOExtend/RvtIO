@@ -33,6 +33,24 @@ internal sealed partial class SceneParameters
             }
         }
 
+        // The level of the drive curve, else of the plane the member is on, else the one level it regenerates from
+        // (its own or its joist system's). The offsets are the heights of the drive line's ends above it.
+        if (Release is 2022 or 2027 && ReferenceLevel(element) is { } referenceLevel)
+        {
+            if (!parameters.Exists(parameter => parameter.Id == (int)BuiltInParameter.INSTANCE_REFERENCE_LEVEL_PARAM && IsStored(parameter))
+                && NameOfReference(referenceLevel) is { } levelName)
+                yield return ((int)BuiltInParameter.INSTANCE_REFERENCE_LEVEL_PARAM, "Reference Level", levelName);
+            // A brace lists no offsets.
+            if (element.NativeStructuralType is { } kind && kind != BraceType
+                && element.CurveDriverLineZ is var (lineStart, lineEnd) && Elevation(referenceLevel) is { } height)
+            {
+                if (Length(lineStart - height) is { } startOffset)
+                    yield return ((int)BuiltInParameter.STRUCTURAL_BEAM_END0_ELEVATION, "Start Level Offset", startOffset);
+                if (Length(lineEnd - height) is { } endOffset)
+                    yield return ((int)BuiltInParameter.STRUCTURAL_BEAM_END1_ELEVATION, "End Level Offset", endOffset);
+            }
+        }
+
         // Only for Revit 2027: a file of Revit 2022 can keep solids cut by rules Revit has since changed, and nothing tells which.
         if (Release == 2027 && ElementBuilder.FramingSolidLength(element) is { } solid && Length(solid) is { } cut)
             yield return ((int)BuiltInParameter.STRUCTURAL_FRAME_CUT_LENGTH, "Cut Length", cut);
@@ -73,5 +91,17 @@ internal sealed partial class SceneParameters
                 yield return ((int)(isStart ? BuiltInParameter.STRUCTURAL_BEAM_START_ATTACHMENT_REFCOLUMN_END : BuiltInParameter.STRUCTURAL_BEAM_END_ATTACHMENT_REFCOLUMN_END),
                     side + " of Attachment to Reference Element", stored.ReferencedEnd == 0 ? "Start" : "End");
         }
+    }
+
+    private const int BraceType = 2;
+
+    private int? ReferenceLevel(Element element)
+    {
+        if (element.CurveDriverRefLevelId is > 0 and var curve && IsLevel(curve)) return curve;
+        if (element.AssocSketchPlaneId is > 0 and var planeId && _document.GetElement(planeId)?.SketchPlaneDatumId is > 0 and var datum
+            && IsLevel(datum)) return datum;
+        return element.RegenOnlyParents?.Where(IsLevel).Distinct().Take(2).ToArray() is [var only] ? only : null;
+
+        bool IsLevel(int id) => _document.GetElement(id) is { CategoryId: (int)BuiltInCategory.OST_Levels };
     }
 }

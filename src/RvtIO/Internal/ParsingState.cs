@@ -12,6 +12,9 @@ internal class ParsingState : JsonReadFacts
     internal Action<Model.Element>? ArchiveSceneParameters { get; init; }
     internal UserParameterCatalog? UserParameters { get; set; }
     internal Dictionary<uint, TfBlockDeserializer.RegionSketch> FilledRegionSketches { get; } = new();
+    internal IReadOnlyDictionary<string, string?>? AssemblyDescriptions { get; set; }
+    internal IReadOnlyDictionary<int, string?>? FillPatternCaptions { get; set; }
+    internal IReadOnlyDictionary<int, string?>? KeyNames { get; set; }
     internal double? PipeFittingAnnotationSize { get; set; }
     internal double? DuctFittingAnnotationSize { get; set; }
     internal (double PaperSize, int Drop, int Rise)? ConduitRiseDropSymbol { get; set; }

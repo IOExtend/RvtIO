@@ -229,6 +229,8 @@ namespace RvtIO.Model
         {
             internal (double X, double Y)? InstanceOriginXY;
             internal double? InstanceOriginZ;
+            internal double? PlacementOriginZ;
+            internal int[]? RegenOnlyParents;
             internal bool? InstanceUsesOffsetPosition;
             internal int? InstanceReferenceCount;
             internal bool? InstanceIsAdaptiveComponent;
@@ -818,6 +820,28 @@ namespace RvtIO.Model
             set
             {
                 if (value != null || _familyPlacement != null) (_familyPlacement ??= new()).InstanceOriginZ = value;
+            }
+        }
+
+        /// <summary>World z of the one placement the instance's own graphics hold, where no <see cref="Transform"/> is built.</summary>
+        [JsonIgnore]
+        internal double? PlacementOriginZ
+        {
+            get => _familyPlacement?.PlacementOriginZ;
+            set
+            {
+                if (value != null || _familyPlacement != null) (_familyPlacement ??= new()).PlacementOriginZ = value;
+            }
+        }
+
+        /// <summary>ElementParents.m_regenOnly of a framing member's header.</summary>
+        [JsonIgnore]
+        internal int[]? RegenOnlyParents
+        {
+            get => _familyPlacement?.RegenOnlyParents;
+            set
+            {
+                if (value != null || _familyPlacement != null) (_familyPlacement ??= new()).RegenOnlyParents = value;
             }
         }
 

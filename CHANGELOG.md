@@ -26,6 +26,12 @@ API between minor releases.
   none of them is drawn; before, any mark refused the family.
 - A type that gives a nested instance a symbol that no type of its loaded family is like is computed when the symbol holds every
   number of a type, and an extrusion that the saved type hides is drawn in the style of a like form or of its built-in category.
+- The scene lists `Reference Level`, `Start Level Offset` and `End Level Offset` of structural framing in files of Revit
+  2022 and 2027 (a brace gets no offsets), and `Work Plane` as `<not associated>` for an instance on a plane that lies on no
+  level or other datum.
+- The scene lists `Elevation from Level` of further family instances: on a floor with its own offset from the level, on the
+  plane of a level, on a work plane in a read without instance transforms, and of planting on a toposurface.
+- The scene names the family in `Host` in a read without the family name tables, from the family the host's type stores.
 - Every type of a family nothing of which can be drawn in any type, such as a family of 2D content only, is computed as empty;
   before, a relation of that content could refuse the type.
 - The types of a family are now computed, in C# and in the page, in these further cases; before, such a family kept the shape
@@ -73,6 +79,12 @@ API between minor releases.
   tells the types of a loaded family apart; a text that differs between those types is taken from the symbol of the
   instance; a tiny round shape whose stored faces repeat a corner is matched; and an alignment moves an instance off a
   work plane that follows nothing.
+- The scene lists the volume of a Revit 2022 framing member again where a detail condition of its shape gives the Medium level
+  the same body as the drawn one.
+- The scene lists the thickness of a sloped or stepped floor or roof whose parallel faces are the width of its type apart, and the
+  stored elevations at the top and bottom of a floor whose solids give none, where the project base point is at elevation zero.
+- A floor that stores its width and length, as a foundation slab does, has them as `revit:bip:-1001568` and `revit:bip:-1001569`,
+  among the parameters of the element (scene, full JSON, IFC with the Revit parameters).
 - A family type is no longer refused because the two stored copies of a material differ, in a fill pattern for example:
   a material holds no relation of the family and moves no face.
 - The families loaded into a family of a newer file, which names the 64-bit id of each loaded document for its width, are linked
@@ -141,6 +153,9 @@ API between minor releases.
     2022;
   - the circuit numbering, the location and, without any load, the totals of electrical equipment, `Assembly Name` of the members of an
     assembly, and the profile and material of gutter, fascia and slab edge types.
+- A scene lists the `System Type`, `Schedule/Type`, `Section` and `Pipe Segment` of a pipe, `<By Category>` for a segment without a
+  material, the `System Type` of a family instance on one piping system, a basic wall type that is the panel of a curtain wall type by name,
+  and the length of a railing also in the source geometry read of a file with 64-bit ids.
 - The `Unconnected Height` of a wall up to a level is the distance between its two constraints, as in Revit, and not the height the file
   keeps from before the wall had a top level (scene).
 - A stair run whose type link names another element of its stair has its own run type (scene).
@@ -178,6 +193,8 @@ API between minor releases.
   (scene, full JSON, IFC with the Revit parameters).
 - Straight room and space separation lines and model lines are drawn with `RvtSceneOptions.IncludeModelLinesAndReinforcement` also when the
   scene is read with `ReadSourceSceneGeometry`.
+- A scene lists the `Assembly Description` the file's assembly code table gives a stored `Assembly Code`, the coarse scale fill
+  pattern of host types also in files with 64-bit ids, and the name of the key schedule row a parameter refers to.
 
 ## [0.11.0] - 2026-12-30
 

@@ -436,6 +436,115 @@ public class GRepParserV2Tests
     }
 
     [Theory]
+    [InlineData(4, 2, false, false)]
+    [InlineData(4, 2, true, false)]
+    [InlineData(3, 3, false, true)]
+    [InlineData(3, 3, true, true)]
+    public void DetailFlagStaysOnlyWhereMediumCanDifferFromFine(int comparison, int level, bool includeDetailLevels, bool differs)
+    {
+        double[] transform = [1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 2, 3];
+        var graph = new GRepParserV2.SourceGeometry(1, 2007, new(null, null, [new(100, transform, 0), new(200, transform, 3)], [], []), 4);
+        graph.AddNode(1976, 1, -1, "m_subNodes");
+        graph.AddNode(2015, 2, -1, "m_subNodes");
+        graph.AddNode(1999, 3, 1, "m_oConditions");
+        graph.AddConditionValue(2, "m_comp", comparison);
+        graph.AddConditionValue(2, "m_param", 3);
+        graph.AddConditionValue(2, "m_value", level);
+        graph.AddNode(1976, 4, 1, "m_subNodes");
+
+        var fine = Assert.IsType<GRepData>(graph.Build(id => checked((int)id), includeDetailLevels));
+
+        Assert.Equal(differs, fine.HasDetailLevelAlternatives);
+    }
+
+    [Theory]
+    // shown at every level: each level is built, and Medium equals Fine
+    [InlineData(4, 1, false, false)]
+    [InlineData(4, 1, true, false)]
+    // shown at Fine only
+    [InlineData(3, 3, false, true)]
+    [InlineData(3, 3, true, true)]
+    public void ADecodedBlockKeepsTheDetailFlagOnlyWhereMediumDiffersFromFine(
+        int comparison, int level, bool requireCompleteWalk, bool differs)
+    {
+        byte[] bytes = DetailFilterBlock(comparison, level);
+
+        var fine = Assert.IsType<GRepData>(GRepParserV2.Parse(bytes, 0, BitConverter.ToUInt32(bytes, 8),
+            requireCompleteWalk: requireCompleteWalk));
+
+        Assert.Equal(differs, fine.HasDetailLevelAlternatives);
+    }
+
+    // A GElement with a placed symbol at its root, and a filter with a detail condition over another one.
+    private static byte[] DetailFilterBlock(int comparison, int level)
+    {
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream);
+        writer.Write(40u);
+        writer.Write(0u);
+        writer.Write(0u); // size, filled once the records are written
+        writer.Write((ushort)2007);
+        Info();
+        Pointers((2, 1976), (3, 2015));
+        for (int coordinate = 0; coordinate < 12; coordinate++) writer.Write(0d);
+        writer.Write(0);
+        writer.Write(0);
+        // the records follow in the order their pointers were read
+        Instance(7); // at the root
+        Info();
+        Pointers((4, 1976)); // m_subNodes of the filter
+        Pointers((5, 1999)); // m_oConditions
+        Placement(100);
+        Instance(6);
+        writer.Write(comparison);
+        writer.Write(3); // the detail level parameter
+        writer.Write(level);
+        Placement(200);
+
+        uint size = (uint)stream.Position - 12;
+        writer.Write(size);
+        stream.Position = 8;
+        writer.Write(size);
+        return stream.ToArray();
+
+        void Pointers(params (uint Handle, ushort Class)[] pointers)
+        {
+            writer.Write(pointers.Length);
+            foreach (var (handle, kind) in pointers)
+            {
+                writer.Write(handle);
+                writer.Write(kind);
+            }
+        }
+
+        void Info()
+        {
+            writer.Write(-1);
+            writer.Write(0);
+            writer.Write(-1);
+            writer.Write(0x00088004u);
+        }
+
+        // a GInstance with its InstanceInfo behind a pointer and no embedded representation
+        void Instance(uint placement)
+        {
+            Info();
+            writer.Write(placement);
+            writer.Write((ushort)2238);
+            writer.Write(0u);
+            writer.Write(0u);
+            writer.Write((ushort)0);
+        }
+
+        void Placement(int symbol)
+        {
+            foreach (double value in new double[] { 1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 2, 3 }) writer.Write(value);
+            writer.Write(symbol);
+            writer.Write(0u);
+        }
+    }
+
+    [Theory]
     [InlineData(-1, 3, true)]
     [InlineData(1, 4, true)]
     [InlineData(2, 3, true)]
