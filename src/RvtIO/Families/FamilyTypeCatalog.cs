@@ -232,8 +232,8 @@ internal static class FamilyTypeCatalog
 
         // Revit warns about a column that names no parameter and ignores it. A parameter that differs from the column only in
         // case or spaces may be taken for it: unless every cell repeats what it stores, it must shape nothing, and its value in
-        // a row is not known. With no such parameter the column may be a built-in one under a caption not known here, which
-        // Revit sets only where the type stores it: the family must read none that could take the column.
+        // a row is not known. With no such parameter the column may name an unread family definition or a stored built-in
+        // under an unknown caption. The family must read none that could take the column, and their values in a row are not known.
         var captioned = Captions.Values.Select(builtIn => (int)builtIn).ToHashSet();
         var unsure = new HashSet<int>();
         // An 8-bit text was taken to be in code page 1251. Only a Cyrillic column that is exactly the name of a parameter or a
@@ -251,16 +251,20 @@ internal static class FamilyTypeCatalog
             var near = declarations.Where(pair => string.Equals(pair.Value.Name?.Trim(), written.Trim(), StringComparison.OrdinalIgnoreCase))
                 .ToList();
             if (near.Count == 0)
-                return !savedById.Values.Any(held =>
+            {
+                foreach (var held in savedById.Values)
                 {
                     long source = sourceOf(held.Id);
-                    if (!used.Contains(held.Id) && !used.Contains(source) && !formulas.Reads(source)) return false;
-                    // An unread family definition can match the column even if its name and kind are not known.
-                    if (source > 0) return string.IsNullOrWhiteSpace(declarations.GetValueOrDefault(held.Id)?.Name);
                     // An uncaptioned built-in can take a measure only when it is numeric.
-                    return source < 0 && !captioned.Contains(held.Id)
+                    bool possible = source > 0 ? string.IsNullOrWhiteSpace(declarations.GetValueOrDefault(held.Id)?.Name)
+                        : source < 0 && !captioned.Contains(held.Id)
                         && (spec is "OTHER" or "" && unit.Length == 0 || held.StorageType is StorageType.Double or StorageType.Integer);
-                });
+                    if (!possible) continue;
+                    if (used.Contains(held.Id) || used.Contains(source) || formulas.Reads(source)) return false;
+                    unsure.Add(held.Id);
+                }
+                return true;
+            }
             foreach (var (key, declared) in near)
             {
                 if (savedById.GetValueOrDefault(key) is { } held

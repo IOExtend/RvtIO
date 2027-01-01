@@ -129,6 +129,20 @@ public sealed partial class ParameterFormulaEvaluatorTests
         Assert.Null(Assert.Single(made.Rows).Type!.Parameters.Single(item => item.Id == Note).Value);
     }
 
+    [Fact]
+    public void AnUnmatchedColumnLeavesAPossibleUnusedBuiltInValueUnknown()
+    {
+        const string catalogue = ",Other##OTHER##\nnew,7";
+        var unused = Assert.Single(Passed(catalogue, Width, stored: true).Rows);
+
+        Assert.Null(unused.Refusal);
+        var ambiguous = Assert.Single(unused.Type!.Parameters, item => item.Id == -1001);
+        Assert.Null(ambiguous.Value);
+        Assert.False(ambiguous.HasRevitValue);
+        Assert.Equal(1.0, Assert.Single(unused.Type.Parameters, item => item.Id == Width).Value);
+        Assert.Equal("catalog-column", Assert.Single(Passed(catalogue, -1001, stored: true).Rows).Refusal?.Code);
+    }
+
     // In an 8-bit text that may be in another code page a name outside ASCII is not said to name nothing. A Cyrillic column
     // shows the code page only where it is exactly a name or a caption.
     [Theory]
