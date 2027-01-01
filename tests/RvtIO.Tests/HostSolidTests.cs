@@ -535,6 +535,39 @@ public class HostSolidTests
         Assert.Equal(spacing, ElementBuilder.CapSpacing(box));
     }
 
+    // A planar cap of the given slope (z = z0 + slope * x) over a span of the given length.
+    private static GeoFace SlopedCap(double slope, double z0, double length = 1) => new()
+    {
+        PlaneSurface = true,
+        OuterVertices = [[0, 0, z0], [length, 0, z0 + slope * length], [length, 1, z0 + slope * length], [0, 1, z0]],
+    };
+
+    [Fact]
+    public void ParallelSlopedCapsAreMeasuredAcrossTheirNormal()
+    {
+        var geometry = new GeometryData { Faces = [SlopedCap(0.1, 0), SlopedCap(0.1, 1)] };
+
+        Assert.Equal(1 / Math.Sqrt(1.01), ElementBuilder.CapSpacing(geometry)!.Value, 9);
+    }
+
+    [Fact]
+    public void NearlyParallelCapsOfAnOpenSpanHaveNoConstantSeparation()
+    {
+        // The normals differ by about 1e-5 rad, inside the angular match, yet the caps part by about 0.1 ft over the span.
+        var geometry = new GeometryData { Faces = [SlopedCap(0.1, 0, 10000), SlopedCap(0.10001, 1, 10000)] };
+
+        Assert.Null(ElementBuilder.CapSpacing(geometry));
+    }
+
+    [Fact]
+    public void CapBetweenTwoPlanesOfAGroupHasNoConstantSeparation()
+    {
+        // The two outer caps are a foot apart, but the cap at half a foot lies between them and is not at that separation.
+        var geometry = new GeometryData { Faces = [SlopedCap(0, 0), SlopedCap(0, 1), SlopedCap(0, 0.5)] };
+
+        Assert.Null(ElementBuilder.CapSpacing(geometry));
+    }
+
     [Theory]
     [InlineData("Floor", 0d, 2d, true)]
     [InlineData("Floor", 3d, 2d, false)]
