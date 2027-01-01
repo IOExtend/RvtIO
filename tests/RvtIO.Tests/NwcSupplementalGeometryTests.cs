@@ -125,7 +125,7 @@ public class NwcSupplementalGeometryTests
     // option keeps what the body gives, also where both are set.
     [Theory]
     [InlineData("bounds only", 1, 0)]
-    [InlineData("outline only", 0, 0)]
+    [InlineData("outline only", 1, 1)]
     [InlineData("face of no area", 1, 0)]
     [InlineData("sliver of rounded corners", 1, 1)]
     [InlineData("computed outline", 1, 1)]
@@ -166,7 +166,10 @@ public class NwcSupplementalGeometryTests
 
         Assert.Equal(legacyElements, legacy.Elements.Count);
         Assert.Equal(legacyGeometries, legacy.Geometries.Count);
-        Assert.All(legacy.Geometries, item => Assert.NotEqual(expected.Vertices, item.Vertices));
+        if (body == "outline only")
+            // the bar is drawn from its path alone, as in the plain scene: its unfilled body adds no triangles
+            Assert.Equal(expected.Vertices, Assert.Single(legacy.Geometries).Vertices);
+        else Assert.All(legacy.Geometries, item => Assert.NotEqual(expected.Vertices, item.Vertices));
     }
 
     // A body with a drawn face keeps that face when only the triangle meshes are asked for.

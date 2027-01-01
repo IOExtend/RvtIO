@@ -1981,9 +1981,8 @@ public static class ElementMeshes
             // The faces of model text never have the fill bit.
             else if (ProductRules.HasOnlyUnfilledFaces(element) && !element.RootClassIs("Text3dElem"))
             {
-                // Where only the meshes of reinforcement are added, an outline-only bar is listed for its centre lines, without
-                // its outline as a body.
-                if (!rebar && !listed || includeModelLines) continue;
+                // An outline-only bar, in either mode, is listed for its centre lines, without its outline as a body.
+                if (!rebar && !listed) continue;
                 body = null;
             }
             if (body != null || modelLine || rebar || areaReinforcement || listed
