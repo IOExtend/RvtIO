@@ -1,6 +1,6 @@
 namespace RvtIO.Geometry.Meshing;
 
-/// <summary>Proves single coverage of a polygon by stored regions without filling gaps or welding nearby boundaries.</summary>
+/// <summary>Proves coverage or interior separation without welding nearby boundaries.</summary>
 internal static class PlanarPartition
 {
     // The proof compares edge pairs and sorts the active edges between consecutive vertex heights.
@@ -9,9 +9,16 @@ internal static class PlanarPartition
     private readonly record struct Edge(UvPoint Low, UvPoint High, int Polygon, int Delta);
 
     /// <summary>Regions owned by another outline may be outside this face, but must not cover any of it.</summary>
-    internal static bool Covers(IReadOnlyList<UvPoint[]> face, IReadOnlyList<(UvPoint[][] Rings, bool Owned)> regions)
+    internal static bool Covers(IReadOnlyList<UvPoint[]> face, IReadOnlyList<(UvPoint[][] Rings, bool Owned)> regions) =>
+        Check(face, regions, requireCoverage: true);
+
+    /// <summary>Proves that two polygons, with any holes, have no common interior. Their boundaries may touch.</summary>
+    internal static bool Disjoint(UvPoint[][] face, UvPoint[][] other) => Check(face, [(other, false)], requireCoverage: false);
+
+    private static bool Check(IReadOnlyList<UvPoint[]> face, IReadOnlyList<(UvPoint[][] Rings, bool Owned)> regions, bool requireCoverage)
     {
         var edges = new List<Edge>();
+        int remaining = MaxEdges;
         if (!Add(face, 0)) return false;
         for (int i = 0; i < regions.Count; i++)
             if (!Add(regions[i].Rings, i + 1)) return false;
@@ -28,7 +35,7 @@ internal static class PlanarPartition
         var heights = edges.SelectMany(edge => new[] { edge.Low.Y, edge.High.Y }).Distinct().Order().ToArray();
         var active = new List<Edge>();
         var winding = new int[regions.Count + 1];
-        bool hasInterior = false;
+        bool hasInterior = false, otherHasInterior = false;
         for (int h = 1; h < heights.Length; h++)
         {
             active.Clear();
@@ -56,19 +63,21 @@ internal static class PlanarPartition
 
                 for (int j = start; j < i; j++)
                     if (winding[active[j].Polygon] is not (0 or 1)) return false;
-                if (owned != winding[0] || winding[0] != 0 && other != 0) return false;
+                if (requireCoverage && owned != winding[0] || winding[0] != 0 && other != 0) return false;
                 hasInterior |= winding[0] == 1;
+                otherHasInterior |= other > 0;
             }
             if (winding.Any(value => value != 0)) return false;
         }
-        return hasInterior;
+        return hasInterior && (requireCoverage || otherHasInterior);
 
         bool Add(IReadOnlyList<UvPoint[]> rings, int polygon)
         {
             for (int ring = 0; ring < rings.Count; ring++)
             {
                 var points = rings[ring];
-                if (points.Length < 3 || points.Any(p => !double.IsFinite(p.X) || !double.IsFinite(p.Y))) return false;
+                remaining -= points.Length;
+                if (remaining < 0 || points.Length < 3 || points.Any(p => !double.IsFinite(p.X) || !double.IsFinite(p.Y))) return false;
                 var origin = points[0];
                 double area = GeTess.SignedArea(points.Select(p => (p.X - origin.X, p.Y - origin.Y)).ToArray());
                 if (!double.IsFinite(area) || area == 0) return false;
@@ -80,7 +89,7 @@ internal static class PlanarPartition
                     if (b.Y < a.Y) edges.Add(new(b, a, polygon, way));
                 }
             }
-            return edges.Count <= MaxEdges;
+            return true;
         }
     }
 

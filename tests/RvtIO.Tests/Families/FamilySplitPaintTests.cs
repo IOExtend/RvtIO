@@ -490,6 +490,35 @@ public class FamilySplitPaintTests
         Assert.Null(Told(Frame(false, [(5, [0])]), Top((5, above))));
     }
 
+    [SkippableTheory]
+    [InlineData(-0.5, false)]
+    [InlineData(0, false)]
+    [InlineData(0.5, true)]
+    public void AnUnmatchedPaintMayTouchButMustNotOverlapTheSavedFace(double end, bool overlaps)
+    {
+        var model = Frame(false, [(Paint, [0])], cut: 4);
+        FamilyVariable[] variables = [.. model.Variables];
+        variables[1] = new(5, false);
+        var combination = Assert.Single(model.Combinations);
+        var paint = Assert.Single(combination.Paint);
+        model = model with { Variables = variables, Combinations = [combination with
+        {
+            Paint = [paint with { Lines = [new(new(10, 2, 4), new(10, 3, 4), 1, 1)] }],
+        }] };
+        var top = Top((Paint, Rectangle(0, 0, 4, 2)), (7, Rectangle(4, 0, 5, 2)), (OtherPaint, Rectangle(-10, 0, end, 2)));
+        top.OuterVertices = Rectangle(0, 0, 5, 2);
+        Assert.Equal(overlaps, FamilyCombine.InRegions([top], FamilyTypeProgramTests.MaterialOf) == null);
+
+        var prepared = Told(model, top);
+        if (overlaps) Assert.Null(prepared);
+        else
+        {
+            Assert.NotNull(prepared);
+            AssertPainted(prepared, Type(width: 5, cut: 4), (Paint, 8));
+            Assert.Equal([""], FamilyTypeProgramTests.AssertSame(prepared, Type(width: 5, cut: 4)));
+        }
+    }
+
     [Fact]
     public void ConflictingMaterialsForOneSavedPieceAreRefusedInEitherOrder()
     {
