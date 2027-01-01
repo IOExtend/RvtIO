@@ -432,6 +432,107 @@ public class FamilyCapEdgeTests
         Assert.Null(FamilyCapEdge.Joins(closed, true, copies, [.. joints.Where(joint => joint.LineId != 164)], out _));
     }
 
+    // The path goes round a side face: up the edge of the start cap, along a side edge, down the edge of the end cap and back.
+    [Theory]
+    [InlineData(-1, 1, 2)]
+    [InlineData(-2, 3, 4)]
+    [InlineData(-0.5, 0.75, 1.5)]
+    public void APathRoundASideFaceFollowsTheCapsAndTheProfile(double start, double end, double height)
+    {
+        var faces = Faces(SyntheticFacePath.Records(), (Width, 2), (Height, height), (Depth, 0.3),
+            (SyntheticFacePath.From, start), (SyntheticFacePath.To, end));
+
+        var all = faces.SelectMany(face => face.OuterVertices!).ToList();
+        Assert.Equal(start - 0.1, all.Min(corner => corner[0]), 1e-9);
+        Assert.Equal(end + 0.1, all.Max(corner => corner[0]), 1e-9);
+        Assert.Equal(-0.1, all.Min(corner => corner[2]), 1e-9);
+        Assert.Equal(height + 0.1, all.Max(corner => corner[2]), 1e-9);
+        Assert.Equal(0.25, all.Max(corner => corner[1]) - all.Min(corner => corner[1]), 1e-9);
+        Assert.Equal(0.4 * 0.25 * 2 * (end - start - 0.2 + height - 0.2), Volume(faces), 1e-9);
+    }
+
+    [Fact]
+    public void ATypeThatSwapsTheCapsUnderASidePathIsRefused()
+    {
+        var records = SyntheticFacePath.Records();
+
+        (long, double)[] swapped = [(Width, 2), (Height, 2), (Depth, 0.3), (SyntheticFacePath.From, 1), (SyntheticFacePath.To, -1)];
+
+        Assert.Equal("degenerate-geometry", Compute(records, swapped).Refusal!.Code);
+        // Not only the extrusion refuses it: the sweep does when the extrusion is not drawn, whichever edge its path starts with.
+        foreach (var sweeping in new[] { records, SyntheticFacePath.Records(2) })
+            Assert.Equal("degenerate-geometry", Check(Built(sweeping) with { Extrusions = [] }, swapped)!.Code);
+    }
+
+    // With one side of the rectangle left out, the ends of the path are those of side edges or of cap edges, which alone place them.
+    [Theory]
+    [InlineData(2, -2.1, 3)] // ends in two side edges, at the end cap left out
+    [InlineData(3, -2.1, 3.1)] // ends in two cap edges, at the bottom side left out
+    public void AnOpenPathRoundASideFaceRunsFromCapToCap(int leftOut, double low, double high)
+    {
+        var faces = Faces(SyntheticFacePath.Records(leftOut), (Width, 2), (Height, 4), (Depth, 0.3),
+            (SyntheticFacePath.From, -2), (SyntheticFacePath.To, 3));
+
+        var all = faces.SelectMany(face => face.OuterVertices!).ToList();
+        Assert.Equal(low, all.Min(corner => corner[0]), 1e-9);
+        Assert.Equal(high, all.Max(corner => corner[0]), 1e-9);
+        Assert.Equal(4.1, all.Max(corner => corner[2]), 1e-9);
+    }
+
+    [Fact]
+    public void SideEdgesOfAnExtrusionThatIsNotReadOrAcrossThePathAreRefused()
+    {
+        var records = SyntheticFacePath.Records();
+
+        AssertRefused(records with { SideEdges = records.SideEdges.ToDictionary(pair => pair.Key, pair => pair.Value with { ExtrusionId = 51 }) },
+            "unrecognized-reference", "path of 50 on side edges");
+        // A path across the axis of the extrusion lies on no side face of it.
+        AssertRefused(records with { Sweeps = [records.Sweeps![0] with { PathNormal = [1, 0, 0] }] },
+            "unrecognized-reference", "path of 50 on side edges");
+    }
+
+    [Theory]
+    [InlineData(0, 0, -1, 1, null)]
+    [InlineData(0, 0, 1, -1, null)] // run from the end cap
+    [InlineData(0, 1, -1, 1, "not at the corner")]
+    [InlineData(-1, 0, -1, 1, "not at the corner")] // the other side of the profile
+    [InlineData(0, 0, -1, 0.5, "from cap to cap")]
+    [InlineData(0, 0, 1, 1, "from cap to cap")]
+    public void ASideEdgeIsAtTheCornerOfItsSidesFromCapToCap(double y, double z, double from, double to, string? why)
+    {
+        var picked = FamilyCapEdge.PickSide(SyntheticFacePath.Extrusion, 30, SyntheticFacePath.Profile, SyntheticFacePath.ProfileJoints,
+            -1, 59, 157, [from, y, z], [to, y, z], out string? refused);
+
+        if (why == null) Assert.Equal(new FamilySideEdge(150, 164, 1, from > to), picked!.Value.Edge);
+        else Assert.Contains(why, refused);
+    }
+
+    [Fact]
+    public void SidesThatAreNotJoinedOrNotStraightHaveNoEdge()
+    {
+        Assert.Null(FamilyCapEdge.PickSide(SyntheticFacePath.Extrusion, 30, SyntheticFacePath.Profile, [],
+            -1, 59, 157, [-1, 0, 0], [1, 0, 0], out _));
+        // An edge the history gives to a cap, and sides of which one is an arc.
+        Assert.Null(FamilyCapEdge.PickSide(SyntheticFacePath.Extrusion, 20, SyntheticFacePath.Profile, SyntheticFacePath.ProfileJoints,
+            -1, 59, 157, [-1, 0, 0], [1, 0, 0], out _));
+        List<FamilySketchLine> bent = [.. SyntheticFacePath.Profile];
+        bent[3] = bent[3] with { IsStraight = false };
+        Assert.Null(FamilyCapEdge.PickSide(SyntheticFacePath.Extrusion, 30, bent, SyntheticFacePath.ProfileJoints,
+            -1, 59, 157, [-1, 0, 0], [1, 0, 0], out _));
+    }
+
+    [Fact]
+    public void EdgesThatDoNotShareACornerGoRoundNoFace()
+    {
+        var records = SyntheticFacePath.Records();
+        var path = records.Sweeps![0].Path;
+
+        Assert.True(FamilyCapEdge.FaceCorners(path, true, records.EdgeCopies, records.SideEdges, SyntheticFacePath.ProfileJoints));
+        var (id, side) = records.SideEdges.First();
+        Assert.False(FamilyCapEdge.FaceCorners(path, true, records.EdgeCopies,
+            new Dictionary<int, FamilySideEdge>(records.SideEdges) { [id] = side with { Backward = !side.Backward } }, SyntheticFacePath.ProfileJoints));
+    }
+
     private static string? Why(IEnumerable<FamilyEdgeCopy> copies)
     {
         Assert.Null(FamilyCapEdge.OneCap(copies, out string? why));
@@ -542,6 +643,113 @@ internal static class SyntheticCapPath
                 ProfileOrigin = Raised(sweep.ProfileOrigin, cap),
                 ProfilePlanes = [.. sweep.ProfilePlanes.Select(plane => plane with { Origin = Raised(plane.Origin, cap) })],
                 SideFaces = sweep.SideFaces.ToDictionary(side => side.Key, side => side.Value with { PathLine = Copy(side.Value.PathLine) }),
+            }],
+        };
+    }
+}
+
+/// <summary>The sweep of <see cref="SyntheticSweep.Frame"/> round the side face at y = 0 of an extrusion along X: two sides of its
+/// path are edges of the caps, at <see cref="From"/> and <see cref="To"/>, and two are edges between sides.</summary>
+internal static class SyntheticFacePath
+{
+    public const long From = 201, To = 202;
+    private const int ExtrusionId = 150, ProfileSketch = 160, Record = 59, FirstMember = 157;
+
+    private static readonly double[][] Corners = [[0, 0, 0], [0, 0, 2], [0, -1, 2], [0, -1, 0]];
+
+    public static IReadOnlyList<FamilySketchLine> Profile { get; } =
+        [.. Enumerable.Range(0, 4).Select(i => new FamilySketchLine(161 + i, ProfileSketch, true, Corners[i], Corners[(i + 1) % 4]))];
+
+    public static IReadOnlyList<FamilySketchJoint> ProfileJoints { get; } =
+        [new(161, 1, 162, 0), new(162, 1, 163, 0), new(163, 1, 164, 0), new(164, 1, 161, 0)];
+
+    // Edges 20 and 21 are those of the first line on the end and the start cap, 30 and 31 the side edges at its two ends.
+    public static FamilyExtrusionRecord Extrusion { get; } = new(ExtrusionId, ProfileSketch, -1, 1, [0, 0, 0], [1, 0, 0],
+        new(1, -1, -1), [[0, 1, 2, 3]],
+        new Dictionary<int, FamilyProfileCurve> { [0] = new(161, false), [1] = new(162, false), [2] = new(163, false), [3] = new(164, false) },
+        new Dictionary<int, int[]> { [1] = [1], [0] = [2], [2] = [3, 0], [3] = [3, 1], [4] = [3, 2], [5] = [3, 3] },
+        new Dictionary<int, int[]> { [20] = [1, 0, 0], [21] = [1, 0, 1], [30] = [2, 3, 0], [31] = [2, 0, 1] },
+        new Dictionary<int, int>());
+
+    public static FamilyRecords Records(int? leftOut = null)
+    {
+        var frame = SyntheticSweep.Frame();
+        var sweep = frame.Sweeps![0];
+        var copies = new Dictionary<int, FamilyEdgeCopy>();
+        var sides = new Dictionary<int, FamilySideEdge>();
+        var lines = new List<FamilySketchLine>();
+        // The four lines of the path of the frame, in their order.
+        foreach (var (edge, drawn) in new[] { 21, 31, 20, 30 }.Zip(frame.Lines.Where(line => line.SketchId == 60).OrderBy(line => line.Id)))
+        {
+            int id = -1 - lines.Count, member = FirstMember + lines.Count;
+            string? why;
+            if (edge < 30)
+            {
+                var (line, copy) = FamilyCapEdge.Pick(Extrusion, edge, Profile, id, Record, member, drawn.Start, drawn.End, out why)!.Value;
+                lines.Add(line);
+                copies.Add(id, copy);
+            }
+            else
+            {
+                var (line, side) = FamilyCapEdge.PickSide(Extrusion, edge, Profile, ProfileJoints, id, Record, member, drawn.Start, drawn.End, out why)!.Value;
+                lines.Add(line);
+                sides.Add(id, side);
+            }
+            Assert.Null(why);
+        }
+        // A copy of a cap edge runs as its line of the profile does, which the edge of the end cap runs against.
+        FamilyProfileCurve[] path = [.. lines.Select((line, i) => new FamilyProfileCurve(line.Id, i == 2))];
+
+        var sideFaces = sweep.SideFaces.ToDictionary(face => face.Key,
+            face => face.Value with { PathLine = lines[face.Value.PathLine - 61].Id });
+        bool open = leftOut != null;
+        if (leftOut is int gone)
+        {
+            // The path starts after the line left out, and keeps the profile on a line of it.
+            int id = lines[gone].Id;
+            sideFaces = sideFaces.Where(face => face.Value.PathLine != id).ToDictionary();
+            copies.Remove(id);
+            sides.Remove(id);
+            lines.RemoveAt(gone);
+            path = [.. path.Skip(gone + 1), .. path.Take(gone)];
+        }
+
+        return frame with
+        {
+            Lines = [.. frame.Lines.Where(line => line.SketchId != 60), .. Profile, .. lines],
+            Joints = [.. frame.Joints.Where(joint => joint.LineId > 70), .. ProfileJoints, .. FamilyPickedPath.Joins(path, !open)],
+            Constraints = [.. frame.Constraints.Where(constraint => constraint.SketchId != 60), new(ProfileSketch, "VarSketchPPConstrObj"),
+                new(ProfileSketch, "VarSketchHorVerConstrObj")],
+            Dimensions =
+            [
+                .. frame.Dimensions.Where(dimension => dimension.Id is not (>= 30 and <= 33)),
+                SyntheticFamily.Alignment(130, 1, (4, 0, -1), (161, 0, -1)),
+                SyntheticFamily.Linear(131, 1, 12, [(163, 0, -1), (4, 0, -1)], [1], [-1], [1]),
+                SyntheticFamily.Alignment(132, 2, (8, 0, -1), (162, 0, -1)), SyntheticFamily.Alignment(133, 2, (7, 0, -1), (164, 0, -1)),
+            ],
+            Extrusions = [Extrusion],
+            Associations = [new(ExtrusionId, (long)BuiltInParameter.EXTRUSION_START_PARAM, From),
+                new(ExtrusionId, (long)BuiltInParameter.EXTRUSION_END_PARAM, To)],
+            Referrers =
+            [
+                .. frame.Referrers.Where(referrer => referrer.Field is not ("SweepElem.m_pathSketchId" or "ProfileRefPlane.m_curveElemId")
+                    && referrer.RecordId is not (60 or 61) && referrer.TargetId != 60),
+                new(ExtrusionId, "ExtrusionElem", "ExtrusionElemExtrusionHelper.ExtrusionHelper.m_sketchId", ProfileSketch),
+                new(161, "CurveElem", "CurveElemDriver.EndInfo.m_elemId", 162),
+                new(ProfileSketch, "VarSketch", "ElementIdIndexPairSet.ElementIdPlusIndex.m_elementId", 161),
+                new(Sweep, "SweepElem", "SweepElem.m_path3dId", Record), new(Record, "Path3d", "SketchBase.m_userId", Sweep),
+                new(Record, "Path3d", "ElementIdIndexPairSet.ElementIdPlusIndex.m_elementId", 80),
+                new(FirstMember, "CurveElem", "EdgeRefCurveData.GeomRef.m_elemId", ExtrusionId),
+                new(FirstMember, "CurveElem", "Path3dMembership.GroupMembership.m_groupId", Record),
+                new(80, "ProfileRefPlane", "ProfileRefPlane.m_curveElemId", FirstMember),
+                new(80, "ProfileRefPlane", "Path3dMembership.GroupMembership.m_groupId", Record),
+            ],
+            EdgeCopies = copies,
+            SideEdges = sides,
+            Sweeps = [sweep with
+            {
+                PathSketchId = Record, PathHost = null, Path = path, Closed = !open, ProfileLine = lines[0].Id,
+                SideFaces = sideFaces,
             }],
         };
     }

@@ -191,6 +191,11 @@ internal sealed partial class WideBlockWalker
 
     /// <summary>More objects and scalars than a payload of this many bytes holds in a real file: only items without bytes take more.</summary>
     internal static long StepsFor(int size) => 16L * size + 65536;
+
+    /// <summary>The most objects one walk queues. Each takes at least six bytes of the payload, so this only bounds the memory of a
+    /// damaged one; the size tables of one family alone may hold over a million cells.</summary>
+    private const int QueueLimit = 16_000_000;
+
     internal bool ValidateLargeNumericArrays { get; init; }
 
     /// <param name="keyOf">The capture key of a scalar field (null: not captured); a fixed array adds "@index".</param>
@@ -486,7 +491,7 @@ internal sealed partial class WideBlockWalker
         var guid = new Guid(c.D.AsSpan(Take(c, 16), 16));
         if (!_entityLayoutOf!.TryGetValue(guid, out int layout)) throw new Fail("entity schema not stored");
         if (_entityLayouts[layout] == null) throw new Fail("entity field type");
-        if (c.Walk.Queue.Count >= 1_000_000) throw new Fail("queue");
+        if (c.Walk.Queue.Count >= QueueLimit) throw new Fail("queue");
         if (values != null && _publicEntityNames?.TryGetValue(guid, out string? name) == true)
         {
             var fields = new EntityFields();
@@ -735,7 +740,7 @@ internal sealed partial class WideBlockWalker
                 if (tag != 0)
                 {
                     if (!_classes.ContainsKey(tag)) throw new Fail("class tag " + tag);
-                    if (walk.Queue.Count >= 1_000_000) throw new Fail("queue");
+                    if (walk.Queue.Count >= QueueLimit) throw new Fail("queue");
                     if (_captureRootPointers && c.AtRoot && depth == 0 && key != null)
                         (walk.RootPointers ??= new())[key] = walk.Queue.Count;
                     if (_publicEntityNames is { Count: > 0 } && c.AtRoot && depth == 0 && declaring.Name == "Element"
@@ -818,7 +823,7 @@ internal sealed partial class WideBlockWalker
             {
                 tag = BitConverter.ToUInt16(c.D, Take(c, 2));
                 if (!_classes.ContainsKey(tag)) throw new Fail("class tag " + tag);
-                if (walk.Queue.Count >= 1_000_000) throw new Fail("queue");
+                if (walk.Queue.Count >= QueueLimit) throw new Fail("queue");
                 walk.Queue.Add(tag);
                 walk.QueueLinks?.Add(new(c.QueueIndex, f.Name, handle));
             }

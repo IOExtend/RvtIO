@@ -279,11 +279,11 @@ public class FamilySwapTests
 public class FamilyTypelessTests
 {
     [Theory]
-    [InlineData(1, 1, 0)]
-    [InlineData(0, 0, -1)]
-    public void ALoadedFamilyWithoutTypesIsOneTypeAndAFamilyOfItsOwnHasNone(int block, int types, int current)
+    [InlineData(true, 1, 0)]
+    [InlineData(false, 0, -1)]
+    public void ALoadedFamilyWithoutTypesIsOneTypeAndAFamilyOfItsOwnHasNone(bool loaded, int types, int current)
     {
-        var (found, saved) = FamilyTypeTable.OfLoaded([], -1, block, () => new(0, []));
+        var (found, saved) = FamilyTypeTable.OfLoaded([], -1, loaded, () => new(0, []));
 
         Assert.Equal((types, current), (found.Length, saved));
     }

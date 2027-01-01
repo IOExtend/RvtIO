@@ -1,3 +1,4 @@
+using RvtIO.BuiltIns;
 using RvtIO.Families;
 using RvtIO.Meshes;
 using RvtIO.Model;
@@ -522,8 +523,8 @@ public class FamilyCombinationTests
         }, "unrecognized-reference", $"CurveElem {SplitterLine}");
     }
 
-    // A splitter makes regions of a face, which are not drawn: where the file holds a mark that paints a face, one of the regions
-    // may be what it paints, so the family is refused.
+    // A splitter makes regions of a face: where the file holds a mark that paints a face, one of the regions may be what it paints,
+    // so the family is refused unless the marks are read as those of its pieces.
     [Fact]
     public void AFaceSplitterInAFileThatPaintsFacesIsRefused()
     {
@@ -532,6 +533,64 @@ public class FamilyCombinationTests
         Assert.Null(FamilyModelBuilder.Build(Split() with { HasPaint = true, PaintIsDead = true }).Refusal);
         // Paint with no splitter is read as before.
         Assert.Null(FamilyModelBuilder.Build(Leaf(Of(Extrusion)) with { HasPaint = true }).Refusal);
+    }
+
+    // A splitter on the end cap of the extrusion (face 10 of the combination), its line held across by a label; the length without a
+    // label from each end to a side (faces 13 and 15) says where the end sticks.
+    private static FamilyRecords SplitPaint(bool sticks = true, int face = 10) => Split() is var split ? split with
+    {
+        HasPaint = true, PaintIsSplit = true,
+        Combinations = [new(Combination, [Extrusion], new Dictionary<int, FamilyFaceOrigin> { [10] = new(Extrusion, 0), [11] = new(Extrusion, 1), [13] = new(Extrusion, 3), [15] = new(Extrusion, 5) })
+            { SplitMarks = [new(8, face, [Splitter])] }],
+        Lines = [.. split.Lines.Where(line => line.Id != SplitterLine), new(SplitterLine, SplitterSketch, true, [1.5, 0.25, 2], [-1.5, 0.25, 2])],
+        SketchPlanes = new Dictionary<int, FamilySketchPlane>(split.SketchPlanes) { [SplitterSketch] = new([0, 0, 1], new(7, 0, -1)) },
+        Dimensions =
+        [
+            .. split.Dimensions.Where(dimension => dimension.Id != 35),
+            SyntheticFamily.Linear(35, 1, 8, [(4, 0, -1), (Splitter, 0, -1)], [0], [300], [0.25]),
+            .. sticks ? new[]
+            {
+                SyntheticFamily.Linear(36, 0, 12, [(SplitterLine, 0, 0), (Combination, 13, -1)], [0], [-1], [0]),
+                SyntheticFamily.Linear(37, 0, 12, [(Combination, 15, -1), (SplitterLine, 0, 1)], [0], [-1], [0]),
+            } : [],
+        ],
+    } : throw new InvalidOperationException();
+
+    [Fact]
+    public void ThePaintedPieceIsBoundedByTheLineOnTheFaceItParts()
+    {
+        var (model, refusal) = FamilyModelBuilder.Build(SplitPaint());
+
+        Assert.Null(refusal?.Detail);
+        var paint = Assert.Single(Assert.Single(model!.Combinations).Paint);
+        Assert.Equal(2, paint.Axis);
+        Assert.Equal((8, 0), (Assert.Single(paint.Marks).Material, Assert.Single(paint.Marks[0].Lines)));
+        var line = Assert.Single(paint.Lines);
+        Assert.Equal((0, -1), (line.Along, line.Way));
+        // The line goes with the end cap, across by its label, and its ends with the sides.
+        var at = FamilySolver.Solve(model, new Dictionary<long, double> { [SyntheticFamily.Width] = 5, [SyntheticFamily.Height] = 3, [300] = 0.4 }).Positions!;
+        Assert.Equal([2.5, 0.4, 3, -2.5, 0.4, 3], new[] { line.Start.X, line.Start.Y, line.Start.Z, line.End.X, line.End.Y, line.End.Z }.Select(variable => at[variable]), Near);
+    }
+
+    private static bool Near(double first, double second) => Math.Abs(first - second) <= 1e-9;
+
+    [Fact]
+    public void APaintedPieceBesideALineThatIsNotPlacedIsRefused()
+    {
+        // Nothing says where the ends are.
+        var (model, _) = FamilyModelBuilder.Build(SplitPaint(sticks: false));
+        Assert.Equal("underdetermined", FamilySolver.Solve(model!, new Dictionary<long, double>
+            { [SyntheticFamily.Width] = 5, [SyntheticFamily.Height] = 3, [300] = 0.4 }).Refusal!.Code);
+        const string code = "unsupported-construct", detail = "paint of the faces of a split combination";
+        // The line is on another face, the bottom, than the one the marks name; it is slanted; its sketch has no plane; the splitter has no line.
+        AssertRefused(SplitPaint(face: 11), code, detail);
+        var split = SplitPaint();
+        AssertRefused(split with { Lines = [.. split.Lines.Where(line => line.Id != SplitterLine), new(SplitterLine, SplitterSketch, true, [1.5, 0.25, 2], [-1.5, 0.3, 2])] }, code, detail);
+        AssertRefused(split with { SketchPlanes = new Dictionary<int, FamilySketchPlane>() }, code, detail);
+        AssertRefused(split with { Combinations = [split.Combinations[0] with { SplitMarks = [new(8, 10, [Splitter, 99])] }] }, code, detail);
+        AssertRefused(split with { PaintIsSplit = false }, code, detail);
+        // A splitter no mark names adds nothing to the model.
+        Assert.Empty(FamilyModelBuilder.Build(split with { Combinations = [split.Combinations[0] with { SplitMarks = [] }] }).Model!.Combinations[0].Paint);
     }
 
     // A mark paints the face its tag is in the face history of; a history that is not there says nothing about it.
@@ -547,15 +606,22 @@ public class FamilyCombinationTests
         Assert.False(FamilyRelationReader.PaintsNothing("FamilyInstance", [187], faces));
     }
 
-    // A parameter that gives a face of a combination its material (a property no built-in names) is carried, for the types that
-    // store a material for it to be refused; on any other element it is still not read.
+    // A parameter that gives a face of a form its material (a property no built-in names) is carried, for the types that store a
+    // material for it to be refused; on an element that is no form it is still not read.
     [Fact]
     public void AParameterThatGivesTheFacesOfACombinationTheirMaterialIsCarried()
     {
         var model = FamilyModelBuilder.Build(Leaf(Of(Extrusion)) with { Associations = [new(Combination, -1, 300)] }).Model!;
 
         Assert.Equal([300L], model.FaceMaterialParameters);
-        AssertRefused(Leaf(Of(Extrusion)) with { Associations = [new(Extrusion, -1, 300)] }, "unrecognized-reference", "association -1 of element 50");
+        var extruded = FamilyModelBuilder.Build(Leaf(Of(Extrusion)) with { Associations = [new(Extrusion, -1, 300)] }).Model!;
+        Assert.Equal([300L], extruded.FaceMaterialParameters);
+        // Whether a face that gets none takes the material of the whole form is not known: a type that gives that is refused too.
+        var both = FamilyModelBuilder.Build(Leaf(Of(Extrusion)) with
+        {
+            Associations = [new(Extrusion, -1, 300), new(Extrusion, (long)BuiltInParameter.MATERIAL_ID_PARAM, 301)],
+        }).Model!;
+        Assert.Equal([300L, 301L], both.FaceMaterialParameters);
     }
 
     // The parameter that lets a void cut ("Cuts Geometry") is carried by the void a combination holds; two parameters on one void, or

@@ -249,6 +249,19 @@ public class FamilyArcTests
         Assert.All(model.Extrusions[0].Arcs![0], arc => Assert.Equal(1.5, positions[arc!.Value.Radius], 1e-12));
     }
 
+    // Nothing holds the centre, so the circle stays by it as the oldest element; its quadrant points follow the diameter.
+    [Fact]
+    public void ALabelledCircleThatNothingHoldsStaysByItsCentre()
+    {
+        var disc = SyntheticArcs.ClosedDisc();
+        var free = disc with { Dimensions = [.. disc.Dimensions.Where(dimension => dimension.Id is 24 or 34)] };
+
+        var (model, positions) = Solve(free, (Diameter, 3));
+
+        Assert.Equal((1.5, 0), Corner(model, positions, 0, 0));
+        Assert.Equal((-1.5, 0), Corner(model, positions, 0, 1));
+    }
+
     // The circle of a hole is drawn the other way round: its halves turn the other way from the closed arc of the sketch, about
     // the same centre and radius (the hole of the extrusion of the sample valve is stored so).
     [Fact]

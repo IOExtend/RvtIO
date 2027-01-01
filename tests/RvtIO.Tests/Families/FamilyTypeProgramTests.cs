@@ -24,7 +24,7 @@ public partial class FamilyTypeProgramTests
     // The materials of the synthetic families, and the graphics style 5 that gives material 9.
     private static bool IsMaterial(int id) => id is 7 or 8 or 9;
 
-    private static int MaterialOf(GeoFace face) =>
+    internal static int MaterialOf(GeoFace face) =>
         face.RenderStyleId is { } own && IsMaterial(own) ? own
         : face.NestedRenderStyleId is { } nested && IsMaterial(nested) ? nested
         : face.GeometryStyle == 5 ? 9 : 0;
@@ -44,7 +44,7 @@ public partial class FamilyTypeProgramTests
     // refusal for each type, as it does for a type that gives another text to one of them (MovedTexts). The shape the file stores,
     // for the types shaped as saved that the model does not compute (StoredShape), is written as a program of its own. The holds
     // whose offsets a loaded family places (HeldCalcs) are solved in C# only.
-    [InlineData(typeof(FamilyPreparation), "Carried ComputedValues Elements Faces HeldCalcs Model MovedTexts Nested Refusal SavedValues StoredShape")]
+    [InlineData(typeof(FamilyPreparation), "Carried ComputedValues Elements Faces HeldCalcs MeasurementBaseline Model MovedTexts Nested Refusal SavedValues StoredShape")]
     // The faces of a carried instance, cut or not, are triangulated in C#, which writes the triangles. Whether it is a drawing is
     // read in C# only, where it decides whether the instance is taken along (IsTakenAlong).
     [InlineData(typeof(CarriedInstance), "Cut Drawing Faces Inputs Material Why")]
@@ -56,7 +56,7 @@ public partial class FamilyTypeProgramTests
     // (FaceMaterialParameters) are checked in C#, which writes the refusal of each type that stores a material for one. The places a
     // type holds where they are stored (HoldOrder) are found in C#, which writes them as "holds"; the page anchors them.
     [InlineData(typeof(FamilyModel),
-        "Apart ArcEnds Combinations CutForms Equations Extrusions FaceMaterialParameters Frozen Guides HeldPlanes HoldOrder Meetings Placements Places ProfileFormulas Revolutions Stays Stored Sweeps TurnedLegs UnseenExtrusions UnseenRevolutions UnseenSweeps Variables VoidCutParameters")]
+        "Apart ArcEnds Combinations CutForms Equations Extrusions FaceMaterialParameters Frozen Guides HeldPlanes HoldOrder Measured Meetings Parallels Placements Places ProfileFormulas Revolutions Stays Stored Sweeps TurnedLegs UnseenExtrusions UnseenRevolutions UnseenSweeps Variables VoidCutParameters")]
     [InlineData(typeof(FamilyArcEnd), "Angle CenterU CenterV Radius SourceElementId Span U V")]
     // The angle that measures an arc is a variable the page is given, which puts the ends from the way the arc is drawn (Base).
     [InlineData(typeof(FamilyArcSpan), "Base Factor Variable")]
@@ -81,7 +81,10 @@ public partial class FamilyTypeProgramTests
     [InlineData(typeof(FamilyArcSegment), "CenterU CenterV Facets Quarters Radius RadiusV StartQuarter Way")]
     // A whole turn is one whose angles the page is not given.
     [InlineData(typeof(FamilyRevolution), "Arcs Axis AxisAlong AxisPosition ElementId EndAngle EndAngleParameterId Gaps IsWholeTurn Lean Loops MaterialParameterId Materials Normal PlanePosition Sense StartAngle StartAngleParameterId VisibilityParameterId")]
-    [InlineData(typeof(FamilyCombination), "ElementId Members Spared Voids")]
+    [InlineData(typeof(FamilyCombination), "ElementId Members Paint Spared Voids")]
+    // What the marks of a combination say (Marks) is matched to the pieces of the saved state in C#, which writes the pieces.
+    [InlineData(typeof(FamilySplitPaint), "Axis Lines Looks Marks Order Pieces Regions Runs Used")]
+    [InlineData(typeof(FamilySplitLine), "Along End Start Way")]
     [InlineData(typeof(FamilyStoredPlaces), "MaterialParameterId Parameters Variables VisibilityParameterId Why")]
     // The symbols and the resolved selection are read in C#. The page gets the result for each type.
     [InlineData(typeof(FamilyPlacement), "Array Basis ElementId Flex Leg MasterSymbolId Origin SelectionResolved Spin SymbolId Turn VisibilityParameterId")]
@@ -525,6 +528,30 @@ public partial class FamilyTypeProgramTests
         Assert.Equal(["", "inconsistent", "inconsistent"], codes);
     }
 
+    // A thickness places a leaning side after the relations: the page places it as C# does, and refuses the same type. The third
+    // type runs the side it is measured from the other way.
+    [SkippableFact]
+    public void AThicknessAcrossLeaningSidesIsComputedAsInCSharp()
+    {
+        (long, double)[] Type(double width, double depth) => [(FamilySheetThicknessTests.Width, width),
+            (FamilySheetThicknessTests.Height, 2), (FamilySheetThicknessTests.Depth, depth)];
+        var codes = AssertSame(Prepared(Model(FamilySheetThicknessTests.Sheet())), Type(4, 1), Type(3, 2), Type(3, -1));
+
+        Assert.Equal(["", "", "inconsistent"], codes);
+    }
+
+    // A second thickness that puts the same side elsewhere cannot hold with the first.
+    [SkippableFact]
+    public void ASecondThicknessThatPutsTheSideElsewhereIsRefusedAsInCSharp()
+    {
+        var model = Model(FamilySheetThicknessTests.Sheet());
+        var held = Assert.Single(model.Parallels);
+        (long, double)[] type = [(FamilySheetThicknessTests.Width, 4), (FamilySheetThicknessTests.Height, 2), (FamilySheetThicknessTests.Depth, 1)];
+
+        Assert.Equal([""], AssertSame(Prepared(model with { Parallels = [held, held] }), type));
+        Assert.Equal(["inconsistent"], AssertSame(Prepared(model with { Parallels = [held, held with { Offset = 2 * held.Offset }] }), type));
+    }
+
     // The place of a side along its normal is a sum of two coordinates against a point a plane keeps: the page eliminates it as
     // C# does. The third type puts the right side behind the left one.
     [SkippableFact]
@@ -843,6 +870,31 @@ public partial class FamilyTypeProgramTests
                 [(Height, 3), (Diameter, 2), (Offset, 2)], [(Height, 3), (Diameter, 2), (Offset, 3)]);
             Assert.Equal(["", "inconsistent", ""], codes);
         }
+    }
+
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void EvenASmallWitnessMoveInvalidatesAReusedMeasurement(bool rounded)
+    {
+        var leaf = Model(SyntheticFamily.Leaf());
+        int witness = leaf.Variables.Count;
+        var model = leaf with
+        {
+            Variables = [.. leaf.Variables, new(rounded ? Math.BitIncrement(1) : 1, false)],
+            Equations = [.. leaf.Equations, new([new(witness, 1)], Offset, 1, 0, 300)],
+            Measured = [new([witness], new("underdetermined", "measured parameter 200"))],
+        };
+        // Height is the formula result from the saved one-foot measurement. Re-evaluating after the small move would give 33 ft.
+        var prepared = ElementMeshes.WithMeasurementBaseline(Prepared(model), new Dictionary<long, double>
+        {
+            [Width] = 3, [Height] = 1, [Offset] = 1,
+        });
+        Assert.Equal(["", "", "underdetermined", "underdetermined"], AssertSame(prepared,
+            [(Width, 3), (Height, 1), (Offset, 1)],
+            [(Width, 4), (Height, 1), (Offset, 1)],
+            [(Width, 3), (Height, 1), (Offset, 1 + Math.ScaleB(1, -21))],
+            [(Width, 3), (Height, 1), (Offset, 1 + Math.ScaleB(1, -19))]));
     }
 
     // Two slanted sides at a right angle keep the directions they are drawn at, on the page as in C#, and take no other length.
@@ -2771,7 +2823,7 @@ public partial class FamilyTypeProgramTests
             new Dictionary<FamilyFaceKey, int>(), null, null);
 
     // The model with every stored face of a form giving it the material the form is given, and the combination as its one element.
-    private static FamilyPreparation Cut(FamilyModel model, Func<int, int> material)
+    internal static FamilyPreparation Cut(FamilyModel model, Func<int, int> material)
     {
         var prepared = Prepared(model);
         return prepared with

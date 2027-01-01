@@ -1,4 +1,4 @@
-using RvtIO.BuiltIns;
+﻿using RvtIO.BuiltIns;
 using RvtIO.Families;
 using RvtIO.Meshes;
 using RvtIO.Model;
@@ -88,6 +88,21 @@ public class FamilyEmptyContentTests
         var family = Document([Nested(Instance)], records, types: new RvtFamilyTypes(0, [Type("a", Symbol), Type("b", second)]));
 
         Assert.Equal(nothing, FamilyEmptyContent.InstanceDrawsNothing(Tree(family, (999, Part()), (998, Solid())), Instance));
+    }
+
+    // In a loaded family the holding family can give a parameter that chooses a type one that its own types do not list.
+    [Theory]
+    [InlineData(false, false, true)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, true)]
+    [InlineData(true, true, true)]
+    public void AnInstanceThatDrawsNothingIsEmptyInALoadedFamilyOnlyWithAFixedType(bool chosen, bool root, bool empty)
+    {
+        var records = Instances(Placed(Instance) with { Shown = true }) with { Associations = chosen ? [new(Instance, -1, Choice)] : [] };
+        var types = new RvtFamilyTypes(0, [new("", [new Parameter { Id = Choice, StorageType = StorageType.ElementId, Value = Symbol }])]);
+        var family = Document([Nested(Instance)], records, types: types);
+
+        Assert.Equal(empty, FamilyRecordReader.EmptyInstances(Tree(family, (999, Part())), loaded: !root).Contains(Instance));
     }
 
     [Theory]
@@ -469,6 +484,55 @@ public class FamilyEmptyContentTests
                 Member(83, "CurveElem", "Sketch"), Member(84, "LinearDimString", "Sketch"), new(80, "SweepElem", "ProfileData.m_thirdRefPlaneId", 82),
                 new(87, "SketchPlane", "SketchPlane.m_userId", 81), new(81, "VarSketch", "Sketch.m_sketchPlaneId", 87)],
         };
+    }
+
+    // A locked dimension between the profile plane and the line of the profile sketch of a sweep no type draws places nothing that
+    // is drawn, unless something ties that sketch to the rest of the family.
+    [Theory]
+    [InlineData("")]
+    [InlineData("alignment")]
+    [InlineData("angle")]
+    [InlineData("arc alignment")]
+    [InlineData("a work plane on its line")]
+    [InlineData("a drawn sweep of the same profile")]
+    [InlineData("another undrawn profile")]
+    public void ADimensionInsideTheProfileOfAnUndrawnSweepIsLeftOutUnlessTheSketchIsTied(string tie)
+    {
+        var leaf = SyntheticFamily.Leaf();
+        var records = leaf with
+        {
+            UndrawnForms = new HashSet<int> { 80 },
+            Lines = [.. leaf.Lines, new(83, 81, true, [0, 0, 0], [0, 1, 0])],
+            Dimensions = [.. leaf.Dimensions, SyntheticFamily.Linear(84, 0, 8, [(82, 0, -1), (83, 0, -1)], [1], [-1], [1])],
+            Referrers = [.. leaf.Referrers, new(80, "SweepElem", "ProfileData.m_profileSketchId", 81),
+                new(80, "SweepElem", "ProfileData.m_thirdRefPlaneId", 82)],
+        };
+
+        if (tie == "")
+        {
+            AssertBuilt(records);
+            return;
+        }
+        var (model, refusal) = FamilyModelBuilder.Build(tie switch
+        {
+            "alignment" => records.Add(SyntheticFamily.Alignment(86, 0, (3, 0, -1), (83, 0, -1))),
+            "angle" => records with { AngularDimensions = [new(86, [new(83, 0, -1), new(3, 0, -1)], -1, 0, 12, FamilyRules.LockedSegmentFlag, false)] },
+            "arc alignment" => records with { ArcAlignments = [new(86, new(83, 0, -1), new(3, 0, -1), 0)] },
+            "a work plane on its line" => records with
+            {
+                SketchPlanes = new Dictionary<int, FamilySketchPlane>(records.SketchPlanes) { [88] = new([1, 0, 0], new(83, 0, -1)) },
+            },
+            "another undrawn profile" => (records with
+            {
+                UndrawnForms = new HashSet<int> { 80, 90 },
+                Lines = [.. records.Lines, new(93, 91, true, [0, 0, 0], [0, 1, 0])],
+            }).Add(SyntheticFamily.Linear(94, 0, 8, [(83, 0, -1), (93, 0, -1)], [1], [-1], [1]))
+                .Add(new FamilyReferrer(90, "SweepElem", "ProfileData.m_profileSketchId", 91)),
+            _ => records.Add(new FamilyReferrer(89, "SweepElem", "ProfileData.m_profileSketchId", 81)),
+        });
+
+        Assert.Null(model);
+        Assert.NotNull(refusal);
     }
 
     // A form no type draws, 80, whose face holds the plane of the path of the drawn sweep: the plane follows the form, so the form

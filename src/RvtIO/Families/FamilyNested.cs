@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using RvtIO.BuiltIns;
 using RvtIO.Geometry;
 using RvtIO.Meshes;
@@ -455,7 +455,7 @@ internal static class FamilyNested
                 || placement.Turn != null || placement.Spin != null || placement.Leg != null) || model.ProfileFormulas.Count > 0
             || JoinedOnly(model, records) != null)
             return No(Own);
-        var prepared = ElementMeshes.Modelled(info, materialOf, nested.Data, nested.Data.Types!);
+        var prepared = ElementMeshes.Modelled(info, materialOf, nested.Data, nested.Data.Types!, loaded: true);
         if (prepared.Model == null) return No(prepared.Refusal!.Detail, prepared.Refusal.Code);
         // A text that moves a held plane is not known here. An instance taken from the file is taken along only where this family
         // gives it nothing but a material; a text or an imported drawing is not.
@@ -872,7 +872,7 @@ internal static class FamilyNested
                 : typed.TryGetValue(id, out double stored) || untyped.TryGetValue(id, out stored) ? stored : null;
             return number is double base_ && stretch is { } change && change.Parameter == id ? base_ + change.Change : number;
         }
-        var (values, refusal) = shape.Formulas.Evaluate(Given, text: id => texts.GetValueOrDefault(id));
+        var (values, refusal) = shape.Formulas.Evaluate(Given, text: id => texts.GetValueOrDefault(id), skipMeasured: true);
         if (values == null) return (null, refusal);
         // Where the loaded family places what its instances hold is calculated for these numbers, as a family document does.
         if (shape.Inner is { } inside && inside.Prepared.HeldCalcs.Count > 0)
@@ -887,6 +887,9 @@ internal static class FamilyNested
             }
             values = calculated;
         }
+        // As in a family document: which faces a material given this way goes on is not read.
+        if (shape.Model.FaceMaterialParameters.Any(parameter => !values.TryGetValue(parameter, out double material) || material != -1))
+            return No("unsupported-construct", "material of the faces of a form");
         // An array of the loaded family takes only the counts its document stores the members for, as one of the host does.
         if (shape.Inner?.Prepared.UnstoredCount(values) is { } uncounted) return (null, uncounted);
         // The angle a symbol gives the profile turns the instance (see Turned); the one a host parameter gives does not.
@@ -988,6 +991,9 @@ internal static class FamilyNested
         IReadOnlyList<GeoFace> held, RvtFamilyRefusal why, bool cutOrJoined, CarriedMaterials materials, Func<GeoFace, int> materialOf)
     {
         if (cutOrJoined || held.Count == 0 || !IsRotation(placement.Basis) || !held.All(Sound)) return null;
+        // A painted region of a stored face is drawn as a face of its own.
+        if (FamilyCombine.InRegions(held, materialOf) is not { } parted) return null;
+        held = parted;
         var saved = ElementMeshes.ValuesOf(types.Types[types.CurrentIndex]);
         var numbers = types.Types.Select(ElementMeshes.ValuesOf).ToList();
         // The faces keep what the saved type gives them, and a type that gives the parameter another number gives the faces another

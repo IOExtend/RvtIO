@@ -30,7 +30,8 @@ internal static class FamilyRecordReader
     /// type gives a text, is then told over all of them.
     /// A file whose records cannot be read gives facts without settings, which leaves the shape incomplete and says so.</summary>
     internal static FamilyData Read(RootStorage root, RevitFileInfo info, ElementIdMap? ids, long ownerId,
-        IReadOnlyDictionary<ulong, int>? currentCopies, int block = 0, int depth = 0, RvtFamilyTypes? catalog = null)
+        IReadOnlyDictionary<ulong, int>? currentCopies, int block = 0, int depth = 0, RvtFamilyTypes? catalog = null,
+        bool raw = false)
     {
         // Keep inventory entries until the record scan can compare eligible copies and establish unplaced ownership.
         var elements = new Dictionary<int, Element>();
@@ -108,10 +109,12 @@ internal static class FamilyRecordReader
                 facts = facts.Select(fact => hidden.Contains(fact.ElementId) ? fact with { DrawsNothing = true } : fact).ToList();
             }
         }
-        if (block == 0 && relations?.Instances != null)
+        // A loaded document read for the emptiness of its host is raw: the host's pass follows its instances into it, sharing
+        // one cache and one depth, so the document does not run a pass of its own.
+        if (!raw && relations?.Instances != null)
         {
             var host = new FamilyData { Elements = facts, ElementRecordsRead = elementsRead, Types = types, Records = relations };
-            var empty = EmptyInstances(Documents(root, info, ids, currentCopies, host, ownerId, block, []));
+            var empty = EmptyInstances(Documents(root, info, ids, currentCopies, host, ownerId, block, []), block != 0);
             if (empty.Count > 0)
             {
                 facts = facts.Select(fact => empty.Contains(fact.ElementId) ? fact with { DrawsNothing = true } : fact).ToList();
@@ -217,28 +220,44 @@ internal static class FamilyRecordReader
         && data.Elements.Any(fact => fact is { IsForm: true, Cutting: true })
         && data.Elements.All(fact => fact.Cutting || FamilyContent.Classify(fact).Kind == FamilyContentKind.Excluded);
 
-    /// <summary>The shown instances without geometry whose loaded families draw nothing in any type.</summary>
-    private static HashSet<int> EmptyInstances(FamilyDocumentTree host)
+    /// <summary>The shown instances without geometry whose loaded families draw nothing in any type. The family that holds a
+    /// <paramref name="loaded"/> one can give it a type its own types do not list, so there an instance whose type a parameter
+    /// chooses is not taken.</summary>
+    internal static HashSet<int> EmptyInstances(FamilyDocumentTree host, bool loaded)
     {
+        var records = host.Data.Records!;
         var bare = host.Data.Elements.Where(fact => !fact.HasGeometry).Select(fact => fact.ElementId).ToHashSet();
-        return host.Data.Records!.Instances!.Where(instance => instance.Shown && bare.Contains(instance.Id)
+        var symbols = (records.Symbols ?? []).ToDictionary(symbol => symbol.Id);
+        bool Chosen(FamilyInstanceRecord instance) => FamilyNested.TypeSelectors(records.Associations.Where(a => a.ElementId == instance.Id),
+            symbols.GetValueOrDefault(instance.SymbolId), symbols.GetValueOrDefault(instance.MasterSymbolId)).Any();
+        return records.Instances!.Where(instance => instance.Shown && bare.Contains(instance.Id) && !(loaded && Chosen(instance))
             && FamilyEmptyContent.InstanceDrawsNothing(host, instance.Id)).Select(instance => instance.Id).ToHashSet();
     }
 
-    /// <summary>The document of a family and, as they are asked for, those of the families loaded into it; <paramref name="read"/>
-    /// keeps the data of the documents read already. Two documents can have the same block number.</summary>
+    /// <summary>The document of a family read from the file. The families loaded into it are read raw (see <see cref="Read"/>).</summary>
     internal static FamilyDocumentTree Documents(RootStorage root, RevitFileInfo info, ElementIdMap? ids,
         IReadOnlyDictionary<ulong, int>? currentCopies, FamilyData data, long ownerId, int block,
+        Dictionary<(int Block, long OwnerId), FamilyData> read) =>
+        Documents((owner, loadBlock) => NestedFamilies.Read(root, currentCopies, owner, loadBlock).Families,
+            link => Read(root, info, ids, link.OwnerId, currentCopies, link.Block, MaxNestedDepth, raw: true),
+            data, ownerId, block, read);
+
+    /// <summary>The document of a family and, as they are asked for, those of the families loaded into it. The links of a family
+    /// come from <paramref name="linksOf"/> and the raw read of a loaded document from <paramref name="loadRaw"/>, called once per
+    /// document: <paramref name="read"/> keeps the data of the documents read already. Two documents can have the same block
+    /// number.</summary>
+    internal static FamilyDocumentTree Documents(Func<long, int, IReadOnlyList<LoadedFamily>> linksOf,
+        Func<LoadedFamily, FamilyData> loadRaw, FamilyData data, long ownerId, int block,
         Dictionary<(int Block, long OwnerId), FamilyData> read)
     {
         IReadOnlyList<LoadedFamily>? links = null;
         return new(data, family =>
         {
-            links ??= NestedFamilies.Read(root, currentCopies, ownerId, block).Families;
+            links ??= linksOf(ownerId, block);
             if (links.Where(link => link.HostFamilyId == family).ToList() is not [var link]) return null;
             if (!read.TryGetValue((link.Block, link.OwnerId), out var loaded))
-                read.Add((link.Block, link.OwnerId), loaded = Read(root, info, ids, link.OwnerId, currentCopies, link.Block, MaxNestedDepth));
-            return Documents(root, info, ids, currentCopies, loaded, link.OwnerId, link.Block, read);
+                read.Add((link.Block, link.OwnerId), loaded = loadRaw(link));
+            return Documents(linksOf, loadRaw, loaded, link.OwnerId, link.Block, read);
         });
     }
 
@@ -336,16 +355,17 @@ internal static class FamilyRecordReader
     }
 
     /// <summary>The types of the family <paramref name="ownerId"/> from its record, with their parameters. A family that stores
-    /// no types gives neither types nor a reason; a table that is not read exactly gives no types and the reason.</summary>
+    /// no types gives neither types nor a reason, or with <paramref name="nameless"/> one type without a name, with the values its
+    /// parameters have; a table that is not read exactly gives no types and the reason.</summary>
     internal static (RvtFamilyTypes? Types, string? Error) ReadTypes(RootStorage root, long ownerId, ElementIdMap? ids,
-        IReadOnlyDictionary<ulong, int>? currentCopies, int block = 0)
+        IReadOnlyDictionary<ulong, int>? currentCopies, int block = 0, bool nameless = false)
     {
         try
         {
             var (walker, family, bodies) = WalkFamilyRecord(root, ownerId, currentCopies, block, StandaloneFamilyParameterWriter.CaptureKey);
 
             var (stored, saved) = FamilyTypeTable.Read(walker, family);
-            (stored, saved) = FamilyTypeTable.OfLoaded(stored, saved, block,
+            (stored, saved) = FamilyTypeTable.OfLoaded(stored, saved, block != 0 || nameless,
                 () => LoadedFamilyParameterWriter.ReadStore(walker, family, "FamilyBase.m_familyParams"));
             if (stored.Length == 0) return (null, null);
             var definitions = new Dictionary<long, TypeParameter>();

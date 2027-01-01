@@ -1,4 +1,5 @@
 using RvtIO.Families;
+using RvtIO.Meshes;
 using RvtIO.Model;
 using Xunit;
 
@@ -2926,6 +2927,289 @@ public class FamilyModelBuilderTests
                 Assert.Contains(refusal.Code, new[] { "unsupported-construct", "unrecognized-reference",
                     "unverified-anchor", "inconsistent", "underdetermined" });
         }
+    }
+
+    // A dimension that only shows a distance holds nothing, whatever it names of a connector.
+    [Fact]
+    public void ADimensionThatOnlyShowsAConnectorHoldsNothing()
+    {
+        var (corners, _, _) = Shape(WithConnector(SyntheticFamily.Alignment(37, 0, (2, 0, -1), (Connector, 1, -1)),
+            SyntheticFamily.Linear(38, 0, 12, [(Connector, 1, -1), (3, 0, -1)], [0], [-1], [3])), 4, 3);
+
+        Assert.Equal([(-2, -0.5), (2, -0.5), (2, 0.5), (-2, 0.5)], corners);
+        // Alone, it does not have to be what places the connector.
+        Assert.Null(Solve(WithConnector(SyntheticFamily.Linear(38, 0, 12, [(Connector, 1, -1), (3, 0, -1)], [0], [-1], [3])), 4).Refusal);
+    }
+
+    // The end of a reference line across the axis is where the line is; the end of a line of a form is not taken.
+    [Fact]
+    public void AnEndOfAReferenceLineAcrossTheAxisPlacesAConnectorAsTheLineDoes()
+    {
+        var leaf = WithConnector(SyntheticFamily.Alignment(37, 0, (Connector, 1, -1), (45, 0, 0)));
+
+        Assert.Null(Solve(leaf with { Lines = [.. leaf.Lines, new(45, 91, true, [1, 2, 0], [1, 3, 0])] }, 4).Refusal);
+    }
+
+    // Two groups of one instance each that no type shows, spaced by an unlabelled equality.
+    [Fact]
+    public void ADimensionBetweenTheMembersOfAnArrayNoTypeShowsPlacesNothing()
+    {
+        var leaf = SyntheticFamily.Leaf();
+        // Each member stands on a moving plane of its own, so that the dimension is not left out as one of parts that move freely.
+        FamilyInstanceRecord Hidden(int id, int plane) => new(id, 500, 500, [0, 0, 0], [[1, 0, 0], [0, 1, 0], [0, 0, 1]], plane,
+            new FamilyReference(plane, 1, -1), [1, 0, 0], Shown: false);
+        var records = (leaf with
+        {
+            Instances = [Hidden(910, 2), Hidden(911, 3)],
+            Symbols = [new(500, 999, [], new Dictionary<int, FamilyLocalPlane> { [1] = new([0, 0, 0], [1, 0, 0]) })],
+            Arrays = [new FamilyArrayRecord(95, null, [900, 901], [37], false)],
+            Referrers =
+            [
+                .. leaf.Referrers, new(900, "ElementGroup", FamilyEmptyContent.GroupMemberField, 910),
+                new(901, "ElementGroup", FamilyEmptyContent.GroupMemberField, 911),
+            ],
+        }).Add(SyntheticFamily.Linear(37, 0, 76, [(900, 1, -1), (901, 1, -1)], [2], [-1], [1]));
+
+        Assert.Null(Solve(records, 4).Refusal);
+        // What refers to a member's group is not asked about either, as nothing read names the group.
+        Assert.Null(Solve(records with
+        {
+            Referrers = [.. records.Referrers, new(910, "FamilyInstance", "ElementGroupMembership.GroupMembership.m_groupId", 900)],
+        }, 4).Refusal);
+        // Nor what a group names, where another relation names the member.
+        Assert.Null(Solve(records.Add(SyntheticFamily.Alignment(39, 0, (910, 1, -1), (1, 0, -1))), 4).Refusal);
+        // A labelled one gives the label a meaning that is not read.
+        AssertRefused(records.Add(SyntheticFamily.Linear(38, 0, 8, [(900, 1, -1), (901, 1, -1)], [0], [Width], [1])),
+            "unrecognized-reference", "element 900");
+    }
+
+    // The top face (tag 6) of a form no type draws (80), and a locked alignment of a reference line to it.
+    private static FamilyRecords FollowsHidden(int line)
+    {
+        var leaf = SyntheticFamily.Leaf();
+        return (leaf with { UndrawnForms = new HashSet<int> { 80 }, Lines = [.. leaf.Lines, new(line, 91, true, [0, 0, 5], [1, 0, 5])] })
+            .Add(SyntheticFamily.Alignment(37, 2, (line, 0, -1), (80, 6, -1)));
+    }
+
+    [Fact]
+    public void AYoungerReferenceLineAlignedToAFaceOfAnUndrawnFormFollowsIt() => Assert.Null(Solve(FollowsHidden(90), 4).Refusal);
+
+    // Anything else that holds the line, or a length in place of the alignment, would carry it to the form.
+    [Theory]
+    [InlineData("a length")]
+    [InlineData("placed along the axis too")]
+    [InlineData("joined")]
+    [InlineData("bound to a parameter")]
+    [InlineData("named by another element")]
+    public void AReferenceLineThatSomethingElseHoldsDoesNotOnlyFollowAnUndrawnForm(string change)
+    {
+        var records = FollowsHidden(90);
+        AssertRefused(change switch
+        {
+            "a length" => records with { Dimensions = [.. records.Dimensions.Select(d => d.Id == 37
+                ? SyntheticFamily.Linear(37, 2, 12, [(90, 0, -1), (80, 6, -1)], [1], [-1], [5]) : d)] },
+            "placed along the axis too" => records.Add(SyntheticFamily.Alignment(38, 2, (8, 0, -1), (90, 0, -1))),
+            "joined" => records with { Joints = [.. records.Joints, new(90, 0, 43, 0)] },
+            "bound to a parameter" => records with { Associations = [.. records.Associations, new(90, Width, 1)] },
+            _ => records with { Referrers = [.. records.Referrers, new(93, "CurveElem", "CurveElemDriver.EndInfo.m_elemId", 90)] },
+        }, "unrecognized-reference", "element 80");
+    }
+
+    // The older line stays, and would hold the form.
+    [Fact]
+    public void AnOlderReferenceLineAlignedToAFaceOfAnUndrawnFormIsUnrecognized() =>
+        AssertRefused(FollowsHidden(79), "unrecognized-reference", "element 80");
+
+    // The front curve of the bottom of the blend runs along x: the right end of its edge is read where the point of the
+    // dimension lies.
+    [Theory]
+    [InlineData(1.5, true)]
+    [InlineData(0, false)]
+    public void AnEdgeEndOfABlendAlongTheAxisIsTheOneThePointOfTheDimensionLiesAt(double x, bool read)
+    {
+        var records = SyntheticFamily.Blend().WithExtrusion(e => e with { EdgeHistory = new Dictionary<int, int[]> { [6] = [13, 0, 1] } })
+            .Add(SyntheticFamily.Alignment(37, 0, (3, 0, -1), (SyntheticFamily.Extrusion, 6, 1))
+                with { RefPoints = [[1.5, 0, 0], [x, -0.5, 9]] });
+
+        if (read) Assert.Null(Solve(records, 4).Refusal);
+        else AssertRefused(records, "unrecognized-reference", "tag 6");
+    }
+
+    // A plane drawn in a reference sketch on the level stays when that sketch moves along its normal.
+    [Fact]
+    public void AReferencePlaneDrawnInAReferenceSketchAcrossItIsRead()
+    {
+        var held = SyntheticFamily.HeldByModelLine();
+        var records = held with
+        {
+            Planes = [.. held.Planes, new(92, "RefPlane", 12, [1, 0, 0], [1, 0, 0])],
+            Referrers = [.. held.Referrers, new(92, "RefPlane", "SketchMembership.GroupMembership.m_groupId", 60)],
+        };
+
+        AssertRefused(records, "unrecognized-reference", "RefPlane 92");
+        Assert.Null(FamilyModelBuilder.Build(records with
+        {
+            SketchPlanes = new Dictionary<int, FamilySketchPlane> { [60] = new([0, 0, 1], new(7, -1, -1)) },
+        }).Refusal);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(2 * Math.PI)]
+    public void AClosedProfileArcKeepsItsCentreWhenItsDiameterChanges(double endAngle)
+    {
+        var disc = SyntheticArcs.ClosedDisc();
+        var whole = disc.Lines[0];
+        var records = disc with
+        {
+            Lines = [whole with { Arc = whole.Arc! with { EndAngle = endAngle } }, .. disc.Lines.Skip(1)],
+            Dimensions = [.. disc.Dimensions.Where(dimension => dimension.Id is not (30 or 31))],
+            Referrers = [.. disc.Referrers.Where(referrer => referrer.RecordId != 30)],
+        };
+        var (model, refusal) = FamilyModelBuilder.Build(records);
+        Assert.Null(refusal);
+        foreach (double diameter in new[] { 2.0, 3.0 })
+        {
+            var solution = FamilySolver.Solve(model!, new Dictionary<long, double> { [Height] = 2, [102] = diameter });
+            Assert.Null(solution.Refusal);
+            var segment = Assert.IsType<FamilyArcSegment>(model!.Extrusions[0].Arcs![0][0]);
+            Assert.Equal(0, solution.Positions![segment.CenterU], 9);
+            Assert.Equal(0, solution.Positions[segment.CenterV], 9);
+            Assert.Equal(diameter / 2, solution.Positions[segment.Radius], 9);
+        }
+    }
+
+    // A blend between two circles, each drawn as its halves: the edge along the side ends where a circle is split, a radius
+    // from the centre along x, and a reference line aligned there follows.
+    [Theory]
+    [InlineData(1, true)]
+    [InlineData(0, false)]
+    public void AnEdgeEndAtTheSplitOfACircleIsARadiusFromItsCentre(double x, bool read)
+    {
+        var disc = SyntheticArcs.ClosedDisc();
+        const int top = 160;
+        var circle = disc.Lines[0];
+        var records = (disc with
+        {
+            Lines =
+            [
+                .. disc.Lines, new(45, 91, true, [1, 2, 0], [1, 3, 0]),
+                circle with { Id = 61, SketchId = top },
+                disc.Lines[1] with { Id = -3, SketchId = top, CircleId = 61 },
+                disc.Lines[2] with { Id = -4, SketchId = top, CircleId = 61 },
+            ],
+            Joints = [.. disc.Joints, new(-3, 1, -4, 0), new(-4, 1, -3, 0)],
+            Constraints = [.. disc.Constraints, new(top, "VarSketchPPConstrObj")],
+            Extrusions = [disc.Extrusions[0] with
+            {
+                Loops = [[0, 1], [~0, ~1]],
+                ProfileCurves = new Dictionary<int, FamilyProfileCurve>(disc.Extrusions[0].ProfileCurves)
+                    { [~0] = new(-3, false), [~1] = new(-4, false) },
+                EdgeHistory = new Dictionary<int, int[]> { [6] = [13, 0, 1] },
+                Blend = new(top, false, false),
+            }],
+            Referrers =
+            [
+                .. disc.Referrers.Where(referrer => referrer.ClassName != "ExtrusionElem"),
+                new(SyntheticFamily.Extrusion, "BlendElem", "BlendElem.m_sketchIds", 40),
+                new(SyntheticFamily.Extrusion, "BlendElem", "BlendElem.m_sketchIds", top),
+            ],
+        }).Add(SyntheticFamily.Alignment(37, 0, (45, 0, -1), (SyntheticFamily.Extrusion, 6, 0))
+            with { RefPoints = [[1, 2, 0], [x, 0, 9]] });
+
+        var (model, refusal) = FamilyModelBuilder.Build(records);
+        // The circle is 2 across (parameter 102), as the file draws it.
+        if (read)
+        {
+            var solution = FamilySolver.Solve(model!, new Dictionary<long, double> { [Height] = 2, [102] = 2 });
+            Assert.Null(solution.Refusal);
+            Assert.Equal(1, solution.Positions![model!.Places[(45, 0)]], 1e-9);
+            // Another diameter: the circle stays by its centre, and the split moves the line.
+            var wider = FamilySolver.Solve(model, new Dictionary<long, double> { [Height] = 2, [102] = 4 });
+            Assert.Null(wider.Refusal);
+            Assert.Equal(2, wider.Positions![model.Places[(45, 0)]], 1e-9);
+        }
+        else Assert.Equal(("unrecognized-reference", true), (refusal?.Code, refusal?.Detail?.Contains("tag 6")));
+    }
+
+    // A is the centre plane, B and C are free. The reporting M = B - A is given as saved, P = C - B drives. M holds nothing,
+    // so the older of B and C stays: a new P moves B where C is the older one, and M with it.
+    [Theory]
+    [InlineData(3, 2, false)]
+    [InlineData(2, 3, true)]
+    public void TheDimensionOfAMeasuredParameterGivenAsSavedHoldsNothingAndWhatItMeasuresIsChecked(int b, int c, bool unmoved)
+    {
+        const int measured = 200;
+        var leaf = SyntheticFamily.Leaf();
+        var records = leaf with
+        {
+            Dimensions =
+            [
+                .. leaf.Dimensions.Where(d => d.Id is not (20 or 21)),
+                SyntheticFamily.Linear(60, 0, 8, [(1, 0, -1), (b, 0, -1)], [0], [measured], [1.5]),
+                SyntheticFamily.Linear(61, 0, 8, [(b, 0, -1), (c, 0, -1)], [0], [Width], [3]),
+            ],
+            Referrers = [.. leaf.Referrers.Where(referrer => referrer.RecordId != 20)],
+            AssumedMeasured = new HashSet<int> { measured },
+        };
+
+        var (model, refusal) = FamilyModelBuilder.Build(records);
+
+        Assert.Null(refusal);
+        Assert.DoesNotContain(model!.Equations, equation => equation.ParameterId == measured);
+        var places = Assert.Single(model.Measured);
+        Assert.Equal("underdetermined", places.Why.Code);
+        bool Unmoved(double width)
+        {
+            var solution = FamilySolver.Solve(model, Values(width), keepStored: true);
+            Assert.Null(solution.Refusal);
+            return places.Variables.All(place => Math.Abs(solution.Positions![place] - model.Variables[place].Stored) < 1e-9);
+        }
+        Assert.True(Unmoved(3));
+        Assert.Equal(unmoved, Unmoved(4));
+    }
+
+    // Nothing says where the measured places are without the dimension, and another relation that takes the parameter would
+    // hold its places to the saved value.
+    [Fact]
+    public void AMeasuredParameterWithoutADimensionOfItsOwnRefusesTheModel()
+    {
+        AssertRefused(SyntheticFamily.Leaf() with { AssumedMeasured = new HashSet<int> { 200 } },
+            "underdetermined", "measured parameter 200");
+        var disc = SyntheticArcs.ClosedDisc();
+        AssertRefused(disc.Add(SyntheticFamily.Linear(70, 2, 8, [(7, 0, -1), (8, 0, -1)], [0], [102], [2]))
+            with { AssumedMeasured = new HashSet<int> { 102 } }, "underdetermined", "measured parameter 102");
+    }
+
+    // The family read for the rows of a catalogue says which parameters are given as saved, and its model checks them.
+    [Theory]
+    [InlineData((int)Width, null)]
+    [InlineData(200, "underdetermined")]
+    public void TheModelOfAFamilyChecksTheMeasuredParametersItIsGiven(int parameter, string? code)
+    {
+        var records = SyntheticFamily.Leaf();
+        var model = FamilyModelBuilder.Build(records).Model!;
+        var positions = model.Variables.Select(variable => variable.Stored).ToArray();
+        var info = new RevitFileInfo { Elements = [] };
+        var facts = new List<FamilyElementFacts>();
+        foreach (var form in model.Extrusions)
+        {
+            var geometry = new GeometryData();
+            geometry.Faces.AddRange(FamilyExtrusionBuilder.Faces(form, positions, _ => 0));
+            info.Elements.Add(new Element { Id = form.ElementId, UniqueId = "x", Geometry = geometry });
+            facts.Add(new(form.ElementId, "ExtrusionElem", true, true, false, true, false));
+        }
+        var types = new RvtFamilyTypes(0, [new("Saved",
+            [.. new[] { (Width, 3.0), (Height, 2.0) }.Select(value =>
+                new Parameter { Id = (int)value.Item1, StorageType = StorageType.Double, Value = value.Item2 })])]);
+        var family = new FamilyData { Elements = facts, ElementRecordsRead = true, Types = types, Records = records, Nested = [] };
+        var made = new FamilyTypeCatalog.Made([], null, [], []) { Measured = new HashSet<int> { parameter } };
+
+        var catalog = FamilyTypeCatalog.Handed(made, family);
+        var prepared = ElementMeshes.Modelled(info, _ => 0, catalog.Data!, types);
+
+        Assert.Equal(code, prepared.Refusal?.Code);
+        if (code == null) Assert.NotEmpty(Assert.Single(prepared.Model!.Measured).Variables);
     }
 
     private static void AssertRefused(FamilyRecords records, string code, string detail)
