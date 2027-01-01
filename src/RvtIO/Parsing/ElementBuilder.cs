@@ -3153,12 +3153,11 @@ internal static partial class ElementBuilder
     {
         if (fields == null || !fields.TryGetValue("87:m_pCrv.origin@2", out double originZ)
             || !fields.TryGetValue("87:m_pCrv.dirVec@2", out double directionZ)
-            || !fields.TryGetValue("87:m_pCrv.endParams@0", out double start)
-            || !fields.TryGetValue("87:m_pCrv.endParams@1", out double end)
             // An unset value (1e30 in Revit) is checked before projection: a zero direction would hide an unset parameter.
             || !Parameter.IsSetDouble(originZ) || !Parameter.IsSetDouble(directionZ))
             return default;
-        return (At(start), At(end));
+        return (fields.TryGetValue("87:m_pCrv.endParams@0", out double start) ? At(start) : null,
+            fields.TryGetValue("87:m_pCrv.endParams@1", out double end) ? At(end) : null);
 
         double? At(double parameter) => Parameter.IsSetDouble(parameter)
             && originZ + directionZ * parameter is var z && Parameter.IsSetDouble(z) ? z : null;

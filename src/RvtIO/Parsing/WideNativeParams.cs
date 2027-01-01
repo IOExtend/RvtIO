@@ -716,10 +716,8 @@ internal sealed partial class WideNativeParams
         };
     }
 
-    /// <summary>The straight drive curve of a wall, duct, pipe, conduit or cable tray (the GLine its CurveDriver queued) under the keys the
-    /// Revit 2022 walk gives it ("87:m_pCrv.origin@i", ".dirVec@i", ".endParams@i"), which ElementBuilder.ApplyMepCurveGeometry reads for
-    /// the length of the element. Nothing is written when the driver queued no GLine, more than one, or one with a value missing
-    /// (an arc or a spline driver).</summary>
+    /// <summary>The straight drive curve under the keys the Revit 2022 walk gives it ("87:m_pCrv.origin@i", ".dirVec@i",
+    /// ".endParams@i"). A framing line with only one known bound keeps just enough to project that end's elevation.</summary>
     private void AddDriveLine(TfBlockDeserializer.NativeParams np, WideBlockWalker.Walk walk, int rootClassId)
     {
         if (rootClassId < 0) return;
@@ -773,9 +771,20 @@ internal sealed partial class WideNativeParams
         string[] targets = ["origin", "dirVec", "endParams"];
         string[] sources = ["m_origin", "m_dirVec", "m_endParams"];
         int[] counts = [3, 3, 2];
-        for (int part = 0; part < 3; part++)
+        for (int part = 0; part < 2; part++)
             for (int i = 0; i < counts[part]; i++)
                 if (!values.ContainsKey($"{sources[part]}@{i}")) return;
+        bool hasStart = values.TryGetValue("m_endParams@0", out double start);
+        bool hasEnd = values.TryGetValue("m_endParams@1", out double end);
+        if (!hasStart || !hasEnd)
+        {
+            if (!framing || !(hasStart || hasEnd)) return;
+            np.DoubleFields["87:m_pCrv.origin@2"] = values["m_origin@2"];
+            np.DoubleFields["87:m_pCrv.dirVec@2"] = values["m_dirVec@2"];
+            if (hasStart) np.DoubleFields["87:m_pCrv.endParams@0"] = start;
+            if (hasEnd) np.DoubleFields["87:m_pCrv.endParams@1"] = end;
+            return;
+        }
         for (int part = 0; part < 3; part++)
             for (int i = 0; i < counts[part]; i++)
                 np.DoubleFields[$"87:m_pCrv.{targets[part]}@{i}"] = values[$"{sources[part]}@{i}"];

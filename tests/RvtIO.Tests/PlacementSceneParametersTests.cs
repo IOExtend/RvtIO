@@ -174,6 +174,52 @@ public class PlacementSceneParametersTests
     }
 
     [Theory]
+    [InlineData(1, 5, "182.88 mm", "914.4 mm")]
+    [InlineData(1, 1e30, "182.88 mm", null)]
+    [InlineData(1, double.NaN, "182.88 mm", null)]
+    [InlineData(double.PositiveInfinity, 5, null, "914.4 mm")]
+    [InlineData(double.NaN, double.NaN, null, null)]
+    public void WideFramingLineKeepsEachAvailableEnd(double start, double end, string? startOffset, string? endOffset)
+    {
+        static SchemaField Pointer(string name) => new(name, 14, 1, 0, null, null, null, null);
+        static SchemaField Reals(string name, int count) => new(name, 7, 16, 0, count, null, null, null);
+        var schema = new SchemaDocument
+        {
+            Classes =
+            [
+                new(1, "FamilyInstance", 0, 1, [Pointer("m_pCurveDriver")], []),
+                new(2, "CurveDriver", 0, 1, [Pointer("m_pCrv")], []),
+                new(3, "FamInstCurveDriver", 2, 1, [], []),
+                new(4, "GLine", 5, 1, [Reals("m_origin", 3), Reals("m_dirVec", 3)], []),
+                new(5, "GCurve", 0, 1, [Reals("m_endParams", 2)], []),
+            ],
+        };
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream);
+        writer.Write((ushort)1);
+        writer.Write(1u); writer.Write((ushort)3);
+        writer.Write(2u); writer.Write((ushort)4);
+        foreach (double value in new[] { start, end, 0d, 0d, 10d, 0.8, 0d, 0.6 }) writer.Write(value);
+        byte[] block = stream.ToArray();
+        var reader = new WideNativeParams(schema, captureSceneMetadata: true);
+        var walk = reader.Walker.Run(block, 0, block.Length, 1);
+        Assert.True(walk.Exact, walk.Error);
+        var state = new ParsingState();
+        state.NativeParams[Instance] = reader.Build(walk, 1)!;
+        state.ElemClassIdx[Instance] = 1;
+        var beam = new Element
+        {
+            Id = Instance, NativeRootClassName = "FamilyInstance", CategoryId = (int)BuiltInCategory.OST_StructuralFraming,
+            NativeStructuralType = 1, RegenOnlyParents = [Level],
+        };
+        ElementBuilder.ApplyNativeParams(new RevitFileInfo { Elements = [beam] }, state);
+        var values = Read(beam);
+        Assert.Equal(startOffset, values.GetValueOrDefault("Start Level Offset"));
+        Assert.Equal(endOffset, values.GetValueOrDefault("End Level Offset"));
+        Assert.Equal(startOffset != null && endOffset != null, beam.CurveDriverLineZ.HasValue);
+    }
+
+    [Theory]
     [InlineData("Family", "Panel : 600 mm")]
     // the id names an element that is not a family
     [InlineData("Level", null)]
