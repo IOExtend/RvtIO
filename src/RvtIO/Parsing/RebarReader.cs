@@ -153,7 +153,8 @@ internal static partial class RebarReader
             "JoistSystem" => field.Name == "m_symbolId",
             "HeldBeam" => field.Name is "m_existingBeamId" or "m_beamDeleted",
             "ForgeTypeId" => field.Name == "m_typeId",
-            "FillPattern" or "RefTableElem" => field.Name == "m_name",
+            "FillPattern" => field.Name == "m_name" || field is { Name: "m_grids" or "m_gridsArr", Type: 14, Mods: 0x51 },
+            "RefTableElem" => field.Name == "m_name",
             "RebarRoundingDataItem" => field.Name is "m_totalLengthRounding" or "m_totalLengthRoundingMethod",
             "RbsPipeSettingsElem" => field.Name is "m_bPipeUseAnnoScaleFor1LineFittings" or "m_dPipeFittingAnnotationSize",
             "RbsDuctSettingsElem" => field.Name == "m_dDuctFittingAnnotationSize",
@@ -172,7 +173,7 @@ internal static partial class RebarReader
     }
 
     internal static WideBlockWalker CreateWalker(SchemaDocument schema, ElementIdMap? ids = null) =>
-        new(schema, Key, ["ClassificationEntry", "FillGrid"], captureRootPointers: true, ids: ids);
+        new(schema, Key, ["ClassificationEntry"], captureRootPointers: true, ids: ids);
 
     /// <summary>The entries of an assembly code table. Copies or tables that give a code different descriptions
     /// leave it null: which one is current is not known.</summary>
@@ -185,14 +186,20 @@ internal static partial class RebarReader
     }
 
     /// <summary>The text Revit shows for a fill pattern: its name, or the solid fill for a pattern without line grids.
-    /// Copies that disagree leave it null.</summary>
-    internal static void AddFillPatternCaption(Dictionary<int, string?> captions, int id, WideBlockWalker.Walk pattern)
+    /// Copies that disagree or have an unread grid array leave it null.</summary>
+    internal static void AddFillPatternCaption(Dictionary<int, string?> captions, int id, WideBlockWalker walker, WideBlockWalker.Walk pattern)
     {
         var names = pattern.Captures.Where(c => c.Key == "FillPattern.m_name").Take(2).ToArray();
-        if (names is not [{ Text: { } name }]) return;
-        // the walk records nothing but the line grids of a pattern
-        if (pattern.Records.Count == 0) name = "<Solid fill>";
-        captions[id] = captions.TryGetValue(id, out var prior) && prior != name ? null : name;
+        if (names is not [{ Text: { } name, QueueIndex: var owner }]) return;
+        var counts = pattern.Captures.Where(c => c.QueueIndex == owner && c.Kind == WideBlockWalker.CaptureKind.Integer
+            && c.Key is "FillPattern.m_grids#" or "FillPattern.m_gridsArr#").Take(2).ToArray();
+        string? caption = null;
+        // Null slots do not queue a grid. Match the decoded grids of this array to its stored count.
+        if (counts is [{ Integer: var count, Field: var field }] && pattern.QueueLinks is { } links
+            && count == Enumerable.Range(0, links.Count).Count(i => links[i].Parent == owner && links[i].Field == field
+                && walker.Class(pattern.Queue[i])?.Name == "FillGrid"))
+            caption = count == 0 ? "<Solid fill>" : name;
+        captions[id] = captions.TryGetValue(id, out var prior) && prior != caption ? null : caption;
     }
 
     /// <summary>The name of a key schedule row, which is what a parameter referring to the row shows. Copies that disagree
@@ -306,8 +313,8 @@ internal static partial class RebarReader
             }
             if (cls == fillPattern)
             {
-                var pattern = walker.Run(data, offset, size, cls);
-                if (pattern.Exact) AddFillPatternCaption(reinforcement.FillPatternCaptions, (int)id, pattern);
+                var pattern = walker.Run(data, offset, size, cls, trackQueueLinks: true);
+                if (pattern.Exact) AddFillPatternCaption(reinforcement.FillPatternCaptions, (int)id, walker, pattern);
                 return;
             }
             if (cls == keyEntry)

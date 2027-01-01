@@ -21,14 +21,6 @@ public class SceneTableParametersTests
         return walk;
     }
 
-    private static WideBlockWalker.Walk Named(string key, string name, int grids = 0)
-    {
-        var walk = new WideBlockWalker.Walk();
-        walk.Captures.Add(new(key, WideBlockWalker.CaptureKind.Text, 0, 0, name, true, -1, "", ""));
-        for (int i = 0; i < grids; i++) walk.Records.Add((1, i, new()));
-        return walk;
-    }
-
     [Fact]
     public void AssemblyCodes_ThatDisagreeHaveNoDescription()
     {
@@ -40,16 +32,15 @@ public class SceneTableParametersTests
     }
 
     [Fact]
-    public void FillPattern_WithoutGridsIsTheSolidFill()
+    public void FillPatterns_ThatDisagreeStayWithoutACaption()
     {
         var captions = new Dictionary<int, string?>();
-        RebarReader.AddFillPatternCaption(captions, 1, Named("FillPattern.m_name", "Full"));
-        RebarReader.AddFillPatternCaption(captions, 2, Named("FillPattern.m_name", "Crosshatch", grids: 2));
-        RebarReader.AddFillPatternCaption(captions, 3, Named("FillPattern.m_name", "Old", grids: 1));
-        RebarReader.AddFillPatternCaption(captions, 3, Named("FillPattern.m_name", "New", grids: 1));
-        Assert.Equal("<Solid fill>", captions[1]);
-        Assert.Equal("Crosshatch", captions[2]);
-        Assert.Null(captions[3]);
+        ReadPatternCaption(captions, PatternBlock("Old", 1));
+        Assert.Equal("Old", captions[1]);
+        ReadPatternCaption(captions, PatternBlock("New", 1));
+        Assert.Null(captions[1]);
+        ReadPatternCaption(captions, PatternBlock("Old", 1));
+        Assert.Null(captions[1]);
     }
 
     private static List<(string Name, string Text)> Read(Parameter parameter, string definitionClass = "ParamElemRefTableEntry")
@@ -127,7 +118,7 @@ public class SceneTableParametersTests
     private static SchemaField Field(string name, byte type, byte mods = 0, int? reference = null) =>
         new(name, type, mods, 0, null, reference, null, null);
 
-    private static SchemaDocument Schema() => new()
+    private static SchemaDocument Schema(string? gridField = "m_grids") => new()
     {
         Classes =
         [
@@ -142,7 +133,7 @@ public class SceneTableParametersTests
             new(KeyEntry, "KeyBasedTreeEntry", 0, 1, [Field("m_key", 8, 0x60)], []),
             new(CodeEntry, "ClassificationEntry", KeyEntry, 1, [Field("m_description", 8, 0x60)], []),
             new(PatternElement, "FillPatternElem", ElementBase, 1, [Field("m_pPattern", 14, 1)], []),
-            new(Pattern, "FillPattern", 0, 1, [Field("m_name", 8, 0x60), Field("m_grids", 14, 0x51)], []),
+            new(Pattern, "FillPattern", 0, 1, gridField != null ? [Field("m_name", 8, 0x60), Field(gridField, 14, 0x51)] : [Field("m_name", 8, 0x60)], []),
             new(Grid, "FillGrid", 0, 1, [Field("m_angle", 7)], []),
             new(KeyRow, "RefTableElem", ElementBase, 1, [Field("m_name", 8, 0x60)], []),
             .. new[] { "Rebar", "RebarSystem", "RebarInSystem", "RebarBarType", "ReinforcementSettings", "RebarShape",
@@ -169,22 +160,31 @@ public class SceneTableParametersTests
         Text(w, code); Text(w, description);
     });
 
-    private static byte[] PatternBlock(string name, int grids) => Block(PatternElement, w =>
+    private static byte[] PatternBlock(string name, int? grids, int missing = 0) => Block(PatternElement, w =>
     {
         Pointer(w, Pattern);
         Text(w, name);
-        w.Write(grids);
-        for (int i = 0; i < grids; i++) Pointer(w, Grid);
-        for (int i = 0; i < grids; i++) w.Write(0d);
+        if (grids is not int count) return;
+        w.Write(count);
+        for (int i = 0; i < missing; i++) w.Write(0u);
+        for (int i = missing; i < count; i++) Pointer(w, Grid);
+        for (int i = missing; i < count; i++) w.Write(0d);
     });
 
     private static byte[] RowBlock(string name) => Block(KeyRow, w => Text(w, name));
 
-    private static WideBlockWalker.Walk Walked(byte[] block)
+    private static WideBlockWalker.Walk Walked(byte[] block, WideBlockWalker? walker = null)
     {
-        var walk = RebarReader.CreateWalker(Schema()).Run(block, 0, block.Length, BitConverter.ToUInt16(block));
+        walker ??= RebarReader.CreateWalker(Schema());
+        var walk = walker.Run(block, 0, block.Length, BitConverter.ToUInt16(block), trackQueueLinks: true);
         Assert.True(walk.Exact, walk.Error);
         return walk;
+    }
+
+    private static void ReadPatternCaption(Dictionary<int, string?> captions, byte[] block, string? gridField = "m_grids")
+    {
+        var walker = RebarReader.CreateWalker(Schema(gridField));
+        RebarReader.AddFillPatternCaption(captions, 1, walker, Walked(block, walker));
     }
 
     [Fact]
@@ -196,12 +196,17 @@ public class SceneTableParametersTests
     }
 
     [Theory]
-    [InlineData(1, "Crosshatch")]
-    [InlineData(0, "<Solid fill>")]
-    public void WalkedFillPattern_IsNamedByItsLineGrids(int grids, string expected)
+    [InlineData(2, 0, "Crosshatch")]
+    [InlineData(0, 0, "<Solid fill>")]
+    [InlineData(1, 1, null)]
+    [InlineData(2, 1, null)]
+    [InlineData(null, 0, null)]
+    [InlineData(0, 0, "<Solid fill>", "m_gridsArr")]
+    [InlineData(1, 0, "Crosshatch", "m_gridsArr")]
+    public void WalkedFillPattern_IsNamedByItsLineGrids(int? grids, int missing, string? expected, string gridField = "m_grids")
     {
         var captions = new Dictionary<int, string?>();
-        RebarReader.AddFillPatternCaption(captions, 1, Walked(PatternBlock("Crosshatch", grids)));
+        ReadPatternCaption(captions, PatternBlock("Crosshatch", grids, missing), grids.HasValue ? gridField : null);
         Assert.Equal(expected, captions.GetValueOrDefault(1));
     }
 
