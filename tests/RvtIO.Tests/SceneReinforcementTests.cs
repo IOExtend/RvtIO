@@ -97,6 +97,15 @@ public class SceneReinforcementTests
     }
 
     [Fact]
+    public void AVaryingSetWhoseStepsIgnoreItsBarTransformsIsKeptButNotDrawn()
+    {
+        var bar = RebarReader.ReadHeld(Varying(), stepsWhenEmpty: true)[(0, 1)];
+        Assert.True(bar.Unplaced);
+        Assert.Null(RebarReader.SolveShapeDriven(bar, Straight, [], Kind0, 0.1));
+        Assert.Equal([2.0, 3.0, 4.0], bar.PerBar!.Select(values => values.Doubles[values.Index[100]]));
+    }
+
+    [Fact]
     public void AVaryingSetGivesEachBarItsOwnValuesAndTheLastFrame()
     {
         var bar = RebarReader.ReadHeld(Varying(), stepsWhenEmpty: true)[(0, 1)];

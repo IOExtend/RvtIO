@@ -274,8 +274,12 @@ internal static partial class RebarReader
         }
         void Number(BuiltInParameter parameter, string field)
         {
+            // the body of the type holds the value the record stores; it replaces one the store listed for the same parameter
             if (RealOf(root, "RebarBarType." + field) is double number && double.IsFinite(number) && number > 0)
+            {
+                result.RemoveAll(value => value.ParameterId == (int)parameter);
                 result.Add(new((int)parameter, Model.StorageType.Double, number));
+            }
         }
         void Whole(BuiltInParameter parameter, string field, Model.StorageType type)
         {
@@ -800,8 +804,14 @@ internal static partial class RebarReader
         // bars of varying length are not given to the exports
         var sceneBars = new Dictionary<uint, RebarBars>();
         foreach (var (id, bar) in pending)
+        {
             if (bar.PerBar != null && !readSceneBars) continue;
-            else if (Solve(bar) is { } solved) (bar.PerBar == null ? result : sceneBars).TryAdd(id, solved);
+            if (Solve(bar) is { } solved) (bar.PerBar == null ? result : sceneBars).TryAdd(id, solved);
+            // the checked values of an instance stay with it where its shape cannot be drawn: the scene lists them without bars
+            else if (bar.Values != null && readSceneBars)
+                sceneBars.TryAdd(id, new RebarBars(bar.BarTypeId, 0, bar.PerBar == null ? bar.BarLength : null, [], ShapeId: bar.ShapeId,
+                    InAssembly: bar.InAssembly) { SetValues = bar.Values });
+        }
         // the items of a container that can be solved; their bar types come with the pass, like those of the other bars. They are in the
         // coordinates of the host instance, so a container whose host has no frame is not written.
         var hostFrames = ReadHostFrames(walker, streams, framed, schema, containers.Values.Select(c => (uint)c.HostId).ToHashSet(), ids);
@@ -827,14 +837,15 @@ internal static partial class RebarReader
             bool only = barsOfSystem[systemId] == 1;
             if (held.TryGetValue(((uint)systemId, layerIndex, index), out var heldBar))
             {
-                if (Solve(heldBar) is { } solvedHeld)
+                if (HeldBy(heldBar, id) && Solve(heldBar) is { } solvedHeld)
                     result.TryAdd(id, solvedHeld with { SystemId = systemId, ShapeName = null, InAssembly = inAssembly, OnlyBarOfSystem = only });
                 continue;
             }
             if (!layers.TryGetValue((uint)systemId, out var found) || layerIndex < 0 || layerIndex >= found.Count) continue;
             var layer = found[layerIndex];
-            if (CutMemberBars(layer, heldCounts.GetValueOrDefault(((uint)systemId, layerIndex)),
-                sceneHeld.TryGetValue(((uint)systemId, layerIndex, index), out var cutBar) ? Solve(cutBar) : null) is { } cutBars)
+            // a held instance that names another member is not this member's
+            var cutBar = sceneHeld.TryGetValue(((uint)systemId, layerIndex, index), out var heldCut) && HeldBy(heldCut, id) ? heldCut : null;
+            if (CutMemberBars(layer, heldCounts.GetValueOrDefault(((uint)systemId, layerIndex)), cutBar != null ? Solve(cutBar) : null) is { } cutBars)
                 sceneBars.TryAdd(id, cutBars with { SystemId = systemId, ShapeName = null, InAssembly = inAssembly, OnlyBarOfSystem = only });
             // the cut instances of the layer are the ones exported; the uncut instances are those of a layer nothing cut
             var cut = layer.Cuts != null && index >= 0 && index < layer.Cuts.Count && diameters.TryGetValue(layer.BarTypeId, out var barDiameters)

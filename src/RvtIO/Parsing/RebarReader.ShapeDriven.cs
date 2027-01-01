@@ -63,6 +63,10 @@ internal static partial class RebarReader
         IReadOnlyList<(IReadOnlyDictionary<long, int> Index, IReadOnlyList<double> Doubles)>? PerBar = null)
     {
         internal RebarSetValues? Values { get; init; }
+        /// <summary>The bars of a varying set whose step placement would ignore their own transforms: they are kept for their values, not drawn.</summary>
+        internal bool Unplaced { get; init; }
+        /// <summary>The RebarInSystem a held instance names (HeldRebarInstance.m_rebarInSystemId); null when the record does not name one.</summary>
+        internal long? HeldMember { get; init; }
     }
 
     /// <summary>True when the queued objects from <paramref name="first"/> on are the constraints of the edges of a shape and their values
@@ -196,24 +200,31 @@ internal static partial class RebarReader
     /// the steps of its layout.</param>
     internal static Dictionary<(int Layer, int Index), PendingBar> ReadHeld(IEnumerable<WideBlockWalker.Capture> captures, bool stepsWhenEmpty = false)
     {
-        var groups = new List<(int Layer, int Index, int Queue, List<WideBlockWalker.Capture> Caps)>();
+        var groups = new List<(int Layer, int Index, int Queue, List<WideBlockWalker.Capture> Caps, long? Member)>();
         long? index = null;
         bool closed = false;
         foreach (var c in captures)
         {
             if (c.Key == "HeldRebarInstanceKey.m_index") index = c.Integer;
-            else if (c.Key == "HeldRebarInstanceKey.m_layer" && index is long i) { groups.Add(((int)c.Integer, (int)i, c.QueueIndex, [])); index = null; closed = false; }
-            // the id of its RebarInSystem ends an instance: what follows the last one belongs to the step that holds them
-            else if (stepsWhenEmpty && c.Key == "HeldRebarInstance.m_rebarInSystemId") closed = true;
+            else if (c.Key == "HeldRebarInstanceKey.m_layer" && index is long i) { groups.Add(((int)c.Integer, (int)i, c.QueueIndex, [], null)); index = null; closed = false; }
+            // the id of its RebarInSystem names the member the instance holds; for Revit 2022 and later it also ends the instance
+            else if (c.Key == "HeldRebarInstance.m_rebarInSystemId" && groups.Count > 0 && !closed)
+            {
+                groups[^1] = groups[^1] with { Member = c.Integer };
+                if (stepsWhenEmpty) closed = true;
+            }
             else if (!closed && groups.Count > 0 && c.QueueIndex == groups[^1].Queue) groups[^1].Caps.Add(c);
         }
         var result = new Dictionary<(int, int), PendingBar>();
-        foreach (var (layer, held, _, caps) in groups)
+        foreach (var (layer, held, _, caps, member) in groups)
             // the instances of Revit 2020 and 2021 go to the exports, which are not given bars of varying length
             if (ReadPending(caps, false, stepsWhenEmpty: stepsWhenEmpty) is { } bar && (stepsWhenEmpty || bar.PerBar == null))
-                result.TryAdd((layer, held), bar with { Held = true });
+                result.TryAdd((layer, held), bar with { Held = true, HeldMember = member });
         return result;
     }
+
+    /// <summary>True when a held instance belongs to the member: it names no other RebarInSystem.</summary>
+    internal static bool HeldBy(PendingBar held, uint member) => held.HeldMember is not { } named || named == member;
 
     /// <param name="containerItem">The item of a RebarContainer: one bar at the position of the shape frame (the position arrays hold nothing).</param>
     private static PendingBar? ReadPending(List<WideBlockWalker.Capture> caps, bool inAssembly, bool containerItem = false, bool stepsWhenEmpty = false)
@@ -235,6 +246,8 @@ internal static partial class RebarReader
         if (ParameterValues(own) is not var (index, doubles)) return null;
         var trfs = Transforms(own);
         List<(IReadOnlyDictionary<long, int>, IReadOnlyList<double>)>? perBar = null;
+        List<double[]>? barTrfs = null;
+        bool unplaced = false;
         List<double[]>? frame;
         if (varying < 0)
         {
@@ -259,6 +272,7 @@ internal static partial class RebarReader
                 perBar.Add(values);
             }
             frame = [all[^1]];
+            barTrfs = all.GetRange(0, (int)count);
         }
         List<double[]> positions;
         List<long> included;
@@ -295,12 +309,15 @@ internal static partial class RebarReader
             stepped = true;
             // a bar moved on its own does not stand at its step
             if (stepsWhenEmpty && trfs.GetValueOrDefault("m_individualBarsTrf") is { } moved && !moved.TrueForAll(IsIdentity)) return null;
+            // the steps do not carry the placement of the varying bars: a bar moved by its own transform is kept for its values, not drawn
+            unplaced = barTrfs != null && !barTrfs.TrueForAll(IsIdentity);
         }
         if (stepped && included.Count != count || positions.Count != count || included.Count != 0 && included.Count != count) return null;
         return new PendingBar((int)barType, (int)shape, (int)hook0, (int)hook1, orient0, orient1, barLength,
             index, doubles, positions, included, frame[0], inAssembly, Stepped: stepped, PerBar: perBar)
         {
             Values = ReadSetValues(caps),
+            Unplaced = unplaced,
         };
     }
 
@@ -361,6 +378,7 @@ internal static partial class RebarReader
     /// the bar steps themselves and move it once (<see cref="RebarBars.ModelPaths"/> always holds the single move).</summary>
     internal static RebarBars? SolveShapeDriven(PendingBar bar, ShapeDefinition shape, Dictionary<int, HookKind> hookKinds, BarKind barKind, double diameter)
     {
+        if (bar.Unplaced) return null;
         var first = bar.PerBar == null ? SolveBar(bar, bar.ParameterIndex, bar.Doubles, shape, hookKinds, barKind, diameter) : null;
         if (bar.PerBar == null && first == null) return null;
         var bars = new List<IReadOnlyList<RebarSegment>>();
