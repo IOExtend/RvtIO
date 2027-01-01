@@ -794,7 +794,11 @@ internal static class FamilyCombine
             {
                 List<(double X, double Y)>[] rings = [.. region.Holes.Prepend(region.Outer).Select(ring => ring.ConvertAll(point => Project(frame, point)))];
                 int piece = split.Pieces.Keys.Append(-1).First(piece => piece < 0 || Alike(rings, split.Graph.Loops(piece)));
-                if (piece >= 0) regions[piece] = region.MaterialId;
+                if (piece >= 0)
+                {
+                    // Two stored outlines may repeat evidence, but cannot assign different materials to one piece.
+                    if (!regions.TryAdd(piece, region.MaterialId) && regions[piece] != region.MaterialId) return null;
+                }
                 // One that looks as its face does is of a splitter no mark names, and a face of two outlines has the regions of both on each.
                 else if (materialOf(Meshes.ElementMeshes.Finished(face, region.MaterialId)) != materialOf(face) && (Inner(rings) is not { } middle || GeTess.InsideEvenOdd(middle, [.. (face.InnerVertices ?? []).Prepend(face.OuterVertices!)
                              .Select(ring => ring.ConvertAll(point => Project(frame, point)))]))) return null;

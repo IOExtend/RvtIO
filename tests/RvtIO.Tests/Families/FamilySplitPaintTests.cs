@@ -490,6 +490,17 @@ public class FamilySplitPaintTests
         Assert.Null(Told(Frame(false, [(5, [0])]), Top((5, above))));
     }
 
+    [Fact]
+    public void ConflictingMaterialsForOneSavedPieceAreRefusedInEitherOrder()
+    {
+        var model = Frame(false, [(Paint, [0])]);
+        var above = Rectangle(0, 1, 4, 2);
+
+        Assert.Null(Told(model, Top((7, above), (Paint, above))));
+        Assert.Null(Told(model, Top((Paint, above), (7, above))));
+        Assert.NotNull(Told(model, Top((Paint, above), (Paint, above))));
+    }
+
     // A relation leaves the line a place: the type is refused, as a form with one is.
     [SkippableFact]
     public void ALineNothingPlacesIsRefusedAsInCSharp()
