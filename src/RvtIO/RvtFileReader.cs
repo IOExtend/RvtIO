@@ -341,6 +341,7 @@ public partial class RvtFileReader
             NativeParams = new(chunks.Store),
             KeepExportProvenance = _options.ArchiveSceneGeometry == null,
             SceneOnly = _options.SceneOnly,
+            ReadSceneTables = _options.ReadSceneHostQuantities,
             ArchiveSceneParameters = _options.ArchiveSceneParameters,
             OwnPartitionWallParts = ownPartitionWallParts,
             TfClassSchemas = tfSchemas ?? new(),
@@ -1911,7 +1912,7 @@ public partial class RvtFileReader
         if ((wideSchema ?? FileSchema.Read(root)) is not { } schema) return;
         var reinforcement = RebarReader.Read(partitionStreams, schema, state.AllKnownIds, EntitySchemaReader.Read(root, schema.Document), passUnknownEntities: true,
             framed: framedStreams, ids: state.ElementIds, collectPrintGraphics: state.CollectPrintGraphics,
-            readSceneTables: state.SceneOnly);
+            readSceneTables: state.ReadSceneTables);
         foreach (var (id, bars) in reinforcement.Bars) state.RebarBars[id] = bars;
         foreach (var (id, plane) in reinforcement.AreaPlanes) state.AreaReinforcementPlanes[id] = plane;
         foreach (var (id, showPatterns) in reinforcement.WireframePlans) state.WireframePlans[id] = showPatterns;
