@@ -3053,6 +3053,32 @@ public class FamilyModelBuilderTests
         }).Refusal);
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(2 * Math.PI)]
+    public void AClosedProfileArcKeepsItsCentreWhenItsDiameterChanges(double endAngle)
+    {
+        var disc = SyntheticArcs.ClosedDisc();
+        var whole = disc.Lines[0];
+        var records = disc with
+        {
+            Lines = [whole with { Arc = whole.Arc! with { EndAngle = endAngle } }, .. disc.Lines.Skip(1)],
+            Dimensions = [.. disc.Dimensions.Where(dimension => dimension.Id is not (30 or 31))],
+            Referrers = [.. disc.Referrers.Where(referrer => referrer.RecordId != 30)],
+        };
+        var (model, refusal) = FamilyModelBuilder.Build(records);
+        Assert.Null(refusal);
+        foreach (double diameter in new[] { 2.0, 3.0 })
+        {
+            var solution = FamilySolver.Solve(model!, new Dictionary<long, double> { [Height] = 2, [102] = diameter });
+            Assert.Null(solution.Refusal);
+            var segment = Assert.IsType<FamilyArcSegment>(model!.Extrusions[0].Arcs![0][0]);
+            Assert.Equal(0, solution.Positions![segment.CenterU], 9);
+            Assert.Equal(0, solution.Positions[segment.CenterV], 9);
+            Assert.Equal(diameter / 2, solution.Positions[segment.Radius], 9);
+        }
+    }
+
     // A blend between two circles, each drawn as its halves: the edge along the side ends where a circle is split, a radius
     // from the centre along x, and a reference line aligned there follows.
     [Theory]

@@ -8665,7 +8665,7 @@ internal static class FamilyModelBuilder
         // is that circle alone: its centre and the quadrant points the radius puts from it. Null for any other group.
         private List<int>? CircleCentre(List<int> group, int oldest)
         {
-            if (!_lines.TryGetValue(oldest, out var circle) || circle.Arc is not { } arc || arc.StartAngle != arc.EndAngle
+            if (!_halved.Contains(oldest) || !_lines.TryGetValue(oldest, out var circle) || circle.Arc == null
                 || !(records.RadialDimensions ?? []).Any(radial => radial.Arc.ElementId == oldest && radial.ParameterId != -1 && !radial.Driven)
                 || !_keys.TryGetValue(("radius", circle.CircleId ?? circle.Id), out int radius)) return null;
             var quadrants = _equations.Where(equation => equation.Terms.Count == 3 && Root(equation.Terms[2].Node) == Root(radius)).ToList();
