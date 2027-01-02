@@ -847,11 +847,22 @@ namespace RvtIO.Model
         /// <summary>"Line" or "Arc".</summary>
         public string CurveType { get; set; } = "Line";
 
+        // Distinguish an explicit null from an omitted point without allocating a default array on construction.
+        private static readonly double[] UnknownEndpoint = new double[0];
+
         /// <summary>Start point [x, y, z] in feet (world coordinates).</summary>
-        public double[] StartPoint { get => field ??= new double[3]; set; }
+        public double[] StartPoint
+        {
+            get => ReferenceEquals(field, UnknownEndpoint) ? null! : field ??= new double[3];
+            set => field = value ?? UnknownEndpoint;
+        }
 
         /// <summary>End point [x, y, z] in feet (world coordinates).</summary>
-        public double[] EndPoint { get => field ??= new double[3]; set; }
+        public double[] EndPoint
+        {
+            get => ReferenceEquals(field, UnknownEndpoint) ? null! : field ??= new double[3];
+            set => field = value ?? UnknownEndpoint;
+        }
 
         /// <summary>Direction vector [x, y, z] (unit, world coordinates). For lines only. The object never changes and can be shared
         /// by many curves; <see cref="DirectionVector.ToArray"/> gives a copy to change.</summary>

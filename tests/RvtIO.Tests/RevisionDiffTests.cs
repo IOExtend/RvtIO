@@ -99,6 +99,37 @@ public class RevisionDiffTests
         return RvtDocument.FromInfo(info);
     }
 
+    [Fact]
+    public void OmittedCurveEndpointsDefaultToZeroButExplicitNullEndpointsStayUnknown()
+    {
+        var omitted = JsonSerializer.Deserialize<LocationCurve>("{}")!;
+        Assert.Equal([0d, 0d, 0d], omitted.StartPoint);
+        Assert.Equal([0d, 0d, 0d], omitted.EndPoint);
+        var other = new LocationCurve();
+        omitted.StartPoint[0] = 1;
+        Assert.Equal(0, omitted.EndPoint[0]);
+        Assert.Equal(0, other.StartPoint[0]);
+        omitted.StartPoint[0] = 0;
+
+        var unknown = JsonSerializer.Deserialize<LocationCurve>("""{"StartPoint":null,"EndPoint":null}""")!;
+        using var serialized = JsonDocument.Parse(JsonSerializer.Serialize(unknown));
+        Assert.Equal(JsonValueKind.Null, serialized.RootElement.GetProperty("StartPoint").ValueKind);
+        Assert.Equal(JsonValueKind.Null, serialized.RootElement.GetProperty("EndPoint").ValueKind);
+        other.StartPoint = other.EndPoint = null!;
+        Assert.Null(other.StartPoint);
+        Assert.Null(other.EndPoint);
+
+        RvtDocument Revision(LocationCurve curve) => BuildDoc(ProjectGuidA,
+        [
+            new Element
+            {
+                Id = 100, UniqueId = "uid-curve-owner", Location = curve,
+                Transform = new InstanceTransform { Origin = [2, 0, 0], BasisX = [1, 0, 0], BasisY = [0, 1, 0], BasisZ = [0, 0, 1] },
+            },
+        ]);
+        Assert.NotNull(Assert.Single(RvtRevisionDiffer.Compare(Revision(unknown), Revision(omitted)).Modified).PlacementChange);
+    }
+
     private static List<double[]> Square(double x, double y, double size) =>
         [[x, y, 0], [x + size, y, 0], [x + size, y + size, 0], [x, y + size, 0]];
 
