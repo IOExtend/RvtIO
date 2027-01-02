@@ -266,6 +266,26 @@ public class HostSolidTests
     }
 
     [Theory]
+    [InlineData(false, "7.43224 m²", 74)]
+    [InlineData(true, null, 73)]
+    public void AnObliqueCornerCutDoesNotCompleteAnOtherwiseRecessedWall(bool clipped, string? area, double volume)
+    {
+        (double X, double Y)[] outline = [.. clipped ? new[] { (0d, 0.25), (1d, 0d) } : [(0d, 0d)],
+            (10, 0), (10, 1), (7, 1), (7, 0.75), (4, 0.75), (4, 1), (0, 1)];
+        var wall = Measure("SWall", SteppedWall(false, outline: outline), width: 1, hasDriveLine: true,
+            cutout: true, category: BuiltInCategory.OST_Walls);
+        Assert.Equal(volume, wall.SolidSizes!.Volume!.Value, 6);
+        wall.SerializedCreatedPhaseId = 9;
+        wall.Parameters = [new Parameter { Id = (int)BuiltInParameter.PHASE_CREATED, Value = 9 }];
+        var document = RvtDocument.FromInfo(new RevitFileInfo { Elements = [wall], Metadata = new() { RevitVersion = "2022" } });
+        var scene = IOScene.SceneJson.Read(IOScene.SceneJson.Write(RvtSceneReader.Read(document, new() { ModelKey = "m" }).Document));
+        var product = Assert.Single(scene.Elements);
+        var instance = Assert.Single(scene.PropertySets, set => set.Key == "revit:instance" && product.PropertySetIds.Contains(set.Id));
+        Assert.Contains(instance.Properties, property => property.Name == "Volume");
+        Assert.Equal(area, instance.Properties.SingleOrDefault(property => property.Name == "Area")?.Value.Text);
+    }
+
+    [Theory]
     [InlineData(null, "7.43224 m²", 70)]
     [InlineData(false, null, 66)] // an explicit inner ring on each side
     [InlineData(true, null, 66)]  // the same sides separated into patches

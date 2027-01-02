@@ -570,8 +570,7 @@ internal static partial class ElementBuilder
         double larger = Math.Max(wall.Low, wall.High);
         bool uneven = evenSidesOnly && Math.Abs(wall.High - wall.Low) > 1e-6;
         if (uneven && (axis == null || !cutsKnown)) return null;
-        // An oblique vertical face is neither a side nor an end of the wall, so no side plane covers its whole side, and a
-        // V-shaped recess would leave its faces out of the sides. Only a shaft may have one: its corners are the mouths of its holes.
+        // An oblique vertical face may be an end or a shaft; otherwise a side plane can miss part of the side.
         var mouths = new List<double[]>();
         foreach (var face in drawn)
             if (face.InnerVertices is { } holes && BrepMeasures.FaceUnitNormal(face) is { } up && Math.Abs(up[2]) > 1 - 1e-6)
@@ -580,17 +579,58 @@ internal static partial class ElementBuilder
             && Math.Abs(mouth[1] - point[1]) <= 1e-6 && Math.Abs(mouth[2] - point[2]) <= 1e-6));
         double[] alongEnd = axis is { } lineAxis ? [lineAxis.X, lineAxis.Y] : [-wall.Direction[1], wall.Direction[0]];
         double Run(double[] point) => point[0] * alongEnd[0] + point[1] * alongEnd[1];
+        double Across(double[] point) => point[0] * wall.Direction[0] + point[1] * wall.Direction[1];
         double runLow = double.PositiveInfinity, runHigh = double.NegativeInfinity;
+        long endWork = 0;
         foreach (var face in drawn)
+        {
+            endWork += face.OuterVertices!.Count;
             foreach (var point in face.OuterVertices!) (runLow, runHigh) = (Math.Min(runLow, Run(point)), Math.Max(runHigh, Run(point)));
+        }
+        long remainingEndWork = 1_000_000;
         foreach (var face in drawn)
         {
             if (BrepMeasures.FaceUnitNormal(face) is not { } normal) return null;
             if (Math.Abs(normal[2]) > 1e-6 || IsParallel(normal, wall.Direction) || IsParallel(normal, alongEnd)) continue;
-            // A mitred end is oblique too, but it reaches one end of the body.
-            if (face.OuterVertices!.Exists(point => Math.Abs(Run(point) - runLow) <= 1e-6 || Math.Abs(Run(point) - runHigh) <= 1e-6)) continue;
             if (OfShaft(face)) continue;
+            if (endWork > remainingEndWork) return null;
+            remainingEndWork -= endWork;
+            if (ClosesEnd(face, normal)) continue;
             return null;
+        }
+
+        bool ClosesEnd(GeoFace face, double[] normal)
+        {
+            const double tolerance = 1e-6;
+            var loop = face.OuterVertices!;
+            double start = loop.Min(Run), end = loop.Max(Run);
+            bool atStart = start <= runLow + tolerance;
+            if (atStart == (end >= runHigh - tolerance)) return false;
+            double low = loop.Min(Across), high = loop.Max(Across);
+            double Boundary(double[] point) => atStart ? end - Run(point) : Run(point) - start;
+            var origin = loop[0];
+            double sign = Math.Sign(normal[0] * alongEnd[0] + normal[1] * alongEnd[1]) * (atStart ? -1 : 1);
+
+            // A mitre supports the wall on its inward side. Even where a step meets the mitre, no wall in the
+            // end zone may extend past the face's width: a bevel on one corner leaves a separate end beside it.
+            foreach (var other in drawn)
+            {
+                var ring = other.OuterVertices!;
+                var previous = ring[^1];
+                double from = Boundary(previous);
+                foreach (var point in ring)
+                {
+                    if (sign * (normal[0] * (point[0] - origin[0]) + normal[1] * (point[1] - origin[1])) > tolerance) return false;
+                    double to = Boundary(point);
+                    if (to > tolerance && Outside(Across(point))) return false;
+                    if ((from > tolerance) != (to > tolerance)
+                        && Outside(Across(previous) + (Across(point) - Across(previous)) * ((tolerance - from) / (to - from)))) return false;
+                    (previous, from) = (point, to);
+                }
+            }
+            return true;
+
+            bool Outside(double offset) => offset < low - tolerance || offset > high + tolerance;
         }
 
         bool stepped = wall.Planes != 2;
@@ -621,7 +661,7 @@ internal static partial class ElementBuilder
 
             // A side is complete when every step of the wall looks away from it, and then its plane covers the whole side.
             // Steps that look both ways leave neither side complete; a shaft inside the thickness is no step of either.
-            double bottom = Across(wall.LowSide[0]), top = Across(wall.HighSide[0]);
+            double bottom = Across(wall.LowSide[0].OuterVertices![0]), top = Across(wall.HighSide[0].OuterVertices![0]);
             bool lowStepped = false, highStepped = false;
             long remainingRayWork = 1_000_000;
             foreach (var solid in geometry.BrepSolids!)
@@ -644,8 +684,11 @@ internal static partial class ElementBuilder
                     };
                     crossed.Add(seen);
                     vertices += seen.OuterVertices.Count + (seen.InnerVertices?.Sum(loop => loop.Count) ?? 0);
-                    if (IsParallel(normal, wall.Direction) && Across(face) > bottom + 1e-6 && Across(face) < top - 1e-6
-                        && !OfShaft(face)) steps.Add(seen);
+                    if (IsParallel(normal, wall.Direction))
+                    {
+                        double offset = Across(face.OuterVertices![0]);
+                        if (offset > bottom + 1e-6 && offset < top - 1e-6 && !OfShaft(face)) steps.Add(seen);
+                    }
                 }
                 // Bound the ray tests, as for the caps of a stepped slab.
                 if (steps.Count > 0 && vertices > remainingRayWork / steps.Count) return null;
@@ -659,8 +702,6 @@ internal static partial class ElementBuilder
             }
             bool lowComplete = !lowStepped && wall.Low >= larger, highComplete = !highStepped && wall.High >= larger;
             return lowComplete || highComplete ? (larger, false) : null;
-
-            double Across(GeoFace face) => face.OuterVertices![0][0] * wall.Direction[0] + face.OuterVertices[0][1] * wall.Direction[1];
 
             // Along the wall, up, and across it: the height a ray of LooksUp rises to is the offset from the low side.
             double[] Seen(double[] point) => [point[1] * wall.Direction[0] - point[0] * wall.Direction[1], point[2],
