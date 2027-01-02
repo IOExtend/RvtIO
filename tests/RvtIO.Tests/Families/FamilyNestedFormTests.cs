@@ -878,11 +878,12 @@ public class FamilyNestedFormTests
     // The loaded family's top edge is a quarter of an ellipse: the host holds the instance, which its saved type resizes, as faces
     // of that ellipse cut into pieces, with no exact surface; a face between the same two rims that is straight is a cone.
     // The file says of its patches that they are curved.
-    private static RvtDocument ResizedEllipse(int pieces, bool curved = true)
+    private static RvtDocument ResizedEllipse(int pieces, bool curved = true, bool atSavedRadius = false)
     {
         var loaded = SyntheticRevolution.Ellipsed();
         loaded = loaded with { Revolutions = [loaded.Revolutions![0] with { Id = Form }] };
-        var document = Host(loaded, null, 2, [Number(102, 0.5), Number(103, 0.3)], [Type(radius: 3), Type(radius: 2.5)]);
+        double radius = atSavedRadius ? 2 : 3;
+        var document = Host(loaded, null, 2, [Number(102, 0.5), Number(103, 0.3)], [Type(radius), Type(radius: 2.5)]);
         var (model, _) = FamilyModelBuilder.Build(loaded);
         var revolution = Assert.Single(model!.Revolutions);
         var cut = revolution with
@@ -890,7 +891,7 @@ public class FamilyNestedFormTests
             Arcs = [.. revolution.Arcs!.Select(loop => (IReadOnlyList<FamilyArcSegment?>)[.. loop.Select(arc => arc is { } one
                 ? one with { Facets = pieces } : (FamilyArcSegment?)null)])],
         };
-        var positions = FamilySolver.Solve(model, new Dictionary<long, double> { [Width] = 3, [Height] = 2, [102] = 0.5, [103] = 0.3 }).Positions!;
+        var positions = FamilySolver.Solve(model, new Dictionary<long, double> { [Width] = radius, [Height] = 2, [102] = 0.5, [103] = 0.3 }).Positions!;
         var geometry = document.GetElement(Instance)!.Geometry!;
         geometry.Faces.Clear();
         var keys = new List<FamilyFaceKey>();
@@ -899,7 +900,7 @@ public class FamilyNestedFormTests
         double[] centre = new double[3];
         (centre[across], centre[normal]) = (positions[revolution.AxisPosition], positions[revolution.PlanePosition]);
         double[] Along(int i) => [.. Enumerable.Range(0, 3).Select(c => c == i ? 1.0 : 0)];
-        var round = ExactSurface.Cylinder([.. centre.Select((c, i) => c + Origin[i])], Along(across), Along(normal), Along(axis), 3);
+        var round = ExactSurface.Cylinder([.. centre.Select((c, i) => c + Origin[i])], Along(across), Along(normal), Along(axis), radius);
         // Side 1 of the profile is the straight side, a cylinder the file stores with its surface; side 2 is the ellipse.
         geometry.Faces.AddRange(faces.Zip(keys, (face, key) =>
         {
@@ -908,6 +909,13 @@ public class FamilyNestedFormTests
             placed.CurvedSurface = curved && key is { Kind: FamilyFaceKind.Side, Segment: 1 or 2 };
             return placed;
         }));
+        if (atSavedRadius)
+        {
+            // The same loops in the loaded document and the host can match without a surface comparison.
+            var stored = document.GetElement(Form)!.Geometry!.Faces;
+            stored.Clear();
+            stored.AddRange(faces);
+        }
         return document;
     }
 
@@ -927,6 +935,16 @@ public class FamilyNestedFormTests
     public void AnEllipseTheHostStoresAsOneStraightPieceIsRefused()
     {
         Assert.Equal("saved-state-mismatch", ElementMeshes.ComputeFamilyType(ResizedEllipse(1), 1).Refusal?.Code);
+    }
+
+    [Theory]
+    [InlineData(1, "saved-state-mismatch")]
+    [InlineData(2, null)]
+    public void MatchingStoredEllipseLoopsStillNeedEvidenceOfCurvature(int pieces, string? refusal)
+    {
+        var computed = ElementMeshes.ComputeFamilyType(ResizedEllipse(pieces, atSavedRadius: true), 1);
+
+        Assert.Equal(refusal, computed.Refusal?.Code);
     }
 
     /// <summary>The door leaf with an instance of the loaded family at <see cref="Origin"/>, whose radius (the width of a sweep),

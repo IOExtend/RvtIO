@@ -1253,13 +1253,34 @@ internal static class FamilyNested
                 is not { } correspond)
             return null;
         var result = new Dictionary<(int, FamilyFaceKey), GeoFace>();
+        var turns = solution.Shown.Revolutions.ToDictionary(turn => turn.ElementId);
+        var ellipses = new Dictionary<(int, FamilyFaceKey), List<GeoFace>>();
         foreach (var (element, key, patch) in shape.Matched)
         {
             if (!correspond.TryGetValue(patch, out var host)) continue;
             if (!matchesSurface(element, key, host)) return null;
+            // Identical loops in the two copies still do not distinguish an ellipse from a cone between its rims.
+            if (host.Surface == null && turns.TryGetValue(element, out var turn) && IsEllipse(turn, key)
+                && !ellipses.TryAdd((element, key), [host])) ellipses[(element, key)].Add(host);
             if (!result.TryAdd((element, key), host) && !sameFinish(element, key, result[(element, key)], host)) return null;
         }
+        foreach (var ((element, key), faces) in ellipses)
+            if (!FamilyRevolutionBuilder.LeavesRims(turns[element], solution.Positions, key, InLoadedFrame(solution, placement, faces)))
+                return null;
         return result;
+    }
+
+    private static IEnumerable<GeoFace> InLoadedFrame(NestedSolution solution, FamilyPlacement placement, IEnumerable<GeoFace> faces)
+    {
+        // A rotation or a mirror is undone by its transpose.
+        double[] Local(double[] point) =>
+            [.. placement.Basis.Select(image => Enumerable.Range(0, 3).Sum(i => (point[i] - solution.Origin[i]) * image[i]))];
+        return faces.Select(face => new GeoFace(Local(face.OuterVertices![0]), face.Normal)
+        {
+            OuterVertices = [.. face.OuterVertices.Select(Local)],
+            InnerVertices = face.InnerVertices?.Select(hole => hole.Select(Local).ToList()).ToList(),
+            RenderStyleId = face.RenderStyleId,
+        });
     }
 
     /// <summary>The faces of the host for those of a loaded family that draws revolutions and nothing else, at the values the
@@ -1277,15 +1298,7 @@ internal static class FamilyNested
             || held.Any(face => face.OuterVertices is not { Count: > 0 } outer
                 || outer.Concat(face.InnerVertices?.SelectMany(hole => hole) ?? []).Any(point => point.Length != 3)))
             return null;
-        // A rotation or a mirror is undone by its transpose.
-        double[] Local(double[] point) =>
-            [.. placement.Basis.Select(image => Enumerable.Range(0, 3).Sum(i => (point[i] - solution.Origin[i]) * image[i]))];
-        var back = held.Select(face => new GeoFace(Local(face.OuterVertices![0]), face.Normal)
-        {
-            OuterVertices = [.. face.OuterVertices.Select(Local)],
-            InnerVertices = face.InnerVertices?.Select(hole => hole.Select(Local).ToList()).ToList(),
-            RenderStyleId = face.RenderStyleId,
-        }).ToList();
+        var back = InLoadedFrame(solution, placement, held).ToList();
         var revolutions = solution.Shown.Revolutions;
         // The held faces of each revolution: where there are several, the faces on the surfaces of one of them alone.
         var owned = new List<List<int>>();
