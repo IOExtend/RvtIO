@@ -750,6 +750,54 @@ public class ElementBuilderGeometryTests
         Assert.Equal(2.0, volume, 9);
     }
 
+    // The symbol's own build keeps a hidden copy of its left cap as the boundary and draws it with the live record. Placed beside
+    // the element's box, that cap is still the other side of the shared face.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ATouchingCapOfAPlacedSymbolStaysBesideItsHiddenCopy(bool hiddenFirst)
+    {
+        static GRepFace Read((List<double[]> Ring, double[] Normal) face, uint? flags = null) =>
+            new() { XVector = face.Normal, Vertices = face.Ring, GeometryNode = 1, GInfoFlags = flags };
+        var box = UnitBox(0);
+        var records = box.Select(face => Read(face)).ToList();
+        records.Insert(hiddenFirst ? 0 : records.Count, Read(box[0], ProductRules.FaceActiveFlag | 0xE0u));
+        int first = hiddenFirst ? 1 : 0;
+        GeometryData Build(List<GRepFace> faces, int start) => ElementBuilder.BuildGeometryData(new GRepData
+        {
+            BoundingBox = [0, 0, 0, 1, 1, 1],
+            Faces = faces,
+            Solids = [new GRepSolid { IsClosed = true, FaceIndices = Enumerable.Range(start, 6).ToList() }],
+        })!;
+
+        var element = Build(box.Select(face => Read(face)).ToList(), 0);
+        var symbol = Build(records, first);
+        ElementBuilder.AppendPlacedGeometry(element,
+            ElementBuilder.TransformGeometry(symbol, [1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 0])!);
+        ElementBuilder.DeduplicateExactFaces(element);
+
+        var (volume, plusX, minusX) = MeasureFaces(element.Faces);
+        Assert.Equal(2, plusX);
+        Assert.Equal(2, minusX);
+        Assert.Equal(2.0, volume, 9);
+        Assert.Equal([6, 6], element.BrepSolids!.Select(solid => solid.FaceIndices.Count));
+    }
+
+    // The faces of the unit box from x0 along X, the caps on the planes x0 and x0 + 1 first.
+    private static List<(List<double[]> Ring, double[] Normal)> UnitBox(double x0)
+    {
+        double x1 = x0 + 1;
+        return
+        [
+            ([[x0, 0, 0], [x0, 1, 0], [x0, 1, 1], [x0, 0, 1]], [-1, 0, 0]),
+            ([[x1, 0, 0], [x1, 1, 0], [x1, 1, 1], [x1, 0, 1]], [1, 0, 0]),
+            ([[x0, 0, 0], [x1, 0, 0], [x1, 1, 0], [x0, 1, 0]], [0, 0, -1]),
+            ([[x0, 0, 1], [x1, 0, 1], [x1, 1, 1], [x0, 1, 1]], [0, 0, 1]),
+            ([[x0, 0, 0], [x1, 0, 0], [x1, 0, 1], [x0, 0, 1]], [0, -1, 0]),
+            ([[x0, 1, 0], [x1, 1, 0], [x1, 1, 1], [x0, 1, 1]], [0, 1, 0]),
+        ];
+    }
+
     // A curved patch keeps its flag through placement, so two coincident patches that look opposite ways still merge as before.
     [Fact]
     public void ACurvedPatchStaysCurvedThroughPlacement()

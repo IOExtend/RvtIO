@@ -758,7 +758,9 @@ internal static partial class ElementBuilder
             ref int newIndex = ref System.Runtime.InteropServices.CollectionsMarshal.GetValueRefOrAddDefault(
                 faceByKey, face, out bool exists);
             newIndex = ref StandingFace(ref newIndex, ref exists, face.GeometryNode, uniqueFaces ?? sourceFaces, ref takenFaces);
-            newIndex = ref OpposedFace(ref newIndex, ref exists, face.GeometryNode, IsPlain(face), face.Normal,
+            // A placed symbol's face can be a hidden boundary with the face that draws it: the drawn one looks out.
+            var drawn = face.DisplayFace;
+            newIndex = ref OpposedFace(ref newIndex, ref exists, drawn.GeometryNode, IsPlain(drawn), drawn.Normal,
                 uniqueFaces ?? sourceFaces, ref opposedFaces);
             if (!exists)
             {
@@ -779,7 +781,6 @@ internal static partial class ElementBuilder
             // As in the build of one block: a void form face that is kept stands for a repeated one that is drawn, and a drawn
             // copy stands in for a hidden face only. A placed symbol repeats the uncut faces of a cut solid too, and what the
             // cut retired stays undrawn.
-            var drawn = face.DisplayFace;
             if (exists && !drawn.EarlierState && uniqueFaces![newIndex] is { VoidForm: true } kept)
             {
                 if (drawn.VoidForm) kept.VoidFormForUntakenNode |= drawn.VoidFormForUntakenNode;
