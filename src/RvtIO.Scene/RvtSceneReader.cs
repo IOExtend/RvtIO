@@ -437,17 +437,7 @@ public static class RvtSceneReader
         if (incomplete.Count > 0)
             report.Add(new(SceneSeverity.Warning, "family-incomplete",
                 $"The shape of the family may be incomplete: {string.Join(", ", incomplete)}."));
-        Dictionary<long, SceneElement>? sceneElements = null;
-        // An assembled element is no part of another one: in a damaged file two can name each other.
-        var assembled = meshes.Elements.Where(mesh => mesh.ComponentIds.Count > 0).ToList();
-        var assembledIds = assembled.Select(mesh => mesh.ElementId).ToHashSet();
-        foreach (var mesh in assembled)
-        {
-            sceneElements ??= scene.Elements.ToDictionary(element => element.Id);
-            foreach (int component in mesh.ComponentIds)
-                if (!assembledIds.Contains(component) && sceneElements.TryGetValue(component, out var element))
-                    element.ParentId = mesh.ElementId;
-        }
+        AssignComponentParents(scene, meshes);
         if (withoutUniqueId > 0)
             report.Add(new(SceneSeverity.Warning, "no-source-id",
                 $"{withoutUniqueId} elements have no Revit UniqueId: their SourceId is empty and they cannot be identified outside this scene."));
@@ -468,6 +458,37 @@ public static class RvtSceneReader
             InstanceCount = scene.Instances.Count,
             PlacementCount = placements,
         };
+    }
+
+    private static void AssignComponentParents(SceneDocument scene, MeshSet meshes)
+    {
+        var parents = new Dictionary<long, long>();
+        foreach (var mesh in meshes.Elements)
+            foreach (int component in mesh.ComponentIds)
+                parents[component] = mesh.ElementId;
+        if (parents.Count == 0) return;
+
+        // Each child has one candidate parent. Reaching a node already visited by this walk closes a cycle;
+        // reaching an earlier walk does not. Remove only the links in the cycle, not the path leading to it.
+        var visited = new Dictionary<long, long>();
+        foreach (long start in parents.Keys.ToArray())
+        {
+            long current = start;
+            while (parents.TryGetValue(current, out long parent))
+            {
+                if (visited.TryAdd(current, start))
+                {
+                    current = parent;
+                    continue;
+                }
+                if (visited[current] == start)
+                    while (parents.Remove(current, out long next)) current = next;
+                break;
+            }
+        }
+
+        foreach (var element in scene.Elements)
+            if (parents.TryGetValue(element.Id, out long parent)) element.ParentId = parent;
     }
 
     /// <summary>The meshes of a family file with the shape of its saved type drawn as the shape of its other types is: the circles

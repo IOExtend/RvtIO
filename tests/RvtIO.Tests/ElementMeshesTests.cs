@@ -706,6 +706,32 @@ public class ElementMeshesTests
     }
 
     [Fact]
+    public void NestedStairGroupsKeepTheirParents()
+    {
+        var document = MultistoryStair(10);
+        var meshes = new MeshSet
+        {
+            Elements =
+            [
+                new() { ElementId = 1, ComponentIds = [2] },
+                new() { ElementId = 2, ComponentIds = [3] },
+                new() { ElementId = 3, Meshes = [new TriangleMesh
+                {
+                    Positions = [0, 0, 0, 1, 0, 0, 0, 1, 0], Indices = [0, 1, 2], Normals = [0, 0, 1, 0, 0, 1, 0, 0, 1],
+                }] },
+            ],
+        };
+        var output = RvtSceneReader.Read(document, meshes, new RvtSceneOptions { ModelKey = "m" }).Document;
+        var scene = IOScene.SceneJson.Read(IOScene.SceneJson.Write(output));
+        var parents = scene.Elements.ToDictionary(element => element.Id, element => element.ParentId);
+
+        Assert.Null(parents[1]);
+        Assert.Equal(1, parents[2]);
+        Assert.Equal(2, parents[3]);
+        Assert.Equal(3, Assert.Single(scene.Instances).ElementId);
+    }
+
+    [Fact]
     public void StairsThatNameEachOtherHaveNoParent()
     {
         var document = MultistoryStair(10);
