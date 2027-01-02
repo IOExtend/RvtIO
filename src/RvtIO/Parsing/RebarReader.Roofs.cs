@@ -27,30 +27,30 @@ internal static partial class RebarReader
         return sum > 0 ? sum : null;
     }
 
-    /// <summary>The length of the straight line or arc of a curve element; an arc whose ends have one parameter is the whole circle.
-    /// Null unless both bounds are read and set, the only line is of a length, and an arc has a set radius and no other line of a length.</summary>
-    private static double? CurveLength(List<WideBlockWalker.Capture> captures)
+    /// <summary>The length of the curve that drives a curve element: the straight line or arc of CurveDriver.m_pCrv on the driver of
+    /// CurveElem.m_pCurveDriver, whatever else the element or the driver holds; an arc whose ends have one parameter is the whole
+    /// circle. Null without such a curve, and unless both its bounds, and the radius of an arc, are read and set. The walk needs
+    /// its queue links.</summary>
+    internal static double? DriverCurveLength(WideBlockWalker walker, WideBlockWalker.Walk walk)
     {
-        double start = 0, end = 0;
-        bool startRead = false, endRead = false;
-        // A bound that was not read, or the unset sentinel of a double, leaves the span unknown.
-        double? Span() => startRead && endRead && Model.Parameter.IsSetDouble(start) && Model.Parameter.IsSetDouble(end) ? Math.Abs(end - start) : null;
-        var lines = new List<double?>();
-        double? arc = null;
-        bool hasArc = false;
-        foreach (var capture in captures)
-            if (capture.Key == "GCurve.m_endParams@0") (start, startRead) = (capture.Real, true);
-            else if (capture.Key == "GCurve.m_endParams@1") (end, endRead) = (capture.Real, true);
-            else if (capture.Key == "GLine.m_origin@0") lines.Add(Span());
-            else if (capture.Key == "GArc.m_radius")
-            {
-                hasArc = true;
-                arc = Model.Parameter.IsSetDouble(capture.Real) && capture.Real > 0 && Span() is { } span
-                    ? capture.Real * (end == start ? 2 * Math.PI : span) : null;
-            }
-        // an arc also holds a line of no length; any other line of a length is a second curve, which the sketch does not name
-        if (hasArc) return arc is > 0 && lines.TrueForAll(length => length == 0) ? arc : null;
-        return lines is [{ } line] && line > 0 ? line : null;
+        int driver = WideNativeParams.SingleLinkedObject(walk, -1, "m_pCurveDriver");
+        int curve = driver >= 0 && walker.IsA(walk.Queue[driver], "CurveDriver")
+            ? WideNativeParams.SingleLinkedObject(walk, driver, "m_pCrv") : -1;
+        if (curve < 0) return null;
+        double? Set(string key)
+        {
+            foreach (var capture in walk.Captures)
+                if (capture.QueueIndex == curve && capture.Key == key && capture.Kind == WideBlockWalker.CaptureKind.Real)
+                    return Model.Parameter.IsSetDouble(capture.Real) ? capture.Real : null;
+            return null;
+        }
+        if (Set("GCurve.m_endParams@0") is not double start || Set("GCurve.m_endParams@1") is not double end) return null;
+        return walker.Class(walk.Queue[curve])?.Name switch
+        {
+            "GLine" => Math.Abs(end - start),
+            "GArc" when Set("GArc.m_radius") is > 0 and double radius => radius * (end == start ? 2 * Math.PI : Math.Abs(end - start)),
+            _ => null,
+        };
     }
 
     /// <summary>The one angle of the lines that define the slope of a sketch. Null without such a line, with lines of different
@@ -165,7 +165,7 @@ internal static partial class RebarReader
         return values;
     }
 
-    /// <summary>A line of a sketch from the captures of its curve element.</summary>
+    /// <summary>A line of a sketch from the captures of its curve element; its length comes from <see cref="DriverCurveLength"/>.</summary>
     internal static SketchSlope SketchSlopeOf(List<WideBlockWalker.Capture> captures)
     {
         long? defines = null;
@@ -175,6 +175,6 @@ internal static partial class RebarReader
             if (capture.Key == "SlopeOffsetCurveData.m_definingCurve") defines = capture.Integer;
             else if (capture.Key == "SlopeOffsetCurveData.m_angle") angle = capture.Real;
             else if (capture.Key == "SlopeCurveData.m_useAngle") arrow = true;
-        return new(defines is not (null or 0), angle, arrow, defines != null, CurveLength(captures));
+        return new(defines is not (null or 0), angle, arrow, defines != null);
     }
 }

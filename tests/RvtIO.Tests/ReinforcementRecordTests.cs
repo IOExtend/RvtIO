@@ -14,9 +14,12 @@ public class ReinforcementRecordTests
     private const int Identifier = 1, ElementId = 2, ElemRec = 3, Header = 4, History = 5, HistoryEntry = 6, PartitionCell = 7, SystemBase = 8,
         System = 9, MemberKey = 10, Member = 11, Numbering = 12, Part = 13, PartNumber = 14, SchemaNumber = 15, HeldElement = 16, Area = 17,
         Sheet = 18, SheetType = 19, ElementBase = 20, Layer = 21, InstanceBase = 22, Instance = 23, Step = 24, Symbol = 25, BarType = 26,
-        HookType = 27, Shape = 28, Rounding = 29, InputMember = 30, Connection = 31, First = 32, Container = 41;
+        HookType = 27, Shape = 28, Rounding = 29, InputMember = 30, Connection = 31, First = 32, Container = 41, Floor = 42,
+        SketchBase = 43, VarSketch = 44, LineRef = 45, CurveElem = 46, CurveDriver = 47, Curve = 48, Line = 49, Slope = 50;
 
     private static SchemaField Field(string name, byte type, byte mods = 0, int? reference = null) => new(name, type, mods, 0, null, reference, null, null);
+
+    private static SchemaField Fixed(string name, int count) => new(name, 7, 0x10, 0, count, null, null, null);
 
     private static SchemaField Id(string name) => Field(name, 14, 0, ElementId);
 
@@ -60,6 +63,15 @@ public class ReinforcementRecordTests
             new(Connection, "StructuralConnectionHandler", ElementBase, 1, hasMemberList ? [Field("m_inputMemberIds", 14, 0x50, InputMember)] : [], []),
             new(40, "FabricWireType", ElementBase, 1, [Field("m_wireDiameter", 7)], []),
             new(Container, "RebarContainer", ElementBase, 1, [Id("m_rebarContainerTypeId"), Id("m_hostId")], []),
+            new(Floor, "Floor", ElementBase, 1, [], []),
+            new(SketchBase, "SketchBase", ElementBase, 1, [Id("m_userId")], []),
+            new(VarSketch, "VarSketch", SketchBase, 1, [Field("m_lines", 14, 0x50, LineRef)], []),
+            new(LineRef, "ElementIdPlusIndex", 0, 1, [Id("m_elementId")], []),
+            new(CurveElem, "CurveElem", ElementBase, 1, [Field("m_pCurveDriver", 14, 2), Field("m_slope", 14, 0, Slope)], []),
+            new(CurveDriver, "CurveDriver", 0, 1, [Field("m_pCrv", 14, 2), Field("m_pOther", 14, 2)], []),
+            new(Curve, "GCurve", 0, 1, [Fixed("m_endParams", 2)], []),
+            new(Line, "GLine", Curve, 1, [Fixed("m_origin", 3), Fixed("m_dirVec", 3)], []),
+            new(Slope, "SlopeOffsetCurveData", 0, 1, [Field("m_definingCurve", 1), Field("m_angle", 7)], []),
             .. new[] { "Rebar", "ReinforcementSettings", "JoistSystem", "JoistSystemAttr" }
                 .Select((name, index) => new SchemaClass(First + index, name, 0, 1, [], [])),
         ],
@@ -221,6 +233,26 @@ public class ReinforcementRecordTests
         var data = Read(scene, Element(Container, w => { w.Write(type); w.Write((long)Host); }));
         Assert.Equal(listed, data.Scene.GetValueOrDefault(1u)?.ContainerTypeId);
         Assert.Empty(data.Bars);
+    }
+
+    [Fact]
+    public void ASketchedFloorListsTheLengthOfTheCurvesItsLinesAreDrivenBy()
+    {
+        // a line of the boundary whose driver holds its curve and another line of 8
+        byte[] Boundary(double length) => Element(CurveElem, w =>
+        {
+            w.Write(uint.MaxValue); w.Write((ushort)CurveDriver);
+            w.Write(false); w.Write(0.0);
+            w.Write(uint.MaxValue); w.Write((ushort)Line);
+            w.Write(uint.MaxValue); w.Write((ushort)Line);
+            foreach (double value in (double[])[0, length, 0, 0, 0, 1, 0, 0, 0, 8, 0, 0, 0, 0, 1, 0]) w.Write(value);
+        });
+        var data = Read(true,
+            Element(Floor, _ => { }),
+            Element(VarSketch, w => { w.Write(1L); w.Write(2); w.Write(3L); w.Write(4L); }),
+            Boundary(4), Boundary(6));
+
+        Assert.Contains(new StoredRebarValue((int)BuiltInParameter.HOST_PERIMETER_COMPUTED, StorageType.Double, 10.0), data.StoredValues[1]);
     }
 
     private static byte[] FabricArea(int host, double cover, params (long Sheet, bool Deleted)[] sheets) =>

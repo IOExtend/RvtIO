@@ -984,13 +984,9 @@ internal static partial class RebarReader
             var slopes = new Dictionary<uint, SketchSlope>();
             WideElementRecords.VisitRoots(streams, schema, lineIds, cls => walker.IsA(cls, "CurveElem"), (id, data, offset, size, cls) =>
             {
-                var line = walker.Run(data, offset, size, cls);
+                var line = walker.Run(data, offset, size, cls, trackQueueLinks: true);
                 if (!line.Exact) return;
-                var read = SketchSlopeOf(line.Captures);
-                // an ellipse or a spline has no length here
-                if (line.Queue.Any(item => walker.IsA(item, "GCurve") && walker.Class(item)?.Name is not ("GLine" or "GArc")))
-                    read = read with { Length = null };
-                slopes.TryAdd(id, read);
+                slopes.TryAdd(id, SketchSlopeOf(line.Captures) with { Length = DriverCurveLength(walker, line) });
             }, framed, ids);
             SketchSlope? Line(uint line) => slopes.TryGetValue(line, out var read) ? read : null;
             foreach (var id in sloped)

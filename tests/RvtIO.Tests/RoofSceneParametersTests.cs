@@ -132,32 +132,70 @@ public class RoofSceneParametersTests
     }
 
     [Fact]
-    public void SketchLineKeepsItsLength()
+    public void SketchLineKeepsItsBoundaryMark()
     {
-        var boundary = Whole("SlopeOffsetCurveData.m_definingCurve", 0);
-        WideBlockWalker.Capture[] line = [Real("GCurve.m_endParams@0", -1), Real("GCurve.m_endParams@1", 3), Real("GLine.m_origin@0", 0)];
-        var read = RebarReader.SketchSlopeOf([boundary, .. line]);
-        Assert.True(read.Boundary);
-        Assert.Equal(4, read.Length);
-        // an arc holds a line of no length before its own ends; equal ends are the whole circle
-        double? Arc(double end) => RebarReader.SketchSlopeOf([Real("GCurve.m_endParams@0", 0), Real("GCurve.m_endParams@1", 0),
-            Real("GLine.m_origin@0", 0), Real("GCurve.m_endParams@0", 0), Real("GCurve.m_endParams@1", end), Real("GArc.m_radius", 2)]).Length;
-        Assert.Equal(2 * Math.PI, Arc(Math.PI));
-        Assert.Equal(4 * Math.PI, Arc(0));
-        Assert.Null(RebarReader.SketchSlopeOf([boundary]).Length);
-        Assert.False(RebarReader.SketchSlopeOf(line.ToList()).Boundary);
+        Assert.True(RebarReader.SketchSlopeOf([Whole("SlopeOffsetCurveData.m_definingCurve", 0)]).Boundary);
+        Assert.False(RebarReader.SketchSlopeOf([Real("GCurve.m_endParams@0", 0)]).Boundary);
     }
 
-    [Fact]
-    public void SketchLineLengthNeedsBothBoundsAndOneCurve()
+    // The class ids of a curve element, its driver and the curves the driver or the element may hold.
+    private const int CurveElem = 1, CurveDriver = 2, Curve = 3, Line = 4, Arc = 5;
+
+    [Theory]
+    // the driver also holds another line of 8
+    [InlineData(Line, -1d, 3d, 0d, 4d)]
+    [InlineData(Line, -1d, 1e30, 0d, null)]
+    [InlineData(Line, 1e30, 3d, 0d, null)]
+    [InlineData(Arc, 0d, Math.PI, 2d, 2 * Math.PI)]
+    // equal ends are the whole circle
+    [InlineData(Arc, 0d, 0d, 2d, 4 * Math.PI)]
+    [InlineData(Arc, 0d, 1d, 1e30, null)]
+    // no curve behind m_pCrv: the other line is not the boundary
+    [InlineData(0, 0d, 0d, 0d, null)]
+    // no driver
+    [InlineData(-1, 0d, 0d, 0d, null)]
+    public void SketchLineIsAsLongAsTheCurveOfItsDriver(int kind, double start, double end, double radius, double? length)
     {
-        // an unset bound, a bound that was not read, and a second queued line of its own length
-        Assert.Null(RebarReader.SketchSlopeOf([Real("GCurve.m_endParams@0", -1), Real("GCurve.m_endParams@1", 1e30), Real("GLine.m_origin@0", 0)]).Length);
-        Assert.Null(RebarReader.SketchSlopeOf([Real("GCurve.m_endParams@0", -1), Real("GLine.m_origin@0", 0)]).Length);
-        Assert.Null(RebarReader.SketchSlopeOf([Real("GCurve.m_endParams@0", 0), Real("GCurve.m_endParams@1", 4), Real("GLine.m_origin@0", 0),
-            Real("GCurve.m_endParams@0", 0), Real("GCurve.m_endParams@1", 8), Real("GLine.m_origin@0", 0)]).Length);
-        // an arc whose radius is unset has no length
-        Assert.Null(RebarReader.SketchSlopeOf([Real("GCurve.m_endParams@0", 0), Real("GCurve.m_endParams@1", 1), Real("GArc.m_radius", 1e30)]).Length);
+        static SchemaField Field(string name, byte type, byte mods = 0, int? size = null) => new(name, type, mods, 0, size, null, null, null);
+        var schema = new SchemaDocument
+        {
+            Classes =
+            [
+                new(CurveElem, "CurveElem", 0, 1, [Field("m_pCurveDriver", 14, 2)], []),
+                new(CurveDriver, "CurveDriver", 0, 1, [Field("m_pCrv", 14, 2), Field("m_pOther", 14, 2)], []),
+                new(Curve, "GCurve", 0, 1, [Field("m_endParams", 7, 0x10, 2)], []),
+                new(Line, "GLine", Curve, 1, [Field("m_origin", 7, 0x10, 3), Field("m_dirVec", 7, 0x10, 3)], []),
+                new(Arc, "GArc", Curve, 1, [Field("m_radius", 7)], []),
+            ],
+        };
+        using var stream = new MemoryStream();
+        using var w = new BinaryWriter(stream);
+        void Pointer(int classId)
+        {
+            if (classId == 0) { w.Write(0u); return; }
+            w.Write(uint.MaxValue);
+            w.Write((ushort)classId);
+        }
+        void Reals(params double[] values) { foreach (double value in values) w.Write(value); }
+        w.Write((ushort)CurveElem);
+        Pointer(kind < 0 ? 0 : CurveDriver);
+        if (kind >= 0)
+        {
+            Pointer(kind);
+            Pointer(Line);
+            if (kind == Line) Reals(start, end, 0, 0, 0, 1, 0, 0);
+            if (kind == Arc) Reals(start, end, radius);
+            Reals(0, 8, 0, 0, 0, 0, 1, 0);
+        }
+        byte[] block = stream.ToArray();
+        var walker = new WideBlockWalker(schema, RebarReader.Key, [], captureRootPointers: true);
+        var walk = walker.Run(block, 0, block.Length, CurveElem, trackQueueLinks: true);
+        Assert.True(walk.Exact, walk.Error);
+
+        double? read = RebarReader.DriverCurveLength(walker, walk);
+
+        if (length is double expected) Assert.Equal(expected, read!.Value, 9);
+        else Assert.Null(read);
     }
 
     [Theory]
