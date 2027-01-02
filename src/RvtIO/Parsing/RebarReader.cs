@@ -409,7 +409,7 @@ internal static partial class RebarReader
         IReadOnlyList<IReadOnlyList<byte[]>> streams, FileSchema schema, IReadOnlySet<uint> wanted,
         IReadOnlyDictionary<Guid, SchemaField[]?>? entitySchemas = null, bool passUnknownEntities = false,
         IReadOnlyList<PartitionFraming.Framed?>? framed = null, ElementIdMap? ids = null, bool collectPrintGraphics = true,
-        bool readSceneTables = false, bool readSceneBars = false)
+        bool readSceneTables = false, bool readSceneBars = false, bool readConnections = false)
     {
         var result = new Dictionary<uint, RebarBars>();
         var joists = new Dictionary<uint, JoistSystemData>();
@@ -475,8 +475,15 @@ internal static partial class RebarReader
         var fabricSheet = readSceneTables ? schema.ByName("FabricSheet")?.Id : null;
         var fabricSheetType = readSceneTables ? schema.ByName("FabricSheetType")?.Id : null;
         var numbering = readSceneTables ? schema.ByName("NumberingSchema")?.Id : null;
-        var connection = readSceneTables ? schema.ByName("StructuralConnectionHandler")?.Id : null;
-        if (readSceneTables) reinforcement.ConnectedMembers = [];
+        // A recovery walk can find connections but cannot prove their absence.
+        var connected = readConnections && WideElementRecords.IdWidth(schema) is int idWidth
+            && framed is { Count: > 0 } && framed.All(frame => frame?.IdWidth == idWidth) ? new HashSet<int>() : null;
+        var connection = connected != null ? schema.ByName("StructuralConnectionHandler") : null;
+        var inputMember = schema.ByName("InputMemberId");
+        int? memberSize = connection?.Fields.Any(field => field.Name == "m_inputMemberIds" && field.Mods == 0x50 && field.Ref == inputMember?.Id) == true
+            && inputMember != null ? schema.FixedSize(inputMember.Id) : null;
+        var connectionClasses = connection == null ? null : schema.Classes.Keys.Where(cls => schema.IsSubclassOf(cls, connection.Id)).ToHashSet();
+        bool IsConnection(int cls) => connectionClasses?.Contains(cls) == true;
         bool connectionUnread = false;
         var numberings = new Dictionary<int, (int Parameter, int Digits)>();
         var numbers = new Dictionary<uint, List<(int Schema, int Number)>>();
@@ -501,12 +508,12 @@ internal static partial class RebarReader
         // every field of a mullion type: its trim objects share class names with curves the other readers must not capture
         WideBlockWalker? mullionWalker = null;
         bool ReadClass(int cls) => cls == mullionType || cls == assemblyCodes || cls == fillPattern || cls == keyEntry || cls == fabricArea || cls == fabricSheet || cls == fabricSheetType
-            || cls == numbering || cls == connection || cls == rebar || cls == system || cls == inSystem || cls == barType || cls == settings
+            || cls == numbering || IsConnection(cls) || cls == rebar || cls == system || cls == inSystem || cls == barType || cls == settings
             || cls == shape || cls == joist || cls == joistType || cls == hookType || cls == container || cls == containerType
             || collectPrintGraphics && (cls == ductSettings || cls == pipeSettings || cls == conduitSettings || cls == traySettings
                 || cls == wire || cls == circuit || cls == wireSettings || cls == matchline
                 || cls == graphicalView || cls == graphicalViewport || cls == plan || cls == threeDimensionalView || cls == sectionView);
-        WideElementRecords.VisitRoots(streams, schema, wanted, ReadClass, (id, data, offset, size, cls) =>
+        bool rootsCovered = WideElementRecords.VisitRoots(streams, schema, wanted, ReadClass, (id, data, offset, size, cls) =>
         {
             if (cls == mullionType)
             {
@@ -560,14 +567,28 @@ internal static partial class RebarReader
                 if (type.RootRead && SheetTypeValues(ByQueue(type).GetValueOrDefault(-1)) is { Count: > 0 } fields) reinforcement.StoredValues.TryAdd(id, fields);
                 return;
             }
-            if (cls == connection)
+            if (IsConnection(cls))
             {
+                if (connectionUnread) return;
                 var joined = walker.Run(data, offset, size, cls);
-                if (!joined.RootRead) connectionUnread = true;
-                else
-                    foreach (var member in joined.Captures)
-                        if (member.Key == "InputMemberId.m_elementId" && member.Integer is > 0 and <= int.MaxValue)
-                            reinforcement.ConnectedMembers!.Add((int)member.Integer);
+                const string listKey = "StructuralConnectionHandler.m_inputMemberIds#";
+                if (!joined.RootRead || memberSize is not > 0 || joined.Captures.FirstOrDefault(field => field.AtRoot
+                    && field.Key == listKey) is not { Key: listKey, Offset: >= 0 and var at } list)
+                {
+                    connectionUnread = true;
+                    return;
+                }
+                // Only IDs captured inside this inline array are evidence about the connection.
+                int count = 0;
+                long first = at + sizeof(uint), end = first + list.Integer * memberSize.Value;
+                foreach (var member in joined.Captures)
+                    if (member.Key == "InputMemberId.m_elementId" && member.IsElementId && member.QueueIndex == -1
+                        && member.Offset >= first && member.Offset < end && member.Integer is > 0 and <= int.MaxValue)
+                    {
+                        count++;
+                        connected!.Add((int)member.Integer);
+                    }
+                connectionUnread = count != list.Integer;
                 return;
             }
             if (cls == numbering)
@@ -791,8 +812,8 @@ internal static partial class RebarReader
                 if (readSceneTables && ReadAreaValues(byQueue) is { } values) areaValues.TryAdd(id, values);
             }
             else if (ReadMember(walker, walk, byQueue) is { } member) members.TryAdd(id, member);
-        }, framed, ids);
-        if (connectionUnread) reinforcement.ConnectedMembers = null;
+        }, framed, ids, connected != null ? IsConnection : null);
+        if (rootsCovered && !connectionUnread) reinforcement.ConnectedMembers = connected;
         if (areaSketches.Count > 0 || matchlineSketches.Count > 0)
         {
             const string curvesKey = WideBlockWalker.AllItemsKeyPrefix + "Sketch.m_absorbedCurves";

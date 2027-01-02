@@ -20,7 +20,7 @@ public class ReinforcementRecordTests
 
     private static SchemaField Id(string name) => Field(name, 14, 0, ElementId);
 
-    private static FileSchema Schema() => new(new SchemaDocument
+    private static FileSchema Schema(bool hasMemberList = true) => new(new SchemaDocument
     {
         Classes =
         [
@@ -57,7 +57,7 @@ public class ReinforcementRecordTests
             new(Shape, "RebarShape", ElementBase, 1, [Field("m_info", 14, 1), Field("m_style", 4), Field("m_stirrupTieAttachment", 4)], []),
             new(Rounding, "RebarRoundingDataItem", 0, 1, [Field("m_totalLengthRounding", 7)], []),
             new(InputMember, "InputMemberId", 0, 1, [Id("m_elementId"), Field("m_subelementKey", 4)], []),
-            new(Connection, "StructuralConnectionHandler", ElementBase, 1, [Field("m_inputMemberIds", 14, 0x50, InputMember)], []),
+            new(Connection, "StructuralConnectionHandler", ElementBase, 1, hasMemberList ? [Field("m_inputMemberIds", 14, 0x50, InputMember)] : [], []),
             .. new[] { "Rebar", "ReinforcementSettings", "JoistSystem", "JoistSystemAttr" }
                 .Select((name, index) => new SchemaClass(First + index, name, 0, 1, [], [])),
         ],
@@ -72,19 +72,32 @@ public class ReinforcementRecordTests
         return stream.ToArray();
     }
 
-    // A partition stream without framing: a header record [id][size][payload][size] and a block [id][4][size][payload][size].
+    // A header record [id][size][payload][size] and a block [id][4][size][payload][size].
     private static ReinforcementData Read(bool scene, params byte[][] blocks) => Read(scene, false, blocks);
 
     private static ReinforcementData Read(bool scene, bool sceneBars, byte[][] blocks)
+        => ReadPartition(Schema(), scene, sceneBars, blocks);
+
+    private static ReinforcementData ReadPartition(FileSchema schema, bool scene, bool sceneBars, byte[][] blocks, int skipHeader = 0,
+        bool connections = false, bool framed = true)
     {
         var stream = new MemoryStream();
         var w = new BinaryWriter(stream);
+        var items = new List<PartitionFraming.ProjectItem>();
         for (int i = 0; i < blocks.Length; i++)
         {
-            w.Write((long)i + 1); w.Write(8); w.Write((ushort)Header); w.Write(new byte[6]); w.Write(8);
+            if (i + 1 != skipHeader)
+            {
+                items.Add(new(101, (ulong)i + 1, stream.Position, 24));
+                w.Write((long)i + 1); w.Write(8); w.Write((ushort)Header); w.Write(new byte[6]); w.Write(8);
+            }
+            items.Add(new(102, (ulong)i + 1, stream.Position, 20 + blocks[i].Length));
             w.Write((long)i + 1); w.Write(4); w.Write(blocks[i].Length); w.Write(blocks[i]); w.Write(blocks[i].Length);
         }
-        return RebarReader.Read([[stream.ToArray()]], Schema(), Enumerable.Range(1, blocks.Length).Select(id => (uint)id).ToHashSet(), readSceneTables: scene, readSceneBars: sceneBars);
+        byte[][] chunks = [stream.ToArray()];
+        return RebarReader.Read([chunks], schema, Enumerable.Range(1, blocks.Length).Select(id => (uint)id).ToHashSet(),
+            framed: connections && framed ? [new(chunks, items, 8)] : null,
+            readSceneTables: scene, readSceneBars: sceneBars, readConnections: connections);
     }
 
     private const int Host = 70, Phase = 71;
@@ -119,10 +132,21 @@ public class ReinforcementRecordTests
     {
         var joined = Element(Connection, w => { w.Write(2); w.Write(8L); w.Write(-1); w.Write(9L); w.Write(-1); });
 
-        Assert.Equal([8, 9], Read(true, joined).ConnectedMembers!.Order());
+        Assert.Equal([8, 9], ReadPartition(Schema(), false, false, [joined], connections: true).ConnectedMembers!.Order());
         Assert.Null(Read(false, joined).ConnectedMembers);
         // a connection that cannot be read leaves the joined members unknown
-        Assert.Null(Read(true, joined, Element(Connection, w => w.Write(2))).ConnectedMembers);
+        Assert.Null(ReadPartition(Schema(), true, false, [joined, Element(Connection, w => w.Write(2))], connections: true).ConnectedMembers);
+    }
+
+    [Fact]
+    public void ConnectionCensusDistinguishesMissingEvidenceFromAnExplicitlyEmptyList()
+    {
+        var empty = Element(Connection, w => w.Write(0));
+        var joined = Element(Connection, w => { w.Write(1); w.Write(8L); w.Write(-1); });
+        Assert.Empty(ReadPartition(Schema(), true, false, [empty], connections: true).ConnectedMembers!);
+        Assert.Null(ReadPartition(Schema(), true, false, [empty], connections: true, framed: false).ConnectedMembers);
+        Assert.Null(ReadPartition(Schema(), true, false, [empty, joined], skipHeader: 2, connections: true).ConnectedMembers);
+        Assert.Null(ReadPartition(Schema(hasMemberList: false), true, false, [Element(Connection, _ => { })], connections: true).ConnectedMembers);
     }
 
     [Fact]
