@@ -272,6 +272,7 @@ public sealed partial class ParameterFormulaEvaluatorTests
 
     [Theory]
     [InlineData("a", "first")]
+    [InlineData("c", "third")] // the first of two rows that disagree
     [InlineData("none such", "none")]
     public void ATextFormulaIsGivenTheTextOfASizeTableCell(string key, string expected)
     {
@@ -282,7 +283,6 @@ public sealed partial class ParameterFormulaEvaluatorTests
     }
 
     [Theory]
-    [InlineData(StorageType.String, "word", "c", "underdetermined")] // the rows disagree
     [InlineData(StorageType.String, "gap", "a", "underdetermined")] // an empty cell of a column of numbers is no text
     [InlineData(StorageType.String, "blank", "a", "underdetermined")] // nor one of a column of numbers that are all empty
     [InlineData(StorageType.Double, "blank", "a", "underdetermined")] // and no number either

@@ -30,4 +30,8 @@ public sealed record RvtFamilyTypes(int CurrentIndex, IReadOnlyList<RvtFamilyTyp
     /// <summary>For each type, by its index, the parameters it and the saved type store the same value for (see
     /// <see cref="StoredAlike"/>).</summary>
     internal IReadOnlyList<IReadOnlySet<long>> AlikeSaved { get; init; } = [];
+
+    /// <summary>For types with the rows of a catalogue after them (<c>FamilyTypeCatalog.Extended</c>), the types before the
+    /// rows; null otherwise.</summary>
+    internal RvtFamilyTypes? BeforeRows { get; init; }
 }
