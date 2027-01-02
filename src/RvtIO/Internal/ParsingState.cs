@@ -9,9 +9,17 @@ internal class ParsingState : JsonReadFacts
     internal bool KeepExportProvenance { get; init; } = true;
     /// <summary>The read builds a scene: parameters that a rule for the exports replaces keep the stored value.</summary>
     internal bool SceneOnly { get; init; }
+    /// <summary>The read captures the tables the scene lists (assembly descriptions, fill patterns, keys). Set for any scene output,
+    /// including combined exports that are not scene-only, so the tables do not depend on the reader mode.</summary>
+    internal bool ReadSceneTables { get; init; }
     internal Action<Model.Element>? ArchiveSceneParameters { get; init; }
     internal UserParameterCatalog? UserParameters { get; set; }
     internal Dictionary<uint, TfBlockDeserializer.RegionSketch> FilledRegionSketches { get; } = new();
+    internal IReadOnlyDictionary<string, string?>? AssemblyDescriptions { get; set; }
+    internal IReadOnlyDictionary<int, string?>? FillPatternCaptions { get; set; }
+    internal IReadOnlyDictionary<int, string?>? KeyNames { get; set; }
+    internal IReadOnlyDictionary<int, double>? MitredMullionAxes { get; set; }
+    internal IReadOnlyDictionary<uint, IReadOnlyList<Parsing.StoredRebarValue>>? RebarStoredValues { get; set; }
     internal double? PipeFittingAnnotationSize { get; set; }
     internal double? DuctFittingAnnotationSize { get; set; }
     internal (double PaperSize, int Drop, int Rise)? ConduitRiseDropSymbol { get; set; }
@@ -304,6 +312,7 @@ internal class ParsingState : JsonReadFacts
 
     /// <summary>The bars of the reinforcement elements (Rebar, RebarInSystem) by element id, read by <see cref="Parsing.RebarReader"/>.</summary>
     public Dictionary<uint, Parsing.RebarBars> RebarBars { get; } = new();
+    internal IReadOnlyDictionary<uint, Parsing.SceneReinforcement>? SceneReinforcement { get; set; }
     public IReadOnlyDictionary<uint, PlanWire>? PlanWires { get; set; }
     internal IReadOnlyDictionary<uint, ElectricalCircuit>? ElectricalCircuits { get; set; }
     internal HomeRunArrowSettings? HomeRunArrows { get; set; }
@@ -833,6 +842,8 @@ internal class ParsingState : JsonReadFacts
     public Dictionary<uint, ViewModelDisplay> ThreeDimensionalDisplay { get; } = new();
     public IReadOnlyDictionary<uint, ViewModelDisplay>? SectionDisplays { get; set; }
     public IReadOnlySet<int>? ViewsWithoutAnalyticalModels { get; set; }
+
+    public IReadOnlySet<int>? ConnectedMembers { get; set; }
     public IReadOnlyDictionary<int, GraphicalColumnSchedule>? GraphicalColumnSchedules { get; set; }
     public IReadOnlyDictionary<int, GraphicalColumnPlacement>? GraphicalColumnPlacements { get; set; }
     public (List<Model.GridAxis> Paths, HashSet<int> Members)? GridAxes { get; set; }

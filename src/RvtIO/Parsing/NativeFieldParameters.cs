@@ -470,6 +470,8 @@ internal static class NativeFieldParameters
         new(-1001706, StorageType.Double, "918:m_offset", ["838/-2000045"], null), // Wall offset
         new(-1001658, StorageType.Double, "1913:m_bottom", ["1913/-2000032"], null), // Elevation at Bottom Survey
         new(-1001657, StorageType.Double, "1913:m_top", ["1913/-2000032"], null), // Elevation at Top Survey
+        new(-1001569, StorageType.Double, "1913:m_length", ["1913/-2000032"], []), // Length of a foundation slab; unset on any other floor
+        new(-1001568, StorageType.Double, "1913:m_width", ["1913/-2000032"], []), // Width of a foundation slab
         new(-1001596, StorageType.Integer, "362:m_isStructuralSignificant", ["3524/-2000011"], null), // Structural
         new(-1001576, StorageType.Integer, "285:m_analyzesAs", ["285"], null), // Analyze As
         new(-1001575, StorageType.Integer, "1773:m_eBeamCutbackForColumn", ["1772/-2000700", "1772/-2002000"], null), // Beam cutback in plan

@@ -390,6 +390,7 @@ public class RebarReaderTests
         Assert.NotNull(bars);
         Assert.Equal(9, bars.BarTypeId);
         Assert.Equal(3.5, bars.BarLength);
+        Assert.Equal(3.5, bars.SetValues!.BarLength);
         Assert.Equal(2, bars.Bars.Count);
         Assert.Equal(2, bars.Bars[0].Count);
         Assert.Equal(0, bars.Bars[0][0].Origin[0]);
@@ -450,6 +451,7 @@ public class RebarReaderTests
         var bars = RebarReader.ReadRebar(walker, walk);
         Assert.NotNull(bars);
         Assert.True(bars.IsFreeForm);
+        Assert.Null(bars.SetValues);
         Assert.Equal(secondIncluded ? new[] { 1.0, 7.0 } : new[] { 1.0 }, bars.Bars.Select(path => path[0].Origin[0]));
     }
 

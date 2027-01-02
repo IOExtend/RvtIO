@@ -542,6 +542,11 @@ internal static partial class TfBlockDeserializer
         "771:m_nIndex", "2380:m_idDownstreamCircuit",
         // Stair type lengths used by the stair flight properties.
         "3742:m_minTreadWidthOnInsideBoundary", "3718:m_nosingLength",
+        // What a stair and its type show.
+        "3681:m_stairsHeight", "3681:m_actualNumberOfRisers", "3681:m_actualRiserHeight", "3681:m_actualTreadDepth",
+        "3681:m_triserNumberBaseIndex", "3742:m_runTypeId", "3742:m_landingTypeId", "3742:m_cutMarkTypeId",
+        "3742:m_leftSupportStyle", "3742:m_rightSupportStyle", "3742:m_leftSideSupportTypeId", "3742:m_rightSideSupportTypeId",
+        "3742:m_hasIntermediateSupport",
         // What a stair run or landing type shows.
         "3718:m_structuralDepth", "3718:m_runMaterialId", "3718:m_undersideSurfaceType", "3718:m_nosingPlacement",
         "3718:m_nosingProfileTypeId", "3718:m_treadProfileTypeId", "3718:m_riserProfileTypeId", "3718:m_treadMaterialId",
@@ -584,6 +589,7 @@ internal static partial class TfBlockDeserializer
         // justification, the justification of the second end.
         "705:m_endOfReferencedElement@0", "705:m_endOfReferencedElement@1", "705:m_levelReferenceId@0", "705:m_levelReferenceId@1",
         "705:m_attachmentDistance@0", "705:m_attachmentDistance@1", "2080:m_yJustification@1", "2080:m_zJustification@1",
+        "2080:m_yOffsets@0", "2080:m_yOffsets@1", "2080:m_zOffsets@0", "2080:m_zOffsets@1",
         // Parameter definitions (UserParameterCatalog): the owned ParamDef of every ParamElem, the instance flag of a
         // family parameter and the binding records of project and shared parameters. The two ForgeTypeId strings are
         // captured as "301:m_typeId" / "612:m_specTypeId" by the field override.

@@ -25,7 +25,8 @@ namespace RvtIO.Scene;
 /// gives it, its colour (else a neutral grey).</para>
 /// <para>An element's <c>SourceId</c> is its Revit UniqueId, <c>IfcGuid</c> the GlobalId Revit's IFC export gives it (its valid
 /// built-in IfcGUID parameter, else the export id of its UniqueId), <c>Category</c> the English name of its built-in category (else the
-/// category the reader gives), <c>TypeName</c> the name of its type element. Its parameters are the property set
+/// category the reader gives), <c>TypeName</c> the name of its type element; a
+/// reinforcing bar has the name of its stored bar type as both its name and its type name. Its parameters are the property set
 /// <c>revit:instance</c>; the parameters of its type are the property set <c>revit:type</c>, one set shared by every element of
 /// the type. A parameter whose value the reader only estimates (<see cref="Parameter.IsApproximate"/>) is left out. The key of
 /// a built-in parameter is <c>revit:bip:&lt;id&gt;</c>, other parameters have no key.</para>
@@ -281,14 +282,15 @@ public static class RvtSceneReader
     private static MeshSet ExtractSceneMeshes(RvtDocument document, RvtSceneOptions? options, SceneMeshScratch? scratch = null) =>
         Smoothed(document, ElementMeshes.ExtractCore(document, MeshOptions(options), scratch == null ? null : scratch.Store, options?.MeshProgress));
 
-    private static ElementMeshOptions? MeshOptions(RvtSceneOptions? options) =>
-        options is null ? null : new()
-        {
-            IncludeModelLinesAndReinforcement = options.IncludeModelLinesAndReinforcement,
-            IncludeDatumGeometry = options.IncludeDatumGeometry,
-            // Who asks for round circles gets the other round faces of a family round too.
-            SmoothFamilySurfaces = options.FineCircularEdges,
-        };
+    private static ElementMeshOptions MeshOptions(RvtSceneOptions? options) => new()
+    {
+        ListStairs = true,
+        IncludeModelLinesAndReinforcement = options?.IncludeModelLinesAndReinforcement == true,
+        IncludeReinforcementMeshes = options?.IncludeReinforcementMeshes == true,
+        IncludeDatumGeometry = options?.IncludeDatumGeometry == true,
+        // Who asks for round circles gets the other round faces of a family round too.
+        SmoothFamilySurfaces = options?.FineCircularEdges == true,
+    };
 
     private static string RequiredKey(RvtSceneOptions? options) => options?.ModelKey is { Length: > 0 } key ? key
         : throw new ArgumentException("A document has no file name: give the model key in RvtSceneOptions.ModelKey.", nameof(options));
@@ -351,7 +353,7 @@ public static class RvtSceneReader
                 Kind = SceneNodeKind.Element,
                 Name = (mesh.Line != null || mesh.Arc != null) && string.IsNullOrWhiteSpace(element?.Name) ? "Model Lines" : NameOf(document, element),
                 Category = CategoryName(element),
-                TypeName = element != null ? TypeOf(document, element)?.Name ?? string.Empty : string.Empty,
+                TypeName = BarTypeName(document, element) ?? (element != null ? TypeOf(document, element)?.Name : null) ?? string.Empty,
             };
             if (sceneElement.SourceId == null) withoutUniqueId++;
             if (element != null)
@@ -438,15 +440,7 @@ public static class RvtSceneReader
         if (incomplete.Count > 0)
             report.Add(new(SceneSeverity.Warning, "family-incomplete",
                 $"The shape of the family may be incomplete: {string.Join(", ", incomplete)}."));
-        Dictionary<long, SceneElement>? sceneElements = null;
-        foreach (var mesh in meshes.Elements)
-        {
-            if (mesh.ComponentIds.Count == 0) continue;
-            sceneElements ??= scene.Elements.ToDictionary(element => element.Id);
-            foreach (int component in mesh.ComponentIds)
-                if (sceneElements.TryGetValue(component, out var element))
-                    element.ParentId = mesh.ElementId;
-        }
+        AssignComponentParents(scene, meshes);
         if (withoutUniqueId > 0)
             report.Add(new(SceneSeverity.Warning, "no-source-id",
                 $"{withoutUniqueId} elements have no Revit UniqueId: their SourceId is empty and they cannot be identified outside this scene."));
@@ -467,6 +461,37 @@ public static class RvtSceneReader
             InstanceCount = scene.Instances.Count,
             PlacementCount = placements,
         };
+    }
+
+    private static void AssignComponentParents(SceneDocument scene, MeshSet meshes)
+    {
+        var parents = new Dictionary<long, long>();
+        foreach (var mesh in meshes.Elements)
+            foreach (int component in mesh.ComponentIds)
+                parents[component] = mesh.ElementId;
+        if (parents.Count == 0) return;
+
+        // Each child has one candidate parent. Reaching a node already visited by this walk closes a cycle;
+        // reaching an earlier walk does not. Remove only the links in the cycle, not the path leading to it.
+        var visited = new Dictionary<long, long>();
+        foreach (long start in parents.Keys.ToArray())
+        {
+            long current = start;
+            while (parents.TryGetValue(current, out long parent))
+            {
+                if (visited.TryAdd(current, start))
+                {
+                    current = parent;
+                    continue;
+                }
+                if (visited[current] == start)
+                    while (parents.Remove(current, out long next)) current = next;
+                break;
+            }
+        }
+
+        foreach (var element in scene.Elements)
+            if (parents.TryGetValue(element.Id, out long parent)) element.ParentId = parent;
     }
 
     /// <summary>The meshes of a family file with the shape of its saved type drawn as the shape of its other types is: the circles
@@ -728,16 +753,50 @@ public static class RvtSceneReader
     private static string NameOf(RvtDocument document, Element? element)
     {
         if (element == null) return string.Empty;
+        if (BarTypeName(document, element) is { } barTypeName) return barTypeName;
         if (!string.IsNullOrEmpty(element.Name)) return element.Name;
         int typeId = element.FamilyTypeId;
         return typeId > 0 && (typeId == element.NativeMasterSymbolId || typeId == element.SerializedSystemTypeId)
             ? document.GetElement(typeId)?.Name ?? string.Empty : string.Empty;
     }
 
+    // The name a bar shows: the name its reinforcement record captured, else the name of the bar type it stores. Null for
+    // other elements, and for a bar whose stored type is not in the file: its occurrence name then stays the name of the bar.
+    // The name of the element can be a string found near its id, such as that of a hook.
+    private static string? BarTypeName(RvtDocument document, Element? element)
+    {
+        if (element?.ViewerRebarBars is not { } bars) return null;
+        if (bars.BarTypeName is { Length: > 0 } captured) return captured;
+        return StoredBarType(document, element) is { Name.Length: > 0 } type ? type.Name : null;
+    }
+
+    // The bar type a bar stores. Its name and its properties come from this one element; no other type stands in for it.
+    private static Element? StoredBarType(RvtDocument document, Element element) =>
+        element.ViewerRebarBars is { BarTypeId: > 0 } bars ? document.GetElement(bars.BarTypeId) : null;
+
     // The type link of a stair run can name another element of its stair; the type of its element record is then the run type.
-    private static Element? TypeOf(RvtDocument document, Element element) =>
-        element.SerializedStairRunInput != null && document.GetElement(element.TypeId) is { SerializedStairRunType: not null } own
-            ? own : document.GetTypeElement(element);
+    // A bar stores the type it is made of, also where it has no type parameter.
+    // A rebar container is not of a bar type; the type element found for it is one of its items' or another.
+    private static Element? TypeOf(RvtDocument document, Element element)
+    {
+        // A rebar container takes its container type only: the bar type of its items is not its type.
+        if (element.RootClassName == "RebarContainer")
+            return document.GetTypeElement(element) is { RootClassName: "RebarContainerType" } containerType ? containerType : null;
+        if (element.RootClassName == "FabricSheet")
+        {
+            // A stored ID, including no-type, takes precedence over the generic link.
+            var type = element.SceneReinforcement?.SheetTypeId switch
+            {
+                > 0 and int id => document.GetElement(id),
+                null => document.GetTypeElement(element),
+                _ => null,
+            };
+            return type is { RootClassName: "FabricSheetType" } ? type : null;
+        }
+        return element.ViewerRebarBars is { BarTypeId: > 0 } ? StoredBarType(document, element)
+            : element.SerializedStairRunInput != null && document.GetElement(element.TypeId) is { SerializedStairRunType: not null } own
+                ? own : document.GetTypeElement(element);
+    }
 
     // The category of the element header is the one Revit shows. The record of a Revit 2022 element can give the one of its class
     // instead: a foundation slab reads as a floor, a wall used as a curtain panel as a wall.

@@ -41,28 +41,10 @@ public sealed partial class ParameterFormulaEvaluatorTests
         Assert.Equal(50, Millimetres(made, Double), 9);
     }
 
-    // The cell is within half of its last digit of what the formula gives.
     [Fact]
-    public void ACellRoundedFromWhatTheFormulaGivesAgreesWithIt()
-    {
-        var made = Calculated(",Width##LENGTH##MILLIMETERS,Twice##LENGTH##MILLIMETERS\nnew,25.02,50.0");
-
-        Assert.Equal(50.04, Millimetres(made, Double), 9);
-    }
-
-    [Fact]
-    public void ACellThatOpposesTheFormulaOfAShapingParameterRefusesTheRow()
+    public void TheFormulaStandsOverTheCellOfItsParameter()
     {
         var made = Calculated(",Width##LENGTH##MILLIMETERS,Twice##LENGTH##MILLIMETERS\nnew,25,60");
-
-        Assert.Equal("catalog-conflict", Assert.Single(made.Rows).Refusal!.Code);
-    }
-
-    [Fact]
-    public void TheFormulaStandsOverTheCellOfAParameterTheGeometryDoesNotRead()
-    {
-        var made = Calculated(",Width##LENGTH##MILLIMETERS,Twice##LENGTH##MILLIMETERS\nnew,25,60",
-            records: SyntheticFamily.Leaf() with { Associations = [], UsedParameters = new HashSet<long> { Width } });
 
         Assert.Equal(50, Millimetres(made, Double), 9);
     }
@@ -299,10 +281,9 @@ public sealed partial class ParameterFormulaEvaluatorTests
         Assert.Single(made.Rows).Type!.Parameters.Single(item => item.Id == parameter).Value;
 
     [Theory]
-    [InlineData(1.0000000005, false, null)]
+    [InlineData(1.0000000005, false, 3.0)]
     [InlineData(1.0000000005, true, 8.0)]
-    [InlineData(1.0, false, 3.0)]
-    public void AnOmittedFormulaInputMustBeIdenticalAcrossStoredTypes(double otherInput, bool listed, double? expected)
+    public void AnOmittedFormulaInputIsThatOfTheCurrentType(double otherInput, bool listed, double expected)
     {
         const int count = 105;
         var (walk, root) = Tree(new Binary(Add, new Num(3),
@@ -330,18 +311,123 @@ public sealed partial class ParameterFormulaEvaluatorTests
         Assert.Null(error);
 
         var made = FamilyTypeCatalog.Synthesize(table!, types, formulas, [], null, id => (int)id, key => key);
-        if (expected is double output)
+        Assert.Null(made.Error);
+        Assert.Equal(listed ? otherInput : 1, Given(made, In));
+        Assert.Equal(expected, (double)Given(made, Out)!, 6);
+    }
+
+    // A table may list a size twice.
+    [Fact]
+    public void OfTheRowsThatHaveTheKeysTheFirstGivesTheValue()
+    {
+        var formula = Call(21, new Str("sizes"), new Str("Width"), new Num(3), new Ref(In));
+        var (made, _) = Formulated(formula, 1, 3, "5",
+            tables: [new("sizes", ["Name", "Key", "Width"], [["one", 6.0, 9.0], ["two", 5.0, 4.0], ["three", 5.0, 7.0]])]);
+
+        Assert.Null(made.Error);
+        Assert.Equal(4.0, Given(made, Out));
+    }
+
+    // Keys that are close but not the same may be ordered either way by Revit: rows that disagree on the value are not read.
+    [Theory]
+    [InlineData(true, "underdetermined")]
+    [InlineData(false, "underdetermined")]
+    [InlineData(true, null)]
+    [InlineData(false, null)]
+    public void RowsWithNearKeysThatDisagreeAreNotOrderedByTheFirst(bool nearFirst, string? code)
+    {
+        var near = new object[] { "one", 1000000000.0, 4.0 };
+        var exact = new object[] { "two", 1000000001.0, code == null ? 4.0 : 7.0 };
+        var duplicate = new object[] { "three", 1000000000.0, 7.0 };
+        IReadOnlyList<IReadOnlyList<object>> rows = nearFirst ? [near, duplicate, exact] : [exact, near, duplicate];
+        var formula = Call(21, new Str("sizes"), new Str("Width"), new Num(3), new Ref(In));
+        var (made, _) = Formulated(formula, 1, 3, "1000000001", tables: [new("sizes", ["Name", "Key", "Width"], rows)]);
+
+        Assert.Equal(code, Assert.Single(made.Rows).Refusal?.Code);
+        if (code == null) Assert.Equal(4.0, Given(made, Out));
+    }
+
+    [Theory]
+    [InlineData(40.00000000000002, false, true, null)]
+    [InlineData(40.00000000000002, true, true, null)]
+    [InlineData(40.00000000000003, false, true, "underdetermined")]
+    [InlineData(40.00000000000003, true, true, "underdetermined")]
+    [InlineData(40.000000000000036, false, false, "underdetermined")]
+    public void SizeLookupDistinguishesStoredKeysThatConvertToTheSameNumber(double second, bool reversed, bool sameConverted, string? code)
+    {
+        const double first = 40.00000000000002;
+        var tableWalk = new WideBlockWalker.Walk();
+        tableWalk.Queue.Add(1);
+        void Field(string key, long count = 0, string? value = null) => tableWalk.Captures.Add(new(key,
+            value == null ? WideBlockWalker.CaptureKind.Integer : WideBlockWalker.CaptureKind.Text, count, 0, value, false, 0, "x", key));
+        Field("size-tables#", 1);
+        Field("size-table-name", value: "sizes");
+        Field("size-table-rows#", 2);
+        void Row(string name, double key, double width)
         {
-            Assert.Null(made.Error);
-            Assert.Equal(listed ? otherInput : 1, Given(made, In));
-            Assert.Equal(output, (double)Given(made, Out)!, 6);
+            Field("all:size-table-row#", 3);
+            for (int column = 0; column < 3; column++)
+            {
+                int slot = tableWalk.Queue.Count;
+                tableWalk.Queue.Add(2);
+                tableWalk.Captures.Add(new("all:size-table-row@" + column, WideBlockWalker.CaptureKind.PointerClass,
+                    2, 0, null, false, 0, "x", "cell", QueuePosition: slot));
+                tableWalk.Captures.Add(column == 0
+                    ? new("StringParameterValue.m_value", WideBlockWalker.CaptureKind.Text, 0, 0, name, false, slot, "x", "m_value")
+                    : new("DoubleParameterValue.m_value", WideBlockWalker.CaptureKind.Real, 0, column == 1 ? key : width,
+                        null, false, slot, "x", "m_value"));
+            }
+        }
+        if (reversed) Row("two", second, 7);
+        Row("one", first, 4);
+        if (!reversed) Row("two", second, 7);
+        Field("size-table-columns#", 3);
+        foreach (string name in new[] { "Name", "Key", "Width" })
+        {
+            Field("size-table-column-name", value: name);
+            Field("size-table-column-unit", value: name == "Key" ? LengthSpec : "");
+            Field("size-table-column-unit", value: name == "Key" ? "autodesk.unit.unit:millimeters-1.0.1" : "");
+        }
+
+        var table = Assert.Single(FamilyFormulas.ReadTables(tableWalk));
+        Assert.Equal(sameConverted, Equals(table.Rows[0][1], table.Rows[1][1]));
+        var formula = Call(21, new Str("sizes"), new Str("Width"), new Num(3), new Ref(In));
+        var (made, _) = Formulated(formula, 1, 3, "40", column: "In##LENGTH##MILLIMETERS", spec: LengthSpec, tables: [table]);
+
+        Assert.Null(made.Error);
+        Assert.Equal(code, Assert.Single(made.Rows).Refusal?.Code);
+        if (code == null) Assert.Equal(reversed ? 7.0 : 4.0, Given(made, Out));
+    }
+
+    [Theory]
+    [InlineData(4, true, true)]
+    [InlineData(4, false, true)]
+    [InlineData(4, true, false)]
+    [InlineData(5, true, true)]
+    [InlineData(5, false, true)]
+    public void SizeLookupComparesCaseOnlyAfterIgnoringShadowedRows(double otherCase, bool otherCaseFirst, bool duplicateExactCase)
+    {
+        IReadOnlyList<object> exact = ["one", "foo", 4.0], different = ["two", "FOO", otherCase];
+        IReadOnlyList<IReadOnlyList<object>> rows = otherCaseFirst ? [different, exact] : [exact, different];
+        var table = new FamilyFormulas.SizeTable("sizes", ["Name", "Key", "Width"],
+            [.. rows, ["three", duplicateExactCase ? "foo" : "FOO", 7.0]]);
+        var (walk, root) = Tree(Call(21, new Str("sizes"), new Str("Width"), new Num(3), new Str("foo")));
+        var formulas = new FamilyFormulas(Walker, walk, new Dictionary<long, FamilyFormulas.Row>
+        {
+            [Out] = new(Out, StorageType.Double, root, false, new(4)),
+        }, [table]);
+
+        var (values, refusal) = formulas.Evaluate(_ => null);
+
+        if (otherCase == 4)
+        {
+            Assert.Null(refusal);
+            Assert.Equal(4.0, values![Out]);
         }
         else
         {
-            var row = Assert.Single(made.Rows);
-            Assert.Equal("catalog-base", row.Refusal?.Code);
-            Assert.Null(row.Type);
-            Assert.Empty(made.Added);
+            Assert.Null(values);
+            Assert.Equal(("unsupported-construct", "size_lookup text of another case"), (refusal?.Code, refusal?.Detail));
         }
     }
 
@@ -357,28 +443,6 @@ public sealed partial class ParameterFormulaEvaluatorTests
 
         Assert.Null(made.Error);
         Assert.Equal(expected, (double)Given(made, Out)!);
-    }
-
-    // A whole number of a formula is what the formula gives, not a number within the rounding of it: a row that lists one
-    // off from the formula is refused.
-    [Theory]
-    [InlineData("1000000001,1000000001", "catalog-conflict")]
-    [InlineData("1000000001,1000000002", null)]
-    public void AWholeNumberCellIsComparedExactlyWithWhatItsFormulaGives(string cells, string? code)
-    {
-        var (walk, root) = Tree(new Binary(Add, new Ref(In), new Num(1)));
-        var formulas = new FamilyFormulas(Walker, walk, new Dictionary<long, FamilyFormulas.Row>
-        {
-            [In] = new(In, StorageType.Integer, null, false, new(1000000000)) { Name = "In", SpecType = NumberSpec },
-            [Out] = new(Out, StorageType.Integer, root, false, new(1000000001)) { Name = "Out", SpecType = NumberSpec },
-        }, []);
-        Parameter Stored(int id, int value) => new() { Id = id, StorageType = StorageType.Integer, Value = value };
-        var saved = new RvtFamilyType("saved", [Stored(In, 1000000000), Stored(Out, 1000000001)]);
-        var (table, error) = FamilyTypeCatalog.Parse(System.Text.Encoding.UTF8.GetBytes($",In##OTHER##,Out##OTHER##\nnew,{cells}"));
-        Assert.Null(error);
-        var made = FamilyTypeCatalog.Synthesize(table!, FamilyTypeCatalogTests.Types(saved), formulas, [], null, id => (int)id, key => key);
-
-        Assert.Equal(code, Assert.Single(made.Rows).Refusal?.Code);
     }
 
     // A cell is the value of its parameter however little it differs from the saved one: a formula may magnify the difference.
@@ -436,19 +500,6 @@ public sealed partial class ParameterFormulaEvaluatorTests
             column: "In##LENGTH##MILLIMETERS", spec: LengthSpec);
 
         Assert.Equal(expected, (double)Given(made, Out)! / Millimetre, 9);
-    }
-
-    // A zero with a huge exponent has no last digit that a number holds: it does not agree with what a formula gives as a
-    // zero written plainly may.
-    [Theory]
-    [InlineData("0", null)]
-    [InlineData("0e309", "catalog-conflict")]
-    [InlineData("0e9999999999", "catalog-conflict")]
-    public void AZeroOfAHugeExponentHasNoRoundingToAgreeWithin(string cell, string? code)
-    {
-        var made = Calculated($",Width##LENGTH##MILLIMETERS,Twice##LENGTH##MILLIMETERS\nnew,0.2,{cell}");
-
-        Assert.Equal(code, Assert.Single(made.Rows).Refusal?.Code);
     }
 
     // The smallest numbers are not zero: one is only within rounding of the row of zero, as any other noise is.
@@ -639,7 +690,49 @@ public sealed partial class ParameterFormulaEvaluatorTests
     }
 
     [Theory]
-    [InlineData("Key", "unsupported-construct")]
+    [InlineData(true, "é", null)]
+    [InlineData(false, "é", 7.0)]
+    [InlineData(false, "plain", 9.0)]
+    public void ATextLookupCellNeedsAKnownEncodingEvenIfItLooksLikeTheSavedText(bool legacy, string cell, double? expected)
+    {
+        var (walk, root) = Tree(Call(21, new Str("sizes"), new Str("Width"), new Num(3), new Ref(In)));
+        var formulas = new FamilyFormulas(Walker, walk, new Dictionary<long, FamilyFormulas.Row>
+        {
+            [In] = new(In, StorageType.String, null, false, new(Text: "й")) { Name = "Caption" },
+            [Out] = new(Out, StorageType.Double, root, false, new(4)) { Name = "Width" },
+        }, [new("sizes", ["Name", "Key", "Width"], [["one", "й", 4.0], ["two", "é", 7.0], ["three", "plain", 9.0]])]);
+        var saved = new RvtFamilyType("saved",
+        [
+            new() { Id = In, StorageType = StorageType.String, Value = "й" },
+            new() { Id = Out, StorageType = StorageType.Double, Value = 4.0 },
+        ]);
+        var encoding = legacy ? System.Text.CodePagesEncodingProvider.Instance.GetEncoding(1252)! : System.Text.Encoding.UTF8;
+        var (table, error) = FamilyTypeCatalog.Parse(encoding.GetBytes($",Caption##OTHER##\nnew, {cell} \t"));
+        Assert.Null(error);
+        Assert.Equal(legacy, table!.EightBit);
+        Assert.Equal(legacy ? " й \t" : $" {cell} \t", Assert.Single(table.Rows).Cells[0]);
+
+        var made = FamilyTypeCatalog.Synthesize(table, FamilyTypeCatalogTests.Types(saved), formulas, [], null, id => (int)id, key => key);
+
+        Assert.Null(made.Error);
+        var row = Assert.Single(made.Rows);
+        if (expected is double width)
+        {
+            Assert.Null(row.Refusal);
+            Assert.Equal(cell, Given(made, In));
+            Assert.Equal(width, Given(made, Out));
+        }
+        else
+        {
+            Assert.Equal("catalog-value", row.Refusal?.Code);
+            Assert.Contains("code page", row.Refusal!.Detail);
+            Assert.Null(row.Type);
+            Assert.Empty(made.Added);
+        }
+    }
+
+    [Theory]
+    [InlineData("Key", "catalog-value")]
     [InlineData("Ключ", null)]
     public void AColumnNameInCyrillicShowsTheCodePageOfAnEightBitText(string column, string? refused)
     {

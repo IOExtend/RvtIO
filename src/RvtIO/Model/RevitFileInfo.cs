@@ -392,6 +392,9 @@ namespace RvtIO.Model
         internal IReadOnlySet<int>? OpaquePlanViews { get; set; }
         /// <summary>The views that do not show analytical model categories.</summary>
         internal IReadOnlySet<int>? ViewsWithoutAnalyticalModels { get; set; }
+
+        /// <summary>The members the structural connections join; read for a scene, null where not all connections were read.</summary>
+        internal IReadOnlySet<int>? ConnectedMembers { get; set; }
         /// <summary>Wireframe plan ids paired with their model surface-pattern setting.</summary>
         internal IReadOnlyDictionary<int, bool>? WireframePlans { get; set; }
         internal IReadOnlyDictionary<int, GraphicalColumnSchedule>? GraphicalColumnSchedules { get; set; }
@@ -428,6 +431,12 @@ namespace RvtIO.Model
         internal IReadOnlySet<int>? ShadedVerticalViewsWithSurfacePatterns { get; set; }
         internal IReadOnlySet<int>? ShadedVerticalViewsWithAmbientLighting { get; set; }
         internal (int Brightness, int PenNumber)? HalftoneUnderlay { get; set; }
+        /// <summary>The stored assembly code table, read for a scene only.</summary>
+        internal IReadOnlyDictionary<string, string?>? AssemblyDescriptions { get; set; }
+        /// <summary>The captions of the fill patterns by the file's own class schema, read for a scene only.</summary>
+        internal IReadOnlyDictionary<int, string?>? FillPatternCaptions { get; set; }
+        /// <summary>The names of the key schedule rows, read for a scene only.</summary>
+        internal IReadOnlyDictionary<int, string?>? KeyNames { get; set; }
         internal double? PipeFittingAnnotationSize { get; set; }
         internal double? DuctFittingAnnotationSize { get; set; }
         /// <summary>The one-line symbols of conduits and cable trays seen end-on: the size on paper in feet and the saved
@@ -463,6 +472,11 @@ namespace RvtIO.Model
         /// (<see cref="Parsing.UserParameterCatalog"/>). Null for a file that did not go through the full reader.</summary>
         [System.Text.Json.Serialization.JsonIgnore]
         internal Parsing.UserParameterCatalog? UserParameters { get; set; }
+
+        /// <summary>The stored parameter values of reinforcement bars, containers and bar types, by element id. The parameter lists
+        /// of the elements do not hold them in every layout.</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        internal IReadOnlyDictionary<uint, IReadOnlyList<Parsing.StoredRebarValue>>? RebarStoredValues { get; set; }
 
         /// <summary>Last authored project phase, when the unique ordered source is known.
         /// The phase of the command line option <c>--ifc-phase last</c>. The exporter's default instead selects the last phase element.</summary>

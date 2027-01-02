@@ -66,6 +66,123 @@ internal static class BrepMeasures
         return length;
     }
 
+    private readonly record struct BoundaryPoint(double X, double Y, double Z);
+
+    private const double PointTolerance = 1e-9; // Feet.
+
+    // Coplanar faces wound in the same direction share oppositely directed seams. Measure only the single outside loop;
+    // a second loop can be a hole even when no individual face has inner rings.
+    internal static double? PlanBoundaryLength(IReadOnlyList<(List<double[]> Ring, bool Reverse)> faces)
+    {
+        var next = UnpairedSeams(faces);
+        if (next is null || next.Count < 3) return null;
+
+        var start = next.First().Key;
+        var current = start;
+        double length = 0;
+        while (next.Remove(current, out var end))
+        {
+            length += double.Hypot(end.X - current.X, end.Y - current.Y);
+            current = end;
+        }
+        return current == start && next.Count == 0 && double.IsFinite(length) ? length : null;
+    }
+
+    /// <summary>Whether the faces of one plane bound an opening. Their shared seams are cancelled and the boundary that is left
+    /// must be loops that all turn the same way about <paramref name="normal"/>: separate pieces of one side do, while a hole
+    /// turns the other way. A vertex that starts two edges, or a seam that repeats, is not proved to be pieces, so it counts as
+    /// an opening.</summary>
+    internal static bool BoundsOpening(IReadOnlyList<(List<double[]> Ring, bool Reverse)> faces, double[] normal)
+    {
+        var next = UnpairedSeams(faces);
+        if (next is null) return true;
+        var turns = new List<double>();
+        // Dictionary.First() passes every removed entry again, so the loops are started from a copy of the points.
+        foreach (var start in next.Keys.ToList().Where(next.ContainsKey))
+        {
+            var current = start;
+            double turn = 0;
+            do
+            {
+                if (!next.Remove(current, out var end)) return true;
+                // Measured from the first point of the loop: far from the origin, products of the coordinates themselves
+                // round away the area of a small loop.
+                double x = current.X - start.X, y = current.Y - start.Y, z = current.Z - start.Z;
+                double endX = end.X - start.X, endY = end.Y - start.Y, endZ = end.Z - start.Z;
+                turn += (y * endZ - z * endY) * normal[0] + (z * endX - x * endZ) * normal[1] + (x * endY - y * endX) * normal[2];
+                current = end;
+            } while (current != start);
+            turns.Add(turn);
+        }
+        return turns.Any(turn => turn == 0 || Math.Sign(turn) != Math.Sign(turns[0]));
+    }
+
+    /// <summary>The seams that only one face has: a map from each point to the next along the outside of the faces. Null where a
+    /// seam repeats, or a point starts two edges.</summary>
+    private static Dictionary<BoundaryPoint, BoundaryPoint>? UnpairedSeams(IReadOnlyList<(List<double[]> Ring, bool Reverse)> faces)
+    {
+        // What each point as given stands for, and the points that stand for themselves by the cell they are in. A cell is
+        // twice the tolerance wide, so a point within the tolerance is in the same or a neighbouring cell, and a cell holds
+        // only a few points: a lookup does not grow with the number of points.
+        var welded = new Dictionary<BoundaryPoint, BoundaryPoint>();
+        var cells = new Dictionary<(double X, double Y, double Z), List<(int Order, BoundaryPoint Point)>>();
+        int order = 0;
+        var edges = new Dictionary<(BoundaryPoint From, BoundaryPoint To), bool>();
+        foreach (var (ring, reverse) in faces)
+        {
+            var a = Point(ring[^1]);
+            foreach (var point in ring)
+            {
+                var b = Point(point);
+                if (a != b)
+                {
+                    var (from, to) = reverse ? (b, a) : (a, b);
+                    if (edges.TryGetValue((to, from), out bool paired))
+                    {
+                        if (paired) return null;
+                        edges[(to, from)] = true;
+                    }
+                    else if (!edges.TryAdd((from, to), false)) return null;
+                }
+                a = b;
+            }
+        }
+        var next = new Dictionary<BoundaryPoint, BoundaryPoint>();
+        foreach (var (edge, paired) in edges)
+            if (!paired && !next.TryAdd(edge.From, edge.To)) return null;
+        return next;
+
+        // A seam whose ends differ only in the last bits of a rounded coordinate is the same point. Points farther apart
+        // stay distinct, so a narrow hole is still a hole.
+        BoundaryPoint Point(double[] point)
+        {
+            var candidate = new BoundaryPoint(point[0], point[1], point[2]);
+            if (welded.TryGetValue(candidate, out var same)) return same;
+            double x = Cell(candidate.X), y = Cell(candidate.Y), z = Cell(candidate.Z);
+            // The first one met wins where the point is within the tolerance of several.
+            (int Order, BoundaryPoint Point) first = (int.MaxValue, candidate);
+            for (int dx = -1; dx <= 1; dx++)
+                for (int dy = -1; dy <= 1; dy++)
+                    for (int dz = -1; dz <= 1; dz++)
+                    {
+                        if (!cells.TryGetValue((x + dx, y + dy, z + dz), out var near)) continue;
+                        foreach (var known in near)
+                            if (known.Order < first.Order && Math.Abs(known.Point.X - candidate.X) <= PointTolerance
+                                && Math.Abs(known.Point.Y - candidate.Y) <= PointTolerance
+                                && Math.Abs(known.Point.Z - candidate.Z) <= PointTolerance) first = known;
+                    }
+            if (first.Order == int.MaxValue)
+            {
+                if (!cells.TryGetValue((x, y, z), out var cell)) cells.Add((x, y, z), cell = []);
+                cell.Add((order++, candidate));
+            }
+            welded.Add(candidate, first.Point);
+            return first.Point;
+        }
+
+        static double Cell(double coordinate) => Math.Floor(coordinate / (2 * PointTolerance));
+    }
+
     /// <summary>Face area with its inner loops subtracted; null when the face has no outer loop.</summary>
     internal static double? NetFaceArea(GeoFace face)
     {

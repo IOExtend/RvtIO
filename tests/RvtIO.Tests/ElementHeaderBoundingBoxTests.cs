@@ -25,7 +25,7 @@ public class ElementHeaderBoundingBoxTests
     /// <summary>An ElementHeader record (class 1340) as the files store it: the regeneration history, the six ids (category, family, owner view,
     /// design option, unplaced owner, misc), m_viewRules, m_abFlags4Bytes, m_classDef (two bytes), and then <paramref name="pointers"/>: the
     /// pointers m_pBBox and m_parents and the objects they name.</summary>
-    private static byte[] Record(byte[] pointers, byte[][]? history = null, uint viewRules = 0xFFFF8000)
+    private static byte[] Record(byte[] pointers, byte[][]? history = null, uint viewRules = 0xFFFF8000, int category = -2000112)
     {
         using var stream = new MemoryStream();
         using var writer = new BinaryWriter(stream);
@@ -34,7 +34,7 @@ public class ElementHeaderBoundingBoxTests
         writer.Write((ushort)0x053C);
         writer.Write((uint)(history?.Length ?? 0));
         foreach (byte[] entry in history ?? []) writer.Write(entry);
-        writer.Write(-2000112);             // m_categroryId (OST_Phases)
+        writer.Write(category);             // m_categroryId (by default OST_Phases)
         for (int i = 0; i < 5; i++) writer.Write(-1);   // m_familyId, m_ownerViewId, m_designOptionId, m_unplacedOwnerId, m_miscId
         writer.Write(viewRules);            // m_viewRules
         writer.Write(0x000109B8u);          // m_abFlags4Bytes
@@ -177,6 +177,19 @@ public class ElementHeaderBoundingBoxTests
         Assert.Null(ElementHeaderCategory.ReadOutline(fields, 0, fields.Length, 4, OutlineTag, ParentsTag));
     }
 
+    [Theory]
+    [InlineData(ElementHeaderCategory.FramingCategory, true)]
+    [InlineData(-2000112, false)]
+    public void Reader_TakesTheRegenOnlyParentsOfAFramingRecordAlone(int category, bool framing)
+    {
+        // m_deletion holds one id, m_regenOnly two, both behind the outline
+        int[] lists = [1, 7, 2, 5, 6];
+        byte[] pointers = [.. OutlineBody([0, 0, 0, 1, 1, 1]), .. lists.SelectMany(BitConverter.GetBytes)];
+        var verdict = ElementHeaderCategory.ReadBoundingBox(Record(pointers, category: category), 0);
+        Assert.NotNull(verdict);
+        Assert.Equal(framing ? [5L, 6L] : null, verdict.RegenOnly);
+    }
+
     [Fact]
     public void Recorder_FollowsTheRecordsAndStaysUnknownOnDisagreement()
     {
@@ -203,7 +216,7 @@ public class ElementHeaderBoundingBoxTests
     {
         double[] box = [-1.0, -1.0, 0.0, 1.0, 1.0, 2.0];
         var state = new ParsingState { KeepExportProvenance = keepExportProvenance };
-        state.HeaderBoundingBoxes[100] = new ElementHeaderBox(true, box);
+        state.HeaderBoundingBoxes[100] = new ElementHeaderBox(true, box) { RegenOnly = [5, 6] };
         state.HeaderBoundingBoxes[101] = new ElementHeaderBox(false, null);
         state.HeaderBoundingBoxes[102] = null;                                   // the records disagree
         state.HeaderBoundingBoxes[103] = new ElementHeaderBox(true, box);
@@ -215,6 +228,8 @@ public class ElementHeaderBoundingBoxTests
             new RevitFileInfo { Elements = [boxed, unstored, disagreeing, unrecorded] }, state);
         Assert.Equal(box, boxed.BoundingBox);
         Assert.True(boxed.BoundingBoxIsHeaderOutline);
+        Assert.Equal([5, 6], boxed.RegenOnlyParents!);
+        Assert.Null(unrecorded.RegenOnlyParents);
         Assert.Null(unstored.BoundingBox);
         Assert.False(unstored.BoundingBoxIsHeaderOutline);
         Assert.False(disagreeing.BoundingBoxIsHeaderOutline);
@@ -279,5 +294,40 @@ public class ElementHeaderBoundingBoxTests
             if (TfSchemaReader.Read(root) is { } document && SchemaRelease.FromSchema(new FormatsSchema(document)) == release) return path;
         }
         return null;
+    }
+
+    [Fact]
+    public void Reader_ReadsTheRegenOnlyParentsOfAFramingHeaderAndDropsThoseThatDisagree()
+    {
+        // m_deletion holds one id, m_regenOnly two, both behind the outline
+        static byte[] Fields(params int[] regenOnly)
+        {
+            int[] lists = [1, 7, regenOnly.Length, .. regenOnly];
+            using var stream = new MemoryStream();
+            using var writer = new BinaryWriter(stream);
+            for (int i = 0; i < 6; i++) writer.Write(-1L);
+            writer.Write(0xFFFF8000u);
+            writer.Write(0x000109B8u);
+            writer.Write((ushort)0x0725);
+            writer.Write(OutlineBody([0, 0, 0, 1, 1, 1]));
+            for (int i = 0; i < lists.Length; i++)
+                if (i is 0 or 2) writer.Write(lists[i]);
+                else writer.Write((long)lists[i]);
+            return stream.ToArray();
+        }
+        static ElementHeaderBox Outline(byte[] fields, bool framing) =>
+            ElementHeaderCategory.ReadOutline(fields, 0, fields.Length, 8, OutlineTag, ParentsTag, framing)!;
+
+        var parents = Outline(Fields(5, 6), framing: true);
+        Assert.Equal([5L, 6L], parents.RegenOnly!);
+        Assert.Null(Outline(Fields(5, 6), framing: false).RegenOnly);
+        // a list that does not fit the record is not read
+        Assert.Null(Outline(Fields(5, 6)[..^1], framing: true).RegenOnly);
+
+        var boxes = new Dictionary<int, ElementHeaderBox?>();
+        ElementHeaderCategory.Merge(boxes, 100, parents);
+        ElementHeaderCategory.Merge(boxes, 100, Outline(Fields(5), framing: true));
+        Assert.Equal(parents.Box, boxes[100]!.Box);
+        Assert.Null(boxes[100]!.RegenOnly);
     }
 }

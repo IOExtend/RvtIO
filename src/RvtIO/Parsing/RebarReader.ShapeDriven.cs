@@ -59,7 +59,15 @@ internal static partial class RebarReader
     /// no bar positions and they are the steps of the layout: <see cref="RebarBars.ModelPaths"/> (one move) is where each bar stands.</summary>
     internal sealed record PendingBar(int BarTypeId, int ShapeId, int HookId0, int HookId1, long HookOrientation0, long HookOrientation1, double BarLength,
         IReadOnlyDictionary<long, int> ParameterIndex, IReadOnlyList<double> Doubles, IReadOnlyList<double[]> Positions, IReadOnlyList<long> Included,
-        double[] Frame, bool InAssembly, bool Held = false, bool Stepped = false);
+        double[] Frame, bool InAssembly, bool Held = false, bool Stepped = false,
+        IReadOnlyList<(IReadOnlyDictionary<long, int> Index, IReadOnlyList<double> Doubles)>? PerBar = null)
+    {
+        internal RebarSetValues? Values { get; init; }
+        /// <summary>The bars of a varying set whose step placement would ignore their own transforms: they are kept for their values, not drawn.</summary>
+        internal bool Unplaced { get; init; }
+        /// <summary>The RebarInSystem a held instance names (HeldRebarInstance.m_rebarInSystemId); null when the record does not name one.</summary>
+        internal long? HeldMember { get; init; }
+    }
 
     /// <summary>True when the queued objects from <paramref name="first"/> on are the constraints of the edges of a shape and their values
     /// are those of constraints: unit directions in the plane, small reference types, positive parameter ids. A start position of the read
@@ -187,24 +195,39 @@ internal static partial class RebarReader
 
     /// <summary>The bars of a RebarSystem of Revit 2020 and 2021, whose layers hold no curves: the RebarSystemGStep keeps one held instance per
     /// RebarInSystem, a HeldRebarInstanceKey (m_index, m_layer) followed by the RebarInstBase of its bars. The result is by (layer, index).</summary>
-    internal static Dictionary<(int Layer, int Index), PendingBar> ReadHeld(IEnumerable<WideBlockWalker.Capture> captures)
+    /// <param name="captures">The captures of the walk of the system.</param>
+    /// <param name="stepsWhenEmpty">Revit 2022 and later: a held instance stores an empty array of positions, and its bars are
+    /// the steps of its layout.</param>
+    internal static Dictionary<(int Layer, int Index), PendingBar> ReadHeld(IEnumerable<WideBlockWalker.Capture> captures, bool stepsWhenEmpty = false)
     {
-        var groups = new List<(int Layer, int Index, int Queue, List<WideBlockWalker.Capture> Caps)>();
+        var groups = new List<(int Layer, int Index, int Queue, List<WideBlockWalker.Capture> Caps, long? Member)>();
         long? index = null;
+        bool closed = false;
         foreach (var c in captures)
         {
             if (c.Key == "HeldRebarInstanceKey.m_index") index = c.Integer;
-            else if (c.Key == "HeldRebarInstanceKey.m_layer" && index is long i) { groups.Add(((int)c.Integer, (int)i, c.QueueIndex, [])); index = null; }
-            else if (groups.Count > 0 && c.QueueIndex == groups[^1].Queue) groups[^1].Caps.Add(c);
+            else if (c.Key == "HeldRebarInstanceKey.m_layer" && index is long i) { groups.Add(((int)c.Integer, (int)i, c.QueueIndex, [], null)); index = null; closed = false; }
+            // the id of its RebarInSystem names the member the instance holds; for Revit 2022 and later it also ends the instance
+            else if (c.Key == "HeldRebarInstance.m_rebarInSystemId" && groups.Count > 0 && !closed)
+            {
+                groups[^1] = groups[^1] with { Member = c.Integer };
+                if (stepsWhenEmpty) closed = true;
+            }
+            else if (!closed && groups.Count > 0 && c.QueueIndex == groups[^1].Queue) groups[^1].Caps.Add(c);
         }
         var result = new Dictionary<(int, int), PendingBar>();
-        foreach (var (layer, held, _, caps) in groups)
-            if (ReadPending(caps, false) is { } bar) result.TryAdd((layer, held), bar with { Held = true });
+        foreach (var (layer, held, _, caps, member) in groups)
+            // the instances of Revit 2020 and 2021 go to the exports, which are not given bars of varying length
+            if (ReadPending(caps, false, stepsWhenEmpty: stepsWhenEmpty) is { } bar && (stepsWhenEmpty || bar.PerBar == null))
+                result.TryAdd((layer, held), bar with { Held = true, HeldMember = member });
         return result;
     }
 
+    /// <summary>True when a held instance belongs to the member: it names no other RebarInSystem.</summary>
+    internal static bool HeldBy(PendingBar held, uint member) => held.HeldMember is not { } named || named == member;
+
     /// <param name="containerItem">The item of a RebarContainer: one bar at the position of the shape frame (the position arrays hold nothing).</param>
-    private static PendingBar? ReadPending(List<WideBlockWalker.Capture> caps, bool inAssembly, bool containerItem = false)
+    private static PendingBar? ReadPending(List<WideBlockWalker.Capture> caps, bool inAssembly, bool containerItem = false, bool stepsWhenEmpty = false)
     {
         if (IntegerOf(caps, "RebarInstBase.m_shapeId") is not long shape || IntegerOf(caps, "RebarInstBase.m_barTypeId") is not long barType
             || IntegerOf(caps, "RebarInstBase.m_hookTypeId0") is not long hook0 || IntegerOf(caps, "RebarInstBase.m_hookTypeId1") is not long hook1
@@ -215,6 +238,104 @@ internal static partial class RebarReader
         if ((IntegerOf(caps, "RebarInstBase.m_endTreatmentTypeId0") ?? -1) != -1 || (IntegerOf(caps, "RebarInstBase.m_endTreatmentTypeId1") ?? -1) != -1
             || IntegerOf(caps, "RebarInstBase.m_couplerId@0") != -1 || IntegerOf(caps, "RebarInstBase.m_couplerId@1") != -1
             || (RealOf(caps, "RebarInstBase.m_orientationAngleAtStart") ?? 0) != 0 || (RealOf(caps, "RebarInstBase.m_orientationAngleAtEnd") ?? 0) != 0) return null;
+        // a count from the file sizes the lists below
+        if (count is < 1 or > MaxBarPositions) return null;
+        // A set of varying bars stores the parameters and a Trf of each bar behind its own values; the bar positions include that Trf.
+        int varying = caps.FindIndex(c => c.Key == "RebarVarDistribData.m_arrVarianceData#" && c.Integer > 0);
+        var own = varying < 0 ? caps : caps.GetRange(0, varying);
+        if (ParameterValues(own) is not var (index, doubles)) return null;
+        var trfs = Transforms(own);
+        List<(IReadOnlyDictionary<long, int>, IReadOnlyList<double>)>? perBar = null;
+        List<double[]>? barTrfs = null;
+        bool unplaced = false;
+        List<double[]>? frame;
+        if (varying < 0)
+        {
+            if (!trfs.TryGetValue(Trailing, out frame) || frame.Count != 1) return null;
+        }
+        else
+        {
+            if (containerItem || caps[varying].Integer != count) return null;
+            var tail = caps.GetRange(varying + 1, caps.Count - varying - 1);
+            // two vectors a bar: the other parameters (none) and the parameters of the shape; then one Trf a bar and the frame
+            var starts = Enumerable.Range(0, tail.Count).Where(i => tail[i].Key == "ParamVectorIdMap.m_map#").ToList();
+            var all = Transforms(tail)[Trailing];
+            if (starts.Count != 2 * count || all.Count != count + 1) return null;
+            perBar = [];
+            for (int i = 0; i < count; i++)
+            {
+                // the other parameters are built-in ones (negative ids), none of them a dimension of the shape
+                for (int k = starts[2 * i]; k < starts[2 * i + 1]; k++)
+                    if (tail[k].Key == "std::pair< ElementId, ParamVectorIterator >.first" && tail[k].Integer >= 0) return null;
+                int from = starts[2 * i + 1], to = 2 * i + 2 < starts.Count ? starts[2 * i + 2] : tail.Count;
+                if (ParameterValues(tail.GetRange(from, to - from)) is not { } values) return null;
+                perBar.Add(values);
+            }
+            frame = [all[^1]];
+            barTrfs = all.GetRange(0, (int)count);
+        }
+        List<double[]> positions;
+        List<long> included;
+        bool stepped = false;
+        if (containerItem)
+        {
+            if (count != 1 || trfs.GetValueOrDefault(Positions) is not { Count: 0 }) return null;
+            positions = [[1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]];
+            included = [1];
+        }
+        else if (trfs.TryGetValue(Positions, out var stored) && !(stepsWhenEmpty && stored.Count == 0))
+        {
+            positions = stored;
+            included = IncludedFlags(caps);
+        }
+        else
+        {
+            // Revit 2020 stores no positions: bar k lies k steps along the normal of the shape plane (third column of the frame); the step is
+            // the stored spacing signed by the set length for a fixed number with spacing (layout 3), else the set length over the gaps
+            // (layout 4, a minimum clear spacing, stores a count and a set length and no spacing that applies: the bars are evenly spread over the set)
+            // Revit 2022 and later store the flags of all positions (m_includedBars) instead of the two of the end bars
+            if (IntegerOf(caps, "RebarInstBase.m_layoutRule") is not long layout || layout is < 0 or > 4) return null;
+            double? step = 0;
+            if (count > 1)
+            {
+                double? length = RealOf(caps, "RebarInstBase.m_endPar");
+                double? spacing = RealOf(caps, "RebarInstBase.m_maxSpacing");
+                step = length is not double setLength || !Model.Parameter.IsSetDouble(setLength) ? null
+                    : layout != 3 ? setLength / (count - 1)
+                    : spacing is double gap && Model.Parameter.IsSetDouble(gap) ? Math.CopySign(gap, setLength) : null;
+            }
+            // An unset layout distance is not a coordinate. Keep the set values without synthesizing its positions.
+            positions = step is double distance
+                ? Enumerable.Range(0, (int)count).Select(k => new double[] { 1, 0, 0, 0, 1, 0, 0, 0, 1,
+                    k * distance * frame[0][2], k * distance * frame[0][5], k * distance * frame[0][8] }).ToList() : [];
+            if (stepsWhenEmpty) included = IncludedFlags(caps);
+            else
+            {
+                if (IntegerOf(caps, "RebarInstBase.m_includeFirstBar") is not long first || IntegerOf(caps, "RebarInstBase.m_includeLastBar") is not long last) return null;
+                included = Enumerable.Repeat(1L, (int)count).ToList();
+                if (count > 1) { included[0] = first; included[^1] = last; }
+            }
+            stepped = true;
+            // a bar moved on its own does not stand at its step
+            if (stepsWhenEmpty && trfs.GetValueOrDefault("m_individualBarsTrf") is { } moved && !moved.TrueForAll(IsIdentity)) return null;
+            // the steps do not carry the placement of the varying bars: a bar moved by its own transform is kept for its values, not drawn
+            unplaced = step == null || barTrfs != null && !barTrfs.TrueForAll(IsIdentity);
+        }
+        if (stepped && included.Count != count || !unplaced && positions.Count != count || included.Count != 0 && included.Count != count) return null;
+        return new PendingBar((int)barType, (int)shape, (int)hook0, (int)hook1, orient0, orient1, barLength,
+            index, doubles, positions, included, frame[0], inAssembly, Stepped: stepped, PerBar: perBar)
+        {
+            Values = ReadSetValues(caps),
+            Unplaced = unplaced,
+        };
+    }
+
+    private static bool IsIdentity(double[] trf) =>
+        trf.Select((value, i) => Math.Abs(value - (i is 0 or 4 or 8 ? 1 : 0))).All(difference => difference < 1e-9);
+
+    /// <summary>The values of a ParamVector: the index of each parameter id into its doubles; null when they do not add up.</summary>
+    private static (IReadOnlyDictionary<long, int> Index, IReadOnlyList<double> Doubles)? ParameterValues(List<WideBlockWalker.Capture> caps)
+    {
         var ids = new List<long>();
         var indexes = new List<int>();
         var doubles = new List<double>();
@@ -226,42 +347,7 @@ internal static partial class RebarReader
             if (c.Key.StartsWith(doublesPrefix, StringComparison.Ordinal) && c.Kind == WideBlockWalker.CaptureKind.Real) doubles.Add(c.Real);
         }
         if (ids.Count != indexes.Count || ids.Count == 0 || new HashSet<long>(ids).Count != ids.Count || !AllBelow(indexes, doubles.Count)) return null;
-        var trfs = Transforms(caps);
-        if (!trfs.TryGetValue(Trailing, out var frame) || frame.Count != 1) return null;
-        // a count from the file sizes the lists below
-        if (count is < 1 or > MaxBarPositions) return null;
-        List<double[]> positions;
-        List<long> included;
-        bool stepped = false;
-        if (containerItem)
-        {
-            if (count != 1 || trfs.GetValueOrDefault(Positions) is not { Count: 0 }) return null;
-            positions = [[1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]];
-            included = [1];
-        }
-        else if (trfs.TryGetValue(Positions, out var stored))
-        {
-            positions = stored;
-            included = IncludedFlags(caps);
-        }
-        else
-        {
-            // Revit 2020 stores no positions: bar k lies k steps along the normal of the shape plane (third column of the frame); the step is
-            // the stored spacing signed by the set length for a fixed number with spacing (layout 3), else the set length over the gaps
-            // (layout 4, a minimum clear spacing, stores a count and a set length and no spacing that applies: the bars are evenly spread over the set)
-            if (RealOf(caps, "RebarInstBase.m_endPar") is not double setLength || RealOf(caps, "RebarInstBase.m_maxSpacing") is not double spacing
-                || IntegerOf(caps, "RebarInstBase.m_layoutRule") is not long layout || IntegerOf(caps, "RebarInstBase.m_includeFirstBar") is not long first
-                || IntegerOf(caps, "RebarInstBase.m_includeLastBar") is not long last || count < 1 || layout is < 0 or > 4) return null;
-            double step = count == 1 ? 0 : layout == 3 ? Math.CopySign(spacing, setLength) : setLength / (count - 1);
-            double[] normal = [frame[0][2], frame[0][5], frame[0][8]];
-            positions = Enumerable.Range(0, (int)count).Select(k => new double[] { 1, 0, 0, 0, 1, 0, 0, 0, 1, k * step * normal[0], k * step * normal[1], k * step * normal[2] }).ToList();
-            included = Enumerable.Repeat(1L, (int)count).ToList();
-            if (count > 1) { included[0] = first; included[^1] = last; }
-            stepped = true;
-        }
-        if (positions.Count != count || included.Count != 0 && included.Count != count) return null;
-        return new PendingBar((int)barType, (int)shape, (int)hook0, (int)hook1, orient0, orient1, barLength,
-            ids.Zip(indexes).ToDictionary(pair => pair.First, pair => pair.Second), doubles, positions, included, frame[0], inAssembly, Stepped: stepped);
+        return (ids.Zip(indexes).ToDictionary(pair => pair.First, pair => pair.Second), doubles);
     }
 
     private const long MaxBarPositions = 100_000;
@@ -301,11 +387,39 @@ internal static partial class RebarReader
     /// the bar steps themselves and move it once (<see cref="RebarBars.ModelPaths"/> always holds the single move).</summary>
     internal static RebarBars? SolveShapeDriven(PendingBar bar, ShapeDefinition shape, Dictionary<int, HookKind> hookKinds, BarKind barKind, double diameter)
     {
+        if (bar.Unplaced) return null;
+        var first = bar.PerBar == null ? SolveBar(bar, bar.ParameterIndex, bar.Doubles, shape, hookKinds, barKind, diameter) : null;
+        if (bar.PerBar == null && first == null) return null;
+        var bars = new List<IReadOnlyList<RebarSegment>>();
+        List<IReadOnlyList<RebarSegment>>? modelPaths = bar.Held ? null : [];
+        var positionIndexes = new List<int>();
+        for (int i = 0; i < bar.Positions.Count; i++)
+        {
+            if (bar.Included.Count != 0 && bar.Included[i] == 0) continue;
+            var own = first ?? SolveBar(bar, bar.PerBar![i].Index, bar.PerBar[i].Doubles, shape, hookKinds, barKind, diameter);
+            if (own == null) return null;
+            var placed = own.Select(s => s.Moved(bar.Positions[i])).ToList();
+            modelPaths?.Add(placed);
+            positionIndexes.Add(i);
+            bars.Add(bar.Held ? placed : placed.Select(s => s.Moved(bar.Positions[i])).ToList());
+        }
+        return new RebarBars(bar.BarTypeId, 0, bar.PerBar == null ? bar.BarLength : null, bars,
+            ShapeName: bar.ShapeId.ToString(CultureInfo.InvariantCulture), InAssembly: bar.InAssembly, ShapeId: bar.ShapeId, ModelPaths: modelPaths,
+            PositionIndexes: positionIndexes, PositionCount: bar.Positions.Count, Stepped: bar.Stepped)
+        {
+            SetValues = bar.Values,
+        };
+    }
+
+    /// <summary>The centre line of one bar of the set, placed by the frame of the shape.</summary>
+    private static List<RebarSegment>? SolveBar(PendingBar bar, IReadOnlyDictionary<long, int> parameterIndex, IReadOnlyList<double> doubles,
+        ShapeDefinition shape, Dictionary<int, HookKind> hookKinds, BarKind barKind, double diameter)
+    {
         var lengths = new List<double>();
         foreach (long parameter in shape.ParameterIds)
         {
-            if (!bar.ParameterIndex.TryGetValue(parameter, out int index)) return null;
-            lengths.Add(bar.Doubles[index]);
+            if (!parameterIndex.TryGetValue(parameter, out int index)) return null;
+            lengths.Add(doubles[index]);
         }
         // the middle edge of a joggle given by projections: the vector between its outer corners is the sum of the projections
         double[]? joggle = null;
@@ -314,8 +428,8 @@ internal static partial class RebarReader
             joggle = [0, 0, 0];
             foreach (var (parameter, direction) in shape.Projections)
             {
-                if (!bar.ParameterIndex.TryGetValue(parameter, out int index)) return null;
-                for (int k = 0; k < 3; k++) joggle[k] += bar.Doubles[index] * direction[k];
+                if (!parameterIndex.TryGetValue(parameter, out int index)) return null;
+                for (int k = 0; k < 3; k++) joggle[k] += doubles[index] * direction[k];
             }
             // its length parameter must say the same
             if (Math.Abs(Math.Sqrt(joggle[0] * joggle[0] + joggle[1] * joggle[1]) - lengths[1]) > 1e-6) return null;
@@ -331,20 +445,6 @@ internal static partial class RebarReader
             ? RebarShapeSolver.SolveJoggle(shape.Directions[0], shape.Directions[2], joggle, [lengths[0], lengths[2]], shape.Turns, diameter, corner, start == null && end == null)
             : RebarShapeSolver.Solve(shape.Directions, lengths, shape.Turns, diameter, corner, start, end);
         if (pieces == null) return null;
-        var first = pieces.Select(piece => piece.Moved(bar.Frame)).ToList();
-        var bars = new List<IReadOnlyList<RebarSegment>>();
-        List<IReadOnlyList<RebarSegment>>? modelPaths = bar.Held ? null : [];
-        var positionIndexes = new List<int>();
-        for (int i = 0; i < bar.Positions.Count; i++)
-        {
-            if (bar.Included.Count != 0 && bar.Included[i] == 0) continue;
-            var placed = first.Select(s => s.Moved(bar.Positions[i])).ToList();
-            modelPaths?.Add(placed);
-            positionIndexes.Add(i);
-            bars.Add(bar.Held ? placed : placed.Select(s => s.Moved(bar.Positions[i])).ToList());
-        }
-        return new RebarBars(bar.BarTypeId, 0, bar.BarLength, bars, ShapeName: bar.ShapeId.ToString(CultureInfo.InvariantCulture),
-            InAssembly: bar.InAssembly, ShapeId: bar.ShapeId, ModelPaths: modelPaths,
-            PositionIndexes: positionIndexes, PositionCount: bar.Positions.Count, Stepped: bar.Stepped);
+        return pieces.Select(piece => piece.Moved(bar.Frame)).ToList();
     }
 }

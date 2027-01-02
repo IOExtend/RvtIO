@@ -8,6 +8,16 @@ API between minor releases.
 
 ### Added
 
+- Scene: a stair is an element, the parent of its runs, landings and supports, with its height, risers, tread depth and the
+  types its stair type names. Exports are unchanged.
+- Scene: the `Area` of more walls, the `Length` of mitred mullions, and the `Volume`, `Area` and `Perimeter` of a sloped flat
+  floor (Revit 2022).
+- Scene: structural framing of Revit 2022 files lists `Cut Length`. A member that a structural connection joins now lists none, also for
+  Revit 2027.
+- Scene: moments and masses per length with their unit, and `Categorize as` of a wall in a curtain wall cell (Revit 2022).
+- Rows of a type catalogue are computed as Revit loads them where they were refused: a formula gives its parameter the value,
+  whatever value the cell gives, a parameter the catalogue does not list is that of the current type, the first of the rows of one
+  name is the type, and a text is stored without the blanks around it. A size table that lists a size twice gives the first.
 - Family types: the locked thickness of a bent sheet, drawn across two parallel sides that lean, and a measured length that
   no formula reads no longer refuse the family.
 - Family types: a loaded family with instances of its own is computed where it holds, inside, instances that draw nothing
@@ -35,6 +45,20 @@ API between minor releases.
 - The types of a family whose size tables hold more than a million cells are read.
 - The type catalogue of a family that is saved without a type of its own is read: its rows stand on the values the parameters
   of the family hold. Such a family still lists no stored types.
+- `RvtSceneOptions.IncludeReinforcementMeshes` and `ElementMeshOptions.IncludeReinforcementMeshes` add reinforcement with decoded bar
+  paths as triangles without the model lines and outlines that `IncludeModelLinesAndReinforcement` adds too, for a viewer that
+  draws triangles alone.
+- A scene with reinforcement lists the elements without bars to draw (area reinforcement, fabric areas and sheets, a bar whose
+  path is not decoded) without geometry. In files of Revit 2022 it draws the bars of area reinforcement that the host cuts
+  into parts and those of sets whose bars vary in length.
+- The scene lists what reinforcement stores: the diameters, bend diameters and radius, deformation, material, subcategory and
+  name of a bar type; the shared parameters, image, assembly name, host category and host mark, numbering partition and number
+  of bars; the sizes, overhangs, spacings, wires and mass of a fabric sheet type; for Revit 2022 the layers, layout rule and
+  cover offsets of the area reinforcement of walls and the sheet, lap splices and cover offset of fabric areas.
+- The scene lists the geometry kind, layout rule, spacing, shape, style, hooks, end treatments of None, quantity, segment
+  dimensions and bar length of a rebar set, and for Revit 2022 the total bar length, the reinforcement volume and the
+  stirrup attachment. A free form set and a container have none of these, and a container no longer shows the type properties
+  of a bar type.
 - The type catalogue of a family can be read (`RvtReaderOptions.FamilyTypeCatalog`): each row gives a type, listed beside the
   stored ones and computed as they are, or refused with the reason.
 - A catalogue row of an 8-bit text whose key in another alphabet is in no row of a size table takes the default of the formula
@@ -58,6 +82,12 @@ API between minor releases.
   none of them is drawn; before, any mark refused the family.
 - A type that gives a nested instance a symbol that no type of its loaded family is like is computed when the symbol holds every
   number of a type, and an extrusion that the saved type hides is drawn in the style of a like form or of its built-in category.
+- The scene lists `Reference Level`, `Start Level Offset` and `End Level Offset` of structural framing in files of Revit
+  2022 and 2027 (a brace gets no offsets), and `Work Plane` as `<not associated>` for an instance on a plane that lies on no
+  level or other datum.
+- The scene lists `Elevation from Level` of further family instances: on a floor with its own offset from the level, on the
+  plane of a level, on a work plane in a read without instance transforms, and of planting on a toposurface.
+- The scene names the family in `Host` in a read without the family name tables, from the family the host's type stores.
 - Every type of a family nothing of which can be drawn in any type, such as a family of 2D content only, is computed as empty;
   before, a relation of that content could refuse the type.
 - The types of a family are now computed, in C# and in the page, in these further cases; before, such a family kept the shape
@@ -91,12 +121,16 @@ API between minor releases.
   waits there. The elements, geometry and exports stay the same.
 - A refused edit of a wall's height or offsets names the condition that was not met, such as Room Bounding in a project with
   rooms, an allowed end join, or an element that depends on the wall. Before, several conditions shared one message. Refusal
-  codes and written files are unchanged.
+  codes and written files are unchanged. Thanks to [@red1oon](https://github.com/red1oon) for this change (#568, #571).
 
 ### Fixed
 
+- A reinforcing bar in a scene has the name of its stored bar type and the parameters of that type. It could have the name of
+  a hook, or no type at all.
 - A type that moves a sweep path away from a place of its profile that no relation ties to the path or to anything outside
   the profile, such as the centre of a circle, is refused; it was built with the profile left behind.
+- Two solids of an element that touch along a whole flat face each keep it. One of the two copies was left out as a repeat, so
+  the other solid had a hole there in the scene, the meshes and the GLB export.
 - The formulas of a loaded profile family are calculated for each type although its symbol holds another number than the
   family does for a parameter the family gives the profile.
 - A whole number that the symbol of a loaded profile holds is no longer read as zero by the formulas of the profile.
@@ -108,6 +142,12 @@ API between minor releases.
   tells the types of a loaded family apart; a text that differs between those types is taken from the symbol of the
   instance; a tiny round shape whose stored faces repeat a corner is matched; and an alignment moves an instance off a
   work plane that follows nothing.
+- The scene lists the volume of a Revit 2022 framing member again where a detail condition of its shape gives the Medium level
+  the same body as the drawn one.
+- The scene lists the thickness of a sloped or stepped floor or roof whose parallel faces are the width of its type apart, and the
+  stored elevations at the top and bottom of a floor whose solids give none, where the project base point is at elevation zero.
+- A floor that stores its width and length, as a foundation slab does, has them as `revit:bip:-1001568` and `revit:bip:-1001569`,
+  among the parameters of the element (scene, full JSON, IFC with the Revit parameters).
 - A family type is no longer refused because the two stored copies of a material differ, in a fill pattern for example:
   a material holds no relation of the family and moves no face.
 - The families loaded into a family of a newer file, which names the 64-bit id of each loaded document for its width, are linked
@@ -176,6 +216,9 @@ API between minor releases.
     2022;
   - the circuit numbering, the location and, without any load, the totals of electrical equipment, `Assembly Name` of the members of an
     assembly, and the profile and material of gutter, fascia and slab edge types.
+- A scene lists the `System Type`, `Schedule/Type`, `Section` and `Pipe Segment` of a pipe, `<By Category>` for a segment without a
+  material, the `System Type` of a family instance on one piping system, a basic wall type that is the panel of a curtain wall type by name,
+  and the length of a railing also in the source geometry read of a file with 64-bit ids.
 - The `Unconnected Height` of a wall up to a level is the distance between its two constraints, as in Revit, and not the height the file
   keeps from before the wall had a top level (scene).
 - A stair run whose type link names another element of its stair has its own run type (scene).
@@ -213,6 +256,8 @@ API between minor releases.
   (scene, full JSON, IFC with the Revit parameters).
 - Straight room and space separation lines and model lines are drawn with `RvtSceneOptions.IncludeModelLinesAndReinforcement` also when the
   scene is read with `ReadSourceSceneGeometry`.
+- A scene lists the `Assembly Description` the file's assembly code table gives a stored `Assembly Code`, the coarse scale fill
+  pattern of host types also in files with 64-bit ids, and the name of the key schedule row a parameter refers to.
 
 ## [0.11.0] - 2026-12-30
 

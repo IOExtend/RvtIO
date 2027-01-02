@@ -24,6 +24,11 @@ public sealed class RvtSceneOptions
     /// <summary>Includes straight model lines and reinforcement described by its centre lines.</summary>
     public bool IncludeModelLinesAndReinforcement { get; set; }
 
+    /// <summary>Includes reinforcement described by its centre lines as triangles, without any lines: no model lines and no outlines of area
+    /// reinforcement. For a viewer that draws triangles alone; <see cref="IncludeModelLinesAndReinforcement"/> includes this
+    /// reinforcement too. A reinforcement element without bars to draw is listed without geometry.</summary>
+    public bool IncludeReinforcementMeshes { get; set; }
+
     /// <summary>Includes reference geometry for project grids and levels.</summary>
     public bool IncludeDatumGeometry { get; set; }
 

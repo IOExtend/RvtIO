@@ -101,6 +101,8 @@ internal static class WideElementRecords
 
         internal int Records { get; set; }
         internal int Blocks { get; set; }
+        internal bool MissedRequiredRoot { get; set; }
+        internal int CoveredRoots { get; set; }
     }
 
     /// <summary>The decoded bytes the position-by-position scan of a stream without framing holds in one array. A longer stream, which
@@ -120,21 +122,25 @@ internal static class WideElementRecords
         ElementIdMap? ids = null)
         => ReadRoots(streams, schema, wanted, onRootBlock, framed, ids, collectMetadata: true);
 
-    /// <summary>Visits the selected root classes with the same per-partition element-header check as the index.</summary>
-    internal static void VisitRoots(
+    /// <summary>Visits the selected root classes with the same per-partition element-header check as the index.
+    /// When <paramref name="requiredClass"/> is supplied, verifies that every wanted owner has an indexed root
+    /// and every retained framed copy can be classified. Blocks of a required class need a same-partition header.</summary>
+    internal static bool VisitRoots(
         IReadOnlyList<IReadOnlyList<byte[]>> streams, FileSchema schema, IReadOnlySet<uint> wanted, Predicate<int> readClass,
-        Action<uint, byte[], int, int, int> onRootBlock, IReadOnlyList<PartitionFraming.Framed?>? framed, ElementIdMap? ids)
-        => ReadRoots(streams, schema, wanted, onRootBlock, framed, ids, collectMetadata: false, readClass);
+        Action<uint, byte[], int, int, int> onRootBlock, IReadOnlyList<PartitionFraming.Framed?>? framed, ElementIdMap? ids,
+        Predicate<int>? requiredClass = null)
+        => ReadRoots(streams, schema, wanted, onRootBlock, framed, ids, collectMetadata: false, readClass, requiredClass)
+            is { MissedRequiredRoot: false } index && (requiredClass == null || index.CoveredRoots == wanted.Count);
 
     private static Index? ReadRoots(
         IReadOnlyList<IReadOnlyList<byte[]>> streams, FileSchema schema, IReadOnlySet<uint> wanted,
         Action<uint, byte[], int, int, int>? onRootBlock, IReadOnlyList<PartitionFraming.Framed?>? framed,
-        ElementIdMap? ids, bool collectMetadata, Predicate<int>? readClass = null)
+        ElementIdMap? ids, bool collectMetadata, Predicate<int>? readClass = null, Predicate<int>? requiredClass = null)
         => Scan(streams, schema,
             id => ids == null ? id is >= 0 and <= uint.MaxValue && wanted.Contains((uint)id)
                 : ids.TryGetKey(id, out int key) && wanted.Contains((uint)key),
             onRootBlock == null ? null : (id, buf, off, size, cls, _) => onRootBlock(ids == null ? (uint)id : (uint)ids.Key(id), buf, off, size, cls),
-            framed, collectMetadata, readClass);
+            framed, collectMetadata, readClass, requiredClass: requiredClass);
 
     /// <summary>Indexes serialized element IDs. Each root callback receives a payload offset in its supplied buffer
     /// and the framed partition number when available. For a fully framed document the preview can inspect
@@ -151,7 +157,7 @@ internal static class WideElementRecords
         IReadOnlyList<IReadOnlyList<byte[]>> streams, FileSchema schema, Func<long, bool> wanted,
         Action<long, byte[], int, int, int, int?>? onRootBlock, IReadOnlyList<PartitionFraming.Framed?>? framed,
         bool collectMetadata, Predicate<int>? readClass, Action<Index>? beforeFramedRoots = null, bool borrowRootBuffer = false,
-        int scanWindow = ScanWindow)
+        int scanWindow = ScanWindow, Predicate<int>? requiredClass = null)
     {
         if (framed != null && framed.Count != streams.Count) throw new ArgumentException("one framing entry per stream", nameof(framed));
         var header = schema.ByName("ElementHeader");
@@ -189,6 +195,7 @@ internal static class WideElementRecords
         var conflictCategory = new HashSet<long>();
         var conflictDesignOption = new HashSet<long>();
         var conflictClass = new HashSet<long>();
+        var coveredRoots = requiredClass != null ? new HashSet<long>() : null;
         void MergeRootClass(long id, int cls)
         {
             if (cls < 0 || !index.RootClasses.TryAdd(id, cls) && index.RootClasses[id] != cls)
@@ -218,12 +225,21 @@ internal static class WideElementRecords
             bool RecordBlockClass(long id, int cls)
             {
                 index.Blocks++;
-                if (!isElement[cls] || readClass?.Invoke(cls) == false || !wanted(id)) return false;
+                if (!isElement[cls]) return false;
+                bool selected = readClass?.Invoke(cls) != false;
+                if ((!selected && coveredRoots == null) || !wanted(id)) return false;
                 if (frame != null)
                 {
-                    if (!recordIds.Contains(id)) return false;
+                    if (!recordIds.Contains(id))
+                    {
+                        if (requiredClass?.Invoke(cls) == true) index.MissedRequiredRoot = true;
+                        return false;
+                    }
+                    coveredRoots?.Add(id);
+                    if (!selected) return false;
                     if (collectMetadata) MergeRootClass(id, cls);
                 }
+                else if (!selected) return false;
                 else if (blockClasses != null)
                     blockClasses[id] = blockClasses.TryGetValue(id, out int prior) && prior != cls ? -1 : cls;
                 return true;
@@ -252,6 +268,7 @@ internal static class WideElementRecords
                             var (data, start) = input.Bytes(at, width + 12 + size);
                             onRootBlock!(id, data, start + width + 8, size, cls, null);
                         }
+                        else if (requiredClass?.Invoke(cls) == true) index.MissedRequiredRoot = true;
             }
             else
             {
@@ -271,12 +288,17 @@ internal static class WideElementRecords
                 for (int i = 0; i < frame.Items.Count; i++)
                 {
                     var item = frame.Items[i];
-                    if (item.Channel != 102 || item.Length < width + 20 || item.Owner > long.MaxValue) continue;
+                    if (item.Channel != 102 || item.Owner > long.MaxValue) continue;
                     long owner = (long)item.Owner;
                     if (owner > uint.MaxValue && !wanted(owner)) continue;
-                    int cls = frame.ReadBodyClass(item);
-                    if (cls >= known.Length || !known[cls] || !RecordBlockClass(owner, cls)
-                        || onRootBlock == null) continue;
+                    int cls = item.Length >= width + 20 ? frame.ReadBodyClass(item) : -1;
+                    if (cls < 0 || cls >= known.Length || !known[cls])
+                    {
+                        // A readable copy satisfies owner coverage, but cannot rule out a connection in this copy.
+                        if (requiredClass != null && wanted(owner)) index.MissedRequiredRoot = true;
+                        continue;
+                    }
+                    if (!RecordBlockClass(owner, cls) || onRootBlock == null) continue;
                     if (pending != null) (pending[s] ??= []).Add((i, cls));
                     else ReadRoot(frame, item, cls);
                 }
@@ -299,6 +321,7 @@ internal static class WideElementRecords
                     ReadRoot(frame, frame.Items[position], cls);
             }
         }
+        index.CoveredRoots = coveredRoots?.Count ?? 0;
         return index;
     }
 
@@ -381,6 +404,7 @@ internal static class WideElementRecords
         if (outlineTags is var (outlineTag, parentsTag))
             ElementHeaderCategory.Merge(index.HeaderBoundingBoxes, id,
                 categoryAt + categoryWidth <= p + 12L + size
-                    ? ElementHeaderCategory.ReadOutline(b, categoryAt, p + 12L + size, categoryWidth, outlineTag, parentsTag) : null);
+                    ? ElementHeaderCategory.ReadOutline(b, categoryAt, p + 12L + size, categoryWidth, outlineTag, parentsTag,
+                        withRegenOnly: value == ElementHeaderCategory.FramingCategory) : null);
     }
 }

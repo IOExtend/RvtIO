@@ -60,7 +60,10 @@ public static class ElementMeshes
             info.Family is { } family ? FamilyElements(info, family) : null;
         bool smooth = familyShape != null && options.SmoothFamilySurfaces;
         if (familyShape != null) options = new ElementMeshOptions { UseSymbolPlacements = options.UseSymbolPlacements };
-        var drawable = familyShape?.Listed ?? DrawableElements(info, options.IncludeModelLinesAndReinforcement);
+        bool reinforcement = options.IncludeModelLinesAndReinforcement || options.IncludeReinforcementMeshes;
+        bool reinforcementOnly = options.IncludeReinforcementMeshes && !options.IncludeModelLinesAndReinforcement;
+        var drawable = familyShape?.Listed ?? DrawableElements(info, options.IncludeModelLinesAndReinforcement, reinforcement,
+            options.ListStairs);
         var drawableIds = drawable.Select(item => item.Element.Id).ToHashSet();
         var symbolCache = new Dictionary<int, SymbolMeshes?>();
         var placedSymbols = new Dictionary<int, IReadOnlyList<TriangleMesh>>();
@@ -71,9 +74,14 @@ public static class ElementMeshes
         IReadOnlyList<TriangleMesh> Keep(IReadOnlyList<TriangleMesh> meshes) =>
             store != null && meshes.Count > 0 ? store(meshes) : meshes;
 
+        // Whether the body can draw something: a placed symbol, or a face that is drawn (not unfilled, retired or a void form).
+        static bool SuppliesSurfaces(GeometryData body) =>
+            body.ExactMappedInstances is { Count: > 0 }
+            || body.ReadFaces.Any(face => !face.DisplayFace.EarlierState && !face.VoidForm && !face.DisplayFace.KnownUnfilled);
+
         int MaterialOf(GeoFace face) => ElementMeshes.MaterialOf(document, face);
 
-        (List<TriangleMesh> Meshes, int Failed) Draw(GeometryData geometry, bool cut)
+        (List<TriangleMesh> Meshes, int Failed) Draw(GeometryData geometry, bool cut, bool filledOnly = false)
         {
             var faces = geometry.ReadFaces;
             bool ghosts = geometry.GhostNodes is { Count: > 0 };
@@ -82,9 +90,9 @@ public static class ElementMeshes
             if (smooth && cut)
             {
                 var refined = SurfaceRefinement.Refine(faces, out bool hasTakenNode);
-                return TriangulateCore(refined, MaterialOf, !ghosts && hasTakenNode, smooth, firstBuilder);
+                return TriangulateCore(refined, MaterialOf, !ghosts && hasTakenNode, smooth, firstBuilder, filledOnly);
             }
-            return TriangulateCore(faces, MaterialOf, !ghosts && geometry.HasTakenFaceNode, smooth, firstBuilder);
+            return TriangulateCore(faces, MaterialOf, !ghosts && geometry.HasTakenFaceNode, smooth, firstBuilder, filledOnly);
         }
 
         SymbolMeshes? SymbolOf(int symbolId)
@@ -100,14 +108,14 @@ public static class ElementMeshes
                 var (meshes, failed) = Draw(geometry, of.RootClassName != FamilyRules.ImportSymbolClass);
                 if (meshes.Count > 0)
                     symbol = new SymbolMeshes(Keep(meshes), failed + geometry.UntriangulatedFaces, geometry.UntriangulatedFaces,
-                        dropsUntaken, geometry.HasUntakenFaceNode, ghosts);
+                        dropsUntaken, geometry.HasUntakenFaceNode, ghosts, reinforcementOnly && meshes.Exists(HasArea));
             }
             symbolCache[symbolId] = symbol;
             return symbol;
         }
 
         // The placements of an element whose geometry is exactly its symbols placed, or null.
-        (List<SymbolPlacement> Placements, int Failed, int UntriangulatedInSymbols, bool Ghosts)? PlacementsOf(GeometryData geometry)
+        (List<SymbolPlacement> Placements, int Failed, int UntriangulatedInSymbols, bool Ghosts)? PlacementsOf(GeometryData geometry, bool filledOnly)
         {
             if (geometry.ExactMappedInstances is not { Count: > 0 } mapped || geometry.PlacedSymbolClipped || geometry.PlacedSymbolBox)
                 return null;
@@ -125,6 +133,13 @@ public static class ElementMeshes
                 if (SymbolOf(instance.SymbolId) is not { } symbol) return null;
                 // The hidden nodes of the symbol must be dropped in the element exactly when they are in the symbol alone.
                 if (symbol.HasHiddenNode && symbol.DropsUntakenNodes != dropsUntaken) return null;
+                if (filledOnly)
+                {
+                    // One shared mesh per symbol also serves non-bars. Use the expanded instance faces if the bar must filter it.
+                    symbol.HasDrawnUnfilledFaces ??= document.GetElement(instance.SymbolId)!.Geometry!.ReadFaces.Any(source =>
+                        IsDrawnFace(source.DisplayFace, symbol.DropsUntakenNodes) && source.DisplayFace.KnownUnfilled);
+                    if (symbol.HasDrawnUnfilledFaces == true) return null;
+                }
                 placements.Add(new SymbolPlacement(instance.SymbolId, transform));
                 failed += symbol.Failed;
                 untriangulatedInSymbols += symbol.UntriangulatedFaces;
@@ -150,7 +165,7 @@ public static class ElementMeshes
                 elements.Add(new ElementMesh { ElementId = element.Id, Coverage = MeshCoverage.Complete });
                 continue;
             }
-            if (options.IncludeModelLinesAndReinforcement && IsStairContainer(element, body, drawableIds))
+            if ((options.ListStairs || options.IncludeModelLinesAndReinforcement) && IsStairContainer(element, body, drawableIds))
             {
                 elements.Add(new ElementMesh
                 {
@@ -160,7 +175,11 @@ public static class ElementMeshes
                 });
                 continue;
             }
-            if (body == null)
+            // With only the triangle meshes asked for, a bar whose body gives no triangle is drawn from its centre lines. The
+            // legacy option keeps the body as it was. A body that supplies no surface is not triangulated at all: that would
+            // draw the unfilled faces of a computed symbol.
+            var centrelineBars = reinforcementOnly ? element.ViewerRebarBars : null;
+            if (body == null || centrelineBars != null && !SuppliesSurfaces(body))
             {
                 var curve = options.IncludeModelLinesAndReinforcement ? ModelCurve(element) : null;
                 var line = ModelLine(curve);
@@ -169,7 +188,10 @@ public static class ElementMeshes
                 var linePairs = options.IncludeModelLinesAndReinforcement && AreaReinforcementBounds(element) is { } bounds
                     && element.SerializedHostId is int hostId && document.GetElement(hostId)?.Geometry is { } host
                     ? AreaReinforcementOutline(element.AreaReinforcementPlane!, host, bounds) : null;
-                var rebar = options.IncludeModelLinesAndReinforcement && element.RebarBars is { } bars ? ReinforcementMeshes.Build(bars) : null;
+                var rebar = reinforcement && element.ViewerRebarBars is { } bars ? ReinforcementMeshes.Build(bars) : null;
+                // the bars and sheets of an area are elements of their own; the outline of an area reinforcement is drawn with the model lines only
+                bool ownsNoShape = element.RootClassName == "FabricArea"
+                    || element.RootClassName == "RebarSystem" && !options.IncludeModelLinesAndReinforcement;
                 elements.Add(new ElementMesh
                 {
                     ElementId = element.Id,
@@ -177,12 +199,15 @@ public static class ElementMeshes
                     Arc = arc,
                     LinePairs = linePairs,
                     Meshes = rebar == null ? [] : Keep([rebar]),
-                    Coverage = line != null || arc != null || linePairs != null || rebar != null ? MeshCoverage.Complete
+                    Coverage = line != null || arc != null || linePairs != null || rebar != null || ownsNoShape ? MeshCoverage.Complete
                         : info.WideLayoutNotRewritten && !info.SourceSchemaSceneGeometry ? MeshCoverage.Undecoded : MeshCoverage.NoGeometry,
                 });
                 continue;
             }
-            if (options.UseSymbolPlacements && ReferenceEquals(body, element.Geometry) && PlacementsOf(body) is var (placements, failedInSymbols, untriangulatedInSymbols, symbolGhosts))
+            if (options.UseSymbolPlacements && ReferenceEquals(body, element.Geometry)
+                && PlacementsOf(body, centrelineBars != null) is var (placements, failedInSymbols, untriangulatedInSymbols, symbolGhosts)
+                // These placements are rigid, so area is checked once in the shared symbol's frame.
+                && (centrelineBars == null || placements.Exists(placement => symbolCache[placement.SymbolId]!.HasUsableArea)))
             {
                 foreach (var placement in placements)
                     placedSymbols.TryAdd(placement.SymbolId, symbolCache[placement.SymbolId]!.Meshes);
@@ -208,7 +233,13 @@ public static class ElementMeshes
                 });
                 continue;
             }
-            var (meshes, failed) = Draw(body, element.RootClassName != FamilyRules.ImportClass);
+            var (meshes, failed) = Draw(body, element.RootClassName != FamilyRules.ImportClass, filledOnly: centrelineBars != null);
+            // Faces that supply a surface can still give nothing to see: they have no area, or cannot be triangulated.
+            if (centrelineBars != null && !meshes.Exists(HasArea) && ReinforcementMeshes.Build(centrelineBars) is { } tube)
+            {
+                elements.Add(new ElementMesh { ElementId = element.Id, Meshes = Keep([tube]), Coverage = MeshCoverage.Complete });
+                continue;
+            }
             // A face left out of the reader's triangulation of its trim loops (see GeometryData.UntriangulatedFaces).
             failed += body.UntriangulatedFaces;
             if (stairCopies.TryGetValue(element.Id, out var rises))
@@ -290,6 +321,22 @@ public static class ElementMeshes
     }
 
     private static bool IsMaterial(RvtDocument document, int id) => document.GetElement(id)?.CategoryId == MaterialsCategoryId;
+
+    // Whether a triangle of the mesh is wider than a rounding error: corners of one line that round apart still give a
+    // triangle, of no area.
+    private static bool HasArea(TriangleMesh mesh)
+    {
+        const double flatFeet = 1e-6;
+        Pt3 At(int index) => new(mesh.Positions[3 * index], mesh.Positions[3 * index + 1], mesh.Positions[3 * index + 2]);
+        for (int i = 0; i + 2 < mesh.Indices.Length; i += 3)
+        {
+            var corner = At(mesh.Indices[i]);
+            Pt3 first = At(mesh.Indices[i + 1]) - corner, second = At(mesh.Indices[i + 2]) - corner;
+            double longest = Math.Max(Math.Max(first.Norm, second.Norm), (second - first).Norm);
+            if (Pt3.Cross(first, second).Norm > flatFeet * longest) return true;
+        }
+        return false;
+    }
 
     /// <summary>The shape of a family file in the type <paramref name="typeIndex"/> of <see cref="RvtDocument.FamilyTypes"/>,
     /// computed from the relations of the family, or why it is not computed. The relations are used only when they and the
@@ -437,7 +484,9 @@ public static class ElementMeshes
             && (prepared.MovedPlane(values[at]) != null || prepared.MovedTexts.ElementAtOrDefault(index) != null
                 || prepared.UnstoredCount(values[at]) != null || prepared.UnmadeTurn(values[at]) != null
                 || !ShowsAsSaved(prepared.Model!, values[at], saved) || SavedUnsolved())).ToArray();
-        return maybe.Contains(true) && prepared.StoredShape.Value is { } shape ? (maybe, shape) : (none, null);
+        if (!maybe.Contains(true) || prepared.StoredShape.Value is not { } shape) return (none, null);
+        maybe = [.. maybe.Select((may, at) => may && Follows(shape, typeIndexes[at]))];
+        return maybe.Contains(true) ? (maybe, shape) : (none, null);
     }
 
     /// <summary>Whether a type shows the forms and instances that the saved type does, and has the numbers that a form is shown
@@ -842,10 +891,11 @@ public static class ElementMeshes
             && saved.Elements.SequenceEqual(modelled.Elements) ? saved : null);
         // A form kept as stored is joined by the facets the file has for it, coarser than the shape itself: a type shaped as saved
         // is left to the whole stored shape, where the file gives it.
-        if (modelled.Model!.Stored.Values.FirstOrDefault() is { Why: var why } && family.Records is { } records && whole.Value != null)
+        if (modelled.Model!.Stored.Values.FirstOrDefault() is { Why: var why } && family.Records is { } records
+            && whole.Value is { } shape)
             modelled = modelled with
             {
-                MovedTexts = [.. types.Types.Select((_, index) => ShapedAsSaved(types, records, index)
+                MovedTexts = [.. types.Types.Select((_, index) => ShapedAsSaved(types, records, index) && Follows(shape, index)
                     ? why : modelled.MovedTexts.ElementAtOrDefault(index))],
             };
         return modelled with { StoredShape = whole };
@@ -854,7 +904,8 @@ public static class ElementMeshes
     /// <summary>The shape the file stores, for the type at <paramref name="index"/> that the model does not compute, where the type is
     /// shaped as saved (<see cref="ShapedAsSaved"/>); null for any other type or where the file does not give that shape.</summary>
     private static FamilyPreparation? StoredFor(FamilyPreparation prepared, RvtFamilyTypes types, FamilyRecords? records, int index) =>
-        prepared.StoredShape != null && records != null && ShapedAsSaved(types, records, index) ? prepared.StoredShape.Value : null;
+        prepared.StoredShape != null && records != null && ShapedAsSaved(types, records, index)
+            && prepared.StoredShape.Value is { } shape && Follows(shape, index) ? shape : null;
 
     /// <summary>Whether there are types to switch between that differ in nothing the family reads: each parameter that its
     /// records name or that a loaded family follows is stored alike in all of them. An array takes its count from the
@@ -902,15 +953,19 @@ public static class ElementMeshes
             || SavedShape(document, family, types) is not { } saved) return null;
         return saved with
         {
-            MovedTexts = other == null ? []
-                : [.. types.Types.Select((_, index) => ShapedAsSaved(types, records, index) ? null : other)],
+            MovedTexts = other == null ? saved.MovedTexts
+                : [.. types.Types.Select((_, index) => ShapedAsSaved(types, records, index) && Follows(saved, index) ? null : other)],
         };
     }
+
+    // The stored shape holds a refusal for each row of a catalogue that it is not the shape of.
+    private static bool Follows(FamilyPreparation shape, int index) => shape.MovedTexts.ElementAtOrDefault(index) == null;
 
     /// <summary>The family as the file stores it, for the types that differ from the saved type in nothing it reads
     /// (<see cref="ShapedAsSaved"/>): each element taken as it is, shown where the type shows it and with the materials the type
     /// gives. Null where there are no types to switch between, the file does not hold that shape whole or what is shown or takes a
-    /// material is not known to do so (<see cref="Switches"/>, <see cref="Finishes"/>).</summary>
+    /// material is not known to do so (<see cref="Switches"/>, <see cref="Finishes"/>). A row of a catalogue that gives what is
+    /// not known so is left out with a refusal (<see cref="Follows"/>) and does not take the shape from the other types.</summary>
     private static FamilyPreparation? SavedShape(RvtDocument document, FamilyData family, RvtFamilyTypes types)
     {
         // A drawing with filled faces counts as not read everywhere but here, where its faces are added as the file has them.
@@ -920,27 +975,52 @@ public static class ElementMeshes
         if (types.Types.Count < 2 && family.DrawingFaces.Count == 0 || !ShapedAsSaved(types, records, types.CurrentIndex)) return null;
         var (listed, hidden, gaps) = FamilyElements(document.RawData, family);
         if (gaps.Length > 0) return null;
-        if (Switches(records, types, family.Elements, listed.Select(item => item.Element.Id).ToHashSet(), hidden)
-            is not { } switches) return null;
-        var carried = new Dictionary<int, CarriedInstance>();
-        foreach (var (element, body) in listed)
+        var listedIds = listed.Select(item => item.Element.Id).ToHashSet();
+        var shapes = new Dictionary<int, IReadOnlyList<GeoFace>?>();
+        var taken = Taken(types);
+        // The rows of a catalogue that give what cannot be followed: the shape is not theirs.
+        var left = new HashSet<int>();
+        if (taken == null && types.BeforeRows is { } stored && Taken(stored) is { } common)
         {
-            // What the saved type hides and another type can show is taken as what it shows is.
-            bool unhidden = hidden.Contains(element.Id) && switches.ContainsKey(element.Id);
-            IReadOnlyList<GeoFace>? faces = hidden.Contains(element.Id) && !unhidden ? []
-                : WholeFaces(body) is { } whole ? FamilyCombine.InRegions(whole, face => MaterialOf(document, face)) : null;
-            if (faces == null || unhidden && (faces.Count == 0
-                || FromSymbol(body) && family.Elements.Any(facts => facts.ElementId == element.Id && facts.CutByOwnStep)))
-                return null;
-            // No type gives it anything, so none is refused with this. Faces read without the stored points of their circles
-            // are not cut finer: the cut can open them, and the shape here has to stay the one of the file.
-            carried[element.Id] = new(faces, new Dictionary<long, double?>(), new("unsupported-construct", $"element {element.Id}"),
-                Cut: document.RawData.FineCircularEdges && element.RootClassName != FamilyRules.ImportClass,
-                Drawing: element.RootClassName == FamilyRules.ImportClass);
+            // Judge each row against the stored types, not against switches or finishes added by another row.
+            var bindings = records.Associations.Where(association => association.ElementPropertyId is
+                (long)BuiltInParameter.IS_VISIBLE_PARAM or (long)BuiltInParameter.MATERIAL_ID_PARAM).ToList();
+            var inputs = bindings.Select(association => association.FamilyParameterId).ToHashSet();
+            var visibility = bindings.Where(association => association.ElementPropertyId == (long)BuiltInParameter.IS_VISIBLE_PARAM)
+                .Select(association => association.FamilyParameterId).Distinct().Order().ToArray();
+            // A shared placement or finish cannot choose between multiple associations to the same property.
+            var ambiguous = bindings.GroupBy(association => (association.ElementId, association.ElementPropertyId))
+                .Where(group => group.Select(association => association.FamilyParameterId).Distinct().Skip(1).Any())
+                .SelectMany(group => group.Select(association => association.FamilyParameterId)).ToHashSet();
+            var judged = new Dictionary<(string Changed, string Hidden), bool>();
+            foreach (int index in Enumerable.Range(stored.Types.Count, types.Types.Count - stored.Types.Count)
+                .Where(index => ShapedAsSaved(types, records, index)))
+            {
+                var changed = inputs.Where(id => stored.StoredAlike.Contains(id) && !types.AlikeSaved[index].Contains(id)).ToArray();
+                if (changed.Length == 0) continue;
+                var values = ValuesOf(types.Types[index]);
+                var key = (string.Join(' ', changed.Order()), string.Join(' ', visibility.Where(id => !IsShown(id, values))));
+                if (!judged.TryGetValue(key, out bool follows))
+                {
+                    var row = changed.Any(ambiguous.Contains) ? null
+                        : Taken(stored with { StoredAlike = stored.StoredAlike.Except(changed).ToHashSet() }, values);
+                    follows = row.HasValue;
+                    if (row is { } more)
+                    {
+                        // Share the verified switches and visible faces, never a finish inferred from an empty body.
+                        // For a row that shows the face without changing the finish, the binding reproduces the saved face.
+                        foreach (var (id, parameter) in more.Switches) common.Switches.TryAdd(id, parameter);
+                        foreach (var (id, body) in more.Carried)
+                            if (body.Faces.Count != 0 && (common.Carried[id].Faces.Count == 0 || body.Material != null))
+                                common.Carried[id] = body;
+                    }
+                    judged.Add(key, follows);
+                }
+                if (!follows) left.Add(index);
+            }
+            taken = common;
         }
-        if (Finishes(records, types, family.Elements, carried.ToDictionary(pair => pair.Key, pair => pair.Value.Faces),
-                face => MaterialOf(document, face)) is not { } finishes) return null;
-        foreach (var (id, parameter) in finishes) carried[id] = carried[id] with { Material = parameter };
+        if (taken is not var (switches, carried)) return null;
         MeshBuilder? fill = null;
         foreach (var (id, drawn) in family.DrawingFaces)
         {
@@ -962,7 +1042,47 @@ public static class ElementMeshes
             Placements = [.. elements.Select(id => new FamilyPlacement(id, 0, 0, [0, 0, 0], [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
                 switches.TryGetValue(id, out long shows) ? shows : null))],
         };
-        return new(model, new Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>(), elements, null) { Carried = carried };
+        return new(model, new Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>(), elements, null)
+        {
+            Carried = carried,
+            MovedTexts = left.Count == 0 ? [] : [.. types.Types.Select((_, index) => left.Contains(index)
+                ? new RvtFamilyRefusal("unsupported-construct", "what the type shows or paints on the stored shape") : null)],
+        };
+
+        // What shows and paints the elements, and their faces, for types that store alike what judged says; null where the file
+        // does not give what one of those parameters does.
+        (Dictionary<int, long> Switches, Dictionary<int, CarriedInstance> Carried)? Taken(RvtFamilyTypes judged,
+            IReadOnlyDictionary<long, double>? values = null)
+        {
+            if (Switches(records, judged, family.Elements, listedIds, hidden) is not { } switches) return null;
+            var carried = new Dictionary<int, CarriedInstance>();
+            var invisible = values == null ? null : new HashSet<int>();
+            foreach (var (element, body) in listed)
+            {
+                // What the saved type hides and another type can show is taken as what it shows is.
+                bool savedHidden = hidden.Contains(element.Id);
+                bool switched = switches.TryGetValue(element.Id, out long parameter);
+                bool shown = switched ? values == null || IsShown(parameter, values) : !savedHidden;
+                if (!shown) invisible?.Add(element.Id);
+                bool unhidden = savedHidden && shown;
+                IReadOnlyList<GeoFace>? faces = [];
+                if ((!savedHidden || unhidden) && !shapes.TryGetValue(element.Id, out faces))
+                    shapes.Add(element.Id, faces = WholeFaces(body) is { } whole
+                        ? FamilyCombine.InRegions(whole, face => MaterialOf(document, face)) : null);
+                if (faces == null || unhidden && (faces.Count == 0
+                    || FromSymbol(body) && family.Elements.Any(facts => facts.ElementId == element.Id && facts.CutByOwnStep)))
+                    return null;
+                // No type gives it anything, so none is refused with this. Faces read without the stored points of their
+                // circles are not cut finer: the cut can open them, and the shape here has to stay the one of the file.
+                carried[element.Id] = new(faces, new Dictionary<long, double?>(), new("unsupported-construct", $"element {element.Id}"),
+                    Cut: document.RawData.FineCircularEdges && element.RootClassName != FamilyRules.ImportClass,
+                    Drawing: element.RootClassName == FamilyRules.ImportClass);
+            }
+            if (Finishes(records, judged, family.Elements, carried.ToDictionary(pair => pair.Key, pair => pair.Value.Faces),
+                    face => MaterialOf(document, face), invisible) is not { } finishes) return null;
+            foreach (var (id, parameter) in finishes) carried[id] = carried[id] with { Material = parameter };
+            return (switches, carried);
+        }
     }
 
     /// <summary>The parameter that shows and hides each element of <paramref name="listed"/>, for the parameters that the types
@@ -1024,9 +1144,11 @@ public static class ElementMeshes
     /// <summary>The parameter that gives each element of <paramref name="drawn"/> its material, for the parameters that the types
     /// store differently. Null where one of them is not known to be what gives all the faces of an element their material: the
     /// element is neither drawn nor a member of combinations that take the same parameter, the family has paint, the faces of the
-    /// saved type do not have the material the parameter gives it, or they would have different ones without it.</summary>
+    /// saved type do not have the material the parameter gives it, or they would have different ones without it. When
+    /// judging one catalogue row, <paramref name="invisible"/> lists elements it does not show and need not paint.</summary>
     internal static Dictionary<int, long>? Finishes(FamilyRecords records, RvtFamilyTypes types,
-        IReadOnlyList<FamilyElementFacts> facts, IReadOnlyDictionary<int, IReadOnlyList<GeoFace>> drawn, Func<GeoFace, int> materialOf)
+        IReadOnlyList<FamilyElementFacts> facts, IReadOnlyDictionary<int, IReadOnlyList<GeoFace>> drawn,
+        Func<GeoFace, int> materialOf, IReadOnlySet<int>? invisible = null)
     {
         var saved = ValuesOf(types.Types[types.CurrentIndex]);
         var finishes = new Dictionary<int, long>();
@@ -1034,6 +1156,7 @@ public static class ElementMeshes
             association.ElementPropertyId == (long)BuiltInParameter.MATERIAL_ID_PARAM).ToList();
         foreach (var association in materials.Where(association => !types.StoredAlike.Contains(association.FamilyParameterId)))
         {
+            if (invisible?.Contains(association.ElementId) == true) continue;
             // Which faces the paint is on is not read here: paint on a part of a combination is in the record of the part.
             if (records.HasPaint) return null;
             if (!drawn.TryGetValue(association.ElementId, out var faces))
@@ -1893,7 +2016,10 @@ public static class ElementMeshes
         : MeshCoverage.Complete;
 
     private sealed record SymbolMeshes(IReadOnlyList<TriangleMesh> Meshes, int Failed, int UntriangulatedFaces, bool DropsUntakenNodes, bool HasHiddenNode,
-        bool HasGhostNodes);
+        bool HasGhostNodes, bool HasUsableArea)
+    {
+        public bool? HasDrawnUnfilledFaces { get; set; }
+    }
 
     /// <summary>Whether the faces of untaken Geometry nodes are left out: when a face of a taken node is there and the geometry has
     /// no ghost node, the rule of the IFC export of the current profile.</summary>
@@ -1907,8 +2033,9 @@ public static class ElementMeshes
 
     /// <summary>The drawable elements (see <see cref="ElementMeshes"/>) in document order, each with the geometry that is its body:
     /// the geometry of its computed symbol for a void helper that has one, its own geometry otherwise (null in a document whose
-    /// geometry was not decoded).</summary>
-    internal static List<(Element Element, GeometryData? Body)> DrawableElements(RevitFileInfo info, bool includeModelLinesAndReinforcement = false)
+    /// geometry was not decoded, and for an outline-only bar listed for its centre lines).</summary>
+    internal static List<(Element Element, GeometryData? Body)> DrawableElements(RevitFileInfo info, bool includeModelLines = false,
+        bool includeReinforcement = false, bool listStairs = false)
     {
         var designOptions = DesignOptions.Of(info.Elements);
         var phaseFilter = ProductRules.BuildExportPhaseFilter(info, exportPhaseId: null, lastPhaseByDefault: true);
@@ -1918,10 +2045,13 @@ public static class ElementMeshes
         var drawable = new List<(Element, GeometryData?)>();
         foreach (var element in info.Elements)
         {
-            var curve = includeModelLinesAndReinforcement ? ModelCurve(element) : null;
+            var curve = includeModelLines ? ModelCurve(element) : null;
             bool modelLine = curve?.CurveType == "Arc" || ModelLine(curve) != null;
-            bool areaReinforcement = includeModelLinesAndReinforcement && AreaReinforcementBounds(element) != null;
-            bool rebar = includeModelLinesAndReinforcement && element.RebarBars is { Bars.Count: > 0 } or { Items.Count: > 0 };
+            bool areaReinforcement = includeModelLines && AreaReinforcementBounds(element) != null;
+            bool rebar = includeReinforcement && element.ViewerRebarBars is { Bars.Count: > 0 } or { Items.Count: > 0 };
+            // A reinforcement element without bars to draw is listed all the same.
+            bool listed = includeReinforcement && element.RootClassName
+                is "Rebar" or "RebarInSystem" or "RebarContainer" or "RebarSystem" or "FabricSheet" or "FabricArea";
             if (element.IsBlockOnly || element.IsGroupTemplate || IsSystemRecord(element) || LeftOut(element)
                 || element.CategoryId == RevealsCategoryId || ProductRules.IsWallRectangularOpening(element)
                 || ProductRules.IsValidatedStackedWallContainer(element, elementsById)
@@ -1929,18 +2059,23 @@ public static class ElementMeshes
                 || info.ElemTableIsExact && element.IsDiscovered
                 || element.SerializedFamilyId is > 0
                     && (!info.IsStandaloneFamily || element.SerializedFamilyId != info.FamilyOwnerId)
-                || (!modelLine && !areaReinforcement && ProductRules.IsNonPhysicalCategory(element.Category)))
+                || (!modelLine && !areaReinforcement && !listed && ProductRules.IsNonPhysicalCategory(element.Category)))
                 continue;
             bool namesPhase = ProductRules.HasProjectPhaseReference(element) || ProductRules.IsTransformOnlyFamily(element);
             bool standaloneBody = info.IsStandaloneFamily && element.Geometry?.ReadFaces is { Count: > 0 };
-            if (!namesPhase && !modelLine && !rebar && !areaReinforcement
+            if (!namesPhase && !modelLine && !rebar && !areaReinforcement && !listed
                 && (typeElementIds.Contains(element.Id) || (!standaloneBody && element.CategoryId != WallsCategoryId)))
                 continue;
             GeometryData? body = element.Geometry;
             if (element.SerializedComputedSymbolGeometry is { } computed) body = computed;
             // The faces of model text never have the fill bit.
-            else if (ProductRules.HasOnlyUnfilledFaces(element) && !element.RootClassIs("Text3dElem")) continue;
-            if (body != null || modelLine || rebar || areaReinforcement
+            else if (ProductRules.HasOnlyUnfilledFaces(element) && !element.RootClassIs("Text3dElem"))
+            {
+                // An outline-only bar, in either mode, is listed for its centre lines, without its outline as a body.
+                if (!rebar && !listed) continue;
+                body = null;
+            }
+            if (body != null || modelLine || rebar || areaReinforcement || listed
                 || info.WideLayoutNotRewritten && !info.SourceSchemaSceneGeometry && element.BoundingBox != null)
                 drawable.Add((element, body));
         }
@@ -1948,7 +2083,7 @@ public static class ElementMeshes
         var ids = drawable.Select(item => item.Item1.Id).ToHashSet();
         return drawable.Where(item => item.Item2?.ExactMappedInstances is not { Count: > 0 } mapped
             || !mapped.All(instance => ids.Contains(instance.SymbolId))
-            || includeModelLinesAndReinforcement && IsStairContainer(item.Item1, item.Item2, ids)).ToList();
+            || (listStairs || includeModelLines) && IsStairContainer(item.Item1, item.Item2, ids)).ToList();
 
         // A stair or railing that is left out takes its parts with it: they store no phase of demolition of their own.
         bool LeftOut(Element? element)
@@ -1966,10 +2101,17 @@ public static class ElementMeshes
     /// <summary>A record of the document with a category, a phase and even geometry, which is not an element of the model.</summary>
     private static bool IsSystemRecord(Element element) => element.RootClassName is "AllPlanTopologies" or "KeynotingSystem";
 
-    private static bool IsStairContainer(Element element, GeometryData? body, HashSet<int> drawableIds) =>
-        element.CategoryId == (int)BuiltInCategory.OST_Stairs && element.RootClassIs("StairsElement")
-        && body?.ExactMappedInstances is { Count: > 0 } mapped
-        && mapped.All(instance => instance.SymbolId != element.Id && drawableIds.Contains(instance.SymbolId));
+    private static bool IsStairContainer(Element element, GeometryData? body, HashSet<int> drawableIds)
+    {
+        if (element.CategoryId != (int)BuiltInCategory.OST_Stairs || !element.RootClassIs("StairsElement")
+            || element.SerializedStairCore is not { Length: > 0 } core
+            || body?.ExactMappedInstances is not { Count: > 0 } mapped) return false;
+        // A drawable placement can be a railing or another element that is not a verified stair component.
+        var members = mapped.Select(instance => instance.SymbolId).ToHashSet();
+        // A support that has no geometry is neither mapped nor drawable, so only the components that can be drawn must match.
+        return !members.Contains(element.Id) && members.IsSubsetOf(drawableIds)
+            && members.SetEquals(core.Select(component => component.Id).Where(id => members.Contains(id) || drawableIds.Contains(id)));
+    }
 
     private static LocationCurve? ModelCurve(Element element)
     {
@@ -2067,7 +2209,7 @@ public static class ElementMeshes
         TriangulateCore(faces, materialOf, DropsUntakenNodes(faces, hasGhostNodes), smoothNormals);
 
     private static (List<TriangleMesh> Meshes, int Failed) TriangulateCore(IReadOnlyList<GeoFace> faces,
-        Func<GeoFace, int> materialOf, bool dropUntakenNodes, bool smoothNormals, MeshBuilder? reusable = null)
+        Func<GeoFace, int> materialOf, bool dropUntakenNodes, bool smoothNormals, MeshBuilder? reusable = null, bool filledOnly = false)
     {
         MeshBuilder? first = null;
         int firstMaterial = 0;
@@ -2077,7 +2219,7 @@ public static class ElementMeshes
         foreach (var source in faces)
         {
             var face = source.DisplayFace;
-            if (!IsDrawnFace(face, dropUntakenNodes)) continue;
+            if (!IsDrawnFace(face, dropUntakenNodes) || filledOnly && face.KnownUnfilled) continue;
             int material = materialOf(face);
             if (first == null)
             {

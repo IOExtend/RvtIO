@@ -76,6 +76,32 @@ public class HostSolidTests
     }
 
     [Theory]
+    [InlineData(1, 1, true, null)]
+    [InlineData(1.25, 1, true, null)]
+    [InlineData(1, 1, false, null)]
+    [InlineData(1, 0.5, true, 7d)]
+    public void BasicWallWidthIsMeasuredAcrossTheDriveLineNotBetweenSteppedEnds(double length, double width, bool drive, double? area)
+    {
+        // Extrude a stepped XZ profile through half a foot of wall thickness.
+        (double X, double Z)[] profile = [(0, 0), (length, 0), (length, 4), (0.75, 4), (0.75, 8), (0, 8)];
+        double[] Point(int i, double y) => [profile[i].X, y, profile[i].Z];
+        var faces = new List<GeoFace>
+        {
+            new() { PlaneSurface = true, OuterVertices = Enumerable.Range(0, 6).Select(i => Point(i, 0)).ToList() },
+            new() { PlaneSurface = true, OuterVertices = Enumerable.Range(0, 6).Reverse().Select(i => Point(i, 0.5)).ToList() },
+        };
+        for (int i = 0; i < 6; i++)
+        {
+            int next = (i + 1) % 6;
+            faces.Add(new() { PlaneSurface = true, OuterVertices = [Point(next, 0), Point(i, 0), Point(i, 0.5), Point(next, 0.5)] });
+        }
+        var solid = new GeometryData { Faces = faces, BrepSolids = [new() { IsClosed = true, FaceIndices = [.. Enumerable.Range(0, faces.Count)] }] };
+        var wall = Measure("SWall", solid, width: width, hasDriveLine: drive);
+        Assert.Equal(2 * (length + 0.75), wall.SolidSizes!.Volume!.Value, 6);
+        Assert.Equal(area, wall.SolidSizes.Area);
+    }
+
+    [Theory]
     [InlineData(0.5, 1, 8d)]
     [InlineData(0.5, 0.5, 8d)]
     [InlineData(0, 1, null)]
@@ -183,16 +209,417 @@ public class HostSolidTests
         Assert.Equal(expected, properties.SingleOrDefault(property => property.Name == "Volume").Text);
     }
 
-    [Fact]
-    public void SteppedWallHasNoArea()
+    [Theory]
+    [InlineData(false, false, 80d)]
+    [InlineData(true, false, null)] // a side has an opening
+    [InlineData(false, true, null)] // a tilted face
+    public void SteppedWallHasTheAreaOfItsLargerSideWithoutAnOpeningOrTilt(bool opening, bool tilted, double? expected)
     {
-        var wall = Box(10, 1, 8, volume: 80);
-        // a third plane between the two sides
-        wall.Faces.Add(new GeoFace { PlaneSurface = true, OuterVertices = [[0, 0.5, 0], [10, 0.5, 0], [10, 0.5, 1], [0, 0.5, 1]] });
-        wall.BrepSolids![0].FaceIndices = [0, 1, 2, 3, 4, 5, 6];
-        var sizes = Measure("SWall", wall, width: 1).SolidSizes!;
-        Assert.Equal(80, sizes.Volume!.Value, 6);
-        Assert.Null(sizes.Area);
+        var wall = SteppedWall(bothSides: false);
+        if (opening) wall.Faces[2].InnerVertices = [[[4, 0, 2], [6, 0, 2], [6, 0, 3], [4, 0, 3]]];
+        if (tilted)
+            foreach (var point in wall.Faces.SelectMany(face => face.OuterVertices!)) point[2] += 0.1 * point[0];
+        double? area = Measure("SWall", wall, width: 1, hasDriveLine: true).SolidSizes!.Area;
+        Assert.Equal(expected, area is { } value ? Math.Round(value, 6) : null);
+    }
+
+    [Theory]
+    [InlineData(true, 80d)]
+    [InlineData(null, null)] // the cuts were not read
+    public void SteppedWallWithUnequalSidesNeedsItsCuts(bool? cutout, double? expected)
+    {
+        var wall = SteppedWall(bothSides: false);
+        double? area = Measure("SWall", wall, width: 1, cutout: cutout, hasDriveLine: true).SolidSizes!.Area;
+        Assert.Equal(expected, area is { } value ? Math.Round(value, 6) : null);
+    }
+
+    [Theory]
+    [InlineData(false, 80d)]
+    [InlineData(true, null)]
+    public void SteppedWallAreaNeedsOneCompleteExtremeSide(bool bothSides, double? expected)
+    {
+        var wall = Measure("SWall", SteppedWall(bothSides), width: 1, hasDriveLine: true, cutout: true);
+        Assert.Equal(expected, wall.SolidSizes!.Area);
+        Assert.Equal(bothSides ? 60 : 70, wall.SolidSizes.Volume!.Value, 6);
+    }
+
+    [Theory]
+    [InlineData(null, "7.43224 m²", 70)]
+    [InlineData(false, null, 66)] // an explicit inner ring on each side
+    [InlineData(true, null, 66)]  // the same sides separated into patches
+    public void SteppedWallWithEmbeddedCutChecksBothKindsOfOpening(bool? patches, string? area, double volume)
+    {
+        var wall = Measure("SWall", SteppedWall(bothSides: false, openingPatches: patches), width: 1, hasDriveLine: true,
+            category: BuiltInCategory.OST_Walls, cutoutClass: 4138); // WallEmbedWallGStep
+        Assert.Equal(volume, wall.SolidSizes!.Volume!.Value, 6);
+        wall.SerializedCreatedPhaseId = 9;
+        wall.Parameters = [new Parameter { Id = (int)BuiltInParameter.PHASE_CREATED, Value = 9 }];
+        var document = RvtDocument.FromInfo(new RevitFileInfo { Elements = [wall], Metadata = new() { RevitVersion = "2022" } });
+        var output = RvtSceneReader.Read(document, new RvtSceneOptions { ModelKey = "m" }).Document;
+        var scene = IOScene.SceneJson.Read(IOScene.SceneJson.Write(output));
+        var product = Assert.Single(scene.Elements);
+        var instance = Assert.Single(scene.PropertySets, set => set.Key == "revit:instance" && product.PropertySetIds.Contains(set.Id));
+        Assert.Contains(instance.Properties, property => property.Name == "Volume");
+        Assert.Equal(area, instance.Properties.SingleOrDefault(property => property.Name == "Area")?.Value.Text);
+    }
+
+    private static GeometryData SteppedWall(bool bothSides, bool? openingPatches = null)
+    {
+        // Each recess occupies half the run. With opposite recesses, neither extreme contains more than half a side.
+        (double X, double Y)[] outline = bothSides
+            ? [(0, 0.25), (5, 0.25), (5, 0), (10, 0), (10, 0.75), (5, 0.75), (5, 1), (0, 1)]
+            : [(0, 0), (10, 0), (10, 0.75), (5, 0.75), (5, 1), (0, 1)];
+        static double[] At((double X, double Y) point, double z) => [point.X, point.Y, z];
+        var faces = new List<GeoFace>();
+        void Face(List<double[]> loop) => faces.Add(new() { PlaneSurface = true, OuterVertices = loop });
+        Face(outline.Select(point => At(point, 0)).Reverse().ToList());
+        Face(outline.Select(point => At(point, 8)).ToList());
+        static double[][] Hole(double y) => [[1, y, 3], [3, y, 3], [3, y, 5], [1, y, 5]];
+        for (int i = 0; i < outline.Length; i++)
+        {
+            var a = outline[i];
+            var b = outline[(i + 1) % outline.Length];
+            List<double[]> side = [At(a, 0), At(b, 0), At(b, 8), At(a, 8)];
+            if (openingPatches == null || a.Y != b.Y || a.Y is not (0 or 1))
+            {
+                Face(side);
+                continue;
+            }
+            var hole = Hole(a.Y);
+            if (a.Y == 1) hole = [hole[1], hole[0], hole[3], hole[2]];
+            if (openingPatches == true)
+                for (int j = 0; j < 4; j++)
+                {
+                    int next = (j + 1) % 4;
+                    Face([side[j], side[next], hole[next], hole[j]]);
+                }
+            else
+            {
+                Face(side);
+                faces[^1].InnerVertices = [Enumerable.Reverse(hole).ToList()];
+            }
+        }
+        if (openingPatches != null)
+        {
+            var front = Hole(0);
+            var back = Hole(1);
+            for (int i = 0; i < 4; i++)
+            {
+                int next = (i + 1) % 4;
+                Face([front[i], front[next], back[next], back[i]]);
+            }
+        }
+        return new()
+        {
+            Faces = faces,
+            BrepSolids = [new() { IsClosed = true, FaceIndices = Enumerable.Range(0, faces.Count).ToList() }],
+        };
+    }
+
+    [Theory]
+    [InlineData(true, "2022", "7.43224 m²")]
+    [InlineData(true, "2027", null)] // compared in Revit 2022 only
+    [InlineData(null, "2022", null)] // the cuts were not read
+    public void WallCutWithoutAnOpeningHasTheAreaOfItsLargerSide(bool? cutout, string release, string? expected)
+    {
+        var wall = Box(10, 1, 8, volume: 76);
+        // one side is shorter than the other
+        foreach (var point in wall.Faces.SelectMany(face => face.OuterVertices!))
+            if (point[0] == 10 && point[1] == 1) point[0] = 9;
+        var element = Measure("SWall", wall, width: 1, cutout: cutout, hasDriveLine: true);
+        var document = RvtDocument.FromInfo(new RevitFileInfo { Elements = [element], Metadata = new() { RevitVersion = release } });
+
+        Assert.Equal(expected, new SceneParameters(document).Read(element, isType: false).SingleOrDefault(property => property.Name == "Area")?.Value.Text);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WallCutDoesNotMistakeItsUnequalEndsForSides(bool hasDriveLine)
+    {
+        var wall = Box(1, 0.5, 8, volume: 4.5);
+        foreach (var point in wall.Faces.SelectMany(face => face.OuterVertices!))
+            if (point[2] > 0) point[2] += 2 * point[0];
+        var element = Measure("SWall", wall, width: 1, cutout: true, hasDriveLine: hasDriveLine);
+        Assert.Null(element.SolidSizes!.Area);
+        Assert.Equal(4.5, element.SolidSizes.Volume!.Value, 6);
+    }
+
+    // A floor that is one plate tilted along X: caps 10 x 4 in plan, one foot apart vertically.
+    private static Element SlopedFloor(bool opening = false, bool shaped = false, bool? cutout = false, bool smallerCap = false,
+        bool curvedSide = false, double slope = 0.1)
+    {
+        var geometry = Box(10, 4, 1, volume: 40);
+        foreach (var face in geometry.Faces)
+            foreach (var point in face.OuterVertices!) point[2] += slope * point[0];
+        if (opening)
+            foreach (int cap in new[] { 0, 1 })
+                geometry.Faces[cap].InnerVertices = [[[4, 1, cap + 0.4], [4, 3, cap + 0.4], [6, 3, cap + 0.6], [6, 1, cap + 0.6]]];
+        if (shaped) geometry.Faces[1].OuterVertices![2][2] += 0.5;
+        if (smallerCap)
+            foreach (var point in geometry.Faces[1].OuterVertices!) (point[0], point[2]) = (0.9 * point[0], point[2] - 0.01 * point[0]);
+        if (curvedSide) geometry.Faces[^1].CurvedSurface = true;
+        return Measure("Floor", geometry, cutout: cutout, typeLayers: 1 / Math.Sqrt(1 + slope * slope));
+    }
+
+    [Theory]
+    [InlineData(0d)]
+    [InlineData(0.00025)]
+    [InlineData(0.1)]
+    public void SlopedFloorHasVolumeAreaAndItsPerimeterInPlan(double slope)
+    {
+        var sizes = SlopedFloor(slope: slope).SolidSizes!;
+
+        Assert.Equal(40, sizes.Volume);
+        Assert.Equal(40 * Math.Sqrt(1 + slope * slope), sizes.Area!.Value, 9);
+        Assert.Equal(28, sizes.Perimeter!.Value, 6);
+        Assert.Equal(1 / Math.Sqrt(1 + slope * slope), sizes.Thickness!.Value, 9);
+        Assert.Equal(slope == 0 ? 1d : null, sizes.Top);
+    }
+
+    [Theory]
+    [InlineData(1.5e-7, false)]
+    [InlineData(0.00025, false)]
+    [InlineData(0.1, false)]
+    // the seam of the right patch is one bit off the seam of the left, as a rounded coordinate can make it
+    [InlineData(1.5e-7, true)]
+    [InlineData(0.125, true)]
+    public void SlopedFloorWithSplitCapsKeepsItsSceneQuantities(double slope, bool roundedSeam)
+    {
+        // Join two half plates without their interface. The cap seam and the side subdivisions share actual edges.
+        var geometry = Box(5, 4, 1, volume: 20);
+        var right = Box(5, 4, 1, volume: 20);
+        geometry.Faces.RemoveAt(3);
+        right.Faces.RemoveAt(5);
+        foreach (var point in right.Faces.SelectMany(face => face.OuterVertices!)) point[0] += 5;
+        if (roundedSeam)
+            foreach (var point in right.Faces.SelectMany(face => face.OuterVertices!))
+                if (point[0] == 5) point[0] = Math.BitIncrement(5);
+        geometry.Faces.AddRange(right.Faces);
+        geometry.Faces[0].OuterVertices!.Reverse();
+        geometry.Faces[6].OuterVertices!.Reverse();
+        foreach (var point in geometry.Faces.SelectMany(face => face.OuterVertices!)) point[2] += slope * point[0];
+        geometry.BrepSolids![0].FaceIndices = Enumerable.Range(0, geometry.Faces.Count).ToList();
+        geometry.NodeMeasures = null; // prove the subdivided shell closes without relying on a stored integral
+        var floor = Measure("Floor", geometry, typeLayers: 1 / Math.Sqrt(1 + slope * slope));
+
+        (string Name, string Text)[] Listed(Element element, string release)
+        {
+            element.SerializedCreatedPhaseId = 9;
+            element.Parameters = [new Parameter { Id = (int)BuiltInParameter.PHASE_CREATED, Value = 9 }];
+            var input = RvtDocument.FromInfo(new RevitFileInfo { Elements = [element], Metadata = new() { RevitVersion = release } });
+            var output = RvtSceneReader.Read(input, new RvtSceneOptions { ModelKey = "m" }).Document;
+            var scene = IOScene.SceneJson.Read(IOScene.SceneJson.Write(output));
+            var product = Assert.Single(scene.Elements);
+            var instance = Assert.Single(scene.PropertySets, set => set.Key == "revit:instance" && product.PropertySetIds.Contains(set.Id));
+            return instance.Properties.Where(property => property.Name is "Volume" or "Area" or "Perimeter" or "Thickness")
+                .Select(property => (property.Name, property.Value.Text)).ToArray();
+        }
+
+        var control = Listed(SlopedFloor(slope: slope), "2022");
+        Assert.Equal(["Volume", "Area", "Perimeter", "Thickness"], control.Select(property => property.Name));
+        Assert.Equal(control, Listed(floor, "2022"));
+        Assert.Equal(["Thickness"], Listed(floor, "2027").Select(property => property.Name));
+    }
+
+    [Theory]
+    [InlineData(false, 12d)]
+    [InlineData(true, null)]
+    public void CoplanarCapBoundaryRejectsAHoleBetweenFaces(bool hole, double? perimeter)
+    {
+        List<(List<double[]> Ring, bool Reverse)> faces = [];
+        static double[] Point(int x, int y) => [x, y, x * 0.125];
+        for (int x = 0; x < 3; x++)
+            for (int y = 0; y < 3; y++)
+                if (!hole || x != 1 || y != 1)
+                    faces.Add(([Point(x, y), Point(x + 1, y), Point(x + 1, y + 1), Point(x, y + 1)], false));
+        Assert.Equal(perimeter, RvtIO.Geometry.BrepMeasures.PlanBoundaryLength(faces));
+    }
+
+    [Theory]
+    [InlineData(true, 2, 0, 0, null)]  // the patches go round an opening, so neither side is the larger one
+    [InlineData(false, 2, 0, 0, 80d)]  // the same patches fill the hole: the larger side is the area
+    // far from the origin a small opening still turns the other way
+    [InlineData(true, 0.125, 100_000_001, 100_000_002, null)]
+    [InlineData(true, 0.125, -100_000_001, -100_000_002, null)]
+    [InlineData(false, 0.125, 100_000_001, 100_000_002, 80d)]
+    public void WallWithUnevenSidesSplitAroundAnOpeningHasNoArea(bool opening, double size, double x, double z, double? expected)
+    {
+        var geometry = SplitUnevenWall(opening, size);
+        foreach (var point in geometry.Faces.SelectMany(face => face.OuterVertices!))
+            (point[0], point[2]) = (point[0] + x, point[2] + z);
+        var wall = Measure("SWall", geometry, width: 1, cutout: true, hasDriveLine: true);
+        Assert.Equal(expected, wall.SolidSizes!.Area is { } value ? Math.Round(value, 4) : null);
+    }
+
+    /// <summary>A wall 8 ft high and 1 ft thick, whose sides are 10 and 9 ft long. Each side is cut into patches that share their
+    /// seams; with <paramref name="opening"/> they go round a square hole of <paramref name="size"/> ft through the wall, and
+    /// without it the middle patch fills that hole. Both ends are split where the patches meet them.</summary>
+    private static GeometryData SplitUnevenWall(bool opening, double size)
+    {
+        double right = 4 + size, top = 3 + size;
+        var faces = new List<GeoFace>();
+        void Add(double[][] ring, double[] normal)
+        {
+            var loop = ring.ToList();
+            var face = new GeoFace { PlaneSurface = true, OuterVertices = loop };
+            // Every face leaves the solid, so its winding follows the normal it should have.
+            if (RvtIO.Geometry.BrepMeasures.FaceUnitNormal(face) is { } actual && actual[0] * normal[0] + actual[1] * normal[1] + actual[2] * normal[2] < 0)
+                loop.Reverse();
+            faces.Add(face);
+        }
+        // Each side is a ring of (x, z) points; the collinear points are where the neighbouring patches meet.
+        void Side(double y, double length, double[] normal)
+        {
+            double[] Point(double x, double z) => [x, y, z];
+            Add([Point(0, 0), Point(length, 0), Point(length, 3), Point(right, 3), Point(4, 3), Point(0, 3)], normal);
+            Add([Point(0, top), Point(4, top), Point(right, top), Point(length, top), Point(length, 8), Point(0, 8)], normal);
+            Add([Point(0, 3), Point(4, 3), Point(4, top), Point(0, top)], normal);
+            Add([Point(right, 3), Point(length, 3), Point(length, top), Point(right, top)], normal);
+            if (!opening) Add([Point(4, 3), Point(right, 3), Point(right, top), Point(4, top)], normal);
+        }
+        Side(0, 10, [0, -1, 0]);
+        Side(1, 9, [0, 1, 0]);
+        foreach (var (a, b) in new[] { (0d, 3d), (3d, top), (top, 8d) })
+        {
+            Add([[0, 0, a], [0, 0, b], [0, 1, b], [0, 1, a]], [-1, 0, 0]);
+            Add([[10, 0, a], [9, 1, a], [9, 1, b], [10, 0, b]], [1, 1, 0]);
+        }
+        Add([[0, 0, 0], [10, 0, 0], [9, 1, 0], [0, 1, 0]], [0, 0, -1]);
+        Add([[0, 0, 8], [0, 1, 8], [9, 1, 8], [10, 0, 8]], [0, 0, 1]);
+        if (opening)
+        {
+            Add([[4, 0, 3], [4, 1, 3], [4, 1, top], [4, 0, top]], [1, 0, 0]);
+            Add([[right, 0, 3], [right, 0, top], [right, 1, top], [right, 1, 3]], [-1, 0, 0]);
+            Add([[4, 0, 3], [right, 0, 3], [right, 1, 3], [4, 1, 3]], [0, 0, 1]);
+            Add([[4, 0, top], [4, 1, top], [right, 1, top], [right, 0, top]], [0, 0, -1]);
+        }
+        return new()
+        {
+            Faces = faces,
+            BrepSolids = [new() { IsClosed = true, FaceIndices = Enumerable.Range(0, faces.Count).ToList() }],
+            NodeMeasures = [new MeshNodeMeasure(0, 0, opening ? 76 - size * size : 76)],
+        };
+    }
+
+    [Theory]
+    [InlineData(10)] // equal sides
+    [InlineData(9)]  // uneven sides, whose patches are searched for openings
+    public void SubdividedWallBoundsSideWork(double other)
+    {
+        // A wall 8 ft high and 1 ft thick, with 64 by 64 patches on each side.
+        var geometry = Box(10, 1, 8, volume: 40 + 4 * other);
+        foreach (var point in geometry.Faces.SelectMany(face => face.OuterVertices!))
+            if (point[0] > 5 && point[1] > 0.5) point[0] = other;
+        geometry.Faces.RemoveAt(4);
+        geometry.Faces.RemoveAt(2);
+        foreach (var (y, length) in new[] { (0d, 10d), (1d, other) })
+            for (int i = 0; i < 64; i++)
+                for (int j = 0; j < 64; j++)
+                {
+                    double left = i * length / 64, right = (i + 1) * length / 64, low = j / 8d, high = (j + 1) / 8d;
+                    List<double[]> loop = [[left, y, low], [right, y, low], [right, y, high], [left, y, high]];
+                    if (y > 0) loop.Reverse();
+                    geometry.Faces.Add(new() { PlaneSurface = true, OuterVertices = loop });
+                }
+        geometry.BrepSolids![0].FaceIndices = Enumerable.Range(0, geometry.Faces.Count).ToList();
+        Measure("SWall", geometry, width: 1, cutout: true, hasDriveLine: true); // warm up
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var wall = Measure("SWall", geometry, width: 1, cutout: true, hasDriveLine: true);
+        long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(80, wall.SolidSizes!.Area!.Value, 6);
+        Assert.InRange(bytes, 0, 20_000_000);
+    }
+
+    [Theory]
+    // the ends of the seam are less than the tolerance apart, on either side of a multiple of it
+    [InlineData(-5e-10, 4e-10, 22d)]
+    [InlineData(4e-10, -5e-10, 22d)]
+    [InlineData(0, 3e-9, null)] // farther apart they are two points, and the boundary is not one loop
+    public void SeamEndsWithinTheToleranceAreOnePoint(double first, double second, double? perimeter)
+    {
+        static double[] Point(double x, double y, double off) => [x + off, y + off, off];
+        List<(List<double[]> Ring, bool Reverse)> faces =
+        [
+            ([[0, 0, 0], Point(5, 0, first), Point(5, 1, first), [0, 1, 0]], false),
+            ([Point(5, 0, second), [10, 0, 0], [10, 1, 0], Point(5, 1, second)], false),
+        ];
+        double? length = RvtIO.Geometry.BrepMeasures.PlanBoundaryLength(faces);
+        Assert.Equal(perimeter, length is { } value ? Math.Round(value, 6) : null);
+    }
+
+    [Theory]
+    [InlineData("native", 80d)] // the wall has no decoded driver: its native curve direction gives the drive line
+    [InlineData("line", 80d)]   // and with no native direction, its location line
+    [InlineData("arc", null)]   // an arc location gives no drive line
+    [InlineData("none", null)]
+    public void WallCutTakesItsDriveLineFromTheNativeCurveOrTheLocation(string source, double? expected)
+    {
+        var wall = Box(10, 1, 8, volume: 76);
+        foreach (var point in wall.Faces.SelectMany(face => face.OuterVertices!))
+            if (point[0] == 10 && point[1] == 1) point[0] = 9;
+        var element = new Element { Id = 1, NativeRootClassName = "SWall", CategoryId = (int)BuiltInCategory.OST_Walls, Geometry = wall };
+        var steps = new HostCutSteps();
+        steps.Classify(4137);
+        steps.Add((4137, 2, true));
+        element.CutOutSteps = steps;
+        var state = new ParsingState();
+        state.SystemOccurrenceTypeIds[1] = (1, 3524, (int)Type);
+        state.SystemTypeRoots[Type] = (1, 512, null);
+        state.OwnSourceBasicWallWidths[Type] = 1;
+        state.CompoundLayers[Type] = [new CompoundLayer { ThicknessFt = 1 }];
+        switch (source)
+        {
+            case "native":
+                var native = state.NativeParams[1] = new TfBlockDeserializer.NativeParams();
+                native.DoubleFields["87:m_pCrv.dirVec@0"] = 1;
+                native.DoubleFields["87:m_pCrv.dirVec@1"] = 0;
+                native.DoubleFields["87:m_pCrv.dirVec@2"] = 0;
+                break;
+            case "line":
+                element.Location = new LocationCurve { CurveType = "Line", StartPoint = [0, 0, 0], EndPoint = [10, 0, 0] };
+                break;
+            case "arc":
+                element.Location = new LocationCurve { CurveType = "Arc" };
+                break;
+        }
+        ElementBuilder.MeasureHostSolids(element, state);
+
+        double? area = element.SolidSizes!.Area;
+        Assert.Equal(expected, area is { } value ? Math.Round(value, 6) : null);
+    }
+
+    [Theory]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(false, false, null)] // the cuts were not read
+    public void OtherSlopedFloorsHaveNoArea(bool opening, bool shaped, bool? cutout)
+    {
+        var floor = SlopedFloor(opening, shaped, cutout);
+
+        Assert.Null(floor.SolidSizes?.Area);
+        Assert.Null(floor.SolidSizes?.Volume);
+    }
+
+    [Theory]
+    [InlineData(true, false)] // the caps differ
+    [InlineData(false, true)] // a side is curved
+    public void SlopedFloorThatIsNoPlateHasNoArea(bool smallerCap, bool curvedSide) =>
+        Assert.Null(SlopedFloor(smallerCap: smallerCap, curvedSide: curvedSide).SolidSizes?.Area);
+
+    [Theory]
+    [InlineData(0.00025)]
+    [InlineData(0.1)]
+    public void SlopedFloorQuantitiesAreListedForRevit2022Only(double slope)
+    {
+        var floor = SlopedFloor(slope: slope);
+        string[] Listed(string release) => new SceneParameters(RvtDocument.FromInfo(new RevitFileInfo { Elements = [floor], Metadata = new() { RevitVersion = release } }))
+            .Read(floor, isType: false).Select(property => property.Name).Where(name => name is "Volume" or "Area" or "Perimeter" or "Thickness").ToArray();
+
+        Assert.Equal(["Volume", "Area", "Perimeter", "Thickness"], Listed("2022"));
+        Assert.Equal(["Thickness"], Listed("2027"));
     }
 
     [Theory]
@@ -484,22 +911,167 @@ public class HostSolidTests
 
     private static (double, double) Round(double? first, double? second) => (Math.Round(first!.Value, 6), Math.Round(second!.Value, 6));
 
+    [Theory]
+    // the faces of a sloped slab are the width of its type apart, measured across them
+    [InlineData("Floor", 1, false, true)]
+    [InlineData("Roof", 1, false, true)]
+    [InlineData("Floor", 2, false, false)]
+    // a slab shaped by points has caps of another distance
+    [InlineData("Floor", 1, true, false)]
+    // a type or an occurrence read from two blocks proves nothing
+    [InlineData("Floor", 1, false, false, 2)]
+    [InlineData("Floor", 1, false, false, 1, 2)]
+    public void SlopedSlabHasTheThicknessOfItsTypeOnlyWhereItsFacesProveIt(string recordClass, double width, bool shaped, bool listed,
+        int typeBlocks = 1, int occurrenceBlocks = 1)
+    {
+        var box = Box(10, 4, 1, volume: 40);
+        // sheared, so the sides stay vertical and the faces are closer than the box is high
+        const double slope = 0.1;
+        foreach (var point in box.Faces.SelectMany(face => face.OuterVertices!))
+            point[2] += point[0] * slope + (shaped && point[2] > 0 && point[0] > 0 ? 0.5 : 0);
+        var slab = Measure(recordClass, box, typeLayers: width / Math.Sqrt(1 + slope * slope),
+            typeBlocks: typeBlocks, occurrenceBlocks: occurrenceBlocks);
+
+        Assert.Equal(listed, Names(slab).Contains("Thickness"));
+    }
+
+    [Theory]
+    [InlineData(null, 1d)]
+    // the caps of one direction are the width apart, but another direction has one face only
+    [InlineData("tilted face", null)]
+    // or two faces another distance apart
+    [InlineData("tilted pair", null)]
+    [InlineData("upright cylinder", 1d)]
+    [InlineData("lying cylinder", null)]
+    [InlineData("free surface", null)]
+    public void CapSpacingIsGivenOnlyWhereEveryCapAgrees(string? extra, double? spacing)
+    {
+        var box = Box(10, 4, 1, volume: 40);
+        GeoFace Tilted(double z) => new() { PlaneSurface = true, OuterVertices = [[0, 0, z], [1, 0, z + 1], [1, 1, z + 1], [0, 1, z]] };
+        GeoFace Curved(double[]? axis) => new() { AnalyticCylinderAxis = axis, OuterVertices = [[0, 0, 0], [1, 0, 0], [1, 0, 1]] };
+        box.Faces.AddRange(extra switch
+        {
+            "tilted face" => [Tilted(0)],
+            "tilted pair" => [Tilted(0), Tilted(2)],
+            "upright cylinder" => [Curved([0, 0, -1])],
+            "lying cylinder" => [Curved([1, 0, 0])],
+            "free surface" => [Curved(null)],
+            _ => Array.Empty<GeoFace>(),
+        });
+
+        Assert.Equal(spacing, ElementBuilder.CapSpacing(box));
+    }
+
+    [Theory]
+    // two wedges whose bottoms, and whose tops, are a foot apart: neither has a constant thickness
+    [InlineData("Floor", true, false)]
+    [InlineData("Roof", true, false)]
+    // two bodies on the same two planes that each have it
+    [InlineData("Floor", false, true)]
+    [InlineData("Roof", false, true)]
+    public void SeparateShellsProveTheirThicknessEach(string recordClass, bool wedges, bool listed)
+    {
+        // the top rises from 2 ft by 3 ft over 4 ft, above a flat bottom or parallel to the bottom a foot below it
+        double width = wedges ? 1 : 0.8;
+        var geometry = Box(4, 1, 2, volume: 14);
+        var second = Box(4, 1, 2, volume: 14);
+        foreach (var body in new[] { geometry, second })
+            foreach (var point in body.Faces.SelectMany(face => face.OuterVertices!))
+                point[2] = point[2] > 0 ? 2 + 0.75 * point[0] : wedges ? 0 : 1 + 0.75 * point[0];
+        var (dx, dz) = wedges ? (-1.0 / 3, 1.0) : (0.0, 0.0);
+        foreach (var point in second.Faces.SelectMany(face => face.OuterVertices!))
+            (point[0], point[1], point[2]) = (point[0] + dx, point[1] + 5, point[2] + dz);
+        geometry.Faces.AddRange(second.Faces);
+        geometry.BrepSolids!.Add(new GeoBrepSolid { FaceIndices = [6, 7, 8, 9, 10, 11], IsClosed = true });
+
+        var host = Measure(recordClass, geometry, typeLayers: width);
+
+        Assert.Equal(listed, Names(host).Contains("Thickness"));
+    }
+
+    // A planar cap of the given slope (z = z0 + slope * x) over a span of the given length.
+    private static GeoFace SlopedCap(double slope, double z0, double length = 1) => new()
+    {
+        PlaneSurface = true,
+        OuterVertices = [[0, 0, z0], [length, 0, z0 + slope * length], [length, 1, z0 + slope * length], [0, 1, z0]],
+    };
+
+    [Fact]
+    public void ParallelSlopedCapsAreMeasuredAcrossTheirNormal()
+    {
+        var geometry = new GeometryData { Faces = [SlopedCap(0.1, 0), SlopedCap(0.1, 1)] };
+
+        Assert.Equal(1 / Math.Sqrt(1.01), ElementBuilder.CapSpacing(geometry)!.Value, 9);
+    }
+
+    [Fact]
+    public void NearlyParallelCapsOfAnOpenSpanHaveNoConstantSeparation()
+    {
+        // The normals differ by about 1e-5 rad, inside the angular match, yet the caps part by about 0.1 ft over the span.
+        var geometry = new GeometryData { Faces = [SlopedCap(0.1, 0, 10000), SlopedCap(0.10001, 1, 10000)] };
+
+        Assert.Null(ElementBuilder.CapSpacing(geometry));
+    }
+
+    [Fact]
+    public void CapBetweenTwoPlanesOfAGroupHasNoConstantSeparation()
+    {
+        // The two outer caps are a foot apart, but the cap at half a foot lies between them and is not at that separation.
+        var geometry = new GeometryData { Faces = [SlopedCap(0, 0), SlopedCap(0, 1), SlopedCap(0, 0.5)] };
+
+        Assert.Null(ElementBuilder.CapSpacing(geometry));
+    }
+
+    [Theory]
+    [InlineData(false, 100d, null, null)]
+    [InlineData(false, 0d, null, null)]
+    [InlineData(true, 100d, "3657.6 mm", "3352.8 mm")]
+    public void FloorProjectElevationsDoNotUseStoredSurveyElevations(bool measured, double surveyShift, string? top, string? bottom)
+    {
+        Parameter Stored(BuiltInParameter id, double value) => new()
+        {
+            Id = (int)id, Value = value, StorageType = StorageType.Double, FromNativeFields = true,
+        };
+        var floor = new Element
+        {
+            Id = 1, NativeRootClassName = "Floor", CategoryId = (int)BuiltInCategory.OST_Floors,
+            SolidSizes = measured ? new HostSolidSizes(1, Top: 12, Bottom: 11) : null,
+            Parameters =
+            [
+                Stored(BuiltInParameter.STRUCTURAL_ELEVATION_AT_TOP_SURVEY, 12 + surveyShift),
+                Stored(BuiltInParameter.STRUCTURAL_ELEVATION_AT_BOTTOM_SURVEY, 11 + surveyShift),
+            ],
+        };
+        var document = RvtDocument.FromInfo(new RevitFileInfo { Elements = [floor], ProjectBasePointElevationFeet = 0 });
+        var properties = new SceneParameters(document).Read(floor, isType: false);
+        string? Text(BuiltInParameter id) => properties.SingleOrDefault(property => property.Key == $"revit:bip:{(int)id}")?.Value.Text;
+
+        Assert.Equal(top, Text(BuiltInParameter.STRUCTURAL_ELEVATION_AT_TOP));
+        Assert.Equal(bottom, Text(BuiltInParameter.STRUCTURAL_ELEVATION_AT_BOTTOM));
+    }
+
     private static Element Measure(string recordClass, GeometryData geometry, double width = 0, double? basePoint = 0,
-        bool? cutout = false, BuiltInCategory category = BuiltInCategory.OST_Floors, double? layerSum = null, bool releaseRecords = false)
+        bool? cutout = false, BuiltInCategory category = BuiltInCategory.OST_Floors, double? layerSum = null, bool releaseRecords = false, double? typeLayers = null,
+        int typeBlocks = 1, int occurrenceBlocks = 1, bool hasDriveLine = false, ushort? cutoutClass = null)
     {
         var element = new Element { Id = 1, NativeRootClassName = recordClass, CategoryId = (int)category, Geometry = geometry };
         if (cutout is { } cut)
         {
             var steps = new HostCutSteps();
-            if (cut)
+            if (cut || cutoutClass != null)
             {
-                steps.Classify(4137);
-                steps.Add((4137, 2, true));
+                ushort classId = cutoutClass ?? 4137;
+                steps.Classify(classId);
+                steps.Add((classId, 2, true));
             }
             element.CutOutSteps = steps;
         }
         var state = new ParsingState();
-        state.SystemOccurrenceTypeIds[1] = (1, 3524, (int)Type);
+        state.SystemOccurrenceTypeIds[1] = (occurrenceBlocks, 3524, (int)Type);
+        if (hasDriveLine) state.OwnWallLocationLines[1] = new() { DirectionVector = [1, 0, 0] };
+        if (typeLayers is double layer)
+            state.HostTypeCompoundStructures[Type] = (typeBlocks, 1915,
+                [new RawCompoundStructureLayer(BitConverter.DoubleToInt64Bits(layer), 0, 0, -1, -1, 0, 0)], null);
         if ((layerSum ?? width) is > 0 and var thickness)
             state.CompoundLayers[Type] = [new CompoundLayer { ThicknessFt = thickness }];
         if (width > 0)

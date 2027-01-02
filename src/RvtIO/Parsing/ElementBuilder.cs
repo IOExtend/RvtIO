@@ -15,6 +15,10 @@ internal static partial class ElementBuilder
 
     internal enum GeometryDetail { Fine, Coarse, Medium, CoarseQuantities }
 
+    /// <summary>Graphics that are one placement and no faces of their own place the instance; a site read builds no transform for it.</summary>
+    internal static double? PlacementOriginZ(GRepData source) =>
+        source is { FaceCount: 0, Instances: [{ Transform.Length: >= 12 } own] } ? own.Transform[11] : null;
+
     internal static void AttachGRepGeometry(Element element, GRepData source, ParsingState state, DirectSymbol? directSymbol = null)
     {
         // ApplyHeaderBoundingBoxes uses the element header outline. The tight box stays on the geometry.
@@ -685,6 +689,139 @@ internal static partial class ElementBuilder
         return ref CollectionsMarshal.GetValueRefOrAddDefault(takenFaces ??= [], index, out exists);
     }
 
+    /// <summary>Whether a drawn repeat can be the other side of a flat interface. Different positive Geometry nodes
+    /// establish distinct solids without consulting the decoded shells.</summary>
+    private static bool OpposedFace(GeoFace first, int node, bool plain, double[] normal, out bool otherNode)
+    {
+        // A retained hidden boundary is judged by the drawn face that stands for it: the hidden copy itself never looks out, and
+        // the drawn face may be the only one of its solid's cap. A second cap of another solid then keeps its own normal.
+        otherNode = node > 0 && first.GeometryNode > 0 && first.GeometryNode != node;
+        return node >= 0 && plain && first.GeometryNode >= 0 && IsPlain(first) && Opposite(first.Normal, normal);
+    }
+
+    // Drawing chooses the kept indices before all aliases are known. For shell membership, an undrawn copy
+    // belongs to the side that the shell actually draws, not necessarily the side it first mapped to.
+    private sealed class OpposedShellFaces(Dictionary<int, int> opposed, int[] remap,
+        Func<int, (bool Hidden, bool Drawn)> visibility)
+    {
+        private readonly Dictionary<int, int> _otherSide = ReverseSides(opposed);
+        private readonly HashSet<int> _drawn = [];
+        private bool _collected;
+
+        private static Dictionary<int, int> ReverseSides(Dictionary<int, int> opposed)
+        {
+            var sides = new Dictionary<int, int>(opposed.Count * 2);
+            foreach (var (first, second) in opposed)
+            {
+                sides.Add(first, second);
+                sides.Add(second, first);
+            }
+            return sides;
+        }
+
+        internal void BeginShell()
+        {
+            _drawn.Clear();
+            _collected = false;
+        }
+
+        internal int Map(int record, IReadOnlyList<int> shell)
+        {
+            int face = remap[record];
+            if (!_otherSide.TryGetValue(face, out int other) || !visibility(record).Hidden) return face;
+            if (!_collected)
+            {
+                // Only shells with a hidden alias need a second look. Do not guess a side if the shell
+                // lists both drawn caps or if neither cap has drawn evidence in this shell.
+                _collected = true;
+                foreach (int index in shell)
+                    if ((uint)index < (uint)remap.Length && _otherSide.ContainsKey(remap[index]) && visibility(index).Drawn)
+                        _drawn.Add(remap[index]);
+            }
+            return _drawn.Contains(other) && !_drawn.Contains(face) ? other : face;
+        }
+    }
+
+    /// <summary>Ownership evidence for opposed drawing candidates whose node IDs do not distinguish the solids.</summary>
+    private sealed class KeptFaceSolids(int records, Func<int, double[]> normalAt)
+    {
+        // 1 + the index of the first solid that lists the record, 0 for a record of none.
+        private readonly int[] _solid = new int[records];
+        private readonly List<int> _repeats = [];
+        private readonly Dictionary<int, List<int>> _aliases = [];
+        private int _solids;
+        private int _kept;
+
+        /// <summary>The number of records given to <see cref="Stand"/>.</summary>
+        internal int Records { get; private set; }
+
+        internal void AddSolid(IEnumerable<int> faceRecords)
+        {
+            _solids++;
+            foreach (int record in faceRecords)
+                if ((uint)record < (uint)_solid.Length && _solid[record] == 0) _solid[record] = _solids;
+        }
+
+        /// <summary>The next record stands in the kept face <paramref name="face"/>.</summary>
+        internal void Stand(int face)
+        {
+            int record = Records++;
+            // First occurrences have consecutive kept indices. Only earlier repeats need to be indexed.
+            if (face == _kept) { _kept++; return; }
+            _repeats.Add(record);
+            if (_solid[record] == 0) return;
+            ref var aliases = ref CollectionsMarshal.GetValueRefOrAddDefault(_aliases, face, out _);
+            (aliases ??= []).Add(record);
+        }
+
+        private int FirstRecord(int face)
+        {
+            // The kth repeat at source index r followed r-k kept faces. Reinsert exactly the
+            // repeats that came before this face to recover its original source index.
+            int lo = 0, hi = _repeats.Count;
+            while (lo < hi)
+            {
+                int mid = lo + (hi - lo) / 2;
+                if (_repeats[mid] - mid <= face) lo = mid + 1;
+                else hi = mid;
+            }
+            return face + lo;
+        }
+
+        /// <summary>Whether <paramref name="record"/> is of a solid, and the side of the kept face that is drawn with the normal
+        /// <paramref name="drawn"/> is of other solids only. A record that looks the other way is not on that side.</summary>
+        internal bool IsOfOtherSolid(int record, int face, double[] drawn)
+        {
+            int solid = _solid[record];
+            if (solid == 0) return false;
+            bool other = false;
+            bool IsSameSolid(int index)
+            {
+                int listed = _solid[index];
+                if (listed == 0 || Opposite(drawn, normalAt(index))) return false;
+                if (listed == solid) return true;
+                other = true;
+                return false;
+            }
+            if (IsSameSolid(FirstRecord(face))) return false;
+            if (_aliases.TryGetValue(face, out var aliases))
+                foreach (int index in aliases)
+                    if (IsSameSolid(index)) return false;
+            return other;
+        }
+    }
+
+    // Whether the face is drawn and not known to be curved: the normal of a patch is only that of its outline.
+    private static bool IsPlain(GeoFace face) => face is { EarlierState: false, VoidForm: false, CurvedSurface: false };
+
+    // A face that was placed for its area alone has no normal, and is merged.
+    private static bool Opposite(double[] a, double[] b)
+    {
+        if (a.Length < 3 || b.Length < 3) return false;
+        double dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        return dot < 0 && dot * dot > 0.999 * (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]) * (b[0] * b[0] + b[1] * b[1] + b[2] * b[2]);
+    }
+
     // A void form face that a filled face is left out as a repeat of is drawn in its place. Whether that of an untaken node is
     // drawn is known only with all the nodes: the repeats can still make ghost nodes, and a placed copy gets other neighbours.
     private static void StandForRepeated(GeoFace voidFace, int repeatedNode)
@@ -722,13 +859,36 @@ internal static partial class ElementBuilder
         var solids = geometry.BrepSolids;
         int[]? oldToNew = null;
         List<GeoFace>? uniqueFaces = null;
-        Dictionary<int, int>? takenFaces = null;
+        Dictionary<int, int>? takenFaces = null, opposedFaces = null;
+        KeptFaceSolids? keptSolids = null;
+        // Whether the face looks the other way out of another solid than the ones that have the drawn side of the kept face.
+        bool OfOtherSolid(int record, int kept, double[] drawnNormal)
+        {
+            if (solids is not { Count: > 1 }) return false;
+            if (keptSolids == null)
+            {
+                keptSolids = new(sourceFaces.Count, index => sourceFaces[index].DisplayFace.Normal);
+                foreach (var solid in solids) keptSolids.AddSolid(solid.FaceIndices);
+            }
+            while (keptSolids.Records < record)
+                keptSolids.Stand(oldToNew?[keptSolids.Records] ?? keptSolids.Records);
+            return keptSolids.IsOfOtherSolid(record, kept, drawnNormal);
+        }
         for (int oldIndex = 0; oldIndex < sourceFaces.Count; oldIndex++)
         {
             var face = sourceFaces[oldIndex];
-            ref int newIndex = ref System.Runtime.InteropServices.CollectionsMarshal.GetValueRefOrAddDefault(
+            ref int newIndex = ref CollectionsMarshal.GetValueRefOrAddDefault(
                 faceByKey, face, out bool exists);
             newIndex = ref StandingFace(ref newIndex, ref exists, face.GeometryNode, uniqueFaces ?? sourceFaces, ref takenFaces);
+            // A placed symbol's face can be a hidden boundary with the face that draws it: the drawn one looks out.
+            var drawn = face.DisplayFace;
+            if (exists)
+            {
+                var first = (uniqueFaces ?? sourceFaces)[newIndex].DisplayFace;
+                if (OpposedFace(first, drawn.GeometryNode, IsPlain(drawn), drawn.Normal, out bool otherNode)
+                    && (otherNode || OfOtherSolid(oldIndex, newIndex, first.Normal)))
+                    newIndex = ref CollectionsMarshal.GetValueRefOrAddDefault(opposedFaces ??= [], newIndex, out exists);
+            }
             if (!exists)
             {
                 newIndex = uniqueFaces?.Count ?? oldIndex;
@@ -748,7 +908,6 @@ internal static partial class ElementBuilder
             // As in the build of one block: a void form face that is kept stands for a repeated one that is drawn, and a drawn
             // copy stands in for a hidden face only. A placed symbol repeats the uncut faces of a cut solid too, and what the
             // cut retired stays undrawn.
-            var drawn = face.DisplayFace;
             if (exists && !drawn.EarlierState && uniqueFaces![newIndex] is { VoidForm: true } kept)
             {
                 if (drawn.VoidForm) kept.VoidFormForUntakenNode |= drawn.VoidFormForUntakenNode;
@@ -767,6 +926,11 @@ internal static partial class ElementBuilder
         geometry.Faces = uniqueFaces;
 
         if (oldToNew == null) return;
+        var shellFaces = opposedFaces == null ? null : new OpposedShellFaces(opposedFaces, oldToNew, index =>
+        {
+            var drawn = sourceFaces[index].DisplayFace;
+            return (drawn.HiddenByVisibility && !drawn.Retired, drawn.GeometryNode >= 0 && IsPlain(drawn));
+        });
         var solidKeys = new HashSet<string>(StringComparer.Ordinal);
         var uniqueSolids = new List<GeoBrepSolid>();
         var taken = new HashSet<int>();
@@ -774,8 +938,13 @@ internal static partial class ElementBuilder
         {
             var mapped = new List<int>(solid.FaceIndices.Count);
             taken.Clear();
+            shellFaces?.BeginShell();
             foreach (int index in solid.FaceIndices)
-                if ((uint)index < oldToNew.Length && taken.Add(oldToNew[index])) mapped.Add(oldToNew[index]);
+            {
+                if ((uint)index >= oldToNew.Length) continue;
+                int face = shellFaces?.Map(index, solid.FaceIndices) ?? oldToNew[index];
+                if (taken.Add(face)) mapped.Add(face);
+            }
             Ordering.Ascending(CollectionsMarshal.AsSpan(mapped));
             if (mapped.Count < 4) continue;
             string key = $"{solid.IsClosed}:{string.Join(',', mapped)}";
@@ -892,7 +1061,7 @@ internal static partial class ElementBuilder
             if (count < 3) return null;
             shortened |= count != outer.Count;
             sum = unchecked(sum + (uint)count);
-            // Equal faces necessarily have the same unordered outer corners. A
+            // Equal faces necessarily have the same unordered outer corners, as have the two of solids that touch. A
             // collision only sends this placement through the ordinary comparer.
             if (!rings.Add(sum)) return null;
             if (face.InnerVertices != null)
@@ -1192,6 +1361,8 @@ internal static partial class ElementBuilder
                 InnerVertices = inner is { Count: > 0 } ? inner : null,
                 Area = f.Area,
                 PlaneSurface = f.PlaneSurface,
+                // Kept with or without an exact surface: a curved patch is not judged by the normal of its outline after placement.
+                CurvedSurface = f.CurvedSurface,
                 Surface = rigid ? f.Surface?.Placed(t) : f.Surface?.Scaled(t),
                 StoredPoints = f.StoredPoints?.Select(Map).ToList(),
                 ExcludedFromTopPlan = preservesVertical && f.ExcludedFromTopPlan,
@@ -1207,6 +1378,7 @@ internal static partial class ElementBuilder
                 MeshMarker = f.SourceFace != 0 ? f.SourceFace : f.MeshMarker,
                 PlacedFromRetired = f.Retired,
                 PlacedFromHidden = f.HiddenByVisibility,
+                PlacedFromUnfilled = f.KnownUnfilled,
                 VoidForm = f.VoidForm,
                 VoidFormForUntakenNode = f.VoidFormForUntakenNode,
                 MeshArcs = rigid ? PlaceArcs(f.MeshArcs) : null,
@@ -1501,6 +1673,7 @@ internal static partial class ElementBuilder
                     MeshMarker = face.SourceFace != 0 ? face.SourceFace : face.MeshMarker,
                     PlacedFromRetired = face.Retired,
                     PlacedFromHidden = face.HiddenByVisibility,
+                    PlacedFromUnfilled = face.KnownUnfilled,
                     VoidForm = face.VoidForm,
                     VoidFormForUntakenNode = face.VoidFormForUntakenNode,
                 });
@@ -1752,7 +1925,7 @@ internal static partial class ElementBuilder
         // Rings stay unchanged during this loop. Only matching hashes need a sorted key.
         Dictionary<List<double[]>, int>? seenFaces = null;
         Dictionary<string, int>? seenFacesWithOpenings = null;
-        Dictionary<int, int>? takenFaces = null;
+        Dictionary<int, int>? takenFaces = null, opposedFaces = null;
         ref int FaceIndex(List<double[]> ring, List<List<double[]>>? openings, out bool exists)
         {
             if (openings is not { Count: > 0 })
@@ -1777,6 +1950,21 @@ internal static partial class ElementBuilder
                 for (int i = 0; i < source; i++) grepFaceToGeoFace[i] = i;
             }
             grepFaceToGeoFace[source] = target;
+        }
+
+        KeptFaceSolids? keptSolids = null;
+        // Whether the face looks the other way out of another solid than the ones that have the drawn side of the kept face.
+        bool OfOtherSolid(int record, int kept, double[] drawnNormal)
+        {
+            if (solids.Count < 2) return false;
+            if (keptSolids == null)
+            {
+                keptSolids = new(faces.Count, index => faces[index].XVector);
+                foreach (var solid in solids) keptSolids.AddSolid(solid.FaceIndices);
+            }
+            while (keptSolids.Records < record)
+                keptSolids.Stand(grepFaceToGeoFace?[keptSolids.Records] ?? keptSolids.Records);
+            return keptSolids.IsOfOtherSolid(record, kept, drawnNormal);
         }
 
         static bool IsUndrawn(GRepFace face) => face.GInfoFlags is uint flags
@@ -1860,6 +2048,14 @@ internal static partial class ElementBuilder
                 {
                     ref int index = ref FaceIndex(poly, openings, out bool exists);
                     index = ref StandingFace(ref index, ref exists, fp.GeometryNode, geo.Faces, ref takenFaces);
+                    if (exists)
+                    {
+                        var first = geo.Faces[index].DisplayFace;
+                        if (OpposedFace(first, fp.GeometryNode,
+                            !IsUndrawn(fp) && !ProductRules.IsVoidFormFace(fp) && !fp.CurvedSurface, fp.XVector, out bool otherNode)
+                            && (otherNode || OfOtherSolid(grepFaceIndex, index, first.Normal)))
+                            index = ref CollectionsMarshal.GetValueRefOrAddDefault(opposedFaces ??= [], index, out exists);
+                    }
                     if (!preserveSourceFaces && exists)
                     {
                         RecordDuplicate(grepFaceIndex, index);
@@ -2029,10 +2225,18 @@ internal static partial class ElementBuilder
 
         if (solids.Count > 0)
         {
-            int MappedFace(int i)
+            var shellFaces = preserveSourceFaces || opposedFaces == null || grepFaceToGeoFace == null ? null
+                : new OpposedShellFaces(opposedFaces, grepFaceToGeoFace, index =>
+                {
+                    var face = faces[index];
+                    return (face.GInfoFlags is uint flags && (flags & ProductRules.FaceActiveFlag) != 0
+                        && GRepParserV2.IsHiddenInstanceVariant(flags),
+                        face.GeometryNode >= 0 && !IsUndrawn(face) && !face.CurvedSurface && !ProductRules.IsVoidFormFace(face));
+                });
+            int MappedFace(int i, List<int> shell)
             {
                 if ((uint)i >= (uint)faces.Count) return -1;
-                return grepFaceToGeoFace == null ? i : grepFaceToGeoFace[i];
+                return shellFaces?.Map(i, shell) ?? grepFaceToGeoFace?[i] ?? i;
             }
 
             geo.BrepSolids = new();
@@ -2041,12 +2245,13 @@ internal static partial class ElementBuilder
             {
                 var indices = solid.FaceIndices;
                 if (indices.Count < 4) continue;
+                shellFaces?.BeginShell();
                 // A consecutive run of mapped faces is already distinct and in order.
-                int first = MappedFace(indices[0]);
+                int first = MappedFace(indices[0], indices);
                 if (first >= 0)
                 {
                     int length = 1;
-                    while (length < indices.Count && MappedFace(indices[length]) == first + length) length++;
+                    while (length < indices.Count && MappedFace(indices[length], indices) == first + length) length++;
                     if (length == indices.Count)
                     {
                         geo.BrepSolids.Add(new GeoBrepSolid { FaceIndices = FaceIndexList.Run(first, length), IsClosed = solid.IsClosed });
@@ -2057,7 +2262,7 @@ internal static partial class ElementBuilder
                 (taken ??= new()).Clear();
                 foreach (int i in indices)
                 {
-                    int index = MappedFace(i);
+                    int index = MappedFace(i, indices);
                     if (index >= 0 && taken.Add(index)) mapped.Add(index);
                 }
                 if (mapped.Count >= 4)
@@ -2642,6 +2847,7 @@ internal static partial class ElementBuilder
         elem.NativeHeaderDesignOptionId = state.HeaderDesignOption(elemId);
         elem.NativeRootClassName = state.NativeRootClassNames.GetValueOrDefault(elemId);
         elem.RebarBars = state.RebarBars.GetValueOrDefault(elemId);
+        elem.SceneReinforcement = state.SceneReinforcement?.GetValueOrDefault(elemId);
         elem.PlanWire = state.PlanWires?.GetValueOrDefault(elemId);
         elem.ElectricalCircuit = state.ElectricalCircuits?.GetValueOrDefault(elemId);
         elem.Matchline = state.Matchlines?.GetValueOrDefault(elemId);
@@ -2698,6 +2904,7 @@ internal static partial class ElementBuilder
                 if (timing != null) timing.GeometryRead += TableElementTiming.Advance(ref started);
                 if (hasSourceGeometry && sourceGeometry != null)
                 {
+                    elem.PlacementOriginZ = PlacementOriginZ(sourceGeometry);
                     AttachGRepGeometry(elem, sourceGeometry, state, directSymbol);
                     if (timing != null) timing.GeometryCount++;
                 }
@@ -3178,17 +3385,19 @@ internal static partial class ElementBuilder
         return StorageType.String;
     }
 
-    /// <summary>Start/end z of the FamInstCurveDriver drive line: origin + dirVec * endParam.</summary>
-    private static bool TryCurveDriverLineZ(Dictionary<string, double>? fields, out (double StartZ, double EndZ) z)
+    /// <summary>Z of each end of the FamInstCurveDriver drive line: origin + dirVec * endParam. Null for an end with no position.</summary>
+    internal static (double? StartZ, double? EndZ) CurveDriverEndZ(Dictionary<string, double>? fields)
     {
-        z = default;
         if (fields == null || !fields.TryGetValue("87:m_pCrv.origin@2", out double originZ)
             || !fields.TryGetValue("87:m_pCrv.dirVec@2", out double directionZ)
-            || !fields.TryGetValue("87:m_pCrv.endParams@0", out double start)
-            || !fields.TryGetValue("87:m_pCrv.endParams@1", out double end))
-            return false;
-        z = (originZ + directionZ * start, originZ + directionZ * end);
-        return double.IsFinite(z.StartZ) && double.IsFinite(z.EndZ);
+            // An unset value (1e30 in Revit) is checked before projection: a zero direction would hide an unset parameter.
+            || !Parameter.IsSetDouble(originZ) || !Parameter.IsSetDouble(directionZ))
+            return default;
+        return (fields.TryGetValue("87:m_pCrv.endParams@0", out double start) ? At(start) : null,
+            fields.TryGetValue("87:m_pCrv.endParams@1", out double end) ? At(end) : null);
+
+        double? At(double parameter) => Parameter.IsSetDouble(parameter)
+            && originZ + directionZ * parameter is var z && Parameter.IsSetDouble(z) ? z : null;
     }
 
     // An archived null includes a missing or malformed first LEVEL_ELEV. Later duplicates never replace it.
@@ -3223,11 +3432,9 @@ internal static partial class ElementBuilder
             if (!byId.TryGetValue(level, out var levelElement) || FirstLevelElevation(levelElement) is not double elevation)
                 continue;
             SetDouble(e, -1001653, "STRUCTURAL_REFERENCE_LEVEL_ELEVATION", elevation);
-            if (e.CurveDriverLineZ is { } z)
-            {
-                SetDouble(e, -1001571, "STRUCTURAL_BEAM_END0_ELEVATION", z.StartZ - elevation);
-                SetDouble(e, -1001572, "STRUCTURAL_BEAM_END1_ELEVATION", z.EndZ - elevation);
-            }
+            var (startZ, endZ) = e.CurveDriverEndZ;
+            if (startZ is { } start) SetDouble(e, -1001571, "STRUCTURAL_BEAM_END0_ELEVATION", start - elevation);
+            if (endZ is { } end) SetDouble(e, -1001572, "STRUCTURAL_BEAM_END1_ELEVATION", end - elevation);
         }
 
         static void SetDouble(Element e, int id, string name, double value)
@@ -3572,7 +3779,10 @@ internal static partial class ElementBuilder
         string? typeName = panelName ?? ownName;
         string? family = NonEmpty(type.ValidatedSystemFamilyName)
             ?? NonEmpty(type.ReadParameters.FirstOrDefault(p => p.Id == -1002002)?.Value as string)
-            ?? NonEmpty(type.FamilyName) ?? NonEmpty(element.FamilyName);
+            ?? NonEmpty(type.FamilyName) ?? NonEmpty(element.FamilyName)
+            // A read without the name tables still knows the family a symbol stores (FamilySymbol.m_familyId).
+            ?? (type.SymbolFamilyId is int familyId && byId.TryGetValue(familyId, out var owner)
+                && owner.NativeRootClassName == "Family" ? NonEmpty(owner.Name) : null);
         return typeName == null || family == null ? null : family + " : " + typeName;
     }
 
@@ -6331,8 +6541,8 @@ internal static partial class ElementBuilder
                 && np.Fields.TryGetValue("1773:m_isCrvDriven", out int curveDriven))
                 e.FamilyAllowsRawHost = firstHostType != 0 || curtainPanel != 0 || familyCategory == -2000171
                     || curveDriven != 0 && familyCategory == -2001320;
-            if (TryCurveDriverLineZ(np.CapturedDoubleFields, out var lineZ))
-                e.CurveDriverLineZ = lineZ;
+            if (CurveDriverEndZ(np.CapturedDoubleFields) is var endZ && endZ != default)
+                e.CurveDriverEndZ = endZ;
             if (doubleFields.TryGetValue("87:m_pCrv.dirVec@0", out double lineX)
                 && doubleFields.TryGetValue("87:m_pCrv.dirVec@1", out double lineY)
                 && doubleFields.TryGetValue("87:m_pCrv.dirVec@2", out double lineDirZ))
@@ -8168,6 +8378,22 @@ internal static partial class ElementBuilder
             && fields.TryGetValue("3697:m_useSameTriserAsRun", out int sameAsRun)
             && doubles.TryGetValue("3697:m_thickness", out double thickness))
             element.SerializedStairLandingType = new(solid != 0, thickness, body, sameAsRun != 0);
+        if (fields.TryGetValue("3681:m_triserNumberBaseIndex", out int firstNumber)
+            && fields.TryGetValue("3681:m_actualNumberOfRisers", out int risers)
+            && doubles.TryGetValue("3681:m_stairsHeight", out double height)
+            && doubles.TryGetValue("3681:m_actualRiserHeight", out double riserHeight)
+            && doubles.TryGetValue("3681:m_actualTreadDepth", out double treadDepth))
+            element.SerializedStairElement = new(height, risers, riserHeight, treadDepth, firstNumber);
+        if (fields.TryGetValue("3742:m_runTypeId", out int runType)
+            && fields.TryGetValue("3742:m_landingTypeId", out int landingType)
+            && fields.TryGetValue("3742:m_cutMarkTypeId", out int cutMark)
+            && fields.TryGetValue("3742:m_leftSupportStyle", out int leftStyle)
+            && fields.TryGetValue("3742:m_rightSupportStyle", out int rightStyle)
+            && fields.TryGetValue("3742:m_leftSideSupportTypeId", out int leftSupport)
+            && fields.TryGetValue("3742:m_rightSideSupportTypeId", out int rightSupport)
+            && fields.TryGetValue("3742:m_hasIntermediateSupport", out int middle))
+            element.SerializedStairsType = new(runType, landingType, cutMark, leftStyle, rightStyle, leftSupport, rightSupport,
+                middle != 0);
     }
 
     internal static void ApplyValidatedStairComponentTypeNames(IReadOnlyList<Element> elements, ParsingState state,
@@ -8833,6 +9059,9 @@ internal static partial class ElementBuilder
         rvtInfo.MaterialCutPatternColors = state?.MaterialPatterns
             .Where(pair => pair.Value is { BlockCount: 1, CutPatternId: > 0, CutPatternColor: >= 0 and <= 0xffffff })
             .ToDictionary(pair => (int)pair.Key, pair => pair.Value.CutPatternColor!.Value);
+        rvtInfo.AssemblyDescriptions = state?.AssemblyDescriptions;
+        rvtInfo.FillPatternCaptions = state?.FillPatternCaptions;
+        rvtInfo.KeyNames = state?.KeyNames;
         rvtInfo.FillPatterns = state?.FillPatterns
             .Where(pair => pair.Value is { Name: not null, Grids: not null })
             .ToDictionary(pair => (int)pair.Key,
@@ -9061,6 +9290,7 @@ internal static partial class ElementBuilder
             .ToDictionary(pair => (int)pair.Key,
                 pair => (pair.Value.Offsets!, pair.Value.LevelIds!));
         rvtInfo.ViewsWithoutAnalyticalModels = state?.ViewsWithoutAnalyticalModels;
+        rvtInfo.ConnectedMembers = state?.ConnectedMembers;
         if (state?.WireframePlans is { Count: > 0 } wireframePlans)
             rvtInfo.WireframePlans = wireframePlans.ToDictionary(plan => (int)plan.Key, plan => plan.Value);
         rvtInfo.GridCenterCategories = state?.GridCenterCategories
@@ -10082,7 +10312,7 @@ internal static partial class ElementBuilder
             ApplyStructuralColumnParams(rvtInfo, elemByIdLookup, archiveParameters);
             ApplyRoomLevelParams(rvtInfo, elemByIdLookup, archiveParameters);
             ApplyFramingSymbolLength(rvtInfo, elemByIdLookup, archiveParameters);
-            if (state != null) ApplyMullionSymbolLength(rvtInfo.Elements, state.NativeParams, archiveParameters);
+            if (state != null) ApplyMullionSymbolLength(rvtInfo.Elements, state.NativeParams, archiveParameters, state.MitredMullionAxes);
             if (state != null) ApplyCurtainPanelCells(rvtInfo.Elements, state.NativeParams);
             if (state != null) ApplySceneCurveFacts(rvtInfo.Elements, state.NativeParams);
             ApplyRoomBuildingTypeLoads(rvtInfo, archiveParameters);
@@ -10165,6 +10395,7 @@ internal static partial class ElementBuilder
             {
                 e.BoundingBox = box.Present ? box.Box : null;
                 e.BoundingBoxIsHeaderOutline = box.Present;
+                if (box.RegenOnly is { } parents) e.RegenOnlyParents = Array.ConvertAll(parents, parent => unchecked((int)parent));
             }
         state.ReleaseSceneHeaderBoundingBoxes();
     }

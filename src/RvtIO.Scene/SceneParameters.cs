@@ -97,7 +97,9 @@ internal sealed partial class SceneParameters
         // With the values of framing members and those of placed elements and opening types, which have files of their own.
         var derived = Derived(element, isType, recordClass, parameters)
             .Concat(isType ? [] : FramingValues(element, recordClass, parameters))
-            .Concat(PlacedValues(element, isType, recordClass, parameters)).ToList();
+            .Concat(isType ? [] : ReinforcementValues(element))
+            .Concat(PlacedValues(element, isType, recordClass, parameters))
+            .Concat(RebarStoredValues(element, isType)).ToList();
         // A displayable stored offset is the one Revit shows; the offset that follows from the placement is only its fallback.
         const int freeHostOffset = (int)BuiltInParameter.INSTANCE_FREE_HOST_OFFSET_PARAM;
         // Any displayable stored entry of the offset wins, whatever its position in the list; an unset entry is not one.
@@ -172,7 +174,10 @@ internal sealed partial class SceneParameters
                 && CompactHeaderCategory.Of(element) != (int)BuiltInCategory.OST_StructuralFoundation,
         // Listed with a symbolic representation of the family (CompactFramingUserData), but not for a brace.
         (int)BuiltInParameter.STRUCTURAL_STICK_SYMBOL_LOCATION =>
-            element.NativeStructuralType != 2 && FamilyOf(element)?.FamilySymbolicRepresentation is not (null or 0),
+            element.NativeStructuralType != BraceType && FamilyOf(element)?.FamilySymbolicRepresentation is not (null or 0),
+        // A brace lists no level offsets; the reader fills them for every member on a level.
+        (int)BuiltInParameter.STRUCTURAL_BEAM_END0_ELEVATION or (int)BuiltInParameter.STRUCTURAL_BEAM_END1_ELEVATION =>
+            element.NativeStructuralType != BraceType,
         // The stored flag of a roof soffit reads unset where Revit shows it set.
         (int)BuiltInParameter.WALL_ATTR_ROOM_BOUNDING => RecordClass(element) != "RoofSoffit",
         // Up to a level the file keeps the height a wall had without one; Revit shows the one in WallHeight. An opening and a fill store their own.
@@ -186,8 +191,9 @@ internal sealed partial class SceneParameters
         (int)BuiltInParameter.STRUCTURAL_ELEVATION_AT_TOP or (int)BuiltInParameter.STRUCTURAL_ELEVATION_AT_BOTTOM
             when element.CategoryId == (int)BuiltInCategory.OST_StructuralFraming && RecordClass(element) == "FamilyInstance" => false,
         // A column has a base and a top level; a second "Level" beside the one it is associated with can be either.
-        (int)BuiltInParameter.FAMILY_LEVEL_PARAM => element.CategoryId is not ((int)BuiltInCategory.OST_Columns or (int)BuiltInCategory.OST_StructuralColumns)
-            || !hasListedLevel,
+        // A stair has a base and a top level and no "Level".
+        (int)BuiltInParameter.FAMILY_LEVEL_PARAM => element.SerializedStairElement == null
+            && (element.CategoryId is not ((int)BuiltInCategory.OST_Columns or (int)BuiltInCategory.OST_StructuralColumns) || !hasListedLevel),
         _ => !HidesThermalValue(element, id),
     };
 
@@ -267,6 +273,8 @@ internal sealed partial class SceneParameters
                     or (int)BuiltInParameter.STRUCT_CONNECTION_COLUMN_BASE or (int)BuiltInParameter.STRUCT_CONNECTION_COLUMN_TOP =>
                     element.StructuralConnectionTypes != null ? "None" : null,
                 (int)BuiltInParameter.WALL_HEIGHT_TYPE when isType => null,
+                // The record of the segment stores that it has no material of its own.
+                (int)BuiltInParameter.RBS_PIPE_MATERIAL_PARAM when RecordClass(element) == "RbsPipeCurve" => "<By Category>",
                 // A corner mullion has neither a position nor a profile in Revit.
                 (int)BuiltInParameter.MULLION_PROFILE when !element.ReadParameters.Any(other => other.Id == (int)BuiltInParameter.MULLION_POSITION) => null,
                 // The type of a basic wall holds the fields of the mullions too.
@@ -296,6 +304,10 @@ internal sealed partial class SceneParameters
     private bool IsDerived(Element element, string? recordClass, int id)
     {
         if (recordClass == null) return false;
+        // A pipe takes these from its stored system connector and from the record of its segment.
+        if (recordClass == "RbsPipeCurve" && (BuiltInParameter)id is BuiltInParameter.RBS_PIPING_SYSTEM_TYPE_PARAM
+                or BuiltInParameter.RBS_PIPE_CLASS_PARAM or BuiltInParameter.RBS_PIPE_MATERIAL_PARAM or BuiltInParameter.RBS_SECTION)
+            return true;
         // The second reference and computed wall height are legacy fallbacks, not either authored constraint.
         if (id is (int)BuiltInParameter.WALL_HEIGHT_TYPE or (int)BuiltInParameter.WALL_USER_HEIGHT_PARAM) return false;
         if (element.SillLevelUnknown && id is (int)BuiltInParameter.INSTANCE_SILL_HEIGHT_PARAM
@@ -355,16 +367,22 @@ internal sealed partial class SceneParameters
         or BuiltInParameter.AUTO_MULLION_BORDER2_VERT or BuiltInParameter.AUTO_MULLION_BORDER2_HORIZ;
 
     /// <summary>The names the type and its family store themselves, which the reader joins with a colon alone; a name can hold a colon.</summary>
-    private string? NameOfFamilyType(int id) =>
-        _document.GetElement(id) is { ValidatedIfcTypeObjectName: { } full, ValidatedIfcTypeOwnName: { Length: > 0 } type } && full.EndsWith(":" + type, StringComparison.Ordinal)
-            ? $"{full[..^(type.Length + 1)]} : {type}" : null;
+    private string? NameOfFamilyType(int id) => _document.GetElement(id) switch
+    {
+        { ValidatedIfcTypeObjectName: { } full, ValidatedIfcTypeOwnName: { Length: > 0 } type } when full.EndsWith(":" + type, StringComparison.Ordinal)
+            => $"{full[..^(type.Length + 1)]} : {type}",
+        // A wall type that fills the cells of a curtain wall has no family element; its system family names it.
+        { ValidatedSystemFamilyName: { Length: > 0 } family, Name: { Length: > 0 } type } => $"{family} : {type}",
+        _ => null,
+    };
 
     /// <summary>The name of a referenced level, material or phase; null for any other element, whose text in Revit is not known.</summary>
     private string? NameOfReference(int id) => _document.GetElement(id) is { } element && (element.CategoryId switch
     {
         // The name of the element can be the one of its appearance.
         (int)BuiltInCategory.OST_Materials => element.SerializedMaterialName,
-        (int)BuiltInCategory.OST_Levels or (int)BuiltInCategory.OST_Phases => element.Name,
+        (int)BuiltInCategory.OST_Levels or (int)BuiltInCategory.OST_Phases or (int)BuiltInCategory.OST_PipeSegments
+            or (int)BuiltInCategory.OST_PipeSchedules or (int)BuiltInCategory.OST_PipingSystem => element.Name,
         _ => null,
     }) is { Length: > 0 } name ? name : null;
 
@@ -411,6 +429,9 @@ internal sealed partial class SceneParameters
         ["autodesk.spec.aec.energy:heatTransferCoefficient"] = (1, "W/(m²·K)"),
         ["autodesk.spec.aec.piping:roughness"] = (304.8, "mm"),
         ["autodesk.spec.aec.piping:slope"] = (100, "%"),
+        // No insulation thickness: a pipe or duct stores zero also where an insulation element wraps it.
+        ["autodesk.spec.aec.structural:moment"] = (Foot * Foot / 1000, "kN·m"),
+        ["autodesk.spec.aec.structural:massPerUnitLength"] = (1 / Foot, "kg/m"),
         ["autodesk.spec.measurable:currency"] = (1, ""),
     };
 
@@ -431,6 +452,10 @@ internal sealed partial class SceneParameters
         [((int)BuiltInParameter.WALL_KEY_REF_PARAM, 4)] = "Core Face: Exterior",
         [((int)BuiltInParameter.WALL_KEY_REF_PARAM, 5)] = "Core Face: Interior",
         [((int)BuiltInParameter.TYPE_WALL_CLOSURE, 0)] = "By host",
+        [((int)BuiltInParameter.STAIRSTYPE_HAS_LEFT_SUPPORT, 0)] = "None",
+        [((int)BuiltInParameter.STAIRSTYPE_HAS_LEFT_SUPPORT, 1)] = "Stringer (Closed)",
+        [((int)BuiltInParameter.STAIRSTYPE_HAS_RIGHT_SUPPORT, 0)] = "None",
+        [((int)BuiltInParameter.STAIRSTYPE_HAS_RIGHT_SUPPORT, 1)] = "Stringer (Closed)",
         [((int)BuiltInParameter.STAIRS_RAILING_CONNECTION, 0)] = "Trim",
         [((int)BuiltInParameter.STAIRS_RAILING_CONNECTION, 1)] = "Weld",
         [((int)BuiltInParameter.STAIRS_RAILING_ANGLED_CONNECTION, 0)] = "Add Vertical/Horizontal Segments",

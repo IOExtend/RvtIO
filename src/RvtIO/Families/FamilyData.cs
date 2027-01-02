@@ -131,7 +131,8 @@ internal sealed record FamilyPreparation(FamilyModel? Model,
     /// (<see cref="FamilyProfileValues"/>) or for which a loaded family does not place a plane it places for others
     /// (<see cref="FamilyHeldPlaces"/>); null for a type that is none of these. Empty for a model without them. The numbers of the
     /// inputs are compared by <see cref="MovedPlane"/>. For a family taken as saved while some of its types differ in what it
-    /// reads, the refusal of the model for each of those (<c>ElementMeshes.ShapedAsSaved</c>).</summary>
+    /// reads, the refusal of the model for each of those (<c>ElementMeshes.ShapedAsSaved</c>); for the shape the file stores,
+    /// a refusal for each row of a catalogue that it is not the shape of.</summary>
     public IReadOnlyList<RvtFamilyRefusal?> MovedTexts { get; init; } = [];
 
     /// <summary>For each type of the family, by its index, what is calculated for it: the number of each parameter of the model

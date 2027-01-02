@@ -18,8 +18,28 @@ internal sealed partial class SceneParameters
         var values = isType ? TypeValues(element, recordClass)
             : InstanceValues(element, recordClass, parameters).Concat(SolidValues(element, recordClass, parameters)).Concat(StairValues(element))
                 .Concat(PanelValues(element)).Concat(AssemblyValues(element)).Concat(ModelSwitch(element, recordClass, parameters))
-                .Concat(PlacementValues(element, parameters)).Concat(WallHeight(element, recordClass, parameters));
-        return values.Concat(CoverValues(element));
+                .Concat(PlacementValues(element, parameters)).Concat(WallHeight(element, recordClass, parameters))
+                .Concat(RebarValues(element));
+        return values.Concat(CoverValues(element)).Concat(AssemblyDescription(element)).Concat(KeyValues(parameters));
+    }
+
+    /// <summary>A parameter of a key schedule shows the name of the row it refers to. One without a row is not listed.</summary>
+    private IEnumerable<(int Id, string? Caption, string Text)> KeyValues(List<Parameter> parameters)
+    {
+        foreach (var parameter in parameters)
+            if (parameter is { Id: > 0, StorageType: StorageType.ElementId, Value: int row, HasRevitValue: true }
+                && _document.RawData.KeyNames?.GetValueOrDefault(row) is { Length: > 0 } name
+                && _document.GetElement(parameter.Id) is { Name: { Length: > 0 } caption } definition
+                && RecordClass(definition) == "ParamElemRefTableEntry")
+                yield return (parameter.Id, caption, name);
+    }
+
+    /// <summary>The description the file's assembly code table gives the stored code.</summary>
+    private IEnumerable<(int Id, string? Caption, string Text)> AssemblyDescription(Element element)
+    {
+        if (element.ParameterById((int)BuiltInParameter.UNIFORMAT_CODE) is { Value: string code, HasRevitValue: true } stored && IsStored(stored)
+            && _document.RawData.AssemblyDescriptions?.GetValueOrDefault(code) is { Length: > 0 } description)
+            yield return ((int)BuiltInParameter.UNIFORMAT_DESCRIPTION, null, description);
     }
 
     private IEnumerable<(int Id, string? Caption, string Text)> TypeValues(Element type, string? recordClass)
@@ -87,6 +107,10 @@ internal sealed partial class SceneParameters
                 yield return ((int)BuiltInParameter.HOST_AREA_COMPUTED, "Area", area);
         }
 
+        // A wall in a cell of a curtain wall is categorized as a panel, as its header says. Compared in files of Revit 2022 only.
+        if (recordClass == "SWall" && Release == 2022 && CompactHeaderCategory.Of(element) == (int)BuiltInCategory.OST_CurtainWallPanels)
+            yield return (CategorizeAs, "Categorize as", "Panel");
+
         var category = (BuiltInCategory)(element.CategoryId ?? 0);
         // The family stores the shape of its section, and Revit lists it on each framing member and column.
         if (recordClass == "FamilyInstance" && category is BuiltInCategory.OST_StructuralFraming or BuiltInCategory.OST_StructuralColumns
@@ -127,6 +151,9 @@ internal sealed partial class SceneParameters
         }
     }
 
+    // BuiltInParameter does not name it.
+    private const int CategorizeAs = -1001124;
+
     /// <summary>Quantities measured from the solids, where the reader holds no exact value of its own.</summary>
     private IEnumerable<(int Id, string? Caption, string Text)> SolidValues(Element element, string? recordClass, List<Parameter> parameters)
     {
@@ -155,10 +182,13 @@ internal sealed partial class SceneParameters
             (BuiltInParameter.HOST_AREA_COMPUTED, "Area", sizes.Area, "autodesk.spec.aec:area"),
             (BuiltInParameter.HOST_PERIMETER_COMPUTED, "Perimeter", sizes.Perimeter, "autodesk.spec.aec:length"),
             (thickness ?? BuiltInParameter.FLOOR_ATTR_THICKNESS_PARAM, "Thickness", thickness == null ? null : sizes.Thickness, "autodesk.spec.aec:length"),
+            // Survey elevations use a different datum, even when the project base point sits at the internal origin.
             (BuiltInParameter.STRUCTURAL_ELEVATION_AT_TOP, "Elevation at Top", recordClass == "Floor" ? sizes.Top : null, "autodesk.spec.aec:length"),
             (BuiltInParameter.STRUCTURAL_ELEVATION_AT_BOTTOM, "Elevation at Bottom", recordClass == "Floor" ? sizes.Bottom : null, "autodesk.spec.aec:length"),
         })
-            if (value is { } amount && (showsFine && id == BuiltInParameter.HOST_VOLUME_COMPUTED || !HasExactQuantity(element, recordClass, parameters, id))
+            if (value is { } amount && !(sizes.Only2022 && Release != 2022 && (id is BuiltInParameter.HOST_AREA_COMPUTED or BuiltInParameter.HOST_PERIMETER_COMPUTED
+                    || id == BuiltInParameter.HOST_VOLUME_COMPUTED && recordClass == "Floor"))
+                && (showsFine && id == BuiltInParameter.HOST_VOLUME_COMPUTED || !HasExactQuantity(element, recordClass, parameters, id))
                 && Measure(amount, spec) is { } text)
                 yield return ((int)id, caption, text);
     }
@@ -174,7 +204,8 @@ internal sealed partial class SceneParameters
     // assembly after something else.
     private IEnumerable<(int Id, string? Caption, string Text)> AssemblyValues(Element element)
     {
-        if (element.SerializedGroupId is int group && _document.GetElement(group) is { NativeRecordClass: 423 } assembly
+        // The element of a bar does not hold its group in every layout; the record of the bar does.
+        if ((element.SerializedGroupId ?? RebarGroup(element)) is int group && _document.GetElement(group) is { NativeRecordClass: 423 } assembly
             && _document.GetTypeElement(assembly) is { Name: { Length: > 0 } name } type && RecordClass(type) == "AssemblyType")
             yield return ((int)BuiltInParameter.ASSEMBLY_NAME, null, name);
     }
@@ -303,6 +334,12 @@ internal sealed partial class SceneParameters
             && _document.GetElement(levelId) is { CategoryId: (int)BuiltInCategory.OST_Levels, Name.Length: > 0 } scheduleLevel)
             yield return ((int)BuiltInParameter.INSTANCE_SCHEDULE_ONLY_LEVEL_PARAM, "Schedule Level", scheduleLevel.Name);
 
+        // A plane on no datum is not associated with one. Framing says so by its own sketch plane.
+        if (placement is { OnWorkPlane: true, HostId: > 0 and var planeHost } && element.CategoryId != (int)BuiltInCategory.OST_StructuralFraming
+            && _document.GetElement(planeHost) is { SketchPlaneDatumId: -1 } free && RecordClass(free) == "SketchPlane"
+            && !parameters.Exists(parameter => parameter is { Id: (int)BuiltInParameter.SKETCH_PLANE_PARAM, Value: string }))
+            yield return ((int)BuiltInParameter.SKETCH_PLANE_PARAM, "Work Plane", "<not associated>");
+
         // Only the categories whose values were compared with Revit's.
         var category = (BuiltInCategory)(CompactHeaderCategory.Of(element) ?? element.CategoryId ?? 0);
         bool hasBoth = category is BuiltInCategory.OST_Casework or BuiltInCategory.OST_Furniture or BuiltInCategory.OST_GenericModel
@@ -319,7 +356,11 @@ internal sealed partial class SceneParameters
             yield return ((int)BuiltInParameter.INSTANCE_FREE_HOST_OFFSET_PARAM, null, offset);
 
         // Listed for a family with a fixed elevation, else where an offset or a sill is possible. A value the instance stores stays.
-        if (hasBoth && placement.CurveDriverIsNull && family.UnhostedFamilyIsInPlace != true
+        // Planting was compared only on a toposurface, and there no other category was.
+        // Not electrical equipment: the rule holds for one file of Revit 2022 and not for another.
+        if ((hasBoth || category == BuiltInCategory.OST_Planting && placement.HostId is > 0 and var ground
+                && _document.GetElement(ground) is { } surface && RecordClass(surface) == "SiteSurface")
+            && placement.CurveDriverIsNull && family.UnhostedFamilyIsInPlace != true
             && (family.FamilyElevationIsFixed || family.FamilyInstancesHaveHostOffset == true || family.FamilyInstancesHaveSill == true)
             && !parameters.Exists(parameter => parameter.Id == (int)BuiltInParameter.INSTANCE_ELEVATION_PARAM && IsStored(parameter))
             && ElevationFromLevel(element, placement, family) is { } feet && IsSetLength(feet) && Length(feet) is { } elevation)
@@ -330,11 +371,14 @@ internal sealed partial class SceneParameters
     /// non-finite value is no length either. The same bound as <c>Parameter.HasRevitValue</c>.</summary>
     private static bool IsSetLength(double feet) => Math.Abs(feet) < 1e29;
 
+    private static double? WorldOriginZ(Element element) =>
+        element.Transform?.Origin is { Length: 3 } origin ? origin[2] : element.PlacementOriginZ;
+
     private double? ElevationFromLevel(Element element, InstancePlacement placement, Element family)
     {
         // On a work plane without a level it is the height of the origin above the schedule level, whatever the plane belongs to.
         if (placement is { LevelId: <= 0, ScheduleLevelId: int scheduleLevel and > 0, OnWorkPlane: true })
-            return element.Transform?.Origin is { Length: 3 } origin && Elevation(scheduleLevel) is { } scheduled ? origin[2] - scheduled : null;
+            return WorldOriginZ(element) is { } z && Elevation(scheduleLevel) is { } scheduled ? z - scheduled : null;
         // The host decides first: an unread or unresolved host gives nothing, and a host that is not a level keeps its own offset.
         if (placement.HostId is not int hostId) return null;
         var host = hostId > 0 ? _document.GetElement(hostId) : null;
@@ -343,13 +387,21 @@ internal sealed partial class SceneParameters
         if (placement.LevelId is not int levelId) return null;
         if (host is { CategoryId: not (int)BuiltInCategory.OST_Levels })
         {
-            if (levelId <= 0) return null;
+            // On the work plane of a level the origin is stored from that level.
+            if (levelId <= 0)
+                return placement is { OnWorkPlane: true, ScheduleLevelId: <= 0 } && RecordClass(host) == "SketchPlane"
+                    && host.SketchPlaneDatumId is int datum && _document.GetElement(datum) is { CategoryId: (int)BuiltInCategory.OST_Levels }
+                        ? element.InstanceOriginZ : null;
             return RecordClass(host) switch
             {
-                // shortcut: a floor with its own stored height offset of zero shifts nothing; the offset and the level must both be stored.
-                "Floor" when host.ParameterById((int)BuiltInParameter.FLOOR_HEIGHTABOVELEVEL_PARAM) is { HasRevitValue: true, Value: 0.0 } offset && IsStored(offset)
+                // On a floor the origin is stored from the top the floor's own offset gives; offset and level must both be stored.
+                "Floor" when host.ParameterById((int)BuiltInParameter.FLOOR_HEIGHTABOVELEVEL_PARAM) is { HasRevitValue: true, Value: double shift } offset
+                    && IsStored(offset) && IsSetLength(shift)
                     && host.ParameterById((int)BuiltInParameter.LEVEL_PARAM) is { HasRevitValue: true, Value: int level } levelParameter && IsStored(levelParameter)
-                    && level == levelId => element.InstanceOriginZ,
+                    && level == levelId => shift + element.InstanceOriginZ,
+                // On a toposurface the stored origin is measured from the surface, so the placement's own height is taken.
+                // Only planting was compared there.
+                "SiteSurface" when (BuiltInCategory)(CompactHeaderCategory.Of(element) ?? element.CategoryId ?? 0) == BuiltInCategory.OST_Planting => WorldOriginZ(element) is { } top && Elevation(levelId) is { } ground ? top - ground : null,
                 // An instance in a wall keeps its elevation above the level of the wall.
                 "SWall" when family.FamilyInstancesHaveSill == true => placement.Elevation,
                 _ => null,
@@ -385,6 +437,8 @@ internal sealed partial class SceneParameters
         // A pattern without line grids is the solid fill, which Revit shows by this text whatever its name.
         if (_document.RawData.FillPatterns?.TryGetValue(fields.PatternId, out var pattern) == true)
             yield return ((int)BuiltInParameter.COARSE_SCALE_FILL_PATTERN_ID_PARAM, pattern.Grids.Count == 0 ? "<Solid fill>" : pattern.Name);
+        else if (_document.RawData.FillPatternCaptions?.GetValueOrDefault(fields.PatternId) is { Length: > 0 } caption)
+            yield return ((int)BuiltInParameter.COARSE_SCALE_FILL_PATTERN_ID_PARAM, caption);
         // Only the numbers seen with their text in Revit's output.
         if (wall && fields.EndCap is 0 or 1)
             yield return ((int)BuiltInParameter.WRAPPING_AT_ENDS_PARAM, fields.EndCap == 0 ? "None" : "Exterior");

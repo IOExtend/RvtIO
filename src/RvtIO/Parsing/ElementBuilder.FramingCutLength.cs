@@ -13,13 +13,14 @@ internal static partial class ElementBuilder
 
     /// <summary>
     /// The extent of the solids of a straight framing member along its drive line (CurveDriver.m_pCrv GLine
-    /// direction), in feet: its Cut Length while no end is coped and both ends share one justification.
+    /// direction), in feet: its Cut Length while no end is coped and both ends share one justification
+    /// (<paramref name="sameEnds"/>: an independent justification with equal ends).
     /// </summary>
-    internal static double? FramingSolidLength(Element e)
+    internal static double? FramingSolidLength(Element e, bool sameEnds = false)
     {
         if (e.CurveDriverLineDirection is not { } direction || e.FramingCopingDistance != -1
             || e.Geometry is not { PlacedSymbolClipped: false, PlacedSymbolBox: false, UnresolvedSymbol: false, UntriangulatedFaces: 0 } geometry
-            || e.ParameterById(IndependentJustificationParamId)?.Value is not (null or 0))
+            || !sameEnds && e.ParameterById(IndependentJustificationParamId)?.Value is not (null or 0))
             return null;
         // Only the faces that the drawing takes count, as in the mesh: an untaken node's faces are not drawn.
         bool dropUntaken = geometry.GhostNodes is not { Count: > 0 } && geometry.HasTakenFaceNode;
@@ -51,7 +52,9 @@ internal static partial class ElementBuilder
             return null;
         return new(referencedEnd, level, distance,
             np.Fields.TryGetValue("2080:m_yJustification" + suffix, out int y) ? y : null,
-            np.Fields.TryGetValue("2080:m_zJustification" + suffix, out int z) ? z : null);
+            np.Fields.TryGetValue("2080:m_zJustification" + suffix, out int z) ? z : null,
+            doubles.TryGetValue("2080:m_yOffsets" + suffix, out double yOffset) ? yOffset : null,
+            doubles.TryGetValue("2080:m_zOffsets" + suffix, out double zOffset) ? zOffset : null);
     }
 
     internal static void ApplyFramingCopingDistance(RevitFileInfo info)

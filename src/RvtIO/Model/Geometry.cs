@@ -710,6 +710,11 @@ namespace RvtIO.Model
         /// <summary>Set on a face placed from a symbol whose Face is <see cref="HiddenByVisibility"/>.</summary>
         internal bool PlacedFromHidden { get; set; }
 
+        /// <summary>Fill provenance for placed faces, without giving them the source face's own GInfo flags.</summary>
+        internal bool PlacedFromUnfilled { get; set; }
+
+        internal bool KnownUnfilled => PlacedFromUnfilled || ProductRules.IsUnfilledFace(this);
+
         /// <summary>Whether the face is retired or hidden: no view of Revit draws it.</summary>
         internal bool EarlierState => Retired || HiddenByVisibility;
 

@@ -24,7 +24,8 @@ namespace RvtIO.Model
 
     /// <summary>One end of a structural framing member: the end of a referenced member and the level its attachment
     /// names, the attachment distance in feet and, for an independent justification, its y and z justification.</summary>
-    internal readonly record struct FramingEndFacts(int ReferencedEnd, int LevelReference, double Distance, int? YJustification, int? ZJustification);
+    internal readonly record struct FramingEndFacts(int ReferencedEnd, int LevelReference, double Distance, int? YJustification, int? ZJustification,
+        double? YOffset = null, double? ZOffset = null);
 
     // A null Storage with Created == false means a later explicit rule owns the parameter.
     internal readonly record struct NativeTableOriginal(bool Created, StorageType? Storage = null,
@@ -86,6 +87,8 @@ namespace RvtIO.Model
             internal Parsing.TfBlockDeserializer.StairLandingInput? LandingInput;
             internal StairRunTypeFacts? RunType;
             internal StairLandingTypeFacts? LandingType;
+            internal StairElementFacts? Element;
+            internal StairsTypeFacts? Type;
             internal string? OccurrenceName;
             internal List<Parameter>? NameParameters;
             internal int? RailingHostId;
@@ -276,7 +279,7 @@ namespace RvtIO.Model
         private sealed class CurveDriverData
         {
             internal LocationCurve? NativeModelArc;
-            internal (double StartZ, double EndZ)? CurveDriverLineZ;
+            internal (double? StartZ, double? EndZ) CurveDriverEndZ;
             internal (double X, double Y, double Z)? CurveDriverLineDirection;
             internal double? CurveDriverLineLength;
             internal int? CurveDriverRefLevelId;
@@ -295,6 +298,8 @@ namespace RvtIO.Model
         {
             internal (double X, double Y)? InstanceOriginXY;
             internal double? InstanceOriginZ;
+            internal double? PlacementOriginZ;
+            internal int[]? RegenOnlyParents;
             internal bool? InstanceUsesOffsetPosition;
             internal int? InstanceReferenceCount;
             internal bool? InstanceIsAdaptiveComponent;
@@ -415,6 +420,7 @@ namespace RvtIO.Model
         private sealed class StructureData
         {
             internal Parsing.RebarBars? RebarBars;
+            internal Parsing.SceneReinforcement? SceneReinforcement;
             internal Parsing.AreaSketchPlane? AreaReinforcementPlane;
             internal Parsing.JoistSystemData? JoistSystem;
             internal (int First, int Second)? StructuralConnectionTypes;
@@ -834,15 +840,24 @@ namespace RvtIO.Model
         /// <summary>The file stores no structural material ("&lt;By Category&gt;"), and the reader put a referenced one in its place.</summary>
         internal bool StoresMaterialByCategory { get; set; }
 
-        /// <summary>Start/end z of the FamInstCurveDriver drive curve (CurveDriver.m_pCrv GLine), project coordinates (feet).</summary>
+        /// <summary>Z of each end of the FamInstCurveDriver drive curve (CurveDriver.m_pCrv GLine), project coordinates (feet).
+        /// Null for an end with no position.</summary>
+        [JsonIgnore]
+        internal (double? StartZ, double? EndZ) CurveDriverEndZ
+        {
+            get => _curveDriver?.CurveDriverEndZ ?? default;
+            set
+            {
+                if (value != default || _curveDriver != null) (_curveDriver ??= new()).CurveDriverEndZ = value;
+            }
+        }
+
+        /// <summary><see cref="CurveDriverEndZ"/> of a line with both ends, for what needs the whole line.</summary>
         [JsonIgnore]
         internal (double StartZ, double EndZ)? CurveDriverLineZ
         {
-            get => _curveDriver?.CurveDriverLineZ;
-            set
-            {
-                if (value != null || _curveDriver != null) (_curveDriver ??= new()).CurveDriverLineZ = value;
-            }
+            get => CurveDriverEndZ is (double start, double end) ? (start, end) : null;
+            set => CurveDriverEndZ = value is { } line ? (line.StartZ, line.EndZ) : (null, null);
         }
 
         /// <summary>The circular drive curve owned by this curve element, in internal coordinates.</summary>
@@ -929,6 +944,28 @@ namespace RvtIO.Model
             set
             {
                 if (value != null || _familyPlacement != null) (_familyPlacement ??= new()).InstanceOriginZ = value;
+            }
+        }
+
+        /// <summary>World z of the one placement the instance's own graphics hold, where no <see cref="Transform"/> is built.</summary>
+        [JsonIgnore]
+        internal double? PlacementOriginZ
+        {
+            get => _familyPlacement?.PlacementOriginZ;
+            set
+            {
+                if (value != null || _familyPlacement != null) (_familyPlacement ??= new()).PlacementOriginZ = value;
+            }
+        }
+
+        /// <summary>ElementParents.m_regenOnly of a framing member's header.</summary>
+        [JsonIgnore]
+        internal int[]? RegenOnlyParents
+        {
+            get => _familyPlacement?.RegenOnlyParents;
+            set
+            {
+                if (value != null || _familyPlacement != null) (_familyPlacement ??= new()).RegenOnlyParents = value;
             }
         }
 
@@ -2348,6 +2385,19 @@ namespace RvtIO.Model
                 if (value != null || _structure != null) StructureDataForWrite().RebarBars = value;
             }
         }
+        /// <summary>What only a scene reads of a reinforcement element; see <see cref="Parsing.SceneReinforcement"/>.</summary>
+        [JsonIgnore]
+        internal Parsing.SceneReinforcement? SceneReinforcement
+        {
+            get => _structure?.SceneReinforcement;
+            set
+            {
+                if (value != null || _structure != null) StructureDataForWrite().SceneReinforcement = value;
+            }
+        }
+        /// <summary>The bars a viewer shows: those only a scene reads, else <see cref="RebarBars"/>.</summary>
+        [JsonIgnore]
+        internal Parsing.RebarBars? ViewerRebarBars => SceneReinforcement?.Bars ?? RebarBars;
         internal Parsing.PlanWire? PlanWire
         {
             get => _detail?.PlanWire;
@@ -2473,6 +2523,20 @@ namespace RvtIO.Model
         {
             get => _stairs?.RunType;
             set => StairDataForWrite(value is not null)?.RunType = value;
+        }
+
+        [JsonIgnore]
+        internal StairElementFacts? SerializedStairElement
+        {
+            get => _stairs?.Element;
+            set => StairDataForWrite(value is not null)?.Element = value;
+        }
+
+        [JsonIgnore]
+        internal StairsTypeFacts? SerializedStairsType
+        {
+            get => _stairs?.Type;
+            set => StairDataForWrite(value is not null)?.Type = value;
         }
 
         [JsonIgnore]
@@ -2820,6 +2884,14 @@ namespace RvtIO.Model
 
         /// <summary>StairsLandingType's own fields, the thickness in feet.</summary>
         internal sealed record StairLandingTypeFacts(bool Monolithic, double Thickness, int Material, bool SameAsRun);
+
+        /// <summary>The heights and tread depth (feet) and the counts a stair's own record stores.</summary>
+        internal sealed record StairElementFacts(double Height, int Risers, double RiserHeight, double TreadDepth, int FirstNumber);
+
+        /// <summary>The components a stair type names: element ids, the style number of each side support and whether it has a
+        /// middle one.</summary>
+        internal sealed record StairsTypeFacts(int RunType, int LandingType, int CutMarkType, int LeftStyle, int RightStyle,
+            int LeftSupportType, int RightSupportType, bool MiddleSupport);
 
         /// <summary>StairsRunType.m_nosingLength in feet (own stairs run type root).</summary>
         [JsonIgnore]

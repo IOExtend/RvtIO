@@ -46,6 +46,10 @@ The final reader update, `complete`, marks the end of the file read. Mesh extrac
 
 Set `RvtSceneOptions.IncludeModelLinesAndReinforcement` to include straight model lines as line primitives and reinforcement with decoded bar paths as triangles. An arc has no line when the geometry is read from the source records (`RvtSceneOptions.ReadSourceSceneGeometry`). The native RVT-to-NWC tool enables this option.
 
+Set `RvtSceneOptions.IncludeReinforcementMeshes` to include that reinforcement alone. It adds no lines, neither model lines nor the outlines of area reinforcement, so a scene of triangles stays one. A viewer that pages triangles sets it.
+
+With either option a reinforcement element without bars to draw (area reinforcement, a fabric area, a fabric sheet, a bar whose path is not decoded) is listed without geometry. In a file of Revit 2022 the scene also draws the bars of area reinforcement that the host cuts into parts and those of sets whose bars vary in length.
+
 Set `RvtSceneOptions.FineCircularEdges` to draw the circular edges of cylinders with the points the file stores. By default a circle
 is sampled as Revit's low detail level samples it, about eight points for a pipe of the size of a hand, so the scene equals what the IFC
 export builds; with the option the circle looks round and more triangles are built. A viewer of one family file sets it.
@@ -81,7 +85,7 @@ rvtio project.rvt --ifc project.ifc --compact-json project.compact.json --scene 
 | `SceneElement` | One per drawable element of `ElementMeshes.Extract` (the elements the IFC export would consider products, see the remarks of `ElementMeshes`). `Id` is the element id. |
 | `SourceId` | The Revit `UniqueId`. This derivation does not change; a golden test pins it on a fixture file. |
 | `IfcGuid` | The GlobalId Revit's IFC export gives the element. A valid built-in IfcGUID parameter (`IFC_GUID`) takes precedence. Otherwise the episode GUID has its last 64 bits XORed with the original element ID from the `UniqueId` suffix, then is encoded as a 22-character IFC GlobalId. |
-| `Name`, `Category`, `TypeName` | `Element.Name`, else the name of the type the element stores; the English name of the built-in category of the element header (else of `Element.CategoryId`, else `Element.Category`); the name of the type element. |
+| `Name`, `Category`, `TypeName` | `Element.Name`, else the name of the type the element stores; the English name of the built-in category of the element header (else of `Element.CategoryId`, else `Element.Category`); the name of the type element. A reinforcing bar has the name of its stored bar type as both. |
 | `SceneGeometry`, `SceneInstance` | A symbol placed whole is one geometry per mesh in the frame of its family, and each placement is one instance per mesh with the placement's transform. A mirrored placement keeps its transform as it is: the winding of the triangles is not changed. A mesh of an element's own is a geometry used once, with vertices relative to the lowest corner of the element's meshes, which is the translation of its instances. All lengths are feet x 0.3048, in the internal coordinates of the document, Z up. |
 | `SceneMaterial` | One per material element that a mesh uses: its name and its colour (`MATERIAL_PARAM_COLOR`, alpha from `MATERIAL_PARAM_TRANSPARENCY`), else a neutral grey. |
 | `ScenePropertySet` | `revit:instance`: the parameters of the element. `revit:type`: the parameters of its type, one set shared by every element of the type. A parameter that carries no value in Revit (`!parameter.HasRevitValue`, covering unset sentinels such as `Double` `>= 1e29`, `ElementId` `-1` or uninitialized `0` without a resolved id-0 target, and unhosted host-id pointers, as well as unstored default placeholders synthesized by the reader) is left out, and so is one whose value the reader only estimates (`Parameter.IsApproximate`). The thermal values of a wall, floor, roof or ceiling type are computed from the thermal assets of its layer materials in files of Revit 2022 layout, and left out where an asset cannot be told. References without a target that have a text of their own in Revit are written: a wall top without a level, a phase of demolition of an element that has a phase, a connection of a beam or column, the profile of a mullion type, the mullions of a curtain wall type, and a material parameter of the file. Stored `0`, `0.0`, `""`, valid resolved id-0 references such as project phase `0`, and valid negative `ElementId` option or category values are kept. |
@@ -111,9 +115,10 @@ A type that is not the saved one is computed from the relations of the family (`
 why it has none. A form a type hides has no instances in it. The geometries and materials of the list are those the scene
 does not hold; their ids follow those of the scene. A family that is not computed from its relations still gives the types
 that differ from the saved type in no parameter the family reads: each has the shape the file stores, and the others have
-the refusal. In a family that is computed, a type of that kind that the relations do not solve (a cut whose void the sketch
-does not hold, which the type shows and the saved type hides) has that shape as well; the page program of such a family
-carries it for those types.
+the refusal. A row of a catalogue whose finish or visibility that shape cannot take, such as another finish in a family with
+paint, is refused alone and leaves the shape to the other rows. In a family that is computed, a type of that kind that the
+relations do not solve (a cut whose void the sketch does not hold, which the type shows and the saved type hides) has that
+shape as well; the page program of such a family carries it for those types.
 
 What is drawn of a family is smoother than what the file stores: where the file keeps a circle or a round surface as a few flat
 faces (eight facets for the circles of the flanges of the valve, 18 for a revolution), the scene and the computed types cut it
@@ -199,8 +204,9 @@ is the delimiter (`,`, `;` or `|`), the first header cell is empty, and the othe
 as in CSV. Numbers are written with a point.
 
 A column is the parameter of the family with exactly that name. A few built-in parameters are also known by their Russian and
-English captions (section area, rough width and height, type comments, description). The type of a row is the saved type with
-the cells over it and the formulas of the family calculated. A family saved without a type of its own takes the values its
+English captions (section area, rough width and height, type comments, description). The type of a row is the current (saved)
+type with the cells over it and the formulas of the family calculated. A formula gives its parameter the value, whatever value
+the cell gives, and a text is stored without the blanks around it. A family saved without a type of its own takes the values its
 parameters hold, and `FamilyTypes` stays empty. An image column is not read: the parameter has no value. A column that names no
 parameter is passed over, as Revit does, where it cannot reach the geometry. A measured (reporting) parameter that shapes the
 family keeps its saved value, and a row that moves what it measures is refused. What is not established is refused:
@@ -208,9 +214,7 @@ family keeps its saved value, and a row that moves what it measures is refused. 
 | Code | Meaning |
 |---|---|
 | `catalog-column` | A column names several parameters, or none and may still reach the geometry or be misread from its code page. Or its type is not that of the parameter or its unit does not measure that type. Every row is refused. |
-| `catalog-base` | The stored types differ in a parameter that is neither listed, given by a formula nor measured, so which of them Revit puts a row over would matter and is not known. Every row is refused. |
-| `catalog-value` | A cell of the row is not understood: not a number, neither 1 nor 0 for a yes or no, no single element of that name, empty where the family reads the value, or an element name or shaping text whose code page is not known. A number is too large to be stored, converted from the cell or given by a formula. Or the row has no name, another number of cells than the header, or the name of another row that differs. |
-| `catalog-conflict` | A formula gives a parameter that shapes the family another value than its cell. Where the parameter shapes nothing, the value of the formula is kept. |
+| `catalog-value` | A cell of the row is not understood: not a number, neither 1 nor 0 for a yes or no, no single element of that name, empty where the family reads the value, or an element name or shaping text whose code page is not known. A number is too large to be stored, converted from the cell or given by a formula. Or the row has no name, another number of cells than the header, or the name of an earlier row that differs: Revit loads the first. |
 
 The formulas refuse with their own codes: for every row where the family's formulas are not read or do not give the saved type
 what it stores, and for one row where they cannot be calculated for its values. `RvtDocument.FamilyCatalogError` and the
@@ -226,19 +230,26 @@ reader is left out. By storage type:
 | Storage | Text |
 |---|---|
 | String | The stored text, also an empty one. |
-| Double | The value converted from Revit's internal unit to the unit of its spec, six significant digits (whole from 100000 on), and the unit symbol (`3200.4 mm`). Units: mm, m², m³, °, V, A, VA, W, L/s, kN, cm to cm⁴ for the properties of a section, cm³ for the volume of reinforcement, m²/m, kgf/m, W/(m²·K), % for the slope of a pipe, and a plain number without a unit. Left out: a value of any other unit, and a stationing, stationing interval, distance, roughness of a duct, reinforcement area, site angle or rotation, although the reader has a unit for it: its label follows the document's format of the spec, such as a station `1+024.555`, or degrees, minutes and seconds. |
+| Double | The value converted from Revit's internal unit to the unit of its spec, six significant digits (whole from 100000 on), and the unit symbol (`3200.4 mm`). Units: mm, m², m³, °, V, A, VA, W, L/s, kN, cm to cm⁴ for the properties of a section, cm³ for the volume of reinforcement, m²/m, kgf/m, W/(m²·K), % for the slope of a pipe, kN·m for a moment, kg/m for a mass per length, and a plain number without a unit. Left out: a value of any other unit, and a stationing, stationing interval, distance, roughness of a duct, reinforcement area, site angle or rotation, although the reader has a unit for it: its label follows the document's format of the spec, such as a station `1+024.555`, or degrees, minutes and seconds. |
 | Integer | `Yes` or `No`; the number in decimal; for a built-in choice (`Location Line`, `Function`, ...) the text Revit shows, where it is known for the stored number. A parameter defined by the file whose definition is not read is the number. |
-| ElementId | The name of the referenced level, material or phase; `Up to level: <name>` or `Unconnected` for the `Top Constraint` of a wall; `None` for `Phase Demolished`, a connection of a beam or column and a mullion of a curtain wall type; `<By Category>` for a structural material or a material parameter of the file without a material. The panel and the mullions of a curtain wall type are `<family> : <type>`. The `Profile` of a curtain wall mullion is `<family> : <type>` or `System Mullion Profile: Rectangular` (`Default` without one), and its `Position` is `Perpendicular to Face`; the other position, whose text is not known, is left out. Any other reference is left out, except one whose id in the file does not fit 32 bits, which is that id in decimal. |
+| ElementId | The name of the referenced level, material, phase, pipe segment, pipe schedule or piping system, or of the key schedule row a parameter refers to; `Up to level: <name>` or `Unconnected` for the `Top Constraint` of a wall; `None` for `Phase Demolished`, a connection of a beam or column and a mullion of a curtain wall type; `<By Category>` for a structural material, a pipe segment or a material parameter of the file without a material. The panel and the mullions of a curtain wall type are `<family> : <type>`. The `Profile` of a curtain wall mullion is `<family> : <type>` or `System Mullion Profile: Rectangular` (`Default` without one), and its `Position` is `Perpendicular to Face`; the other position, whose text is not known, is left out. Any other reference is left out, except one whose id in the file does not fit 32 bits, which is that id in decimal. |
 
 The IFC parameters Revit adds to every element are listed too: `IfcGUID` (`Type IfcGUID`), and `Export to IFC` with `By Type`
 (`Export Type to IFC` with `Default`) unless the file stores a choice.
 
+A wall in a cell of a curtain wall lists `Categorize as` `Panel` (files of Revit 2022).
+
 These values need more than their own field and are left out where it is missing: `Offset from Host` and `Elevation from Level` of a
 family instance that does not store them (worked out only for the categories whose values were compared with Revit; neither from
-the origin of an instance whose curve driver was not decoded; the elevation also not on a floor with its own offset or on another
-kind of host), the `Thickness` of a ceiling type (only a thick one without a vertical region grid or unset layer widths; a
+the origin of an instance whose curve driver was not decoded; the elevation also not on a floor whose offset or level is not
+stored or is another level, or on a kind of host that was not compared), the `Thickness` of a ceiling type (only a thick one without a vertical region grid or unset layer widths; a
 decoded null structure or empty layer list gives zero), `Length` of a mullion (not where a neighbour trims an end), and
 the border mullions of a curtain wall type (only when all four are the same).
+
+`Reference Level` of structural framing (files of Revit 2022 and 2027) is the level of its drive curve, else of the plane it
+is on, else the only level among the elements its header records it regenerates from; `Start Level Offset` and `End Level
+Offset` are the heights of the decoded ends of its drive line above that level. These offsets are not derived for a brace or when
+the stored reference level disagrees with the recovered one.
 
 Where the file stores no quantity of a wall, floor, ceiling, building pad, roof, roof soffit, slab edge, framing member or column, the
 scene measures it from the closed solids of the element. `Volume` is omitted when any contributing shell cannot be measured. Sloped and
@@ -246,18 +257,35 @@ shape-edited slabs and curved roofs have none. A framing member or column of Rev
 place of the stored one; where its solids cannot be measured the stored one stays, which can be that of another level. In other
 releases a member drawn as a placed symbol has none, and one whose shape differs by detail level has the volume of the Medium level in
 Revit 2022 and none in the rest.
-`Area` needs flat faces, and a wall the thickness of its type between two sides. `Perimeter` needs a slab without holes that nothing
-cuts: one whose cut history was not decoded, or holds a cut-out step other than a cleanup join, has none. The `Thickness` of a roof
-is the one of the layers of its type, where they are read.
-The elevations of a slab are listed only when the project base point is at elevation zero. For a stepped slab, the cap-derived values are
-omitted when finding the upper and lower faces would exceed the measurement work limit.
+`Area` needs flat faces, and a wall the thickness of its type between two sides: it is the larger side. Taking the larger side
+around a cut requires a decoded drive direction and cut history, and no hole in the sides. A wall with intermediate side planes
+also needs untilted faces and one extreme plane that covers a whole side. `Perimeter` needs a
+slab without holes that nothing cuts: one whose cut history was not decoded, or holds a cut-out step other than a cleanup join, has
+none. The `Thickness` of a roof is the one of the layers of its type, where they are read. A floor that is one tilted plate of the
+width of its type, without openings or cuts, has its `Volume`, `Area` and the `Perimeter` measured in plan. These floors, and walls with
+only two planes whose sides differ around a cut, were compared in Revit 2022 only and are measured for that release; walls with a third
+plane were compared in Revit 2022 and 2027.
+The `Length` of a mullion is its axis, also where its ends are mitred: every trim path a straight line oblique to it. A mullion with a
+square or lengthwise trim, or another kind of trim, lists none.
+Slab elevations derived from geometry require a project base point at elevation zero. For a stepped slab, the cap-derived values are
+omitted when finding the upper and lower faces would exceed the measurement work limit. Stored survey elevations do not substitute
+for project elevations.
 
 The length of a framing member is listed for Revit 2022 (`Length`) and 2027 (`System Length`), the releases whose caption was compared.
 In these releases a level framing member lists `Elevation at Top` and `Elevation at Bottom` when the project base point is at elevation
-zero. For Revit 2027 a straight member with no coped end and one justification for both ends lists its `Cut Length`, the extent of its
-solids along its drive line; a file of Revit 2022 can keep solids cut by rules that have since changed, so it lists none. For Revit 2022
+zero. In these releases a straight member with no coped end, one justification for both ends and no structural connection that joins it
+lists its `Cut Length`, the extent of its solids along its drive line; a connection cuts the member by its fabrication, which the solids
+lack. An independent justification counts as one for Revit 2022 where both ends have the same justification and offsets. For Revit 2022
 a member with independent justification lists that of each end, and an end attached at a distance lists either the level and the
 elevation above it or the end of the referenced member; an end exactly on its level lists neither.
+
+A stair whose mapped geometry matches its verified runs, landings and supports is listed without geometry of its own: those
+parts are drawn once, as elements whose `ParentId` is the stair (railings are not its children). It lists its desired height,
+actual number of risers, riser height and tread depth and first tread number; its type names the run, landing, cut mark and
+support types. The desired number of risers is not listed: the file holds one count. A stair whose surfaces are not elements
+of their own keeps them itself. Meshes given to `Read(document, meshes, options)` decide what that call lists: those of
+`ElementMeshes.Extract` with default options, which `rvtio --scene` uses too, hold no such stair.
+
 The runs and landings of a stair are read in full from files of Revit 2022; with partition scratch other releases give only a part of
 their values or none. The load totals of electrical equipment are listed only when all of them are zero.
 A door or window type lists thermal values only when it stores how they are defined; its thermal resistance is the inverse of the stored
