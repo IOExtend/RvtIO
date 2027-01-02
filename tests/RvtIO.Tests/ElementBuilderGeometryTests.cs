@@ -861,6 +861,75 @@ public class ElementBuilderGeometryTests
         }
     }
 
+    // A same-facing control exercises ordinary deduplication with the same shell membership.
+    [Theory]
+    [InlineData(false, "curved")]
+    [InlineData(true, "curved")]
+    [InlineData(false, "same solid")]
+    [InlineData(true, "same solid")]
+    [InlineData(false, "different node")]
+    [InlineData(true, "different node")]
+    public void ALateRepeatDoesNotTrackUnrelatedShellFaces(bool placed, string kind)
+    {
+        const int boxes = 1_000;
+        var faces = Enumerable.Range(0, boxes).SelectMany(box => UnitBox(2 * box)).ToList();
+        var cap = faces[^6];
+        // An earlier duplicate makes the late candidate's kept index differ from its source index.
+        faces.Insert(1, faces[0]);
+        var control = Prepare(opposite: false);
+        var repeat = Prepare(opposite: true);
+
+        Run(Prepare(opposite: false));
+        Run(Prepare(opposite: true));
+        long ordinary = Measure(control, boxes * 6);
+        long opposed = Measure(repeat, boxes * 6 + (kind == "different node" ? 1 : 0));
+        Assert.True(opposed <= ordinary + 128_000, $"Late opposed repeat: {opposed:N0} bytes; same-facing control: {ordinary:N0} bytes.");
+
+        (GRepData? Block, GeometryData? Placed) Prepare(bool opposite)
+        {
+            var normal = opposite ? new double[] { 1, 0, 0 } : cap.Normal;
+            int node = kind == "different node" ? 2 : 1;
+            bool curved = kind == "curved";
+            List<int> Indices(int box) => box switch
+            {
+                0 => Enumerable.Range(0, 7).ToList(),
+                boxes - 1 => [.. Enumerable.Range(6 * box + 1, 6), faces.Count],
+                _ => Enumerable.Range(6 * box + 1, 6).ToList(),
+            };
+            if (placed)
+                return (null, new GeometryData
+                {
+                    Faces = [.. faces.Select(face => new GeoFace([0, 0, 0], face.Normal) { OuterVertices = face.Ring, GeometryNode = 1 }),
+                        new GeoFace([0, 0, 0], normal) { OuterVertices = cap.Ring, GeometryNode = node, CurvedSurface = curved }],
+                    BrepSolids = [.. Enumerable.Range(0, boxes).Select(box => new GeoBrepSolid { IsClosed = true, FaceIndices = [.. Indices(box)] })],
+                });
+            return (new GRepData
+            {
+                BoundingBox = [0, 0, 0, 2 * boxes, 1, 1],
+                Faces = [.. faces.Select(face => new GRepFace { XVector = face.Normal, Vertices = face.Ring, GeometryNode = 1 }),
+                    new GRepFace { XVector = normal, Vertices = cap.Ring, GeometryNode = node, CurvedSurface = curved }],
+                Solids = [.. Enumerable.Range(0, boxes).Select(box => new GRepSolid { IsClosed = true, FaceIndices = Indices(box) })],
+            }, null);
+        }
+
+        static GeometryData Run((GRepData? Block, GeometryData? Placed) input)
+        {
+            if (input.Block != null) return ElementBuilder.BuildGeometryData(input.Block)!;
+            ElementBuilder.DeduplicateExactFaces(input.Placed!);
+            return input.Placed!;
+        }
+
+        static long Measure((GRepData? Block, GeometryData? Placed) input, int expectedFaces)
+        {
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            var result = Run(input);
+            long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+            Assert.Equal(expectedFaces, result.Faces.Count);
+            Assert.Equal(boxes, result.BrepSolids!.Count);
+            return bytes;
+        }
+    }
+
     // The faces of the unit box from x0 along X, the caps on the planes x0 and x0 + 1 first.
     private static List<(List<double[]> Ring, double[] Normal)> UnitBox(double x0)
     {

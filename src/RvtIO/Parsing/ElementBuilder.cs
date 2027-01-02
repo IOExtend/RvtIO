@@ -689,20 +689,14 @@ internal static partial class ElementBuilder
         return ref CollectionsMarshal.GetValueRefOrAddDefault(takenFaces ??= [], index, out exists);
     }
 
-    /// <summary>As <see cref="StandingFace"/>, for two drawn solids that touch along a whole flat face: each of them has the face,
-    /// looking its own way, so the first that looks the other way is kept too and stands for the later ones that do. Two solids are
-    /// told apart by their Geometry nodes or, as one node can hold both, by <paramref name="otherSolid"/>.</summary>
-    private static ref int OpposedFace(ref int index, scoped ref bool exists, int node, bool plain, double[] normal,
-        bool otherSolid, List<GeoFace> faces, scoped ref Dictionary<int, int>? opposed)
+    /// <summary>Whether a drawn repeat can be the other side of a flat interface. Different positive Geometry nodes
+    /// establish distinct solids without consulting the decoded shells.</summary>
+    private static bool OpposedFace(GeoFace first, int node, bool plain, double[] normal, out bool otherNode)
     {
-        if (!exists || node < 0 || !plain) return ref index;
         // A retained hidden boundary is judged by the drawn face that stands for it: the hidden copy itself never looks out, and
         // the drawn face may be the only one of its solid's cap. A second cap of another solid then keeps its own normal.
-        var first = faces[index].DisplayFace;
-        bool otherNode = node > 0 && first.GeometryNode > 0 && first.GeometryNode != node;
-        if (first.GeometryNode < 0 || !(otherNode || otherSolid) || !IsPlain(first)
-            || !Opposite(first.Normal, normal)) return ref index;
-        return ref CollectionsMarshal.GetValueRefOrAddDefault(opposed ??= [], index, out exists);
+        otherNode = node > 0 && first.GeometryNode > 0 && first.GeometryNode != node;
+        return node >= 0 && plain && first.GeometryNode >= 0 && IsPlain(first) && Opposite(first.Normal, normal);
     }
 
     // Drawing chooses the kept indices before all aliases are known. For shell membership, an undrawn copy
@@ -748,15 +742,15 @@ internal static partial class ElementBuilder
         }
     }
 
-    /// <summary>The decoded solid that lists each face record of a geometry, and the records that stand in each kept face. The
-    /// reader takes the Geometry node of a face apart from the solids it builds from the edges, so two touching solids can be of
-    /// one node. Filled at the first question, which few geometries ask.</summary>
-    private sealed class KeptFaceSolids(int records)
+    /// <summary>Ownership evidence for opposed drawing candidates whose node IDs do not distinguish the solids.</summary>
+    private sealed class KeptFaceSolids(int records, Func<int, double[]> normalAt)
     {
         // 1 + the index of the first solid that lists the record, 0 for a record of none.
         private readonly int[] _solid = new int[records];
-        private readonly Dictionary<int, List<(int Solid, double[] Normal)>> _standing = [];
+        private readonly List<int> _repeats = [];
+        private readonly Dictionary<int, List<int>> _aliases = [];
         private int _solids;
+        private int _kept;
 
         /// <summary>The number of records given to <see cref="Stand"/>.</summary>
         internal int Records { get; private set; }
@@ -769,12 +763,29 @@ internal static partial class ElementBuilder
         }
 
         /// <summary>The next record stands in the kept face <paramref name="face"/>.</summary>
-        internal void Stand(int face, double[] normal)
+        internal void Stand(int face)
         {
-            int solid = _solid[Records++];
-            if (solid == 0) return;
-            ref var standing = ref CollectionsMarshal.GetValueRefOrAddDefault(_standing, face, out _);
-            (standing ??= []).Add((solid, normal));
+            int record = Records++;
+            // First occurrences have consecutive kept indices. Only earlier repeats need to be indexed.
+            if (face == _kept) { _kept++; return; }
+            _repeats.Add(record);
+            if (_solid[record] == 0) return;
+            ref var aliases = ref CollectionsMarshal.GetValueRefOrAddDefault(_aliases, face, out _);
+            (aliases ??= []).Add(record);
+        }
+
+        private int FirstRecord(int face)
+        {
+            // The kth repeat at source index r followed r-k kept faces. Reinsert exactly the
+            // repeats that came before this face to recover its original source index.
+            int lo = 0, hi = _repeats.Count;
+            while (lo < hi)
+            {
+                int mid = lo + (hi - lo) / 2;
+                if (_repeats[mid] - mid <= face) lo = mid + 1;
+                else hi = mid;
+            }
+            return face + lo;
         }
 
         /// <summary>Whether <paramref name="record"/> is of a solid, and the side of the kept face that is drawn with the normal
@@ -782,14 +793,20 @@ internal static partial class ElementBuilder
         internal bool IsOfOtherSolid(int record, int face, double[] drawn)
         {
             int solid = _solid[record];
-            if (solid == 0 || !_standing.TryGetValue(face, out var standing)) return false;
+            if (solid == 0) return false;
             bool other = false;
-            foreach (var (listed, normal) in standing)
+            bool IsSameSolid(int index)
             {
-                if (Opposite(drawn, normal)) continue;
-                if (listed == solid) return false;
+                int listed = _solid[index];
+                if (listed == 0 || Opposite(drawn, normalAt(index))) return false;
+                if (listed == solid) return true;
                 other = true;
+                return false;
             }
+            if (IsSameSolid(FirstRecord(face))) return false;
+            if (_aliases.TryGetValue(face, out var aliases))
+                foreach (int index in aliases)
+                    if (IsSameSolid(index)) return false;
             return other;
         }
     }
@@ -845,30 +862,33 @@ internal static partial class ElementBuilder
         Dictionary<int, int>? takenFaces = null, opposedFaces = null;
         KeptFaceSolids? keptSolids = null;
         // Whether the face looks the other way out of another solid than the ones that have the drawn side of the kept face.
-        bool OfOtherSolid(int record, int kept, double[] normal)
+        bool OfOtherSolid(int record, int kept, double[] drawnNormal)
         {
-            var drawnNormal = (uniqueFaces ?? sourceFaces)[kept].DisplayFace.Normal;
-            if (solids is not { Count: > 1 } || !Opposite(drawnNormal, normal)) return false;
+            if (solids is not { Count: > 1 }) return false;
             if (keptSolids == null)
             {
-                keptSolids = new(sourceFaces.Count);
+                keptSolids = new(sourceFaces.Count, index => sourceFaces[index].DisplayFace.Normal);
                 foreach (var solid in solids) keptSolids.AddSolid(solid.FaceIndices);
             }
             while (keptSolids.Records < record)
-                keptSolids.Stand(oldToNew?[keptSolids.Records] ?? keptSolids.Records,
-                    sourceFaces[keptSolids.Records].DisplayFace.Normal);
+                keptSolids.Stand(oldToNew?[keptSolids.Records] ?? keptSolids.Records);
             return keptSolids.IsOfOtherSolid(record, kept, drawnNormal);
         }
         for (int oldIndex = 0; oldIndex < sourceFaces.Count; oldIndex++)
         {
             var face = sourceFaces[oldIndex];
-            ref int newIndex = ref System.Runtime.InteropServices.CollectionsMarshal.GetValueRefOrAddDefault(
+            ref int newIndex = ref CollectionsMarshal.GetValueRefOrAddDefault(
                 faceByKey, face, out bool exists);
             newIndex = ref StandingFace(ref newIndex, ref exists, face.GeometryNode, uniqueFaces ?? sourceFaces, ref takenFaces);
             // A placed symbol's face can be a hidden boundary with the face that draws it: the drawn one looks out.
             var drawn = face.DisplayFace;
-            newIndex = ref OpposedFace(ref newIndex, ref exists, drawn.GeometryNode, IsPlain(drawn), drawn.Normal,
-                exists && OfOtherSolid(oldIndex, newIndex, drawn.Normal), uniqueFaces ?? sourceFaces, ref opposedFaces);
+            if (exists)
+            {
+                var first = (uniqueFaces ?? sourceFaces)[newIndex].DisplayFace;
+                if (OpposedFace(first, drawn.GeometryNode, IsPlain(drawn), drawn.Normal, out bool otherNode)
+                    && (otherNode || OfOtherSolid(oldIndex, newIndex, first.Normal)))
+                    newIndex = ref CollectionsMarshal.GetValueRefOrAddDefault(opposedFaces ??= [], newIndex, out exists);
+            }
             if (!exists)
             {
                 newIndex = uniqueFaces?.Count ?? oldIndex;
@@ -1932,17 +1952,16 @@ internal static partial class ElementBuilder
 
         KeptFaceSolids? keptSolids = null;
         // Whether the face looks the other way out of another solid than the ones that have the drawn side of the kept face.
-        bool OfOtherSolid(int record, int kept, double[] normal)
+        bool OfOtherSolid(int record, int kept, double[] drawnNormal)
         {
-            var drawnNormal = geo.Faces[kept].DisplayFace.Normal;
-            if (solids.Count < 2 || !Opposite(drawnNormal, normal)) return false;
+            if (solids.Count < 2) return false;
             if (keptSolids == null)
             {
-                keptSolids = new(faces.Count);
+                keptSolids = new(faces.Count, index => faces[index].XVector);
                 foreach (var solid in solids) keptSolids.AddSolid(solid.FaceIndices);
             }
             while (keptSolids.Records < record)
-                keptSolids.Stand(grepFaceToGeoFace?[keptSolids.Records] ?? keptSolids.Records, faces[keptSolids.Records].XVector);
+                keptSolids.Stand(grepFaceToGeoFace?[keptSolids.Records] ?? keptSolids.Records);
             return keptSolids.IsOfOtherSolid(record, kept, drawnNormal);
         }
 
@@ -2027,9 +2046,14 @@ internal static partial class ElementBuilder
                 {
                     ref int index = ref FaceIndex(poly, openings, out bool exists);
                     index = ref StandingFace(ref index, ref exists, fp.GeometryNode, geo.Faces, ref takenFaces);
-                    index = ref OpposedFace(ref index, ref exists, fp.GeometryNode,
-                        !IsUndrawn(fp) && !ProductRules.IsVoidFormFace(fp) && !fp.CurvedSurface, fp.XVector,
-                        exists && OfOtherSolid(grepFaceIndex, index, fp.XVector), geo.Faces, ref opposedFaces);
+                    if (exists)
+                    {
+                        var first = geo.Faces[index].DisplayFace;
+                        if (OpposedFace(first, fp.GeometryNode,
+                            !IsUndrawn(fp) && !ProductRules.IsVoidFormFace(fp) && !fp.CurvedSurface, fp.XVector, out bool otherNode)
+                            && (otherNode || OfOtherSolid(grepFaceIndex, index, first.Normal)))
+                            index = ref CollectionsMarshal.GetValueRefOrAddDefault(opposedFaces ??= [], index, out exists);
+                    }
                     if (!preserveSourceFaces && exists)
                     {
                         RecordDuplicate(grepFaceIndex, index);
