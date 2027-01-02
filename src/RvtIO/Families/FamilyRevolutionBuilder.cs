@@ -632,15 +632,27 @@ internal static class FamilyRevolutionBuilder
         return Surfaces(flat, now).Where(surface => !surface.Flat).Select(surface => surface.Key);
     }
 
-    /// <summary>Whether a corner of the faces <see cref="Match"/> gave the side <paramref name="key"/> lies along the axis away from
-    /// both circles the side runs between. A corner at one of those circles can lie inside it, on a chord, and tells no curve from a
-    /// straight line.</summary>
+    /// <summary>Whether a corner of the matched side lies on its profile, away from both rims and the straight generator
+    /// between them. Neither a rim chord nor a subdivision of a cone supplies evidence of curvature.</summary>
     internal static bool LeavesRims(FamilyRevolution revolution, IReadOnlyList<double> positions, FamilyFaceKey key, IEnumerable<GeoFace> faces)
     {
         var (flat, now) = Flatten(revolution, positions);
         var side = Surfaces(flat, now).Single(surface => surface.Key == key);
+        int axis = flat.Axis, normal = flat.Normal, across = 3 - axis - normal;
+        double centre = now[flat.AxisPosition], plane = now[flat.PlanePosition];
+        double dr = side.End.R - side.Start.R, dv = side.End.V - side.Start.V;
+        double length = double.Hypot(dr, dv);
+        if (!(length > 0) || !double.IsFinite(length)) return false;
+        dr /= length;
+        dv /= length;
         return (revolution.Lean == 0 ? faces : CarryFaces(revolution, positions, faces, toFlat: true)).SelectMany(face => face.OuterVertices!)
-            .Any(corner => Math.Abs(corner[flat.Axis] - side.Start.V) > Tolerance && Math.Abs(corner[flat.Axis] - side.End.V) > Tolerance);
+            .Any(corner =>
+            {
+                double v = corner[axis];
+                if (Math.Abs(v - side.Start.V) <= Tolerance || Math.Abs(v - side.End.V) <= Tolerance) return false;
+                double r = double.Hypot(corner[across] - centre, corner[normal] - plane);
+                return Math.Abs((r - side.Start.R) * dv - (v - side.Start.V) * dr) > Tolerance && side.Holds((r, v));
+            });
     }
 
     private static List<Surface> Surfaces(FamilyRevolution revolution, IReadOnlyList<double> positions)

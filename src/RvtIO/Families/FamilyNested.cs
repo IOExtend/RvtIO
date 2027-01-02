@@ -1331,7 +1331,7 @@ internal static class FamilyNested
                     && !sameFinish(revolution.ElementId, key, representatives[key], original)) return false;
                 // Without matching loops a curved patch needs an exact surface, not just corners on the rims. The file has no exact
                 // surface for a turned ellipse: its patches are held to the profile alone, every corner on the ellipse (Match), and
-                // together they must have a corner between the rims, as on the rims alone they are as much a cone.
+                // together they must have a corner off the rims and the straight generator of a cone.
                 if (IsEllipse(revolution, key) && !turned.TryAdd(key, [face])) turned[key].Add(face);
                 return (flat || original.Surface != null || IsEllipse(revolution, key)) && matchesSurface(revolution.ElementId, key, original);
             }

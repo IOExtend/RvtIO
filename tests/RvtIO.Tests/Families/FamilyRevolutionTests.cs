@@ -1652,14 +1652,13 @@ internal static class SyntheticRevolution
         };
     }
 
-    /// <summary>The cylinder of <see cref="Rounded"/> whose top edge is a quarter of the ellipse 43 instead, about (1.5, 0, 1.7):
-    /// its semi-axis of 0.5 along X, from its end there to the line through its centre along its other axis (tags 6 and 5),
-    /// labelled with the parameter of the top radius, and its semi-axis of 0.3 along Z (tags 7 and 4) with the parameter 103, as
-    /// the file draws them. The sketch holds the ellipse at the parameters of its curve in <paramref name="held"/>: its turn (2)
-    /// and the angles of its ends (5 and 6).</summary>
-    public static FamilyRecords Ellipsed(int[]? held = null)
+    /// <summary>The cylinder of <see cref="Rounded"/> whose top edge is a quarter of ellipse 43. Its semi-axis
+    /// <paramref name="across"/> along X (tags 6 and 5) is labelled with the top radius, and its semi-axis
+    /// <paramref name="along"/> along Z (tags 7 and 4) with parameter 103. The sketch holds the ellipse parameters in
+    /// <paramref name="held"/>: its turn (2) and the angles of its ends (5 and 6).</summary>
+    public static FamilyRecords Ellipsed(int[]? held = null, double across = 0.5, double along = 0.3)
     {
-        const double radius = 2, height = 2, across = 0.5, along = 0.3;
+        const double radius = 2, height = 2;
         var rounded = Rounded();
         var ellipse = new FamilyEllipse([radius - across, 0, height - along], [1, 0, 0], [0, 0, 1], across, along, 0, Math.PI / 2);
         int[] angles = held ?? [2, 5, 6];

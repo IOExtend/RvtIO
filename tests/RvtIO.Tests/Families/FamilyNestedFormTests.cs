@@ -878,12 +878,14 @@ public class FamilyNestedFormTests
     // The loaded family's top edge is a quarter of an ellipse: the host holds the instance, which its saved type resizes, as faces
     // of that ellipse cut into pieces, with no exact surface; a face between the same two rims that is straight is a cone.
     // The file says of its patches that they are curved.
-    private static RvtDocument ResizedEllipse(int pieces, bool curved = true, bool atSavedRadius = false)
+    private static RvtDocument ResizedEllipse(int pieces, bool curved = true, bool atSavedRadius = false,
+        bool tallProfile = false, bool splitGenerators = false)
     {
-        var loaded = SyntheticRevolution.Ellipsed();
-        loaded = loaded with { Revolutions = [loaded.Revolutions![0] with { Id = Form }] };
         double radius = atSavedRadius ? 2 : 3;
-        var document = Host(loaded, null, 2, [Number(102, 0.5), Number(103, 0.3)], [Type(radius), Type(radius: 2.5)]);
+        double topRadius = tallProfile ? 0.3 : 0.5, topHeight = tallProfile ? 0.5 : 0.3;
+        var loaded = SyntheticRevolution.Ellipsed(across: topRadius, along: topHeight);
+        loaded = loaded with { Revolutions = [loaded.Revolutions![0] with { Id = Form }] };
+        var document = Host(loaded, null, 2, [Number(102, topRadius), Number(103, topHeight)], [Type(radius), Type(radius: 2.5)]);
         var (model, _) = FamilyModelBuilder.Build(loaded);
         var revolution = Assert.Single(model!.Revolutions);
         var cut = revolution with
@@ -891,7 +893,8 @@ public class FamilyNestedFormTests
             Arcs = [.. revolution.Arcs!.Select(loop => (IReadOnlyList<FamilyArcSegment?>)[.. loop.Select(arc => arc is { } one
                 ? one with { Facets = pieces } : (FamilyArcSegment?)null)])],
         };
-        var positions = FamilySolver.Solve(model, new Dictionary<long, double> { [Width] = radius, [Height] = 2, [102] = 0.5, [103] = 0.3 }).Positions!;
+        var positions = FamilySolver.Solve(model, new Dictionary<long, double>
+            { [Width] = radius, [Height] = 2, [102] = topRadius, [103] = topHeight }).Positions!;
         var geometry = document.GetElement(Instance)!.Geometry!;
         geometry.Faces.Clear();
         var keys = new List<FamilyFaceKey>();
@@ -907,6 +910,17 @@ public class FamilyNestedFormTests
             var placed = Placed(face);
             if (key is { Kind: FamilyFaceKind.Side, Segment: 1 }) placed.Surface = round;
             placed.CurvedSurface = curved && key is { Kind: FamilyFaceKind.Side, Segment: 1 or 2 };
+            if (splitGenerators && key is { Kind: FamilyFaceKind.Side, Segment: 2 })
+            {
+                var ring = placed.OuterVertices!;
+                for (int i = ring.Count - 1; i >= 0; i--)
+                {
+                    var (a, b) = (ring[i], ring[(i + 1) % ring.Count]);
+                    if (Math.Abs(a[axis] - b[axis]) < 1e-9) continue; // An edge of a rim, not a generator.
+                    var (low, high) = a[axis] < b[axis] ? (a, b) : (b, a);
+                    ring.Insert(i + 1, [.. low.Zip(high, (p, q) => p + (q - p) * (1.25e-6 / topHeight))]);
+                }
+            }
             return placed;
         }));
         if (atSavedRadius)
@@ -920,21 +934,38 @@ public class FamilyNestedFormTests
     }
 
     [Theory]
-    [InlineData(2, true)]
-    [InlineData(4, true)]
-    [InlineData(4, false)]
-    public void AnEllipseTheHostCutsInPiecesIsComputed(int pieces, bool curved)
+    [InlineData(2, true, false)]
+    [InlineData(4, true, false)]
+    [InlineData(4, false, false)]
+    [InlineData(2, true, true)]
+    public void AnEllipseTheHostCutsInPiecesIsComputed(int pieces, bool curved, bool tallProfile)
     {
-        var computed = ElementMeshes.ComputeFamilyType(ResizedEllipse(pieces, curved), 1);
+        var computed = ElementMeshes.ComputeFamilyType(ResizedEllipse(pieces, curved, tallProfile: tallProfile), 1, smooth: true);
 
         Assert.True(computed.Refusal == null, computed.Refusal?.Detail);
+        double radial = tallProfile ? 0.3 : 0.5, axial = tallProfile ? 0.5 : 0.3;
+        double x = Origin[0] + 2.5 - radial + radial * Math.Cos(Math.PI / 6), z = Origin[2] + 2 - axial / 2;
+        Assert.Contains(Meshes(computed).SelectMany(mesh => mesh.Positions.Chunk(3)), point =>
+            Math.Abs(point[0] - x) < 1e-6 && Math.Abs(point[1] - Origin[1]) < 1e-6 && Math.Abs(point[2] - z) < 1e-6);
     }
 
     // One piece has its corners on the two rims only: it is a cone as much as an ellipse, so the stored faces do not tell.
-    [Fact]
-    public void AnEllipseTheHostStoresAsOneStraightPieceIsRefused()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnEllipseTheHostStoresAsOneStraightPieceIsRefused(bool tallProfile)
     {
-        Assert.Equal("saved-state-mismatch", ElementMeshes.ComputeFamilyType(ResizedEllipse(1), 1).Refusal?.Code);
+        Assert.Equal("saved-state-mismatch", ElementMeshes.ComputeFamilyType(ResizedEllipse(1, tallProfile: tallProfile), 1).Refusal?.Code);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ACornerOnAStraightGeneratorDoesNotProveAnEllipse(bool curved)
+    {
+        var computed = ElementMeshes.ComputeFamilyType(ResizedEllipse(1, curved, tallProfile: true, splitGenerators: true), 1);
+
+        Assert.Equal("saved-state-mismatch", computed.Refusal?.Code);
     }
 
     [Theory]
