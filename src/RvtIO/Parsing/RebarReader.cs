@@ -874,6 +874,10 @@ internal static partial class RebarReader
             // The parameter stores are read first, so an element whose walk stops later still has them.
             var byQueue = ByQueue(walk);
             if (readSceneTables && (cls == rebar || cls == system || cls == inSystem || cls == container) && walk.RootRead) Keep(id, walk, byQueue, isBarType: false);
+            // The completed root stores the container type even if a queued item cannot be read.
+            if (readSceneTables && cls == container && walk.RootRead
+                && IntegerOf(byQueue.GetValueOrDefault(-1), "RebarContainer.m_rebarContainerTypeId") is > 0 and <= int.MaxValue and long stored)
+                reinforcement.Scene.TryAdd(id, new(ContainerTypeId: (int)stored));
             if (cls == rebar && ReadViewVisibility(walker, walk) is { } visibility) barVisibility[id] = visibility;
             if ((cls == rebar || cls == system || cls == inSystem || cls == barType) && HoldsRounding(walker, walk)) ownRounding.Add(id);
             if (cls == system && walk.RootRead &&
@@ -919,10 +923,6 @@ internal static partial class RebarReader
             }
             else if (cls == container)
             {
-                // The stored type of a container depends neither on its host nor on its items; Scene checks the class it names.
-                if (readSceneTables
-                    && IntegerOf(byQueue.GetValueOrDefault(-1), "RebarContainer.m_rebarContainerTypeId") is > 0 and <= int.MaxValue and long stored)
-                    reinforcement.Scene.TryAdd(id, new(ContainerTypeId: (int)stored));
                 if (ReadContainer(walker, walk, byQueue) is { } found) containers.TryAdd(id, found);
             }
             else if (cls == settings) rounding = Rounding(byQueue);

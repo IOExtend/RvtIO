@@ -17,7 +17,8 @@ public class ReinforcementRecordTests
         System = 9, MemberKey = 10, Member = 11, Numbering = 12, Part = 13, PartNumber = 14, SchemaNumber = 15, HeldElement = 16, Area = 17,
         Sheet = 18, SheetType = 19, ElementBase = 20, Layer = 21, InstanceBase = 22, Instance = 23, Step = 24, Symbol = 25, BarType = 26,
         HookType = 27, Shape = 28, Rounding = 29, InputMember = 30, Connection = 31, First = 32, Container = 41, Floor = 42,
-        SketchBase = 43, VarSketch = 44, LineRef = 45, CurveElem = 46, CurveDriver = 47, Curve = 48, Line = 49, Slope = 50;
+        SketchBase = 43, VarSketch = 44, LineRef = 45, CurveElem = 46, CurveDriver = 47, Curve = 48, Line = 49, Slope = 50,
+        ContainerItem = 51, ContainerType = 52;
 
     private static SchemaField Field(string name, byte type, byte mods = 0, int? reference = null) => new(name, type, mods, 0, null, reference, null, null);
 
@@ -64,7 +65,9 @@ public class ReinforcementRecordTests
             new(InputMember, "InputMemberId", 0, 1, [Id("m_elementId"), Field("m_subelementKey", 4)], []),
             new(Connection, "StructuralConnectionHandler", ElementBase, 1, hasMemberList ? [Field("m_inputMemberIds", 14, 0x50, InputMember)] : [], []),
             new(40, "FabricWireType", ElementBase, 1, [Field("m_wireDiameter", 7)], []),
-            new(Container, "RebarContainer", ElementBase, 1, [Id("m_rebarContainerTypeId"), Id("m_hostId")], []),
+            new(Container, "RebarContainer", ElementBase, 1, [Id("m_rebarContainerTypeId"), Id("m_hostId"), Field("m_item", 14, 2)], []),
+            new(ContainerItem, "RebarContainerItem", 0, 1, [Field("m_value", 7)], []),
+            new(ContainerType, "RebarContainerType", ElementBase, 1, [Field("m_info", 14, 1)], []),
             new(Floor, "Floor", ElementBase, 1, [], []),
             new(SketchBase, "SketchBase", ElementBase, 1, [Id("m_userId")], []),
             new(VarSketch, "VarSketch", SketchBase, 1, [Field("m_lines", 14, 0x50, LineRef)], []),
@@ -232,9 +235,40 @@ public class ReinforcementRecordTests
     [InlineData(false, 72L, null)]
     public void AContainerKeepsItsStoredTypeWithoutAHostFrameOrItems(bool scene, long type, int? listed)
     {
-        var data = Read(scene, Element(Container, w => { w.Write(type); w.Write((long)Host); }));
+        var data = Read(scene, Element(Container, w => { w.Write(type); w.Write((long)Host); w.Write(0u); }));
         Assert.Equal(listed, data.Scene.GetValueOrDefault(1u)?.ContainerTypeId);
         Assert.Empty(data.Bars);
+    }
+
+    [Theory]
+    [InlineData(false, "Set")]
+    [InlineData(true, "Set")]
+    [InlineData(null, "")]
+    public void AContainerRetainsItsTypeWhenOnlyItsQueuedItemIsUnread(bool? cutItem, string name)
+    {
+        var schema = Schema();
+        var container = Element(Container, w =>
+        {
+            w.Write(2L);
+            if (cutItem is not bool cut) return; // its root is incomplete
+            w.Write((long)Host);
+            w.Write(uint.MaxValue); w.Write((ushort)ContainerItem);
+            if (!cut) w.Write(1.0);
+        });
+        var type = Element(ContainerType, w => { w.Write(1u); w.Write((ushort)Symbol); Name(w, "Set"); });
+        var walk = new WideBlockWalker(schema.Document, RebarReader.Key, []).Run(container, 0, container.Length, Container);
+        Assert.Equal(cutItem.HasValue, walk.RootRead);
+        Assert.Equal(cutItem == false, walk.Exact);
+        var data = ReadPartition(schema, true, true, [container, type], useFrames: true);
+        Assert.Empty(data.Bars);
+        var element = new Element { Id = 1, NativeRootClassName = "RebarContainer", CategoryId = (int)BuiltInCategory.OST_Rebar,
+            SceneReinforcement = data.Scene.GetValueOrDefault(1u) };
+        var symbol = new Element { Id = 2, NativeRootClassName = "RebarContainerType", NativeIsSymbol = true, Name = "Set" };
+        var document = RvtDocument.FromInfo(new RevitFileInfo { Elements = [element, symbol], RebarStoredValues = data.StoredValues });
+        var options = new RvtSceneOptions { ModelKey = "m", IncludeReinforcementMeshes = true };
+        var scene = IOScene.SceneJson.Read(IOScene.SceneJson.Write(RvtSceneReader.Read(document, options).Document));
+        Assert.Equal(name, Assert.Single(scene.Elements).TypeName);
+        Assert.Empty(scene.Instances);
     }
 
     [Theory]
