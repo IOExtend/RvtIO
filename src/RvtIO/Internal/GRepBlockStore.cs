@@ -80,10 +80,11 @@ internal sealed class GRepBlockStore(GeometryReplayArchive? archive = null, bool
             archived != null || held || (keepSourceBytes && archive != null && source == null);
 
         /// <summary>Copies the archived or original block out of scratch: the block is read from those bytes from here on, also
-        /// once the scratch is gone. Not called while the block is read on another thread.</summary>
+        /// once the scratch is gone. A record in an archive that outlives the read stays there. Not called while the block is
+        /// read on another thread.</summary>
         internal void Hold()
         {
-            if (held) return;
+            if (held || archived != null && archive!.OutlivesRead) return;
             if (archived is { } record) archived = archive!.Hold(record);
             else
             {
@@ -119,6 +120,15 @@ internal sealed class GRepBlockStore(GeometryReplayArchive? archive = null, bool
             Symbol = Instances[0].SymbolElemId;
             Transform = Instances[0].Transform;
             Volatile.Write(ref cached, null);
+        }
+
+        /// <summary>Holds <paramref name="transform"/> in place of an equal transform of its own.</summary>
+        internal void ShareTransform(double[] transform)
+        {
+            static bool Same(double[] own, double[] other) => System.Runtime.InteropServices.MemoryMarshal.AsBytes(own.AsSpan())
+                .SequenceEqual(System.Runtime.InteropServices.MemoryMarshal.AsBytes(other.AsSpan()));
+            if (Transform is { } placed && Same(placed, transform)) Transform = transform;
+            if (Instances.Count == 1 && Same(Instances[0].Transform, transform)) Instances[0].Transform = transform;
         }
 
         internal GRepData Read() => Read(out _);
@@ -219,6 +229,12 @@ internal sealed class GRepBlockStore(GeometryReplayArchive? archive = null, bool
             ? new(null, new Replay(stored, size, value, nativeWallBody, RecordProjectReferences, archive,
                 fineCircularEdges, keepSurfaces, source, encoded, deferredSceneRank, references))
             : new(value, null);
+
+    /// <summary>The stored block of <paramref name="id"/> holds <paramref name="transform"/>, not a copy of it. Transforms are only read.</summary>
+    internal void ShareTransform(uint id, double[] transform)
+    {
+        if (entries.TryGetValue(id, out var entry)) entry.Stored?.ShareTransform(transform);
+    }
 
     internal bool TryGetBoundingBox(uint id, out double[]? box)
     {

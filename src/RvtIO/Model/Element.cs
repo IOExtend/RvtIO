@@ -37,6 +37,40 @@ namespace RvtIO.Model
     /// <summary>A Revit element: an instance or a type, with its identity, parameters and geometry.</summary>
     public class Element
     {
+        // The side objects of an element. Most records of a large model are lines, sketch lines and dimensions that have none
+        // of them, so an element holds one reference for all.
+        private Parts? _parts;
+
+        private Parts PartsForWrite() =>
+            _parts ?? LazyInitializer.EnsureInitialized(ref _parts, static () => new Parts());
+
+        private sealed class Parts
+        {
+            internal StairData? Stairs;
+            internal DrawingData? Drawing;
+            internal WallData? Wall;
+            internal MepData? Mep;
+            internal SpaceData? Space;
+            internal TypeReferenceData? TypeReferences;
+            internal CurveDriverData? CurveDriver;
+            internal FamilyPlacementData? FamilyPlacement;
+            internal ViewData? View;
+            internal DetailData? Detail;
+            internal PlanGraphicsData? PlanGraphics;
+            internal StructureData? Structure;
+            internal MaterialData? Material;
+            internal HostTypeData? HostType;
+            internal FamilySymbolData? FamilySymbol;
+            internal DetailLevelData? DetailLevel;
+            internal RareData? Rare;
+            internal SourceIdData? SourceIds;
+            internal IReadOnlyList<Parsing.SolidQuantities.Shell?>? LevelShells;
+            internal IReadOnlyList<int>? LevelSolidCounts;
+            internal List<MaterialLayer>? Layers;
+            internal InstanceTransform? Transform;
+            internal int[]? BoundingBoxDimensionParamIds;
+        }
+
         private sealed record StairData
         {
             internal int? RailingAttrId;
@@ -66,11 +100,15 @@ namespace RvtIO.Model
             internal string? ComponentTypeName;
         }
 
-        private StairData? _stairs;
+        private StairData? _stairs
+        {
+            get => _parts?.Stairs;
+            set { if (value != null || _parts != null) PartsForWrite().Stairs = value; }
+        }
 
         // Clearing fields during validation must not allocate storage on unrelated elements.
         private StairData? StairDataForWrite(bool create) =>
-            _stairs ?? (create ? LazyInitializer.EnsureInitialized(ref _stairs, static () => new StairData()) : null);
+            _stairs ?? (create ? LazyInitializer.EnsureInitialized(ref PartsForWrite().Stairs, static () => new StairData()) : null);
 
         internal void ClearSerializedStairTypeAndDimensions()
         {
@@ -86,7 +124,11 @@ namespace RvtIO.Model
 
 
         // Most parsed records carry neither drawing fields nor stair or railing data.
-        private DrawingData? _drawing;
+        private DrawingData? _drawing
+        {
+            get => _parts?.Drawing;
+            set { if (value != null || _parts != null) PartsForWrite().Drawing = value; }
+        }
 
         private sealed class DrawingData
         {
@@ -107,7 +149,11 @@ namespace RvtIO.Model
             internal DrawingData ShallowCopy() => (DrawingData)MemberwiseClone();
         }
 
-        private WallData? _wall;
+        private WallData? _wall
+        {
+            get => _parts?.Wall;
+            set { if (value != null || _parts != null) PartsForWrite().Wall = value; }
+        }
 
         private sealed class WallData
         {
@@ -140,7 +186,11 @@ namespace RvtIO.Model
             internal WallData ShallowCopy() => (WallData)MemberwiseClone();
         }
 
-        private MepData? _mep;
+        private MepData? _mep
+        {
+            get => _parts?.Mep;
+            set { if (value != null || _parts != null) PartsForWrite().Mep = value; }
+        }
 
         private sealed class MepData
         {
@@ -160,7 +210,11 @@ namespace RvtIO.Model
             internal MepData ShallowCopy() => (MepData)MemberwiseClone();
         }
 
-        private SpaceData? _space;
+        private SpaceData? _space
+        {
+            get => _parts?.Space;
+            set { if (value != null || _parts != null) PartsForWrite().Space = value; }
+        }
 
         private sealed class SpaceData
         {
@@ -180,7 +234,11 @@ namespace RvtIO.Model
             internal SpaceData ShallowCopy() => (SpaceData)MemberwiseClone();
         }
 
-        private TypeReferenceData? _typeReferences;
+        private TypeReferenceData? _typeReferences
+        {
+            get => _parts?.TypeReferences;
+            set { if (value != null || _parts != null) PartsForWrite().TypeReferences = value; }
+        }
 
         private sealed class TypeReferenceData
         {
@@ -212,7 +270,11 @@ namespace RvtIO.Model
             internal TypeReferenceData ShallowCopy() => (TypeReferenceData)MemberwiseClone();
         }
 
-        private CurveDriverData? _curveDriver;
+        private CurveDriverData? _curveDriver
+        {
+            get => _parts?.CurveDriver;
+            set { if (value != null || _parts != null) PartsForWrite().CurveDriver = value; }
+        }
 
         private sealed class CurveDriverData
         {
@@ -226,7 +288,11 @@ namespace RvtIO.Model
             internal CurveDriverData ShallowCopy() => (CurveDriverData)MemberwiseClone();
         }
 
-        private FamilyPlacementData? _familyPlacement;
+        private FamilyPlacementData? _familyPlacement
+        {
+            get => _parts?.FamilyPlacement;
+            set { if (value != null || _parts != null) PartsForWrite().FamilyPlacement = value; }
+        }
 
         private sealed class FamilyPlacementData
         {
@@ -250,10 +316,14 @@ namespace RvtIO.Model
         }
 
         // Fields of views, viewports and callouts: few elements of a model are views.
-        private ViewData? _view;
+        private ViewData? _view
+        {
+            get => _parts?.View;
+            set { if (value != null || _parts != null) PartsForWrite().View = value; }
+        }
 
         private ViewData ViewDataForWrite() =>
-            _view ?? LazyInitializer.EnsureInitialized(ref _view, static () => new ViewData());
+            _view ?? LazyInitializer.EnsureInitialized(ref PartsForWrite().View, static () => new ViewData());
 
         private sealed class ViewData
         {
@@ -275,10 +345,14 @@ namespace RvtIO.Model
         }
 
         // Fields of detail, legend, image and site annotations.
-        private DetailData? _detail;
+        private DetailData? _detail
+        {
+            get => _parts?.Detail;
+            set { if (value != null || _parts != null) PartsForWrite().Detail = value; }
+        }
 
         private DetailData DetailDataForWrite() =>
-            _detail ?? LazyInitializer.EnsureInitialized(ref _detail, static () => new DetailData());
+            _detail ?? LazyInitializer.EnsureInitialized(ref PartsForWrite().Detail, static () => new DetailData());
 
         private sealed class DetailData
         {
@@ -308,10 +382,14 @@ namespace RvtIO.Model
         }
 
         // Plan symbols and coarse MEP graphics, read for printing.
-        private PlanGraphicsData? _planGraphics;
+        private PlanGraphicsData? _planGraphics
+        {
+            get => _parts?.PlanGraphics;
+            set { if (value != null || _parts != null) PartsForWrite().PlanGraphics = value; }
+        }
 
         private PlanGraphicsData PlanGraphicsDataForWrite() =>
-            _planGraphics ?? LazyInitializer.EnsureInitialized(ref _planGraphics, static () => new PlanGraphicsData());
+            _planGraphics ?? LazyInitializer.EnsureInitialized(ref PartsForWrite().PlanGraphics, static () => new PlanGraphicsData());
 
         private sealed class PlanGraphicsData
         {
@@ -330,10 +408,14 @@ namespace RvtIO.Model
         }
 
         // Fields of reinforcement, beam systems and structural connections.
-        private StructureData? _structure;
+        private StructureData? _structure
+        {
+            get => _parts?.Structure;
+            set { if (value != null || _parts != null) PartsForWrite().Structure = value; }
+        }
 
         private StructureData StructureDataForWrite() =>
-            _structure ?? LazyInitializer.EnsureInitialized(ref _structure, static () => new StructureData());
+            _structure ?? LazyInitializer.EnsureInitialized(ref PartsForWrite().Structure, static () => new StructureData());
 
         private sealed class StructureData
         {
@@ -365,10 +447,14 @@ namespace RvtIO.Model
         }
 
         // Fields of material elements.
-        private MaterialData? _material;
+        private MaterialData? _material
+        {
+            get => _parts?.Material;
+            set { if (value != null || _parts != null) PartsForWrite().Material = value; }
+        }
 
         private MaterialData MaterialDataForWrite() =>
-            _material ?? LazyInitializer.EnsureInitialized(ref _material, static () => new MaterialData());
+            _material ?? LazyInitializer.EnsureInitialized(ref PartsForWrite().Material, static () => new MaterialData());
 
         private sealed class MaterialData
         {
@@ -382,10 +468,14 @@ namespace RvtIO.Model
         }
 
         // Compound structures of wall, floor, roof and ceiling types.
-        private HostTypeData? _hostType;
+        private HostTypeData? _hostType
+        {
+            get => _parts?.HostType;
+            set { if (value != null || _parts != null) PartsForWrite().HostType = value; }
+        }
 
         private HostTypeData HostTypeDataForWrite() =>
-            _hostType ?? LazyInitializer.EnsureInitialized(ref _hostType, static () => new HostTypeData());
+            _hostType ?? LazyInitializer.EnsureInitialized(ref PartsForWrite().HostType, static () => new HostTypeData());
 
         private sealed class HostTypeData
         {
@@ -403,10 +493,14 @@ namespace RvtIO.Model
         }
 
         // Fields of families and family symbols.
-        private FamilySymbolData? _familySymbol;
+        private FamilySymbolData? _familySymbol
+        {
+            get => _parts?.FamilySymbol;
+            set { if (value != null || _parts != null) PartsForWrite().FamilySymbol = value; }
+        }
 
         private FamilySymbolData FamilySymbolDataForWrite() =>
-            _familySymbol ?? LazyInitializer.EnsureInitialized(ref _familySymbol, static () => new FamilySymbolData());
+            _familySymbol ?? LazyInitializer.EnsureInitialized(ref PartsForWrite().FamilySymbol, static () => new FamilySymbolData());
 
         private sealed class FamilySymbolData
         {
@@ -436,10 +530,14 @@ namespace RvtIO.Model
         }
 
         // Coarse and Medium detail-level alternatives of doors, windows, columns and framing.
-        private DetailLevelData? _detailLevel;
+        private DetailLevelData? _detailLevel
+        {
+            get => _parts?.DetailLevel;
+            set { if (value != null || _parts != null) PartsForWrite().DetailLevel = value; }
+        }
 
         private DetailLevelData DetailLevelDataForWrite() =>
-            _detailLevel ?? LazyInitializer.EnsureInitialized(ref _detailLevel, static () => new DetailLevelData());
+            _detailLevel ?? LazyInitializer.EnsureInitialized(ref PartsForWrite().DetailLevel, static () => new DetailLevelData());
 
         private sealed class DetailLevelData
         {
@@ -452,10 +550,14 @@ namespace RvtIO.Model
 
         // Fields that few elements of any kind carry: design options, datum planes, railings, site boundaries, hosts of hosts,
         // group and family labels, light sources.
-        private RareData? _rare;
+        private RareData? _rare
+        {
+            get => _parts?.Rare;
+            set { if (value != null || _parts != null) PartsForWrite().Rare = value; }
+        }
 
         private RareData RareDataForWrite() =>
-            _rare ?? LazyInitializer.EnsureInitialized(ref _rare, static () => new RareData());
+            _rare ?? LazyInitializer.EnsureInitialized(ref PartsForWrite().Rare, static () => new RareData());
 
         private sealed class RareData
         {
@@ -487,10 +589,14 @@ namespace RvtIO.Model
 
         // Source IDs of an element whose own, type or host key was remapped from a 64-bit ID: only files that hold such IDs
         // have them, and only on the elements that refer to one.
-        private SourceIdData? _sourceIds;
+        private SourceIdData? _sourceIds
+        {
+            get => _parts?.SourceIds;
+            set { if (value != null || _parts != null) PartsForWrite().SourceIds = value; }
+        }
 
         private SourceIdData SourceIdDataForWrite() =>
-            _sourceIds ?? LazyInitializer.EnsureInitialized(ref _sourceIds, static () => new SourceIdData());
+            _sourceIds ?? LazyInitializer.EnsureInitialized(ref PartsForWrite().SourceIds, static () => new SourceIdData());
 
         private sealed class SourceIdData
         {
@@ -526,7 +632,6 @@ namespace RvtIO.Model
             internal int? SuperInstanceId;
             internal List<List<double[]>>? SketchLoops;
             internal int? SketchPlaneDatumId;
-            internal HashSet<int>? BoundingBoxDimensionParamIds;
             internal int? ValidatedOriginalFamilySymbolId;
             internal (int Id, bool Instance)[]? NativeNamedParameters;
             internal List<int>? CuttingElementIds;
@@ -612,6 +717,12 @@ namespace RvtIO.Model
         internal Element ShallowCopy()
         {
             var copy = (Element)MemberwiseClone();
+            if (_parts is { } parts)
+                copy._parts = new()
+                {
+                    LevelShells = parts.LevelShells, LevelSolidCounts = parts.LevelSolidCounts, Layers = parts.Layers, Transform = parts.Transform,
+                    BoundingBoxDimensionParamIds = parts.BoundingBoxDimensionParamIds,
+                };
             copy._drawing = _drawing?.ShallowCopy();
             if (_stairs is { } stairs) copy._stairs = stairs with { };
             copy._wall = _wall?.ShallowCopy();
@@ -978,14 +1089,22 @@ namespace RvtIO.Model
             }
         }
 
-        /// <summary>Parameter ids whose value is a bounding-box estimate (AddBboxDimensionsIfMissing).</summary>
-        [JsonIgnore]
-        internal HashSet<int>? BoundingBoxDimensionParamIds
+        /// <summary>Drops <paramref name="id"/> from <see cref="BoundingBoxDimensionParamIds"/>.</summary>
+        internal void RemoveBoundingBoxDimension(int id)
         {
-            get => _sparse?.BoundingBoxDimensionParamIds;
+            if (BoundingBoxDimensionParamIds?.Contains(id) == true)
+                BoundingBoxDimensionParamIds = Array.FindAll(BoundingBoxDimensionParamIds, other => other != id);
+        }
+
+        /// <summary>Parameter ids whose value is a bounding-box estimate (AddBboxDimensionsIfMissing). Many elements hold one array:
+        /// a change makes a new one.</summary>
+        [JsonIgnore]
+        internal int[]? BoundingBoxDimensionParamIds
+        {
+            get => _parts?.BoundingBoxDimensionParamIds;
             set
             {
-                if (value != null || _sparse != null) SparseDataForWrite().BoundingBoxDimensionParamIds = value;
+                if (value != null || _parts != null) PartsForWrite().BoundingBoxDimensionParamIds = value;
             }
         }
 
@@ -3709,13 +3828,21 @@ namespace RvtIO.Model
         /// <summary>Closed-shell quantities of the solids at the Coarse, Medium and Fine detail levels (index 0, 1, 2); null at a level whose
         /// solids are not all closed shells of plane faces. See <c>ElementBuilder.ApplyInstanceQuantities</c>.</summary>
         [JsonIgnore]
-        internal IReadOnlyList<Parsing.SolidQuantities.Shell?> LevelShells { get; set; } = EmptyLevelShells;
+        internal IReadOnlyList<Parsing.SolidQuantities.Shell?> LevelShells
+        {
+            get => _parts?.LevelShells ?? EmptyLevelShells;
+            set { if (value != EmptyLevelShells || _parts != null) PartsForWrite().LevelShells = value; }
+        }
 
         private static readonly IReadOnlyList<Parsing.SolidQuantities.Shell?> EmptyLevelShells = [null, null, null];
 
         /// <summary>Number of solids at Coarse, Medium and Fine.</summary>
         [JsonIgnore]
-        internal IReadOnlyList<int> LevelSolidCounts { get; set; } = EmptyLevelSolidCounts;
+        internal IReadOnlyList<int> LevelSolidCounts
+        {
+            get => _parts?.LevelSolidCounts ?? EmptyLevelSolidCounts;
+            set { if (value != EmptyLevelSolidCounts || _parts != null) PartsForWrite().LevelSolidCounts = value; }
+        }
 
         private static readonly IReadOnlyList<int> EmptyLevelSolidCounts = [0, 0, 0];
 
@@ -4319,7 +4446,11 @@ namespace RvtIO.Model
         }
 
         /// <summary>CompoundStructure layers (wall/floor/ceiling types). Each layer has thickness, function, material.</summary>
-        public List<MaterialLayer>? Layers { get; set; }
+        public List<MaterialLayer>? Layers
+        {
+            get => _parts?.Layers;
+            set { if (value != null || _parts != null) PartsForWrite().Layers = value; }
+        }
 
         /// <summary>Dimension / constraint geometry (reference points + measured value), decoded from 0x091F blocks.</summary>
         public DimensionData? Dimension { get; set; }
@@ -4487,7 +4618,11 @@ namespace RvtIO.Model
         /// FamilyInstance placement transform: position + orientation in world coordinates.
         /// Origin = [x, y, z] in feet. BasisX/Y/Z = rotation axes (unit vectors).
         /// </summary>
-        public InstanceTransform? Transform { get; set; }
+        public InstanceTransform? Transform
+        {
+            get => _parts?.Transform;
+            set { if (value != null || _parts != null) PartsForWrite().Transform = value; }
+        }
 
         /// <summary>The first parameter with the given id (<see cref="Parameter.Id"/>), or null. The result is read-only: for an
         /// element whose parameters are archived it is decoded from the archive, so an assignment to it is not kept. To change a

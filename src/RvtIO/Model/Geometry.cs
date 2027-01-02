@@ -252,18 +252,87 @@ namespace RvtIO.Model
         private MeshNodeSummary[]? sceneMeshNodes;
 
         private readonly record struct MeshNodeSummary(int Node, bool Curved,
-            (double Area, double Volume)? Measures, uint[]? Markers);
+            (double Area, double Volume)? Measures, int[]? Markers);
 
         internal int MeshNodeCount => _meshNodesOnDemand != null ? _storedMeshNodeCount : MeshNodes?.Count ?? sceneMeshNodes?.Length ?? 0;
 
         // The scene tessellates the polygons. Keep the analytic node facts used to compute element properties.
-        internal void KeepSceneMeshNodeFacts()
+        // The placements of a symbol have the same markers: with shared they hold one array.
+        internal void KeepSceneMeshNodeFacts(SharedTopology? shared = null)
         {
+            int[] Share(int[] markers) => shared?.Markers.Share(markers) ?? markers;
             if (MeshNodes is not { Count: > 0 } nodes) return;
             sceneMeshNodes = nodes.Select(node => new MeshNodeSummary(node.Node,
                 node.Faces.Any(face => face.SurfaceKind != RvtIO.Geometry.Meshing.SurfaceKind.Plane),
-                node.SourceMeasures, node.SourceMeasures.HasValue ? node.Faces.Select(face => (uint)face.Marker).ToArray() : null)).ToArray();
+                node.SourceMeasures, node.SourceMeasures.HasValue ? Share(node.Faces.Select(face => (int)face.Marker).ToArray()) : null)).ToArray();
             MeshNodes = null;
+        }
+
+        /// <summary>The topology of built scene elements that is only read from there on: the placements of a symbol have the same
+        /// solids, node measures and node facts, and hold one object for them.</summary>
+        internal sealed class SharedTopology
+        {
+            internal readonly RvtIO.Internal.SharedArrays Markers = new();
+            private readonly System.Collections.Concurrent.ConcurrentDictionary<List<GeoBrepSolid>, List<GeoBrepSolid>> solids = new(
+                Content<List<GeoBrepSolid>, GeoBrepSolid>((x, y) => x.IsClosed == y.IsClosed && x.FaceIndices.SequenceEqual(y.FaceIndices), SolidHash));
+            private readonly System.Collections.Concurrent.ConcurrentDictionary<List<RvtIO.Parsing.MeshNodeMeasure>, List<RvtIO.Parsing.MeshNodeMeasure>> measures = new(
+                Content<List<RvtIO.Parsing.MeshNodeMeasure>, RvtIO.Parsing.MeshNodeMeasure>((x, y) => x.Node == y.Node && Same(x.Area, y.Area)
+                    && Same(x.Volume, y.Volume) && ReferenceEquals(x.SourceFaces, y.SourceFaces), item => HashCode.Combine(item.Node, item.Area, item.Volume)));
+            private readonly System.Collections.Concurrent.ConcurrentDictionary<MeshNodeSummary[], MeshNodeSummary[]> nodes = new(
+                Content<MeshNodeSummary[], MeshNodeSummary>((x, y) => x.Node == y.Node && x.Curved == y.Curved
+                    && ReferenceEquals(x.Markers, y.Markers) && x.Measures.HasValue == y.Measures.HasValue
+                    && Same(x.Measures.GetValueOrDefault().Area, y.Measures.GetValueOrDefault().Area)
+                    && Same(x.Measures.GetValueOrDefault().Volume, y.Measures.GetValueOrDefault().Volume),
+                    item => HashCode.Combine(item.Node, item.Curved, item.Measures.GetValueOrDefault().Area)));
+
+            /// <summary>Gives <paramref name="body"/> the topology of an earlier body with the same content.</summary>
+            internal void Share(GeometryData body)
+            {
+                if (body.BrepSolids is { Count: > 0 } own) body.BrepSolids = solids.GetOrAdd(own, own);
+                if (body.NodeMeasures is { Count: > 0 } measured) body.NodeMeasures = measures.GetOrAdd(measured, measured);
+                if (body.sceneMeshNodes is { Length: > 0 } facts) body.sceneMeshNodes = nodes.GetOrAdd(facts, facts);
+            }
+
+            private static int SolidHash(GeoBrepSolid solid)
+            {
+                var faces = solid.FaceIndices;
+                int count = faces.Count;
+                int first = count == 0 ? 0 : faces[0];
+                var code = new HashCode();
+                code.Add(solid.IsClosed);
+                code.Add(count);
+                code.Add(first);
+                // Encode deviations from the implied run. A list with the same indices as a run must hash identically.
+                if (!faces.IsRun)
+                    for (int i = 1; i < count; i++)
+                    {
+                        int face = faces[i];
+                        if (face == unchecked(first + i)) continue;
+                        code.Add(i);
+                        code.Add(face);
+                    }
+                return code.ToHashCode();
+            }
+
+            // 0 and -0 are two numbers here.
+            private static bool Same(double x, double y) => BitConverter.DoubleToInt64Bits(x) == BitConverter.DoubleToInt64Bits(y);
+
+            private static EqualityComparer<TList> Content<TList, T>(Func<T, T, bool> same, Func<T, int> hash) where TList : class, IReadOnlyList<T> =>
+                EqualityComparer<TList>.Create(
+                    (x, y) =>
+                    {
+                        if (ReferenceEquals(x, y)) return true;
+                        if (x == null || y == null || x.Count != y.Count) return false;
+                        for (int i = 0; i < x.Count; i++)
+                            if (!same(x[i], y[i])) return false;
+                        return true;
+                    },
+                    list =>
+                    {
+                        var code = new HashCode();
+                        for (int i = 0; i < list.Count; i++) code.Add(hash(list[i]));
+                        return code.ToHashCode();
+                    });
         }
 
         internal bool TryGetMeshNodeMeasures(int node, IEnumerable<uint> markers, out (double Area, double Volume) measures)
@@ -273,7 +342,7 @@ namespace RvtIO.Model
                 foreach (var summary in sceneMeshNodes)
                 {
                     if (summary.Node != node) continue;
-                    if (summary.Measures is { } source && markers.ToHashSet().SetEquals(summary.Markers!))
+                    if (summary.Measures is { } source && markers.ToHashSet().SetEquals(summary.Markers!.Select(marker => (uint)marker)))
                     {
                         measures = source;
                         return true;
@@ -778,11 +847,22 @@ namespace RvtIO.Model
         /// <summary>"Line" or "Arc".</summary>
         public string CurveType { get; set; } = "Line";
 
+        // Distinguish an explicit null from an omitted point without allocating a default array on construction.
+        private static readonly double[] UnknownEndpoint = new double[0];
+
         /// <summary>Start point [x, y, z] in feet (world coordinates).</summary>
-        public double[] StartPoint { get; set; } = new double[3];
+        public double[] StartPoint
+        {
+            get => ReferenceEquals(field, UnknownEndpoint) ? null! : field ??= new double[3];
+            set => field = value ?? UnknownEndpoint;
+        }
 
         /// <summary>End point [x, y, z] in feet (world coordinates).</summary>
-        public double[] EndPoint { get; set; } = new double[3];
+        public double[] EndPoint
+        {
+            get => ReferenceEquals(field, UnknownEndpoint) ? null! : field ??= new double[3];
+            set => field = value ?? UnknownEndpoint;
+        }
 
         /// <summary>Direction vector [x, y, z] (unit, world coordinates). For lines only. The object never changes and can be shared
         /// by many curves; <see cref="DirectionVector.ToArray"/> gives a copy to change.</summary>
@@ -792,22 +872,39 @@ namespace RvtIO.Model
         public double Length { get; set; }
 
         /// <summary>Lines only: origin, direction (not unit) and end parameters of the curve driver the line was built from.</summary>
-        internal double[]? DriverOrigin { get; set; }
-        internal double[]? DriverDirection { get; set; }
-        internal double[]? DriverEndParams { get; set; }
+        internal double[]? DriverOrigin { get => _rare?.DriverOrigin; set { if (Holds(value != null)) _rare.DriverOrigin = value; } }
+        internal double[]? DriverDirection { get => _rare?.DriverDirection; set { if (Holds(value != null)) _rare.DriverDirection = value; } }
+        internal double[]? DriverEndParams { get => _rare?.DriverEndParams; set { if (Holds(value != null)) _rare.DriverEndParams = value; } }
 
         /// <summary>For arcs: center point [x, y, z] in feet (world coordinates).</summary>
-        public double[]? ArcCenter { get; set; }
+        public double[]? ArcCenter { get => _rare?.ArcCenter; set { if (Holds(value != null)) _rare.ArcCenter = value; } }
 
         /// <summary>For arcs: radius in feet.</summary>
-        public double? ArcRadius { get; set; }
+        public double? ArcRadius { get => _rare?.ArcRadius; set { if (Holds(value != null)) _rare.ArcRadius = value; } }
 
         /// <summary>For arcs: the unit X and Y axes of the stored arc and the parameters of its start and end
         /// (<c>Centre + R * (cos t * X + sin t * Y)</c>); the normal of the arc is X x Y.</summary>
-        internal double[]? ArcXDirection { get; set; }
-        internal double[]? ArcYDirection { get; set; }
-        internal double ArcStartParameter { get; set; }
-        internal double ArcEndParameter { get; set; }
+        internal double[]? ArcXDirection { get => _rare?.ArcXDirection; set { if (Holds(value != null)) _rare.ArcXDirection = value; } }
+        internal double[]? ArcYDirection { get => _rare?.ArcYDirection; set { if (Holds(value != null)) _rare.ArcYDirection = value; } }
+        internal double ArcStartParameter { get => _rare?.ArcStartParameter ?? 0; set { if (Holds(true)) _rare.ArcStartParameter = value; } }
+        internal double ArcEndParameter { get => _rare?.ArcEndParameter ?? 0; set { if (Holds(true)) _rare.ArcEndParameter = value; } }
+
+        // A drawing has hundreds of thousands of plain lines, which have none of these.
+        private Rare? _rare;
+
+        [System.Diagnostics.CodeAnalysis.MemberNotNullWhen(true, nameof(_rare))]
+        private bool Holds(bool value)
+        {
+            if (value) _rare ??= new();
+            return _rare != null;
+        }
+
+        private sealed class Rare
+        {
+            internal double[]? DriverOrigin, DriverDirection, DriverEndParams, ArcCenter, ArcXDirection, ArcYDirection;
+            internal double? ArcRadius;
+            internal double ArcStartParameter, ArcEndParameter;
+        }
     }
 
     /// <summary>

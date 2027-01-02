@@ -1774,6 +1774,28 @@ public class SceneParametersTests
         Assert.Equal([("Note", "Text")], Read(new Element { Id = 1, Parameters = [User("Note")] }));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void EqualPropertiesShareOnlyImmutableStringsWhenAsked(bool shareEqual)
+    {
+        static Element Wall(int id, double offset) => new()
+        {
+            Id = id,
+            Parameters = [Stored(BuiltInParameter.WALL_BASE_OFFSET, offset), Stored(BuiltInParameter.FLOOR_PARAM_IS_STRUCTURAL, 1)],
+        };
+        Element[] walls = [Wall(1, 1.25), Wall(2, 1.25), Wall(3, 2.5)];
+        var parameters = new SceneParameters(RvtDocument.FromInfo(new RevitFileInfo { Elements = [.. walls] }), shareEqual);
+        var read = walls.Select(wall => parameters.Read(wall, isType: false)).ToList();
+        Assert.Equal(["381 mm", "381 mm", "762 mm"], read.Select(properties => properties[0].Value.Text));
+        Assert.All(read, properties => Assert.Equal("revit:bip:" + (int)BuiltInParameter.WALL_BASE_OFFSET, properties[0].Key));
+        Assert.NotSame(read[0][0], read[1][0]);
+        Assert.NotSame(read[0][0], read[2][0]);
+        Assert.NotSame(read[0][1], read[2][1]);
+        Assert.Equal(shareEqual, ReferenceEquals(read[0][0].Value.Text, read[1][0].Value.Text));
+        Assert.Equal(shareEqual, ReferenceEquals(read[0][0].Key, read[2][0].Key));
+    }
+
     private const int Family = 320, Symbol = 321, Instance = 322, Roof = 323;
 
     private static List<(string Name, string Text)> ReadOfFamily(Element instance, Element family, bool readType = false)

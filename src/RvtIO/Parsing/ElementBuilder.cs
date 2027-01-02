@@ -2460,10 +2460,11 @@ internal static partial class ElementBuilder
         double height = dz;
 
         // Bounding-box estimates: recorded so exact rules never consume them.
+        List<int> estimates = [.. elem.BoundingBoxDimensionParamIds ?? []];
         void AddApproximate(int id, string name, double value)
         {
             elem.Parameters.Add(BipHelpers.MakeBipParam(id, name, StorageType.Double, value));
-            (elem.BoundingBoxDimensionParamIds ??= new HashSet<int>()).Add(id);
+            if (!estimates.Contains(id)) estimates.Add(id);
         }
         // Each id is tested once, before its own add, so a live scan sees what a snapshot of the ids would.
         bool Has(int id)
@@ -2477,6 +2478,7 @@ internal static partial class ElementBuilder
             AddApproximate(-1001300, "GENERIC_HEIGHT", height);
         if (!Has(-1001302) && thickness > 1e-6) // GENERIC_THICKNESS
             AddApproximate(-1001302, "GENERIC_THICKNESS", thickness);
+        if (estimates.Count > 0) elem.BoundingBoxDimensionParamIds = state.Vectors.Share(estimates.ToArray());
     }
 
     /// <summary>
@@ -2718,6 +2720,39 @@ internal static partial class ElementBuilder
         return applied;
     }
 
+    /// <summary>Once the blocks are scanned: a scene read keeps of the strings of an element's blocks only those its readers
+    /// can choose, the first valid element name, the first caption behind an ampersand and the first valid parameter name.
+    /// Elements with a parameter id keep all of theirs (see ExtractForgeParamDefs and the caption lookup by id).</summary>
+    internal static void CompactBlockStrings(ParsingState state)
+    {
+        if (state.KeepExportProvenance || !state.SceneOnly) return;
+
+        var texts = new HashSet<string>(StringComparer.Ordinal);
+        string Shared(string text)
+        {
+            if (texts.TryGetValue(text, out string? known)) return known;
+            texts.Add(text);
+            return text;
+        }
+        foreach (var (id, strings) in state.ElemStrings)
+        {
+            if (strings.Exists(text => text.StartsWith("autodesk.parameter."))) continue;
+            string? name = strings.Find(StringScanner.IsValidElementName);
+            string? caption = strings.Find(text => text.StartsWith('&') && text.Length > 1);
+            string? parameter = strings.Find(StringScanner.IsValidParamName);
+            // Removal and a change in place keep the enumeration valid.
+            strings.RemoveAll(text => !ReferenceEquals(text, name) && !ReferenceEquals(text, caption) && !ReferenceEquals(text, parameter));
+            if (strings.Count == 0) state.ElemStrings.Remove(id);
+            else
+            {
+                for (int i = 0; i < strings.Count; i++) strings[i] = Shared(strings[i]);
+                strings.Capacity = strings.Count;
+            }
+        }
+        state.ElemStrings.TrimExcess();
+        state.ElemBipDoubles.TrimExcess();
+    }
+
     internal static void CompactSceneNameCandidates(ParsingState state)
     {
         if (state.KeepExportProvenance) return;
@@ -2809,7 +2844,7 @@ internal static partial class ElementBuilder
         long started = timing == null ? 0 : System.Diagnostics.Stopwatch.GetTimestamp();
         var elem = new Element { Id = (int)elemId, TypeId = -1 };
         elem.NativeHeaderCategoryId = state.HeaderCategories.GetValueOrDefault(elemId);
-        elem.NativeHeaderDesignOptionId = state.HeaderDesignOptions.GetValueOrDefault(elemId);
+        elem.NativeHeaderDesignOptionId = state.HeaderDesignOption(elemId);
         elem.NativeRootClassName = state.NativeRootClassNames.GetValueOrDefault(elemId);
         elem.RebarBars = state.RebarBars.GetValueOrDefault(elemId);
         elem.SceneReinforcement = state.SceneReinforcement?.GetValueOrDefault(elemId);
@@ -4353,7 +4388,7 @@ internal static partial class ElementBuilder
                 && archived.HasGeometryParameter(-1004011) == false)
             {
                 archived.AppendDefaults([BipHelpers.MakeBipParam(-1004011, "CURVE_IS_DETAIL", StorageType.Integer, detail)]);
-                e.BoundingBoxDimensionParamIds?.Remove(-1004011);
+                e.RemoveBoundingBoxDimension(-1004011);
             }
             else SetParam(e, -1004011, "CURVE_IS_DETAIL", StorageType.Integer, detail);
             archiveParameters?.Invoke(e);
@@ -4437,7 +4472,7 @@ internal static partial class ElementBuilder
                 editable.Value = Parameter.BoxParsedValue(value);
                 editable.StorageType = StorageType.ElementId;
             }
-            element.BoundingBoxDimensionParamIds?.Remove(parameterId);
+            element.RemoveBoundingBoxDimension(parameterId);
         }
     }
 
@@ -4552,7 +4587,7 @@ internal static partial class ElementBuilder
         var existing = e.ParameterByIdForEdit(id);
         if (existing != null) { existing.Value = value; existing.StorageType = storage; }
         else e.Parameters.Add(BipHelpers.MakeBipParam(id, name, storage, value));
-        e.BoundingBoxDimensionParamIds?.Remove(id);
+        e.RemoveBoundingBoxDimension(id);
     }
 
     /// <summary>Gives a listed parameter that holds no stored value yet the value; a parameter with a value keeps it.</summary>
@@ -6033,7 +6068,7 @@ internal static partial class ElementBuilder
                         existing.StorageType = st;
                         existing.FromNativeFields = true;
                         existing.HasNoRevitValue = noRevitValue;
-                        e.BoundingBoxDimensionParamIds?.Remove(pid);
+                        e.RemoveBoundingBoxDimension(pid);
                     }
                     else if (existing.StorageType == st && existing.Value is T same && EqualityComparer<T>.Default.Equals(same, val))
                         existing.EqualsNativeFields = true;
@@ -7215,7 +7250,7 @@ internal static partial class ElementBuilder
             {
                 void AddRef(int bip, string name, int val)
                 {
-                    if (!existing.Contains(bip) && val > 0 && state.AllKnownIds.Contains((uint)val))
+                    if (!existing.Contains(bip) && val > 0)
                         e.Parameters.Add(BipHelpers.MakeBipParam(bip, name, StorageType.ElementId, val));
                 }
                 AddRef(-1114351, "SPACE_POWER_SCHEDULE_PARAM", sch.Power);
@@ -8847,7 +8882,7 @@ internal static partial class ElementBuilder
     /// </summary>
     private const int BasicWallFunctionParamId = -1001006;
 
-    private static bool HasWallFunctionBodyFallback(ElementRecord record)
+    internal static bool HasWallFunctionBodyFallback(ElementRecord record)
     {
         int count = 0;
         bool fallback = false;
@@ -10224,26 +10259,26 @@ internal static partial class ElementBuilder
             if (height?.Value is double gv && panelHeight == null)
             {
                 e.Parameters.Add(BipHelpers.MakeBipParam(-1010300, "CURTAIN_WALL_PANELS_HEIGHT", StorageType.Double, gv));
-                if (e.BoundingBoxDimensionParamIds != null && e.BoundingBoxDimensionParamIds.Contains(-1001300))
-                    e.BoundingBoxDimensionParamIds.Add(-1010300);
+                if (e.BoundingBoxDimensionParamIds is { } estimates && estimates.Contains(-1001300) && !estimates.Contains(-1010300))
+                    e.BoundingBoxDimensionParamIds = [.. estimates, -1010300];
             }
             else if (panelHeight?.Value is double pv && height == null)
             {
                 e.Parameters.Add(BipHelpers.MakeBipParam(-1001300, "GENERIC_HEIGHT", StorageType.Double, pv));
-                if (e.BoundingBoxDimensionParamIds != null && e.BoundingBoxDimensionParamIds.Contains(-1010300))
-                    e.BoundingBoxDimensionParamIds.Add(-1001300);
+                if (e.BoundingBoxDimensionParamIds is { } estimates && estimates.Contains(-1010300) && !estimates.Contains(-1001300))
+                    e.BoundingBoxDimensionParamIds = [.. estimates, -1001300];
             }
             if (panelWidth?.Value is double pw && width == null)
             {
                 e.Parameters.Add(BipHelpers.MakeBipParam(-1001301, "GENERIC_WIDTH", StorageType.Double, pw));
-                if (e.BoundingBoxDimensionParamIds != null && e.BoundingBoxDimensionParamIds.Contains(-1010301))
-                    e.BoundingBoxDimensionParamIds.Add(-1001301);
+                if (e.BoundingBoxDimensionParamIds is { } estimates && estimates.Contains(-1010301) && !estimates.Contains(-1001301))
+                    e.BoundingBoxDimensionParamIds = [.. estimates, -1001301];
             }
             else if (width?.Value is double gw && panelWidth == null)
             {
                 e.Parameters.Add(BipHelpers.MakeBipParam(-1010301, "CURTAIN_WALL_PANELS_WIDTH", StorageType.Double, gw));
-                if (e.BoundingBoxDimensionParamIds != null && e.BoundingBoxDimensionParamIds.Contains(-1001301))
-                    e.BoundingBoxDimensionParamIds.Add(-1010301);
+                if (e.BoundingBoxDimensionParamIds is { } estimates && estimates.Contains(-1001301) && !estimates.Contains(-1010301))
+                    e.BoundingBoxDimensionParamIds = [.. estimates, -1010301];
             }
         }
         ReportPhaseTime("type names and remaining model rules");
@@ -13519,14 +13554,21 @@ internal static partial class ElementBuilder
     {
         if (!state.FamilyInstanceTransforms.TryGetValue(elemId, out var fi)) return;
 
+        // A scene read only reads the axes, and most instances repeat a few turns.
+        double[] Axis(int column)
+        {
+            double[] axis = [fi.Trf[column], fi.Trf[column + 3], fi.Trf[column + 6]];
+            return state.SceneOnly ? state.Vectors.Share(axis) : axis;
+        }
+
         elem.Transform = new InstanceTransform
         {
             Origin = [fi.Trf[9], fi.Trf[10], fi.Trf[11]],
             // Trf[0..8] is stored row-major: Trf[0..2] = row 0 = (Xx, Yx, Zx). Basis vectors are
             // the COLUMNS, so stride by 3.
-            BasisX = [fi.Trf[0], fi.Trf[3], fi.Trf[6]],
-            BasisY = [fi.Trf[1], fi.Trf[4], fi.Trf[7]],
-            BasisZ = [fi.Trf[2], fi.Trf[5], fi.Trf[8]],
+            BasisX = Axis(0),
+            BasisY = Axis(1),
+            BasisZ = Axis(2),
             SymbolId = fi.SymbolId,
         };
     }

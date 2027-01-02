@@ -62,7 +62,7 @@ public class BrowserSourcePreviewTests
         native.Fields["m_demolishedPhaseId"] = -1;
         state.NativeParams[19] = native.Stored(state.NativeFieldLayouts);
         state.HeaderCategories[19] = -2000011;
-        state.HeaderDesignOptions[19] = -1;
+        state.SetHeaderDesignOption(19, -1);
         state.NativeRootClassNames[19] = "FamilyInstance";
         state.HeaderBoundingBoxes[19] = new ElementHeaderBox(true, box);
 

@@ -115,11 +115,15 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage, bool? c
 
     private IReadOnlyList<GeoFace> StoreForExport(List<GeoFace> faces) => Store(faces, retainSourceLoops: true);
 
+    private readonly GeometryData.SharedTopology topology = new();
+
     private void ArchiveBody(GeometryData? body)
     {
         if (body == null) return;
         body.ArchiveFaces(faces => Store(faces, retainSourceLoops: false));
-        body.KeepSceneMeshNodeFacts();
+        body.KeepSceneMeshNodeFacts(topology);
+        topology.Share(body);
+        body.RootBoundingBox = null; // read by the IFC export only
     }
 
     private IReadOnlyList<GeoFace> Store(List<GeoFace> faces, bool retainSourceLoops)

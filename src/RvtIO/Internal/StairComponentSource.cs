@@ -9,7 +9,8 @@ namespace RvtIO.Internal;
 internal static class StairComponentSource
 {
     internal sealed record MembershipRoot(int BlockCount, TfBlockDeserializer.StairComponentIds? Value);
-    internal sealed record ElementClassRoot(int BlockCount, ushort? ClassId);
+    // One per record of the walk in two tables: a value, not an object.
+    internal readonly record struct ElementClassRoot(int BlockCount, ushort? ClassId);
     internal readonly record struct CoreComponent(int Id, ushort ClassId);
 
     private static bool HasStairNameParameters(ushort classId) => classId is 3681 or 3708 or 3686 or 3727;

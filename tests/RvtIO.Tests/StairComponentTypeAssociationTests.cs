@@ -232,10 +232,10 @@ public class StairComponentTypeAssociationTests
         StairComponentSource.Record(state, block, 0, size, 3708, 42);
         Assert.Equal(2, state.OwnedElementClassRoots[42].BlockCount);   // the established count, which other readers keep using
         Assert.Equal(1, state.WalkedElementClassRoots[42].BlockCount);
-        Assert.Equal((ushort)3708, state.StairClassRoot(42)!.ClassId);
+        Assert.Equal((ushort)3708, state.StairClassRoot(42)?.ClassId);
         block[^1] ^= 1;
         StairComponentSource.Record(state, block, 0, size, 3708, 42);
         Assert.Equal(2, state.WalkedElementClassRoots[42].BlockCount);
-        Assert.Null(state.StairClassRoot(42)!.ClassId);
+        Assert.Null(state.StairClassRoot(42)?.ClassId);
     }
 }

@@ -1835,6 +1835,42 @@ public class RvtSceneReaderTests
     }
 
     [Fact]
+    public void ScratchAndInMemoryInstancePropertiesRemainIndependentlyEditable()
+    {
+        using var stream = new MemoryStream();
+        Element Wall(int id, string rating, params Parameter[] own) => new()
+        {
+            Id = id, UniqueId = "w" + id, Parameters = [Length(910, "Clear height", 10.5), User(900, "Fire rating", rating), .. own],
+        };
+        SceneDocument Read(bool intoScratch)
+        {
+            var info = new RevitFileInfo
+            {
+                Elements = [Wall(1, "EI 60"), Wall(2, "EI 60", User(911, "Fire rating", "EI 60")), Wall(3, "EI 90")],
+            };
+            var meshes = new MeshSet
+            {
+                Elements = [.. info.Elements.Select(element => new ElementMesh { ElementId = element.Id, Meshes = [Triangle(0, 0, 0)] })],
+            };
+            return RvtSceneReader.Map(RvtDocument.FromInfo(info), meshes, "m",
+                scratch: intoScratch ? new SceneMeshScratch(stream) : null).Document;
+        }
+        var stored = Read(intoScratch: true);
+        var inMemory = Read(intoScratch: false);
+        Assert.Equal(SceneJson.Write(inMemory), SceneJson.Write(stored));
+
+        foreach (var scene in new[] { stored, inMemory })
+        {
+            var sets = scene.PropertySets.Select(set => set.Properties).ToArray();
+            Assert.Equal("EI 60", sets[0][1].Value.Text);
+            sets[0][1].Value = SceneValue.FromText("EI 90");
+            Assert.Equal("EI 90", sets[0][1].Value.Text);
+            Assert.Equal("EI 60", sets[1][1].Value.Text);
+            Assert.NotSame(sets[1][1], sets[1][2]); // another parameter with the same name and text
+        }
+    }
+
+    [Fact]
     public void ApproximateParametersAreLeftOut()
     {
         var estimate = Bip(BuiltInParameter.ANALYTICAL_THERMAL_MASS, 453330.0);

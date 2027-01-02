@@ -30,6 +30,8 @@ internal sealed class SceneMeshScratch
         this.reuseSceneArrays = reuseSceneArrays;
     }
 
+    internal PartitionChunks.Backing Storage => storage;
+
     internal void ArchiveGeometry(Element element)
     {
         faces.Archive(element);

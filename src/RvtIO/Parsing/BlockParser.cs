@@ -465,7 +465,7 @@ internal static class BlockParser
             // early categorization changes downstream pass behavior and needs per-row validation first.
         }
 
-        if (tfClassId == 4065 && !state.FilledRegionSketches.ContainsKey(eid)
+        if (tfClassId == 4065 && !state.SceneOnly && !state.FilledRegionSketches.ContainsKey(eid)
             && TfBlockDeserializer.ReadFilledRegionSketch(chunk, pos, dataSize) is { } sketch)
             state.FilledRegionSketches.Add(eid, sketch);
 
@@ -545,7 +545,7 @@ internal static class BlockParser
             // classIdx=0x702 blocks contain user param values (strings + doubles) and BIP ElementId values
             if ((classIdx & 0xFFFF) == 0x0702)
             {
-                ExtractParamValuesFrom0702Block(chunk, dataStart, dataEnd, eid, state.AllKnownIds, state.ElemParamStrings, state.ElemBipDoubles);
+                ExtractParamValuesFrom0702Block(chunk, dataStart, dataEnd, eid, state.ElemParamStrings, state.ElemBipDoubles, state.ParamTexts);
                 ExtractBipIntsFrom0702Block(chunk, dataStart, dataEnd, eid, state.AllKnownIds, state.ElemBipInts, state.Records);
                 // Placement validation uses the owner's record references, unchanged when AllKnownIds grows.
                 if (!repeatForKnownOwner)
@@ -560,7 +560,7 @@ internal static class BlockParser
             //   0x009D - constraints (OST_Constraints; coincident points = alignment/lock)
             if (((classIdx & 0xFFFF) == 0x091F || (classIdx & 0xFFFF) == 0x009D)
                 && !state.Dimensions.ContainsKey(eid))
-                ExtractDimensionData(chunk, dataStart, dataEnd, eid, state.Dimensions);
+                ExtractDimensionData(chunk, dataStart, dataEnd, eid, state.Dimensions, state.SceneDimensions);
 
             // classIdx=0x0346 blocks: OST_SketchLines - the 2D profile curves of sketches.
             // The curve is stored in the same GInfoBlob GLine/GArc form as wall location
@@ -1716,9 +1716,9 @@ internal static class BlockParser
     //   Double: [double:8][FF FF FF FF:4][paramDefId:4] (value BEFORE sentinel, 8 bytes back)
     //   Null:   [zeros:8][FF FF FF FF:4][paramDefId:4]
     private static void ExtractParamValuesFrom0702Block(byte[] d, int start, int end, uint eid,
-        HashSet<uint> elemSet,
         Dictionary<uint, Dictionary<uint, string>> elemParamStrings,
-        Dictionary<uint, Dictionary<int, double>> elemParamDoubles)
+        Dictionary<uint, Dictionary<int, double>> elemParamDoubles,
+        HashSet<string> texts)
     {
         // Each entry is laid out as:
         //   [FFFFFFFF:4][binParamKey:4][zeros:4][marker:u16][slen:u16][padding][string:slen*2]
@@ -1764,7 +1764,10 @@ internal static class BlockParser
                 {
                     if (!elemParamStrings.TryGetValue(eid, out var strDict))
                         elemParamStrings[eid] = strDict = new Dictionary<uint, string>();
-                    strDict[paramDefId] = sb.ToString();
+                    string text = sb.ToString();
+                    if (texts.TryGetValue(text, out string? known)) text = known;
+                    else texts.Add(text);
+                    strDict[paramDefId] = text;
                 }
                 i += 17 + slen * 2;
                 continue;
@@ -1946,6 +1949,8 @@ internal static class BlockParser
         }
     }
 
+    internal const int MaxDimensionPoints = 64;
+
     /// <summary>
     /// Decode a dimension/constraint reference block (0x091F or 0x009D) into ordered
     /// reference points. The element id is embedded at data offset 0x24, followed by null
@@ -1953,9 +1958,10 @@ internal static class BlockParser
     /// marker; the reference-point list (that many consecutive [x,y,z] f64 triples in feet,
     /// world coords) begins at marker+11. Consecutive points form measured segments;
     /// coincident points (zero-length segments) indicate alignment/lock constraints.
+    /// With <paramref name="shared"/> the dimensions of a count share one object without coordinates.
     /// </summary>
-    private static void ExtractDimensionData(byte[] d, int start, int end, uint eid,
-        Dictionary<uint, Model.DimensionData> dims)
+    internal static void ExtractDimensionData(byte[] d, int start, int end, uint eid,
+        Dictionary<uint, Model.DimensionData> dims, Model.DimensionData?[]? shared = null)
     {
         int len = end - start;
         if (len < 0x30) return;
@@ -1971,7 +1977,7 @@ internal static class BlockParser
         if (mk < 0 || mk + 7 + idBytes > end) return;
 
         uint count = LittleEndianBytes.U32(d, mk + 3 + idBytes);
-        if (count < 2 || count > 64) return;
+        if (count < 2 || count > MaxDimensionPoints) return;
 
         int o = mk + 7 + idBytes; // point list begins 11 bytes after the marker (15 for 64-bit identifiers)
         var pts = new List<double[]>();
@@ -1986,6 +1992,14 @@ internal static class BlockParser
             pts.Add(new[] { x, y, z });
         }
         if (pts.Count < 2) return;
+        if (shared != null)
+        {
+            dims[eid] = shared[pts.Count] ??= new()
+            {
+                Points = [.. pts.Select(_ => new double[3])], Segments = [.. pts.Skip(1).Select(_ => 0.0)],
+            };
+            return;
+        }
 
         var data = new Model.DimensionData { Points = pts };
         for (int i = 1; i < pts.Count; i++)

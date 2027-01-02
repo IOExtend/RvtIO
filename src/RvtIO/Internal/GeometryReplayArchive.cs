@@ -2,10 +2,13 @@ using RvtIO.Parsing;
 
 namespace RvtIO.Internal;
 
+/// <param name="outlivesRead">The records lie in storage that stays when the read of the file ends (that of the scene), so a
+/// block kept for later is read from there and not copied out.</param>
 internal sealed class GeometryReplayArchive(PartitionChunks.Backing backing, bool largeSourceRecords = false,
-    bool sceneMeshFactsOnly = false)
+    bool sceneMeshFactsOnly = false, bool outlivesRead = false)
 {
     internal bool SceneMeshFactsOnly => sceneMeshFactsOnly;
+    internal bool OutlivesRead => outlivesRead;
 
     private const int RecordLimit = 4 * 1024 * 1024;
     private const int LargeRecordLimit = 16 * 1024 * 1024;

@@ -184,11 +184,17 @@ internal static class ElementHeaderCategory
     public static void Record(ParsingState state, byte[] buffer, int recordStart, uint elementId)
     {
         int? category = Read(buffer, recordStart);
-        if (!state.HeaderCategories.TryGetValue(elementId, out int? previous)) state.HeaderCategories[elementId] = category;
-        else if (previous != category) state.HeaderCategories[elementId] = null;
         int? option = ReadDesignOption(buffer, recordStart);
-        if (!state.HeaderDesignOptions.TryGetValue(elementId, out int? previousOption)) state.HeaderDesignOptions[elementId] = option;
-        else if (previousOption != option) state.HeaderDesignOptions[elementId] = null;
+        if (!state.HeaderCategories.TryGetValue(elementId, out int? previous))
+        {
+            state.HeaderCategories[elementId] = category;
+            state.SetHeaderDesignOption(elementId, option);
+        }
+        else
+        {
+            if (previous != category) state.HeaderCategories[elementId] = null;
+            if (state.HeaderDesignOption(elementId) != option) state.SetHeaderDesignOption(elementId, null);
+        }
         Merge(state.HeaderBoundingBoxes, elementId, ReadBoundingBox(buffer, recordStart));
     }
 

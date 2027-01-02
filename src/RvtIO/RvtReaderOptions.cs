@@ -145,6 +145,8 @@ public class RvtReaderOptions
     internal bool ReadSourceSceneGeometry { get; set; }
     internal bool ReadSourceCurveLengths { get; set; }
     internal Action<Model.Element>? ArchiveSceneGeometry { get; set; }
+    /// <summary>The storage of the scene: the decoded geometry blocks go there, and are read from it after the read as well.</summary>
+    internal Parsing.PartitionChunks.Backing? SceneStorage { get; set; }
     internal Action<Model.Element>? ArchiveExportGeometry { get; set; }
     internal Action<Model.Element>? ArchiveSceneParameters { get; set; }
 

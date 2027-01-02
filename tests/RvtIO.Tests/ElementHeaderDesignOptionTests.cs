@@ -94,4 +94,19 @@ public class ElementHeaderDesignOptionTests
         ElementHeaderCategory.Record(state, Record(20, 7), 0, 20);     // a later agreeing record does not revive it
         Assert.Null(state.HeaderDesignOptions[20]);
     }
+
+    [Fact]
+    public void Record_StoresNoRowForAnElementWithoutAnOption()
+    {
+        var state = new ParsingState();
+        Assert.Null(state.HeaderDesignOption(30));                     // no header was read
+        ElementHeaderCategory.Record(state, Record(30, -1), 0, 30);
+        ElementHeaderCategory.Record(state, Record(30, -1, 2), 0, 30);
+        Assert.Equal(-1, state.HeaderDesignOption(30));
+        Assert.Empty(state.HeaderDesignOptions);
+        ElementHeaderCategory.Record(state, Record(30, 8), 0, 30);
+        Assert.Null(state.HeaderDesignOption(30));
+        ElementHeaderCategory.Record(state, Record(30, -1), 0, 30);    // a later agreeing record does not revive it
+        Assert.Null(state.HeaderDesignOption(30));
+    }
 }
