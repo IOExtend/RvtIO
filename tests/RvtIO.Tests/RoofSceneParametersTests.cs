@@ -148,6 +148,18 @@ public class RoofSceneParametersTests
         Assert.False(RebarReader.SketchSlopeOf(line.ToList()).Boundary);
     }
 
+    [Fact]
+    public void SketchLineLengthNeedsBothBoundsAndOneCurve()
+    {
+        // an unset bound, a bound that was not read, and a second queued line of its own length
+        Assert.Null(RebarReader.SketchSlopeOf([Real("GCurve.m_endParams@0", -1), Real("GCurve.m_endParams@1", 1e30), Real("GLine.m_origin@0", 0)]).Length);
+        Assert.Null(RebarReader.SketchSlopeOf([Real("GCurve.m_endParams@0", -1), Real("GLine.m_origin@0", 0)]).Length);
+        Assert.Null(RebarReader.SketchSlopeOf([Real("GCurve.m_endParams@0", 0), Real("GCurve.m_endParams@1", 4), Real("GLine.m_origin@0", 0),
+            Real("GCurve.m_endParams@0", 0), Real("GCurve.m_endParams@1", 8), Real("GLine.m_origin@0", 0)]).Length);
+        // an arc whose radius is unset has no length
+        Assert.Null(RebarReader.SketchSlopeOf([Real("GCurve.m_endParams@0", 0), Real("GCurve.m_endParams@1", 1), Real("GArc.m_radius", 1e30)]).Length);
+    }
+
     [Theory]
     [InlineData("2022", "Floor", "609.6 mm")]
     [InlineData("2027", "Ceiling", "609.6 mm")]

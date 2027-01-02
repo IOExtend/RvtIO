@@ -27,18 +27,30 @@ internal static partial class RebarReader
         return sum > 0 ? sum : null;
     }
 
-    /// <summary>The length of the straight line or arc of a curve element; an arc whose ends have one parameter is the whole circle.</summary>
+    /// <summary>The length of the straight line or arc of a curve element; an arc whose ends have one parameter is the whole circle.
+    /// Null unless both bounds are read and set, the only line is of a length, and an arc has a set radius and no other line of a length.</summary>
     private static double? CurveLength(List<WideBlockWalker.Capture> captures)
     {
         double start = 0, end = 0;
-        double? line = null, arc = null;
+        bool startRead = false, endRead = false;
+        // A bound that was not read, or the unset sentinel of a double, leaves the span unknown.
+        double? Span() => startRead && endRead && Model.Parameter.IsSetDouble(start) && Model.Parameter.IsSetDouble(end) ? Math.Abs(end - start) : null;
+        var lines = new List<double?>();
+        double? arc = null;
+        bool hasArc = false;
         foreach (var capture in captures)
-            if (capture.Key == "GCurve.m_endParams@0") start = capture.Real;
-            else if (capture.Key == "GCurve.m_endParams@1") end = capture.Real;
-            else if (capture.Key == "GLine.m_origin@0") line = Math.Abs(end - start);
-            // an arc also holds a line of no length
-            else if (capture.Key == "GArc.m_radius") arc = capture.Real * (end == start ? 2 * Math.PI : Math.Abs(end - start));
-        return arc ?? line;
+            if (capture.Key == "GCurve.m_endParams@0") (start, startRead) = (capture.Real, true);
+            else if (capture.Key == "GCurve.m_endParams@1") (end, endRead) = (capture.Real, true);
+            else if (capture.Key == "GLine.m_origin@0") lines.Add(Span());
+            else if (capture.Key == "GArc.m_radius")
+            {
+                hasArc = true;
+                arc = Model.Parameter.IsSetDouble(capture.Real) && capture.Real > 0 && Span() is { } span
+                    ? capture.Real * (end == start ? 2 * Math.PI : span) : null;
+            }
+        // an arc also holds a line of no length; any other line of a length is a second curve, which the sketch does not name
+        if (hasArc) return arc is > 0 && lines.TrueForAll(length => length == 0) ? arc : null;
+        return lines is [{ } line] && line > 0 ? line : null;
     }
 
     /// <summary>The one angle of the lines that define the slope of a sketch. Null without such a line, with lines of different
