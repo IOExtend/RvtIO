@@ -756,9 +756,17 @@ public static class RvtSceneReader
         // A rebar container takes its container type only: the bar type of its items is not its type.
         if (element.RootClassName == "RebarContainer")
             return document.GetTypeElement(element) is { RootClassName: "RebarContainerType" } containerType ? containerType : null;
-        // A stored sheet type is the type of the sheet; one that is missing or of another class is not replaced by another type.
-        if (element.SceneReinforcement?.SheetTypeId is int sheet)
-            return document.GetElement(sheet) is { RootClassName: "FabricSheetType" } sheetType ? sheetType : null;
+        if (element.RootClassName == "FabricSheet")
+        {
+            // A stored ID, including no-type, takes precedence over the generic link.
+            var type = element.SceneReinforcement?.SheetTypeId switch
+            {
+                > 0 and int id => document.GetElement(id),
+                null => document.GetTypeElement(element),
+                _ => null,
+            };
+            return type is { RootClassName: "FabricSheetType" } ? type : null;
+        }
         return element.ViewerRebarBars is { BarTypeId: > 0 } ? StoredBarType(document, element)
             : element.SerializedStairRunInput != null && document.GetElement(element.TypeId) is { SerializedStairRunType: not null } own
                 ? own : document.GetTypeElement(element);

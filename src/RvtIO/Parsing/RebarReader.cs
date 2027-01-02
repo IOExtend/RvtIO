@@ -537,7 +537,7 @@ internal static partial class RebarReader
                 if (!sheet.RootRead) return;
                 var sheetQueue = ByQueue(sheet);
                 Keep(id, sheet, sheetQueue, isBarType: false);
-                if (IntegerOf(sheetQueue.GetValueOrDefault(-1), "FabricSheet.m_sheetTypeId") is > 0 and <= int.MaxValue and long sheetType)
+                if (IntegerOf(sheetQueue.GetValueOrDefault(-1), "FabricSheet.m_sheetTypeId") is (-1 or (> 0 and <= int.MaxValue)) and long sheetType)
                     reinforcement.Scene.TryAdd(id, new(SheetTypeId: (int)sheetType));
                 return;
             }

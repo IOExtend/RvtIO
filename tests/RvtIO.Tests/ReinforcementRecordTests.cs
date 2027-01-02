@@ -210,6 +210,42 @@ public class ReinforcementRecordTests
         Assert.DoesNotContain(Read(true, FabricWithSheet(calculated: 1)).StoredValues[3], value => value.ParameterId == RebarReader.SheetMass);
 
     [Theory]
+    [InlineData(-1, "RebarBarType", false)]
+    [InlineData(-1, "FabricSheetType", false)]
+    [InlineData(null, "RebarBarType", false)]
+    [InlineData(null, "FabricSheetType", true)]
+    [InlineData(99, "FabricSheetType", false)]
+    [InlineData(3, "FabricSheetType", true)]
+    [InlineData(3, "RebarBarType", false)]
+    public void ASceneFabricSheetUsesOnlyItsStoredTypeOrAValidFallback(int? storedId, string targetClass, bool hasType)
+    {
+        var sheet = new Element { Id = 2, NativeRootClassName = "FabricSheet" };
+        sheet.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.ELEM_TYPE_PARAM, "ELEM_TYPE_PARAM", StorageType.ElementId, 3));
+        if (storedId is int id)
+        {
+            var data = Read(true, FabricWithSheet()[0], Element(Sheet, w => w.Write((long)id)), FabricWithSheet()[2]);
+            sheet.SceneReinforcement = data.Scene.GetValueOrDefault(2u);
+        }
+        var type = new Element { Id = 3, NativeRootClassName = targetClass, Name = "Mesh type" };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [sheet, type], Metadata = new() { RevitVersion = "2022" },
+            RebarStoredValues = new Dictionary<uint, IReadOnlyList<StoredRebarValue>>
+            {
+                [3] = [new((int)BuiltInParameter.ALL_MODEL_TYPE_COMMENTS, StorageType.String, "Stored comment")],
+            },
+        });
+        var meshes = RvtIO.Meshes.ElementMeshes.Extract(document, new() { IncludeReinforcementMeshes = true });
+        var scene = RvtIO.Scene.RvtSceneReader.Read(document, meshes, new() { ModelKey = "m" }).Document;
+        var reopened = IOScene.SceneJson.Read(IOScene.SceneJson.Write(scene));
+        var plottedSheet = Assert.Single(reopened.Elements, element => element.Id == sheet.Id);
+        Assert.Equal(hasType ? type.Name : string.Empty, plottedSheet.TypeName);
+        var typeSets = reopened.PropertySets.Where(set => set.Key == "revit:type" && plottedSheet.PropertySetIds.Contains(set.Id));
+        if (hasType) Assert.Contains(Assert.Single(typeSets).Properties, property => property.Value.Text == "Stored comment");
+        else Assert.Empty(typeSets);
+    }
+
+    [Theory]
     [InlineData(true, false, false, true)]
     [InlineData(true, false, true, true)]
     [InlineData(false, false, false, false)]
