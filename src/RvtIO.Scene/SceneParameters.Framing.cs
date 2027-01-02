@@ -61,7 +61,8 @@ internal sealed partial class SceneParameters
         // Compared in Revit 2022 and 2027; the justification of each end in 2022 only.
         // An independent justification with unequal ends tilts the solid against the drive line.
         bool sameEnds = Release == 2022 && element.FramingEnds is var (first, last)
-            && first is { YJustification: not null, ZJustification: not null, YOffset: not null, ZOffset: not null }
+            && first is { YJustification: not null, ZJustification: not null, YOffset: double yOffset, ZOffset: double zOffset }
+            && IsSetLength(yOffset) && IsSetLength(zOffset)
             && (first.YJustification, first.ZJustification, first.YOffset, first.ZOffset)
                 == (last.YJustification, last.ZJustification, last.YOffset, last.ZOffset);
         if (Release is 2022 or 2027 && _document.RawData.ConnectedMembers is { } connected && !connected.Contains(element.Id)

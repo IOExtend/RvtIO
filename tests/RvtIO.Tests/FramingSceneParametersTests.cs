@@ -54,6 +54,32 @@ public class FramingSceneParametersTests
         Assert.Equal(expected, CutText(release, beam, joined: []));
     }
 
+    [Theory]
+    [InlineData(0d, 0d, "Cut Length=2438.4 mm")]
+    [InlineData(1e30, 0d, "")]
+    [InlineData(0d, -1e30, "")]
+    public void EqualNativeOffsetsMustBothBeSet(double y, double z, string expected)
+    {
+        var beam = CutBeam();
+        beam.Parameters.Add(Stored(BuiltInParameter.YZ_JUSTIFICATION, 1));
+        var native = new TfBlockDeserializer.NativeParams();
+        foreach (int end in new[] { 0, 1 })
+        {
+            native.Fields[$"705:m_endOfReferencedElement@{end}"] = -1;
+            native.Fields[$"705:m_levelReferenceId@{end}"] = -1;
+            native.Fields[$"2080:m_yJustification@{end}"] = 0;
+            native.Fields[$"2080:m_zJustification@{end}"] = 0;
+            native.DoubleFields[$"705:m_attachmentDistance@{end}"] = 0;
+            native.DoubleFields[$"2080:m_yOffsets@{end}"] = y;
+            native.DoubleFields[$"2080:m_zOffsets@{end}"] = z;
+        }
+        var state = new ParsingState();
+        state.NativeParams[(uint)beam.Id] = native;
+        ElementBuilder.ApplyNativeParams(new RevitFileInfo { Elements = [beam] }, state);
+        Assert.NotNull(beam.FramingEnds);
+        Assert.Equal(expected, CutText("2022", beam, joined: []));
+    }
+
     private static string CutText(string release, Element beam, int[]? joined) =>
         string.Join(";", Properties(release, beam, other: null, joined: joined, joinsRead: joined != null)
             .Where(property => property.Name == "Cut Length")
