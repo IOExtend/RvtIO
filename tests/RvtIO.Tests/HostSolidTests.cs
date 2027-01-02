@@ -342,6 +342,48 @@ public class HostSolidTests
         Assert.Equal(80, Measure("SWall", geometry, width: 1).SolidSizes!.Area!.Value, 6);
     }
 
+    [Theory]
+    // a recess on each side: neither side is whole
+    [InlineData(true, 0, null)]
+    [InlineData(true, 0.5, null)]
+    // two recesses on one side: the other one is whole
+    [InlineData(false, 0, 80d)]
+    [InlineData(false, 0.5, 80d)]
+    public void SteppedWallAreaDoesNotDependOnTheStoredWindings(bool bothSides, double turn, double? expected)
+    {
+        (double X, double Y)[] outline = bothSides
+            ? [(0, 0), (2, 0), (2, 0.25), (4, 0.25), (4, 0), (10, 0), (10, 1), (8, 1), (8, 0.75), (6, 0.75), (6, 1), (0, 1)]
+            : [(0, 0), (2, 0), (2, 0.25), (4, 0.25), (4, 0), (6, 0), (6, 0.25), (8, 0.25), (8, 0), (10, 0), (10, 1), (0, 1)];
+        outline = [.. outline.Select(p => (p.X * Math.Cos(turn) - p.Y * Math.Sin(turn), p.X * Math.Sin(turn) + p.Y * Math.Cos(turn)))];
+        int faces = SteppedWall(false, outline: outline).Faces.Count;
+        // as stored (-1), then with the loop of one face after another the other way round
+        for (int reversed = -1; reversed < faces; reversed++)
+        {
+            var wall = SteppedWall(false, outline: outline);
+            if (reversed >= 0) wall.Faces[reversed].OuterVertices!.Reverse();
+            double? area = Measure("SWall", wall, width: 1).SolidSizes!.Area;
+            Assert.Equal((reversed, expected), (reversed, area is { } value ? Math.Round(value, 6) : null));
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    // the recess on the other side
+    [InlineData(true)]
+    public void AStepAtAMitredEndLooksAwayFromTheWholeSide(bool mirrored)
+    {
+        // The recess runs into the slanted end: on one side a ray across the wall from most of its step leaves through that end.
+        (double X, double Y)[] outline = [(0, 0), (6, 0), (6, 0.25), (10, 0.25), (6.5, 1), (0, 1)];
+        if (mirrored) outline = [.. outline.Select(point => (point.X, 1 - point.Y))];
+        // whichever corner of a face is stored first
+        for (int first = 0; first < 4; first++)
+        {
+            var wall = SteppedWall(bothSides: false, outline: outline);
+            foreach (var face in wall.Faces) face.OuterVertices = [.. face.OuterVertices!.Skip(first), .. face.OuterVertices!.Take(first)];
+            Assert.Equal(52, Measure("SWall", wall, width: 1, hasDriveLine: true).SolidSizes!.Area!.Value, 6);
+        }
+    }
+
     private static GeometryData SteppedWall(bool bothSides, bool? openingPatches = null, (double X, double Y)[]? outline = null)
     {
         // Each recess occupies half the run. With opposite recesses, neither extreme contains more than half a side.

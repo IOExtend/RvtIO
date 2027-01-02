@@ -446,8 +446,9 @@ internal static partial class ElementBuilder
     }
 
     /// <summary>Whether a horizontal face of a solid whose other faces are vertical looks up: an even number of its horizontal faces
-    /// is above a point inside the face. The winding of a decoded face does not say this. Null when no point inside is found.</summary>
-    private static bool? LooksUp(GeoFace face, List<GeoFace> caps)
+    /// is above a point inside the face. The winding of a decoded face does not say this. Null when no point inside is found.
+    /// A wall gives its faces seen from the side and <paramref name="heightAt"/> for those that are not level there.</summary>
+    private static bool? LooksUp(GeoFace face, List<GeoFace> caps, Func<GeoFace, double, double>? heightAt = null)
     {
         // A line along X through the middle of the widest band between two vertex rows of the face: no edge ends on it.
         double low = face.OuterVertices!.Min(point => point[1]), high = face.OuterVertices!.Max(point => point[1]);
@@ -472,7 +473,8 @@ internal static partial class ElementBuilder
         }
         if (stretch == 0) return null;
         double height = face.OuterVertices![0][2] + 1e-6;
-        return caps.Count(other => other.OuterVertices![0][2] > height && Covers(Crossings(other, y), x)) % 2 == 0;
+        return caps.Count(other => (heightAt?.Invoke(other, x) ?? other.OuterVertices![0][2]) > height
+            && Covers(Crossings(other, y), x)) % 2 == 0;
 
         static IEnumerable<List<double[]>> Loops(GeoFace face) => (face.InnerVertices ?? []).Prepend(face.OuterVertices!);
 
@@ -619,23 +621,58 @@ internal static partial class ElementBuilder
 
             // A side is complete when every step of the wall looks away from it, and then its plane covers the whole side.
             // Steps that look both ways leave neither side complete; a shaft inside the thickness is no step of either.
-            double Facing(GeoFace face) => BrepMeasures.FaceUnitNormal(face) is { } normal
-                ? Math.Sign(normal[0] * wall.Direction[0] + normal[1] * wall.Direction[1]) : 0;
-            double lowFacing = Facing(wall.LowSide[0]);
             double bottom = Across(wall.LowSide[0]), top = Across(wall.HighSide[0]);
             bool lowStepped = false, highStepped = false;
-            foreach (var (normal, face, _) in sides)
+            long remainingRayWork = 1_000_000;
+            foreach (var solid in geometry.BrepSolids!)
             {
-                if (!IsParallel(normal, wall.Direction) || !(Across(face) > bottom + 1e-6 && Across(face) < top - 1e-6)
-                    || face.OuterVertices!.All(point => mouths.Exists(mouth => Math.Abs(mouth[0] - point[0]) <= 1e-6
-                        && Math.Abs(mouth[1] - point[1]) <= 1e-6 && Math.Abs(mouth[2] - point[2]) <= 1e-6))) continue;
-                if (Facing(face) == lowFacing) lowStepped = true;
-                else highStepped = true;
+                // The winding of a decoded face says nothing about its side: a ray from a step across its shell does. The
+                // faces such a ray can cross, and the steps among them, seen from the side of the wall.
+                List<GeoFace> crossed = [], steps = [];
+                long vertices = 0;
+                foreach (int index in solid.FaceIndices.Distinct())
+                {
+                    var face = geometry.ReadFaces[index];
+                    if (BrepMeasures.FaceUnitNormal(face) is not { } normal) return null;
+                    // Only a vertical face that is not along the ray is crossed by it; the others of an untilted wall are level.
+                    if (Math.Abs(normal[2]) > 1e-6 || Math.Abs(normal[0] * wall.Direction[0] + normal[1] * wall.Direction[1]) <= 1e-6)
+                        continue;
+                    var seen = new GeoFace
+                    {
+                        OuterVertices = face.OuterVertices!.Select(Seen).ToList(),
+                        InnerVertices = face.InnerVertices?.Select(loop => loop.Select(Seen).ToList()).ToList(),
+                    };
+                    crossed.Add(seen);
+                    vertices += seen.OuterVertices.Count + (seen.InnerVertices?.Sum(loop => loop.Count) ?? 0);
+                    if (IsParallel(normal, wall.Direction) && Across(face) > bottom + 1e-6 && Across(face) < top - 1e-6
+                        && !OfShaft(face)) steps.Add(seen);
+                }
+                // Bound the ray tests, as for the caps of a stepped slab.
+                if (steps.Count > 0 && vertices > remainingRayWork / steps.Count) return null;
+                remainingRayWork -= vertices * steps.Count;
+                foreach (var step in steps)
+                {
+                    if (LooksUp(step, crossed, OffsetAt) is not { } towardHigh) return null;
+                    if (towardHigh) highStepped = true;
+                    else lowStepped = true;
+                }
             }
             bool lowComplete = !lowStepped && wall.Low >= larger, highComplete = !highStepped && wall.High >= larger;
             return lowComplete || highComplete ? (larger, false) : null;
 
             double Across(GeoFace face) => face.OuterVertices![0][0] * wall.Direction[0] + face.OuterVertices[0][1] * wall.Direction[1];
+
+            // Along the wall, up, and across it: the height a ray of LooksUp rises to is the offset from the low side.
+            double[] Seen(double[] point) => [point[1] * wall.Direction[0] - point[0] * wall.Direction[1], point[2],
+                point[0] * wall.Direction[0] + point[1] * wall.Direction[1]];
+
+            // A mitred end crosses the wall at an angle, so its offset changes along the wall.
+            static double OffsetAt(GeoFace face, double along)
+            {
+                var from = face.OuterVertices!.MinBy(point => point[0])!;
+                var to = face.OuterVertices!.MaxBy(point => point[0])!;
+                return from[2] + (to[2] - from[2]) * (along - from[0]) / (to[0] - from[0]);
+            }
         }
         return (larger, uneven);
 
