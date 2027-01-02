@@ -203,6 +203,12 @@ internal static class FamilyTypeCatalog
     internal static Made Synthesize(Table table, RvtFamilyTypes types, FamilyFormulas formulas, IReadOnlyList<Element> elements,
         FamilyRecords? records, Func<long, int?> keyOf, Func<int, long> sourceOf)
     {
+        static bool Foreign(string text) => text.Any(letter => letter > '\x7F');
+        // Another code page can decode to an existing parameter name too. Do not bind columns under an assumed encoding.
+        bool codePageUnsure = table.EightBit;
+        if (codePageUnsure && table.Columns.FirstOrDefault(column => Foreign(column.Name)) is { } foreign)
+            return Refused(table, new("catalog-column", $"the code page of \"{foreign.Name}\" is not known; convert the catalogue to UTF-8"));
+
         var saved = types.Types[types.CurrentIndex];
         var savedById = saved.Parameters.ToDictionary(parameter => parameter.Id);
         var declarations = new Dictionary<int, FamilyFormulas.Row>();
@@ -245,18 +251,10 @@ internal static class FamilyTypeCatalog
         // under an unknown caption. The family must read none that could take the column, and their values in a row are not known.
         var captioned = Captions.Values.Select(builtIn => (int)builtIn).ToHashSet();
         var unsure = new HashSet<int>();
-        // An 8-bit text was taken to be in code page 1251. Only a Cyrillic column that is exactly the name of a parameter or a
-        // known caption shows that it was written in it; in another code page every letter outside ASCII is another one.
-        bool codePageUnsure = table.EightBit && !table.Columns.Any(column =>
-            column.Name.Any(letter => letter is >= '\u0400' and <= '\u04FF')
-            && (Captions.ContainsKey(column.Name) || declarations.Any(pair => pair.Key > 0 && pair.Value.Name == column.Name)));
-        static bool Foreign(string text) => text.Any(letter => letter > '\x7F');
         bool Passed(int column)
         {
             if (used == null) return false;
             var (written, spec, unit) = table.Columns[column];
-            // A name that may not be what was written cannot be said to name nothing.
-            if (codePageUnsure && Foreign(written)) return false;
             var near = declarations.Where(pair => string.Equals(pair.Value.Name?.Trim(), written.Trim(), StringComparison.OrdinalIgnoreCase))
                 .ToList();
             if (near.Count == 0)

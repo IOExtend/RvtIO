@@ -193,10 +193,11 @@ ones: parameters, and instances or a program, or a refusal. The scene and the st
 A row may show an element that the scene leaves out, an instance that every stored type hides: the row then names it in
 `CatalogTypes.Elements` (its facts, without property sets), and the scene itself does not gain it.
 
-The text is UTF-16 or UTF-8 by its byte order mark, else UTF-8, else it is taken to be in code page 1251. That is an
-assumption: a caller whose catalogue is in another code page passes it converted to UTF-8. The first character of the header
-is the delimiter (`,`, `;` or `|`), the first header cell is empty, and the others are `name##type##units`. Cells are quoted
-as in CSV. Numbers are written with a point.
+The text is UTF-16 or UTF-8 by its byte order mark, else UTF-8, else it is taken to be in code page 1251. That fallback
+does not establish the encoding, even if a column matches a parameter or known caption. Convert legacy catalogues
+with non-ASCII column names to UTF-8 before passing them to the reader. The first character of the header is the delimiter
+(`,`, `;` or `|`), the first header cell is empty, and the others are `name##type##units`. Cells are quoted as in CSV.
+Numbers are written with a point.
 
 A column is the parameter of the family with exactly that name. A few built-in parameters are also known by their Russian and
 English captions (section area, rough width and height, type comments, description). The type of a row is the current (saved)
@@ -208,7 +209,7 @@ family keeps its saved value, and a row that moves what it measures is refused. 
 
 | Code | Meaning |
 |---|---|
-| `catalog-column` | A column names several parameters, or none and may still reach the geometry or be misread from its code page. Or its type is not that of the parameter or its unit does not measure that type. Every row is refused. |
+| `catalog-column` | A column name is outside ASCII in an unverified code page, names several parameters, or names none but may still reach the geometry. Or its type is not that of the parameter or its unit does not measure that type. Every row is refused. |
 | `catalog-value` | A cell of the row is not understood: not a number, neither 1 nor 0 for a yes or no, no single element of that name, empty where the family reads the value, or an element name or shaping text whose code page is not known. A number is too large to be stored, converted from the cell or given by a formula. Or the row has no name, another number of cells than the header, or the name of an earlier row that differs: Revit loads the first. |
 
 The formulas refuse with their own codes: for every row where the family's formulas are not read or do not give the saved type

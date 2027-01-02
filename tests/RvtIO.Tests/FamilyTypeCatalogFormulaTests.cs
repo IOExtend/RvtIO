@@ -125,14 +125,14 @@ public sealed partial class ParameterFormulaEvaluatorTests
         Assert.Equal("catalog-column", Assert.Single(Passed(catalogue, -1001, stored: true).Rows).Refusal?.Code);
     }
 
-    // In an 8-bit text that may be in another code page a name outside ASCII is not said to name nothing. A Cyrillic column
-    // shows the code page only where it is exactly a name or a caption.
+    // An 8-bit heading outside ASCII does not establish its own encoding, even where a known caption matches.
     [Theory]
     [InlineData("Grцяe##OTHER##", false, true)]
     [InlineData("Grцяe##OTHER##", true, false)]
     [InlineData("Other##OTHER##", true, true)]
     [InlineData("Прочее##OTHER##", true, false)]
-    [InlineData("Grцяe##OTHER##,Описание##OTHER##", true, true)]
+    [InlineData("Grцяe##OTHER##,Описание##OTHER##", true, false)]
+    [InlineData("Grцяe##OTHER##,Описание##OTHER##", false, true)]
     [InlineData("Grцяe##OTHER##,Прочее##OTHER##", true, false)]
     public void AColumnOutsideAsciiOfAnUnsureCodePageIsNotPassedOver(string columns, bool eightBit, bool built)
     {
@@ -606,41 +606,51 @@ public sealed partial class ParameterFormulaEvaluatorTests
     }
 
     [Theory]
-    [InlineData(true, "é", null)]
-    [InlineData(false, "é", 7.0)]
-    [InlineData(false, "plain", 9.0)]
-    public void ATextLookupCellNeedsAKnownEncodingEvenIfItLooksLikeTheSavedText(bool legacy, string cell, double? expected)
+    [InlineData(true, false, "é", null)]
+    [InlineData(true, true, "é", null)]
+    [InlineData(false, true, "é", 7.0)]
+    [InlineData(false, false, "é", 7.0)]
+    [InlineData(false, false, "plain", 9.0)]
+    public void ATextLookupCellNeedsAKnownEncodingEvenIfItLooksLikeTheSavedText(bool legacy, bool heading, string cell, double? expected)
     {
         var (walk, root) = Tree(Call(21, new Str("sizes"), new Str("Width"), new Num(3), new Ref(In)));
         var formulas = new FamilyFormulas(Walker, walk, new Dictionary<long, FamilyFormulas.Row>
         {
             [In] = new(In, StorageType.String, null, false, new(Text: "й")) { Name = "Caption" },
             [Out] = new(Out, StorageType.Double, root, false, new(4)) { Name = "Width" },
+            [201] = new(201, StorageType.Integer, null, false, new(1)) { Name = "Étage" },
+            [202] = new(202, StorageType.Integer, null, false, new(2)) { Name = "Йtage" },
         }, [new("sizes", ["Name", "Key", "Width"], [["one", "й", 4.0], ["two", "é", 7.0], ["three", "plain", 9.0]])]);
         var saved = new RvtFamilyType("saved",
         [
             new() { Id = In, StorageType = StorageType.String, Value = "й" },
             new() { Id = Out, StorageType = StorageType.Double, Value = 4.0 },
+            new() { Id = 201, StorageType = StorageType.Integer, Value = 1 },
+            new() { Id = 202, StorageType = StorageType.Integer, Value = 2 },
         ]);
         var encoding = legacy ? System.Text.CodePagesEncodingProvider.Instance.GetEncoding(1252)! : System.Text.Encoding.UTF8;
-        var (table, error) = FamilyTypeCatalog.Parse(encoding.GetBytes($",Caption##OTHER##\nnew, {cell} \t"));
+        string columns = heading ? ",Caption##OTHER##,Étage##OTHER##" : ",Caption##OTHER##";
+        var (table, error) = FamilyTypeCatalog.Parse(encoding.GetBytes($"{columns}\nnew, {cell} \t{(heading ? ",8" : "")}"));
         Assert.Null(error);
         Assert.Equal(legacy, table!.EightBit);
+        if (heading) Assert.Equal(legacy ? "Йtage" : "Étage", table.Columns[1].Name);
         Assert.Equal(legacy ? " й \t" : $" {cell} \t", Assert.Single(table.Rows).Cells[0]);
 
         var made = FamilyTypeCatalog.Synthesize(table, FamilyTypeCatalogTests.Types(saved), formulas, [], null, id => (int)id, key => key);
 
-        Assert.Null(made.Error);
         var row = Assert.Single(made.Rows);
         if (expected is double width)
         {
+            Assert.Null(made.Error);
             Assert.Null(row.Refusal);
             Assert.Equal(cell, Given(made, In));
             Assert.Equal(width, Given(made, Out));
+            Assert.Equal(heading ? 8 : 1, Given(made, 201));
+            Assert.Equal(2, Given(made, 202));
         }
         else
         {
-            Assert.Equal("catalog-value", row.Refusal?.Code);
+            Assert.Equal(heading ? "catalog-column" : "catalog-value", row.Refusal?.Code);
             Assert.Contains("code page", row.Refusal!.Detail);
             Assert.Null(row.Type);
             Assert.Empty(made.Added);
@@ -648,9 +658,10 @@ public sealed partial class ParameterFormulaEvaluatorTests
     }
 
     [Theory]
-    [InlineData("Key", "catalog-value")]
-    [InlineData("Ключ", null)]
-    public void AColumnNameInCyrillicShowsTheCodePageOfAnEightBitText(string column, string? refused)
+    [InlineData("Key", false, "catalog-value")]
+    [InlineData("Ключ", false, "catalog-column")]
+    [InlineData("Ключ", true, null)]
+    public void ACyrillicHeadingNeedsUnicode(string column, bool unicode, string? refused)
     {
         var (walk, root) = Tree(Looked("word"));
         var formulas = new FamilyFormulas(Walker, walk, new Dictionary<long, FamilyFormulas.Row>
@@ -660,9 +671,10 @@ public sealed partial class ParameterFormulaEvaluatorTests
         }, [new("sizes", ["", "type", "word"], [["1", "a", "first"]])]);
         static Parameter Text(int id, string value) => new() { Id = id, StorageType = StorageType.String, Value = value };
         var types = FamilyTypeCatalogTests.Types(new RvtFamilyType("saved", [Text(1, "none"), Text(9, "нет")]));
-        var (table, _) = FamilyTypeCatalog.Parse(System.Text.Encoding.UTF8.GetBytes($",{column}##OTHER##\nnew,нет"));
+        var encoding = unicode ? System.Text.Encoding.UTF8 : System.Text.CodePagesEncodingProvider.Instance.GetEncoding(1251)!;
+        var (table, _) = FamilyTypeCatalog.Parse(encoding.GetBytes($",{column}##OTHER##\nnew,нет"));
 
-        var made = FamilyTypeCatalog.Synthesize(table! with { EightBit = true }, types, formulas, [], null, id => (int)id, key => key);
+        var made = FamilyTypeCatalog.Synthesize(table!, types, formulas, [], null, id => (int)id, key => key);
 
         Assert.Equal(refused, Assert.Single(made.Rows).Refusal?.Code);
     }
