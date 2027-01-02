@@ -333,15 +333,18 @@ public sealed partial class ParameterFormulaEvaluatorTests
     [InlineData(true, "underdetermined")]
     [InlineData(false, "underdetermined")]
     [InlineData(true, null)]
+    [InlineData(false, null)]
     public void RowsWithNearKeysThatDisagreeAreNotOrderedByTheFirst(bool nearFirst, string? code)
     {
         var near = new object[] { "one", 1000000000.0, 4.0 };
         var exact = new object[] { "two", 1000000001.0, code == null ? 4.0 : 7.0 };
-        IReadOnlyList<IReadOnlyList<object>> rows = nearFirst ? [near, exact] : [exact, near];
+        var duplicate = new object[] { "three", 1000000000.0, 7.0 };
+        IReadOnlyList<IReadOnlyList<object>> rows = nearFirst ? [near, duplicate, exact] : [exact, near, duplicate];
         var formula = Call(21, new Str("sizes"), new Str("Width"), new Num(3), new Ref(In));
         var (made, _) = Formulated(formula, 1, 3, "1000000001", tables: [new("sizes", ["Name", "Key", "Width"], rows)]);
 
         Assert.Equal(code, Assert.Single(made.Rows).Refusal?.Code);
+        if (code == null) Assert.Equal(4.0, Given(made, Out));
     }
 
     // A key that is huge is compared as a number too: only the row of its own size is that size.

@@ -486,9 +486,13 @@ internal sealed class FamilyFormulas
             // Rows with identical keys are the same size listed twice, and Revit takes the first of them. A row with a near key
             // is not ordered against the others by anything read here, so it must give the same value as the chosen row.
             var chosen = rows[0];
-            var chosenKeys = chosen.Skip(1).Take(keys.Length).ToArray();
-            if (rows.Any(row => !Equals(row[column], chosen[column]) && !row.Skip(1).Take(keys.Length).SequenceEqual(chosenKeys)))
-                throw new Refused("underdetermined", $"row of {tableName} for {Keys()}");
+            if (rows.Count > 1)
+            {
+                var seen = new HashSet<IReadOnlyList<object>>(EqualityComparer<IReadOnlyList<object>>.Create(SameKeys, KeyHash));
+                foreach (var row in rows)
+                    if (seen.Add(row) && !Equals(row[column], chosen[column]))
+                        throw new Refused("underdetermined", $"row of {tableName} for {Keys()}");
+            }
             return chosen[column] switch
             {
                 double result => double.IsNaN(result) ? throw Unsupported("size table column " + columnName + " in a unit that is not known")
@@ -498,6 +502,21 @@ internal sealed class FamilyFormulas
                 string written when table.Kinds?[column] == ColumnKind.Text && table.Rows.All(row => row[column] is string) => new(Text: written),
                 _ => throw new Refused("underdetermined", $"row of {tableName} for {Keys()}"),
             };
+
+            bool SameKeys(IReadOnlyList<object>? left, IReadOnlyList<object>? right)
+            {
+                if (left == null || right == null) return left == right;
+                for (int i = 1; i <= keys.Length; i++)
+                    if (!Equals(left[i], right[i])) return false;
+                return true;
+            }
+
+            int KeyHash(IReadOnlyList<object> row)
+            {
+                var hash = new HashCode();
+                for (int i = 1; i <= keys.Length; i++) hash.Add(row[i]);
+                return hash.ToHashCode();
+            }
         }
 
         int Child(int parent, string key) => ParameterFormulaEvaluator.ChildSlot(FieldOf(parent, key), _walk);
