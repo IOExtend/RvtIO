@@ -383,11 +383,11 @@ internal static class FamilyTypeCatalog
                 else if (held.StorageType == StorageType.String)
                 {
                     value = cell;
-                    // Such a text is not known, unless it is the one the saved type stores.
-                    if (codePageUnsure && Foreign(cell) && cell != held.Value as string)
+                    // Matching the saved text under the assumed code page does not establish the shaping value.
+                    if (codePageUnsure && Foreign(cell))
                     {
                         if (Shapes(target.Key)) return No($"{name}: the code page of \"{cell}\" is not known");
-                        value = null;
+                        if (cell != held.Value as string) value = null;
                     }
                 }
                 else

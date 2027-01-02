@@ -603,7 +603,49 @@ public sealed partial class ParameterFormulaEvaluatorTests
     }
 
     [Theory]
-    [InlineData("Key", "unsupported-construct")]
+    [InlineData(true, "é", null)]
+    [InlineData(false, "é", 7.0)]
+    [InlineData(false, "plain", 9.0)]
+    public void ATextLookupCellNeedsAKnownEncodingEvenIfItLooksLikeTheSavedText(bool legacy, string cell, double? expected)
+    {
+        var (walk, root) = Tree(Call(21, new Str("sizes"), new Str("Width"), new Num(3), new Ref(In)));
+        var formulas = new FamilyFormulas(Walker, walk, new Dictionary<long, FamilyFormulas.Row>
+        {
+            [In] = new(In, StorageType.String, null, false, new(Text: "й")) { Name = "Caption" },
+            [Out] = new(Out, StorageType.Double, root, false, new(4)) { Name = "Width" },
+        }, [new("sizes", ["Name", "Key", "Width"], [["one", "й", 4.0], ["two", "é", 7.0], ["three", "plain", 9.0]])]);
+        var saved = new RvtFamilyType("saved",
+        [
+            new() { Id = In, StorageType = StorageType.String, Value = "й" },
+            new() { Id = Out, StorageType = StorageType.Double, Value = 4.0 },
+        ]);
+        var encoding = legacy ? System.Text.CodePagesEncodingProvider.Instance.GetEncoding(1252)! : System.Text.Encoding.UTF8;
+        var (table, error) = FamilyTypeCatalog.Parse(encoding.GetBytes($",Caption##OTHER##\nnew, {cell} \t"));
+        Assert.Null(error);
+        Assert.Equal(legacy, table!.EightBit);
+        Assert.Equal(legacy ? " й \t" : $" {cell} \t", Assert.Single(table.Rows).Cells[0]);
+
+        var made = FamilyTypeCatalog.Synthesize(table, FamilyTypeCatalogTests.Types(saved), formulas, [], null, id => (int)id, key => key);
+
+        Assert.Null(made.Error);
+        var row = Assert.Single(made.Rows);
+        if (expected is double width)
+        {
+            Assert.Null(row.Refusal);
+            Assert.Equal(cell, Given(made, In));
+            Assert.Equal(width, Given(made, Out));
+        }
+        else
+        {
+            Assert.Equal("catalog-value", row.Refusal?.Code);
+            Assert.Contains("code page", row.Refusal!.Detail);
+            Assert.Null(row.Type);
+            Assert.Empty(made.Added);
+        }
+    }
+
+    [Theory]
+    [InlineData("Key", "catalog-value")]
     [InlineData("Ключ", null)]
     public void AColumnNameInCyrillicShowsTheCodePageOfAnEightBitText(string column, string? refused)
     {
