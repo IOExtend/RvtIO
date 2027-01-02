@@ -8,6 +8,33 @@ namespace RvtIO.Tests;
 public class FaceIndexListTests
 {
     [Fact]
+    public void SharedShellTopologyDistinguishesInteriorFaceSlots()
+    {
+        var shared = new GeometryData.SharedTopology();
+        var field = typeof(GeometryData.SharedTopology).GetField("solids", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        var pool = (System.Collections.Concurrent.ConcurrentDictionary<List<GeoBrepSolid>, List<GeoBrepSolid>>)field!.GetValue(shared)!;
+        static GeometryData Shell(FaceIndexList faces) => new() { BrepSolids = [new() { IsClosed = true, FaceIndices = faces }] };
+        var run = Shell(FaceIndexList.Run(0, 16));
+        var asList = Shell(FaceIndexList.FromList(Enumerable.Range(0, 16).ToList()));
+        shared.Share(run);
+        shared.Share(asList);
+        Assert.Same(run.BrepSolids, asList.BrepSolids);
+
+        var hashes = new HashSet<int>();
+        for (int i = 0; i < 1024; i++)
+        {
+            var faces = FaceIndexList.Run(0, 16);
+            faces[14] = 16 + i;
+            var shell = Shell(faces);
+            hashes.Add(pool.Comparer.GetHashCode(shell.BrepSolids!));
+            shared.Share(shell);
+            Assert.Same(faces, shell.BrepSolids![0].FaceIndices);
+        }
+        // Check bucket diversity rather than machine-dependent elapsed times.
+        Assert.True(hashes.Count > 1000, $"Only {hashes.Count} distinct hashes for 1024 shells.");
+    }
+
+    [Fact]
     public void ARunIsReadLikeAList()
     {
         var run = FaceIndexList.Run(5, 4);

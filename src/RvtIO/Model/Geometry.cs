@@ -274,8 +274,7 @@ namespace RvtIO.Model
         {
             internal readonly RvtIO.Internal.SharedArrays Markers = new();
             private readonly System.Collections.Concurrent.ConcurrentDictionary<List<GeoBrepSolid>, List<GeoBrepSolid>> solids = new(
-                Content<List<GeoBrepSolid>, GeoBrepSolid>((x, y) => x.IsClosed == y.IsClosed && x.FaceIndices.SequenceEqual(y.FaceIndices),
-                    solid => HashCode.Combine(solid.IsClosed, solid.FaceIndices.Count, solid.FaceIndices.Count > 0 ? solid.FaceIndices[^1] : 0)));
+                Content<List<GeoBrepSolid>, GeoBrepSolid>((x, y) => x.IsClosed == y.IsClosed && x.FaceIndices.SequenceEqual(y.FaceIndices), SolidHash));
             private readonly System.Collections.Concurrent.ConcurrentDictionary<List<RvtIO.Parsing.MeshNodeMeasure>, List<RvtIO.Parsing.MeshNodeMeasure>> measures = new(
                 Content<List<RvtIO.Parsing.MeshNodeMeasure>, RvtIO.Parsing.MeshNodeMeasure>((x, y) => x.Node == y.Node && Same(x.Area, y.Area)
                     && Same(x.Volume, y.Volume) && ReferenceEquals(x.SourceFaces, y.SourceFaces), item => HashCode.Combine(item.Node, item.Area, item.Volume)));
@@ -292,6 +291,27 @@ namespace RvtIO.Model
                 if (body.BrepSolids is { Count: > 0 } own) body.BrepSolids = solids.GetOrAdd(own, own);
                 if (body.NodeMeasures is { Count: > 0 } measured) body.NodeMeasures = measures.GetOrAdd(measured, measured);
                 if (body.sceneMeshNodes is { Length: > 0 } facts) body.sceneMeshNodes = nodes.GetOrAdd(facts, facts);
+            }
+
+            private static int SolidHash(GeoBrepSolid solid)
+            {
+                var faces = solid.FaceIndices;
+                int count = faces.Count;
+                int first = count == 0 ? 0 : faces[0];
+                var code = new HashCode();
+                code.Add(solid.IsClosed);
+                code.Add(count);
+                code.Add(first);
+                // Encode deviations from the implied run. A list with the same indices as a run must hash identically.
+                if (!faces.IsRun)
+                    for (int i = 1; i < count; i++)
+                    {
+                        int face = faces[i];
+                        if (face == unchecked(first + i)) continue;
+                        code.Add(i);
+                        code.Add(face);
+                    }
+                return code.ToHashCode();
             }
 
             // 0 and -0 are two numbers here.
