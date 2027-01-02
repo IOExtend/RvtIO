@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using RvtIO.BuiltIns;
 
 namespace RvtIO.Families;
@@ -489,16 +490,40 @@ internal sealed record FamilyRecords(IReadOnlyList<FamilyDimensionRecord> Dimens
     IReadOnlyList<FamilyAngularDimension>? AngularDimensions = null, IReadOnlySet<int>? UndrawnForms = null,
     IReadOnlySet<int>? Imports = null, IReadOnlyList<FamilySweepRecord>? Sweeps = null)
 {
+    // A record copied with different planes or associations must not reuse the original result.
+    private static readonly ConditionalWeakTable<FamilyRecords, LevelOffsets> OffsetCache = new();
+
+    private sealed class LevelOffsets(FamilyRecords records)
+    {
+        public Dictionary<int, long?> Parameters { get; } = records.Associations
+            .Where(association => association.ElementPropertyId == (long)BuiltInParameter.INSTANCE_FREE_HOST_OFFSET_PARAM)
+            .GroupBy(association => association.ElementId)
+            .ToDictionary(group => group.Key, group => group.Count() == 1 ? (long?)group.First().FamilyParameterId : null);
+
+        public Lazy<double?> Height { get; } = new(() =>
+        {
+            double? height = null;
+            foreach (var plane in records.Planes)
+            {
+                if (plane.ClassName != "Level" || plane.Origin.Length != 3) continue;
+                double elevation = plane.Origin[2];
+                if (height is double known && !known.Equals(elevation)) return null;
+                height = elevation;
+            }
+            return height;
+        });
+    }
+
     /// <summary>Whether a parameter gives how far above its level an instance that stands on no element is. The level is known
     /// only where every level of the document is at one height.</summary>
     public bool OffsetFromLevel(FamilyInstanceRecord instance, out long parameter, out double level)
     {
         (parameter, level) = (0, 0);
-        var given = Associations.Where(association => association.ElementId == instance.Id
-            && association.ElementPropertyId == (long)BuiltInParameter.INSTANCE_FREE_HOST_OFFSET_PARAM).ToList();
-        var heights = Planes.Where(plane => plane.ClassName == "Level" && plane.Origin.Length == 3).Select(plane => plane.Origin[2]).Distinct().ToList();
-        if (instance.HostId > 0 || instance.Pinned || given is not [var only] || heights is not [var height]) return false;
-        (parameter, level) = (only.FamilyParameterId, height);
+        if (instance.HostId > 0 || instance.Pinned) return false;
+        var offsets = OffsetCache.GetValue(this, static records => new(records));
+        if (!offsets.Parameters.TryGetValue(instance.Id, out long? given) || given is not long id || offsets.Height.Value is not double height)
+            return false;
+        (parameter, level) = (id, height);
         return true;
     }
 
