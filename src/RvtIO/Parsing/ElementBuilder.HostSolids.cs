@@ -9,6 +9,7 @@ namespace RvtIO.Parsing;
 internal static partial class ElementBuilder
 {
     private const ushort CutoutStepClassId = 4137;
+    private const double SlabLevelTolerance = 1e-6;
 
     /// <summary>The volume of a framing member or column at the Medium detail level, where its section can differ from the drawn one.
     /// That level comes from the decoded blocks, which are at hand only while the element is built.</summary>
@@ -176,7 +177,8 @@ internal static partial class ElementBuilder
             if (!ElementMeshes.IsDrawnFace(face.DisplayFace, dropUntaken)) continue;
             if (!face.PlaneSurface || face.CurvedSurface || BrepMeasures.FaceUnitNormal(face) is not { } normal) return null;
             if (Math.Abs(normal[2]) <= 1e-7) continue;
-            if (Math.Abs(normal[2]) > 1 - 1e-7 || face.InnerVertices is { Count: > 0 } || face.OuterVertices is not { Count: >= 3 } loop
+            if (face.InnerVertices is { Count: > 0 } || face.OuterVertices is not { Count: >= 3 } loop
+                || Math.Abs(normal[2]) > 1 - 1e-7 && IsLevelCap(face)
                 || BrepMeasures.NetFaceArea(face) is not { } area) return null;
             double perimeter = 0;
             for (int i = 0; i < loop.Count; i++)
@@ -264,7 +266,6 @@ internal static partial class ElementBuilder
         bool dropUntaken = geometry.GhostNodes is not { Count: > 0 } && geometry.HasTakenFaceNode;
         HashSet<int>? undrawn = null;
         var caps = new HashSet<int>();
-        const double levelTolerance = 1e-6;
         bool curved = false;
         for (int index = 0; index < faces.Count; index++)
         {
@@ -284,11 +285,7 @@ internal static partial class ElementBuilder
             if (Math.Abs(normal[2]) > 1 - 1e-7)
             {
                 // A long slab can have a near-vertical normal even though its cap rises appreciably.
-                double min = double.PositiveInfinity, max = double.NegativeInfinity;
-                ExtendZ(face.OuterVertices!, ref min, ref max);
-                if (face.InnerVertices is { } holes)
-                    foreach (var hole in holes) ExtendZ(hole, ref min, ref max);
-                if (!(max - min <= levelTolerance)) return null;
+                if (!IsLevelCap(face)) return null;
                 caps.Add(index);
             }
             // A slab with a tilted face is shaped or sloped: Revit measures some of those by their top face, not by their solid.
@@ -313,7 +310,7 @@ internal static partial class ElementBuilder
             // With vertical sides and exactly two cap levels, any upper cap faces up and any lower cap faces down,
             // regardless of subdivision or winding. Only stepping needs a ray through each face.
             double lowerCap = own.Min(CapElevation), upperCap = own.Max(CapElevation);
-            bool twoLevels = upperCap > lowerCap + levelTolerance
+            bool twoLevels = upperCap > lowerCap + SlabLevelTolerance
                 && own.All(index => CapElevation(index) == lowerCap || CapElevation(index) == upperCap);
             List<GeoFace>? steppedCaps = null;
             if (!twoLevels)
@@ -362,13 +359,7 @@ internal static partial class ElementBuilder
             double min = double.MaxValue, max = double.MinValue;
             foreach (var face in side)
                 ExtendZ(face.OuterVertices!, ref min, ref max);
-            return max - min <= levelTolerance ? max : null;
-        }
-
-        static void ExtendZ(List<double[]> loop, ref double min, ref double max)
-        {
-            foreach (var point in loop)
-                (min, max) = (Math.Min(min, point[2]), Math.Max(max, point[2]));
+            return max - min <= SlabLevelTolerance ? max : null;
         }
 
         static double? LoopLength(List<double[]>? loop)
@@ -382,6 +373,21 @@ internal static partial class ElementBuilder
             }
             return length;
         }
+    }
+
+    private static bool IsLevelCap(GeoFace face)
+    {
+        double min = double.PositiveInfinity, max = double.NegativeInfinity;
+        ExtendZ(face.OuterVertices!, ref min, ref max);
+        if (face.InnerVertices is { } holes)
+            foreach (var hole in holes) ExtendZ(hole, ref min, ref max);
+        return max - min <= SlabLevelTolerance;
+    }
+
+    private static void ExtendZ(List<double[]> loop, ref double min, ref double max)
+    {
+        foreach (var point in loop)
+            (min, max) = (Math.Min(min, point[2]), Math.Max(max, point[2]));
     }
 
     /// <summary>Whether a horizontal face of a solid whose other faces are vertical looks up: an even number of its horizontal faces

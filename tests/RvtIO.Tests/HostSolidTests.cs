@@ -299,11 +299,11 @@ public class HostSolidTests
 
     // A floor that is one plate tilted along X: caps 10 x 4 in plan, one foot apart vertically.
     private static Element SlopedFloor(bool opening = false, bool shaped = false, bool? cutout = false, bool smallerCap = false,
-        bool curvedSide = false)
+        bool curvedSide = false, double slope = 0.1)
     {
         var geometry = Box(10, 4, 1, volume: 40);
         foreach (var face in geometry.Faces)
-            foreach (var point in face.OuterVertices!) point[2] += 0.1 * point[0];
+            foreach (var point in face.OuterVertices!) point[2] += slope * point[0];
         if (opening)
             foreach (int cap in new[] { 0, 1 })
                 geometry.Faces[cap].InnerVertices = [[[4, 1, cap + 0.4], [4, 3, cap + 0.4], [6, 3, cap + 0.6], [6, 1, cap + 0.6]]];
@@ -311,18 +311,22 @@ public class HostSolidTests
         if (smallerCap)
             foreach (var point in geometry.Faces[1].OuterVertices!) (point[0], point[2]) = (0.9 * point[0], point[2] - 0.01 * point[0]);
         if (curvedSide) geometry.Faces[^1].CurvedSurface = true;
-        return Measure("Floor", geometry, cutout: cutout, typeLayers: 1 / Math.Sqrt(1.01));
+        return Measure("Floor", geometry, cutout: cutout, typeLayers: 1 / Math.Sqrt(1 + slope * slope));
     }
 
-    [Fact]
-    public void SlopedFloorHasVolumeAreaAndItsPerimeterInPlan()
+    [Theory]
+    [InlineData(0d)]
+    [InlineData(0.00025)]
+    [InlineData(0.1)]
+    public void SlopedFloorHasVolumeAreaAndItsPerimeterInPlan(double slope)
     {
-        var sizes = SlopedFloor().SolidSizes!;
+        var sizes = SlopedFloor(slope: slope).SolidSizes!;
 
-        Assert.Equal((40d, Math.Round(40 * Math.Sqrt(1.01), 6)), Round(sizes.Volume, sizes.Area));
+        Assert.Equal(40, sizes.Volume);
+        Assert.Equal(40 * Math.Sqrt(1 + slope * slope), sizes.Area!.Value, 9);
         Assert.Equal(28, sizes.Perimeter!.Value, 6);
-        Assert.NotNull(sizes.Thickness);
-        Assert.Null(sizes.Top);
+        Assert.Equal(1 / Math.Sqrt(1 + slope * slope), sizes.Thickness!.Value, 9);
+        Assert.Equal(slope == 0 ? 1d : null, sizes.Top);
     }
 
     [Theory]
@@ -343,10 +347,12 @@ public class HostSolidTests
     public void SlopedFloorThatIsNoPlateHasNoArea(bool smallerCap, bool curvedSide) =>
         Assert.Null(SlopedFloor(smallerCap: smallerCap, curvedSide: curvedSide).SolidSizes?.Area);
 
-    [Fact]
-    public void SlopedFloorQuantitiesAreListedForRevit2022Only()
+    [Theory]
+    [InlineData(0.00025)]
+    [InlineData(0.1)]
+    public void SlopedFloorQuantitiesAreListedForRevit2022Only(double slope)
     {
-        var floor = SlopedFloor();
+        var floor = SlopedFloor(slope: slope);
         string[] Listed(string release) => new SceneParameters(RvtDocument.FromInfo(new RevitFileInfo { Elements = [floor], Metadata = new() { RevitVersion = release } }))
             .Read(floor, isType: false).Select(property => property.Name).Where(name => name is "Volume" or "Area" or "Perimeter" or "Thickness").ToArray();
 
