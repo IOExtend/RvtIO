@@ -45,6 +45,8 @@ internal sealed record CutterOptions
     /// <summary>A parameter of the host gives how high above its level the first instance stands.</summary>
     public bool Raised { get; init; }
 
+    public double? LevelHeight { get; init; }
+
     /// <summary>The faces the file stores for the void of the loaded family; the box the void is when null.</summary>
     public Func<List<GeoFace>, List<GeoFace>>? VoidFaces { get; init; }
 
@@ -275,6 +277,10 @@ internal static class CutterWorld
         int[] ids = array ? Members : [Members[0]];
         var records = leaf with
         {
+            Planes = options.LevelHeight is double elevation
+                ? [.. leaf.Planes.Select(plane => plane.ClassName == "Level" ? plane with { ClassName = "RefPlane", Pinned = true } : plane),
+                    new(95, "Level", 0, [0, 0, elevation], [0, 0, 1])]
+                : leaf.Planes,
             Instances = [.. ids.Select((id, index) => new FamilyInstanceRecord(id, SymbolId, SymbolId, [options.Xs[index], options.Y, options.Z],
                 options.MirroredMember == index ? Mirror : Identity, -1, Shown: true))],
             Symbols = [new FamilySymbolRecord(SymbolId, Family, [], new Dictionary<int, FamilyLocalPlane>())],

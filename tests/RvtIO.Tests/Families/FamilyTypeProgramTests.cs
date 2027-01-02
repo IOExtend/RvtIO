@@ -3072,6 +3072,21 @@ public partial class FamilyTypeProgramTests
         Assert.Equal(["", "degenerate-geometry"], codes);
     }
 
+    [SkippableFact]
+    public void ACutUsesTheSignedInstanceOffsetFromANonzeroLevelOnThePageToo()
+    {
+        double[] offsets = [0.25, 1, -0.125];
+        var document = CutterWorld.Document(new CutterOptions { Raised = true, LevelHeight = 0.25 },
+            [.. offsets.Select(offset => CutterWorld.Type(3, raise: offset))]);
+
+        for (int i = 0; i < offsets.Length; i++)
+        {
+            var computed = ElementMeshes.ComputeFamilyType(document, i, smooth: true);
+            Assert.Equal(6 - 1.5 * 0.75 * (2 - (0.25 + offsets[i])), ClosedSolid.Volume(CutterWorld.Drawn(computed)), 1e-9);
+        }
+        Assert.Equal(["", "", ""], AssertSameCut(document));
+    }
+
     // Three members are stored: a type gives fewer, as many, more (the ones beyond stand along the line of the first two), and
     // counts that cannot be extended to are refused before any member is placed.
     [SkippableFact]

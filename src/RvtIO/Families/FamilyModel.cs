@@ -22,7 +22,7 @@ internal enum FamilySlopeFunction
 /// Σ Coefficient·variable = <c>Sign</c>·the value of <c>ParameterId</c> when it is set, otherwise <c>Constant</c>.
 /// <c>SourceElementId</c> is the record of the family the relation comes from. A weak relation, from an unlocked dimension,
 /// holds only what the others leave free, and yields to them; a weak relation that must hold yields only where it holds, or the
-/// type is refused (inconsistent). An offset relation places an end of an extrusion from its sketch plane: its parameter may be
+/// type is refused (inconsistent). An offset relation places an extrusion end or an instance relative to its datum: its parameter may be
 /// below zero, where a labelled dimension may have no length but not less; so may an angle that its label holds.
 /// With a <c>SlopeParameterId</c> the relation is the run of a line along one axis against its run along the other, and the
 /// label of the angle it keeps with a plane gives the slope in each type: the first two terms are the run across, and each of

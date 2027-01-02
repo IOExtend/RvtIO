@@ -5268,7 +5268,8 @@ internal static class FamilyModelBuilder
             }
             if (axis == 2 && !_stands.ContainsKey(instance.Id) && records.OffsetFromLevel(instance, out long offset, out double level))
             {
-                if (_stood.Add(instance.Id)) _equations.Add(new([(node, 1)], offset, 1, level, instance.Id, false));
+                if (_stood.Add(instance.Id))
+                    _equations.Add(new([(node, 1), (Add(level, anchored: true), -1)], offset, 1, 0, instance.Id, false, IsOffset: true));
                 return Root(node);
             }
             if (_stands.ContainsKey(instance.Id))
