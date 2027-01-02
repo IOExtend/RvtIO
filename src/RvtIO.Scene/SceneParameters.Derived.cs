@@ -2,6 +2,7 @@ using System.Globalization;
 using RvtIO.BuiltIns;
 using RvtIO.Compact;
 using RvtIO.Model;
+using RvtIO.Parsing;
 using RvtIO.Writing;
 
 namespace RvtIO.Scene;
@@ -19,7 +20,9 @@ internal sealed partial class SceneParameters
             : InstanceValues(element, recordClass, parameters).Concat(SolidValues(element, recordClass, parameters)).Concat(StairValues(element))
                 .Concat(PanelValues(element)).Concat(AssemblyValues(element)).Concat(ModelSwitch(element, recordClass, parameters))
                 .Concat(PlacementValues(element, parameters)).Concat(WallHeight(element, recordClass, parameters))
-                .Concat(RebarValues(element));
+                .Concat(RebarValues(element)).Concat(BearingWall(element, recordClass, parameters)).Concat(UndefinedSystem(element, recordClass, parameters))
+                .Concat(HostNames(element, recordClass, parameters)).Concat(ElectricalData(element, recordClass))
+                .Concat(MiddleElevation(element, parameters)).Concat(RoofValues(element, recordClass, parameters));
         return values.Concat(CoverValues(element)).Concat(AssemblyDescription(element)).Concat(KeyValues(parameters));
     }
 
@@ -51,6 +54,8 @@ internal sealed partial class SceneParameters
         // The code of a family is listed with each of its types.
         if (family.FamilyOmniClassCode is { } code)
             yield return ((int)BuiltInParameter.OMNICLASS_CODE, Release is 0 or > 2022 ? "Classification Number" : "OmniClass Number", code);
+        if (Release == 2022 && family.FamilyStructuralCodeName is { } standard)
+            yield return ((int)BuiltInParameter.STRUCTURAL_FAMILY_CODE_NAME, "Code Name", standard);
         if ((CompactHeaderCategory.Of(type) ?? type.CategoryId) == (int)BuiltInCategory.OST_LightingFixtures
             && family.FamilyLightSourceBits is int bits && LightSources.TryGetValue(bits, out string? light))
             yield return ((int)BuiltInParameter.FBX_LIGHT_PHOTOMETRICS_FAM, null, light);
@@ -154,6 +159,78 @@ internal sealed partial class SceneParameters
     // BuiltInParameter does not name it.
     private const int CategorizeAs = -1001124;
 
+    /// <summary>A wall with rebar cover settings in use is structural, also where its significance flag is stored off; a structural
+    /// wall is not "Non-bearing". Compared in Revit 2022 only.</summary>
+    private IEnumerable<(int Id, string? Caption, string Text)> BearingWall(Element element, string? recordClass, List<Parameter> parameters)
+    {
+        if (Release != 2022 || recordClass is not ("SWall" or "ArcWall") || !Covers(element).Any(cover => cover.TypeId != -2)
+            || !parameters.Exists(parameter => parameter is { Id: (int)BuiltInParameter.WALL_STRUCTURAL_SIGNIFICANT, Value: 0 } && IsStored(parameter)))
+            yield break;
+        yield return ((int)BuiltInParameter.WALL_STRUCTURAL_SIGNIFICANT, null, "Yes");
+        // The reader puts the flag in place of a usage of 0 or 1; another usage stays.
+        if (parameters.Exists(parameter => parameter is { Id: (int)BuiltInParameter.WALL_STRUCTURAL_USAGE_PARAM, Value: 0 }))
+            yield return ((int)BuiltInParameter.WALL_STRUCTURAL_USAGE_PARAM, null, "Bearing");
+    }
+
+    /// <summary>The "System Type" of a plumbing fixture without a piping system: one without connectors, or whose connectors are in
+    /// none, which leaves the reader the type -1 and an empty system name. Compared in Revit 2022 only.</summary>
+    private IEnumerable<(int Id, string? Caption, string Text)> UndefinedSystem(Element element, string? recordClass, List<Parameter> parameters)
+    {
+        if (Release == 2022 && recordClass == "FamilyInstance"
+            && (CompactHeaderCategory.Of(element) ?? element.CategoryId) == (int)BuiltInCategory.OST_PlumbingFixtures
+            && (element.InstanceHasNoConnectors
+                || parameters.Exists(parameter => parameter is { Id: (int)BuiltInParameter.RBS_PIPING_SYSTEM_TYPE_PARAM, Value: -1 })
+                && parameters.Exists(parameter => parameter is { Id: (int)BuiltInParameter.RBS_SYSTEM_NAME_PARAM, Value: "" })))
+            yield return ((int)BuiltInParameter.RBS_PIPING_SYSTEM_TYPE_PARAM, null, "Undefined");
+    }
+
+    /// <summary>The "Host" of an instance on a level or on a part, and the "Work Plane" on a part. Compared in Revit 2022 only.</summary>
+    private IEnumerable<(int Id, string? Caption, string Text)> HostNames(Element element, string? recordClass, List<Parameter> parameters)
+    {
+        if (Release != 2022 || recordClass != "FamilyInstance") yield break;
+        if (element.AssocSketchPlaneId is > 0 and var ownPlane && IsPart(PlaneDatum(ownPlane)))
+            yield return ((int)BuiltInParameter.SKETCH_PLANE_PARAM, "Work Plane", "Part");
+        if (element.SerializedHostId is not (> 0 and var hostId)
+            || parameters.Exists(parameter => parameter is { Id: (int)BuiltInParameter.INSTANCE_FREE_HOST_PARAM, Value: string })
+            // The categories the reader gives no host text.
+            || element.CategoryId is (int)BuiltInCategory.OST_Columns or (int)BuiltInCategory.OST_StructuralFraming
+                or (int)BuiltInCategory.OST_StructuralColumns) yield break;
+        string? host = null;
+        var category = (BuiltInCategory?)(CompactHeaderCategory.Of(element) ?? element.CategoryId);
+        // Only plumbing fixtures were compared on a level itself, and lighting fixtures on the plane of one.
+        if (category == BuiltInCategory.OST_PlumbingFixtures && LevelName(hostId) is { } direct) host = LevelHost(hostId, direct);
+        else if (IsFaceBased(element) && PlaneDatum(hostId) is int datum)
+        {
+            if (IsPart(datum)) host = "Part";
+            else if (category == BuiltInCategory.OST_LightingFixtures && LevelName(datum) is { } planeLevel) host = LevelHost(datum, planeLevel);
+        }
+        if (host != null) yield return ((int)BuiltInParameter.INSTANCE_FREE_HOST_PARAM, "Host", host);
+
+        string? LevelHost(int level, string name) =>
+            _document.GetElement(level)?.SerializedUiFamilyLabel is { } family ? family + " : " + name : null;
+    }
+
+    /// <summary>A face based family: one with a host template that neither stands alone nor is in place.</summary>
+    private bool IsFaceBased(Element element) => FamilyOf(element) is { UnhostedFamilyIsInPlace: null, FamilyAllowsRawHost: true };
+
+    private int? PlaneDatum(int id) => _document.GetElement(id) is { SketchPlaneDatumId: > 0 and var datum } plane
+        && RecordClass(plane) == "SketchPlane" ? datum : null;
+
+    private bool IsPart(int? id) => id is int part && _document.GetElement(part) is { CategoryId: (int)BuiltInCategory.OST_Parts };
+
+    private string? LevelName(int id) => _document.GetElement(id) is { CategoryId: (int)BuiltInCategory.OST_Levels, Name: { Length: > 0 } name }
+        ? name : null;
+
+    /// <summary>The middle elevation of an MEP curve is the offset of the end it refers to; the reader takes that of the start.
+    /// Compared in Revit 2022 only.</summary>
+    private IEnumerable<(int Id, string? Caption, string Text)> MiddleElevation(Element element, List<Parameter> parameters)
+    {
+        if (Release == 2022 && element.MiddleElevationAtEnd
+            && parameters.Find(parameter => parameter.Id == (int)BuiltInParameter.RBS_END_OFFSET_PARAM) is { HasRevitValue: true, Value: double end }
+            && Length(end) is { } text)
+            yield return ((int)BuiltInParameter.RBS_OFFSET_PARAM, null, text);
+    }
+
     /// <summary>Quantities measured from the solids, where the reader holds no exact value of its own.</summary>
     private IEnumerable<(int Id, string? Caption, string Text)> SolidValues(Element element, string? recordClass, List<Parameter> parameters)
     {
@@ -176,11 +253,14 @@ internal sealed partial class SceneParameters
             "BuildingPad" => BuiltInParameter.BUILDINGPAD_THICKNESS,
             _ => null,
         };
+        // The perimeter of the sketch (RoofValues) stands before the one of the solid.
+        bool sketched = Release is 2022 or 2027 && _document.RawData.RebarStoredValues?.GetValueOrDefault((uint)element.Id)
+            ?.Any(value => value.ParameterId == (int)BuiltInParameter.HOST_PERIMETER_COMPUTED) == true;
         foreach (var (id, caption, value, spec) in new[]
         {
             (BuiltInParameter.HOST_VOLUME_COMPUTED, "Volume", volume, "autodesk.spec.aec:volume"),
             (BuiltInParameter.HOST_AREA_COMPUTED, "Area", sizes.Area, "autodesk.spec.aec:area"),
-            (BuiltInParameter.HOST_PERIMETER_COMPUTED, "Perimeter", sizes.Perimeter, "autodesk.spec.aec:length"),
+            (BuiltInParameter.HOST_PERIMETER_COMPUTED, "Perimeter", sketched ? null : sizes.Perimeter, "autodesk.spec.aec:length"),
             (thickness ?? BuiltInParameter.FLOOR_ATTR_THICKNESS_PARAM, "Thickness", thickness == null ? null : sizes.Thickness, "autodesk.spec.aec:length"),
             // Survey elevations use a different datum, even when the project base point sits at the internal origin.
             (BuiltInParameter.STRUCTURAL_ELEVATION_AT_TOP, "Elevation at Top", recordClass == "Floor" ? sizes.Top : null, "autodesk.spec.aec:length"),
@@ -188,6 +268,7 @@ internal sealed partial class SceneParameters
         })
             if (value is { } amount && !(sizes.Only2022 && Release != 2022 && (id is BuiltInParameter.HOST_AREA_COMPUTED or BuiltInParameter.HOST_PERIMETER_COMPUTED
                     || id == BuiltInParameter.HOST_VOLUME_COMPUTED && recordClass == "Floor"))
+                && !(sizes.PrismArea && Release != 2022 && id == BuiltInParameter.HOST_AREA_COMPUTED)
                 && (showsFine && id == BuiltInParameter.HOST_VOLUME_COMPUTED || !HasExactQuantity(element, recordClass, parameters, id))
                 && Measure(amount, spec) is { } text)
                 yield return ((int)id, caption, text);
@@ -230,6 +311,35 @@ internal sealed partial class SceneParameters
         if (element.SerializedRoomId is > 0 and var roomId && _document.GetElement(roomId) is { } room
             && RoomText(room, BuiltInParameter.ROOM_NAME) is { } name && RoomText(room, BuiltInParameter.ROOM_NUMBER) is { } number)
             yield return ((int)BuiltInParameter.RBS_ELEC_PANEL_LOCATION_PARAM, null, name + " " + number);
+    }
+
+    /// <summary>"Electrical Data" of a lighting fixture: voltage, poles and load of the one connector of its family. Compared in
+    /// Revit 2022 and 2027, with one pole and whole volts and volt-amperes only.</summary>
+    private IEnumerable<(int Id, string? Caption, string Text)> ElectricalData(Element element, string? recordClass)
+    {
+        if (Release is not (2022 or 2027) || recordClass != "FamilyInstance"
+            || (CompactHeaderCategory.Of(element) ?? element.CategoryId) != (int)BuiltInCategory.OST_LightingFixtures
+            || FamilyOf(element) is not { } family
+            || _document.RawData.RebarStoredValues?.GetValueOrDefault((uint)family.Id) is not { } connector) yield break;
+        var type = _document.GetTypeElement(element);
+        if (Driving(BuiltInParameter.RBS_ELEC_NUMBER_OF_POLES) is 1
+            && Driving(BuiltInParameter.RBS_ELEC_VOLTAGE) is double potential and > 0 && Whole(potential, "autodesk.spec.aec.electrical:potential") is { } voltage
+            && Driving(BuiltInParameter.RBS_ELEC_APPARENT_LOAD_PHASE1) is double apparent && Whole(apparent, "autodesk.spec.aec.electrical:apparentPower") is { } load)
+            yield return ((int)BuiltInParameter.RBS_ELECTRICAL_DATA, "Electrical Data", voltage + "/1-" + load);
+
+        object? Driving(BuiltInParameter property)
+        {
+            var stored = connector.FirstOrDefault(value => value.ParameterId == (int)property);
+            if (stored.Type != StorageType.ElementId) return stored.Value;
+            return stored.Value is int driver ? Held(element, driver) ?? (type == null ? null : Held(type, driver)) : null;
+        }
+        static object? Held(Element owner, int id) =>
+            owner.ReadParameters.FirstOrDefault(parameter => parameter.Id == id && parameter.HasRevitValue && IsStored(parameter))?.Value;
+        static string? Whole(double value, string spec)
+        {
+            double shown = value * Units[UnitSchemaEvaluator.DisplayNameKey(spec)].Factor;
+            return shown >= 0 && Math.Abs(shown - Math.Round(shown)) < 1e-6 ? Measure(value, spec) : null;
+        }
     }
 
     private readonly Dictionary<int, double?> _wallLevelElevations = new();
@@ -303,10 +413,22 @@ internal sealed partial class SceneParameters
 
     private IEnumerable<(int Id, string? Caption, string Text)> CoverValues(Element element)
     {
-        foreach (var (id, coverType) in element.RebarCovers ?? [])
+        foreach (var (id, coverType) in Covers(element))
             if (_document.GetElement(coverType) is { Name.Length: > 0, RebarCoverDistance: { } distance } cover && Length(distance) is { } text)
                 yield return (id, null, $"{cover.Name} <{text}>");
     }
+
+    // The walk of the whole record, where the reader made one, over the element walk that can end inside the cover settings.
+    private IEnumerable<(int ParamId, int TypeId)> Covers(Element element)
+    {
+        var whole = _document.RawData.RebarStoredValues?.GetValueOrDefault((uint)element.Id)?
+            .Where(value => IsCover(value.ParameterId) && value.Value is int)
+            .Select(value => (value.ParameterId, (int)value.Value!)).ToList();
+        return whole is { Count: > 0 } ? whole : element.RebarCovers ?? [];
+    }
+
+    private static bool IsCover(int id) =>
+        id is >= (int)BuiltInParameter.CLEAR_COVER and <= (int)BuiltInParameter.CLEAR_COVER_EXTERIOR;
 
     /// <summary>Whether a wall takes its height from what it fills: a cell of a curtain wall, or the opening of a removed door or window.</summary>
     private static bool FillsAnOpening(Element wall) => wall.FillsRemovedOpening

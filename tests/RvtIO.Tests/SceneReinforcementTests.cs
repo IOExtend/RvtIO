@@ -121,6 +121,16 @@ public class SceneReinforcementTests
     }
 
     [Fact]
+    public void AVaryingSetKeepsTheStoredLengthOfItsIncludedBars()
+    {
+        var lengths = RebarReader.ReadHeld(Varying((long)BuiltInParameter.REBAR_ELEM_LENGTH), stepsWhenEmpty: true)[(0, 1)].Values!.IncludedLengths;
+        // the second of the three positions is left out
+        Assert.Equal([90.0, 90.0], lengths);
+        // bars that store no length give none
+        Assert.Null(RebarReader.ReadHeld(Varying(), stepsWhenEmpty: true)[(0, 1)].Values!.IncludedLengths);
+    }
+
+    [Fact]
     public void AVaryingSetWhoseStepsIgnoreItsBarTransformsIsKeptButNotDrawn()
     {
         var bar = RebarReader.ReadHeld(Varying(), stepsWhenEmpty: true)[(0, 1)];
@@ -158,6 +168,193 @@ public class SceneReinforcementTests
         Assert.Empty(RebarReader.ReadHeld(varying));
     }
 
+    [Fact]
+    public void AVaryingSetWhoseBarsAllHoldTheValuesOfTheSetIsOneLength()
+    {
+        static List<Capture> Typed(List<Capture> caps)
+        {
+            for (int i = caps.Count - 1; i >= 0; i--)
+                if (caps[i].Key == "ParamVectorIterator.m_index") caps.Insert(i, Int("ParamVectorIterator.m_ste", 2));
+            return caps;
+        }
+        var same = Varying();
+        for (int i = 0; i < same.Count; i++)
+            if (same[i].Key.EndsWith("m_doubles@0", StringComparison.Ordinal) && same[i].Real != 90)
+                same[i] = Real(same[i].Key, 2);
+        var values = RebarReader.ReadHeld(Typed(same), stepsWhenEmpty: true)[(0, 1)].Values!;
+        Assert.True(values.BarsAlike);
+        Assert.Equal([(100, 2.0)], values.Dimensions);
+        // bars of 2, 3 and 4 feet are not one length
+        var differ = Typed(Varying());
+        differ.Add(Int("RebarInstBase.m_distributionType", 1));
+        Assert.False(RebarReader.ReadHeld(differ, stepsWhenEmpty: true)[(0, 1)].Values!.BarsAlike);
+    }
+
+    [Fact]
+    public void AnArcReachesTheExtremePointsOfItsCircleThatItPasses()
+    {
+        // a half circle above the x axis from (3, 0) to (-1, 0)
+        var arc = new RebarSegment(true, [1, 0, 0], [1, 0, 0], [0, 1, 0], 2, 0, Math.PI);
+        Assert.Equal((-1.0, 3.0), Round(arc.Range(0)));
+        Assert.Equal((0.0, 2.0), Round(arc.Range(1)));
+        var line = new RebarSegment(false, [1, 0, 0], [-1, 0, 0], [0, 0, 0], 0, 0, 4);
+        Assert.Equal((-3.0, 1.0), line.Range(0));
+        static (double, double) Round((double Min, double Max) range) => (Math.Round(range.Min, 9) + 0.0, Math.Round(range.Max, 9));
+    }
+
+    [Theory]
+    [InlineData(0, 1, true)]
+    // a bent sheet
+    [InlineData(1, 1, false)]
+    // a loop of the outline is missing
+    [InlineData(0, 2, false)]
+    public void TheCutSizeOfASheetIsTheBoxAroundItsOutline(int bent, int loops, bool read)
+    {
+        const int identifier = 1, elementId = 2, sheet = 3, loop = 4, curve = 5, line = 6, arc = 7, bend = 8;
+        static SchemaField Field(string name, byte type, byte mods = 0, int? size = null, int? reference = null) =>
+            new(name, type, mods, 0, size, reference, null, null);
+        var schema = new SchemaDocument
+        {
+            Classes =
+            [
+                new(identifier, "Identifier", 0, 2, [Field("m_id64", 11)], []),
+                new(elementId, "ElementId", 0, 1, [Field("m_id", 14, reference: identifier)], []),
+                new(sheet, "FabricSheet", 0, 1, [Field("m_oBendingPolyLine", 14, 1), Field("m_sheetBoundaryCacheInSheetSpace", 14, 0x51)], []),
+                new(loop, "CurveLoop", 0, 1, [Field("m_curves", 14, 0x51)], []),
+                new(curve, "GCurve", 0, 1, [Field("m_endParams", 7, 0x10, 2)], []),
+                new(line, "GLine", curve, 1, [Field("m_origin", 7, 0x10, 3), Field("m_dirVec", 7, 0x10, 3)], []),
+                new(arc, "GArc", curve, 1,
+                    [Field("m_xVec", 7, 0x10, 3), Field("m_yVec", 7, 0x10, 3), Field("m_radius", 7), Field("m_center", 7, 0x10, 3)], []),
+                new(bend, "GPolyLine", 0, 1, [], []),
+            ],
+        };
+        using var stream = new MemoryStream();
+        using var w = new BinaryWriter(stream);
+        void Reals(params double[] values) { foreach (double value in values) w.Write(value); }
+        w.Write((ushort)sheet);
+        if (bent == 0) w.Write(0u);
+        else { w.Write(1u); w.Write((ushort)bend); }
+        w.Write(loops);
+        w.Write(1u); w.Write((ushort)loop);
+        for (int missing = 1; missing < loops; missing++) w.Write(0u);
+        // the loop: a line of 6 along x and a half circle of radius 1 above (3, 1)
+        w.Write(2);
+        w.Write(1u); w.Write((ushort)line);
+        w.Write(1u); w.Write((ushort)arc);
+        Reals(0, 6, 0, 0, 0, 1, 0, 0);
+        Reals(0, Math.PI, 1, 0, 0, 0, 1, 0, 1, 3, 1, 0);
+        byte[] block = stream.ToArray();
+        var walker = new WideBlockWalker(schema, RebarReader.Key, [], captureRootPointers: true);
+        var walk = walker.Run(block, 0, block.Length, sheet);
+        Assert.True(walk.Exact, walk.Error);
+
+        var size = RebarReader.CutSize(walker, walk, RebarReader.ByQueue(walk));
+
+        if (read) Assert.Equal((6.0, 2.0), (Math.Round(size!.Value.Length, 9), Math.Round(size.Value.Width, 9)));
+        else Assert.Null(size);
+    }
+
+    [Theory]
+    [InlineData("2022", "Floors", 1, "Bottom")]
+    [InlineData("2022", "Floors", 0, "Top")]
+    // the sides of a wall have other names
+    [InlineData("2022", "Walls", 1, null)]
+    [InlineData("2022", "Floors", 2, null)]
+    [InlineData("2022", "Floors", null, null)]
+    [InlineData("2024", "Floors", 1, null)]
+    public void ASheetInAFloorListsItsSide(string release, string host, int? location, string? side)
+    {
+        var sheet = Reinforcement(1, "FabricSheet");
+        sheet.SceneReinforcement = new(SheetTypeId: 2, FabricArea: new(2, 1, 1, 1, 0.5, location));
+        var area = Reinforcement(4, "FabricArea");
+        area.SceneReinforcement = new(FabricArea: new(2, 1, 1, 1, 0.5, location));
+        var hosted = new StoredRebarValue[] { new((int)BuiltInParameter.HOST_ID_PARAM, StorageType.ElementId, 3) };
+        foreach (var element in new[] { sheet, area })
+        {
+            var values = Read(new RevitFileInfo
+            {
+                Elements = [element, new Element
+                {
+                    Id = 3, CategoryId = (int)(host == "Floors" ? BuiltInCategory.OST_Floors : BuiltInCategory.OST_Walls),
+                }],
+                Metadata = new() { RevitVersion = release },
+                RebarStoredValues = new Dictionary<uint, IReadOnlyList<StoredRebarValue>> { [(uint)element.Id] = hosted },
+            });
+            Assert.Equal(side, values.GetValueOrDefault("revit:bip:-1017702"));
+        }
+    }
+
+    [Theory]
+    [InlineData("2022", true, 0)]
+    // neither a cut outline nor a layout that was seen
+    [InlineData("2022", false, 1)]
+    [InlineData("2024", true, 0)]
+    public void ASheetListsItsCutSizesAndTheAreasOfItsType(string release, bool cut, int layout)
+    {
+        var sheet = Reinforcement(1, "FabricSheet");
+        sheet.SceneReinforcement = new(SheetTypeId: 2, CutSize: cut ? (10, 5) : null);
+        var type = new Element { Id = 2, Name = "Q257", NativeRootClassName = "FabricSheetType" };
+        var wire = new Element { Id = 3, Name = "D7", NativeRootClassName = "FabricWireType" };
+        static StoredRebarValue Real(int id, double value) => new(id, StorageType.Double, value);
+        static StoredRebarValue Whole(int id, int value) => new(id, StorageType.Integer, value);
+        var values = Read(new RevitFileInfo
+        {
+            Elements = [sheet, type, wire], Metadata = new() { RevitVersion = release },
+            RebarStoredValues = new Dictionary<uint, IReadOnlyList<StoredRebarValue>>
+            {
+                [2] =
+                [
+                    Real(RebarReader.OverallLength, 20), Real(RebarReader.OverallWidth, 10), Real(RebarReader.SheetMass, 50),
+                    Real(-1017613, 0.5), Real(-1017620, 0.25), Whole(RebarReader.MajorLayoutPattern, layout), Whole(RebarReader.MinorLayoutPattern, layout),
+                    Whole(RebarReader.MajorWireType, 3), Whole(RebarReader.MinorWireType, 3), Whole((int)BuiltInParameter.MATERIAL_ID_PARAM, -1),
+                ],
+                [3] = [Real((int)BuiltInParameter.REBAR_BAR_DIAMETER, 0.02)],
+            },
+        });
+        bool measured = release == "2022" && cut;
+        Assert.Equal(measured ? "3048 mm" : null, values.GetValueOrDefault("revit:bip:-1017709"));
+        Assert.Equal(measured ? "1524 mm" : null, values.GetValueOrDefault("revit:bip:-1017710"));
+        Assert.Equal(measured ? "12.5 kg" : null, values.GetValueOrDefault("revit:bip:-1017712"));
+        bool areas = release == "2022" && layout == 0;
+        Assert.Equal(areas ? "1.91511 cm²/m" : null, values.GetValueOrDefault("revit:bip:-1017622"));
+        Assert.Equal(areas ? "3.83023 cm²/m" : null, values.GetValueOrDefault("revit:bip:-1017623"));
+        Assert.Equal(release == "2022" ? "Unassigned" : null, values.GetValueOrDefault("revit:bip:-1017602"));
+    }
+
+    [Fact]
+    public void AFabricAreaNamesOnlyASheetTypeAsItsSheet()
+    {
+        var area = Reinforcement(1, "FabricArea");
+        area.SceneReinforcement = new(FabricArea: new(2, 1, 1, 2, 0.5));
+        var values = Read(new RevitFileInfo
+        {
+            Elements = [area, new Element { Id = 2, Name = "Wall 1", NativeRootClassName = "Wall" }], Metadata = new() { RevitVersion = "2022" },
+        });
+        Assert.False(values.ContainsKey("revit:bip:-1017701"));
+    }
+
+    [Fact]
+    public void ARebarContainerListsTheNameOfItsContainerTypeAlone()
+    {
+        var container = Reinforcement(1, "RebarContainer");
+        container.SceneReinforcement = new(ContainerTypeId: 2);
+        var containerType = Reinforcement(2, "RebarContainerType");
+        containerType.NativeIsSymbol = true;
+        var info = new RevitFileInfo
+        {
+            Elements = [container, containerType],
+            RebarStoredValues = new Dictionary<uint, IReadOnlyList<StoredRebarValue>>
+            {
+                [2] = [new((int)BuiltInParameter.SYMBOL_NAME_PARAM, StorageType.String, "Set")],
+            },
+        };
+        var scene = Scene(info);
+        var listed = Assert.Single(scene.Elements);
+        var type = Assert.Single(scene.PropertySets, set => set.Key == "revit:type" && listed.PropertySetIds.Contains(set.Id));
+        Assert.Contains(type.Properties, property => property.Value.Text == "Set");
+        Assert.DoesNotContain(type.Properties, property => property.Name is "Export Type to IFC" or "Type IfcGUID");
+    }
+
     private static List<Capture> Layer(int face, int direction, bool whole = true)
     {
         List<Capture> caps =
@@ -181,6 +378,13 @@ public class SceneReinforcementTests
         Assert.Null(RebarReader.ReadAreaValues(new() { [-1] = Layer(0, 0, whole: false) }));
         Assert.Null(RebarReader.ReadAreaValues([]));
         Assert.Null(RebarReader.ReadFabricArea([Int("FabricArea.m_fabricSheetTypeId", 4, -1)]));
+        List<Capture> fabric =
+        [
+            Int("FabricArea.m_fabricSheetTypeId", 4, -1), Int("FabricArea.m_lapSplicePosition", 1, -1),
+            Real("FabricArea.m_majorLapSpliceLength", 1), Real("FabricArea.m_minorLapSpliceLength", 1), Real("FabricArea.m_coverOffset", 0.5),
+        ];
+        Assert.Null(RebarReader.ReadFabricArea(fabric)!.Location);
+        Assert.Equal(1, RebarReader.ReadFabricArea([.. fabric, Int("FabricArea.m_fabricLocation", 1, -1)])!.Location);
     }
 
     private static Element Reinforcement(int id, string rootClass) => new()

@@ -1,7 +1,9 @@
 using System.Text;
 using RvtIO.BuiltIns;
+using RvtIO.Meshes;
 using RvtIO.Model;
 using RvtIO.Parsing;
+using RvtIO.Scene;
 using Xunit;
 using Capture = RvtIO.Parsing.WideBlockWalker.Capture;
 using Kind = RvtIO.Parsing.WideBlockWalker.CaptureKind;
@@ -14,9 +16,13 @@ public class ReinforcementRecordTests
     private const int Identifier = 1, ElementId = 2, ElemRec = 3, Header = 4, History = 5, HistoryEntry = 6, PartitionCell = 7, SystemBase = 8,
         System = 9, MemberKey = 10, Member = 11, Numbering = 12, Part = 13, PartNumber = 14, SchemaNumber = 15, HeldElement = 16, Area = 17,
         Sheet = 18, SheetType = 19, ElementBase = 20, Layer = 21, InstanceBase = 22, Instance = 23, Step = 24, Symbol = 25, BarType = 26,
-        HookType = 27, Shape = 28, Rounding = 29, InputMember = 30, Connection = 31, First = 32;
+        HookType = 27, Shape = 28, Rounding = 29, InputMember = 30, Connection = 31, First = 32, Container = 41, Floor = 42,
+        SketchBase = 43, VarSketch = 44, LineRef = 45, CurveElem = 46, CurveDriver = 47, Curve = 48, Line = 49, Slope = 50,
+        ContainerItem = 51, ContainerType = 52;
 
     private static SchemaField Field(string name, byte type, byte mods = 0, int? reference = null) => new(name, type, mods, 0, null, reference, null, null);
+
+    private static SchemaField Fixed(string name, int count) => new(name, 7, 0x10, 0, count, null, null, null);
 
     private static SchemaField Id(string name) => Field(name, 14, 0, ElementId);
 
@@ -58,6 +64,19 @@ public class ReinforcementRecordTests
             new(Rounding, "RebarRoundingDataItem", 0, 1, [Field("m_totalLengthRounding", 7)], []),
             new(InputMember, "InputMemberId", 0, 1, [Id("m_elementId"), Field("m_subelementKey", 4)], []),
             new(Connection, "StructuralConnectionHandler", ElementBase, 1, hasMemberList ? [Field("m_inputMemberIds", 14, 0x50, InputMember)] : [], []),
+            new(40, "FabricWireType", ElementBase, 1, [Field("m_wireDiameter", 7)], []),
+            new(Container, "RebarContainer", ElementBase, 1, [Id("m_rebarContainerTypeId"), Id("m_hostId"), Field("m_item", 14, 2)], []),
+            new(ContainerItem, "RebarContainerItem", 0, 1, [Field("m_value", 7)], []),
+            new(ContainerType, "RebarContainerType", ElementBase, 1, [Field("m_info", 14, 1)], []),
+            new(Floor, "Floor", ElementBase, 1, [], []),
+            new(SketchBase, "SketchBase", ElementBase, 1, [Id("m_userId")], []),
+            new(VarSketch, "VarSketch", SketchBase, 1, [Field("m_lines", 14, 0x50, LineRef)], []),
+            new(LineRef, "ElementIdPlusIndex", 0, 1, [Id("m_elementId")], []),
+            new(CurveElem, "CurveElem", ElementBase, 1, [Field("m_pCurveDriver", 14, 2), Field("m_slope", 14, 0, Slope)], []),
+            new(CurveDriver, "CurveDriver", 0, 1, [Field("m_pCrv", 14, 2), Field("m_pOther", 14, 2)], []),
+            new(Curve, "GCurve", 0, 1, [Fixed("m_endParams", 2)], []),
+            new(Line, "GLine", Curve, 1, [Fixed("m_origin", 3), Fixed("m_dirVec", 3)], []),
+            new(Slope, "SlopeOffsetCurveData", 0, 1, [Field("m_definingCurve", 1), Field("m_angle", 7)], []),
             .. new[] { "Rebar", "ReinforcementSettings", "JoistSystem", "JoistSystemAttr" }
                 .Select((name, index) => new SchemaClass(First + index, name, 0, 1, [], [])),
         ],
@@ -79,7 +98,7 @@ public class ReinforcementRecordTests
         => ReadPartition(Schema(), scene, sceneBars, blocks);
 
     private static ReinforcementData ReadPartition(FileSchema schema, bool scene, bool sceneBars, byte[][] blocks, int skipHeader = 0,
-        bool connections = false, bool framed = true)
+        bool connections = false, bool framed = true, bool useFrames = false)
     {
         using var stream = new MemoryStream();
         using var w = new BinaryWriter(stream);
@@ -96,7 +115,7 @@ public class ReinforcementRecordTests
         }
         byte[][] chunks = [stream.ToArray()];
         return RebarReader.Read([chunks], schema, Enumerable.Range(1, blocks.Length).Select(id => (uint)id).ToHashSet(),
-            framed: connections && framed ? [new(chunks, items, 8)] : null,
+            framed: (connections && framed || useFrames) ? [new(chunks, items, 8)] : null,
             readSceneTables: scene, readSceneBars: sceneBars, readConnections: connections);
     }
 
@@ -209,6 +228,90 @@ public class ReinforcementRecordTests
         Assert.Equal(rounding, set.OwnRounding);
     }
 
+    // A container has no item here and its host no record: its stored type is read all the same.
+    [Theory]
+    [InlineData(true, 72L, 72)]
+    [InlineData(true, -1L, null)]
+    [InlineData(false, 72L, null)]
+    public void AContainerKeepsItsStoredTypeWithoutAHostFrameOrItems(bool scene, long type, int? listed)
+    {
+        var data = Read(scene, Element(Container, w => { w.Write(type); w.Write((long)Host); w.Write(0u); }));
+        Assert.Equal(listed, data.Scene.GetValueOrDefault(1u)?.ContainerTypeId);
+        Assert.Empty(data.Bars);
+    }
+
+    [Theory]
+    [InlineData(false, "Set")]
+    [InlineData(true, "Set")]
+    [InlineData(null, "")]
+    public void AContainerRetainsItsTypeWhenOnlyItsQueuedItemIsUnread(bool? cutItem, string name)
+    {
+        var schema = Schema();
+        var container = Element(Container, w =>
+        {
+            w.Write(2L);
+            if (cutItem is not bool cut) return; // its root is incomplete
+            w.Write((long)Host);
+            w.Write(uint.MaxValue); w.Write((ushort)ContainerItem);
+            if (!cut) w.Write(1.0);
+        });
+        var type = Element(ContainerType, w => { w.Write(1u); w.Write((ushort)Symbol); Name(w, "Set"); });
+        var walk = new WideBlockWalker(schema.Document, RebarReader.Key, []).Run(container, 0, container.Length, Container);
+        Assert.Equal(cutItem.HasValue, walk.RootRead);
+        Assert.Equal(cutItem == false, walk.Exact);
+        var data = ReadPartition(schema, true, true, [container, type], useFrames: true);
+        Assert.Empty(data.Bars);
+        var element = new Element { Id = 1, NativeRootClassName = "RebarContainer", CategoryId = (int)BuiltInCategory.OST_Rebar,
+            SceneReinforcement = data.Scene.GetValueOrDefault(1u) };
+        var symbol = new Element { Id = 2, NativeRootClassName = "RebarContainerType", NativeIsSymbol = true, Name = "Set" };
+        var document = RvtDocument.FromInfo(new RevitFileInfo { Elements = [element, symbol], RebarStoredValues = data.StoredValues });
+        var options = new RvtSceneOptions { ModelKey = "m", IncludeReinforcementMeshes = true };
+        var scene = IOScene.SceneJson.Read(IOScene.SceneJson.Write(RvtSceneReader.Read(document, options).Document));
+        Assert.Equal(name, Assert.Single(scene.Elements).TypeName);
+        Assert.Empty(scene.Instances);
+    }
+
+    [Theory]
+    [InlineData(6L, 1d, false, 20d, "6096 mm")]
+    [InlineData(7L, 1d, true, null, "6096 mm")] // an unresolved positive reference
+    [InlineData(-1L, 1d, true, null, "6096 mm")]
+    [InlineData(0L, 1d, true, null, "6096 mm")]
+    [InlineData(2147483648L, 1d, true, null, "6096 mm")]
+    [InlineData(6L, 0d, false, null, null)]
+    [InlineData(6L, double.NaN, false, null, null)]
+    public void ASketchedFloorRequiresEveryListedLine(long last, double closingDirection, bool fallback, double? perimeter, string? displayed)
+    {
+        // a line of the boundary whose driver holds its curve and another line of 8
+        byte[] Boundary(double length, double x, double y, double dx, double dy) => Element(CurveElem, w =>
+        {
+            w.Write(uint.MaxValue); w.Write((ushort)CurveDriver);
+            w.Write(false); w.Write(0.0);
+            w.Write(uint.MaxValue); w.Write((ushort)Line);
+            w.Write(uint.MaxValue); w.Write((ushort)Line);
+            foreach (double value in (double[])[0, length, x, y, 0, dx, dy, 0, 0, 8, 0, 0, 0, 0, 1, 0]) w.Write(value);
+        });
+        var data = ReadPartition(Schema(), true, false,
+        [
+            Element(Floor, _ => { }),
+            Element(VarSketch, w => { w.Write(1L); w.Write(4); w.Write(3L); w.Write(4L); w.Write(5L); w.Write(last); }),
+            Boundary(4, 0, 0, 1, 0), Boundary(6, 4, 0, 0, 1), Boundary(4, 4, 6, -1, 0), Boundary(6, 0, 6, 0, -closingDirection),
+        ], useFrames: true);
+
+        var stored = data.StoredValues.GetValueOrDefault(1u) ?? [];
+        Assert.Equal(perimeter, (double?)stored.SingleOrDefault(value => value.ParameterId == (int)BuiltInParameter.HOST_PERIMETER_COMPUTED).Value);
+        var floor = new Element { Id = 1, NativeRootClassName = "Floor", CategoryId = (int)BuiltInCategory.OST_Floors,
+            SolidSizes = fallback ? new HostSolidSizes(null, Perimeter: 20) : null };
+        var document = RvtDocument.FromInfo(new RevitFileInfo { Elements = [floor], Metadata = new() { RevitVersion = "2022" },
+            RebarStoredValues = new Dictionary<uint, IReadOnlyList<StoredRebarValue>> { [1] = stored } });
+        var mesh = new TriangleMesh { Positions = [0, 0, 0, 4, 0, 0, 0, 6, 0, 4, 6, 0], Indices = [0, 1, 2, 2, 1, 3],
+            Normals = [0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1] };
+        var meshes = new MeshSet { Elements = [new ElementMesh { ElementId = floor.Id, Meshes = [mesh], Coverage = MeshCoverage.Complete }] };
+        var scene = IOScene.SceneJson.Read(IOScene.SceneJson.Write(RvtSceneReader.Read(document, meshes, new() { ModelKey = "m" }).Document));
+        var product = Assert.Single(scene.Elements);
+        var instance = scene.PropertySets.SingleOrDefault(set => set.Key == "revit:instance" && product.PropertySetIds.Contains(set.Id));
+        Assert.Equal(displayed, instance?.Properties.SingleOrDefault(property => property.Name == "Perimeter")?.Value.Text);
+    }
+
     private static byte[] FabricArea(int host, double cover, params (long Sheet, bool Deleted)[] sheets) =>
         Element(Area, w =>
         {
@@ -240,6 +343,18 @@ public class ReinforcementRecordTests
                 new(RebarReader.OverallLength, StorageType.Double, 20.0), new(RebarReader.MajorWires, StorageType.Integer, 16),
                 new((int)BuiltInParameter.MATERIAL_ID_PARAM, StorageType.ElementId, -1), new StoredRebarValue(RebarReader.SheetMass, StorageType.Double, 56.8),
             ], data.StoredValues[3]);
+    }
+
+    [Theory]
+    [InlineData(0.02, true)]
+    // the unset number of a double, and no diameter
+    [InlineData(1e30, false)]
+    [InlineData(0, false)]
+    public void TheDiameterOfAWireTypeIsKeptForTheAreasOfItsSheetTypes(double diameter, bool kept)
+    {
+        var data = Read(true, Element(40, w => w.Write(diameter)));
+        Assert.Equal(kept ? [new StoredRebarValue((int)BuiltInParameter.REBAR_BAR_DIAMETER, StorageType.Double, diameter)] : Array.Empty<StoredRebarValue>(),
+            data.StoredValues.GetValueOrDefault(1u) ?? []);
     }
 
     [Fact]

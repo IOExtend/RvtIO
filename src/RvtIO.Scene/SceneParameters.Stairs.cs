@@ -99,6 +99,10 @@ internal sealed partial class SceneParameters
         };
         if (ids is not { } id) yield break;
         if (NameOfFamilyType(profile) is { } name) yield return ((int)id.Profile, null, name);
+        // A file read by its own schema keeps the material of a slab edge type in the record of the type only.
+        if (material <= 0 && id.Material == BuiltInParameter.SLAB_EDGE_MATERIAL_PARAM && Release == 2027)
+            material = _document.RawData.RebarStoredValues?.GetValueOrDefault((uint)type.Id)?
+                .FirstOrDefault(value => value.ParameterId == (int)id.Material).Value as int? ?? 0;
         if (material > 0 && NameOfReference(material) is { } text) yield return ((int)id.Material, null, text);
     }
 

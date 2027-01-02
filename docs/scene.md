@@ -231,7 +231,7 @@ reader is left out. By storage type:
 | Storage | Text |
 |---|---|
 | String | The stored text, also an empty one. |
-| Double | The value converted from Revit's internal unit to the unit of its spec, six significant digits (whole from 100000 on), and the unit symbol (`3200.4 mm`). Units: mm, m², m³, °, V, A, VA, W, L/s, kN, cm to cm⁴ for the properties of a section, cm³ for the volume of reinforcement, m²/m, kgf/m, W/(m²·K), % for the slope of a pipe, kN·m for a moment, kg/m for a mass per length, and a plain number without a unit. Left out: a value of any other unit, and a stationing, stationing interval, distance, roughness of a duct, reinforcement area, site angle or rotation, although the reader has a unit for it: its label follows the document's format of the spec, such as a station `1+024.555`, or degrees, minutes and seconds. |
+| Double | The value converted from Revit's internal unit to the unit of its spec, six significant digits (whole from 100000 on), and the unit symbol (`3200.4 mm`). Units: mm, m², m³, °, V, A, VA, W, L/s, kN, cm to cm⁴ for the properties of a section, cm³ for the volume of reinforcement, m²/m, kgf/m, W/(m²·K), % for the slope of a pipe, kN·m for a moment, kg/m for a mass per length, and a plain number without a unit. Left out: a value of any other unit, and a stationing, stationing interval, distance, roughness of a duct, reinforcement area, site angle or rotation (the areas per length of a fabric sheet type, which the reader derives itself, are written in cm²/m), although the reader has a unit for it: its label follows the document's format of the spec, such as a station `1+024.555`, or degrees, minutes and seconds. |
 | Integer | `Yes` or `No`; the number in decimal; for a built-in choice (`Location Line`, `Function`, ...) the text Revit shows, where it is known for the stored number. A parameter defined by the file whose definition is not read is the number. |
 | ElementId | The name of the referenced level, material, phase, pipe segment, pipe schedule or piping system, or of the key schedule row a parameter refers to; `Up to level: <name>` or `Unconnected` for the `Top Constraint` of a wall; `None` for `Phase Demolished`, a connection of a beam or column and a mullion of a curtain wall type; `<By Category>` for a structural material, a pipe segment or a material parameter of the file without a material. The panel and the mullions of a curtain wall type are `<family> : <type>`. The `Profile` of a curtain wall mullion is `<family> : <type>` or `System Mullion Profile: Rectangular` (`Default` without one), and its `Position` is `Perpendicular to Face`; the other position, whose text is not known, is left out. Any other reference is left out, except one whose id in the file does not fit 32 bits, which is that id in decimal. |
 
@@ -252,20 +252,43 @@ is on, else the only level among the elements its header records it regenerates 
 Offset` are the heights of the decoded ends of its drive line above that level. These offsets are not derived for a brace or when
 the stored reference level disagrees with the recovered one.
 
+Names that follow from what the element refers to, for files of Revit 2022:
+
+- A wall with rebar cover settings in use is `Structural` `Yes`, and `Bearing` rather than `Non-bearing`, also where its stored
+  significance flag is off.
+- A plumbing fixture without connectors, or with connectors in no piping system, has the `System Type` `Undefined`.
+- A plumbing fixture on a level has the `Host` `<level family> : <level>`, and a face based lighting fixture on the plane of a
+  level that of the level, without a `Work Plane`. A face based instance on a part has the `Host` `Part`, and an instance whose
+  sketch plane lies on a part the `Work Plane` `Part`.
+- The `Middle Elevation` of a pipe or another MEP curve that refers to its end is the offset of the end.
+- A type lists the `Code Name` its family stores.
+- A wall, a stair and a floor list the rebar covers that all faces of their record agree on.
+- A roof soffit and a railing take the type their own record stores.
+- Rebar sets whose varying bars store their lengths list `Total Bar Length` and `Reinforcement Volume`.
+
 Where the file stores no quantity of a wall, floor, ceiling, building pad, roof, roof soffit, slab edge, framing member or column, the
 scene measures it from the closed solids of the element. `Volume` is omitted when any contributing shell cannot be measured. Sloped and
-shape-edited slabs and curved roofs have none. A framing member or column of Revit 2027 has the volume of the Fine detail level, also in
+shape-edited slabs and curved roofs have none (for floors see below). A framing member or column of Revit 2027 has the volume of the Fine detail level, also in
 place of the stored one; where its solids cannot be measured the stored one stays, which can be that of another level. In other
 releases a member drawn as a placed symbol has none, and one whose shape differs by detail level has the volume of the Medium level in
 Revit 2022 and none in the rest.
 `Area` needs flat faces, and a wall the thickness of its type between two sides: it is the larger side. Taking the larger side
 around a cut requires a decoded drive direction and cut history, and no hole in the sides. A wall with intermediate side planes
-also needs untilted faces and one extreme plane that covers a whole side. `Perimeter` needs a
+also needs untilted faces and an extreme plane that is the larger one and that every intermediate face looks away from (the walls of a
+shaft inside the thickness do not count; an oblique face that is neither an end nor a shaft counts as an intermediate face); without a drive direction it also has to run farther than it is thick. `Perimeter` needs a
 slab without holes that nothing cuts: one whose cut history was not decoded, or holds a cut-out step other than a cleanup join, has
 none. The `Thickness` of a roof is the one of the layers of its type, where they are read. A floor that is one tilted plate of the
 width of its type, without openings or cuts, has its `Volume`, `Area` and the `Perimeter` measured in plan. These floors, and walls with
 only two planes whose sides differ around a cut, were compared in Revit 2022 only and are measured for that release; walls with a third
 plane were compared in Revit 2022 and 2027.
+In files of Revit 2022 a flat fabric sheet lists `Cut Overall Length` and `Cut Overall Width`, the box around its stored cut
+outline, and `Cut Sheet Mass`, the mass per area of its type times that box (only a stored sheet mass). A sheet or fabric area in
+a floor lists its `Location`; the names of the sides in a wall were not compared. A sheet type with the actual spacing layout
+lists its `Major` and `Minor Reinforcement Area`, the section of the wire over the spacing, and one without a material
+`Physical Material Asset` `Unassigned`. A rebar set of varying length whose bars all store the shape dimensions of the set lists
+its length, dimensions, total length and volume; a set whose bars differ lists only the totals above, where its bars store their
+lengths. The totals and dimensions of a rebar container are left out. A rebar container lists its container type, which has no IFC
+rows.
 The `Length` of a mullion is its axis, also where its ends are mitred: every trim path a straight line oblique to it. A mullion with a
 square or lengthwise trim, or another kind of trim, lists none.
 Slab elevations derived from geometry require a project base point at elevation zero. For a stepped slab, the cap-derived values are
@@ -286,6 +309,24 @@ actual number of risers, riser height and tread depth and first tread number; it
 support types. The desired number of risers is not listed: the file holds one count. A stair whose surfaces are not elements
 of their own keeps them itself. Meshes given to `Read(document, meshes, options)` decide what that call lists: those of
 `ElementMeshes.Extract` with default options, which `rvtio --scene` uses too, hold no such stair.
+
+In files of Revit 2022 and 2027 a sketched floor or ceiling lists as `Perimeter` the length of all boundary lines of its sketch:
+openings drawn in the sketch count, opening elements and shafts do not, and it stands before the outline of the solid. A floor
+lists the `Thickness` of the layers of its type (with a variable layer only in Revit 2022, on a floor whose shape is not edited).
+In Revit 2022 a floor whose shape is not edited, or whose type has a variable layer, lists the `Volume` of its closed body also
+where it is tilted or curved, and one whose shape is not edited and whose body is no higher than its layers lists the elevations
+of its lowest and highest points, and an uncut floor between two levels with curved sides the `Area` of its volume over its height.
+
+A footprint roof lists what its parameter stores hold (`Base Offset From Level`, `Cutoff Offset`, `Maximum Ridge Height`, `Rafter
+Cut`, `Fascia Depth`) and its `Cutoff Level`; `Rafter or Truss` is not taken from the stores, as Revit shows the stored choice on
+some roofs only. A footprint roof or a floor (files of Revit 2022 and 2027) lists `Slope` where all lines of its sketch that define a slope have one
+angle and no slope arrow is drawn. In files of those releases a roof whose layers have no variable one lists their `Thickness`.
+An extrusion roof lists its `Extrusion Start` and `End`, `Reference Level`, `Level Offset` and `Work Plane` (Revit 2022), a roof by face its `Reference Level`
+and `Picked Faces Location` at the top (Revit 2027). A toposurface of Revit 2027 lists `Projected Area` and `Surface Area`, those of
+its upward triangles, and `<By Category>` as `Material` where it stores no material of its own.
+
+A lighting fixture of Revit 2022 or 2027 lists `Electrical Data` from the one electrical connector of its family, for a single pole
+and whole volts and volt-amperes. A slab edge type of Revit 2027 lists the `Material` of its record.
 
 The runs and landings of a stair are read in full from files of Revit 2022; with partition scratch other releases give only a part of
 their values or none. The load totals of electrical equipment are listed only when all of them are zero.

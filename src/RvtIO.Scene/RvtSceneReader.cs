@@ -776,11 +776,12 @@ public static class RvtSceneReader
     // The type link of a stair run can name another element of its stair; the type of its element record is then the run type.
     // A bar stores the type it is made of, also where it has no type parameter.
     // A rebar container is not of a bar type; the type element found for it is one of its items' or another.
-    private static Element? TypeOf(RvtDocument document, Element element)
+    internal static Element? TypeOf(RvtDocument document, Element element)
     {
         // A rebar container takes its container type only: the bar type of its items is not its type.
         if (element.RootClassName == "RebarContainer")
-            return document.GetTypeElement(element) is { RootClassName: "RebarContainerType" } containerType ? containerType : null;
+            return (element.SceneReinforcement?.ContainerTypeId is int stored ? document.GetElement(stored) : document.GetTypeElement(element))
+                is { RootClassName: "RebarContainerType" } containerType ? containerType : null;
         if (element.RootClassName == "FabricSheet")
         {
             // A stored ID, including no-type, takes precedence over the generic link.
@@ -792,6 +793,15 @@ public static class RvtSceneReader
             };
             return type is { RootClassName: "FabricSheetType" } ? type : null;
         }
+        // The type a soffit or a railing stores: the type reference of the reader can name another element of theirs.
+        if (element.RootClassName == "RoofSoffit" && document.RawData.Metadata?.RevitVersion == "2022"
+            && document.GetElement(element.TypeId) is { RootClassName: "RoofSoffitType" } soffitType)
+            return soffitType;
+        if (element.RootClassName == "BaseRailing"
+            && document.RawData.RebarStoredValues?.GetValueOrDefault((uint)element.Id)?
+                .FirstOrDefault(value => value.ParameterId == (int)BuiltInParameter.ELEM_TYPE_PARAM).Value is int railing
+            && document.GetElement(railing) is { RootClassName: "StairsRailingAttr" } railingType)
+            return railingType;
         return element.ViewerRebarBars is { BarTypeId: > 0 } ? StoredBarType(document, element)
             : element.SerializedStairRunInput != null && document.GetElement(element.TypeId) is { SerializedStairRunType: not null } own
                 ? own : document.GetTypeElement(element);

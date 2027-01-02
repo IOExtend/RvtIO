@@ -52,8 +52,20 @@ internal sealed partial class SceneParameters
         if (!set.Whole) yield break;
         if (set.Quantity is int quantity)
             yield return Row(BuiltInParameter.REBAR_ELEM_QUANTITY_OF_BARS, "Quantity", quantity.ToString(CultureInfo.InvariantCulture));
+        // The total is the sum of the lengths of the bars, each as the document rounds it.
+        double rounding = bars.LengthRoundingMillimetres;
+        bool summable = verified && !set.OwnRounding && rounding > 0;
+        double Rounded(double feet) => Math.Floor(feet * FeetToMillimetres / rounding + 0.5 + 1e-9) * rounding / FeetToMillimetres;
+
         // The bars of a set of varying lengths each have their own; the record holds no one length or dimension of them.
-        if (!set.Uniform) yield break;
+        // that varying bars which are all alike show one length was compared in Revit 2022 only
+        if (!set.Uniform && !(verified && set.BarsAlike))
+        {
+            if (summable && set.IncludedLengths is { Count: > 0 } lengths && lengths.Count == set.Quantity
+                && lengths.All(each => each > 0 && IsSetLength(each)))
+                foreach (var row in Totals(lengths.Sum(Rounded))) yield return row;
+            yield break;
+        }
         // The shape parameters of the instance; their captions are those of their definitions.
         foreach (var (id, value) in set.Dimensions)
             if (DefinitionOf(id) is { Caption.Length: > 0, Spec: { } spec } definition
@@ -64,17 +76,19 @@ internal sealed partial class SceneParameters
         if (set.BarLength is not { } length || StoredLength(length) is not { } lengthText) yield break;
         yield return Row(BuiltInParameter.REBAR_ELEM_LENGTH, "Bar Length", lengthText);
 
-        // The total is the count times the length of a bar as the document rounds it.
-        double rounding = bars.LengthRoundingMillimetres;
-        if (!verified || set.OwnRounding || set.Quantity is not int count || rounding <= 0) yield break;
-        double total = count * Math.Floor(length * FeetToMillimetres / rounding + 0.5 + 1e-9) * rounding / FeetToMillimetres;
-        if (Length(total) is not { } totalText) yield break;
-        yield return Row(BuiltInParameter.REBAR_ELEM_TOTAL_LENGTH, "Total Bar Length", totalText);
-        // Which of the two diameters the volume takes is not known where they differ.
-        double diameter = bars.NominalDiameter;
-        if (diameter > 0 && diameter == bars.ModelDiameter && IsSetLength(diameter)
-            && Measure(total * Math.PI * diameter * diameter / 4, "autodesk.spec.aec.structural:reinforcementVolume") is { } volume)
-            yield return Row(BuiltInParameter.REINFORCEMENT_VOLUME, "Reinforcement Volume", volume);
+        if (summable && set.Quantity is int count)
+            foreach (var row in Totals(count * Rounded(length))) yield return row;
+
+        IEnumerable<(int, string?, string)> Totals(double total)
+        {
+            if (Length(total) is not { } totalText) yield break;
+            yield return Row(BuiltInParameter.REBAR_ELEM_TOTAL_LENGTH, "Total Bar Length", totalText);
+            // Which of the two diameters the volume takes is not known where they differ.
+            double diameter = bars.NominalDiameter;
+            if (diameter > 0 && diameter == bars.ModelDiameter && IsSetLength(diameter)
+                && Measure(total * Math.PI * diameter * diameter / 4, "autodesk.spec.aec.structural:reinforcementVolume") is { } volume)
+                yield return Row(BuiltInParameter.REINFORCEMENT_VOLUME, "Reinforcement Volume", volume);
+        }
     }
 
     private const double FeetToMillimetres = Foot * 1000;

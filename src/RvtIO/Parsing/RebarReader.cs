@@ -14,21 +14,31 @@ internal sealed record RebarSegment(bool IsArc, double[] Origin, double[] Axis, 
         this with { Origin = Point(trf, Origin), Axis = Vector(trf, Axis), Axis2 = IsArc ? Vector(trf, Axis2) : Axis2 };
 
     /// <summary>The lowest Z of the piece: the end points, and for an arc the lowest point of its circle when the arc passes it.</summary>
-    internal double MinZ()
+    internal double MinZ() => Range(2).Min;
+
+    /// <summary>The least and greatest coordinate of the piece along one axis: its end points, and for an arc the extreme points
+    /// of its circle that the arc passes.</summary>
+    internal (double Min, double Max) Range(int k)
     {
-        if (!IsArc) return Math.Min(Origin[2] + Axis[2] * Start, Origin[2] + Axis[2] * End);
-        // z(a) = cz + r (xz cos a + yz sin a) = cz + r R cos(a - phi); the lowest point is at a = phi + pi (mod 2 pi)
-        double min = Math.Min(Origin[2] + Radius * (Axis[2] * Math.Cos(Start) + Axis2[2] * Math.Sin(Start)),
-            Origin[2] + Radius * (Axis[2] * Math.Cos(End) + Axis2[2] * Math.Sin(End)));
-        double r = Math.Sqrt(Axis[2] * Axis[2] + Axis2[2] * Axis2[2]);
+        if (!IsArc)
+        {
+            double a = Origin[k] + Axis[k] * Start, b = Origin[k] + Axis[k] * End;
+            return (Math.Min(a, b), Math.Max(a, b));
+        }
+        // c(a) = ck + r (xk cos a + yk sin a) = ck + r R cos(a - phi); greatest at a = phi, least at a = phi + pi (mod 2 pi)
+        double first = Origin[k] + Radius * (Axis[k] * Math.Cos(Start) + Axis2[k] * Math.Sin(Start));
+        double last = Origin[k] + Radius * (Axis[k] * Math.Cos(End) + Axis2[k] * Math.Sin(End));
+        double min = Math.Min(first, last), max = Math.Max(first, last);
+        double r = Math.Sqrt(Axis[k] * Axis[k] + Axis2[k] * Axis2[k]);
         if (r > 0)
         {
-            double low = Math.Atan2(Axis2[2], Axis[2]) + Math.PI;
+            double phi = Math.Atan2(Axis2[k], Axis[k]);
             double from = Math.Min(Start, End), to = Math.Max(Start, End);
-            double turns = Math.Ceiling((from - low) / (2 * Math.PI));
-            if (low + turns * 2 * Math.PI <= to) min = Math.Min(min, Origin[2] - Radius * r);
+            bool Passes(double angle) => angle + Math.Ceiling((from - angle) / (2 * Math.PI)) * 2 * Math.PI <= to;
+            if (Passes(phi)) max = Math.Max(max, Origin[k] + Radius * r);
+            if (Passes(phi + Math.PI)) min = Math.Min(min, Origin[k] - Radius * r);
         }
-        return min;
+        return (min, max);
     }
 
     private static double[] Vector(double[] t, double[] v) =>
@@ -72,7 +82,7 @@ internal sealed record JoistSystemData(int TypeId, string? TypeName, IReadOnlyLi
 /// <see cref="RebarBars"/> does not give (bars of varying length, the held instances of an area reinforcement) and the stored values
 /// of an area reinforcement or a fabric area; a fabric sheet has its type and the values of its area.</summary>
 internal sealed record SceneReinforcement(RebarBars? Bars = null, AreaReinforcementValues? Area = null, FabricAreaValues? FabricArea = null,
-    int? SheetTypeId = null);
+    int? SheetTypeId = null, (double Length, double Width)? CutSize = null, int? ContainerTypeId = null);
 
 /// <summary>One layer of a RebarSystem as stored. Face 0 is the exterior one and direction 0 the major one; a hook type name is null
 /// where the layer has no hook or the name of its hook type was not read.</summary>
@@ -83,7 +93,8 @@ internal sealed record AreaReinforcementLayer(int Face, int Direction, bool Acti
 internal sealed record AreaReinforcementValues(IReadOnlyList<AreaReinforcementLayer> Layers, int? LayoutRule, double? TopOffset, double? BottomOffset);
 
 /// <summary>The stored values of a FabricArea; lengths are in feet.</summary>
-internal sealed record FabricAreaValues(int SheetTypeId, int LapSplicePosition, double MajorLapSplice, double MinorLapSplice, double CoverOffset);
+internal sealed record FabricAreaValues(int SheetTypeId, int LapSplicePosition, double MajorLapSplice, double MinorLapSplice, double CoverOffset,
+    int? Location = null);
 
 /// <summary>The reinforcement and the beam systems of a file by element id.</summary>
 internal sealed record AreaSketchPlane(double[] Origin, double[] XAxis, double[] YAxis);
@@ -166,7 +177,9 @@ internal static partial class RebarReader
                 or "m_uncutRebarInstances" or "m_includedUncutBars"
                 or "m_spacing" or "m_hookType" or "m_face" or "m_direction" or "m_hookOrientation" or "m_numberOfLines" or "m_bUseFloorParameters",
             "RebarSystem" => field.Name is "m_additionalTopCoverOffset" or "m_additionalBottomCoverOffset" or "m_ruleType",
-            "FabricSheet" => field.Name == "m_sheetTypeId",
+            "FabricSheet" => field.Name is "m_sheetTypeId" or "m_oBendingPolyLine" or "m_sheetBoundaryCacheInSheetSpace",
+            "CurveLoop" => field.Name == "m_curves",
+            "FabricWireType" => field.Name == "m_wireDiameter",
             "FabricSheetType" => field.Type != 14 || field.Name is "m_sheetMaterial" or "m_majorDirectionWireType" or "m_minorDirectionWireType",
             "NumberingPartitionDataCell" => field.Name == "m_numberingPartition",
             NumberOfSchema => field.Name == "first",
@@ -176,21 +189,36 @@ internal static partial class RebarReader
             "StructuralConnectionHandler" => field.Name == "m_inputMemberIds",
             "InputMemberId" => field.Name == "m_elementId",
             "FabricArea" => field.Name is "m_fabricSheetTypeId" or "m_lapSplicePosition" or "m_majorLapSpliceLength"
-                or "m_minorLapSpliceLength" or "m_coverOffset" or "m_hostId",
+                or "m_minorLapSpliceLength" or "m_coverOffset" or "m_hostId" or "m_fabricLocation",
             "RebarVarDistribData" => field.Name == "m_arrVarianceData",
             "RebarSystemBase" => field.Name is "m_sketchId" or "m_hostId",
             "DBView" => field.Name == "m_pViewDisplayMgr",
             "ViewDisplayModel" => field.Name is "m_surfaces" or "m_bShowSurfacePatterns" or "m_edges" or "m_transparency",
             "ViewDisplayMgr" => field.Name == "m_lighting",
             "ViewDisplayLighting" or "ViewDisplayShadows" => true,
-            "Sketch" => field.Name is "m_absorbedCurves" or "m_pPlane",
+            "Sketch" => field.Name is "m_absorbedCurves" or "m_pPlane" or "m_sketchPlaneId",
+            "SketchBase" => field.Name == "m_userId",
+            "ElementIdPlusIndex" => field.Name == "m_elementId",
+            "SlopeOffsetCurveData" => field.Name is "m_definingCurve" or "m_angle",
+            "SlopeCurveData" => field.Name == "m_useAngle",
+            "ProfileRoof" => field.Name == "m_upToLevelId",
+            "SlabShapeEditGStep" => field.Name == "m_dormant",
+            "Roof" => field.Name is "m_extrusionDepth" or "m_baseOffset" or "m_baseLevelId",
+            "FaceRoof" => field.Name == "m_facesOnTop",
+            "CoverSettingsCell" => field.Name == "m_active",
+            "BaseRailing" => field.Name == "m_stairsRailingAttrId",
+            "Symbol" => field.Name == "m_renderStyleId",
+            "HostFaceInfo" => field.Name is "m_paramId" or "m_setting",
+            "ConnectorDataCell" => field.Name == "m_domain",
+            "std::pair< ElementId, ElementId >" => field.Name is "first" or "second",
+            "NamedParam" => field.Name is "m_paramId" or "m_value" or "m_int",
             "Matchline" => field.Name is "m_sketchId" or "m_bottomLevelId" or "m_topLevelId"
                 or "m_bottomOffset" or "m_topOffset",
             "Plane" => field.Name is "m_origin" or "m_xVec" or "m_yVec",
             "RebarInSystem" => field.Name == "m_systemId",
             "RebarContainer" => field.Name is "m_rebarContainerTypeId" or "m_hostId",
             "Rebar" => field.Name == "m_hostId",
-            "Element" => field.Name is "m_cellList" or "m_createdPhaseId" or "m_demolishedPhaseId",
+            "Element" => field.Name is "m_cellList" or "m_createdPhaseId" or "m_demolishedPhaseId" or "m_assocLevelId",
             "RebarVisibilityCell" => field.Name is "m_showSolidViewIds" or "m_detailViewIds",
             "FamilyInstance" => field.Name is "m_instOrigin" or "m_RefDir" or "m_zAxis",
             "GroupMembership" => field.Name == "m_groupId",
@@ -280,7 +308,7 @@ internal static partial class RebarReader
         void Number(BuiltInParameter parameter, string field)
         {
             // the body of the type holds the value the record stores; it replaces one the store listed for the same parameter
-            if (RealOf(root, "RebarBarType." + field) is double number && double.IsFinite(number) && number > 0)
+            if (RealOf(root, "RebarBarType." + field) is double number && Model.Parameter.IsSetDouble(number) && number > 0)
             {
                 result.RemoveAll(value => value.ParameterId == (int)parameter);
                 result.Add(new((int)parameter, Model.StorageType.Double, number));
@@ -289,7 +317,10 @@ internal static partial class RebarReader
         void Whole(BuiltInParameter parameter, string field, Model.StorageType type)
         {
             if (IntegerOf(root, "RebarBarType." + field) is >= int.MinValue and <= int.MaxValue and long whole)
+            {
+                result.RemoveAll(value => value.ParameterId == (int)parameter);
                 result.Add(new((int)parameter, type, (int)whole));
+            }
         }
         // Revit 2020 keeps one diameter
         if (RealOf(root, "RebarBarType.m_barNominalDiameter") == null) Number(BuiltInParameter.REBAR_BAR_DIAMETER, "m_barDiameter");
@@ -336,7 +367,7 @@ internal static partial class RebarReader
                     ? Model.StorageType.ElementId : Model.StorageType.Integer, (int)whole));
         // a calculated mass is not the stored one
         if (IntegerOf(root, "FabricSheetType.m_isSheetMassCalculated") == 0 && RealOf(root, "FabricSheetType.m_userEnteredSheetMass") is double mass
-            && double.IsFinite(mass) && mass > 0)
+            && Model.Parameter.IsSetDouble(mass) && mass > 0)
             result.Add(new(SheetMass, Model.StorageType.Double, mass));
         return result;
     }
@@ -474,6 +505,7 @@ internal static partial class RebarReader
         var heldElement = readSceneTables ? schema.ByName("HeldElement")?.Id : null;
         var fabricSheet = readSceneTables ? schema.ByName("FabricSheet")?.Id : null;
         var fabricSheetType = readSceneTables ? schema.ByName("FabricSheetType")?.Id : null;
+        var wireType = readSceneTables ? schema.ByName("FabricWireType")?.Id : null;
         var numbering = readSceneTables ? schema.ByName("NumberingSchema")?.Id : null;
         // A recovery walk can find connections but cannot prove their absence.
         var connected = readConnections && WideElementRecords.IdWidth(schema) is int idWidth
@@ -507,7 +539,44 @@ internal static partial class RebarReader
         var mullionType = readSceneTables ? schema.ByName("SysMullionFamSym")?.Id : null;
         // every field of a mullion type: its trim objects share class names with curves the other readers must not capture
         WideBlockWalker? mullionWalker = null;
-        bool ReadClass(int cls) => cls == mullionType || cls == assemblyCodes || cls == fillPattern || cls == keyEntry || cls == fabricArea || cls == fabricSheet || cls == fabricSheetType
+        // roofs and floors by the sketch lines that give them a slope
+        var footprintRoof = readSceneTables ? schema.ByName("ProfileRoof")?.Id : null;
+        var extrusionRoof = readSceneTables ? schema.ByName("Roof")?.Id : null;
+        var faceRoof = readSceneTables ? schema.ByName("FaceRoof")?.Id : null;
+        var floor = readSceneTables ? schema.ByName("Floor")?.Id : null;
+        var ceiling = readSceneTables ? schema.ByName("Ceiling")?.Id : null;
+        var varSketch = readSceneTables ? schema.ByName("VarSketch")?.Id : null;
+        var sloped = new HashSet<uint>();
+        var outlined = new HashSet<uint>();
+        var extruded = new HashSet<uint>();
+        // the sketch of an element by the element that names it; null where two do
+        var sketchOf = new Dictionary<uint, (long Plane, List<uint?> Lines)?>();
+        // The narrow element walk of Revit 2022 ends before the cover settings of some of these records.
+        var wall = readSceneBars ? schema.ByName("SWall")?.Id : null;
+        var arcWall = readSceneBars ? schema.ByName("ArcWall")?.Id : null;
+        var stairs = readSceneBars ? schema.ByName("StairsElement")?.Id : null;
+        var covers = new Dictionary<uint, List<(int ParamId, int TypeId)>>();
+        var edited = new Dictionary<uint, int?>(); // 1 for a floor whose shape is edited; null where two copies differ
+        var family = readSceneTables ? schema.ByName("Family")?.Id : null;
+        var connectors = new Dictionary<uint, List<StoredRebarValue>?>();
+        void NoteCovers(uint id, WideBlockWalker.Walk host)
+        {
+            if (!host.Exact) return;
+            var read = HostCovers(host.Captures);
+            // Two copies that differ give no cover, and the element walk, which read one of them, none either.
+            // Copies that disagree on whether any cover is active prove none (-2); copies that differ only in type keep the covers
+            // they share, whose type is -1 where they disagree.
+            if (!covers.TryAdd(id, read) && !covers[id].SequenceEqual(read))
+            {
+                bool bothActive = covers[id].Count > 0 && read.Count > 0 && covers[id].TrueForAll(cover => cover.TypeId != -2);
+                covers[id] = covers[id].Concat(read).Select(cover => (cover.ParamId, bothActive ? -1 : -2)).Distinct().ToList();
+            }
+        }
+        // The type a railing stores, and the material of a slab edge type, which the element read does not give in every layout.
+        var railing = readSceneBars ? schema.ByName("BaseRailing")?.Id : null;
+        var edgeSlabType = readSceneTables ? schema.ByName("EdgeSlabAttr")?.Id : null;
+        var links = new Dictionary<uint, (BuiltInParameter Parameter, long Target)?>();
+        bool ReadClass(int cls) => cls == railing || cls == edgeSlabType || cls == wall || cls == arcWall || cls == stairs || cls == family || cls == footprintRoof || cls == extrusionRoof || cls == faceRoof || cls == floor || cls == ceiling || cls == varSketch || cls == mullionType || cls == assemblyCodes || cls == fillPattern || cls == keyEntry || cls == fabricArea || cls == fabricSheet || cls == fabricSheetType || cls == wireType
             || cls == numbering || IsConnection(cls) || cls == rebar || cls == system || cls == inSystem || cls == barType || cls == settings
             || cls == shape || cls == joist || cls == joistType || cls == hookType || cls == container || cls == containerType
             || collectPrintGraphics && (cls == ductSettings || cls == pipeSettings || cls == conduitSettings || cls == traySettings
@@ -515,6 +584,60 @@ internal static partial class RebarReader
                 || cls == graphicalView || cls == graphicalViewport || cls == plan || cls == threeDimensionalView || cls == sectionView);
         bool rootsCovered = WideElementRecords.VisitRoots(streams, schema, wanted, ReadClass, (id, data, offset, size, cls) =>
         {
+            if (cls == ceiling) { outlined.Add(id); return; }
+            if (cls == floor)
+            {
+                sloped.Add(id);
+                outlined.Add(id);
+                var slab = walker.Run(data, offset, size, cls);
+                if (!slab.Exact) return;
+                int shape = slab.Captures.Any(c => c.Key == "SlabShapeEditGStep.m_dormant" && c.Integer == 0) ? 1 : 0;
+                if (!edited.TryAdd(id, shape) && edited[id] != shape) edited[id] = null;
+                if (readSceneBars) NoteCovers(id, slab);
+                return;
+            }
+            if (cls == wall || cls == arcWall || cls == stairs) { NoteCovers(id, walker.Run(data, offset, size, cls)); return; }
+            if (cls == railing || cls == edgeSlabType)
+            {
+                var owner = walker.Run(data, offset, size, cls);
+                if (!owner.Exact) return;
+                var (parameter, key) = cls == railing ? (BuiltInParameter.ELEM_TYPE_PARAM, "BaseRailing.m_stairsRailingAttrId")
+                    : (BuiltInParameter.SLAB_EDGE_MATERIAL_PARAM, "Symbol.m_renderStyleId");
+                (BuiltInParameter, long)? read = (parameter, owner.Captures.FirstOrDefault(c => c.AtRoot && c.Key == key).Integer);
+                if (!links.TryAdd(id, read) && links[id] != read) links[id] = null;
+                return;
+            }
+            if (cls == family)
+            {
+                var loaded = walker.Run(data, offset, size, cls, trackQueueLinks: true);
+                if (!loaded.Exact || loaded.QueueLinks is not { } links) return;
+                var read = ElectricalConnector(loaded.Captures, queue => links[queue].Parent);
+                if (!connectors.TryAdd(id, read) && (connectors[id] is not { } prior || !prior.SequenceEqual(read))) connectors[id] = null;
+                return;
+            }
+            if (cls == varSketch)
+            {
+                var drawn = walker.Run(data, offset, size, cls);
+                if (!drawn.Exact || drawn.Captures.FirstOrDefault(c => c.Key == "SketchBase.m_userId").Integer is not (> 0 and <= int.MaxValue and long user)) return;
+                // Keep invalid slots so they cannot turn an incomplete sketch into a shorter one.
+                var lines = drawn.Captures.Where(c => c.Key == "ElementIdPlusIndex.m_elementId")
+                    .Select(c => c.Integer is > 0 and <= int.MaxValue ? (uint?)c.Integer : null).ToList();
+                long plane = drawn.Captures.FirstOrDefault(c => c.Key == "Sketch.m_sketchPlaneId").Integer;
+                if (!sketchOf.TryAdd((uint)user, (plane, lines))) sketchOf[(uint)user] = null;
+                return;
+            }
+            if (cls == footprintRoof || cls == extrusionRoof || cls == faceRoof)
+            {
+                var roof = walker.Run(data, offset, size, cls);
+                if (!roof.Exact) return;
+                var roofQueue = ByQueue(roof);
+                var root = roofQueue.GetValueOrDefault(-1);
+                if (cls == footprintRoof) sloped.Add(id);
+                if (cls == extrusionRoof) extruded.Add(id);
+                var values = cls == footprintRoof ? FootprintRoofValues(StoredValuesOf(walker, roof, roofQueue, isBarType: false), root) : RoofFieldValues(root);
+                if (values.Count > 0) reinforcement.StoredValues.TryAdd(id, values);
+                return;
+            }
             if (cls == mullionType)
             {
                 mullionWalker ??= new(schema.Document, (declaring, field) => declaring.Name + "." + field.Name, [], ids: ids);
@@ -564,7 +687,16 @@ internal static partial class RebarReader
                 var sheetQueue = ByQueue(sheet);
                 Keep(id, sheet, sheetQueue, isBarType: false);
                 if (IntegerOf(sheetQueue.GetValueOrDefault(-1), "FabricSheet.m_sheetTypeId") is (-1 or (> 0 and <= int.MaxValue)) and long sheetType)
-                    reinforcement.Scene.TryAdd(id, new(SheetTypeId: (int)sheetType));
+                    reinforcement.Scene.TryAdd(id, new(SheetTypeId: (int)sheetType, CutSize: CutSize(walker, sheet, sheetQueue)));
+                return;
+            }
+            if (cls == wireType)
+            {
+                var wireWalk = walker.Run(data, offset, size, cls);
+                // no scene element is a wire type: its diameter is kept under that of a bar, for the areas of the sheet types
+                if (wireWalk.RootRead && RealOf(ByQueue(wireWalk).GetValueOrDefault(-1), "FabricWireType.m_wireDiameter") is double diameter
+                    && Model.Parameter.IsSetDouble(diameter) && diameter > 0)
+                    reinforcement.StoredValues.TryAdd(id, [new((int)BuiltInParameter.REBAR_BAR_DIAMETER, Model.StorageType.Double, diameter)]);
                 return;
             }
             if (cls == fabricSheetType)
@@ -742,6 +874,10 @@ internal static partial class RebarReader
             // The parameter stores are read first, so an element whose walk stops later still has them.
             var byQueue = ByQueue(walk);
             if (readSceneTables && (cls == rebar || cls == system || cls == inSystem || cls == container) && walk.RootRead) Keep(id, walk, byQueue, isBarType: false);
+            // The completed root stores the container type even if a queued item cannot be read.
+            if (readSceneTables && cls == container && walk.RootRead
+                && IntegerOf(byQueue.GetValueOrDefault(-1), "RebarContainer.m_rebarContainerTypeId") is > 0 and <= int.MaxValue and long stored)
+                reinforcement.Scene.TryAdd(id, new(ContainerTypeId: (int)stored));
             if (cls == rebar && ReadViewVisibility(walker, walk) is { } visibility) barVisibility[id] = visibility;
             if ((cls == rebar || cls == system || cls == inSystem || cls == barType) && HoldsRounding(walker, walk)) ownRounding.Add(id);
             if (cls == system && walk.RootRead &&
@@ -779,9 +915,16 @@ internal static partial class RebarReader
             else if (cls == containerType)
             {
                 if (byQueue.Values.SelectMany(list => list).Where(c => c.Key == "SymbolInfo.m_name").Select(c => c.Text).FirstOrDefault() is { } containerName)
+                {
                     containerNames.TryAdd((int)id, containerName);
+                    if (readSceneTables)
+                        reinforcement.StoredValues.TryAdd(id, [new((int)BuiltInParameter.SYMBOL_NAME_PARAM, Model.StorageType.String, containerName)]);
+                }
             }
-            else if (cls == container) { if (ReadContainer(walker, walk, byQueue) is { } found) containers.TryAdd(id, found); }
+            else if (cls == container)
+            {
+                if (ReadContainer(walker, walk, byQueue) is { } found) containers.TryAdd(id, found);
+            }
             else if (cls == settings) rounding = Rounding(byQueue);
             else if (cls == shape)
             {
@@ -820,6 +963,41 @@ internal static partial class RebarReader
             else if (ReadMember(walker, walk, byQueue) is { } member) members.TryAdd(id, member);
         }, framed, ids, connected != null ? IsConnection : null);
         if (rootsCovered && !connectionUnread) reinforcement.ConnectedMembers = connected;
+        void AddStored(uint id, BuiltInParameter parameter, Model.StorageType type, object value) =>
+            reinforcement.StoredValues[id] = [.. reinforcement.StoredValues.GetValueOrDefault(id) ?? [], new((int)parameter, type, value)];
+        foreach (var (id, reshaped) in edited)
+            if (reshaped is int flag) AddStored(id, (BuiltInParameter)SlabShapeEdited, Model.StorageType.Integer, flag);
+        foreach (var (id, read) in covers)
+            foreach (var (parameter, type) in read)
+                AddStored(id, (BuiltInParameter)parameter, Model.StorageType.ElementId, type);
+        foreach (var (id, link) in links)
+            if (link is (var parameter, > 0 and <= int.MaxValue and var target))
+                AddStored(id, parameter, Model.StorageType.ElementId, (int)target);
+        foreach (var (id, read) in connectors)
+            foreach (var value in read ?? [])
+                AddStored(id, (BuiltInParameter)value.ParameterId, value.Type, value.Value!);
+        foreach (var id in extruded)
+            if (sketchOf.GetValueOrDefault(id) is var (plane, _) && plane is > 0 and <= int.MaxValue)
+                AddStored(id, BuiltInParameter.SKETCH_PLANE_PARAM, Model.StorageType.ElementId, (int)plane);
+        var lineIds = sloped.Concat(outlined).SelectMany(id => sketchOf.GetValueOrDefault(id)?.Lines ?? [])
+            .Where(line => line.HasValue).Select(line => line.GetValueOrDefault()).ToHashSet();
+        if (lineIds.Count > 0)
+        {
+            var slopes = new Dictionary<uint, SketchSlope>();
+            WideElementRecords.VisitRoots(streams, schema, lineIds, cls => walker.IsA(cls, "CurveElem"), (id, data, offset, size, cls) =>
+            {
+                var line = walker.Run(data, offset, size, cls, trackQueueLinks: true);
+                if (!line.Exact) return;
+                slopes.TryAdd(id, SketchSlopeOf(line.Captures) with { Length = DriverCurveLength(walker, line) });
+            }, framed, ids);
+            SketchSlope? Line(uint? line) => line is uint key && slopes.TryGetValue(key, out var read) ? read : null;
+            foreach (var id in sloped)
+                if (sketchOf.GetValueOrDefault(id) is var (_, lines) && SlopeOf(lines.Select(Line)) is double slope)
+                    AddStored(id, BuiltInParameter.ROOF_SLOPE, Model.StorageType.Double, slope);
+            foreach (var id in outlined)
+                if (sketchOf.GetValueOrDefault(id) is var (_, lines) && PerimeterOf(lines.Select(Line)) is double perimeter)
+                    AddStored(id, BuiltInParameter.HOST_PERIMETER_COMPUTED, Model.StorageType.Double, perimeter);
+        }
         if (areaSketches.Count > 0 || matchlineSketches.Count > 0)
         {
             const string curvesKey = WideBlockWalker.AllItemsKeyPrefix + "Sketch.m_absorbedCurves";
@@ -1008,7 +1186,35 @@ internal static partial class RebarReader
     internal static FabricAreaValues? ReadFabricArea(List<WideBlockWalker.Capture>? root) =>
         root != null && IntegerOf(root, "FabricArea.m_fabricSheetTypeId") is long type && IntegerOf(root, "FabricArea.m_lapSplicePosition") is long position
         && RealOf(root, "FabricArea.m_majorLapSpliceLength") is double major && RealOf(root, "FabricArea.m_minorLapSpliceLength") is double minor
-        && RealOf(root, "FabricArea.m_coverOffset") is double cover ? new((int)type, (int)position, major, minor, cover) : null;
+        && RealOf(root, "FabricArea.m_coverOffset") is double cover
+            ? new((int)type, (int)position, major, minor, cover, (int?)IntegerOf(root, "FabricArea.m_fabricLocation")) : null;
+
+    /// <summary>The length and width of the box around the outline of a flat sheet, in the axes of the sheet. Null for a bent sheet
+    /// and for an outline that was not read whole.</summary>
+    internal static (double Length, double Width)? CutSize(WideBlockWalker walker, WideBlockWalker.Walk sheet,
+        Dictionary<int, List<WideBlockWalker.Capture>> byQueue)
+    {
+        var root = byQueue.GetValueOrDefault(-1);
+        // a flat sheet stores no bending line: a null pointer
+        if (!sheet.Exact || root?.FirstOrDefault(c => c.Key == "FabricSheet.m_oBendingPolyLine") is not { Key: not null, Integer: 0 }
+            || IntegerOf(root, "FabricSheet.m_sheetBoundaryCacheInSheetSpace#") is not (> 0 and long count)) return null;
+        var loops = Enumerable.Range(0, sheet.Queue.Count).Where(q => walker.Class(sheet.Queue[q])?.Name == "CurveLoop").ToList();
+        if (loops.Count != count) return null;
+        double minX = double.MaxValue, minY = double.MaxValue, maxX = double.MinValue, maxY = double.MinValue;
+        foreach (int loop in loops)
+        {
+            var curves = Children(sheet, loop).ToList();
+            if (curves.Count == 0 || IntegerOf(byQueue.GetValueOrDefault(loop), "CurveLoop.m_curves#") != curves.Count) return null;
+            foreach (int q in curves)
+            {
+                if (Curve(walker, sheet, byQueue, q) is not { } piece) return null;
+                var (x, y) = (piece.Range(0), piece.Range(1));
+                (minX, maxX, minY, maxY) = (Math.Min(minX, x.Min), Math.Max(maxX, x.Max), Math.Min(minY, y.Min), Math.Max(maxY, y.Max));
+            }
+        }
+        return maxX > minX && maxY > minY && Model.Parameter.IsSetDouble(maxX - minX) && Model.Parameter.IsSetDouble(maxY - minY)
+            ? (maxX - minX, maxY - minY) : null;
+    }
 
     private static IReadOnlyList<IReadOnlyList<RebarSegment>> MovePaths(IReadOnlyList<IReadOnlyList<RebarSegment>> paths, double[] frame) =>
         paths.Select(path => (IReadOnlyList<RebarSegment>)path.Select(piece => piece.Moved(frame)).ToList()).ToList();

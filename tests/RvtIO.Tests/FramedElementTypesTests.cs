@@ -148,13 +148,41 @@ public class FramedElementTypesTests
     public void DirectLinksValidateTheDestinationClass(string kind, string target)
     {
         var fixture = new Fixture();
-        fixture.Add(kind, 10, w => fixture.Id(w, 20));
-        fixture.Add(kind, 11, w => fixture.Id(w, 21));
+        void WriteLink(BinaryWriter w, int targetId)
+        {
+            fixture.Id(w, targetId);
+            if (kind == "RebarContainer") fixture.Pointer(w, null);
+        }
+        fixture.Add(kind, 10, w => WriteLink(w, 20));
+        fixture.Add(kind, 11, w => WriteLink(w, 21));
         fixture.Add(target, 20);
         fixture.Add("DBViewType", 21);
 
         Assert.Equal(20, fixture.TypeOf(10));
         Assert.Equal(99, fixture.TypeOf(11));
+    }
+
+    [Theory]
+    [InlineData("intact", 20)]
+    [InlineData("short item", 99)]
+    [InlineData("short root", 99)]
+    [InlineData("wrong owner", 99)]
+    [InlineData("wrong target", 99)]
+    [InlineData("conflicting copy", 99)]
+    public void FramedContainerTypeRequiresACompleteRootAndMatchingTarget(string state, int expected)
+    {
+        var fixture = new Fixture();
+        fixture.Add("RebarContainer", 10, w =>
+        {
+            fixture.Id(w, 20);
+            if (state == "short root") return;
+            fixture.Pointer(w, "RebarContainerItem");
+            if (state == "intact") w.Write(1);
+        }, storedOwner: state == "wrong owner" ? 11 : null);
+        fixture.Add(state == "wrong target" ? "RebarBarType" : "RebarContainerType", 20);
+        if (state == "conflicting copy")
+            fixture.Add("RebarContainer", 10, w => { fixture.Id(w, 21); fixture.Pointer(w, null); });
+        Assert.Equal(expected, fixture.TypeOf(10));
     }
 
     [Theory]
@@ -553,7 +581,8 @@ public class FramedElementTypesTests
             Class("SysPanelFamSym", Class("FamilySymbol", element));
             Class("GridChain", element, Ref("m_typeId"));
             Class("GridAttributes", element);
-            Class("RebarContainer", element, Ref("m_rebarContainerTypeId"));
+            Class("RebarContainer", element, Ref("m_rebarContainerTypeId"), Owned("m_item"));
+            Class("RebarContainerItem", 0, Int("m_value"));
             Class("RebarContainerType", element);
             Class("Rebar", element, Owned("m_other"), Owned("m_oInstance"));
             Class("RebarInstance", Class("RebarInstBase", 0, Ref("m_barTypeId")));

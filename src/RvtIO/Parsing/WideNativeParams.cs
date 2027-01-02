@@ -304,6 +304,7 @@ internal sealed partial class WideNativeParams
         return new(pattern, color, Int(values, "m_endCap"), Int(values, "m_openingWrapping"), Int(values, "m_structuralMaterialLayerIndex"))
         {
             Absorptance = absorptance,
+            VariableLayer = Int(values, "m_variableLayerIdx"),
             Roughness = roughness,
             Layers = layers.Select(l => (l.ThicknessFt, l.MaterialId)).ToArray(),
         };
@@ -793,7 +794,7 @@ internal sealed partial class WideNativeParams
 
     /// <summary>The single queued object linked to <paramref name="parent"/> (-1 for the root) through <paramref name="field"/>, or -1
     /// when there is none or more than one.</summary>
-    private static int SingleLinkedObject(WideBlockWalker.Walk walk, int parent, string field)
+    internal static int SingleLinkedObject(WideBlockWalker.Walk walk, int parent, string field)
     {
         if (walk.QueueLinks is not { } links || links.Count != walk.Queue.Count) return -1;
         int match = -1;

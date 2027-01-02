@@ -95,6 +95,34 @@ public class RebarSceneParametersTests
         Assert.All(["A", "Bar Length", "Total Bar Length", "Reinforcement Volume"], name => Assert.False(rows.ContainsKey(name)));
     }
 
+    [Theory]
+    [InlineData("2022", true)]
+    [InlineData("2024", false)]
+    public void VaryingBarsThatAreAllAlike_ShowOneLengthWhereItWasCompared(string release, bool listed)
+    {
+        var rows = Read(Set(uniform: false) with { BarsAlike = true }, release);
+        Assert.Equal(listed, rows.ContainsKey("A"));
+        Assert.Equal(listed, rows.ContainsKey("Bar Length"));
+    }
+
+    [Fact]
+    public void VaryingBars_ShowTheSumOfTheirRoundedLengths()
+    {
+        double[] lengths = [.. Enumerable.Repeat(1004 / 304.8, 7), 1006 / 304.8];
+        var rows = Read(Set(uniform: false) with { IncludedLengths = lengths });
+        // seven of 1000 mm and one of 1010 mm
+        Assert.Equal("8010 mm", rows["Total Bar Length"]);
+        Assert.True(rows.ContainsKey("Reinforcement Volume"));
+        Assert.False(rows.ContainsKey("Bar Length"));
+        Assert.All(new[]
+        {
+            Read(Set(uniform: false) with { IncludedLengths = lengths[1..] }),
+            Read(Set(uniform: false) with { IncludedLengths = [.. lengths[1..], 1e30] }),
+            Read(Set(uniform: false) with { IncludedLengths = lengths, OwnRounding = true }),
+            Read(Set(uniform: false) with { IncludedLengths = lengths }, release: "2024"),
+        }, other => Assert.False(other.ContainsKey("Total Bar Length")));
+    }
+
     [Fact]
     public void ARecordThatDoesNotStandForAllBars_GivesNoCountOrLength()
     {
