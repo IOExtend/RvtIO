@@ -18,6 +18,7 @@ internal class ParsingState : JsonReadFacts
     internal IReadOnlyDictionary<string, string?>? AssemblyDescriptions { get; set; }
     internal IReadOnlyDictionary<int, string?>? FillPatternCaptions { get; set; }
     internal IReadOnlyDictionary<int, string?>? KeyNames { get; set; }
+    internal IReadOnlyDictionary<int, double>? MitredMullionAxes { get; set; }
     internal IReadOnlyDictionary<uint, IReadOnlyList<Parsing.StoredRebarValue>>? RebarStoredValues { get; set; }
     internal double? PipeFittingAnnotationSize { get; set; }
     internal double? DuctFittingAnnotationSize { get; set; }
@@ -784,6 +785,8 @@ internal class ParsingState : JsonReadFacts
     public Dictionary<uint, ViewModelDisplay> ThreeDimensionalDisplay { get; } = new();
     public IReadOnlyDictionary<uint, ViewModelDisplay>? SectionDisplays { get; set; }
     public IReadOnlySet<int>? ViewsWithoutAnalyticalModels { get; set; }
+
+    public IReadOnlySet<int>? ConnectedMembers { get; set; }
     public IReadOnlyDictionary<int, GraphicalColumnSchedule>? GraphicalColumnSchedules { get; set; }
     public IReadOnlyDictionary<int, GraphicalColumnPlacement>? GraphicalColumnPlacements { get; set; }
     public (List<Model.GridAxis> Paths, HashSet<int> Members)? GridAxes { get; set; }

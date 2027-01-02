@@ -62,7 +62,8 @@ public static class ElementMeshes
         if (familyShape != null) options = new ElementMeshOptions { UseSymbolPlacements = options.UseSymbolPlacements };
         bool reinforcement = options.IncludeModelLinesAndReinforcement || options.IncludeReinforcementMeshes;
         bool reinforcementOnly = options.IncludeReinforcementMeshes && !options.IncludeModelLinesAndReinforcement;
-        var drawable = familyShape?.Listed ?? DrawableElements(info, options.IncludeModelLinesAndReinforcement, reinforcement);
+        var drawable = familyShape?.Listed ?? DrawableElements(info, options.IncludeModelLinesAndReinforcement, reinforcement,
+            options.ListStairs);
         var drawableIds = drawable.Select(item => item.Element.Id).ToHashSet();
         var symbolCache = new Dictionary<int, SymbolMeshes?>();
         var placedSymbols = new Dictionary<int, IReadOnlyList<TriangleMesh>>();
@@ -164,7 +165,7 @@ public static class ElementMeshes
                 elements.Add(new ElementMesh { ElementId = element.Id, Coverage = MeshCoverage.Complete });
                 continue;
             }
-            if (options.IncludeModelLinesAndReinforcement && IsStairContainer(element, body, drawableIds))
+            if ((options.ListStairs || options.IncludeModelLinesAndReinforcement) && IsStairContainer(element, body, drawableIds))
             {
                 elements.Add(new ElementMesh
                 {
@@ -2034,7 +2035,7 @@ public static class ElementMeshes
     /// the geometry of its computed symbol for a void helper that has one, its own geometry otherwise (null in a document whose
     /// geometry was not decoded, and for an outline-only bar listed for its centre lines).</summary>
     internal static List<(Element Element, GeometryData? Body)> DrawableElements(RevitFileInfo info, bool includeModelLines = false,
-        bool includeReinforcement = false)
+        bool includeReinforcement = false, bool listStairs = false)
     {
         var designOptions = DesignOptions.Of(info.Elements);
         var phaseFilter = ProductRules.BuildExportPhaseFilter(info, exportPhaseId: null, lastPhaseByDefault: true);
@@ -2082,7 +2083,7 @@ public static class ElementMeshes
         var ids = drawable.Select(item => item.Item1.Id).ToHashSet();
         return drawable.Where(item => item.Item2?.ExactMappedInstances is not { Count: > 0 } mapped
             || !mapped.All(instance => ids.Contains(instance.SymbolId))
-            || includeModelLines && IsStairContainer(item.Item1, item.Item2, ids)).ToList();
+            || (listStairs || includeModelLines) && IsStairContainer(item.Item1, item.Item2, ids)).ToList();
 
         // A stair or railing that is left out takes its parts with it: they store no phase of demolition of their own.
         bool LeftOut(Element? element)
@@ -2100,10 +2101,17 @@ public static class ElementMeshes
     /// <summary>A record of the document with a category, a phase and even geometry, which is not an element of the model.</summary>
     private static bool IsSystemRecord(Element element) => element.RootClassName is "AllPlanTopologies" or "KeynotingSystem";
 
-    private static bool IsStairContainer(Element element, GeometryData? body, HashSet<int> drawableIds) =>
-        element.CategoryId == (int)BuiltInCategory.OST_Stairs && element.RootClassIs("StairsElement")
-        && body?.ExactMappedInstances is { Count: > 0 } mapped
-        && mapped.All(instance => instance.SymbolId != element.Id && drawableIds.Contains(instance.SymbolId));
+    private static bool IsStairContainer(Element element, GeometryData? body, HashSet<int> drawableIds)
+    {
+        if (element.CategoryId != (int)BuiltInCategory.OST_Stairs || !element.RootClassIs("StairsElement")
+            || element.SerializedStairCore is not { Length: > 0 } core
+            || body?.ExactMappedInstances is not { Count: > 0 } mapped) return false;
+        // A drawable placement can be a railing or another element that is not a verified stair component.
+        var members = mapped.Select(instance => instance.SymbolId).ToHashSet();
+        // A support that has no geometry is neither mapped nor drawable, so only the components that can be drawn must match.
+        return !members.Contains(element.Id) && members.IsSubsetOf(drawableIds)
+            && members.SetEquals(core.Select(component => component.Id).Where(id => members.Contains(id) || drawableIds.Contains(id)));
+    }
 
     private static LocationCurve? ModelCurve(Element element)
     {

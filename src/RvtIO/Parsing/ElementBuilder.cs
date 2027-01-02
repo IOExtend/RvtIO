@@ -8343,6 +8343,22 @@ internal static partial class ElementBuilder
             && fields.TryGetValue("3697:m_useSameTriserAsRun", out int sameAsRun)
             && doubles.TryGetValue("3697:m_thickness", out double thickness))
             element.SerializedStairLandingType = new(solid != 0, thickness, body, sameAsRun != 0);
+        if (fields.TryGetValue("3681:m_triserNumberBaseIndex", out int firstNumber)
+            && fields.TryGetValue("3681:m_actualNumberOfRisers", out int risers)
+            && doubles.TryGetValue("3681:m_stairsHeight", out double height)
+            && doubles.TryGetValue("3681:m_actualRiserHeight", out double riserHeight)
+            && doubles.TryGetValue("3681:m_actualTreadDepth", out double treadDepth))
+            element.SerializedStairElement = new(height, risers, riserHeight, treadDepth, firstNumber);
+        if (fields.TryGetValue("3742:m_runTypeId", out int runType)
+            && fields.TryGetValue("3742:m_landingTypeId", out int landingType)
+            && fields.TryGetValue("3742:m_cutMarkTypeId", out int cutMark)
+            && fields.TryGetValue("3742:m_leftSupportStyle", out int leftStyle)
+            && fields.TryGetValue("3742:m_rightSupportStyle", out int rightStyle)
+            && fields.TryGetValue("3742:m_leftSideSupportTypeId", out int leftSupport)
+            && fields.TryGetValue("3742:m_rightSideSupportTypeId", out int rightSupport)
+            && fields.TryGetValue("3742:m_hasIntermediateSupport", out int middle))
+            element.SerializedStairsType = new(runType, landingType, cutMark, leftStyle, rightStyle, leftSupport, rightSupport,
+                middle != 0);
     }
 
     internal static void ApplyValidatedStairComponentTypeNames(IReadOnlyList<Element> elements, ParsingState state,
@@ -9239,6 +9255,7 @@ internal static partial class ElementBuilder
             .ToDictionary(pair => (int)pair.Key,
                 pair => (pair.Value.Offsets!, pair.Value.LevelIds!));
         rvtInfo.ViewsWithoutAnalyticalModels = state?.ViewsWithoutAnalyticalModels;
+        rvtInfo.ConnectedMembers = state?.ConnectedMembers;
         if (state?.WireframePlans is { Count: > 0 } wireframePlans)
             rvtInfo.WireframePlans = wireframePlans.ToDictionary(plan => (int)plan.Key, plan => plan.Value);
         rvtInfo.GridCenterCategories = state?.GridCenterCategories
@@ -10260,7 +10277,7 @@ internal static partial class ElementBuilder
             ApplyStructuralColumnParams(rvtInfo, elemByIdLookup, archiveParameters);
             ApplyRoomLevelParams(rvtInfo, elemByIdLookup, archiveParameters);
             ApplyFramingSymbolLength(rvtInfo, elemByIdLookup, archiveParameters);
-            if (state != null) ApplyMullionSymbolLength(rvtInfo.Elements, state.NativeParams, archiveParameters);
+            if (state != null) ApplyMullionSymbolLength(rvtInfo.Elements, state.NativeParams, archiveParameters, state.MitredMullionAxes);
             if (state != null) ApplyCurtainPanelCells(rvtInfo.Elements, state.NativeParams);
             if (state != null) ApplySceneCurveFacts(rvtInfo.Elements, state.NativeParams);
             ApplyRoomBuildingTypeLoads(rvtInfo, archiveParameters);

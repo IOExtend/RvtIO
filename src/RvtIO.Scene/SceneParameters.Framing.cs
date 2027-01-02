@@ -57,8 +57,16 @@ internal sealed partial class SceneParameters
         static bool IsStoredReferenceLevel(Parameter parameter) =>
             parameter.Id == (int)BuiltInParameter.INSTANCE_REFERENCE_LEVEL_PARAM && IsStored(parameter);
 
-        // Only for Revit 2027: a file of Revit 2022 can keep solids cut by rules Revit has since changed, and nothing tells which.
-        if (Release == 2027 && ElementBuilder.FramingSolidLength(element) is { } solid && Length(solid) is { } cut)
+        // Revit cuts a member a structural connection joins by the fabrication of the connection, which the solid here lacks.
+        // Compared in Revit 2022 and 2027; the justification of each end in 2022 only.
+        // An independent justification with unequal ends tilts the solid against the drive line.
+        bool sameEnds = Release == 2022 && element.FramingEnds is var (first, last)
+            && first is { YJustification: not null, ZJustification: not null, YOffset: double yOffset, ZOffset: double zOffset }
+            && IsSetLength(yOffset) && IsSetLength(zOffset)
+            && (first.YJustification, first.ZJustification, first.YOffset, first.ZOffset)
+                == (last.YJustification, last.ZJustification, last.YOffset, last.ZOffset);
+        if (Release is 2022 or 2027 && _document.RawData.ConnectedMembers is { } connected && !connected.Contains(element.Id)
+            && ElementBuilder.FramingSolidLength(element, sameEnds) is { } solid && Length(solid) is { } cut)
             yield return ((int)BuiltInParameter.STRUCTURAL_FRAME_CUT_LENGTH, "Cut Length", cut);
 
         // The fields of the ends were compared in Revit 2022 only.

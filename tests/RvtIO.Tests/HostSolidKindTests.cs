@@ -325,7 +325,7 @@ public class HostSolidKindTests
         Properties(element, release).SingleOrDefault(property => property.Name == name)?.Value.Text;
 
     private static IReadOnlyList<IOScene.SceneProperty> Properties(Element element, string? release = null) =>
-        [.. new SceneParameters(RvtDocument.FromInfo(new RevitFileInfo { Elements = [element], Metadata = new() { RevitVersion = release } }))
+        [.. new SceneParameters(RvtDocument.FromInfo(new RevitFileInfo { Elements = [element], Metadata = new() { RevitVersion = release }, ConnectedMembers = new HashSet<int>() }))
             .Read(element, isType: false)];
 
     private static List<string> Names(Element element) =>

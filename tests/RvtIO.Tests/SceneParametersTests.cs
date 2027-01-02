@@ -459,6 +459,20 @@ public class SceneParametersTests
     }
 
     [Theory]
+    [InlineData("SWall", "2022", BuiltInCategory.OST_CurtainWallPanels, true)]
+    // another release was not compared, and a wall that fills no cell has no such row
+    [InlineData("SWall", "2027", BuiltInCategory.OST_CurtainWallPanels, false)]
+    [InlineData("SWall", "2022", BuiltInCategory.OST_Walls, false)]
+    [InlineData("FamilyInstance", "2022", BuiltInCategory.OST_CurtainWallPanels, false)]
+    public void WallInACurtainWallCellIsCategorizedAsAPanel(string recordClass, string release, BuiltInCategory category, bool listed)
+    {
+        var wall = new Element { Id = 1, NativeRootClassName = recordClass, CategoryId = (int)BuiltInCategory.OST_Walls, NativeHeaderCategoryId = (int)category };
+        var info = new RevitFileInfo { Elements = [wall], Metadata = new() { RevitVersion = release } };
+        var values = new SceneParameters(RvtDocument.FromInfo(info)).Read(wall, isType: false);
+        Assert.Equal(listed ? "Panel" : null, values.SingleOrDefault(property => property.Key == "revit:bip:-1001124")?.Value.Text);
+    }
+
+    [Theory]
     [InlineData(0, true)]
     [InlineData(1, false)]
     public void CommonJustificationIsLeftOutWhereTheEndsHaveTheirOwn(int independent, bool listed)
@@ -476,11 +490,22 @@ public class SceneParametersTests
     [InlineData("autodesk.spec.aec.structural:weightPerUnitLength", 980.665, "100 kgf/m")]
     [InlineData("autodesk.spec.aec.energy:heatTransferCoefficient", 1.2, "1.2 W/(m\u00B2\u00B7K)")]
     [InlineData("autodesk.spec.aec.piping:slope", 0.02, "2 %")]
+    [InlineData("autodesk.spec.aec.structural:moment", 10000.0, "0.92903 kN\u00B7m")]
+    [InlineData("autodesk.spec.aec.structural:massPerUnitLength", 0.466344, "1.53 kg/m")]
     [InlineData("autodesk.spec.measurable:currency", 45.0, "45")]
     public void NumberHasTheUnitOfItsSpec(string spec, double stored, string expected)
     {
         var parameter = new Parameter { Id = 19, Value = stored, StorageType = StorageType.Double, Definition = new Definition { Id = 19, Name = "Value" } };
         Assert.Equal([("Value", expected)], Read(new Element { Id = 1, Parameters = [parameter] }, definitions: UserParameterCatalog.BuildDefinitions(Definitions(spec + "-1.0.0"))));
+    }
+
+    [Fact]
+    public void StoredInsulationThicknessIsNotListed()
+    {
+        // an insulated pipe stores zero too: the thickness is that of the insulation element around it
+        var parameter = new Parameter { Id = 19, Value = 0.0, StorageType = StorageType.Double, Definition = new Definition { Id = 19, Name = "Value" } };
+        var definitions = UserParameterCatalog.BuildDefinitions(Definitions("autodesk.spec.aec.hvac:ductInsulationThickness-1.0.0"));
+        Assert.Empty(Read(new Element { Id = 1, Parameters = [parameter] }, definitions: definitions));
     }
 
     [Fact]

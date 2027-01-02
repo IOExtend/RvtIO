@@ -230,12 +230,14 @@ reader is left out. By storage type:
 | Storage | Text |
 |---|---|
 | String | The stored text, also an empty one. |
-| Double | The value converted from Revit's internal unit to the unit of its spec, six significant digits (whole from 100000 on), and the unit symbol (`3200.4 mm`). Units: mm, m², m³, °, V, A, VA, W, L/s, kN, cm to cm⁴ for the properties of a section, cm³ for the volume of reinforcement, m²/m, kgf/m, W/(m²·K), % for the slope of a pipe, and a plain number without a unit. Left out: a value of any other unit, and a stationing, stationing interval, distance, roughness of a duct, reinforcement area, site angle or rotation, although the reader has a unit for it: its label follows the document's format of the spec, such as a station `1+024.555`, or degrees, minutes and seconds. |
+| Double | The value converted from Revit's internal unit to the unit of its spec, six significant digits (whole from 100000 on), and the unit symbol (`3200.4 mm`). Units: mm, m², m³, °, V, A, VA, W, L/s, kN, cm to cm⁴ for the properties of a section, cm³ for the volume of reinforcement, m²/m, kgf/m, W/(m²·K), % for the slope of a pipe, kN·m for a moment, kg/m for a mass per length, and a plain number without a unit. Left out: a value of any other unit, and a stationing, stationing interval, distance, roughness of a duct, reinforcement area, site angle or rotation, although the reader has a unit for it: its label follows the document's format of the spec, such as a station `1+024.555`, or degrees, minutes and seconds. |
 | Integer | `Yes` or `No`; the number in decimal; for a built-in choice (`Location Line`, `Function`, ...) the text Revit shows, where it is known for the stored number. A parameter defined by the file whose definition is not read is the number. |
 | ElementId | The name of the referenced level, material, phase, pipe segment, pipe schedule or piping system, or of the key schedule row a parameter refers to; `Up to level: <name>` or `Unconnected` for the `Top Constraint` of a wall; `None` for `Phase Demolished`, a connection of a beam or column and a mullion of a curtain wall type; `<By Category>` for a structural material, a pipe segment or a material parameter of the file without a material. The panel and the mullions of a curtain wall type are `<family> : <type>`. The `Profile` of a curtain wall mullion is `<family> : <type>` or `System Mullion Profile: Rectangular` (`Default` without one), and its `Position` is `Perpendicular to Face`; the other position, whose text is not known, is left out. Any other reference is left out, except one whose id in the file does not fit 32 bits, which is that id in decimal. |
 
 The IFC parameters Revit adds to every element are listed too: `IfcGUID` (`Type IfcGUID`), and `Export to IFC` with `By Type`
 (`Export Type to IFC` with `Default`) unless the file stores a choice.
+
+A wall in a cell of a curtain wall lists `Categorize as` `Panel` (files of Revit 2022).
 
 These values need more than their own field and are left out where it is missing: `Offset from Host` and `Elevation from Level` of a
 family instance that does not store them (worked out only for the categories whose values were compared with Revit; neither from
@@ -255,19 +257,35 @@ shape-edited slabs and curved roofs have none. A framing member or column of Rev
 place of the stored one; where its solids cannot be measured the stored one stays, which can be that of another level. In other
 releases a member drawn as a placed symbol has none, and one whose shape differs by detail level has the volume of the Medium level in
 Revit 2022 and none in the rest.
-`Area` needs flat faces, and a wall the thickness of its type between two sides. `Perimeter` needs a slab without holes that nothing
-cuts: one whose cut history was not decoded, or holds a cut-out step other than a cleanup join, has none. The `Thickness` of a roof
-is the one of the layers of its type, where they are read.
+`Area` needs flat faces, and a wall the thickness of its type between two sides: it is the larger side. Taking the larger side
+around a cut requires a decoded drive direction and cut history, and no hole in the sides. A wall with intermediate side planes
+also needs untilted faces and one extreme plane that covers a whole side. `Perimeter` needs a
+slab without holes that nothing cuts: one whose cut history was not decoded, or holds a cut-out step other than a cleanup join, has
+none. The `Thickness` of a roof is the one of the layers of its type, where they are read. A floor that is one tilted plate of the
+width of its type, without openings or cuts, has its `Volume`, `Area` and the `Perimeter` measured in plan. These floors, and walls with
+only two planes whose sides differ around a cut, were compared in Revit 2022 only and are measured for that release; walls with a third
+plane were compared in Revit 2022 and 2027.
+The `Length` of a mullion is its axis, also where its ends are mitred: every trim path a straight line oblique to it. A mullion with a
+square or lengthwise trim, or another kind of trim, lists none.
 Slab elevations derived from geometry require a project base point at elevation zero. For a stepped slab, the cap-derived values are
 omitted when finding the upper and lower faces would exceed the measurement work limit. Stored survey elevations do not substitute
 for project elevations.
 
 The length of a framing member is listed for Revit 2022 (`Length`) and 2027 (`System Length`), the releases whose caption was compared.
 In these releases a level framing member lists `Elevation at Top` and `Elevation at Bottom` when the project base point is at elevation
-zero. For Revit 2027 a straight member with no coped end and one justification for both ends lists its `Cut Length`, the extent of its
-solids along its drive line; a file of Revit 2022 can keep solids cut by rules that have since changed, so it lists none. For Revit 2022
+zero. In these releases a straight member with no coped end, one justification for both ends and no structural connection that joins it
+lists its `Cut Length`, the extent of its solids along its drive line; a connection cuts the member by its fabrication, which the solids
+lack. An independent justification counts as one for Revit 2022 where both ends have the same justification and offsets. For Revit 2022
 a member with independent justification lists that of each end, and an end attached at a distance lists either the level and the
 elevation above it or the end of the referenced member; an end exactly on its level lists neither.
+
+A stair whose mapped geometry matches its verified runs, landings and supports is listed without geometry of its own: those
+parts are drawn once, as elements whose `ParentId` is the stair (railings are not its children). It lists its desired height,
+actual number of risers, riser height and tread depth and first tread number; its type names the run, landing, cut mark and
+support types. The desired number of risers is not listed: the file holds one count. A stair whose surfaces are not elements
+of their own keeps them itself. Meshes given to `Read(document, meshes, options)` decide what that call lists: those of
+`ElementMeshes.Extract` with default options, which `rvtio --scene` uses too, hold no such stair.
+
 The runs and landings of a stair are read in full from files of Revit 2022; with partition scratch other releases give only a part of
 their values or none. The load totals of electrical equipment are listed only when all of them are zero.
 A door or window type lists thermal values only when it stores how they are defined; its thermal resistance is the inverse of the stored

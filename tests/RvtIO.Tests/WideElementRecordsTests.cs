@@ -3,6 +3,7 @@ using System.Text;
 using RvtIO.BuiltIns;
 using RvtIO.Internal;
 using RvtIO.Lookup;
+using RvtIO.Meshes;
 using RvtIO.Model;
 using RvtIO.Parsing;
 using RvtIO.Scene;
@@ -56,7 +57,7 @@ public class WideElementRecordsTests
 
     private static (byte[] Stream, Ids Ids) BuildSchema(
         string originalClassName = "OriginalElementId", bool model = false, bool routedRoots = false, bool stair = false,
-        bool narrowStair = false, bool ceiling = false, bool slab = false, bool wallType = false)
+        bool narrowStair = false, bool ceiling = false, bool slab = false, bool wallType = false, bool framingConnections = false)
     {
         var w = new SchemaWriter();
         int identifier = w.Add("Identifier", 0, narrowStair ? Scalar("m_id", 4) : Scalar("m_id64", 11));
@@ -93,6 +94,13 @@ public class WideElementRecordsTests
             w.Add("AllProjectPhases", element, Array("m_phaseIds", elementId));
             int member = w.Add("std::pair< int, ElementId >", 0, Scalar("first", 4), Ref("second", elementId));
             w.Add("GridChain", element, ("commonText", 8, 96, 0), Array("m_curveTagToGridsInChain", member));
+        }
+        if (framingConnections)
+        {
+            int member = w.Add("InputMemberId", 0, Ref("m_elementId", elementId), Scalar("m_subelementKey", 4));
+            w.Add("StructuralConnectionHandler", element, Array("m_inputMemberIds", member));
+            foreach (string name in new[] { "Rebar", "RebarSystem", "RebarInSystem", "RebarBarType", "ReinforcementSettings", "RebarShape", "JoistSystem", "JoistSystemAttr" })
+                w.Add(name, element);
         }
         if (stair)
         {
@@ -501,6 +509,86 @@ public class WideElementRecordsTests
             ModelKey = "wide", ReadSourceSceneGeometry = sourceGeometry,
         });
         Assert.Contains(scene.Diagnostics, d => d.Code == "stopped-early" && d.Message.Contains("Partitions/0"));
+    }
+
+    [Theory]
+    [InlineData("none", "2438.4 mm")]
+    [InlineData("empty", "2438.4 mm")]
+    [InlineData("joined", null)]
+    [InlineData("missing-header", null)]
+    [InlineData("missing-body", null)]
+    [InlineData("missing-owner", null)]
+    [InlineData("empty-body", null)]
+    [InlineData("duplicate-empty", "2438.4 mm")]
+    [InlineData("duplicate-joined", null)]
+    [InlineData("duplicate-unknown-tag", null)]
+    [InlineData("duplicate-empty-body", null)]
+    public void PreopenedDocumentKeepsCutLengthOnlyWithCompleteConnectionEvidence(string connection, string? expected)
+    {
+        const long beamId = 8, connectionId = 9;
+        var (schemaBytes, ids) = BuildSchema(model: true, framingConnections: true);
+        var schema = FileSchema.Parse(schemaBytes)!;
+        ushort Tag(string name) => (ushort)schema.ByName(name)!.Id;
+        ElementCensusTests.Rec Header(long id, BuiltInCategory category) => new((ulong)id,
+            [.. BitConverter.GetBytes(Tag("ElementHeader")), .. BitConverter.GetBytes(0u), .. BitConverter.GetBytes((long)category)]);
+        ElementCensusTests.Rec Body(long id, string name, byte[] tail, bool unknownTag = false)
+        {
+            byte[] bytes = [.. BitConverter.GetBytes(unknownTag ? ushort.MaxValue : Tag(name)), .. BitConverter.GetBytes(id), .. tail];
+            var checksum = new ICSharpCode.SharpZipLib.Checksum.Adler32();
+            checksum.Update(bytes);
+            return new((ulong)id, bytes, (uint)checksum.Value);
+        }
+        var headers = new List<ElementCensusTests.Rec> { Header(beamId, BuiltInCategory.OST_StructuralFraming) };
+        var bodies = new List<ElementCensusTests.Rec> { Body(beamId, "FamilyInstance", [.. BitConverter.GetBytes(-1L), .. BitConverter.GetBytes(-1L)]) };
+        var rows = new List<(ulong, int, ulong, long)> { (beamId, 0, beamId, -1) };
+        bool duplicate = connection.StartsWith("duplicate-", StringComparison.Ordinal);
+        byte[] members = [.. BitConverter.GetBytes(1), .. BitConverter.GetBytes(beamId), .. BitConverter.GetBytes(-1)];
+        if (connection != "none")
+        {
+            rows.Add((connectionId, 0, connectionId, -1));
+            if (connection is not ("missing-header" or "missing-owner")) headers.Add(Header(connectionId, BuiltInCategory.OST_StructConnections));
+            if (connection == "empty-body") bodies.Add(new((ulong)connectionId, [], 1));
+            else if (connection is not ("missing-body" or "missing-owner"))
+                bodies.Add(Body(connectionId, "StructuralConnectionHandler", connection == "empty" || duplicate ? new byte[4] : members));
+            if (duplicate)
+                bodies.Add(connection == "duplicate-empty-body" ? new((ulong)connectionId, [], 1)
+                    : Body(connectionId, "StructuralConnectionHandler", connection == "duplicate-empty" ? new byte[4] : members,
+                        unknownTag: connection == "duplicate-unknown-tag"));
+        }
+        var geometry = headers.Select(header => new ElementCensusTests.Rec(header.Owner, [], 1)).Append(new(ulong.MaxValue, [], 3)).ToArray();
+        headers.Add(new(ulong.MaxValue, [], 0));
+        bodies.Add(new(ulong.MaxValue, [], 3));
+        byte[] partition = ElementCensusTests.Partition(Tag, 8, (false, [headers.ToArray(), bodies.ToArray(), geometry]));
+        if (connection is not ("missing-header" or "missing-body"))
+        {
+            using var stored = new MemoryStream(partition);
+            Assert.True(PartitionFraming.VerifyStreamRecords(stored, PartitionFraming.TagsOf(FormatsSchema.TryParse(schemaBytes)!)!.Value, 8, out var failure), failure);
+        }
+        static byte[] Paged(byte[] bytes) => RvtIO.Writing.PageCodec.EncodePadded(RvtIO.Writing.GzipMember.Write(bytes));
+        string path = Path.Combine(Path.GetTempPath(), $"framing-{Guid.NewGuid():N}.rvt");
+        try
+        {
+            CoverageCensusTests.WriteFile(path, ("BasicFileInfo", RvtWriterTests.BuildBasicFileInfoBytes(2027)), ("Formats/Latest", Paged(schemaBytes)),
+                ("Global/ElemTable", Paged(ElemTable(ids, rows.ToArray()))), ("Global/History", Paged(new byte[64])), ("Partitions/0", partition));
+            var document = RvtDocument.Open(path);
+            if (connection is "joined" or "duplicate-joined") Assert.Equal((int)beamId, Assert.Single(document.RawData.ConnectedMembers!));
+            else if (expected != null) Assert.Empty(document.RawData.ConnectedMembers!);
+            else Assert.Null(document.RawData.ConnectedMembers);
+            var beam = Assert.IsType<Element>(document.GetElement((int)beamId));
+            Assert.Equal("FamilyInstance", beam.NativeRootClassName);
+            Assert.Equal((int)BuiltInCategory.OST_StructuralFraming, beam.CategoryId);
+            // Supply the same proven solid and straight driver in every case; only the connection evidence comes from the partition.
+            beam.CurveDriverLineDirection = (1, 0, 0);
+            beam.FramingCopingDistance = -1;
+            beam.Geometry = new GeometryData { Faces = [new GeoFace([0, 0, 0], [0, 0, 1]) { OuterVertices = [[1, 0, 0], [9, 0, 0], [9, 1, 0]] }] };
+            var triangle = new TriangleMesh { Positions = [1, 0, 0, 9, 0, 0, 9, 1, 0], Indices = [0, 1, 2], Normals = [0, 0, 1, 0, 0, 1, 0, 0, 1] };
+            var meshes = new MeshSet { Elements = [new ElementMesh { ElementId = beam.Id, Meshes = [triangle] }] };
+            var scene = RvtSceneReader.Read(document, meshes, new RvtSceneOptions { ModelKey = "framing" }).Document;
+            var reopened = IOScene.SceneJson.Read(IOScene.SceneJson.Write(scene));
+            var properties = Assert.Single(reopened.PropertySets, set => set.Key == "revit:instance").Properties;
+            Assert.Equal(expected, properties.SingleOrDefault(property => property.Key == $"revit:bip:{(int)BuiltInParameter.STRUCTURAL_FRAME_CUT_LENGTH}")?.Value.Text);
+        }
+        finally { File.Delete(path); }
     }
 
     /// <summary>A wide-layout project of a wall, a family symbol and an instance of it: the reader reads it by its own layout. The file holds no geometry, but its model is not empty.</summary>

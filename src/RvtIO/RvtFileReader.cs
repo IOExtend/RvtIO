@@ -402,7 +402,8 @@ public partial class RvtFileReader
             readSceneGeometry: state.ReadSourceSceneGeometry, sceneOnly: _options.SceneOnly,
             captureCurveLengths: _options.ReadSourceCurveLengths && !r22View,
             trace: sourceRecordTimer == null ? null : TraceSourceRecords, previewOwnGeometry: _options.PreviewOwnGeometry);
-        ReadRebarBars(root, state, partitionStreams, framedStreams, wideSchema);
+        ReadRebarBars(root, state, partitionStreams, framedStreams, wideSchema, elemTableIsExact,
+            SchemaRelease.Saved(fileMetadata.GetValueOrDefault("RevitVersion")));
         // A file read by its own layout: its streams are read once more, for the type references of their records. With
         // those prepared now the streams go before the blocks are decoded, instead of being held until the model is built.
         FramedElementTypes? typesOfTheFileStreams = null;
@@ -1817,7 +1818,8 @@ public partial class RvtFileReader
         };
         ReadProjectNamesAndBipStrings(state, partitionStreams, framedStreams);
         ReadWideElementIndex(root, state, partitionStreams, framedStreams, wideSchema, diag);
-        ReadRebarBars(root, state, partitionStreams, framedStreams, wideSchema);
+        ReadRebarBars(root, state, partitionStreams, framedStreams, wideSchema, elemTableIsExact,
+            SchemaRelease.Saved(fileMetadata.GetValueOrDefault("RevitVersion")));
         ClassifyAndParseRecords(chunks, state, diag);
         var unreadableGReps = GRepParserV2.IsDecodeTracingEnabled() ? null : new HashSet<BlockParser.GRepRange>();
         ParseBlocks(state, diag, unreadable: unreadableGReps);
@@ -1908,16 +1910,20 @@ public partial class RvtFileReader
 
     /// <summary>The bars of the reinforcement elements and the beam systems (<see cref="RebarReader"/>), by the file's own class schema in every layout.</summary>
     private static void ReadRebarBars(RootStorage root, ParsingState state,
-        IReadOnlyList<IReadOnlyList<byte[]>> partitionStreams, IReadOnlyList<PartitionFraming.Framed?> framedStreams, FileSchema? wideSchema)
+        IReadOnlyList<IReadOnlyList<byte[]>> partitionStreams, IReadOnlyList<PartitionFraming.Framed?> framedStreams, FileSchema? wideSchema,
+        bool elemTableIsExact, int? savedRelease)
     {
         if ((wideSchema ?? FileSchema.Read(root)) is not { } schema) return;
         var reinforcement = RebarReader.Read(partitionStreams, schema, state.AllKnownIds, EntitySchemaReader.Read(root, schema.Document), passUnknownEntities: true,
             framed: framedStreams, ids: state.ElementIds, collectPrintGraphics: state.CollectPrintGraphics,
             readSceneTables: state.ReadSceneTables,
             // the bars of cut layers and of varying sets were compared with Revit's in this release only
-            readSceneBars: state.ReadSceneTables && SchemaRelease.Saved(BasicFileInfoReader.Read(root).GetValueOrDefault("RevitVersion")) == 2022);
+            readSceneBars: state.ReadSceneTables && savedRelease == 2022,
+            // A document may be handed to the scene adapter after an ordinary read.
+            readConnections: elemTableIsExact && savedRelease is 2022 or 2027);
         foreach (var (id, bars) in reinforcement.Bars) state.RebarBars[id] = bars;
         state.SceneReinforcement = reinforcement.Scene;
+        state.ConnectedMembers = reinforcement.ConnectedMembers;
         foreach (var (id, plane) in reinforcement.AreaPlanes) state.AreaReinforcementPlanes[id] = plane;
         foreach (var (id, showPatterns) in reinforcement.WireframePlans) state.WireframePlans[id] = showPatterns;
         foreach (var (id, display) in reinforcement.ThreeDimensionalDisplay) state.ThreeDimensionalDisplay[id] = display;
@@ -1929,6 +1935,7 @@ public partial class RvtFileReader
         state.AssemblyDescriptions = reinforcement.AssemblyDescriptions;
         state.FillPatternCaptions = reinforcement.FillPatternCaptions;
         state.KeyNames = reinforcement.KeyNames;
+        state.MitredMullionAxes = reinforcement.MitredMullionAxes;
         state.RebarStoredValues = reinforcement.StoredValues;
         state.PipeFittingAnnotationSize = reinforcement.PipeFittingAnnotationSize;
         state.DuctFittingAnnotationSize = reinforcement.DuctFittingAnnotationSize;

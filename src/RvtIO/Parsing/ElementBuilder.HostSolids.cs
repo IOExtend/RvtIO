@@ -9,6 +9,7 @@ namespace RvtIO.Parsing;
 internal static partial class ElementBuilder
 {
     private const ushort CutoutStepClassId = 4137;
+    private const double SlabLevelTolerance = 1e-6;
 
     /// <summary>The volume of a framing member or column at the Medium detail level, where its section can differ from the drawn one.
     /// That level comes from the decoded blocks, which are at hand only while the element is built.</summary>
@@ -120,21 +121,32 @@ internal static partial class ElementBuilder
             bool sweptWidth = state.OwnSourceSweptBasicWallTypes.Contains((uint)typeId);
             if (width == null && state.WallTypeSweptGridWidthFeet.TryGetValue((uint)typeId, out double swept))
                 (width, sweptWidth) = (swept, true);
-            // A swept grid can span the end planes by coincidence. Only use it across a decoded drive line.
-            (double X, double Y)? axis = sweptWidth ? WallDriveDirection(state, (uint)element.Id) : null;
+            // End planes can happen to be the type width apart, even for a basic wall.
+            var axis = WallDriveDirection(state, element);
             // A curtain wall type has neither a basic wall width nor layers, and Revit lists no Volume for its wall.
             if (width != null || (state.CompoundLayers.GetValueOrDefault((uint)typeId)?.Sum(layer => layer.ThicknessFt) > 0))
-                element.SolidSizes = new(volume, width is double validatedWidth && (!sweptWidth || axis != null)
+            {
+                (double Area, bool Uneven)? area = width is double validatedWidth && (!sweptWidth || axis != null)
                     ? WallArea(geometry, validatedWidth, axis,
-                        evenSidesOnly: cuts == null || cuts.Exists(step => step.Cutout && step.ClassId == CutoutStepClassId)) : null);
+                        evenSidesOnly: cuts == null || cuts.Exists(step => step.Cutout && step.ClassId == CutoutStepClassId),
+                        cutsKnown: cuts != null) : null;
+                element.SolidSizes = new(volume, area?.Area) { Only2022 = area?.Uneven == true };
+            }
         }
         else if (slab)
         {
             var sizes = SlabSizes(geometry, solids, volume, uncut: cuts is HostCutSteps { MayCutOutline: false },
                 elevations: state.ProjectBasePointElevation() is double z && Math.Abs(z) <= 1e-9);
             // Where the solid alone gives no thickness, its faces can still be the width of the type apart.
-            element.SolidSizes = sizes?.Thickness == null && SpacedThickness(element, state, geometry) is double spaced
-                ? (sizes ?? new(null)) with { Thickness = spaced } : sizes;
+            if (sizes?.Thickness == null && SpacedThickness(element, state, geometry) is double spaced)
+            {
+                // A floor that is one tilted plate of that width has exact quantities too. Thickness is null here, so the
+                // assembled caps are not level even when each split patch is within tolerance; partial quantities must not block the sloped path.
+                if (recordClass == "Floor" && cuts is HostCutSteps { MayCutOutline: false })
+                    sizes = SlopedSlabSizes(geometry, volume, spaced) ?? sizes;
+                sizes = (sizes ?? new(null)) with { Thickness = spaced };
+            }
+            element.SolidSizes = sizes;
         }
         else if (member) element.SolidSizes = new(volume)
         {
@@ -152,6 +164,59 @@ internal static partial class ElementBuilder
             element.SolidSizes = new(planar && SolidQuantities.OfAllSolids(geometry) != null ? volume : null,
                 Thickness: layers is > 0 and < 1e29 ? layers : SpacedThickness(element, state, geometry));
         }
+    }
+
+    /// <summary>Volume, area and plan perimeter of a tilted flat slab: two parallel caps without holes between vertical sides.
+    /// Revit measures the perimeter of a sloped floor in plan.</summary>
+    private static HostSolidSizes? SlopedSlabSizes(GeometryData geometry, double? volume, double spacing)
+    {
+        if (volume == null || geometry.BrepSolids is not { Count: 1 }) return null;
+        bool dropUntaken = geometry.GhostNodes is not { Count: > 0 } && geometry.HasTakenFaceNode;
+        double[]? axis = null, firstOrigin = null, secondOrigin = null;
+        List<(List<double[]> Ring, bool Reverse)> first = [], second = [];
+        double firstArea = 0, secondArea = 0;
+        double minZ = double.PositiveInfinity, maxZ = double.NegativeInfinity;
+        foreach (var face in geometry.ReadFaces)
+        {
+            // A partly drawn shell cannot supply both complete caps.
+            if (!ElementMeshes.IsDrawnFace(face.DisplayFace, dropUntaken)) return null;
+            if (!face.PlaneSurface || face.CurvedSurface || BrepMeasures.FaceUnitNormal(face) is not { } normal) return null;
+            if (Math.Abs(normal[2]) <= 1e-7) continue;
+            if (face.InnerVertices is { Count: > 0 } || face.OuterVertices is not { Count: >= 3 } loop
+                || BrepMeasures.NetFaceArea(face) is not double area || !double.IsFinite(area)) return null;
+            axis ??= normal;
+            firstOrigin ??= loop[0];
+            double parallel = normal[0] * axis[0] + normal[1] * axis[1] + normal[2] * axis[2];
+            if (!(Math.Abs(parallel) > 1 - 1e-10)) return null;
+
+            double offset = Offset(loop[0], firstOrigin, axis);
+            bool onFirst = Math.Abs(offset) <= SlabLevelTolerance;
+            if (!onFirst && Math.Abs(Math.Abs(offset) - spacing) > SlabLevelTolerance) return null;
+            var origin = onFirst ? firstOrigin : (secondOrigin ??= loop[0]);
+            // Check all vertices against one representative plane, not just each face's normal or first vertex.
+            foreach (var point in loop)
+                if (!(Math.Abs(Offset(point, origin, axis)) <= SlabLevelTolerance)) return null;
+            if (onFirst)
+            {
+                first.Add((loop, normal[2] < 0));
+                firstArea += area;
+                ExtendZ(loop, ref minZ, ref maxZ);
+            }
+            else
+            {
+                second.Add((loop, normal[2] < 0));
+                secondArea += area;
+            }
+        }
+        if (axis == null || Math.Abs(axis[2]) > 1 - 1e-7 && maxZ - minZ <= SlabLevelTolerance
+            || !(Math.Abs(firstArea - secondArea) <= 1e-6)
+            || BrepMeasures.PlanBoundaryLength(first) is not double perimeter
+            || BrepMeasures.PlanBoundaryLength(second) is not double other
+            || !(Math.Abs(perimeter - other) <= 1e-6)) return null;
+        return new(volume, firstArea, perimeter) { Only2022 = true };
+
+        static double Offset(double[] point, double[] origin, double[] axis) =>
+            (point[0] - origin[0]) * axis[0] + (point[1] - origin[1]) * axis[1] + (point[2] - origin[2]) * axis[2];
     }
 
     // The stored width of the layers of the type, where the parallel faces of the body are exactly that far apart.
@@ -229,7 +294,6 @@ internal static partial class ElementBuilder
         bool dropUntaken = geometry.GhostNodes is not { Count: > 0 } && geometry.HasTakenFaceNode;
         HashSet<int>? undrawn = null;
         var caps = new HashSet<int>();
-        const double levelTolerance = 1e-6;
         bool curved = false;
         for (int index = 0; index < faces.Count; index++)
         {
@@ -249,11 +313,7 @@ internal static partial class ElementBuilder
             if (Math.Abs(normal[2]) > 1 - 1e-7)
             {
                 // A long slab can have a near-vertical normal even though its cap rises appreciably.
-                double min = double.PositiveInfinity, max = double.NegativeInfinity;
-                ExtendZ(face.OuterVertices!, ref min, ref max);
-                if (face.InnerVertices is { } holes)
-                    foreach (var hole in holes) ExtendZ(hole, ref min, ref max);
-                if (!(max - min <= levelTolerance)) return null;
+                if (!IsLevelCap(face)) return null;
                 caps.Add(index);
             }
             // A slab with a tilted face is shaped or sloped: Revit measures some of those by their top face, not by their solid.
@@ -278,7 +338,7 @@ internal static partial class ElementBuilder
             // With vertical sides and exactly two cap levels, any upper cap faces up and any lower cap faces down,
             // regardless of subdivision or winding. Only stepping needs a ray through each face.
             double lowerCap = own.Min(CapElevation), upperCap = own.Max(CapElevation);
-            bool twoLevels = upperCap > lowerCap + levelTolerance
+            bool twoLevels = upperCap > lowerCap + SlabLevelTolerance
                 && own.All(index => CapElevation(index) == lowerCap || CapElevation(index) == upperCap);
             List<GeoFace>? steppedCaps = null;
             if (!twoLevels)
@@ -327,13 +387,7 @@ internal static partial class ElementBuilder
             double min = double.MaxValue, max = double.MinValue;
             foreach (var face in side)
                 ExtendZ(face.OuterVertices!, ref min, ref max);
-            return max - min <= levelTolerance ? max : null;
-        }
-
-        static void ExtendZ(List<double[]> loop, ref double min, ref double max)
-        {
-            foreach (var point in loop)
-                (min, max) = (Math.Min(min, point[2]), Math.Max(max, point[2]));
+            return max - min <= SlabLevelTolerance ? max : null;
         }
 
         static double? LoopLength(List<double[]>? loop)
@@ -347,6 +401,21 @@ internal static partial class ElementBuilder
             }
             return length;
         }
+    }
+
+    private static bool IsLevelCap(GeoFace face)
+    {
+        double min = double.PositiveInfinity, max = double.NegativeInfinity;
+        ExtendZ(face.OuterVertices!, ref min, ref max);
+        if (face.InnerVertices is { } holes)
+            foreach (var hole in holes) ExtendZ(hole, ref min, ref max);
+        return max - min <= SlabLevelTolerance;
+    }
+
+    private static void ExtendZ(List<double[]> loop, ref double min, ref double max)
+    {
+        foreach (var point in loop)
+            (min, max) = (Math.Min(min, point[2]), Math.Max(max, point[2]));
     }
 
     /// <summary>Whether a horizontal face of a solid whose other faces are vertical looks up: an even number of its horizontal faces
@@ -393,55 +462,132 @@ internal static partial class ElementBuilder
         static bool Covers(IEnumerable<double> crossings, double x) => crossings.Count(cut => cut > x) % 2 == 1;
     }
 
-    private static (double X, double Y)? WallDriveDirection(ParsingState state, uint id)
+    private static (double X, double Y)? WallDriveDirection(ParsingState state, Element element)
     {
-        if (state.OwnWallLocationLines.GetValueOrDefault(id) is not { IsArc: false, DirectionVector: [var x, var y, var z] }) return null;
-        double length = double.Hypot(x, y);
-        return double.IsFinite(length) && length > 0 && Math.Abs(z / length) <= 1e-6 ? (x / length, y / length) : null;
+        uint id = (uint)element.Id;
+        // The curve driver the file decoded for the wall is the drive line. Without one, the native curve direction and then the
+        // location line of the element give it: the Revit 2022 layout stores no direction in its native parameters.
+        if (state.OwnWallLocationLines.TryGetValue(id, out var driver))
+            return driver is { IsArc: false, DirectionVector: [var x, var y, var z] } ? PlanDirection(x, y, z) : null;
+        if (element.NativeModelArc != null || element.Location is { CurveType: "Arc" }) return null;
+        var fields = state.NativeParams.GetValueOrDefault(id)?.DoubleFields;
+        if (fields != null && fields.TryGetValue("87:m_pCrv.dirVec@0", out double dx) && fields.TryGetValue("87:m_pCrv.dirVec@1", out double dy)
+            && fields.TryGetValue("87:m_pCrv.dirVec@2", out double dz)
+            && Parameter.IsSetDouble(dx) && Parameter.IsSetDouble(dy) && Parameter.IsSetDouble(dz))
+            return PlanDirection(dx, dy, dz);
+        if (element.Location is { CurveType: "Line", StartPoint: [var x0, var y0, var z0], EndPoint: [var x1, var y1, var z1] })
+            return PlanDirection(x1 - x0, y1 - y0, z1 - z0);
+        return null;
+
+        static (double X, double Y)? PlanDirection(double x, double y, double z)
+        {
+            double length = double.Hypot(x, y);
+            return double.IsFinite(length) && length > 0 && Math.Abs(z / length) <= 1e-6 ? (x / length, y / length) : null;
+        }
     }
 
-    /// <summary>The larger side of a wall: the one pair of parallel vertical planes the width of its type apart.</summary>
-    private static double? WallArea(GeometryData geometry, double width, (double X, double Y)? axis, bool evenSidesOnly)
+    /// <summary>The larger side of a wall: the one pair of parallel vertical planes the width of its type apart. Uneven marks an
+    /// area of two sides that differ around a cut, admitted where neither side has an opening.</summary>
+    private static (double Area, bool Uneven)? WallArea(GeometryData geometry, double width, (double X, double Y)? axis,
+        bool evenSidesOnly, bool cutsKnown)
     {
         bool dropUntaken = geometry.GhostNodes is not { Count: > 0 } && geometry.HasTakenFaceNode;
         var sides = new List<(double[] Normal, GeoFace Face, double Area)>();
+        bool tilted = false, undrawn = false;
+        double projected = 0;
         foreach (var face in geometry.ReadFaces)
         {
-            if (!ElementMeshes.IsDrawnFace(face.DisplayFace, dropUntaken)) continue;
+            if (!ElementMeshes.IsDrawnFace(face.DisplayFace, dropUntaken))
+            {
+                undrawn = true;
+                continue;
+            }
             if (!face.PlaneSurface || face.CurvedSurface) return null;
             if (BrepMeasures.FaceUnitNormal(face) is not { } normal || BrepMeasures.NetFaceArea(face) is not { } area) return null;
+            if (axis is { } projectionAxis) projected += area * Across(normal, projectionAxis);
+            tilted |= Math.Abs(normal[2]) is > 1e-6 and < 1 - 1e-6;
             if (Math.Abs(normal[2]) <= 1e-6 && (axis is not { } along || Math.Abs(normal[0] * along.X + normal[1] * along.Y) <= 1e-6))
                 sides.Add((normal, face, area));
         }
 
         var directions = new List<double[]>();
-        (double Low, double High, int Planes)? found = null;
+        (double Low, double High, int Planes, bool Open, double[] Direction, List<GeoFace> LowSide, List<GeoFace> HighSide)? found = null;
         foreach (var (direction, _, _) in sides)
         {
             if (directions.Exists(known => IsParallel(known, direction))) continue;
             directions.Add(direction);
-            var planes = new List<(double Offset, double Area)>();
+            var planes = new List<(double Offset, double Area, bool Open, List<GeoFace> Faces)>();
             foreach (var (normal, face, area) in sides)
             {
                 if (!IsParallel(normal, direction)) continue;
                 var point = face.OuterVertices![0];
                 double offset = point[0] * direction[0] + point[1] * direction[1];
                 int index = planes.FindIndex(plane => Math.Abs(plane.Offset - offset) <= 1e-6);
-                if (index < 0) planes.Add((offset, area));
-                else planes[index] = (planes[index].Offset, planes[index].Area + area);
+                bool open = face.InnerVertices is { Count: > 0 };
+                if (index < 0) planes.Add((offset, area, open, [face]));
+                else
+                {
+                    var plane = planes[index];
+                    plane.Faces.Add(face);
+                    planes[index] = (plane.Offset, plane.Area + area, plane.Open || open, plane.Faces);
+                }
             }
             var low = planes.MinBy(plane => plane.Offset);
             var high = planes.MaxBy(plane => plane.Offset);
             if (Math.Abs(high.Offset - low.Offset - width) > 1e-6) continue;
             if (found != null) return null;
-            found = (low.Area, high.Area, planes.Count);
+            found = (low.Area, high.Area, planes.Count, low.Open || high.Open, direction, low.Faces, high.Faces);
         }
 
-        // A third plane is a step of the layers. Sides that differ around a cutout are not all the larger one in Revit.
-        if (found is not { Planes: 2 } wall) return null;
-        return Math.Abs(wall.High - wall.Low) <= 1e-6 || !evenSidesOnly ? Math.Max(wall.Low, wall.High) : null;
+        // Sides that differ around a cutout are not all the larger one in Revit.
+        if (found is not { } wall) return null;
+        double larger = Math.Max(wall.Low, wall.High);
+        bool uneven = evenSidesOnly && Math.Abs(wall.High - wall.Low) > 1e-6;
+        if (uneven && (axis == null || !cutsKnown)) return null;
+        bool stepped = wall.Planes != 2;
+        if (stepped && (axis == null || tilted || undrawn || geometry.GhostNodes is { Count: > 0 })) return null;
+        // Projected area counts only where material remains. Check for openings across the whole side even when the cut
+        // history allows unequal sides, since coplanar patches can surround a hole without storing an inner ring.
+        if ((uneven || stepped) && (wall.Open || Holed(wall.LowSide, wall.Direction) || Holed(wall.HighSide, wall.Direction))) return null;
+        if (stepped && axis is { } drive)
+        {
+            var origin = sides[0].Face.OuterVertices![0];
+            double Offset(double[] point) => (point[1] - origin[1]) * drive.X - (point[0] - origin[0]) * drive.Y;
+            double low = double.PositiveInfinity, high = double.NegativeInfinity;
+            foreach (var face in geometry.ReadFaces)
+                foreach (var point in face.OuterVertices!)
+                {
+                    double offset = Offset(point);
+                    (low, high) = (Math.Min(low, offset), Math.Max(high, offset));
+                }
+            if (!(Math.Abs(high - low - width) <= 1e-6)) return null;
 
+            // Every ray across a closed body enters and leaves it. Half the total projected face area counts each crossing
+            // pair, including pairs across recesses. A supporting plane covers the whole side only if it accounts for that half.
+            double complete = Math.Max(CompleteSide(low), CompleteSide(high));
+            return complete > 0 ? (complete, false) : null;
+
+            double CompleteSide(double offset)
+            {
+                double area = 0, projection = 0;
+                foreach (var (normal, face, net) in sides)
+                {
+                    if (!face.OuterVertices!.All(point => Math.Abs(Offset(point) - offset) <= 1e-6)) continue;
+                    if (face.InnerVertices is { Count: > 0 }) return 0;
+                    area += net;
+                    projection += net * Across(normal, drive);
+                }
+                return Math.Abs(projected / 2 - projection) <= Math.Min(1e-6, projection * 1e-9) ? area : 0;
+            }
+        }
+        return (larger, uneven);
+
+        static double Across(double[] normal, (double X, double Y) drive) => Math.Abs(normal[1] * drive.X - normal[0] * drive.Y);
         static bool IsParallel(double[] a, double[] b) => Math.Abs(a[0] * b[0] + a[1] * b[1]) > 1 - 1e-6;
+
+        static bool Holed(List<GeoFace> side, double[] direction) => BrepMeasures.BoundsOpening(
+            side.Select(face => (face.OuterVertices!, BrepMeasures.FaceUnitNormal(face) is { } normal
+                && normal[0] * direction[0] + normal[1] * direction[1] + normal[2] * direction[2] < 0)).ToList(), direction);
     }
 }
 
@@ -465,6 +611,9 @@ internal sealed record HostSolidSizes(double? Volume, double? Area = null, doubl
 {
     /// <summary>Set for a framing member or column, whose <see cref="Volume"/> is the one of the drawn (Fine) detail level.</summary>
     internal MemberSolids? Member { get; init; }
+
+    /// <summary>The area, and for a floor also the volume and perimeter, were compared with Revit's in files of Revit 2022 only.</summary>
+    internal bool Only2022 { get; init; }
 }
 
 /// <summary>Whether a framing member or column is drawn as a placed symbol, whether its shape can be another one at the Medium detail

@@ -8,7 +8,7 @@ using Xunit;
 
 namespace RvtIO.Tests;
 
-/// <summary>Scene values of stair runs and landings, electrical equipment, assembly members and sweep types.</summary>
+/// <summary>Scene values of stairs, their runs and landings, electrical equipment, assembly members and sweep types.</summary>
 public class StairSceneParametersTests
 {
     [Theory]
@@ -171,6 +171,54 @@ public class StairSceneParametersTests
         ElementBuilder.ApplyNativeParams(new RevitFileInfo { Elements = [type] }, state, sceneOnly: true);
         type.Parameters = [];
         Assert.Equal(expected, Read(type, isType: true, new Element { Id = 7, CategoryId = (int)BuiltInCategory.OST_Materials, SerializedMaterialName = "Oak" }));
+    }
+
+    [Theory]
+    [InlineData(true, 10, "Desired Stair Height=1524 mm;Actual Number of Risers=10;Actual Riser Height=152.4 mm;Actual Tread Depth=304.8 mm;Tread/Riser Start Number=1")]
+    // no count and no unset length is listed
+    [InlineData(true, 0, "Desired Stair Height=1524 mm;Actual Tread Depth=304.8 mm;Tread/Riser Start Number=1")]
+    // a record read in part gives none of it
+    [InlineData(false, 10, "")]
+    public void StairListsWhatItsRecordStores(bool complete, int risers, string expected)
+    {
+        var native = new TfBlockDeserializer.NativeParams();
+        native.Fields["3681:m_actualNumberOfRisers"] = risers;
+        native.DoubleFields["3681:m_stairsHeight"] = 5;
+        native.DoubleFields["3681:m_actualRiserHeight"] = risers > 0 ? 0.5 : 1e30;
+        native.DoubleFields["3681:m_actualTreadDepth"] = 1;
+        if (complete) native.Fields["3681:m_triserNumberBaseIndex"] = 1;
+        var stair = Apply(native);
+        stair.CategoryId = (int)BuiltInCategory.OST_Stairs;
+        // A stair has no "Level" of its own.
+        var level = Stored(BuiltInParameter.FAMILY_LEVEL_PARAM, 4);
+        level.StorageType = StorageType.ElementId;
+        stair.Parameters = complete ? [level] : [];
+        Assert.Equal(expected, Read(stair, new Element { Id = 4, Name = "L1", CategoryId = (int)BuiltInCategory.OST_Levels }));
+    }
+
+    [Theory]
+    [InlineData(0, false, "Run Type=Run;Landing Type=Landing;Cut Mark Type=Zigzag;Left Support=None;Right Support=None;Middle Support=No")]
+    [InlineData(1, true, "Run Type=Run;Landing Type=Landing;Cut Mark Type=Zigzag;Left Support=Stringer (Closed);Right Support=Stringer (Closed);Left Support Type=Stringer;Right Support Type=Outer stringer;Middle Support=Yes")]
+    // a style that was not seen has no text; the side still has the support it names
+    [InlineData(2, false, "Run Type=Run;Landing Type=Landing;Cut Mark Type=Zigzag;Left Support Type=Stringer;Right Support Type=Outer stringer;Middle Support=No")]
+    public void StairTypeListsTheComponentsItNames(int style, bool middle, string expected)
+    {
+        var native = new TfBlockDeserializer.NativeParams();
+        foreach (var (field, value) in new[] { ("runTypeId", 2), ("landingTypeId", 3), ("cutMarkTypeId", 4), ("leftSupportStyle", style),
+            ("rightSupportStyle", style), ("leftSideSupportTypeId", 5), ("rightSideSupportTypeId", 6), ("hasIntermediateSupport", middle ? 1 : 0) })
+            native.Fields["3742:m_" + field] = value;
+        Assert.Equal(expected, Read(Apply(native), isType: true, new Element { Id = 2, Name = "Run" }, new Element { Id = 3, Name = "Landing" },
+            new Element { Id = 4, Name = "Zigzag" }, new Element { Id = 5, Name = "Stringer" }, new Element { Id = 6, Name = "Outer stringer" }));
+    }
+
+    private static Element Apply(TfBlockDeserializer.NativeParams native)
+    {
+        var element = new Element { Id = 1 };
+        var state = new ParsingState();
+        state.NativeParams[1] = native;
+        ElementBuilder.ApplyNativeParams(new RevitFileInfo { Elements = [element] }, state, sceneOnly: true);
+        element.Parameters = [];
+        return element;
     }
 
     [Theory]

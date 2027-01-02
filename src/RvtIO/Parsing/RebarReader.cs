@@ -102,9 +102,13 @@ internal sealed record ReinforcementData(Dictionary<uint, RebarBars> Bars, Dicti
     internal Dictionary<string, string?> AssemblyDescriptions { get; } = new(StringComparer.Ordinal);
     internal Dictionary<int, string?> FillPatternCaptions { get; } = new();
     internal Dictionary<int, string?> KeyNames { get; } = new();
+    /// <summary>The axis length of each mitred mullion type, which is the Length of its mullions.</summary>
+    internal Dictionary<int, double> MitredMullionAxes { get; } = new();
     /// <summary>What reinforcement bars, containers and bar types store as parameters, by element.</summary>
     internal Dictionary<uint, IReadOnlyList<StoredRebarValue>> StoredValues { get; } = new();
     internal Dictionary<uint, SceneReinforcement> Scene { get; } = [];
+    /// <summary>The members the structural connections join; null where the connections were not all read.</summary>
+    internal HashSet<int>? ConnectedMembers { get; set; }
     internal double? PipeFittingAnnotationSize { get; set; }
     internal double? DuctFittingAnnotationSize { get; set; }
     internal (double PaperSize, int Drop, int Rise)? ConduitRiseDropSymbol { get; set; }
@@ -169,6 +173,8 @@ internal static partial class RebarReader
             "SubelementId" => field.Name is "m_elementId" or "m_subelementKeyValue",
             "std::pair< SubelementId, int >" => field.Name == "second",
             "NumberingSchema" => field.Name is "m_numberingParameterId" or "m_minimumNumberOfDigits",
+            "StructuralConnectionHandler" => field.Name == "m_inputMemberIds",
+            "InputMemberId" => field.Name == "m_elementId",
             "FabricArea" => field.Name is "m_fabricSheetTypeId" or "m_lapSplicePosition" or "m_majorLapSpliceLength"
                 or "m_minorLapSpliceLength" or "m_coverOffset" or "m_hostId",
             "RebarVarDistribData" => field.Name == "m_arrVarianceData",
@@ -402,7 +408,7 @@ internal static partial class RebarReader
         IReadOnlyList<IReadOnlyList<byte[]>> streams, FileSchema schema, IReadOnlySet<uint> wanted,
         IReadOnlyDictionary<Guid, SchemaField[]?>? entitySchemas = null, bool passUnknownEntities = false,
         IReadOnlyList<PartitionFraming.Framed?>? framed = null, ElementIdMap? ids = null, bool collectPrintGraphics = true,
-        bool readSceneTables = false, bool readSceneBars = false)
+        bool readSceneTables = false, bool readSceneBars = false, bool readConnections = false)
     {
         var result = new Dictionary<uint, RebarBars>();
         var joists = new Dictionary<uint, JoistSystemData>();
@@ -469,6 +475,16 @@ internal static partial class RebarReader
         var fabricSheet = readSceneTables ? schema.ByName("FabricSheet")?.Id : null;
         var fabricSheetType = readSceneTables ? schema.ByName("FabricSheetType")?.Id : null;
         var numbering = readSceneTables ? schema.ByName("NumberingSchema")?.Id : null;
+        // A recovery walk can find connections but cannot prove their absence.
+        var connected = readConnections && WideElementRecords.IdWidth(schema) is int idWidth
+            && framed is { Count: > 0 } && framed.All(frame => frame?.IdWidth == idWidth) ? new HashSet<int>() : null;
+        var connection = connected != null ? schema.ByName("StructuralConnectionHandler") : null;
+        var inputMember = schema.ByName("InputMemberId");
+        int? memberSize = connection?.Fields.Any(field => field.Name == "m_inputMemberIds" && field.Mods == 0x50 && field.Ref == inputMember?.Id) == true
+            && inputMember != null ? schema.FixedSize(inputMember.Id) : null;
+        var connectionClasses = connection == null ? null : schema.Classes.Keys.Where(cls => schema.IsSubclassOf(cls, connection.Id)).ToHashSet();
+        bool IsConnection(int cls) => connectionClasses?.Contains(cls) == true;
+        bool connectionUnread = false;
         var numberings = new Dictionary<int, (int Parameter, int Digits)>();
         var numbers = new Dictionary<uint, List<(int Schema, int Number)>>();
         var areaOfSheet = new Dictionary<uint, uint>();
@@ -488,14 +504,24 @@ internal static partial class RebarReader
                 reinforcement.StoredValues.Add(id, stored);
             if (!isBarType && ReadNumbers(id, walk.Captures).ToList() is { Count: > 0 } own) numbers.TryAdd(id, own);
         }
-        bool ReadClass(int cls) => cls == assemblyCodes || cls == fillPattern || cls == keyEntry || cls == fabricArea || cls == fabricSheet || cls == fabricSheetType
-            || cls == numbering || cls == rebar || cls == system || cls == inSystem || cls == barType || cls == settings
+        var mullionType = readSceneTables ? schema.ByName("SysMullionFamSym")?.Id : null;
+        // every field of a mullion type: its trim objects share class names with curves the other readers must not capture
+        WideBlockWalker? mullionWalker = null;
+        bool ReadClass(int cls) => cls == mullionType || cls == assemblyCodes || cls == fillPattern || cls == keyEntry || cls == fabricArea || cls == fabricSheet || cls == fabricSheetType
+            || cls == numbering || IsConnection(cls) || cls == rebar || cls == system || cls == inSystem || cls == barType || cls == settings
             || cls == shape || cls == joist || cls == joistType || cls == hookType || cls == container || cls == containerType
             || collectPrintGraphics && (cls == ductSettings || cls == pipeSettings || cls == conduitSettings || cls == traySettings
                 || cls == wire || cls == circuit || cls == wireSettings || cls == matchline
                 || cls == graphicalView || cls == graphicalViewport || cls == plan || cls == threeDimensionalView || cls == sectionView);
-        WideElementRecords.VisitRoots(streams, schema, wanted, ReadClass, (id, data, offset, size, cls) =>
+        bool rootsCovered = WideElementRecords.VisitRoots(streams, schema, wanted, ReadClass, (id, data, offset, size, cls) =>
         {
+            if (cls == mullionType)
+            {
+                mullionWalker ??= new(schema.Document, (declaring, field) => declaring.Name + "." + field.Name, [], ids: ids);
+                var mullion = mullionWalker.Run(data, offset, size, cls, trackQueueLinks: true);
+                if (MitredMullionAxis(classId => mullionWalker.Class(classId)?.Name, mullion) is { } axis) reinforcement.MitredMullionAxes.TryAdd((int)id, axis);
+                return;
+            }
             if (cls == assemblyCodes)
             {
                 var table = walker.Run(data, offset, size, cls);
@@ -545,6 +571,30 @@ internal static partial class RebarReader
             {
                 var type = walker.Run(data, offset, size, cls);
                 if (type.RootRead && SheetTypeValues(ByQueue(type).GetValueOrDefault(-1)) is { Count: > 0 } fields) reinforcement.StoredValues.TryAdd(id, fields);
+                return;
+            }
+            if (IsConnection(cls))
+            {
+                if (connectionUnread) return;
+                var joined = walker.Run(data, offset, size, cls);
+                const string listKey = "StructuralConnectionHandler.m_inputMemberIds#";
+                if (!joined.RootRead || memberSize is not > 0 || joined.Captures.FirstOrDefault(field => field.AtRoot
+                    && field.Key == listKey) is not { Key: listKey, Offset: >= 0 and var at } list)
+                {
+                    connectionUnread = true;
+                    return;
+                }
+                // Only IDs captured inside this inline array are evidence about the connection.
+                int count = 0;
+                long first = at + sizeof(uint), end = first + list.Integer * memberSize.Value;
+                foreach (var member in joined.Captures)
+                    if (member.Key == "InputMemberId.m_elementId" && member.IsElementId && member.QueueIndex == -1
+                        && member.Offset >= first && member.Offset < end && member.Integer is > 0 and <= int.MaxValue)
+                    {
+                        count++;
+                        connected!.Add((int)member.Integer);
+                    }
+                connectionUnread = count != list.Integer;
                 return;
             }
             if (cls == numbering)
@@ -768,7 +818,8 @@ internal static partial class RebarReader
                 if (readSceneTables && ReadAreaValues(byQueue) is { } values) areaValues.TryAdd(id, values);
             }
             else if (ReadMember(walker, walk, byQueue) is { } member) members.TryAdd(id, member);
-        }, framed, ids);
+        }, framed, ids, connected != null ? IsConnection : null);
+        if (rootsCovered && !connectionUnread) reinforcement.ConnectedMembers = connected;
         if (areaSketches.Count > 0 || matchlineSketches.Count > 0)
         {
             const string curvesKey = WideBlockWalker.AllItemsKeyPrefix + "Sketch.m_absorbedCurves";

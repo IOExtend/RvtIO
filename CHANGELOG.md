@@ -8,6 +8,13 @@ API between minor releases.
 
 ### Added
 
+- Scene: a stair is an element, the parent of its runs, landings and supports, with its height, risers, tread depth and the
+  types its stair type names. Exports are unchanged.
+- Scene: the `Area` of more walls, the `Length` of mitred mullions, and the `Volume`, `Area` and `Perimeter` of a sloped flat
+  floor (Revit 2022).
+- Scene: structural framing of Revit 2022 files lists `Cut Length`. A member that a structural connection joins now lists none, also for
+  Revit 2027.
+- Scene: moments and masses per length with their unit, and `Categorize as` of a wall in a curtain wall cell (Revit 2022).
 - Rows of a type catalogue are computed as Revit loads them where they were refused: a formula gives its parameter the value,
   whatever value the cell gives, a parameter the catalogue does not list is that of the current type, the first of the rows of one
   name is the type, and a text is stored without the blanks around it. A size table that lists a size twice gives the first.
