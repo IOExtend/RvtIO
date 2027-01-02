@@ -116,6 +116,8 @@ API between minor releases.
   a hook, or no type at all.
 - A type that moves a sweep path away from a place of its profile that no relation ties to the path or to anything outside
   the profile, such as the centre of a circle, is refused; it was built with the profile left behind.
+- Two solids of an element that touch along a whole flat face each keep it. One of the two copies was left out as a repeat, so
+  the other solid had a hole there in the scene, the meshes and the GLB export.
 - The formulas of a loaded profile family are calculated for each type although its symbol holds another number than the
   family does for a parameter the family gives the profile.
 - A whole number that the symbol of a loaded profile holds is no longer read as zero by the formulas of the profile.
