@@ -1043,6 +1043,8 @@ internal static partial class RebarReader
         foreach (var (id, (typeId, hostId, inAssembly, items)) in containers)
         {
             if (!hostFrames.TryGetValue((uint)hostId, out var hostFrame)) continue;
+            // The stored type of the container does not depend on its items being solved; Scene checks the class it names.
+            if (readSceneTables && containerNames.ContainsKey(typeId)) reinforcement.Scene.TryAdd(id, new(ContainerTypeId: typeId));
             var solvedItems = new List<RebarBars>();
             for (int index = 0; index < items.Count; index++)
                 if (Solve(items[index]) is { } solvedItem && diameters.TryGetValue(items[index].BarTypeId, out var itemDiameters))
@@ -1056,7 +1058,6 @@ internal static partial class RebarReader
             if (solvedItems.Count > 0 && containerNames.TryGetValue(typeId, out var typeName))
             {
                 result.TryAdd(id, new RebarBars(-1, 0, null, [], BarTypeName: typeName, Items: solvedItems, InAssembly: inAssembly));
-                if (readSceneTables) reinforcement.Scene.TryAdd(id, new(ContainerTypeId: typeId));
             }
         }
         var barsOfSystem = members.Values.GroupBy(member => member.System).ToDictionary(group => group.Key, group => group.Count());
