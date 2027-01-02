@@ -519,6 +519,10 @@ public class WideElementRecordsTests
     [InlineData("missing-body", null)]
     [InlineData("missing-owner", null)]
     [InlineData("empty-body", null)]
+    [InlineData("duplicate-empty", "2438.4 mm")]
+    [InlineData("duplicate-joined", null)]
+    [InlineData("duplicate-unknown-tag", null)]
+    [InlineData("duplicate-empty-body", null)]
     public void PreopenedDocumentKeepsCutLengthOnlyWithCompleteConnectionEvidence(string connection, string? expected)
     {
         const long beamId = 8, connectionId = 9;
@@ -527,9 +531,9 @@ public class WideElementRecordsTests
         ushort Tag(string name) => (ushort)schema.ByName(name)!.Id;
         ElementCensusTests.Rec Header(long id, BuiltInCategory category) => new((ulong)id,
             [.. BitConverter.GetBytes(Tag("ElementHeader")), .. BitConverter.GetBytes(0u), .. BitConverter.GetBytes((long)category)]);
-        ElementCensusTests.Rec Body(long id, string name, byte[] tail)
+        ElementCensusTests.Rec Body(long id, string name, byte[] tail, bool unknownTag = false)
         {
-            byte[] bytes = [.. BitConverter.GetBytes(Tag(name)), .. BitConverter.GetBytes(id), .. tail];
+            byte[] bytes = [.. BitConverter.GetBytes(unknownTag ? ushort.MaxValue : Tag(name)), .. BitConverter.GetBytes(id), .. tail];
             var checksum = new ICSharpCode.SharpZipLib.Checksum.Adler32();
             checksum.Update(bytes);
             return new((ulong)id, bytes, (uint)checksum.Value);
@@ -537,14 +541,19 @@ public class WideElementRecordsTests
         var headers = new List<ElementCensusTests.Rec> { Header(beamId, BuiltInCategory.OST_StructuralFraming) };
         var bodies = new List<ElementCensusTests.Rec> { Body(beamId, "FamilyInstance", [.. BitConverter.GetBytes(-1L), .. BitConverter.GetBytes(-1L)]) };
         var rows = new List<(ulong, int, ulong, long)> { (beamId, 0, beamId, -1) };
+        bool duplicate = connection.StartsWith("duplicate-", StringComparison.Ordinal);
+        byte[] members = [.. BitConverter.GetBytes(1), .. BitConverter.GetBytes(beamId), .. BitConverter.GetBytes(-1)];
         if (connection != "none")
         {
             rows.Add((connectionId, 0, connectionId, -1));
             if (connection is not ("missing-header" or "missing-owner")) headers.Add(Header(connectionId, BuiltInCategory.OST_StructConnections));
             if (connection == "empty-body") bodies.Add(new((ulong)connectionId, [], 1));
             else if (connection is not ("missing-body" or "missing-owner"))
-                bodies.Add(Body(connectionId, "StructuralConnectionHandler", connection == "empty" ? new byte[4]
-                    : [.. BitConverter.GetBytes(1), .. BitConverter.GetBytes(beamId), .. BitConverter.GetBytes(-1)]));
+                bodies.Add(Body(connectionId, "StructuralConnectionHandler", connection == "empty" || duplicate ? new byte[4] : members));
+            if (duplicate)
+                bodies.Add(connection == "duplicate-empty-body" ? new((ulong)connectionId, [], 1)
+                    : Body(connectionId, "StructuralConnectionHandler", connection == "duplicate-empty" ? new byte[4] : members,
+                        unknownTag: connection == "duplicate-unknown-tag"));
         }
         var geometry = headers.Select(header => new ElementCensusTests.Rec(header.Owner, [], 1)).Append(new(ulong.MaxValue, [], 3)).ToArray();
         headers.Add(new(ulong.MaxValue, [], 0));
@@ -562,7 +571,7 @@ public class WideElementRecordsTests
             CoverageCensusTests.WriteFile(path, ("BasicFileInfo", RvtWriterTests.BuildBasicFileInfoBytes(2027)), ("Formats/Latest", Paged(schemaBytes)),
                 ("Global/ElemTable", Paged(ElemTable(ids, rows.ToArray()))), ("Global/History", Paged(new byte[64])), ("Partitions/0", partition));
             var document = RvtDocument.Open(path);
-            if (connection == "joined") Assert.Equal((int)beamId, Assert.Single(document.RawData.ConnectedMembers!));
+            if (connection is "joined" or "duplicate-joined") Assert.Equal((int)beamId, Assert.Single(document.RawData.ConnectedMembers!));
             else if (expected != null) Assert.Empty(document.RawData.ConnectedMembers!);
             else Assert.Null(document.RawData.ConnectedMembers);
             var beam = Assert.IsType<Element>(document.GetElement((int)beamId));

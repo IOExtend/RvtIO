@@ -124,7 +124,7 @@ internal static class WideElementRecords
 
     /// <summary>Visits the selected root classes with the same per-partition element-header check as the index.
     /// When <paramref name="requiredClass"/> is supplied, verifies that every wanted owner has an indexed root
-    /// and every selected block of a required class is anchored by a same-partition header.</summary>
+    /// and every retained framed copy can be classified. Blocks of a required class need a same-partition header.</summary>
     internal static bool VisitRoots(
         IReadOnlyList<IReadOnlyList<byte[]>> streams, FileSchema schema, IReadOnlySet<uint> wanted, Predicate<int> readClass,
         Action<uint, byte[], int, int, int> onRootBlock, IReadOnlyList<PartitionFraming.Framed?>? framed, ElementIdMap? ids,
@@ -288,12 +288,17 @@ internal static class WideElementRecords
                 for (int i = 0; i < frame.Items.Count; i++)
                 {
                     var item = frame.Items[i];
-                    if (item.Channel != 102 || item.Length < width + 20 || item.Owner > long.MaxValue) continue;
+                    if (item.Channel != 102 || item.Owner > long.MaxValue) continue;
                     long owner = (long)item.Owner;
                     if (owner > uint.MaxValue && !wanted(owner)) continue;
-                    int cls = frame.ReadBodyClass(item);
-                    if (cls >= known.Length || !known[cls] || !RecordBlockClass(owner, cls)
-                        || onRootBlock == null) continue;
+                    int cls = item.Length >= width + 20 ? frame.ReadBodyClass(item) : -1;
+                    if (cls < 0 || cls >= known.Length || !known[cls])
+                    {
+                        // A readable copy satisfies owner coverage, but cannot rule out a connection in this copy.
+                        if (requiredClass != null && wanted(owner)) index.MissedRequiredRoot = true;
+                        continue;
+                    }
+                    if (!RecordBlockClass(owner, cls) || onRootBlock == null) continue;
                     if (pending != null) (pending[s] ??= []).Add((i, cls));
                     else ReadRoot(frame, item, cls);
                 }
