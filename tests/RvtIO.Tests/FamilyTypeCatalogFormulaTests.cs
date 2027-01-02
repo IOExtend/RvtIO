@@ -347,6 +347,90 @@ public sealed partial class ParameterFormulaEvaluatorTests
         if (code == null) Assert.Equal(4.0, Given(made, Out));
     }
 
+    [Theory]
+    [InlineData(40.00000000000002, false, true, null)]
+    [InlineData(40.00000000000002, true, true, null)]
+    [InlineData(40.00000000000003, false, true, "underdetermined")]
+    [InlineData(40.00000000000003, true, true, "underdetermined")]
+    [InlineData(40.000000000000036, false, false, "underdetermined")]
+    public void SizeLookupDistinguishesStoredKeysThatConvertToTheSameNumber(double second, bool reversed, bool sameConverted, string? code)
+    {
+        const double first = 40.00000000000002;
+        var tableWalk = new WideBlockWalker.Walk();
+        tableWalk.Queue.Add(1);
+        void Field(string key, long count = 0, string? value = null) => tableWalk.Captures.Add(new(key,
+            value == null ? WideBlockWalker.CaptureKind.Integer : WideBlockWalker.CaptureKind.Text, count, 0, value, false, 0, "x", key));
+        Field("size-tables#", 1);
+        Field("size-table-name", value: "sizes");
+        Field("size-table-rows#", 2);
+        void Row(string name, double key, double width)
+        {
+            Field("all:size-table-row#", 3);
+            for (int column = 0; column < 3; column++)
+            {
+                int slot = tableWalk.Queue.Count;
+                tableWalk.Queue.Add(2);
+                tableWalk.Captures.Add(new("all:size-table-row@" + column, WideBlockWalker.CaptureKind.PointerClass,
+                    2, 0, null, false, 0, "x", "cell", QueuePosition: slot));
+                tableWalk.Captures.Add(column == 0
+                    ? new("StringParameterValue.m_value", WideBlockWalker.CaptureKind.Text, 0, 0, name, false, slot, "x", "m_value")
+                    : new("DoubleParameterValue.m_value", WideBlockWalker.CaptureKind.Real, 0, column == 1 ? key : width,
+                        null, false, slot, "x", "m_value"));
+            }
+        }
+        if (reversed) Row("two", second, 7);
+        Row("one", first, 4);
+        if (!reversed) Row("two", second, 7);
+        Field("size-table-columns#", 3);
+        foreach (string name in new[] { "Name", "Key", "Width" })
+        {
+            Field("size-table-column-name", value: name);
+            Field("size-table-column-unit", value: name == "Key" ? LengthSpec : "");
+            Field("size-table-column-unit", value: name == "Key" ? "autodesk.unit.unit:millimeters-1.0.1" : "");
+        }
+
+        var table = Assert.Single(FamilyFormulas.ReadTables(tableWalk));
+        Assert.Equal(sameConverted, Equals(table.Rows[0][1], table.Rows[1][1]));
+        var formula = Call(21, new Str("sizes"), new Str("Width"), new Num(3), new Ref(In));
+        var (made, _) = Formulated(formula, 1, 3, "40", column: "In##LENGTH##MILLIMETERS", spec: LengthSpec, tables: [table]);
+
+        Assert.Null(made.Error);
+        Assert.Equal(code, Assert.Single(made.Rows).Refusal?.Code);
+        if (code == null) Assert.Equal(reversed ? 7.0 : 4.0, Given(made, Out));
+    }
+
+    [Theory]
+    [InlineData(4, true, true)]
+    [InlineData(4, false, true)]
+    [InlineData(4, true, false)]
+    [InlineData(5, true, true)]
+    [InlineData(5, false, true)]
+    public void SizeLookupComparesCaseOnlyAfterIgnoringShadowedRows(double otherCase, bool otherCaseFirst, bool duplicateExactCase)
+    {
+        IReadOnlyList<object> exact = ["one", "foo", 4.0], different = ["two", "FOO", otherCase];
+        IReadOnlyList<IReadOnlyList<object>> rows = otherCaseFirst ? [different, exact] : [exact, different];
+        var table = new FamilyFormulas.SizeTable("sizes", ["Name", "Key", "Width"],
+            [.. rows, ["three", duplicateExactCase ? "foo" : "FOO", 7.0]]);
+        var (walk, root) = Tree(Call(21, new Str("sizes"), new Str("Width"), new Num(3), new Str("foo")));
+        var formulas = new FamilyFormulas(Walker, walk, new Dictionary<long, FamilyFormulas.Row>
+        {
+            [Out] = new(Out, StorageType.Double, root, false, new(4)),
+        }, [table]);
+
+        var (values, refusal) = formulas.Evaluate(_ => null);
+
+        if (otherCase == 4)
+        {
+            Assert.Null(refusal);
+            Assert.Equal(4.0, values![Out]);
+        }
+        else
+        {
+            Assert.Null(values);
+            Assert.Equal(("unsupported-construct", "size_lookup text of another case"), (refusal?.Code, refusal?.Detail));
+        }
+    }
+
     // A key that is huge is compared as a number too: only the row of its own size is that size.
     [Theory]
     [InlineData("9e307", 3.0)]
