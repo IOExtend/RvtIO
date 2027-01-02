@@ -367,7 +367,7 @@ internal static partial class RebarReader
                     ? Model.StorageType.ElementId : Model.StorageType.Integer, (int)whole));
         // a calculated mass is not the stored one
         if (IntegerOf(root, "FabricSheetType.m_isSheetMassCalculated") == 0 && RealOf(root, "FabricSheetType.m_userEnteredSheetMass") is double mass
-            && double.IsFinite(mass) && mass > 0)
+            && Model.Parameter.IsSetDouble(mass) && mass > 0)
             result.Add(new(SheetMass, Model.StorageType.Double, mass));
         return result;
     }
