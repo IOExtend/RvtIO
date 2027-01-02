@@ -140,9 +140,10 @@ internal static partial class ElementBuilder
             // Where the solid alone gives no thickness, its faces can still be the width of the type apart.
             if (sizes?.Thickness == null && SpacedThickness(element, state, geometry) is double spaced)
             {
-                // A floor that is one tilted plate of that width has exact quantities too.
-                if (sizes == null && recordClass == "Floor" && cuts is HostCutSteps { MayCutOutline: false })
-                    sizes = SlopedSlabSizes(geometry, volume, spaced);
+                // A floor that is one tilted plate of that width has exact quantities too. Thickness is null here, so the
+                // assembled caps are not level even when each split patch is within tolerance; partial quantities must not block the sloped path.
+                if (recordClass == "Floor" && cuts is HostCutSteps { MayCutOutline: false })
+                    sizes = SlopedSlabSizes(geometry, volume, spaced) ?? sizes;
                 sizes = (sizes ?? new(null)) with { Thickness = spaced };
             }
             element.SolidSizes = sizes;

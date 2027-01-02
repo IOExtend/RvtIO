@@ -330,6 +330,7 @@ public class HostSolidTests
     }
 
     [Theory]
+    [InlineData(1.5e-7)]
     [InlineData(0.00025)]
     [InlineData(0.1)]
     public void SlopedFloorWithSplitCapsKeepsItsSceneQuantities(double slope)
