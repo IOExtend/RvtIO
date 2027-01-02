@@ -846,7 +846,11 @@ internal static partial class RebarReader
             // a held instance that names another member is not this member's
             var cutBar = sceneHeld.TryGetValue(((uint)systemId, layerIndex, index), out var heldCut) && HeldBy(heldCut, id) ? heldCut : null;
             if (CutMemberBars(layer, heldCounts.GetValueOrDefault(((uint)systemId, layerIndex)), cutBar != null ? Solve(cutBar) : null) is { } cutBars)
-                sceneBars.TryAdd(id, cutBars with { SystemId = systemId, ShapeName = null, InAssembly = inAssembly, OnlyBarOfSystem = only });
+                sceneBars.TryAdd(id, cutBars with
+                {
+                    SystemId = systemId, ShapeName = null, InAssembly = inAssembly, OnlyBarOfSystem = only,
+                    SetValues = cutBar is { Unplaced: true } ? cutBar.Values : cutBars.SetValues,
+                });
             // the cut instances of the layer are the ones exported; the uncut instances are those of a layer nothing cut
             var cut = layer.Cuts != null && index >= 0 && index < layer.Cuts.Count && diameters.TryGetValue(layer.BarTypeId, out var barDiameters)
                 ? CutBars(layer.Lines, layer.Cuts[index], barDiameters.Model / 2) : null;
