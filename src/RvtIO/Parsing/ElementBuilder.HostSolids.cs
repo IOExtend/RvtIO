@@ -511,7 +511,7 @@ internal static partial class ElementBuilder
         }
 
         var directions = new List<double[]>();
-        (double Low, double High, int Planes, bool Open, bool Holed)? found = null;
+        (double Low, double High, int Planes, bool Open, double[] Direction, List<GeoFace> LowSide, List<GeoFace> HighSide)? found = null;
         foreach (var (direction, _, _) in sides)
         {
             if (directions.Exists(known => IsParallel(known, direction))) continue;
@@ -524,25 +524,28 @@ internal static partial class ElementBuilder
                 double offset = point[0] * direction[0] + point[1] * direction[1];
                 int index = planes.FindIndex(plane => Math.Abs(plane.Offset - offset) <= 1e-6);
                 bool open = face.InnerVertices is { Count: > 0 };
-                if (index < 0) planes.Add((offset, area, open, new List<GeoFace> { face }));
-                else planes[index] = (planes[index].Offset, planes[index].Area + area, planes[index].Open || open, [.. planes[index].Faces, face]);
+                if (index < 0) planes.Add((offset, area, open, [face]));
+                else
+                {
+                    var plane = planes[index];
+                    plane.Faces.Add(face);
+                    planes[index] = (plane.Offset, plane.Area + area, plane.Open || open, plane.Faces);
+                }
             }
             var low = planes.MinBy(plane => plane.Offset);
             var high = planes.MaxBy(plane => plane.Offset);
             if (Math.Abs(high.Offset - low.Offset - width) > 1e-6) continue;
             if (found != null) return null;
-            // The pieces of a side can be faces of their own around an opening, so the openings are looked for across the side.
-            bool Holed((double Offset, double Area, bool Open, List<GeoFace> Faces) plane) => BrepMeasures.BoundsOpening(
-                plane.Faces.Select(face => (face.OuterVertices!, BrepMeasures.FaceUnitNormal(face) is { } faceNormal
-                    && faceNormal[0] * direction[0] + faceNormal[1] * direction[1] + faceNormal[2] * direction[2] < 0)).ToList(), direction);
-            found = (low.Area, high.Area, planes.Count, low.Open || high.Open, Holed(low) || Holed(high));
+            found = (low.Area, high.Area, planes.Count, low.Open || high.Open, direction, low.Faces, high.Faces);
         }
 
         // Sides that differ around a cutout are not all the larger one in Revit. The fallback needs a known drive and no opening.
         if (found is not { } wall) return null;
         double larger = Math.Max(wall.Low, wall.High);
         bool uneven = evenSidesOnly && Math.Abs(wall.High - wall.Low) > 1e-6;
-        if (uneven && (axis == null || !cutsKnown || wall.Open || wall.Holed)) return null;
+        // The pieces of a side can be faces of their own around an opening, so the openings are looked for across the side.
+        if (uneven && (axis == null || !cutsKnown || wall.Open
+            || Holed(wall.LowSide, wall.Direction) || Holed(wall.HighSide, wall.Direction))) return null;
         if (wall.Planes != 2)
         {
             if (axis is not { } drive || wall.Open || tilted || undrawn || geometry.GhostNodes is { Count: > 0 }) return null;
@@ -579,6 +582,10 @@ internal static partial class ElementBuilder
 
         static double Across(double[] normal, (double X, double Y) drive) => Math.Abs(normal[1] * drive.X - normal[0] * drive.Y);
         static bool IsParallel(double[] a, double[] b) => Math.Abs(a[0] * b[0] + a[1] * b[1]) > 1 - 1e-6;
+
+        static bool Holed(List<GeoFace> side, double[] direction) => BrepMeasures.BoundsOpening(
+            side.Select(face => (face.OuterVertices!, BrepMeasures.FaceUnitNormal(face) is { } normal
+                && normal[0] * direction[0] + normal[1] * direction[1] + normal[2] * direction[2] < 0)).ToList(), direction);
     }
 }
 

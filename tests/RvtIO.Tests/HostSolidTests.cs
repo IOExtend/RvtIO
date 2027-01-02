@@ -455,6 +455,54 @@ public class HostSolidTests
     }
 
     [Theory]
+    [InlineData(10)] // equal sides
+    [InlineData(9)]  // uneven sides, whose patches are searched for openings
+    public void SubdividedWallBoundsSideWork(double other)
+    {
+        // A wall 8 ft high and 1 ft thick, with 64 by 64 patches on each side.
+        var geometry = Box(10, 1, 8, volume: 40 + 4 * other);
+        foreach (var point in geometry.Faces.SelectMany(face => face.OuterVertices!))
+            if (point[0] > 5 && point[1] > 0.5) point[0] = other;
+        geometry.Faces.RemoveAt(4);
+        geometry.Faces.RemoveAt(2);
+        foreach (var (y, length) in new[] { (0d, 10d), (1d, other) })
+            for (int i = 0; i < 64; i++)
+                for (int j = 0; j < 64; j++)
+                {
+                    double left = i * length / 64, right = (i + 1) * length / 64, low = j / 8d, high = (j + 1) / 8d;
+                    List<double[]> loop = [[left, y, low], [right, y, low], [right, y, high], [left, y, high]];
+                    if (y > 0) loop.Reverse();
+                    geometry.Faces.Add(new() { PlaneSurface = true, OuterVertices = loop });
+                }
+        geometry.BrepSolids![0].FaceIndices = Enumerable.Range(0, geometry.Faces.Count).ToList();
+        Measure("SWall", geometry, width: 1, cutout: true, hasDriveLine: true); // warm up
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var wall = Measure("SWall", geometry, width: 1, cutout: true, hasDriveLine: true);
+        long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(80, wall.SolidSizes!.Area!.Value, 6);
+        Assert.InRange(bytes, 0, 20_000_000);
+    }
+
+    [Theory]
+    // the ends of the seam are less than the tolerance apart, on either side of a multiple of it
+    [InlineData(-5e-10, 4e-10, 22d)]
+    [InlineData(4e-10, -5e-10, 22d)]
+    [InlineData(0, 3e-9, null)] // farther apart they are two points, and the boundary is not one loop
+    public void SeamEndsWithinTheToleranceAreOnePoint(double first, double second, double? perimeter)
+    {
+        static double[] Point(double x, double y, double off) => [x + off, y + off, off];
+        List<(List<double[]> Ring, bool Reverse)> faces =
+        [
+            ([[0, 0, 0], Point(5, 0, first), Point(5, 1, first), [0, 1, 0]], false),
+            ([Point(5, 0, second), [10, 0, 0], [10, 1, 0], Point(5, 1, second)], false),
+        ];
+        double? length = RvtIO.Geometry.BrepMeasures.PlanBoundaryLength(faces);
+        Assert.Equal(perimeter, length is { } value ? Math.Round(value, 6) : null);
+    }
+
+    [Theory]
     [InlineData("native", 80d)] // the wall has no decoded driver: its native curve direction gives the drive line
     [InlineData("line", 80d)]   // and with no native direction, its location line
     [InlineData("arc", null)]   // an arc location gives no drive line

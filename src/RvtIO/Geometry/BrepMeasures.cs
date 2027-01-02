@@ -97,9 +97,9 @@ internal static class BrepMeasures
         var next = UnpairedSeams(faces);
         if (next is null) return true;
         var turns = new List<double>();
-        while (next.Count > 0)
+        // Dictionary.First() passes every removed entry again, so the loops are started from a copy of the points.
+        foreach (var start in next.Keys.ToList().Where(next.ContainsKey))
         {
-            var start = next.First().Key;
             var current = start;
             double turn = 0;
             do
@@ -121,7 +121,12 @@ internal static class BrepMeasures
     /// seam repeats, or a point starts two edges.</summary>
     private static Dictionary<BoundaryPoint, BoundaryPoint>? UnpairedSeams(IReadOnlyList<(List<double[]> Ring, bool Reverse)> faces)
     {
-        var points = new List<BoundaryPoint>();
+        // What each point as given stands for, and the points that stand for themselves by the cell they are in. A cell is
+        // twice the tolerance wide, so a point within the tolerance is in the same or a neighbouring cell, and a cell holds
+        // only a few points: a lookup does not grow with the number of points.
+        var welded = new Dictionary<BoundaryPoint, BoundaryPoint>();
+        var cells = new Dictionary<(double X, double Y, double Z), List<(int Order, BoundaryPoint Point)>>();
+        int order = 0;
         var edges = new Dictionary<(BoundaryPoint From, BoundaryPoint To), bool>();
         foreach (var (ring, reverse) in faces)
         {
@@ -152,12 +157,30 @@ internal static class BrepMeasures
         BoundaryPoint Point(double[] point)
         {
             var candidate = new BoundaryPoint(point[0], point[1], point[2]);
-            foreach (var known in points)
-                if (Math.Abs(known.X - candidate.X) <= PointTolerance && Math.Abs(known.Y - candidate.Y) <= PointTolerance
-                    && Math.Abs(known.Z - candidate.Z) <= PointTolerance) return known;
-            points.Add(candidate);
-            return candidate;
+            if (welded.TryGetValue(candidate, out var same)) return same;
+            double x = Cell(candidate.X), y = Cell(candidate.Y), z = Cell(candidate.Z);
+            // The first one met wins where the point is within the tolerance of several.
+            (int Order, BoundaryPoint Point) first = (int.MaxValue, candidate);
+            for (int dx = -1; dx <= 1; dx++)
+                for (int dy = -1; dy <= 1; dy++)
+                    for (int dz = -1; dz <= 1; dz++)
+                    {
+                        if (!cells.TryGetValue((x + dx, y + dy, z + dz), out var near)) continue;
+                        foreach (var known in near)
+                            if (known.Order < first.Order && Math.Abs(known.Point.X - candidate.X) <= PointTolerance
+                                && Math.Abs(known.Point.Y - candidate.Y) <= PointTolerance
+                                && Math.Abs(known.Point.Z - candidate.Z) <= PointTolerance) first = known;
+                    }
+            if (first.Order == int.MaxValue)
+            {
+                if (!cells.TryGetValue((x, y, z), out var cell)) cells.Add((x, y, z), cell = []);
+                cell.Add((order++, candidate));
+            }
+            welded.Add(candidate, first.Point);
+            return first.Point;
         }
+
+        static double Cell(double coordinate) => Math.Floor(coordinate / (2 * PointTolerance));
     }
 
     /// <summary>Face area with its inner loops subtracted; null when the face has no outer loop.</summary>
