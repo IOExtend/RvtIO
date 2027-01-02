@@ -172,6 +172,108 @@ public class NwcSupplementalGeometryTests
         else Assert.All(legacy.Geometries, item => Assert.NotEqual(expected.Vertices, item.Vertices));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ABarSharesOnlySymbolsWithUsableArea(bool usableArea)
+    {
+        var bar = RebarReaderTests.Bar(4, systemId: 0);
+        var plain = RvtDocument.FromInfo(new RevitFileInfo { Elements = [bar] });
+        var expected = Assert.Single(Assert.Single(ElementMeshes.Extract(plain, new() { IncludeReinforcementMeshes = true }).Elements).Meshes);
+        var face = new GeoFace
+        {
+            OuterVertices = usableArea ? [[0, 0, 0], [1, 0, 0], [0, 1, 0]] : [[0, 0, 0], [0.1, 0.7, 0.3], [0.3, 2.1, 0.9]],
+            Normal = [0, 0, 1], GeometryNode = 1, GInfoFlags = ProductRules.FaceActiveFlag | ProductRules.FaceFillFlag,
+        };
+        var symbol = new Element { Id = 800, Geometry = new() { Faces = [face] } };
+        bar.Geometry = new()
+        {
+            Faces = [face],
+            ExactMappedInstances = [new() { SymbolId = symbol.Id, Transform = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0] }],
+        };
+        var document = RvtDocument.FromInfo(new RevitFileInfo { Elements = [bar, symbol] });
+
+        var shared = ElementMeshes.Extract(document, new() { IncludeReinforcementMeshes = true });
+        var mesh = Assert.Single(shared.Elements);
+        Assert.Equal(MeshCoverage.Complete, mesh.Coverage);
+        if (usableArea)
+        {
+            Assert.Equal(symbol.Id, Assert.Single(mesh.Placements).SymbolId);
+            Assert.Empty(mesh.Meshes);
+            Assert.Equal(3, Assert.Single(shared.Symbols[symbol.Id]).Indices.Length);
+        }
+        else
+        {
+            Assert.Empty(mesh.Placements);
+            Assert.Empty(shared.Symbols);
+            var tube = Assert.Single(mesh.Meshes);
+            Assert.Equal(expected.Positions, tube.Positions);
+            Assert.Equal(expected.Indices, tube.Indices);
+        }
+
+        var legacy = ElementMeshes.Extract(document, new() { IncludeModelLinesAndReinforcement = true, IncludeReinforcementMeshes = true });
+        Assert.Equal(symbol.Id, Assert.Single(Assert.Single(legacy.Elements).Placements).SymbolId);
+        Assert.Equal(3, Assert.Single(legacy.Symbols[symbol.Id]).Indices.Length);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void UnfilledFacesDoNotDrawOrReplaceTheBarPath(bool usableArea, bool mapped)
+    {
+        var bar = RebarReaderTests.Bar(4, systemId: 0);
+        var plain = RvtDocument.FromInfo(new RevitFileInfo { Elements = [bar] });
+        RvtSceneOptions options = new() { ModelKey = "model", IncludeReinforcementMeshes = true };
+        var expected = Assert.Single(RvtSceneReader.Read(plain, options).Document.Geometries);
+        var filled = new GeoFace
+        {
+            OuterVertices = usableArea ? [[0, 0, 0], [1, 0, 0], [0, 1, 0]] : [[0, 0, 0], [1, 0, 0], [2, 0, 0]],
+            Normal = [0, 0, 1], GeometryNode = 1, GInfoFlags = ProductRules.FaceActiveFlag | ProductRules.FaceFillFlag,
+        };
+        var outline = new GeoFace
+        {
+            OuterVertices = [[10, 0, 0], [11, 0, 0], [10, 1, 0]],
+            Normal = [0, 0, 1], GeometryNode = 2, GInfoFlags = ProductRules.FaceActiveFlag,
+        };
+        var symbol = new Element { Id = 800, Geometry = new() { Faces = [filled, outline] } };
+        double[] identity = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
+        using var scratch = new MemoryStream();
+        if (mapped)
+        {
+            bar.Geometry = Assert.IsType<GeometryData>(ElementBuilder.TransformGeometry(symbol.Geometry, identity));
+            bar.Geometry.ExactMappedInstances = [new() { SymbolId = symbol.Id, Transform = identity }];
+            new GeometryFaceStore(new PartitionChunks.Backing(scratch), true).Archive(bar);
+        }
+        else bar.Geometry = new() { Faces = [filled, outline] };
+        var document = RvtDocument.FromInfo(new RevitFileInfo { Elements = [bar, symbol] });
+
+        var current = RvtSceneReader.Read(document, options).Document;
+        Assert.Equal(bar.Id, Assert.Single(current.Elements).Id);
+        var geometry = Assert.Single(current.Geometries);
+        Assert.Equal(SceneTopology.Triangles, geometry.Topology);
+        if (usableArea)
+        {
+            Assert.Equal(3, geometry.Indices.Count);
+            Assert.All(geometry.Vertices, point => Assert.InRange(point.X, 0, 0.3048));
+        }
+        else
+        {
+            Assert.Equal(expected.Indices, geometry.Indices);
+            Assert.Equal(expected.Vertices, geometry.Vertices);
+        }
+
+        var legacy = RvtSceneReader.Read(document, new()
+        {
+            ModelKey = "model", IncludeReinforcementMeshes = true, IncludeModelLinesAndReinforcement = true,
+        }).Document;
+        var original = Assert.Single(legacy.Geometries);
+        Assert.Equal(usableArea ? 6 : 3, original.Indices.Count);
+        var transform = Assert.Single(legacy.Instances).Transform!.Value;
+        Assert.Contains(original.Vertices, point => transform.Apply(point).X >= 3.048);
+    }
+
     // A body with a drawn face keeps that face when only the triangle meshes are asked for.
     [Fact]
     public void ABarWithADrawnFaceKeepsItsBody()
