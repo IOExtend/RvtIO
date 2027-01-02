@@ -206,6 +206,113 @@ public class FamilySavedShapeTests
         Assert.Equal(switched, switches != null);
     }
 
+    // A box that the model refuses is the shape the file stores, in the rows of a catalogue too. A row that gives what that
+    // shape cannot follow, a finish where the family holds paint or the showing of an element whose faces are not whole, is
+    // refused alone: the first row of a repeated name is such a row where it differs from the saved type.
+    [Theory]
+    [InlineData("Finish", "Steel", "Brass")]
+    [InlineData("Shown", "0", "1")]
+    public void ARowTheStoredShapeCannotFollowDoesNotTakeItFromTheOthers(string column, string saved, string other)
+    {
+        var (document, refused) = Catalogued($",{column}##OTHER##\nunchanged,{saved}\nduplicate,{other}\nduplicate,{saved}",
+            painted: true, untriangulated: 1, hiddenStyle: SavedMaterial);
+
+        var rows = Enumerable.Range(0, 3).Select(row => ElementMeshes.ComputeCatalogType(document, row)).ToList();
+
+        Assert.Null(rows[0].Refusal);
+        Assert.Equal(12, Triangles(rows[0]));
+        Assert.Equal(refused.Code, rows[1].Refusal?.Code);
+        Assert.Equal("catalog-value", rows[2].Refusal?.Code);
+        Assert.NotNull(ElementMeshes.BuildCatalogTypeProgram(document, [0], 1).Data);
+    }
+
+    // The faces of the hidden box do not have the material its parameter gives the saved type, so the stored shape follows its
+    // showing or its material, not both. A row that keeps every material goes before one that gives another, and a row that
+    // the shape is not, here for its width, takes nothing from the others.
+    [Theory]
+    [InlineData("repainted,0,Brass,3\nshown,1,Steel,3", 1, 24)]
+    [InlineData("wider,1,Steel,4\nrepainted,0,Brass,3", 1, 12)]
+    public void TheRowsThatTheStoredShapeIsOfDoNotHangOnTheirOrder(string lines, int taken, int triangles)
+    {
+        var (document, refused) = Catalogued(",Shown##OTHER##,Cap##OTHER##,Width##LENGTH##FEET\n" + lines,
+            painted: false, untriangulated: 0, hiddenStyle: OtherMaterial);
+
+        var rows = Enumerable.Range(0, 2).Select(row => ElementMeshes.ComputeCatalogType(document, row)).ToList();
+
+        Assert.Null(rows[taken].Refusal);
+        Assert.Equal(triangles, Triangles(rows[taken]));
+        Assert.Equal(refused.Code, rows[1 - taken].Refusal?.Code);
+    }
+
+    private const int SavedMaterial = 401, OtherMaterial = 402;
+
+    private static int Triangles(RvtFamilyTypeMeshes shape) =>
+        shape.Elements!.SelectMany(element => element.Meshes).Sum(mesh => mesh.Indices.Length / 3);
+
+    // A box with a finish, and a second one the saved type hides, whose showing and cap finish are parameters; the model refuses
+    // the family for a constraint of the sketch. With the document comes that refusal.
+    private static (RvtDocument Document, RvtFamilyRefusal Refused) Catalogued(string catalogue, bool painted, int untriangulated,
+        int hiddenStyle)
+    {
+        const int hiddenBox = 51;
+        const long finish = 200, shown = 201, cap = 202;
+        var leaf = SyntheticFamily.Leaf();
+        var model = FamilyModelBuilder.Build(leaf).Model!;
+        var positions = model.Variables.Select(variable => variable.Stored).ToArray();
+        Element Box(int id, int style, int left)
+        {
+            var geometry = new GeometryData { UntriangulatedFaces = left };
+            geometry.Faces.AddRange(FamilyExtrusionBuilder.Faces(Assert.Single(model.Extrusions), positions, _ => style));
+            return new() { Id = id, UniqueId = "box" + id, Geometry = geometry };
+        }
+        static Element Material(int id, string name) =>
+            new() { Id = id, UniqueId = name, Name = name, CategoryId = (int)BuiltIns.BuiltInCategory.OST_Materials };
+        static Parameter Value(long id, StorageType storage, object value) =>
+            new() { Id = (int)id, StorageType = storage, Value = value };
+        static FamilyFormulas.Row Declared(long id, StorageType storage, string name, string? spec = null) =>
+            new(id, storage, null, false, default) { Name = name, SpecType = spec };
+
+        var records = leaf with
+        {
+            Constraints = [.. leaf.Constraints, new(40, "VarSketchUnknownConstrObj")],
+            HasPaint = painted,
+            Associations = [new(SyntheticFamily.Extrusion, (long)BuiltIns.BuiltInParameter.MATERIAL_ID_PARAM, finish),
+                new(hiddenBox, (long)BuiltIns.BuiltInParameter.IS_VISIBLE_PARAM, shown),
+                new(hiddenBox, (long)BuiltIns.BuiltInParameter.MATERIAL_ID_PARAM, cap)],
+            UsedParameters = new HashSet<long> { SyntheticFamily.Width, SyntheticFamily.Height },
+        };
+        var types = FamilyTypeCatalogTests.Types(new RvtFamilyType("saved",
+        [
+            Value(SyntheticFamily.Width, StorageType.Double, 3.0), Value(SyntheticFamily.Height, StorageType.Double, 2.0),
+            Value(finish, StorageType.ElementId, SavedMaterial), Value(shown, StorageType.Integer, 0),
+            Value(cap, StorageType.ElementId, SavedMaterial),
+        ]));
+        FamilyElementFacts[] facts =
+        [
+            new(SyntheticFamily.Extrusion, "ExtrusionElem", true, true, false, true, false),
+            new(hiddenBox, "ExtrusionElem", true, true, false, true, true),
+        ];
+        var info = new RevitFileInfo { FamilyOwnerId = 5, IsStandaloneFamily = true };
+        info.Elements.AddRange([Box(SyntheticFamily.Extrusion, SavedMaterial, 0), Box(hiddenBox, hiddenStyle, untriangulated),
+            Material(SavedMaterial, "Steel"), Material(OtherMaterial, "Brass")]);
+        info.Family = new FamilyData { Elements = facts, ElementRecordsRead = true, Types = types, Records = records };
+        var formulas = new FamilyFormulas(null!, new RvtIO.Parsing.WideBlockWalker.Walk(), new Dictionary<long, FamilyFormulas.Row>
+        {
+            [SyntheticFamily.Width] = Declared(SyntheticFamily.Width, StorageType.Double, "Width", "autodesk.spec.aec:length-2.0.0"),
+            [finish] = Declared(finish, StorageType.ElementId, "Finish"),
+            [shown] = Declared(shown, StorageType.Integer, "Shown"),
+            [cap] = Declared(cap, StorageType.ElementId, "Cap"),
+        }, []);
+        var (table, _) = FamilyTypeCatalog.Parse(System.Text.Encoding.UTF8.GetBytes(catalogue));
+        var made = FamilyTypeCatalog.Synthesize(table!, types, formulas, info.Elements, records, id => (int)id, key => key);
+        var document = RvtDocument.FromInfo(info);
+        document.RawData.FamilyCatalog = FamilyTypeCatalog.Handed(made, new FamilyData
+        {
+            Elements = facts, ElementRecordsRead = true, Types = FamilyTypeCatalog.Extended(types, made.Added), Records = records,
+        });
+        return (document, FamilyModelBuilder.Build(records).Refusal!);
+    }
+
     // The fixture has a curve no type computes, and types that differ only in what a schedule lists.
     [SkippableFact]
     public void TypesThatDifferInDataOnlyAreTheSavedShape()

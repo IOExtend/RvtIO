@@ -437,7 +437,9 @@ public static class ElementMeshes
             && (prepared.MovedPlane(values[at]) != null || prepared.MovedTexts.ElementAtOrDefault(index) != null
                 || prepared.UnstoredCount(values[at]) != null || prepared.UnmadeTurn(values[at]) != null
                 || !ShowsAsSaved(prepared.Model!, values[at], saved) || SavedUnsolved())).ToArray();
-        return maybe.Contains(true) && prepared.StoredShape.Value is { } shape ? (maybe, shape) : (none, null);
+        if (!maybe.Contains(true) || prepared.StoredShape.Value is not { } shape) return (none, null);
+        maybe = [.. maybe.Select((may, at) => may && Follows(shape, typeIndexes[at]))];
+        return maybe.Contains(true) ? (maybe, shape) : (none, null);
     }
 
     /// <summary>Whether a type shows the forms and instances that the saved type does, and has the numbers that a form is shown
@@ -842,10 +844,11 @@ public static class ElementMeshes
             && saved.Elements.SequenceEqual(modelled.Elements) ? saved : null);
         // A form kept as stored is joined by the facets the file has for it, coarser than the shape itself: a type shaped as saved
         // is left to the whole stored shape, where the file gives it.
-        if (modelled.Model!.Stored.Values.FirstOrDefault() is { Why: var why } && family.Records is { } records && whole.Value != null)
+        if (modelled.Model!.Stored.Values.FirstOrDefault() is { Why: var why } && family.Records is { } records
+            && whole.Value is { } shape)
             modelled = modelled with
             {
-                MovedTexts = [.. types.Types.Select((_, index) => ShapedAsSaved(types, records, index)
+                MovedTexts = [.. types.Types.Select((_, index) => ShapedAsSaved(types, records, index) && Follows(shape, index)
                     ? why : modelled.MovedTexts.ElementAtOrDefault(index))],
             };
         return modelled with { StoredShape = whole };
@@ -854,7 +857,8 @@ public static class ElementMeshes
     /// <summary>The shape the file stores, for the type at <paramref name="index"/> that the model does not compute, where the type is
     /// shaped as saved (<see cref="ShapedAsSaved"/>); null for any other type or where the file does not give that shape.</summary>
     private static FamilyPreparation? StoredFor(FamilyPreparation prepared, RvtFamilyTypes types, FamilyRecords? records, int index) =>
-        prepared.StoredShape != null && records != null && ShapedAsSaved(types, records, index) ? prepared.StoredShape.Value : null;
+        prepared.StoredShape != null && records != null && ShapedAsSaved(types, records, index)
+            && prepared.StoredShape.Value is { } shape && Follows(shape, index) ? shape : null;
 
     /// <summary>Whether there are types to switch between that differ in nothing the family reads: each parameter that its
     /// records name or that a loaded family follows is stored alike in all of them. An array takes its count from the
@@ -902,15 +906,19 @@ public static class ElementMeshes
             || SavedShape(document, family, types) is not { } saved) return null;
         return saved with
         {
-            MovedTexts = other == null ? []
-                : [.. types.Types.Select((_, index) => ShapedAsSaved(types, records, index) ? null : other)],
+            MovedTexts = other == null ? saved.MovedTexts
+                : [.. types.Types.Select((_, index) => ShapedAsSaved(types, records, index) && Follows(saved, index) ? null : other)],
         };
     }
+
+    // The stored shape holds a refusal for each row of a catalogue that it is not the shape of.
+    private static bool Follows(FamilyPreparation shape, int index) => shape.MovedTexts.ElementAtOrDefault(index) == null;
 
     /// <summary>The family as the file stores it, for the types that differ from the saved type in nothing it reads
     /// (<see cref="ShapedAsSaved"/>): each element taken as it is, shown where the type shows it and with the materials the type
     /// gives. Null where there are no types to switch between, the file does not hold that shape whole or what is shown or takes a
-    /// material is not known to do so (<see cref="Switches"/>, <see cref="Finishes"/>).</summary>
+    /// material is not known to do so (<see cref="Switches"/>, <see cref="Finishes"/>). A row of a catalogue that gives what is
+    /// not known so is left out with a refusal (<see cref="Follows"/>) and does not take the shape from the other types.</summary>
     private static FamilyPreparation? SavedShape(RvtDocument document, FamilyData family, RvtFamilyTypes types)
     {
         // A drawing with filled faces counts as not read everywhere but here, where its faces are added as the file has them.
@@ -920,27 +928,39 @@ public static class ElementMeshes
         if (types.Types.Count < 2 && family.DrawingFaces.Count == 0 || !ShapedAsSaved(types, records, types.CurrentIndex)) return null;
         var (listed, hidden, gaps) = FamilyElements(document.RawData, family);
         if (gaps.Length > 0) return null;
-        if (Switches(records, types, family.Elements, listed.Select(item => item.Element.Id).ToHashSet(), hidden)
-            is not { } switches) return null;
-        var carried = new Dictionary<int, CarriedInstance>();
-        foreach (var (element, body) in listed)
+        var taken = Taken(types);
+        // The rows of a catalogue that give what cannot be followed: the shape is not theirs.
+        var left = new HashSet<int>();
+        if (taken == null && types.BeforeRows is { } stored && (taken = Taken(stored)) != null)
         {
-            // What the saved type hides and another type can show is taken as what it shows is.
-            bool unhidden = hidden.Contains(element.Id) && switches.ContainsKey(element.Id);
-            IReadOnlyList<GeoFace>? faces = hidden.Contains(element.Id) && !unhidden ? []
-                : WholeFaces(body) is { } whole ? FamilyCombine.InRegions(whole, face => MaterialOf(document, face)) : null;
-            if (faces == null || unhidden && (faces.Count == 0
-                || FromSymbol(body) && family.Elements.Any(facts => facts.ElementId == element.Id && facts.CutByOwnStep)))
-                return null;
-            // No type gives it anything, so none is refused with this. Faces read without the stored points of their circles
-            // are not cut finer: the cut can open them, and the shape here has to stay the one of the file.
-            carried[element.Id] = new(faces, new Dictionary<long, double?>(), new("unsupported-construct", $"element {element.Id}"),
-                Cut: document.RawData.FineCircularEdges && element.RootClassName != FamilyRules.ImportClass,
-                Drawing: element.RootClassName == FamilyRules.ImportClass);
+            // The rows are judged one by one after the stored types, those that keep every material first, so that none takes
+            // the shape from the others. What cannot be followed with some types cannot be with more.
+            HashSet<long> Through(BuiltInParameter property) => records.Associations
+                .Where(association => association.ElementPropertyId == (long)property)
+                .Select(association => association.FamilyParameterId).ToHashSet();
+            var shows = Through(BuiltInParameter.IS_VISIBLE_PARAM);
+            var paints = Through(BuiltInParameter.MATERIAL_ID_PARAM);
+            IReadOnlySet<long> alike = stored.StoredAlike;
+            var unfollowed = new HashSet<string>(StringComparer.Ordinal);
+            foreach (int index in Enumerable.Range(stored.Types.Count, types.Types.Count - stored.Types.Count)
+                .Where(index => ShapedAsSaved(types, records, index))
+                .OrderBy(index => paints.Any(id => stored.StoredAlike.Contains(id) && !types.AlikeSaved[index].Contains(id))))
+            {
+                var changed = alike.Where(id => (shows.Contains(id) || paints.Contains(id)) && !types.AlikeSaved[index].Contains(id))
+                    .ToHashSet();
+                if (changed.Count == 0) continue;
+                var fewer = alike.Except(changed).ToHashSet();
+                string key = string.Join(' ', changed.Order());
+                if (!unfollowed.Contains(key) && Taken(stored with { StoredAlike = fewer }) is { } more)
+                    (taken, alike) = (more, fewer);
+                else
+                {
+                    unfollowed.Add(key);
+                    left.Add(index);
+                }
+            }
         }
-        if (Finishes(records, types, family.Elements, carried.ToDictionary(pair => pair.Key, pair => pair.Value.Faces),
-                face => MaterialOf(document, face)) is not { } finishes) return null;
-        foreach (var (id, parameter) in finishes) carried[id] = carried[id] with { Material = parameter };
+        if (taken is not var (switches, carried)) return null;
         MeshBuilder? fill = null;
         foreach (var (id, drawn) in family.DrawingFaces)
         {
@@ -962,7 +982,40 @@ public static class ElementMeshes
             Placements = [.. elements.Select(id => new FamilyPlacement(id, 0, 0, [0, 0, 0], [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
                 switches.TryGetValue(id, out long shows) ? shows : null))],
         };
-        return new(model, new Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>(), elements, null) { Carried = carried };
+        return new(model, new Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>(), elements, null)
+        {
+            Carried = carried,
+            MovedTexts = left.Count == 0 ? [] : [.. types.Types.Select((_, index) => left.Contains(index)
+                ? new RvtFamilyRefusal("unsupported-construct", "what the type shows or paints on the stored shape") : null)],
+        };
+
+        // What shows and paints the elements, and their faces, for types that store alike what judged says; null where the file
+        // does not give what one of those parameters does.
+        (Dictionary<int, long> Switches, Dictionary<int, CarriedInstance> Carried)? Taken(RvtFamilyTypes judged)
+        {
+            if (Switches(records, judged, family.Elements, listed.Select(item => item.Element.Id).ToHashSet(), hidden)
+                is not { } switches) return null;
+            var carried = new Dictionary<int, CarriedInstance>();
+            foreach (var (element, body) in listed)
+            {
+                // What the saved type hides and another type can show is taken as what it shows is.
+                bool unhidden = hidden.Contains(element.Id) && switches.ContainsKey(element.Id);
+                IReadOnlyList<GeoFace>? faces = hidden.Contains(element.Id) && !unhidden ? []
+                    : WholeFaces(body) is { } whole ? FamilyCombine.InRegions(whole, face => MaterialOf(document, face)) : null;
+                if (faces == null || unhidden && (faces.Count == 0
+                    || FromSymbol(body) && family.Elements.Any(facts => facts.ElementId == element.Id && facts.CutByOwnStep)))
+                    return null;
+                // No type gives it anything, so none is refused with this. Faces read without the stored points of their
+                // circles are not cut finer: the cut can open them, and the shape here has to stay the one of the file.
+                carried[element.Id] = new(faces, new Dictionary<long, double?>(), new("unsupported-construct", $"element {element.Id}"),
+                    Cut: document.RawData.FineCircularEdges && element.RootClassName != FamilyRules.ImportClass,
+                    Drawing: element.RootClassName == FamilyRules.ImportClass);
+            }
+            if (Finishes(records, judged, family.Elements, carried.ToDictionary(pair => pair.Key, pair => pair.Value.Faces),
+                    face => MaterialOf(document, face)) is not { } finishes) return null;
+            foreach (var (id, parameter) in finishes) carried[id] = carried[id] with { Material = parameter };
+            return (switches, carried);
+        }
     }
 
     /// <summary>The parameter that shows and hides each element of <paramref name="listed"/>, for the parameters that the types

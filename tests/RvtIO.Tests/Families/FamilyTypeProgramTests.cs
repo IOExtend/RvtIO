@@ -2410,6 +2410,50 @@ public partial class FamilyTypeProgramTests
         Assert.Equal(1, Compare([shown, resized], Run(program.Data!), "synthetic", document.RawData.Family!.Prepared!));
     }
 
+    // A row shaped as saved that the model does not compute is the stored shape also beside a row that gives a painted
+    // family another finish, which that shape cannot follow: that row keeps the refusal of the model, in the page too.
+    [SkippableFact]
+    public void ARowWithAnotherFinishDoesNotTakeTheStoredShapeFromTheOtherRows()
+    {
+        // The cut of a round hole that touches a side is not made with the facets of a smooth shape.
+        var records = FamilyCombinationTests.TangentCut();
+        records = records with
+        {
+            HasPaint = true,
+            // -1002107 is the material of an element.
+            Associations = [.. records.Associations,
+                new FamilyAssociation(SyntheticFamily.Extrusion, -1002107, FamilyCombinationTests.FinishParameter)],
+        };
+        static Parameter Value(long id, StorageType storage, object value) =>
+            new() { Id = (int)id, StorageType = storage, Value = value };
+        static RvtFamilyType Type(string name, int finish) => new(name,
+        [
+            Value(100, StorageType.Double, 3.0), Value(101, StorageType.Double, 2.0), Value(201, StorageType.Integer, 1),
+            Value(FamilyCombinationTests.FinishParameter, StorageType.ElementId, finish),
+        ]);
+        var document = FamilyCombinationTests.CutDocument(records, FamilyTypeCatalogTests.Types(Type("saved", 401)),
+            savedHidden: false, savedValues: new Dictionary<long, double> { [FamilyCombinationTests.FinishParameter] = 401 },
+            materials: [401, 402]);
+        var family = document.RawData.Family!;
+        RvtFamilyType[] rows = [Type("same", 401), Type("painted", 402)];
+        document.RawData.FamilyCatalog = new([.. rows.Select(row => new RvtCatalogType(row.Name, row, null))], null,
+            new FamilyData
+            {
+                Types = FamilyTypeCatalog.Extended(family.Types!, rows), Records = family.Records, Elements = family.Elements,
+                ElementRecordsRead = family.ElementRecordsRead,
+            },
+            [1, 2]);
+
+        var expected = Enumerable.Range(0, 2).Select(row => ElementMeshes.ComputeCatalogType(document, row, smooth: true)).ToList();
+
+        Assert.Null(expected[0].Refusal);
+        Assert.NotNull(expected[1].Refusal);
+        var program = ElementMeshes.BuildCatalogTypeProgram(document, [0, 1], Scale);
+        Assert.True(program.Data != null, program.Refusal?.Detail);
+        Assert.Equal(1, Compare(expected, Run(program.Data!), "synthetic",
+            document.RawData.FamilyCatalog.Data!.Prepared!.StoredShape!.Value!));
+    }
+
     // The types of a catalogue are computed by the page as by C#, and a refused row is refused there too.
     [SkippableFact]
     public void TheTypesOfACatalogueAreComputedByThePageAsInCSharp()

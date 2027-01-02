@@ -103,6 +103,7 @@ internal static class FamilyTypeCatalog
         {
             StoredAlike = types.StoredAlike.Where(id => alike.All(set => set.Contains(id))).ToHashSet(),
             AlikeSaved = [.. types.AlikeSaved, .. alike],
+            BeforeRows = types,
         };
     }
 
