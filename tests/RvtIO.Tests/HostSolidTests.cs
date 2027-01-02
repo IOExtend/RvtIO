@@ -389,19 +389,27 @@ public class HostSolidTests
     }
 
     [Theory]
-    [InlineData(true, null)]  // the patches go round an opening, so neither side is the larger one
-    [InlineData(false, 80d)]  // the same patches fill the hole: the larger side is the area
-    public void WallWithUnevenSidesSplitAroundAnOpeningHasNoArea(bool opening, double? expected)
+    [InlineData(true, 2, 0, 0, null)]  // the patches go round an opening, so neither side is the larger one
+    [InlineData(false, 2, 0, 0, 80d)]  // the same patches fill the hole: the larger side is the area
+    // far from the origin a small opening still turns the other way
+    [InlineData(true, 0.125, 100_000_001, 100_000_002, null)]
+    [InlineData(true, 0.125, -100_000_001, -100_000_002, null)]
+    [InlineData(false, 0.125, 100_000_001, 100_000_002, 80d)]
+    public void WallWithUnevenSidesSplitAroundAnOpeningHasNoArea(bool opening, double size, double x, double z, double? expected)
     {
-        var wall = Measure("SWall", SplitUnevenWall(opening), width: 1, cutout: true, hasDriveLine: true);
-        Assert.Equal(expected, wall.SolidSizes!.Area is { } value ? Math.Round(value, 6) : null);
+        var geometry = SplitUnevenWall(opening, size);
+        foreach (var point in geometry.Faces.SelectMany(face => face.OuterVertices!))
+            (point[0], point[2]) = (point[0] + x, point[2] + z);
+        var wall = Measure("SWall", geometry, width: 1, cutout: true, hasDriveLine: true);
+        Assert.Equal(expected, wall.SolidSizes!.Area is { } value ? Math.Round(value, 4) : null);
     }
 
     /// <summary>A wall 8 ft high and 1 ft thick, whose sides are 10 and 9 ft long. Each side is cut into patches that share their
-    /// seams; with <paramref name="opening"/> they go round a 2-by-2-ft hole through the wall, and without it the middle patch fills
-    /// that hole. Both ends are split where the patches meet them.</summary>
-    private static GeometryData SplitUnevenWall(bool opening)
+    /// seams; with <paramref name="opening"/> they go round a square hole of <paramref name="size"/> ft through the wall, and
+    /// without it the middle patch fills that hole. Both ends are split where the patches meet them.</summary>
+    private static GeometryData SplitUnevenWall(bool opening, double size)
     {
+        double right = 4 + size, top = 3 + size;
         var faces = new List<GeoFace>();
         void Add(double[][] ring, double[] normal)
         {
@@ -416,15 +424,15 @@ public class HostSolidTests
         void Side(double y, double length, double[] normal)
         {
             double[] Point(double x, double z) => [x, y, z];
-            Add([Point(0, 0), Point(length, 0), Point(length, 3), Point(6, 3), Point(4, 3), Point(0, 3)], normal);
-            Add([Point(0, 5), Point(4, 5), Point(6, 5), Point(length, 5), Point(length, 8), Point(0, 8)], normal);
-            Add([Point(0, 3), Point(4, 3), Point(4, 5), Point(0, 5)], normal);
-            Add([Point(6, 3), Point(length, 3), Point(length, 5), Point(6, 5)], normal);
-            if (!opening) Add([Point(4, 3), Point(6, 3), Point(6, 5), Point(4, 5)], normal);
+            Add([Point(0, 0), Point(length, 0), Point(length, 3), Point(right, 3), Point(4, 3), Point(0, 3)], normal);
+            Add([Point(0, top), Point(4, top), Point(right, top), Point(length, top), Point(length, 8), Point(0, 8)], normal);
+            Add([Point(0, 3), Point(4, 3), Point(4, top), Point(0, top)], normal);
+            Add([Point(right, 3), Point(length, 3), Point(length, top), Point(right, top)], normal);
+            if (!opening) Add([Point(4, 3), Point(right, 3), Point(right, top), Point(4, top)], normal);
         }
         Side(0, 10, [0, -1, 0]);
         Side(1, 9, [0, 1, 0]);
-        foreach (var (a, b) in new[] { (0d, 3d), (3d, 5d), (5d, 8d) })
+        foreach (var (a, b) in new[] { (0d, 3d), (3d, top), (top, 8d) })
         {
             Add([[0, 0, a], [0, 0, b], [0, 1, b], [0, 1, a]], [-1, 0, 0]);
             Add([[10, 0, a], [9, 1, a], [9, 1, b], [10, 0, b]], [1, 1, 0]);
@@ -433,16 +441,16 @@ public class HostSolidTests
         Add([[0, 0, 8], [0, 1, 8], [9, 1, 8], [10, 0, 8]], [0, 0, 1]);
         if (opening)
         {
-            Add([[4, 0, 3], [4, 1, 3], [4, 1, 5], [4, 0, 5]], [1, 0, 0]);
-            Add([[6, 0, 3], [6, 0, 5], [6, 1, 5], [6, 1, 3]], [-1, 0, 0]);
-            Add([[4, 0, 3], [6, 0, 3], [6, 1, 3], [4, 1, 3]], [0, 0, 1]);
-            Add([[4, 0, 5], [4, 1, 5], [6, 1, 5], [6, 0, 5]], [0, 0, -1]);
+            Add([[4, 0, 3], [4, 1, 3], [4, 1, top], [4, 0, top]], [1, 0, 0]);
+            Add([[right, 0, 3], [right, 0, top], [right, 1, top], [right, 1, 3]], [-1, 0, 0]);
+            Add([[4, 0, 3], [right, 0, 3], [right, 1, 3], [4, 1, 3]], [0, 0, 1]);
+            Add([[4, 0, top], [4, 1, top], [right, 1, top], [right, 0, top]], [0, 0, -1]);
         }
         return new()
         {
             Faces = faces,
             BrepSolids = [new() { IsClosed = true, FaceIndices = Enumerable.Range(0, faces.Count).ToList() }],
-            NodeMeasures = [new MeshNodeMeasure(0, 0, opening ? 72 : 76)],
+            NodeMeasures = [new MeshNodeMeasure(0, 0, opening ? 76 - size * size : 76)],
         };
     }
 

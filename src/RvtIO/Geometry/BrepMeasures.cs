@@ -105,8 +105,11 @@ internal static class BrepMeasures
             do
             {
                 if (!next.Remove(current, out var end)) return true;
-                turn += (current.Y * end.Z - current.Z * end.Y) * normal[0] + (current.Z * end.X - current.X * end.Z) * normal[1]
-                    + (current.X * end.Y - current.Y * end.X) * normal[2];
+                // Measured from the first point of the loop: far from the origin, products of the coordinates themselves
+                // round away the area of a small loop.
+                double x = current.X - start.X, y = current.Y - start.Y, z = current.Z - start.Z;
+                double endX = end.X - start.X, endY = end.Y - start.Y, endZ = end.Z - start.Z;
+                turn += (y * endZ - z * endY) * normal[0] + (z * endX - x * endZ) * normal[1] + (x * endY - y * endX) * normal[2];
                 current = end;
             } while (current != start);
             turns.Add(turn);
