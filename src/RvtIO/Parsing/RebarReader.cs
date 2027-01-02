@@ -564,8 +564,13 @@ internal static partial class RebarReader
             if (!host.Exact) return;
             var read = HostCovers(host.Captures);
             // Two copies that differ give no cover, and the element walk, which read one of them, none either.
+            // Copies that disagree on whether any cover is active prove none (-2); copies that differ only in type keep the covers
+            // they share, whose type is -1 where they disagree.
             if (!covers.TryAdd(id, read) && !covers[id].SequenceEqual(read))
-                covers[id] = covers[id].Concat(read).Select(cover => (cover.ParamId, -1)).Distinct().ToList();
+            {
+                bool bothActive = covers[id].Count > 0 && read.Count > 0 && covers[id].TrueForAll(cover => cover.TypeId != -2);
+                covers[id] = covers[id].Concat(read).Select(cover => (cover.ParamId, bothActive ? -1 : -2)).Distinct().ToList();
+            }
         }
         // The type a railing stores, and the material of a slab edge type, which the element read does not give in every layout.
         var railing = readSceneBars ? schema.ByName("BaseRailing")?.Id : null;

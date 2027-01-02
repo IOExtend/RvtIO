@@ -163,7 +163,7 @@ internal sealed partial class SceneParameters
     /// wall is not "Non-bearing". Compared in Revit 2022 only.</summary>
     private IEnumerable<(int Id, string? Caption, string Text)> BearingWall(Element element, string? recordClass, List<Parameter> parameters)
     {
-        if (Release != 2022 || recordClass is not ("SWall" or "ArcWall") || !Covers(element).Any()
+        if (Release != 2022 || recordClass is not ("SWall" or "ArcWall") || !Covers(element).Any(cover => cover.TypeId != -2)
             || !parameters.Exists(parameter => parameter is { Id: (int)BuiltInParameter.WALL_STRUCTURAL_SIGNIFICANT, Value: 0 } && IsStored(parameter)))
             yield break;
         yield return ((int)BuiltInParameter.WALL_STRUCTURAL_SIGNIFICANT, null, "Yes");
