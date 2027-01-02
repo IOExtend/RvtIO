@@ -14,7 +14,7 @@ public class ReinforcementRecordTests
     private const int Identifier = 1, ElementId = 2, ElemRec = 3, Header = 4, History = 5, HistoryEntry = 6, PartitionCell = 7, SystemBase = 8,
         System = 9, MemberKey = 10, Member = 11, Numbering = 12, Part = 13, PartNumber = 14, SchemaNumber = 15, HeldElement = 16, Area = 17,
         Sheet = 18, SheetType = 19, ElementBase = 20, Layer = 21, InstanceBase = 22, Instance = 23, Step = 24, Symbol = 25, BarType = 26,
-        HookType = 27, Shape = 28, Rounding = 29, First = 30;
+        HookType = 27, Shape = 28, Rounding = 29, InputMember = 30, Connection = 31, First = 32;
 
     private static SchemaField Field(string name, byte type, byte mods = 0, int? reference = null) => new(name, type, mods, 0, null, reference, null, null);
 
@@ -56,6 +56,8 @@ public class ReinforcementRecordTests
             new(HookType, "RebarHookType", ElementBase, 1, [Field("m_info", 14, 1)], []),
             new(Shape, "RebarShape", ElementBase, 1, [Field("m_info", 14, 1), Field("m_style", 4), Field("m_stirrupTieAttachment", 4)], []),
             new(Rounding, "RebarRoundingDataItem", 0, 1, [Field("m_totalLengthRounding", 7)], []),
+            new(InputMember, "InputMemberId", 0, 1, [Id("m_elementId"), Field("m_subelementKey", 4)], []),
+            new(Connection, "StructuralConnectionHandler", ElementBase, 1, [Field("m_inputMemberIds", 14, 0x50, InputMember)], []),
             .. new[] { "Rebar", "ReinforcementSettings", "JoistSystem", "JoistSystemAttr" }
                 .Select((name, index) => new SchemaClass(First + index, name, 0, 1, [], [])),
         ],
@@ -110,6 +112,17 @@ public class ReinforcementRecordTests
         ];
         Assert.Equal(system, stored[1]);
         Assert.Equal([new StoredRebarValue((int)BuiltInParameter.REBAR_NUMBER, StorageType.String, "007"), .. system], stored[2]);
+    }
+
+    [Fact]
+    public void AStructuralConnectionNamesTheMembersItJoins()
+    {
+        var joined = Element(Connection, w => { w.Write(2); w.Write(8L); w.Write(-1); w.Write(9L); w.Write(-1); });
+
+        Assert.Equal([8, 9], Read(true, joined).ConnectedMembers!.Order());
+        Assert.Null(Read(false, joined).ConnectedMembers);
+        // a connection that cannot be read leaves the joined members unknown
+        Assert.Null(Read(true, joined, Element(Connection, w => w.Write(2))).ConnectedMembers);
     }
 
     [Fact]

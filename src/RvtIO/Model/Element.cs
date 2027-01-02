@@ -24,7 +24,8 @@ namespace RvtIO.Model
 
     /// <summary>One end of a structural framing member: the end of a referenced member and the level its attachment
     /// names, the attachment distance in feet and, for an independent justification, its y and z justification.</summary>
-    internal readonly record struct FramingEndFacts(int ReferencedEnd, int LevelReference, double Distance, int? YJustification, int? ZJustification);
+    internal readonly record struct FramingEndFacts(int ReferencedEnd, int LevelReference, double Distance, int? YJustification, int? ZJustification,
+        double? YOffset = null, double? ZOffset = null);
 
     // A null Storage with Created == false means a later explicit rule owns the parameter.
     internal readonly record struct NativeTableOriginal(bool Created, StorageType? Storage = null,
@@ -52,6 +53,8 @@ namespace RvtIO.Model
             internal Parsing.TfBlockDeserializer.StairLandingInput? LandingInput;
             internal StairRunTypeFacts? RunType;
             internal StairLandingTypeFacts? LandingType;
+            internal StairElementFacts? Element;
+            internal StairsTypeFacts? Type;
             internal string? OccurrenceName;
             internal List<Parameter>? NameParameters;
             internal int? RailingHostId;
@@ -2404,6 +2407,20 @@ namespace RvtIO.Model
         }
 
         [JsonIgnore]
+        internal StairElementFacts? SerializedStairElement
+        {
+            get => _stairs?.Element;
+            set => StairDataForWrite(value is not null)?.Element = value;
+        }
+
+        [JsonIgnore]
+        internal StairsTypeFacts? SerializedStairsType
+        {
+            get => _stairs?.Type;
+            set => StairDataForWrite(value is not null)?.Type = value;
+        }
+
+        [JsonIgnore]
         internal StairLandingTypeFacts? SerializedStairLandingType
         {
             get => _stairs?.LandingType;
@@ -2748,6 +2765,14 @@ namespace RvtIO.Model
 
         /// <summary>StairsLandingType's own fields, the thickness in feet.</summary>
         internal sealed record StairLandingTypeFacts(bool Monolithic, double Thickness, int Material, bool SameAsRun);
+
+        /// <summary>The heights and tread depth (feet) and the counts a stair's own record stores.</summary>
+        internal sealed record StairElementFacts(double Height, int Risers, double RiserHeight, double TreadDepth, int FirstNumber);
+
+        /// <summary>The components a stair type names: element ids, the style number of each side support and whether it has a
+        /// middle one.</summary>
+        internal sealed record StairsTypeFacts(int RunType, int LandingType, int CutMarkType, int LeftStyle, int RightStyle,
+            int LeftSupportType, int RightSupportType, bool MiddleSupport);
 
         /// <summary>StairsRunType.m_nosingLength in feet (own stairs run type root).</summary>
         [JsonIgnore]

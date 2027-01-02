@@ -183,8 +183,9 @@ internal sealed partial class SceneParameters
         (int)BuiltInParameter.STRUCTURAL_ELEVATION_AT_TOP or (int)BuiltInParameter.STRUCTURAL_ELEVATION_AT_BOTTOM
             when element.CategoryId == (int)BuiltInCategory.OST_StructuralFraming && RecordClass(element) == "FamilyInstance" => false,
         // A column has a base and a top level; a second "Level" beside the one it is associated with can be either.
-        (int)BuiltInParameter.FAMILY_LEVEL_PARAM => element.CategoryId is not ((int)BuiltInCategory.OST_Columns or (int)BuiltInCategory.OST_StructuralColumns)
-            || !hasListedLevel,
+        // A stair has a base and a top level and no "Level".
+        (int)BuiltInParameter.FAMILY_LEVEL_PARAM => element.SerializedStairElement == null
+            && (element.CategoryId is not ((int)BuiltInCategory.OST_Columns or (int)BuiltInCategory.OST_StructuralColumns) || !hasListedLevel),
         _ => !HidesThermalValue(element, id),
     };
 
@@ -413,6 +414,9 @@ internal sealed partial class SceneParameters
         ["autodesk.spec.aec.energy:heatTransferCoefficient"] = (1, "W/(m²·K)"),
         ["autodesk.spec.aec.piping:roughness"] = (304.8, "mm"),
         ["autodesk.spec.aec.piping:slope"] = (100, "%"),
+        // No insulation thickness: a pipe or duct stores zero also where an insulation element wraps it.
+        ["autodesk.spec.aec.structural:moment"] = (Foot * Foot / 1000, "kN·m"),
+        ["autodesk.spec.aec.structural:massPerUnitLength"] = (1 / Foot, "kg/m"),
         ["autodesk.spec.measurable:currency"] = (1, ""),
     };
 
@@ -433,6 +437,10 @@ internal sealed partial class SceneParameters
         [((int)BuiltInParameter.WALL_KEY_REF_PARAM, 4)] = "Core Face: Exterior",
         [((int)BuiltInParameter.WALL_KEY_REF_PARAM, 5)] = "Core Face: Interior",
         [((int)BuiltInParameter.TYPE_WALL_CLOSURE, 0)] = "By host",
+        [((int)BuiltInParameter.STAIRSTYPE_HAS_LEFT_SUPPORT, 0)] = "None",
+        [((int)BuiltInParameter.STAIRSTYPE_HAS_LEFT_SUPPORT, 1)] = "Stringer (Closed)",
+        [((int)BuiltInParameter.STAIRSTYPE_HAS_RIGHT_SUPPORT, 0)] = "None",
+        [((int)BuiltInParameter.STAIRSTYPE_HAS_RIGHT_SUPPORT, 1)] = "Stringer (Closed)",
         [((int)BuiltInParameter.STAIRS_RAILING_CONNECTION, 0)] = "Trim",
         [((int)BuiltInParameter.STAIRS_RAILING_CONNECTION, 1)] = "Weld",
         [((int)BuiltInParameter.STAIRS_RAILING_ANGLED_CONNECTION, 0)] = "Add Vertical/Horizontal Segments",

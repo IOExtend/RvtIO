@@ -4,12 +4,20 @@ using RvtIO.Parsing;
 
 namespace RvtIO.Scene;
 
-// The runs and landings of a stair, from their own records and the ones of their stair and type.
+// A stair, its runs and landings, from their own records and the ones of their types.
 internal sealed partial class SceneParameters
 {
     private IEnumerable<(int Id, string? Caption, string Text)> StairValues(Element element)
     {
-        if (element.SerializedStairRunInput is { } run)
+        if (element.SerializedStairElement is { } own)
+        {
+            if (StoredLength(own.Height) is { } total) yield return ((int)BuiltInParameter.STAIRS_STAIRS_HEIGHT, null, total);
+            if (own.Risers > 0) yield return ((int)BuiltInParameter.STAIRS_ACTUAL_NUM_RISERS, null, Count(own.Risers));
+            if (StoredLength(own.RiserHeight) is { } rise) yield return ((int)BuiltInParameter.STAIRS_ACTUAL_RISER_HEIGHT, null, rise);
+            if (StoredLength(own.TreadDepth) is { } going) yield return ((int)BuiltInParameter.STAIRS_ACTUAL_TREAD_DEPTH, null, going);
+            yield return ((int)BuiltInParameter.STAIRS_TRISER_NUMBER_BASE_INDEX, null, Count(own.FirstNumber));
+        }
+        else if (element.SerializedStairRunInput is { } run)
         {
             foreach (var value in PhaseValues(run.CreatedPhaseId, run.DemolishedPhaseId)) yield return value;
             if (run.Numbers is not { } numbers) yield break;
@@ -96,7 +104,22 @@ internal sealed partial class SceneParameters
 
     private IEnumerable<(int Id, string? Caption, string Text)> StairTypeValues(Element type)
     {
-        if (type.SerializedStairRunType is { } run)
+        if (type.SerializedStairsType is { } stair)
+        {
+            foreach (var value in Component(BuiltInParameter.STAIRSTYPE_RUN_TYPE, stair.RunType)) yield return value;
+            foreach (var value in Component(BuiltInParameter.STAIRSTYPE_LANDING_TYPE, stair.LandingType)) yield return value;
+            foreach (var value in Component(BuiltInParameter.STAIRSTYPE_CUTMARK_TYPE, stair.CutMarkType)) yield return value;
+            foreach (var value in Choice(BuiltInParameter.STAIRSTYPE_HAS_LEFT_SUPPORT, stair.LeftStyle)) yield return value;
+            foreach (var value in Choice(BuiltInParameter.STAIRSTYPE_HAS_RIGHT_SUPPORT, stair.RightStyle)) yield return value;
+            // A side without a support may still name a type, which was not seen.
+            if (stair.LeftStyle != 0)
+                foreach (var value in Component(BuiltInParameter.STAIRSTYPE_LEFT_SIDE_SUPPORT_TYPE, stair.LeftSupportType)) yield return value;
+            if (stair.RightStyle != 0)
+                foreach (var value in Component(BuiltInParameter.STAIRSTYPE_RIGHT_SIDE_SUPPORT_TYPE, stair.RightSupportType)) yield return value;
+            // The number and type of middle supports were compared for stairs without one only.
+            yield return ((int)BuiltInParameter.STAIRSTYPE_HAS_INTERMEDIATE_SUPPORT, null, stair.MiddleSupport ? "Yes" : "No");
+        }
+        else if (type.SerializedStairRunType is { } run)
         {
             foreach (var value in Choice(BuiltInParameter.STAIRS_TRISERTYPE_NOSING_PLACEMENT, run.NosingPlacement)) yield return value;
             foreach (var value in Choice(BuiltInParameter.STAIRS_TRISERTYPE_NOSING_PROFILE, run.NosingProfile)) yield return value;
@@ -122,6 +145,11 @@ internal sealed partial class SceneParameters
         IEnumerable<(int, string?, string)> Choice(BuiltInParameter id, int stored)
         {
             if (Choices.TryGetValue(((int)id, stored), out string? text)) yield return ((int)id, null, text);
+        }
+
+        IEnumerable<(int, string?, string)> Component(BuiltInParameter id, int component)
+        {
+            if (component > 0 && _document.GetElement(component)?.Name is { Length: > 0 } name) yield return ((int)id, null, name);
         }
 
         // An unset material of a stair was not seen.

@@ -311,9 +311,10 @@ public class NwcSupplementalGeometryTests
         });
         var document = RvtDocument.FromInfo(new RevitFileInfo { Elements = [run, stair] });
 
-        Assert.Equal(run.Id, Assert.Single(RvtSceneReader.Read(document, new() { ModelKey = "model" }).Document.Elements).Id);
-        Assert.Equal(run.Id, Assert.Single(RvtSceneReader.Read(document, new() { ModelKey = "model", IncludeReinforcementMeshes = true })
-            .Document.Elements).Id);
+        // Every scene the reader makes itself groups the parts under the stair.
+        var plain = RvtSceneReader.Read(document, new() { ModelKey = "model" }).Document;
+        Assert.Equal(stair.Id, plain.Elements.Single(e => e.Id == run.Id).ParentId);
+        Assert.Single(plain.Instances);
         var scene = RvtSceneReader.Read(document, new() { ModelKey = "model", IncludeModelLinesAndReinforcement = true }).Document;
         Assert.Equal(stair.Id, scene.Elements.Single(e => e.Id == run.Id).ParentId);
         Assert.Single(scene.Instances);

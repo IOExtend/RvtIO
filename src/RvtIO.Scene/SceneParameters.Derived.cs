@@ -107,6 +107,10 @@ internal sealed partial class SceneParameters
                 yield return ((int)BuiltInParameter.HOST_AREA_COMPUTED, "Area", area);
         }
 
+        // A wall in a cell of a curtain wall is categorized as a panel, as its header says. Compared in files of Revit 2022 only.
+        if (recordClass == "SWall" && Release == 2022 && CompactHeaderCategory.Of(element) == (int)BuiltInCategory.OST_CurtainWallPanels)
+            yield return (CategorizeAs, "Categorize as", "Panel");
+
         var category = (BuiltInCategory)(element.CategoryId ?? 0);
         // The family stores the shape of its section, and Revit lists it on each framing member and column.
         if (recordClass == "FamilyInstance" && category is BuiltInCategory.OST_StructuralFraming or BuiltInCategory.OST_StructuralColumns
@@ -147,6 +151,9 @@ internal sealed partial class SceneParameters
         }
     }
 
+    // BuiltInParameter does not name it.
+    private const int CategorizeAs = -1001124;
+
     /// <summary>Quantities measured from the solids, where the reader holds no exact value of its own.</summary>
     private IEnumerable<(int Id, string? Caption, string Text)> SolidValues(Element element, string? recordClass, List<Parameter> parameters)
     {
@@ -179,7 +186,9 @@ internal sealed partial class SceneParameters
             (BuiltInParameter.STRUCTURAL_ELEVATION_AT_TOP, "Elevation at Top", recordClass == "Floor" ? sizes.Top : null, "autodesk.spec.aec:length"),
             (BuiltInParameter.STRUCTURAL_ELEVATION_AT_BOTTOM, "Elevation at Bottom", recordClass == "Floor" ? sizes.Bottom : null, "autodesk.spec.aec:length"),
         })
-            if (value is { } amount && (showsFine && id == BuiltInParameter.HOST_VOLUME_COMPUTED || !HasExactQuantity(element, recordClass, parameters, id))
+            if (value is { } amount && !(sizes.Only2022 && Release != 2022 && (id is BuiltInParameter.HOST_AREA_COMPUTED or BuiltInParameter.HOST_PERIMETER_COMPUTED
+                    || id == BuiltInParameter.HOST_VOLUME_COMPUTED && recordClass == "Floor"))
+                && (showsFine && id == BuiltInParameter.HOST_VOLUME_COMPUTED || !HasExactQuantity(element, recordClass, parameters, id))
                 && Measure(amount, spec) is { } text)
                 yield return ((int)id, caption, text);
     }
@@ -348,6 +357,7 @@ internal sealed partial class SceneParameters
 
         // Listed for a family with a fixed elevation, else where an offset or a sill is possible. A value the instance stores stays.
         // Planting was compared only on a toposurface, and there no other category was.
+        // Not electrical equipment: the rule holds for one file of Revit 2022 and not for another.
         if ((hasBoth || category == BuiltInCategory.OST_Planting && placement.HostId is > 0 and var ground
                 && _document.GetElement(ground) is { } surface && RecordClass(surface) == "SiteSurface")
             && placement.CurveDriverIsNull && family.UnhostedFamilyIsInPlace != true

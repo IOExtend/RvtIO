@@ -8,6 +8,13 @@ API between minor releases.
 
 ### Added
 
+- Scene: a stair is an element, the parent of its runs, landings and supports, with its height, risers, tread depth and the
+  types its stair type names. Exports are unchanged.
+- Scene: the `Area` of more walls, the `Length` of mitred mullions, and the `Volume`, `Area` and `Perimeter` of a sloped flat
+  floor (Revit 2022).
+- Scene: structural framing of Revit 2022 files lists `Cut Length`. A member that a structural connection joins now lists none, also for
+  Revit 2027.
+- Scene: moments and masses per length with their unit, and `Categorize as` of a wall in a curtain wall cell (Revit 2022).
 - Family types: the locked thickness of a bent sheet, drawn across two parallel sides that lean, and a measured length that
   no formula reads no longer refuse the family.
 - Family types: a loaded family with instances of its own is computed where it holds, inside, instances that draw nothing

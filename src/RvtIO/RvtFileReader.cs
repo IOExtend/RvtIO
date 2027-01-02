@@ -1918,6 +1918,7 @@ public partial class RvtFileReader
             readSceneBars: state.ReadSceneTables && SchemaRelease.Saved(BasicFileInfoReader.Read(root).GetValueOrDefault("RevitVersion")) == 2022);
         foreach (var (id, bars) in reinforcement.Bars) state.RebarBars[id] = bars;
         state.SceneReinforcement = reinforcement.Scene;
+        state.ConnectedMembers = reinforcement.ConnectedMembers;
         foreach (var (id, plane) in reinforcement.AreaPlanes) state.AreaReinforcementPlanes[id] = plane;
         foreach (var (id, showPatterns) in reinforcement.WireframePlans) state.WireframePlans[id] = showPatterns;
         foreach (var (id, display) in reinforcement.ThreeDimensionalDisplay) state.ThreeDimensionalDisplay[id] = display;
@@ -1929,6 +1930,7 @@ public partial class RvtFileReader
         state.AssemblyDescriptions = reinforcement.AssemblyDescriptions;
         state.FillPatternCaptions = reinforcement.FillPatternCaptions;
         state.KeyNames = reinforcement.KeyNames;
+        state.MitredMullionAxes = reinforcement.MitredMullionAxes;
         state.RebarStoredValues = reinforcement.StoredValues;
         state.PipeFittingAnnotationSize = reinforcement.PipeFittingAnnotationSize;
         state.DuctFittingAnnotationSize = reinforcement.DuctFittingAnnotationSize;

@@ -14,14 +14,50 @@ public class FramingSceneParametersTests
     [InlineData("2027", -1d, "Cut Length=2438.4 mm")]
     // a coped end is not measured by the extent of the solid
     [InlineData("2027", 0.5, "")]
-    // older files can keep solids that Revit has since cut differently
-    [InlineData("2022", -1d, "")]
+    [InlineData("2022", -1d, "Cut Length=2438.4 mm")]
+    // the other releases were not compared
+    [InlineData("2024", -1d, "")]
     public void CutLengthIsTheExtentOfTheSolidAlongTheDriveLine(string release, double coping, string expected)
     {
         var beam = CutBeam();
         beam.FramingCopingDistance = coping;
         Assert.Equal(expected, Text(release, beam));
     }
+
+    [Theory]
+    // a connection cuts the member it joins by its fabrication
+    [InlineData(1, "")]
+    [InlineData(2, "Cut Length=2438.4 mm")]
+    // the connections were not read
+    [InlineData(null, "")]
+    public void AMemberAConnectionJoinsHasNoCutLength(int? joined, string expected) =>
+        Assert.Equal(expected, CutText("2027", CutBeam(), joined is { } id ? [id] : null));
+
+    [Theory]
+    [InlineData("2022", 0, 0, 0d, 0d, "Cut Length=2438.4 mm")]
+    // unequal ends tilt the solid against the drive line
+    [InlineData("2022", 1, 0, 0d, 0d, "")]
+    [InlineData("2022", 0, 1, 0d, 0d, "")]
+    [InlineData("2022", 0, 0, 0.01, 0d, "")]
+    [InlineData("2022", 0, 0, 0d, 0.01, "")]
+    // offsets that were not read do not make the ends equal
+    [InlineData("2022", 0, 0, null, null, "")]
+    // the ends were compared in Revit 2022 only
+    [InlineData("2027", 0, 0, 0d, 0d, "")]
+    public void IndependentJustificationNeedsEqualEndsForACutLength(string release, int endY, int endZ, double? endYOffset, double? endZOffset,
+        string expected)
+    {
+        var beam = CutBeam();
+        beam.Parameters.Add(Stored(BuiltInParameter.YZ_JUSTIFICATION, 1));
+        double? start = endYOffset == null ? null : 0;
+        beam.FramingEnds = (new(-1, -1, 0, 0, 0, start, start), new(-1, -1, 0, endY, endZ, endYOffset, endZOffset));
+        Assert.Equal(expected, CutText(release, beam, joined: []));
+    }
+
+    private static string CutText(string release, Element beam, int[]? joined) =>
+        string.Join(";", Properties(release, beam, other: null, joined: joined, joinsRead: joined != null)
+            .Where(property => property.Name == "Cut Length")
+            .Select(property => property.Name + "=" + property.Value.Text));
 
     [Theory]
     // the distance is the height of the end above the level
@@ -336,11 +372,13 @@ public class FramingSceneParametersTests
             .Where(property => property.Name != "Export to IFC" && property.Name != skipped)
             .Select(property => property.Name + "=" + property.Value.Text));
 
-    private static List<IOScene.SceneProperty> Properties(string release, Element beam, Element? other, ParsingState? heightState = null)
+    private static List<IOScene.SceneProperty> Properties(string release, Element beam, Element? other, ParsingState? heightState = null,
+        int[]? joined = null, bool joinsRead = true)
     {
         var info = new RevitFileInfo
         {
             Elements = other == null ? [beam] : [beam, other], Metadata = new() { RevitVersion = release },
+            ConnectedMembers = joinsRead ? joined?.ToHashSet() ?? [] : null,
         };
         if (heightState != null) ElementBuilder.ApplyComputedHeights(info, heightState, sceneOnly: true);
         var document = RvtDocument.FromInfo(info);

@@ -655,6 +655,48 @@ public class ElementMeshesTests
     }
 
     [Theory]
+    [InlineData(3, true)]
+    // a stair that places more than its listed parts is not their group
+    [InlineData(5, false)]
+    public void ASceneListsAStairAsTheGroupOfItsParts(int secondPart, bool grouped)
+    {
+        var document = MultistoryStair(10);
+        var stair = document.RawData.Elements[0];
+        stair.SerializedOwnElementClassId = 3681;
+        stair.Geometry!.ExactMappedInstances = [new() { SymbolId = 2, Transform = Identity }, new() { SymbolId = secondPart, Transform = Identity }];
+
+        var scene = RvtSceneReader.Read(document, new RvtSceneOptions { ModelKey = "m" }).Document;
+
+        var parents = scene.Elements.ToDictionary(element => element.Id, element => element.ParentId);
+        Assert.Equal(grouped ? 1 : null, parents[2]);
+        Assert.Equal(grouped ? 1 : null, parents[3]);
+        Assert.Null(parents[4]);
+        // The group draws nothing: each surface is drawn once, by its part.
+        Assert.Equal(grouped, scene.Instances.All(instance => instance.ElementId != 1));
+        // The exports' meshes leave the group out as before.
+        Assert.Equal(!grouped, ElementMeshes.Extract(document).Elements.Any(element => element.ElementId == 1));
+    }
+
+    [Fact]
+    public void StairsThatNameEachOtherHaveNoParent()
+    {
+        var document = MultistoryStair(10);
+        foreach (var (stair, other) in new[] { (document.RawData.Elements[0], 2), (document.RawData.Elements[1], 1) })
+        {
+            stair.CategoryId = (int)BuiltInCategory.OST_Stairs;
+            stair.SerializedOwnElementClassId = 3681;
+            stair.Geometry!.ExactMappedInstances = [new() { SymbolId = other, Transform = Identity }, new() { SymbolId = 3, Transform = Identity }];
+        }
+
+        var parents = RvtSceneReader.Read(document, new RvtSceneOptions { ModelKey = "m" }).Document.Elements
+            .ToDictionary(element => element.Id, element => element.ParentId);
+
+        Assert.Null(parents[1]);
+        Assert.Null(parents[2]);
+        Assert.NotNull(parents[3]);
+    }
+
+    [Theory]
     [InlineData(10, 13)]   // a level without an elevation
     [InlineData(10, 99)]   // no element
     [InlineData(10, 5)]    // no level

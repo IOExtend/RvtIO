@@ -392,6 +392,9 @@ namespace RvtIO.Model
         internal IReadOnlySet<int>? OpaquePlanViews { get; set; }
         /// <summary>The views that do not show analytical model categories.</summary>
         internal IReadOnlySet<int>? ViewsWithoutAnalyticalModels { get; set; }
+
+        /// <summary>The members the structural connections join; read for a scene, null where not all connections were read.</summary>
+        internal IReadOnlySet<int>? ConnectedMembers { get; set; }
         /// <summary>Wireframe plan ids paired with their model surface-pattern setting.</summary>
         internal IReadOnlyDictionary<int, bool>? WireframePlans { get; set; }
         internal IReadOnlyDictionary<int, GraphicalColumnSchedule>? GraphicalColumnSchedules { get; set; }

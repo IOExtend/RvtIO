@@ -124,17 +124,27 @@ internal static partial class ElementBuilder
             (double X, double Y)? axis = sweptWidth ? WallDriveDirection(state, (uint)element.Id) : null;
             // A curtain wall type has neither a basic wall width nor layers, and Revit lists no Volume for its wall.
             if (width != null || (state.CompoundLayers.GetValueOrDefault((uint)typeId)?.Sum(layer => layer.ThicknessFt) > 0))
-                element.SolidSizes = new(volume, width is double validatedWidth && (!sweptWidth || axis != null)
+            {
+                (double Area, bool Uneven)? area = width is double validatedWidth && (!sweptWidth || axis != null)
                     ? WallArea(geometry, validatedWidth, axis,
-                        evenSidesOnly: cuts == null || cuts.Exists(step => step.Cutout && step.ClassId == CutoutStepClassId)) : null);
+                        evenSidesOnly: cuts == null || cuts.Exists(step => step.Cutout && step.ClassId == CutoutStepClassId),
+                        cutsKnown: cuts != null) : null;
+                element.SolidSizes = new(volume, area?.Area) { Only2022 = area?.Uneven == true };
+            }
         }
         else if (slab)
         {
             var sizes = SlabSizes(geometry, solids, volume, uncut: cuts is HostCutSteps { MayCutOutline: false },
                 elevations: state.ProjectBasePointElevation() is double z && Math.Abs(z) <= 1e-9);
             // Where the solid alone gives no thickness, its faces can still be the width of the type apart.
-            element.SolidSizes = sizes?.Thickness == null && SpacedThickness(element, state, geometry) is double spaced
-                ? (sizes ?? new(null)) with { Thickness = spaced } : sizes;
+            if (sizes?.Thickness == null && SpacedThickness(element, state, geometry) is double spaced)
+            {
+                // A floor that is one tilted plate of that width has exact quantities too.
+                if (sizes == null && recordClass == "Floor" && cuts is HostCutSteps { MayCutOutline: false })
+                    sizes = SlopedSlabSizes(geometry, volume);
+                sizes = (sizes ?? new(null)) with { Thickness = spaced };
+            }
+            element.SolidSizes = sizes;
         }
         else if (member) element.SolidSizes = new(volume)
         {
@@ -152,6 +162,31 @@ internal static partial class ElementBuilder
             element.SolidSizes = new(planar && SolidQuantities.OfAllSolids(geometry) != null ? volume : null,
                 Thickness: layers is > 0 and < 1e29 ? layers : SpacedThickness(element, state, geometry));
         }
+    }
+
+    /// <summary>Volume, area and plan perimeter of a tilted flat slab: two parallel caps without holes between vertical sides.
+    /// Revit measures the perimeter of a sloped floor in plan.</summary>
+    private static HostSolidSizes? SlopedSlabSizes(GeometryData geometry, double? volume)
+    {
+        if (volume == null || geometry.BrepSolids is not { Count: 1 }) return null;
+        bool dropUntaken = geometry.GhostNodes is not { Count: > 0 } && geometry.HasTakenFaceNode;
+        var caps = new List<(double[] Normal, double Area, double Perimeter)>();
+        foreach (var face in geometry.ReadFaces)
+        {
+            if (!ElementMeshes.IsDrawnFace(face.DisplayFace, dropUntaken)) continue;
+            if (!face.PlaneSurface || face.CurvedSurface || BrepMeasures.FaceUnitNormal(face) is not { } normal) return null;
+            if (Math.Abs(normal[2]) <= 1e-7) continue;
+            if (Math.Abs(normal[2]) > 1 - 1e-7 || face.InnerVertices is { Count: > 0 } || face.OuterVertices is not { Count: >= 3 } loop
+                || BrepMeasures.NetFaceArea(face) is not { } area) return null;
+            double perimeter = 0;
+            for (int i = 0; i < loop.Count; i++)
+                perimeter += double.Hypot(loop[(i + 1) % loop.Count][0] - loop[i][0], loop[(i + 1) % loop.Count][1] - loop[i][1]);
+            caps.Add((normal, area, perimeter));
+        }
+        if (caps is not [var first, var second]
+            || !(Math.Abs(first.Normal[0] * second.Normal[0] + first.Normal[1] * second.Normal[1] + first.Normal[2] * second.Normal[2]) > 1 - 1e-10)
+            || Math.Abs(first.Area - second.Area) > 1e-6 || Math.Abs(first.Perimeter - second.Perimeter) > 1e-6) return null;
+        return new(volume, first.Area, first.Perimeter) { Only2022 = true };
     }
 
     // The stored width of the layers of the type, where the parallel faces of the body are exactly that far apart.
@@ -400,46 +435,56 @@ internal static partial class ElementBuilder
         return double.IsFinite(length) && length > 0 && Math.Abs(z / length) <= 1e-6 ? (x / length, y / length) : null;
     }
 
-    /// <summary>The larger side of a wall: the one pair of parallel vertical planes the width of its type apart.</summary>
-    private static double? WallArea(GeometryData geometry, double width, (double X, double Y)? axis, bool evenSidesOnly)
+    /// <summary>The larger side of a wall: the one pair of parallel vertical planes the width of its type apart. Uneven marks an
+    /// area of two sides that differ around a cut, admitted where neither side has an opening.</summary>
+    private static (double Area, bool Uneven)? WallArea(GeometryData geometry, double width, (double X, double Y)? axis,
+        bool evenSidesOnly, bool cutsKnown)
     {
         bool dropUntaken = geometry.GhostNodes is not { Count: > 0 } && geometry.HasTakenFaceNode;
         var sides = new List<(double[] Normal, GeoFace Face, double Area)>();
+        bool tilted = false;
         foreach (var face in geometry.ReadFaces)
         {
             if (!ElementMeshes.IsDrawnFace(face.DisplayFace, dropUntaken)) continue;
             if (!face.PlaneSurface || face.CurvedSurface) return null;
             if (BrepMeasures.FaceUnitNormal(face) is not { } normal || BrepMeasures.NetFaceArea(face) is not { } area) return null;
+            tilted |= Math.Abs(normal[2]) is > 1e-6 and < 1 - 1e-6;
             if (Math.Abs(normal[2]) <= 1e-6 && (axis is not { } along || Math.Abs(normal[0] * along.X + normal[1] * along.Y) <= 1e-6))
                 sides.Add((normal, face, area));
         }
 
         var directions = new List<double[]>();
-        (double Low, double High, int Planes)? found = null;
+        (double Low, double High, int Planes, bool Open)? found = null;
         foreach (var (direction, _, _) in sides)
         {
             if (directions.Exists(known => IsParallel(known, direction))) continue;
             directions.Add(direction);
-            var planes = new List<(double Offset, double Area)>();
+            var planes = new List<(double Offset, double Area, bool Open)>();
             foreach (var (normal, face, area) in sides)
             {
                 if (!IsParallel(normal, direction)) continue;
                 var point = face.OuterVertices![0];
                 double offset = point[0] * direction[0] + point[1] * direction[1];
                 int index = planes.FindIndex(plane => Math.Abs(plane.Offset - offset) <= 1e-6);
-                if (index < 0) planes.Add((offset, area));
-                else planes[index] = (planes[index].Offset, planes[index].Area + area);
+                bool open = face.InnerVertices is { Count: > 0 };
+                if (index < 0) planes.Add((offset, area, open));
+                else planes[index] = (planes[index].Offset, planes[index].Area + area, planes[index].Open || open);
             }
             var low = planes.MinBy(plane => plane.Offset);
             var high = planes.MaxBy(plane => plane.Offset);
             if (Math.Abs(high.Offset - low.Offset - width) > 1e-6) continue;
             if (found != null) return null;
-            found = (low.Area, high.Area, planes.Count);
+            found = (low.Area, high.Area, planes.Count, low.Open || high.Open);
         }
 
-        // A third plane is a step of the layers. Sides that differ around a cutout are not all the larger one in Revit.
-        if (found is not { Planes: 2 } wall) return null;
-        return Math.Abs(wall.High - wall.Low) <= 1e-6 || !evenSidesOnly ? Math.Max(wall.Low, wall.High) : null;
+        // A third plane is a step of the layers. Sides that differ around a cutout are not all the larger one in Revit. Those
+        // without an opening are; with a third plane only where no face is tilted.
+        if (found is not { } wall) return null;
+        double larger = Math.Max(wall.Low, wall.High);
+        bool uneven = evenSidesOnly && Math.Abs(wall.High - wall.Low) > 1e-6;
+        if (uneven && (!cutsKnown || wall.Open)) return null;
+        if (wall.Planes != 2) return !wall.Open && !tilted ? (larger, false) : null;
+        return (larger, uneven);
 
         static bool IsParallel(double[] a, double[] b) => Math.Abs(a[0] * b[0] + a[1] * b[1]) > 1 - 1e-6;
     }
@@ -465,6 +510,9 @@ internal sealed record HostSolidSizes(double? Volume, double? Area = null, doubl
 {
     /// <summary>Set for a framing member or column, whose <see cref="Volume"/> is the one of the drawn (Fine) detail level.</summary>
     internal MemberSolids? Member { get; init; }
+
+    /// <summary>The area, and for a floor also the volume and perimeter, were compared with Revit's in files of Revit 2022 only.</summary>
+    internal bool Only2022 { get; init; }
 }
 
 /// <summary>Whether a framing member or column is drawn as a placed symbol, whether its shape can be another one at the Medium detail

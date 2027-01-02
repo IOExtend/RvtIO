@@ -183,16 +183,105 @@ public class HostSolidTests
         Assert.Equal(expected, properties.SingleOrDefault(property => property.Name == "Volume").Text);
     }
 
-    [Fact]
-    public void SteppedWallHasNoArea()
+    [Theory]
+    [InlineData(false, false, 80d)]
+    [InlineData(true, false, null)] // a side has an opening
+    [InlineData(false, true, null)] // a tilted face
+    public void SteppedWallHasTheAreaOfItsLargerSideWithoutAnOpeningOrTilt(bool opening, bool tilted, double? expected)
     {
         var wall = Box(10, 1, 8, volume: 80);
         // a third plane between the two sides
         wall.Faces.Add(new GeoFace { PlaneSurface = true, OuterVertices = [[0, 0.5, 0], [10, 0.5, 0], [10, 0.5, 1], [0, 0.5, 1]] });
-        wall.BrepSolids![0].FaceIndices = [0, 1, 2, 3, 4, 5, 6];
-        var sizes = Measure("SWall", wall, width: 1).SolidSizes!;
-        Assert.Equal(80, sizes.Volume!.Value, 6);
-        Assert.Null(sizes.Area);
+        if (opening) wall.Faces[2].InnerVertices = [[[4, 0, 2], [6, 0, 2], [6, 0, 3], [4, 0, 3]]];
+        if (tilted) wall.Faces.Add(new GeoFace { PlaneSurface = true, OuterVertices = [[0, 0, 0], [1, 0, 0], [1, 0.5, 0.1], [0, 0.5, 0.1]] });
+        wall.BrepSolids![0].FaceIndices = Enumerable.Range(0, wall.Faces.Count).ToList();
+        double? area = Measure("SWall", wall, width: 1).SolidSizes!.Area;
+        Assert.Equal(expected, area is { } value ? Math.Round(value, 6) : null);
+    }
+
+    [Theory]
+    [InlineData(true, 80d)]
+    [InlineData(null, null)] // the cuts were not read
+    public void SteppedWallWithUnequalSidesNeedsItsCuts(bool? cutout, double? expected)
+    {
+        var wall = Box(10, 1, 8, volume: 78);
+        wall.Faces[4].OuterVertices = [[9, 1, 0], [0, 1, 0], [0, 1, 8], [9, 1, 8]];
+        wall.Faces.Add(new GeoFace { PlaneSurface = true, OuterVertices = [[0, 0.5, 0], [10, 0.5, 0], [10, 0.5, 1], [0, 0.5, 1]] });
+        wall.BrepSolids![0].FaceIndices = Enumerable.Range(0, wall.Faces.Count).ToList();
+        double? area = Measure("SWall", wall, width: 1, cutout: cutout).SolidSizes!.Area;
+        Assert.Equal(expected, area is { } value ? Math.Round(value, 6) : null);
+    }
+
+    [Theory]
+    [InlineData(true, "2022", "7.43224 m²")]
+    [InlineData(true, "2027", null)] // compared in Revit 2022 only
+    [InlineData(null, "2022", null)] // the cuts were not read
+    public void WallCutWithoutAnOpeningHasTheAreaOfItsLargerSide(bool? cutout, string release, string? expected)
+    {
+        var wall = Box(10, 1, 8, volume: 78);
+        // one side is shorter than the other
+        wall.Faces[4].OuterVertices = [[9, 1, 0], [0, 1, 0], [0, 1, 8], [9, 1, 8]];
+        var element = Measure("SWall", wall, width: 1, cutout: cutout);
+        var document = RvtDocument.FromInfo(new RevitFileInfo { Elements = [element], Metadata = new() { RevitVersion = release } });
+
+        Assert.Equal(expected, new SceneParameters(document).Read(element, isType: false).SingleOrDefault(property => property.Name == "Area")?.Value.Text);
+    }
+
+    // A floor that is one plate tilted along X: caps 10 x 4 in plan, one foot apart vertically.
+    private static Element SlopedFloor(bool opening = false, bool shaped = false, bool? cutout = false, bool smallerCap = false,
+        bool curvedSide = false)
+    {
+        var geometry = Box(10, 4, 1, volume: 40);
+        foreach (var face in geometry.Faces)
+            foreach (var point in face.OuterVertices!) point[2] += 0.1 * point[0];
+        if (opening)
+            foreach (int cap in new[] { 0, 1 })
+                geometry.Faces[cap].InnerVertices = [[[4, 1, cap + 0.4], [4, 3, cap + 0.4], [6, 3, cap + 0.6], [6, 1, cap + 0.6]]];
+        if (shaped) geometry.Faces[1].OuterVertices![2][2] += 0.5;
+        if (smallerCap)
+            foreach (var point in geometry.Faces[1].OuterVertices!) (point[0], point[2]) = (0.9 * point[0], point[2] - 0.01 * point[0]);
+        if (curvedSide) geometry.Faces[^1].CurvedSurface = true;
+        return Measure("Floor", geometry, cutout: cutout, typeLayers: 1 / Math.Sqrt(1.01));
+    }
+
+    [Fact]
+    public void SlopedFloorHasVolumeAreaAndItsPerimeterInPlan()
+    {
+        var sizes = SlopedFloor().SolidSizes!;
+
+        Assert.Equal((40d, Math.Round(40 * Math.Sqrt(1.01), 6)), Round(sizes.Volume, sizes.Area));
+        Assert.Equal(28, sizes.Perimeter!.Value, 6);
+        Assert.NotNull(sizes.Thickness);
+        Assert.Null(sizes.Top);
+    }
+
+    [Theory]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(false, false, null)] // the cuts were not read
+    public void OtherSlopedFloorsHaveNoArea(bool opening, bool shaped, bool? cutout)
+    {
+        var floor = SlopedFloor(opening, shaped, cutout);
+
+        Assert.Null(floor.SolidSizes?.Area);
+        Assert.Null(floor.SolidSizes?.Volume);
+    }
+
+    [Theory]
+    [InlineData(true, false)] // the caps differ
+    [InlineData(false, true)] // a side is curved
+    public void SlopedFloorThatIsNoPlateHasNoArea(bool smallerCap, bool curvedSide) =>
+        Assert.Null(SlopedFloor(smallerCap: smallerCap, curvedSide: curvedSide).SolidSizes?.Area);
+
+    [Fact]
+    public void SlopedFloorQuantitiesAreListedForRevit2022Only()
+    {
+        var floor = SlopedFloor();
+        string[] Listed(string release) => new SceneParameters(RvtDocument.FromInfo(new RevitFileInfo { Elements = [floor], Metadata = new() { RevitVersion = release } }))
+            .Read(floor, isType: false).Select(property => property.Name).Where(name => name is "Volume" or "Area" or "Perimeter" or "Thickness").ToArray();
+
+        Assert.Equal(["Volume", "Area", "Perimeter", "Thickness"], Listed("2022"));
+        Assert.Equal(["Thickness"], Listed("2027"));
     }
 
     [Theory]
