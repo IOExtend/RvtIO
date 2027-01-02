@@ -328,6 +328,22 @@ public sealed partial class ParameterFormulaEvaluatorTests
         Assert.Equal(4.0, Given(made, Out));
     }
 
+    // Keys that are close but not the same may be ordered either way by Revit: rows that disagree on the value are not read.
+    [Theory]
+    [InlineData(true, "underdetermined")]
+    [InlineData(false, "underdetermined")]
+    [InlineData(true, null)]
+    public void RowsWithNearKeysThatDisagreeAreNotOrderedByTheFirst(bool nearFirst, string? code)
+    {
+        var near = new object[] { "one", 1000000000.0, 4.0 };
+        var exact = new object[] { "two", 1000000001.0, code == null ? 4.0 : 7.0 };
+        IReadOnlyList<IReadOnlyList<object>> rows = nearFirst ? [near, exact] : [exact, near];
+        var formula = Call(21, new Str("sizes"), new Str("Width"), new Num(3), new Ref(In));
+        var (made, _) = Formulated(formula, 1, 3, "1000000001", tables: [new("sizes", ["Name", "Key", "Width"], rows)]);
+
+        Assert.Equal(code, Assert.Single(made.Rows).Refusal?.Code);
+    }
+
     // A key that is huge is compared as a number too: only the row of its own size is that size.
     [Theory]
     [InlineData("9e307", 3.0)]

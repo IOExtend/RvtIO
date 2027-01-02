@@ -483,8 +483,13 @@ internal sealed class FamilyFormulas
                 if (HasNear(table, keys)) throw Unsupported("size_lookup keys within rounding of a row");
                 return argument(2);
             }
-            // Of several rows with the keys Revit takes the first.
-            return rows[0][column] switch
+            // Rows with identical keys are the same size listed twice, and Revit takes the first of them. A row with a near key
+            // is not ordered against the others by anything read here, so it must give the same value as the chosen row.
+            var chosen = rows[0];
+            var chosenKeys = chosen.Skip(1).Take(keys.Length).ToArray();
+            if (rows.Any(row => !Equals(row[column], chosen[column]) && !row.Skip(1).Take(keys.Length).SequenceEqual(chosenKeys)))
+                throw new Refused("underdetermined", $"row of {tableName} for {Keys()}");
+            return chosen[column] switch
             {
                 double result => double.IsNaN(result) ? throw Unsupported("size table column " + columnName + " in a unit that is not known")
                     : new(result),
