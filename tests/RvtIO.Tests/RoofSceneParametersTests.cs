@@ -118,6 +118,14 @@ public class RoofSceneParametersTests
         Assert.Null(SceneParameters.TerrainAreas(new GeometryData { Faces = [Triangle(a, b, c, a)] }));
         Assert.Null(SceneParameters.TerrainAreas(new GeometryData { Faces = [Triangle(a, c, b)] }));
         Assert.Null(SceneParameters.TerrainAreas(null));
+
+        // a triangle of an untaken node is not drawn and not measured
+        var taken = Triangle(a, b, c);
+        var hidden = Triangle(a, b, c);
+        (taken.GeometryNode, hidden.GeometryNode) = (1, -2);
+        var drawn = SceneParameters.TerrainAreas(new GeometryData { Faces = [taken, hidden] });
+        Assert.Equal(6, drawn!.Value.Projected, 9);
+        Assert.Equal(10, drawn.Value.Surface, 9);
     }
 
     [Fact]

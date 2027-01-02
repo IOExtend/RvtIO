@@ -1,4 +1,5 @@
 using RvtIO.BuiltIns;
+using RvtIO.Meshes;
 using RvtIO.Model;
 using RvtIO.Parsing;
 
@@ -83,14 +84,18 @@ internal sealed partial class SceneParameters
         }
     }
 
-    /// <summary>The plan and true area, in square feet, of the triangles of a toposurface that face up. Null for a body that is
-    /// not wholly triangles.</summary>
+    /// <summary>The plan and true area, in square feet, of the drawn triangles of a toposurface that face up. Null where a drawn
+    /// face is no triangle.</summary>
     internal static (double Projected, double Surface)? TerrainAreas(GeometryData? geometry)
     {
-        if (geometry?.Faces is not { Count: > 0 } faces) return null;
+        if (geometry == null) return null;
+        bool dropUntaken = geometry.GhostNodes is not { Count: > 0 } && geometry.HasTakenFaceNode;
         double projected = 0, surface = 0;
-        foreach (var face in faces)
+        foreach (var source in geometry.ReadFaces)
         {
+            // Only what the mesh draws is measured.
+            var face = source.DisplayFace;
+            if (!ElementMeshes.IsDrawnFace(face, dropUntaken)) continue;
             if (face.OuterVertices is not { Count: 3 } v || face.InnerVertices is { Count: > 0 }) return null;
             double ax = v[1][0] - v[0][0], ay = v[1][1] - v[0][1], az = v[1][2] - v[0][2];
             double bx = v[2][0] - v[0][0], by = v[2][1] - v[0][1], bz = v[2][2] - v[0][2];
