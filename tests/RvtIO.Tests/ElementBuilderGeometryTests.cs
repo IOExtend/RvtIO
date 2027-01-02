@@ -750,6 +750,27 @@ public class ElementBuilderGeometryTests
         Assert.Equal(2.0, volume, 9);
     }
 
+    // A curved patch keeps its flag through placement, so two coincident patches that look opposite ways still merge as before.
+    [Fact]
+    public void ACurvedPatchStaysCurvedThroughPlacement()
+    {
+        static GeoFace Patch(int node, double[] normal) => new([0, 0, 0], normal)
+        {
+            OuterVertices = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], GeometryNode = node, CurvedSurface = true,
+        };
+        var symbol = new GeometryData { Faces = [Patch(1, [0, 0, 1]), Patch(2, [0, 0, -1])] };
+        var placed = ElementBuilder.TransformGeometry(symbol, [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0])!;
+        var target = new GeometryData();
+        ElementBuilder.AppendPlacedGeometry(target, placed);
+        Assert.All(target.Faces, face => Assert.True(face.CurvedSurface));
+        ElementBuilder.DeduplicateExactFaces(target);
+
+        Assert.Single(target.Faces);
+        var (meshes, failed) = RvtIO.Meshes.ElementMeshes.Triangulate(target.Faces, _ => 0);
+        Assert.Equal(0, failed);
+        Assert.Equal(2, meshes.Sum(mesh => mesh.Indices.Length / 3));
+    }
+
     // The signed volume of the triangles, and how many triangles of the plane x = 1 face +X and -X.
     private static (double Volume, int PlusX, int MinusX) MeasureFaces(IReadOnlyList<GeoFace> faces)
     {

@@ -1223,6 +1223,8 @@ internal static partial class ElementBuilder
                 InnerVertices = inner is { Count: > 0 } ? inner : null,
                 Area = f.Area,
                 PlaneSurface = f.PlaneSurface,
+                // Kept with or without an exact surface: a curved patch is not judged by the normal of its outline after placement.
+                CurvedSurface = f.CurvedSurface,
                 Surface = rigid ? f.Surface?.Placed(t) : f.Surface?.Scaled(t),
                 StoredPoints = f.StoredPoints?.Select(Map).ToList(),
                 ExcludedFromTopPlan = preservesVertical && f.ExcludedFromTopPlan,
