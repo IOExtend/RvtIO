@@ -783,6 +783,59 @@ public class ElementBuilderGeometryTests
         Assert.Equal([6, 6], element.BrepSolids!.Select(solid => solid.FaceIndices.Count));
     }
 
+    // The reader takes the Geometry node of a face apart from the solids it builds from the edges, so two touching solids can be of
+    // one node. Repeats of both caps follow the boxes.
+    [Theory]
+    [InlineData(1, "two solids", 12)]
+    [InlineData(0, "two solids", 12)]
+    [InlineData(1, "loose copy first", 12)]
+    [InlineData(1, "hidden copy first", 12)]
+    [InlineData(1, "one solid", 11)]
+    [InlineData(1, "no solids", 11)]
+    public void TouchingSolidsOfOneNodeEachKeepTheirCap(int node, string kind, int kept)
+    {
+        var boxes = UnitBox(0).Concat(UnitBox(1)).ToList();
+        var faces = boxes.Select(face => (face.Ring, face.Normal, Hidden: false)).ToList();
+        faces.Add((boxes[1].Ring, boxes[1].Normal, false));
+        faces.Add((boxes[6].Ring, boxes[6].Normal, false));
+        int first = kind is "loose copy first" or "hidden copy first" ? 1 : 0;
+        if (kind == "loose copy first") faces.Insert(0, (boxes[1].Ring, boxes[1].Normal, false));
+        if (kind == "hidden copy first") faces.Insert(0, (boxes[6].Ring, boxes[6].Normal, true));
+        List<int> left = Enumerable.Range(first, 6).ToList(), right = Enumerable.Range(first + 6, 6).ToList();
+        if (kind == "hidden copy first") right.Add(0);
+        List<List<int>> solids = kind switch { "no solids" => [], "one solid" => [[.. left, .. right]], _ => [left, right] };
+
+        var placed = new GeometryData
+        {
+            Faces = [.. faces.Select(face => new GeoFace([0, 0, 0], face.Normal)
+            {
+                OuterVertices = face.Ring, GeometryNode = node, PlacedFromHidden = face.Hidden,
+            })],
+            BrepSolids = [.. solids.Select(solid => new GeoBrepSolid { IsClosed = true, FaceIndices = [.. solid] })],
+        };
+        ElementBuilder.DeduplicateExactFaces(placed);
+        var read = ElementBuilder.BuildGeometryData(new GRepData
+        {
+            BoundingBox = [0, 0, 0, 2, 1, 1],
+            Faces = [.. faces.Select(face => new GRepFace
+            {
+                XVector = face.Normal, Vertices = face.Ring, GeometryNode = node,
+                GInfoFlags = face.Hidden ? ProductRules.FaceActiveFlag | 0xE0u : null,
+            })],
+            Solids = [.. solids.Select(solid => new GRepSolid { IsClosed = true, FaceIndices = solid })],
+        })!;
+
+        foreach (var geometry in new[] { placed, read })
+        {
+            Assert.Equal(kept, geometry.Faces.Count);
+            if (kept != 12) continue;
+            var (volume, plusX, minusX) = MeasureFaces(geometry.Faces);
+            Assert.Equal(2, plusX);
+            Assert.Equal(2, minusX);
+            Assert.Equal(2.0, volume, 9);
+        }
+    }
+
     // The faces of the unit box from x0 along X, the caps on the planes x0 and x0 + 1 first.
     private static List<(List<double[]> Ring, double[] Normal)> UnitBox(double x0)
     {
