@@ -2025,10 +2025,16 @@ public static class ElementMeshes
     /// <summary>A record of the document with a category, a phase and even geometry, which is not an element of the model.</summary>
     private static bool IsSystemRecord(Element element) => element.RootClassName is "AllPlanTopologies" or "KeynotingSystem";
 
-    private static bool IsStairContainer(Element element, GeometryData? body, HashSet<int> drawableIds) =>
-        element.CategoryId == (int)BuiltInCategory.OST_Stairs && element.RootClassIs("StairsElement")
-        && body?.ExactMappedInstances is { Count: > 0 } mapped
-        && mapped.All(instance => instance.SymbolId != element.Id && drawableIds.Contains(instance.SymbolId));
+    private static bool IsStairContainer(Element element, GeometryData? body, HashSet<int> drawableIds)
+    {
+        if (element.CategoryId != (int)BuiltInCategory.OST_Stairs || !element.RootClassIs("StairsElement")
+            || element.SerializedStairCore is not { Length: > 0 } core
+            || body?.ExactMappedInstances is not { Count: > 0 } mapped) return false;
+        // A drawable placement can be a railing or another element that is not a verified stair component.
+        var members = mapped.Select(instance => instance.SymbolId).ToHashSet();
+        return !members.Contains(element.Id) && members.IsSubsetOf(drawableIds)
+            && members.SetEquals(core.Select(component => component.Id));
+    }
 
     private static LocationCurve? ModelCurve(Element element)
     {

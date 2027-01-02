@@ -279,11 +279,12 @@ lack. An independent justification counts as one for Revit 2022 where both ends 
 a member with independent justification lists that of each end, and an end attached at a distance lists either the level and the
 elevation above it or the end of the referenced member; an end exactly on its level lists neither.
 
-A stair assembled of runs, landings and supports is an element without geometry of its own: they are drawn once, as elements whose
-`ParentId` is the stair (railings are not its children). It lists its desired height, actual number of risers, riser height
-and tread depth and first tread number; its type names the run, landing, cut mark and support types. The desired number of
-risers is not listed: the file holds one count. A stair whose surfaces are not elements of their own keeps them itself. Meshes given to `Read(document, meshes, options)`
-decide what that call lists: those of `ElementMeshes.Extract` with default options, which `rvtio --scene` uses too, hold no such stair.
+A stair whose mapped geometry matches its verified runs, landings and supports is listed without geometry of its own: those
+parts are drawn once, as elements whose `ParentId` is the stair (railings are not its children). It lists its desired height,
+actual number of risers, riser height and tread depth and first tread number; its type names the run, landing, cut mark and
+support types. The desired number of risers is not listed: the file holds one count. A stair whose surfaces are not elements
+of their own keeps them itself. Meshes given to `Read(document, meshes, options)` decide what that call lists: those of
+`ElementMeshes.Extract` with default options, which `rvtio --scene` uses too, hold no such stair.
 
 The runs and landings of a stair are read in full from files of Revit 2022; with partition scratch other releases give only a part of
 their values or none. The load totals of electrical equipment are listed only when all of them are zero.

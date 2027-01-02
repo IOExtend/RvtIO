@@ -309,9 +309,10 @@ public class NwcSupplementalGeometryTests
             Faces = [triangle],
             ExactMappedInstances = [new() { SymbolId = run.Id, Transform = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0] }],
         });
+        stair.SerializedStairCore = [new(run.Id, 3708)];
         var document = RvtDocument.FromInfo(new RevitFileInfo { Elements = [run, stair] });
 
-        // Every scene the reader makes itself groups the parts under the stair.
+        // Both scene modes group the verified parts under the stair.
         var plain = RvtSceneReader.Read(document, new() { ModelKey = "model" }).Document;
         Assert.Equal(stair.Id, plain.Elements.Single(e => e.Id == run.Id).ParentId);
         Assert.Single(plain.Instances);

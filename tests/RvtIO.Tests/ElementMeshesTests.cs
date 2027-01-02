@@ -655,40 +655,48 @@ public class ElementMeshesTests
     }
 
     [Theory]
+    [InlineData(2, false)] // only the run is mapped (twice); the verified landing is missing
     [InlineData(3, true)]
-    // a stair that places more than its listed parts is not their group
-    [InlineData(5, false)]
+    [InlineData(4, false)] // a drawable railing owned by the stair is not a component
+    [InlineData(5, false)] // the stair also places a symbol that is not drawn separately
     public void ASceneListsAStairAsTheGroupOfItsParts(int secondPart, bool grouped)
     {
         var document = MultistoryStair(10);
         var stair = document.RawData.Elements[0];
+        var railing = document.GetElement(4)!;
+        railing.CategoryId = (int)BuiltInCategory.OST_StairsRailing;
+        railing.SerializedOwningElementId = 1;
         stair.SerializedOwnElementClassId = 3681;
         stair.Geometry!.ExactMappedInstances = [new() { SymbolId = 2, Transform = Identity }, new() { SymbolId = secondPart, Transform = Identity }];
 
-        var scene = RvtSceneReader.Read(document, new RvtSceneOptions { ModelKey = "m" }).Document;
+        var output = RvtSceneReader.Read(document, new RvtSceneOptions { ModelKey = "m" }).Document;
+        var scene = IOScene.SceneJson.Read(IOScene.SceneJson.Write(output));
 
         var parents = scene.Elements.ToDictionary(element => element.Id, element => element.ParentId);
+        Assert.Null(parents[4]);
         Assert.Equal(grouped ? 1 : null, parents[2]);
         Assert.Equal(grouped ? 1 : null, parents[3]);
-        Assert.Null(parents[4]);
-        // The group draws nothing: each surface is drawn once, by its part.
-        Assert.Equal(grouped, scene.Instances.All(instance => instance.ElementId != 1));
-        // The exports' meshes leave the group out as before.
-        Assert.Equal(!grouped, ElementMeshes.Extract(document).Elements.Any(element => element.ElementId == 1));
+        // Neither a group nor a rejected mapping draws the separately drawn parts again.
+        Assert.Equal(secondPart != 5, scene.Instances.All(instance => instance.ElementId != 1));
+        Assert.Equal(secondPart is 3 or 5, parents.ContainsKey(1));
+        Assert.Equal(secondPart == 5, ElementMeshes.Extract(document).Elements.Any(element => element.ElementId == 1));
     }
 
     [Fact]
     public void StairsThatNameEachOtherHaveNoParent()
     {
         var document = MultistoryStair(10);
-        foreach (var (stair, other) in new[] { (document.RawData.Elements[0], 2), (document.RawData.Elements[1], 1) })
+        // A caller can supply cyclic groups even though extraction requires verified stair components.
+        var meshes = new MeshSet
         {
-            stair.CategoryId = (int)BuiltInCategory.OST_Stairs;
-            stair.SerializedOwnElementClassId = 3681;
-            stair.Geometry!.ExactMappedInstances = [new() { SymbolId = other, Transform = Identity }, new() { SymbolId = 3, Transform = Identity }];
-        }
-
-        var parents = RvtSceneReader.Read(document, new RvtSceneOptions { ModelKey = "m" }).Document.Elements
+            Elements =
+            [
+                new() { ElementId = 1, ComponentIds = [2, 3] },
+                new() { ElementId = 2, ComponentIds = [1] },
+                new() { ElementId = 3 },
+            ],
+        };
+        var parents = RvtSceneReader.Read(document, meshes, new RvtSceneOptions { ModelKey = "m" }).Document.Elements
             .ToDictionary(element => element.Id, element => element.ParentId);
 
         Assert.Null(parents[1]);
