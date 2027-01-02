@@ -1,3 +1,4 @@
+using RvtIO.Geometry.Meshing;
 using RvtIO.Internal;
 using RvtIO.Model;
 
@@ -630,6 +631,65 @@ internal static class FamilyRevolutionBuilder
     {
         var (flat, now) = Flatten(revolution, positions);
         return Surfaces(flat, now).Where(surface => !surface.Flat).Select(surface => surface.Key);
+    }
+
+    /// <summary>Whether a corner of the matched side lies on its profile away from the rims and cannot be part of a
+    /// planar facet of the straight side between them.</summary>
+    internal static bool LeavesRims(FamilyRevolution revolution, IReadOnlyList<double> positions, FamilyFaceKey key, IEnumerable<GeoFace> faces)
+    {
+        var (flat, now) = Flatten(revolution, positions);
+        var side = Surfaces(flat, now).Single(surface => surface.Key == key);
+        int axis = flat.Axis, normal = flat.Normal, across = 3 - axis - normal;
+        double centre = now[flat.AxisPosition], plane = now[flat.PlanePosition];
+        double dr = side.End.R - side.Start.R, dv = side.End.V - side.Start.V;
+        double length = double.Hypot(dr, dv);
+        if (!(length > 0) || !double.IsFinite(length)) return false;
+        double radial = dr / length, axial = dv / length;
+        foreach (var face in revolution.Lean == 0 ? faces : CarryFaces(revolution, positions, faces, toFlat: true))
+        {
+            var ring = face.OuterVertices!;
+            (Pt3 Area, double Perimeter)? facet = null;
+            foreach (var corner in ring)
+            {
+                double v = corner[axis], along = v - side.Start.V;
+                if (Math.Abs(along) <= Tolerance || Math.Abs(v - side.End.V) <= Tolerance) continue;
+                double x = corner[across] - centre, y = corner[normal] - plane, r = double.Hypot(x, y);
+                if (Math.Abs((r - side.Start.R) * axial - along * radial) <= Tolerance || !side.Holds((r, v)))
+                    continue;
+                if (v < Math.Min(side.Start.V, side.End.V) || v > Math.Max(side.Start.V, side.End.V)) return true;
+                if (side.Start.R == 0 && side.End.R == 0) return true; // The straight side would lie on the axis.
+
+                // Every facet of a faceted cone scales about the axis between the rims. Its generator through this corner
+                // stays in its plane even at an azimuth between the facet's rim vertices. Test the polygon, not its normal
+                // metadata (which need not be in this frame) or just the corner's distance from the round cone.
+                double t = along / dv;
+                double radius = (1 - t) * side.Start.R + t * side.End.R;
+                if (!(radius > 0)) continue;
+                double scale = dr / radius;
+                var generator = new Pt3(x * scale, y * scale, dv);
+                var (area, perimeter) = facet ??= MeasureFacet(ring, across, normal, axis);
+                // A nearly collinear piece cannot give a reliable plane: allow for corner error along its entire boundary.
+                if (Math.Abs(area.Dot(generator)) > Tolerance * (area.Norm + 2 * perimeter * generator.Norm)) return true;
+            }
+        }
+        return false;
+    }
+
+    private static (Pt3 Area, double Perimeter) MeasureFacet(List<double[]> ring, int across, int normal, int axis)
+    {
+        var origin = ring[0];
+        var area = new Pt3();
+        double perimeter = 0;
+        var previous = new Pt3();
+        for (int i = 1; i < ring.Count; i++)
+        {
+            var point = ring[i];
+            var next = new Pt3(point[across] - origin[across], point[normal] - origin[normal], point[axis] - origin[axis]);
+            area += Pt3.Cross(previous, next);
+            perimeter += (next - previous).Norm;
+            previous = next;
+        }
+        return (area, perimeter + previous.Norm);
     }
 
     private static List<Surface> Surfaces(FamilyRevolution revolution, IReadOnlyList<double> positions)

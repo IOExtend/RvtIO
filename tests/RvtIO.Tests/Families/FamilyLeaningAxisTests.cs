@@ -151,6 +151,43 @@ public class FamilyLeaningAxisTests
         }
     }
 
+    // A curve cut as one straight piece has its corners on its two rims, which a cone has too: neither the lean of the axis nor a
+    // corner on a chord of a rim makes it a curve. Cut in more pieces it has corners between the rims.
+    [Theory]
+    [InlineData(0)]
+    [InlineData(0.5)]
+    [InlineData(-0.35)]
+    public void OnlyACornerBetweenTheRimsTellsACurveFromACone(double lean)
+    {
+        var (revolution, positions, upright, straight) = DomedLeaning(lean);
+        if (lean == 0) (revolution, positions) = (straight, upright);
+        int arc = Enumerable.Range(0, revolution.Arcs![0].Count).Single(i => revolution.Arcs[0][i] != null);
+        var key = new FamilyFaceKey(FamilyFaceKind.Side, 0, arc);
+        List<GeoFace> Patches(int pieces)
+        {
+            var cut = revolution with { Arcs = [[.. revolution.Arcs[0].Select(one => one is { } segment ? segment with { Facets = pieces } : one)]] };
+            var keys = new List<FamilyFaceKey>();
+            var faces = FamilyRevolutionBuilder.Faces(cut, positions, own => { keys.Add(own); return 0; });
+            return [.. faces.Zip(keys).Where(pair => pair.Second == key).Select(pair => pair.First)];
+        }
+        var cone = Patches(1);
+
+        Assert.False(FamilyRevolutionBuilder.LeavesRims(revolution, positions, key, cone));
+        foreach (var ring in cone.Select(face => face.OuterVertices!))
+            for (int i = ring.Count - 1; i >= 0; i--)
+            {
+                var (from, to) = (ring[i], ring[(i + 1) % ring.Count]);
+                // The sides of a patch that run about the axis, each a chord of a rim.
+                if (Math.Abs(from[1] - to[1]) > 1e-3 && Along(from) is var v && Math.Abs(v - Along(to)) < 1e-9)
+                    ring.Insert(i + 1, [.. from.Zip(to, (p, q) => (p + q) / 2)]);
+            }
+        Assert.Contains(cone, face => face.OuterVertices!.Count > 4);
+        Assert.False(FamilyRevolutionBuilder.LeavesRims(revolution, positions, key, cone));
+        Assert.True(FamilyRevolutionBuilder.LeavesRims(revolution, positions, key, Patches(2)));
+
+        double Along(double[] p) => p[0] * Math.Sin(lean) + p[2] * Math.Cos(lean);
+    }
+
     public static IEnumerable<object[]> Frames() =>
         from normal in new[] { 0, 1, 2 }
         from axis in new[] { 0, 1, 2 }
