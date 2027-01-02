@@ -14,7 +14,8 @@ internal static partial class RebarReader
                 is not [{ Kind: WideBlockWalker.CaptureKind.PointerClass, TargetQueueIndex: int reference }]
             || Class(reference) != "MullionSymFamRef"
             || Child(reference, "m_pCurve") is not int axisLine || Direction(axisLine) is not { } axis
-            || Reals(axisLine, "m_endParams") is not [var start, var end]) return null;
+            || Reals(axisLine, "m_endParams") is not [var start, var end]
+            || !Model.Parameter.IsSetDouble(start) || !Model.Parameter.IsSetDouble(end)) return null;
         bool mitred = false;
         foreach (string field in new[] { "m_trimEnd0", "m_trimEnd1" })
         {

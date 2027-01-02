@@ -9,7 +9,7 @@ public class MitredMullionAxisTests
 
     // The axis of 12 runs down Z; the one trim is a path of one line at 45 degrees to it.
     private static double? Read(int flags = 3, double pathX = 0.6, double pathZ = -0.8, bool trimmed = true, bool exact = true, int curves = 1,
-        int secondPath = 0)
+        int secondPath = 0, double start = 0, double end = 12)
     {
         var walk = new WideBlockWalker.Walk { Exact = exact, QueueLinks = [] };
         void Queue(string name, int parent, string field)
@@ -29,7 +29,7 @@ public class MitredMullionAxisTests
         Add(0, "MullionSymFamRef.m_trimEnd0", WideBlockWalker.CaptureKind.PointerClass, 0);
         Add(0, "MullionSymFamRef.m_trimEnd1", WideBlockWalker.CaptureKind.PointerClass, trimmed ? 2 : 0);
         Queue("GLine", 0, "m_pCurve");
-        Reals(1, "GCurve.m_endParams", 0, 12);
+        Reals(1, "GCurve.m_endParams", start, end);
         Reals(1, "GLine.m_dirVec", 0, 0, -1);
         if (trimmed)
         {
@@ -48,6 +48,12 @@ public class MitredMullionAxisTests
     [InlineData(1)]
     [InlineData(3)]
     public void MitredMullionKeepsItsAxisLength(int flags) => Assert.Equal(12, Read(flags));
+
+    [Theory]
+    [InlineData(0, 1e30)]
+    [InlineData(-1e30, 12)]
+    [InlineData(double.NaN, 12)]
+    public void MitredMullionNeedsTwoSetAxisBounds(double start, double end) => Assert.Null(Read(start: start, end: end));
 
     [Theory]
     [InlineData(6, 0.6, -0.8)] // other flags
